@@ -548,12 +548,14 @@ public:
 struct DrawingBoundConfig {
     // Storage can be configured without a line declaration.
     std::int32_t slot_bound = 0;
+    // Reserve one pending creation in addition to the settled occupants.
     std::uint32_t pending_creation_slots = 1;
     std::optional<std::uint32_t> line_limit = std::nullopt;
 };
 
-inline DrawingBoundConfig drawing_bound(std::int32_t slot_bound,
-                                        std::uint32_t pending_creation_slots = 1) {
+inline DrawingBoundConfig drawing_bound(
+        std::int32_t slot_bound,
+        std::uint32_t pending_creation_slots = DrawingBoundConfig{}.pending_creation_slots) {
     if (slot_bound < 0)
         throw coded<std::invalid_argument>(RunFailureCode::engine_invariant, {},
                                            "drawing slot bound must be nonnegative");
@@ -578,7 +580,7 @@ inline constexpr std::int32_t kDrawingLinefillObservedBound = 10;
 template <class Rec>
 inline DrawingBoundConfig drawing_bound_from_declared_count(
         std::int32_t declared_count = kDrawingDefaultCount,
-        std::uint32_t pending_creation_slots = 1) {
+        std::uint32_t pending_creation_slots = DrawingBoundConfig{}.pending_creation_slots) {
     static_assert(std::is_same_v<Rec, LineRec> || std::is_same_v<Rec, BoxRec>
                       || std::is_same_v<Rec, LabelRec>,
                   "this default requires a declared count for line, box, or label");
@@ -600,7 +602,7 @@ inline DrawingBoundConfig drawing_bound_from_declared_count(
 // as a caller-settable parameter rather than deriving a new rule.
 inline DrawingBoundConfig drawing_bound_from_linefill_sample(
         std::int32_t sampled_bound = kDrawingLinefillObservedBound,
-        std::uint32_t pending_creation_slots = 1) {
+        std::uint32_t pending_creation_slots = DrawingBoundConfig{}.pending_creation_slots) {
     return drawing_bound(sampled_bound, pending_creation_slots);
 }
 
@@ -706,7 +708,7 @@ struct BoundDrawingState {
 template <class Rec>
 inline DrawingBoundConfig drawing_bound_from_declared_count(
         std::int32_t declared_count = detail::kDrawingDefaultCount,
-        std::uint32_t pending_creation_slots = 1) {
+        std::uint32_t pending_creation_slots = DrawingBoundConfig{}.pending_creation_slots) {
     // Kept at the earlier value: no TradingView reading yet.
     // Label and box declarations specify storage. Only line.all was measured.
     return detail::drawing_bound_from_declared_count<Rec>(
@@ -722,12 +724,7 @@ inline DrawingBoundConfig drawing_bound_from_declared_count<LineRec>(
     return config;
 }
 
-inline DrawingBoundConfig drawing_bound_from_linefill_sample(
-        std::int32_t sampled_bound = detail::kDrawingLinefillObservedBound,
-        std::uint32_t pending_creation_slots = 1) {
-    return detail::drawing_bound_from_linefill_sample(
-        sampled_bound, pending_creation_slots);
-}
+using detail::drawing_bound_from_linefill_sample;
 
 // ---- arena template (spec §3.4) --------------------------------------------
 // The default constructor retains the legacy resident COW arena.  A
@@ -779,30 +776,10 @@ class DrawingArena {
     // change, and only steps that cannot throw after it, so a refused allocation
     // leaves the arena equal to what it was and the checkpoint it was copied from
     // untouched (tests/test_drawing_slot_atomicity.cpp).
-    //
-    // `edit` is a scalar or a string move assignment, as every builtin setter's is,
-    // and cannot throw: the record is written where it is.
-    template <class Edit>
-    void bound_edit(int32_t id, Edit&& edit) {
-        if (id < 0 || !bound_ || static_cast<std::int64_t>(id) >= bound_->next_id)
-            detail::drawing_na_error(detail::drawing_object_code<Rec>(),
-                                     "drawing access on na handle");
-        const std::int32_t slot = bound_->slot_for(id);
-        if (slot < 0) return; // stale builtins are typed no-ops
-        if (!bound_->slots.read(static_cast<std::uint32_t>(slot)).value->alive) return;
-
-        // A private copy of the state has the same slots and directory, so `slot`
-        // is the same record in it.
-        ensure_bound_unique();
-        auto& target = bound_->slots.write(static_cast<std::uint32_t>(slot));
-        std::forward<Edit>(edit)(*target.value);
-        stale_sink_.reset();
-    }
-
 public:
     explicit DrawingArena(int cap = detail::kDrawingDefaultCount) : cap_(cap) {}
     explicit DrawingArena(DrawingBoundConfig config)
-        : cap_(detail::kDrawingDefaultCount), bound_config_(config) {
+        : cap_(config.slot_bound), bound_config_(config) {
         static_assert(detail::is_builtin_drawing_record_v<Rec>,
                       "bounded arenas are only available for drawing records");
         static_assert(!std::is_same_v<Rec, LinefillRec>,
@@ -900,7 +877,7 @@ public:
                 required -= excess;
             }
         }
-        const auto available = peak + bound_config_->pending_creation_slots;
+        const auto available = detail::BoundDrawingState<Rec>::storage_slots(*bound_config_);
         if (required > available) {
             diagnostic.status = DrawingAllocationStatus::drawing_slot_bound_exceeded;
             last_allocation_diagnostic_ = diagnostic;
@@ -979,7 +956,7 @@ public:
             if (!bound_->slots.read(static_cast<std::uint32_t>(slot)).value->alive) return;
 
             // The state of its own and the block of the slot first, then only
-            // steps that cannot throw (see bound_edit).  A private copy of the
+            // steps that cannot throw.  A private copy of the
             // state has the same slots and directory, so `slot` is the same record.
             ensure_bound_unique();
             detail::BoundDrawingState<Rec>& state = *bound_;
@@ -1100,8 +1077,8 @@ inline const Rec& pf_require_live(const DrawingArena<Rec>& a, Handle h) {
 
 namespace detail {
 
-// Builtins use the bound directory directly and never acquire a public
-// mutable borrow or write a discard sink.
+// Bound setters use the same checked destination as mutable borrows.
+// Resident records outlive deletion, so their getters and setters check liveness.
 struct DrawingBuiltinAccess {
     template <class Rec, class Handle>
     static bool missing(const DrawingArena<Rec>& a, Handle h) noexcept {
@@ -1131,12 +1108,14 @@ struct DrawingBuiltinAccess {
     static void edit(DrawingArena<Rec>& a, Handle h, Edit&& apply) {
         if (h.id < 0 || h.id >= a.size())
             drawing_na_error(drawing_object_code<Rec>(), "drawing access on na handle");
-        // Recorded on TradingView (drawing reading).
-        if (missing(a, h)) return;
         if (a.bound_config_) {
-            a.bound_edit(h.id, std::forward<Edit>(apply));
+            apply(a.at(h.id));
+            // Release any text moved into the discard destination.
+            a.stale_sink_.reset();
             return;
         }
+        // Recorded on TradingView (drawing reading).
+        if (missing(a, h)) return;
         apply(a.recs_.write(static_cast<std::uint32_t>(h.id)));
     }
 };
@@ -1221,9 +1200,8 @@ inline void pf_line_set_xloc(DrawingArena<LineRec>& a, Line h, int64_t x1, int64
 
 // real computation: infinite line, ignores extend; valid for xloc.bar_index (spec §3.6).
 inline double pf_line_get_price(DrawingArena<LineRec>& a, Line h, int64_t x) {
-    const LineRec& r = detail::DrawingBuiltinAccess::read(a, h);
     // Recorded on TradingView (drawing reading).
-    if (detail::DrawingBuiltinAccess::missing(a, h)) return na<double>();
+    const LineRec& r = detail::DrawingBuiltinAccess::read(a, h);
     if (r.xloc == XLoc::bar_time)                 // TV errors on bar_time lines
         detail::drawing_argument_error("line.get_price", "xloc",
                                        DiagnosticCode::index_required,

@@ -60,6 +60,8 @@ void test_stale_status_and_sink() {
     CHECK(static_cast<int>(missing.yloc) == -1);
     CHECK(!missing.alive);
     CHECK(&missing != &sink);
+    CHECK(missing.text == na<std::string>());
+    CHECK(&missing == &detail::DrawingBuiltinAccess::read(arena, old));
 
     const LabelRec& helper_missing = pf_require_live(std::as_const(arena), old);
     CHECK(&helper_missing == &missing);
@@ -69,11 +71,21 @@ void test_stale_status_and_sink() {
     CHECK(is_na(helper_sink.y));
     CHECK(helper_sink.text.empty());
     CHECK(!helper_sink.alive);
+    CHECK(helper_sink.x == missing.x && helper_sink.text == missing.text);
 
+    const DrawingArena<LabelRec> before_edit = arena;
+    // A released ID has the same destination as a direct mutable borrow.
+    LabelRec* destination = nullptr;
+    detail::DrawingBuiltinAccess::edit(arena, old, [&](LabelRec& record) {
+        destination = &record;
+    });
+    CHECK(destination == &helper_sink);
     check_no_throw([&] { pf_label_set_x(arena, old, 1); }, "pf_label_set_x(arena, old, 1)");
     check_no_throw([&] { pf_label_set_y(arena, old, 2.0); }, "pf_label_set_y(arena, old, 2.0)");
     check_no_throw([&] { pf_label_set_text(arena, old, "ignored"); },
                    "pf_label_set_text(arena, old, \"ignored\")");
+    CHECK(&std::as_const(arena).at(live.id) == &before_edit.at(live.id));
+    CHECK(helper_sink.text.empty());
     check_no_throw([&] { (void)pf_label_get_x(arena, old); },
                    "pf_label_get_x(arena, old)");
     CHECK(is_na(pf_label_get_x(arena, old)));
@@ -89,6 +101,10 @@ void test_stale_status_and_sink() {
     arena.at(live.id).alive = false;
     CHECK(arena.access_status(live.id) == DrawingAccessStatus::present);
     CHECK(is_na(pf_label_get_x(arena, live)));
+    auto direct = arena;
+    pf_require_live(direct, live).text = "updated";
+    pf_label_set_text(arena, live, "updated");
+    CHECK(std::as_const(arena).at(live.id).text == std::as_const(direct).at(live.id).text);
     pf_label_delete(arena, live);
     CHECK(arena.occupied_slots() == 1);
     CHECK(arena.order().size() == 1 && arena.order().front() == live.id);
@@ -180,6 +196,12 @@ void test_stale_geometry_is_typed() {
     CHECK(is_na(pf_line_get_y2(lines, line)));
     CHECK(is_na(pf_line_get_price(lines, line, 10)));
     const auto& absent_line = std::as_const(lines).at(line.id);
+    // The normal price calculation sees the same degenerate coordinates.
+    DrawingArena<LineRec> geometry;
+    const Line same_points = pf_line_new(geometry, absent_line.x1, absent_line.y1,
+                                         absent_line.x2, absent_line.y2, absent_line.xloc);
+    CHECK(is_na(pf_line_get_price(lines, line, 10))
+          == is_na(pf_line_get_price(geometry, same_points, 10)));
     CHECK(absent_line.x1 == INT64_MIN && absent_line.x2 == INT64_MIN);
     CHECK(std::isnan(absent_line.y1) && std::isnan(absent_line.y2));
     CHECK(static_cast<int>(absent_line.xloc) == -1);

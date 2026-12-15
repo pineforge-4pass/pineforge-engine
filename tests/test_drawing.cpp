@@ -78,7 +78,7 @@ static void test_is_na_defaults() {
 // arena alloc returns monotonic ids (spec §3.4)
 static void test_monotonic_ids() {
     std::printf("test_monotonic_ids\n");
-    DrawingArena<LineRec> a;  // default cap 50
+    DrawingArena<LineRec> a;
     Line l0 = pf_line_new(a, 0, 0.0, 1, 1.0);
     Line l1 = pf_line_new(a, 0, 0.0, 1, 1.0);
     Line l2 = pf_line_new(a, 0, 0.0, 1, 1.0);
@@ -279,6 +279,16 @@ static void test_zero_count_collection() {
     CHECK(is_na(pf_line_get_x1(a, Line{0})));
     // Derived from the recorded drawing limit (DEV reading).
     CHECK(pf_line_get_x1(a, Line{6}) == 6);
+
+    DrawingArena<LineRec> lowest(std::numeric_limits<int>::min());
+    DrawingArena<LineRec> zero(0);
+    DrawingArena<LineRec> single(1);
+    for (int i = 0; i < 2; ++i) {
+        pf_line_new(lowest, i, i, i + 1, i + 1);
+        pf_line_new(zero, i, i, i + 1, i + 1);
+        pf_line_new(single, i, i, i + 1, i + 1);
+    }
+    CHECK(lowest.order() == single.order() && zero.order() == single.order());
 }
 
 // ---------------------------------------------------------------------------
