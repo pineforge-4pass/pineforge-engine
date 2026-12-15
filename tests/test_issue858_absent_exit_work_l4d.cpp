@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <iostream>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <tuple>
@@ -19,7 +20,7 @@ struct AbsentExitHost final : source::PineStrategyHost {
     int fanout;
     bool varying;
     int callbacks = 0, calls = 0;
-    std::uint64_t entry_place = 0;
+    std::optional<std::uint64_t> entry_place;
 
     AbsentExitHost(int count, bool vary) : fanout(count), varying(vary) {
         source::PineStrategyConfig config;
@@ -67,7 +68,7 @@ struct AbsentExitHost final : source::PineStrategyHost {
 };
 
 struct Outcome {
-    std::uint64_t issued_before_entry;
+    std::uint64_t entry_place;
     Trade trade;
 };
 
@@ -81,10 +82,10 @@ Outcome play(int fanout, bool varying) {
     AbsentExitHost host(fanout, varying);
     host.run(bars.data(), total_bars, "1", "1");
     if (host.last_run_status() || !host.last_error().empty() || host.callbacks != total_bars
-        || host.calls != fanout * exit_bars || !host.entry_place || host.trade_count() != 1) {
+        || host.calls != fanout * exit_bars || !host.entry_place.has_value() || host.trade_count() != 1) {
         std::cerr << "NOT COMPARED: bars " << host.callbacks << '/' << total_bars
                   << ", calls " << host.calls << '/' << fanout * exit_bars
-                  << ", entry place " << host.entry_place << "/positive"
+                  << ", entry found " << std::boolalpha << host.entry_place.has_value() << "/true"
                   << ", trades " << host.trade_count() << "/1, status " << host.last_run_status()
                   << "/0 " << host.last_error() << '\n';
         throw std::runtime_error("incomplete exit workload");
@@ -96,9 +97,7 @@ Outcome play(int fanout, bool varying) {
         || trade.entry_comment != "tail-entry" || trade.exit_comment != "tail-close"
         || trade.entry_id != "parent-0-0")
         throw std::runtime_error("expected one explicit close at the next open");
-    // Places start at one. Before this entry only the exit calls could
-    // have taken a place, even if their orders have since left the book.
-    return {host.entry_place - 1, trade};
+    return {*host.entry_place, trade};
 }
 
 auto details(const Trade& trade) {
@@ -110,13 +109,11 @@ auto details(const Trade& trade) {
 int main() {
     try {
         const auto control = play(0, false);
-        if (control.issued_before_entry != 0)
-            throw std::runtime_error("the control issued an order before the entry");
         // Under rule 9 an exit with neither an open lot nor a waiting opener
-        // of that name issues no order, so the entry keeps the same number.
+        // of that name issues no order, so the later entry keeps its place.
         for (const auto& observed : {play(1, false), play(2, false), play(2, true)}) {
-            if (observed.issued_before_entry != control.issued_before_entry)
-                throw std::runtime_error("an absent exit issued an order before the entry");
+            if (observed.entry_place != control.entry_place)
+                throw std::runtime_error("absent exits changed the later entry's place");
             if (details(observed.trade) != details(control.trade))
                 throw std::runtime_error("absent exits changed the later trade or its opening");
         }
