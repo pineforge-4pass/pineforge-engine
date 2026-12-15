@@ -60,9 +60,9 @@ STRICT_ENTRY_DELTA = 0.0001    # 0.01%
 STRICT_EXIT_DELTA  = 0.0001    # 0.01%
 STRICT_PNL_DELTA   = 0.01      # 1.0%
 
-PRODUCTION_COUNT_DELTA = 0.01    # 1.0%   — same as strict
+PRODUCTION_COUNT_DELTA = STRICT_COUNT_DELTA
 PRODUCTION_ENTRY_DELTA = 0.0001  # 0.01%  — entries must stay tight
-PRODUCTION_EXIT_DELTA  = 0.0002  # 0.02%  — exits absorb trail fill drift
+PRODUCTION_EXIT_DELTA  = 0.0002  # 0.02% — exits absorb trail fill drift
 PRODUCTION_PNL_DELTA   = 0.01    # 1.0%   — same P&L limit as strict
 
 STRONG_COUNT_DELTA = 0.06
@@ -1820,7 +1820,7 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
 
     entry_p90 = percentile(entry_deltas, grade_percentile)
     exit_p90  = percentile(exit_deltas,  grade_percentile)
-    pnl_p90   = percentile(pnl_deltas,   grade_percentile) if pnl_deltas else 0.0
+    pnl_p90   = percentile(pnl_deltas,   grade_percentile)
 
     # Fragmented FIFO grids can have exact entry and position-level close
     # events while entry-grouped consolidation smears exit prices across
@@ -1873,8 +1873,8 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
     pnl_p100    = max(pnl_deltas)    if pnl_deltas    else 0.0
     qty_p100    = max(qty_deltas)    if qty_deltas    else 0.0
     pnlpct_p100 = max(pnlpct_deltas) if pnlpct_deltas else 0.0
-    mfe_p90     = percentile(mfe_deltas, 0.90) if mfe_deltas else 0.0
-    mae_p90     = percentile(mae_deltas, 0.90) if mae_deltas else 0.0
+    mfe_p90     = percentile(mfe_deltas, grade_percentile)
+    mae_p90     = percentile(mae_deltas, grade_percentile)
     unmatched_in_window = max(tv_gate_n, eng_gate_n) - count_matched_n
 
     entry_ok = entry_p90  < thresh["entry"]
@@ -1927,10 +1927,8 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
         cov_matched = len(matched) + len(mark_pairs)
         cov_denom_n = len(tv_cov_denom) + len(mark_pairs)
     unmatched_total = max(cov_denom_n - cov_matched, 0)
-    coverage = (cov_matched / cov_denom_n) if cov_denom_n else 1.0
+    coverage = _coverage_fraction(cov_matched, cov_denom_n)
     cov_excellent = coverage >= COVERAGE_EXCELLENT
-    cov_strong    = coverage >= COVERAGE_STRONG
-    cov_moderate  = coverage >= COVERAGE_MODERATE
 
     # Quantities are compared only in same-bar groups with as many entries on
     # each side; the gated pools and the mark pairs make up those groups.
@@ -1948,7 +1946,7 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
     tier_count_delta = tier_unmatched_count / max(tv_gate_n, eng_gate_n, 1)
     tier_matched_n = max(count_matched_n - qty_mismatch_count, 0)
     tier_cov_matched = max(cov_matched - qty_mismatch_count, 0)
-    tier_coverage = (tier_cov_matched / cov_denom_n) if cov_denom_n else 1.0
+    tier_coverage = _coverage_fraction(tier_cov_matched, cov_denom_n)
     tier_cov_excellent = tier_coverage >= COVERAGE_EXCELLENT
     tier_cov_strong    = tier_coverage >= COVERAGE_STRONG
     tier_cov_moderate  = tier_coverage >= COVERAGE_MODERATE
@@ -2070,6 +2068,11 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
         pnlpct_deltas=pnlpct_deltas,
         grading_policy=grading_policy,
     )
+
+
+def _coverage_fraction(matched: int, total: int) -> float:
+    """Reported and size-adjusted coverage share the empty-pool convention."""
+    return matched / total if total else 1.0
 
 
 def _print_verification(result: VerificationResult, *, show_diffs: int = 0) -> None:
