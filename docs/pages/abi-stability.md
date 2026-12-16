@@ -191,9 +191,9 @@ the mark and returns -1, as do a NULL handle and a call made once
 
 The source host's `strategy_convert_to_account`, `strategy_convert_to_symbol`
 and `request_currency_rate` share the `currency_conversion` lookup
-(`src/source/pine_strategy_host.cpp:4257`). For a supported pair of different
+(`src/source/pine_strategy_host.cpp:3949`). For a supported pair of different
 currencies, they use the supplied scalar or the curve point in effect at the
-evaluated time. The lookup never substitutes the ledger's 1.0 fallback for a
+chart bar's open. The lookup never substitutes the ledger's 1.0 fallback for a
 missing rate. If the lookup fails, the direct conversion helpers stop the run
 with `currency_conversion_rate_unavailable`, as does a required
 `request.currency_rate` ([run-failure codes](@ref run_failure_codes)). A request with
@@ -810,7 +810,7 @@ grew additively under the previous `PF_ABI_VERSION` 4 — `strategy_native_ackno
 layout — and a C caller that does not send the retention word keeps `FULL`,
 so a caller built before the tail reads back the record it always did. The
 continuation folds the state the window made durable (the chain index, a
-trail's arm ordinal, the FX-roll check's two driver instants); the values
+trail's arm ordinal, the FX-roll check's two chart opening times); the values
 that moved with it were re-pinned once more, each marked.
 The retired-row compaction advances the source extension v3 -> v4, and the scheduler's
 sub-domain inside it `pineforge-pine-scheduler/v2` -> v3, and moves every Pine <!-- verified HEAD -->

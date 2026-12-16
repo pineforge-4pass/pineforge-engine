@@ -2452,7 +2452,7 @@ double PineStrategyHost::default_entry_qty(double fill_price) const {
         // Mark the account once at the tick-rounded signal. Use the chart
         // opening rate for both the equity budget and the cost per unit.
         sizing.mark = nearest_tick(point->price, adapter_.staged_.syminfo.mintick);
-        sizing.fx = account_currency_fx_at(point->decision.script_bar_open_ms);
+        sizing.fx = account_currency_fx_at(NativeExecutionConsumer::fx_time(point->decision.coordinate));
         sizing.strategy_equity = marked_equity_at(sizing.mark, sizing.fx);
         sizing.equity = sizing.strategy_equity;
     }

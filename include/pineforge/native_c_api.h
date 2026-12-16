@@ -930,8 +930,8 @@ typedef enum pf_native_calc_reason_e {
  *  At a chart bar's open, BAR_OPEN comes first, then FX_ROLL if the opening
  *  rate changed. Both come before matching and use the same price for the
  *  same position: the worst positive price still ahead for the side held,
- *  or the point's own price without modeled waypoints. A risk-limit close
- *  in between leaves FX_ROLL on a flat book.
+ *  or the point's own price without modeled waypoints. If opening risk
+ *  closes the position first, both checks see a flat book.
  *  On observed prints on_tick can also trade before matching, but declared
  *  curves require confirmed bars. */
 typedef enum pf_native_margin_check_kind_e {
@@ -1964,8 +1964,8 @@ typedef struct pf_native_terms_view_v1 {
     uint64_t position_lot_count;
     double   opposite_book_units;
     double   pending_group_deduction;
-    int64_t  fx_effective_time_ms;    /**< Where the account rate is read. */
-    double   active_fx;               /**< The account rate there. */
+    int64_t  fx_effective_time_ms;    /**< The cursor's chart bar open, in Unix ms. */
+    double   active_fx;               /**< Account rate in force at that open. */
     uint64_t cursor_ordinal;
     int64_t  cursor_effective_time_ms;
     double   cursor_t;

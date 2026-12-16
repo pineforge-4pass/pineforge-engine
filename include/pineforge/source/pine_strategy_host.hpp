@@ -1276,12 +1276,6 @@ private:
     };
 
     StagedConfiguration staged_configuration() const;
-    // A magnified run over lower-timeframe bars converts each chart bar at
-    // the rate in force at its open: the series it runs with has every step
-    // that falls inside a chart bar moved to the next chart bar's open, and
-    // the next begin puts the caller's series back (pine_strategy_host.cpp).
-    void stage_chart_bar_fx_series();
-    void restore_caller_fx_series() noexcept;
     bool historical_tail_enabled() const noexcept { return realtime_tail_ || probe_suppress_tail_logic_; }
     static PineStrategyConfig apply_overrides(PineStrategyConfig,
                                               const StrategyOverrides&);
@@ -1624,17 +1618,13 @@ protected:
     // fold like the other configuration slots.
     bool margin_call_enabled_ = true;
 
-    // The caller's timestamped account-currency series while a magnified run
-    // converts with its chart-bar copy, and that copy as it was staged
-    // (stage_chart_bar_fx_series): the next begin puts the caller's series
-    // back unless the caller has set another one since. Provider
-    // configuration, not book state; the run's own series is folded where
-    // the engine folds it.
+    // Retain the host layout. The kernel now samples the original series
+    // at chart opens, so the former magnifier scratch stays empty.
     std::vector<std::int64_t> caller_fx_timestamps_;
     std::vector<double> caller_fx_rates_;
     std::vector<std::int64_t> chart_bar_fx_timestamps_;
     std::vector<double> chart_bar_fx_rates_;
-    bool chart_bar_fx_staged_ = false;
+    [[maybe_unused]] bool chart_bar_fx_staged_ = false;
     // The order machine's account tracks open trades' run-up and drawdown.
     // The host resets this unused rate to NaN at the start of a run.
     double lot_excursion_fx_ = std::numeric_limits<double>::quiet_NaN();
@@ -1782,10 +1772,10 @@ public:
     // rate the embedding host supplied and from nothing else. A is
     // `account_currency`, the script's resolved account currency, which the
     // generated code passes on every call. Q is the currency of the symbol
-    // being evaluated (syminfo.currency). r(t) is the supplied rate in effect at
-    // `at_ms`, in account-currency units per one unit of the chart symbol's
-    // currency (set_account_currency_fx_scalar, set_account_currency_fx_series);
-    // `at_ms` is the evaluation's own Pine time and is never shifted.
+    // being evaluated (syminfo.currency). r(t) is the supplied rate at the
+    // chart bar's open, in account-currency units per unit of chart currency.
+    // The evaluation's Pine time, at_ms, still identifies diagnostics and
+    // dates a direct query when there is no chart bar.
     //
     //   A == Q: both conversions return `value` and the request Q -> A returns
     //     1. The currency codes decide it, never a rate equal to 1, and no rate

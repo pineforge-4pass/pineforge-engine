@@ -4450,15 +4450,15 @@ static void check_auxiliary_feed(void) {
  *     equity(100, fx)   = 1000                       (no price ever moves)
  *     required(100, fx) = 10 * 100 * fx * 0.5        = 500 at 1.0, 1250 at 2.5
  *
- * The roll sees the breach at the preceding close.
+ * BAR_OPEN sees the breach and arms the stop before FX_ROLL.
  * The liquidation level a long 10 solves to is 200 * (fx - 1) / fx:
  * 0 at rate 1.0, which no price the run prints ever reaches, and 120 at 2.5,
- * which is already through the standing 100. The next opening print
+ * which is already through the standing 100. The first leg of bar 2
  * restores the minimum:
  * (1250 - 1000) / (100 * 2.5 * 0.5) = 2 units.
  *
  * The entry keeps its fill rate even when its callback presents
- * 600000. The close and the next open share that time and the new rate.
+ * 600000. Bar 1 closes at 1.0; bar 2 opens at 2.5 at that same time.
  *
  * The second half reads the TICKET that slice is booked under. A C host has
  * no pf_trade_t::exit_id -- that struct is the codegen ABI's and grows only
@@ -4724,9 +4724,12 @@ static void check_fx_roll_margin_point(void) {
           "the surviving book's requirement is not the hand-derived 1000");
     CHECK(state.economics.cursor_effective_time_ms == state.call_time_ms,
           "the economics carry another cursor than the call row");
-    CHECK(state.economics.cursor_provenance == PF_NATIVE_PROVENANCE_MODELED_OHLC_OPEN
-              && state.economics.cursor_path_phase == PF_NATIVE_PATH_PHASE_OPEN,
-          "the call was not taken at the next opening print");
+    /* A stop armed at BAR_OPEN takes the first segment. Auto breaks
+     * the flat bar's distance tie low first, still at 600000. */
+    // expectation corrected: MODELED_OHLC_OPEN / OPEN -> CONFIRMED / LOW, because rule 17 turns money at the rate of the bar's open.
+    CHECK(state.economics.cursor_provenance == PF_NATIVE_PROVENANCE_CONFIRMED
+              && state.economics.cursor_path_phase == PF_NATIVE_PATH_PHASE_LOW,
+          "the call was not taken on bar 2's first leg");
     {
         /* The same row after the run, from the event history's ordinal; an
          * ordinal that is no margin call is the documented empty; a

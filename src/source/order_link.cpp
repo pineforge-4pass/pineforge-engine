@@ -149,7 +149,8 @@ void OrderLink::start(double open, Stamp stamp) {
     run.source_time_ms = stamp.time_ms;
     run.source_index = 0;
     run.so_far = {open, open, open, open};
-    run.rate = host_.account_currency_fx_at(stamp.time_ms);
+    const auto at = detail::run_consumer(host_).active_fx_time(stamp.time_ms);
+    run.rate = host_.account_currency_fx_at(at);
     run.account.rate(run.rate);
 }
 

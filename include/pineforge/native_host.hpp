@@ -495,8 +495,8 @@ struct NativeExecutionTermsFacts {
     NativeCurrentQuoteKind quote_kind = NativeCurrentQuoteKind::MarketDecision;
     NativeCurrentPriceRule price_rule = NativeCurrentPriceRule::AsPresented;
     double default_resolved_price = 0.0;
-    std::int64_t fx_effective_time_ms = 0;
-    double active_fx = 1.0;
+    std::int64_t fx_effective_time_ms = 0;  ///< Chart open, even for a later fill.
+    double active_fx = 1.0;                ///< Rate in force at that open.
     double pending_group_deduction = 0.0;
 };
 
@@ -560,8 +560,8 @@ struct NativeMarginCallView {
 /// At a chart bar's open, BarOpen comes first, then FxRoll if the opening
 /// rate changed. Both come before matching and use the same price for the
 /// same position: the worst positive price still ahead for the side held,
-/// or the point's own price without modeled waypoints. A risk limit that
-/// closes the position takes the place of a due margin call.
+/// or the point's own price without modeled waypoints. If opening risk
+/// closes the position first, both checks see a flat book.
 /// On observed prints on_native_tick can also trade before matching, but
 /// declared curves require confirmed bars.
 /// A run without a curve has no FxRoll, and a CalculationOnly model is not

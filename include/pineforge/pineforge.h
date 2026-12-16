@@ -545,6 +545,7 @@ typedef struct pf_native_run_spec_v1 {
 PF_API int strategy_configure_native_v1(pf_strategy_t s, const pf_native_run_spec_v1* spec);
 
 /** Immutable timestamped account-currency FX curve for a native run.
+ *  Each chart bar takes the last rate effective at or before its open.
  *  The two arrays have exactly @c n elements and are copied by the runtime. */
 typedef struct pf_native_fx_curve_v1 {
     uint32_t struct_size;
@@ -1817,18 +1818,18 @@ PF_API void strategy_set_syminfo_metadata(pf_strategy_t s, const char* key,
 /** Install a timestamped quote-to-account currency conversion curve.
  *
  *  Each value is account-currency units per one unit of the symbol's quote
- *  currency and becomes active, inclusively, at the corresponding Unix-ms
- *  timestamp. The latest active value carries forward; broker events before
- *  the first point use the scalar `account_currency_fx` metadata fallback.
+ *  currency. The latest timestamp at or before the chart open supplies the
+ *  rate through the close, including smaller bars. Before the first point
+ *  the broker uses the scalar `account_currency_fx` metadata fallback.
  *  A Pine strategy whose compiled account currency matches the chart's quote
  *  currency (including omitted currency or currency.NONE) uses no broker FX.
  *  For a different currency the curve selects conversion even before its first point.
  *  Arrays are copied. Timestamps must be strictly increasing and rates
  *  positive and finite. Pass `n == 0` to clear the curve and restore scalar
- *  behavior. Timestamped curves used for broker conversion support ordinary
- *  historical runs. Broker-open rate changes: carried 1× longs and 1× shorts
- *  are supported; leveraged positions fail closed at the crossing. Streaming,
- *  calc-on-order-fills, and bar-magnifier runs refuse a curve in use.
+ *  behavior. Historical fills and checks, including magnified bars, use
+ *  the chart opening rate. A percentage commission keeps the rate of the
+ *  bar where it was paid. Streaming refuses a series in use through this
+ *  setter; native confirmed-bar streams can declare a #pf_native_fx_curve_v1.
  *  An unused curve remains installed for a later run on the same handle.
  *
  *  @return 0 on success, -1 for a null strategy or invalid arrays. */

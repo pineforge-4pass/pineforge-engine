@@ -49,8 +49,8 @@ qty × pointvalue) × 100`, TradingView-arbitrated).
 | `max_consecutive_wins` / `_losses` | Longest run; even trades reset both | — |
 | `avg_bars_in_trade` / `_wins` / `_losses` | Mean of `exit_bar − entry_bar + 1` (**inclusive** of the entry bar, TV convention), script bars | empty set |
 
-Native settlement records fees in account currency at the event where they are
-incurred. Entry fees are snapshotted on each physical lot at its entry fill
+Native settlement converts each percentage fee at the opening rate of the
+chart bar where it is paid. Entry fees are stored on each lot at its entry fill
 and remain unchanged when a later FX point becomes active. A partial FIFO
 close allocates the paid entry fee in proportion to closed quantity; the
 survivor retains the unconsumed cost. A
@@ -58,11 +58,10 @@ single cash-per-order ticket belongs to the native execution as a whole and is
 allocated proportionally across its physical close/open effects; it is not
 charged once per trade row. The shared native close helper consumes these
 historical paid costs, and generated Pine strategies settle on the native
-kernel too since the legacy loop was retired (#254). A timestamped FX curve
-still fails closed on streaming, `calc_on_order_fills` and bar-magnifier runs;
-a leveraged position carried across a rate step takes the broker-open margin
-checkpoint at the step bar's open. Pine sizing, source-specific reporting,
-and range-end conventions remain compatibility behavior.
+kernel too since the legacy loop was retired (#254). A curve change within
+a chart bar first counts at the next chart open, including on magnified
+runs. Native confirmed-bar streams use the same rule. A path margin model
+offers `BarOpen` before `FxRoll` when the opening rate changes.
 
 ## Equity statistics (`metrics.equity`, all-trades only)
 

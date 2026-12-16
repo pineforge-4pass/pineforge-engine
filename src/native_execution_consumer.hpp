@@ -168,6 +168,20 @@ public:
     void refuse_source_mutation(const char* operation) override;
     bool stage_account_currency_fx_series(const std::vector<std::int64_t>& timestamps,
                                           const std::vector<double>& rates) override;
+    // A fill, look or calculation keeps its chart bar's opening quote,
+    // even when its execution time reaches the next opening boundary.
+    template<class ChartPoint>
+    static constexpr std::int64_t fx_time(const ChartPoint& point) noexcept {
+        return point.open_ms;
+    }
+
+    // The incoming callback belongs to its own bucket. Once it returns,
+    // the walk and report may still be sealing the previous bucket.
+    std::int64_t active_fx_time(std::int64_t presented_ms) const noexcept {
+        if (script_.has_data && !input_callback_context_) return fx_time(script_.interval);
+        if (accepted_input_) return fx_time(accepted_input_->context.script_interval);
+        return current_input_open_ ? fx_time(callback_context_.coordinate) : presented_ms;
+    }
     uint64_t continuation_hash() const noexcept override;
     uint64_t order_fill_digest(const BacktestEngine& engine) const;
 
@@ -2295,12 +2309,12 @@ private:
     std::vector<NativeAccountObservation> account_log_;
     // V19-B: the newest driver point and account observation the run
     // produced, retained or not -- the stream's high water, which
-    // event_high_water() answers under every retention -- and the instants
-    // of the last two walked points for FX rolls. The high waters are
+    // event_high_water() answers under every retention -- and the chart
+    // opens of the last two walked points for FX rolls. The high waters are
     // readback state only.
     struct DriverMark {
         uint64_t ordinal = 0;
-        int64_t effective_time_ms = 0;
+        int64_t fx_time_ms = 0;
     };
     uint64_t last_driver_ordinal_ = 0;
     uint64_t last_account_ordinal_ = 0;

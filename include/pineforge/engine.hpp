@@ -1083,7 +1083,7 @@ protected:
         execution::CloseScope scope) const;
     // The same inspection at an explicit account-currency rate: the resulting
     // notional and the quoted charges convert at `fx` and no clock is read.
-    // inspect_native_settlement_scoped() is this at the presented clock's rate.
+    // inspect_native_settlement_scoped() uses the active bar's opening rate.
     execution::SettlementInspection inspect_native_settlement_scoped_at(
         const execution::Action& action, const execution::Fill& fill,
         execution::CloseScope scope, double fx) const;
@@ -1122,7 +1122,7 @@ protected:
     // The same projection at an explicit account-currency rate: its rows, its
     // quoted charges, its notional and its marked equity convert at `fx`, and
     // no clock is read. project_native_settlement_v1() is this at the
-    // presented clock's rate.
+    // active chart bar's opening rate.
     execution::AccountEffectProjection project_native_settlement_at(
         const execution::Action& action,
         const execution::Fill& fill, double fx) const;
@@ -1162,8 +1162,8 @@ protected:
     // end-of-range reporting convention participates in this value.
     double marked_equity(double price) const;
     // The same value at an explicit account-currency rate, and its only
-    // implementation: marked_equity(price) is this at the presented clock's
-    // rate, a margin check point calls it at its own cursor's rate.
+    // implementation: marked_equity(price) and margin checks both use
+    // the opening quote of the chart bar they are marking.
     double marked_equity_at(double price, double fx) const;
 
     // --- Fill rounding helpers ---
@@ -1268,7 +1268,7 @@ protected:
     // trader configures "$20 per contract" in their own currency), so they
     // are untouched.
     double calc_commission(double fill_price, double qty) const {
-        // Only a percentage converts, so only it reads the presented clock.
+        // Only a percentage needs the active bar's opening quote.
         return calc_commission_at(fill_price, qty,
                                   commission_type_ == CommissionType::PERCENT
                                       ? active_account_currency_fx() : 1.0);
@@ -2122,6 +2122,7 @@ protected:
     // survive it. Called at the top of every
     // run() loop entrypoint. See tests/test_handle_reuse_reset.cpp.
     void reset_run_state();
+    // Raw curve lookup. A broker point supplies its chart opening time.
     double account_currency_fx_at(int64_t timestamp_ms) const;
     double active_account_currency_fx() const;
     // The host's rate independently of the broker's units for this run.
@@ -2309,8 +2310,8 @@ public:
     // Install an effective-time FX curve (account-currency units per one unit
     // of symbol quote currency). Points are copied and must have strictly
     // increasing epoch-ms timestamps plus positive finite rates. The latest
-    // point whose timestamp is <= the current broker event is active. Passing
-    // n=0 clears the curve and restores the scalar metadata fallback.
+    // point at or before a chart open applies through that bar's close.
+    // Passing n=0 clears the curve and restores the scalar metadata fallback.
     bool set_account_currency_fx_series(const int64_t* timestamps_ms,
                                         const double* rates, int n);
 

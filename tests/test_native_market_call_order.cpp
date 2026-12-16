@@ -411,10 +411,14 @@ void sizing_at_call() {
         const auto cash = put(h, cash_buy(200));
         const auto sale = put(h, tx(-1));
         const auto buy = expect_acceptance(h, tx(1));
-        // At the close the rate is two. The sale closes the single unit.
-        CHECK(apply(h, cash).opened_units == 1);
+        // 200 / (100 * 1) = 2. Selling one leaves the sole lot occupied.
+        // expectation corrected: 1 -> 2, because rule 17 turns money at the rate of the bar's open.
+        CHECK(apply(h, cash).opened_units == 2);
         CHECK(apply(h, sale).closed_units == 1);
-        CHECK(apply(h, buy).opened_units == 1);
+        // expectation corrected: 1 opened -> MaxOpenLots, because rule 17 turns money at the rate of the bar's open.
+        const auto result = h.execute_current(command(buy));
+        REQUIRE(std::holds_alternative<no::MatchRejectedEvent>(result));
+        lot_refusal(std::get<no::MatchRejectedEvent>(result), "open");
     }, 1, 0, NativeFxCurve{{T, T + 30000}, {1, 2}});
 }
 
@@ -1223,10 +1227,11 @@ void sizing_clock_with_and_without_limit() {
         host.run(bars, 2);
         completed(host);
         const auto fills = events<no::ExecutionAppliedEvent>(host);
-        // At acceptance 200 buys one unit at 100 and rate two.
-        // Marking it at 110 adds 20 to equity with either lot limit.
-        CHECK(fills.size() == 1 && fills.front().opened_units == 1
-              && host.native_marked_equity(110) == 10020);
+        // Freeze 200 / (100 * 1) = 2 at acceptance with either lot limit.
+        // The next bar adds (110 - 100) * 2 * 2 = 40.
+        // expectation corrected: 1 and 10020 -> 2 and 10040, because rule 17 turns money at the rate of the bar's open.
+        CHECK(fills.size() == 1 && fills.front().opened_units == 2
+              && host.native_marked_equity(110) == 10040);
     }
 }
 

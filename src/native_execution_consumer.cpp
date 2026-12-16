@@ -2804,14 +2804,14 @@ uint64_t NativeExecutionConsumer::continuation_hash() const noexcept {
         }
         f.u(margin_point_ordinal_);
         f.u(margin_point_calls_);
-        // v19-B: the last two walked driver points' instants, which the FX-roll
-        // check reads for its previous point now that no driver log is
-        // kept. Only a staged curve reads them, so only it folds them.
+        // The roll compares the opening quotes of the last two walked
+        // points. Only a curve needs those chart opens in the continuation.
         if (staged_fx_curve_) {
             f.u(driver_mark_count_);
-            for (std::size_t i = 0; i < driver_mark_count_; ++i) {
+            // The newest mark occupies the last slot even on the first print.
+            for (std::size_t i = driver_marks_.size() - driver_mark_count_; i < driver_marks_.size(); ++i) {
                 f.u(driver_marks_[i].ordinal);
-                f.i(driver_marks_[i].effective_time_ms);
+                f.i(driver_marks_[i].fx_time_ms);
             }
         }
     }
@@ -4000,7 +4000,7 @@ void NativeExecutionConsumer::record_driver(const NativeDriverPoint& point) {
     // this path point), so it cannot become the path's FX predecessor.
     if (point.coordinate.provenance != NativePriceProvenance::CurrentExecution) {
         driver_marks_[0] = driver_marks_[1];
-        driver_marks_[1] = DriverMark{point.coordinate.ordinal, point.coordinate.effective_time_ms};
+        driver_marks_[1] = DriverMark{point.coordinate.ordinal, fx_time(point.coordinate)};
         if (driver_mark_count_ < 2) ++driver_mark_count_;
     }
     last_driver_ordinal_ = point.coordinate.ordinal;
@@ -4395,7 +4395,7 @@ native_order::CommandContext NativeExecutionConsumer::make_command_context(
                 }
                 if (native_sized->time == native_order::SizeTime::AtAcceptance) {
                     const double fx = engine.account_currency_fx_at(
-                        point->decision.coordinate.effective_time_ms);
+                        fx_time(point->decision.coordinate));
                     const double equity = engine.marked_equity_at(point->price, fx);
                     const double cost = order_action::sizing_unit_value(price, spec->point_value, fx);
                     ctx.sizing_units = sized_basis_units(*native_sized, cost, equity, *spec);
@@ -4552,7 +4552,7 @@ std::optional<double> NativeExecutionConsumer::liquidation_level(
 double NativeExecutionConsumer::margin_check_fx(
         const BacktestEngine& engine,
         const native_order::MatchCursor& cursor) const noexcept {
-    return engine.account_currency_fx_at(cursor.point.effective_time_ms);
+    return engine.account_currency_fx_at(fx_time(cursor.point));
 }
 
 // A broker may exclude commission on the open lots from maintenance.
@@ -5193,8 +5193,8 @@ void NativeExecutionConsumer::calculation_margin_check_at(
     kernel_submit_liquidation(engine, 0.0, *units, calc.effective_time_ms, calc.interval_index);
 }
 
-// Measure a rate change at the point that first carries it. The margin
-// model takes the mark from this point and the path still ahead of it.
+// Only a new chart open can change the rate. BarOpen has already
+// checked the book; offer FxRoll before matching that same point.
 void NativeExecutionConsumer::fx_roll_margin_check_at(
         BacktestEngine& engine, const NativeDriverPoint& point) {
     if (!staged_fx_curve_ || margin_model() == nullptr || failed()) return;
@@ -5206,8 +5206,8 @@ void NativeExecutionConsumer::fx_roll_margin_check_at(
     if (walked == 0) return;
     const DriverMark& previous = walked == driver_mark_count_ ? driver_marks_[1]
                                                               : driver_marks_[0];
-    const double before = engine.account_currency_fx_at(previous.effective_time_ms);
-    const double after = engine.account_currency_fx_at(point.coordinate.effective_time_ms);
+    const double before = engine.account_currency_fx_at(previous.fx_time_ms);
+    const double after = engine.account_currency_fx_at(fx_time(point.coordinate));
     if (native_matching::double_bits(before) == native_matching::double_bits(after)) return;
     maintain_margin_liquidation(engine, make_cursor(point, 0.0), point.coordinate.path_phase,
                                 point.raw_price, NativeMarginCheckKind::FxRoll);
@@ -5365,7 +5365,7 @@ void NativeExecutionConsumer::risk_evaluate(BacktestEngine& engine,
     const auto* risk = risk_limits();
     if (!risk || failed() || consuming_request_) return;
     const auto& at = point.decision.coordinate;
-    const auto fx = engine.account_currency_fx_at(at.effective_time_ms);
+    const auto fx = engine.account_currency_fx_at(fx_time(at));
     const double equity = engine.marked_equity_at(point.price, fx);
     risk_mark(engine, at.open_ms, equity);
     // A run block is terminal: nothing further is measured or reported.
@@ -6332,7 +6332,7 @@ NativeExecutionTermsFacts NativeExecutionConsumer::build_terms_facts(
     out.quote_kind = evaluation.driver_class == native_order::DriverEligibilityClass::CurrentExecution
         && current_frame_ ? current_frame_->point.quote_kind
         : NativeCurrentQuoteKind::MarketDecision;
-    out.fx_effective_time_ms = evaluation.cursor.point.effective_time_ms;
+    out.fx_effective_time_ms = fx_time(evaluation.cursor.point);
     out.active_fx = engine.account_currency_fx_at(out.fx_effective_time_ms);
     if (const auto* pending = std::get_if<native_order::PendingDeferred>(&live.pending)) {
         out.pending_group_deduction = pending->total;
@@ -6844,7 +6844,6 @@ std::optional<NativeCurrentExecutionResult> NativeExecutionConsumer::consume_mat
         const native_order::LiveRequest* live = held.get();
         if (!live) return std::nullopt;
         // A current execution leaves the presented clock at the host frame.
-        const double execution_fx = margin_check_fx(engine, evaluation.cursor);
         if (!current) engine.current_bar_.timestamp = evaluation.cursor.point.effective_time_ms;
         auto terminal = [&](std::optional<native_order::MatchRejectReason> rejection,
                             std::optional<native_order::ExecutionTerms> attempted = std::nullopt)
@@ -6910,6 +6909,7 @@ std::optional<NativeCurrentExecutionResult> NativeExecutionConsumer::consume_mat
         auto terms_facts = build_terms_facts(engine, *live, evaluation, books, price_kind,
                                              price_rule, raw_price, default_resolved_price,
                                              shared_cursor_collision);
+        const double execution_fx = terms_facts.active_fx;
         // The kernel owns the L3 bases. It resolves them before the host hook
         // and publishes the result as the facts' remaining units, so a host
         // override of resolve_execution_terms still has the last word.
@@ -10541,7 +10541,7 @@ void NativeExecutionConsumer::record_script_report_point(
     // declared tick for this mark, independent of execution bands.
     if (spec->risk) {
         risk_.day_close_equity = engine.marked_equity_at(
-            engine.current_bar_.close, engine.account_currency_fx_at(script_open_ms));
+            engine.current_bar_.close, engine.active_account_currency_fx());
     }
     if (spec->report_policy != NativeReportPolicy::KernelRecordedAtHostMarks)
         engine.update_equity_extremes();
@@ -10648,7 +10648,7 @@ bool NativeExecutionConsumer::script_bucket_completions(
 // The mark is the raw close rounded to its price tick with no
 // slippage: slippage models a market order's fill uncertainty, and this row is
 // a mark, not an order. The last equity point dates the row. The mark
-// uses the account rate at the last presented price.
+// uses the opening rate of the chart bar that supplied the price.
 void NativeExecutionConsumer::record_open_position_report_rows(BacktestEngine& engine) const {
     const auto* spec = spec_ptr();
     if (!spec || spec->report_policy != NativeReportPolicy::KernelRecorded
@@ -11780,15 +11780,8 @@ bool NativeExecutionConsumer::refuse_subscription_tick_input(BacktestEngine& eng
     return true;
 }
 
-// FP6. The account converts at the rate of the engine's presented clock.
-// Confirmed input moves that clock point by point, exactly as a batch of the
-// same bars does, so a confirmed-bar stream under a declared curve IS that
-// batch. Tick-driven input does not: an observation hook runs before its
-// print has moved the clock, and a partially finalized slot calculates at its
-// own OPEN, behind prints it has already matched -- measured on this tree, a
-// step at T+30s still converted at the pre-step rate at the T+40s and T+50s
-// prints and at the slot's calculation. Rather than convert one run on two
-// clocks, a stream that declares a curve takes confirmed bars only.
+// FP6: a declared curve supports confirmed-bar streams. Each chart
+// bar uses its opening quote, just as it does in batch.
 bool NativeExecutionConsumer::refuse_fx_curve_tick_input(BacktestEngine& engine) {
     if (!staged_fx_curve_) return false;
     present_refusal(engine,
@@ -12586,9 +12579,8 @@ bool NativeExecutionConsumer::stream_begin(BacktestEngine& engine,
         // FP6: a curve the run itself declared (configure_fx_curve) is the
         // stream's FX epoch -- immutable from Ready to the end of the run and
         // named by the continuation identity, so every realtime conversion
-        // reads a rate that was fixed before the first warmup bar. The series
-        // of the mutable setter ingress stays refused: its owner revalues on a
-        // broker clock of its own, which has no realtime route.
+        // reads a rate fixed before the first warmup bar. Mutable setter
+        // ingress is not admitted for streaming.
         if (staged_fx_curve_ && staged_ingress_fx_) {
             present_refusal(engine,
                 "timestamped account-currency FX is not supported by streaming",
@@ -14352,7 +14344,7 @@ NativeRiskState NativeExecutionConsumer::risk_state() const {
 
 std::optional<double> NativeExecutionConsumer::host_liquidation_price(
         const BacktestEngine& engine) const {
-    // A host query uses the rate at the presented price.
+    // A host query uses the active chart bar's opening rate.
     return liquidation_level(engine, engine.active_account_currency_fx());
 }
 

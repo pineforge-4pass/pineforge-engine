@@ -381,8 +381,6 @@ void source::PineStrategyHost::prepare_native_begin(const NativeBeginArgs& args)
     validate_source_begin_bars(args);
     // Admission refuses reentry; preserve the outer call's source state.
     if (native_state().kind == NativeLifecycleKind::Running) return;
-    // The caller's own timestamped series, before anything below reads it.
-    restore_caller_fx_series();
     if (args.syminfo) {
         syminfo_ = *args.syminfo;
         // A missing declaration uses the handle's step for this call.
@@ -510,9 +508,6 @@ void source::PineStrategyHost::prepare_native_begin(const NativeBeginArgs& args)
             throw;
         }
     }();
-    // Whether the magnifier walks lower-timeframe bars at their own instants
-    // (a synthesized path walks its chart bar at the bar's own open).
-    const bool lower_intrabar_path = args.bar_magnifier && spec.intrabar.lower() != nullptr;
     const bool failed_before = native_state().kind == NativeLifecycleKind::Failed;
     NativeSetupResult setup;
     try {
@@ -551,67 +546,6 @@ void source::PineStrategyHost::prepare_native_begin(const NativeBeginArgs& args)
     }
     source_configuration_.configured = true;
     config_ = effective;
-    if (lower_intrabar_path && !account_fx_identity_)
-        stage_chart_bar_fx_series();
-}
-
-// Recorded on TradingView: the chart bar's open FX rate holds for the whole
-// bar; a change takes effect at the next chart open. Entry fees count once,
-// at the original entry rate.
-//
-// On a magnified chart the kernel looks up the rate at the time of each
-// fill or margin check. Stage a copy of the series that moves intrabar
-// changes to the next chart open. A change exactly at an open applies
-// immediately. If several changes land on the same open, the last wins.
-// restore_caller_fx_series puts the caller's series back at the next begin.
-void source::PineStrategyHost::stage_chart_bar_fx_series() {
-    const std::size_t count = account_currency_fx_timestamps_.size();
-    if (count == 0 || count != account_currency_fx_rates_.size()) return;
-    const auto& consumer = NativeExecutionConsumer::bound(*this);
-    std::vector<std::int64_t> stamps;
-    std::vector<double> rates;
-    stamps.reserve(count);
-    rates.reserve(count);
-    for (std::size_t i = 0; i < count;) {
-        std::int64_t at = account_currency_fx_timestamps_[i];
-        const auto interval = consumer.script_calendar_interval(at);
-        if (interval && interval->open_ms < at && interval->next_period_open_ms > at)
-            at = interval->next_period_open_ms;
-        // TradingView uses the last quote through this open for both
-        // proceeds and fees. Consume the ordered observations together.
-        do { ++i; } while (i < count && account_currency_fx_timestamps_[i] <= at);
-        stamps.push_back(at);
-        rates.push_back(account_currency_fx_rates_[i - 1]);
-    }
-    // Every step already at an open: the run converts with the caller's series.
-    if (stamps == account_currency_fx_timestamps_) return;
-    std::vector<std::int64_t> caller_stamps = account_currency_fx_timestamps_;
-    std::vector<double> caller_rates = account_currency_fx_rates_;
-    std::vector<std::int64_t> held_stamps = stamps;
-    std::vector<double> held_rates = rates;
-    account_currency_fx_timestamps_.swap(stamps);
-    account_currency_fx_rates_.swap(rates);
-    caller_fx_timestamps_.swap(caller_stamps);
-    caller_fx_rates_.swap(caller_rates);
-    chart_bar_fx_timestamps_.swap(held_stamps);
-    chart_bar_fx_rates_.swap(held_rates);
-    chart_bar_fx_staged_ = true;
-}
-
-// The caller's series back in place of the chart-bar copy the last magnified
-// run converted with, unless the caller has set another series since.
-void source::PineStrategyHost::restore_caller_fx_series() noexcept {
-    if (!chart_bar_fx_staged_) return;
-    if (account_currency_fx_timestamps_ == chart_bar_fx_timestamps_
-        && account_currency_fx_rates_ == chart_bar_fx_rates_) {
-        account_currency_fx_timestamps_.swap(caller_fx_timestamps_);
-        account_currency_fx_rates_.swap(caller_fx_rates_);
-    }
-    caller_fx_timestamps_.clear();
-    caller_fx_rates_.clear();
-    chart_bar_fx_timestamps_.clear();
-    chart_bar_fx_rates_.clear();
-    chart_bar_fx_staged_ = false;
 }
 
 namespace {
@@ -4056,10 +3990,11 @@ source::PineStrategyHost::CurrencyConversion source::PineStrategyHost::currency_
     }
     // A foreign symbol quoted in another currency has no supplied rate.
     if (symbol_currency != chart_currency) return no_answer(kCurrencyPairUnsupported);
-    // Host data only: an explicit scalar, or a curve point in effect at at_ms.
-    // The ledger's 1.0 fallback answers neither question.
-    if (!has_account_currency_fx_at(at_ms)) return no_answer(kCurrencyRateUnavailable);
-    conversion.account_per_symbol = supplied_account_currency_fx_at(at_ms);
+    // Check coverage and read the same opening quote, without substituting
+    // the ledger's fallback for a rate the host never supplied.
+    const auto open_ms = detail::run_consumer(*this).active_fx_time(at_ms);
+    if (!has_account_currency_fx_at(open_ms)) return no_answer(kCurrencyRateUnavailable);
+    conversion.account_per_symbol = supplied_account_currency_fx_at(open_ms);
     return conversion;
 }
 

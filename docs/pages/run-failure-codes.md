@@ -121,9 +121,10 @@ rate to read. `strategy.convert_to_account`, `strategy.convert_to_symbol` and
 `request.currency_rate` answer only from the rate the embedding host supplied
 (#strategy_set_account_currency_fx_scalar, the `account_currency_fx` metadata
 key or #strategy_set_account_currency_fx_series); the same currency on both
-sides needs none. Its `reason` is `rate_unavailable` when no supplied rate is
-in effect at the evaluated time, `unsupported_pair` for a pair other than the
-symbol's currency and the account's, and `invalid_currency` for a missing or
+sides needs none. For a chart calculation, the evaluation time for the
+rate is the chart bar's open. Its `reason` is `rate_unavailable` when no
+supplied rate is in effect then, `unsupported_pair` for a pair other than
+the symbol's currency and the account's, and `invalid_currency` for a missing or
 invalid currency code. Its `function` is the call without its namespace
 (`convert_to_account`, `convert_to_symbol`, `currency_rate`), `from` and `to`
 are the currencies the call converts between, `symbol_currency` and

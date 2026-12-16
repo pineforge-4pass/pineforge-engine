@@ -1248,13 +1248,11 @@ replace the single scalar for that run: an opening is refused with
 `MatchRejectReason::InitialMargin` when
 `resulting_abs_notional × initial_<side> > marked_equity − ticket`. A C++
 settlement validator can take that check over with `AdmitWithHostMargin`.
-The comparison's FX-bearing
-terms — the notional, the marked equity and a percent-fee ticket — convert at
-the rate of the gate's own point, as every check point below does: the
-candidate gate's matching cursor, and for the placement gate the acceptance
-point a `Sized` request froze its units at, never the later bar
-clock an applied callback drained at its bar's calculation is presented. The
-freeze takes its equity basis at that same point
+The notional, marked equity and percentage ticket use the opening rate of
+the gate's chart bar. The placement gate uses the bar where a `Sized`
+request freezes its units at acceptance. The candidate gate uses the
+matching cursor's bar. A callback presenting a later clock changes neither
+rate. The freeze prices equity and unit cost with the same quote
 (`tests/test_native_margin_fx_clock.cpp`, section 8).
 
 **Opening admission and liquidation are two separate broker functions, and a
@@ -1291,8 +1289,9 @@ print shares a timestamp with the next open. Every check (`BarOpen`,
 equity, the requirement and the level `L`.
 
 The same opening quote applies to sizing, execution terms, preview,
-settlement, risk and account queries. A callback may present a later
-timestamp without moving the quote. The terminal row uses the last equity
+settlement, risk and account queries. A commission keeps the rate of the
+bar where it was paid. A later callback timestamp does not move the quote.
+The terminal row uses the last equity
 point's time, or the current bar's timestamp if there is no point. Its
 rate is the opening quote of the bar that supplied the last close.
 
@@ -1388,8 +1387,8 @@ liquidated immediately as a current execution. Nothing fills mid-path.
 `BarOpen` comes first, then `FxRoll` if the opening rate changed. Both
 come before matching and use the same price for the same position: the
 worst positive price still ahead for the side held, or the point's own
-price without modeled waypoints. If a drawdown limit closes a short,
-the risk order covers it before the next open in place of a due margin call.
+price without modeled waypoints. If the opening price triggers a drawdown
+close, risk covers the short first and both checks see a flat book.
 
 For example, a long at an open of 100 with a low of 97 still ahead is
 checked at 97 at both offers. If the low is zero and the close is 97,
@@ -2026,7 +2025,7 @@ the order core's chain index, which is all a cohort command reads about a
 request that is no longer working; a trail's arm ordinal
 (`NativeTrailState::activation_ordinal`) is its tracking state's
 (`TrailTrack` `native_order.hpp:807`); the FX-roll margin check reads the
-last two driver points' instants; and a group-effect receipt whose outcome
+chart opens of the last two driver points; and a group-effect receipt whose outcome
 event was dropped stands on its own record. A host that wants the whole run
 after it has ended asks for `Full` (or `Commands`); the Pine host uses
 `Window` and acknowledges each applied event by its ordinal.
@@ -2296,7 +2295,7 @@ Both digests fold **state**, not history. The current domains are
   lane V19-B) folds where it exists: the order core's chain index — each
   replace successor's root, once, at the replace — a trail's arm ordinal in
   its tracking state, and, under a staged FX curve and a margin model, the
-  two driver-point instants the FX-roll check reads. The acknowledgement and
+  two chart opening times the FX-roll check reads. The acknowledgement and
   the event high waters are readback bookkeeping and fold nowhere. So equal state answers an equal value,
   two command histories that reach one state answer one value, and a read costs
   the live state whatever the run's length. A cohort roster is live state as
@@ -3153,8 +3152,7 @@ These are existing refusals, not implied future features:
   `stream_advance_time`) on a stream that declares a `NativeFxCurve`; confirmed
   bars run under one (see @ref native_engine_stream_fx)
 - A timestamped FX series staged through the mutable setter ingress
-  (`set_account_currency_fx_series`) on `stream_begin`; its owner revalues on a
-  broker clock of its own, which has no realtime route. A compiled Pine
+  (`set_account_currency_fx_series`) on `stream_begin`. A compiled Pine
   strategy with the same account and quote currency leaves the series unused.
 - Auxiliary/native security feeds, source magnifier/tail/probe/hash/trace
   setters, `set_input`, and Pine
@@ -3844,9 +3842,8 @@ Two limits are permanent parts of that contract, not pending work:
 
 The series of the mutable setter ingress (`set_account_currency_fx_series`,
 the source providers' route) keeps its `stream_begin` refusal
-(`"timestamped account-currency FX is not supported by streaming"`): that
-series belongs to an owner that revalues on a broker-open clock of its own,
-which has no realtime route. This refusal applies when the series is used for
+(`"timestamped account-currency FX is not supported by streaming"`).
+This refusal applies when the series is used for
 conversion. A compiled Pine strategy whose account uses the chart's quote
 currency starts with no broker curve even if the host has supplied one.
 

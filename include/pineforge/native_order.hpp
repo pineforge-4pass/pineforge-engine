@@ -136,10 +136,10 @@ enum class SizeTime : std::uint8_t { AtMatch = 0, AtAcceptance = 1 };
 /// slippage. A stop-limit reaches its stop first, then prices the limit.
 enum class SizePrice : std::uint8_t { Resolved = 0, Signal = 1, SignalOnTick = 2 };
 
-/// A kernel-sized opening. AtMatch converts cash or a fraction of equity
-/// using the match's FX rate and the current book marked at the sizing
-/// price. AtAcceptance uses the call's FX rate and marks equity at the
-/// decision price. Both apply grid_policy when converting to units.
+/// A kernel-sized opening. AtMatch uses the match bar's opening rate
+/// and marks the current book at the sizing price. AtAcceptance uses
+/// the call bar's opening rate and marks equity at the decision price.
+/// Both apply grid_policy when converting to units.
 ///
 /// At the candidate, resolve_execution_terms sees the units as
 /// RemainingUnits and may override them. Without a decision point at
