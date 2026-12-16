@@ -49,20 +49,28 @@ void Run::prices(double price, Machine::Visit visit, LegAt leg_at) {
     const double end = machine_.mark(price);
     const auto leg = leg_at(end);
     machine_.state_.here = leg.from;
+    double first = end;
     if (machine_.mark(leg.from) != end) {
         while (const auto level = machine_.next(machine_.state().here, price)) {
             if (*level == end) break;
             const auto crossing = leg_at(*level);
+            // Only complete legs trade here. Leave the first interior
+            // crossing to the round that owns the rest of its leg.
+            if (*level != crossing.to) {
+                first = *level;
+                break;
+            }
             deliver(machine_.between(*level, &crossing));
         }
         // A start at the destination gets its halt before the chart print.
-        if (visit != Machine::Visit::OnTheWay && machine_.start_at(end))
+        if (first == end && visit != Machine::Visit::OnTheWay && machine_.start_at(end))
             deliver(machine_.between(end, &leg));
     }
     if (visit == Machine::Visit::OnTheWay) {
         deliver(machine_.between(end, &leg));
         machine_.state_.here = price;
     } else {
+        machine_.state_.here = first;
         deliver(machine_.halt(price, visit, leg));
     }
 }

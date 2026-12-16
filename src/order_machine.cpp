@@ -416,6 +416,15 @@ struct Machine::Round {
     std::set<Ticket> made = {}; // remade in this pass of the trails
     std::set<std::pair<Ticket, Price::Kind>> reduced = {}; // by this fill
     const PriceLeg* leg = nullptr;
+    std::set<Ticket> met = {}; // working prices crossed before the round
+
+    bool inside() const { return leg && price != leg->to; }
+
+    void between(Machine& machine, std::vector<Fill>& fills) {
+        machine.begin_tick(price);
+        machine.drain(*this, fills);
+        machine.made_here(*this, fills);
+    }
 
     bool at_print() const {
         return visit == Visit::Opening || visit == Visit::CloseJump || visit == Visit::AfterClose;
@@ -425,12 +434,12 @@ struct Machine::Round {
     Passage passage() const { return leg && !at_print() ? Passage::Continuous : Passage::Jump; }
 
     double booking(const Order& order, Price due) const {
-        if (due.kind == Price::Stop && leg) return leg->to;
         if (due.kind != Price::Limit || at_print()) return price;
         if (leg && leg->passage == Passage::Jump && order.first_leg == Passage::Jump) return leg->to;
-        // The walk visits every trigger. A limit already beyond its
-        // depth when it starts takes the better price available here.
-        return price == due.level ? order.working_price().level : price;
+        // A limit pays its own level if the leg crossed it or the price
+        // stands exactly at its required depth, regardless of other orders.
+        const bool crossed = met.count(order.place) != 0 || price == due.level;
+        return crossed ? order.working_price().level : price;
     }
 
     bool eligible(const Instruction& terms) const {
@@ -971,6 +980,8 @@ bool Machine::act(const Group& group, const Turn* filled, Round* round, Withdraw
     });
     for (const auto& member : queue) {
         const auto old = std::exchange(*member.place, ++state_.tail);
+        // A reduction changes the turn, not where the price was met.
+        if (round->met.erase(old)) round->met.insert(*member.place);
         requeued(old, *member.place);
     }
     const bool removed = erase_if(state_.orders, [&](const Order& order) {
@@ -1642,13 +1653,24 @@ void Machine::made_here(Round& round, std::vector<Fill>& fills) {
 
 std::vector<Fill> Machine::halt(double price, Visit visit, const PriceLeg& leg) {
     check_finite("price", price);
-    Round round{mark(price), price, From::NextPoint, visit};
+    Round round{state_.here, state_.here, From::NextPoint, Visit::OnTheWay};
     round.leg = &leg;
+    std::vector<Fill> fills;
+    if (round.inside()) {
+        // Continue from the first crossing. A trail start still gets
+        // its look and reply. Keep any call it sends for the end.
+        do {
+            round.between(*this, fills);
+            round.price = round.chart = next(state_.here, price).value_or(leg.to);
+        } while (round.inside());
+        if (start_at(leg.to)) round.between(*this, fills);
+    }
+    round.chart = price;
+    round.visit = visit;
     begin_tick(price);
     // A carried call joins the opening round at its place in the queue.
     // A closing jump leaves it available to the calculation.
     if (visit == Visit::Opening) take_call(round);
-    std::vector<Fill> fills;
     while (steps(round, fills)) second(round, fills);
     return fills;
 }
@@ -1662,12 +1684,10 @@ std::vector<Fill> Machine::reply() {
 }
 
 std::vector<Fill> Machine::between(double price, const PriceLeg* leg) {
-    begin_tick(price);
     Round round{price, price, From::NextPoint, Visit::OnTheWay};
     round.leg = leg;
     std::vector<Fill> fills;
-    drain(round, fills);
-    made_here(round, fills);
+    round.between(*this, fills);
     return fills;
 }
 
@@ -1695,7 +1715,8 @@ void Machine::collect(const Lot& lot, const Exit& x, Round& round, bool limits) 
         if (!p.steps || !p.level || p.place <= round.after || (p.kind == Price::Limit) != limits)
             continue;
         const Price price{p.kind, *p.level};
-        if (!trigger(price, side).reached(side, round.price, market_.tick)) continue;
+        if (!round.met.count(p.place)
+            && !trigger(price, side).reached(side, round.price, market_.tick)) continue;
         // An exit of a waiting call trades at the call's turn.
         if (queued(x.cover)) return;
         Order order{x.terms, side, p.steps, price, x.scope, p.place, false};
@@ -1739,6 +1760,24 @@ std::vector<Fill> Machine::rounds(Round& round) {
             if (money_) money_->activated(o.terms, o.place, {o.price}, round.price, o.side, o.steps, 0);
         }
     };
+    // Remember the working places at this crossing and at the final
+    // tick, before arming or opening can put new prices on that tick.
+    if (round.inside()) {
+        const auto meet = [&](Ticket place, Price price, Side side) {
+            const double level = trigger(price, side).level;
+            if (level == round.price || level == round.leg->to) round.met.insert(place);
+        };
+        for (const auto& o : orders())
+            if (ready(o)) meet(o.place, o.working_price(), o.side);
+        for (const auto& lot : lots()) {
+            for (const auto& x : lot.exits) {
+                if (x.asleep) continue;
+                for (const auto& p : x.work)
+                    if (working(p)) meet(p.place, {p.kind, *p.level}, exit_side(lot));
+            }
+        }
+        return fills;
+    }
     arm();
     // No new plain order can be submitted during a point. Move the
     // reached markets and stops out of the working queue just once.

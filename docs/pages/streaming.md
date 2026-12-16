@@ -60,8 +60,10 @@ These look-ahead differences are deliberate, like TradingView history versus
 realtime. They are not emulated by supplying future data to live execution.
 Batch also tolerates gappy historical exports, but a stream refuses a missing
 confirmed bar: the feed adapter must recover it from REST or stop, never invent
-a candle. Pine streams refuse `calc_on_order_fills` because a fill cannot
-trigger a script calculation.
+a candle. `calc_on_order_fills` is refused in streams today because the
+native stream's close-only source callback contract does not support
+fill-triggered re-entry; this is future source-layer work, not an
+inherent look-ahead limit.
 
 A current source-layer limitation remains for requested periods whose last
 expected child is absent for calendar reasons: batch can seal that period when
@@ -239,7 +241,8 @@ never requests a script read.
 
 The first trade still opens the bar. At each state the book visits newly
 extended extremes, farther from the previous state's price first, then
-the current price. Fills along this path share the state's time. At the
+the current price. Orders met on each leg fill at its end in priority
+order, and all fills on the path share the state's time. At the
 close the book finishes the remaining path before either kind of script
 calculates. Ending without finalizing the bar finishes the remaining
 path without calling the script.

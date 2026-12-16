@@ -1151,6 +1151,19 @@ void resume(Side side, bool calculate) {
     require(!second.run.kept().traded && !second.run.kept().called, "state after close");
 }
 
+// derived from rule 13: the modeled move from 100 to 90 ends successive
+// legs at 99, 97 and 95, so offsets -1, -3 and -5 each get their own round.
+void modeled_limits() {
+    Bar b(Side::Buy, {});
+    b.machine.start();
+    b.machine.order(call("middle"), b.side, 1, {Price::Limit, 97});
+    b.machine.order(call("far"), b.side, 1, {Price::Limit, 95});
+    b.machine.order(call("near"), b.side, 1, {Price::Limit, 99});
+    b.open(0);
+    b.move(-10);
+    b.expect(__LINE__, {{"near", -1, 1}, {"middle", -3, 1}, {"far", -5, 1}});
+}
+
 // Derived, not measured. Touching a limit is not enough on a move.
 // There is no jump as the price leaves this quiet point.
 void only_touched(Side side) {
@@ -1592,6 +1605,7 @@ int main() {
         account_close_after_cancel(Side::Buy, 1);
         margin_sale_at_open_and_close();
         sell_stop_on_return();
+        modeled_limits();
         for (auto side : {Side::Buy, Side::Sell}) {
             closing_only(side);
             for (bool other : {false, true}) omit_exit_prices(side, other);

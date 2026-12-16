@@ -112,14 +112,14 @@ struct Strategy : source::PineStrategyHost {
     }
 
     void action(int offset, int index, std::int64_t time, bool entry, bool is_long,
-                const char* id, double price) {
+                const char* id, double price, double quantity = 1) {
         pf_stream_order_action_t fill{};
         check(strategy_stream_order_action_get(handle(), offset, &fill), "read fill");
         expect(fill.sequence == static_cast<std::uint64_t>(offset + 1), "wrong fill sequence");
         expect(fill.bar_index == index && fill.timestamp_ms == time, "wrong fill stamp");
         expect(fill.is_entry == entry && fill.is_long == is_long, "wrong fill side");
         expect(fill.order_id && std::string_view(fill.order_id) == id, "wrong order name");
-        expect(fill.quantity == 1 && fill.price == price, "wrong units or price");
+        expect(fill.quantity == quantity && fill.price == price, "wrong units or price");
     }
 };
 
@@ -277,7 +277,8 @@ void four_sells_with_reads() {
 }
 
 template<class Check>
-void same_states(Strategy::Orders orders, double close, const std::vector<double>& tape, Check check) {
+void same_states(Strategy::Orders orders, double close, const std::vector<double>& tape, Check check,
+                 void (*at_state)(Strategy&, double) = nullptr) {
     Strategy plain(orders);
     EveryTick running(orders);
     const pf_bar_t warm[] = {{51, 53, 50, 52, 4, minute(0)}, {52, 54, 51, 53, 4, minute(1)},
@@ -302,6 +303,7 @@ void same_states(Strategy::Orders orders, double close, const std::vector<double
         plain.trade(3, price);
         running.read(price, running.trade(3, price));
         compare();
+        if (at_state) at_state(plain, price);
     }
     expect(plain.calls.size() == 3 && running.calls.size() == 3 + tape.size(), "wrong read counts");
     check(plain);
@@ -321,12 +323,15 @@ void same_limit_states() {
 }
 
 void same_activation_state() {
-    // On 100 -> 105 the stop arms at 102, where a buy limit of 103 already trades.
+    // derived from rule 13: 100 -> 105 arms the 102 stop above the 103 bid.
+    // expectation corrected: 102 -> 103, because the return to 102 crosses the waiting bid.
     same_states([](Strategy& s, int i) {
         if (i == 2) s.strategy_order("arm", true, 1, 103, 102);
-    }, 100, {100, 105}, [](Strategy& s) {
-        expect(s.actions() == 1, "missing activation fill");
-        s.named("arm", true, 102, minute(3) + 2);
+    }, 100, {100, 105, 102}, [](Strategy& s) {
+        expect(s.actions() == 1, "missing return fill");
+        s.named("arm", true, 103, minute(3) + 3);
+    }, [](Strategy& s, double price) {
+        if (price == 105) expect(s.actions() == 0, "105 is above the 103 bid");
     });
 }
 
@@ -406,7 +411,7 @@ void mark_before_open() {
 }
 
 void waiting_at_seal() {
-    // At 90 the shortage is 900 - 815 = 85. Sell 4 * floor(85 / 45) once at the close.
+    // At 90 the shortage is 900 - 815 = 85. The call is for 4 * floor(85 / 45) = 4.
     Strategy s([](Strategy& host, int i) {
         if (i == 1) host.strategy_entry("held", true, none, none, 20);
     });
@@ -421,6 +426,7 @@ void waiting_at_seal() {
     expect(s.actions() == 1, "the state traded its own call");
     s.seal(2);
     const auto cut = s.fill_at(1);
+    // A call that waits when the bar closes trades at the closing price, at the close.
     expect(s.actions() == 2 && !cut.is_entry && cut.quantity == 4 && cut.price == 90
            && cut.timestamp_ms == minute(3) && s.physical_position().signed_units == 16,
            "the seal lost or repeated the waiting call");
@@ -1013,10 +1019,10 @@ void resting_and_fresh() {
     const auto stamp = s.trade(2, 97);
     s.read(97, stamp);
     expect(s.actions() == 2, "expected both limits on the same calculation");
-    // "A limit reached on the jump is booked at the jump's end; a limit that a continuous leg runs through is booked at its own level."
-    s.action(0, 2, stamp, true, true, "fresh", 97);
-    // "For a limit that has rested through an earlier calculation every leg is continuous: it is booked at its own level, on the first calculation whose path runs through it."
-    s.action(1, 2, stamp, true, true, "rest", 100);
+    // derived from rule 13: the harder bid rested at 100; fresh 101 takes the jump to 97.
+    // expectation corrected: fresh, rest -> rest, fresh, because 100 is below 101.
+    s.action(0, 2, stamp, true, true, "rest", 100);
+    s.action(1, 2, stamp, true, true, "fresh", 97);
     s.seal(2);
     s.finish();
 }
@@ -1034,7 +1040,9 @@ void competing_stops() {
     s.trade(2, 105);
     s.seal(2);
     expect(s.actions() == 1, "expected a single winner");
-    s.action(0, 2, minute(3), true, true, "near", 105);
+    // derived from rule 13: 103 is harder than 101; both stops reach the round at 105.
+    // expectation corrected: near -> far, because the first fill cancels the other stop.
+    s.action(0, 2, minute(3), true, true, "far", 105);
     s.finish();
 }
 
@@ -1057,8 +1065,8 @@ void farther_stop_first() {
     s.finish();
 }
 
-// "A stop-limit whose stop is reached becomes a limit at the back of the queue, each time the round collects."
-// "It can fill at this same point."
+// derived from rule 13: 100 -> 105 arms the 102 stop at 105, too high for 103.
+// expectation corrected: 102 -> 103, because the bid first trades on the return to 102.
 void activation_on_a_move() {
     EveryTick s([](Strategy& host, int i) {
         if (i == 2) host.strategy_order("arm", true, 1, 103, 102);
@@ -1068,7 +1076,111 @@ void activation_on_a_move() {
     const auto stamp = s.trade(2, 105);
     expect(s.actions() == 0, "the move was published before the calculation");
     s.read(105, stamp);
-    s.action(0, 2, stamp, true, true, "arm", 102);
+    expect(s.actions() == 0, "105 is above the 103 bid");
+    const auto back = s.trade(2, 102) + 1;
+    s.read(102, back);
+    expect(s.actions() == 1, "expected one fill on the return");
+    s.action(0, 2, back, true, true, "arm", 103);
+    s.finish();
+}
+
+// derived from rule 13: 105 reaches 102 and is below 110; 95 reaches
+// 98 and is above 90. Both new limits pay the price where they start.
+template<bool Buy>
+void marketable_at_activation() {
+    EveryTick s([](Strategy& host, int i) {
+        if (i == 2) host.strategy_order("arm", Buy, 1, Buy ? 110 : 90, Buy ? 102 : 98);
+    });
+    s.begin();
+    s.read(100, s.trade(2, 100));
+    const double end = Buy ? 105 : 95;
+    const auto stamp = s.trade(2, end);
+    s.read(end, stamp);
+    expect(s.actions() == 1, "expected one fill at activation");
+    s.action(0, 2, stamp, true, Buy, "arm", end);
+    s.finish();
+}
+
+// derived from rule 13: 95 arms the 98 stop below the 97 offer.
+// The move back to 98 crosses that offer at 97.
+void sell_after_activation() {
+    EveryTick s([](Strategy& host, int i) {
+        if (i == 2) host.strategy_order("offer", false, 1, 97, 98);
+    });
+    s.begin();
+    s.read(100, s.trade(2, 100));
+    s.read(95, s.trade(2, 95));
+    expect(s.actions() == 0, "95 is below the 97 offer");
+    const auto back = s.trade(2, 98);
+    s.read(98, back);
+    expect(s.actions() == 1, "expected one sale on the return");
+    s.action(0, 2, back, true, false, "offer", 97);
+    s.finish();
+}
+
+// derived from rule 13: 94 sells at 90. Rested bids 95 then 97 go
+// before the offer that arms at 90, where 90 exceeds its limit of 80.
+void activation_beside_bids() {
+    EveryTick s([](Strategy& host, int i) {
+        if (i != 2) return;
+        host.strategy_order("stop", false, 1, none, 94);
+        host.strategy_order("bid95", true, 1, 95);
+        host.strategy_order("bid97", true, 1, 97);
+        host.strategy_order("offer", false, 1, 80, 96);
+    });
+    s.begin();
+    s.read(100, s.trade(2, 100));
+    s.read(100, s.trade(2, 100));
+    const auto stamp = s.trade(2, 90);
+    s.read(90, stamp);
+    expect(s.actions() == 4 && s.calls.back().position == 0, "expected two round trips");
+    s.action(0, 2, stamp, true, false, "stop", 90);
+    s.action(1, 2, stamp, false, false, "bid95", 95);
+    s.action(2, 2, stamp, true, true, "bid97", 97);
+    s.action(3, 2, stamp, false, true, "offer", 90);
+    s.finish();
+}
+
+// derived from rule 13: both 102 stops arm at 105. The harder bid
+// of 108 goes before 110 and both pay 105.
+void two_activations() {
+    EveryTick s([](Strategy& host, int i) {
+        if (i != 2) return;
+        host.strategy_order("higher", true, 1, 110, 102);
+        host.strategy_order("lower", true, 1, 108, 102);
+    });
+    s.begin();
+    s.read(100, s.trade(2, 100));
+    const auto stamp = s.trade(2, 105);
+    s.read(105, stamp);
+    expect(s.actions() == 2, "expected two bids at activation");
+    s.action(0, 2, stamp, true, true, "lower", 105);
+    s.action(1, 2, stamp, true, true, "higher", 105);
+    s.finish();
+}
+
+// derived from rule 13: the rested bid pays 98, but its exit starts at 95.
+// The 94 offer and stops at 99 and 96 sell at 95. Only the 97 offer waits.
+template<int Level, bool Stop>
+void exit_after_rested_bid() {
+    EveryTick s([](Strategy& host, int i) {
+        if (i != 2) return;
+        host.strategy_entry("bid", true, 98, none, 1);
+        host.strategy_exit("exit", "bid", Stop ? none : Level, Stop ? Level : none);
+    });
+    s.begin();
+    s.read(100, s.trade(2, 100));
+    s.read(100, s.trade(2, 100));
+    auto stamp = s.trade(2, 95);
+    s.read(95, stamp);
+    s.action(0, 2, stamp, true, true, "bid", 98);
+    if (Level == 97) {
+        expect(s.actions() == 1 && s.calls.back().position == 1, "97 offer must wait at 95");
+        stamp = s.trade(2, 97);
+        s.read(97, stamp);
+    }
+    expect(s.actions() == 2 && s.calls.back().position == 0, "expected one exit");
+    s.action(1, 2, stamp, false, true, "exit", Level == 97 ? 97 : 95);
     s.finish();
 }
 
@@ -1083,9 +1195,10 @@ void offer_at_birth() {
     s.read(100, s.trade(2, 100));
     const auto stamp = s.trade(2, 95);
     s.read(95, stamp);
-    expect(s.actions() == 2 && s.calls.back().position == 0, "offer missed its birth");
+    // derived from rule 13: the fresh 98 bid pays 95. Its offer needs 97 after birth.
+    // expectation corrected: 2 fills, flat -> 1 fill, long 1, because 95 is below 97.
+    expect(s.actions() == 1 && s.calls.back().position == 1, "offer traded before birth");
     s.action(0, 2, stamp, true, true, "bid", 95);
-    s.action(1, 2, stamp, false, true, "offer", 98);
     s.finish();
 }
 
@@ -1101,6 +1214,62 @@ void jump_to_depth() {
     s.read(100, s.trade(2, 100));
     const auto stamp = s.trade(2, 98);
     s.read(98, stamp);
+    s.action(0, 2, stamp, true, true, "bid", 98);
+    s.finish();
+}
+
+// derived from rule 13: 100 -> 105 arms the bid exactly at 107 - 2 = 105.
+// It pays 107 even when a plain stop at 103 trades first at 105.
+template<bool WithStop>
+void activation_at_depth() {
+    EveryTick s([](Strategy& host, int i) {
+        if (i != 2) return;
+        host.strategy_order("bid", true, 1, 107, 105);
+        if (WithStop) host.strategy_order("stop", true, 1, none, 103);
+    });
+    source::PineStrategyConfig config;
+    config.backtest_fill_limits_assumption = 2;
+    s.configure_pine_strategy(config);
+    s.begin();
+    s.read(100, s.trade(2, 100));
+    const auto stamp = s.trade(2, 105);
+    s.read(105, stamp);
+    expect(s.actions() == (WithStop ? 2 : 1), "expected one fill per order at 105");
+    if (WithStop) s.action(0, 2, stamp, true, true, "stop", 105);
+    s.action(WithStop ? 1 : 0, 2, stamp, true, true, "bid", 107);
+    s.finish();
+}
+
+// derived from rule 13: after a second read at 100 the bid rests.
+// The leg to 95 crosses 98, so the bid pays 98 before the return to 97.
+void rested_bid_at_new_low() {
+    EveryTick s([](Strategy& host, int i) {
+        if (i == 2) host.strategy_order("bid", true, 1, 98);
+    });
+    s.begin();
+    s.read(100, s.trade(2, 100));
+    s.read(100, s.trade(2, 100));
+    s.trade(2, 95);
+    const auto stamp = s.trade(2, 97);
+    s.read(97, stamp);
+    expect(s.actions() == 1, "expected one bid on the leg to 95");
+    s.action(0, 2, stamp, true, true, "bid", 98);
+    s.finish();
+}
+
+// derived from rule 13: 106 - 100 > 100 - 96, so the jump ends at 106.
+// The continuous leg to 96 crosses the fresh bid at 98 before the return to 99.
+void fresh_bid_at_second_extreme() {
+    EveryTick s([](Strategy& host, int i) {
+        if (i == 2) host.strategy_order("bid", true, 1, 98);
+    });
+    s.begin();
+    s.read(100, s.trade(2, 100));
+    s.trade(2, 106);
+    s.trade(2, 96);
+    const auto stamp = s.trade(2, 99);
+    s.read(99, stamp);
+    expect(s.actions() == 1, "expected one bid on the leg to 96");
     s.action(0, 2, stamp, true, true, "bid", 98);
     s.finish();
 }
@@ -1194,6 +1363,166 @@ void equal_tick_distances() {
     s.seal(2);
     expect(s.actions() == 1, "expected the first crossing alone");
     s.action(0, 2, minute(3), true, false, "offer", .50);
+    s.finish();
+}
+
+// derived from rule 13: sell 125, 111, 105, 101; reflect about 100 to buy
+// 75, 89, 95, 99. Without the second read all four pay 130 or 70.
+template<bool Buy, bool Rest>
+void four_limits() {
+    EveryTick s([](Strategy& host, int i) {
+        if (i != 2) return;
+        host.strategy_order("A", Buy, 1, Buy ? 89 : 111);
+        host.strategy_order("B", Buy, 1, Buy ? 75 : 125);
+        host.strategy_order("C", Buy, 1, Buy ? 99 : 101);
+        host.strategy_order("D", Buy, 1, Buy ? 95 : 105);
+    });
+    s.begin();
+    s.read(100, s.trade(2, 100));
+    if (Rest) s.read(100, s.trade(2, 100));
+    const double end = Buy ? 70 : 130;
+    const auto stamp = s.trade(2, end) + 1;
+    s.read(end, stamp);
+    expect(s.actions() == 4, "expected all four limits");
+    s.action(0, 2, stamp, true, Buy, "B", Rest ? (Buy ? 75 : 125) : end);
+    s.action(1, 2, stamp, true, Buy, "A", Rest ? (Buy ? 89 : 111) : end);
+    s.action(2, 2, stamp, true, Buy, "D", Rest ? (Buy ? 95 : 105) : end);
+    s.action(3, 2, stamp, true, Buy, "C", Rest ? (Buy ? 99 : 101) : end);
+    s.finish();
+}
+
+// derived from rule 13: 109 > 103 > 101, all three stops pay 110.
+void three_stops() {
+    EveryTick s([](Strategy& host, int i) {
+        if (i != 2) return;
+        host.strategy_order("A", true, 1, none, 103);
+        host.strategy_order("B", true, 1, none, 109);
+        host.strategy_order("C", true, 1, none, 101);
+    });
+    s.begin();
+    s.read(100, s.trade(2, 100));
+    const auto stamp = s.trade(2, 110);
+    s.read(110, stamp);
+    expect(s.actions() == 3, "expected all three stops");
+    s.action(0, 2, stamp, true, true, "B", 110);
+    s.action(1, 2, stamp, true, true, "A", 110);
+    s.action(2, 2, stamp, true, true, "C", 110);
+    s.finish();
+}
+
+// derived from rule 13: 101 is passed first, but the 103 stop cancels it at 105.
+void stop_cancels_offer() {
+    EveryTick s([](Strategy& host, int i) {
+        if (i != 2) return;
+        host.strategy_order("offer", false, 1, 101, none, "pair", 1);
+        host.strategy_order("stop", true, 1, none, 103, "pair", 1);
+    });
+    s.begin();
+    s.read(100, s.trade(2, 100));
+    const auto stamp = s.trade(2, 105);
+    s.read(105, stamp);
+    expect(s.actions() == 1, "expected only the stop");
+    s.action(0, 2, stamp, true, true, "stop", 105);
+    s.finish();
+}
+
+// derived from rule 13: +6 precedes -5. The 102 offer jumps to 106;
+// only the next leg crosses the 98 bid, which covers at its own level.
+void separate_legs() {
+    EveryTick s([](Strategy& host, int i) {
+        if (i != 2) return;
+        host.strategy_order("bid", true, 1, 98);
+        host.strategy_order("offer", false, 1, 102);
+    });
+    s.begin();
+    s.read(100, s.trade(2, 100));
+    s.trade(2, 106);
+    const auto stamp = s.trade(2, 95);
+    s.read(95, stamp);
+    expect(s.actions() == 2, "expected two legs");
+    s.action(0, 2, stamp, true, false, "offer", 106);
+    s.action(1, 2, stamp, false, false, "bid", 98);
+    s.finish();
+}
+
+// derived from rule 13: 106 is farther than 95. The return through 100
+// to 95 is continuous and meets the waiting bid at 99.
+void waiting_bid() {
+    EveryTick s([](Strategy& host, int i) {
+        if (i == 2) host.strategy_order("bid", true, 1, 99);
+    });
+    s.begin();
+    s.read(100, s.trade(2, 100));
+    s.trade(2, 106);
+    const auto stamp = s.trade(2, 95);
+    s.read(95, stamp);
+    expect(s.actions() == 1, "missing waiting bid");
+    s.action(0, 2, stamp, true, true, "bid", 99);
+    s.finish();
+}
+
+// derived from rule 13: the 97 stop opens at 95. Its new 99 bid
+// cannot claim the earlier crossing, so it pays the available 95.
+void bid_at_birth() {
+    EveryTick s([](Strategy& host, int i) {
+        if (i != 2) return;
+        host.strategy_entry("short", false, none, 97, 1);
+        host.strategy_exit("cover", "short", 99, none);
+    });
+    s.begin();
+    s.read(100, s.trade(2, 100));
+    s.trade(2, 106);
+    const auto stamp = s.trade(2, 95);
+    s.read(95, stamp);
+    expect(s.actions() == 2 && s.calls.back().position == 0, "missing cover at birth");
+    s.action(0, 2, stamp, true, false, "short", 95);
+    s.action(1, 2, stamp, false, false, "cover", 95);
+    s.finish();
+}
+
+// derived from rule 13: 97 goes before 99. Rule 14 requeues 3 - 1 = 2
+// units at 99; the reduction does not move their crossing to 95.
+void reduced_bid() {
+    EveryTick s([](Strategy& host, int i) {
+        if (i != 2) return;
+        host.strategy_order("near", true, 3, 99, none, "pair", 2);
+        host.strategy_order("far", true, 1, 97, none, "pair", 2);
+    });
+    s.begin();
+    s.read(100, s.trade(2, 100));
+    s.read(100, s.trade(2, 100));
+    const auto stamp = s.trade(2, 95);
+    s.read(95, stamp);
+    expect(s.actions() == 2, "missing reduced bid");
+    s.action(0, 2, stamp, true, true, "far", 97);
+    s.action(1, 2, stamp, true, true, "near", 99, 2);
+    s.finish();
+}
+
+// derived from rule 13: sell stops 92, 94, 96 all pay 90. Then the
+// rested bids close the three shorts at 97, 98, 99 in that order.
+void stops_before_bids() {
+    EveryTick s([](Strategy& host, int i) {
+        if (i != 2) return;
+        host.strategy_order("s96", false, 1, none, 96);
+        host.strategy_order("s92", false, 1, none, 92);
+        host.strategy_order("s94", false, 1, none, 94);
+        host.strategy_order("b99", true, 1, 99);
+        host.strategy_order("b97", true, 1, 97);
+        host.strategy_order("b98", true, 1, 98);
+    });
+    s.begin();
+    s.read(100, s.trade(2, 100));
+    s.read(100, s.trade(2, 100));
+    const auto stamp = s.trade(2, 90);
+    s.read(90, stamp);
+    expect(s.actions() == 6 && s.calls.back().position == 0, "expected three round trips");
+    s.action(0, 2, stamp, true, false, "s92", 90);
+    s.action(1, 2, stamp, true, false, "s94", 90);
+    s.action(2, 2, stamp, true, false, "s96", 90);
+    s.action(3, 2, stamp, false, false, "b97", 97);
+    s.action(4, 2, stamp, false, false, "b98", 98);
+    s.action(5, 2, stamp, false, false, "b99", 99);
     s.finish();
 }
 
@@ -1344,9 +1673,8 @@ void moved_price_on_return() {
     s.finish();
 }
 
-// "What of them is due at this price joins the round at once."
-// "a member on the same side loses n units on each of its prices, down to zero;"
-// "A stop is booked at the end of the leg that first reaches it:"
+// derived from rule 13: 103 then 101, both at 105 with their collected 2 + 1 units.
+// The loss stop starts at 105 - 1 = 104, reached on the return.
 void observed_crossings() {
     EveryTick s([](Strategy& host, int i) {
         if (i != 1) return;
@@ -1358,13 +1686,14 @@ void observed_crossings() {
     s.trade(2, 100);
     const auto up = s.trade(2, 105);
     s.read(105, up);
-    expect(s.actions() == 3 && s.calls.back().position == 1, "a due child missed the round");
-    s.action(0, 2, up, true, true, "near", 105);
-    s.action(1, 2, up, false, true, "loss", 105);
-    s.action(2, 2, up, true, true, "far", 105);
+    // expectation corrected: near, loss, far -> far, near, loss, because near opens at the end.
+    expect(s.actions() == 2 && s.calls.back().position == 3, "wrong collected stops at 105");
+    s.action(0, 2, up, true, true, "far", 105, 2);
+    s.action(1, 2, up, true, true, "near", 105);
     const auto down = s.trade(2, 104);
     s.read(104, down);
-    expect(s.actions() == 3, "a child traded twice");
+    expect(s.actions() == 3 && s.calls.back().position == 2, "expected one unit off at 104");
+    s.action(2, 2, down, false, true, "loss", 104);
     s.finish();
 }
 
@@ -1416,9 +1745,11 @@ void intervening_turns() {
     expect(start.actions() == 1, "missing entry at 105");
     start.action(0, 2, up, true, true, "B", 105);
     start.seal(2);
-    // expectation corrected: 5 -> 2, because a resting order trades at the state of the chart that reaches it
-    expect(start.calls.back().position == 2 && start.open_trade_max_drawdown(1) == 2,
-           "after the entry booked at 105, the trail start marks 103, not the earlier low of 100");
+    // derived from rule 13: B opens at 105, after the trail starts at 103.
+    // expectation corrected: 2 -> 0, because 105 - 105 = 0 at the end of the leg.
+    // What a lot's drawdown counts on the leg that opens it is not settled yet; this value may move.
+    expect(start.calls.back().position == 2 && start.open_trade_max_drawdown(1) == 0,
+           "B inherited a mark before its entry");
     start.finish();
 
     Strategy sale([](Strategy& host, int i) {
@@ -1448,7 +1779,11 @@ void intervening_turns() {
     bid.read(103, bid.trade(2, 103));
     const auto stamp = bid.trade(2, 97);
     bid.read(97, stamp);
-    bid.action(0, 2, stamp, true, true, "bid", 97);
+    // derived from rule 13: the 100 stop and fresh 101 bid both pay the jump end, 97.
+    // expectation corrected: bid, stop -> stop, bid, because the stop precedes the limit.
+    expect(bid.actions() == 2 && bid.calls.back().position == 0, "expected a short round trip");
+    bid.action(0, 2, stamp, true, false, "stop", 97);
+    bid.action(1, 2, stamp, false, false, "bid", 97);
     bid.seal(2);
     bid.finish();
 }
@@ -1493,9 +1828,8 @@ void birth_membership() {
     named.finish();
 }
 
-// "Members that keep units go to the back, in the order in which they were lowered."
-// "A stop is booked at the end of the leg that first reaches it:"
-// "A limit reached on the jump is booked at the jump's end; a limit that a continuous leg runs through is booked at its own level."
+// derived from rule 13: 100 +/- 3 beats 100 +/- 1 at the jump end 105 or 95.
+// Rule 14 leaves the collected stop its 1; a waiting limit has max(1 - 2, 0) = 0.
 void reduced_crossing() {
     struct Pair final : EveryTick {
         bool buy, stop;
@@ -1518,9 +1852,11 @@ void reduced_crossing() {
             const double end = 100 + 5 * s.direction;
             const auto stamp = s.trade(2, end);
             s.read(end, stamp);
-            expect(s.actions() == 2, "a reduction lost the second crossing");
-            s.action(0, 2, stamp, true, buy, "near", end);
-            s.action(1, 2, stamp, true, buy, "far", end);
+            // expectation corrected: near 1, far 1 -> far 2, then near 1 only for stops,
+            // because limits are collected one at a time.
+            expect(s.actions() == (stop ? 2 : 1), "wrong number of reduced fills");
+            s.action(0, 2, stamp, true, buy, "far", end, 2);
+            if (stop) s.action(1, 2, stamp, true, buy, "near", end);
             s.finish();
         }
     }
@@ -1606,13 +1942,37 @@ int main() {
     run("competing stops", competing_stops);
     run("farther stop first", farther_stop_first);
     run("activation on a move", activation_on_a_move);
+    run("bid good at activation", marketable_at_activation<true>);
+    run("offer good at activation", marketable_at_activation<false>);
+    run("sell after activation", sell_after_activation);
+    run("activation beside bids", activation_beside_bids);
+    run("two activations", two_activations);
+    run("rested bid with 97 offer", exit_after_rested_bid<97, false>);
+    run("rested bid with 94 offer", exit_after_rested_bid<94, false>);
+    run("rested bid with 99 stop", exit_after_rested_bid<99, true>);
+    run("rested bid with 96 stop", exit_after_rested_bid<96, true>);
     run("offer at birth", offer_at_birth);
     run("jump to depth", jump_to_depth);
+    run("activation at depth alone", activation_at_depth<false>);
+    run("activation at depth after a stop", activation_at_depth<true>);
+    run("rested bid at new low", rested_bid_at_new_low);
+    run("fresh bid at second extreme", fresh_bid_at_second_extreme);
     run("trail on last leg", trail_on_last_leg);
     run("limit after arm", limit_after_arm);
     run("start before target", start_before_target);
     run("crossing order", crossing_order);
     run("equal tick distances", equal_tick_distances);
+    run("rested offers", four_limits<false, true>);
+    run("fresh offers", four_limits<false, false>);
+    run("rested bids", four_limits<true, true>);
+    run("fresh bids", four_limits<true, false>);
+    run("three stops", three_stops);
+    run("stop cancels offer", stop_cancels_offer);
+    run("separate legs", separate_legs);
+    run("waiting bid", waiting_bid);
+    run("bid at birth", bid_at_birth);
+    run("reduced bid", reduced_bid);
+    run("stops before bids", stops_before_bids);
     run("opposite rankings", opposite_rankings);
     run("first shortage", first_shortage);
     run("farthest opening leg", farthest_opening_leg);
