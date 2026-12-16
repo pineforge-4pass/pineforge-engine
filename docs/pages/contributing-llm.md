@@ -83,7 +83,7 @@ finding to report, not a step to take.
    site — and holds it against the ruling table.
 
 5. **Every public host member has a C spelling or a recorded reason.** The
-   COVERAGE comment block (`COVERAGE` `sha256:71e3e35c1a2409524f511b5ee0e02df496852dc5ff629728a78c5c0401cb8ad0` native_c_api.h:51-54) lists them; a member added without a
+   COVERAGE comment block (`COVERAGE` `sha256:71e3e35c1a2409524f511b5ee0e02df496852dc5ff629728a78c5c0401cb8ad0` native_c_api.h:52-55) lists them; a member added without a
    row, or a row naming a member that no longer exists, fails. Every other C++
    capability the 1.0 C surface lacks is a row of the 1.0 C boundary table
    (@ref native_engine), and the checker's `C_V1_EXCLUSIONS` row for it fails
@@ -257,7 +257,7 @@ decision, and removing one is a regression:
 | `NativeRunSpec::report_open_position_at_end` and the adapter's range-end rows | TradingView's range-end report re-marks the curve's last point and re-folds every extreme from it: report *shape*, not a mark-to-market row. | ADR 0001 ruling table, row `report_open_position_at_end`; design `native-feature-parity.md` §3.7 |
 | `subscriptions` in the spec and the adapter's begin-time declaration | the adapter declares the same kernel subscriptions through a hook instead of the field, so a plain `request.security` site really is a kernel subscription. | ADR 0001 ruling table, row `subscriptions` |
 | the kernel's auxiliary feed and the adapter's auxiliary drive | the adapter's chart slice leaves pre-range coverage inert where the kernel folds by time, and evaluates after the bar's matching pass where the kernel delivers before it. | ADR 0001 ruling table, row `auxiliary_feed` |
-| `FeedTolerant` / `LegacyTolerant`, `NativeFeedTolerance` / `NativeLegacyTolerance` | deprecated spellings kept as exact aliases so existing hosts and the adapter compile unchanged; same value, same hash. | `LegacyTolerant` native_run_spec.hpp:331 and `NativeLegacyTolerance` native_run_spec.hpp:359 |
+| `FeedTolerant` / `LegacyTolerant`, `NativeFeedTolerance` / `NativeLegacyTolerance` | deprecated spellings kept as exact aliases so existing hosts and the adapter compile unchanged; same value, same hash. | `LegacyTolerant` native_run_spec.hpp:329 and `NativeLegacyTolerance` native_run_spec.hpp:357 |
 
 ## Glossary
 
@@ -270,8 +270,8 @@ CMakeLists.txt:43 off.
 policy layer that *uses* kernel features. Where every TradingView rule lives.
 
 **front door** — one of the three ways in: PineScript through codegen, C++
-through `NativeStrategyHost` native_host.hpp:865, or C through the
-`strategy_native_*` surface (`strategy_native_host_create_v1` native_c_api.h:2636).
+through `NativeStrategyHost` native_host.hpp:864, or C through the
+`strategy_native_*` surface (`strategy_native_host_create_v1` native_c_api.h:2715).
 
 **twin** — a test unit compiled twice, once against a frozen historical header
 closure and once against the current one, so a behaviour change has to be
