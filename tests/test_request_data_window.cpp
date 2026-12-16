@@ -448,6 +448,60 @@ void installed_week(bool include_monday) {
     expect(row, "next week close[1]", h.points[10][0].close[1], include_monday ? 71 : missing);
 }
 
+// A feed can start after the chart bar opens. Its last close still
+// belongs to that bar. Lookahead on reads at the open, before any
+// later arrivals, and the array starts with the first supplied bar.
+void lower_feed_start(const char* tf, Time step, Time start) {
+    struct Lower final : Reader {
+        explicit Lower(const char* tf) : requested(tf) {}
+        const char* requested;
+        struct Read {
+            double off = missing, on = missing;
+            std::vector<double> closes;
+        } current;
+        std::vector<Read> reads;
+        void configure_security_evaluators() override {
+            register_security_eval(0, requested, input_tf_, false, false);
+            register_security_eval(1, requested, input_tf_, true, false);
+            register_security_lower_tf_eval(2, requested, input_tf_);
+        }
+        void evaluate_security(int id, const Bar& b, bool publish) override {
+            if (!publish) return;
+            if (id == 0) current.off = b.close;
+            if (id == 1) current.on = b.close;
+            if (id == 2) {
+                if (security_lower_tf_sub_bar_index(id) == 0) current.closes.clear();
+                current.closes.push_back(b.close);
+            }
+        }
+        void on_source_bar(const Bar& b) override {
+            stamps.push_back(b.timestamp);
+            reads.push_back(current);
+        }
+    } h(tf);
+    const auto row = std::string(tf) + " feed starting at " + std::to_string(start);
+    constexpr Time width = 15 * minute;
+    Bars chart, feed;
+    for (Time t = 0; t < 4 * width; t += width) chart.push_back(candle(april + t, 50));
+    for (Time t = start; t < 4 * width; t += step)
+        feed.push_back(candle(april + t, 100 + t / step));
+    if (!h.installed(row, h.set_aux_security_feed(feed.data(), static_cast<int>(feed.size()), tf))
+        || !h.read(row, chart, "15")) return;
+    for (std::size_t i = 0; i < chart.size(); ++i) {
+        const auto at = row + ", chart bar " + std::to_string(i);
+        const auto& got = h.reads[i];
+        const Time open = chart[i].timestamp;
+        std::vector<double> expected;
+        for (const auto& b : feed)
+            if (open <= b.timestamp && b.timestamp < open + width) expected.push_back(b.close);
+        expect(at, "lookahead off", got.off, expected.empty() ? missing : expected.back());
+        expect(at, "lookahead on", got.on, open < feed.front().timestamp ? missing : expected.front());
+        expect(at, "array size", got.closes.size(), expected.size());
+        for (std::size_t j = 0; j < expected.size() && j < got.closes.size(); ++j)
+            expect(at, "array close", got.closes[j], expected[j]);
+    }
+}
+
 // A short input group before the chart must not consume the first
 // children of the next full group. Only the chart's three bars publish.
 void grouped_intrabar_history() {
@@ -553,6 +607,10 @@ int main() {
     other_symbol(april + 18 * hour);
     other_symbol(april + day);
     native_hours();
+    for (Time start : {35 * minute, 30 * minute, 5 * minute}) {
+        lower_feed_start("5S", 5'000, start);
+        lower_feed_start("5", 5 * minute, start);
+    }
     grouped_intrabar_history();
     prior_official_hours();
     legacy_start_order(false);
