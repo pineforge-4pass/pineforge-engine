@@ -705,6 +705,8 @@ public:
     // bar so far at the current cursor; the two counters are observation of
     // the recalculation cadence, never matching state.
     std::optional<Bar> partial_bar() const;
+    bool running_calculations() const noexcept { return running_calculations_.value_or(false); }
+    bool has_stream_marks() const noexcept { return has_stream_marks_; }
     uint64_t recalculation_count() const noexcept { return recalculations_; }
     uint64_t recalculations_skipped() const noexcept { return recalculations_skipped_; }
 
@@ -2305,6 +2307,8 @@ private:
     double last_price_ = 0.0;
     bool has_last_price_ = false;
     int64_t last_print_time_ms_ = 0;
+    std::optional<bool> running_calculations_; // absent for a host without a schedule
+    bool has_stream_marks_ = false;
     std::vector<NativeDriverPoint> driver_log_;
     std::vector<NativeAccountObservation> account_log_;
     // V19-B: the newest driver point and account observation the run

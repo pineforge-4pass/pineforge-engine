@@ -91,13 +91,12 @@ Tape tape(bool long_side, Crossing crossing) {
         if (minute > trigger_minute || (minute == trigger_minute && crossing == Crossing::GapOpen)) {
             prices.fill(beyond);
         } else if (minute == trigger_minute) {
-            // expectation corrected: crossing print -> minute 15, because the range waits for calculation.
-            // derived from rule 13: after an open at 100 the [10, 15) bar's closing walk takes the stop.
-            result.activation_time = start_ms + 15 * 60000;
             prices[2] = beyond;
             if (crossing != Crossing::MinuteClose && crossing != Crossing::ScriptClose) {
                 prices[1] = beyond;
             }
+            // expectation corrected: minute 15 -> first crossing, because a resting order trades at the state of the chart that reaches it
+            result.activation_time = opening + (prices[1] == beyond ? 15000 : 59999);
         }
         result.bars.push_back({prices[0], *std::max_element(prices.begin(), prices.end()),
             *std::min_element(prices.begin(), prices.end()), prices[2], 3.0, opening});
@@ -119,7 +118,7 @@ void drive(StopHost& host, const Tape& data, bool ticks) {
         for (const auto& tick : data.ticks) {
             assert(host.stream_push_tick(tick));
             if (host.accepted == 1) {
-                // derived from rule 13: the stop stays pending until the opening or closing round takes it.
+                // A refusal at the crossing also consumes the stop.
                 assert(host.pending_order_count() == (tick.timestamp < data.activation_time));
             }
         }

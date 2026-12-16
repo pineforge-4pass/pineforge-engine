@@ -60,9 +60,8 @@ These look-ahead differences are deliberate, like TradingView history versus
 realtime. They are not emulated by supplying future data to live execution.
 Batch also tolerates gappy historical exports, but a stream refuses a missing
 confirmed bar: the feed adapter must recover it from REST or stop, never invent
-a candle. `calc_on_order_fills` is refused in streams today because the native
-stream's close-only source callback contract does not support fill-triggered
-re-entry; this is future source-layer work, not an inherent look-ahead limit.
+a candle. Pine streams refuse `calc_on_order_fills` because a fill cannot
+trigger a script calculation.
 
 A current source-layer limitation remains for requested periods whose last
 expected child is absent for calendar reasons: batch can seal that period when
@@ -74,7 +73,8 @@ it does not relax the refusal of a missing in-session confirmed bar.
 This is the runtime model used by a continuously running strategy:
 
 1. Call #strategy_stream_begin with every confirmed historical input bar.
-2. Feed normalized trades with #strategy_stream_push_tick, or pass one contiguous
+2. If the feed uses markers, send one before the first trade. Feed normalized
+   trades with #strategy_stream_push_tick, or pass one contiguous
    replay tape to #strategy_stream_push_ticks.
 3. Call #strategy_stream_advance_time when the provider confirms no earlier
    ticks remain, including quiet periods. A wall clock alone does not prove
@@ -196,12 +196,10 @@ for old-ledger delivery and external-position reconciliation. Script/input
   ordering key.
 - Price must be finite and positive. Quantity must be finite and non-negative;
   quantities accumulate into the forming bar's volume.
-- The default Pine strategy cadence remains close-only. Strategy code runs
-  when a realtime bar closes, while broker orders resting from an earlier
-  calculation evaluate against every normalized trade.
+- By default a Pine strategy calculates only at the close. Resting orders
+  can trade at each state of the running chart.
 - A market order created at the preceding close fills at the first subsequent
-  trade. Stops and limits see the observed trade path, not an inferred OHLC
-  traversal.
+  trade. Stops and limits follow the path between chart states described below.
 - #strategy_stream_advance_time materializes elapsed quiet in-session intervals
   as zero-volume carry-forward bars. Intervals outside the configured syminfo
   session are skipped, so closed markets do not acquire synthetic bars.
@@ -227,27 +225,31 @@ warmup plus realtime result. The report follows the normal ownership rules in
 
 ## Current calculation scope
 
-After sending a trade, the feed can mark a calculation with
-#strategy_stream_push_calculation at the observed price and time in
-milliseconds. A marker supplies no trade or volume. Without a matching
-last price in the running input slot it has no effect. Each matching
-marker requests a calculation, even when the last trade is the same.
+If your feed sends markers, call #strategy_stream_push_calculation once
+before the first trade, using a valid price and timestamp in milliseconds.
+This tells the engine to wait for marked states for the rest of the run.
+A marker adds no trade or volume. Only a marker matching the last price
+in the running input slot supplies a chart state.
 
-A script declaring `calc_on_every_tick` reads the running chart at
-these calculations and at the close. The partial bar supplies its price,
-volume and clock. Before each read, the book walks from the previous
-calculation through any new extremes, farther first, to the current
-price. Fills on this path share the calculation time. Ending the stream
-walks the remaining path without calling the script. A batch of trades
-alone does not request a read. Without the declaration, the script
-ignores these markers and still calculates at the close.
+Each matching marker settles orders, even if the last trade is unchanged.
+A script declaring `calc_on_every_tick` then reads the running chart.
+Other scripts calculate only at the close. For those scripts, until the
+first valid marker, each trade stands in for a chart state. A trade alone
+never requests a script read.
+
+The first trade still opens the bar. At each state the book visits newly
+extended extremes, farther from the previous state's price first, then
+the current price. Fills along this path share the state's time. At the
+close the book finishes the remaining path before either kind of script
+calculates. Ending without finalizing the bar finishes the remaining
+path without calling the script.
 
 Three aspects of the live fill model remain **OPEN**:
 
 - **Equal distances — OPEN.** Compare the winning side of a cancelling
-  pair on a tie between distances from the preceding calculation price.
-- **New bar — OPEN.** Compare a limit on the first ranged read of the
-  next bar against its extreme, calculation price and limit level.
+  pair on a tie between distances from the preceding state's price.
+- **New bar — OPEN.** Compare a limit on the first ranged state of the
+  next bar against its extreme, current price and limit level.
 - **Distance measure — OPEN.** Compare a fill when the farther extreme
   from the preceding price has extended less than the opposite bound.
 

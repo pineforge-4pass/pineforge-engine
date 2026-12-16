@@ -94,12 +94,28 @@ struct Strategy : source::PineStrategyHost {
 
     int actions() { return strategy_stream_order_actions_len(handle()); }
 
+    pf_stream_order_action_t fill_at(int offset) {
+        pf_stream_order_action_t fill{};
+        check(strategy_stream_order_action_get(handle(), offset, &fill), "read fill");
+        return fill;
+    }
+
+    void named(const char* id, bool buy, double price, std::int64_t time) {
+        for (int i = 0; i < actions(); ++i) {
+            const auto fill = fill_at(i);
+            if (fill.order_id && std::string_view(fill.order_id) == id) {
+                action(i, 3, time, true, buy, id, price);
+                return;
+            }
+        }
+        throw std::runtime_error(std::string("missing fill: ") + id);
+    }
+
     void action(int offset, int index, std::int64_t time, bool entry, bool is_long,
                 const char* id, double price) {
         pf_stream_order_action_t fill{};
         check(strategy_stream_order_action_get(handle(), offset, &fill), "read fill");
         expect(fill.sequence == static_cast<std::uint64_t>(offset + 1), "wrong fill sequence");
-        // Fills along a path share the settling calculation's time.
         expect(fill.bar_index == index && fill.timestamp_ms == time, "wrong fill stamp");
         expect(fill.is_entry == entry && fill.is_long == is_long, "wrong fill side");
         expect(fill.order_id && std::string_view(fill.order_id) == id, "wrong order name");
@@ -110,6 +126,306 @@ struct Strategy : source::PineStrategyHost {
 struct EveryTick : Strategy {
     using Strategy::Strategy;
 };
+
+template<bool Buy>
+void four_orders(Strategy& host, int i) {
+    if (i != 2) return;
+    const auto send = [&](const char* id, double stop, double limit) {
+        host.strategy_entry(id, Buy, Buy ? 200 - limit : limit, Buy ? 200 - stop : stop, 1);
+    };
+    send("A", 100, 101);
+    send("B", 100, 125);
+    send("C", 95, 96);
+    send("D", 40, 65);
+}
+
+void send_four(Strategy& s, double close) {
+    source::PineStrategyConfig config;
+    config.pyramiding = 4;
+    s.configure_pine_strategy(config);
+    s.begin();
+    s.trade(2, close);
+    s.seal(2);
+}
+
+void check_sales(Strategy& s, std::int64_t time) {
+    s.named("A", false, 101, time);
+    s.named("B", false, 125, time);
+    s.named("C", false, 96, time);
+    s.named("D", false, 65, time);
+}
+
+// 100 arms A/B and 39 arms C/D. The state at 126 passes all four resting limits.
+void four_sells() {
+    Strategy s(four_orders<false>);
+    send_four(s, 101);
+    s.trade(3, 100);
+    s.trade(3, 39);
+    expect(s.actions() == 0, "arming traded a sale");
+    const auto time = s.trade(3, 126);
+    expect(s.actions() == 4 && s.calls.size() == 3, "expected four sales without a read");
+    check_sales(s, time);
+    s.seal(3);
+    expect(s.actions() == 4 && s.calls.back().position == -4, "seal changed the sales");
+    s.finish();
+}
+
+// 102 reaches only 101, 96 and 65. The 125 sale waits for 126.
+void split_sells() {
+    Strategy s(four_orders<false>);
+    send_four(s, 101);
+    s.trade(3, 100);
+    s.trade(3, 39);
+    const auto first = s.trade(3, 102);
+    expect(s.actions() == 3, "wrong sales at 102");
+    s.named("A", false, 101, first);
+    s.named("C", false, 96, first);
+    s.named("D", false, 65, first);
+    const auto last = s.trade(3, 126);
+    expect(s.actions() == 4, "missing sale at 126");
+    s.named("B", false, 125, last);
+    s.finish();
+}
+
+// Reflect about 100: 100 and 161 arm the buys; 74 reaches 75, 99, 104, 135.
+void four_buys() {
+    Strategy s(four_orders<true>);
+    send_four(s, 99);
+    s.trade(3, 100);
+    s.trade(3, 161);
+    expect(s.actions() == 0, "arming traded a buy");
+    const auto time = s.trade(3, 74);
+    expect(s.actions() == 4, "expected four buys at 74");
+    s.named("A", true, 99, time);
+    s.named("B", true, 75, time);
+    s.named("C", true, 104, time);
+    s.named("D", true, 135, time);
+    s.finish();
+}
+
+// At 60 the buy stop pays 60 + 2 before the resting exit sells at its own 56.
+void stop_and_limit_at_print() {
+    Strategy s([](Strategy& host, int i) {
+        if (i != 1) return;
+        host.strategy_entry("held", true, none, none, 1);
+        host.strategy_exit("offer", "held", 56, none);
+        host.strategy_entry("rise", true, none, 55, 1);
+    });
+    source::PineStrategyConfig config;
+    config.pyramiding = 2;
+    config.slippage = 2;
+    s.configure_pine_strategy(config);
+    s.begin();
+    s.trade(2, 52);
+    const auto time = s.trade(2, 60);
+    expect(s.actions() == 3, "missing stop or resting exit");
+    s.action(1, 2, time, true, true, "rise", 62);
+    s.action(2, 2, time, false, true, "offer", 56);
+    s.finish();
+}
+
+void guarded_entry(Strategy& host, int i) {
+    if (i != 1) return;
+    host.strategy_entry("in", true, none, 55, 1);
+    host.strategy_exit("out", "in", none, 49);
+}
+
+// 57 reaches 55 and creates the stop at 49; 46 sells the lot before the close.
+void guarded_round_trip() {
+    Strategy s(guarded_entry);
+    s.begin();
+    s.trade(2, 53);
+    const auto entry = s.trade(2, 57);
+    expect(s.actions() == 1 && s.physical_position().signed_units == 1, "missing lot at 57");
+    const auto exit = s.trade(2, 46);
+    expect(s.actions() == 2 && s.closed_trade_count() == 1 && s.calls.size() == 2,
+           "missing exit or extra calculation");
+    s.action(0, 2, entry, true, true, "in", 57);
+    s.action(1, 2, exit, false, true, "out", 46);
+    s.seal(2);
+    expect(s.calls.size() == 3 && s.calls.back().position == 0 && s.actions() == 2,
+           "seal replayed the round trip");
+    s.finish();
+}
+
+// 46 precedes the 57 entry, so ending without a close cannot hit its 49 stop.
+void unfinished_entry() {
+    Strategy s(guarded_entry);
+    s.begin();
+    s.trade(2, 53);
+    s.trade(2, 46);
+    const auto time = s.trade(2, 57);
+    expect(s.actions() == 1, "entry deferred until end");
+    s.finish();
+    expect(s.actions() == 1 && s.calls.size() == 2 && s.physical_position().signed_units == 1,
+           "end lost the entry or replayed the low");
+    s.action(0, 2, time, true, true, "in", 57);
+}
+
+// Running reads walk 39 to 126 through the same four resting limits.
+void four_sells_with_reads() {
+    EveryTick s(four_orders<false>);
+    send_four(s, 101);
+    s.read(100, s.trade(3, 100));
+    s.read(39, s.trade(3, 39));
+    const auto time = s.trade(3, 126);
+    expect(s.actions() == 0, "sale before the running read");
+    s.read(126, time);
+    expect(s.actions() == 4 && s.calls.size() == 6, "missing sales at the running read");
+    check_sales(s, time);
+    s.finish();
+}
+
+template<class Check>
+void same_states(Strategy::Orders orders, double close, const std::vector<double>& tape, Check check) {
+    Strategy plain(orders);
+    EveryTick running(orders);
+    const pf_bar_t warm[] = {{51, 53, 50, 52, 4, minute(0)}, {52, 54, 51, 53, 4, minute(1)},
+                             {close, close, close, close, 1, minute(2)}};
+    for (Strategy* s : std::vector<Strategy*>{&plain, &running}) {
+        source::PineStrategyConfig config;
+        config.pyramiding = 4;
+        s->configure_pine_strategy(config);
+        s->check(strategy_stream_begin(s->handle(), warm, 3, "1", "1"), "three warm bars");
+    }
+    const auto compare = [&] {
+        expect(plain.actions() == running.actions(), "state fill counts differ");
+        for (int i = 0; i < plain.actions(); ++i) {
+            const auto a = plain.fill_at(i), b = running.fill_at(i);
+            expect(a.order_id && b.order_id && std::string_view(a.order_id) == b.order_id
+                   && a.is_entry == b.is_entry && a.is_long == b.is_long && a.price == b.price
+                   && a.timestamp_ms == b.timestamp_ms && a.quantity == b.quantity
+                   && a.sequence == b.sequence, "different fills at the same state");
+        }
+    };
+    for (double price : tape) {
+        plain.trade(3, price);
+        running.read(price, running.trade(3, price));
+        compare();
+    }
+    expect(plain.calls.size() == 3 && running.calls.size() == 3 + tape.size(), "wrong read counts");
+    check(plain);
+    plain.seal(3);
+    running.seal(3);
+    compare();
+    check(plain);
+    plain.finish();
+    running.finish();
+}
+
+void same_limit_states() {
+    // The return from 39 or 161 passes all four limits in either schedule.
+    const auto four = [](Strategy& s) { expect(s.actions() == 4, "missing armed limits"); };
+    same_states(four_orders<false>, 101, {100, 39, 126}, four);
+    same_states(four_orders<true>, 99, {100, 161, 74}, four);
+}
+
+void same_activation_state() {
+    // On 100 -> 105 the stop arms at 102, where a buy limit of 103 already trades.
+    same_states([](Strategy& s, int i) {
+        if (i == 2) s.strategy_order("arm", true, 1, 103, 102);
+    }, 100, {100, 105}, [](Strategy& s) {
+        expect(s.actions() == 1, "missing activation fill");
+        s.named("arm", true, 102, minute(3) + 2);
+    });
+}
+
+void same_guarded_states() {
+    // The move to 57 opens the lot; only the next state at 46 reaches its stop.
+    same_states([](Strategy& s, int i) {
+        if (i == 2) guarded_entry(s, 1);
+    }, 53, {53, 57, 46}, [](Strategy& s) {
+        expect(s.actions() == 2 && s.closed_trade_count() == 1, "missing protected round trip");
+    });
+}
+
+void same_trail_states() {
+    const auto trail = [](Strategy& s, int i) {
+        if (i != 2) return;
+        s.strategy_entry("lot", true, none, none, 1);
+        s.strategy_exit("trail", "lot", none, none, none, 2, 105);
+    };
+    // 106 starts the trail and sets 104; 103 crosses it and pays 103.
+    same_states(trail, 100, {100, 106, 103}, [](Strategy& s) {
+        expect(s.actions() == 2, "missing trail on return");
+        s.action(0, 3, minute(3) + 1, true, true, "lot", 100);
+        s.action(1, 3, minute(3) + 3, false, true, "trail", 103);
+    });
+    // 97 preceded activation. After 106 the return to 105 stays above 104.
+    same_states(trail, 100, {100, 97, 106, 105}, [](Strategy& s) {
+        expect(s.actions() == 1 && s.closed_trade_count() == 0, "replayed an earlier low");
+    });
+}
+
+void send_stop(Strategy& s, int i) {
+    if (i == 1) s.strategy_entry("stop", true, none, 55, 1);
+}
+
+void marked_high() {
+    // The mark at 56 sees the new high 57; the unmarked trades cannot take 55 alone.
+    Strategy plain(send_stop);
+    EveryTick running(send_stop);
+    for (Strategy* s : std::vector<Strategy*>{&plain, &running}) {
+        s->begin();
+        const auto count = s->native_recalculation_count();
+        s->read(53, s->trade(2, 53));
+        s->trade(2, 57);
+        const auto mark = s->trade(2, 56) + 1;
+        expect(s->actions() == 0, "unmarked high matched the stop");
+        s->read(56, mark);
+        s->action(0, 2, mark, true, true, "stop", 57);
+        const unsigned reads = s == &plain ? 0 : 2;
+        expect(s->actions() == 1 && s->calls.size() == 2 + reads
+               && s->native_recalculation_count() == count + reads, "mark changed cadence");
+        s->seal(2);
+        expect(s->actions() == 1 && s->calls.back().position == 1, "seal repeated the high");
+        s->finish();
+    }
+}
+
+void mark_before_open() {
+    // No matching price yet: the 57 high waits for the close, which takes the 55 stop.
+    Strategy s(send_stop);
+    s.begin();
+    const auto unmarked = s.stream_state_hash();
+    s.read(53, minute(2));
+    expect(unmarked != s.stream_state_hash(), "mark missing from continuation");
+    s.trade(2, 53);
+    s.trade(2, 57);
+    s.trade(2, 56);
+    expect(s.actions() == 0 && s.calls.size() == 2, "early mark failed to select the feed");
+    s.seal(2);
+    s.action(0, 2, minute(3), true, true, "stop", 57);
+    s.finish();
+    s.calls.clear();
+    s.begin();
+    s.trade(2, 53);
+    const auto high = s.trade(2, 57);
+    s.action(0, 2, high, true, true, "stop", 57);
+    s.finish();
+}
+
+void waiting_at_seal() {
+    // At 90 the shortage is 900 - 815 = 85. Sell 4 * floor(85 / 45) once at the close.
+    Strategy s([](Strategy& host, int i) {
+        if (i == 1) host.strategy_entry("held", true, none, none, 20);
+    });
+    source::PineStrategyConfig config;
+    config.initial_capital = 1015;
+    config.margin_long = 50;
+    s.configure_pine_strategy(config);
+    s.set_syminfo_metadata("qty_step", 1);
+    s.begin();
+    s.trade(2, 100);
+    s.trade(2, 90);
+    expect(s.actions() == 1, "the state traded its own call");
+    s.seal(2);
+    const auto cut = s.fill_at(1);
+    expect(s.actions() == 2 && !cut.is_entry && cut.quantity == 4 && cut.price == 90
+           && cut.timestamp_ms == minute(3) && s.physical_position().signed_units == 16,
+           "the seal lost or repeated the waiting call");
+    s.finish();
+}
 
 // "Limits have no slippage."
 // "Everything counts in ticks, `floor(price / tick + 0.5)`, the fills too."
@@ -203,9 +519,8 @@ void resting_exit() {
     s.trade(2, 51);
     expect(s.actions() == 0, "stop filled at open");
     const auto print = s.trade(2, 45);
-    // "A stop is booked at the end of the leg that first reaches it:"
-    // "the order side's new extreme beyond it;"
-    expect(s.actions() == 0, "published before the closing calculation");
+    // expectation corrected: 0 -> 1, because a resting order trades at the state of the chart that reaches it
+    expect(s.actions() == 1 && s.calls.size() == 2, "stop must trade without a calculation");
     s.finish(true);
     expect(s.actions() == 1 && s.closed_trade_count() == 1, "expected one stopped lot");
     s.action(0, 2, print, false, true, "guard", 45);
@@ -466,16 +781,15 @@ void ordered_actions() {
         if (i == 2) host.strategy_entry("add", true, none, none, 1);
     });
     s.begin();
-    // "A stop is booked at the end of the leg that first reaches it:"
-    // "the order side's new extreme beyond it;"
     expect(s.actions() == 0, "warm-up fill entered the queue");
     const pf_trade_tick_t ticks[] = {{minute(2) + 1, 1, 51, 1},
                                      {minute(2) + 2, 2, 44, 1},
                                      {minute(3) + 1, 3, 56, 1}};
     s.check(strategy_stream_push_ticks(s.handle(), ticks, 3), "trades across a boundary");
     expect(s.actions() == 3, "expected an exit and two entries");
-    s.action(0, 2, minute(3), false, true, "guard", 44);
-    s.action(1, 2, minute(3), true, true, "bid", 44);
+    // expectation corrected: 44, 44 at seal -> 44, 46 at tick 2, because a resting order trades at the state of the chart that reaches it
+    s.action(0, 2, ticks[1].timestamp, false, true, "guard", 44);
+    s.action(1, 2, ticks[1].timestamp, true, true, "bid", 46);
     s.action(2, 3, ticks[2].timestamp, true, true, "add", 56);
     s.finish(true);
     expect(s.actions() == 3 && s.calls.size() == 4 && s.calls.back().position == 2,
@@ -676,7 +990,14 @@ void unfinished_interval() {
 
 void unfinished_crossing() {
     Strategy s(protect);
-    check_unfinished_crossing(s);
+    s.begin();
+    s.trade(2, 51);
+    const auto stamp = s.trade(2, 47);
+    // expectation corrected: 0 -> 1, because a resting order trades at the state of the chart that reaches it
+    expect(s.actions() == 1, "stop waited for stream end");
+    s.finish();
+    expect(s.calls.size() == 2 && s.actions() == 1, "discarded a trade or invented a close");
+    s.action(0, 2, stamp, false, true, "guard", 47);
 }
 
 void resting_and_fresh() {
@@ -1047,8 +1368,6 @@ void observed_crossings() {
     s.finish();
 }
 
-// "A stop is booked at the end of the leg that first reaches it:"
-// "the order side's new extreme beyond it;"
 void interval_endpoints() {
     Strategy single(protect), batch(protect);
     single.begin();
@@ -1058,9 +1377,11 @@ void interval_endpoints() {
                                     {minute(2) + 3, 3, 44, 1}, {minute(2) + 4, 4, 50, 1}};
     batch.check(strategy_stream_push_ticks(batch.handle(), tape, 4), "return");
     for (auto* s : {&single, &batch}) {
-        expect(s->actions() == 0, "booked before the calculation");
+        // expectation corrected: 0 -> 1, because a resting order trades at the state of the chart that reaches it
+        expect(s->actions() == 1, "stop waited for seal");
+        // expectation corrected: 44 at seal -> 47 or 46 at tick 2, because a resting order trades at the state of the chart that reaches it
+        s->action(0, 2, minute(2) + 2, false, true, "guard", s == &single ? 47 : 46);
         s->seal(2);
-        s->action(0, 2, minute(3), false, true, "guard", 44);
         expect(s->calls.back().position == 0 && s->actions() == 1, "missed the return");
         s->finish();
     }
@@ -1070,18 +1391,17 @@ void interval_endpoints() {
         });
         s.begin();
         s.trade(2, 97);
-        s.trade(2, 103);
+        const auto time = s.trade(2, 103);
         s.trade(2, 101);
         s.trade(2, 105);
         s.trade(2, last);
         s.seal(2);
-        s.action(0, 2, minute(3), true, true, "rise", 105);
+        // expectation corrected: 105 at seal -> 103 at tick 2, because a resting order trades at the state of the chart that reaches it
+        s.action(0, 2, time, true, true, "rise", 103);
         s.finish();
     }
 }
 
-// "A stop is booked at the end of the leg that first reaches it:"
-// "the order side's new extreme beyond it;"
 void intervening_turns() {
     Strategy start([](Strategy& host, int i) {
         if (i == 0) host.strategy_entry("A", true, none, none, 1);
@@ -1091,13 +1411,14 @@ void intervening_turns() {
     });
     start.begin();
     start.trade(2, 100);
-    start.trade(2, 105);
-    expect(start.actions() == 0, "crossing published before its interval");
+    const auto up = start.trade(2, 105);
+    // expectation corrected: 0 until seal -> 1 at tick 2, because a resting order trades at the state of the chart that reaches it
+    expect(start.actions() == 1, "missing entry at 105");
+    start.action(0, 2, up, true, true, "B", 105);
     start.seal(2);
-    start.action(0, 2, minute(3), true, true, "B", 105);
-    // "The run-up is net of the entry commission and never below zero; the drawdown includes the entry commission."
-    expect(start.calls.back().position == 2 && start.open_trade_max_drawdown(1) == 5,
-           "the new low of 100 follows the entry booked at 105");
+    // expectation corrected: 5 -> 2, because a resting order trades at the state of the chart that reaches it
+    expect(start.calls.back().position == 2 && start.open_trade_max_drawdown(1) == 2,
+           "after the entry booked at 105, the trail start marks 103, not the earlier low of 100");
     start.finish();
 
     Strategy sale([](Strategy& host, int i) {
@@ -1107,12 +1428,14 @@ void intervening_turns() {
     });
     sale.begin();
     sale.trade(2, 100);
-    sale.trade(2, 105);
+    const auto sold = sale.trade(2, 105);
+    // expectation corrected: 105, 105 at seal -> 105, 103 at tick 2, because a resting order trades at the state of the chart that reaches it
+    sale.action(0, 2, sold, true, true, "B", 105);
+    sale.action(1, 2, sold, false, true, "sale", 103);
     sale.seal(2);
-    sale.action(0, 2, minute(3), true, true, "B", 105);
-    sale.action(1, 2, minute(3), false, true, "sale", 105);
-    expect(sale.closed_trade_count() == 1 && sale.closed_trade(0).pnl == 0,
-           "the two orders must trade at the same jump end");
+    // expectation corrected: 0 -> -2, because a resting order trades at the state of the chart that reaches it
+    expect(sale.closed_trade_count() == 1 && sale.closed_trade(0).pnl == -2,
+           "the stop buys at 105 before the limit sells at 103");
     sale.finish();
 
     // "A limit reached on the jump is booked at the jump's end; a limit that a continuous leg runs through is booked at its own level."
@@ -1143,7 +1466,8 @@ void birth_membership() {
     group.begin();
     group.trade(2, 100);
     group.trade(2, 105);
-    expect(group.actions() == 0, "published before the reduction was observed");
+    // expectation corrected: 0 -> 2, because a resting order trades at the state of the chart that reaches it
+    expect(group.actions() == 2, "the entry and reducing exit must trade at 105");
     group.trade(2, 107);
     group.seal(2);
     expect(group.actions() == 2 && group.calls.back().position == 1,
@@ -1161,10 +1485,11 @@ void birth_membership() {
     named.begin();
     named.trade(2, 100);
     named.trade(2, 105);
-    named.trade(2, 90);
+    const auto down = named.trade(2, 90);
     named.seal(2);
     expect(named.actions() == 3 && named.calls.back().position == 0, "lost the named cover");
-    named.action(2, 2, minute(3), false, true, "X", 90);
+    // expectation corrected: seal -> tick 3, because a resting order trades at the state of the chart that reaches it
+    named.action(2, 2, down, false, true, "X", 90);
     named.finish();
 }
 
@@ -1244,6 +1569,20 @@ int main() {
         }
     };
     run("close only", close_only);
+    run("four sells at one print", four_sells);
+    run("sales split across prints", split_sells);
+    run("four buys at one print", four_buys);
+    run("stop and resting limit at one print", stop_and_limit_at_print);
+    run("guarded round trip", guarded_round_trip);
+    run("unfinished entry", unfinished_entry);
+    run("four sells with reads", four_sells_with_reads);
+    run("same limit states", same_limit_states);
+    run("same activation state", same_activation_state);
+    run("same guarded states", same_guarded_states);
+    run("same trail states", same_trail_states);
+    run("marked high", marked_high);
+    run("mark before open", mark_before_open);
+    run("waiting at seal", waiting_at_seal);
     run("candidate prices", candidate_prices);
     run("resting limit", resting_limit);
     run("limit after a calculation", limit_after_calculation);

@@ -21,8 +21,7 @@ void Run::deliver(const std::vector<Fill>& fills) {
 void Run::point(double price, bool closing) {
     kept_.called = host_.passed(price);
     if (closing || when_.every_point || (when_.after_fills && kept_.traded)) {
-        machine_.rest_limits();
-        machine_.start();
+        rest();
         host_.calculate(price, closing);
         kept_.traded = false;
         kept_.called = true;
@@ -119,21 +118,31 @@ void Run::prices(Quote previous, Quote current) {
     }
 }
 
-void Run::account_print(double price) {
+void Run::take_waiting(double price) {
     // A call already made at the preceding look has its units. It
-    // trades at this print before another look can change them.
+    // trades at this print without moving the start of the next leg.
+    const double from = std::exchange(machine_.state_.here, price);
+    deliver(machine_.margin_call(price));
+    machine_.state_.here = from;
+}
+
+void Run::account_print(double price) {
     const double from = machine_.state().here;
     machine_.begin_tick(price);
-    deliver(machine_.margin_call(price));
+    take_waiting(price);
     machine_.look(price);
     host_.leaving(NativePathPhase::None);
     // An account-only print did not walk the working orders.
     machine_.state_.here = from;
 }
 
-void Run::calculate(double price) {
+void Run::rest() {
     machine_.rest_limits();
     machine_.start();
+}
+
+void Run::calculate(double price) {
+    rest();
     host_.calculate(price, false);
     kept_.traded = false;
     kept_.called = true;

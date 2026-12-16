@@ -228,8 +228,8 @@ void test_realtime_ticks_keep_previously_observed_best() {
         CHECK(p.stream_push_tick(TradeTick{60001, 1, is_long ? 101.0 : 99.0, 1}));
         CHECK(p.trade_count() == 0);
         CHECK(p.stream_push_tick(TradeTick{60002, 2, is_long ? 100.94 : 99.06, 1}));
-        // expectation corrected: second print -> closing calculation, because rule 13 books on a live read.
-        CHECK(p.trade_count() == 0);
+        // expectation corrected: 0 -> 1, because a resting order trades at the state of the chart that reaches it
+        CHECK(p.trade_count() == 1);
         CHECK(p.stream_end(true));
         CHECK(p.trade_count() == 1);
         expect_trade(p, 0, is_long, 0, is_long ? 100.02 : 99.98,

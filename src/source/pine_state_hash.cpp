@@ -1429,6 +1429,9 @@ void source::PineStrategyHost::hash_host_extension(BrokerStateHashSink& f) const
     if (const source::detail::PineIntentState* const intents = detail::selected_intents(*this))
         hash_selected_intents(f, *intents);
     adapter_.hash_state(f); scheduler_.hash_state(f);
+    const auto& feed = NativeExecutionConsumer::bound(*this);
+    if (!feed.running_calculations() && feed.has_stream_marks())
+        f.s("pine-marked-chart/v1");
     link_.hash_state(f);
 }
 

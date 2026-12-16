@@ -540,6 +540,8 @@ When a side runs out, collect what was made meanwhile. Add it at the end and tak
 When none remain, fill one reached limit with its current units, buys first, then the harder level, then the queue.
 Start again. This priority never puts a later crossing ahead of an earlier one.
 
+A script that calculates only at the close also has its live orders matched at each state of the chart.
+
 At collection a stop-limit whose stop is reached becomes a limit at the back.
 Its group does not notice. It can trade at this point or remain a limit on later bars.
 A collected order keeps its units even if its lot disappears. Only its group can take it away.

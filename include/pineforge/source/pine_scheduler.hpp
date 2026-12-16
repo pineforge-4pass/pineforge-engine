@@ -61,6 +61,8 @@ public:
     void history_tick(const NativeDecisionContext&, PineStrategyHost&);
     void bar(const Bar&, const NativeDecisionContext&, PineStrategyHost&,
              NativeCalculationReason reason = NativeCalculationReason::BarClose);
+    void play_chart_bar(const Bar&, const NativeDecisionContext&, bool suppress_close,
+                        PineStrategyHost&, NativeCalculationReason);
 
     PineLanguageState& language() noexcept { return language_; }
     bool is_first_tick() const noexcept { return language_.is_first_tick_; }
@@ -263,8 +265,6 @@ private:
                                  const NativeDecisionContext&, const PineStrategyHost&) const;
     OrderLink::ChartBar chart_path(const Bar&, const NativeDecisionContext&,
                                    const PineStrategyHost&) const;
-    void play_chart_bar(const Bar&, const NativeDecisionContext&, bool suppress_close,
-                        PineStrategyHost&, NativeCalculationReason);
     void publish_calculation(const Bar&, PineStrategyHost&);
     void begin_history_calculation(const Bar&, bool first, bool closing, PineStrategyHost&);
     void finish_history_calculation(const Bar&, bool closing, PineStrategyHost&);

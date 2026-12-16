@@ -835,9 +835,11 @@ PF_API uint64_t strategy_closed_trade_entry_incarnation(
  *  Pine variables, TA state, request.security state, or timeframe aggregation.
  *
  *  The warmup must contain at least one complete fixed-duration input bar.
- *  Normalized ticks start at or after the next input bar's open. This
- *  lifecycle calculates at the close. A script declaring calculation
- *  on every tick can mark observations with #strategy_stream_push_calculation.
+ *  Normalized ticks start at or after the next input bar's open. A feed
+ *  using #strategy_stream_push_calculation sends a marker before its first
+ *  trade. Matching markers settle orders for all Pine scripts and also run
+ *  scripts declaring calc_on_every_tick. Without markers, each trade is a
+ *  chart state for a script that calculates only at the close.
  *
  *  A generated Pine strategy using this entry point rejects calc_on_order_fills,
  *  historical probe/tail overrides, timestamped FX and auxiliary/native
@@ -911,11 +913,13 @@ PF_API uint64_t strategy_stream_state_hash(pf_strategy_t s);
 PF_API int strategy_stream_push_tick(pf_strategy_t s,
                                      const pf_trade_tick_t* tick);
 
-/** Mark a calculation at the latest observed price in the running slot.
- *  Send the trade first. A marker without a matching price in that slot
- *  has no effect. Each matching marker reads the bar without adding a
- *  trade or volume. The close still calculates. A script that calculates
- *  only at the close ignores this event.
+/** Mark a state of the running chart without adding a trade or volume.
+ *  Send one marker before the first trade to select marked delivery for
+ *  the run. Even an unmatched valid marker ends the use of trades as
+ *  stand-in states, but only a marker matching the latest price in the
+ *  running input slot settles orders. Each match also runs a script
+ *  declaring calc_on_every_tick. Other scripts calculate only at the
+ *  close. Both schedules still calculate at the close.
  *  Uses the trade feed's price and time checks. Returns 0 or -1. */
 PF_API int strategy_stream_push_calculation(pf_strategy_t s, double price, int64_t timestamp_ms);
 

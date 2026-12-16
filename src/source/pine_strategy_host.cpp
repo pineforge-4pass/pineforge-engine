@@ -891,6 +891,11 @@ void source::PineStrategyHost::on_native_recalculate(
         NativeCalculationReason reason,
         const native_order::ExecutionAppliedEvent*) {
     if (source_prepare_failed_ || reason == NativeCalculationReason::OrderFill) return;
+    if (reason == NativeCalculationReason::Tick && scheduler_.retains_stream()
+        && !detail::run_consumer(*this).running_calculations()) {
+        scheduler_.play_chart_bar(bar, context, false, *this, reason);
+        return;
+    }
     const std::uint64_t body_caller = request_body_caller(context);
     PineRequestCallerScope caller_scope(*this, body_caller, body_caller);
     if (reason == NativeCalculationReason::Tick && config_.calc_on_every_history_tick) {

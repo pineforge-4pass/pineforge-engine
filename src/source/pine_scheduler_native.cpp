@@ -761,9 +761,12 @@ OrderLink::Stamp PineScheduler::chart_stamp(std::int64_t time_ms, std::int64_t i
 void PineScheduler::trade(double price, const NativeDecisionContext& context,
                           PineStrategyHost& host) {
     auto& link = host.link_;
+    const auto& feed = detail::run_consumer(host);
+    const bool trade_is_state = !feed.running_calculations() && !feed.has_stream_marks();
     if (link.started()) {
-        link.run_->walk.account_print(price);
-        return;
+        if (!trade_is_state) return link.run_->walk.account_print(price);
+        link.run_->walk.take_waiting(price);
+        return play_chart_bar(*feed.partial_bar(), context, false, host, NativeCalculationReason::Tick);
     }
     // On a passthrough feed the tick's script label is the trade time.
     // The seal uses the input open. A coarser chart has its own open.
@@ -772,8 +775,13 @@ void PineScheduler::trade(double price, const NativeDecisionContext& context,
     const double previous = link.run_->so_far.close;
     link.start(price, chart_stamp(chart_time(open, host), input, context, host));
     link.open(price);
+    if (trade_is_state) {
+        // The opening already settled this state and supplied its account look.
+        link.run_->source_time_ms = context.coordinate.source_price_time_ms;
+        return link.run_->walk.rest();
+    }
     // The preceding price survives the open. Neither bound belongs to
-    // the new chart slot until its first calculation.
+    // the new chart slot until its first state.
     constexpr double infinity = std::numeric_limits<double>::infinity();
     link.run_->so_far = {price, -infinity, infinity, previous};
 }
@@ -787,6 +795,13 @@ OrderLink::ChartBar PineScheduler::chart_path(const Bar& bar, const NativeDecisi
 void PineScheduler::play_chart_bar(const Bar& bar, const NativeDecisionContext& context,
                                    bool suppress_close, PineStrategyHost& host,
                                    NativeCalculationReason reason) {
+    if (reason == NativeCalculationReason::Tick && !detail::run_consumer(host).running_calculations()) {
+        auto& run = *host.link_.run_;
+        run.source_time_ms = context.coordinate.effective_time_ms;
+        host.finish_stream_prices(bar);
+        run.walk.rest();
+        return;
+    }
     const bool evaluate_chart = evaluates_chart_at(context.script_bar_open_ms);
     const auto publish_requests = [&] {
         // A boundary can complete the chart before the next input arrives.

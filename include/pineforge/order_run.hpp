@@ -82,7 +82,9 @@ public:
     // Each calculation walks only the newly exposed prices.
     struct Quote { double price, high, low; };
     void prices(Quote previous, Quote current);
+    void take_waiting(double price); // before the walk supplies the account look
     void account_print(double price);
+    void rest(); // consume the first leg even when the host does not calculate
     void calculate(double price);
     void closing_print(double price);
 

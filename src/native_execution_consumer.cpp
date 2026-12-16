@@ -3600,6 +3600,8 @@ bool NativeExecutionConsumer::begin_ready(BacktestEngine& engine, NativeRunPhase
     // (source_price_time/effective_time fallbacks) or its continuation digest.
     last_price_ = 0.0;
     last_print_time_ms_ = 0;
+    running_calculations_.reset();
+    has_stream_marks_ = false;
     driver_log_.clear();
     account_log_.clear();
     // v19-B: a log the run's retention does not keep holds no storage either
@@ -9056,7 +9058,10 @@ void NativeExecutionConsumer::invoke_recalculation(
         return;
     }
     const uint64_t ordinal = callback_context_.coordinate.ordinal;
-    ++recalculations_;
+    // A feed can mark a price for matching without asking the script to run.
+    if (reason != NativeCalculationReason::Tick || running_calculations_ != false
+        || callback_context_.coordinate.provenance != NativePriceProvenance::Calculation)
+        ++recalculations_;
     MatchBookSpillScope candidate_free(*this, true);
     try {
         const NativeDecisionContext presented = callback_context_;
@@ -12626,6 +12631,8 @@ bool NativeExecutionConsumer::stream_begin(BacktestEngine& engine,
             running->phase = NativeRunPhase::Realtime;
         }
         engine.stream_phase_ = BacktestEngine::StreamPhase::REALTIME;
+        if (auto* schedule = dynamic_cast<StreamCalculationSchedule*>(&engine))
+            running_calculations_ = schedule->accepts_running_calculation();
         engine.stream_observe_actions_ = true;
         engine.stream_order_actions_.clear();
         engine.stream_action_sequence_ = 0;
@@ -13021,10 +13028,12 @@ bool NativeExecutionConsumer::deliver_stream_calculation(
     // Reuse its frame and the running chart without folding a second tick.
     auto decision = callback_context_;
     decision.coordinate = calc;
+    const auto saved_time = engine.current_bar_.timestamp;
     enter_point_frame(engine, {decision, partial_.close, NativeCurrentQuoteKind::MarketDecision,
                                last_driver_ordinal_}, CallbackPhase::Tick);
     invoke_recalculation(engine, partial_, NativeCalculationReason::Tick, nullptr);
     if (!applied_notifications_.empty()) finish_fill_print(engine);
+    if (!running_calculations()) engine.current_bar_.timestamp = saved_time;
     processing_input_ = false;
     return !failed();
 }
@@ -13181,8 +13190,9 @@ bool NativeExecutionConsumer::push_stream_price(
         if (!preflight_ticks(engine, &tick, 1)) return false;
         if (!check_abort_or_projection(engine, NativeFailureOperation::Input)) return false;
         if (origin == NativePriceProvenance::Calculation) {
-            auto* schedule = dynamic_cast<StreamCalculationSchedule*>(&engine);
-            if (!schedule || !schedule->accepts_running_calculation()) return true;
+            if (!running_calculations_.has_value()) return true;
+            // A valid mark identifies the feed even before its first print.
+            has_stream_marks_ = true;
         }
         {
             PumpScope pump(*this);
