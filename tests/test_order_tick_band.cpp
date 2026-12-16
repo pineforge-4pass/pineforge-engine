@@ -162,6 +162,54 @@ void quarter_ticks(Side side) {
     orders(side, {100, 25}, 200, std::nextafter(5000 + 0.01 / 100, 5000.0));
 }
 
+// derived from rule 12a: compare the distance from the last tick passed,
+// in price steps, before converting the result to a tick index.
+double rule_index(double price, double scale, double move, bool rising) {
+    const double y = price / (1.0 / scale);
+    const double last = rising ? std::floor(y / move) : std::ceil(y / move);
+    const double past = rising ? y - last * move : last * move - y;
+    return past <= 0.01 / scale ? last : last + (rising ? 1 : -1);
+}
+
+void single_count(Side side) {
+    const bool rising = Price{Price::Limit}.reached_above(side);
+    const struct { double price, tick, scale, move; } rows[] = {
+        {0.23955506, 1e-8, 1e8, 1},
+        {17179869184.08, 0.02, 100, 2},
+        {0x1p34 + 5.0 / 64, 0.02, 100, 2},
+    };
+    for (const auto& row : rows) {
+        const PriceSteps steps{1.0 / row.scale, row.move, row.scale};
+        const double expected = rule_index(row.price, row.scale, row.move, rising);
+        expect(steps.grid(row.tick).level_index(row.price, rising) == expected,
+               "wrong single count at " + std::to_string(row.price));
+    }
+}
+
+// derived from rule 12a: the two spellings can straddle either directional
+// allowance. At this scale the product is never below the quotient for k > 0.
+void exit_product(Side side) {
+    constexpr double tick = 1e-8, scale = 1e8, allowance = 0.01 / scale;
+    const auto grid = PriceSteps{1.0 / scale, 1, scale}.grid(tick);
+    const bool rising = Price{Price::Limit}.reached_above(side);
+    bool upper = false, lower = false;
+    for (int k = 6200000; k < 6300000 && !(upper && lower); ++k) {
+        const double price = k * tick;
+        const double divided = (k / scale) / (1.0 / scale);
+        const double multiplied = price / tick;
+        const bool above = !upper && multiplied - k > allowance && divided - k <= allowance;
+        const bool below = !lower && k - divided > allowance && k - multiplied <= allowance;
+        if (!above && !below) continue;
+        upper |= above;
+        lower |= below;
+        const double first = rule_index(price, scale, 1, rising);
+        const double second = rule_index(first * tick, scale, 1, rising);
+        expect(grid.exit_level(price, rising) == second * tick,
+               "wrong second count at k = " + std::to_string(k));
+    }
+    expect(upper && lower, "missing spelling split at a directional allowance");
+}
+
 // rule 12a (6), points 3 and 4, and the 64-bit wrap. A start keeps the first count.
 // At 2^59 ticks the product is 25 * 2^59, or -7 * 2^59 after wrapping.
 // At 2^62 in price the second product passes the other end by 192.
@@ -204,6 +252,7 @@ int main() {
         {"tick 100", tick_only<1, 100>},
         {"whole ticks", whole_ticks}, {"stop-limit", stop_limit},
         {"five steps", five_steps}, {"quarter ticks", quarter_ticks},
+        {"single count", single_count}, {"exit product", exit_product},
         {"counted levels", counted_levels}, {"tick-only product", tick_only_product}};
     bool good = true;
     for (const auto& row : rows) {

@@ -49,9 +49,8 @@
 //      lands ULPs to either side of that product — 12 of the 26 verdicts on
 //      13 real-world sub-tick prints (finding-446 / round-6 tapes) went
 //      against the kernel's own rounding;
-//   G2 grid_index_up/down applied the 1e-9 nanotick guard to a level that IS a
-//      ladder price, which misindexes from k = 16,782,232 on (a 5-decimal
-//      instrument above 167.82, an 8-decimal one above 0.2395);
+//   G2 grid_index_up/down use the scale and minimum move of the tick's
+//      shortest decimal spelling to count levels in either direction;
 //   G3 the limit cap re-spelled a ladder level as k * tick, one ULP past a
 //      decimal literal, so on the grid the kernel booked a buy-limit
 //      fill that its own limit-or-better check then refused: 41,570 of
@@ -61,7 +60,7 @@
 //
 // Sections:
 //   1. kernel: HalfUp boundary == grid_round_half_up, sweeps + pinned prints
-//   2. kernel: a ladder level maps to its own index, both spellings
+//   2. kernel: directional counts for both spellings of a ladder level
 //   3. kernel: a buy limit on a decimal literal fills at its level under the grid
 //   4. adapter: TradingView's per-kind rule on the same boundary prints, as a
 //      NEUTRALITY differential — every pinned number was harvested from the
@@ -214,28 +213,26 @@ void kernel_half_up_boundary_matches_its_rounding() {
     CHECK(same_bits(nm::grid_region_threshold(214.38, true, {}), 214.38));
 }
 
-// --- 2. a ladder price maps to its own index -------------------------------
-void kernel_index_is_exact_on_the_ladder() {
-    scenario = "G2 exact ladder index";
-    struct Ladder { double tick; int decimals; long first_failure_before; };
-    // first_failure_before: the first k the nanotick guard misindexed on the
-    // lane base, from the lane's measurement harness (both spellings, k to 2^26).
+// --- 2. directional counts on the ladder -----------------------------------
+void kernel_counts_ladder_levels_by_direction() {
+    scenario = "G2 directional ladder count";
+    struct Ladder { double tick, scale, move; };
     const Ladder ladders[] = {
-        {0.01, 2, 22653211L}, {0.25, 2, -1L}, {0.03125, 5, -1L},
-        {1e-5, 5, 16782232L}, {1e-8, 8, 23955506L},
+        {0.01, 100, 1}, {0.25, 100, 25}, {0.03125, 100000, 3125},
+        {1e-5, 100000, 1}, {1e-8, 100000000, 1},
     };
     for (const auto& l : ladders) {
-        const double inverse = std::floor(1.0 / l.tick + 0.5);
+        const double allowance = 0.01 / l.scale;
         int bad = 0;
         for (long k = 1; k <= (1L << 26); k += (k < 4096 ? 1 : k / 4096)) {
             const double product = static_cast<double>(k) * l.tick;
-            const double quotient = static_cast<double>(k) / inverse;
+            const double steps = k * l.move;
+            const double quotient = steps / l.scale;
             for (double level : {product, quotient}) {
-                // derived from the declared-tick rule: at large counts one
-                // ULP of the product can exceed the allowance around k.
-                const double error = level * inverse - k;
-                const double up = k + (error > 0.01 / inverse);
-                const double down = k - (-error > 0.01 / inverse);
+                // expectation corrected: level * inverse -> level / (1 / scale), because rule 12a counts price steps.
+                const double y = level / (1.0 / l.scale);
+                const double up = k + (y - steps > allowance);
+                const double down = k - (steps - y > allowance);
                 if (nm::grid_index_up(level, l.tick) != up) ++bad;
                 if (nm::grid_index_down(level, l.tick) != down) ++bad;
                 if (nm::double_bits(nm::grid_round_directional(level, l.tick, true))
@@ -245,12 +242,16 @@ void kernel_index_is_exact_on_the_ladder() {
             }
         }
         CHECK(bad == 0);
-        if (l.first_failure_before > 0) {
-            const double level = static_cast<double>(l.first_failure_before) / inverse;
-            CHECK(nm::grid_index_up(level, l.tick) == static_cast<double>(l.first_failure_before));
-            CHECK(nm::grid_index_down(level, l.tick) == static_cast<double>(l.first_failure_before));
-        }
     }
+    // Rule 12a: plain double arithmetic; a level spelled on a tick can move one tick at a high pricescale.
+    // The first failures of the old nanotick guard all divide to k - 2^-28.
+    CHECK(nm::grid_index_up(226532.11, 0.01) == 22653211);
+    CHECK(nm::grid_index_down(226532.11, 0.01) == 22653211);
+    CHECK(nm::grid_index_up(167.82232, 1e-5) == 16782232);
+    CHECK(nm::grid_index_down(167.82232, 1e-5) == 16782232);
+    CHECK(nm::grid_index_up(0.23955506, 1e-8) == 23955506);
+    // expectation corrected: 23955506 -> 23955505, because the difference is above the allowance.
+    CHECK(nm::grid_index_down(0.23955506, 1e-8) == 23955505);
     // A native ladder specifies a tick and a direction, without a chart band.
     CHECK(nm::grid_index_up(100.003, 0.01) == 10001.0);
     CHECK(nm::grid_index_down(100.003, 0.01) == 10000.0);
@@ -830,7 +831,7 @@ int main() {
     return failures ? 1 : 0;
 #else
     kernel_half_up_boundary_matches_its_rounding();
-    kernel_index_is_exact_on_the_ladder();
+    kernel_counts_ladder_levels_by_direction();
     directional_edges();
     exact_depth_at_cursor();
     kernel_books_the_ladder_level_it_reached();

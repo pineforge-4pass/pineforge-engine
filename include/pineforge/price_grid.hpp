@@ -76,7 +76,7 @@ struct PriceGrid {
         const auto grid = counts();
         const double move = steps_per_tick();
         const auto first = count(price, above, grid, move);
-        const double placed = decimal_tick_price(static_cast<double>(first), step());
+        const double placed = static_cast<double>(first) * step();
         return (static_cast<double>(count(placed, above, grid, move)) / move) * tick;
     }
 

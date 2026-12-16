@@ -1080,7 +1080,8 @@ void test_checked_overflow_at_positive_n() {
           == NativeSetupStatus::Applied);
     bare.run(bars.data(), static_cast<int>(bars.size()));
     CHECK(bare.native_state().kind == NativeLifecycleKind::Completed);
-    // expectation corrected: 0 -> 1, because rule 12a (6), points 3 and 4, and the 64-bit wrap leave the capped buy limit above 100 even with one tick of penetration.
+    // expectation corrected: 0 -> 1, because of rule 12a (6), points 1 and 3: held at the largest whole number, one step per tick.
+    // This buy limit is counted once. Nothing wraps, and it stays above 100 even with one tick of penetration.
     CHECK(bare.physical_position().lot_count == 1u);
 }
 

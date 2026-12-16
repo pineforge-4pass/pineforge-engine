@@ -355,13 +355,14 @@ values keep their original numbers.
 - The grid and its rounding rule enter the run-spec hash only in mode 2.
 - The grid shapes the kernel's default resolved price. A host that overrides
   the price through `resolve_execution_terms` owns that value itself.
-- **Exactness.** A ladder price is a fixed point of the grid: a level
-  bit-identical to either binary64 spelling of its tick — `k * price_tick`, or
-  for a decimal tick `k / (1 / price_tick)`, the double a decimal literal
-  parses to — maps to index `k` whatever the quotient's last bit says (the
-  nanotick guard alone misindexes ladder prices from about k = 1.7e7, a
-  five-decimal instrument above 167.82) and is its own limit-or-better
-  cap. The `HalfUp` trigger
+- **Exactness.** To place a level, divide the price by `1 / pricescale` in
+  double arithmetic. Count from the last tick passed in the direction of
+  travel. Keep that tick if the difference in price steps is at most
+  `0.01 / pricescale`; otherwise take the next tick in that direction.
+  Even a price written on a tick can move. With a tick of `1e-8`, dividing
+  `0.23955506` by `1e-8` gives `23955505.999999996`. That is more than
+  `1e-10` below tick `23955506`, so a falling level stands on `23955505`
+  and a rising level on `23955506`. The `HalfUp` trigger
   threshold is the exact boundary of `grid_round_half_up` — the last raw price
   whose nearest tick is still inside the region — not the product
   `(k ± 0.5) * tick`. The boundary calculation breaks ties toward the higher
