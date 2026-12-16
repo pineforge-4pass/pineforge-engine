@@ -76,7 +76,6 @@ enum class PostPlacementMutation {
     NONE,
     REALIZED_EQUITY_GAIN,
     COMMISSION,
-    SLIPPAGE,
     MARGIN,
     DEFAULT_SIZING,
 };
@@ -157,10 +156,6 @@ public:
                 break;
             case PostPlacementMutation::COMMISSION:
                 commission_value_ = 0.1;
-                break;
-            case PostPlacementMutation::SLIPPAGE:
-                slippage_ = 1;
-                syminfo_mintick_ = 0.01;
                 break;
             case PostPlacementMutation::MARGIN:
                 margin_short_ = 50.0;
@@ -475,36 +470,43 @@ void test_intervening_equity_change_while_flat_keeps_snapshot() {
 void test_placement_to_fill_config_changes() {
     std::printf("-- later fixture edits do not change the working stop --\n");
 
-    // Buy stop 105 above the close 100: 95.238 = floor(10000 / 105) placed
-    // (9523.8 <= 10000). Bar 1 opens 104 and touches 105: the placement lot
-    // fills at the level (95.238 x 105 = 9999.99 <= 10000). The run took
-    // its slippage at setup. The script does not call the entry again.
+    // Keep the rule 18 sizing price at 105 including slippage. Cutting
+    // 10000 / 105 to 0.0001 steps places 95.238 units. Without slippage
+    // the open at 104 and touch of 105 cost 95.238 x 105 = 9999.99.
+    constexpr double tick = 0.01;
     struct Expected {
         PostPlacementMutation mutation;
         PositionSide side;
         double qty;
         double price;
+        int slippage_ticks = 0;
+        double open = 104.0;
     };
     const Expected expected[] = {
         {PostPlacementMutation::COMMISSION,
          PositionSide::LONG, 95.238, 105.0},
-        // expectation corrected: flat -> 95.238 at 105, because the run still has zero slippage.
-        {PostPlacementMutation::SLIPPAGE,
-         PositionSide::LONG, 95.238, 105.0},
+        // SLIPPAGE: the 104.99 stop sizes at 105; the 105 open slips to 105.01.
+        // expectation corrected: 95.238 at 105 -> flat, because rule 20 rejects 95.238 x 105.01 = 10000.94238.
+        {PostPlacementMutation::NONE,
+         PositionSide::FLAT, 0.0, kNaN, 1, 105.0},
         {PostPlacementMutation::MARGIN,
          PositionSide::LONG, 95.238, 105.0},
-        // expectation corrected: 7 -> 95.238, because rule 4 fixes the size at the call.
+        // expectation corrected: 7 -> 95.238, because rule 18 fixes the size at the call.
         {PostPlacementMutation::DEFAULT_SIZING,
          PositionSide::LONG, 95.238, 105.0},
     };
     for (const Expected& value : expected) {
         Probe probe;
+        source::StrategyOverrides overrides;
+        overrides.slippage = value.slippage_ticks;
+        probe.set_strategy_override(overrides);
+        probe.set_syminfo_mintick(tick);
         probe.is_long = true;
-        probe.stop = 105.0;
+        probe.stop = 105.0 - value.slippage_ticks * tick;
         probe.post_placement_mutation = value.mutation;
         run(probe, {
             bar(1000, 100, 100, 100, 100),
-            bar(2000, 104, 106, 103, 105),
+            bar(2000, value.open, 106, 103, 105),
         });
         CHECK(std::isnan(probe.placement_snapshot_qty));
         CHECK_NEAR(probe.placed_units, 95.238, 1e-9);

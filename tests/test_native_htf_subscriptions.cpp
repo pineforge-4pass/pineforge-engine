@@ -1932,7 +1932,8 @@ void test_fixed_period_gap_input_does_not_confirm() {
     scenario = "fixed-period gap input reveals a bucket it did not contribute to";
     const Bar bars[] = {
         {100, 101, 99, 100, 1, utc_ms(2024, 1, 2, 15, 0)},
-        {110, 111, 109, 110, 1, utc_ms(2024, 1, 2, 16, 30)},
+        {105, 106, 104, 105, 1, utc_ms(2024, 1, 2, 15, 30)},
+        {110, 111, 109, 110, 1, utc_ms(2024, 1, 2, 17, 0)},
     };
     const Bar authoritative{200, 201, 199, 200, 2, utc_ms(2024, 1, 2, 15, 0)};
     NativeRunSpec spec = base_spec("30", "30", "native-fixed-gap-input");
@@ -1948,20 +1949,21 @@ void test_fixed_period_gap_input_does_not_confirm() {
     const auto setup = host.configure_native(spec);
     CHECK(setup.status == NativeSetupStatus::Applied);
     if (setup.status != NativeSetupStatus::Applied) return;
-    host.run(bars, 2, "30", "30", false, 4, MagnifierDistribution::ENDPOINTS);
+    host.run(bars, 3, "30", "30", false, 4, MagnifierDistribution::ENDPOINTS);
     CHECK(host.last_error().empty());
     CHECK(host.native_state().kind == NativeLifecycleKind::Completed);
     CHECK(host.deliveries.size() == 1);
     if (host.deliveries.size() != 1) return;
 
-    // Three 110-minute steps from 09:30 put this bucket at 15:00.
-    // Trading ends at 16:00; the 16:30 input is wholly in the gap.
+    // 09:30 + 3 * 110 minutes = 15:00. The 15:30 input reaches the break
+    // at 16:00, but the cell runs to 16:50. Only the 17:00 label reveals it.
     const auto& delivery = host.deliveries.front();
     check_bucket(delivery.bar, authoritative, "gap-input payload");
     CHECK(delivery.context.interval.open_ms == 1704207600000LL);  // 15:00 UTC
     CHECK(delivery.context.interval.last_traded_close_ms == 1704211200000LL);  // 16:00 UTC
     CHECK(delivery.context.interval.next_period_open_ms == 1704214200000LL);  // 16:50 UTC
-    CHECK(delivery.context.delivered_at_ms == 1704213000000LL);  // 16:30 UTC
+    // expectation corrected: 16:30 -> 17:00, because a cell of joined windows runs on over the break.
+    CHECK(delivery.context.delivered_at_ms == 1704214800000LL);  // 17:00 UTC
     CHECK(delivery.context.completion == NativeCompletionKind::LazyComplete);
 }
 

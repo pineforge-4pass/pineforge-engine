@@ -164,6 +164,8 @@ bool check(const Row& row, int side, int limit, int prints, bool ticks) {
     // Both forms must produce the same trades and position before stream_end.
     const int trades = two ? 2 : (row.closed ? 1 : 0);
     const int exit_bar = book.signal + (next ? 1 : 0);
+    // derived from rule 13: a live fill at the closing calculation carries that calculation's time.
+    const auto exit_time = ticks || next ? end : open;
     const double price = next ? next_price : close_price;
     const int charged = limit ? row.fills : 0;
     const int signal_fills = row.fills - (two ? 2 : 1);
@@ -186,13 +188,13 @@ bool check(const Row& row, int side, int limit, int prints, bool ticks) {
                 || trade.is_long != (side > 0) || trade.qty != units || trade.open_at_end
                 || trade.entry_bar_index != entry_bar || trade.entry_price != entry_price
                 || trade.exit_bar_index != exit_bar || trade.exit_price != price
-                || trade.entry_time != warmup[entry_bar].timestamp || trade.exit_time != (next ? end : open)
+                || trade.entry_time != warmup[entry_bar].timestamp || trade.exit_time != exit_time
                 || trade.pnl != side * units * (price - entry_price) * 2
                 || trade.exit_from_bracket != leg) {
                 fail("trade ") << i << ": " << trade.entry_id << ' ' << trade.qty
                     << " at " << trade.entry_bar_index << '@' << trade.entry_price << " -> "
                     << trade.exit_id << ' ' << trade.exit_bar_index << '@' << trade.exit_price
-                    << ", time " << trade.exit_time << '/' << (next ? end : open)
+                    << ", time " << trade.exit_time << '/' << exit_time
                     << ", expected " << units << " via " << closer << ' ' << exit_bar << '@' << price << '\n';
                 ok = false;
             }
@@ -201,6 +203,7 @@ bool check(const Row& row, int side, int limit, int prints, bool ticks) {
             : row.call == Call::Reopen ? 2 * side : row.call == Call::Reverse ? -2 * side : 0;
         if (added) {
             const auto* entry = book.only_fill("new");
+            // The script's open-trade accessor returns the chart bar's label.
             if (!entry || entry->opened != added || entry->price != close_price
                 || entry->bar != book.signal || book.new_entry_time() != open) {
                 fail("new entry, units ") << (entry ? entry->opened : missing) << '/' << added

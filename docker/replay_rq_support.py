@@ -278,7 +278,7 @@ def nondyadic_source(qty, entry, exit_price):
     """Independent binary64 oracle; no report value or rounding seeds it."""
     qty = float(qty)
     pointvalue, fx = 1.0, 1.0
-    # expectation corrected: binary fee product -> whole cents, because rule 17 charges each ticket.
+    # Rule 17: round size times the per-contract fee once per ticket, to ten significant digits.
     entry_commission = exit_commission = 7 * qty / 100
     bought, sold = round(entry * 10), round(exit_price * 10)
     # Keep the tick products for profit and subtract the tickets in settlement order.

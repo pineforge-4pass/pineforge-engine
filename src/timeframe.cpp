@@ -1048,13 +1048,6 @@ static int64_t session_window_close_ms(int64_t ms, const std::string& tz,
             const auto end = session_wall_minute_ms(stamp + group.extended, tz);
             return next_input_ms && *next_input_ms >= plain && *next_input_ms < end ? plain : end;
         }
-        // A joined cell trades through a break only if it reaches past the reopen.
-        SessionDaySchedule windows;
-        parse_session_breaks(cal, windows);
-        for (int i = 1; i < windows.count; ++i) {
-            if (bucket_end_ms <= session_wall_minute_ms(stamp + windows.opens()[i], tz))
-                return std::min(plain, session_wall_minute_ms(stamp + windows.closes()[i - 1], tz));
-        }
         return plain;
     }
     return session_period_last_traded_close_ms(ms, tz, session, CalendarPeriod::DAY);

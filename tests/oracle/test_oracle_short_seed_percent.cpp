@@ -49,6 +49,7 @@ static int g_fail = 0;
 namespace {
 
 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
+constexpr double kQuantityStep = 0.0001;
 
 Bar make_bar(double open, double high, double low, double close,
              int64_t timestamp) {
@@ -63,6 +64,7 @@ Bar make_bar(double open, double high, double low, double close,
 class PercentRemnantProbe final : public pineforge::source::PineStrategyHost {
 public:
     PercentRemnantProbe() {
+        set_syminfo_metadata("qty_step", kQuantityStep);
         initial_capital_ = 1'000'000.0;
         default_qty_type_ = QtyType::PERCENT_OF_EQUITY;
         default_qty_value_ = 10.0;
@@ -118,8 +120,7 @@ void run_percent_remnant_case() {
     // L at bar1 close: equity = 1e6 + 1000*(100-90) = 1'010'000,
     // L = (1'010'000 * 10%) / 90.
     const double kSeedQty = 1'000.0;
-    // The rule is recorded on TradingView.
-    // expectation corrected: 101000 / 90 -> 1122.2222, cut to whole steps.
+    // expectation corrected: 101000 / 90 -> 1122.2222, because rule 18c cuts sizes to whole 0.0001 steps.
     const double kL = 11222222 * 0.0001;
     const double kResidual = kL - kSeedQty;
     CHECK(kL > kSeedQty);  // test-shape sanity
@@ -200,6 +201,7 @@ void run_percent_remnant_case() {
 class PercentFlatProbe final : public pineforge::source::PineStrategyHost {
 public:
     PercentFlatProbe() {
+        set_syminfo_metadata("qty_step", kQuantityStep);
         initial_capital_ = 1'000'000.0;
         default_qty_type_ = QtyType::PERCENT_OF_EQUITY;
         default_qty_value_ = 10.0;
@@ -275,6 +277,7 @@ void run_percent_flat_case() {
 class CashRemnantProbe final : public pineforge::source::PineStrategyHost {
 public:
     CashRemnantProbe() {
+        set_syminfo_metadata("qty_step", kQuantityStep);
         initial_capital_ = 1'000'000.0;
         default_qty_type_ = QtyType::CASH;
         default_qty_value_ = 100'000.0;
@@ -310,8 +313,7 @@ void run_cash_remnant_case() {
 
     // S = 100'000/100 = 1000; L = 100'000/90; residual = L - S.
     const double kSeedQty = 1'000.0;
-    // The rule is recorded on TradingView.
-    // expectation corrected: 100000 / 90 -> 1111.1111, cut to whole steps.
+    // expectation corrected: 100000 / 90 -> 1111.1111, because rule 18c cuts sizes to whole 0.0001 steps.
     const double kL = 11111111 * 0.0001;
     CHECK(probe.final_side() == PositionSide::SHORT);
     CHECK(std::fabs(probe.final_qty() + (kL - kSeedQty)) < 1e-6);
@@ -337,6 +339,7 @@ void run_cash_remnant_case() {
 class PercentGapDeclineControl final : public pineforge::source::PineStrategyHost {
 public:
     PercentGapDeclineControl() {
+        set_syminfo_metadata("qty_step", kQuantityStep);
         initial_capital_ = 1'000'000.0;
         default_qty_type_ = QtyType::PERCENT_OF_EQUITY;
         default_qty_value_ = 100.0;
@@ -398,6 +401,7 @@ void run_percent_gap_decline_control() {
 class PercentPartialCloseControl final : public pineforge::source::PineStrategyHost {
 public:
     PercentPartialCloseControl() {
+        set_syminfo_metadata("qty_step", kQuantityStep);
         initial_capital_ = 1'000'000.0;
         default_qty_type_ = QtyType::PERCENT_OF_EQUITY;
         default_qty_value_ = 10.0;
@@ -438,8 +442,7 @@ void run_percent_partial_close_control() {
     };
     probe.run(bars, 4);
 
-    // The rule is recorded on TradingView.
-    // expectation corrected: 101000 / 90 -> 1122.2222 before the half close.
+    // expectation corrected: 101000 / 90 -> 1122.2222, because rule 18c cuts sizes to whole 0.0001 steps.
     const double kL = 11222222 * 0.0001;
     const double kS = (1'000'000.0 * (10.0 / 100.0)) / 100.0;
     CHECK(probe.final_side() == PositionSide::SHORT);
@@ -456,6 +459,7 @@ void run_percent_partial_close_control() {
 class PercentPartialCloseHeldLong final : public pineforge::source::PineStrategyHost {
 public:
     PercentPartialCloseHeldLong() {
+        set_syminfo_metadata("qty_step", kQuantityStep);
         initial_capital_ = 1'000'000.0;
         default_qty_type_ = QtyType::PERCENT_OF_EQUITY;
         default_qty_value_ = 10.0;

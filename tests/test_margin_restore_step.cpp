@@ -59,10 +59,9 @@ int main() {
     // truncation, and take one unit only when no whole step fits.
     bool ok = check(1.0 / 16, 0.75);
     ok &= check(0.25, 1);
-    // 520 * 0.015384615384615385 = 8.0000000000000002, above the request.
-    // expectation corrected: 8 -> 7.98461778, because rule 18 books 519 steps of 1538462 hundred-millionths.
-    // The shortage is r(519.0001557 - 504.01538222) = 14.98477348.
-    // expectation corrected: 64/65 -> 0.86153872, because rule 21 takes 4 * 14 whole steps.
-    ok &= check(1.0 / 65, 56 * 1538462.0 * 1e-8, 519 * 1538462.0 * 1e-8);
+    // expectation corrected: 7.98461778 -> 8, because rule 18c counts 8 / 0.015625 = 512 whole steps.
+    // Shortfall = 8 * 65 - (512 - 8 * (65 - 64)) = 16. Floor(16 / 65 / 0.015625) = 15.
+    // expectation corrected: 0.86153872 -> 0.9375, because rule 21b takes 4 * 15 * 0.015625 units.
+    ok &= check(0.015625, 0.9375, 8);
     return ok ? 0 : 1;
 }

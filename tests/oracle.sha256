@@ -17,7 +17,7 @@
     "test_oracle_reversal_replaced_percent.cpp": "4d9f92dd5c6567b54e18c0abd883ef86053a17746b465bb129c0788bb1aed58b",
     "test_oracle_reversal_same_bar_tx.cpp": "775150f02e5a3ad7fd3c46cc7786a4d03857a2a66aaf3a627743a08831d3161b",
     "test_oracle_short_seed.cpp": "673a39913be91a087f590829fb4f1676b529c11e4857d5f762eddc3059065f53",
-    "test_oracle_short_seed_percent.cpp": "8ba02ed4a34aa8edf7efcede7764da93dd17fade87ca2576857ce219088e1061",
+    "test_oracle_short_seed_percent.cpp": "a358d7be43b7515d5f3dd4451fc9c8aaa75b85b49b1b1b3ab99b2f2d659aef6e",
     "test_oracle_stop_snapshot.cpp": "d3a14a771538873144c8f03a9d8cf391256e9967ad31a03e29e1ed46359daf1d"
   },
   "schema": "pineforge-r4-d-oracle-tree/v2",

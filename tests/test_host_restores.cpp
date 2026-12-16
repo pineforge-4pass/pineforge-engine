@@ -1,6 +1,7 @@
 #include <pineforge/native_c_api.h>
 
 #include <cstdint>
+#include <iomanip>
 #include <iostream>
 #include <vector>
 
@@ -82,6 +83,13 @@ struct Session {
     }
 };
 
+bool expect(const char* name, const char* field, double expected, double actual) {
+    if (actual == expected) return true;
+    std::cerr << name << ": " << field << " expected " << std::setprecision(17) << expected
+              << ", actual " << actual << '\n';
+    return false;
+}
+
 bool waived_margin(const char* name, double fraction) {
     Session s;
     s.spec.initial_capital = 1;
@@ -95,7 +103,7 @@ bool waived_margin(const char* name, double fraction) {
         *verdict = 2u; // Published admit-with-host-margin word, also on the old table.
         return int(PF_NATIVE_ANSWER_PROVIDED);
     };
-    return s.run(name, 2, 1, 1) && s.waivers == 1;
+    return s.run(name, 2, 1, 1) && expect(name, "waivers", 1, s.waivers);
 }
 
 bool quote_margin(bool at_placement) {
@@ -121,7 +129,8 @@ bool reversal_at_cap() {
     s.spec.max_abs_units = 0.19999999999999998;
     s.orders[0].push_back(order(PF_NATIVE_INTENT_TRANSACT, -0.1));
     s.orders[1].push_back(order(PF_NATIVE_INTENT_TRANSACT, 0.3));
-    return s.run("reversal at cap", 1, 2, 0.19999999999999998) && s.closed == 0.1;
+    const char* name = "reversal at cap";
+    return s.run(name, 1, 2, 0.19999999999999998) && expect(name, "closed", 0.1, s.closed);
 }
 
 bool net_fraction() {
@@ -137,7 +146,8 @@ bool net_fraction() {
     fraction.reduce_size = PF_NATIVE_REDUCE_SCOPE_FRACTION;
     fraction.reduce_claim = PF_NATIVE_SCOPE_NET_OF_SIBLINGS;
     s.orders[1] = {sibling, fraction};
-    return s.run("net fraction", 1, 2, 10.1) && s.closed == 0.1;
+    const char* name = "net fraction";
+    return s.run(name, 1, 2, 10.1) && expect(name, "closed", 0.1, s.closed);
 }
 
 bool opposite_close() {
@@ -157,8 +167,12 @@ bool opposite_close() {
         terms->shape = PF_NATIVE_OPENING_SHAPE_CLOSE_OPPOSITE;
         return int(PF_NATIVE_ANSWER_PROVIDED);
     };
-    return s.run("opposite close", 1, 301, 0) && s.opposite == 30.000000000000156
-        && s.closed == 30.000000000000004;
+    const char* name = "opposite close";
+    bool ok = s.run(name, 1, 301, 0);
+    ok &= expect(name, "opposite", 30.000000000000156, s.opposite);
+    // expectation corrected: 30.000000000000004 -> 30.0, because rule 18c divides r(money): the cash budget is rounded to ten significant digits first.
+    ok &= expect(name, "closed", 30.0, s.closed);
+    return ok;
 }
 
 } // namespace
