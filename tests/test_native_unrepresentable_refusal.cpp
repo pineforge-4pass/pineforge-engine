@@ -20,17 +20,13 @@
 //                      {fl(1.5 - 1.3), 2.9}; Reduce 0.2 needs 2^-54 of the
 //                      2.9 lot, below half its ulp
 //   survivor-transact  the same close spelled Transact{-0.2}
-//   plan               Reduce 2^-54 of a 2.9 lot: the position cannot move
-//   stuck              a host-made 2^-55 lot at the head; Reduce 1.0 cannot
-//                      take the dust lot off its rest
-//   absorbed-opening   a 2^-55 lot, then open 200 on its side
-//   absorbed-cross     a 2^-55 lot and 2.9, then Transact{-10}
+//   sub-unit           quantities below a unit are refused before a handle
+//   cut-remainder      a close below the boundary leaves a tradable remainder
+//   refused-opening    normal buys and sells after a refused sub-unit opening
 //   current            the survivor close through execute_current: a
 //                      MatchRejectedEvent, no throw; the preview answers
 //                      UnrepresentableQuantity first
-//   c-host-*           survivor and absorbed-opening through
-//                      strategy_native_submit_v1, read back as MATCH_REJECTED
-//                      rows of strategy_native_events_v1
+//   c-host-*           matched and admission refusals through strategy_native_submit_v1
 //   grid-fraction-*    Reduce{ScopeFraction{1}} of books seeded off a 0.1
 //                      grid, below one step, below two, and across lots;
 //                      each closes the book whole
@@ -390,7 +386,17 @@ Outcome run_case(const Case& c) {
     return staged;
 }
 
-// Step k was refused with the typed reason, moved nothing, booked no fill.
+// derived from rule 18 and the 1e-8 unit
+void refused_at_submit(const Outcome& o, std::size_t k, const std::vector<double>& book) {
+    CHECK(k < o.steps.size());
+    if (k >= o.steps.size()) return;
+    const auto& s = o.steps[k];
+    CHECK(s.submit == static_cast<int>(no::RequestRejectReason::InvalidQuantity));
+    CHECK(s.terminal == 0 && s.filled.empty() && s.rows.empty());
+    CHECK(s.book == book);
+}
+
+// Step k was refused at match, moved nothing, booked no fill.
 void refused(const Outcome& o, std::size_t k, const std::vector<double>& book) {
     CHECK(k < o.steps.size());
     if (k >= o.steps.size()) return;
@@ -644,37 +650,37 @@ void refusal_cases() {
         const auto o = run_case({"survivor-transact", with(survivor_book, {{Step::Transact, -0.2}})});
         refused(o, 3, {s02, 2.9});
     }
-    // The position cannot move by 2^-54.
     {
-        const auto o = run_case({"plan", {{Step::Transact, 2.9}, {Step::Reduce, 0x1p-54}}});
-        refused(o, 1, {2.9});
+        // derived from rule 18 and the 1e-8 unit
+        const auto o = run_case({"sub-unit-reduction", {{Step::Transact, 2.9}, {Step::Reduce, 0x1p-54}}});
+        refused_at_submit(o, 1, {2.9});
     }
-    // A host-made dust lot at the head: the whole-lot close of 2^-55 cannot
-    // decrement the rest 1.0.
     {
-        const auto o = run_case({"stuck", with(survivor_book,
+        // derived from rule 18 and the 1e-8 unit
+        const auto o = run_case({"cut-remainder", with(survivor_book,
             {{Step::Reduce, std::nextafter(s02, 0.0)}, {Step::Reduce, 1.0}, {Step::Flatten, 0.0}})});
-        filled(o, 3, std::nextafter(s02, 0.0), 0.0, std::nextafter(s02, 0.0), {0x1p-55, 2.9});
-        refused(o, 4, {0x1p-55, 2.9});
-        filled(o, 5, 0x1p-55 + 2.9, 0.0, 0x1p-55 + 2.9, {});
+        constexpr double cut = 19'999'999 * 1e-8;
+        const double left = s02 - cut;
+        const double last = 2.9 - (1.0 - left);
+        filled(o, 3, cut, 0.0, cut, {left, 2.9});
+        filled(o, 4, 1.0, 0.0, 1.0, {last});
+        filled(o, 5, last, 0.0, last, {});
     }
-    // The dust lot's side absorbs 200 into the book's total: fl(2^-55 + 200) is
-    // 200, so the survivor would vanish from it.
     {
-        const auto o = run_case({"absorbed-opening",
+        // derived from rule 18 and the 1e-8 unit
+        const auto o = run_case({"refused-opening-then-add",
             {{Step::Transact, 0x1p-55}, {Step::Transact, 200.0}, {Step::Transact, 2.0}}});
-        refused(o, 1, {0x1p-55});
-        // fl(2^-55 + 2) is 2 too: every opening beside the dust lot is refused;
-        // the run is not.
-        refused(o, 2, {0x1p-55});
+        refused_at_submit(o, 0, {});
+        filled(o, 1, 0.0, 200.0, 200.0, {200.0});
+        filled(o, 2, 0.0, 2.0, 2.0, {200.0, 2.0});
     }
     {
-        const auto o = run_case({"absorbed-cross",
+        // derived from rule 18 and the 1e-8 unit
+        const auto o = run_case({"refused-opening-then-sell",
             {{Step::Transact, 0x1p-55}, {Step::Transact, -10.0}, {Step::Flatten, 0.0}}});
-        // A crossing whose closing leg is the dust lot and whose opening the
-        // rest absorbs -- fl(10 - 2^-55) is 10, the lot does not move it.
-        refused(o, 1, {0x1p-55});
-        filled(o, 2, 0x1p-55, 0.0, 0x1p-55, {});
+        refused_at_submit(o, 0, {});
+        filled(o, 1, 0.0, -10.0, 10.0, {-10.0});
+        filled(o, 2, 10.0, 0.0, 10.0, {});
     }
     // A scope of dust closed by a far larger request: the stage caps the close
     // to the scope's 2^-55, which settles, but the request's 1.0 cannot be
@@ -688,8 +694,8 @@ void refusal_cases() {
         CHECK(dust == 0x1p-55);
         filled(o, 3, 0.3, 0.0, 0.3, {dust, 5.0});
         refused(o, 4, {dust, 5.0});
-        // The dust lot's own size closes it.
-        filled(o, 5, dust, 0.0, dust, {5.0});
+        // derived from rule 18 and the 1e-8 unit
+        refused_at_submit(o, 5, {dust, 5.0});
     }
     // execute_current answers the refusal as a MatchRejectedEvent (alternative 3
     // of NativeCurrentExecutionResult) and does not throw; the preview shows the
@@ -703,10 +709,12 @@ void refusal_cases() {
         CHECK(o.preview_readiness && *o.preview_readiness == ex::Status::UnrepresentableQuantity);
         refused(o, 3, {s02, 2.9});
     }
-    // Controls: the lot's own size and the host's total close.
+    // The explicit reduction falls just below a step.
     {
+        // derived from rule 18 and the 1e-8 unit
         const auto o = run_case({"control-lot", with(survivor_book, {{Step::Reduce, s02}})});
-        filled(o, 3, s02, 0.0, s02, {2.9});
+        constexpr double cut = 19'999'999 * 1e-8;
+        filled(o, 3, cut, 0.0, cut, {s02 - cut, 2.9});
     }
     // 3.1 is one ulp above the book's held total: an oversized close takes
     // the book whole and is charged what it held.
@@ -716,8 +724,18 @@ void refusal_cases() {
         filled(o, 3, s02 + 2.9, 0.0, s02 + 2.9, {});
     }
     c_refused({"c-host-survivor", with(survivor_book, {{Step::Reduce, 0.2}})}, 3, {s02, 2.9});
-    c_refused({"c-host-absorbed-opening", {{Step::Transact, 0x1p-55}, {Step::Transact, 200.0}}}, 1,
-              {0x1p-55});
+    {
+        // derived from rule 18 and the 1e-8 unit
+        scenario = "c-host-refused-opening";
+        const auto o = run_c({"c-host-refused-opening", {{Step::Transact, 0x1p-55}, {Step::Transact, 200.0}}});
+        CHECK(o.rc == PF_NATIVE_OK && o.lifecycle == PF_NATIVE_LIFECYCLE_COMPLETED);
+        CHECK(o.steps.size() == 2);
+        if (o.steps.size() == 2) {
+            CHECK(o.steps[0].submit == PF_NATIVE_REJECT_INVALID_QUANTITY);
+            CHECK(o.steps[0].filled.empty() && o.steps[0].book.empty());
+            CHECK(o.steps[1].book == std::vector<double>{200.0});
+        }
+    }
 }
 
 void grid_cases() {

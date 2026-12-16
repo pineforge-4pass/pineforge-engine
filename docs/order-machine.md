@@ -686,7 +686,7 @@ Cut the quotient down by its decimal digits. A size exactly on a step stays ther
 For a size given in the call, skip budget rounding. Cut the supplied decimal down to whole steps, never to the nearest.
 The step is the case's own `syminfo.mincontract`. A quantity in one call replaces only that order's default.
 It does not change the minimum. A missing field does not establish a step of one.
-If the step is missing, the data are incomplete. Use a step of one only when `syminfo.mincontract` is one (rule 18). A test for a fractional symbol must supply its actual minimum.
+Without a declared step, cut the magnitude down to whole units of `1e-8` and restore the sign after multiplying the count by `1e-8`. A zero count places no order. A declared native grid checks an explicit size for admission instead of resizing it. A test for a fractional symbol must supply its actual minimum.
 
 For k whole steps, let `h = round(step × 1e8)`. The size in units is `(k × h) × 1e-8`.
 Form the first product once in double arithmetic.

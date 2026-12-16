@@ -842,7 +842,7 @@ void frozen_units_are_checked_at_acceptance() {
     CHECK(events<no::MatchRejectedEvent>(host).empty());
 }
 
-void a_small_addition_reaches_the_broker() {
+void a_sub_unit_addition_is_refused() {
     Host host;
     auto s = clock_spec("small-addition");
     s.initial_capital = 200;
@@ -851,10 +851,11 @@ void a_small_addition_reaches_the_broker() {
     host.calculation = [](Host& book) {
         if (book.calculations != 1) return;
         apply(book, put(book, tx(1)));
-        // An explicit transaction is not a frozen size, even below the
-        // precision of the existing position. It can still be cancelled.
-        CHECK(book.submit(tx(0x1p-55)).status == no::SubmitStatus::Accepted);
-        CHECK(book.native_working_requests().size() == 1);
+        // derived from rule 18 and the 1e-8 unit
+        const auto result = book.submit(tx(0x1p-55));
+        CHECK(result.status == no::SubmitStatus::Rejected && !result.handle);
+        CHECK(result.reason == no::RequestRejectReason::InvalidQuantity);
+        CHECK(book.native_working_requests().empty());
     };
     run_bars(host, s, std::nullopt, {calm(0)});
     CHECK(host.physical_position().signed_units == 1);
@@ -1612,7 +1613,7 @@ int main() {
          placement_gate_nets_its_ticket_at_its_point);
     test("a crossed limit uses its fill price", crossed_limits_use_the_execution_price);
     test("check frozen units before queuing", frozen_units_are_checked_at_acceptance);
-    test("small additions reach the broker", a_small_addition_reaches_the_broker);
+    test("sub-unit addition is refused before placement", a_sub_unit_addition_is_refused);
     test("an activated limit needs margin", an_activated_limit_already_inside_its_price);
     test("fund the precise remainder", a_small_remainder_uses_the_book_quantity);
     test("fund the resolved target", resolved_terms_set_the_whole_opening);

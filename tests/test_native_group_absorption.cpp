@@ -27,10 +27,8 @@
 //                  pending_total is positive and effective_deduction 0: the
 //                  resolved (or the owner's opened) units stand
 //
-// A pending total below half an ulp of a later delta rounds into it, as
-// binary64 addition does (pending-rounds); it stopped the run too. A pending
-// total that overflows (two fills of DBL_MAX) is no sub-ulp deduction and
-// still stops the run with discriminator 7 (overflow, the control).
+// A sub-unit request cannot contribute to a pending total. A second
+// representable request can still bind the pending child.
 //
 //   p5b            {0.5, fl(1000.1 - 1000)}: a resting Reduce 1000, a Reduce
 //                  0.3 and a ScopeFraction 1 in one group; the fraction closes
@@ -41,7 +39,7 @@
 //                  absorbed on its own, then one of 100 (2^60 - 128)
 //   pending        a bracket child waiting on its parent holds 2^60 pending;
 //                  a fill of 1 is absorbed; the parent's fill binds the chain
-//   pending-rounds a pending 2^-60 then a fill of 1: the total is 1
+//   pending-cut    2^-60 is refused, leaving one deferred fill of 1
 //   terms, -current a host-sized opening with 0.1 pending resolves 1e16: the
 //                  1e16 stand; through execute_current, whose preview no
 //                  longer throws
@@ -637,41 +635,45 @@ void pending() {
     CHECK(o.counts.absorbed_pending == 1);
 }
 
-void pending_rounds() {
+void pending_after_sub_unit_refusal() {
     Script s;
     s[0] = [](ScriptHost& p) {
         auto parent = tx(3.0);
         parent.trigger = no::Stop{200.0};
         p.sub("parent", parent);
         p.sub("child", in_group(owner_opened(p.h["parent"]), 7, 2));
-        p.sub("fill-2^-60", in_group(tx(0x1p-60), 7, 1));
+        // derived from rule 18 and the 1e-8 unit
+        const auto result = p.submit(in_group(tx(0x1p-60), 7, 1));
+        CHECK(result.status == no::SubmitStatus::Rejected && !result.handle);
+        CHECK(result.reason == no::RequestRejectReason::InvalidQuantity);
     };
     s[2] = [](ScriptHost& p) { p.sub("flat-a", flatten()); };
     s[4] = [](ScriptHost& p) { p.sub("fill-1", in_group(tx(1.0), 7, 3)); };
     s[6] = [](ScriptHost& p) { p.sub("flat-b", flatten()); };
-    const Outcome o = run_both("pending-rounds", s, bars_with_rise(12, 9));
+    const Outcome o = run_both("pending-cut", s, bars_with_rise(12, 9));
     const ScriptHost& host = *o.host;
     CHECK(o.completed);
     const auto deferred = events_of<no::DeferredGroupAdjustmentEvent>(host);
-    CHECK(deferred.size() == 2);
-    if (deferred.size() == 2) {
-        CHECK(deferred[0].deferred_delta == 0x1p-60);
-        // fl(2^-60 + 1) is 1: the earlier total rounds into the fill.
-        CHECK(deferred[1].deferred_delta == 1.0);
-        CHECK(deferred[1].pending_after.total == 1.0 && deferred[1].pending_after.count == 2);
+    // derived from rule 18 and the 1e-8 unit
+    CHECK(deferred.size() == 1);
+    if (deferred.size() == 1) {
+        CHECK(deferred[0].deferred_delta == 1.0);
+        CHECK(deferred[0].pending_after.total == 1.0 && deferred[0].pending_after.count == 1);
     }
     const auto bound = events_of<no::QuantityBoundEvent>(host);
     CHECK(bound.size() == 1);
     if (bound.size() == 1) {
         CHECK(bound[0].source_units == 3.0 && bound[0].pending_total == 1.0);
-        CHECK(bound[0].prior_adjustment_ids.size() == 2);
+        // derived from rule 18 and the 1e-8 unit
+        CHECK(bound[0].prior_adjustment_ids.size() == 1);
         CHECK(bound[0].effective_deduction == 1.0);
         CHECK(std::get<no::RemainingProjectionUnits>(bound[0].remaining).q == 2.0);
     }
     // The bound child is a market close of 2 of the parent's 3.
     CHECK(fills_of(host, "child").size() == 1);
     CHECK(o.book == (std::vector<double>{1.0}));
-    CHECK(o.counts.rounded_pending == 1);
+    // derived from rule 18 and the 1e-8 unit
+    CHECK(o.counts.rounded_pending == 0);
 }
 
 void terms() {
@@ -1036,7 +1038,7 @@ int main() {
     units(-1.0);
     units_repeated();
     pending();
-    pending_rounds();
+    pending_after_sub_unit_refusal();
     terms();
     terms_current();
     bound();

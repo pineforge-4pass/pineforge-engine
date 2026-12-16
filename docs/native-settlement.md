@@ -35,6 +35,11 @@ resulting position and weighted entry price. For example, reducing lots
 `{0.1, 0.2}` by `0.1` leaves the existing `0.2` lot, even when regrouping
 binary64 arithmetic as `aggregate_before - reduction` differs by one ulp.
 
+Settlement starts with the admitted quantity. Without a declared grid, the
+order machine cuts explicit sizes to whole `1e-8` units on submission and
+replacement ([rule 18](order-machine.md)). A positive size smaller than one
+unit is refused before settlement.
+
 A finite quantity request can leave a positive floating residual. No native
 epsilon silently discards it. `Flatten` explicitly closes all lots without
 comparing any quantity; a request is never taken for a whole-book close because

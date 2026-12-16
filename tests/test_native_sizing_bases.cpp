@@ -725,6 +725,8 @@ void the_scope_basis_chooses_when_the_scope_is_measured() {
     // caller converts percent -> fraction itself: the kernel never divides by
     // 100, because scope * percent / 100 is a different binary64 value.
     const double scope = 698554.2358392038;
+    // derived from rule 18 and the 1e-8 unit
+    constexpr double booked = 69'855'423'583'920 * 1e-8;
     CHECK(bits(scope * 50.0 / 100.0) != bits(scope * (50.0 / 100.0)));
     TermsHost exact;
     bool exact_reached = false;
@@ -733,8 +735,10 @@ void the_scope_basis_chooses_when_the_scope_is_measured() {
         if (exact_reached) return;
         exact_reached = true;
         (void)apply(h, put(h, tx(scope, "lot")));
+        // derived from rule 18 and the 1e-8 unit
+        CHECK(bits(h.physical_position().signed_units) == bits(booked));
         const auto applied = apply(h, put(h, fraction_close(0.5, no::ScopeClaim::Gross, "half")));
-        CHECK(bits(applied.closed_units) == bits(scope * 0.5));
+        CHECK(bits(applied.closed_units) == bits(booked * 0.5));
         CHECK(bits(applied.closed_units) != bits(scope * 50.0 / 100.0));
     };
     scenario = "scope * fraction is one multiplication";

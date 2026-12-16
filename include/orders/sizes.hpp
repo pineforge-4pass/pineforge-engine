@@ -36,17 +36,8 @@ inline double size_price(const Settings& settings, const Moment& moment, om::Sid
 
 namespace detail {
 
-using pineforge::order_action::SizeDecimal;
 using pineforge::order_action::rounded_money;
-
-inline om::OrderSize whole_step_size(double units, double step) {
-    if (!(units >= step) || !std::isfinite(units)) return {0, 0};
-    // An overflowing count is out of range, not a request for zero.
-    double overflow = infinity;
-    const auto steps = SizeDecimal(units).whole<om::Steps>(SizeDecimal(step), &overflow);
-    const double count = steps ? static_cast<double>(*steps) : overflow;
-    return {pineforge::order_action::step_units(count, step), steps};
-}
+using om::whole_step_size;
 
 inline double whole_step_units(double units, double step) {
     return whole_step_size(units, step).units;

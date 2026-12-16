@@ -85,9 +85,9 @@ void inspected_ticket_is_installed_bitwise() {
 constexpr double kDustOpening = 0x1p-48;
 constexpr double kOpeningA = 0x1.f5905cf7f98a2p+4;
 constexpr double kOpeningB = 0x1.f5905cf7f98a1p+4;
-constexpr double kSelectedExposure = (kDustOpening + kOpeningA) + kOpeningB;
-static_assert(kSelectedExposure == 0x1.f5905cf7f98a2p+5,
-              "H07 selected exposure literal");
+// derived from rule 18 and the 1e-8 unit
+constexpr double kBookedLot = 3'134'774'491 * 1e-8;
+constexpr double kSelectedExposure = 6'269'548'982 * 1e-8;
 
 void stop_reduction_consumes_exact_selected_openings() {
     Host host;
@@ -95,14 +95,17 @@ void stop_reduction_consumes_exact_selected_openings() {
     host.calculation = [&](Host& base) {
         if (base.calculations != 1) return;
         std::vector<no::RequestHandle> openings;
-        for (const double units :
-             std::array<double, 3>{kDustOpening, kOpeningA, kOpeningB}) {
+        // derived from rule 18 and the 1e-8 unit
+        const auto dust = base.submit(tx(kDustOpening, "below-one-unit"));
+        CHECK(dust.status == no::SubmitStatus::Rejected && !dust.handle);
+        CHECK(dust.reason == no::RequestRejectReason::InvalidQuantity);
+        for (const double units : {kOpeningA, kOpeningB}) {
             const auto opening = put(base, tx(units, "selected-opening"));
-            apply(base, opening);
+            CHECK(apply(base, opening).opened_units == kBookedLot);
             openings.push_back(opening);
         }
         CHECK(base.physical_position().signed_units == kSelectedExposure);
-        auto reduction = reduce(kSelectedExposure, "selected-stop");
+        auto reduction = reduce((kDustOpening + kOpeningA) + kOpeningB, "selected-stop");
         reduction.owner = no::BindOpenings{openings, base.cycle()};
         reduction.trigger = no::Stop{99.0};
         stop = put(base, reduction);
@@ -116,16 +119,17 @@ void stop_reduction_consumes_exact_selected_openings() {
     }};
     host.run(bars.data(), static_cast<int>(bars.size()));
 
-    CHECK(kSelectedExposure == 62.695489823630183);
+    // derived from rule 18 and the 1e-8 unit
     CHECK(host.physical_position().signed_units == 0.0);
-    CHECK(host.rows().size() == 3);
+    CHECK(host.rows().size() == 2);
     const auto applied = events<no::ExecutionAppliedEvent>(host);
     const auto found = std::find_if(applied.begin(), applied.end(),
         [&](const no::ExecutionAppliedEvent& event) { return event.handle() == stop; });
     CHECK(found != applied.end());
     if (found != applied.end()) {
         CHECK(found->closed_units == kSelectedExposure);
-        CHECK(found->closed_trade_count == 3);
+        // derived from rule 18 and the 1e-8 unit
+        CHECK(found->closed_trade_count == 2);
         CHECK(found->terminal);
     }
     completed(host);
@@ -135,7 +139,7 @@ void stop_reduction_consumes_exact_selected_openings() {
 
 int main() {
     test("inspected ticket is installed bitwise", inspected_ticket_is_installed_bitwise);
-    test("Stop consumes exact selected openings",
+    test("Stop consumes selected openings after a sub-unit refusal",
          stop_reduction_consumes_exact_selected_openings);
     std::printf("L4h native settlement arithmetic: %d checks, %d failures\n",
                 checks, failures);

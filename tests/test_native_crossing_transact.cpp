@@ -75,7 +75,17 @@ struct Case {
     double units;              // what the crossing request trades
     Cross cross = Cross::Explicit;
     bool buys = true;          // the cross buys (the book is short) or sells
+    std::vector<std::uint64_t> lot_counts;
+    std::uint64_t cross_count; // Only explicit crossings have an admission count.
 };
+
+// derived from rule 18 and the 1e-8 unit
+Case admitted(Case c) {
+    for (std::size_t i = 0; i < c.lots.size(); ++i)
+        c.lots[i] = c.lot_counts.at(i) * 1e-8;
+    if (c.cross == Cross::Explicit) c.units = c.cross_count * 1e-8;
+    return c;
+}
 
 // The book a crossing leaves, as the settlement computes it: the lots close
 // whole in FIFO order and the opening is the units minus the closed sum.
@@ -270,8 +280,10 @@ void run_cpp_case(const Case& c) {
     const Outcome direct = run_cpp(c, true);
     print_outcome("staged", staged);
     print_outcome("direct", direct);
-    judge(c, staged);
-    judge(c, direct);
+    // derived from rule 18 and the 1e-8 unit
+    const Case expected = admitted(c);
+    judge(expected, staged);
+    judge(expected, direct);
     CHECK(staged == direct);
 }
 
@@ -385,7 +397,9 @@ void run_c_case(const Case& c) {
                     f.closed_units, f.opened_units, f.filled_working, f.terminal);
     }
 
-    const double opened = opened_of(c);
+    // derived from rule 18 and the 1e-8 unit
+    const Case expected = admitted(c);
+    const double opened = opened_of(expected);
     CHECK(s.error == 0);
     CHECK(rc == PF_NATIVE_OK);
     CHECK(state.lifecycle == PF_NATIVE_LIFECYCLE_COMPLETED);
@@ -393,8 +407,9 @@ void run_c_case(const Case& c) {
     CHECK(signed_units == (c.buys ? opened : -opened));
     CHECK(s.fills.size() == 1);
     if (s.fills.size() == 1) {
-        CHECK(s.fills.front().closed_units == closed_of(c));
-        CHECK(s.fills.front().filled_working == c.units);
+        // derived from rule 18 and the 1e-8 unit
+        CHECK(s.fills.front().closed_units == closed_of(expected));
+        CHECK(s.fills.front().filled_working == expected.units);
         CHECK(s.fills.front().terminal == 1);
     }
     strategy_native_host_free(s.host);
@@ -408,16 +423,32 @@ int main() {
     const double c_up = 800.0 / 80.25 - 5.0;
     const double u_up = 1990.0 / kPrice;
     const std::vector<Case> cpp_cases = {
-        {"up-explicit", {c_up}, u_up, Cross::Explicit, true},
-        {"up-sized", {c_up}, u_up, Cross::Sized, true},
-        {"down-explicit", {2.896242212933992}, 15.864594529433946, Cross::Explicit, true},
-        {"exact-control", {c_up}, 1990.0 / 85.25, Cross::Explicit, true},
-        {"host-sized", {c_up}, u_up, Cross::HostSized, true},
+        // derived from rule 18 and the 1e-8 unit
+        {"up-explicit", {c_up}, u_up, Cross::Explicit, true,
+         {496'884'735}, 2'355'029'585},
+        // derived from rule 18 and the 1e-8 unit
+        {"up-sized", {c_up}, u_up, Cross::Sized, true,
+         {496'884'735}, 0},
+        // derived from rule 18 and the 1e-8 unit
+        {"down-explicit", {2.896242212933992}, 15.864594529433946, Cross::Explicit, true,
+         {289'624'221}, 1'586'459'452},
+        // derived from rule 18 and the 1e-8 unit
+        {"exact-control", {c_up}, 1990.0 / 85.25, Cross::Explicit, true,
+         {496'884'735}, 2'334'310'850},
+        // derived from rule 18 and the 1e-8 unit
+        {"host-sized", {c_up}, u_up, Cross::HostSized, true,
+         {496'884'735}, 0},
         // Lots of 100 and 133 (103 and 100) cash at 84.5: their closed sum
         // rounds, and so does the crossing that follows it.
-        {"two-lot-up", {100.0 / kPrice, 133.0 / kPrice}, 2946.0 / kPrice, Cross::Explicit, true},
-        {"two-lot-down", {103.0 / kPrice, 100.0 / kPrice}, 882.0 / kPrice, Cross::Explicit, true},
-        {"mirrored-up", {c_up}, u_up, Cross::Explicit, false},
+        // derived from rule 18 and the 1e-8 unit
+        {"two-lot-up", {100.0 / kPrice, 133.0 / kPrice}, 2946.0 / kPrice, Cross::Explicit, true,
+         {118'343'195, 157'396'449}, 3'486'390'532},
+        // derived from rule 18 and the 1e-8 unit
+        {"two-lot-down", {103.0 / kPrice, 100.0 / kPrice}, 882.0 / kPrice, Cross::Explicit, true,
+         {121'893'491, 118'343'195}, 1'043'786'982},
+        // derived from rule 18 and the 1e-8 unit
+        {"mirrored-up", {c_up}, u_up, Cross::Explicit, false,
+         {496'884'735}, 2'355'029'585},
     };
     for (const auto& c : cpp_cases) run_cpp_case(c);
     // The two-lot cases are the chain's arithmetic, not the one lot's: the
@@ -431,8 +462,12 @@ int main() {
     CHECK(std::string(recombination(cpp_cases[6])) == "one ulp BELOW");
 
     const std::vector<Case> c_cases = {
-        {"c-host-up", {c_up}, u_up, Cross::Explicit, true},
-        {"c-host-down", {2.896242212933992}, 15.864594529433946, Cross::Explicit, true},
+        // derived from rule 18 and the 1e-8 unit
+        {"c-host-up", {c_up}, u_up, Cross::Explicit, true,
+         {496'884'735}, 2'355'029'585},
+        // derived from rule 18 and the 1e-8 unit
+        {"c-host-down", {2.896242212933992}, 15.864594529433946, Cross::Explicit, true,
+         {289'624'221}, 1'586'459'452},
     };
     for (const auto& c : c_cases) run_c_case(c);
 

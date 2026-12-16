@@ -1,4 +1,5 @@
 #include <pineforge/native_order.hpp>
+#include <pineforge/order_machine.hpp>
 #include <pineforge/detail/disk_id_table.hpp>
 #include <pineforge/detail/scratch_errors.hpp>
 #include <pineforge/detail/scratch_file.hpp>
@@ -1071,8 +1072,13 @@ std::optional<RequestRejectReason> validate_levels(const Trigger& trigger, bool 
     return std::nullopt;
 }
 
-bool on_optional_grid(double value, std::optional<double> grid) {
-    return !grid || quantity_on_grid(value, *grid);
+// Only the staged copy is changed. A declared grid tests the caller's
+// original quantity; otherwise rule 18 cuts the magnitude before admission.
+bool admit_units(double& value, std::optional<double> grid) {
+    if (grid) return quantity_on_grid(value, *grid);
+    const auto size = order_machine::whole_step_size(std::abs(value), order_action::quantity_unit);
+    value = std::copysign(size.units, value);
+    return true;
 }
 
 // Prepared tokens are short-lived transactional envelopes. Reusing their
@@ -1749,7 +1755,10 @@ private:
 // A list the core itself froze or stored is immutable and owned by the core,
 // so it is kept as it is. Called before the command's no-throw point: the
 // copy can only fail to allocate, and then nothing has changed.
-void snapshot_refused_openings(Request& request) {
+void snapshot_refused_openings(Request& request, const Request& submitted) {
+    // Refusal records the attempted size, including a sub-unit request.
+    request.intent = submitted.intent;
+    request.capacity = submitted.capacity;
     auto* bind = std::get_if<BindOpenings>(&request.owner);
     if (!bind || !bind->external_openings) return;
     const OpeningReadback& given = *bind->external_openings;
@@ -4237,20 +4246,20 @@ bool WorkingRequestCore::valid_size_basis(const SizeBasis& basis) noexcept {
 }
 
 std::optional<RequestRejectReason> WorkingRequestCore::validate_request(
-        const Request& request,
+        Request& request,
         const CommandContext& context,
         const std::optional<RequestHandle>& replace_target) const {
     require_grid(context.quantity_grid);
-    const auto* reverse_to = as_reverse_to(request.intent);
+    auto* reverse_to = std::get_if<ReverseTo>(&request.intent);
     const auto* host_sized = as_host_sized(request.intent);
     const auto* sized = as_sized(request.intent);
     const auto* scope_fraction = deferred_reduction(request.intent);
     if (as_flatten(request.intent)) {
-    } else if (const auto* reduce = as_reduce(request.intent)) {
-        if (const auto* units = explicit_size(*reduce)) {
+    } else if (auto* reduce = std::get_if<Reduce>(&request.intent)) {
+        if (auto* units = std::get_if<ExplicitUnits>(&reduce->size)) {
+            const bool on_grid = admit_units(units->units, context.quantity_grid);
             if (!finite_positive(units->units)) return RequestRejectReason::InvalidQuantity;
-            if (!on_optional_grid(units->units, context.quantity_grid)
-                && !context.units_are_scope_boundary) {
+            if (!on_grid && !context.units_are_scope_boundary) {
                 return RequestRejectReason::OffGrid;
             }
         } else if (const auto* fraction = fraction_size(*reduce)) {
@@ -4278,16 +4287,14 @@ std::optional<RequestRejectReason> WorkingRequestCore::validate_request(
         if (!valid_size_basis(sized->basis)) {
             return RequestRejectReason::InvalidQuantityBasis;
         }
-    } else if (const auto* transact = as_transact(request.intent)) {
+    } else if (auto* transact = std::get_if<Transact>(&request.intent)) {
+        const bool on_grid = admit_units(transact->signed_units, context.quantity_grid);
         if (!finite_nonzero(transact->signed_units)) return RequestRejectReason::InvalidQuantity;
-        if (!on_optional_grid(transact->signed_units, context.quantity_grid)) {
-            return RequestRejectReason::OffGrid;
-        }
+        if (!on_grid) return RequestRejectReason::OffGrid;
     } else if (reverse_to) {
+        const bool on_grid = admit_units(reverse_to->signed_units, context.quantity_grid);
         if (!finite_nonzero(reverse_to->signed_units)) return RequestRejectReason::InvalidQuantity;
-        if (!on_optional_grid(reverse_to->signed_units, context.quantity_grid)) {
-            return RequestRejectReason::OffGrid;
-        }
+        if (!on_grid) return RequestRejectReason::OffGrid;
     } else if (host_sized) {
         if ((host_sized->kind != HostSizedKind::Open && host_sized->kind != HostSizedKind::Close)
             || (host_sized->kind == HostSizedKind::Open && !host_sized->side)
@@ -4341,12 +4348,11 @@ std::optional<RequestRejectReason> WorkingRequestCore::validate_request(
     if (market_only && !std::holds_alternative<ImmediateRemaining>(request.capacity)) {
         return RequestRejectReason::InvalidCapacity;
     }
-    if (const auto* budget = std::get_if<PointBudget>(&request.capacity)) {
+    if (auto* budget = std::get_if<PointBudget>(&request.capacity)) {
         if (flatten || reverse_to) return RequestRejectReason::InvalidCapacity;
+        const bool on_grid = admit_units(budget->units, context.quantity_grid);
         if (!finite_positive(budget->units)) return RequestRejectReason::InvalidCapacity;
-        if (!on_optional_grid(budget->units, context.quantity_grid)) {
-            return RequestRejectReason::OffGrid;
-        }
+        if (!on_grid) return RequestRejectReason::OffGrid;
     }
 
     if ((reverse_to || sized) && !std::holds_alternative<Independent>(request.owner)) {
@@ -4913,7 +4919,7 @@ PreparedSubmit WorkingRequestCore::prepare_submit(const Request& request,
     auto impl = std::make_unique<PreparedSubmit::Impl>();
     if (reason) {
         impl->result = SubmitResult{SubmitStatus::Rejected, ordinal, std::nullopt, reason};
-        snapshot_refused_openings(staged);
+        snapshot_refused_openings(staged, request);
         RejectedEvent rejected;
         rejected.ordinal = ordinal;
         rejected.request = std::move(staged);
@@ -4971,7 +4977,7 @@ PreparedReplace WorkingRequestCore::prepare_replace(const RequestHandle& target,
                 ? ReplaceStatus::InvalidHandle
                 : ReplaceStatus::NotWorking;
         impl->result = ReplaceResult{status, ordinal, std::nullopt, std::nullopt};
-        snapshot_refused_openings(staged);
+        snapshot_refused_openings(staged, request);
         if (kind == TargetKind::InvalidHandle) {
             plan.events.emplace_back(InvalidHandleEvent{ordinal, std::move(staged_target),
                                                         std::move(staged), context.surface});
@@ -5012,7 +5018,7 @@ PreparedReplace WorkingRequestCore::prepare_replace(const RequestHandle& target,
     }
     if (reason) {
         impl->result = ReplaceResult{ReplaceStatus::ReplaceRejected, ordinal, std::nullopt, reason};
-        snapshot_refused_openings(staged);
+        snapshot_refused_openings(staged, request);
         ReplaceRejectedEvent rejected;
         rejected.ordinal = ordinal;
         rejected.live_definition = live_[live_index].definition;
@@ -5195,7 +5201,7 @@ CommandInstalled<SubmitResult> WorkingRequestCore::apply_submit(
     if (!reason) reason = resolve_tick_spellings(staged, context);
     const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
     if (reason) {
-        snapshot_refused_openings(staged);
+        snapshot_refused_openings(staged, request);
         RejectedEvent rejected;
         rejected.ordinal = ordinal;
         rejected.request = std::move(staged);
@@ -5260,7 +5266,7 @@ CommandInstalled<ReplaceResult> WorkingRequestCore::apply_replace_as(
                 : ReplaceStatus::NotWorking;
         // The refused request's openings are copied before the seal; both
         // events are then built by moves alone, so the seal may come first.
-        snapshot_refused_openings(staged);
+        snapshot_refused_openings(staged, request);
         seal_direct(1, false, false, false);
         const std::size_t first = history_end();
         if (kind == TargetKind::InvalidHandle) {
@@ -5299,7 +5305,7 @@ CommandInstalled<ReplaceResult> WorkingRequestCore::apply_replace_as(
         }
     }
     if (reason) {
-        snapshot_refused_openings(staged);
+        snapshot_refused_openings(staged, request);
         ReplaceRejectedEvent rejected;
         rejected.ordinal = ordinal;
         rejected.live_definition = live_[live_index].definition;

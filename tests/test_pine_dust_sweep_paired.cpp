@@ -1,18 +1,5 @@
-// R5 wave H, lane H-MEASURE, row G2-32: the Pine source host's 1e-10 lot
-// sweep, measured beside the kernel's settlement.
-//
-// After every applied execution PineStrategyHost::on_native_applied erases
-// any lot of at most kQtyEpsilon (1e-10) from the book it shares with the
-// kernel (pyramid_entries_, position_qty_, position_entry_price_,
-// position_entry_count_), with no closing row and no event, and resets the
-// position when nothing is left. The kernel's settlement keeps any positive
-// remainder as a lot, and a bare NativeStrategyHost keeps it.
-//
-// ab9714be's rule (src/engine_orders.cpp settle_position_after_partial_exit,
-// :531-541, beside the settlement's `split.kept > 0.0` survivors) reset only a
-// WHOLE book of at most kQtyEpsilon; a dust lot beside a live one survived.
-// The sweep is therefore not a restatement of it: it also erases a dust lot
-// inside a live book (section 2).
+// Fractional closes on the native and Pine books. Cutting the explicit
+// sale to whole units leaves one machine unit on the second lot.
 //
 // What TradingView does with such a remnant (section 3): the `lab tv` tape
 // hm-g232-decimal-dust (the full range covered;
@@ -154,33 +141,26 @@ void test_audit_shapes() {
         std::printf("  %d lots: pine rows=%d lots=%zu position=%.17g | bare rows=%d lots=%zu position=%.17g\n",
                     lots, pine.trade_count(), pine_lots.size(), pine.position_qty_,
                     bare.trade_count(), bare_lots.size(), bare.position_qty_);
-        // Both books charge the sell exactly: rows 1 and 0.99999999999.
+        // derived from rule 18 and the 1e-8 unit
+        constexpr double sold = 199'999'999 * 1e-8;
         for (const BacktestEngine* host : {static_cast<const BacktestEngine*>(&pine),
                                            static_cast<const BacktestEngine*>(&bare)}) {
             CHECK(host->trade_count() == 2);
             if (host->trade_count() == 2) {
                 CHECK(host->get_trade(0).qty == 1.0);
-                CHECK(near(host->get_trade(1).qty, 0.99999999999, 1e-15));
+                // derived from rule 18 and the 1e-8 unit
+                CHECK(near(host->get_trade(1).qty, 99'999'999 * 1e-8, 1e-15));
             }
         }
-        if (lots == 2) {
-            // Whole book: the Pine host resets flat -- ab9714be's rule too.
-            CHECK(pine_lots.empty());
-            CHECK(pine.position_qty_ == 0.0);
-            CHECK(bare_lots.size() == 1);
-            if (bare_lots.size() == 1) CHECK(near(bare_lots[0].signed_units, 1.000000082740371e-11, 1e-24));
-        } else {
-            // A dust lot INSIDE a live book: the Pine host erases it; the
-            // kernel (and ab9714be's settle rule) keep it.
-            CHECK(pine_lots.size() == 1);
-            CHECK(pine.position_qty_ == 1.0);
-            CHECK(bare_lots.size() == 2);
-            CHECK(near(bare.position_qty_, 1.00000000001, 1e-15));
-            if (bare_lots.size() == 2) {
-                CHECK(near(bare_lots[0].signed_units, 1.000000082740371e-11, 1e-24));
-                CHECK(bare_lots[1].signed_units == 1.0);
-            }
-        }
+        // derived from rule 18 and the 1e-8 unit
+        const auto survivors = static_cast<std::size_t>(lots - 1);
+        CHECK(pine_lots.size() == survivors);
+        CHECK(bare_lots.size() == survivors);
+        CHECK(pine.position_qty_ == (lots == 2 ? 1e-8 : 100'000'001 * 1e-8));
+        CHECK(near(bare.position_qty_, lots - sold, 1e-15));
+        if (!pine_lots.empty()) CHECK(pine_lots[0].signed_units == 1e-8);
+        if (!bare_lots.empty()) CHECK(near(bare_lots[0].signed_units, 2.0 - sold, 1e-24));
+        if (lots == 3 && bare_lots.size() == 2) CHECK(bare_lots[1].signed_units == 1.0);
     }
 }
 

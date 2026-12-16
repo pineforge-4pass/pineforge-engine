@@ -197,7 +197,7 @@ Always set, with documented defaults in the header:
 
 Optional, absent unless set:
 
-- `quantity_grid`: finite > 0; **admission only**, never resizes quantity
+- `quantity_grid`: finite > 0 when declared; checks explicit units without resizing them. Without it, explicit sizes are cut to whole `1e-8` units.
 - `quantity_tolerance`: finite > 0, in units; two quantities within it are one
   quantity to the settlement (a close within it of a FIFO boundary ends there,
   a dust lot a close reaches closes whole). See *What a host gets from a
@@ -665,6 +665,13 @@ host that must decide on open-only information reads
 open, the open alone), or declares `NativeOpenBarView::OpenOnly`, which masks this one
 callback's bar down to its open. Both are under *The bar so far, and the
 open-bar view* below.
+
+Without a declared grid, submit and replace cut the magnitude of a `Transact`,
+`ReverseTo`, explicit `Reduce` or `PointBudget` down to whole `1e-8` units
+before issuing a handle. The stored size is the count times `1e-8`, with the
+original sign. A zero count has the same refusal as a zero input. See
+[order machine rule 18](../order-machine.md). This does not install a grid
+in the run spec or change how a deferred size is resolved.
 
 A `quantity_grid`, when present, admits Transact/Reduce quantities on the
 exact binary64 grid in `native_order.hpp`, and a `Reduce` whose units are a
@@ -3373,7 +3380,7 @@ candidate rematches may re-resolve price but not size. `CloseOpposite` uses the
 existing whole-book Flatten path when it must close an absorbed roster.
 
 A `Transact` that crosses the book (it closes the opposite position and opens
-the rest on its own side) is charged exactly its units. The settlement
+the rest on its own side) is charged exactly its admitted units. The settlement
 computes the opening in binary64 as the units minus the closed part, and
 closed + |opened| can round one ulp either side of the units; the fill's
 `filled_working` is the request's units, so the one fill finishes it (the

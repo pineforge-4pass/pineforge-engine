@@ -658,7 +658,7 @@ struct NativeRunSpec {
     NativeFeeKind fee_kind = NativeFeeKind::Percent;
     double fee_value = 0.0;     // A percent for Percent (0.1 charges 0.1 % of the
                                // absolute account notional), else cash per unit/execution.
-    std::optional<double> quantity_grid; // The step must be positive when declared and stays absent otherwise.
+    std::optional<double> quantity_grid; // Positive admission grid; absent cuts explicit sizes to whole 1e-8 units.
     NativeCloseExecution close_execution = NativeCloseExecution::NextEligiblePoint;
     NativeAbortReporting abort_reporting = NativeAbortReporting::Error;
     std::optional<double> max_abs_units; // Positive resulting-book opening cap.

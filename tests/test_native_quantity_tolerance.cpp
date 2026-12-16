@@ -13,27 +13,13 @@
 //   snap-down          {fl(1.5 - 1.3), 2.9}, Reduce 0.2: the lot closes whole
 //                      and the 2^-54 rest is not taken from the 2.9 lot
 //   snap-down-transact the same, Transact{-0.2}
-//   snap-up            Reduce prev(fl(1.5 - 1.3)): the lot closes whole, no
-//                      2^-55 lot is kept
-//   dust-head-reduce   {2^-55, 2.9}, Reduce 1.0: the dust lot closes whole
-//                      and the rest 1.0 comes from the 2.9 lot
-//   dust-head-open     {2^-55}, open 200 on its side: the dust stays beside it
-//   dust-head-cross    {2^-55, 2.9}, Transact{-10}: both close, 7.1 opens
-//   trailing-dust      {1, 2^-40}, Reduce 1 + 5e-13: the boundary after the
-//                      first lot is within t, and the dust lot behind it is
-//                      taken rather than left
-//   overshoot          {1}, Transact{-(1 + 1e-12)}: the book closes, no
-//                      1e-12 opposite lot opens; the same spelled Reduce is
-//                      charged its request
-//   one-lot            {1}, Reduce 1 - 1e-12: the fused one-lot settlement
-//                      closes it whole
-//   exact-control      a close exactly at a boundary, and one far from any
-//   still-refused      a request of at most t on a larger lot (zero is not a
-//                      boundary to snap to), a rest above t a huge lot
-//                      absorbs, and a dust-only book closed by a far larger
-//                      request: typed MatchRejected(UnrepresentableQuantity)
-//   dust-head-small    a request of at most t on {2^-55, 2.9}: the dust lot's
-//                      boundary is the one within t, so only it closes
+//   below-boundary      a close just short of a lot leaves the cut remainder
+//   sub-unit openings   refused before the following add, close or turn
+//   overshoot           the fractional excess floors away before settlement
+//   one-lot             a reduction just below one leaves a remainder
+//   exact-control       partial and exact-boundary closes
+//   sub-unit requests   refused even with a positive quantity tolerance
+//   still-refused       a large holding absorbs the requested reduction
 //   spec               validation (NotFinitePositive on QuantityTolerance),
 //                      the digest pin, and the value folded when present
 //   c-host             the extension's quantity-tolerance tail, its mask
@@ -307,6 +293,16 @@ void refused(const Outcome& o, std::size_t k, const std::vector<double>& book) {
     CHECK(s.book == book);
 }
 
+// derived from rule 18 and the 1e-8 unit
+void refused_at_submit(const Outcome& o, std::size_t k, const std::vector<double>& book) {
+    CHECK(k < o.steps.size());
+    if (k >= o.steps.size()) return;
+    const auto& s = o.steps[k];
+    CHECK(s.submit == static_cast<int>(no::RequestRejectReason::InvalidQuantity));
+    CHECK(s.terminal == 0 && s.filled.empty() && s.rows.empty());
+    CHECK(s.book == book);
+}
+
 std::vector<Step> with(std::vector<Step> steps, const std::vector<Step>& more) {
     steps.insert(steps.end(), more.begin(), more.end());
     return steps;
@@ -332,62 +328,77 @@ void settlement_cases() {
     }
     {
         const double u = std::nextafter(s02, 0.0);
-        const auto o = run_case({"snap-up", with(survivor_book, {{Step::Reduce, u}, {Step::Reduce, 1.0}})});
-        filled(o, 3, u, 0.0, u, {s02}, {2.9});
-        filled(o, 4, 1.0, 0.0, 1.0, {1.0}, {2.9 - 1.0});
+        // derived from rule 18 and the 1e-8 unit
+        const auto o = run_case({"below-boundary", with(survivor_book, {{Step::Reduce, u}, {Step::Reduce, 1.0}})});
+        constexpr double cut = 19'999'999 * 1e-8;
+        const double left = s02 - cut;
+        filled(o, 3, cut, 0.0, cut, {cut}, {left, 2.9});
+        filled(o, 4, 1.0, 0.0, 1.0, {left, 1.0 - left}, {2.9 - (1.0 - left)});
     }
     {
-        const auto o = run_case({"dust-head-reduce",
+        // derived from rule 18 and the 1e-8 unit
+        const auto o = run_case({"refused-head-reduce",
             {{Step::Transact, 0x1p-55}, {Step::Transact, 2.9}, {Step::Reduce, 1.0}}});
-        filled(o, 1, 0.0, 2.9, 2.9, {}, {0x1p-55, 2.9});
-        filled(o, 2, 1.0, 0.0, 1.0, {0x1p-55, 1.0}, {2.9 - 1.0});
+        refused_at_submit(o, 0, {});
+        filled(o, 1, 0.0, 2.9, 2.9, {}, {2.9});
+        filled(o, 2, 1.0, 0.0, 1.0, {1.0}, {2.9 - 1.0});
     }
     {
-        const auto o = run_case({"dust-head-open", {{Step::Transact, 0x1p-55}, {Step::Transact, 200.0}}});
-        filled(o, 1, 0.0, 200.0, 200.0, {}, {0x1p-55, 200.0});
+        // derived from rule 18 and the 1e-8 unit
+        const auto o = run_case({"refused-head-open", {{Step::Transact, 0x1p-55}, {Step::Transact, 200.0}}});
+        refused_at_submit(o, 0, {});
+        filled(o, 1, 0.0, 200.0, 200.0, {}, {200.0});
     }
     {
-        const auto o = run_case({"dust-head-cross",
+        // derived from rule 18 and the 1e-8 unit
+        const auto o = run_case({"refused-head-cross",
             {{Step::Transact, 0x1p-55}, {Step::Transact, 2.9}, {Step::Transact, -10.0}}});
-        filled(o, 2, 0x1p-55 + 2.9, -(10.0 - (0x1p-55 + 2.9)), 10.0, {0x1p-55, 2.9},
-               {-(10.0 - (0x1p-55 + 2.9))});
+        refused_at_submit(o, 0, {});
+        filled(o, 2, 2.9, -(10.0 - 2.9), 10.0, {2.9}, {-(10.0 - 2.9)});
     }
     {
         const double u = 1.0 + 5e-13;
-        const auto o = run_case({"trailing-dust",
+        // derived from rule 18 and the 1e-8 unit
+        const auto o = run_case({"refused-trailing-add",
             {{Step::Transact, 1.0}, {Step::Transact, 0x1p-40}, {Step::Reduce, u}}});
-        filled(o, 2, u, 0.0, u, {1.0, 0x1p-40}, {});
+        refused_at_submit(o, 1, {1.0});
+        filled(o, 2, 1.0, 0.0, 1.0, {1.0}, {});
     }
-    // A rest of at most t before a lot larger than t: that lot is not touched.
+    // The cut reaches the first boundary exactly.
     {
         const double u = 1.0 + 5e-13;
         const auto o = run_case({"boundary-before-large-lot",
             {{Step::Transact, 1.0}, {Step::Transact, 3.0}, {Step::Reduce, u}}});
-        filled(o, 2, u, 0.0, u, {1.0}, {3.0});
+        // derived from rule 18 and the 1e-8 unit
+        filled(o, 2, 1.0, 0.0, 1.0, {1.0}, {3.0});
     }
     {
         const double u = 1.0 + 1e-12;
         const auto o = run_case({"overshoot", {{Step::Transact, 1.0}, {Step::Transact, -u}}});
-        filled(o, 1, u, -0.0, u, {1.0}, {});
+        // derived from rule 18 and the 1e-8 unit
+        filled(o, 1, 1.0, 0.0, 1.0, {1.0}, {});
     }
-    // The same overshoot spelled Reduce: charged its request, not the held
-    // total an exact oversized close is charged.
+    // The same order spelled Reduce.
     {
         const double u = 1.0 + 1e-12;
         const auto o = run_case({"overshoot-reduce", {{Step::Transact, 1.0}, {Step::Reduce, u}}});
-        filled(o, 1, u, 0.0, u, {1.0}, {});
+        // derived from rule 18 and the 1e-8 unit
+        filled(o, 1, 1.0, 0.0, 1.0, {1.0}, {});
     }
-    // Exact: the overshoot opens its 1e-12 on the other side.
+    // Even with exact settlement there is no opposite opening.
     {
         const double u = 1.0 + 1e-12;
         Case c{"overshoot-exact-control", {{Step::Transact, 1.0}, {Step::Transact, -u}}, std::nullopt};
         const auto o = run_case(c);
-        filled(o, 1, 1.0, -(u - 1.0), u, {1.0}, {-(u - 1.0)});
+        // derived from rule 18 and the 1e-8 unit
+        filled(o, 1, 1.0, 0.0, 1.0, {1.0}, {});
     }
     {
         const double u = 1.0 - 1e-12;
         const auto o = run_case({"one-lot", {{Step::Transact, 1.0}, {Step::Reduce, u}}});
-        filled(o, 1, u, 0.0, u, {1.0}, {});
+        // derived from rule 18 and the 1e-8 unit
+        constexpr double cut = 99'999'999 * 1e-8;
+        filled(o, 1, cut, 0.0, cut, {cut}, {1.0 - cut});
     }
     // Far from any boundary and exactly at one: what the exact walk books.
     {
@@ -400,26 +411,24 @@ void settlement_cases() {
             {{Step::Transact, 1.0}, {Step::Transact, 3.0}, {Step::Reduce, 1.0}}});
         filled(o, 2, 1.0, 0.0, 1.0, {1.0}, {3.0});
     }
-    // A book of dust closed by a far larger request: the dust lot closes whole,
-    // but the rest 1.0 is far above t and the request's units cannot be moved
-    // by 2^-55 -- the request core's check, the same typed refusal as exact.
     {
-        const auto o = run_case({"dust-only-book", {{Step::Transact, 0x1p-55}, {Step::Reduce, 1.0}}});
-        refused(o, 1, {0x1p-55});
+        // derived from rule 18 and the 1e-8 unit
+        const auto o = run_case({"refused-only-opening", {{Step::Transact, 0x1p-55}, {Step::Reduce, 1.0}}});
+        refused_at_submit(o, 0, {});
+        CHECK(o.steps.at(1).terminal == 3); // NoEffect on a flat book.
     }
-    // A request of at most t on a dust head: the dust lot's own boundary is
-    // within t of the request, so the close ends there and the 2.9 lot is not
-    // touched (a boundary, not zero).
     {
-        const auto o = run_case({"dust-head-small-request",
+        // derived from rule 18 and the 1e-8 unit
+        const auto o = run_case({"refused-opening-and-close",
             {{Step::Transact, 0x1p-55}, {Step::Transact, 2.9}, {Step::Reduce, 1e-11}}});
-        filled(o, 2, 1e-11, 0.0, 1e-11, {0x1p-55}, {2.9});
+        refused_at_submit(o, 0, {});
+        refused_at_submit(o, 2, {2.9});
     }
-    // Zero is not a boundary: 2^-54 of a 2.9 lot cannot move the position.
     {
-        const auto o = run_case({"still-refused-dust-request",
+        // derived from rule 18 and the 1e-8 unit
+        const auto o = run_case({"refused-sub-unit-close",
             {{Step::Transact, 2.9}, {Step::Reduce, 0x1p-54}}});
-        refused(o, 1, {2.9});
+        refused_at_submit(o, 1, {2.9});
     }
     // A rest of 1 is far above t, and the 2^60 lot absorbs it.
     {

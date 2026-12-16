@@ -46,6 +46,18 @@ struct OrderSize {
     Steps clipped(std::optional<Steps> room = {}) const;
 };
 
+// Rule 18: cut the shortest decimal magnitude before rebuilding its units.
+inline OrderSize whole_step_size(double units, double step) noexcept {
+    if (!(units >= step) || !std::isfinite(units)) return {0, 0};
+    // A count beyond the integer book still has a reportable size. If even
+    // the double count overflows, a step cannot change the input magnitude.
+    double overflow = std::numeric_limits<double>::infinity();
+    using order_action::SizeDecimal;
+    const auto steps = SizeDecimal(units).whole<Steps>(SizeDecimal(step), &overflow);
+    const double count = steps ? static_cast<double>(*steps) : overflow;
+    return {std::isfinite(count) ? order_action::step_units(count, step) : units, steps};
+}
+
 struct Price {
     enum Kind { Market, Stop, Limit, StopLimit, Trail } kind = Market;
     double level = 0;

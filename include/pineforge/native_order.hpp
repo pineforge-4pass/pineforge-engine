@@ -55,7 +55,7 @@ inline namespace native_order_v8 {
 // used at the core/consumer boundary.
 
 using Flatten = execution::Flatten;
-/// A signed book transaction: finite nonzero units on the side their sign names.
+/// A signed book transaction: finite nonzero admitted units on the side their sign names.
 /// It opens, and it closes against a live opposite book on the way, so a
 /// transaction larger than an opposite position still opens the remainder. An
 /// opening denial rejects the ENTIRE transaction, including that remainder.
@@ -77,7 +77,7 @@ inline bool operator<(CohortHandle left, CohortHandle right) noexcept {
     return left.value < right.value;
 }
 
-/// Exact target exposure for an explicit reversal request. This is distinct
+/// Target exposure after admission of the explicit signed size. This is distinct
 /// from execution::ReverseTo, which is the transient resolved execution plan.
 struct ReverseTo {
     double signed_units = 0.0;
@@ -171,9 +171,9 @@ struct Sized {
     bool reserve_percent_fee = false;
 };
 
-/// A reduction of exactly these units, finite and positive. Capped by the live
-/// exposure of the scope the reduce is bound to, and floored onto the run's
-/// quantity_grid like every other engine quantity.
+/// A finite positive reduction, capped by the live exposure of its scope.
+/// Explicit sizes without a declared grid are cut to whole 1e-8 units
+/// at admission (docs/order-machine.md, rule 18).
 struct ExplicitUnits {
     double units = 0.0;
 };
@@ -2450,7 +2450,7 @@ private:
                                           uint64_t& next_timeline_ordinal);
     static bool valid_size_basis(const SizeBasis& basis) noexcept;
     std::optional<RequestRejectReason> validate_request(
-            const Request& request,
+            Request& request,
             const CommandContext& context,
             const std::optional<RequestHandle>& replace_target) const;
     /// Resolves tick-spelled trail offsets and trigger anchors in place
