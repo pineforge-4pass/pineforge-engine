@@ -6,9 +6,11 @@
 //
 // One site run twice in one calculation, first for A with no quantity and
 // then for B with a quantity of 2 and its own comment, stands as one order
-// under the site's id. Its first fill carries that id and the second comment.
-// Two different sites on one entry stand as two orders, each under its own id
-// with its own comment, and a fill carries the id and comment of its own site.
+// under the site's id. Its first fill is that order's and carries the second
+// comment. Two different sites on one entry stand as two orders, each under its
+// own id with its own comment, and a fill carries the comment of its own site.
+// A fill is matched to its order by the order's number. The closed trade shows
+// the entry the call names, not the site.
 //
 // Only the key is pinned: no fill size, no fill order across lots and no
 // remaining position.
@@ -29,15 +31,17 @@ namespace pineforge::source {
 struct OrderLinkTest {
     struct Standing {
         std::string key, comment;
+        std::uint64_t number = 0;
     };
-    // The standing close orders: each order's key, and the comment of the
-    // call that owns the order now.
+    // The standing close orders: each order's key, the comment of the call
+    // that owns the order now, and the order's number.
     static std::vector<Standing> closes(const OrderLink& link) {
         const auto& run = *link.run_;
         std::vector<Standing> out;
         for (const auto& order : run.machine.orders()) {
             if (order.margin || !order.close) continue;
-            out.push_back({order.terms.key, run.notes.at(run.machine.sender(order).ref).comment});
+            out.push_back({order.terms.key, run.notes.at(run.machine.sender(order).ref).comment,
+                           order.place});
         }
         return out;
     }
@@ -69,7 +73,9 @@ void check(bool ok, const char* expr, int line) {
 #define CHECK(expr) check((expr), #expr, __LINE__)
 
 struct Fill {
-    std::string id, comment;
+    std::string comment;
+    std::uint64_t order = 0; // the number of the order that filled
+    std::size_t first_trade = 0, trades = 0;
 };
 
 enum class Shape { OneSiteTwice, TwoSites };
@@ -130,7 +136,8 @@ private:
 
     void on_native_applied_event(const native_order::ExecutionAppliedEvent& e,
                                  const NativeDecisionContext&) override {
-        fills.push_back({e.request().label, e.request().comment});
+        fills.push_back({e.request().comment, e.handle().incarnation,
+                         e.first_trade_index, e.closed_trade_count});
     }
 };
 
@@ -143,6 +150,13 @@ void run(Probe& host) {
     host.run(bars.data(), bar_count, "15", "15", false);
     CHECK(host.last_error().empty());
     CHECK(host.closed);
+}
+
+// Every trade a fill closes shows the entry its call names.
+void check_shown_name(const Probe& host, const Fill& fill, const std::string& name) {
+    CHECK(fill.trades > 0);
+    for (std::size_t i = 0; i < fill.trades; ++i)
+        CHECK(host.materialize_report_trade(static_cast<int>(fill.first_trade + i)).exit_id == name);
 }
 
 // Two long lots, A first and then B. One written site runs twice in one
@@ -158,13 +172,16 @@ void one_site_run_twice_stands_as_one_order() {
     CHECK(host.standing.size() == 1);
     if (host.standing.size() == 1) CHECK(host.standing[0].key == site_one);
 
-    // The first fill after the calls carries the site's id and the second
-    // call's comment.
+    // The first fill after the calls is that order's. It carries the second
+    // call's comment, and its trades show the second call's entry.
     CHECK(host.fills.size() > host.fills_before_close);
     if (host.fills.size() > host.fills_before_close) {
         const auto& first = host.fills[host.fills_before_close];
-        CHECK(first.id == site_one);
+        // expectation corrected: the fill's label names the entry, so the
+        // order's number ties the fill to the site.
+        if (host.standing.size() == 1) CHECK(first.order == host.standing[0].number);
         CHECK(first.comment == "second words");
+        check_shown_name(host, first, "Close entry(s) order B");
     }
 }
 
@@ -195,16 +212,24 @@ void two_sites_stand_as_two_orders() {
     CHECK(two == 1);
     CHECK(other == 0);
 
-    // Whichever order fills, and however much, a fill carries the id and the
-    // comment of the site it came from. At least one fill keeps this from
-    // passing on nothing.
+    // Whichever order fills, and however much, a fill belongs to one of the two
+    // orders and carries the comment of that order's site. Its trades show A,
+    // the entry both sites name. At least one fill keeps this from passing on
+    // nothing.
     std::size_t close_fills = 0;
     for (std::size_t i = host.fills_before_close; i < host.fills.size(); ++i) {
         const auto& fill = host.fills[i];
         ++close_fills;
-        const bool own_site = (fill.id == site_one && fill.comment == "site one words")
-                           || (fill.id == site_two && fill.comment == "site two words");
-        CHECK(own_site);
+        // expectation corrected: the fill's label names the entry, so the
+        // order's number ties the fill to the site.
+        int own_orders = 0;
+        for (const auto& order : host.standing) {
+            if (order.number != fill.order) continue;
+            ++own_orders;
+            CHECK(fill.comment == order.comment);
+        }
+        CHECK(own_orders == 1);
+        check_shown_name(host, fill, "Close entry(s) order A");
     }
     CHECK(close_fills > 0);
 }
