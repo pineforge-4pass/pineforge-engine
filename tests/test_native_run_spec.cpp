@@ -115,10 +115,9 @@ void expect_acceptance(NativeRunSpec spec) {
     const auto before = snapshot(spec);
     check(validate_native_run_spec(spec).ok(), "valid complete spec admitted");
     check(snapshot(spec) == before, "validation does not normalize");
-    auto expected = spec;
-    if (!expected.quantity_grid) expected.quantity_grid = order_action::quantity_unit;
+    // Normalization preserves the host's choice of whether to declare a quantity step.
     check(normalize_native_run_spec(spec).ok(), "valid complete spec normalized");
-    check(snapshot(spec) == snapshot(expected), "declared values preserved");
+    check(snapshot(spec) == before, "declared values preserved");
 }
 
 void strings_and_identity() {
@@ -246,8 +245,8 @@ void financial_values_and_options() {
         check(normalize_native_run_spec(tick_spec).ok(), "zero tick normalizes without a grid");
         check(tick_spec.price_tick == 0.0 && std::signbit(tick_spec.price_tick) == std::signbit(value),
               "normalization preserves the signed zero tick");
-        check(tick_spec.quantity_grid == order_action::quantity_unit,
-              "a missing quantity step uses the quantity unit");
+        // Neither sign of a zero price tick supplies a quantity step.
+        check(!tick_spec.quantity_grid, "a missing quantity step stays absent");
         check(tick_spec.price_grid == NativePriceGrid::None, "zero tick does not enable a grid");
 
         auto requested = complete_spec();
@@ -306,11 +305,11 @@ void financial_values_and_options() {
         spec = complete_spec(); spec.fee_kind = fee; spec.fee_value = -0.0;
         check(validate_native_run_spec(spec).ok(), "fee negative zero admitted");
         check(std::signbit(spec.fee_value), "validation preserves negative zero");
+        // Normalizing a zero fee leaves the quantity step absent.
         auto expected = spec; expected.fee_value = 0.0;
-        expected.quantity_grid = order_action::quantity_unit;
         check(normalize_native_run_spec(spec).ok(), "negative-zero normalization succeeds");
         check(!std::signbit(spec.fee_value), "fee canonical zero is positive");
-        check(snapshot(spec) == snapshot(expected), "fee zero and missing step normalized");
+        check(snapshot(spec) == snapshot(expected), "only the fee sign changes");
         expect_acceptance(spec); // Normalization is idempotent.
     }
     for (std::uint32_t unknown : {3u, 4u, std::numeric_limits<std::uint32_t>::max()}) {

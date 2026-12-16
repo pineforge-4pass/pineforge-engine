@@ -118,11 +118,10 @@ std::uint64_t run_case(double tick, double expected_fill) {
     CHECK(host.native_state().kind == NativeLifecycleKind::Completed);
     if (tick == 0.0) {
         const auto* spec = host.native_state().spec;
-        // 1e-8 -> 0, because only quantity gets a default step.
+        // The host keeps the zero price tick and leaves the quantity step absent.
         CHECK(spec && spec->price_tick == 0.0 && !std::signbit(spec->price_tick));
-        // Implicit grid -> None: a zero tick no longer turns on rounding.
         CHECK(spec && spec->price_grid == NativePriceGrid::None);
-        CHECK(spec && spec->quantity_grid == order_action::quantity_unit);
+        CHECK(spec && !spec->quantity_grid);
         const auto opening = fills_for(host, host.opening);
         CHECK(opening.size() == 1);
         // Guard: same result before and after this change.

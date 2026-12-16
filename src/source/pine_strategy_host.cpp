@@ -351,7 +351,7 @@ StagedConfiguration source::PineStrategyHost::staged_configuration() const {
     const auto grid = symbol_grid(syminfo_.mintick, qty_step_);
     staged.syminfo.mintick = grid.tick;
     staged.syminfo.qty_step = grid.step;
-    staged.quantity_grid = grid.step;
+    if (std::isfinite(qty_step_) && qty_step_ > 0.0) staged.quantity_grid = qty_step_;
     staged.inputs = inputs_;
     staged.chart_timezone = chart_timezone_;
     if (!account_fx_identity_) {

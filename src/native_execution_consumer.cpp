@@ -3292,7 +3292,6 @@ NativeSetupResult NativeExecutionConsumer::configure_spec(BacktestEngine& engine
         render(engine, "native run spec rejected");
         return result;
     }
-    candidate.price_tick = engine.symbol_grid(candidate.price_tick, *candidate.quantity_grid).tick;
     if (const auto* completed = std::get_if<NativeCompleted>(&state_)) {
         prior_spec = &completed->spec;
     }

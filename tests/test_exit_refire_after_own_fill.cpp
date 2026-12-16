@@ -2005,8 +2005,12 @@ bool run_cover_grid(const CoverGridRow& cell) {
     const auto state = probe.native_state();
     probe.setup("native spec exists", state.spec != nullptr);
     if (state.spec) {
-        const double expected = cell.grid > 0 ? cell.grid : order_action::quantity_unit;
-        probe.setup("actual native grid value", state.spec->quantity_grid == expected);
+        // The native spec carries a quantity step only when the host supplies a positive grid.
+        probe.setup("actual native grid presence",
+                    state.spec->quantity_grid.has_value() == (cell.grid > 0.0));
+        if (cell.grid > 0.0)
+            probe.setup("actual native grid value", state.spec->quantity_grid
+                && std::abs(*state.spec->quantity_grid - cell.grid) < 1e-15);
     }
     if (!probe.setup_ok) {
         std::printf("INCOMPLETE %s: native setup failed\n", cell.row.name);
