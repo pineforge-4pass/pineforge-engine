@@ -126,7 +126,7 @@ rather than defaulted.
 | `currency` | `account_fx` native_run_spec.hpp:652 | `account_fx` pineforge.h:519 | `native_fx_roll_strategy.cpp` | Pine declares the account currency; a native host supplies the rate from quote to account. The native instrument field `currency` native_run_spec.hpp:641 is the quote code. |
 | `commission_type` | `NativeFeeKind` native_run_spec.hpp:22 | `fee_kind` pineforge.h:520 | `native_open_lots_strategy.cpp` | `Percent`, `CashPerUnit`, `CashPerExecution` — the same three TradingView offers. |
 | `commission_value` | `fee_value` native_run_spec.hpp:660 | `fee_value` pineforge.h:520 | `native_open_lots_strategy.cpp` | Quoted per execution by `quote_execution_commissions` engine_execution.cpp:1735. A cash-per-execution ticket is split by units over every slice of that execution. |
-| `slippage` | `slippage_ticks` native_run_spec.hpp:654 | `slippage_ticks` pineforge.h:520 | `native_price_grid_strategy.cpp` | Raw `ticks * price_tick`, applied once by `native_matching::apply_slippage` native_execution_consumer.cpp:8675. TradingView's round-then-slip order is adapter-only. |
+| `slippage` | `slippage_ticks` native_run_spec.hpp:655 | `slippage_ticks` pineforge.h:531 | `native_price_grid_strategy.cpp` | `market_price` native_execution_consumer.cpp:252 counts the nearest tick before adding signed slippage ticks. |
 | `process_orders_on_close` | `NativeCloseExecution` native_run_spec.hpp:36 | `close_execution` pineforge.h:521 | `native_open_lots_strategy.cpp` | `AfterCalculation` emits the post-calculation close point native_execution_consumer.cpp:10434, so a request submitted in bar *k*'s calculation fills at bar *k*'s own close. |
 | `pyramiding` | `max_open_lots` native_run_spec.hpp:666 | `max_open_lots` pineforge.h:523 | `native_open_lots_strategy.cpp` | Caps surviving+new physical lots (`resulting_lot_count` native_execution_consumer.cpp:4498). The link sets `entries` from `pyramiding` src/source/order_link.cpp:48. The machine checks `cap` src/order_machine.cpp:617 against the projected book. The earlier comparison of the adapter count with the native limit is recorded in ADR-0001 under `max_open_lots`. |
 | `default_qty_type` | `Sized` native_order.hpp:186 with `CashValue` native_order.hpp:113 or `EquityFraction` native_order.hpp:119 | `PF_NATIVE_INTENT_SIZED` native_c_api.h:350 with `size_basis` native_c_api.h:2120 | `native_sized_report_strategy.cpp` | The size is a property of the *request*, not of the run: a native host may size one order by cash and the next by equity fraction. `Transact` native_order.hpp:62 is the fixed-units form. Pine itself has no per-call `qty_type` — TradingView's compiler refuses one — so a script's `strategy.entry(qty = ...)` is always units; the source layer's typed per-call entry, which only generated or C++ callers reach, converts its money exactly as the declared default does. |
@@ -336,17 +336,15 @@ Pine call with no single native counterpart, because it is four decisions at
 once. Natively they are separate and each is nameable:
 
 - **Placed before the entry has a price.** Each leg is a child with
-  `WaitForApplied` native_order.hpp:463 naming the parent, and a
-  `FromOwnerFill` native_order.hpp:358 anchor instead of an absolute level. The
+  `WaitForApplied` native_order.hpp:406 naming the parent, and a
+  `FromOwnerFill` native_order.hpp:301 anchor instead of an absolute level. The
   trigger's own level field is then left **unwritten**: the `0.0` a
   `Limit::price` / `Stop::price` already defaults to, and an absent
   `Trail::arm_price` — or that same `0.0` — for a trail. Writing any other
-  level is refused, because the arm would overwrite it. At
-  the parent's fill the kernel materializes `fill + offset` — in ticks when
-  `FromOwnerFill::ticks` native_order.hpp:360 is set — snaps it per
-  `NativeAnchorRounding` native_order.hpp:336, offers it once to
-  `resolve_anchored_level` native_host.hpp:1029, and carries the installed level
-  in `ArmedEvent` native_order.hpp:1409.
+  level is refused, because the arm would overwrite it. Acceptance converts
+  tick offsets to price units. At the parent's fill the kernel offers the
+  working tick of `fill + offset` to `resolve_anchored_level` native_host.hpp:1028.
+  Returning `nullopt` leaves the plain sum in `ArmedEvent` native_order.hpp:1347.
 - **Invisible until armed.** `NativeArmVisibility::PendingUntilArmed`
   native_order.hpp:421 keeps the legs out of `native_working_requests`
   native_host.hpp:1272 until the fill, like Pine's pending exit and like a
@@ -993,9 +991,9 @@ requirement `margin_short = 20` declares, `initial_short = 0.20`. Writing
 `initial_short = 0.0` there with no `maintenance_short` would state nothing at
 all, and `configure_native` would refuse the whole spec with
 `MarginSideUndeclared` native_run_spec.hpp:853.
-The grid is what makes a bracket level a *ladder*
-price: `native_price_grid_strategy.cpp` runs one strategy under all four
-answers and `native_margin_strategy.cpp` drives a real liquidation.
+The declared tick sets the working level. `native_price_grid_strategy.cpp`
+runs one strategy under five grid configurations; `native_margin_strategy.cpp`
+shows the difference between the solved liquidation price and the stop's tick.
 
 ### 3. The higher-timeframe series
 
@@ -1066,11 +1064,11 @@ submit(take_profit);  submit(stop_loss);  submit(trail);
 
 Three legs placed before the entry has a price. The trigger levels are left
 unwritten on purpose — `0.0` for the limit and the stop, an absent `arm_price`
-for the trail: `FromOwnerFill` native_order.hpp:358 supplies them at the arm as
-`fill ± ticks * price_tick`, snapped per `NativeAnchorRounding::Directional`
-native_order.hpp:339. Pine's `trail_points = 30` is the *arm* distance (the
+for the trail: `FromOwnerFill` native_order.hpp:301 stores
+`fill ± ticks * price_tick` at the arm. Matching places that price on the
+tick. Pine's `trail_points = 30` is the *arm* distance (the
 anchor) and `trail_offset = 8` the *ride* distance (`TrailTicks`
-native_order.hpp:287) — two different numbers that Pine spells in one call.
+native_order.hpp:244) — two different numbers that Pine spells in one call.
 `native_bracket_strategy.cpp` and `native_trail_risk_strategy.cpp` are the
 runnable halves.
 

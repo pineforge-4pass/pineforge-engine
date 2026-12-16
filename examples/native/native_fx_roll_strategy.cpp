@@ -4,7 +4,7 @@
 //
 // A JPY account (3,000,000 JPY) holds 750 shares of a USD-quoted stock on a
 // maintenance-only margin model: no opening requirement on the long side,
-// a 10 % maintenance requirement, liquidation by Flatten at the solved level.
+// a 10 % maintenance requirement, liquidation by Flatten at the sell stop's tick.
 // Every money figure converts quote -> account at the rate in force, and the
 // run declares that rate as a curve rather than one scalar:
 //
@@ -28,7 +28,7 @@
 //   L(150) = 170.5703...     L(160) = 172.4097...
 //
 // Bar 5 crashes to 171.50: through L(160), not through L(150). With the step
-// the kernel liquidates the whole position at L(160); the same run with a
+// the kernel liquidates the whole position at 172.40; the same run with a
 // curve that never steps (only the restating point) offers no FxRoll point at
 // all and liquidates nothing. The rate moved the line, not the price.
 //
@@ -254,7 +254,7 @@ int main() {
     assert(stepped.level_bar2 && near(*stepped.level_bar2, level(150.0), 1e-9));
     assert(stepped.level_bar4 && near(*stepped.level_bar4, level(160.0), 1e-9));
 
-    // Bar 5 crosses L(160): the kernel flattens the book at the level, under
+    // Bar 5 crosses L(160): the kernel flattens the book at the working tick, under
     // the model's label, and books the loss and the exit fee at 160.
     assert(stepped.margin_call.has_value());
     const auto& call = *stepped.margin_call;
@@ -262,16 +262,20 @@ int main() {
                 call.mark, call.position_before, call.position_after,
                 call.request().label.c_str());
     assert(call.units == kUnits && call.position_before == kUnits && call.position_after == 0.0);
-    assert(near(call.mark, level(160.0), 1e-9) && call.request().label == "margin-call");
+    // expectation corrected: L(160) -> 172.40, because the sell stop rounds
+    // down: floor(172.409722... / 0.05) = 3448 ticks.
+    constexpr double exit_price = 3448 * 0.05;
+    assert(call.mark == exit_price && call.request().label == "margin-call");
     assert(stepped.trade_count() == 1);
     const auto& trade = stepped.get_trade(0);
     const double entry_fee = kUnits * kEntryPrice * 150.0 * kFeePercent / 100.0;
-    const double exit_fee = kUnits * trade.exit_price * 160.0 * kFeePercent / 100.0;
+    const double exit_fee = kUnits * exit_price * 160.0 * kFeePercent / 100.0;
     std::printf("  row: %s -> %s, commission %.4f, pnl %.4f\n", trade.entry_id.c_str(),
                 trade.exit_id.c_str(), trade.commission, trade.pnl);
     assert(trade.exit_id == "margin-call" && trade.exit_price == call.mark);
+    // Fees: 20250 + 20688 = 40938 JPY. Gross: -7.60 * 750 * 160 = -912000.
     assert(near(trade.commission, entry_fee + exit_fee, 1e-6));
-    assert(near(trade.pnl, (trade.exit_price - kEntryPrice) * kUnits * 160.0 - entry_fee - exit_fee,
+    assert(near(trade.pnl, (exit_price - kEntryPrice) * kUnits * 160.0 - entry_fee - exit_fee,
                 1e-6));
 
     // --- the same run, the curve never steps ---------------------------------

@@ -3,20 +3,14 @@
 // lane L7b).
 //
 // The legs are placed BEFORE the entry has a price. Each carries a
-// FromOwnerFill anchor spelled in ticks; when the entry's fill arms them the
-// kernel materializes the level as fill + offset, snapped onto the run's tick
-// ladder with NativeAnchorRounding::Directional (a sell limit up, a sell stop
-// down, and a trail's arm threshold up, like the limit it is reached as),
-// offers it once to resolve_anchored_level, and writes the installed level
-// into the ArmedEvent. PendingUntilArmed keeps the legs out of the working
-// enumeration until that arm, exactly like a broker that shows no working
-// child before the parent fills.
+// FromOwnerFill anchor spelled in ticks. At the fill, resolve_anchored_level
+// sees the working tick: up for the sell limit and trail arm, down for the
+// sell stop. Returning nullopt leaves the unrounded fill + offset in the
+// request and its ArmedEvent. PendingUntilArmed keeps the legs out of the
+// working enumeration until the parent fills.
 //
-// The entry fills at 100.10, off the 0.25 ladder, so every level is snapped:
-//
-//   take-profit   100.10 + 12 ticks (3.00) = 103.10 -> up    -> 103.25
-//   stop-loss     100.10 -  8 ticks (2.00) =  98.10 -> down  ->  98.00
-//   trail arm     100.10 +  6 ticks (1.50) = 101.60 -> up    -> 101.75
+// The 100.10 open books at 100.00 on the 0.25 ladder. Each offset includes
+// half a tick so the stored price sits between two working ticks.
 //
 // The working enumeration goes from 1 row (the entry) to 3 (the three armed
 // legs) at the fill. The legs share one OCA group, so when the take-profit
@@ -214,13 +208,13 @@ private:
         if (placed.status != no::SubmitStatus::Accepted || !placed.handle) return;
         entry_ = *placed.handle;
 
-        // The legs: relative to the fill, in ticks, level unknown until then.
+        // Anchor distances keep fractional ticks until the fill is known.
         no::Request take_profit{no::Reduce{no::OwnerOpenedUnits{}}, "take-profit", "bracket"};
         take_profit.trigger = no::Limit{0.0};
-        take_profit.anchor = no::FromOwnerFill{+12.0, /*ticks=*/true};
+        take_profit.anchor = no::FromOwnerFill{+12.5, /*ticks=*/true};
         no::Request stop_loss{no::Reduce{no::OwnerOpenedUnits{}}, "stop-loss", "bracket"};
         stop_loss.trigger = no::Stop{0.0};
-        stop_loss.anchor = no::FromOwnerFill{-8.0, /*ticks=*/true};
+        stop_loss.anchor = no::FromOwnerFill{-7.5, /*ticks=*/true};
         // The trail rides 4 ticks behind its best once the price has reached
         // its arm threshold. The threshold is the anchored level, so arm_price
         // stays absent: the fill supplies it.
@@ -228,7 +222,7 @@ private:
         ride.ticks = no::TrailTicks{4.0};
         no::Request trail{no::Reduce{no::OwnerOpenedUnits{}}, "trail", "bracket"};
         trail.trigger = ride;
-        trail.anchor = no::FromOwnerFill{+6.0, /*ticks=*/true};
+        trail.anchor = no::FromOwnerFill{+6.5, /*ticks=*/true};
 
         tk::BracketSpec bracket;
         bracket.parent = entry_;
@@ -265,9 +259,8 @@ private:
         assert(working_before_fill == 1);
     }
 
-    // The one policy point: the kernel level is offered once per leg. This
-    // host keeps it (nullopt); a host with its own trigger projection would
-    // return the level it wants installed instead.
+    // Record each working level. Returning nullopt keeps the plain sum in
+    // the trigger; a host can instead return its own price to store.
     std::optional<double> resolve_anchored_level(
             const pineforge::NativeAnchoredLevelView& view) const override {
         const char* trigger = "stop";
@@ -318,19 +311,16 @@ pineforge::NativeRunSpec make_spec() {
     spec.initial_capital = 10000.0;
     spec.point_value = 1.0;
     spec.account_fx = 1.0;
-    // A quarter-point ladder: the legs snap onto it at the arm.
+    // A quarter-point ladder for both the entry fill and the working levels.
     spec.price_tick = 0.25;
     spec.fee_kind = pineforge::NativeFeeKind::Percent;
     spec.fee_value = 0.0;
     return spec;
 }
 
-// open, high, low, close, volume, timestamp (Unix milliseconds). The entry
-// fills at 100.10 (off the ladder); the legs arm at 103.25 (100.10 + 3.00
-// rounded up onto the ladder), 98.00 (100.10 - 2.00 rounded down) and, for
-// the trail, 101.75 (100.10 + 1.50 rounded up), and the rise in the third bar
-// takes the profit: its path dips to 100.80 first, then climbs through the
-// trail's arm threshold to the take-profit's 103.25.
+// open, high, low, close, volume, timestamp (Unix milliseconds). The second
+// bar tops out at 101.00. The third dips to 100.80 first, then climbs through
+// the trail's 101.75 arm threshold and the 103.25 target on its way to 103.60.
 const pineforge::Bar kBars[] = {
     {100.00, 100.50,  99.75, 100.10, 4.0, 0},
     {100.10, 101.00, 100.00, 100.90, 4.0, 300000},
@@ -355,7 +345,7 @@ int main() {
         return 1;
     }
 
-    // The ArmedEvent carries the materialized level: read it back, and the
+    // The ArmedEvent carries the stored sum: read it back, and the
     // cancellations the take-profit's fill caused.
     std::optional<double> take_profit_level;
     std::optional<double> stop_loss_level;
@@ -392,31 +382,39 @@ int main() {
                       << trail->arm_price.value_or(-1.0) << ", riding " << trail->offset
                       << " behind its best\n";
             trail_arm_level = trail->arm_price;
-            assert(trail->offset == 1.0);
+            assert(trail->offset == 1.0);  // 4 ticks * 0.25 behind the best.
         }
     }
 
-    // Every level is the one the hook was offered, and every one sits on the
-    // 0.25 ladder, snapped toward the region its leg needs.
+    // The entry books floor(100.10 / 0.25 + 0.5) = 400 ticks, or 100.00.
+    // expectation corrected: stored 103.25, 98, 101.75 -> 103.125, 98.125,
+    // 101.625, because ArmedEvent keeps the fill plus each fractional offset.
+    // Sell limit: 100 + 12.5 * 0.25 = 103.125; 412.5 ticks round up to 413.
+    assert(take_profit_level == 103.125 && host.offered_take_profit == 103.25);
+    // Sell stop: 100 - 7.5 * 0.25 = 98.125; 392.5 ticks round down to 392.
+    assert(stop_loss_level == 98.125 && host.offered_stop_loss == 98.00);
+    // Trail arm: 100 + 6.5 * 0.25 = 101.625; 406.5 ticks round up to 407.
+    assert(trail_arm_level == 101.625 && host.offered_trail_arm == 101.75);
     const auto on_ladder = [](double level) {
         const double ticks = level / 0.25;
         return ticks == std::floor(ticks);
     };
-    assert(take_profit_level == 103.25 && host.offered_take_profit == take_profit_level);
-    assert(stop_loss_level == 98.00 && host.offered_stop_loss == stop_loss_level);
-    assert(trail_arm_level == 101.75 && host.offered_trail_arm == trail_arm_level);
-    assert(on_ladder(*take_profit_level) && on_ladder(*stop_loss_level)
-           && on_ladder(*trail_arm_level));
+    assert(on_ladder(*host.offered_take_profit) && on_ladder(*host.offered_stop_loss)
+           && on_ladder(*host.offered_trail_arm));
     // Working rows went 1 -> 3 at the fill, and the take-profit's fill
     // cancelled both of its siblings.
     assert(host.working_before_fill == 1 && host.working_after_fill == 3);
     assert(group_cancels == 2);
-    assert(host.trade_count() == 1 && host.get_trade(0).exit_id == "take-profit"
+    // The high counts as 414 ticks (103.60 / 0.25 = 414.4), past tick 413.
+    assert(host.trade_count() == 1 && host.get_trade(0).entry_price == 100.00
+           && host.get_trade(0).exit_id == "take-profit"
            && host.get_trade(0).exit_price == 103.25);
 
     // The summary line, printed only once every check above has passed.
     std::cout << "armed tp=" << *take_profit_level << " sl=" << *stop_loss_level
-              << " trail=" << *trail_arm_level << "  working " << host.working_before_fill
+              << " trail=" << *trail_arm_level << "  levels tp=" << *host.offered_take_profit
+              << " sl=" << *host.offered_stop_loss << " trail=" << *host.offered_trail_arm
+              << "  working " << host.working_before_fill
               << " -> " << host.working_after_fill << "  oca cancels: " << group_cancels
               << "  closed trades: " << host.trade_count() << '\n';
     for (int i = 0; i < host.trade_count(); ++i) {

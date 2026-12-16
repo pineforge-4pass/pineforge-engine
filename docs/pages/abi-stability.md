@@ -554,6 +554,12 @@ epochs. It requires the live caller to link and the linker to reject the
 previous caller on its `BacktestEngine::broker_state_hash` symbol. It
 needs no frozen headers or receipts and runs neither caller.
 
+2.0.0 also removes the public C++ names that belonged to the Pine adapter's
+unfilled order tables. The changelog lists them. A native host that uses one
+of them must stop using it before it compiles against the 2.0.0 headers. The
+adapter state hash changes with them, so stored broker and extension hashes
+from 1.x do not match.
+
 In 1.14.0, `PF_STREAM_ENGINE_LAYOUT_VERSION` moved from 4 to 5. Before
 creating a strategy, the 1.14.0 `pineforge-live` rejects a module that
 declares stamp 4. Rebuild such modules against the matching 1.14.0 headers.

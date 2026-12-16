@@ -124,8 +124,8 @@ directly, so a Pine-layer symbol reaching one is a link error.
 | `native_auxiliary_feed_strategy.cpp` | A series *finer* than the run's input, built from an auxiliary feed. |
 | `native_trail_risk_strategy.cpp` | A trail spelled in ticks, the working book, and a fill-count risk limit. |
 | `native_risk_limits_strategy.cpp` | Account money limits, the kernel's own flatten, and the risk day. |
-| `native_price_grid_strategy.cpp` | One strategy under all four instrument price-grid answers. |
-| `native_price_grid_c.c` | The same four answers from C, read back off the event history. |
+| `native_price_grid_strategy.cpp` | One strategy under five grid configurations on the same 0.25 tick. |
+| `native_price_grid_c.c` | The same five runs from C, with fills read from the event history. |
 | `native_open_lots_strategy.cpp` | The open book lot by lot, and who folds the equity extremes. |
 | `native_fee_reserve_strategy.cpp` | A cash-sized opening that reserves its own commission, in a JPY account trading a USD-quoted stock. |
 | `native_fx_roll_strategy.cpp` | An account-currency FX curve, and the margin check point a step of it produces. |

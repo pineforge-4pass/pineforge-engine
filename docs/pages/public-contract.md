@@ -430,6 +430,12 @@ The native C++ API is the kernel's host surface: `<pineforge/native_host.hpp>`,
 `<pineforge/execution.hpp>`, the header-only `<pineforge/native_toolkit.hpp>`
 and `<pineforge/native_module.hpp>` (@ref native_engine).
 
+Declare the instrument's `pricescale` and `minmove` with `set_syminfo_metadata`
+before the run: without them a bare tick of `1/512 = 0.001953125` has nine
+decimal places and an inferred scale of `1e9`, so a buy entry limit at `1.0`
+can round down to tick 511 instead of the exact 512 obtained with
+`pricescale = 512` and `minmove = 1`.
+
 - **Within 1.x it is source-compatible:** a host that compiles against 1.0.0's
   native headers compiles against every later 1.x release. The top-level
   examples (`examples/native`, 16 C++ and 2 C hosts) build and run as the

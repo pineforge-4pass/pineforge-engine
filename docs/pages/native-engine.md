@@ -166,9 +166,16 @@ Required:
 - `tickerid`
 - scheduling `timezone` (must resolve; empty is not UTC)
 - `initial_capital`, `point_value`, `account_fx`: finite, strictly positive.
-  `price_tick`: finite and nonnegative; zero means raw, unquantized prices.
+  `price_tick`: finite and nonnegative; zero with no separate tick in the
+  symbol metadata means raw, unquantized prices.
   `account_fx` is the pre-first-rate fallback; an optional immutable native FX
   curve is staged separately below.
+
+Declare `pricescale` and `minmove` with `set_syminfo_metadata` before the run:
+without them the engine infers the scale from the tick's decimal places, so
+`1/512 = 0.001953125` (nine places) gives scale `1e9` and a buy entry limit
+at `1.0` can round down to tick 511, whereas `pricescale = 512` and `minmove = 1`
+give exactly 512 ticks.
 
 Always set, with documented defaults in the header:
 
@@ -329,30 +336,45 @@ property is pinned beside the feature that added the field
 
 ### Price grid
 
-The native C++ and C APIs refuse `price_grid` value 1. It used to round
-fills while testing resting orders against raw prices. The two remaining
-values keep their original numbers.
+**Breaking change for native hosts in 2.0.0.** `None` no longer books raw
+prices with a positive `price_tick`: every default fill lands on the tick
+in every grid mode. A run with `price_tick` 0 and no other tick declaration
+is unchanged.
 
-- `None` (0): request no grid rounding. The Pine adapter uses this default.
-  A declared instrument scale can still affect prices.
-- `QuantizeFillsAndTriggers` (2): request grid rounding for both fills and
-  resting triggers. Without a declared price scale, the default fill basis
-  is rounded **before** slippage using the tick at the modeled price.
-  Trigger thresholds use the run's `price_tick`. These ticks can differ
-  across price bands. With a declared scale, the default fill basis uses
-  the nearest instrument tick.
-- `grid_rounding`: for an unscaled instrument, `HalfUp` (default) uses
-  `floor(price / tick + 0.5)` for the fill basis. Ties go to the higher
-  price. When a limit requires positive penetration, the `HalfUp` grid
-  checks the print and segment endpoint with `std::round(price / tick)`.
-  Ties there go away from zero. At a tick of 1, a print of −1.5 counts as
-  −2 for that check and rounds to −1 for a fill.
-  `Directional` rounds toward the region the order needs — a buy limit down,
-  a sell limit up, a stop and a market fill to the adverse side.
-- `QuantizeFillsAndTriggers` requires `price_tick > 0`. With either sign of
-  zero, `configure_native` fails with `GridRequiresPriceTick` on `PriceGrid`.
-  With `None`, normalization keeps the zero tick and does not enable a grid.
-- The grid and its rounding rule enter the run-spec hash only in mode 2.
+For raw, unquantized prices, use `None`, set `price_tick` to 0 and omit the
+`pricescale` and `minmove` pair. A valid pair supplies its own tick
+(`minmove / pricescale`) even when `price_tick` is 0. Without a tick,
+`slippage_ticks` is still accepted from 0 through `INT_MAX` but adds nothing.
+There is no slippage setting in price units. To model it, adjust the price
+in your host's `resolve_execution_terms` hook.
+
+For example, a market buy at 100.10 with two ticks of slippage books
+100.50 on a 0.25 ladder: the nearest tick is 400 and the buy adds two,
+so the fill is `402 × 0.25`. With no tick the same buy books 100.10.
+Setting `price_tick` to 0 while supplying `pricescale = 4` and
+`minmove = 1` still gives the matcher a tick of 0.25, so the buy
+still books 100.50.
+
+A positive `price_tick` puts both fills and resting orders on the ladder.
+The C++ and C APIs accept the same three `price_grid` values:
+
+- `None` (0, the default) also allows a zero tick, which leaves prices raw.
+- `QuantizeFills` (1) and `QuantizeFillsAndTriggers` (2) require a positive
+  tick. With either sign of zero, configuration fails with
+  `GridRequiresPriceTick` on `PriceGrid`.
+
+With a declared tick, both `grid_rounding` values (`HalfUp` and
+`Directional`) count a print as `floor(price / tick + 0.5)`. Ties go to
+the higher tick. A market order books that tick plus signed slippage.
+The default price is the tick count times the tick, which can differ by
+one binary64 step from the decimal literal. A host can override the price
+through `resolve_execution_terms`.
+
+Order levels round toward the region that triggers them: up for a buy
+stop or sell limit, down for a sell stop or buy limit. A trail starts like
+a limit and tracks the best raw print. The run-spec digest includes
+`price_tick`; the two grid words do not select different price arithmetic.
+
 - The grid shapes the kernel's default resolved price. A host that overrides
   the price through `resolve_execution_terms` owns that value itself.
 - **Exactness.** To place a level, divide the price by `1 / pricescale` in
@@ -368,88 +390,27 @@ values keep their original numbers.
   `(k ± 0.5) * tick`. The boundary calculation breaks ties toward the higher
   price, so the upper half-tick lies outside a `<=` region. The Pine adapter
   still runs with `None`.
-  TradingView quantizes per order kind — stop and limit legs and a trail's
-  activation, with or without a trailing offset (the trailing activation measurement's tapes, below)
-  and at the placement close too (lane E9), against the tick-quantized bar,
-  a one-shot booking the tick that bar reaches; the trail stop, the running
-  best, stop-limit entries and the calc_on_order_fills cursors against the raw path
-  (engine.hpp, design-stop-tick-rounding and design-trail-activation-tick-bar)
-  — whereas the run spec's grid is one rule for every trigger the matcher
-  tests. A per-kind grid mask would spell that inconsistency into the kernel
-  and is not generic. What was measured as this row's divergence — the trail
-  stop, where `best - offset` lands one ULP under a ladder point on about 14%
-  of (best, offset) pairs on a two-decimal feed, so the grid fired it a bar
-  before the raw path did — was not the per-kind rule at all but a level the
-  kernel spelled wrong on both paths, and the integer-tick trailing stop closed it: see *A trail
-  stop a whole number of ticks away* below. The two paths now agree on that
-  row (tests/test_adapter_grid_relower.cpp section 5).
-- **The reached rule.** Under `QuantizeFillsAndTriggers` the
-  tick-quantized print **is** the reached price. The matcher's verdict is
-  authoritative, and the core re-validates every activation — stop,
-  stop-limit, trail arm, trail stop — on the same ladder with the same
-  arithmetic: the consumer hands `native_order::ActivationGrid` to
-  `prepare_trigger` the way acceptance receives `CommandContext::price_tick`,
-  so a hit the matcher reports is never refused. Reached means the level
-  itself (a crossing hit books the level) or a print inside the quantized
-  region: its nearest tick under `HalfUp`, its enclosing tick on the region's
-  side under `Directional`, at or past the level's own ladder point. The
-  activation's recorded `reached_price` is that quantized print. A limit has
-  no core re-validation; its gate is limit-or-better on the resolved price,
-  which the grid's cap keeps. One rule for every kind: a trail's running best
-  is the quantized print too (nearest under `HalfUp`, the favourable enclosing
-  tick under `Directional`), `best - offset` is tested by the same rule, and a
-  zero-offset trail fills when the print reaches the stop tick, including
-  on the print that starts it. TradingView's per-kind split (a raw best and a raw trail stop next
-  to quantized stop and limit legs) is not spelled here; the adapter keeps it
-  on `None`. The fill books where the mode already says a fill books: the
-  level, or the gapped open, then the fill rounding, then
-  `resolve_execution_terms`. Example: a buy stop at 100.50 on a 0.25 ladder
-  with the bar opening at 100.40 activates at the open and books 100.50; under
-  `None` the raw open falls short and the stop stays pending.
+- **The reached rule.** Compare the print and working level in ticks,
+  including any required limit penetration. A crossing books the level;
+  a stop already reached at the open uses the opening print, rounded to
+  the nearest tick before slippage. For example, on a 0.25 ladder the
+  100.40 open counts as tick 402, so a buy stop at 100.50 fills there
+  even under `None`. Without a tick the raw 100.40 falls short.
 - A leg born at a bar's calculation is first tested at the next point (its own
   birth print is excluded), so a `close_execution = AfterCalculation` leg reissued at the
   close and reached by that close's print fills at the next open
   (the private test `test_native_price_grid`, sections L8b-1 to L8b-4).
-- The Pine adapter's grid re-lowering is waived: measured-infeasible. The
-  trial has the
-  adapter submit raw levels (`source_trigger_threshold` answering the level
-  itself) and `project()` declare `QuantizeFillsAndTriggers` with `HalfUp`.
-  The first blocker is closed — no run aborts any more (the first trial
-  measured nine NYSE:F / AAPL zero-offset-trail tapes and six
-  `process_orders_on_close` panels failing with "native working-request
-  preparation failed"; under the trial
-  `test_zero_offset_trail_rides_l4c` passed 449 of 450 and
-  `test_pooc_short_close_tick_l4d` 183 of 183). The second blocker is what is
-  left and it has no adapter-side remedy: TradingView quantizes per order
-  kind, the grid is one rule for the run. The old N13 trial moved pinned checks in several units; that is a historical
-  measurement, not a current-head result. The current native-only ruling keeps
-  `NativePriceGrid::None` for the adapter. Among those units, 3 checks in
-  `test_stop_tick_rounding_l4d` (a stop booked 14.01 on another bar where
-  TradingView books 13.98), 2 in `test_adapter_grid_relower` (the trail stop
-  one ULP under its ladder point exits a bar early) and 1 in
-  `test_zero_offset_trail_rides_l4c` (the quantized running best) — plus
-  checks with an adapter-side cause (the grid pre-rounds
-  `default_resolved_price`, 196.135 booking 196.14 for TradingView's 196.13;
-  a rounded-money liquidation twin; pending-book digests where a
-  bit-equal re-issue keeps a request the adapter replaces today). The corpus
-  cannot arbitrate: all 312 probes run a 0.01 tick on an on-grid feed, and
-  under the trial 5 of them differ only in the engine-only entry-incarnation
-  column. No class of triggers is byte-identical on its own, because the
-  grid is a run-wide switch and a per-kind mask is not generic; the adapter
-  stays on `None` and keeps `source_trigger_threshold`.
-- **Native-only by ruling.** The waiver above is final, and it
-  is not a gap: the grid is a native-host feature whose consumers are native
-  hosts. ADR-0001 ("Kernel capabilities the Pine adapter does not declare")
-  records the ruling and `scripts/check_native_feature_rulings.py` holds it:
-  the check fails if `project()` ever starts assigning `price_grid` while the
-  ruling stands, or if the ruling loses its executed consumers.
-  `examples/native/native_price_grid_strategy.cpp` runs one strategy on one
-  sub-tick tape under `None` and `QuantizeFillsAndTriggers` with `HalfUp`
-  and `Directional`, and asserts every booked
-  price against a hand-computed one (the same market entry books 100.10,
-  100.00 and 100.25; the breakout stop at 99.75 fills in both ladder runs
-  from a raw high of 99.65); `native_price_grid_c.c` is the same
-  host through the C API, with the same numbers.
+- **Native-only by ruling.** ADR-0001 reserves `price_grid` and
+  `grid_rounding` for native hosts. `scripts/check_native_feature_rulings.py`
+  checks that the Pine adapter leaves them unset and that the ruling
+  names native consumers.
+
+- `examples/native/native_price_grid_strategy.cpp` checks the raw and
+  booked prices under five configurations: `None` and both rounding
+  values for each of `QuantizeFills` and `QuantizeFillsAndTriggers`.
+  In all five, the 100.10 open books at 100.00 and the raw high of
+  99.65 reaches the 99.75 breakout. `native_price_grid_c.c` checks
+  the same five fills per run through the C API.
 
 Timeframe arguments on `run` / `stream_begin` must be **omitted/empty or
 byte-identical** to the spec. Conflicting values are a preflight refusal:
@@ -846,9 +807,9 @@ checks the price, records the `ArmedEvent` and matches the leg.
   positive (`NonrepresentableQuantity`, reported as a settlement failure).
   At execution, `NativeExecutionTermsFacts::trigger_level` gives the working
   level of the matched trigger. For a trail this is the stop after activation. A
-  throwing hook latches `CallbackException`. TradingView's half-tick arm and
-  its ULP walk are a quirk the Pine adapter applies inside this hook, never a
-  kernel option.
+  throwing hook latches `CallbackException`. The Pine adapter does not
+  override this hook. It sends exit terms to the order machine through
+  `OrderLink::exit`.
 - **Visibility.** `WaitForApplied{parent, visibility}` — the one owner
   relation that arms — takes a `NativeArmVisibility`: `Working` (default) or
   `PendingUntilArmed`, under which an unarmed leg is not a working order. It
@@ -901,11 +862,11 @@ The arm chronology of one leg:
 1. `submit` — accepted with `Wait` authority (`AcceptedEvent`). Under
    `PendingUntilArmed` it is absent from `native_working_requests()`.
 2. The owner fills — its `ExecutionAppliedEvent` seeds the arm drain.
-3. Materialization, once: `fill + offset` → the rounding → the hook →
-   representability → the level is written into the leg's trigger and the
-   anchor becomes `Absolute`.
-4. `ArmedEvent` — carries the materialized definition; every later reader
-   (the live book, the C working rows, matching) sees that level.
+3. The hook sees the working tick of `fill + offset`. The kernel checks
+   the plain sum or the hook's replacement price for representability,
+   writes it into the trigger and changes the anchor to `Absolute`.
+4. `ArmedEvent`, the live book and the C working rows show the stored price.
+   Matching places it on the tick.
 5. Matching from the owner fill's remaining path on (suffix eligibility): a
    waiting leg never matches before its arm under either visibility.
 
@@ -1002,21 +963,21 @@ on every re-issue: its placement table, bracket families and pending-order
 rows name each placement by the incarnation its command was issued, so it
 keeps plain handles.
 
-What the Pine adapter takes from this set is the tick spelling and the
-anchored child. A source `trail_offset` is a tick count, so `exit()` hands the
-kernel a `TrailTicks` and the acceptance path resolves it against the run's
-`price_tick` — the very `syminfo.mintick` the adapter projects — instead of
-multiplying the count by the tick itself. A relative bracket leg — a
+The Pine adapter passes relative exits to the order machine. It converts
+tick distances to price units, and the machine combines each distance with
+the lot's opening price before counting the working level.
+
+**Earlier adapter design.** The following comparison describes the former
+anchored-child path and its measurements. A relative bracket leg — a
 `strategy.exit(from_entry=…, profit=…, loss=…, trail_points=…)` operand
-queued while its parent entry has not filled — is the anchored child above:
-at the end of the source evaluation in which the queued exit and its live
-parent both exist, `anchor_relative_exits` submits each such leg as the very
+queued while its parent entry has not filled — was an anchored child.
+When the queued exit and its live parent both existed, the adapter submitted the
 request `exit()` submits at the parent's fill, placed ahead of it: a
 `HostSized` close under `WaitForApplied{parent, PendingUntilArmed,
 AfterArmPrint, Book}` with a tick-spelled `FromOwnerFill{±ticks, true,
-Directional}` anchor in the exit's own OCA group. The kernel computes the
-level (`fill ± ticks` on the tick ladder); `resolve_anchored_level` restates
-only TradingView's spelling of that ladder point and its trigger projection —
+Directional}` anchor in the exit's own OCA group. The kernel computed the
+level (`fill ± ticks` on the tick ladder); the former adapter then restated
+the reference platform's spelling of that ladder point and its trigger projection —
 the half-tick threshold of the quantized bar, a raw on-grid limit under
 `calc_on_order_fills`, the one-shot trail touch — through the same two
 functions `exit()` uses. The parent's fill point still runs the source
@@ -1320,9 +1281,9 @@ The path already passed do not count (the intrabar margin correction;
 on the fill's bar, private tapes `pm2-m7-lim-*` of `margin_entry_bar`, `-slim-*`,
 `-s1lim-*`). If that
 mark breaches, the kernel rests its own `Reduce` (or `Flatten`) with
-`Stop{L}`, bound to the live book. The reduction therefore *fills at the
-liquidation level*, where the account actually runs out of margin, while it is
-*sized at* the adverse mark. With a declared `IntrabarPath` there is no
+`Stop{L}`, bound to the live book. The reduction is *sized at* the
+adverse mark. When the path crosses the stop, it fills at the working
+tick of the solved level. With a declared `IntrabarPath` there is no
 whole-bar waypoint model. On a path matched as continuous segments (a
 `lower_tf` path under `ContinuousSegments`) the kernel re-evaluates at each
 delivered sample: the bar's first sample is its `BarOpen` point, and every
@@ -1873,22 +1834,22 @@ TradingView books the touch at the open in 16 of 16 taped trades of that
 shape. Before the change a kernel host reproduced those fills only with both
 legs (the private test `test_zero_trail_sibling_stop`).
 
-Two kernel helpers went with it. `BacktestEngine::round_to_mintick_directional`
-and `BacktestEngine::apply_slippage` were the pre-R5 spelling of the
-directional tick snap and the slippage step; the kernel fills on
-`native_matching::grid_round_directional` and `native_matching::apply_slippage`
-instead (`native_execution_consumer.cpp`), so the pair had no caller in `src/`
-at all and has been deleted from the public header. A native host that wants a
-computed level on the ladder declares `NativeRunSpec::price_grid`; it does not
-snap by hand.
+A native host declares `price_tick` and supplies the computed level.
+The matcher places it on the ladder even under `NativePriceGrid::None`.
+For example, on a 0.25 tick a sell stop at 98.125 works at 98.00.
+If the price crosses the stop, the default fill starts at 98.00.
+If the next bar instead opens below it at 97.80, the default fill
+starts at the opening print's nearest tick, 97.75. In either case
+the kernel then subtracts the sell order's slippage in ticks.
+The host need not round the stop or the print itself.
 
 ## One physical book
 
 There is one engine lot/account book. Native matching inspects settlement,
 admits openings against the frozen spec, then commits once. Fees are quoted
 on that execution (percent of absolute notional, cash per unit, or one cash
-ticket per execution). Slippage is applied to the raw observed/modeled price
-as described above. Native account rows follow lots, remaining entry costs,
+ticket per execution). The kernel applies slippage after counting the price
+in ticks. Native account rows follow lots, remaining entry costs,
 and realized balance at the matching coordinate.
 
 ## Reading the run back
@@ -3867,14 +3828,14 @@ its own has passed:
 | `hello_kernel_c.c` | the same host from C, through `<pineforge/native_c_api.h>` | `tests/test_native_c_api.c` |
 | `native_market_strategy.cpp` | batch and stream lifecycles; also the live runner's MODULE | `tests/test_native_example_batch.cpp`, `tests/test_streaming.cpp` |
 | `native_selected_strategy.cpp` | `HostSized`, `BindOpening(s)`, `execute_current`, `ReverseTo`; also a MODULE | `tests/test_native_example_selected.cpp`, `tests/test_native_current_execution.cpp` |
-| `native_bracket_strategy.cpp` | `submit_bracket` with three `FromOwnerFill` legs on a tick ladder — take-profit, stop-loss and a trail's arm threshold, each snapped `Directional` and asserted on the ladder (103.25, 98.00, 101.75); `PendingUntilArmed`, so the working rows go from 1 to 3 at the fill; the one-cancels-all group, whose take-profit fill cancels both siblings with `CancelReason::Group` | `tests/test_native_toolkit_bracket.cpp`, `tests/test_native_anchored_legs.cpp` |
+| `native_bracket_strategy.cpp` | Three `FromOwnerFill` legs: the 100.10 open books at 100.00, so `ArmedEvent` stores 103.125, 98.125 and 101.625. The hook sees the working ticks 103.25, 98.00 and 101.75. With `PendingUntilArmed` the working rows go from 1 to 3; the take-profit fill cancels both siblings with `CancelReason::Group`. | `tests/test_native_toolkit_bracket.cpp`, `tests/test_native_anchored_legs.cpp` |
 | `native_sized_report_strategy.cpp` | `Sized{CashValue}` / `Sized{EquityFraction}` resolved by the kernel; `report_policy = KernelRecorded`, `report_open_position_at_end`, reading `fill_report` | `tests/test_native_sizing_bases.cpp`, `tests/test_native_report_truth.cpp` |
 | `native_margin_strategy.cpp` | `NativeMarginModel` (initial gate, `native_liquidation_price`, kernel liquidation, `MarginCallEvent`); `margin_check_allowed`, `resolve_margin_requirement` | `tests/test_native_margin_model.cpp` |
 | `native_calc_on_fills_strategy.cpp` | `NativeCalculationTrigger::BarCloseAndFills`, `on_native_recalculate`, `current_partial_bar`, `NativeOpenBarView::OpenOnly` | `tests/test_native_calc_timing.cpp` |
 | `native_htf_strategy.cpp` | `declare_timeframe_subscriptions`, `on_native_timeframe_bar`, `native_series_bar`, `gaps`, a `LazyComplete` bucket | `tests/test_native_htf_subscriptions.cpp` |
 | `native_trail_risk_strategy.cpp` | `Trail` with `TrailTicks`, `trail_state`, `native_working_requests`, `cancel_where`; `NativeRiskLimits::max_fills_per_day`, `native_risk_state`, `NativeRiskEvent` | `tests/test_native_risk_limits.cpp`, `tests/test_native_trail_state_l5k.cpp` |
-| `native_price_grid_strategy.cpp` | `NativePriceGrid` `None` / `QuantizeFillsAndTriggers` and `NativeGridRounding` `HalfUp` / `Directional` on one sub-tick tape: raw against booked price per fill, a ladder level as a fixed point, the stop only the quantized path reaches, `GridRequiresPriceTick` | the private test `test_native_price_grid` |
-| `native_price_grid_c.c` | the same three runs from C: `PF_NATIVE_SPEC_EXT_PRICE_GRID` through `strategy_configure_native_ext_v1`, fills read back from `strategy_native_events_v1` with the C++ host's numbers | `tests/test_native_c_api.c` |
+| `native_price_grid_strategy.cpp` | Five configurations on a 0.25 ladder: raw and booked prices, a limit on its tick, a gap through a stop, a high that reaches the breakout in ticks, and `GridRequiresPriceTick` | the private test `test_native_price_grid` |
+| `native_price_grid_c.c` | The same five runs from C: `PF_NATIVE_SPEC_EXT_PRICE_GRID` through `strategy_configure_native_ext_v1`, fills read back from `strategy_native_events_v1` with the C++ host's numbers | `tests/test_native_c_api.c` |
 | `native_risk_limits_strategy.cpp` | the money limits: `max_intraday_loss` as a percent of the day's opening equity, `max_consecutive_loss_days`, `max_drawdown`; `FlattenAndBlock` and the kernel's own flatten (`RequestOrigin::KernelRisk`, ticket `__kernel_risk__`); `CalendarDayInTimezone`, the next-day re-arm, the ledger per day | `tests/test_native_risk_limits.cpp` |
 | `native_auxiliary_feed_strategy.cpp` | `NativeRunSpec::auxiliary_feed`: a `"5"` series over 15-minute inputs built from a 1-minute feed (`NativeSeriesSource::AuxiliaryFeed`), every bucket against its hand aggregation, routing by time, and the refusal without a feed (`SubscriptionWithoutAuxiliaryFeed`) | `tests/test_native_auxiliary_feed.cpp`, `tests/test_native_auxiliary_feed_stream.cpp` |
 | `native_open_lots_strategy.cpp` | `native_open_lots(mark)` lot by lot and `native_marked_equity(mark)`; a FIFO partial reduce taking its share of the entry fee; the report accessors a host inherits; which report policy folds the extremes | `tests/test_native_open_lots.cpp` |
@@ -3895,9 +3856,9 @@ exits 0, and it printed its summary line — `closed trades: [1-9]`; the market
 host's line must also show a closed trade from its stream drive, the
 selected host's pins its one host-sized opening of 2 units and its one
 selected close, and the bracket, fee-reserve, FX-roll and broker-hash hosts'
-lines pin their headline numbers: the three arm levels, the working rows and
-the two group cancels; 46 against 47 shares and both commissions; the roll's
-units and mark and the step-free run's zero margin calls; one hash row per
+lines pin their headline numbers: three stored prices and their working levels,
+the working rows and two group cancels; 46 against 47 shares and both commissions;
+750 units at the roll on bar 4 and zero rolls and margin calls without the step; one hash row per
 script bar, all of them moved by the extension, none shared between a batch
 and a stream. CTest cannot assert both on one row (`PASS_REGULAR_EXPRESSION`
 replaces the exit-code check), so every row runs its host through
@@ -4123,7 +4084,7 @@ C enumeration beside the field in `native_c_api.h`:
 | `close_execution` | base | `pf_native_close_execution_e` | `PF_NATIVE_CLOSE_EXECUTION_NEXT_ELIGIBLE_POINT`, `_AFTER_CALCULATION` |
 | `allowed_open_directions` | base | `pf_native_open_directions_e` | `PF_NATIVE_OPEN_DIRECTIONS_BOTH`; also `_NONE` (the zero word: a zero-filled spec admits no opening), `_LONG`, `_SHORT` |
 | `report_policy` | ext | `pf_native_report_policy_e` | `PF_NATIVE_REPORT_HOST_RECORDED`, `_KERNEL_RECORDED` |
-| `price_grid` | ext | `pf_native_price_grid_e` | `PF_NATIVE_PRICE_GRID_NONE` (0), `_QUANTIZE_FILLS_AND_TRIGGERS` (2); 1 is refused |
+| `price_grid` | ext | `pf_native_price_grid_e` | `PF_NATIVE_PRICE_GRID_NONE` (0), `_QUANTIZE_FILLS` (1), `_QUANTIZE_FILLS_AND_TRIGGERS` (2) |
 | `grid_rounding` | ext | `pf_native_grid_rounding_e` | `PF_NATIVE_GRID_ROUNDING_HALF_UP`, `_DIRECTIONAL` |
 | `calculation` | ext | `pf_native_calc_trigger_e` | `PF_NATIVE_CALC_TRIGGER_BAR_CLOSE`, `_BAR_CLOSE_AND_FILLS`, `_EVERY_MODELED_POINT` |
 | `open_bar_view` | ext | `pf_native_open_bar_view_e` | `PF_NATIVE_OPEN_BAR_VIEW_COMPLETE`, `_OPEN_ONLY` |
