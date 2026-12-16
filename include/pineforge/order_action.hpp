@@ -83,7 +83,8 @@ inline double rounded_money(double value, double digits = 10) noexcept {
     for (int i = keep; i < length; ++i) divisor *= 10;
     const auto leading = (amount.digits + divisor / 2) / divisor;
     char text[32];
-    auto end = std::to_chars(text, text + sizeof text, leading).ptr;
+    // A 64-bit count has at most 20 digits. This leaves room for the exponent.
+    auto end = std::to_chars(text, text + 20, leading).ptr;
     *end++ = 'e';
     end = std::to_chars(end, text + sizeof text, amount.power + length - keep).ptr;
     double rounded = 0;
