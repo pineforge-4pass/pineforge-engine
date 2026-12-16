@@ -738,9 +738,43 @@ void percent_at_deficit(int d, double margin) {
         s.link.end();
     });
     if (!check("NOT COMPARED: order called", true, called)) return;
-    // A deficit leaves no percentage budget, with or without margin.
+    // Main line src/source/pine_adapter.cpp:4168-4173, :4229-4230, :4252-4253, :10794-10798: no error, the script runs on.
     check("percent size", "no error", message);
     check("later bar ran", true, later);
+    check("no order waiting", 0u, source::OrderLinkTest::orders(s.link).size());
+    check("no position", 0, s.signed_position_size());
+    check("no closed trades", 0, s.closed_trade_count());
+}
+
+// Main line src/source/pine_adapter.cpp:6225-6226, :6384-6422, :9285-9293: the call replaces its id; nothing rests.
+void percent_at_deficit_replaces(int d) {
+    Strategy s;
+    auto& config = s.declaration();
+    config.initial_capital = 240;
+    config.default_qty_type = static_cast<int>(QtyType::PERCENT_OF_EQUITY);
+    config.default_qty_value = 10;
+    config.margin_long = config.margin_short = 0;
+    s.begin();
+    auto& account = source::OrderLinkTest::account(s.link);
+    account.restore({{}, 0, 320});
+    if (!check("NOT COMPARED: equity before the call", -80, account.equity(8))) return;
+
+    // The standing limit sits at 6 or 10 while the price is 8; the third bar's price reaches it.
+    const double limit = d > 0 ? 6 : 10;
+    bool standing = false;
+    const auto message = error([&] {
+        s.play(flat(0, 8), [&](const Piece&, bool) {
+            s.link.order("B", d > 0, limit, none, 1, {}, {}, 0);
+        });
+        standing = source::OrderLinkTest::orders(s.link).size() == 1;
+        s.play(flat(1, 8), [&](const Piece&, bool) {
+            s.link.order("B", d > 0, none, none, none, {}, {}, 0);
+        });
+        s.play(flat(2, d > 0 ? 5 : 11));
+        s.link.end();
+    });
+    if (!check("NOT COMPARED: standing order", true, standing)) return;
+    check("no error", "no error", message);
     check("no order waiting", 0u, source::OrderLinkTest::orders(s.link).size());
     check("no position", 0, s.signed_position_size());
     check("no closed trades", 0, s.closed_trade_count());
@@ -2038,6 +2072,7 @@ int main() {
     for (int d : {1, -1}) {
         run("percent at a deficit with margin", [](int dir) { percent_at_deficit(dir, 100); }, d);
         run("percent at a deficit without margin", [](int dir) { percent_at_deficit(dir, 0); }, d);
+        run("percent at a deficit replaces its id", percent_at_deficit_replaces, d);
         run("market and reuse", market_and_reuse, d);
         run("stop with tick alone", tick_only_stop, d);
         run("resting orders", resting_orders, d);

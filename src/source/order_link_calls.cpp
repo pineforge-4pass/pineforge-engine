@@ -63,9 +63,18 @@ void submit_order(Submit submit, pine::orders::Desk& machine,
                   const order_machine::Terms& terms, const pine::orders::OrderCall& call,
                   const char* function) {
     const bool buy = call.side == order_machine::Side::Buy;
+    const double margin = buy ? terms.long_margin : terms.short_margin;
     order_machine::Outcome::Why why;
     try {
-        why = submit(machine, settings, moment, call, buy ? terms.long_margin : terms.short_margin);
+        if (pine::orders::unfunded(settings, moment, call.qty)) {
+            // A size with no money behind it still takes its id: as a request for zero
+            // units it replaces a standing order with that id and places nothing.
+            auto zero = call;
+            zero.qty = 0;
+            why = pine::orders::order(machine, settings, moment, zero, margin);
+        } else {
+            why = submit(machine, settings, moment, call, margin);
+        }
     } catch (const order_machine::StepCountOverflow& overflow) {
         const order_action::SubmitFunds funds(moment.price, terms.point_value, moment.rate,
                                               terms.long_margin, terms.short_margin, moment.equity);

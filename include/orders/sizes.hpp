@@ -58,12 +58,18 @@ inline int sign(double value) noexcept {
     return (value > 0) - (value < 0);
 }
 
+// Equity at or below zero leaves no money for a percent-of-equity size.
+inline bool unfunded(const Settings& settings, const Moment& moment, double qty) {
+    return !std::isfinite(qty) && settings.size_kind == SizeKind::PercentOfEquity
+        && moment.equity <= 0;
+}
+
 template<class Convert>
 inline double money_quotient(const Settings& settings, double price, double equity,
                              double rate, Convert convert) {
     const double bare = pineforge::order_action::sizing_unit_value(price, settings.point_value, rate);
     // Only positive equity supplies a percentage budget, before any ticket fee.
-    if (settings.size_kind == SizeKind::PercentOfEquity && equity <= 0) return 0.0;
+    if (unfunded(settings, {price, equity, rate, false}, none)) return 0.0;
     // Cash is already the base amount. Multiplying it by 100 first
     // could overflow, and dividing a percentage first changes ties.
     const double budget = settings.size_kind == SizeKind::PercentOfEquity
