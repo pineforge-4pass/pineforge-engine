@@ -202,6 +202,12 @@ bool price_grid_on(const NativeRunSpec& spec) noexcept {
     return spec.price_grid != NativePriceGrid::None;
 }
 
+// The book can search its own ladder, including the unit it supplies
+// when no tick is given. Only a separate grid needs a grid scan.
+bool needs_grid_scan(const NativeRunSpec& spec, double book_tick) noexcept {
+    return price_grid_on(spec) && spec.price_tick != book_tick;
+}
+
 // A tick alone is a slippage multiplier. Without a scale the host
 // chooses whether to round and which side of the grid to use.
 order_action::TickQuote fill_quote(const NativeRunSpec& spec, double price,
@@ -7602,9 +7608,7 @@ void NativeExecutionConsumer::match_path(
     const auto scale = declared_scale(engine, spec->price_tick);
     const auto mark = [&](double price) { return scale > 0 ? engine.round_to_mintick(price) : price; };
     const double from = mark(from_price), to = mark(to_price);
-    MatchDormantPoint dormant(*this, engine, point, driver_class,
-                              std::min({from_price, from, to_price, to}),
-                              std::max({from_price, from, to_price, to}));
+    MatchDormantPoint dormant(*this, engine, point, driver_class, from, to);
     double t_cursor = 0.0, cursor_price = from_price;
     std::optional<double> pending_look = to_price;
     std::optional<uint64_t> first_ordinal_at_endpoint;
@@ -16290,7 +16294,8 @@ void NativeExecutionConsumer::reset_match_counters() noexcept {
 
 void NativeExecutionConsumer::note_match_grid() noexcept {
     const auto* spec = spec_ptr();
-    if (spec && price_grid_on(*spec)) ++match_dormant_counts_.grid;
+    if (spec && needs_grid_scan(*spec, downcast_engine_->symbol_grid(0, 0).tick))
+        ++match_dormant_counts_.grid;
 }
 
 void NativeExecutionConsumer::note_quiet_match_point() noexcept {
@@ -16313,7 +16318,7 @@ NativeExecutionConsumer::MatchDormantPoint::MatchDormantPoint(
     evaluation_.driver_class = driver_class;
     evaluation_.existing_matching_bit = point.matching;
     const auto* spec = consumer_.spec_ptr();
-    reach_.grid = spec && price_grid_on(*spec);
+    reach_.grid = spec && needs_grid_scan(*spec, engine.symbol_grid(0, 0).tick);
 }
 
 NativeExecutionConsumer::MatchDormantPoint::~MatchDormantPoint() noexcept {
@@ -16477,7 +16482,8 @@ bool NativeExecutionConsumer::collect_match_trails(
     auto& handles = match_trail_handles_;
     const auto* spec = spec_ptr();
     const bool resident_only = match_dormant_ && spec
-        && !price_grid_on(*spec) && match_book_fast_path_ok(evaluation);
+        && !needs_grid_scan(*spec, downcast_engine_->symbol_grid(0, 0).tick)
+        && match_book_fast_path_ok(evaluation);
     if (resident_only) {
         const auto resident = match_book_resident();
         bool tracking = false;

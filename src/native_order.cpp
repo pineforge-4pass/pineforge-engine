@@ -8938,7 +8938,9 @@ bool NativeExecutionConsumer::match_book_join(
     // Avoid constructing the dormant pimpl for ordinary active/market rows,
     // or for a row the current path can reach.
     if (!row || !Book::dormant_class(requests_, *row, spec)
-        || reachable(spec.ge, spec.level)) return false;
+        || Book::reached(reachable, spec.ge, spec.level,
+                         {requests_.instance_->trigger_tick,
+                          spec_ptr()->grid_rounding == NativeGridRounding::HalfUp})) return false;
     try {
         auto& book = Book::ensure(requests_);
         book.level_index = match_book_scratch_;
@@ -8968,8 +8970,9 @@ std::uint64_t NativeExecutionConsumer::match_book_wake_by_price(
         const DormantReach& reachable) {
     // Called before the first candidate/held winner of this point exists.
     MatchBookSpillScope candidate_free(*this, true);
-    return requests_.book_spill_
-        ? requests_.book_spill_->wake_by_price(requests_, context, reachable) : 0;
+    if (!requests_.book_spill_) return 0;
+    return requests_.book_spill_->wake_by_price(requests_, context, reachable,
+        {requests_.instance_->trigger_tick, spec_ptr()->grid_rounding == NativeGridRounding::HalfUp});
 }
 
 void NativeExecutionConsumer::match_book_begin(const native_order::EvaluationContext& context) {

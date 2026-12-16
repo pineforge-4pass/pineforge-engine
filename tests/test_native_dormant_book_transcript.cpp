@@ -1255,11 +1255,10 @@ inline Trace run_trail(bool prepared, bool enabled = true) {
 
 using DriverCounts = std::array<std::array<std::uint64_t, 2>, 7>;
 
-// Independent oracle for trigger_permits_driver, separate from the derived
-// dormant guard: limits only on carried opens; all priced triggers on
-// observed prints, ticks, confirmed opens, excursions and closing rounds.
-// A targeted current activation alone admits a pending stop-limit there.
-// Ordinary current evaluation still excludes it; StopLimitLive stays excluded.
+// Observed prices, ticks after calculation, confirmed opens and
+// excursions admit all priced orders. A carried open admits limits.
+// A targeted activation can arm a pending stop-limit without making
+// it eligible for ordinary fills.
 inline bool base_priced_permission(no::DriverEligibilityClass driver, bool limit,
                                   bool current_pending_stop_limit = false) {
     switch (driver) {
@@ -1267,11 +1266,12 @@ inline bool base_priced_permission(no::DriverEligibilityClass driver, bool limit
     case no::DriverEligibilityClass::TickAfterCalculation:
     case no::DriverEligibilityClass::ConfirmedOpen:
     case no::DriverEligibilityClass::ConfirmedExcursion:
-    case no::DriverEligibilityClass::ConfirmedAfterCalculationClose:
-        // "With orders on the close a second round follows at this price;"
         return true;
     case no::DriverEligibilityClass::CarriedOpen:
         return limit;
+    case no::DriverEligibilityClass::ConfirmedAfterCalculationClose:
+        // The confirmed close gives only markets another turn.
+        return false;
     case no::DriverEligibilityClass::CurrentExecution:
         return current_pending_stop_limit;
     }

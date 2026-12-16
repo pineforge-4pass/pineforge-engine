@@ -287,8 +287,17 @@ struct WorkingRequestCore::BookSpill {
         std::memcpy(&level, &bits, sizeof(level));
         return level;
     }
-    static bool reached_key(const Reach& reachable, const LevelKey& key) noexcept {
-        return reachable((std::to_integer<unsigned char>(key[0]) & 1u) == 0, key_level(key));
+    // Keep the key at the working level. On both admission and wake,
+    // include the first print that rounds into the order's region.
+    static bool reached(const Reach& reachable, bool ge, double level,
+                        const native_matching::GridThreshold& grid) noexcept {
+        const double edge = native_matching::grid_region_threshold(level, ge, grid);
+        return reachable(ge, ge ? std::max(level, edge) : std::min(level, edge));
+    }
+    static bool reached_key(const Reach& reachable, const LevelKey& key,
+                            const native_matching::GridThreshold& grid = {}) noexcept {
+        return reached(reachable, (std::to_integer<unsigned char>(key[0]) & 1u) == 0,
+                       key_level(key), grid);
     }
     static detail::ScratchStatus compare_keys(void*, const detail::ScratchByteSource& a,
             const detail::ScratchByteSource& b, int& order) noexcept {
@@ -409,7 +418,7 @@ struct WorkingRequestCore::BookSpill {
         assert(!resident[at].dormant);
     }
     uint64_t wake_by_price(WorkingRequestCore& core, const EvaluationContext& context,
-                          const Reach& reachable) {
+                          const Reach& reachable, const native_matching::GridThreshold& grid) {
         if (!fast_path_ok(core, context)) return 0;
         uint64_t woken = 0;
         for (unsigned list = 0; list != 4; ++list) {
@@ -428,7 +437,7 @@ struct WorkingRequestCore::BookSpill {
                 IndexValue value{};
                 if (!index_record(handle, key, value)) return woken;
                 if (key[0] != prefix) break;
-                if (!reached_key(reachable, key)) break;
+                if (!reached_key(reachable, key, grid)) break;
                 const uint64_t priority = load_be(key.data() + 9);
                 const uint64_t incarnation = load_be(value.data());
                 const std::size_t at = book_position<true>(core.live_, priority);
