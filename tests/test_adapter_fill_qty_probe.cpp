@@ -12,8 +12,8 @@
  * source's: they are not a units conversion but TradingView's ten-significant-
  * digit whole-drop PRICE (445 famr3 tapes, test_tv_money_band_l4b; 202 famr
  * tapes, test_tv_money_precision_l4b). Section 2 measures why no kernel query
- * can stand in for them: on a seven-digit decimal tie the kernel's conversion
- * and plain binary64 both refuse the lot the source's rule admits.
+ * can stand in for them: on a seven-digit decimal tie plain binary64 refuses
+ * the lot the source's rule admits.
  */
 
 #include <algorithm>
@@ -222,7 +222,7 @@ void the_money_band_price_is_not_the_kernel_conversion() {
                 band_price, price, band_price < price ? "drop" : "admit", *kernel_lots, lots,
                 equity / lots);
     CHECK(!(band_price < price));
-    CHECK(*kernel_lots < lots);
+    CHECK(*kernel_lots == lots);
     CHECK(equity / lots < price);
 }
 

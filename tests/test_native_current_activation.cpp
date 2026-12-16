@@ -93,7 +93,7 @@ void current_activation(bool prepared, bool buy, NativePriceGrid grid,
     CHECK(host.notified.empty());
 }
 
-void confirmed_close_arms_without_filling(bool prepared) {
+void ordinary_confirmed_close_stays_refused(bool prepared) {
     no::WorkingRequestCore core({"ordinary-close", 1});
     std::uint64_t incarnation = 1, ordinal = 1;
     auto request = tx(1);
@@ -107,23 +107,22 @@ void confirmed_close_arms_without_filling(bool prepared) {
     cursor.point.path_phase = NativePathPhase::Close;
     cursor.point.completion = NativeCompletionKind::Confirmed;
     const auto size = core.history().size();
-    // "A stop-limit whose stop is reached becomes a limit at the back of the queue, each time the round collects."
-    // Rule 13: the stop is reached, but its buy limit is below the close.
+    const auto next = ordinal;
     const no::ActivateStopLimit hit{cursor, 100};
     if (prepared) {
-        auto result = core.prepare_trigger(*accepted.handle, hit,
+        const auto result = core.prepare_trigger(*accepted.handle, hit,
             no::DriverEligibilityClass::ConfirmedAfterCalculationClose, ordinal);
-        REQUIRE(std::holds_alternative<no::PreparedMutation>(result));
-        const auto installed = core.install_mutation(std::get<no::PreparedMutation>(std::move(result)));
-        REQUIRE(std::holds_alternative<no::Installed>(installed));
+        REQUIRE(std::holds_alternative<no::NoChange>(result));
+        CHECK(std::get<no::NoChange>(result).reason == no::NoChangeReason::NotEligible);
     } else {
         const auto result = core.apply_trigger(*accepted.handle, hit,
             no::DriverEligibilityClass::ConfirmedAfterCalculationClose, ordinal);
-        REQUIRE(std::holds_alternative<no::Installed>(result));
+        REQUIRE(std::holds_alternative<no::NoChange>(result));
+        CHECK(std::get<no::NoChange>(result).reason == no::NoChangeReason::NotEligible);
     }
-    CHECK(core.history().size() == size + 1);
-    CHECK(std::holds_alternative<no::ActivatedEvent>(core.history().back()));
-    CHECK(std::holds_alternative<no::StopLimitLive>(
+    CHECK(core.history().size() == size);
+    CHECK(ordinal == next);
+    CHECK(std::holds_alternative<no::StopLimitPending>(
         core.find_live(*accepted.handle)->trigger_state));
 }
 
@@ -390,8 +389,8 @@ int main() {
                         quantized_reachedness(prepared, buy, grid, rounding);
                     });
                 }
-        test("confirmed close arms a stop-limit above its limit", [&] {
-            confirmed_close_arms_without_filling(prepared);
+        test("ordinary confirmed close refuses activation", [&] {
+            ordinary_confirmed_close_stays_refused(prepared);
         });
         test("a standing limit precedes the armed limit", [&] {
             activation_joins_the_limit_queue(prepared, true);
