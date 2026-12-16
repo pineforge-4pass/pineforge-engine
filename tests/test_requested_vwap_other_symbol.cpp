@@ -1,5 +1,6 @@
-// A requested VWAP uses UTC with a timestamp alone and the nominal
-// session day with the other symbol's clock.
+// With the requested symbol's clock, VWAP restarts on its daily bar,
+// or at its session open when no daily bar covers the hour. The chart's
+// day start does not restart it. A timestamp alone still uses UTC.
 //
 // With no clock or daily feed for the request, the chart's native daily
 // partition still dates only the chart.
@@ -209,8 +210,9 @@ void test_requested_session_open_and_short_day() {
     std::vector<Bar> chart;
     append_session(chart, hours.front().timestamp, 76, 1, 1, 1);
 
-    // The daily bar spans two session opens. Supplying it must not merge
-    // the two sessions for either VWAP.
+    // Only this daily bar joins the short session and the reopen. With the
+    // symbol's clock the reopen gives (18 + 22) / 2 = 20 instead of 22.
+    // With a timestamp alone it still gives 22.
     const Bar daily{18, 22, 18, 22, 2, short_open};
     const auto end = next - kHour;
     for (const int days : {0, 1}) {
@@ -235,7 +237,7 @@ void test_requested_session_open_and_short_day() {
             continue;
         }
         const double utc_day[] = {2, 4, 6, 14, 16, 22, 26};
-        const double session_day[] = {2, 6, 8, 10, 18, 22, 26};
+        const double session_day[] = {2, 6, 8, 10, 18, days ? 20.0 : 22.0, 26};
         for (std::size_t i = 0; i < hours.size(); ++i) {
             if (h.opens[i] != hours[i].timestamp) {
                 std::printf("FAIL: %s NOT COMPARED: open %lld, want %lld\n", row,
@@ -250,11 +252,71 @@ void test_requested_session_open_and_short_day() {
     }
 }
 
+void test_requested_daily_boundary() {
+    const char* row = "requested daily boundary";
+    // Both clocks use UTC. The requested daily bars open at 22:00,
+    // two hours before the chart starts a new day.
+    const auto open = utc_ms(2025, 6, 2, 22);
+    const std::vector<Bar> hours{
+        {10, 10, 10, 10, 1, open - 2 * kHour},
+        {16, 16, 16, 16, 2, open - kHour},
+        {30, 34, 28, 28, 3, open},
+        {38, 38, 38, 38, 1, open + kHour},
+        {44, 44, 44, 44, 2, open + 2 * kHour},
+    };
+    std::vector<std::int64_t> closes;
+    for (const Bar& bar : hours) closes.push_back(bar.timestamp + kHour);
+    const Bar daily[] = {{10, 16, 10, 16, 3, open - 24 * kHour},
+                         {30, 44, 28, 44, 6, open}};
+    const std::int64_t ends[] = {open, open + 24 * kHour};
+    std::vector<Bar> chart;
+    append_session(chart, hours.front().timestamp, 6, 1, 1, 1);
+
+    SessionVwapHarness h;
+    strategy_set_syminfo_timezone(static_cast<pf_strategy_t>(&h), "UTC");
+    strategy_set_syminfo_session(static_cast<pf_strategy_t>(&h), "0000-0000");
+    if (!h.set_symbol_facts(h.key, "timezone", "UTC")
+        || !h.set_symbol_facts(h.key, "session", "0000-0000")
+        || !h.set_symbol_feed(h.key, "60", hours.data(), closes.data(),
+                              static_cast<int>(hours.size()))
+        || !h.set_symbol_feed(h.key, "D", daily, ends, 2)) {
+        std::printf("FAIL: %s NOT COMPARED: setup error '%s', want none\n",
+                    row, h.last_error().c_str());
+        ++failures;
+        return;
+    }
+    h.run(chart.data(), static_cast<int>(chart.size()), "15", "15");
+    if (!h.last_error().empty() || h.values.size() != hours.size()) {
+        std::printf("FAIL: %s NOT COMPARED: error '%s', count %zu, want none and %zu\n",
+                    row, h.last_error().c_str(), h.values.size(), hours.size());
+        ++failures;
+        return;
+    }
+    const double want[] = {
+        10,  // 20:00: 10 * 1 / 1
+        14,  // 21:00: (10 * 1 + 16 * 2) / 3 ends the old day.
+        30,  // 22:00: (34 + 28 + 28) / 3 starts the new day.
+        32,  // 23:00: (30 * 3 + 38 * 1) / (3 + 1)
+        36,  // 00:00: (30 * 3 + 38 * 1 + 44 * 2) / 6 crosses chart midnight.
+    };
+    for (std::size_t i = 0; i < hours.size(); ++i) {
+        if (h.opens[i] != hours[i].timestamp) {
+            std::printf("FAIL: %s NOT COMPARED: open %lld, want %lld\n", row,
+                        static_cast<long long>(h.opens[i]), static_cast<long long>(hours[i].timestamp));
+            ++failures;
+        } else if (h.values[i] != want[i]) {
+            std::printf("FAIL: %s bar %zu: explicit %.17g, want %.17g\n", row, i, h.values[i], want[i]);
+            ++failures;
+        }
+    }
+}
+
 }  // namespace
 
 int main() {
     test_other_symbol_keeps_its_nominal_day();
     test_requested_session_open_and_short_day();
+    test_requested_daily_boundary();
     if (failures) {
         std::printf("%d check(s) FAILED\n", failures);
         return 1;

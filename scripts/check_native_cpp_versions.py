@@ -191,6 +191,11 @@ BAR_VIEW_READS = {
         # and :130, src/native_execution_consumer.cpp:10107) or the index is past
         # it (src/source/pine_security_eval.cpp:1215).
         'static_cast<std::size_t>(state.native_feed_index)].bars;',
+        # daily_interval: finds the requested symbol's daily bar whose close
+        # follows a time and reads that bar's open, the trading day's bounds.
+        'const auto* end = feed.close_ms + feed.close_count;',
+        'const auto* close = std::upper_bound(feed.close_ms, end, ms);',
+        'const auto open = feed.bars.data[close - feed.close_ms].timestamp;',
         'feed.bars = held.bars;',
         'feed.close_ms = held.close_ms;',
         'site.close_ms = 0;',
