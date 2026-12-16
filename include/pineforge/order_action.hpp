@@ -413,9 +413,9 @@ struct BookSteps {
         return from(lots, step, [](const auto&) { return true; });
     }
 
-    // A counted position has one size, regardless of how it was split.
+    // Step counts govern allocation. The lots supply the booked amount.
     double units(double sum) const noexcept {
-        return step() > 0.0 ? step_units(count, grid) : sum;
+        return sum;
     }
 
     // A projection has movements but no new lots yet. Start from the
