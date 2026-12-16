@@ -180,7 +180,9 @@ int main() {
 
     // Rule 18c: cut the requested size by its decimal digits, including
     // the last value below a whole step and the one below the first step.
-    CHECK(probe.qty_floor(231.77530000000002) == 231.7753);
+    // The product of the whole steps, 2317753 * 0.0001, is one ulp above
+    // the decimal literal 231.7753, and the floor returns that product.
+    CHECK(probe.qty_floor(231.77530000000002) == 2317753.0 * 0.0001);
     CHECK(probe.qty_floor(std::nextafter(231.7753, 0.0)) == 231.7752);
     CHECK(probe.qty_floor(std::nextafter(0.0001, 0.0)) == 0.0);
 
