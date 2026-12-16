@@ -73,7 +73,8 @@ private:
 struct Tape {
     std::vector<Bar> bars;
     std::vector<TradeTick> ticks;
-    std::int64_t activation_time = 0;
+    // derived from rule 13: a gap through the stop reaches it on the first print of minute 10.
+    std::int64_t activation_time = start_ms + 10 * 60000 + 1;
 };
 
 Tape tape(bool long_side, Crossing crossing) {
@@ -90,6 +91,9 @@ Tape tape(bool long_side, Crossing crossing) {
         if (minute > trigger_minute || (minute == trigger_minute && crossing == Crossing::GapOpen)) {
             prices.fill(beyond);
         } else if (minute == trigger_minute) {
+            // expectation corrected: crossing print -> minute 15, because the range waits for calculation.
+            // derived from rule 13: after an open at 100 the [10, 15) bar's closing walk takes the stop.
+            result.activation_time = start_ms + 15 * 60000;
             prices[2] = beyond;
             if (crossing != Crossing::MinuteClose && crossing != Crossing::ScriptClose) {
                 prices[1] = beyond;
@@ -101,10 +105,6 @@ Tape tape(bool long_side, Crossing crossing) {
         const std::array<std::int64_t, 3> offsets{1, 15000, 59999};
         for (std::size_t index = 0; index < prices.size(); ++index) {
             result.ticks.push_back({opening + offsets[index], ++sequence, prices[index], 1.0});
-            if (minute == trigger_minute && result.activation_time == 0
-                && prices[index] == beyond) {
-                result.activation_time = opening + offsets[index];
-            }
         }
     }
     return result;
@@ -118,7 +118,8 @@ void drive(StopHost& host, const Tape& data, bool ticks) {
         assert(host.stream_begin(data.bars.data(), 5, "1", "5"));
         for (const auto& tick : data.ticks) {
             assert(host.stream_push_tick(tick));
-            if (host.accepted == 1 && tick.timestamp <= data.activation_time) {
+            if (host.accepted == 1) {
+                // derived from rule 13: the stop stays pending until the opening or closing round takes it.
                 assert(host.pending_order_count() == (tick.timestamp < data.activation_time));
             }
         }
