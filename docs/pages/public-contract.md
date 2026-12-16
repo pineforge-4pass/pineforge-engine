@@ -455,7 +455,7 @@ and `<pineforge/native_module.hpp>` (@ref native_engine).
 
 ## The script ABI epoch and state hashes
 
-- **The script ABI epoch is `engine_script_run_v21` from 2.0.0.** Rebuild
+- **The script ABI epoch is `engine_script_run_v22` from 2.0.0.** Rebuild
   every C++ object that includes an engine header, including strategy modules
   and native hosts, against the 2.0.0 headers and library. Since 1.16.0
   (layout stamp 20), `Trade` gained `exit_intent`, separate entry and exit
@@ -463,7 +463,7 @@ and `<pineforge/native_module.hpp>` (@ref native_engine).
   gained `opening_qty` and `closes_before_entry`. The inline namespace of
   `BacktestEngine`, `NativeStrategyHost` and the execution consumer puts the
   epoch in their symbols so the linker can reject an old caller before it
-  reads the new layout. `PINEFORGE_HAS_NATIVE_STRATEGY_HOST_V21` announces
+  reads the new layout. `PINEFORGE_HAS_NATIVE_STRATEGY_HOST_V22` announces
   this epoch. The domain tags below are independent of the namespace name.
   The earlier move from `engine_script_run_v19` to `engine_script_run_v20` <!-- verified HEAD -->
   in 1.11.0 was an exception to the original 1.x promise: `CacheDefaults`

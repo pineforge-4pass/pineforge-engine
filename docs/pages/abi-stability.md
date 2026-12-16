@@ -644,6 +644,11 @@ differ from those for 17 only in their stamp row.
 The symbol metadata extends the engine and native host layout. Rebuild C++
 callers for `PINEFORGE_HAS_NATIVE_STRATEGY_HOST_V22` and stream layout 25.
 
+In 2.0.0 `native_order::ActivationGrid` gains `move`, `scale` and `unit` at
+its end. Its namespace stays `native_order_v8`: the move to
+`engine_script_run_v22` already makes the linker refuse a native host built
+against earlier headers. Rebuild code that uses the order values alone, too.
+
 | Matrix role | Internal identity |
 | --- | --- |
 | Live engine/host library | `engine_script_run_v22` |

@@ -16,7 +16,8 @@ version number follows semantic versioning over the surfaces the
 - 2.0.0: Native hosts now reject price grid value `1` (`QuantizeFills`). Use `QuantizeFillsAndTriggers` (`2`) with a positive price tick or `None` (`0`) without grid rounding.
 - 2.0.0: C source using the removed `PF_NATIVE_PRICE_GRID_QUANTIZE_FILLS` must select `PF_NATIVE_PRICE_GRID_NONE` or `PF_NATIVE_PRICE_GRID_QUANTIZE_FILLS_AND_TRIGGERS` before rebuilding.
 - Broker and stream hashes advance to v20, the native consumer to v11 and the source adapter to v5; compare hashes only within the same version.
-- 2.0.0: Rebuild every C++ strategy module and native host against the 2.0.0 headers and library. The C++ epoch moves from `engine_script_run_v20` to `engine_script_run_v21` so an object built against earlier headers fails at link time instead of reading a changed layout.
+- 2.0.0: Rebuild every C++ strategy module and native host against the 2.0.0 headers and library. The C++ epoch moves from `engine_script_run_v20` to `engine_script_run_v22` so an object built against earlier headers fails at link time instead of reading a changed layout.
+- 2.0.0: `native_order::ActivationGrid` gains `move`, `scale` and `unit`: the minimum move, the price scale and the price step that the host declared. Rebuild native C++ code that uses it; its namespace stays `native_order_v8`.
 - Pine risk limits now keep one count across windows joined by `U` in `session`. A comma starts a new risk day.
 - 2.0.0: Session text follows TradingView's marks: `U` joins windows on one grid, `A` sets the anchor, and a comma starts a new grid. A split session written with commas that expected one grid must now be written with `U` (for example `0930-1200A0900U1300-1600`).
 - 2.0.0: Native accounts convert at the rate in force at each chart bar's open. Before matching, the opening margin check comes first, then the roll check, both at the same price for the same position.
