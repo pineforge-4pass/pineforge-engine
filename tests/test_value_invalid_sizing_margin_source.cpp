@@ -223,6 +223,54 @@ void size_error(const Result& result) {
     CHECK(result.trades.empty());
 }
 
+void explicit_quantity_waits_for_negative_limit() {
+    row = "explicit_quantity_waits_for_negative_limit";
+    Probe probe;
+    probe.set_syminfo_string("ticker", "MADE_UP_CROSS_ZERO");
+    probe.set_syminfo_mintick(1.0);
+    // The second bar reaches zero. Only the third reaches the buy limit.
+    const Bar bars[] = {
+        {2, 3,  1, 2, 1, 1736121600000LL},
+        {2, 2,  0, 1, 1, 1736121660000LL},
+        {1, 2, -1, 1, 1, 1736121720000LL},
+    };
+    probe.script = [](Probe& p, int index) {
+        if (!index) p.strategy_entry("L", true, -1.0, nan, 1.0);
+        if (index == 1) {
+            CHECK(p.pending_order_count() == 1);
+            CHECK(p.position_units() == 0.0);
+        }
+    };
+    probe.run(bars, 3);
+    CHECK(probe.last_error().empty());
+    CHECK(probe.report_trade_count() == 1);
+    if (probe.report_trade_count() != 1) return;
+    const auto trade = probe.get_report_trade(0);
+    CHECK(trade.open_at_end);
+    CHECK(trade.entry_bar_index == 2);
+    CHECK(trade.entry_price == -1.0);
+    CHECK(trade.qty == 1.0);
+}
+
+void equity_size_stops_at_negative_limit() {
+    row = "equity_size_stops_at_negative_limit";
+    Probe probe;
+    probe.set_syminfo_string("ticker", "MADE_UP_CROSS_ZERO");
+    probe.set_syminfo_mintick(1.0);
+    // Dividing a positive share of equity by the limit gives a negative quantity.
+    probe.script = [](Probe& p, int index) {
+        if (!index) p.strategy_entry("L", true, -1.0);
+    };
+    const Result result = run(probe);
+    CHECK(result.rc == -1);
+    CHECK(result.status == 1);
+    CHECK(result.code == "strategy_runtime_error");
+    CHECK(probe.last_error().find("RE10024: negative price for cash sizing") != std::string::npos);
+    CHECK(result.trades.empty());
+    CHECK(probe.calls == 1);
+    CHECK(probe.position_units() == 0.0);
+}
+
 void row7_placement_requirement_overflow() {
     // Derived from rule 18c; no TradingView reading of these numbers
     // The cut leaves more than a trillion units before margin is asked.
@@ -511,6 +559,8 @@ int main() {
     row1_cash_arithmetic_overflow();
     row1_nonfinite_conversion_input();
     row3_nonfinite_equity();
+    explicit_quantity_waits_for_negative_limit();
+    equity_size_stops_at_negative_limit();
     row7_placement_requirement_overflow();
     keep_finite_explicit_placement_overflow();
     keep_defined_zero_equity();
