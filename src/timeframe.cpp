@@ -241,11 +241,7 @@ static const native_calendar::SessionCalendar* schedule_on(const std::string& se
 static int64_t floor_div_day(int64_t ms);
 static int64_t calendar_sum(int64_t a, int64_t b);  // a + b, or the coded EOVERFLOW past int64
 
-/// Timestamp moved onto the exchange clock (tz offset only), the clock for CALENDAR periods: TV splits
-/// D/W/M at symbol-local midnight, and subtracting the session open here too would SHIFT each session
-/// instead of anchoring it. A named zone reads ONE offset per UTC date, its noon's, so on the date of
-/// a clock change it steps at 00:00 UTC; `at_instant` reads `ts`. The first and the last UTC date are
-/// partial (no midnight, no noon): the per-date clock refuses both, as it does a value past int64.
+/// Use the UTC date's noon offset for trading dates and the offset at `ts` for bar placement and close checks (`at_instant`).
 static int64_t calendar_clock_ms(int64_t ts, const std::string& tz, bool at_instant = false) {
     if (is_utc_tz(tz)) return ts;
     const int64_t date = ts / kMsPerDay - (ts % kMsPerDay < 0);  // the UTC date, floored
@@ -261,14 +257,15 @@ static int day_stamp_lead_minutes(const native_calendar::SessionCalendar* active
     return active ? internal::declared_stamp_lead(session_grid_policy::day_stamp_lead(*active)) : 0;
 }
 
-/// Session clock: exchange-tz milliseconds since (local-midnight + the symbol's day stamp).
-/// Intraday widths partition each day separately. The session-day ordinal (session_day_index)
-/// runs on the same clock: the day rolls at the stamp, and the nominal session open is added
-/// back per day by session_day_open_nominal_ms.
+/// Shift the supplied local clock so its day rolls at the session stamp.
+static int64_t session_relative_ms(int64_t local, const std::string& tz, const std::string& session) {
+    const auto* active = schedule_on(session, tz, floor_div_day(local));
+    return calendar_sum(local, -int64_t{60000} * (active ? active->origin_minutes() - day_stamp_lead_minutes(active) : 0));
+}
+
+/// Read the UTC date's noon offset for the session-day ordinal and D/W/M keys.
 static int64_t intraday_clock_ms(int64_t ts, const std::string& tz, const std::string& session) {
-    const auto clock = calendar_clock_ms(ts, tz);
-    const auto* active = schedule_on(session, tz, floor_div_day(clock));
-    return calendar_sum(clock, -int64_t{60000} * (active ? active->origin_minutes() - day_stamp_lead_minutes(active) : 0));
+    return session_relative_ms(calendar_clock_ms(ts, tz), tz, session);
 }
 
 namespace {
@@ -589,7 +586,7 @@ const NativeDayPartition* matching_day_partition(const std::string& tz,
     return p && !p->stamps.empty() ? p : nullptr;
 }
 
-/// The nominal session-day ordinal: floor of the intraday clock's day.
+/// Floor the session clock at the UTC date's noon offset to assign a nominal trading day.
 int64_t session_day_index_nominal(int64_t ms, const std::string& tz,
                                   const std::string& session) {
     return floor_div_day(intraday_clock_ms(ms, tz, session));
@@ -1036,11 +1033,12 @@ int64_t session_period_last_traded_close_ms(int64_t ms, const std::string& tz,
 static int64_t session_window_close_ms(int64_t ms, const std::string& tz,
                                        const std::string& session, int64_t bucket_ms, int64_t bucket_end_ms,
                                        std::optional<int64_t> next_input_ms) {
-    const auto day = session_day_index_nominal(ms, tz, session);
+    const auto local = calendar_clock_ms(ms, tz, true);
+    const auto day = floor_div_day(session_relative_ms(local, tz, session));
     const auto* cal = schedule_on(session, tz, day);
     if (cal && cal->has_grid_marks()) {
         const auto stamp = day * 1440 + cal->origin_minutes();
-        const auto minute = static_cast<int>((calendar_clock_ms(ms, tz) - stamp * 60000) / 60000);
+        const auto minute = static_cast<int>((local - stamp * 60000) / 60000);
         const auto group = session_grid_policy::grid_at(*cal, minute, bucket_ms);
         const auto plain = session_wall_minute_ms(stamp + group.close, tz);
         if (group.extended == group.close || bucket_end_ms < plain) return plain;
@@ -1273,11 +1271,12 @@ std::optional<AggregatedBar> TimeframeAggregator::next_fixed_completion(
         if (clock.observed_count == 0 && has_trading_session(anchor_session_)) {
             auto next_open = session_covered_instant_ms(cursor, anchor_tz_, anchor_session_);
             SessionDaySchedule windows;
-            const auto ordinal = session_day_index_nominal(cursor, anchor_tz_, anchor_session_);
+            const auto local = calendar_clock_ms(cursor, anchor_tz_, true);
+            const auto ordinal = floor_div_day(session_relative_ms(local, anchor_tz_, anchor_session_));
             const auto* active = schedule_on(anchor_session_, anchor_tz_, ordinal);
             if (next_open == cursor && parse_session_breaks(active, windows)) {
                 const auto origin = (ordinal * 1440 + active->origin_minutes()) * 60000;
-                const auto at = calendar_clock_ms(cursor, anchor_tz_) - origin;
+                const auto at = local - origin;
                 for (int i = 0; i + 1 < windows.count; ++i) {
                     if (at >= static_cast<int64_t>(windows.closes()[i]) * 60000
                         && at < static_cast<int64_t>(windows.opens()[i + 1]) * 60000) {
@@ -1814,7 +1813,7 @@ AggregatedBar feed_calendar_mode(const Bar& input_bar, FeedState s,
                 && crosses_boundary(input_bar.timestamp,
                                     input_bar.timestamp + kMsPerDay,
                                     cal_period, atz, asess)) {
-                const int64_t local = calendar_clock_ms(input_bar.timestamp, atz);
+                const int64_t local = calendar_clock_ms(input_bar.timestamp, atz, true);
                 const int64_t pos_ms = local - (local / kMsPerDay) * kMsPerDay
                                      + input_seconds * 1000;
                 if (pos_ms >= static_cast<int64_t>(end_min) * 60000) {
