@@ -738,10 +738,9 @@ void percent_at_deficit(int d, double margin) {
         s.link.end();
     });
     if (!check("NOT COMPARED: order called", true, called)) return;
-    check("percent size", margin > 0 ? "no error" :
-          "Cannot create an order with negative quantity. Current qty_type is "
-          "percent_of_equity and equity is less than 0.", message);
-    check("later bar ran", margin > 0, later);
+    // A deficit leaves no percentage budget, with or without margin.
+    check("percent size", "no error", message);
+    check("later bar ran", true, later);
     check("no order waiting", 0u, source::OrderLinkTest::orders(s.link).size());
     check("no position", 0, s.signed_position_size());
     check("no closed trades", 0, s.closed_trade_count());

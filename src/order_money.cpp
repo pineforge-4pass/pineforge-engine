@@ -151,7 +151,7 @@ Allowed Account::asked(const Asked& call, Steps available) {
     const Steps same = std::max<Steps>(0, along);
     const auto cost = [&](Steps steps) { return step_units(steps, market_.step) * here * rate; };
     Steps units = call.units;
-    if (call.entry && order_action::exceeds_funds(cost(same + call.own), funds)) units -= call.own;
+    if (call.entry && money_round(cost(same + call.own)) > funds) units -= call.own;
     if (!units) return {};
 
     // The higher rate prices the cost. The side left open sets the ceiling.
@@ -178,7 +178,8 @@ Allowed Account::asked(const Asked& call, Steps available) {
 #endif
         checked_slippage_fill_price(price);
     }
-    if (order_action::exceeds_funds(price, ceiling)) return {0, true};
+    // The ceiling is already rounded. Compare the actual tick price.
+    if (price > ceiling) return {0, true};
     return {units, false, ceiling};
 }
 

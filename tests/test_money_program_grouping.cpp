@@ -71,6 +71,19 @@ bool average_at_call() {
         && check("buy across the tie", buy.units, 8);
 }
 
+// The mark costs exactly 100. One tick of slippage puts the buy above the price limit.
+bool entry_one_tick_over_budget() {
+    constexpr double tick = 0x1p-25;
+    const Market market{1, tick, tick};
+    Account account(market, {100});
+    pine::orders::Desk book(market, [](const auto&, auto, auto) { return std::size_t{0}; }, &account);
+    book.jump(100);
+    book.start();
+    const auto result = book.entry({"buy", "buy"}, Side::Buy, 1, 1).at(0);
+    return check("one tick over budget", result.what == Outcome::What::Refused &&
+                 result.why == Outcome::Why::Money && book.orders().empty(), true);
+}
+
 // Derived from rule 17 and rule 21 (machine play); no TradingView reading
 bool funded_long() {
     Account account({1, 0.01}, {0.30});
@@ -129,15 +142,15 @@ bool percent_budget() {
     // Multiplying first puts the budget exactly on the half.
     bool ok = check("percent budget", size(settings, 1, 7'000'000'050), 2'030'000'015);
 
-    // At a price of four, the fee takes another half unit from the budget.
+    // A percentage of nonpositive equity buys zero units before any fee.
     const auto quote = [&] {
         return pine::orders::money_quotient(settings, 4, -4, 1,
             [](double money, pineforge::order_action::UnitCost cost) { return cost.units(money); });
     };
     settings.declare_size(SizeKind::PercentOfEquity, 150, Terms::PerOrder, 2, 100);
-    ok &= check("limited share of negative equity", quote(), -1.5);
+    ok &= check("limited share of negative equity", quote(), 0);
     settings.declare_size(SizeKind::PercentOfEquity, 150, Terms::PerOrder, 2);
-    ok &= check("full share of negative equity", quote(), -2);
+    ok &= check("full share of negative equity", quote(), 0);
     ok &= check("less than one step", pine::orders::cut_units(quote(), 4), 0);
     return ok;
 }
@@ -252,12 +265,6 @@ bool size_failure(const std::runtime_error& error, const char* function, const c
                  failure.args && *failure.args == args && error.what() == std::string(text), true);
 }
 
-bool percent_failure(const std::runtime_error& error, const char* name) {
-    return size_failure(error, name, "RE10141",
-        "Cannot create an order with negative quantity. Current qty_type is "
-        "percent_of_equity and equity is less than 0.");
-}
-
 bool quantity_at_call() {
     bool ok = true;
     Account mixed({1, 1}, {-1, 1, 0, 1});
@@ -316,6 +323,8 @@ bool quantity_at_call() {
         ok &= compare(1, 10, 0, orders::none, 0);
         ok &= compare(1, 10, -2, orders::none, orders::none);
         ok &= compare(1, 100, -2, orders::none, orders::none, SizeKind::PercentOfEquity, -1);
+        // A valid price and a deficit give a percentage order no units.
+        ok &= compare(1, 100, 2, orders::none, 0, SizeKind::PercentOfEquity, -1);
         // Recorded on TradingView (2026-12-15): a size below 0 after the cut to whole steps stops the script at the call.
         ok &= compare(1, 10, 1, -1, orders::none);
         ok &= compare(0.5, 10, 1, -0.5, orders::none);
@@ -339,16 +348,9 @@ bool quantity_at_call() {
 
         for (double limit : {100.0, orders::infinity}) {
             settings.declare_size(SizeKind::PercentOfEquity, 100, Terms::PerOrder, 2, limit);
-            auto book = desk(1);
-            book.jump(1);
-            book.start();
-            try {
-                submit(book, settings, {1, -1, 1, true}, {"in", Side::Buy}, 0);
-                ok &= check("missing negative percent error", false, true);
-            } catch (const std::runtime_error& error) {
-                ok &= percent_failure(error, name);
-            }
-            ok &= check(name, book.orders().empty(), true);
+            // There is no percentage budget from which to deduct the ticket.
+            ok &= submit_size(settings, 1, -1, orders::none, 0);
+            ok &= submit_size(settings, 1, 0, orders::none, 0);
         }
     }
     return ok;
@@ -372,6 +374,7 @@ bool free_side_sizes() {
         && check("cash remainder", book.held(), -1);
 }
 
+// A deficit gives no percentage units regardless of the other side's rate.
 bool negative_percent(double short_margin, double limit, double equity, double percent,
                       double price = 4) {
     bool ok = true;
@@ -384,14 +387,9 @@ bool negative_percent(double short_margin, double limit, double equity, double p
         Settings settings{1, 1, 1};
         settings.declare_size(SizeKind::PercentOfEquity, percent, Terms::Percent, 0, limit);
         const char* name = submit == orders::entry ? "strategy.entry" : "strategy.order";
-        try {
-            submit(book, settings, {price, account.equity(price), 1, true},
-                   {"percent", Side::Buy}, terms.long_margin);
-            ok &= check("missing negative percent error", false, true);
-        } catch (const std::runtime_error& error) {
-            ok &= percent_failure(error, name);
-            ok &= check("nothing placed on error", book.orders().empty(), true);
-        }
+        const auto why = submit(book, settings, {price, account.equity(price), 1, true},
+                                {"percent", Side::Buy}, terms.long_margin);
+        ok &= check(name, why == Outcome::Why::NoUnits && book.orders().empty(), true);
     }
     return ok;
 }
@@ -427,10 +425,11 @@ bool mixed_rates() {
     ok &= row(orders::entry, SizeKind::Cash, Side::Sell, Why::Money);
     ok &= row(orders::entry, SizeKind::PercentOfEquity, Side::Buy, Why::NoUnits);
     ok &= row(orders::entry, SizeKind::PercentOfEquity, Side::Sell, Why::Money);
-    ok &= row(orders::order, SizeKind::Units, Side::Buy, Why::NoUnits);
-    ok &= row(orders::order, SizeKind::Units, Side::Sell, Why::NoUnits);
-    ok &= row(orders::order, SizeKind::Cash, Side::Buy, Why::NoUnits);
-    ok &= row(orders::order, SizeKind::Cash, Side::Sell, Why::NoUnits);
+    // Fixed and cash orders have a size; a deficit fails the money check.
+    ok &= row(orders::order, SizeKind::Units, Side::Buy, Why::Money);
+    ok &= row(orders::order, SizeKind::Units, Side::Sell, Why::Money);
+    ok &= row(orders::order, SizeKind::Cash, Side::Buy, Why::Money);
+    ok &= row(orders::order, SizeKind::Cash, Side::Sell, Why::Money);
     ok &= row(orders::order, SizeKind::PercentOfEquity, Side::Buy, Why::NoUnits);
     ok &= row(orders::order, SizeKind::PercentOfEquity, Side::Sell, Why::NoUnits);
     return ok;
@@ -516,7 +515,8 @@ bool zero_own_size() {
 
 int main() {
     std::cerr << std::setprecision(17);
-    bool ok = short_margin_high();
+    bool ok = entry_one_tick_over_budget();
+    ok &= short_margin_high();
     ok &= realized_profit();
     ok &= short_margin_tie();
     ok &= average_at_call();
@@ -536,7 +536,6 @@ int main() {
     ok &= negative_percent(1, orders::infinity, -8, 50);
     ok &= negative_percent(0, 100, -10, 10);
     ok &= negative_percent(0, 100, -10, 0);
-    // With no buy margin, a percent size at a deficit stops the script at the call.
     ok &= negative_percent(0, orders::infinity, -1, 100, 2);
     ok &= mixed_rates();
     ok &= funded_size();
