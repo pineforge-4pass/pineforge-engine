@@ -649,6 +649,7 @@ differ from those for 17 only in their stamp row.
 
 The symbol metadata extends the engine and native host layout. Rebuild C++
 callers for `PINEFORGE_HAS_NATIVE_STRATEGY_HOST_V22` and stream layout 25.
+2.0.0 is the first version with ABI 9 and stream layout 25.
 
 In 2.0.0 `native_order::ActivationGrid` gains `move`, `scale` and `unit` at
 its end. Its namespace stays `native_order_v8`: the move to
