@@ -3,6 +3,7 @@
 
 #include <orders/closes.hpp>
 #include <orders/sizes.hpp>
+#include <pineforge/pineforge.h>
 #include <pineforge/run_failure.hpp>
 #include <pineforge/source/order_link.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
@@ -368,6 +369,43 @@ void script_close_exit_id(int) {
     host.run(bars, 3, "1", "1");
     if (check("NOT COMPARED: run", std::string{}, host.last_error()))
         check("NOT COMPARED: bars processed", 3, host.script_bars_processed());
+}
+
+void margin_call_exit_text(int d) {
+    struct Host final : source::PineStrategyHost {
+        bool buy;
+        explicit Host(bool buy) : buy(buy) {
+            source::PineStrategyConfig config;
+            config.initial_capital = 550;
+            config.margin_long = config.margin_short = 50;
+            configure_pine_strategy(config);
+            set_syminfo_mintick(1);
+            set_syminfo_metadata("qty_step", 1);
+        }
+        void on_source_bar(const Bar&) override {
+            if (pine_bar_index() == 0) strategy_entry("lot", buy, none, none, 10);
+            if (pine_bar_index() != 2 || !check("closed by gap", 1u, closed_trade_count())) return;
+            check("script id", "Close position order", closed_trade_exit_id(0));
+            check("matches position close", true, closed_trade_exit_id_equals(0, "Close position order"));
+            check("matches raw id", false, closed_trade_exit_id_equals(0, "__margin_call__"));
+            check("script comment", "Margin call", closed_trade_exit_comment(0));
+            check("matches call", true, closed_trade_exit_comment_equals(0, "Margin call"));
+            check("comment differs from id", false, closed_trade_exit_comment_equals(0, "Close position order"));
+        }
+    } host(d > 0);
+    // Long: 350 equity against 400 margin. Short: 450 against 550.
+    // Each deficit restores one whole unit before the fourfold close.
+    const double gap = d > 0 ? 80.0 : 110.0;
+    const Bar bars[] = {{100, 100, 100, 100, 1, 60000}, {100, 100, 100, 100, 1, 120000},
+                        {gap, gap, gap, gap, 1, 180000}};
+    host.run(bars, 3, "1", "1");
+    if (!check("run", std::string{}, host.last_error())
+        || !check("bars processed", 3, host.script_bars_processed())) return;
+    auto* handle = static_cast<BacktestEngine*>(&host);
+    const auto* id = strategy_closed_trade_exit_id(handle, 0);
+    check("C exit id", std::string("__margin_call__"), id ? id : "");
+    const auto* comment = strategy_closed_trade_exit_comment(handle, 0);
+    check("C exit comment", std::string("Margin call"), comment ? comment : "");
 }
 
 OrderLink::Exit whole_exit(const char* id, const char* from_entry) {
@@ -2318,6 +2356,7 @@ int main() {
     run("close below zero equity", close_at_deficit, 1);
     run("reversal without margin below zero equity", [](int) { fixed_reversal_at_deficit(0, 4); }, -1);
     for (int d : {1, -1}) {
+        run("margin call exit text", margin_call_exit_text, d);
         run("percent at a deficit with margin", [](int dir) { percent_at_deficit(dir, 100); }, d);
         run("percent at a deficit without margin", [](int dir) { percent_at_deficit(dir, 0); }, d);
         run("percent at a deficit stops before replacement", percent_at_deficit_replaces, d);

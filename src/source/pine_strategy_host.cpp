@@ -1174,13 +1174,12 @@ auto read_entry_text(const TradeLedger& trades, std::size_t i, Read id, Read com
     return (trades.*read)(i, args...);
 }
 
-// The fill tells us which text the script and reports see. Only an entry close
-// has a target to extract from the report id, even when FIFO took a
-// different entry. A supplied comment always belongs to its writer.
+// Only an entry close names a target, even when FIFO took a different entry.
+// Liquidation names a position close in scripts but keeps its fill id in reports.
 struct ExitText {
     const TradeLedger& trades;
     std::size_t index;
-    enum Field { Id, Comment, EntryClose, PositionClose } field;
+    enum Field { Id, ReportId, Comment, EntryClose, PositionClose } field;
 
     ExitText(const TradeLedger& ledger, std::size_t i, Field requested)
         : trades(ledger), index(i), field(requested) {
@@ -1190,7 +1189,8 @@ struct ExitText {
             const bool from_script = row.exit_from_bracket || row.exit_intent != Intent::Unspecified;
             if (!from_script || !trades.exit_comment_equals(index, {})) return;
         }
-        field = row.exit_intent == Intent::CloseEntry ? EntryClose
+        field = requested == Id && row.close_cause == execution::CloseCause::Liquidation ? PositionClose
+              : row.exit_intent == Intent::CloseEntry ? EntryClose
               : row.exit_intent == Intent::ClosePosition ? PositionClose : Id;
     }
 
@@ -1239,7 +1239,7 @@ struct TradeReturn {
 
 Trade source::PineStrategyHost::presented_closed_trade(std::size_t index) const {
     Trade row = trades_.at(index);
-    auto exit_id = ExitText{trades_, index, ExitText::Id}.value();
+    auto exit_id = ExitText{trades_, index, ExitText::ReportId}.value();
     internal::set_report_text(row, entry_text(row), std::move(exit_id),
         ExitText{trades_, index, ExitText::Comment}.value());
     return row;
