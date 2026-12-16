@@ -300,6 +300,67 @@ void named_close(int d) {
     s.link.end();
 }
 
+// Backed rule: one close line run twice makes one order labelled by the last run's target.
+void repeated_close_label(int d) {
+    const auto verify = [d](const char* first, const char* last, const char* label) {
+        Strategy s;
+        auto& config = s.declaration();
+        config.pyramiding = 2;
+        config.close_entries_rule_any = false;
+        config.process_orders_on_close = false;
+        s.begin();
+        s.play(flat(0, 40), [&](const Piece&, bool) { s.enter("A", d, 2); });
+        s.play(flat(1, 40), [&](const Piece&, bool) { s.enter("B", d, 3); });
+        s.play(flat(2, 40));
+        if (!check("NOT COMPARED: open units", 5, s.signed_position_size())) return;
+        s.play(flat(3, 40), [&](const Piece&, bool) {
+            for (const auto& [target, comment] : {std::pair{"A", first}, std::pair{"B", last}})
+                s.link.close(target, comment, none, none, false, 1);
+        });
+        if (!check("NOT COMPARED: working close", 1u, source::OrderLinkTest::orders(s.link).size()))
+            return;
+        s.play(flat(4, 40));
+        s.link.end();
+        if (!check("NOT COMPARED: closed rows", 2u, s.closed_trade_count())) return;
+        const auto row = [&](int i, const char* entry, double units) {
+            const auto& trade = s.materialize_report_trade(i);
+            check("FIFO entry", entry, trade.entry_id);
+            check("units closed", units, trade.qty);
+            check("close id", "Close entry(s) order B", trade.exit_id);
+            check("close label", label, trade.exit_comment);
+        };
+        row(0, "A", 2);
+        row(1, "B", 1);
+        const auto lots = s.native_open_lots(40);
+        if (!check("NOT COMPARED: surviving lot", 1u, lots.size())) return;
+        check("remaining entry", "B", lots.front().entry_label);
+        check("remaining long units", 2, lots.front().signed_units);
+    };
+    verify("", "", "Close entry(s) order B");
+    verify("first cut", "last cut", "last cut");
+}
+
+void script_close_exit_id(int) {
+    struct Host final : source::PineStrategyHost {
+        Host() { configure_pine_strategy({}); }
+        void on_source_bar(const Bar&) override {
+            const int index = pine_bar_index();
+            if (index == 0) strategy_entry("A", true, none, none, 1);
+            if (index == 1) strategy_close("A");
+            if (index != 2 || !check("NOT COMPARED: closed trade", 1u, closed_trade_count())) return;
+            constexpr auto label = "Close entry(s) order A";
+            check("script exit id", label, closed_trade_exit_id(0));
+            check("matches label", true, closed_trade_exit_id_equals(0, label));
+            check("matches ledger id", false, closed_trade_exit_id_equals(0, "__close__A"));
+        }
+    } host;
+    const Bar bars[] = {{40, 40, 40, 40, 1, 60000}, {40, 40, 40, 40, 1, 120000},
+                        {40, 40, 40, 40, 1, 180000}};
+    host.run(bars, 3, "1", "1");
+    if (check("NOT COMPARED: run", std::string{}, host.last_error()))
+        check("NOT COMPARED: bars processed", 3, host.script_bars_processed());
+}
+
 OrderLink::Exit whole_exit(const char* id, const char* from_entry) {
     OrderLink::Exit exit{};
     exit.id = id;
@@ -2025,6 +2086,8 @@ void first_round_fees(int entries) {
 int main() {
     std::cerr << std::setprecision(17);
     exact_quotient_sizes();
+    run("repeated close label", repeated_close_label, 1);
+    run("script close exit id", script_close_exit_id, 1);
     run("one opening fee in the daily base", first_round_fees, 1);
     run("two opening fees in the daily base", first_round_fees, 2);
     run("consecutive loss close cause", losing_days_close_cause, 1);
