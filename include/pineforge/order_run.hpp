@@ -58,6 +58,10 @@ public:
 class Run {
 public:
     Run(Machine& machine, When when, Host& host);
+    // A run can suspend and resume its fill trigger, but cannot add one.
+    void set_after_fills(bool enabled) noexcept {
+        when_.after_fills = after_fills_at_start_ && enabled;
+    }
     void set_on_close(bool enabled) noexcept { when_.on_close = enabled; }
 
     // A jump has one point at the new price, including its reply and
@@ -96,6 +100,7 @@ public:
 private:
     Machine& machine_;
     When when_;
+    const bool after_fills_at_start_ = when_.after_fills;
     Host& host_;
     Kept kept_;
 

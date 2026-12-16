@@ -93,22 +93,25 @@ void market_buy(Host& book) {
     book.strategy_entry("test", true, missing, missing, kCloseUnits);
 }
 
+enum class Schedule { Close, AfterFills, History };
+
 class LiveBook final : public Host {
 public:
     using Script = void (*)(Host&, source::PineStrategyConfig&);
 
-    LiveBook(int ticks, bool on_close, bool history, Script script)
+    LiveBook(int ticks, bool on_close, Schedule schedule, Script script)
         : Host(Amount::Fixed, on_close), script_(script) {
         auto config = fixture_configuration();
         config.slippage = ticks;
-        config.calc_on_every_history_tick = history;
+        config.calc_on_order_fills = schedule == Schedule::AfterFills;
+        config.calc_on_every_history_tick = schedule == Schedule::History;
         config.varip_storage = source::PineVaripStorage::OutsideStore;
         configure_pine_strategy(config);
     }
 
     void on_source_bar(const Bar&) override {
         last_bar = pine_bar_index();
-        // Send only at the closing calculation, even on the four-point walk.
+        // On the four-point history walk, send only at the closing calculation.
         if (config_.calc_on_every_history_tick && !scheduler_.is_last_tick()) return;
         script_(*this, config_);
     }
@@ -124,8 +127,8 @@ struct ExpectedFill {
 };
 
 bool check_live(const char* name, int ticks, bool on_close, LiveBook::Script script,
-                std::initializer_list<ExpectedFill> expected, bool history = false) {
-    LiveBook book(ticks, on_close, history, script);
+                std::initializer_list<ExpectedFill> expected, Schedule schedule = Schedule::Close) {
+    LiveBook book(ticks, on_close, schedule, script);
     const bool done = book.completed({bar(0, 99, 101, 98, 100), bar(1, 98, 102, 97, 101),
                                       bar(2, 104, 106, 103, 105)});
     if (!done || book.fills.size() != expected.size()) {
@@ -144,6 +147,11 @@ bool check_live(const char* name, int ticks, bool on_close, LiveBook::Script scr
         return false;
     }
     return true;
+}
+
+void enter_then_close(Host& b) {
+    if (b.last_bar == 0) b.entry("test", true);
+    else if (b.live_position_size() > 0) b.strategy_close("test");
 }
 } // namespace
 
@@ -191,27 +199,27 @@ int main() {
         b.strategy_entry("test", false, missing, missing, kCloseUnits);
     }, 0, -kCloseUnits, kSell, 0});
 
-    // At the next open a buy pays 98 + 3 * 0.25 = 98.75.
+    // Rule 13: the next open uses the new three ticks, 98 + 3 * 0.25 = 98.75.
     ok &= check_live("raise slippage before entry", 0, false, [](Host& b, auto& config) {
         if (b.last_bar != 0) return;
         config.slippage = 3;
         b.entry("test", true);
     }, {{1, NativePathPhase::Open, 98.75}});
 
-    // Bar 1 tops out at 102. The resting stop first trades at 104 + 0 * 0.25 = 104.
+    // Rule 13: bar 1 tops out at 102, so the stop pays the new rate at 104 + 0 * 0.25 = 104.
     ok &= check_live("clear slippage while stop waits", 3, false, [](Host& b, auto& config) {
         if (b.last_bar == 0) b.entry("test", true, missing, 104);
         if (b.last_bar == 1) config.slippage = 0;
     }, {{2, NativePathPhase::Open, 104}});
 
-    // The limit trades at 98 + 0 * 0.25 = 98 despite the three live ticks.
+    // Rule 13: limits ignore the three live ticks, so 98 + 0 * 0.25 = 98.
     ok &= check_live("limit ignores live slippage", 0, false, [](Host& b, auto& config) {
         if (b.last_bar != 0) return;
         config.slippage = 3;
         b.entry("test", true, 98);
     }, {{1, NativePathPhase::Open, 98}});
 
-    // Buy at bar 0's close (100 + 0 * 0.25), sell at bar 2's open (104 - 0 * 0.25).
+    // Each write takes effect at once: buy at close 100 + 0 * 0.25, sell at open 104 - 0 * 0.25.
     ok &= check_live("turn orders on close on then off", 0, false, [](Host& b, auto& config) {
         if (b.last_bar == 0) {
             config.process_orders_on_close = true;
@@ -223,16 +231,65 @@ int main() {
         }
     }, {{0, NativePathPhase::Close, 100}, {2, NativePathPhase::Open, 104}});
 
-    // Both history runs buy at bar 0's close: 100 + 3 * 0.25 = 100.75.
     const ExpectedFill declared{0, NativePathPhase::Close, 100.75};
+    // Rule 13: the declared ticks apply at bar 0's close, 100 + 3 * 0.25 = 100.75.
     ok &= check_live("history ticks with declared orders on close", 3, true, [](Host& b, auto&) {
         if (b.last_bar == 0) b.entry("test", true);
-    }, {declared}, true);
+    }, {declared}, Schedule::History);
+
+    // Rule 13: rewriting the same settings still buys at the close, 100 + 3 * 0.25 = 100.75.
     ok &= check_live("rewrite the declared values", 3, true, [](Host& b, auto& config) {
         if (b.last_bar != 0) return;
         config.slippage = 3;
         config.process_orders_on_close = true;
         b.entry("test", true);
-    }, {declared}, true);
+    }, {declared}, Schedule::History);
+
+    // Host contract, each fill asks the live switch: buy at 98 + 0 * 0.25, send at 101, sell at 104 - 0 * 0.25.
+    ok &= check_live("turn fill calculations off after entry", 0, false, [](Host& b, auto& config) {
+        enter_then_close(b);
+        if (b.last_bar == 0) config.calc_on_order_fills = false;
+    }, {{1, NativePathPhase::Open, 98}, {2, NativePathPhase::Open, 104}}, Schedule::AfterFills);
+
+    // Host contract, no write: the buy at 98 + 0 * 0.25 earns a calculation, round two sells at 98 - 0 * 0.25.
+    ok &= check_live("keep fill calculations on", 0, false, [](Host& b, auto&) {
+        enter_then_close(b);
+    }, {{1, NativePathPhase::Open, 98}, {1, NativePathPhase::Open, 98}}, Schedule::AfterFills);
+
+    // Host contract, the run's start chooses the trigger: buy at 98 + 0 * 0.25, send at 101, sell at 104 - 0 * 0.25.
+    ok &= check_live("enable fill calculations after starting off", 0, false, [](Host& b, auto& config) {
+        enter_then_close(b);
+        if (b.last_bar == 0) config.calc_on_order_fills = true;
+    }, {{1, NativePathPhase::Open, 98}, {2, NativePathPhase::Open, 104}});
+
+    // Host contract, each fill asks the live switch: bar 2 buys at 104 + 0 * 0.25 and round two sells at 104 - 0 * 0.25.
+    ok &= check_live("restore fill calculations", 0, false, [](Host& b, auto& config) {
+        if (b.last_bar == 0) config.calc_on_order_fills = false;
+        if (b.last_bar == 1) {
+            b.entry("test", true);
+            config.calc_on_order_fills = true;
+        }
+        if (b.live_position_size() > 0) b.strategy_close("test");
+    }, {{2, NativePathPhase::Open, 104}, {2, NativePathPhase::Open, 104}}, Schedule::AfterFills);
+
+    // Rule 13: the buy pays the signed ticks in force at the open, 98 - 2 * 0.25 = 97.5.
+    ok &= check_live("negative slippage before entry", 0, false, [](Host& b, auto& config) {
+        if (b.last_bar != 0) return;
+        config.slippage = -2;
+        b.entry("test", true);
+    }, {{1, NativePathPhase::Open, 97.5}});
+
+    // Rule 13: bar 1 reaches only 102, so the resting stop pays 104 - 2 * 0.25 = 103.5.
+    ok &= check_live("negative slippage while stop waits", 0, false, [](Host& b, auto& config) {
+        if (b.last_bar == 0) b.entry("test", true, missing, 104);
+        if (b.last_bar == 1) config.slippage = -2;
+    }, {{2, NativePathPhase::Open, 103.5}});
+
+    // Rule 13: the limit ignores the live -2 ticks, so 98 + 0 * 0.25 = 98.
+    ok &= check_live("limit ignores negative slippage", 0, false, [](Host& b, auto& config) {
+        if (b.last_bar != 0) return;
+        config.slippage = -2;
+        b.entry("test", true, 98);
+    }, {{1, NativePathPhase::Open, 98}});
     return ok ? 0 : 1;
 }

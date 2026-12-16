@@ -83,7 +83,6 @@ pine::orders::Settings OrderLink::Run::call_settings(const PineStrategyConfig& c
     // A live percentage requests a reserve at the run's percentage rate.
     // Cash charges instead enter the sizing calculation at their live value.
     auto live = config;
-    live.slippage = std::max(0, live.slippage);
     if (fee_kind(live.commission_type) == order_machine::Terms::Percent && live.commission_value > 0)
         live.commission_value = terms.fee_kind == order_machine::Terms::Percent ? terms.fee : 0;
     auto next = order_settings(live, market, settings.point_value);
@@ -100,6 +99,7 @@ void OrderLink::Run::configure_calls(const PineStrategyConfig& config) noexcept 
     market.slippage = settings.slippage * market.tick;
     machine.set_slippage(market.slippage);
     account.set_slippage(market.slippage);
+    walk.set_after_fills(config.calc_on_order_fills);
     walk.set_on_close(config.process_orders_on_close);
 }
 
