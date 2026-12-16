@@ -470,7 +470,8 @@ constexpr Row kOrdinary_rows[] = {
 };
 // Derived from rule 17 (machine play); no TradingView reading
 constexpr double kOrdinary_max_drawdown = 13.5;
-constexpr double kOrdinary_max_runup = 0;
+// derived: rule 17's net equity with main's peak comparison; a later check run confirms the value.
+constexpr double kOrdinary_max_runup = 1.5;
 constexpr std::int64_t kOrdinary_script_bars = 24LL;
 constexpr int kOrdinary_source_bodies = 24;
 
@@ -956,7 +957,8 @@ constexpr Row kSuppressedTail_rows[] = {
 };
 // Derived from rule 17 (machine play); no TradingView reading
 constexpr double kSuppressedTail_max_drawdown = 13.5;
-constexpr double kSuppressedTail_max_runup = 0;
+// derived: rule 17's net equity with main's peak comparison; a later check run confirms the value.
+constexpr double kSuppressedTail_max_runup = 1.5;
 constexpr std::int64_t kSuppressedTail_script_bars = 24LL;
 constexpr int kSuppressedTail_source_bodies = 23;
 

@@ -19,6 +19,16 @@ namespace orders = pineforge::native_order;
 using RootRow = std::array<std::uint64_t, 2>;
 using RootBatch = std::array<RootRow, orders::TailWindowConfig{}.successor_root_rows>;
 
+// Use the adapter's own stores and codecs, as in test_id_adapter_storage.
+using Adapter = pineforge::source::PineExecutionAdapter;
+template<class Tag, auto Member> struct Access {
+    friend auto access(Tag) { return Member; }
+};
+struct Cohorts { friend auto access(Cohorts); };
+struct ExitRanks { friend auto access(ExitRanks); };
+template struct Access<Cohorts, &Adapter::cohorts_by_id_>;
+template struct Access<ExitRanks, &Adapter::exit_rank_keys_>;
+
 // Match the full batch of (successor, root) pairs before clearing the first root.
 bool poison_at(int fd, std::uint64_t base, const RootBatch& expected) {
     RootBatch rows{};
@@ -66,7 +76,7 @@ void poison_root(int arena_fd, const RootBatch& expected) {
     throw std::runtime_error("production successor root batch was not materialized");
 }
 
-enum class Mode { corrupt_cohort, sealed_trade, cohort_exhaustion, exit_rank_exhaustion };
+enum class Mode { corrupt_cohort, sealed_trade, table_exhaustion };
 
 class Host final : public pineforge::source::PineStrategyHost {
 public:
@@ -90,10 +100,12 @@ public:
         const int index = pine_bar_index();
         ++callbacks;
         const auto na = std::numeric_limits<double>::quiet_NaN();
-        if (mode == Mode::cohort_exhaustion) {
-            // Header and value fit the first chunk, then this key needs one
-            // additional chunk. The refusal must name the production cohort.
-            strategy_entry(std::string(static_cast<std::size_t>(chunk), 'c'), true, na, na, 1.0);
+        if (mode == Mode::table_exhaustion) {
+            // The order machine now owns entry names. Exercise the two
+            // production scratch tables directly inside the source callback.
+            auto row = (adapter_.*access(Cohorts{})).emplace(active, {});
+            row.first->second.handle = cohort_open();
+            (adapter_.*access(ExitRanks{})).insert(active, 1);
             return;
         }
         if (mode == Mode::corrupt_cohort && index == 32) {
@@ -190,10 +202,11 @@ void production_table_identity(bool large_key) {
             "create real source exhaustion backing");
     detail::ScratchArena::attach(backing.value, supplied);
     {
-        Host host(large_key ? Mode::cohort_exhaustion : Mode::exit_rank_exhaustion);
+        Host host(Mode::table_exhaustion);
+        host.active = large_key ? std::string(static_cast<std::size_t>(chunk), 'c') : retired_id;
         run(host, tape(2));
-        // A large cohort key spills into a second chunk during submission.
-        // A short key fits; its fill then needs the separate exit-rank store.
+        // A large cohort key spills into a second chunk during insertion.
+        // A short key fits; the separate exit-rank store then needs a chunk.
         require(host.callbacks == 1, "production table must fail during its first entry");
         expect_engine_failure(host, exhaustion_args(supplied, chunk, chunk, chunk,
                                                     large_key ? "cohort" : "exit_rank"));

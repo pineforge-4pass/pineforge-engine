@@ -1,6 +1,7 @@
 // Base-compatible test strategy module AND non-vacuity guard executable.
 // Red feature assertions live in the Python rows; this guard must pass today.
 #include "replay_rq_fixture.hpp"
+#include <pineforge/checked_settings.hpp>
 #include <pineforge/run_failure.hpp>
 
 #include <cmath>
@@ -13,6 +14,17 @@ replay_rq::Host& fixture(pf_strategy_t state) {
 }
 
 extern "C" {
+// The live tape supplies calculation marks between its trades. Historical
+// bars still calculate at the close.
+PF_API std::uint32_t strategy_capabilities_api_version() { return PF_CAPABILITIES_API_VERSION; }
+PF_API int strategy_capabilities_receipt(pf_strategy_t, char* json, std::size_t capacity,
+                                         std::size_t* required, char* error, std::size_t error_size) {
+    return pineforge::checked_settings::boundary(error, error_size, [&] {
+        pineforge::checked_settings::receipt(
+            R"({"version":1,"declarations":{"calc_on_every_tick":true,"currency":"currency.NONE"},"unresolved":[]})",
+            json, capacity, required);
+    });
+}
 // Only the sealed shape opts into retirement. Its strategy never indexes
 // retired rows; sort control reads the retained tail before publication.
 PF_API int strategy_reads_trade_history() { return 0; }
@@ -173,13 +185,16 @@ void check_nondyadic_shape(const replay_rq::Host& host, const pf_report_t& repor
                           && std::memcmp(&row.exit_price, &exits[i], sizeof(double)) == 0
                           && std::memcmp(&row.qty, &quantities[i], sizeof(double)) == 0,
                           "decimal-price fills differ from the independent schedule");
-        const double entry_fee = 0.07 * quantities[i];
-        const double exit_fee = 0.07 * quantities[i];
+        // Seven cents per contract, derived from rule 17. Each ticket
+        // is rounded before it is charged, including the terminal row.
+        const double entry_fee = (7.0 * quantities[i]) / 100.0;
+        const double exit_fee = entry_fee;
         const double commission = entry_fee + exit_fee;
         const double entry = std::round(entries[i] * 10.0) * 0.1;
         const double exit = std::round(exits[i] * 10.0) * 0.1;
         double pnl = (exit - entry) * quantities[i] * 1.0 * 1.0;
-        pnl -= entry_fee + exit_fee;
+        pnl -= entry_fee;
+        pnl -= exit_fee;
         replay_rq::require(std::memcmp(&row.pnl, &pnl, sizeof(double)) == 0
                           && std::memcmp(&row.commission, &commission, sizeof(double)) == 0,
                           "decimal-price row changed its binary64 close operands");

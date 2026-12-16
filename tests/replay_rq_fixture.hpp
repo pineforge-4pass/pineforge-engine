@@ -186,9 +186,7 @@ inline std::vector<Bar> tape(const std::string& shape) {
 // External source-command driving is test control, between public C streaming
 // calls, as native stream submit tests do. No observer places commands. Every
 // close and every marker is produced by the normal kernel/adapter pipeline.
-// This shape alone declares zero margins: source placement admission otherwise
-// requires a callback's signal mark/equity, absent between stream inputs
-// (pine_adapter.cpp:7797-7857). Quantities are explicit, never default-sized.
+// This shape alone declares zero margins and uses explicit quantities.
 inline void two_groups(Host& host, const std::vector<Bar>& bars) {
     require(strategy_stream_begin(&host, reinterpret_cast<const pf_bar_t*>(bars.data()),
                                   3, "1", "1") == 0, "stream begin failed");
@@ -196,12 +194,14 @@ inline void two_groups(Host& host, const std::vector<Bar>& bars) {
         const pf_trade_tick_t value{start + 3 * minute + sequence * 1000,
                                     static_cast<std::uint64_t>(sequence), price, 1.0};
         require(strategy_stream_push_tick(&host, &value) == 0, "stream tick failed");
+        // Each order needs a round (rule 13) before the next command.
+        // A trade alone updates the running bar without a calculation.
+        require(strategy_stream_push_calculation(&host, price, value.timestamp) == 0,
+                "stream calculation failed");
     };
     for (int group = 0; group < 2; ++group) {
         const double entry = group == 0 ? 128.0 : 64.0;
-        // The previous exit can still price a market buy between prints.
-        // Wait for this group's entry price before opening its first lot.
-        host.strategy_entry("Z", true, entry, absent, 4.0);
+        host.strategy_entry("Z", true, absent, absent, 4.0);
         tick(group * 3 + 1, entry);
         host.strategy_entry("A", true, absent, absent, 2.0);
         tick(group * 3 + 2, entry);

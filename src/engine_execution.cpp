@@ -47,6 +47,12 @@ double settlement_notional(double units, double price, double point_value, doubl
     return units * std::abs(price) * point_value * fx;
 }
 
+// Rule 17: fold the opening share after the surviving lots. Starting the
+// sum at +0 also keeps a zero share of a rebate from becoming a -0 balance.
+double projected_entry_cost(double carried, order_action::CommissionBasis ticket, double opening) noexcept {
+    return carried + order_action::commission_share(ticket, opening);
+}
+
 double checked_modeled_execution_commission(double value) {
 #ifdef PINEFORGE_VALUE_INVALID_FIXTURES
     value = internal::fixture_execution_value("fee.modeled", value);
@@ -557,7 +563,7 @@ execution::AccountEffectProjection BacktestEngine::NativeSettlementStage::OneLot
     const double account_fx = fx;
     const double pv = engine.syminfo_.pointvalue;
     // Even one entry goes through the weighted average before the mark.
-    const double remaining = order_action::commission_share(ticket, opening);
+    const double remaining = projected_entry_cost(0.0, ticket, opening);
     const double open = engine.position_profit_at(
         opening > 0.0 ? incoming : PositionSide::FLAT, after_price, after_qty, fill.price, fx);
     const double equity = realized + (open - remaining);
@@ -1601,7 +1607,7 @@ execution::AccountEffectProjection BacktestEngine::project_native_settlement_sta
             return invalid_projection(Status::InvalidAccounting);
         remaining += open_entry_commission(lot);
     }
-    if (stage.opening > 0.0) remaining += order_action::commission_share(stage.ticket, stage.opening);
+    remaining = projected_entry_cost(remaining, stage.ticket, stage.opening);
     const double open = position_profit_at(
         resulting_side, stage.after_price, stage.after_qty, fill.price, fx);
     const double equity = realized + (open - remaining);
