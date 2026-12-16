@@ -16,7 +16,7 @@ A compiled strategy can run again on the same handle with new inputs, without re
 
 ## Release and C ABI
 
-The current release is **[1.16.0](VERSION)**. See the [changelog](CHANGELOG.md)
+The current release is the version named in [`VERSION`](VERSION). See the [changelog](CHANGELOG.md)
 for release notes and [Releases][releases] for downloads.
 
 This source tree defines **`PF_ABI_VERSION` 8** in
