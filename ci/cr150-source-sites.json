@@ -11462,7 +11462,7 @@
    "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "instrument_feeds",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "class PineExecutionAdapter #1"
    ],
    "cls": "assign",
@@ -11473,7 +11473,7 @@
    "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "fixture_pending_snapshots",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "class PineExecutionAdapter #1"
    ],
    "cls": "decl",
@@ -11482,20 +11482,9 @@
   },
   {
    "file": "include/pineforge/source/pine_adapter.hpp",
-   "symbol": "from_entry",
-   "scope": [
-    "namespace pineforge :: source #2",
-    "class PineExecutionAdapter #1"
-   ],
-   "cls": "assign",
-   "spelling": "from_entry = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "opened",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "class PineExecutionAdapter #1",
     "struct CohortFacts #1"
    ],
@@ -11507,7 +11496,7 @@
    "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "live_units_by_origin",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "class PineExecutionAdapter #1",
     "struct CohortFacts #1"
    ],
@@ -11519,7 +11508,7 @@
    "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "replacement_key",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "class PineExecutionAdapter #1",
     "struct PendingBracketLeg #1"
    ],
@@ -11531,7 +11520,7 @@
    "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "replacement_key",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "class PineExecutionAdapter #1",
     "struct PendingEntry #1"
    ],
@@ -11543,7 +11532,7 @@
    "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "replacement_key",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "class PineExecutionAdapter #1",
     "struct DelayedMarketOrder #1"
    ],
@@ -11555,7 +11544,7 @@
    "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "replacement_key",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "class PineExecutionAdapter #1",
     "struct PendingSameBarCommand #1"
    ],
@@ -11567,7 +11556,7 @@
    "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "label",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "class PineExecutionAdapter #1",
     "struct SourceShadowPending #1"
    ],
@@ -11579,7 +11568,7 @@
    "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "exit_id",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "class PineExecutionAdapter #1",
     "struct PendingRelativeExit #1"
    ],
@@ -11591,7 +11580,7 @@
    "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "from_entry",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "class PineExecutionAdapter #1",
     "struct PendingRelativeExit #1"
    ],
@@ -11603,7 +11592,7 @@
    "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "comment",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "class PineExecutionAdapter #1",
     "struct PendingRelativeExit #1"
    ],
@@ -11615,7 +11604,7 @@
    "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "oca_name",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "class PineExecutionAdapter #1",
     "struct PendingRelativeExit #1"
    ],
@@ -11627,7 +11616,7 @@
    "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "exit_id",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "class PineExecutionAdapter #1",
     "struct AnchoredRelativeLeg #1"
    ],
@@ -11639,7 +11628,7 @@
    "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "from_entry",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "class PineExecutionAdapter #1",
     "struct AnchoredRelativeLeg #1"
    ],
@@ -11651,7 +11640,7 @@
    "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "exit_id",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "class PineExecutionAdapter #1",
     "struct PerEntryExit #1"
    ],
@@ -11663,7 +11652,7 @@
    "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "from_entry",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "class PineExecutionAdapter #1",
     "struct PerEntryExit #1"
    ],
@@ -11675,7 +11664,7 @@
    "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "text",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "class PineExecutionAdapter #1",
     "struct PerEntryExit #1"
    ],
@@ -11687,7 +11676,7 @@
    "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "children",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "class PineExecutionAdapter #1",
     "struct PerEntryExit #1"
    ],
@@ -11699,7 +11688,7 @@
    "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "replacement_key",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "class PineExecutionAdapter #1",
     "struct PendingCoofRequest #1"
    ],
@@ -11711,7 +11700,7 @@
    "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "history_coverage_",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "class PineExecutionAdapter #1"
    ],
    "cls": "decl",
@@ -11720,42 +11709,9 @@
   },
   {
    "file": "include/pineforge/source/pine_adapter.hpp",
-   "symbol": "live_by_source_key_",
-   "scope": [
-    "namespace pineforge :: source #2",
-    "class PineExecutionAdapter #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: unordered_map < std :: uint64_t , detail :: LiveSourceHandle >",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/source/pine_adapter.hpp",
-   "symbol": "bracket_families_",
-   "scope": [
-    "namespace pineforge :: source #2",
-    "class PineExecutionAdapter #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: unordered_map < std :: uint64_t , BracketRoster >",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/source/pine_adapter.hpp",
-   "symbol": "settled_bracket_families_",
-   "scope": [
-    "namespace pineforge :: source #2",
-    "class PineExecutionAdapter #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: unordered_map < std :: uint64_t , BracketRoster :: Settled >",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "pending_bracket_legs_",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "class PineExecutionAdapter #1"
    ],
    "cls": "decl",
@@ -11766,7 +11722,7 @@
    "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "pending_entries_",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "class PineExecutionAdapter #1"
    ],
    "cls": "decl",
@@ -11777,7 +11733,7 @@
    "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "delayed_market_orders_",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "class PineExecutionAdapter #1"
    ],
    "cls": "decl",
@@ -11788,7 +11744,7 @@
    "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "pending_same_bar_commands_",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "class PineExecutionAdapter #1"
    ],
    "cls": "decl",
@@ -11799,7 +11755,7 @@
    "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "source_shadow_pending_",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "class PineExecutionAdapter #1"
    ],
    "cls": "decl",
@@ -11810,7 +11766,7 @@
    "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "pending_relative_exits_",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "class PineExecutionAdapter #1"
    ],
    "cls": "decl",
@@ -11821,7 +11777,7 @@
    "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "anchored_relative_legs_",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "class PineExecutionAdapter #1"
    ],
    "cls": "decl",
@@ -11832,7 +11788,7 @@
    "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "per_entry_exits_",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "class PineExecutionAdapter #1"
    ],
    "cls": "decl",
@@ -11843,7 +11799,7 @@
    "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "pending_coof_requests_",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "class PineExecutionAdapter #1"
    ],
    "cls": "decl",
@@ -11854,7 +11810,7 @@
    "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "pending_margin_revivals_",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "class PineExecutionAdapter #1"
    ],
    "cls": "decl",
@@ -11863,20 +11819,9 @@
   },
   {
    "file": "include/pineforge/source/pine_adapter.hpp",
-   "symbol": "live_handles_",
-   "scope": [
-    "namespace pineforge :: source #2",
-    "class PineExecutionAdapter #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: vector < native_order :: RequestHandle >",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "first_open_newborns_",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "class PineExecutionAdapter #1"
    ],
    "cls": "decl",
@@ -11887,7 +11832,7 @@
    "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "open_entry_fees_",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "class PineExecutionAdapter #1"
    ],
    "cls": "decl",
@@ -11898,7 +11843,7 @@
    "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "current_debited_applied_ordinals_",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "class PineExecutionAdapter #1"
    ],
    "cls": "decl",
@@ -11909,7 +11854,7 @@
    "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "intraday_loss_relabel_ordinals_",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "class PineExecutionAdapter #1"
    ],
    "cls": "decl",
@@ -11920,7 +11865,7 @@
    "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "opening_exit_facts_",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "class PineExecutionAdapter #1"
    ],
    "cls": "decl",
@@ -11931,7 +11876,7 @@
    "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "market_pyramid_adds_",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "class PineExecutionAdapter #1"
    ],
    "cls": "decl",
@@ -11942,7 +11887,7 @@
    "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "trail_state_at_open_",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "class PineExecutionAdapter #1"
    ],
    "cls": "decl",
@@ -11953,7 +11898,7 @@
    "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "carried_trail_retunes_",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "class PineExecutionAdapter #1"
    ],
    "cls": "decl",
@@ -11964,7 +11909,7 @@
    "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "reserved_checkpoint_id",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "class PineExecutionAdapter #1"
    ],
    "cls": "decl",
@@ -11975,7 +11920,7 @@
    "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "roots",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "class PineExecutionAdapter #1",
     "struct RetiredRowScratch #1"
    ],
@@ -11987,7 +11932,7 @@
    "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "askable_origins",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "class PineExecutionAdapter #1",
     "struct RetiredRowScratch #1"
    ],
@@ -11999,7 +11944,7 @@
    "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "live_groups",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "class PineExecutionAdapter #1",
     "struct RetiredRowScratch #1"
    ],
@@ -12011,7 +11956,7 @@
    "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "source_bars",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "class PineExecutionAdapter #1",
     "struct RetiredRowScratch #1"
    ],
@@ -12023,7 +11968,7 @@
    "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "candidates",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "class PineExecutionAdapter #1",
     "struct RetiredRowScratch #1"
    ],
@@ -12035,7 +11980,7 @@
    "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "candidate_names",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "class PineExecutionAdapter #1",
     "struct RetiredRowScratch #1"
    ],
@@ -12047,7 +11992,7 @@
    "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "first_reissues",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "class PineExecutionAdapter #1",
     "struct RetiredRowScratch #1"
    ],
@@ -12059,7 +12004,7 @@
    "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "origin_pins",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "class PineExecutionAdapter #1",
     "struct RetiredRowScratch #1"
    ],
@@ -12071,7 +12016,7 @@
    "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "doomed",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "class PineExecutionAdapter #1",
     "struct RetiredRowScratch #1"
    ],
@@ -12083,7 +12028,7 @@
    "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "released",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "class PineExecutionAdapter #1",
     "struct RetiredRowScratch #1",
     "struct HeldLeg #1"
@@ -12096,7 +12041,7 @@
    "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "held",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "class PineExecutionAdapter #1",
     "struct RetiredRowScratch #1"
    ],
@@ -12108,7 +12053,7 @@
    "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "released",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "class PineExecutionAdapter #1",
     "struct RetiredRowScratch #1"
    ],
@@ -12120,7 +12065,7 @@
    "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "unsuperseded",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "class PineExecutionAdapter #1",
     "struct RetiredRowScratch #1"
    ],
@@ -12132,7 +12077,7 @@
    "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "reissues",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "class PineExecutionAdapter #1",
     "struct RetiredRowScratch #1"
    ],
@@ -12144,7 +12089,7 @@
    "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "next_reissues",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "class PineExecutionAdapter #1",
     "struct RetiredRowScratch #1"
    ],
@@ -12156,7 +12101,7 @@
    "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "new_candidates",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "class PineExecutionAdapter #1",
     "struct RetiredRowScratch #1"
    ],
@@ -12168,7 +12113,7 @@
    "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "known_candidates",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "class PineExecutionAdapter #1",
     "struct RetiredRowScratch #1"
    ],
@@ -12180,7 +12125,7 @@
    "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "unresolved_candidates",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "class PineExecutionAdapter #1",
     "struct RetiredRowScratch #1"
    ],
@@ -12192,7 +12137,7 @@
    "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "adopted_reissues",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "class PineExecutionAdapter #1",
     "struct RetiredRowScratch #1"
    ],
@@ -12204,7 +12149,7 @@
    "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "projected_pending_indexes_",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "class PineExecutionAdapter #1"
    ],
    "cls": "decl",
@@ -12215,47 +12160,11 @@
    "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "projected_pending_next_",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "class PineExecutionAdapter #1"
    ],
    "cls": "decl",
    "spelling": "std :: vector < int >",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/source/pine_adapter.hpp",
-   "symbol": "opened",
-   "scope": [
-    "namespace pineforge :: source #2",
-    "class PineExecutionAdapter #1",
-    "struct RetirementPopulation #1"
-   ],
-   "cls": "assign",
-   "spelling": "opened = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/source/pine_adapter.hpp",
-   "symbol": "roots",
-   "scope": [
-    "namespace pineforge :: source #2",
-    "class PineExecutionAdapter #1",
-    "struct RetirementInputs #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: vector < std :: uint64_t >",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/source/pine_adapter.hpp",
-   "symbol": "bar_numbers",
-   "scope": [
-    "namespace pineforge :: source #2",
-    "class PineExecutionAdapter #1",
-    "struct RetirementInputs #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: vector < std :: int32_t >",
    "ordinal": 1
   },
   {
@@ -15796,19 +15705,6 @@
    ],
    "cls": "alloc",
    "spelling": "operator new",
-   "ordinal": 1
-  },
-  {
-   "file": "src/detail/o1_store.cpp",
-   "symbol": "live_handles_",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace detail #1",
-    "namespace o1 #1",
-    "class StoreImpl :: TxPool #1"
-   ],
-   "cls": "assign",
-   "spelling": "live_handles_ = . . .",
    "ordinal": 1
   },
   {
@@ -25113,6 +25009,19 @@
   },
   {
    "file": "src/native_order.cpp",
+   "symbol": "make_shared",
+   "scope": [
+    "namespace pineforge :: native_order #1",
+    "inline namespace native_order_v8 #1",
+    "namespace #2",
+    "DefinitionRef anchored_definition ( const LiveRequest & live , const ExecutionAppliedEvent & fill , bool leg_is_buy , internal :: PriceGrid prices , const ArmContext & arm ) #1"
+   ],
+   "cls": "alloc",
+   "spelling": "make_shared",
+   "ordinal": 1
+  },
+  {
+   "file": "src/native_order.cpp",
    "symbol": "canonical",
    "scope": [
     "namespace pineforge :: native_order #1",
@@ -27445,19 +27354,6 @@
   },
   {
    "file": "src/native_order.cpp",
-   "symbol": "armed_definition",
-   "scope": [
-    "namespace pineforge :: native_order #1",
-    "inline namespace native_order_v8 #1",
-    "Preparation < PreparedMutation > WorkingRequestCore :: prepare_owner_applied ( const EventId & applied , const RequestHandle & child , const std :: optional < OpeningObservation > & observation , uint64_t & next_timeline_ordinal , const ArmContext & arm ) #1",
-    "if ( std :: holds_alternative < FromOwnerFill > ( live . request ( ) . anchor ) ) #1"
-   ],
-   "cls": "alloc",
-   "spelling": "make_shared",
-   "ordinal": 1
-  },
-  {
-   "file": "src/native_order.cpp",
    "symbol": "events",
    "scope": [
     "namespace pineforge :: native_order #1",
@@ -27520,19 +27416,6 @@
    ],
    "cls": "grow",
    "spelling": "events . emplace_back ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/native_order.cpp",
-   "symbol": "armed_definition",
-   "scope": [
-    "namespace pineforge :: native_order #1",
-    "inline namespace native_order_v8 #1",
-    "Preparation < Installed > WorkingRequestCore :: apply_owner_applied ( const EventId & applied , const RequestHandle & child , const std :: optional < OpeningObservation > & observation , uint64_t & next_timeline_ordinal , const ArmContext & arm ) #1",
-    "if ( anchored ) #1"
-   ],
-   "cls": "alloc",
-   "spelling": "make_shared",
    "ordinal": 1
   },
   {
@@ -28417,6 +28300,17 @@
   },
   {
    "file": "src/order_machine.cpp",
+   "symbol": "met",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "struct Machine :: Round #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: set < Ticket >",
+   "ordinal": 1
+  },
+  {
+   "file": "src/order_machine.cpp",
    "symbol": "groups",
    "scope": [
     "namespace pineforge :: order_machine #1",
@@ -28643,6 +28537,18 @@
    ],
    "cls": "grow",
    "spelling": "queue . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/order_machine.cpp",
+   "symbol": "met",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "bool Machine :: act ( const Group & group , const Turn * filled , Round * round , Withdrawals * withdrawals ) #1",
+    "for ( const auto & member : queue ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "met . insert ( . . . )",
    "ordinal": 1
   },
   {
@@ -29158,6 +29064,19 @@
    ],
    "cls": "assign",
    "spelling": "turn = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/order_machine.cpp",
+   "symbol": "met",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "std :: vector < Fill > Machine :: rounds ( Round & round ) #1",
+    "if ( round . inside ( ) ) #1",
+    "const auto meet = [ & ] ( Ticket place , Price price , Side side ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "met . insert ( . . . )",
    "ordinal": 1
   },
   {
@@ -35242,17 +35161,6 @@
    "ordinal": 1
   },
   {
-   "file": "src/source/order_link_calls.cpp",
-   "symbol": "std::to_string",
-   "scope": [
-    "namespace pineforge :: source #1",
-    "void OrderLink :: close ( const std :: string & entry_id , const std :: string & comment , double qty , double percent , bool immediately ) #1"
-   ],
-   "cls": "temp",
-   "spelling": "std :: to_string ( . . . )",
-   "ordinal": 1
-  },
-  {
    "file": "src/source/order_link_exit.hpp",
    "symbol": "exit_legs",
    "scope": [
@@ -35586,7 +35494,7 @@
    "symbol": "rows",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "namespace #3",
+    "namespace #2",
     "PineExitCommentDefinition saved_comments ( const detail :: CommandScratchRun * run , CommentLookup key ) #1"
    ],
    "cls": "assign",
@@ -35595,22 +35503,10 @@
   },
   {
    "file": "src/source/pine_adapter.cpp",
-   "symbol": "cohort_sides",
-   "scope": [
-    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "namespace #5",
-    "class AdapterLookupIndex final : public detail :: PineRunCache #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: unordered_map < std :: uint64_t , CohortSides >",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
    "symbol": "unbound",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "namespace #5",
+    "namespace #4",
     "class AdapterLookupIndex final : public detail :: PineRunCache #1"
    ],
    "cls": "decl",
@@ -35622,7 +35518,7 @@
    "symbol": "legs_by_origin",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "namespace #5",
+    "namespace #4",
     "class AdapterLookupIndex final : public detail :: PineRunCache #1"
    ],
    "cls": "decl",
@@ -35634,7 +35530,7 @@
    "symbol": "immediate_closes_by_bar",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "namespace #5",
+    "namespace #4",
     "class AdapterLookupIndex final : public detail :: PineRunCache #1"
    ],
    "cls": "decl",
@@ -35646,7 +35542,7 @@
    "symbol": "fresh",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "namespace #5",
+    "namespace #4",
     "AdapterLookupIndex * adapter_lookup_index ( IExecutionConsumer * consumer , const void * owner , std :: uint64_t run , bool create = true ) noexcept #1",
     "try #1"
    ],
@@ -35659,7 +35555,7 @@
    "symbol": "fresh",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "namespace #5",
+    "namespace #4",
     "[ [ gnu :: noinline ] ] AdapterLookupIndex * adopt_lookup_index ( NativeExecutionConsumer & native , const void * owner , std :: uint64_t run ) noexcept #1",
     "try #1"
    ],
@@ -35676,17 +35572,6 @@
    ],
    "cls": "alloc",
    "spelling": "make_shared",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "audit_",
-   "scope": [
-    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: reset_for_run ( ) #1"
-   ],
-   "cls": "alloc",
-   "spelling": "make_unique",
    "ordinal": 1
   },
   {
@@ -35888,125 +35773,6 @@
   },
   {
    "file": "src/source/pine_adapter.cpp",
-   "symbol": "askable_origins",
-   "scope": [
-    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: sweep_retired_rows ( const NativeDecisionContext & context , RetirementWork & work ) #1"
-   ],
-   "cls": "grow",
-   "spelling": "askable_origins . push_back ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "askable_origins",
-   "scope": [
-    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: sweep_retired_rows ( const NativeDecisionContext & context , RetirementWork & work ) #1",
-    "for ( const auto & cohort : cohorts_by_id_ . held_rows ( ) ) #1"
-   ],
-   "cls": "grow",
-   "spelling": "askable_origins . push_back ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "roots",
-   "scope": [
-    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: sweep_retired_rows ( const NativeDecisionContext & context , RetirementWork & work ) #1",
-    "const auto root = [ & ] ( std :: uint64_t incarnation ) #1"
-   ],
-   "cls": "grow",
-   "spelling": "roots . push_back ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "live_groups",
-   "scope": [
-    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: sweep_retired_rows ( const NativeDecisionContext & context , RetirementWork & work ) #1",
-    "const auto queued_snapshot = [ & ] ( const PlacementSnapshot & snapshot ) #1"
-   ],
-   "cls": "grow",
-   "spelling": "live_groups . push_back ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "source_bars",
-   "scope": [
-    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: sweep_retired_rows ( const NativeDecisionContext & context , RetirementWork & work ) #1",
-    "const auto queued_snapshot = [ & ] ( const PlacementSnapshot & snapshot ) #1"
-   ],
-   "cls": "grow",
-   "spelling": "source_bars . push_back ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "live_groups",
-   "scope": [
-    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: sweep_retired_rows ( const NativeDecisionContext & context , RetirementWork & work ) #1",
-    "for ( const auto & handle : live_handles_ ) #1"
-   ],
-   "cls": "grow",
-   "spelling": "live_groups . push_back ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "source_bars",
-   "scope": [
-    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: sweep_retired_rows ( const NativeDecisionContext & context , RetirementWork & work ) #1",
-    "for ( const auto & handle : live_handles_ ) #1"
-   ],
-   "cls": "grow",
-   "spelling": "source_bars . push_back ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "doomed",
-   "scope": [
-    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: sweep_retired_rows ( const NativeDecisionContext & context , RetirementWork & work ) #1",
-    "placement_ . visit_rows ( [ & ] ( std :: uint64_t incarnation , const PlacementSnapshot & value ) #2"
-   ],
-   "cls": "grow",
-   "spelling": "doomed . push_back ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "settled_bracket_families_",
-   "scope": [
-    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: archive_settled_bracket_families ( ) #1",
-    ") #1"
-   ],
-   "cls": "grow",
-   "spelling": "settled_bracket_families_ . emplace ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "facts",
-   "scope": [
-    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "PineExecutionAdapter :: CohortHeapEstimate PineExecutionAdapter :: cohort_heap_estimate ( ) const noexcept #1",
-    "for ( const auto & row : cohorts_by_id_ . resident_rows ( ) ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "facts = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
    "symbol": "permuted",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
@@ -36188,44 +35954,9 @@
   },
   {
    "file": "src/source/pine_adapter.cpp",
-   "symbol": "named",
-   "scope": [
-    "namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: retire_origin_prefixes ( ) #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: vector < std :: uint64_t >",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "named",
-   "scope": [
-    "namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: retire_origin_prefixes ( ) #1",
-    "const auto name = [ & ] ( std :: uint64_t incarnation ) #1"
-   ],
-   "cls": "grow",
-   "spelling": "named . push_back ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "facts",
-   "scope": [
-    "namespace pineforge :: source #1",
-    "void PineExecutionAdapter :: retire_origin_prefixes ( ) #1",
-    "for ( auto & row : cohorts_by_id_ ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "facts = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
    "symbol": "position_tail_summary_",
    "scope": [
-    "namespace pineforge :: source #2",
+    "namespace pineforge :: source #1",
     "void PineExecutionAdapter :: set_id_tables_directory ( const std :: string & directory ) #1"
    ],
    "cls": "alloc",
@@ -36236,7 +35967,7 @@
    "file": "src/source/pine_adapter.cpp",
    "symbol": "store",
    "scope": [
-    "namespace pineforge :: source #5",
+    "namespace pineforge :: source #2",
     "struct PlacementTable :: SequenceIndex #1"
    ],
    "cls": "alloc",
@@ -36247,7 +35978,7 @@
    "file": "src/source/pine_adapter.cpp",
    "symbol": "next",
    "scope": [
-    "namespace pineforge :: source #5",
+    "namespace pineforge :: source #2",
     "PlacementTable :: SequenceIndex & PlacementTable :: sequence_index ( ) const #1",
     "if ( ! sequence_index_ ) #1"
    ],
@@ -36259,7 +35990,7 @@
    "file": "src/source/pine_adapter.cpp",
    "symbol": "next",
    "scope": [
-    "namespace pineforge :: source #5",
+    "namespace pineforge :: source #2",
     "PlacementTable :: SequenceIndex & PlacementTable :: sequence_index ( ) const #1",
     "if ( ! sequence_index_ ) #1"
    ],
@@ -36271,7 +36002,7 @@
    "file": "src/source/pine_adapter.cpp",
    "symbol": "next",
    "scope": [
-    "namespace pineforge :: source #5",
+    "namespace pineforge :: source #2",
     "PlacementTable :: SequenceIndex & PlacementTable :: sequence_index ( ) const #1",
     "if ( ! sequence_index_ ) #1",
     "visit_rows ( [ & ] ( std :: uint64_t incarnation , const PlacementSnapshot & row ) #1"
@@ -36284,7 +36015,7 @@
    "file": "src/source/pine_adapter.cpp",
    "symbol": "rows",
    "scope": [
-    "namespace pineforge :: source #5",
+    "namespace pineforge :: source #2",
     "void PlacementTable :: prepare_place ( std :: uint64_t incarnation ) #1",
     "const auto reserve = [ ] ( auto & rows , std :: size_t required ) #1"
    ],
@@ -36296,7 +36027,7 @@
    "file": "src/source/pine_adapter.cpp",
    "symbol": "old_",
    "scope": [
-    "namespace pineforge :: source #5",
+    "namespace pineforge :: source #2",
     "void PlacementTable :: prepare_place ( std :: uint64_t incarnation ) #1",
     "else #1",
     "if ( window_rows_ ! = 0 && ! dense ) #1",
@@ -36310,132 +36041,12 @@
    "file": "src/source/pine_adapter.cpp",
    "symbol": "index",
    "scope": [
-    "namespace pineforge :: source #5",
+    "namespace pineforge :: source #2",
     "void PlacementTable :: change_sequences ( std :: uint64_t incarnation , const PlacementSnapshot * before , const PlacementSnapshot * after ) #1",
     "try #1"
    ],
    "cls": "grow",
    "spelling": "index . insert ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "<temp:vector>",
-   "scope": [
-    "namespace pineforge :: source #6",
-    "namespace #1",
-    "template < class T > void compact_retirement_set ( std :: vector < T > & values ) #1"
-   ],
-   "cls": "temp",
-   "spelling": "std :: vector < T >",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "roots",
-   "scope": [
-    "namespace pineforge :: source #6",
-    "bool PineExecutionAdapter :: capture_retirement_inputs ( RetirementInputs & inputs ) const #1",
-    "const auto root = [ & ] ( std :: uint64_t value ) #1"
-   ],
-   "cls": "grow",
-   "spelling": "roots . push_back ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "groups",
-   "scope": [
-    "namespace pineforge :: source #6",
-    "bool PineExecutionAdapter :: capture_retirement_inputs ( RetirementInputs & inputs ) const #1",
-    "const auto snapshot = [ & ] ( const PlacementSnapshot & value ) #1"
-   ],
-   "cls": "grow",
-   "spelling": "groups . push_back ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "bar_numbers",
-   "scope": [
-    "namespace pineforge :: source #6",
-    "bool PineExecutionAdapter :: capture_retirement_inputs ( RetirementInputs & inputs ) const #1",
-    "const auto snapshot = [ & ] ( const PlacementSnapshot & value ) #1"
-   ],
-   "cls": "grow",
-   "spelling": "bar_numbers . push_back ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "askable",
-   "scope": [
-    "namespace pineforge :: source #6",
-    "bool PineExecutionAdapter :: capture_retirement_inputs ( RetirementInputs & inputs ) const #1",
-    "for ( const auto & handle : live_handles_ ) #1"
-   ],
-   "cls": "grow",
-   "spelling": "askable . push_back ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "groups",
-   "scope": [
-    "namespace pineforge :: source #6",
-    "bool PineExecutionAdapter :: capture_retirement_inputs ( RetirementInputs & inputs ) const #1",
-    "for ( const auto & handle : live_handles_ ) #1"
-   ],
-   "cls": "grow",
-   "spelling": "groups . push_back ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "bar_numbers",
-   "scope": [
-    "namespace pineforge :: source #6",
-    "bool PineExecutionAdapter :: capture_retirement_inputs ( RetirementInputs & inputs ) const #1",
-    "for ( const auto & handle : live_handles_ ) #1"
-   ],
-   "cls": "grow",
-   "spelling": "bar_numbers . push_back ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "askable",
-   "scope": [
-    "namespace pineforge :: source #6",
-    "bool PineExecutionAdapter :: capture_retirement_inputs ( RetirementInputs & inputs ) const #1",
-    "for ( const auto & cohort : cohorts_by_id_ . held_rows ( ) ) #1",
-    "for ( const auto & opening : cohort . second . opened ) #1"
-   ],
-   "cls": "grow",
-   "spelling": "askable . push_back ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "marks",
-   "scope": [
-    "namespace pineforge :: source #6",
-    "bool PineExecutionAdapter :: capture_retirement_inputs ( RetirementInputs & inputs ) const #1"
-   ],
-   "cls": "grow",
-   "spelling": "marks . push_back ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "facts",
-   "scope": [
-    "namespace pineforge :: source #6",
-    "std :: array < std :: uint64_t , 3 > PineExecutionAdapter :: retirement_validation_state ( ) const #1",
-    "for ( const auto & entry : cohorts_by_id_ . resident_rows ( ) ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "facts = . . .",
    "ordinal": 1
   },
   {
@@ -36500,7 +36111,7 @@
    "file": "src/source/pine_adapter.cpp",
    "symbol": "window_",
    "scope": [
-    "namespace pineforge :: source #7",
+    "namespace pineforge :: source #3",
     "void PlacementTable :: grow_window ( std :: size_t index ) #1"
    ],
    "cls": "grow",
@@ -36511,7 +36122,7 @@
    "file": "src/source/pine_adapter.cpp",
    "symbol": "old_",
    "scope": [
-    "namespace pineforge :: source #7",
+    "namespace pineforge :: source #3",
     "void PlacementTable :: place_old ( std :: uint64_t incarnation , std :: unique_ptr < PlacementSnapshot > node ) #1"
    ],
    "cls": "grow",
@@ -36522,7 +36133,7 @@
    "file": "src/source/pine_adapter.cpp",
    "symbol": "rule",
    "scope": [
-    "namespace pineforge :: source #7",
+    "namespace pineforge :: source #3",
     "namespace #1",
     "void throw_timeframe_refusal ( const NativeRunSpec & spec , NativeRunSpecValidation validation ) #1"
    ],
@@ -36534,7 +36145,7 @@
    "file": "src/source/pine_adapter.cpp",
    "symbol": "rule",
    "scope": [
-    "namespace pineforge :: source #7",
+    "namespace pineforge :: source #3",
     "namespace #1",
     "void throw_timeframe_refusal ( const NativeRunSpec & spec , NativeRunSpecValidation validation ) #1",
     "switch ( native_calendar :: compatibility ( * source , * script ) . pairing ) #1"
@@ -36547,7 +36158,7 @@
    "file": "src/source/pine_adapter.cpp",
    "symbol": "rule",
    "scope": [
-    "namespace pineforge :: source #7",
+    "namespace pineforge :: source #3",
     "namespace #1",
     "void throw_timeframe_refusal ( const NativeRunSpec & spec , NativeRunSpecValidation validation ) #1",
     "switch ( native_calendar :: compatibility ( * source , * script ) . pairing ) #1"
@@ -36560,7 +36171,7 @@
    "file": "src/source/pine_adapter.cpp",
    "symbol": "args",
    "scope": [
-    "namespace pineforge :: source #7",
+    "namespace pineforge :: source #3",
     "namespace #1",
     "void throw_timeframe_refusal ( const NativeRunSpec & spec , NativeRunSpecValidation validation ) #1"
    ],
@@ -36572,7 +36183,7 @@
    "file": "src/source/pine_adapter.cpp",
    "symbol": "text",
    "scope": [
-    "namespace pineforge :: source #7",
+    "namespace pineforge :: source #3",
     "namespace #1",
     "void throw_timeframe_refusal ( const NativeRunSpec & spec , NativeRunSpecValidation validation ) #1"
    ],
@@ -36584,7 +36195,7 @@
    "file": "src/source/pine_adapter.cpp",
    "symbol": "args",
    "scope": [
-    "namespace pineforge :: source #7",
+    "namespace pineforge :: source #3",
     "namespace #1",
     "void throw_timeframe_refusal ( const NativeRunSpec & spec , NativeRunSpecValidation validation ) #1",
     "if ( lower ! = nullptr ) #1"
@@ -36597,7 +36208,7 @@
    "file": "src/source/pine_adapter.cpp",
    "symbol": "text",
    "scope": [
-    "namespace pineforge :: source #7",
+    "namespace pineforge :: source #3",
     "namespace #1",
     "void throw_timeframe_refusal ( const NativeRunSpec & spec , NativeRunSpecValidation validation ) #1",
     "if ( lower ! = nullptr ) #1"
@@ -36610,7 +36221,7 @@
    "file": "src/source/pine_adapter.cpp",
    "symbol": "text",
    "scope": [
-    "namespace pineforge :: source #7",
+    "namespace pineforge :: source #3",
     "namespace #1",
     "void throw_timeframe_refusal ( const NativeRunSpec & spec , NativeRunSpecValidation validation ) #1"
    ],
@@ -36622,7 +36233,7 @@
    "file": "src/source/pine_adapter.cpp",
    "symbol": "text",
    "scope": [
-    "namespace pineforge :: source #7",
+    "namespace pineforge :: source #3",
     "namespace #1",
     "void throw_timeframe_refusal ( const NativeRunSpec & spec , NativeRunSpecValidation validation ) #1"
    ],
@@ -38635,86 +38246,6 @@
   },
   {
    "file": "src/source/pine_state_hash.cpp",
-   "symbol": "live_origin_keys",
-   "scope": [
-    "namespace pineforge #1",
-    "void source :: PineExecutionAdapter :: hash_state ( BrokerStateHashSink & f ) const #1",
-    "for ( const auto & row : cohorts_by_id_ . all_sorted ( ) ) #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: vector < std :: uint64_t >",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_state_hash.cpp",
-   "symbol": "live_origin_keys",
-   "scope": [
-    "namespace pineforge #1",
-    "void source :: PineExecutionAdapter :: hash_state ( BrokerStateHashSink & f ) const #1",
-    "for ( const auto & row : cohorts_by_id_ . all_sorted ( ) ) #1"
-   ],
-   "cls": "grow",
-   "spelling": "live_origin_keys . reserve ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_state_hash.cpp",
-   "symbol": "live_origin_keys",
-   "scope": [
-    "namespace pineforge #1",
-    "void source :: PineExecutionAdapter :: hash_state ( BrokerStateHashSink & f ) const #1",
-    "for ( const auto & row : cohorts_by_id_ . all_sorted ( ) ) #1"
-   ],
-   "cls": "grow",
-   "spelling": "live_origin_keys . push_back ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_state_hash.cpp",
-   "symbol": "live_keys",
-   "scope": [
-    "namespace pineforge #1",
-    "void source :: PineExecutionAdapter :: hash_state ( BrokerStateHashSink & f ) const #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: vector < std :: uint64_t >",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_state_hash.cpp",
-   "symbol": "live_keys",
-   "scope": [
-    "namespace pineforge #1",
-    "void source :: PineExecutionAdapter :: hash_state ( BrokerStateHashSink & f ) const #1"
-   ],
-   "cls": "grow",
-   "spelling": "live_keys . push_back ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_state_hash.cpp",
-   "symbol": "bracket_keys",
-   "scope": [
-    "namespace pineforge #1",
-    "void source :: PineExecutionAdapter :: hash_state ( BrokerStateHashSink & f ) const #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: vector < std :: uint64_t >",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_state_hash.cpp",
-   "symbol": "bracket_keys",
-   "scope": [
-    "namespace pineforge #1",
-    "void source :: PineExecutionAdapter :: hash_state ( BrokerStateHashSink & f ) const #1"
-   ],
-   "cls": "grow",
-   "spelling": "bracket_keys . push_back ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_state_hash.cpp",
    "symbol": "current_debit_ordinals",
    "scope": [
     "namespace pineforge #1",
@@ -38985,118 +38516,6 @@
    ],
    "cls": "decl",
    "spelling": "std :: vector < NativeInstrumentFeed >",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "stamps",
-   "scope": [
-    "namespace pineforge #1",
-    "void source :: PineStrategyHost :: stage_chart_bar_fx_series ( ) #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: vector < std :: int64_t >",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "rates",
-   "scope": [
-    "namespace pineforge #1",
-    "void source :: PineStrategyHost :: stage_chart_bar_fx_series ( ) #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: vector < double >",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "stamps",
-   "scope": [
-    "namespace pineforge #1",
-    "void source :: PineStrategyHost :: stage_chart_bar_fx_series ( ) #1"
-   ],
-   "cls": "grow",
-   "spelling": "stamps . reserve ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "rates",
-   "scope": [
-    "namespace pineforge #1",
-    "void source :: PineStrategyHost :: stage_chart_bar_fx_series ( ) #1"
-   ],
-   "cls": "grow",
-   "spelling": "rates . reserve ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "stamps",
-   "scope": [
-    "namespace pineforge #1",
-    "void source :: PineStrategyHost :: stage_chart_bar_fx_series ( ) #1",
-    ") #1"
-   ],
-   "cls": "grow",
-   "spelling": "stamps . push_back ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "rates",
-   "scope": [
-    "namespace pineforge #1",
-    "void source :: PineStrategyHost :: stage_chart_bar_fx_series ( ) #1",
-    ") #1"
-   ],
-   "cls": "grow",
-   "spelling": "rates . push_back ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "caller_stamps",
-   "scope": [
-    "namespace pineforge #1",
-    "void source :: PineStrategyHost :: stage_chart_bar_fx_series ( ) #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: vector < std :: int64_t >",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "caller_rates",
-   "scope": [
-    "namespace pineforge #1",
-    "void source :: PineStrategyHost :: stage_chart_bar_fx_series ( ) #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: vector < double >",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "held_stamps",
-   "scope": [
-    "namespace pineforge #1",
-    "void source :: PineStrategyHost :: stage_chart_bar_fx_series ( ) #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: vector < std :: int64_t >",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "held_rates",
-   "scope": [
-    "namespace pineforge #1",
-    "void source :: PineStrategyHost :: stage_chart_bar_fx_series ( ) #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: vector < double >",
    "ordinal": 1
   },
   {
@@ -39397,7 +38816,7 @@
    "scope": [
     "namespace pineforge #1",
     "const std :: vector < source :: PineStrategyHost :: FixtureIntentRow > & source :: PineStrategyHost :: source_pending_view ( ) const #1",
-    "link_ . standing_orders ( [ & ] ( const OrderLink :: StandingOrder & order ) #1"
+    "link_ . pending_orders ( [ & ] ( const OrderLink :: StandingOrder & order ) #1"
    ],
    "cls": "grow",
    "spelling": "source_pending_view_cache_ . emplace_back ( . . . )",
@@ -39409,7 +38828,7 @@
    "scope": [
     "namespace pineforge #1",
     "const std :: vector < source :: PineStrategyHost :: FixtureIntentRow > & source :: PineStrategyHost :: source_pending_view ( ) const #1",
-    "link_ . standing_orders ( [ & ] ( const OrderLink :: StandingOrder & order ) #1"
+    "link_ . pending_orders ( [ & ] ( const OrderLink :: StandingOrder & order ) #1"
    ],
    "cls": "grow",
    "spelling": "id . assign ( . . . )",
@@ -39421,7 +38840,7 @@
    "scope": [
     "namespace pineforge #1",
     "const std :: vector < source :: PineStrategyHost :: FixtureIntentRow > & source :: PineStrategyHost :: source_pending_view ( ) const #1",
-    "link_ . standing_orders ( [ & ] ( const OrderLink :: StandingOrder & order ) #1"
+    "link_ . pending_orders ( [ & ] ( const OrderLink :: StandingOrder & order ) #1"
    ],
    "cls": "grow",
    "spelling": "id . append ( . . . )",
