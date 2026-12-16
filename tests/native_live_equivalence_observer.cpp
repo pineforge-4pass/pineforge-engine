@@ -147,9 +147,12 @@ extern "C" int equivalence_export_actions(void* state, const char* path) {
             if (!applied) continue;
             const int origin = applied->cursor.point.input_interval_index;
             std::size_t closed = 0;
-            for (std::size_t index = 0; index < host->closed_trade_count() && closed < applied->closed_trade_count; ++index) {
+            // The fill owns this range. Its label names the order, not the trade's exit target.
+            for (std::size_t index = applied->first_trade_index;
+                 index < exported.size() && index - applied->first_trade_index < applied->closed_trade_count;
+                 ++index) {
                 const auto& trade = host->closed_trade(index);
-                if (exported[index] || trade.open_at_end || trade.exit_id != applied->request().label ||
+                if (exported[index] || trade.open_at_end ||
                     trade.exit_price != applied->resolved_price || trade.exit_bar_index != applied->interval_index()) continue;
                 if (const auto* opening = std::get_if<pineforge::execution::OpeningExposure>(&applied->scope)) {
                     if (trade.entry_incarnation != opening->incarnation) continue;
