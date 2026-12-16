@@ -1683,7 +1683,7 @@ void observed_crossings() {
         host.strategy_exit("loss", "near", none, none, none, none, none, 100, {}, none, {}, none, 1);
     });
     s.begin();
-    s.trade(2, 100);
+    s.read(100, s.trade(2, 100));
     const auto up = s.trade(2, 105);
     s.read(105, up);
     // expectation corrected: near, loss, far -> far, near, loss, because near opens at the end.
