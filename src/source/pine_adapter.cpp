@@ -1291,10 +1291,10 @@ double PineExecutionAdapter::default_sizing_quotient(
                                              EngineValueReason::nonfinite);
         return 0.0;
     }
-    if (settings.size_kind == ::pine::orders::SizeKind::PercentOfEquity && !std::isfinite(sizing.equity)) {
-        engine_command_value_invalid_or_count("sizing.basis", EngineValueStage::sizing,
-                                             EngineValueReason::nonfinite);
-        return 0.0;
+    if (settings.size_kind == ::pine::orders::SizeKind::PercentOfEquity && !finite_positive(sizing.equity)) {
+        if (!std::isfinite(sizing.equity)) engine_command_value_invalid_or_count(
+            "sizing.basis", EngineValueStage::sizing, EngineValueReason::nonfinite);
+        return 0.0; // A share of zero or negative equity buys nothing.
     }
     const auto from_cash = [](double cash, order_action::UnitCost cost) {
         if (!std::isfinite(cash) || !std::isfinite(cost.total)) {

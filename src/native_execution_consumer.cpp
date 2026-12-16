@@ -634,8 +634,8 @@ std::optional<double> representable_units(double units,
 
 // units = cash / (price * point_value * fx); cash is the basis value or
 // fraction * marked equity at the sizing point, optionally net of a percent
-// fee reserve.
-//
+// fee reserve. A size cut to the grid counts its steps from rounded cash;
+// ExplicitUnits divides the cash as given.
 // NativeRunSpec::fee_value is a PERCENT for NativeFeeKind::Percent
 // (native_run_spec.hpp:664): the charge is fee_value / 100 of the account
 // notional. The reserve is the exact inverse of
@@ -653,7 +653,7 @@ std::optional<double> sized_basis_units(const native_order::Sized& sized, double
         }
         cash = std::get<native_order::EquityFraction>(sized.basis).fraction * equity;
     }
-    cash = order_action::money_round(cash);
+    if (sized.grid_policy == native_order::ExecutionGridPolicy::SnapToGrid) cash = order_action::money_round(cash);
     if (sized.reserve_percent_fee && spec.fee_kind == NativeFeeKind::Percent) {
         const double divisor = 1.0 + spec.fee_value / 100.0;
         if (!std::isfinite(divisor) || divisor <= 0.0) {
@@ -3284,8 +3284,8 @@ NativeSetupResult NativeExecutionConsumer::configure_spec(BacktestEngine& engine
     }
     std::optional<NativeRunSpec> copied;
     NativeRunSpec& candidate = owned != nullptr ? *owned : copied.emplace(*borrowed);
-    const auto validation = native_bar_views_v1::normalize_native_run_spec(candidate, views);
-    result.validation = validation;
+    quantity_grid_declared_ = candidate.quantity_grid.has_value();
+    const auto validation = result.validation = native_bar_views_v1::normalize_native_run_spec(candidate, views);
     if (!validation) {
         fail(engine, NativeFailure{NativeFailureCode::InvalidSpecification,
                                    NativeFailureOperation::Configure});
@@ -4385,7 +4385,7 @@ native_order::CommandContext NativeExecutionConsumer::make_command_context(
             ctx.decision_time_ms = time;
     }
     if (const auto* spec = spec_ptr()) {
-        ctx.quantity_grid = spec->quantity_grid;
+        if (quantity_grid_declared_) ctx.quantity_grid = spec->quantity_grid;
         // A Reduce whose units are a FIFO boundary of its scope is on the grid
         // as it stands (CommandContext::units_are_scope_boundary; the
         // representable-quantity refusal change) -- one that closes in one fill, so the candidate can hold
@@ -6725,7 +6725,7 @@ bool NativeExecutionConsumer::grid_boundary_holds(const BacktestEngine& engine,
                                                   const native_order::LiveRequest& live,
                                                   const native_order::MatchCursor& cursor) const {
     const auto* spec = spec_ptr();
-    if (!spec || !spec->quantity_grid) return true;
+    if (!spec || !quantity_grid_declared_) return true;
     const auto* reduce = std::get_if<native_order::Reduce>(&live.request().intent);
     const auto* units = reduce ? std::get_if<native_order::ExplicitUnits>(&reduce->size) : nullptr;
     if (!units || native_order::quantity_on_grid(units->units, *spec->quantity_grid)) return true;

@@ -16,6 +16,12 @@ inline double counted_exit_level(double tick, order_machine::PriceSteps steps,
                                  order_machine::Price price, order_machine::Side side) {
     const auto grid = steps.grid(tick);
     const bool rising = price.reached_above(side);
+    // An infinite price counts like a huge one, and only once: its count stops
+    // at the end of the 64-bit range, and a rising level wraps past that end.
+    // With one price step per tick, positive infinity is then reached at once
+    // on either side and negative infinity never is.
+    if (std::isinf(price.level))
+        return grid.directional(std::copysign(std::numeric_limits<double>::max(), price.level), rising);
     return price.kind == order_machine::Price::Trail
         ? grid.directional(price.level, rising) : grid.exit_level(price.level, rising);
 }
