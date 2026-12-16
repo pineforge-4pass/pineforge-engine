@@ -279,9 +279,8 @@ script bar:
   continuous matching between generated samples; `DistributionSamples`
   restricts eligibility to the sample points themselves. Each retained bar is
   walked through its own four turning points, a repeated one included when a
-  leg has zero length (an open at its own low), and a bar that traded nothing
-  at one price (volume 0, open = high = low = close) is one discrete point,
-  walked once (`tests/test_native_intrabar_turning_points.cpp`).
+  leg has zero length (an open at its own low), a flat zero-volume bar too
+  (`tests/test_native_intrabar_turning_points.cpp`).
 - `IntrabarPath::synthesized{…}` — the same sampler over the script bar's own
   OHLC path, with no retained feed. Its eligibility is point-only by
   construction, so it carries no `sample_eligibility` member and delivers no

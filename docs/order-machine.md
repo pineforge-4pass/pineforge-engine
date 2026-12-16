@@ -193,7 +193,7 @@ Compare the chart open with the first smaller open before rounding.
 Equal prices give one open even at different times. If they differ, the chart open comes first.
 Trails and groups act there, but there is no second round there.
 
-Even a flat smaller bar with positive volume has its open, both extremes and close.
+Even a flat smaller bar has its open, both extremes and close.
 If the last smaller close differs from the chart close, visit it and then jump to the chart close.
 A stop at the smaller extreme can fill there. One passed only on the jump fills at the chart close before slippage.
 
