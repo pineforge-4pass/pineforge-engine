@@ -463,6 +463,7 @@ public:
             std::optional<PriceSteps> declared = {});
     virtual ~Machine() = default;
 
+    void set_slippage(double price) noexcept { market_.slippage = price; }
     virtual void start();
     // Admission prices and sizes the order without touching the queue.
     // The returned order is valid until the next change to the book.

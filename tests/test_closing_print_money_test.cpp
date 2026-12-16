@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
+#include <initializer_list>
 
 namespace {
 using namespace entry_amount;
@@ -91,6 +92,59 @@ bool check(const Row& row) {
 void market_buy(Host& book) {
     book.strategy_entry("test", true, missing, missing, kCloseUnits);
 }
+
+class LiveBook final : public Host {
+public:
+    using Script = void (*)(Host&, source::PineStrategyConfig&);
+
+    LiveBook(int ticks, bool on_close, bool history, Script script)
+        : Host(Amount::Fixed, on_close), script_(script) {
+        auto config = fixture_configuration();
+        config.slippage = ticks;
+        config.calc_on_every_history_tick = history;
+        config.varip_storage = source::PineVaripStorage::OutsideStore;
+        configure_pine_strategy(config);
+    }
+
+    void on_source_bar(const Bar&) override {
+        last_bar = pine_bar_index();
+        // Send only at the closing calculation, even on the four-point walk.
+        if (config_.calc_on_every_history_tick && !scheduler_.is_last_tick()) return;
+        script_(*this, config_);
+    }
+
+private:
+    Script script_;
+};
+
+struct ExpectedFill {
+    int bar;
+    NativePathPhase phase;
+    double price;
+};
+
+bool check_live(const char* name, int ticks, bool on_close, LiveBook::Script script,
+                std::initializer_list<ExpectedFill> expected, bool history = false) {
+    LiveBook book(ticks, on_close, history, script);
+    const bool done = book.completed({bar(0, 99, 101, 98, 100), bar(1, 98, 102, 97, 101),
+                                      bar(2, 104, 106, 103, 105)});
+    if (!done || book.fills.size() != expected.size()) {
+        std::fprintf(stderr, "%s NOT COMPARED: completed %d/1 error '%s'/'' fills %zu/%zu\n",
+                     name, int(done), book.last_error().c_str(), book.fills.size(), expected.size());
+        return false;
+    }
+    std::size_t i = 0;
+    for (const auto& want : expected) {
+        const auto& fill = book.fills[i++];
+        if (fill.bar == want.bar && fill.phase == want.phase && fill.price == want.price
+            && fill.opened == (i == 1 ? 5 : 0) && fill.closed == (i == 1 ? 0 : 5)) continue;
+        std::fprintf(stderr, "%s FAIL: fill %zu bar %d/%d phase %d/%d price %.17g/%g "
+                     "opened %g closed %g\n", name, i, fill.bar, want.bar, int(fill.phase),
+                     int(want.phase), fill.price, want.price, fill.opened, fill.closed);
+        return false;
+    }
+    return true;
+}
 } // namespace
 
 int main() {
@@ -136,5 +190,49 @@ int main() {
     ok &= check({"market short sized at close", [](Host& b) {
         b.strategy_entry("test", false, missing, missing, kCloseUnits);
     }, 0, -kCloseUnits, kSell, 0});
+
+    // At the next open a buy pays 98 + 3 * 0.25 = 98.75.
+    ok &= check_live("raise slippage before entry", 0, false, [](Host& b, auto& config) {
+        if (b.last_bar != 0) return;
+        config.slippage = 3;
+        b.entry("test", true);
+    }, {{1, NativePathPhase::Open, 98.75}});
+
+    // Bar 1 tops out at 102. The resting stop first trades at 104 + 0 * 0.25 = 104.
+    ok &= check_live("clear slippage while stop waits", 3, false, [](Host& b, auto& config) {
+        if (b.last_bar == 0) b.entry("test", true, missing, 104);
+        if (b.last_bar == 1) config.slippage = 0;
+    }, {{2, NativePathPhase::Open, 104}});
+
+    // The limit trades at 98 + 0 * 0.25 = 98 despite the three live ticks.
+    ok &= check_live("limit ignores live slippage", 0, false, [](Host& b, auto& config) {
+        if (b.last_bar != 0) return;
+        config.slippage = 3;
+        b.entry("test", true, 98);
+    }, {{1, NativePathPhase::Open, 98}});
+
+    // Buy at bar 0's close (100 + 0 * 0.25), sell at bar 2's open (104 - 0 * 0.25).
+    ok &= check_live("turn orders on close on then off", 0, false, [](Host& b, auto& config) {
+        if (b.last_bar == 0) {
+            config.process_orders_on_close = true;
+            b.entry("test", true);
+        }
+        if (b.last_bar == 1) {
+            config.process_orders_on_close = false;
+            b.strategy_close("test");
+        }
+    }, {{0, NativePathPhase::Close, 100}, {2, NativePathPhase::Open, 104}});
+
+    // Both history runs buy at bar 0's close: 100 + 3 * 0.25 = 100.75.
+    const ExpectedFill declared{0, NativePathPhase::Close, 100.75};
+    ok &= check_live("history ticks with declared orders on close", 3, true, [](Host& b, auto&) {
+        if (b.last_bar == 0) b.entry("test", true);
+    }, {declared}, true);
+    ok &= check_live("rewrite the declared values", 3, true, [](Host& b, auto& config) {
+        if (b.last_bar != 0) return;
+        config.slippage = 3;
+        config.process_orders_on_close = true;
+        b.entry("test", true);
+    }, {declared}, true);
     return ok ? 0 : 1;
 }

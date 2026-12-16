@@ -838,8 +838,8 @@ void PineExecutionAdapter::set_configuration(const PineStrategyConfig& config) n
     history_declared_pooc_ = config.calc_on_every_history_tick && config.process_orders_on_close;
     history_declared_coof_ = config.calc_on_every_history_tick && config.calc_on_order_fills;
     if (config.calc_on_every_history_tick) {
-        // This is the effective policy for every command and close pass.
-        // The host keeps the declaration, including both original switches.
+        // Only the adapter normalizes these switches. The order walk uses
+        // the declared on-close switch, just as it does at the start of a run.
         normalized.process_orders_on_close = false;
         normalized.calc_on_order_fills = false;
     }
@@ -854,7 +854,7 @@ void PineExecutionAdapter::set_configuration(const PineStrategyConfig& config) n
         if (consumer.running()) consumer.request_core().set_close_order(lot_close_order(normalized));
     }
     config_ = normalized;
-    if (auto* pine = pine_view_of(host_)) pine->link_.run_->configure_calls(config_);
+    if (auto* pine = pine_view_of(host_)) pine->link_.run_->configure_calls(config);
 }
 void PineExecutionAdapter::set_staged_configuration(const StagedConfiguration& staged) {
     staged_ = staged;

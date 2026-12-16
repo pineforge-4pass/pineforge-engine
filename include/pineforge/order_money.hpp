@@ -94,6 +94,8 @@ class Account final : public Money {
 public:
     Account(const Market& market, const Terms& terms) : market_(market), terms_(terms) {}
 
+    void set_slippage(double price) noexcept { market_.slippage = price; }
+
     // The account's currency for one unit of the symbol's, from here on.
     void rate(double value) { rate_ = value; }
 

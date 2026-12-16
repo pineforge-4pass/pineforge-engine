@@ -58,6 +58,7 @@ public:
 class Run {
 public:
     Run(Machine& machine, When when, Host& host);
+    void set_on_close(bool enabled) noexcept { when_.on_close = enabled; }
 
     // A jump has one point at the new price, including its reply and
     // departure. Use open alone to pause before the reply, for example
