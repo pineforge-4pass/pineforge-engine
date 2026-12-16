@@ -136,13 +136,13 @@ void bracket_before_opening() {
         const auto& leg = legs[index];
         if (leg.kind == expected.kind && leg.level == expected.level
             && leg.from_opening == expected.from_opening && leg.offset == expected.offset
-            && leg.text == expected.text) return;
+            && leg.client_terms == expected.client_terms) return;
         ++failures;
         std::cerr << name << ": expected kind, level, relative, offset, text "
                   << expected.kind << ' ' << expected.level << ' ' << expected.from_opening
-                  << ' ' << expected.offset << ' ' << expected.text << ", got "
+                  << ' ' << expected.offset << ' ' << expected.client_terms << ", got "
                   << leg.kind << ' ' << leg.level << ' ' << leg.from_opening
-                  << ' ' << leg.offset << ' ' << leg.text << '\n';
+                  << ' ' << leg.offset << ' ' << leg.client_terms << '\n';
     };
     check(0, "limit", {Price::Limit, 108, false, 0, 11});
     check(1, "profit", {Price::Limit, 1.25, true, 0, 11});

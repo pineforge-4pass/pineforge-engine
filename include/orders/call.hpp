@@ -53,15 +53,8 @@ struct Call {
     }
 };
 
-struct Leg {
-    om::Price::Kind kind = om::Price::Stop;
-    double level = 0;
-    bool from_opening = false;
-    double offset = 0;
-    std::size_t text = 0;
-
-    om::Leg price() const { return {kind, level, from_opening, offset, text}; }
-};
+// The leg's client_terms is the text number, also carried by its working price.
+using Leg = om::Leg;
 
 // Keep the adapter data in the same object as the broker so a copied
 // desk owns its own labels. The broker's State is independently usable.
@@ -77,16 +70,8 @@ class Desk : public om::Machine {
         Sender sender;
         std::any receipt;
     };
-    struct Labels {
-        Sender sender;
-        std::vector<std::size_t> texts;
-
-        std::size_t text(std::size_t leg) const {
-            return texts.empty() ? 0 : texts.at(leg);
-        }
-    };
     struct Bracket {
-        Labels labels;
+        Sender sender;
         // Trail and fixed stop compete for the same working stop.
         std::array<Sender, Price::Limit + 1> work{};
     };
@@ -97,7 +82,7 @@ class Desk : public om::Machine {
     };
     struct Records {
         std::unordered_map<Ticket, Placement> orders;
-        std::unordered_map<Ticket, Labels> covers;
+        std::unordered_map<Ticket, Sender> covers;
         std::unordered_map<Ticket, Bracket> exits;
         std::unordered_map<Ticket, Opening> lots;
     } records_;
@@ -106,7 +91,7 @@ class Desk : public om::Machine {
     // Delivery finishes before the next calculation starts.
     std::unordered_map<Ticket, Sender> delivery_;
     std::set<std::pair<std::string, std::size_t>> withdrawals_;
-    Labels pending_;
+    Sender pending_;
     Sender balance_;
 
     template<class Map>
@@ -135,16 +120,16 @@ public:
 
     Sender sender(const om::Order& order) const { return lookup(records_.orders, order.place).sender; }
     Sender sender(const om::Lot& lot) const { return lookup(records_.lots, lot.number).sender; }
-    Sender sender(const om::Cover& c) const { return lookup(records_.covers, c.number).sender; }
-    Sender sender(const om::Exit& x) const { return lookup(records_.exits, x.number).labels.sender; }
+    Sender sender(const om::Cover& c) const { return lookup(records_.covers, c.number); }
+    Sender sender(const om::Exit& x) const { return lookup(records_.exits, x.number).sender; }
     Sender sender(const om::Fill& fill) const { return lookup(delivery_, fill.place); }
     Sender sender(const om::Booked& posting) const { return lookup(delivery_, posting.place); }
     const auto& done(const om::Lot& lot) const { return lookup(records_.lots, lot.number).done; }
     std::size_t leg_text(const om::Cover& c, std::size_t leg) const {
-        return lookup(records_.covers, c.number).text(leg);
+        return c.legs.at(leg).client_terms;
     }
     std::size_t leg_text(const om::Exit& x, std::size_t leg) const {
-        return lookup(records_.exits, x.number).labels.text(leg);
+        return x.legs.at(leg).client_terms;
     }
     const Sender& sender(const om::Exit& x, const om::Working& price) const {
         return records_.exits.at(x.number).work.at(price.kind);
@@ -187,7 +172,7 @@ public:
         return issue(call, address(call.key), {{call.terms(), side, std::abs(position), {}, om::Scope{}}});
     }
     Results close(const Call& call, om::Scope scope, Wish wish, bool by_id = false);
-    Results exit(const Call& call, om::Scope scope, Wish wish, const std::vector<Leg>& legs);
+    Results exit(const Call& call, om::Scope scope, Wish wish, std::vector<Leg> legs);
     Results refuse(const std::string& key);
     Results cancel(const std::string& key);
     Results cancel_all();
@@ -202,14 +187,14 @@ private:
     Address address(const std::string& key) const;
     Ticket cover_ticket(const std::string& key, const om::Scope&) const;
     Targets targets(const Call&, const om::Scope&) const;
-    om::Cover bracket(const Call&, om::Scope, Wish, const std::vector<Leg>&);
+    om::Cover bracket(const Call&, om::Scope, Wish, std::vector<Leg>);
     Results send(const Call&, om::Side, om::OrderSize, Price, std::optional<std::size_t>,
                  std::optional<om::Steps> room = {});
     Results issue(const Call&, Address, Quote);
     void retire();
     void reserved(Ticket old, Ticket number) override {
         records_.covers.erase(old);
-        records_.covers[number] = std::move(pending_);
+        records_.covers[number] = pending_;
     }
     void closing_order(Ticket place) override { records_.orders[place].sender = balance_; }
     std::set<Ticket> reduced(const om::Lot& lot, const om::Order& order) override {
@@ -291,23 +276,17 @@ inline om::Machine::Targets Desk::targets(const Call& call, const om::Scope& sco
 }
 
 inline om::Cover Desk::bracket(const Call& call, om::Scope scope, Wish wish,
-                              const std::vector<Leg>& legs) {
-    om::Cover next{call.terms(), std::move(scope), wish, {}};
-    pending_ = {call.sender(), {}};
-    next.legs.reserve(legs.size());
-    pending_.texts.reserve(legs.size());
-    for (const auto& leg : legs) {
-        next.legs.push_back(leg.price());
-        pending_.texts.push_back(leg.text);
-    }
+                              std::vector<Leg> legs) {
+    om::Cover next{call.terms(), std::move(scope), wish, std::move(legs)};
+    pending_ = call.sender();
     return next;
 }
 
 inline Desk::Results Desk::exit(const Call& call, om::Scope scope, Wish wish,
-                               const std::vector<Leg>& legs) {
+                               std::vector<Leg> legs) {
     const auto ticket = cover_ticket(call.key, scope);
     const auto owners = targets(call, scope);
-    auto next = bracket(call, std::move(scope), wish, legs);
+    auto next = bracket(call, std::move(scope), wish, std::move(legs));
     return {ticket ? amend(ticket, std::move(next), owners) : protect(std::move(next), owners)};
 }
 
@@ -352,14 +331,14 @@ inline void Desk::withdrawn(const om::Exit& x, Results& result) {
 }
 
 inline void Desk::attached(Ticket number, Ticket cover) {
-    records_.exits[number].labels = lookup(records_.covers, cover);
+    records_.exits[number].sender = lookup(records_.covers, cover);
 }
 
 inline void Desk::priced(Ticket number, const om::Working& leg) {
     auto& bracket = records_.exits.at(number);
     auto& label = bracket.work.at(leg.kind);
-    label = bracket.labels.sender;
-    label.text = bracket.labels.text(leg.leg);
+    label = bracket.sender;
+    label.text = leg.client_terms;
 }
 
 inline void Desk::requeued(Ticket old, Ticket place) {
