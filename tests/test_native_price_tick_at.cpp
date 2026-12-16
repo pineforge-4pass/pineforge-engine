@@ -57,7 +57,7 @@ bool fill_and_mark(bool rich) {
     spec.session = "24x7";
     spec.initial_capital = 10000;
     spec.point_value = spec.account_fx = spec.price_tick = 1;
-    if (!rich) spec.price_grid = NativePriceGrid::QuantizeFills;
+    if (!rich) spec.price_grid = NativePriceGrid::QuantizeFillsAndTriggers;
     spec.report_policy = NativeReportPolicy::KernelRecorded;
     spec.report_open_position_at_end = true;
     const auto setup = host.configure_native(spec);

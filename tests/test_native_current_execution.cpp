@@ -150,7 +150,7 @@ void ordinary_anchor() {
 }
 // With a declared scale, fills use floor(price / tick + 0.5) ticks.
 void one_tick_basis() {
-    for (auto grid : {NativePriceGrid::None, NativePriceGrid::QuantizeFills}) {
+    for (auto grid : {NativePriceGrid::None, NativePriceGrid::QuantizeFillsAndTriggers}) {
         Host h;
         h.set_syminfo_metadata("pricescale", 1);
         auto setup = spec("one-tick-basis");

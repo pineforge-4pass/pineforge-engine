@@ -109,7 +109,7 @@ class NativeFeatureRulings(unittest.TestCase):
                                  f"({rulings.ADR}, between the native-feature-rulings markers)"])
 
     def test_a_ruling_outliving_an_adapter_declaration_fails(self):
-        mutated = mutate_adapter("\n    spec.price_grid = NativePriceGrid::QuantizeFills;")
+        mutated = mutate_adapter("\n    spec.price_grid = NativePriceGrid::QuantizeFillsAndTriggers;")
         self.assertNotEqual(mutated, ADAPTER)
         found = findings(adapter=mutated)
         self.assertEqual(len(found), 1)

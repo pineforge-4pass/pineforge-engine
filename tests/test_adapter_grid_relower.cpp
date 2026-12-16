@@ -44,8 +44,8 @@
 // What the lane DID find and fix in the kernel, generically, are three grid
 // exactness defects, pinned here with the cases that failed before:
 //   G1 the HalfUp threshold was the product (index +/- 0.5) * tick, which is
-//      not the binary64 boundary of grid_round_half_up: a tie print rounds
-//      away from zero and lies OUTSIDE a `<=` region, and a decimal half tick
+//      not the binary64 boundary of grid_round_half_up: the function breaks
+//      ties toward the higher price, outside a `<=` region, and a decimal half tick
 //      lands ULPs to either side of that product — 12 of the 26 verdicts on
 //      13 real-world sub-tick prints (finding-446 / round-6 tapes) went
 //      against the kernel's own rounding;
@@ -53,7 +53,7 @@
 //      ladder price, which misindexes from k = 16,782,232 on (a 5-decimal
 //      instrument above 167.82, an 8-decimal one above 0.2395);
 //   G3 the limit cap re-spelled a ladder level as k * tick, one ULP past a
-//      decimal literal, so under QuantizeFills the kernel booked a buy-limit
+//      decimal literal, so on the grid the kernel booked a buy-limit
 //      fill that its own limit-or-better check then refused: 41,570 of
 //      300,001 two-decimal levels could never fill. The cap of a ladder level
 //      is now the level itself; the half-up fill basis keeps its k * tick
@@ -355,7 +355,7 @@ void kernel_books_the_ladder_level_it_reached() {
     buy.trigger = no::Limit{level, false};
     no::Request sell{no::Transact{-1.0}, "sell", ""};
     sell.trigger = no::Limit{2409.61, false};
-    for (auto grid : {NativePriceGrid::QuantizeFills, NativePriceGrid::QuantizeFillsAndTriggers}) {
+    for (auto grid : {NativePriceGrid::None, NativePriceGrid::QuantizeFillsAndTriggers}) {
         for (auto rounding : {NativeGridRounding::HalfUp, NativeGridRounding::Directional}) {
             const auto got = execute(grid_spec("ladder-buy", grid, rounding), buy, bar);
             CHECK(got.error.empty());
@@ -380,7 +380,7 @@ void kernel_books_the_ladder_level_it_reached() {
     // the tick on its own side, and the directional fill basis agrees.
     no::Request off{no::Transact{1.0}, "off", ""};
     off.trigger = no::Limit{2409.493, false};
-    const auto rounded = execute(grid_spec("ladder-off", NativePriceGrid::QuantizeFills), off, bar);
+    const auto rounded = execute(grid_spec("ladder-off", NativePriceGrid::QuantizeFillsAndTriggers), off, bar);
     CHECK(rounded.error.empty());
     CHECK(rounded.fills.size() == 1);
     if (rounded.fills.size() == 1) CHECK(same_bits(rounded.fills[0].resolved, 240949 * 0.01));

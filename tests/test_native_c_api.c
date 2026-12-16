@@ -5640,9 +5640,26 @@ static int grid_on_bar(void* user, const pf_bar_t* bar, const pf_native_decision
     return 0;
 }
 
-/* Runs the tape under one grid and one rounding. `refuse` 1 refuses a price
- * grid, 2 a grid rounding, one past its enumeration first, on the same
- * handle; 0 refuses nothing. Answers the fill count, and the first fills' raw
+/* A retired grid word must not consume the handle or mask another refusal. */
+static void check_retired_price_grid(void) {
+    pf_native_run_spec_v1 spec = twin_spec();
+    pf_native_run_spec_ext_v1 ext = word_ext(PF_NATIVE_SPEC_EXT_PRICE_GRID);
+    pf_native_callbacks_v1 table = blank_callbacks(NULL);
+    pf_strategy_t host = strategy_native_host_create_v1(&table);
+    CHECK(host != NULL, "retired grid host create failed");
+    if (!host) return;
+    spec.price_tick = 0.25;
+    ext.price_grid = PF_NATIVE_PRICE_GRID_QUANTIZE_FILLS_AND_TRIGGERS;
+    ext.grid_rounding = PF_NATIVE_GRID_ROUNDING_HALF_UP;
+    CHECK_EQ_INT(configure_past_refusal(host, &spec, &ext, &ext.price_grid, 1u, 0,
+                                         "the retired price grid was accepted"),
+                 PF_NATIVE_OK, "the grid could not be set after refusing the retired word");
+    strategy_native_host_free(host);
+}
+
+/* Runs the tape under one grid and one rounding. `refuse` 1 checks an
+ * out-of-range grid, 2 an out-of-range rounding, on the same handle;
+ * 0 refuses nothing. Answers the fill count, and the first fills' raw
  * and booked prices in `raw` / `booked`. */
 static int run_grid_tape(pf_native_price_grid_t grid, pf_native_grid_rounding_t rounding,
                          int refuse, double* raw, double* booked) {
@@ -5692,14 +5709,15 @@ static int run_grid_tape(pf_native_price_grid_t grid, pf_native_grid_rounding_t 
     return fills;
 }
 
-static int grid_fills_are(int fills, const double* raw, const double* booked, int want_fills,
-                          const double* want_raw, const double* want_booked) {
+static void check_grid_fills(int fills, const double* raw, const double* booked, int want_fills,
+                             const double* want_raw, const double* want_booked) {
     int i;
-    if (fills != want_fills) return 0;
+    CHECK_EQ_INT(fills, want_fills, "grid prices NOT COMPARED: fill count differs");
+    if (fills != want_fills) return;
     for (i = 0; i < fills; ++i) {
-        if (raw[i] != want_raw[i] || booked[i] != want_booked[i]) return 0;
+        CHECK(raw[i] == want_raw[i], "grid fill used another raw price");
+        CHECK(booked[i] == want_booked[i], "grid fill booked another price");
     }
-    return 1;
 }
 
 static void check_price_grid_word(void) {
@@ -5708,41 +5726,12 @@ static void check_price_grid_word(void) {
      * price 100.75 (a fixed point), the stop gapped through at 99.40, then --
      * on the quantized path only -- the stop at 99.75 and its exit at 99.60. */
     static const pf_native_price_grid_t grids[] = {
-        PF_NATIVE_PRICE_GRID_NONE, PF_NATIVE_PRICE_GRID_QUANTIZE_FILLS,
-        PF_NATIVE_PRICE_GRID_QUANTIZE_FILLS_AND_TRIGGERS};
-    static const int want_fills[] = {3, 3, 5};
-    static const double want_raw[3][GRID_FILLS] = {
-        {100.10, 100.75, 99.40}, {100.10, 100.75, 99.40}, {100.10, 100.75, 99.40, 99.75, 99.60}};
-    static const double want_booked[3][GRID_FILLS] = {
-        {100.10, 100.75, 99.40}, {100.00, 100.75, 99.50}, {100.00, 100.75, 99.50, 99.75, 99.50}};
-    double raw[GRID_FILLS];
-    double booked[GRID_FILLS];
-    int fills;
-    int k;
-
-    for (k = 0; k < 3; ++k) {
-        memset(raw, 0, sizeof(raw));
-        memset(booked, 0, sizeof(booked));
-        fills = run_grid_tape(grids[k], PF_NATIVE_GRID_ROUNDING_HALF_UP, k == 0 ? 1 : 0, raw,
-                              booked);
-        if (!grid_fills_are(fills, raw, booked, want_fills[k], want_raw[k], want_booked[k])) {
-            fprintf(stderr, "  price grid %u: %d fills, first booked %.2f\n", (unsigned)grids[k],
-                    fills, booked[0]);
-        }
-        CHECK(grid_fills_are(fills, raw, booked, want_fills[k], want_raw[k], want_booked[k]),
-              "a price grid booked or triggered by another rule");
-    }
-}
-
-static void check_grid_rounding_word(void) {
-    /* QUANTIZE_FILLS under both roundings: the market buy at 100.10 books the
-     * nearest tick or the adverse buy tick, the gapped sell stop at 99.40 the
-     * nearest or the adverse sell tick; the ladder limit is a fixed point. */
-    static const pf_native_grid_rounding_t roundings[] = {
-        PF_NATIVE_GRID_ROUNDING_HALF_UP, PF_NATIVE_GRID_ROUNDING_DIRECTIONAL};
-    static const double want_raw[GRID_FILLS] = {100.10, 100.75, 99.40};
+        PF_NATIVE_PRICE_GRID_NONE, PF_NATIVE_PRICE_GRID_QUANTIZE_FILLS_AND_TRIGGERS};
+    static const int want_fills[] = {3, 5};
+    static const double want_raw[2][GRID_FILLS] = {
+        {100.10, 100.75, 99.40}, {100.10, 100.75, 99.40, 99.75, 99.60}};
     static const double want_booked[2][GRID_FILLS] = {
-        {100.00, 100.75, 99.50}, {100.25, 100.75, 99.25}};
+        {100.10, 100.75, 99.40}, {100.00, 100.75, 99.50, 99.75, 99.50}};
     double raw[GRID_FILLS];
     double booked[GRID_FILLS];
     int fills;
@@ -5751,14 +5740,33 @@ static void check_grid_rounding_word(void) {
     for (k = 0; k < 2; ++k) {
         memset(raw, 0, sizeof(raw));
         memset(booked, 0, sizeof(booked));
-        fills = run_grid_tape(PF_NATIVE_PRICE_GRID_QUANTIZE_FILLS, roundings[k], k == 0 ? 2 : 0,
-                              raw, booked);
-        if (!grid_fills_are(fills, raw, booked, 3, want_raw, want_booked[k])) {
-            fprintf(stderr, "  grid rounding %u: %d fills, first booked %.2f\n",
-                    (unsigned)roundings[k], fills, booked[0]);
-        }
-        CHECK(grid_fills_are(fills, raw, booked, 3, want_raw, want_booked[k]),
-              "a grid rounding booked by another rule");
+        fills = run_grid_tape(grids[k], PF_NATIVE_GRID_ROUNDING_HALF_UP, k == 0 ? 1 : 0, raw,
+                              booked);
+        check_grid_fills(fills, raw, booked, want_fills[k], want_raw[k], want_booked[k]);
+    }
+}
+
+static void check_grid_rounding_word(void) {
+    /* On the ladder under both roundings: the market buy at 100.10 books the
+     * nearest tick or the adverse buy tick, the gapped sell stop at 99.40 the
+     * nearest or the adverse sell tick. Both reach 99.75 from 99.65 and
+     * sell at 99.50 from 99.60. The ladder limit is a fixed point. */
+    static const pf_native_grid_rounding_t roundings[] = {
+        PF_NATIVE_GRID_ROUNDING_HALF_UP, PF_NATIVE_GRID_ROUNDING_DIRECTIONAL};
+    static const double want_raw[GRID_FILLS] = {100.10, 100.75, 99.40, 99.75, 99.60};
+    static const double want_booked[2][GRID_FILLS] = {
+        {100.00, 100.75, 99.50, 99.75, 99.50}, {100.25, 100.75, 99.25, 99.75, 99.50}};
+    double raw[GRID_FILLS];
+    double booked[GRID_FILLS];
+    int fills;
+    int k;
+
+    for (k = 0; k < 2; ++k) {
+        memset(raw, 0, sizeof(raw));
+        memset(booked, 0, sizeof(booked));
+        fills = run_grid_tape(PF_NATIVE_PRICE_GRID_QUANTIZE_FILLS_AND_TRIGGERS, roundings[k],
+                              k == 0 ? 2 : 0, raw, booked);
+        check_grid_fills(fills, raw, booked, GRID_FILLS, want_raw, want_booked[k]);
     }
 }
 
@@ -10342,6 +10350,7 @@ int pf_native_c_api_checks(void) {
     check_close_execution_word();
     check_open_directions_word();
     check_report_policy_word();
+    check_retired_price_grid();
     check_price_grid_word();
     check_grid_rounding_word();
     check_calc_trigger_word();

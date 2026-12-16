@@ -276,7 +276,7 @@ int prints(int side) {
     const auto corners = through(bar(2, 10, 11.125, 8.875, 10));
     failed += !native("raw corners", side, raw, corners, {{10, 10, from_prices(11.125, 8.875)}});
     failed += !native("raw open", side, raw, through(gap), {{10, p(-1), {2, 1}}}, true);
-    failed += !native("native grid", side, NativePriceGrid::QuantizeFills, corners,
+    failed += !native("native grid", side, NativePriceGrid::QuantizeFillsAndTriggers, corners,
                       {{10, 10, from_prices(11.25, 9)}});
     return failed;
 }

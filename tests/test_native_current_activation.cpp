@@ -341,6 +341,19 @@ void quantized_reachedness(bool prepared, bool buy, NativePriceGrid grid,
     completed(host);
 }
 
+void retired_grid_refuses_activation(NativeGridRounding rounding) {
+    ActivationHost host;
+    auto settings = spec("current-activation");
+    settings.price_grid = static_cast<NativePriceGrid>(1);
+    settings.grid_rounding = rounding;
+    const auto setup = host.configure_native(settings);
+    CHECK(setup.status == NativeSetupStatus::Failed);
+    CHECK(setup.validation.error == NativeRunSpecError::UnknownPriceGrid);
+    CHECK(setup.validation.field == NativeRunSpecField::PriceGrid);
+    CHECK(host.calculations == 0);
+    CHECK(events<no::ActivatedEvent>(host).empty());
+}
+
 void bound_levels(bool prepared, bool buy) {
     ActivationHost host;
     host.consumer().set_direct_mutation(!prepared);
@@ -374,13 +387,14 @@ void bound_levels(bool prepared, bool buy) {
 int main() {
     test("equal limits keep queue order", equal_limits_keep_queue_order);
     test("signal keeps its tick", signal_keeps_its_tick);
+    for (const auto rounding : {NativeGridRounding::HalfUp, NativeGridRounding::Directional})
+        test("retired grid is refused before activation", [&] { retired_grid_refuses_activation(rounding); });
     for (const bool prepared : {false, true}) {
         test("equal levels use acceptance order", [&] { queue_uses_one_clock(prepared); });
         for (const bool buy : {false, true})
             test("bound close uses its opening's side", [&] { bound_levels(prepared, buy); });
         for (const bool buy : {false, true})
-            for (const auto grid : {NativePriceGrid::None, NativePriceGrid::QuantizeFills,
-                                    NativePriceGrid::QuantizeFillsAndTriggers})
+            for (const auto grid : {NativePriceGrid::None, NativePriceGrid::QuantizeFillsAndTriggers})
                 for (const auto rounding : {NativeGridRounding::HalfUp, NativeGridRounding::Directional}) {
                     test("current stop-limit activation", [&] {
                         current_activation(prepared, buy, grid, rounding);

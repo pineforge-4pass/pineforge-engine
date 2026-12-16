@@ -75,12 +75,13 @@ struct RunGrid {
 };
 
 // A pair specifies the tick by division. With only a tick, keep its exact
-// spelling as the price step. Missing increments use the book's own unit.
+// spelling as the price step. Only a missing quantity step uses the book's unit.
 inline RunGrid fill_run_grid(double tick, double step, double scale = 0, double move = 0) noexcept {
     if (!(step > 0) || !std::isfinite(step)) step = order_action::quantity_unit;
     if (whole_price_count(scale) && whole_price_count(move))
         return {move / scale, step, {1.0 / scale, move, scale}};
-    if (!(tick > 0) || !std::isfinite(tick)) tick = order_action::quantity_unit;
+    if (tick == 0.0) return {tick, step, {}};
+    if (tick < 0 || !std::isfinite(tick)) tick = order_action::quantity_unit;
     // Taking the reciprocal twice can move the tick by one bit.
     return {tick, step, {tick, 1, 1.0 / tick}};
 }

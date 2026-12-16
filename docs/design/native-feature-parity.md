@@ -429,7 +429,7 @@ closure markers and `scripts/check_design_inventory.py`).
 | Calculation timing | `NativeCalculationTrigger`, `on_native_recalculate(…, reason, cause)`, `on_native_sub_bar`, `current_partial_bar()`, `NativeOpenBarView` → A.4 | the adapter keeps `BarClose` + its own cascade; `born_on_remaining_path` (native_execution_consumer.cpp:7852) and `drain_applied_notifications` (native_execution_consumer.cpp:8742) are frozen; accessors are inert | COOF probe re-expressed natively: same fills where the TV waypoint rule is inactive (F); a host that flips on its own fill produces the adapter's cascade in shape (O); callback reason, cursor, newborn eligibility and event ordinals compared (S) |
 | Timeframe subscriptions | `NativeTimeframeSubscription`, `on_native_timeframe_bar`, `native_series_bar` → A.5, §2.iv | `subscriptions` empty for the adapter; registration-gated pump; `engine_security.cpp` and the host's `scheduler_prepare_security_sequence` (pine_strategy_host.cpp:2654) untouched; corpus diff before / after (O: highest parity risk of any work item) | HTF-filter probe on a 24x7 symbol: exact (F); `"D"` over a 15m feed equals a `TimeframeAggregator` baseline bar for bar (O); installed-feed and no-feed cases (S) |
 | L7 | `native_working_requests()`, `cancel_all()`, `cancel_where(label)`, `TriggerAnchor`, `TrailTicks`, zero offset, `ReplaceOptions`; toolkit `submit_bracket`, `OrderBook` → A.6 | new kinds unused by the adapter; anchor defaults to `Absolute`; the adapter's `tick * 0.5` sentinel keeps working | bracket + trailing probe through the builder: exact where TR5 / FP7 are inactive (on-grid levels) (F); the zero-offset trail test asserts the run no longer fails (O); parent-limit + stop sibling, parent rejection, replacement, parent-cycle revival (S) |
-| L8 | `NativePriceGrid { None, QuantizeFills, QuantizeFillsAndTriggers }`, `NativeGridRounding` → A.7 | `None` for the adapter, permanently — **native-only by ruling, audit lane P6: §3.6.2** | a host with `QuantizeFills` books on-grid prices; a second test pins that `QuantizeFillsAndTriggers` still differs from TV's half-tick threshold (FP5) (O) |
+| Price grid | `NativePriceGrid { None, QuantizeFillsAndTriggers }`, `NativeGridRounding` | The Pine adapter keeps `None`. | Native hosts can request grid rounding for fills and resting triggers. Both APIs reject value 1. |
 | L9 | `NativeRiskLimits`, `NativeRiskEvent`, `MatchRejectReason::RiskLimit` → A.8 | `risk` unset for the adapter; its ledger (`SourceDayLedger` pine_adapter.hpp:1479) untouched — **retained after measurement, audit lane N12; native-only by ruling, audit lane P6: §3.6.1** | risk probes: same halt bar (F); each limit + the day-boundary basis (O); breach, forced close, cancellation, next-day reset (S) |
 | L10 | `PINEFORGE_EXPORT_NATIVE_STRATEGY(Class)` (§2.v) | build-only | the examples run in ctest; the independence checker compiles the relocated examples |
 | L11 | — (renames / moves, §2.ii a-i) | rename / move only; hashed enumerator values pinned; sweep unchanged | — |
@@ -777,17 +777,16 @@ second audit's §5: "lanes with no example: price grid"), and the C spelling
 (`PF_NATIVE_SPEC_EXT_PRICE_GRID`, translated at native_c_host.cpp:3152-3156)
 had no executed consumer anywhere in the repository — no C test and no C
 example set the bit. `examples/native/native_price_grid_strategy.cpp` runs one
-strategy over one sub-tick tape (a 0.25 ladder under a composite feed) in the
-four modes and asserts every fill's raw and booked price against hand-computed
+strategy over one sub-tick tape (a 0.25 ladder under a composite feed) with
+`None` and both ladder roundings. It checks each raw and booked price against hand-computed
 values; `examples/native/native_price_grid_c.c` is the same host through the C
 API and reads the same numbers back from `strategy_native_events_v1`:
 
 | mode | entry (open 100.10) | target (limit 100.75) | protect (stop 99.50, open 99.40) | breakout (stop 99.75, high 99.65) | its exit (open 99.60) | net |
 |---|---|---|---|---|---|---|
 | `None` | 100.10 | 100.75 | 99.40 | — | — | −0.05 |
-| `QuantizeFills`, `HalfUp` | 100.00 | 100.75 | 99.50 | — | — | +0.25 |
-| `QuantizeFills`, `Directional` | 100.25 | 100.75 | 99.25 | — | — | −0.50 |
 | `QuantizeFillsAndTriggers`, `HalfUp` | 100.00 | 100.75 | 99.50 | 99.75 | 99.50 | 0.00 |
+| `QuantizeFillsAndTriggers`, `Directional` | 100.25 | 100.75 | 99.25 | 99.75 | 99.50 | −0.75 |
 
 #### 3.6.3 The inventory: every `NativeRunSpec` field `project()` leaves unset
 
@@ -1871,13 +1870,15 @@ template <class Key> class OrderBook;                                     // id 
 
 ```cpp
 // native_run_spec.hpp
-enum class NativePriceGrid : std::uint32_t { None = 0, QuantizeFills = 1, QuantizeFillsAndTriggers = 2 };
+enum class NativePriceGrid : std::uint32_t { None = 0, QuantizeFillsAndTriggers = 2 };
 enum class NativeGridRounding : std::uint32_t { HalfUp = 0, Directional = 1 };
 NativePriceGrid price_grid = NativePriceGrid::None;
 NativeGridRounding grid_rounding = NativeGridRounding::HalfUp;
 ```
 
-- `QuantizeFills`: the kernel rounds `resolved_price` onto `price_tick` **before** slippage (`HalfUp`) or in the direction that favours the resting order (`Directional`). `QuantizeFillsAndTriggers`: the matcher additionally compares the quantized path against the raw level.
+- `None` requests no grid rounding. The native APIs reject the old fills-only value 1. `QuantizeFillsAndTriggers` requests rounding for fills and resting triggers and requires a positive `price_tick`.
+- Without a declared price scale, the grid rounds the default fill basis **before** slippage. Fills use the tick at the modeled price, which can vary by price band. Trigger thresholds use the run's `price_tick`. `HalfUp` rounds tied fills toward the higher price. Its check for positive limit penetration rounds tied prints away from zero.
+- With a declared price scale, the default fill basis uses the nearest instrument tick. A host can override the default fill price through `resolve_execution_terms`.
 - TUs: `native_run_spec.cpp` (validation), `native_execution_consumer.cpp` (resolve path `native_matching::apply_slippage` native_execution_consumer.cpp:8675, `execute_current` path native_execution_consumer.cpp:9068), `native_matching.hpp` (threshold form). The dead helpers were the reference arithmetic and are deleted (§2.ii e); the kernel's own step is `native_matching::apply_slippage` native_matching.hpp:380.
 
 ### A.8 L9 — risk limits (F P3 + O G7 + S P5)

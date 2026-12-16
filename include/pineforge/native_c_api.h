@@ -418,7 +418,7 @@ typedef enum pf_native_anchor_e {
  *  behaviour; the other two need `price_tick > 0` at acceptance. */
 typedef enum pf_native_anchor_rounding_e {
     PF_NATIVE_ANCHOR_ROUNDING_RAW         = 0, /**< fill + offset exactly. */
-    PF_NATIVE_ANCHOR_ROUNDING_HALF_UP     = 1, /**< Nearest tick, ties away from zero. */
+    PF_NATIVE_ANCHOR_ROUNDING_HALF_UP     = 1, /**< Nearest tick, ties toward the higher price. */
     PF_NATIVE_ANCHOR_ROUNDING_DIRECTIONAL = 2  /**< Toward the region the leg needs. */
 } pf_native_anchor_rounding_t;
 
@@ -672,24 +672,20 @@ typedef enum pf_native_report_policy_e {
 } pf_native_report_policy_t;
 
 /** A generic instrument price grid — `NativePriceGrid`, the `price_grid`
- *  word of #pf_native_run_spec_ext_v1. Both quantizing values need
- *  `price_tick > 0`. */
+ *  word of #pf_native_run_spec_ext_v1. Grid value 1 is invalid.
+ *  Value 2 requires `price_tick > 0`. */
 typedef enum pf_native_price_grid_e {
-    PF_NATIVE_PRICE_GRID_NONE                        = 0, /**< Every price booked as the
-                                                           *   path presents it (the
-                                                           *   default). */
-    PF_NATIVE_PRICE_GRID_QUANTIZE_FILLS              = 1, /**< Each fill booked on the
-                                                           *   tick ladder. */
-    PF_NATIVE_PRICE_GRID_QUANTIZE_FILLS_AND_TRIGGERS = 2  /**< And each resting trigger
-                                                           *   tested against the
-                                                           *   quantized path. */
+    PF_NATIVE_PRICE_GRID_NONE                        = 0, /**< Request no grid rounding
+                                                           *   (the default). */
+    PF_NATIVE_PRICE_GRID_QUANTIZE_FILLS_AND_TRIGGERS = 2  /**< Enable grid rounding for
+                                                           *   fills and resting triggers. */
 } pf_native_price_grid_t;
 
 /** How a quantizing grid rounds — `NativeGridRounding`, the `grid_rounding`
  *  word of #pf_native_run_spec_ext_v1, read beside `price_grid`. */
 typedef enum pf_native_grid_rounding_e {
-    PF_NATIVE_GRID_ROUNDING_HALF_UP     = 0, /**< The nearest tick, ties away from zero
-                                              *   (the default). */
+    PF_NATIVE_GRID_ROUNDING_HALF_UP     = 0, /**< Nearest tick (the default),
+                                              *   ties toward the higher price. */
     PF_NATIVE_GRID_ROUNDING_DIRECTIONAL = 1  /**< Toward the region the order needs: a
                                               *   buy limit down and a sell limit up, a
                                               *   stop the other way, a market fill to

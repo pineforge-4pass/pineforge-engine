@@ -6,16 +6,13 @@
 // each answer:
 //   * None (the default): price_tick is only the slippage multiplier, every
 //     booked price is the raw modeled one;
-//   * QuantizeFills + HalfUp: a fill books on the nearest tick (ties away from
-//     zero); a resting trigger is still tested against the raw path;
-//   * QuantizeFills + Directional: a market fill and a stop book on the
-//     adverse tick, a limit on its own favourable side;
-//   * QuantizeFillsAndTriggers + HalfUp: a resting trigger is additionally
-//     tested against the tick-quantized path, so the breakout stop at 99.75 is
-//     reached by a raw high of 99.65 (its nearest tick is 99.75) and by no
-//     other mode.
+//   * QuantizeFillsAndTriggers + HalfUp: fills and triggers use the nearest
+//     tick (ties toward the higher price);
+//   * QuantizeFillsAndTriggers + Directional: a market fill and a stop use
+//     the adverse tick, a limit its own favourable side.
+// Both ladder runs reach the buy stop at 99.75 from a raw high of 99.65.
 // A level that already is a ladder price is a fixed point of every mode: the
-// 100.75 target books 100.75 four times. A quantizing grid needs a ladder:
+// 100.75 target books 100.75 three times. A quantizing grid needs a ladder:
 // price_grid != None with price_tick == 0 is refused at configure time.
 //
 //   c++ -std=c++17 native_price_grid_strategy.cpp -lpineforge_kernel -o price_grid
@@ -170,8 +167,13 @@ bool run_mode(const Mode& mode, int& closed_trades) {
     }
     std::printf(" | trades=%d net=%+.2f\n", host.trade_count(), net);
 
+    bool ok = true;
+    if (std::fabs(net - mode.expected_net) > 1e-9) {
+        std::cerr << mode.name << ": expected net " << mode.expected_net << ", got " << net << '\n';
+        ok = false;
+    }
     if (fills.size() != mode.expected.size()) {
-        std::cerr << mode.name << ": expected " << mode.expected.size() << " fills, got "
+        std::cerr << mode.name << ": NOT COMPARED: expected " << mode.expected.size() << " fills, got "
                   << fills.size() << '\n';
         return false;
     }
@@ -181,21 +183,17 @@ bool run_mode(const Mode& mode, int& closed_trades) {
             || fills[i].booked != want.booked) {
             std::cerr << mode.name << ": fill " << i << " expected " << want.label << ' '
                       << want.raw << "->" << want.booked << '\n';
-            return false;
+            ok = false;
         }
         // Under a grid every booked price is a ladder price; the raw modeled
         // price is a fact of the path and is never rounded.
         if (mode.grid != pineforge::NativePriceGrid::None && !on_ladder(fills[i].booked)) {
             std::cerr << mode.name << ": " << fills[i].label << " booked off the ladder\n";
-            return false;
+            ok = false;
         }
     }
-    if (std::fabs(net - mode.expected_net) > 1e-9) {
-        std::cerr << mode.name << ": expected net " << mode.expected_net << ", got " << net << '\n';
-        return false;
-    }
     closed_trades += host.trade_count();
-    return true;
+    return ok;
 }
 
 }  // namespace
@@ -210,43 +208,48 @@ int main() {
     // protect: the sell stop at 99.50, gapped through by bar 3's open 99.40 —
     //        nearest tick 99.50, adverse (sell) tick 99.25.
     // breakout: the buy stop at 99.75; bar 4's raw high is 99.65, whose nearest
-    //        tick is 99.75 — reached on the quantized path only. Its market exit
-    //        at bar 5's open 99.60 books the nearest tick, 99.50.
+    //        and upper ticks are both 99.75. At bar 5's open 99.60 the nearest
+    //        and lower ticks for the market exit are both 99.50.
     const std::vector<Mode> modes = {
         {"None", NativePriceGrid::None, NativeGridRounding::HalfUp,
          {{"entry", 100.10, 100.10}, {"target", 100.75, 100.75}, {"protect", 99.40, 99.40}},
          (100.75 - 100.10) + (99.40 - 100.10)},
-        {"QuantizeFills/HalfUp", NativePriceGrid::QuantizeFills, NativeGridRounding::HalfUp,
-         {{"entry", 100.10, 100.00}, {"target", 100.75, 100.75}, {"protect", 99.40, 99.50}},
-         0.75 - 0.50},
-        {"QuantizeFills/Directional", NativePriceGrid::QuantizeFills, NativeGridRounding::Directional,
-         {{"entry", 100.10, 100.25}, {"target", 100.75, 100.75}, {"protect", 99.40, 99.25}},
-         0.50 - 1.00},
         {"QuantizeFillsAndTriggers/HalfUp", NativePriceGrid::QuantizeFillsAndTriggers,
          NativeGridRounding::HalfUp,
          {{"entry", 100.10, 100.00}, {"target", 100.75, 100.75}, {"protect", 99.40, 99.50},
           {"breakout", 99.75, 99.75}, {"breakout-exit", 99.60, 99.50}},
          0.75 - 0.50 - 0.25},
+        {"QuantizeFillsAndTriggers/Directional", NativePriceGrid::QuantizeFillsAndTriggers,
+         NativeGridRounding::Directional,
+         {{"entry", 100.10, 100.25}, {"target", 100.75, 100.75}, {"protect", 99.40, 99.25},
+          {"breakout", 99.75, 99.75}, {"breakout-exit", 99.60, 99.50}},
+         0.50 - 1.00 - 0.25},
     };
+
+    // Each refusal gets a fresh host so neither can hide the other.
+    const auto grid_is_refused = [](NativePriceGrid grid, double tick,
+                                    pineforge::NativeRunSpecError expected) {
+        PriceGridExample host;
+        auto spec = make_spec("no-ladder", grid, NativeGridRounding::HalfUp);
+        spec.price_tick = tick;
+        const auto setup = host.configure_native(spec);
+        const bool refused = setup.status == pineforge::NativeSetupStatus::Failed
+            && setup.validation.error == expected
+            && setup.validation.field == pineforge::NativeRunSpecField::PriceGrid;
+        std::printf("grid %u with price_tick = %g: %s\n", static_cast<unsigned>(grid), tick,
+                    refused ? "refused as expected" : "unexpected configure result");
+        return refused;
+    };
+    bool ok = grid_is_refused(static_cast<NativePriceGrid>(1), kTick,
+                              pineforge::NativeRunSpecError::UnknownPriceGrid);
+    if (!grid_is_refused(NativePriceGrid::QuantizeFillsAndTriggers, 0.0,
+                         pineforge::NativeRunSpecError::GridRequiresPriceTick)) ok = false;
 
     int closed_trades = 0;
     for (const auto& mode : modes) {
-        if (!run_mode(mode, closed_trades)) return 1;
+        if (!run_mode(mode, closed_trades)) ok = false;
     }
-
-    // A quantizing grid without a ladder is refused, not silently disabled.
-    {
-        PriceGridExample host;
-        auto spec = make_spec("no-ladder", NativePriceGrid::QuantizeFills, NativeGridRounding::HalfUp);
-        spec.price_tick = 0.0;
-        const auto setup = host.configure_native(spec);
-        const bool refused = setup.status == pineforge::NativeSetupStatus::Failed
-            && setup.validation.error == pineforge::NativeRunSpecError::GridRequiresPriceTick
-            && setup.validation.field == pineforge::NativeRunSpecField::PriceGrid;
-        std::printf("QuantizeFills with price_tick = 0: %s\n",
-                    refused ? "refused (GridRequiresPriceTick on PriceGrid)" : "NOT refused");
-        if (!refused) return 1;
-    }
+    if (!ok) return 1;
 
     std::cout << "closed trades: " << closed_trades << '\n';
     return closed_trades > 0 ? 0 : 1;

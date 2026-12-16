@@ -61,6 +61,8 @@
 #pragma GCC diagnostic error "-Wswitch"
 #endif
 
+#include "native_price_grid.hpp"
+
 namespace pineforge {
 bool copy_native_symbol_metadata(const pf_native_run_spec_v1& in, NativeRunSpec& out) {
     if (in.struct_size != sizeof(in)) return true;
@@ -206,8 +208,6 @@ static_assert(static_cast<int>(pineforge::NativeReportPolicy::HostRecorded)
                          == PF_NATIVE_REPORT_KERNEL_RECORDED,
               "pf_native_report_policy_e drifted from NativeReportPolicy");
 static_assert(static_cast<int>(pineforge::NativePriceGrid::None) == PF_NATIVE_PRICE_GRID_NONE
-                  && static_cast<int>(pineforge::NativePriceGrid::QuantizeFills)
-                         == PF_NATIVE_PRICE_GRID_QUANTIZE_FILLS
                   && static_cast<int>(pineforge::NativePriceGrid::QuantizeFillsAndTriggers)
                          == PF_NATIVE_PRICE_GRID_QUANTIZE_FILLS_AND_TRIGGERS,
               "pf_native_price_grid_e drifted from NativePriceGrid");
@@ -2885,10 +2885,9 @@ int guarded(Fn&& fn) noexcept {
  * Each of the nine words is its kernel enumerator's own integer, pinned name
  * by name above, and each kernel enumeration has a fixed uint32_t underlying
  * type, so a word converts to it for EVERY value -- none is cast onto a value
- * its type cannot hold. c_spelled() is then an exhaustive switch over that
- * enumeration with no default: an enumerator the kernel adds is a -Wswitch
- * diagnostic in its overload until the C surface spells it or refuses it
- * here, and a word that names no enumerator falls out of the switch. Either
+ * its type cannot hold. c_spelled() uses an exhaustive switch with no default,
+ * shared with native validation for the price grid. An added enumerator
+ * triggers -Wswitch and an unnamed word falls out of the switch. Either
  * way translate_word() answers false, which every call site refuses with
  * PF_NATIVE_E_TAG, at the point of the spec where it always did. */
 constexpr bool c_spelled(pineforge::NativeFeeKind kind) noexcept {
@@ -2935,13 +2934,7 @@ constexpr bool c_spelled(pineforge::NativeReportPolicy policy) noexcept {
 }
 
 constexpr bool c_spelled(pineforge::NativePriceGrid grid) noexcept {
-    switch (grid) {
-    case pineforge::NativePriceGrid::None:
-    case pineforge::NativePriceGrid::QuantizeFills:
-    case pineforge::NativePriceGrid::QuantizeFillsAndTriggers:
-        return true;
-    }
-    return false;
+    return pineforge::internal::valid_price_grid(grid);
 }
 
 constexpr bool c_spelled(pineforge::NativeGridRounding rounding) noexcept {
@@ -3022,7 +3015,7 @@ static_assert(all_spelled<pineforge::NativeFeeKind>(PF_NATIVE_FEE_PERCENT,
                   && all_spelled<pineforge::NativeReportPolicy>(
                       PF_NATIVE_REPORT_HOST_RECORDED, PF_NATIVE_REPORT_KERNEL_RECORDED)
                   && all_spelled<pineforge::NativePriceGrid>(
-                      PF_NATIVE_PRICE_GRID_NONE, PF_NATIVE_PRICE_GRID_QUANTIZE_FILLS,
+                      PF_NATIVE_PRICE_GRID_NONE,
                       PF_NATIVE_PRICE_GRID_QUANTIZE_FILLS_AND_TRIGGERS)
                   && all_spelled<pineforge::NativeGridRounding>(
                       PF_NATIVE_GRID_ROUNDING_HALF_UP, PF_NATIVE_GRID_ROUNDING_DIRECTIONAL)
@@ -3042,6 +3035,8 @@ static_assert(all_spelled<pineforge::NativeFeeKind>(PF_NATIVE_FEE_PERCENT,
               "a value the C header names is refused by its translation");
 static_assert(!c_spelled(pineforge::NativeReportPolicy::KernelRecordedAtHostMarks),
               "KernelRecordedAtHostMarks has no C name, so its word must stay refused");
+static_assert(!c_spelled(static_cast<pineforge::NativePriceGrid>(1)),
+              "the retired price grid word must stay refused");
 
 /* The v1 base specification, translated exactly as
  * strategy_configure_native_v1 translates it (src/c_abi.cpp). It is

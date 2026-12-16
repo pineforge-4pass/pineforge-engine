@@ -112,16 +112,15 @@ enum class NativeOpenBarView : std::uint32_t {
     OpenOnly = 1,
 };
 
-/// QuantizeFills books on the price ladder. QuantizeFillsAndTriggers
-/// also tests resting triggers on that ladder. With neither a tick nor
-/// a mode, both use the machine unit.
+/// None requests no grid rounding. QuantizeFillsAndTriggers enables rounding
+/// for fills and resting triggers and requires a positive price tick.
+/// The former fills-only value 1 is invalid.
 enum class NativePriceGrid : std::uint32_t {
     None = 0,
-    QuantizeFills = 1,
     QuantizeFillsAndTriggers = 2,
 };
 
-/// HalfUp is the nearest tick with ties away from zero. Directional rounds
+/// HalfUp is the nearest tick with ties toward the higher price. Directional rounds
 /// toward the price region the resting order needs: a buy limit rounds down
 /// and a sell limit up, a stop the other way, which is also the adverse side
 /// of a market fill.
@@ -621,7 +620,7 @@ inline constexpr std::uint32_t kNativeDefaultRecalculationsPerPoint = 8;
 /// applied at begin. This aggregate owns no host phase, consumed-run counter,
 /// parsed-calendar authority, physical account, or C transport presence mask.
 /// Empty required strings and zero capital/value/FX defaults make an incomplete
-/// value invalid; a missing price or quantity step uses the machine unit. No
+/// value invalid; a missing quantity step uses the machine unit. No
 /// timezone/timeframe/instrument facts are inferred.
 struct NativeRunSpec {
     native_order::RunIdentity identity;
@@ -652,7 +651,7 @@ struct NativeRunSpec {
     double initial_capital = 0.0;
     double point_value = 0.0;
     double account_fx = 0.0;    // One positive scalar, not a timestamped FX series.
-    double price_tick = 0.0;       // Finite, nonnegative; zero leaves the tick unspecified.
+    double price_tick = 0.0;       // Finite, nonnegative; zero is valid only with price_grid None.
     std::uint32_t slippage_ticks = 0; // <= INT_MAX; applied after rounding.
     NativePriceGrid price_grid = NativePriceGrid::None;
     NativeGridRounding grid_rounding = NativeGridRounding::HalfUp;

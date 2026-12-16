@@ -1,5 +1,6 @@
 #include <pineforge/native_run_spec.hpp>
 #include <pineforge/order_action.hpp>
+#include <pineforge/order_machine.hpp>
 
 #include <cmath>
 #include <cstdlib>
@@ -84,6 +85,7 @@ std::string snapshot(const NativeRunSpec& s) {
     append(out, s.timezone); append(out, s.session); append(out, s.chart_timezone);
     append(out, s.initial_capital); append(out, s.point_value);
     append(out, s.account_fx); append(out, s.price_tick);
+    append(out, s.price_grid); append(out, s.grid_rounding);
     append(out, s.slippage_ticks); append(out, s.fee_kind); append(out, s.fee_value);
     append(out, s.quantity_grid); append(out, s.close_execution); append(out, s.abort_reporting);
     append(out, s.max_abs_units); append(out, s.max_open_lots);
@@ -226,16 +228,32 @@ void financial_values_and_options() {
         tick_spec.price_tick = value;
         expect_acceptance(tick_spec);
     }
+    for (auto rounding : {NativeGridRounding::HalfUp, NativeGridRounding::Directional}) {
+        auto retired_grid = complete_spec();
+        retired_grid.price_grid = static_cast<NativePriceGrid>(1);
+        retired_grid.grid_rounding = rounding;
+        expect_refusal(retired_grid, Error::UnknownPriceGrid, Field::PriceGrid);
+    }
     for (double value : {0.0, -0.0}) {
+        const auto grid = order_machine::fill_run_grid(value, 0.0);
+        check(grid.tick == 0.0 && std::signbit(grid.tick) == std::signbit(value),
+              "a missing price tick stays separate from the quantity step");
+        check(grid.step == order_action::quantity_unit, "the book supplies a quantity step");
+
         auto tick_spec = complete_spec();
         tick_spec.price_tick = value;
-        tick_spec.price_grid = NativePriceGrid::QuantizeFills;
-        check(validate_native_run_spec(tick_spec).ok(), "grid accepts a missing tick");
-        check(normalize_native_run_spec(tick_spec).ok(), "missing steps filled");
-        check(tick_spec.price_tick == order_action::quantity_unit
-              && tick_spec.quantity_grid == order_action::quantity_unit
-              && tick_spec.price_grid == NativePriceGrid::QuantizeFills,
-              "machine units preserve the chosen fill mode");
+        check(validate_native_run_spec(tick_spec).ok(), "zero tick needs no grid");
+        check(normalize_native_run_spec(tick_spec).ok(), "zero tick normalizes without a grid");
+        check(tick_spec.price_tick == 0.0 && std::signbit(tick_spec.price_tick) == std::signbit(value),
+              "normalization preserves the signed zero tick");
+        check(tick_spec.quantity_grid == order_action::quantity_unit,
+              "a missing quantity step uses the quantity unit");
+        check(tick_spec.price_grid == NativePriceGrid::None, "zero tick does not enable a grid");
+
+        auto requested = complete_spec();
+        requested.price_tick = value;
+        requested.price_grid = NativePriceGrid::QuantizeFillsAndTriggers;
+        expect_refusal(requested, Error::GridRequiresPriceTick, Field::PriceGrid);
     }
     const struct {
         std::optional<double> NativeRunSpec::* member;

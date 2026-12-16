@@ -841,6 +841,8 @@ void invalid_values() {
         const char* args;
     };
     const NumericCase rows[] = {
+        // 1e-8 -> refusal, because a declared symbol tick must be positive.
+        {strategy_set_syminfo_mintick, 0.0, "price tick", "0", "{\"field\":\"price_tick\"}"},
         {strategy_set_syminfo_mintick, -0.01, "price tick", "-0.01", "{\"field\":\"price_tick\"}"},
         {strategy_set_syminfo_mintick, std::numeric_limits<double>::quiet_NaN(),
          "price tick", "nan", "{\"field\":\"price_tick\"}"},
@@ -881,17 +883,6 @@ void invalid_values() {
 }
 
 void valid_values_and_null() {
-    {
-        native_module::Module<Host> host;
-        const auto strategy = handle(host);
-        configure(strategy);
-        strategy_set_syminfo_mintick(strategy, 0.0);
-        Report report;
-        run(host, report);
-        CHECK(strategy_last_run_status(strategy) == 0);
-        const auto state = host.native_state();
-        CHECK(state.spec && state.spec->price_tick == order_action::quantity_unit);
-    }
     const double ticks[] = {0.00001, 0.25, 1.0};
     const double points[] = {0.5, 1.0, 50.0};
     for (int mode : {0, 1, 2}) {

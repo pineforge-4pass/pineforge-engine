@@ -7,6 +7,8 @@ version number follows semantic versioning over the surfaces the
 
 ## Unreleased (1.16.0)
 
+- 2.0.0: Native hosts now reject price grid value `1` (`QuantizeFills`). Use `QuantizeFillsAndTriggers` (`2`) with a positive price tick or `None` (`0`) without grid rounding.
+- 2.0.0: C source using the removed `PF_NATIVE_PRICE_GRID_QUANTIZE_FILLS` must select `PF_NATIVE_PRICE_GRID_NONE` or `PF_NATIVE_PRICE_GRID_QUANTIZE_FILLS_AND_TRIGGERS` before rebuilding.
 - Broker and stream hashes advance to v20, the native consumer to v11 and the source adapter to v5; compare hashes only within the same version.
 - 2.0.0: Rebuild every C++ strategy module and native host against the 2.0.0 headers and library. The C++ epoch moves from `engine_script_run_v20` to `engine_script_run_v21` so an object built against earlier headers fails at link time instead of reading a changed layout.
 - Pine risk limits now keep one count across windows joined by `U` in `session`. A comma starts a new risk day.

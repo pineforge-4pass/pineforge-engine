@@ -292,9 +292,9 @@ using Trigger = std::variant<Market, Limit, Stop, StopLimit, Trail>;
 
 /// How a materialized anchored level is snapped onto the run's price tick
 /// ladder (NativeRunSpec::price_tick). Raw keeps `fill + offset` exactly,
-/// which is the established behaviour. HalfUp is the nearest tick with ties
-/// away from zero. Directional rounds toward the price region the resting leg
-/// needs, relative to the leg's trigger kind and side exactly as
+/// which is the established behaviour. HalfUp uses the nearest tick, with
+/// ties toward the higher price. Directional rounds toward the region the
+/// resting leg needs, relative to the leg's trigger kind and side exactly as
 /// NativeGridRounding documents it: a buy limit down and a sell limit up, a
 /// stop the other way; a trail arm threshold is reached from the favourable
 /// side like a limit and rounds like one. Either rounding needs a positive
@@ -1699,7 +1699,7 @@ using TriggerTransition = std::variant<BeginTrailTracking, ObserveTrailExtremum,
 /// ladder keeps the price distance and compares the prints directly.
 struct ActivationGrid {
     double price_tick = 0.0;  // finite and positive when a ladder is in force
-    bool half_up = true;      // nearest tick, ties away from zero; else directional
+    bool half_up = true;      // nearest tick, ties toward the higher price; else directional
     double ladder_tick = 0.0; // the run's own price tick, quantized or not
 };
 

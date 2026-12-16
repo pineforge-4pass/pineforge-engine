@@ -4,6 +4,7 @@
 #include <pineforge/native_calendar.hpp>
 #include <pineforge/order_machine.hpp>
 #include "native_feed_period.hpp"
+#include "native_price_grid.hpp"
 
 #include <cmath>
 #include <cstring>
@@ -140,16 +141,6 @@ bool valid_path_order(NativePathOrder order) noexcept {
     case NativePathOrder::Auto:
     case NativePathOrder::HighFirst:
     case NativePathOrder::LowFirst:
-        return true;
-    }
-    return false;
-}
-
-bool valid_price_grid(NativePriceGrid grid) noexcept {
-    switch (grid) {
-    case NativePriceGrid::None:
-    case NativePriceGrid::QuantizeFills:
-    case NativePriceGrid::QuantizeFillsAndTriggers:
         return true;
     }
     return false;
@@ -681,13 +672,15 @@ Result validate_values(const NativeRunSpec& spec, const NativeBarViews& views) n
     for (const auto& value : financial) {
         if (!positive(value.value)) return {Error::NotFinitePositive, value.field};
     }
-    // Either sign of zero leaves the tick for the run to supply.
+    // Either sign of zero is valid only without a price grid.
     if (!std::isfinite(spec.price_tick) || spec.price_tick < 0.0)
         return {Error::NotFinitePositive, Field::PriceTick};
-    if (!valid_price_grid(spec.price_grid))
+    if (!internal::valid_price_grid(spec.price_grid))
         return {Error::UnknownPriceGrid, Field::PriceGrid};
     if (!valid_grid_rounding(spec.grid_rounding))
         return {Error::UnknownGridRounding, Field::GridRounding};
+    if (spec.price_grid != NativePriceGrid::None && !(spec.price_tick > 0.0))
+        return {Error::GridRequiresPriceTick, Field::PriceGrid};
     if (spec.slippage_ticks > static_cast<std::uint32_t>(std::numeric_limits<int>::max()))
         return {Error::SlippageOutOfRange, Field::SlippageTicks};
     switch (spec.fee_kind) {
@@ -1229,9 +1222,6 @@ NativeRunSpecValidation normalize_native_run_spec(
     const auto judged = native_run_spec_v3::validate_run_spec_views(spec, views);
     if (!judged) return judged;
     const auto grid = order_machine::fill_run_grid(spec.price_tick, spec.quantity_grid.value_or(0));
-    if (spec.price_tick == 0 && spec.price_grid == NativePriceGrid::None)
-        spec.price_grid = NativePriceGrid::QuantizeFillsAndTriggers;
-    spec.price_tick = grid.tick;
     spec.quantity_grid = grid.step;
     if (spec.fee_value == 0.0) spec.fee_value = 0.0;
     return {};

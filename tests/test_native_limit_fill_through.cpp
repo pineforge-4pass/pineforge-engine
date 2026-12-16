@@ -276,7 +276,7 @@ void opening_uses_the_nearest_tick() {
     h.limit = no::Limit{12};
     auto setup = limit_spec("opening-tick", 0);
     setup.price_tick = 1;
-    setup.price_grid = NativePriceGrid::QuantizeFills;
+    setup.price_grid = NativePriceGrid::QuantizeFillsAndTriggers;
     setup.grid_rounding = NativeGridRounding::Directional;
     drive(h, setup, ohlc(1, 10.8, 11, 10, 11));
     const auto fills = events<no::ExecutionAppliedEvent>(h);
@@ -305,7 +305,7 @@ void fractional_limit_waits_for_its_tick() {
     REQUIRE(fills.size() == 1);
     CHECK(fills[0].resolved_price == 10);
 
-    // "None keeps unquantized prices; both quantizing modes require price_tick > 0 and round before slippage."
+    // Without a scale or a grid the limit stays at its raw price.
     LimitHost raw;
     raw.units = 1;
     raw.limit = no::Limit{10.8};
@@ -331,7 +331,7 @@ void declared_price_step_places_the_stop() {
     REQUIRE(fills.size() == 1);
     CHECK(fills[0].resolved_price == 10);
 
-    // "None keeps unquantized prices; both quantizing modes require price_tick > 0 and round before slippage."
+    // Without a scale or a grid the stop fills at the raw open.
     Host raw;
     raw.calculation = h.calculation;
     run(raw, s, {9, 10.1});

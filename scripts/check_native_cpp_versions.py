@@ -62,9 +62,6 @@ NativeRunSpecValidation normalize_native_run_spec(
     const auto judged = native_run_spec_v3::validate_run_spec_views(spec, views);
     if (!judged) return judged;
     const auto grid = order_machine::fill_run_grid(spec.price_tick, spec.quantity_grid.value_or(0));
-    if (spec.price_tick == 0 && spec.price_grid == NativePriceGrid::None)
-        spec.price_grid = NativePriceGrid::QuantizeFillsAndTriggers;
-    spec.price_tick = grid.tick;
     spec.quantity_grid = grid.step;
     if (spec.fee_value == 0.0) spec.fee_value = 0.0;
     return {};

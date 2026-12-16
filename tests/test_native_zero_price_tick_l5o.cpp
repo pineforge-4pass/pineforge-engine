@@ -1,5 +1,5 @@
-// A missing tick counts the opening print in machine units. An explicit
-// tick still controls the host's directional stop.
+// Without a grid, a zero price tick leaves the stop at its raw level.
+// A grid needs a positive price tick before the host can submit an order.
 #include <pineforge/native_host.hpp>
 
 #include "../src/native_matching.hpp"
@@ -113,19 +113,19 @@ std::uint64_t run_case(double tick, double expected_fill) {
 
     const auto configured_hash = host.native_continuation_hash();
 
-    const double open = 100.0 + 1.75 * order_action::quantity_unit;
-    const Bar tape{open, 100.125, 99.625, 99.75, 1.0, kTime};
+    const Bar tape{100.0, 100.125, 99.625, 99.75, 1.0, kTime};
     host.run(&tape, 1);
     CHECK(host.native_state().kind == NativeLifecycleKind::Completed);
     if (tick == 0.0) {
         const auto* spec = host.native_state().spec;
-        CHECK(spec && spec->price_tick == order_action::quantity_unit);
+        // 1e-8 -> 0, because only quantity gets a default step.
+        CHECK(spec && spec->price_tick == 0.0 && !std::signbit(spec->price_tick));
+        CHECK(spec && spec->price_grid == NativePriceGrid::None);
         CHECK(spec && spec->quantity_grid == order_action::quantity_unit);
         const auto opening = fills_for(host, host.opening);
         CHECK(opening.size() == 1);
-        const double expected = 100.0 + 2 * order_action::quantity_unit;
-        CHECK(host.nearest(open) == expected);
-        if (opening.size() == 1) CHECK(opening[0].resolved_price == expected);
+        CHECK(host.nearest(tape.open) == 100.0);
+        if (opening.size() == 1) CHECK(opening[0].resolved_price == 100.0);
     }
     CHECK(host.nearest(kRawStop) == (tick == 0.0 ? kRawStop : 100.0));
     CHECK(host.level(kRawStop) == kRawStop);
@@ -143,17 +143,29 @@ std::uint64_t run_case(double tick, double expected_fill) {
 }  // namespace
 
 int main() {
-    const auto unit_hash = run_case(0.0, kRawStop);
+    const auto raw_hash = run_case(0.0, kRawStop);
     const auto snapped_hash = run_case(0.25, 99.75);
-    CHECK(unit_hash != snapped_hash);
+    CHECK(raw_hash != snapped_hash);
+
+    // rounded opening -> failed setup, because the grid needs a tick.
+    Host gridded;
+    auto requested = specification(0.0);
+    requested.price_grid = NativePriceGrid::QuantizeFillsAndTriggers;
+    const auto setup = gridded.configure_native(requested);
+    CHECK(setup.status == NativeSetupStatus::Failed);
+    CHECK(setup.validation.error == NativeRunSpecError::GridRequiresPriceTick);
+    CHECK(setup.validation.field == NativeRunSpecField::PriceGrid);
+    CHECK(gridded.trade_count() == 0);
 
     Host negative_zero;
     const auto negative_setup = negative_zero.configure_native(specification(-0.0));
     CHECK(negative_setup.status == NativeSetupStatus::Applied);
     CHECK(negative_setup.validation.ok());
     if (negative_setup.status == NativeSetupStatus::Applied) {
-        CHECK(negative_zero.native_state().spec->price_tick == order_action::quantity_unit);
-        CHECK(unit_hash == negative_zero.native_continuation_hash());
+        // equal hashes -> distinct, because the tick keeps its sign.
+        const auto* spec = negative_zero.native_state().spec;
+        CHECK(spec && spec->price_tick == 0.0 && std::signbit(spec->price_tick));
+        CHECK(raw_hash != negative_zero.native_continuation_hash());
     }
 
     auto negative = specification(-0.25);

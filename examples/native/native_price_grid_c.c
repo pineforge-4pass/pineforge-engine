@@ -1,6 +1,6 @@
 /* The instrument price grid — from C.
  *
- * The same strategy, the same six bars and the same four broker models as
+ * The same strategy, the same six bars and the same three broker models as
  * native_price_grid_strategy.cpp, written against the C API: the grid is
  * declared through the run-spec extension (PF_NATIVE_SPEC_EXT_PRICE_GRID,
  * `price_grid` / `grid_rounding`), and every fill is read back from the event
@@ -135,22 +135,19 @@ struct mode {
  * buy tick 100.25); target: the limit at the ladder price 100.75, a fixed
  * point of every mode; protect: the stop at 99.50 gapped through by the open
  * 99.40 (nearest 99.50, adverse sell tick 99.25); breakout: the stop at 99.75
- * that only the quantized path reaches (raw high 99.65, nearest tick 99.75),
- * and its market exit at the open 99.60 (nearest 99.50). */
+ * that both ladder runs reach (raw high 99.65, nearest and upper tick 99.75),
+ * and its market exit at the open 99.60 (nearest and lower tick 99.50). */
 static const struct mode kModes[] = {
     {"None", PF_NATIVE_PRICE_GRID_NONE, PF_NATIVE_GRID_ROUNDING_HALF_UP, 3,
      {100.10, 100.75, 99.40}, {100.10, 100.75, 99.40}, 2},
-    {"QuantizeFills/HalfUp", PF_NATIVE_PRICE_GRID_QUANTIZE_FILLS,
-     PF_NATIVE_GRID_ROUNDING_HALF_UP, 3,
-     {100.10, 100.75, 99.40}, {100.00, 100.75, 99.50}, 2},
-    {"QuantizeFills/Directional", PF_NATIVE_PRICE_GRID_QUANTIZE_FILLS,
-     PF_NATIVE_GRID_ROUNDING_DIRECTIONAL, 3,
-     {100.10, 100.75, 99.40}, {100.25, 100.75, 99.25}, 2},
     {"QuantizeFillsAndTriggers/HalfUp", PF_NATIVE_PRICE_GRID_QUANTIZE_FILLS_AND_TRIGGERS,
      PF_NATIVE_GRID_ROUNDING_HALF_UP, 5,
-     {100.10, 100.75, 99.40, 99.75, 99.60}, {100.00, 100.75, 99.50, 99.75, 99.50}, 3}
+     {100.10, 100.75, 99.40, 99.75, 99.60}, {100.00, 100.75, 99.50, 99.75, 99.50}, 3},
+    {"QuantizeFillsAndTriggers/Directional", PF_NATIVE_PRICE_GRID_QUANTIZE_FILLS_AND_TRIGGERS,
+     PF_NATIVE_GRID_ROUNDING_DIRECTIONAL, 5,
+     {100.10, 100.75, 99.40, 99.75, 99.60}, {100.25, 100.75, 99.25, 99.75, 99.50}, 3}
 };
-enum { kModeCount = 4 };
+enum { kModeCount = sizeof(kModes) / sizeof(kModes[0]) };
 
 /* Returns the closed-trade count, or -1 when a number is not the expected one. */
 static int run_mode(const struct mode* mode) {
@@ -222,14 +219,12 @@ static int run_mode(const struct mode* mode) {
     return trades;
 }
 
-/* A quantizing grid needs a ladder: the same extension over price_tick = 0 is
- * refused at configure time, and the handle stays unconfigured. */
-static int grid_without_a_ladder_is_refused(void) {
+/* A retired word and a missing tick have different configure errors. */
+static int grid_is_refused(pf_native_price_grid_t grid, double tick, int expected) {
     struct host_state state;
     pf_native_callbacks_v1 callbacks;
-    pf_native_run_spec_v1 spec = make_spec("no-ladder", 0.0);
-    pf_native_run_spec_ext_v1 ext =
-        make_ext(PF_NATIVE_PRICE_GRID_QUANTIZE_FILLS, PF_NATIVE_GRID_ROUNDING_HALF_UP);
+    pf_native_run_spec_v1 spec = make_spec("no-ladder", tick);
+    pf_native_run_spec_ext_v1 ext = make_ext(grid, PF_NATIVE_GRID_ROUNDING_HALF_UP);
     int rc;
 
     memset(&state, 0, sizeof(state));
@@ -241,22 +236,25 @@ static int grid_without_a_ladder_is_refused(void) {
     state.handle = strategy_native_host_create_v1(&callbacks);
     if (!state.handle) return 0;
     rc = strategy_configure_native_ext_v1(state.handle, &spec, &ext);
-    printf("QuantizeFills with price_tick = 0: %s\n",
-           rc != PF_NATIVE_OK ? "refused at configure" : "NOT refused");
+    printf("grid %u with price_tick = %g: configure returned %d (expected %d)\n",
+           (unsigned)grid, tick, rc, expected);
     strategy_native_host_free(state.handle);
-    return rc != PF_NATIVE_OK;
+    return rc == expected;
 }
 
 int main(void) {
     int closed = 0;
     int i;
+    int ok = grid_is_refused((pf_native_price_grid_t)1, 0.25, PF_NATIVE_E_TAG);
+    if (!grid_is_refused(PF_NATIVE_PRICE_GRID_QUANTIZE_FILLS_AND_TRIGGERS,
+                         0.0, PF_NATIVE_E_ARGUMENT)) ok = 0;
 
     for (i = 0; i < kModeCount; ++i) {
         const int trades = run_mode(&kModes[i]);
-        if (trades < 0) return 1;
-        closed += trades;
+        if (trades < 0) ok = 0;
+        else closed += trades;
     }
-    if (!grid_without_a_ladder_is_refused()) return 1;
+    if (!ok) return 1;
 
     printf("closed trades: %d\n", closed);
     return closed > 0 ? 0 : 1;

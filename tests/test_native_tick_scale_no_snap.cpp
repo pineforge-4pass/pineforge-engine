@@ -32,7 +32,7 @@ bool protected_limits() {
     spec.initial_capital = 10000;
     spec.point_value = spec.account_fx = 1;
     spec.price_tick = 0.01;
-    spec.price_grid = NativePriceGrid::QuantizeFills;
+    spec.price_grid = NativePriceGrid::QuantizeFillsAndTriggers;
     spec.report_policy = NativeReportPolicy::KernelRecorded;
     const auto setup = host.configure_native(spec);
     if (setup.status != NativeSetupStatus::Applied) {
@@ -43,7 +43,7 @@ bool protected_limits() {
     const double threshold = 1;
     const double ticks[] = {0.01, 0.05};
     host.set_price_tick_table(&threshold, ticks, 1);
-    // Both opens round to 1 before limit protection.
+    // Both opens round to 1. The low and high reach the protected limits.
     const Bar bars[] = {
         {1, 1, 1, 1, 1000, 1704067200000LL},
         {0.999, 1, 0.99, 1, 1000, 1704068100000LL},

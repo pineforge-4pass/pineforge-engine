@@ -79,7 +79,7 @@ NativeRunSpec gridded(const char* key, double tick = 0.01,
     setup.initial_capital = 100000.0;
     setup.price_tick = tick;
     setup.slippage_ticks = slippage_ticks;
-    setup.price_grid = NativePriceGrid::QuantizeFills;
+    setup.price_grid = NativePriceGrid::QuantizeFillsAndTriggers;
     setup.grid_rounding = NativeGridRounding::HalfUp;
     return setup;
 }

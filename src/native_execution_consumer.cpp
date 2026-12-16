@@ -197,13 +197,12 @@ void hash_birth(F& f, const native_order::Birth& birth) noexcept;
 template <class F>
 void hash_optional_handle(F& f, const std::optional<native_order::RequestHandle>& handle) noexcept;
 
-// The declared grid still controls trigger search and the spec digest.
+// Only mode 2 requests grid rounding.
 bool price_grid_on(const NativeRunSpec& spec) noexcept {
-    return spec.price_grid != NativePriceGrid::None;
+    return spec.price_grid == NativePriceGrid::QuantizeFillsAndTriggers;
 }
 
-// The book can search its own ladder, including the unit it supplies
-// when no tick is given. Only a separate grid needs a grid scan.
+// Only a grid different from the book's own tick needs a grid scan.
 bool needs_grid_scan(const NativeRunSpec& spec, double book_tick) noexcept {
     return price_grid_on(spec) && spec.price_tick != book_tick;
 }
@@ -224,19 +223,16 @@ order_action::TickQuote fill_quote(const NativeRunSpec& spec, double price,
     return {price, native_matching::apply_slippage(price, spec.slippage_ticks * spec.price_tick, buy)};
 }
 
-// Only the second mode tests triggers against the quantized path; an
-// inactive threshold is the matcher's existing raw-level arithmetic.
+// Without a grid the matcher needs no grid threshold.
 native_matching::GridThreshold grid_threshold(const NativeRunSpec& spec) noexcept {
     native_matching::GridThreshold grid;
-    if (spec.price_grid != NativePriceGrid::QuantizeFillsAndTriggers) return grid;
+    if (!price_grid_on(spec)) return grid;
     grid.tick = spec.price_tick;
     grid.half_up = spec.grid_rounding == NativeGridRounding::HalfUp;
     return grid;
 }
 
-// The same facts for the core's activation re-validation (L8b): the matcher
-// tests a trigger on this ladder, so the core must judge the reached print on
-// it too. Inactive (the raw rule) in every mode but the second.
+// Revalidate the reached print with the matcher's threshold settings.
 native_order::ActivationGrid activation_grid(const NativeRunSpec& spec) noexcept {
     const auto threshold = grid_threshold(spec);
     native_order::ActivationGrid grid;

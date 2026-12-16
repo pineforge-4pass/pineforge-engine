@@ -315,8 +315,9 @@ void e_fractional_levels_use_the_declared_tick() {
     const auto unticked = run_batch("e16-no-tick", no_ladder);
     report("no price tick declared", unticked);
     exactly(unticked.best, kBest);
-    // The subtraction lies below the exact stop, so the sell uses the unit below it.
-    exactly(unticked.level, 1'138'999'999 * pineforge::order_action::quantity_unit);
+    // 11.38999999 -> raw subtraction, because there is no price ladder.
+    exactly(unticked.level, kBest - kTicks * 0.01);
+    CHECK(unticked.level != kStop);
 }
 
 }  // namespace

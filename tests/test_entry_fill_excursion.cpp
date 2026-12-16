@@ -90,8 +90,9 @@ NativeRunSpec setup() {
     spec.session = "24x7";
     spec.initial_capital = 10'000;
     spec.point_value = spec.account_fx = 1;
+    // A raw touch at a turn stays at the endpoint rather than the earlier
+    // half-tick boundary.
     spec.price_tick = tick;
-    spec.price_grid = NativePriceGrid::QuantizeFills;
     spec.slippage_ticks = 1;
     spec.fee_value = 0;
     return spec;
@@ -100,8 +101,10 @@ NativeRunSpec setup() {
 constexpr std::int64_t start = 1'728'000'000'000;
 
 bool check(const char* name, int side, Entry entry, Exit exit, const Bar& first,
-           const Bar& second, const std::vector<Row>& expected) {
+           const Bar& second, const std::vector<Row>& expected,
+           NativePriceGrid grid = NativePriceGrid::None) {
     auto spec = setup();
+    spec.price_grid = grid;
     if (entry == Entry::Close) spec.close_execution = NativeCloseExecution::AfterCalculation;
     if (entry == Entry::Refill) spec.calculation = NativeCalculationTrigger::BarCloseAndFills;
     const double signal = level - side * 2 * tick;
@@ -365,6 +368,9 @@ int main() {
         const Bar crossing = bar(-2, 4, -3, 3);
         failed += !check("market at open", side, Entry::Market, Exit::Market,
                          bar(0, 4, 0, 3), hold, {{3, p(2), 4.5, 1.5}});
+        failed += !check("market at open on the grid", side, Entry::Market, Exit::Market,
+                         bar(0, 4, 0, 3), hold, {{3, p(2), 4.5, 1.5}},
+                         NativePriceGrid::QuantizeFillsAndTriggers);
         failed += !check("stop at turn", side, Entry::Turn, Exit::Market,
                          bar(-2, 0, -3, 0), hold, {{3, p(2), 4.5, 1.5}});
         failed += !check("stop between turns", side, Entry::Crossing, Exit::Market,
