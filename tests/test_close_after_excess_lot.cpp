@@ -49,6 +49,7 @@ public:
         case 2: {
             const auto lots = native_open_lots(price);
             // The excess opens a lot under the order label, not the target entry.
+            // q1e's lot id; main's form is __close__A; no TradingView reading
             excess_lot = lots.size() == 1 && lots[0].entry_label == "Close entry(s) order strategy.close_0"
                 && lots[0].signed_units == (is_long_ ? -3 : 3);
             enter("B", !is_long_, 4);
