@@ -1,10 +1,7 @@
-// Exercise the real adapter before testing its storage helper.
-// The real-run witness at test-first commit 2f27bfa80 uses only the base API.
-// Its expected red is completed same-id openings retained in OriginRoster;
-// no declaration, sink option or module is missing. Executed red evidence
-// and the final Release/Debug proof belong to CORE-TOP's lab.
+// Exercise the host's live opening first, then OriginRoster's storage contract.
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <pineforge/run_failure.hpp>
+#include "order_link_replay.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -36,8 +33,6 @@ template<class Tag, auto Member>
 struct PrivateAccess {
     friend auto access(Tag) { return Member; }
 };
-struct CohortsTag { friend auto access(CohortsTag); };
-template struct PrivateAccess<CohortsTag, &source::PineExecutionAdapter::cohorts_by_id_>;
 struct PositionsTag { friend auto access(PositionsTag); };
 template struct PrivateAccess<PositionsTag, &source::OriginRoster::positions_>;
 
@@ -67,45 +62,56 @@ public:
         set_syminfo_mintick(0.25);
     }
 
+    const auto& run_state() const { return source::OrderLinkTest::active(link_); }
+
+    std::uint64_t opening = 0;
+    int cancelled = 0;
+
     void on_source_bar(const Bar&) override {
         const int i = pine_bar_index();
-        if (i == 0) strategy_entry("entry", true, kNa, kNa, 1.0);
+        const auto& run = run_state();
+        const auto& orders = run.machine.orders();
+        const auto& lots = run.machine.lots();
+        if (i == 0) {
+            strategy_entry("entry", true, kNa, kNa, 1.0);
+            opening = orders.at(0).place;
+            CHECK(opening != 0);
+        }
         if (i >= 4 && i < kCloseBar - 4) {
             if (i % 4 == 0) strategy_entry("entry", true, 50.0, kNa, 1.0);
-            if (i % 4 == 2) strategy_cancel("entry");
+            if (i % 4 == 2) {
+                // Rules 5 and 8: cancel the younger order, not the filled lot.
+                CHECK(orders.size() == 1 && orders.front().terms.key == "entry"
+                      && orders.front().place > opening);
+                strategy_cancel("entry");
+                CHECK(orders.empty());
+                CHECK(lots.size() == 1 && lots.front().number == opening);
+                ++cancelled;
+            }
         }
         if (i == kCloseBar) {
-            const auto* roster = origins();
-            CHECK(roster != nullptr);
-            if (roster) {
-                // Later cancellations cannot move a prefix past the first
-                // origin while its lot remains in the kernel cohort.
-                CHECK(roster->members().size() == roster->size());
-                CHECK(roster->size() == static_cast<std::size_t>(kCancelled + 1));
-            }
+            // Rules 3a and 16: the first fill still owns the sole live lot.
+            const auto held = run.held.find(opening);
+            CHECK(cancelled == kCancelled);
+            CHECK(lots.size() == 1 && lots.front().id == "entry" && lots.front().number == opening);
+            CHECK(run.entry_lots.size() == 1 && run.entry_lots.front() == opening);
+            CHECK(run.held.size() == 1 && held != run.held.end() && held->second.opening == opening);
             CHECK(live_position_size() == 1.0);
             strategy_close_all();
         }
     }
-
-    const source::OriginRoster* origins() const {
-        const auto& cohorts = adapter_.*access(CohortsTag{});
-        const auto found = cohorts.find("entry");
-        return found == cohorts.end() ? nullptr : &found->second.origins;
-    }
 };
 
-void an_open_oldest_lot_pins_the_prefix_until_release() {
+void the_oldest_opening_survives_cancellation_until_close() {
     HeldOriginHost host;
     const auto bars = tape(HeldOriginHost::kCloseBar + 9);
     host.run(bars.data(), static_cast<int>(bars.size()), "1", "1");
     CHECK(host.last_error().empty());
-    CHECK(host.trade_count() == 1);
-    const auto* roster = host.origins();
-    CHECK(roster != nullptr);
-    if (!roster) return;
-    CHECK(roster->members().empty());
-    CHECK(roster->size() == static_cast<std::size_t>(HeldOriginHost::kCancelled + 1));
+    // Rules 7 and 15: the trade keeps its origin after the live indexes release it.
+    CHECK(host.trade_count() == 1 && host.get_trade(0).entry_incarnation == host.opening);
+    const auto& run = host.run_state();
+    CHECK(run.machine.lots().empty() && run.machine.orders().empty());
+    CHECK(run.entry_lots.empty() && run.held.empty());
 }
 
 native_order::RequestHandle handle(std::uint64_t incarnation, std::uint64_t run = 7) {
@@ -267,7 +273,7 @@ void operation_streams_match_an_append_only_reference() {
 } // namespace
 
 int main() {
-    an_open_oldest_lot_pins_the_prefix_until_release();
+    the_oldest_opening_survives_cancellation_until_close();
     global_positions_duplicates_and_invalid_reads();
     historical_capacities_and_lookup_nodes_are_released();
     operation_streams_match_an_append_only_reference();

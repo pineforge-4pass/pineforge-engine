@@ -49,8 +49,13 @@ public:
     std::vector<std::uint64_t> observations;
     std::uint64_t exit_place(double price, bool limit = false) const {
         std::uint64_t place = 0;
+        const auto grid = symbol_grid(syminfo_mintick_, qty_step_);
+        const auto prices = grid.prices.grid(grid.tick);
         link_.standing_orders([&](const auto& order) {
-            if (order.id == "X" && (limit ? order.limit : order.stop) == price) {
+            // Rules 1 and 11: the working level is on a tick. Sell limits
+            // and buy stops round up; buy limits and sell stops round down.
+            const double level = prices.exit_level(price, limit != order.buy);
+            if (order.id == "X" && (limit ? order.limit : order.stop) == level) {
                 check(place == 0, "ambiguous exit price");
                 place = order.place;
             }
@@ -114,8 +119,8 @@ private:
     }
 };
 
-// A later opening can reuse a spent exit id. Cancelling it after the
-// second fill must not change either trade.
+// Rules 8 and 9: a later lot can reuse a spent exit id. Withdrawing it
+// after the second fill must not change either trade.
 class Recycle final : public BookHost {
 public:
     std::uint64_t first = 0, second = 0;
@@ -145,10 +150,8 @@ public:
     }
 };
 
-// Exercise the actual declined-pair/margin path as well as the table witness:
-// the pair parks X at 105, a partial X at 101 fills, and another declined
-// pair parks that retired row. A later X at 131 supersedes it through K3,
-// without a live replacement link. The remaining 79 short units reach margin.
+// Rules 9, 10, 20 and 21: after the refused turn, the replacement stop
+// takes one unit. Later calls cannot spend X again on the remaining short.
 class ReissueRevival final : public BookHost {
 public:
     ReissueRevival() {
@@ -165,8 +168,7 @@ public:
         const int i = pine_bar_index();
         if (i == 1) {
             strategy_entry("S", false, missing, missing, 80.0);
-            // Start partial too: percentage reissues preserve an existing
-            // family's reservation, so a full first exit would retain 80.
+            // Both stops ask for 1.25% of the original 80 units (rule 10).
             strategy_exit("X", "S", missing, 105.0, missing, missing, missing, 1.25);
         }
         if (i == 2) {
@@ -214,9 +216,8 @@ private:
     }
 };
 
-// Preserve the reader's global-limit counterexample. The 25%-margin long
-// remains leveraged after its half exit, so the later drop causes a real
-// partial margin slice and leaves units for the restored bracket to flatten.
+// Rules 9, 10 and 21: after X takes half the leveraged long, a margin
+// cut can wake a sleeping exit but cannot give spent X another claim.
 class GlobalLimitRevival final : public BookHost {
 public:
     GlobalLimitRevival() {
@@ -290,14 +291,13 @@ std::vector<Bar> global_limit_margin_feed() {
     add(100.0, 100.2, 99.8, 100.0); // 0: submit the leveraged long
     add(100.0, 100.2, 99.8, 100.0); // 1: arm global X limit 110 / stop 90
     add(100.0, 100.2, 99.8, 100.0); // 2: submit all-in short / paired long close
-    // The gap declines the frozen all-in short. Both dormant prices then
-    // touch and receive terminal precommit refusals, giving the later call
-    // fresh requests with no projection link. The 89 low stays above margin.
-    add(102.0, 111.0, 89.0, 102.0); // 3: decline, then retire both touched requests
+    // Rules 6 and 20: the gap refuses the turn. Both prices are crossed
+    // while the bracket sleeps. The 89 low stays above margin.
+    add(102.0, 111.0, 89.0, 102.0);
     add(102.0, 102.2, 101.8, 102.0); // 4: dormant predecessor; reissue X limit 105 at 50%
     add(102.0, 106.0, 101.8, 105.0); // 5: terminal partial fill, same position cycle
     add(105.0, 105.2, 104.8, 105.0); // 6: receipt-safe sweep before margin
-    add(105.0, 105.2, 19.0, 19.0);   // 7: partial margin slice, then real global revival
+    add(105.0, 105.2, 19.0, 19.0);   // 7: partial margin slice on the remaining long
     add(19.0, 19.2, 18.8, 19.0);
     add(19.0, 19.2, 18.8, 19.0);
     return result;
@@ -348,14 +348,21 @@ void global_limit_differential() {
     GlobalLimitRevival kept, erased;
     Work old_work, new_work;
     paired_books(bars, kept, erased, old_work, new_work);
-    bool margin = false, revived = false;
-    for (int i = 0; i < erased.trade_count(); ++i) {
+    check(erased.trade_count() > 1, "global half exit was not followed by a margin cut");
+    const auto partial = erased.get_trade(0);
+    check(partial.exit_id == "X" && partial.exit_bar_index == 5,
+          "global half exit did not close first");
+    for (int i = 1; i < erased.trade_count(); ++i) {
         const auto& trade = erased.get_trade(i);
-        margin = margin || trade.exit_id == ps::kMarginCallLabel;
-        revived = revived || (trade.exit_id == "X" && trade.exit_bar_index > 5
-                              && !trade.open_at_end);
+        check(trade.entry_incarnation == partial.entry_incarnation
+              && trade.exit_id == ps::kMarginCallLabel && trade.exit_bar_index > 5,
+              "only margin may cut the same lot after X is spent");
     }
-    check(margin && revived, "global limit scenario did not book both margin and revived-exit trades");
+    // expectation corrected: a second X fill -> a surviving long, because
+    // rule 21 reviews only remaining claims and X was spent (rules 9 and 10).
+    check(erased.live_position_size() > 0.0 && erased.live_position_size() < partial.qty
+          && !erased.pending_order_count(),
+          "margin did not leave the remaining long free of the retired bracket");
 }
 } // namespace o1w_tail
 
