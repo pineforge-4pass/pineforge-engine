@@ -241,7 +241,8 @@ static const native_calendar::SessionCalendar* schedule_on(const std::string& se
 static int64_t floor_div_day(int64_t ms);
 static int64_t calendar_sum(int64_t a, int64_t b);  // a + b, or the coded EOVERFLOW past int64
 
-/// Use the UTC date's noon offset for trading dates and the offset at `ts` for bar placement and close checks (`at_instant`).
+/// Return `ts` plus the session zone's UTC offset. `intraday_clock_ms` uses false (noon on the UTC date).
+/// `intraday_bucket` passes `!dated`; timed sessions and close checks use true (the offset at `ts`).
 static int64_t calendar_clock_ms(int64_t ts, const std::string& tz, bool at_instant = false) {
     if (is_utc_tz(tz)) return ts;
     const int64_t date = ts / kMsPerDay - (ts % kMsPerDay < 0);  // the UTC date, floored

@@ -701,16 +701,12 @@ def check_texts(files):
                     "NativeAnchorRounding", "FromOwnerFill", "ArmContext",
                     "NativeArmVisibility", "WaitForApplied", "ActivationGrid"),
             "native_order_v8", r'\b(?:enum\s+class|class|struct)\s+NAME\s*(?::[^;{]+)?\{')
-    # R5 L8b: the activation grid is a host-free value the consumer hands to
-    # prepare_trigger; a default-constructed one (no ladder) is the raw rule,
-    # so the members keep their inactive defaults and the parameter its default.
-    # R5 E16 appended ladder_tick last, inactive at 0.0 like the other two: the
-    # run's declared price tick, which names a tick-spelled trailing level's
-    # ladder point without quantizing anything onto it.
+    # The symbol supplies the tick, move and scale. The historical half_up
+    # and ladder_tick fields keep their positions and defaults for callers.
     activation_grid = re.sub(r'\s+', '', body(order, r'struct\s+ActivationGrid\s*\{', 'activation grid'))
-    if activation_grid != 'doubleprice_tick=0.0;boolhalf_up=true;doubleladder_tick=0.0;':
-        raise ValueError(
-            'ActivationGrid must keep {price_tick = 0.0, half_up = true, ladder_tick = 0.0}')
+    if activation_grid != ('doubleprice_tick=0.0;boolhalf_up=true;doubleladder_tick=0.0;'
+                           'doublemove=0.0;doublescale=0.0;'):
+        raise ValueError('ActivationGrid must keep its five fields in order with their defaults')
     # R5 L3: prepare_trigger's direct form apply_trigger takes it the same way.
     if len(re.findall(r'\bconst\s+ActivationGrid\s*&\s*grid\s*=\s*\{\s*\}\s*\)', order)) != 2:
         raise ValueError(
@@ -1160,13 +1156,15 @@ def check_texts(files):
             raise ValueError('native driver omits feed-tolerance preflight token: ' + token)
 
     consumer_src = consumer_epoch_source(files)
-    # R5 L8b: the consumer hands the run's activation grid to the core at both
-    # trigger sites (the path matcher and the trail observer), and the grid is
-    # active only under QuantizeFillsAndTriggers (grid_threshold's own gate).
-    if consumer_src.count('activation_grid(*spec)') != 2:
-        raise ValueError('native consumer must hand activation_grid(*spec) to both trigger sites')
-    if 'const auto threshold = grid_threshold(spec);' not in consumer_src:
-        raise ValueError('activation_grid must derive from grid_threshold, the matcher gate')
+    # Both trigger sites build their activation grid from the matcher's symbol prices.
+    if consumer_src.count('activation_grid(requests_.instance_->prices)') != 2:
+        raise ValueError('native consumer must pass the symbol grid at both trigger sites')
+    if 'const native_matching::GridThreshold grid = requests_.instance_->prices;' not in consumer_src:
+        raise ValueError('the matcher must read the same symbol grid as activation')
+    if ('grid.price_tick = prices.tick;\n'
+        '    grid.move = prices.declared_move;\n'
+        '    grid.scale = prices.declared_scale;') not in consumer_src:
+        raise ValueError('activation_grid must copy the symbol tick, move and scale')
     if 'native_margin_model_digest(*spec.margin)' not in consumer_src:
         raise ValueError('native consumer omits the conditional margin-model digest fold')
     if 'native_risk_limits_digest(*spec.risk)' not in consumer_src:
@@ -1193,7 +1191,7 @@ def check_texts(files):
     # arm reads the run's price tick through the core's ArmContext.
     for fold in ('if (anchor->rounding != native_order::NativeAnchorRounding::Raw) {',
                  'f.u(static_cast<uint64_t>(anchor->rounding));',
-                 'if (const auto* spec = spec_ptr()) arm.price_tick = spec->price_tick;',
+                 'arm.price_tick = requests_.instance_->prices.tick;',
                  'return host->resolve_anchored_level(view);',
                  'next_timeline_ordinal_, arm);',
                  'if (value.visibility != native_order::NativeArmVisibility::Working) {',

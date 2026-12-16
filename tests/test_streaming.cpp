@@ -285,7 +285,7 @@ void test_order_action_exact_tick_time_and_comments() {
     CHECK(row.exit_id == "__close__L" && row.exit_comment == "partial");
     const auto& displayed = strategy.materialize_report_trade(0);
     CHECK(displayed.exit_id == "Close entry(s) order L" && displayed.exit_comment == "partial");
-    // derived: the shown name of a close-opened lot
+    // derived: the shown name of a close
     CHECK(b.order_id == "Close entry(s) order L" && b.comment == "partial");
     CHECK(b.entry_incarnation == a.entry_incarnation);
 }

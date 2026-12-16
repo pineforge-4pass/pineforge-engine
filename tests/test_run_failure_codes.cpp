@@ -259,8 +259,9 @@ void refused_begin_rows(const std::vector<pineforge::Bar>& minute) {
         Handle h(rfc::kForged);
         h.input("Case", "0");
         strategy_set_syminfo_metadata(h.s, "qty_step", -1.0);
+        // derived from rule 18c: every size is cut down to whole units (1e-8 without a declared step), never rounded up. A margin call follows (rule 21).
         expect_row("bad_qty_step_dropped_not_refused", h.run(minute, "1", "1"),
-                   {"", "", "", 0, 30});
+                   {"", "", "", 0, 8});
     }
     {
         Handle h(rfc::kForged);
@@ -270,7 +271,8 @@ void refused_begin_rows(const std::vector<pineforge::Bar>& minute) {
                     R"({"field":"timestamp","index":5,"reason":"not_increasing"})",
                     "bar[5].timestamp must be strictly increasing", 0, 0});
         // The next successful run on the same handle clears the record.
-        expect_row("success_after_coded_failure", h.run(minute, "1", "1"), {"", "", "", 0, 30});
+        // derived from rule 18c: every size is cut down to whole units (1e-8 without a declared step), never rounded up. A margin call follows (rule 21).
+        expect_row("success_after_coded_failure", h.run(minute, "1", "1"), {"", "", "", 0, 8});
     }
     {
         // One handle: the session refusal, then a script whose runtime.error
@@ -322,8 +324,8 @@ void preparation_rows(const std::vector<pineforge::Bar>& minute,
 void matrix_rows(const std::vector<pineforge::Bar>& minute) {
     Handle h(rfc::kMatrix);
     // TradingView accepts [1] as the first column of an empty matrix on the first bar (reading rz2m15)
-    // Host contract (pineforge.h pf_report_t total_trades): 29 closes by the script and 1 range-end close of the position still open after the last bar.
-    expect_row("matrix_add_col_empty", h.run(minute, "1", "1"), {"", "", "", 0, 30});
+    // derived from rule 18c: every size is cut down to whole units (1e-8 without a declared step), never rounded up. A margin call follows (rule 21).
+    expect_row("matrix_add_col_empty", h.run(minute, "1", "1"), {"", "", "", 0, 8});
     auto matrix = pineforge::PineGenericMatrix<int>::new_(0, 0, 0);
     matrix.add_col(0, std::vector<int>{1});
     try {

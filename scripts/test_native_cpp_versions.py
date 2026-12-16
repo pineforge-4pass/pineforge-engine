@@ -46,20 +46,22 @@ class NativeVersions(unittest.TestCase):
         # The activation grid is a native_order_v8 value struct with
         # inactive defaults, prepare_trigger (and, since R5 L3, its direct form
         # apply_trigger) takes it defaulted last, and the consumer hands it to
-        # both trigger sites from the matcher's own gate.
+        # both trigger sites from the matcher's symbol prices.
         for before, after in (
             ('struct ActivationGrid {\n    double price_tick = 0.0;',
              'struct ActivationGrid {\n    double price_tick = 1.0;'),
-            ('    bool half_up = true;      // nearest tick, ties away from zero; else directional\n',
+            ('    bool half_up = true;\n',
              '    bool half_up = false;\n'),
             ('const ActivationGrid& grid = {});', 'const ActivationGrid& grid);'),
         ):
             with self.subTest(before=before, after=after):
                 self.reject(FILES[0], before, after)
         for before, after in (
-            ('const native_order::ActivationGrid trigger_grid = activation_grid(*spec);',
+            ('const native_order::ActivationGrid trigger_grid = activation_grid(requests_.instance_->prices);',
              'const native_order::ActivationGrid trigger_grid = {};'),
-            ('const auto threshold = grid_threshold(spec);', 'const auto threshold = native_matching::GridThreshold{};'),
+            ('const native_matching::GridThreshold grid = requests_.instance_->prices;',
+             'const native_matching::GridThreshold grid{};'),
+            ('grid.price_tick = prices.tick;', 'grid.price_tick = 0.0;'),
         ):
             with self.subTest(before=before, after=after):
                 self.reject(FILES[10], before, after)
@@ -229,7 +231,7 @@ class NativeVersions(unittest.TestCase):
             ('if (anchor->rounding != native_order::NativeAnchorRounding::Raw) {',
              'if (true) {'),
             ('f.u(static_cast<uint64_t>(anchor->rounding));', ''),
-            ('if (const auto* spec = spec_ptr()) arm.price_tick = spec->price_tick;', ''),
+            ('arm.price_tick = requests_.instance_->prices.tick;', ''),
         ):
             with self.subTest(before=before, after=after):
                 self.reject(FILES[10], before, after)
@@ -324,7 +326,7 @@ class NativeVersions(unittest.TestCase):
              'enum class MissingScopeBasis : std::uint8_t { AtMatch = 0, AtAcceptance = 1 };'),
             ('    SizePrice price = SizePrice::Resolved;', ''),
             ('    ScopeBasis basis = ScopeBasis::AtMatch;', ''),
-            ('    std::optional<double> sizing_units;   // SizeTime::AtAcceptance', ''),
+            ('    std::optional<double> sizing_units;   // Sized with SizeTime::AtAcceptance', ''),
             ('    std::optional<double> sizing_scope;   // ScopeBasis::AtAcceptance', ''),
             ('    std::optional<double> sizing_price;   '
              '// SizePrice::Signal / SignalOnTick', ''),
