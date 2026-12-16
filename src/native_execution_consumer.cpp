@@ -10469,8 +10469,16 @@ void NativeExecutionConsumer::deliver_intrabar_script(
         if (synthesized) sample(*synthesized, sub, high_first);
         else if (distribution_samples) sample(*lower, sub, high_first);
         else {
-            samples.resize(4);
-            internal::fill_bar_path_points_ordered(sub, high_first, samples.data());
+            // Only distinct turning times give the sampler four vertices.
+            // Keep repeated prints and explicitly requested corners verbatim.
+            double corners[4];
+            if (!exact_corners && internal::sample_endpoints4(sub, high_first, corners)) {
+                internal::sample_price_path_ordered(sub, high_first, 4,
+                                                    MagnifierDistribution::ENDPOINTS, samples);
+            } else {
+                samples.resize(4);
+                internal::fill_bar_path_points_ordered(sub, high_first, samples.data());
+            }
         }
         if (samples.empty()) {
             fail(engine, NativeFailure{NativeFailureCode::Contract, NativeFailureOperation::Input});

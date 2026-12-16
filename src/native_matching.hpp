@@ -293,26 +293,28 @@ inline std::optional<GeometricHit> first_limit_entry(
         if (!book_at_print && at == target) return GeometricHit{t_start, level, true};
         return GeometricHit{t_start, price, false};
     };
-    if (include_current) {
-        if (const auto here = reached(current)) return here;
-    }
-    if (from == to || !reached(to)) return std::nullopt;
+    const auto here = include_current ? reached(current) : std::nullopt;
+    if (here && (book_at_print || t_start == 0.0 || here->at_level)) return here;
+    if (from == to || !reached(to)) return here;
     double t_cross = std::numeric_limits<double>::quiet_NaN();
     if (on_grid) {
         const auto crossed = t_for_price(from, to, grid_index_threshold(target, buy, grid));
-        if (!crossed) return std::nullopt;
+        if (!crossed) return here;
         t_cross = *crossed;
     } else {
         const double from_pos = position(from);
         const double to_pos = position(to);
         if (!std::isfinite(from_pos) || !std::isfinite(to_pos)) {
-            return std::nullopt;
+            return here;
         }
         const double denom = to_pos - from_pos;
-        if (denom == 0.0) return std::nullopt;
+        if (denom == 0.0) return here;
         t_cross = (target - from_pos) / denom;
     }
-    if (!std::isfinite(t_cross) || t_cross <= t_start || t_cross > 1.0) return std::nullopt;
+    // A rescan at the same crossing still books the limit. Interpolating
+    // the cursor price can put it one rounding step past the required depth.
+    if (!std::isfinite(t_cross) || t_cross > 1.0 || t_cross < t_start
+        || (t_cross == t_start && (!include_current || t_start == 0.0))) return here;
     return GeometricHit{t_cross, level, true};
 }
 
