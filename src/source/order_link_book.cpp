@@ -70,13 +70,14 @@ native_order::DefinitionRef journal_definition(const native_order::WorkingReques
     return {};
 }
 
-native_order::Trigger order_trigger(order_machine::Price price) {
+native_order::Trigger order_trigger(order_machine::Trigger price, const native_order::TriggerAnchor& anchor) {
     using order_machine::Price;
     switch (price.kind) {
     case Price::Market: return native_order::Market{};
     case Price::Limit: return native_order::Limit{price.level};
     case Price::StopLimit: return native_order::StopLimit{price.level, price.limit};
-    case Price::Trail: // Once armed, the working price is the stop.
+    case Price::Trail: return native_order::Trail{price.offset, std::holds_alternative<native_order::Absolute>(anchor)
+        ? std::optional{price.level} : std::nullopt};
     case Price::Stop: return native_order::Stop{price.level};
     }
     throw coded<std::logic_error>(RunFailureCode::engine_invariant, {}, "unknown working price");
@@ -109,10 +110,7 @@ native_order::RequestDefinition OrderLink::Run::child_order(
         request.anchor = FromOwnerFill{above ? leg.level : -leg.level, false,
                                        NativeAnchorRounding::Directional};
     }
-    if (leg.kind == order_machine::Price::Trail)
-        request.trigger = Trail{leg.offset, level};
-    else
-        request.trigger = order_trigger({leg.kind, level.value_or(0)});
+    request.trigger = order_trigger({{leg.kind, level.value_or(0)}, leg.offset}, request.anchor);
     request.fill_priority = fill_point_priority(request.trigger, !parent_buy);
     return definition;
 }
@@ -137,7 +135,7 @@ void OrderLink::Run::publish_orders(order_machine::Ticket previous) {
             request.call_ordinal = order.place;
             request.intent = native_order::HostSized{native_order::HostSizedKind::Open,
                 buy ? native_order::Side::Long : native_order::Side::Short};
-            request.trigger = order_trigger(order.price);
+            request.trigger = order_trigger({order.price}, request.anchor);
             request.fill_priority = native_order::fill_point_priority(request.trigger, buy);
             consumer.publish_accepted_order(host, std::move(definition));
         }
@@ -173,6 +171,23 @@ void OrderLink::Run::publish_orders(order_machine::Ticket previous) {
     pending_children.swap(waiting);
 }
 
+void OrderLink::Run::activated(const order_machine::Instruction& terms, order_machine::Ticket place,
+        order_machine::Trigger trigger, double price, order_machine::Side side, order_machine::Steps steps,
+        order_machine::Ticket owner) {
+    using namespace native_order;
+    // Project the same definition and cursor as a match, with all units still outstanding.
+    order_machine::Fill order{terms, side, 0, price, {}, 0, 0, owner, 0, false, false, place, steps};
+    order.trigger = trigger;
+    const auto match = execution_event(order, {price, terms.key, {}}, Note::Order);
+    if (!match.definition) return;
+    auto event = trigger.kind == order_machine::Price::Trail
+        ? ActivatedEvent{0, match.definition, ActivationKind::TrailArm, TrailWaitArm{}, TrailTrack{price}, price, match.cursor}
+        : ActivatedEvent{0, match.definition, ActivationKind::StopLimit, StopLimitPending{}, StopLimitLive{}, price, match.cursor};
+    // A child can start before the machine delivers its opening and enrollment.
+    if (owner && !openings.count(owner)) opening_starts[owner].push_back(std::move(event));
+    else NativeExecutionConsumer::bound(host).publish_activation(host, std::move(event));
+}
+
 native_order::ExecutionAppliedEvent OrderLink::Run::execution_event(
         const order_machine::Fill& fill, const execution::Fill& part, Note::Kind kind) const {
     native_order::ExecutionAppliedEvent event;
@@ -197,7 +212,7 @@ native_order::ExecutionAppliedEvent OrderLink::Run::execution_event(
     const double before = order_action::step_units(static_cast<double>(fill.steps) + fill.left, market.step);
     const double left = order_action::step_units(fill.left, market.step);
     request.intent = native_order::Transact{buy ? before : -before};
-    request.trigger = order_trigger(fill.price_order);
+    request.trigger = order_trigger(fill.trigger, request.anchor);
     request.fill_priority = native_order::fill_point_priority(request.trigger, buy);
     if (fill.team) {
         const auto effect = fill.terms.group.kind == order_machine::Group::Cancel

@@ -75,6 +75,9 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
         return host.margin_call_id(number);
     }
     void traded(const order_machine::Fill& fill) override;
+    void activated(const order_machine::Instruction&, order_machine::Ticket, order_machine::Trigger,
+                   double, order_machine::Side, order_machine::Steps, order_machine::Ticket) override;
+    std::unordered_map<order_machine::Ticket, std::vector<native_order::ActivatedEvent>> opening_starts;
     std::optional<pine::orders::Call> close_for(pine::orders::Risk::Reason reason);
     void send_account_close(pine::orders::Risk::Reason reason);
 

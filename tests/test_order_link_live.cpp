@@ -343,6 +343,105 @@ void grouped_close_receipts() {
     s.finish();
 }
 
+void activation_receipts(native_order::ActivationKind kind) {
+    namespace no = native_order;
+    struct Script final : Strategy {
+        bool trail, buy;
+        double start, limit, offset;
+        Script(bool trailing, bool long_side, bool immediate)
+            : trail(trailing), buy(long_side), start(buy ? 56 : 50),
+              limit(immediate ? (buy ? 58 : 48) : (buy ? 55 : 51)), offset(immediate ? 0 : 2) {}
+        void on_source_bar(const Bar& bar) override {
+            Strategy::on_source_bar(bar);
+            if (calls.size() != 2) return;
+            if (trail) {
+                strategy_entry("held", buy, none, none, 2);
+                strategy_exit("watch", "held", none, none, none, offset, start);
+            } else {
+                strategy_order("watch", buy, 2, limit, start);
+            }
+        }
+    };
+    const auto exercise = [&](bool buy, bool immediate) {
+        Script s(kind == no::ActivationKind::TrailArm, buy, immediate);
+        s.fixture_retain_all_events();
+        s.begin();
+        // Cross the start halfway to the extreme. A trail follows for three more ticks.
+        pf_bar_t outward = buy ? pf_bar_t{53, 59, 53, 59, 4, minute(2)}
+                               : pf_bar_t{53, 53, 47, 47, 4, minute(2)};
+        // A gap can instead start and fill the order at the same open.
+        const double reached = immediate ? (buy ? 57 : 49) : s.start;
+        if (immediate) outward = {reached, reached, reached, reached, 4, minute(2)};
+        s.check(strategy_stream_push_bar(s.handle(), &outward), "cross start");
+        const auto check_trigger = [&](const no::Trigger& trigger) {
+            if (s.trail) {
+                const auto* trail = std::get_if<no::Trail>(&trigger);
+                expect(trail && trail->arm_price == s.start && trail->offset == s.offset,
+                       "lost the trail start or offset");
+            } else {
+                const auto* pair = std::get_if<no::StopLimit>(&trigger);
+                expect(pair && pair->stop == s.start && pair->limit == s.limit,
+                       "lost the stop or limit");
+            }
+        };
+        std::uint64_t accepted = 0, activated = 0;
+        for (const auto& row : s.native_events(0)) {
+            if (!row.command) continue;
+            if (const auto* order = std::get_if<no::AcceptedEvent>(&*row.command)) {
+                if (order->definition->request.label != "watch") continue;
+                check_trigger(order->definition->request.trigger);
+                accepted = order->ordinal;
+            }
+            if (const auto* fill = std::get_if<no::ExecutionAppliedEvent>(&*row.command))
+                expect(fill->request().label != "watch" || (immediate && activated), "premature fill");
+            if (const auto* arm = std::get_if<no::ActivatedEvent>(&*row.command)) {
+                expect(accepted && accepted < arm->ordinal && !activated && arm->kind == kind
+                       && arm->definition->request.label == "watch", "wrong activation or order");
+                check_trigger(arm->definition->request.trigger);
+                const auto phase = immediate ? NativePathPhase::Open
+                                             : (buy ? NativePathPhase::High : NativePathPhase::Low);
+                expect(arm->reached_price == reached && arm->cursor.point.interval_index == 2
+                       && arm->cursor.point.path_phase == phase && arm->cursor.t == (immediate ? 0 : 0.5),
+                       "activation missed the crossing");
+                if (s.trail) {
+                    const auto* track = std::get_if<no::TrailTrack>(&arm->after);
+                    expect(std::holds_alternative<no::TrailWaitArm>(arm->before) && track
+                           && track->best == reached && track->activation_ordinal == arm->ordinal,
+                           "wrong initial trail state");
+                } else {
+                    expect(std::holds_alternative<no::StopLimitPending>(arm->before)
+                           && std::holds_alternative<no::StopLimitLive>(arm->after), "limit not armed");
+                }
+                activated = arm->ordinal;
+            }
+        }
+        expect(activated != 0, "missing activation before the return bar");
+        const pf_bar_t back = buy ? pf_bar_t{59, 59, 55, 55, 4, minute(3)}
+                                  : pf_bar_t{47, 51, 47, 51, 4, minute(3)};
+        if (!immediate) s.check(strategy_stream_push_bar(s.handle(), &back), "return to working price");
+        bool filled = false;
+        for (const auto& row : s.native_events(activated)) {
+            if (!row.command) continue;
+            expect(!std::holds_alternative<no::ActivatedEvent>(*row.command), "activated twice");
+            const auto* fill = std::get_if<no::ExecutionAppliedEvent>(&*row.command);
+            if (!fill || fill->request().label != "watch") continue;
+            check_trigger(fill->request().trigger);
+            const double price = immediate ? reached : (s.trail ? (buy ? 57 : 49) : s.limit);
+            expect(!filled && activated < fill->ordinal && fill->interval_index() == (immediate ? 2 : 3)
+                   && fill->resolved_price == price && fill->filled_working == 2
+                   && (s.trail ? fill->closed_units == 2 : fill->opened_units == (buy ? 2 : -2)),
+                   "wrong fill, price or size");
+            filled = true;
+        }
+        expect(filled, "missing fill");
+        s.finish();
+    };
+    for (bool buy : {true, false}) {
+        exercise(buy, false);
+        exercise(buy, true);
+    }
+}
+
 void quiet_interval() {
     Strategy s([](Strategy& host, int i) {
         if (i == 2) host.strategy_entry("away", true, 47, none, 1);
@@ -1153,6 +1252,8 @@ int main() {
     run("confirmed bar", confirmed_bar);
     run("refused match receipts", refused_match_receipts);
     run("grouped close receipts", grouped_close_receipts);
+    run("trail receipts", [] { activation_receipts(native_order::ActivationKind::TrailArm); });
+    run("stop-limit receipts", [] { activation_receipts(native_order::ActivationKind::StopLimit); });
     run("quiet interval", quiet_interval);
     run("ordered actions", ordered_actions);
     run("running calculations", running_calculations);

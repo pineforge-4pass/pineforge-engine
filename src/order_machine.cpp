@@ -411,6 +411,7 @@ struct Machine::Turn {
     Order order;
     Ticket owner, exit;
     std::size_t leg = 0;
+    Trigger trigger{order.price};
 };
 
 struct Machine::Round {
@@ -1102,6 +1103,8 @@ What Machine::make(Lot& lot, Exit& x, Round& round, double at, Steps wanted, Ste
                         money_ ? money_->exit_level() : nullptr, next, wanted, state_.tail, now);
     release_start(x.cover, old, next.place);
     x.trail = next;
+    if (money_ && next.best && (!old.best || old.place != next.place))
+        money_->activated(instruction, next.place, next.trigger(), *next.best, exit_side(lot), units, lot.number);
     if (terms) attached(x.number, terms->number);
     bool kept = work.size() == x.work.size();
     for (auto& p : work) {
@@ -1350,6 +1353,7 @@ Fill Machine::fill(const Turn& due, Round& round) {
     // Each turn takes the whole working order, even when it spends several lots.
     Fill result{order.terms, order.side, order.steps, price, {}, 0, 0, due.owner, due.leg,
                 order.margin, false, order.place, 0, working, 0, order.team};
+    result.trigger = due.trigger;
     bool stands = false;
     if (due.exit) {
         for (auto& lot : state_.lots) {
@@ -1541,6 +1545,8 @@ std::vector<Fill> Machine::margin_call(double price) {
 bool Machine::advance(Lot& lot, Exit& x, Round& round, double print) {
     const auto best = next_best(lot, x.trail, print, round.price, market_);
     if (!best) return false;
+    if (money_ && !x.trail.best)
+        money_->activated(x.terms, x.trail.place, x.trail.trigger(), *best, exit_side(lot), x.made, lot.number);
     x.trail.best = *best;
     review(lot, round, round.price, &x);
     return true;
@@ -1706,6 +1712,7 @@ void Machine::collect(const Lot& lot, const Exit& x, Round& round, bool limits) 
         order.team = x.team;
         collected(x, p);
         round.later.push_back({std::move(order), lot.number, x.number, p.leg});
+        if (x.legs[p.leg].kind == Price::Trail) round.later.back().trigger = x.trail.trigger();
         if (!limits) round.collected.emplace(x.number, true);
     }
 }
@@ -1735,6 +1742,7 @@ std::vector<Fill> Machine::rounds(Round& round) {
             o.first_leg = round.passage();
             const auto old = std::exchange(o.place, ++state_.tail);
             requeued(old, o.place);
+            if (money_) money_->activated(o.terms, o.place, {o.price}, round.price, o.side, o.steps, 0);
         }
     };
     arm();

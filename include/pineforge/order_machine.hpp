@@ -167,6 +167,8 @@ struct Cover {
     Ticket number = 0; // shared by all lots; a margin call's cover has the place of its order
 };
 
+struct Trigger : Price { double offset = 0; };
+
 struct TrailState {
     std::optional<double> price, distance; // absolute and relative activation
     double start = 0, offset = 0;
@@ -177,6 +179,7 @@ struct TrailState {
     Halt halt = Halt::Pending;
 
     bool pending() const { return place && halt == Halt::Pending; }
+    Trigger trigger() const { return {{Price::Trail, start}, offset}; }
 };
 
 // The executable size and level of an order before group reductions.
@@ -341,6 +344,7 @@ struct Fill {
         Ticket place;
     };
     std::vector<Arm> arms = {};
+    Trigger trigger = {}; // submitted terms, independent of the working price
 };
 
 struct Outcome {
@@ -438,6 +442,7 @@ public:
     virtual Due look(double price, Steps waiting) = 0;
     virtual std::string margin_call_id(Ticket number) const { return std::to_string(number); }
     virtual void traded(const Fill&) {}
+    virtual void activated(const Instruction&, Ticket, Trigger, double, Side, Steps, Ticket) {}
     // A leg accepted before its opening keeps its ticket when priced.
     virtual Ticket pending_ticket(Ticket, Ticket, std::size_t) const { return 0; }
     // Mark the position carried to a halt, before its first round trades.

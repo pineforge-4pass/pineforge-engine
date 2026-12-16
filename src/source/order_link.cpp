@@ -461,6 +461,8 @@ void OrderLink::Run::publish(native_order::ExecutionAppliedEvent event, const or
         }
         detail::run_consumer(host).publish_settled_execution(host, std::move(event), rate,
                                                             std::move(arms));
+        if (auto starts = opening_starts.extract(fill.lot))
+            for (auto& start : starts.mapped()) detail::run_consumer(host).publish_activation(host, std::move(start));
     }
 }
 

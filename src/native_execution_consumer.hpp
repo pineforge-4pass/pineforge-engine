@@ -393,6 +393,7 @@ public:
     // A host that owns its book reports the decisions it already made.
     // These journal writes never enqueue a second working order.
     native_order::Birth publish_accepted_order(BacktestEngine&, native_order::RequestDefinition definition);
+    void publish_activation(BacktestEngine&, native_order::ActivatedEvent event);
     void publish_refused_match(BacktestEngine&, const native_order::ExecutionAppliedEvent& match);
     void publish_settled_execution(BacktestEngine& engine,
                                    native_order::ExecutionAppliedEvent event, double execution_fx,

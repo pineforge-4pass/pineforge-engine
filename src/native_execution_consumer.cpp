@@ -9335,6 +9335,16 @@ native_order::Birth NativeExecutionConsumer::publish_accepted_order(
     return birth;
 }
 
+void NativeExecutionConsumer::publish_activation(BacktestEngine& engine, native_order::ActivatedEvent event) {
+    const auto ordinal = event.ordinal = requests_.usable_ordinal(next_timeline_ordinal_);
+    if (auto* track = std::get_if<native_order::TrailTrack>(&event.after)) track->activation_ordinal = ordinal;
+    auto plan = requests_.begin_plan();
+    plan.events.emplace_back(std::move(event));
+    if (!install_mutation(engine, requests_.finish_mutation(std::move(plan)),
+                          NativeFailureOperation::Settlement, ordinal))
+        throw std::logic_error("could not record order activation");
+}
+
 void NativeExecutionConsumer::publish_refused_match(
         BacktestEngine& engine, const native_order::ExecutionAppliedEvent& match) {
     if (!current_point() || !match.definition || match.handle().run != requests_.identity()
