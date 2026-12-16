@@ -59,26 +59,10 @@ struct PriceGrid {
         return above ? price >= level : price <= level;
     }
 
-    // Count in price steps, orienting both directions toward increasing y.
-    // Compare the difference itself: subtracting the allowance from y first
-    // can round a value just outside the band back onto the tick.
     double level_index(double price, bool above) const noexcept {
         if (!active() || !std::isfinite(price)) return price;
-        const double direction = above ? 1.0 : -1.0;
-        const auto [scale, move] = counts();
-        // Keep the book's signed endpoints and wrap the price-step product
-        // once. The outermost finite price also represents an unbounded level.
-        const double quotient = price / tick;
-        if ((quotient >= 0x1p63 || quotient < -0x1p63)
-            && (std::isfinite(quotient) || std::abs(price) == std::numeric_limits<double>::max())) {
-            auto index = static_cast<std::uint64_t>(cut(quotient));
-            if (above) index += price < 0 ? -1 : 1;
-            return static_cast<double>(signed_count(index * static_cast<std::uint64_t>(cut(move)))) / move;
-        }
-        const double y = direction * price * scale;
-        const double passed = std::floor(y / move);
-        const double distance = y - passed * move;
-        return direction * (passed + (distance > band_points / scale));
+        const double move = steps_per_tick();
+        return static_cast<double>(count(price, above, counts(), move)) / move;
     }
 
     double directional(double price, bool above) const noexcept {
@@ -86,14 +70,28 @@ struct PriceGrid {
         return level_index(price, above) * tick;
     }
 
+    // Only a finite exit limit or stop makes the round trip through price.
+    double exit_level(double price, bool above) const noexcept {
+        if (!active() || !std::isfinite(price)) return price;
+        const auto grid = counts();
+        const double move = steps_per_tick();
+        const auto first = count(price, above, grid, move);
+        const double placed = decimal_tick_price(static_cast<double>(first), step());
+        return (static_cast<double>(count(placed, above, grid, move)) / move) * tick;
+    }
+
     // Drop fractional ticks without losing a whole tick whose price
     // divides back to just below its count. Keep the chart best intact.
-    double trail_stop(double best, double offset, bool buy) const noexcept {
+    double trail_level(double best, double offset, bool buy) const noexcept {
         const double exact = exact_index(offset);
         const double distance = active()
             ? (std::isnan(exact) ? std::trunc(offset / tick) : exact) * tick
             : offset;
-        return directional(buy ? best + distance : best - distance, buy);
+        return buy ? best + distance : best - distance;
+    }
+
+    double trail_stop(double best, double offset, bool buy) const noexcept {
+        return exit_level(trail_level(best, offset, buy), buy);
     }
 
     // Recognize an existing grid point without moving a price outside the band.
@@ -105,11 +103,37 @@ struct PriceGrid {
     }
 
 private:
-    // A double is cut towards zero and held at the signed 64-bit endpoints.
-    static std::int64_t cut(double value) noexcept {
-        if (value >= 0x1p63) return std::numeric_limits<std::int64_t>::max();
-        if (value <= -0x1p63) return std::numeric_limits<std::int64_t>::min();
-        return static_cast<std::int64_t>(value);
+    // Inferred decimals set the allowance, but only the host can declare
+    // a price step smaller than a tick for the whole-number product.
+    double steps_per_tick() const noexcept { return std::round(tick / step()); }
+
+    // Cut toward zero before the directional step. The upper endpoint
+    // rounds to 2^63 as a double, so check the quotient before casting.
+    std::uint64_t ticks(double price, bool above, Counts grid) const noexcept {
+        const double quotient = price / tick;
+        if (quotient >= 0x1p63)
+            return std::uint64_t(std::numeric_limits<std::int64_t>::max()) + above;
+        if (quotient < -0x1p63)
+            return std::uint64_t(std::numeric_limits<std::int64_t>::min()) - above;
+
+        const auto whole = static_cast<std::int64_t>(quotient);
+        auto index = static_cast<std::uint64_t>(whole);
+        const int direction = above ? 1 : -1;
+        const double y = price / (1.0 / grid.scale);
+        double k = static_cast<double>(whole) * grid.move;
+        // From the falling side the last tick passed is the upper one.
+        if (direction * (y - k) < 0) {
+            k -= direction * grid.move;
+            index -= direction;
+        }
+        // Subtracting the allowance first can lose the deciding bit.
+        if (direction * (y - k) > band_points / grid.scale) index += direction;
+        return index;
+    }
+
+    std::int64_t count(double price, bool above, Counts grid, double move) const noexcept {
+        const auto units = static_cast<std::uint64_t>(std::fmod(move, 0x1p64));
+        return signed_count(ticks(price, above, grid) * units);
     }
 
     // Sums and products wrap at 64 bits. Interpret the result as signed.

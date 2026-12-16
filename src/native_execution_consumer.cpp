@@ -202,6 +202,7 @@ native_order::ActivationGrid activation_grid(const internal::PriceGrid& prices) 
     grid.price_tick = prices.tick;
     grid.move = prices.declared_move;
     grid.scale = prices.declared_scale;
+    grid.unit = prices.unit;
     return grid;
 }
 
@@ -213,19 +214,19 @@ std::optional<double> level_for(const native_order::LiveRequest& live, bool buy,
     if (std::holds_alternative<native_order::LimitReady>(state)
         || std::holds_alternative<native_order::StopLimitLive>(state)) {
         if (const auto* limit = std::get_if<native_order::Limit>(&trigger))
-            return grid.directional(limit->price, !buy);
+            return native_matching::order_level(grid, live.request(), limit->price, !buy);
         if (const auto* stop_limit = std::get_if<native_order::StopLimit>(&trigger)) {
-            return grid.directional(stop_limit->limit, !buy);
+            return native_matching::order_level(grid, live.request(), stop_limit->limit, !buy);
         }
     }
     if (std::holds_alternative<native_order::StopIdle>(state)
         || std::holds_alternative<native_order::StopActive>(state)) {
         if (const auto* stop = std::get_if<native_order::Stop>(&trigger))
-            return grid.directional(stop->price, buy);
+            return native_matching::order_level(grid, live.request(), stop->price, buy);
     }
     if (std::holds_alternative<native_order::StopLimitPending>(state)) {
         if (const auto* stop_limit = std::get_if<native_order::StopLimit>(&trigger)) {
-            return grid.directional(stop_limit->stop, buy);
+            return native_matching::order_level(grid, live.request(), stop_limit->stop, buy);
         }
     }
     if (std::holds_alternative<native_order::TrailWaitArm>(state)) {
@@ -237,13 +238,13 @@ std::optional<double> level_for(const native_order::LiveRequest& live, bool buy,
         const auto* trail = std::get_if<native_order::Trail>(&trigger);
         double stop = 0.0;
         if (trail && native_matching::checked_trail_stop(
-                tracking->best, trail->offset, buy, &stop, grid)) return stop;
+                tracking->best, trail->offset, buy, &stop, grid, &live.request().intent)) return stop;
     }
     if (const auto* active = std::get_if<native_order::TrailActive>(&state)) {
         const auto* trail = std::get_if<native_order::Trail>(&trigger);
         double stop = 0.0;
         if (trail && native_matching::checked_trail_stop(
-                active->best_at_trigger, trail->offset, buy, &stop, grid)) return stop;
+                active->best_at_trigger, trail->offset, buy, &stop, grid, &live.request().intent)) return stop;
     }
     return std::nullopt;
 }
@@ -1392,13 +1393,6 @@ constexpr char kNativeLiquidationComment[] = "Margin liquidation";
 constexpr char kNativeRiskLabel[] = "__kernel_risk__";
 constexpr char kNativeRiskComment[] = "Risk limit";
 
-bool closes_only(const native_order::OrderIntent& intent) noexcept {
-    const auto* sized = std::get_if<native_order::HostSized>(&intent);
-    return std::holds_alternative<native_order::Reduce>(intent)
-        || std::holds_alternative<native_order::Flatten>(intent)
-        || (sized && sized->kind == native_order::HostSizedKind::Close);
-}
-
 // The kernel/source boundary extraction (2.ii l): the settling row records why it closed. Authorship is
 // the generic fact — a host request never carries a kernel cause, and a host
 // that runs its own forced-close policy records its own cause afterwards.
@@ -1420,7 +1414,7 @@ execution::CloseCause close_cause_for(const native_order::RequestDefinition& def
     const auto& request = definition.request;
     if (!std::holds_alternative<native_order::WaitForApplied>(request.owner))
         return execution::CloseCause::Unspecified;
-    return closes_only(request.intent) ? execution::CloseCause::Bracket
+    return native_matching::closes_only(request.intent) ? execution::CloseCause::Bracket
                                        : execution::CloseCause::Unspecified;
 }
 
@@ -7680,16 +7674,13 @@ void NativeExecutionConsumer::match_path(
                     from_price, to_price, start, *arm, buy, include_current, grid);
             }
             kind = Kind::BeginTrail;
-        } else if (const auto* track = std::get_if<native_order::TrailTrack>(&state)) {
+        } else if (std::holds_alternative<native_order::TrailTrack>(state)) {
             const auto* trail = std::get_if<native_order::Trail>(&trigger);
             if (!trail) return TriggerReach::Absent;
-            double stop = 0.0;
-            if (!native_matching::checked_trail_stop(track->best, trail->offset, buy,
-                                                    &stop, grid)) {
-                return TriggerReach::Unrepresentable;
-            }
-            hit = native_matching::trail_stop_hit(
-                from_price, to_price, start, track->best, trail->offset, buy, grid);
+            const auto stop = level_for(live, buy, grid);
+            if (!stop) return TriggerReach::Unrepresentable;
+            hit = native_matching::first_region_entry(
+                from_price, to_price, start, *stop, !buy, true, grid);
             kind = Kind::ActivateTrail;
         } else if (std::holds_alternative<native_order::LimitReady>(state)
                    || std::holds_alternative<native_order::StopLimitLive>(state)) {
@@ -8460,7 +8451,7 @@ std::optional<NativeTrailState> NativeExecutionConsumer::trail_state(
     const auto& trail = std::get<native_order::Trail>(live->request().trigger);
     if (!native_matching::checked_trail_stop(
             state.best_price, trail.offset, request_is_buy(engine, *live),
-            &state.current_level, requests_.instance_->prices)) {
+            &state.current_level, requests_.instance_->prices, &live->request().intent)) {
         return std::nullopt;
     }
     return state;
@@ -8921,11 +8912,11 @@ std::optional<NativeCurrentRefusal> NativeExecutionConsumer::activate_current_st
         // taking an ordinal, since a core PreparationError fails the run.
         const auto stop_price_reached = [](bool is_buy, double level, double reached,
                                           const native_matching::GridThreshold& grid) {
-            if (!std::isfinite(reached) || !std::isfinite(level) || level < 0.0) return false;
+            if (!std::isfinite(reached) || !std::isfinite(level)) return false;
             return native_matching::region_reached(reached, level, /*le=*/!is_buy, grid);
         };
         const auto& prices = requests_.instance_->prices;
-        const double level = prices.directional(stop_limit->stop, buy);
+        const double level = native_matching::order_level(prices, held->request(), stop_limit->stop, buy);
         if (!stop_price_reached(buy, level, price, prices))
             return Refusal::UnsupportedRequest;
         consuming_request_ = true;

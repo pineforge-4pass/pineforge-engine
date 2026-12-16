@@ -1664,6 +1664,7 @@ struct ActivationGrid {
     double ladder_tick = 0.0;
     double move = 0.0;
     double scale = 0.0;
+    double unit = 0.0;
 };
 
 struct ExecutionProposal {

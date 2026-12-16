@@ -874,7 +874,7 @@ DefinitionRef activated_definition(const LiveRequest& live, uint64_t priority) {
 // an inactive threshold, under which every helper below is the raw compare
 // and the raw print, bit for bit.
 native_matching::GridThreshold matcher_grid(const ActivationGrid& grid) noexcept {
-    return internal::PriceGrid{grid.price_tick, 0, grid.move, grid.scale};
+    return internal::PriceGrid{grid.price_tick, grid.unit, grid.move, grid.scale};
 }
 
 // A buy activation needs the print at or above its level, a sell one at or
@@ -883,7 +883,7 @@ native_matching::GridThreshold matcher_grid(const ActivationGrid& grid) noexcept
 // reported, so a hit it accepted is never refused here.
 bool stop_price_reached(bool is_buy, double level, double reached,
                         const native_matching::GridThreshold& grid) noexcept {
-    if (!std::isfinite(reached) || !finite_non_negative(level)) return false;
+    if (!std::isfinite(reached) || !std::isfinite(level)) return false;
     return native_matching::region_reached(reached, level, /*le=*/!is_buy, grid);
 }
 
@@ -6072,8 +6072,9 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_matched_trigger(
                                     target};
         }
         const auto* stop_px = std::get_if<Stop>(&updated.request().trigger);
-        if (!stop_px || !stop_price_reached(is_buy, working_level.value_or(
-                grid.directional(stop_px->price, is_buy)), stop->reached_price, grid)) {
+        if (!stop_px || !stop_price_reached(is_buy, working_level ? *working_level :
+                native_matching::order_level(grid, updated.request(), stop_px->price, is_buy),
+                stop->reached_price, grid)) {
             return PreparationError{CoreFailure::UnsupportedTransition, EventId{identity_, 0},
                                     target};
         }
@@ -6090,8 +6091,9 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_matched_trigger(
         }
         const auto* stop_limit_px = std::get_if<StopLimit>(&updated.request().trigger);
         if (!stop_limit_px
-            || !stop_price_reached(is_buy, working_level.value_or(
-                    grid.directional(stop_limit_px->stop, is_buy)), stop_limit->reached_price, grid)) {
+            || !stop_price_reached(is_buy, working_level ? *working_level :
+                    native_matching::order_level(grid, updated.request(), stop_limit_px->stop, is_buy),
+                    stop_limit->reached_price, grid)) {
             return PreparationError{CoreFailure::UnsupportedTransition, EventId{identity_, 0},
                                     target};
         }
@@ -6108,7 +6110,8 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_matched_trigger(
     }
     const auto* trail = std::get_if<Trail>(&updated.request().trigger);
     double level = 0.0;
-    if (!trail || !trail_level_ok(track->best, trail->offset, is_buy, &level, grid)
+    if (!trail || !native_matching::checked_trail_stop(
+            track->best, trail->offset, is_buy, &level, grid, &updated.request().intent)
         || !stop_price_reached(is_buy, level, trail_hit.reached_price, grid)) {
         return PreparationError{CoreFailure::UnsupportedTransition, EventId{identity_, 0}, target};
     }
@@ -6269,8 +6272,9 @@ Preparation<Installed> WorkingRequestCore::apply_matched_trigger(
                                     target};
         }
         const auto* stop_px = std::get_if<Stop>(&live.request().trigger);
-        if (!stop_px || !stop_price_reached(is_buy, working_level.value_or(
-                grid.directional(stop_px->price, is_buy)), stop->reached_price, grid)) {
+        if (!stop_px || !stop_price_reached(is_buy, working_level ? *working_level :
+                native_matching::order_level(grid, live.request(), stop_px->price, is_buy),
+                stop->reached_price, grid)) {
             return PreparationError{CoreFailure::UnsupportedTransition, EventId{identity_, 0},
                                     target};
         }
@@ -6287,8 +6291,9 @@ Preparation<Installed> WorkingRequestCore::apply_matched_trigger(
         }
         const auto* stop_limit_px = std::get_if<StopLimit>(&live.request().trigger);
         if (!stop_limit_px
-            || !stop_price_reached(is_buy, working_level.value_or(
-                    grid.directional(stop_limit_px->stop, is_buy)), stop_limit->reached_price, grid)) {
+            || !stop_price_reached(is_buy, working_level ? *working_level :
+                    native_matching::order_level(grid, live.request(), stop_limit_px->stop, is_buy),
+                    stop_limit->reached_price, grid)) {
             return PreparationError{CoreFailure::UnsupportedTransition, EventId{identity_, 0},
                                     target};
         }
@@ -6305,7 +6310,8 @@ Preparation<Installed> WorkingRequestCore::apply_matched_trigger(
     }
     const auto* trail = std::get_if<Trail>(&live.request().trigger);
     double level = 0.0;
-    if (!trail || !trail_level_ok(track->best, trail->offset, is_buy, &level, grid)
+    if (!trail || !native_matching::checked_trail_stop(
+            track->best, trail->offset, is_buy, &level, grid, &live.request().intent)
         || !stop_price_reached(is_buy, level, trail_hit.reached_price, grid)) {
         return PreparationError{CoreFailure::UnsupportedTransition, EventId{identity_, 0}, target};
     }
@@ -7601,9 +7607,7 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_owner_applied(
     if (payload->ordinal <= live.birth().acceptance_ordinal) {
         return NoChange{NoChangeReason::NoTransition};
     }
-    const auto* host_close = as_host_sized(live.request().intent);
-    const bool closing = as_reduce(live.request().intent) || as_flatten(live.request().intent)
-        || (host_close && host_close->kind == HostSizedKind::Close);
+    const bool closing = native_matching::closes_only(live.request().intent);
     const bool opened = payload->opened_units != 0.0;
     if (closing && !opened && !payload->terminal) {
         return NoChange{NoChangeReason::StillWaiting};
@@ -7807,9 +7811,7 @@ Preparation<Installed> WorkingRequestCore::apply_owner_applied(
     if (payload->ordinal <= live.birth().acceptance_ordinal) {
         return NoChange{NoChangeReason::NoTransition};
     }
-    const auto* host_close = as_host_sized(live.request().intent);
-    const bool closing = as_reduce(live.request().intent) || as_flatten(live.request().intent)
-        || (host_close && host_close->kind == HostSizedKind::Close);
+    const bool closing = native_matching::closes_only(live.request().intent);
     const bool opened = payload->opened_units != 0.0;
     if (closing && !opened && !payload->terminal) {
         return NoChange{NoChangeReason::StillWaiting};

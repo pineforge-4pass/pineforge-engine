@@ -180,6 +180,10 @@ Mark the account at `count × tick` (rules 1 and 17). Use the raw chart prices t
 
 Put a finite limit, stop or trail start on the tick farther from the market.
 Keep fractional distances until the level is found, except for the trail offset (rule 12).
+Multiply the tick count by the number of price steps per tick to get a signed 64-bit whole number.
+If the host supplies only a tick, use one step per tick in this product.
+For an exit's finite limit or stop, turn the count back into a price (`count / pricescale` for a declared scale) and count it again.
+Huge sums and products wrap at 64 bits, so the level can change sign.
 
 There is one allowance. It needs the symbol's `pricescale` and `minmove`.
 With only `minmove` and a tick, divide `minmove` by the tick to get `pricescale`.

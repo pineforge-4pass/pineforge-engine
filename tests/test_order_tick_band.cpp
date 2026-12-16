@@ -44,8 +44,8 @@ void direct(Side side) {
             // The sum can round outwards. Compare the difference from the
             // known tick in price steps to find the last price still on it.
             const double edge = k * tick + d * distance;
-            // derived from the declared-tick rule: multiply by the price scale before subtracting.
-            const double past = d * (edge * grid.scale - k * grid.move);
+            // expectation corrected: edge * grid.scale -> edge / grid.unit(), because rule 12a divides by 1 / pricescale.
+            const double past = d * (edge / grid.unit() - k * grid.move);
             const double last = past <= band ? edge : std::nextafter(edge, k * tick);
             const double next = std::nextafter(last, (k + d) * tick);
             const auto chart = std::to_string(grid.scale) + "/" + std::to_string(grid.move);
@@ -161,6 +161,40 @@ void five_steps(Side side) {
 void quarter_ticks(Side side) {
     orders(side, {100, 25}, 200, std::nextafter(5000 + 0.01 / 100, 5000.0));
 }
+
+// rule 12a (6), points 3 and 4, and the 64-bit wrap. A start keeps the first count.
+// At 2^59 ticks the product is 25 * 2^59, or -7 * 2^59 after wrapping.
+// At 2^62 in price the second product passes the other end by 192.
+void counted_levels(Side side) {
+    const PriceSteps steps{0.01, 25, 100};
+    const auto grid = steps.grid(0.25);
+    const bool rising = Price{Price::Limit}.reached_above(side);
+    const double d = rising ? 1 : -1;
+    const struct { double price, first_ticks, exit_price; } rows[] = {
+        {d * 0x1p50, d * 0x1p52, d * 0x1p50},
+        {d * 0x1p57, -d * (7 * 0x1p59 / 25), -d * 40352252661239648.0},
+        {0x1p62, -d * (0x1p63 / 25), d * 92233720368547760.0},
+    };
+    for (const auto& row : rows) {
+        expect(grid.level_index(row.price, rising) == row.first_ticks, "wrong first count");
+        expect(on_tick({Price::Trail, row.price}, side, grid.tick, steps).level ==
+               row.first_ticks * grid.tick, "trail start counted twice");
+        expect(grid.exit_level(row.price, rising) == row.exit_price, "wrong second count");
+    }
+}
+
+// derived from rule 12a (6), point 3: a host that gives only a tick has one step per tick.
+void tick_only_product(Side side) {
+    constexpr double tick = 0.1 + 0.2;
+    constexpr double price = 1000 * tick;
+    const auto grid = fill_run_grid(tick, 1).prices.grid(tick);
+    // The inferred scale puts both y and k at 30000000000000004096.
+    for (auto kind : {Price::Limit, Price::Stop}) {
+        const bool rising = Price{kind}.reached_above(side);
+        expect(grid.directional(price, rising) == price, "tick-only first count left tick 1000");
+        expect(grid.exit_level(price, rising) == price, "tick-only second count left tick 1000");
+    }
+}
 } // namespace
 
 int main() {
@@ -169,7 +203,8 @@ int main() {
         {"tick 0.25", tick_only<100, 25>}, {"tick 5", tick_only<1, 5>},
         {"tick 100", tick_only<1, 100>},
         {"whole ticks", whole_ticks}, {"stop-limit", stop_limit},
-        {"five steps", five_steps}, {"quarter ticks", quarter_ticks}};
+        {"five steps", five_steps}, {"quarter ticks", quarter_ticks},
+        {"counted levels", counted_levels}, {"tick-only product", tick_only_product}};
     bool good = true;
     for (const auto& row : rows) {
         for (auto side : {Side::Buy, Side::Sell}) {

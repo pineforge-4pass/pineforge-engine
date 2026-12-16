@@ -701,12 +701,12 @@ def check_texts(files):
                     "NativeAnchorRounding", "FromOwnerFill", "ArmContext",
                     "NativeArmVisibility", "WaitForApplied", "ActivationGrid"),
             "native_order_v8", r'\b(?:enum\s+class|class|struct)\s+NAME\s*(?::[^;{]+)?\{')
-    # The symbol supplies the tick, move and scale. The historical half_up
+    # The symbol supplies the tick, move, scale and unit. The historical half_up
     # and ladder_tick fields keep their positions and defaults for callers.
     activation_grid = re.sub(r'\s+', '', body(order, r'struct\s+ActivationGrid\s*\{', 'activation grid'))
     if activation_grid != ('doubleprice_tick=0.0;boolhalf_up=true;doubleladder_tick=0.0;'
-                           'doublemove=0.0;doublescale=0.0;'):
-        raise ValueError('ActivationGrid must keep its five fields in order with their defaults')
+                           'doublemove=0.0;doublescale=0.0;doubleunit=0.0;'):
+        raise ValueError('ActivationGrid must keep its six fields in order with their defaults')
     # R5 L3: prepare_trigger's direct form apply_trigger takes it the same way.
     if len(re.findall(r'\bconst\s+ActivationGrid\s*&\s*grid\s*=\s*\{\s*\}\s*\)', order)) != 2:
         raise ValueError(
@@ -1163,8 +1163,9 @@ def check_texts(files):
         raise ValueError('the matcher must read the same symbol grid as activation')
     if ('grid.price_tick = prices.tick;\n'
         '    grid.move = prices.declared_move;\n'
-        '    grid.scale = prices.declared_scale;') not in consumer_src:
-        raise ValueError('activation_grid must copy the symbol tick, move and scale')
+        '    grid.scale = prices.declared_scale;\n'
+        '    grid.unit = prices.unit;') not in consumer_src:
+        raise ValueError('activation_grid must copy the symbol tick, move, scale and unit')
     if 'native_margin_model_digest(*spec.margin)' not in consumer_src:
         raise ValueError('native consumer omits the conditional margin-model digest fold')
     if 'native_risk_limits_digest(*spec.risk)' not in consumer_src:

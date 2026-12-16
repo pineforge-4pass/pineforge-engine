@@ -182,16 +182,19 @@ std::vector<Working> resolve(const Lot& lot, const std::vector<Leg>& legs, const
                 && !std::isfinite(value))
                 engine_command_value_invalid_or_count("relative_price.level",
                     EngineValueStage::relative_price, EngineValueReason::numeric_overflow);
-            const double candidate = project ? project(tick, grid, {kind, value}, side) : value;
+            // Compare working levels: a wrapped product can reverse their order.
+            double candidate;
+            if (project) {
+                candidate = project(tick, grid, {kind, value}, side);
+            } else {
+                candidate = kind == Price::Trail ? prices.directional(value, d > 0)
+                                                 : prices.exit_level(value, d > 0);
+                if (leg.from_opening && !std::isfinite(candidate))
+                    engine_command_value_invalid_or_count("relative_price.level",
+                        EngineValueStage::relative_price, EngineValueReason::numeric_overflow);
+            }
             if (!p.level || d * (candidate - *p.level) < 0)
                 p = {kind, candidate, i};
-        }
-        if (!project && p.level && std::isfinite(*p.level)) {
-            const double rounded = prices.directional(*p.level, d > 0);
-            if (legs[p.leg].from_opening && !std::isfinite(rounded))
-                engine_command_value_invalid_or_count("relative_price.level",
-                    EngineValueStage::relative_price, EngineValueReason::numeric_overflow);
-            p.level = rounded;
         }
         return p;
     };

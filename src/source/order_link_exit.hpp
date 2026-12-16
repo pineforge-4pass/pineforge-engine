@@ -10,7 +10,7 @@
 
 namespace pineforge::source {
 
-// Count once, after the lot has supplied the entry price.
+// Count after the lot has supplied the entry price.
 inline double counted_exit_level(double tick, order_machine::PriceSteps steps,
                                  order_machine::Price price, order_machine::Side side) {
     const auto grid = steps.grid(tick);
@@ -22,7 +22,8 @@ inline double counted_exit_level(double tick, order_machine::PriceSteps steps,
     // on either side and negative infinity never is.
     if (std::isinf(price.level))
         return grid.directional(std::copysign(std::numeric_limits<double>::max(), price.level), rising);
-    return grid.directional(price.level, rising);
+    return price.kind == order_machine::Price::Trail
+        ? grid.directional(price.level, rising) : grid.exit_level(price.level, rising);
 }
 
 inline std::vector<pine::orders::Leg> exit_legs(const pine::orders::ExitCall& call, double tick) {

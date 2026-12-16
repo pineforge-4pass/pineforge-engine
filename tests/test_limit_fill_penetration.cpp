@@ -1069,7 +1069,7 @@ void test_checked_overflow_at_positive_n() {
     CHECK(order_n1.trade_count() == 0);
     CHECK(order_n1.last_error() == order_n0.last_error());
 
-    // Direct kernel BareLimitHost with 1e308 and N = 1 must not fill via +inf tick_position.
+    // The bare host counts a finite price without Pine's quotient admission check.
     BareLimitHost bare;
     bare.units_ = 1.0;
     bare.limit_ = 1e308;
@@ -1078,7 +1078,8 @@ void test_checked_overflow_at_positive_n() {
           == NativeSetupStatus::Applied);
     bare.run(bars.data(), static_cast<int>(bars.size()));
     CHECK(bare.native_state().kind == NativeLifecycleKind::Completed);
-    CHECK(bare.physical_position().lot_count == 0u);
+    // expectation corrected: 0 -> 1, because rule 12a (6), points 3 and 4, and the 64-bit wrap leave the capped buy limit above 100 even with one tick of penetration.
+    CHECK(bare.physical_position().lot_count == 1u);
 }
 
 // The main line's depth check for a crossing applies at the open too.

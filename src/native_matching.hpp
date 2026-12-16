@@ -4,6 +4,7 @@
 // this header; it is not a public native API and does not own working-request
 // state, fees, or settlement.
 
+#include <pineforge/native_order.hpp>
 #include <pineforge/order_action.hpp>
 #include <pineforge/price_grid.hpp>
 
@@ -89,6 +90,22 @@ inline double grid_round_half_up(double price, double tick) noexcept {
 
 inline double grid_round_directional(double price, double tick, bool up) noexcept {
     return internal::PriceGrid{tick}.directional(price, up);
+}
+
+// A transaction can reduce a position without being a closing request.
+// Use the declared intent, including when an owner supplies the price.
+inline bool closes_only(const native_order::OrderIntent& intent) noexcept {
+    const auto* sized = std::get_if<native_order::HostSized>(&intent);
+    return std::holds_alternative<native_order::Reduce>(intent)
+        || std::holds_alternative<native_order::Flatten>(intent)
+        || (sized && sized->kind == native_order::HostSizedKind::Close);
+}
+
+inline double order_level(const internal::PriceGrid& grid, const native_order::Request& request,
+                          double price, bool above) noexcept {
+    if (closes_only(request.intent) && !std::holds_alternative<native_order::Trail>(request.trigger))
+        return grid.exit_level(price, above);
+    return grid.directional(price, above);
 }
 
 // The outermost price whose half-up ladder index is still inside the closed
@@ -186,10 +203,13 @@ inline double protect_limit(double slipped, double limit, bool buy) noexcept {
 }
 
 inline bool checked_trail_stop(double best, double offset, bool buy, double* stop_out,
-                               const GridThreshold& grid = {}) noexcept {
+                               const GridThreshold& grid = {},
+                               const native_order::OrderIntent* intent = nullptr) noexcept {
     if (stop_out) *stop_out = std::numeric_limits<double>::quiet_NaN();
     if (!std::isfinite(best) || !std::isfinite(offset) || offset < 0.0) return false;
-    const double stop = grid.trail_stop(best, offset, buy);
+    const double stop = intent && closes_only(*intent)
+        ? grid.trail_stop(best, offset, buy)
+        : grid.directional(grid.trail_level(best, offset, buy), buy);
     if (!std::isfinite(stop)) return false;
     // A whole tick of distance must be representable beyond the best.
     if (offset > 0 && (!grid.active() || offset >= grid.tick)) {
