@@ -289,6 +289,7 @@ def test_compile_command_matches_entrypoint_flags_verbatim(tmp_path):
     entrypoint = (driver.ROOT / "docker" / "entrypoint.sh").read_text(encoding="utf-8")
     start = entrypoint.index("\ng++ ") + 1
     block = entrypoint[start:entrypoint.index("||", start)].replace("\\\n", " ")
+    block = block.rstrip().removesuffix(" >&2")
     expected = [token.replace("${PREFIX}", str(prefix)).replace("${SRC}", str(cpp))
                 .replace("${SO}", str(so)) for token in shlex.split(block)]
     assert driver.compile_command(prefix, cpp, so) == expected

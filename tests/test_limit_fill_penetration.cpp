@@ -752,9 +752,8 @@ void test_boundary_unread_limit_paths() {
             CHECK(near(strategy.live_position_size(), 0.0));
         }
     }
-    // derived: the exit is created during the fill recalculation; the reading covers resting limits.
-    std::printf("BOUNDARY [TradingView not read; this change leaves it as it was]: "
-                "calc_on_order_fills newborn-limit rule at N = 3 (F4)\n");
+    // Derived from rules 1 and 13: the high of 25.045 is tick 2505, so it does not reach tick 2508.
+    std::printf("Exit limit placed during fill recalculation at zero and three ticks (F4)\n");
     {
         const std::vector<Bar> bars = {
             mk_bar(0, 25.00, 25.01, 24.99, 25.00),
@@ -764,11 +763,14 @@ void test_boundary_unread_limit_paths() {
         for (int n_ticks : {0, 3}) {
             ExitLimitProbe host(n_ticks, 25.05, true);
             host.run(bars.data(), static_cast<int>(bars.size()));
-            CHECK(host.trade_count() == 1);
-            if (host.trade_count() == 1) {
+            CHECK(host.last_run_status() == 0);
+            // expectation corrected: 1 trade -> 0 at N = 3, because rule 13 also applies during fill recalculation.
+            CHECK(host.trade_count() == (n_ticks == 0 ? 1 : 0));
+            if (n_ticks == 0 && host.trade_count() == 1) {
                 CHECK(host.get_trade(0).exit_bar_index == 1);
                 CHECK(near(host.get_trade(0).exit_price, 25.05));
             }
+            CHECK(near(host.live_position_size(), n_ticks == 0 ? 0.0 : 1.0));
         }
     }
     // TradingView reading (2026-12-02): fill count at the open.
@@ -1206,7 +1208,7 @@ public:
         if (bar_index_ == 0 && position_side_ == PositionSide::FLAT) {
             strategy_entry("S", false, kNaN, kNaN, 1.0);
         } else if (bar_index_ == 1 && position_side_ == PositionSide::SHORT) {
-            // Omitted trail_offset (NaN): one-shot trail limit leg.
+            // Omit trail_offset to exercise the zero-distance stop.
             strategy_exit("X", "S", kNaN, kNaN, 10.0, kNaN);
         }
     }
@@ -1216,31 +1218,30 @@ void test_d1_non_entry_limit_keeps_price_protection() {
     std::printf("test_d1_non_entry_limit_keeps_price_protection (D1)\n");
     // Short market entry on bar 0 fills at bar 1 open (100.00 - 2 ticks = 99.98).
     // Bar 1 close submits omitted-offset trail_points = 10 -> activation 99.88.
-    // The exit keeps its price protection for both penetration settings.
+    // Bar 2 crosses 99.88 on the way from 99.89 to 99.85. The buy stop
+    // fills at that pause plus two ticks of slippage, regardless of limit depth.
     const std::vector<Bar> pine_bars = {
         mk_bar(0, 100.00, 100.05, 99.95, 100.00),
         mk_bar(1, 100.00, 100.05, 99.95, 100.00),
         mk_bar(2,  99.89,  99.95, 99.85,  99.90),
         mk_bar(3, 100.00, 100.05, 99.95, 100.00),
     };
-    OmittedOffsetTrailExitProbe n0(0);
-    n0.run(pine_bars.data(), static_cast<int>(pine_bars.size()));
-    OmittedOffsetTrailExitProbe n1(1);
-    n1.run(pine_bars.data(), static_cast<int>(pine_bars.size()));
-    CHECK(n0.last_run_status() == 0);
-    CHECK(n1.last_run_status() == 0);
-    CHECK(n0.trade_count() == 0);
-    CHECK(near(n0.live_position_size(), -1.0));
-    CHECK(n1.trade_count() == n0.trade_count());
-    CHECK(near(n1.live_position_size(), n0.live_position_size()));
-    // D9: check the rejection of out-of-bound host terms directly.
-    CHECK(n0.exit_cancel_reasons_.empty());
-    CHECK(n1.exit_cancel_reasons_.empty());
-    CHECK(n0.exit_reject_reasons_.size() == 1u);
-    if (n0.exit_reject_reasons_.size() == 1u) {
-        CHECK(n0.exit_reject_reasons_[0] == native_order::MatchRejectReason::InvalidTerms);
+    for (int n_ticks : {0, 1}) {
+        OmittedOffsetTrailExitProbe host(n_ticks);
+        host.run(pine_bars.data(), static_cast<int>(pine_bars.size()));
+        CHECK(host.last_run_status() == 0);
+        // expectation corrected: 0 trades -> 1, because rule 2 gives the new stop another round at its start.
+        CHECK(host.trade_count() == 1);
+        if (host.trade_count() == 1) {
+            CHECK(host.get_trade(0).exit_bar_index == 2);
+            CHECK(near(host.get_trade(0).exit_price, 99.90));
+        }
+        // expectation corrected: -1 -> 0, because rule 13 fills the buy stop for the whole short.
+        CHECK(near(host.live_position_size(), 0.0));
+        CHECK(host.exit_cancel_reasons_.empty());
+        // expectation corrected: InvalidTerms -> no rejection, because by rule 12b a missing offset works like zero.
+        CHECK(host.exit_reject_reasons_.empty());
     }
-    CHECK(n1.exit_reject_reasons_ == n0.exit_reject_reasons_);
 
     // Bare kernel companion: N = 1, slippage = 2, buy limit at L = 99.90 with
     // ignore_penetration = true (fill_through = false), bar 1 opens 1 tick

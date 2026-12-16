@@ -83,8 +83,7 @@ void tighten(Host& host, std::optional<no::RequestHandle>& order) {
     }
 }
 
-// "at an open until its calculation, and at the close after the closing calculation."
-bool observed_depth(int send_at, double units, int depth) {
+bool observed_depth(int send_at, double units, int depth, bool expect_fill) {
     Host host;
     auto config = spec("observed limit depth");
     config.price_tick = 1;
@@ -106,6 +105,13 @@ bool observed_depth(int send_at, double units, int depth) {
         return false;
     }
     const auto fills = events<no::ExecutionAppliedEvent>(host);
+    if (!expect_fill) {
+        const bool working = order && host.native_working_request(*order);
+        if (fills.empty() && working) return true;
+        std::cerr << "FAIL: at " << price << " expected no fill and the order still working, got "
+                  << fills.size() << " fills; working " << working << '\n';
+        return false;
+    }
     if (order && fills.size() == 1 && fills.front().handle() == *order
         && fills.front().resolved_price == price) return true;
     std::cerr << "FAIL: submission " << send_at << " expected one fill at " << price
@@ -119,9 +125,9 @@ bool observed_depth(int send_at, double units, int depth) {
 int main() {
     int errors = 0;
     for (double units : {1., -1.}) {
-        // "an opening print already at or past the limit keeps open-point execution."
-        errors += !observed_depth(1, units, 1);
-        for (int send_at : {1, 2}) errors += !observed_depth(send_at, units, 2);
+        // Derived from rule 13: a limit is reached n ticks beyond it, at the open too (corrected: 1 fill -> 0).
+        errors += !observed_depth(1, units, 1, false);
+        for (int send_at : {1, 2}) errors += !observed_depth(send_at, units, 2, true);
     }
     // Derived, not measured: the print after the calculation takes the market order.
     errors += !check("market", buy(no::Market{}), true);

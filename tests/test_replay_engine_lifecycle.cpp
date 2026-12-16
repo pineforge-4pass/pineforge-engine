@@ -95,6 +95,7 @@ void zero_fee_recut() {
         auto row = replay.trade(i);
         row.marked = true;
         row.fifo = i == 0;
+        if (row.fifo) row.exit_fees = report::ReplayTrade::ExitFees{0.0, 0.0};
         row.slices = 1;
         row.transaction_qty = row.whole_qty = 1;
         replay.replace(i, row);
