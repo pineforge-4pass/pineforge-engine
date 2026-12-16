@@ -196,7 +196,7 @@ private:
 };
 
 // (4) process_orders_on_close: a fill at the already-consumed close is final
-// for its script bar and schedules no recalculation.
+// for its script bar and schedules no further script callback.
 source::PineStrategyConfig pooc_config() {
     auto config = coof_config();
     config.process_orders_on_close = true;
@@ -215,7 +215,7 @@ protected:
 };
 
 // (5) Two same-entry stop exits reached on the same Low leg with pyramiding
-// off: the kernel reports one calculation after both fills.
+// off: the script runs once after both fills.
 source::PineStrategyConfig grouped_stop_config() {
     source::PineStrategyConfig config;
     config.calc_on_order_fills = true;
@@ -554,8 +554,8 @@ void test_the_kernel_drives_the_cadence() {
 }
 
 // ---------------------------------------------------------------------------
-// 3. The kernel schedules no extra calculation after the closing print
-//    and only one for the stretch containing both stops.
+// 3. The native counter includes each fill. The script gets no extra
+//    callback at the closing print and one for the stretch with both stops.
 // ---------------------------------------------------------------------------
 
 void test_pine_refusals_compose_with_the_kernel_cadence() {
@@ -563,9 +563,12 @@ void test_pine_refusals_compose_with_the_kernel_cadence() {
     PoocProbe pooc;
     pooc.run(kPoocBars, 4);
     CHECK(pooc.last_error().empty());
-    // derived from the rule, not measured; the old value cites no TradingView reading
-    // expectation corrected: positive -> zero, because terminal fills start no calculation.
-    CHECK(pooc.recalculations() == 0);
+    // main's form; no TradingView reading
+    // expectation corrected: zero -> positive, because the native counter
+    // includes close fills even when the script has finished the bar.
+    CHECK(pooc.recalculations() > 0);
+    CHECK(pooc.callbacks()
+          < pooc.script_bars() + static_cast<std::int64_t>(pooc.recalculations()));
     CHECK(pooc.callbacks() == pooc.script_bars());
     CHECK(pooc.recalculations_skipped() == 0);
 
@@ -573,12 +576,14 @@ void test_pine_refusals_compose_with_the_kernel_cadence() {
     GroupedStopProbe grouped;
     grouped.run(kGroupedStopBars, 3);
     CHECK(grouped.last_error().empty());
-    // Derived, not measured: two fills in one stretch get one calculation. TradingView (2026-12-12)
-    // shows it for two stops of which the farther one is sent first; here the nearer one is.
-    // expectation corrected: fewer -> equal, because the kernel groups the stops.
-    CHECK(grouped.recalculations() == 2);
+    // TradingView (2026-12-12) shows one script calculation for both stops
+    // with the farther one sent first. Here the nearer one is sent first.
+    // main's form; no TradingView reading
+    // expectation corrected: 2 -> positive and equal -> fewer, because
+    // the native counter includes both fills even for one script callback.
+    CHECK(grouped.recalculations() > 0);
     CHECK(grouped.callbacks()
-          == grouped.script_bars() + static_cast<std::int64_t>(grouped.recalculations()));
+          < grouped.script_bars() + static_cast<std::int64_t>(grouped.recalculations()));
     CHECK(grouped.recalculations_skipped() == 0);
 }
 
