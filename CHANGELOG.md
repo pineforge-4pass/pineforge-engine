@@ -58,7 +58,7 @@ version number follows semantic versioning over the surfaces the
 - With valid currency codes, `request.currency_rate` returns 1 for a currency's rate to itself without a supplied rate, even when the account and symbol currencies differ (pineforge-4pass/pineforge-codegen-oss#627).
 - An order aimed at a later point in a bar now waits for that point even when the price repeats. An order aimed at the current print can still fill there. (#1474)
 - A map whose values are object handles that declare `map_reference_value` can be checkpointed: a restore puts back which object each key refers to, and the objects' owner restores their fields.
-- Both comparison runners keep the original run when it enters before the first reference trade. They no longer restart trading from a bar chosen from the reference trade list. (#1479)
+- `run_strategy.py --fingerprint-json` writes the settings the strategy ran with. If the strategy does not report a setting and `generated.cpp` does not assign it, the request fails and names the setting; built-in defaults are no longer written. (#1597)
 - Magnified history ticks derive the input clock from the chart, the intrabars and the session leg opens; market orders fill at their execution's price inside a group and at the next open when a group ends.
 - A magnified chart open or close that matches the adjacent execution's price shares that execution and counts once in history coverage.
 - A stop or limit entry that opens a full-margin book from flat at the bar's opening print now runs its margin check at the entry before an exit leg the bar reaches only later, as a market entry does; a leg already marketable at the opening print still fills first.

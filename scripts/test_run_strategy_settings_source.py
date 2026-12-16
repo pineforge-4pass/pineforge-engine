@@ -42,7 +42,8 @@ def _setting(name, kind, value, *options):
 
 
 class _FakeLibrary:
-    def __init__(self, *, receipt=True):
+    def __init__(self, *, receipt=True, omitted=None):
+        self.omitted = omitted
         self.strategy_settings_api_version = mock.Mock(return_value=1)
         if receipt:
             self.strategy_get_effective_settings = mock.Mock(side_effect=self._read)
@@ -68,6 +69,7 @@ class _FakeLibrary:
             _setting("commission_type", "string", "cash_per_order",
                      "percent", "cash_per_order", "cash_per_contract"),
         ]
+        rows = [row for row in rows if row["name"] != self.omitted]
         for row in rows:
             if row["name"] in state:
                 row["effective_value"] = state[row["name"]]
@@ -133,6 +135,19 @@ class FingerprintSettingsTests(unittest.TestCase):
     def test_missing_receipt_and_cpp_names_unknown_settings(self):
         with self.assertRaisesRegex(RuntimeError, "fingerprint.*initial_capital"):
             self._fingerprint(_FakeLibrary(receipt=False))
+        self.assertFalse(self.output.exists())
+
+    def test_only_a_missing_setting_uses_its_constructor_write(self):
+        self.cpp.write_text(_CPP.replace("43210.0", "501.0").replace("slippage = 2", "slippage = 4"),
+                            encoding="utf-8")
+        strategy = self._fingerprint(_FakeLibrary(omitted="slippage"))["provenance"]["strategy"]
+        self.assertEqual(strategy["initial_capital"], 43210.0)
+        self.assertEqual(strategy["slippage"], 4)
+
+    def test_a_commented_assignment_cannot_supply_a_missing_setting(self):
+        self.cpp.write_text(_CPP.replace("cfg.slippage", "// cfg.slippage"), encoding="utf-8")
+        with self.assertRaisesRegex(RuntimeError, "fingerprint.*slippage"):
+            self._fingerprint(_FakeLibrary(omitted="slippage"))
         self.assertFalse(self.output.exists())
 
     def test_current_config_keeps_digest(self):
