@@ -1,7 +1,6 @@
 // K1 costs the askable origins, not the exit's re-issue history.
 #include <pineforge/source/pine_strategy_host.hpp>
 
-#include "../src/source/pine_placement_retention.hpp"
 #include "order_link_replay.hpp"
 
 #include <algorithm>
@@ -174,14 +173,6 @@ private:
     Outcome out;
 };
 
-struct RetentionSwitch {
-    explicit RetentionSwitch(bool retain) : previous(ps::detail::retain_retired_rows()) {
-        ps::detail::set_retain_retired_rows(retain);
-    }
-    ~RetentionSwitch() { ps::detail::set_retain_retired_rows(previous); }
-    bool previous;
-};
-
 std::vector<Bar> flat_bars(int count) {
     std::vector<Bar> bars;
     for (int i = 0; i < count; ++i)
@@ -207,8 +198,7 @@ std::vector<Bar> margin_bars() {
 }
 
 Outcome run(Pattern pattern, int script_bars, int ratio, bool magnifier,
-            bool retain, bool close, bool recording) {
-    RetentionSwitch switch_for_run(retain);
+            bool close, bool recording) {
     Host host(pattern, close ? script_bars - 8 : std::numeric_limits<int>::max(), recording);
     const auto bars = margin_pattern(pattern) ? margin_bars() : flat_bars(script_bars * ratio);
     host.run(bars.data(), static_cast<int>(bars.size()),
@@ -245,10 +235,10 @@ void same_public_result(const Outcome& erased, const Outcome& retained) {
 void k1_is_bounded_while_the_origin_is_open() {
     for (Pattern pattern : {Pattern::Moving}) {
         for (int ratio : {1, 3}) for (bool magnifier : {false, true}) {
-            const auto small = run(pattern, 96, ratio, magnifier, false, false, false);
-            const auto large = run(pattern, 384, ratio, magnifier, false, false, false);
-            const auto retained = run(pattern, 384, ratio, magnifier, true, false, false);
-            std::printf("K1 pattern=%d ratio=%d magnifier=%d: origin rows %zu -> %zu, retained %zu\n",
+            const auto small = run(pattern, 96, ratio, magnifier, false, false);
+            const auto large = run(pattern, 384, ratio, magnifier, false, false);
+            const auto retained = run(pattern, 384, ratio, magnifier, false, false);
+            std::printf("K1 pattern=%d ratio=%d magnifier=%d: origin rows %zu -> %zu, replay %zu\n",
                         static_cast<int>(pattern), ratio, magnifier ? 1 : 0,
                         small.peak_origin_rows, large.peak_origin_rows, retained.peak_origin_rows);
             same_public_result(large, retained);
@@ -265,8 +255,8 @@ void k1_is_bounded_while_the_origin_is_open() {
 void margin_revival_keeps_its_decision() {
     for (Pattern pattern : {Pattern::MarginKeep, Pattern::MarginCancel, Pattern::MarginReprice}) {
         for (bool magnifier : {false, true}) {
-            const auto erased = run(pattern, 11, 1, magnifier, false, false, true);
-            const auto retained = run(pattern, 11, 1, magnifier, true, false, true);
+            const auto erased = run(pattern, 11, 1, magnifier, false, true);
+            const auto retained = run(pattern, 11, 1, magnifier, false, true);
             same_public_result(erased, retained);
             CHECK(erased.margin_calls > 0);
             const bool through_x = std::any_of(erased.trades.begin(), erased.trades.end(),

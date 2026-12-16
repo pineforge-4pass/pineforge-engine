@@ -23,16 +23,6 @@ namespace {
 using pineforge::BrokerStateHashSink;
 using pineforge::source::OriginRoster;
 namespace no = pineforge::native_order;
-using Adapter = pineforge::source::PineExecutionAdapter;
-
-// The same explicit-instantiation access seam as pending_observer_walk:
-// no changed class definition or production friend.
-template<class Tag, auto Member> struct Access {
-    friend auto access(Tag) { return Member; }
-};
-struct Cohorts { friend auto access(Cohorts); };
-template struct Access<Cohorts, &Adapter::cohorts_by_id_>;
-
 void require(bool value, const char* why) {
     if (!value) throw std::runtime_error(why);
 }
@@ -264,6 +254,9 @@ struct RestoredUnits {
     bool spillable() const noexcept { return !held(); }
 };
 using RestoredTable = pineforge::detail::DiskResidentIdTable<RestoredUnits>;
+template<class Tag, auto Member> struct Access {
+    friend auto access(Tag) { return Member; }
+};
 struct RestoredIndex { friend auto access(RestoredIndex); };
 template struct Access<RestoredIndex, &RestoredTable::index_>;
 
@@ -648,7 +641,7 @@ public:
         set_syminfo_mintick(0.25);
     }
     void on_source_bar(const pineforge::Bar&) override {
-        auto& table = adapter_.*access(Cohorts{});
+        auto& table = cohorts_;
         table.fixture_implicit_spill_interval(interval_);
         const auto& run = pineforge::source::OrderLinkTest::active(link_);
         const auto& lots = run.machine.lots();
@@ -685,8 +678,9 @@ public:
         default: break;
         }
     }
-    const auto& work() const { return adapter_.cohort_table_work(); }
+    const auto& work() const { return cohorts_.work_counters(); }
 private:
+    Table cohorts_;
     std::size_t interval_;
     std::vector<pineforge::order_machine::Lot> previous_lots_;
     std::map<std::string, std::uint64_t> first_ticket_;
@@ -763,9 +757,10 @@ public:
         require(s.orders.back().terms.key == id && s.cover.back().waiting
                 && s.cover.back().terms.key == exit_id && s.cover.back().scope.id == id
                 && s.cover.back().legs.size() == 1, "wrong pending entry or bracket");
-        // Exercise the adapter's resident heap estimate on these pending
-        // ids directly. One pending origin pins a row without holding units.
-        auto& table = adapter_.*access(Cohorts{});
+        // Exercise the independent storage fixture with the pending tickets.
+        if (i == 0)
+            cohorts_.bind_scratch(scratch_tables_for_run(), pineforge::detail::ScratchResource::cohort);
+        auto& table = cohorts_;
         auto row = table.emplace(id, {});
         auto& facts = row.first->second;
         if (row.second) {
@@ -777,19 +772,20 @@ public:
         if (i == 255) at_256 = s.orders.size() + s.cover.size();
     }
     std::uint64_t cohort_operations() const {
-        const auto& w = adapter_.cohort_table_work();
+        const auto& w = cohorts_.work_counters();
         return w.rows_visited_by_spill + w.find_resident_probes + w.resident_rows_visited
             + w.held_rows_visited + w.iterated_rows + w.rows_visited_by_capacity
             + w.rows_spilled + w.rows_restored;
     }
     std::uint64_t cohort_walk_operations() const {
-        const auto& w = adapter_.cohort_table_work();
+        const auto& w = cohorts_.work_counters();
         return w.rows_visited_by_spill + w.find_resident_probes + w.resident_rows_visited
             + w.held_rows_visited + w.rows_visited_by_capacity + w.rows_spilled + w.rows_restored;
     }
     std::size_t at_128 = 0, at_256 = 0;
-    const Adapter& adapter() const { return adapter_; }
+    const Table& cohorts() const { return cohorts_; }
 private:
+    Table cohorts_;
     int period_;
 };
 
@@ -803,7 +799,7 @@ void rolling_modulo_pending_population() {
         DenseHost rolling(jailed, period);
         rolling.run(bars.data(), static_cast<int>(bars.size()), "1", "1");
         require(rolling.last_error().empty(), rolling.last_error().c_str());
-        const auto& table = rolling.adapter().*access(Cohorts{});
+        const auto& table = rolling.cohorts();
         require(rolling.trade_count() == 0 && table.size() == period
                 && table.resident_size() == period && table.held_size() == 0,
                 "rolling modulo script reuses a fixed cohort population");
@@ -824,13 +820,13 @@ void dense_operation_growth_and_instrumentation(bool jailed) {
         host.run(bars.data(), n, "1", "1");
         require(host.last_error().empty(), host.last_error().c_str());
         require(host.trade_count() == 0, "dense entries really remain pending");
-        const auto& table = host.adapter().*access(Cohorts{});
+        const auto& table = host.cohorts();
         require(table.resident_size() == static_cast<std::size_t>(n)
                 && table.held_size() == 0 && table.held_rows_exact(),
                 "dense placed-never-filled cohorts pin residents without holding openings or units");
-        require(host.adapter().cohort_table_work().resident_rows_visited == 0
-                && host.adapter().cohort_table_work().held_rows_visited == 0,
-                "production decisions visit no rows when H is zero despite growing pending R");
+        require(table.work_counters().resident_rows_visited == 0
+                && table.work_counters().held_rows_visited == 0,
+                "pending id lookups must not walk the resident or held rows");
         operations[sample] = host.cohort_operations();
         walk_operations[sample] = host.cohort_walk_operations();
         require(operations[sample] > 0, "cohort work instrumentation is active");
@@ -839,27 +835,16 @@ void dense_operation_growth_and_instrumentation(bool jailed) {
                 "dense queue must grow by one order and one cover per id");
         const auto allocations = global_allocation::allocations;
         global_allocation::refusing = true;
-        const auto heap = host.adapter().cohort_heap_estimate();
+        const auto directory = table.resident_directory_heap_estimate();
         global_allocation::refusing = false;
-        require(global_allocation::allocations == allocations && heap.resident_rows >= 256
-                && heap.total_bytes >= heap.row_bytes
-                && heap.total_bytes >= heap.opened_bytes + heap.origin_bytes
-                && heap.bytes_per_row == heap.total_bytes / heap.resident_rows,
-                "heap estimate is a nonallocating function of the actual resident rows");
-    std::printf("Storage profile=%s N=%d cohort_operations=%llu resident=%zu heap_estimate=%zu "
-                    "bytes_per_row=%zu row=%zu key=%zu origins=%zu opened=%zu units=%zu directory=%zu\n",
-            jailed ? "jailed" : "unjailed", n,
-            static_cast<unsigned long long>(operations[sample]), heap.resident_rows,
-            heap.total_bytes, heap.bytes_per_row, heap.row_bytes, heap.key_bytes,
-            heap.origin_bytes, heap.opened_bytes, heap.live_unit_bytes, heap.directory_bytes);
+        require(global_allocation::allocations == allocations && directory > 0,
+                "resident directory accounting must not allocate");
+        std::printf("Storage profile=%s N=%d cohort_operations=%llu resident=%zu directory=%zu\n",
+                    jailed ? "jailed" : "unjailed", n,
+                    static_cast<unsigned long long>(operations[sample]), table.resident_size(), directory);
     }
-    // These are the walks fixed in the later measurement rounds; they deliberately exclude the
-    // retire_origin_prefixes Iterator pass below.
     require(walk_operations[1] * 2 <= walk_operations[0] * 5,
             "doubling dense pending cohorts exceeds 2.5x fixed cohort walks");
-    // EXPECTED_RED_UNTIL_RETIRE_DIRTY_SET: iterated_rows measures the known
-    // Theta(R) retire pass. Print the full ratio and keep it unasserted until
-    // that pass has a dirty-set implementation.
     std::printf("Storage profile=%s dense_full_ratio=%llu/%llu fixed_walk_ratio=%llu/%llu "
                 "iterated_rows_N=%llu iterated_rows_2N=%llu\n",
         jailed ? "jailed" : "unjailed",

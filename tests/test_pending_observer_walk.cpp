@@ -40,26 +40,18 @@ int failures = 0;
 template<class Tag, auto Member> struct Access {
     friend auto access(Tag) { return Member; }
 };
-struct Placements { friend auto access(Placements); };
-struct Live { friend auto access(Live); };
 struct SameBar { friend auto access(SameBar); };
 struct Entries { friend auto access(Entries); };
 struct Brackets { friend auto access(Brackets); };
 struct Coof { friend auto access(Coof); };
 struct Shadows { friend auto access(Shadows); };
-struct Cohorts { friend auto access(Cohorts); };
-struct CohortSlots { friend auto access(CohortSlots); };
 struct Staged { friend auto access(Staged); };
 struct ShortSeed { friend auto access(ShortSeed); };
-template struct Access<Placements, &Adapter::placement_>;
-template struct Access<Live, &Adapter::live_handles_>;
 template struct Access<SameBar, &Adapter::pending_same_bar_commands_>;
 template struct Access<Entries, &Adapter::pending_entries_>;
 template struct Access<Brackets, &Adapter::pending_bracket_legs_>;
 template struct Access<Coof, &Adapter::pending_coof_requests_>;
 template struct Access<Shadows, &Adapter::source_shadow_pending_>;
-template struct Access<Cohorts, &Adapter::cohorts_by_id_>;
-template struct Access<CohortSlots, &Adapter::cohort_opened_slot_count_>;
 template struct Access<Staged, &Adapter::staged_>;
 template struct Access<ShortSeed, &Adapter::short_seed_>;
 
@@ -69,14 +61,7 @@ struct RawRow {
     int owner = 0;
 };
 
-std::vector<RawRow> capture_raw(const Adapter& adapter) {
-    std::vector<RawRow> rows;
-    const auto& placements = adapter.*access(Placements{});
-    for (const auto& handle : adapter.*access(Live{})) {
-        const auto found = placements.find(handle.incarnation);
-        if (found == placements.end()) rows.push_back({std::nullopt, handle, 0});
-        else rows.push_back({found->second, handle, 0});
-    }
+std::vector<RawRow> capture_raw(const Adapter& adapter, std::vector<RawRow> rows = {}) {
     const auto append = [&](const auto& owner, int number) {
         for (const auto& row : owner) rows.push_back({row.snapshot, {}, number});
     };
@@ -110,18 +95,14 @@ bool same_exit(const PlacementSnapshot& a, const PlacementSnapshot& b) {
         && a.bracket_origin.run.session_key == b.bracket_origin.run.session_key;
 }
 
-struct CohortSummary {
-    bool opened = false;
-    double exposure = 0.0;
-};
 struct OracleFacts {
     double held = 0.0;
     source::ShortSeedPlan short_seed{};
-    std::map<std::string, CohortSummary> cohorts;
+    std::map<std::string, double> exposure_by_id;
 
     double exposure(const std::string& id) const {
-        const auto found = cohorts.find(id);
-        return found == cohorts.end() ? 0.0 : found->second.exposure;
+        const auto found = exposure_by_id.find(id);
+        return found == exposure_by_id.end() ? 0.0 : found->second;
     }
     int collision_role(const Handle& handle) const {
         if (!short_seed.active) return 0;
@@ -138,28 +119,10 @@ OracleFacts capture_facts(const Adapter& adapter,
     OracleFacts facts;
     facts.held = host.physical_position().signed_units;
     facts.short_seed = adapter.*access(ShortSeed{});
-    const auto& cohorts = adapter.*access(Cohorts{});
     for (const auto& raw : rows) {
         if (!raw.snapshot || raw.snapshot->from_entry.empty()) continue;
         const auto& id = raw.snapshot->from_entry;
-        if (facts.cohorts.count(id) != 0) continue;
-        CohortSummary summary;
-        const auto found = cohorts.find_resident(id);
-        if (found != cohorts.end()) {
-            const auto& cohort = found->second;
-            summary.opened = !cohort.opened.empty();
-            // Traverse retained origins in roster order, independently of
-            // the production allocation-free positions-of-minimum walk.
-            for (const auto& origin : cohort.origins) {
-                const auto units = cohort.live_units_by_origin.find(origin.incarnation);
-                if (units != cohort.live_units_by_origin.end()
-                    && std::isfinite(units->second) && units->second > 0.0)
-                    summary.exposure += units->second;
-            }
-            if (!std::isfinite(summary.exposure) || !(summary.exposure > 0.0))
-                summary.exposure = 0.0;
-        }
-        facts.cohorts.emplace(id, summary);
+        facts.exposure_by_id.emplace(id, adapter.source_unclosed_qty_for(id));
     }
     return facts;
 }
@@ -428,29 +391,12 @@ class Fixture {
 public:
     Fixture(source::PineStrategyHost& host, const Adapter& actual)
         : adapter(host) {
-        adapter.fixture_use_memory_auxiliary_tables();
         adapter.set_staged_configuration(actual.*access(Staged{}));
-        auto& cohorts = adapter.*access(Cohorts{});
-        const auto row = cohorts.emplace(
-            "held", decltype(cohorts.begin()->second){}).first;
-        auto& held = row->second;
-        held.origins.push_back(handle(500));
-        held.origins.push_back(handle(501));
-        held.origins.push_back(handle(500));
-        held.opened.push_back(handle(500));
-        ++(adapter.*access(CohortSlots{}));
-        cohorts.refresh_held(row);
-        held.live_units_by_origin[500] = 1.25;
-        cohorts.refresh_held(row);
-        held.live_units_by_origin[501] = 0.5;
-        cohorts.refresh_held(row);
     }
     Handle live(const PlacementSnapshot& snapshot, bool hole = false) {
         const auto h = handle(next_incarnation_++);
-        auto& placements = adapter.*access(Placements{});
-        placements.try_emplace(h.incarnation, snapshot);
-        (adapter.*access(Live{})).push_back(h);
-        if (hole) CHECK(placements.erase(h.incarnation));
+        active.push_back({snapshot, h, 0});
+        if (hole) active.back().snapshot.reset();
         return h;
     }
     template<class Tag> void queued(const PlacementSnapshot& snapshot) {
@@ -473,10 +419,10 @@ public:
         const auto first_valid = live(exit_leg(PineOrderFamily::ExitStop, "hole-first", 1));
         const auto entry = make_row(PineOrderFamily::Entry, 2);
         const auto entry_handle = live(entry);
-        (adapter.*access(Live{})).push_back(entry_handle); // identical non-exit alias
+        active.push_back({entry, entry_handle, 0}); // identical non-exit alias
         const auto group = exit_leg(PineOrderFamily::ExitLimit, "cross-owner", 4);
         const auto group_handle = live(group);
-        (adapter.*access(Live{})).push_back(group_handle); // exit alias DOES merge
+        active.push_back({group, group_handle, 0}); // exit alias DOES merge
         queued<SameBar>(exit_leg(PineOrderFamily::ExitTrail, "hole-first", 6));
         queued<SameBar>(entry); // identical snapshot in another owner must not merge
         queued<Entries>(exit_leg(PineOrderFamily::ExitStop, "cross-owner", 8));
@@ -545,7 +491,7 @@ public:
         }
         // Submit in the raw owners' order. The independent walk below
         // still has to find the representatives and join their siblings.
-        const auto raw = capture_raw(adapter);
+        const auto raw = capture_raw(adapter, active);
         for (std::size_t i = 12; i < raw.size(); ++i) {
             const auto& row = *raw[i].snapshot;
             if (row.family == PineOrderFamily::Entry)
@@ -567,6 +513,8 @@ public:
         }
     }
     Adapter adapter;
+    // The old walk's leading owner exists only in the independent raw model.
+    std::vector<RawRow> active;
 private:
     std::uint64_t next_incarnation_ = 1;
 };
@@ -658,7 +606,8 @@ struct Cost {
 double elapsed_us(Clock::time_point start) {
     return std::chrono::duration<double, std::micro>(Clock::now() - start).count();
 }
-std::uint64_t linear_walk(const Adapter& adapter) {
+std::uint64_t linear_walk(const Fixture& fixture) {
+    const auto& adapter = fixture.adapter;
     std::uint64_t sum = 0;
     const auto add = [&](const PlacementSnapshot& snapshot) {
         // Read the actual row on every walk, not an oracle copy or a value
@@ -666,11 +615,8 @@ std::uint64_t linear_walk(const Adapter& adapter) {
         const volatile PineOrderFamily& family = snapshot.family;
         sum += 1 + static_cast<std::uint64_t>(family);
     };
-    const auto& placements = adapter.*access(Placements{});
-    for (const auto& handle : adapter.*access(Live{})) {
-        const auto found = placements.find(handle.incarnation);
-        if (found != placements.end()) add(found->second);
-    }
+    for (const auto& row : fixture.active)
+        if (row.snapshot) add(*row.snapshot);
     const auto append = [&](const auto& owner) {
         for (const auto& row : owner) add(row.snapshot);
     };
@@ -681,7 +627,7 @@ std::uint64_t linear_walk(const Adapter& adapter) {
     append(adapter.*access(Shadows{}));
     return sum;
 }
-double measure_linear_per_row(const Adapter& adapter, const std::vector<RawRow>& raw) {
+double measure_linear_per_row(const Fixture& fixture, const std::vector<RawRow>& raw) {
     std::uint64_t expected = 0;
     for (const auto& row : raw)
         if (row.snapshot)
@@ -692,7 +638,7 @@ double measure_linear_per_row(const Adapter& adapter, const std::vector<RawRow>&
         std::size_t walks = 0;
         double total = 0.0;
         do {
-            CHECK(linear_walk(adapter) == expected);
+            CHECK(linear_walk(fixture) == expected);
             ++walks;
             total = elapsed_us(start);
         } while (total < kMinimumSampleUs);
@@ -830,8 +776,9 @@ void cost_row(const pf_pending_order_v1_t& raw, pf_pending_order_v1_t& row) {
         row.legs_last_cancel_legs_item2 = UINT32_MAX;
 }
 
-Cost measure(const Adapter& adapter, const source::PineStrategyHost& host, std::size_t q) {
-    const auto raw = capture_raw(adapter);
+Cost measure(const Fixture& fixture, const source::PineStrategyHost& host, std::size_t q) {
+    const auto& adapter = fixture.adapter;
+    const auto raw = capture_raw(adapter, fixture.active);
     CHECK(raw.size() == q);
     const auto facts = capture_facts(adapter, host, raw);
     const auto selected = expected_rows(raw, facts);
@@ -876,7 +823,7 @@ Cost measure(const Adapter& adapter, const source::PineStrategyHost& host, std::
     result.copy_last_us = elapsed_us(start);
     CHECK(status == 0);
     CHECK(std::memcmp(&last, &expected.back().pod, sizeof last) == 0);
-    result.linear_per_row_us = measure_linear_per_row(adapter, raw);
+    result.linear_per_row_us = measure_linear_per_row(fixture, raw);
     std::printf("pending-walk-cost q=%zu pass_us=%.3f size_us=%.3f copy_last_us=%.3f "
                 "linear_per_row_us=%.6f\n",
                 q, result.pass_us, result.size_us, result.copy_last_us,
@@ -920,7 +867,7 @@ public:
         if (timed_) {
             Fixture fixture(*this, adapter_);
             fixture.cost(*this, q_);
-            cost = measure(fixture.adapter, *this, q_);
+            cost = measure(fixture, *this, q_);
             return;
         }
         std::vector<PriceRow> expected;
@@ -958,28 +905,15 @@ public:
         }
         submit_exit("public-P", "public-0", {limit, stop, 12.25, 3.0}, kNaN);
         submit_order("public-batch", true, kNaN);
-        {
-            const auto raw = capture_raw(adapter_);
-            std::array<bool, 6> owners{};
-            for (const auto& row : raw)
-                owners[static_cast<std::size_t>(row.owner)] = true;
-            check_projection(adapter_, expected);
-            std::printf("pending-walk-public q=%zu pooc=%d coof=%d "
-                        "owners=%d%d%d%d%d%d raw=%zu\n", q_,
-                        fixture_configuration().process_orders_on_close,
-                        fixture_configuration().calc_on_order_fills,
-                        owners[0], owners[1], owners[2], owners[3], owners[4], owners[5],
-                        raw.size());
-        }
+        check_projection(adapter_, expected);
         {
             Fixture fixture(*this, adapter_);
             fixture.hostile(q_);
-            check_hostile_coverage(capture_raw(fixture.adapter), q_);
+            check_hostile_coverage(capture_raw(fixture.adapter, fixture.active), q_);
             check_projection(fixture.adapter, expected);
-            // Split the raw group without changing the host's orders.
-            auto& live = fixture.adapter.*access(Live{});
-            auto& placements = fixture.adapter.*access(Placements{});
-            placements.at(live[1].incarnation).source_id += "-rekeyed";
+            // Change a queued sibling without changing the host's orders.
+            auto& siblings = fixture.adapter.*access(SameBar{});
+            siblings.front().snapshot.source_id += "-rekeyed";
             check_projection(fixture.adapter, expected);
         }
     }

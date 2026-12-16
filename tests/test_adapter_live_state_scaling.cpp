@@ -11,9 +11,8 @@
 // bars). This row holds the SHAPE: each workload, recording on, at N and 4N
 // bars, process CPU time (std::clock), best of five per leg, and the ratio
 // must stay under 5 -- four for a linear run, plus room for noise and for
-// the per-bar work a shorter run amortizes worse. Beside the time it holds
-// the memory: the rows the adapter still retains when the run ends must not
-// grow with the run.
+// the per-bar work a shorter run amortizes worse. The public pending
+// order count and the kernel roster must stay bounded as the run grows.
 //
 // Two workloads: the replay (one entry, then an exit re-issued at close x1.6
 // / x0.4 every bar for the rest of the run: two replaced legs per bar), and a
@@ -134,8 +133,7 @@
 //
 // Single-leg mode for peak-RSS rows: `test_adapter_live_state_scaling --leg
 // replay|churn|straddle|recancel|constant|cancelall|flip <bars>
-// [--no-recording]` runs one leg and prints its CPU time, retained rows and
-// ru_maxrss.
+// [--no-recording]` runs one leg and prints its CPU time, roster and ru_maxrss.
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include "../src/native_execution_consumer.hpp"
@@ -156,17 +154,6 @@
 
 namespace {
 using namespace pineforge;
-
-template<class Tag, typename Tag::type Member>
-struct PrivateAccess {
-    friend typename Tag::type access(Tag) { return Member; }
-};
-
-struct PlacementTag {
-    using type = source::PlacementTable source::PineExecutionAdapter::*;
-    friend type access(PlacementTag);
-};
-template struct PrivateAccess<PlacementTag, &source::PineExecutionAdapter::placement_>;
 
 int failures = 0;
 #define CHECK(condition) do {                                                  \
@@ -322,7 +309,6 @@ public:
                       100.0, {}, 1.0, "GRP_B");
     }
 
-    std::size_t retained_rows() const { return (adapter_.*access(PlacementTag{})).size(); }
     std::size_t recorded_rows() const { return broker_state_hashes_.size(); }
     std::uint64_t held_bars = 0, distinct_ids = 0;
     // The origins the kernel's cohort rosters still hold (R5 lane V19-FIX).
@@ -340,8 +326,7 @@ private:
 
 struct Leg {
     double seconds = 0.0;
-    int trades = 0;
-    std::size_t rows = 0;
+    int trades = 0, pending = 0;
     std::size_t recorded = 0;
     std::size_t roster = 0;
     std::uint64_t held_bars = 0, distinct_ids = 0;
@@ -354,7 +339,7 @@ Leg replay(Workload workload, const std::vector<Bar>& bars, bool recording = tru
     Leg leg;
     leg.seconds = static_cast<double>(std::clock() - started) / CLOCKS_PER_SEC;
     leg.trades = host.trade_count();
-    leg.rows = host.retained_rows();
+    leg.pending = host.pending_order_count();
     leg.recorded = host.recorded_rows();
     leg.roster = host.roster_members();
     leg.held_bars = host.held_bars;
@@ -390,9 +375,8 @@ constexpr double kShapeBound = 5.0;
 constexpr double kMinLegSeconds = 0.1;
 // The small leg grows to at most this many bars; an Apple M4 Max needs 128,000.
 constexpr int kMaxCalibratedBars = 512000;
-// What a run can still hold when it ends: its live requests, the rows the
-// current position cycle still reads, and the last bar's retirements.
-constexpr std::size_t kRowBound = 64;
+// Bound the orders still visible through the public pending view.
+constexpr int kRowBound = 64;
 // The kernel roster members a run can still hold when it ends: the openings
 // that still work or hold a lot, and the last bar's closes (R5 lane V19-FIX).
 constexpr std::size_t kRosterBound = 8;
@@ -437,12 +421,12 @@ void cost_and_rows_are_live(Workload workload, const char* name, bool recording 
     else
         time_legs(bars);
     const double ratio = small.seconds > 0.0 ? large.seconds / small.seconds : 0.0;
-    std::printf("%s (%s): %d bars %.4fs (%d trades, %zu rows retained, %zu roster members), "
-                "%d bars %.4fs (%d trades, %zu rows retained, %zu roster members), "
-                "ratio %.2f (bound %.1f), rows bound %zu, roster bound %zu\n",
+    std::printf("%s (%s): %d bars %.4fs (%d trades, %zu roster members), "
+                "%d bars %.4fs (%d trades, %zu roster members), "
+                "ratio %.2f (bound %.1f), roster bound %zu\n",
                 name, recording ? "recording" : "no recording", bars, small.seconds,
-                small.trades, small.rows, small.roster, bars * 4, large.seconds, large.trades,
-                large.rows, large.roster, ratio, kShapeBound, kRowBound, kRosterBound);
+                small.trades, small.roster, bars * 4, large.seconds, large.trades,
+                large.roster, ratio, kShapeBound, kRosterBound);
     CHECK(small.seconds > 0.0);
     // The workloads did what they describe.
     if (workload == Workload::Churn) {
@@ -477,10 +461,8 @@ void cost_and_rows_are_live(Workload workload, const char* name, bool recording 
         CHECK(small.held_bars == 10 * small.distinct_ids);
         CHECK(large.held_bars == 10 * large.distinct_ids);
     }
-    // Memory: what the adapter retains does not grow with the run, and
-    // neither do the kernel's rosters.
-    CHECK(small.rows <= kRowBound);
-    CHECK(large.rows <= kRowBound);
+    CHECK(small.pending >= 0 && small.pending <= kRowBound);
+    CHECK(large.pending >= 0 && large.pending <= kRowBound);
     CHECK(small.roster <= kRosterBound);
     CHECK(large.roster <= kRosterBound);
     if (!gated()) {
@@ -507,9 +489,9 @@ int single_leg(const char* workload_name, const char* bars_text, bool recording)
                            recording);
     struct rusage usage {};
     getrusage(RUSAGE_SELF, &usage);
-    std::printf("leg %s bars=%d recording=%d cpu_seconds=%.6f trades=%d rows_retained=%zu "
+    std::printf("leg %s bars=%d recording=%d cpu_seconds=%.6f trades=%d pending=%d "
                 "roster_members=%zu recorded=%zu ru_maxrss=%ld\n",
-                workload_name, bars, recording ? 1 : 0, leg.seconds, leg.trades, leg.rows,
+                workload_name, bars, recording ? 1 : 0, leg.seconds, leg.trades, leg.pending,
                 leg.roster, leg.recorded, static_cast<long>(usage.ru_maxrss));
     return failures == 0 ? 0 : 1;
 }

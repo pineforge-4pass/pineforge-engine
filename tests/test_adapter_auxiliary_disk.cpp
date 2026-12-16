@@ -1,6 +1,4 @@
-// One live adapter/strategy, differing only in the storage
-// backend of its auxiliary id tables. Fail-before on b3c39238e: the explicit
-// fixture storage seam is absent. CORE-TOP owns executed fail-before proof.
+// The fixture records completed lots in standalone stores on both backends.
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <pineforge/run_failure.hpp>
 #include <pineforge/detail/id_pair_store.hpp>
@@ -148,21 +146,13 @@ void placement_minima_match_old_nested_reference() {
                 == std::numeric_limits<std::uint64_t>::max(), "clear forgets all old minima");
 }
 
-// Direct storage exercise: the order link owns the fills, so feed its
-// completed lot keys and ticket numbers to the adapter tables explicitly.
-template<class Tag, auto Member> struct Access { friend auto access(Tag) { return Member; } };
-struct Placements { friend auto access(Placements); };
-struct Consumed { friend auto access(Consumed); };
-template struct Access<Placements, &source::PineExecutionAdapter::placement_>;
-template struct Access<Consumed, &source::PineExecutionAdapter::consumed_partial_exit_cycles_>;
-
 class UniqueEntryHost final : public source::PineStrategyHost {
 public:
     UniqueEntryHost(int cycles, int period, bool long_ids, bool memory, const std::string& directory)
         : cycles_(cycles), period_(period), long_ids_(long_ids) {
-        adapter_.reset_for_run();
-        adapter_.set_auxiliary_tables_directory(directory);
-        if (memory) adapter_.fixture_use_memory_auxiliary_tables();
+        rows_.set_auxiliary_tables_directory(directory);
+        consumed_.set_directory(directory);
+        if (memory) reset_to_memory_auxiliary_tables();
         source::PineStrategyConfig config;
         config.initial_capital = 1000000.0;
         config.default_qty_type = static_cast<int>(QtyType::FIXED);
@@ -196,38 +186,47 @@ public:
                     && lots.front().exits.empty(), "partial exit spent twice or lost its residual lot");
             if (bar % 6 == 2) {
                 const auto ticket = lots.front().number;
-                auto& table = adapter_.*access(Placements{});
+                auto& table = rows_;
                 source::PlacementSnapshot row;
                 row.source_id = exit_id;
                 row.from_entry = id;
                 row.command_sequence = ticket;
                 table.try_emplace(ticket, row);
                 require(table.erase(ticket), "store completed pair in erased minima");
-                (adapter_.*access(Consumed{})).insert_or_assign(exit_id + '\x1f' + id, cycle);
+                consumed_.insert_or_assign(exit_id + '\x1f' + id, cycle);
             }
         }
         if (bar % 6 == 4 && live_position_size() > 0.0) strategy_close(id);
         // Exercise retained-row scans as well as erased minima.
         // Observations never steer the strategy or add a broker hash field.
-        sequences_.push_back(adapter_.command_sequence_for_exit(exit_id, id));
-        fallbacks_.push_back(adapter_.command_sequence_for_exit(exit_id, "unbound"));
+        sequences_.push_back(rows_.command_sequence_for(exit_id, id));
+        fallbacks_.push_back(rows_.command_sequence_for(exit_id, "unbound"));
     }
 
     const std::vector<std::uint64_t>& hashes() const { return broker_state_hashes_; }
     const std::vector<std::uint64_t>& sequences() const { return sequences_; }
     const std::vector<std::uint64_t>& fallbacks() const { return fallbacks_; }
-    std::uint64_t auxiliary_disk_bytes() const { return adapter_.fixture_auxiliary_disk_bytes(); }
-    std::uint64_t sequence(const std::string& id, const std::string& from) const {
-        return adapter_.command_sequence_for_exit(id, from);
+    std::uint64_t auxiliary_disk_bytes() const {
+        return rows_.auxiliary_disk_bytes() + consumed_.disk_bytes();
     }
-    void clear_observations() { sequences_.clear(); fallbacks_.clear(); }
+    std::uint64_t sequence(const std::string& id, const std::string& from) const {
+        return rows_.command_sequence_for(id, from);
+    }
+    void clear_observations() {
+        rows_.clear();
+        consumed_.clear();
+        sequences_.clear();
+        fallbacks_.clear();
+    }
     void reset_to_memory_auxiliary_tables() {
-        adapter_.reset_for_run();
-        adapter_.fixture_use_memory_auxiliary_tables();
         clear_observations();
+        rows_.fixture_use_memory_auxiliary_tables();
+        consumed_.fixture_use_memory_reference();
     }
 
 private:
+    source::PlacementTable rows_;
+    detail::IdPairStore<std::int64_t, true> consumed_;
     int cycles_;
     int period_;
     bool long_ids_;

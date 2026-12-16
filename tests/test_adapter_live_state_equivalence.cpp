@@ -1,14 +1,6 @@
-// R5 lane V19-E witness (b): erasing retired placement rows changes nothing a
-// Pine run shows.
-//
-// The adapter used to keep a placement row for every request a run ever
-// placed. V19-E erases the row of a request that is no longer working once
-// nothing can read it again, keeping in compact records exactly what later
-// logic consults (per-id sequence minima, the consumed-leg and opened-side
-// facts, the chain origin, ...). This row is the evidence that the erasure is
-// unobservable. Randomized Pine command scripts -- market, limit and stop
-// entries re-priced every bar (replace chains), raw orders, entries and raw
-// orders in OCA groups of both effects, strategy.exit brackets from an id or
+// Replay randomized Pine command scripts and compare the public results:
+// market, limit and stop entries re-priced every bar (replace chains), raw
+// orders, OCA groups of both effects, strategy.exit brackets from an id or
 // from every entry (dynamic, percent and explicit per-origin quantity legs,
 // profit/loss tick legs anchored to the parent's fill, trailing legs,
 // re-issued at moving levels, some issued while the parent is flat),
@@ -26,8 +18,7 @@
 // (native_working_requests: its definition, remaining units and trigger
 // state), the position, its average price, the equity and the counts; at the
 // end every closed trade (every field), the equity curve and the
-// market-admission journal. Hash values are deliberately NOT part of the
-// transcript: v19-E folds live adapter state, so they move once.
+// market-admission journal. Broker state hashes are not part of the transcript.
 //
 //   1. Each configuration's transcript digest is pinned: harvested on the
 //      lane's base be372243 (engine_script_run_v19, pineforge-source-adapter/v3,
@@ -35,25 +26,12 @@
 //      which prints the observed digests as the initializers of
 //      test_adapter_live_state_equivalence_data.hpp instead of checking them.
 //      Rebuild them the same way; never edit one by hand to make a run pass.
-//   2. Each configuration also runs with the erasure switched off
-//      (source::detail::set_retain_retired_rows, src/source/
-//      pine_placement_retention.hpp): the two transcripts must be equal bar
-//      for bar.
-//   3. The runs must produce enough trades and finish within the live
-//      retention bound even when the adapter placement table stays empty.
-//
-// Fail-before, this TU without the harvest switch compiled against the base
-// tree be372243 (a git archive): the erasure and its switch do not exist --
-//   test_adapter_live_state_equivalence.cpp:54:10: fatal error:
-//   '../src/source/pine_placement_retention.hpp' file not found
+//   2. A second run must reproduce the transcript bar for bar.
+//   3. The battery must produce enough trades to exercise the comparison.
 #include <pineforge/native_c_api.h>
 #include <pineforge/pineforge.h>
 #include <pineforge/source/pine_strategy_host.hpp>
 #include "order_link_replay.hpp"
-
-#ifndef PINEFORGE_V19E_HARVEST
-#include "../src/source/pine_placement_retention.hpp"
-#endif
 
 #include <algorithm>
 #include <cstddef>
@@ -68,21 +46,9 @@
 #include <limits>
 #include <string>
 #include <vector>
-#include "retirement_cursor_fragments.hpp"
 
 namespace {
 using namespace pineforge;
-
-template<class Tag, typename Tag::type Member>
-struct PrivateAccess {
-    friend typename Tag::type access(Tag) { return Member; }
-};
-
-struct PlacementTag {
-    using type = source::PlacementTable source::PineExecutionAdapter::*;
-    friend type access(PlacementTag);
-};
-template struct PrivateAccess<PlacementTag, &source::PineExecutionAdapter::placement_>;
 
 int failures = 0;
 int checks = 0;
@@ -96,60 +62,6 @@ int checks = 0;
 
 constexpr double kNa = std::numeric_limits<double>::quiet_NaN();
 constexpr std::int64_t T0 = 1736121600000LL;
-
-struct CountedOrigins {
-    const std::vector<std::uint64_t>& values;
-    mutable std::size_t reads = 0;
-    mutable std::size_t advances = 0;
-    struct Cursor {
-        const CountedOrigins* owner;
-        std::size_t offset;
-        bool operator!=(const Cursor& other) const { return offset != other.offset; }
-        std::uint64_t operator*() const {
-            ++owner->reads;
-            return owner->values.at(offset);
-        }
-        Cursor& operator++() {
-            ++owner->advances;
-            ++offset;
-            return *this;
-        }
-    };
-    Cursor begin() const { return {this, 0}; }
-    Cursor end() const { return {this, values.size()}; }
-};
-
-void retirement_cursor_checks(const source::PlacementTable& table) {
-    std::vector<std::uint64_t> visited;
-    table.visit_rows([&](std::uint64_t incarnation, const auto&) {
-        CHECK(visited.empty() || visited.back() < incarnation);
-        visited.push_back(incarnation);
-        return false;
-    });
-    for (const auto& origins : std::vector<std::vector<std::uint64_t>>{
-            {}, {1}, {17, 65, 128}, {2, 18, 66, 90, 129},
-            {1, 2, 16, 17, 18, 64, 65, 66, 88, 89, 90, 127, 128, 129}}) {
-        for (std::size_t skip = 0; skip <= 4; ++skip) {
-            CountedOrigins prepass{origins}, candidates{origins}, roots{origins};
-            auto prepass_cursor = prepass.begin();
-            auto candidate_cursor = candidates.begin();
-            auto root_cursor = roots.begin();
-            std::size_t queried = 0;
-            for (const auto incarnation : visited) {
-                if (skip != 0 && incarnation % skip == 0) continue;
-                const bool expected = std::binary_search(origins.begin(), origins.end(), incarnation);
-                CHECK(prepass_membership(prepass_cursor, prepass, incarnation) == !expected);
-                CHECK(candidate_membership(candidate_cursor, candidates, incarnation) == expected);
-                CHECK(root_membership(root_cursor, roots, incarnation) == !expected);
-                ++queried;
-            }
-            for (const auto* counted : {&prepass, &candidates, &roots}) {
-                CHECK(counted->advances <= origins.size());
-                CHECK(counted->reads <= 2 * queried + origins.size());
-            }
-        }
-    }
-}
 
 void placement_visit_checks() {
     source::PlacementTable table;
@@ -166,7 +78,6 @@ void placement_visit_checks() {
             return false;
         });
         CHECK(visited == expected);
-        retirement_cursor_checks(rows);
         for (std::size_t limit = 1; limit <= expected.size(); ++limit) {
             visited.clear();
             rows.visit_rows([&](std::uint64_t incarnation, const auto& snapshot) {
@@ -461,9 +372,6 @@ public:
         event_cursor_ = std::numeric_limits<std::uint64_t>::max();
         return observe();
     }
-
-    std::size_t retained_rows() const { return (adapter_.*access(PlacementTag{})).size(); }
-    std::uint64_t placed_rows() const { return (adapter_.*access(PlacementTag{})).high_water(); }
 
 private:
     pf_strategy_t c_handle() {
@@ -896,9 +804,7 @@ struct Outcome {
     long repriced = 0, kept = 0;
     long commands = 0;
     int trades = 0;
-    std::size_t retained = 0;
-    std::uint64_t placed = 0;
-    std::uint64_t erased = 0;
+    int pending = 0;
     std::string error;
     ScriptHost::Liquidations liquidations;
     std::vector<ScriptHost::Stops> stops_by_bar;
@@ -907,9 +813,6 @@ struct Outcome {
 };
 
 Outcome run_script(const Config& config, bool inspect_reissues = false) {
-#ifndef PINEFORGE_V19E_HARVEST
-    const std::uint64_t erased_before = source::detail::retired_rows_erased();
-#endif
     ScriptHost host(config);
     host.inspect_reissues = inspect_reissues;
     const std::vector<Bar> bars = make_tape(config);
@@ -926,11 +829,7 @@ Outcome run_script(const Config& config, bool inspect_reissues = false) {
     out.kept = host.kept;
     out.commands = host.commands;
     out.trades = host.trade_count();
-    out.retained = host.retained_rows();
-    out.placed = host.placed_rows();
-#ifndef PINEFORGE_V19E_HARVEST
-    out.erased = source::detail::retired_rows_erased() - erased_before;
-#endif
+    out.pending = host.pending_order_count();
     out.error = host.last_error();
     out.liquidations = std::move(host.liquidations);
     out.stops_by_bar = std::move(host.stops_by_bar);
@@ -994,19 +893,17 @@ int reissue_binding_main() {
 #endif
 
 #ifndef PINEFORGE_V19E_HARVEST
-// Compare the full transcripts with and without retention. A liquidation
+// Compare the full transcripts across two runs. A liquidation
 // is an applied fill. Its trade must precede any stop it brings back.
 int margin_revival_main() {
     const auto both = [](const Config& config, Outcome& erased, Outcome& kept) {
         erased = run_script(config);
-        source::detail::set_retain_retired_rows(true);
         kept = run_script(config);
-        source::detail::set_retain_retired_rows(false);
         const bool same = erased.transcript == kept.transcript && erased.digest == kept.digest
             && erased.error == kept.error && erased.trades == kept.trades
             && erased.position == kept.position && erased.liquidations == kept.liquidations;
         if (!same) {
-            std::fprintf(stderr, "revival variant=%d seed=%llu: erasing run != retaining run\n",
+            std::fprintf(stderr, "revival variant=%d seed=%llu: replay differs\n",
                          config.variant, static_cast<unsigned long long>(config.seed));
         }
         return same;
@@ -1122,10 +1019,9 @@ int main(int argc, char** argv) {
     std::printf("constexpr std::uint64_t kTranscriptDigests[] = {\n");
     for (const auto& config : battery) {
         const Outcome base = run_script(config);
-        std::printf("    %lluull,  // %s seed %llu, %d trades, %ld commands, %llu rows placed%s%s\n",
+        std::printf("    %lluull,  // %s seed %llu, %d trades, %ld commands%s%s\n",
                     static_cast<unsigned long long>(base.digest), family_name(config.family),
                     static_cast<unsigned long long>(config.seed), base.trades, base.commands,
-                    static_cast<unsigned long long>(base.placed),
                     base.error.empty() ? "" : ", error: ", base.error.c_str());
     }
     std::printf("};\n");
@@ -1135,34 +1031,25 @@ int main(int argc, char** argv) {
     CHECK(std::size(kTranscriptDigests) == battery.size());
     long commands = 0;
     long trades = 0;
-    std::uint64_t placed = 0;
-    std::size_t retained = 0;
-    std::size_t most_retained = 0;
-    std::uint64_t erased_total = 0;
     for (std::size_t index = 0; index < battery.size(); ++index) {
         const Config& config = battery[index];
-        const Outcome erased = run_script(config);
-        source::detail::set_retain_retired_rows(true);
-        const std::uint64_t erased_before_retained = source::detail::retired_rows_erased();
-        const Outcome retained_run = run_script(config);
-        const std::uint64_t erased_while_retained
-            = source::detail::retired_rows_erased() - erased_before_retained;
-        source::detail::set_retain_retired_rows(false);
+        const Outcome first = run_script(config);
+        const Outcome replay = run_script(config);
         const bool pinned = index < std::size(kTranscriptDigests)
-            && erased.digest == kTranscriptDigests[index];
-        std::size_t first_difference = erased.transcript.size();
+            && first.digest == kTranscriptDigests[index];
+        std::size_t first_difference = first.transcript.size();
         for (std::size_t bar = 0;
-             bar < erased.transcript.size() && bar < retained_run.transcript.size(); ++bar) {
-            if (erased.transcript[bar] != retained_run.transcript[bar]) {
+             bar < first.transcript.size() && bar < replay.transcript.size(); ++bar) {
+            if (first.transcript[bar] != replay.transcript[bar]) {
                 first_difference = bar;
                 break;
             }
         }
-        const bool same = erased.transcript == retained_run.transcript
-            && erased.digest == retained_run.digest && erased.error == retained_run.error;
+        const bool same = first.transcript == replay.transcript
+            && first.digest == replay.digest && first.error == replay.error;
         if (!pinned || !same) {
             std::fprintf(stderr, "%s seed=%llu magnifier=%d margin=%d pyramiding=%d pooc=%d "
-                         "coof=%d: pinned=%d same_as_retained=%d first differing bar=%zu\n",
+                         "coof=%d: pinned=%d same_on_replay=%d first differing bar=%zu\n",
                          family_name(config.family),
                          static_cast<unsigned long long>(config.seed), config.magnifier ? 1 : 0,
                          config.margin ? 1 : 0, config.pyramiding,
@@ -1171,26 +1058,14 @@ int main(int argc, char** argv) {
         }
         CHECK(pinned);
         CHECK(same);
-        erased_total += erased.erased;
-        commands += erased.commands;
-        trades += erased.trades;
-        placed += erased.placed;
-        retained += erased.retained;
-        if (erased.retained > most_retained) most_retained = erased.retained;
-        // The switched-off run kept every row it placed, as v3 did.
-        CHECK(erased_while_retained == 0);
+        CHECK(first.pending >= 0 && first.pending <= 64);
+        commands += first.commands;
+        trades += first.trades;
     }
-    const std::uint64_t erased_rows = erased_total;
-    // The machine owns the orders. The adapter places and erases zero rows,
-    // so compare the runs above and check trade volume and retention here.
     CHECK(trades > static_cast<long>(battery.size()) * 10);
-    CHECK(most_retained <= 64);
     std::printf("test_adapter_live_state_equivalence: %zu configurations, %ld commands, "
-                "%ld trades, %llu rows placed, %llu erased, %zu retained at the end "
-                "(most %zu); %d checks, %d failures\n",
-                battery.size(), commands, trades, static_cast<unsigned long long>(placed),
-                static_cast<unsigned long long>(erased_rows), retained, most_retained,
-                checks, failures);
+                "%ld trades; %d checks, %d failures\n",
+                battery.size(), commands, trades, checks, failures);
     return failures == 0 ? 0 : 1;
 #endif
 }

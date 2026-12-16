@@ -76,7 +76,6 @@ public:
         for (int slot = 0; slot < fanout_; ++slot) {
             const int parent = (pine_bar_index() * fanout_ + slot) % parents_;
             const auto suffix = std::to_string(parent);
-            const auto before = adapter_.cohort_table_work().rows_restored;
             const auto notes = run.notes.size(), texts = run.texts.size();
             strategy_exit("guard-" + suffix, "parent-" + suffix,
                           bar.close * (slot == 0 ? 1.06 : 0.94),
@@ -85,10 +84,8 @@ public:
                     && state.seen.empty() && state.seen_at.empty()
                     && run.notes.size() == notes && run.texts.size() == texts,
                     "absent exit retained an order, name, instruction or payload");
-            restored_in_calls += adapter_.cohort_table_work().rows_restored - before;
             ++calls;
         }
-        spilled = adapter_.cohort_table_work().rows_spilled;
         if (callbacks != empty_bars) return;
 
         // Positive control on each run, after the absent-call measurement.
@@ -112,19 +109,17 @@ public:
         require(state.orders.empty() && state.cover.empty(), "cancel left active work");
     }
 
-    std::uint64_t restored_in_calls = 0, spilled = 0;
     int callbacks = 0, calls = 0;
 
 private:
     int fanout_, parents_;
 };
 
-std::uint64_t empty_exit_work(int fanout, int parents) {
+void empty_exit_work(int fanout, int parents) {
     EmptyExitHost host(fanout, parents);
     const auto bars = flat_feed(empty_bars);
     const auto run_once = [&] {
         host.callbacks = host.calls = 0;
-        host.restored_in_calls = host.spilled = 0;
         host.run(bars.data(), static_cast<int>(bars.size()), "1", "1");
         require(host.last_error().empty(), "empty-exit run failed: " + host.last_error());
         require(host.callbacks == empty_bars && host.calls == fanout * empty_bars,
@@ -147,18 +142,11 @@ std::uint64_t empty_exit_work(int fanout, int parents) {
         // expectation corrected: two definitions per call -> zero, because
         // a waiting cover lives on the machine and an absent call does nothing.
         require(definitions == 0, "exit created a second native definition");
-        require(host.spilled == 0, "absent exit spilled an empty cohort");
-        std::printf("empty_exit_retention fanout=%d parents=%d calls=%d definitions=%zu "
-                    "spilled=%llu restored_in_calls=%llu\n",
-                    fanout, parents, host.calls, definitions,
-                    static_cast<unsigned long long>(host.spilled),
-                    static_cast<unsigned long long>(host.restored_in_calls));
-        return host.restored_in_calls;
+        std::printf("empty_exit_retention fanout=%d parents=%d calls=%d definitions=%zu\n",
+                    fanout, parents, host.calls, definitions);
     };
-    const auto first = run_once();
-    // Reuse the host across native run reset. Cached handles from the first
-    // run must not stand in for cohort admission in the second.
-    return first + run_once();
+    run_once();
+    run_once(); // Reuse the same host across native run reset.
 }
 
 enum class Calls { while_open, every_bar, extra_absent };
@@ -342,13 +330,9 @@ int main() {
         // Nonempty semantic controls run before the expected base work failure.
         trading_controls();
         version_only_scratch_control();
-        // expectation corrected: positive restores -> zero even for 17
-        // parents, because absent calls never register their names.
-        require(empty_exit_work(1, 17) == 0, "churn restored an absent cohort");
-        const auto one = empty_exit_work(1, 1);
-        const auto two = empty_exit_work(2, 2);
-        require(one == 0 && two == 0,
-                "absent-parent strategy_exit restored an empty cohort payload");
+        empty_exit_work(1, 17);
+        empty_exit_work(1, 1);
+        empty_exit_work(2, 2);
         return 0;
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());

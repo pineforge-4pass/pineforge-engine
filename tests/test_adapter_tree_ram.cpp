@@ -1,7 +1,4 @@
-// Full bodies, no harvested pins. Predicted first red on
-// d91c96d47d is the missing DiskResidentIdTable::bind_scratch below; with that
-// primitive supplied alone the real adapter arm still hits the refusing tree
-// binder. The supervisor records the executed first diagnostic on the lab.
+// Keep the real order comparisons independent of the scratch codec tests.
 #include <pineforge/detail/disk_id_table.hpp>
 
 #include <algorithm>
@@ -18,23 +15,18 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
-#include <type_traits>
 #include <utility>
 #include <vector>
 
 #include <pineforge/detail/disk_resident_id_table.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
+#include "cohort_table_fixture.hpp"
 #include "../src/source/pine_adapter.cpp"
 #include "../src/source/pine_state_hash.cpp"
 
 namespace tree_ram_fixture {
 using namespace pineforge;
 namespace no = pineforge::native_order;
-// As in test_report_sink_failure_source, exercise the adapter's storage
-// directly where the test is about its codec or capacity, not a trade.
-template<class Tag, auto Member> struct Access { friend auto access(Tag) { return Member; } };
-struct Cohorts { friend auto access(Cohorts); };
-template struct Access<Cohorts, &source::PineExecutionAdapter::cohorts_by_id_>;
 using detail::ScratchManifest;
 using detail::ScratchResource;
 using detail::ScratchSlab;
@@ -95,15 +87,39 @@ public:
         set_syminfo_session("24x7");
         set_syminfo_mintick(0.25);
         set_broker_state_hash_recording(recording);
+        if (slab_) {
+            const auto& limits = slab_->manifest();
+            pf_scratch_tables_v1 policy{};
+            policy.struct_size = sizeof policy;
+            policy.version = 1;
+            policy.backend = PF_SCRATCH_TABLE_BOUNDED_MEMORY;
+            policy.U = limits.U;
+            policy.B_U = limits.B_U;
+            policy.V = limits.V;
+            policy.B_V = limits.B_V;
+            // Reserve nonempty index regions so an unwanted bind is observable.
+            policy.K_e = limits.U;
+            policy.K_c = limits.U;
+            require(set_scratch_tables_v1(&policy) == 0, "select bounded host scratch");
+        }
     }
     void bind_trees() {
-        // Tree-only witness: leave q/e/c and roots on their unchanged disk
-        // backends so this unit does not depend on the other two lane binders.
-        // This is before this run's first command/id, after the host reset.
-        detail::bind_tree_scratch_tables(adapter_, slab_);
+        const auto& run = scratch_tables_for_run();
+        require(bool(run) == bool(slab_), slab_
+                ? "NOT COMPARED: expected bounded scratch, got disk"
+                : "NOT COMPARED: expected disk scratch, got bounded");
+        if (run) {
+            for (const auto index : {ScratchResource::erased_index, ScratchResource::consumed_index}) {
+                const auto& region = run->region(index);
+                require(region.capacity > 0, "NOT COMPARED: index capacity=0, expected positive");
+                require(region.logical_extent == 0, "begin materialized an unused order index");
+            }
+        }
+        cohorts_.clear();
+        cohorts_.bind_scratch(slab_, ScratchResource::cohort);
         reads.clear(); source_reads.clear();
     }
-    auto& cohorts() { return adapter_.*access(Cohorts{}); }
+    auto& cohorts() { return cohorts_; }
     void seed_cohort(const std::string& id) {
         cohorts().emplace(id, {}).first->second.handle = cohort_open();
     }
@@ -130,6 +146,7 @@ public:
     std::vector<std::uint64_t> reads, source_reads;
 private:
     std::shared_ptr<ScratchSlab> slab_;
+    cohort_fixture::Table cohorts_;
 };
 
 void compare_runs(const TreeHost& disk, const TreeHost& ram) {
@@ -171,9 +188,7 @@ void multi_entry_and_global_child_order() {
         disk.run(bars.data(), static_cast<int>(bars.size()));
         ram.run(bars.data(), static_cast<int>(bars.size()));
         compare_runs(disk, ram);
-        // The machine keeps the ids and their order (rule 10). The empty
-        // adapter rank table will be removed later. The global exit trades
-        // check the order now: A and Q share a place and newer Q goes first.
+        // The global exit checks machine order: A and Q share a place and newer Q goes first.
         const std::vector<std::string> expected{"Q", "A", "B"};
         for (const auto* host : {&disk, &ram}) {
             std::vector<std::string> children;
@@ -507,7 +522,7 @@ static_assert(sizeof(LeafFacts::Record) == 40, "Coh leaf uses the exact retired 
 using LeafTable = detail::DiskResidentIdTable<LeafFacts>;
 
 std::uint64_t cohort_leaf(const LeafTable& table) {
-    // pine_state_hash.cpp's lexical cohort leaf then insertion-key leaf,
+    // Lexical cohort leaf then insertion-key leaf,
     // including the source hash's canonical generation 0 for opened handles.
     BrokerStateHashSink sink;
     sink.u(table.size());
@@ -574,8 +589,7 @@ public:
     void on_source_bar(const Bar&) override {
         if (pine_bar_index() != 0) return;
         bind_trees();
-        // A targetless exit creates no cohort to corrupt. Exercise the
-        // production restore path on a real retired record instead.
+        // Restore the fixture's own retired record, independently of broker hashing.
         seed_cohort("old");
         cohorts().spill();
         require(slab()->region(ScratchResource::cohort).logical_extent == 100,
@@ -585,7 +599,7 @@ public:
         slab()->read_at(ScratchResource::cohort, 57, &handle, sizeof handle);
         require(handle != 0, "real cohort record has a kernel-issued handle");
         if (!reference_) {
-            clean_hash = source_hash();
+            clean_handle = restored_handle();
             checked = true;
             return;
         }
@@ -593,19 +607,25 @@ public:
         const std::uint64_t invalid = 0;
         slab()->write_at(ScratchResource::cohort, 57, &invalid, sizeof invalid);
         bool io = false;
-        try { (void)source_hash(); }
+        try { (void)restored_handle(); }
         catch (const detail::AuxiliaryScratchIoError& error) {
             io = error.code().value() == EIO
                 && classify_run_failure(error).code == RunFailureCode::scratch_io_failed;
         }
         require(io, "corrupt cohort restore is scratch I/O, with the original errno surface");
         slab()->write_at(ScratchResource::cohort, 57, &handle, sizeof handle);
-        require(source_hash() == before, "repair restores the exact cohort fold");
+        require(restored_handle() == before,
+                "repair restores the exact original cohort handle");
         checked = true;
     }
     bool checked = false;
-    std::optional<std::uint64_t> clean_hash;
+    std::optional<std::uint64_t> clean_handle;
 private:
+    std::uint64_t restored_handle() {
+        const auto old = cohorts().find("old");
+        require(old != cohorts().end(), "missing retired cohort");
+        return old->second.handle.value;
+    }
     const std::optional<std::uint64_t> reference_;
 };
 
@@ -613,9 +633,9 @@ void corrupt_cohort_keeps_the_scratch_io_code() {
     const auto bars = flat_tape(2);
     CorruptCohortHost control(std::nullopt);
     control.run(bars.data(), static_cast<int>(bars.size()));
-    require(control.last_error().empty() && control.checked && control.clean_hash.has_value(),
+    require(control.last_error().empty() && control.checked && control.clean_handle.has_value(),
             "clean corrupt-record control completed");
-    CorruptCohortHost host(*control.clean_hash);
+    CorruptCohortHost host(*control.clean_handle);
     host.run(bars.data(), static_cast<int>(bars.size()));
     require(host.last_error().empty() && host.checked, "corrupt-record witness completed");
 }

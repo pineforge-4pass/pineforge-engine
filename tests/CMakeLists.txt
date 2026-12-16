@@ -4980,32 +4980,17 @@ test_trail_close_restart_no_fold_l4c
 # each run carrying and with plain re-issues: every transcript but its
 # CloseBoundEvents matches bar for bar -- command events with their ordinals,
 # pending-order rows, working requests, position, equity, trades, the equity
-# curve, the admission journal, the rows placed, erased and retained -- and
+# curve and the admission journal -- and
 # carrying spares CloseBoundEvents. Source-bound.
 if(PINEFORGE_BUILD_SOURCE_LAYER AND TARGET test_adapter_live_state_equivalence)
     add_test(NAME test_adapter_reissue_binding
              COMMAND test_adapter_live_state_equivalence --reissue-binding)
 endif()
-# A margin revival reads the same legs whatever the sweep
-# erased -- a short's exit held dormant by a dropped reversal pair,
-# cancelled and re-placed at other stops, then a margin call: the revival
-# skips it past an erased second re-placement (K3) or after K1 released it,
-# and restores it when nothing supersedes it, each run equal to its
-# every-row-retained twin; plus seeded runs of the same moves. Source-bound.
+# Compare margin revival after replacement across repeated runs.
 if(PINEFORGE_BUILD_SOURCE_LAYER AND TARGET test_adapter_live_state_equivalence)
     add_test(NAME test_adapter_margin_revival_erasure
              COMMAND test_adapter_live_state_equivalence --margin-revival)
-    # The fragments header is generated from the retirement cursor walks of pine_adapter.cpp by a regex over their
-    # formatting (see the header of retirement_cursor_fragments.py): reformatting a walk fails this build with an
-    # #error until the generator follows.
-    set(_pf_retirement_fragments "${CMAKE_CURRENT_BINARY_DIR}/retirement_cursor_fragments.hpp")
-    add_custom_command(OUTPUT "${_pf_retirement_fragments}"
-        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/retirement_cursor_fragments.py"
-            "${PROJECT_SOURCE_DIR}/src/source/pine_adapter.cpp" "${_pf_retirement_fragments}"
-        DEPENDS retirement_cursor_fragments.py "${PROJECT_SOURCE_DIR}/src/source/pine_adapter.cpp"
-        VERBATIM)
-    target_sources(test_adapter_live_state_equivalence PRIVATE "${_pf_retirement_fragments}")
-    target_include_directories(test_adapter_live_state_equivalence PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+    # The standalone placement table still exercises full and early-stop cursor visits.
     add_test(NAME test_adapter_retirement_cursors
         COMMAND test_adapter_live_state_equivalence --retirement-cursors)
 endif()

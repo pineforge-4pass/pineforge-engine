@@ -19,7 +19,6 @@
 #include <pineforge/detail/adapter_exposure_storage.hpp>
 #include <pineforge/detail/scratch_sequence.hpp>
 #include <pineforge/source/exit_scratch.hpp>
-#include <pineforge/source/live_source_identity.hpp>
 #include <algorithm>
 #include <array>
 #include <cassert>
@@ -55,13 +54,8 @@ class PositionTailSummary;
 struct CommandScratchRun;
 }
 
-// The v5 digest folds the adapter's live state -- the placement rows it
-// still holds, compact records of the erased ones, the pending queues -- and
-// running digests of its append-only logs, each element folded once, so the
-// extension costs what is live per read, not what the run has done.
-// This retirement representation also covers terminal exit fills, which
-// fold conditionally, and wholly settled bracket families use the explicit
-// pineforge-settled-bracket-families/v1 subdomain (native-feature-parity.md).
+// Fold pending queues and running digests of append-only logs. The host
+// folds its order link separately.
 inline constexpr char kSourceAdapterDomain[] = "pineforge-source-adapter/v5";
 
 // The adapter's forced-close vocabulary. These strings are TradingView report
@@ -211,12 +205,7 @@ struct PineSizingSnapshot {
     std::uint64_t placement_evaluation = 0;
 };
 
-// Source placement evidence keyed by the native request handle, read by the
-// const terms/precommit/projection methods. It is written at the
-// submit/replace/applied boundaries, and a retained row is also rewritten in
-// place after them -- a filled entry's row when its first exit is attached,
-// and the adapter's whole-table scans (suspending, reviving or preserving
-// brackets) -- so a row is not immutable evidence of its placement.
+// Placement evidence embedded in queued commands and scratch payloads.
 struct PlacementSnapshot {
     PineOrderFamily family = PineOrderFamily::Entry;
     SourceId source_id{};
@@ -475,8 +464,6 @@ struct PlacementAudit {
 
 // Ascending erased rows, valid until the next scan or reset of this table.
 const PlacementAudit::View* placement_audit_tombstones(const PlacementTable* table);
-void placement_audit_scan_hit(const PlacementTable* table, std::uint64_t incarnation,
-                              unsigned line) noexcept;
 } // namespace detail
 #endif
 
@@ -487,13 +474,8 @@ void placement_audit_scan_hit(const PlacementTable* table, std::uint64_t incarna
 // outlived it. A row lives in a heap node of its own, so a reference to it
 // survives every insert and every erase of another row.
 //
-// A row is erased once the request it describes is no longer
-// working and nothing can read it again (PineExecutionAdapter::
-// erase_retired_rows), so the table holds what is live, not everything the
-// run ever placed. What later logic still consults of an erased row is kept
-// here in compact records -- the per-id command-sequence minima and the
-// non-margin source ids -- and by the adapter itself (bracket families,
-// cohorts). high_water() still names the largest incarnation ever inserted.
+// Erases retain the per-id command-sequence minima and non-margin source
+// ids. high_water() names the largest incarnation ever inserted.
 class PlacementTable {
 public:
     template<bool IsConst>
@@ -519,9 +501,9 @@ public:
 
         Iterator() = default;
 
-        Reference operator*() const { return {key_, borrow()}; }
+        Reference operator*() const { return {key_, *row_}; }
         Reference* operator->() const {
-            reference_.emplace(key_, borrow());
+            reference_.emplace(key_, *row_);
             return &*reference_;
         }
         Iterator& operator++() {
@@ -544,10 +526,6 @@ public:
         friend class PlacementTable;
         Iterator(Owner* owner, std::uint64_t key, Snapshot* row)
             : owner_(owner), key_(key), row_(row) {}
-        Snapshot& borrow() const {
-            if constexpr (!IsConst) ++owner_->pending_observer_version_;
-            return *row_;
-        }
         Owner* owner_ = nullptr; // Nodes stay stable; key 0 is end().
         std::uint64_t key_ = 0;
         Snapshot* row_ = nullptr;
@@ -592,7 +570,7 @@ public:
     void reserve(std::size_t count) {
         window_.reserve(std::min<std::size_t>(count, kWindowReserve));
     }
-    void clear() noexcept { ++pending_observer_version_;
+    void clear() noexcept {
         window_.clear();
         head_ = 0;
         base_ = 1;
@@ -600,7 +578,7 @@ public:
         old_.clear(); reset_storage_work();
         size_ = 0;
         high_water_ = 0;
-        erased_rows_ = 0; visited_slots_ = 0;
+        erased_rows_ = 0;
         erased_digest_ = kFoldBasis;
         erased_minima_.clear(); sequence_index_.reset(); sequence_queries_ = sequence_rows_ = 0;
         erased_foreign_ids_.clear();
@@ -608,7 +586,6 @@ public:
         audit_.reset();
 #endif
     }
-    std::uint64_t visited_slots() const noexcept { return visited_slots_; } // Observer only; never folded.
     iterator begin() noexcept {
         const auto first = next_after(0);
         return iterator(this, first.first, first.second);
@@ -630,11 +607,11 @@ public:
     // For a whole-table read: no row is inserted or erased while it runs.
     template<class Visit>
     [[gnu::always_inline]] void visit_rows(Visit&& visit) const {
-        for (const auto& entry : old_) { ++visited_slots_;
+        for (const auto& entry : old_) {
             if (visit(entry.first, static_cast<const PlacementSnapshot&>(*entry.second))) return;
         }
         for (std::size_t index = head_; index < window_.size(); ++index) {
-            const auto& slot = window_[index]; ++visited_slots_;
+            const auto& slot = window_[index];
             if (slot
                 && visit(base_ + static_cast<std::uint64_t>(index - head_),
                          static_cast<const PlacementSnapshot&>(*slot))) {
@@ -678,7 +655,7 @@ public:
         return locate(incarnation) != nullptr;
     }
 
-    PlacementSnapshot& at(std::uint64_t incarnation) { ++pending_observer_version_;
+    PlacementSnapshot& at(std::uint64_t incarnation) {
         PlacementSnapshot* row = locate(incarnation);
         if (!row) throw std::out_of_range("source placement handle is absent");
         return *row;
@@ -690,7 +667,7 @@ public:
     }
 
     template<class... Args>
-    std::pair<iterator, bool> try_emplace(std::uint64_t incarnation, Args&&... args) { ++pending_observer_version_;
+    std::pair<iterator, bool> try_emplace(std::uint64_t incarnation, Args&&... args) {
         if (incarnation == 0 || incarnation == std::numeric_limits<std::uint64_t>::max()) {
             throw std::length_error("source placement incarnation is out of range");
         }
@@ -734,7 +711,7 @@ public:
     // Erases a row. The compact records keep what later logic reads of it:
     // its command sequence under its (source_id, from_entry) and, for a
     // non-margin row, its source id. Returns false when no row is there.
-    bool erase(std::uint64_t incarnation) { ++pending_observer_version_;
+    bool erase(std::uint64_t incarnation) {
         const PlacementSnapshot* row = locate(incarnation);
         if (!row) return false;
         preflight_erased_rows([&](const auto& emit) { emit(*row); });
@@ -835,11 +812,11 @@ private:
         if (after < base_) {
             const auto found = std::upper_bound(old_.begin(), old_.end(), after,
                 [](std::uint64_t key, const auto& entry) { return key < entry.first; });
-            if (found != old_.end()) { ++visited_slots_; return {found->first, found->second.get()}; }
+            if (found != old_.end()) return {found->first, found->second.get()};
         }
         std::size_t index = after < base_ ? head_
             : head_ + static_cast<std::size_t>(after - base_) + 1U;
-        for (; index < window_.size(); ++index) { ++visited_slots_;
+        for (; index < window_.size(); ++index) {
             if (window_[index])
                 return {base_ + static_cast<std::uint64_t>(index - head_), window_[index].get()};
         }
@@ -859,7 +836,8 @@ private:
     std::vector<std::pair<std::uint64_t, std::unique_ptr<PlacementSnapshot>>> old_; bool old_only_ = false;
     std::size_t size_ = 0; std::uint64_t placement_work_ = 0, removal_work_ = 0;
     std::uint64_t high_water_ = 0;
-    std::uint64_t erased_rows_ = 0; mutable std::uint64_t visited_slots_ = 0, lookup_work_ = 0;
+    std::uint64_t erased_rows_ = 0;
+    mutable std::uint64_t lookup_work_ = 0;
     std::uint64_t erased_digest_ = kFoldBasis;
     mutable std::shared_ptr<SequenceIndex> sequence_index_; mutable std::uint64_t sequence_queries_ = 0, sequence_rows_ = 0;
     // Physical policy only; the derived backing remains lazy and rebuildable.
@@ -867,13 +845,9 @@ private:
     Minima erased_minima_;
     // Distinct source IDs of erased non-margin rows in this run.
     std::unordered_set<SourceId> erased_foreign_ids_;
-    // Spare nodes and the observer epoch are derived, outside broker state.
-    friend class PineExecutionAdapter;
-    std::uint64_t pending_observer_version_ = 0;
     std::vector<std::unique_ptr<PlacementSnapshot>> spare_;
 #if PINEFORGE_PLACEMENT_AUDIT
     friend const detail::PlacementAudit::View* detail::placement_audit_tombstones(const PlacementTable*);
-    friend void detail::placement_audit_scan_hit(const PlacementTable*, std::uint64_t, unsigned) noexcept;
     std::unique_ptr<detail::PlacementAudit> audit_;
 
     void audit_miss(std::uint64_t incarnation, unsigned line) const noexcept {
@@ -884,7 +858,6 @@ private:
 
 // Acceptance-ordered opening roster. size()/digest() describe all accepted
 // members; members()/iteration expose the retained window [base(), size()).
-// The adapter retires a released prefix once no live placement names it.
 // Global positions never change. Indexing outside the retained window is
 // an engine_invariant, including historical positions below base().
 class OriginRoster {
@@ -1561,17 +1534,6 @@ struct PineReplayRiskConfig {
 
 class PineExecutionAdapter;
 
-} // namespace pineforge::source
-
-namespace pineforge::detail {
-void bind_tree_scratch_tables(source::PineExecutionAdapter&,
-                              const std::shared_ptr<ScratchSlab>&);
-void bind_id_pair_scratch_tables(source::PineExecutionAdapter&,
-                                 const std::shared_ptr<ScratchSlab>&);
-} // namespace pineforge::detail
-
-namespace pineforge::source {
-
 // Read-only view facade for the C pending-order projection. This
 // exposes named source values to native fixture tests while keeping
 // observer reads side-effect-free; C ABI wiring is separate.
@@ -1613,51 +1575,21 @@ public:
     // host-provisioned context. Borrowed through the last nested reader.
     void bind_exit_scratch(detail::ExitScratchContext& context);
     void reset_for_run();
-    void set_cache_policy_for_run(const CacheDefaults& policy);
     void set_configuration(const PineStrategyConfig& config) noexcept;
     void set_staged_configuration(const StagedConfiguration& staged);
     void set_begin_mode(bool is_stream, bool bar_magnifier = false) noexcept;
-    void set_id_tables_directory(const std::string& directory); // Source-id tables, after reset.
-    void set_auxiliary_tables_directory(const std::string& directory); // Same binding.
-    void fixture_use_memory_auxiliary_tables();
-    void fixture_cohort_implicit_spill_interval(std::size_t calls) noexcept {
-        cohorts_by_id_.fixture_implicit_spill_interval(calls);
-    }
-    // Test seam: forwards the spill predicate from the adapter to its cohort table.
-    void fixture_spill_predicate(bool (*predicate)(const std::string&)) noexcept {
-        cohorts_by_id_.fixture_spill_predicate(predicate);
-    }
-    std::uint64_t fixture_auxiliary_disk_bytes() const noexcept;
-    std::uint64_t fixture_erased_digest() const noexcept { return placement_.erased_digest(); }
-    std::uint64_t fixture_erased_rows() const noexcept { return placement_.erased_rows(); }
-    const ::pineforge::detail::IdPairStore<std::int64_t, true>&
-    fixture_consumed_partial_exit_cycles() const noexcept { return consumed_partial_exit_cycles_; }
+    void set_id_tables_directory(const std::string& directory); // Position-tail scratch.
 
     // Diagnostic work counters, excluded from broker continuation state.
     struct PendingScanCounter {
         std::uint64_t calls = 0;
-        std::uint64_t live_handle_iterations = 0, placement_find_calls = 0;
         std::uint64_t open_lot_iterations = 0;
-        std::uint64_t max_live_handles = 0, max_placement = 0;
         std::uint64_t max_pending_bracket_legs = 0;
-        std::uint64_t max_resident_cohorts = 0, max_logical_cohorts = 0;
     };
     struct PendingScanWork {
         PendingScanCounter priced_entry, entry, standing_exit, open_lot;
     };
     const PendingScanWork& pending_scan_work() const noexcept { return pending_scan_work_; }
-    const auto& cohort_table_work() const noexcept { return cohorts_by_id_.work_counters(); }
-    struct CohortHeapEstimate {
-        std::size_t resident_rows = 0, total_bytes = 0, bytes_per_row = 0;
-        std::size_t row_bytes = 0, key_bytes = 0, origin_bytes = 0;
-        std::size_t opened_bytes = 0, live_unit_bytes = 0, directory_bytes = 0;
-    };
-    // Snapshot only: O(resident rows + retained origins), no allocation/I/O.
-    // Capacities include inline string storage; node/control sizes are
-    // estimates. bytes_per_row counts PHYSICAL rows (deferred empty rows
-    // inflate it). Physical resident rows <= 2x the rows kept at the last
-    // spill pass + 64 (+ pinned). This is not a bound on pending-order memory.
-    CohortHeapEstimate cohort_heap_estimate() const noexcept;
 
     enum class PositionTailGuard : std::uint8_t {
         None, Inactive, Invalidated, PublicationRewind, PublicationGap,
@@ -1751,8 +1683,6 @@ public:
     const std::vector<HistoryTickCoverage>& history_tick_coverage() const noexcept {
         return history_coverage_;
     }
-    std::uint64_t command_sequence_for_exit(const SourceId& exit_id,
-                                            const SourceId& from_entry = {}) const;
     // A discrete print has a recorded phase of None. An absent row has no phase.
     std::optional<std::uint8_t> recorded_exit_phase(std::size_t trade_index) const;
     bool is_open_phase_exit(std::size_t trade_index) const;
@@ -1784,10 +1714,6 @@ private:
     friend class PendingIntentView;
     friend class PineStrategyHost;
     friend class PineScheduler;
-    friend void ::pineforge::detail::bind_id_pair_scratch_tables(
-        PineExecutionAdapter&, const std::shared_ptr<::pineforge::detail::ScratchSlab>&);
-    friend void ::pineforge::detail::bind_tree_scratch_tables(
-        PineExecutionAdapter&, const std::shared_ptr<::pineforge::detail::ScratchSlab>&);
     void release_run_results() noexcept;
     // Called once for [trades_.base(), global_end), in forward
     // order, before retiring that prefix. scratch_directory is the
@@ -1831,7 +1757,6 @@ private:
         // every origin the cohort ever accepted still covers them.
         std::uint8_t erased_opening_sides = 0;
     };
-    using CohortTable = ::pineforge::detail::DiskResidentIdTable<CohortFacts>;
     struct PendingBracketLeg {
         native_order::Request request;
         PlacementSnapshot snapshot;
@@ -1996,12 +1921,6 @@ private:
 
     NativeStrategyHost& require_host() const;
     bool modeled_input() const;
-    // Erases the placement rows no reader can reach again
-    // (pine_adapter.cpp explains the rule); run at every bar open.
-    void erase_retired_rows(const NativeDecisionContext&);
-    // Takes out of the kernel's cohort rosters every origin
-    // that can no longer be bound, before retiring the adapter's prefix.
-    void retire_origin_prefixes();
     // Writes one trade's exit phase, refolding when the write lands below the
     // final mark.
     void set_exit_phase(std::size_t trade_index, std::uint8_t phase);
@@ -2023,7 +1942,6 @@ private:
     // order or per contract) takes its percentage of strategy.equity and
     // leaves out the fee its own order pays.
     bool default_sizing_reserves_cash_fee() const noexcept;
-    std::uint64_t key_for(const SourceId&, const SourceId& = {}) const noexcept;
     void refresh_pending_view() noexcept;
     using ReceiptHighWaterReader = std::uint64_t (*)(const NativeStrategyHost&) noexcept;
 
@@ -2072,17 +1990,6 @@ private:
     std::uint64_t source_command_sequence_ = 0;
     std::int32_t entry_attempt_bar_ = -1;
     std::uint32_t entry_attempts_on_bar_ = 0;
-    // 192 KiB per adapter, not per engine. One adapter owns each cache;
-    // these private disk read caches are never shared across threads.
-    CohortTable cohorts_by_id_{pineforge::detail::IdTableReadCache::kCacheBytes};
-    PlacementTable placement_{pineforge::detail::IdTableReadCache::kPairCacheBytes};
-    std::unordered_map<std::uint64_t, detail::LiveSourceHandle> live_by_source_key_;
-    std::unordered_map<std::uint64_t, BracketRoster> bracket_families_;
-    // Immutable, wholly settled families and their keyed digest.
-    std::unordered_map<std::uint64_t, BracketRoster::Settled> settled_bracket_families_;
-    std::uint64_t settled_bracket_digest_ = 0;
-    void archive_settled_bracket_families();
-    void clear_bracket_families() noexcept;
     std::vector<PendingBracketLeg> pending_bracket_legs_;
     std::vector<PendingEntry> pending_entries_;
     std::vector<DelayedMarketOrder> delayed_market_orders_;
@@ -2098,7 +2005,6 @@ private:
     std::vector<PerEntryExit> per_entry_exits_;
     std::vector<PendingCoofRequest> pending_coof_requests_;
     std::vector<PendingMarginRevival> pending_margin_revivals_;
-    std::vector<native_order::RequestHandle> live_handles_;
     std::vector<native_order::RequestHandle> first_open_newborns_;
     // The dropped-close receipts were a log no decision reads;
     // The extension keeps their count and a running digest, each folded once
@@ -2112,10 +2018,6 @@ private:
     // then suppress just that duplicate debit at notification delivery.
     std::unordered_set<std::uint64_t> current_debited_applied_ordinals_;
     std::unordered_set<std::uint64_t> intraday_loss_relabel_ordinals_;
-    // Positive: the position cycle. Negative: the last order of a split
-    // percentage target filled at the negated Applied ordinal.
-    pineforge::detail::IdPairStore<std::int64_t, true> consumed_partial_exit_cycles_{
-        pineforge::detail::IdTableReadCache::kPairCacheBytes};
     // Incarnation zero (never an opening) dates the first percentage TP fill
     // this cycle. Only openings after it need a date. Units are the basis
     // before FIFO cuts. Shadowed lots retain the existing slot-retirement rule.
@@ -2221,12 +2123,6 @@ private:
     PendingIntentView pending_view_{};
     ::pineforge::detail::ScratchSequence<std::uint8_t> trade_exit_phase_;
     [[maybe_unused]] std::uint64_t reserved_publication_words[16]{};
-    // Retain the scratch table and its hash fields. The book orders exit children.
-    ::pineforge::detail::DiskIdTable<std::uint32_t> exit_rank_keys_{
-        pineforge::detail::IdTableReadCache::kCacheBytes};
-    std::uint64_t exit_rank_keys_digest_ = 1469598103934665603ULL;
-    std::uint32_t exit_rank_peak_ = 0;
-    std::uint32_t exit_rank_alt_peak_ = 0;
     std::size_t exit_phase_final_ = 0;
     std::uint64_t exit_phase_digest_ = 1469598103934665603ULL;
     // The journal supplies the count, last sequence and digest at hash time.
@@ -2242,8 +2138,6 @@ private:
     // Diagnostic work counter: written from const methods, never read by a
     // decision, deliberately outside source state and the broker hash.
     mutable PendingScanWork pending_scan_work_{};
-    // The retirement population counts only the fixture table's slots.
-    std::size_t cohort_opened_slot_count_ = 0;
     std::uint8_t : 8;
     // Used by the pending view's opening shape query.
     bool bar_magnifier_ = false;
@@ -2254,17 +2148,13 @@ private:
     mutable const NativeStrategyHost* pine_view_host_ = nullptr;
     mutable PineStrategyHost* pine_view_ = nullptr;
     PineStrategyHost* pine_view_of(NativeStrategyHost* host) const noexcept;
-    // erase_retired_rows()'s working sets, kept so that a bar
-    // that erases nothing allocates nothing once they have grown (a quiet bar
-    // must not allocate: tests/test_adapter_quiet_bar.cpp). Not state:
-    // every sweep empties the working sets first.
+    // These scratch fields have pinned offsets in test_abi_layout_probe.
+    // The containers are no longer populated.
     struct RetiredRowScratch {
         std::vector<std::uint64_t> roots;
         std::vector<std::uint64_t> askable_origins;
         std::vector<std::uint64_t> live_groups;
         std::vector<std::int32_t> source_bars;
-        // Preserve the scratch layout for existing hosts. The old exit
-        // lookup buffers stay empty; the sweep only fills doomed here.
         std::vector<std::pair<std::uint64_t, const PlacementSnapshot*>> candidates;
         std::vector<std::uint64_t> candidate_names;
         std::vector<std::uint64_t> first_reissues;
@@ -2287,43 +2177,24 @@ private:
         std::vector<std::size_t> known_candidates;
         std::vector<std::size_t> unresolved_candidates;
         std::vector<std::uint64_t> adopted_reissues;
-        // Derived live-family counts stay in step with placements and live handles
-        // at their shared writer; they add no lifecycle or hash state. Contiguous
-        // Entry..Risk slots count families; extra slots count unpriced Order rows
-        // and rows eligible for dynamic-exit or capture policy.
+        // Family counts for the policy input fixture.
         static constexpr std::size_t family_count =
             static_cast<std::size_t>(PineOrderFamily::Risk) + 1;
         static constexpr std::size_t market_order_slot = family_count;
         static constexpr std::size_t exit_policy_slot = family_count + 1;
         std::size_t live_families[family_count + 2]{};
-        // True certifies the existing retire_origin_prefixes early return:
-        // each nonempty front has a placement. Only placement erasure can
-        // falsify it; a new origin is appended after remember().
         bool origin_fronts_pinned = true;
-        void clear() noexcept {
-            roots.clear();
-            askable_origins.clear();
-            live_groups.clear();
-            source_bars.clear();
-            doomed.clear();
-        }
     };
     RetiredRowScratch retired_row_scratch_;
-    void clear_live() noexcept;
-    void erase_placement(std::uint64_t);
     void count_live(const PlacementSnapshot&, bool adding) noexcept;
-    void assert_live_counts() const noexcept;
-    bool has_live_family(PineOrderFamily) const noexcept;
-    bool has_live_exit_policy() const noexcept;
     bool has_live_trail_policy() const noexcept;
     void fold_admission_events() const;
     // Diagnostic only; never folded into continuation state.
     mutable std::uint64_t projected_raw_pending_calls_ = 0;
     // A disposable projection of current raw positions, never row pointers.
-    // Mutable placement borrows and every queue writer invalidate its inputs.
+    // Queue writers invalidate the projection before mutation.
     std::uint64_t pending_projection_version_ = 0;
     mutable std::uint64_t projected_pending_version_ = 0;
-    mutable std::uint64_t projected_placement_version_ = 0;
     mutable bool projected_pending_valid_ = false;
     mutable std::vector<int> projected_pending_indexes_;
     mutable std::vector<int> projected_pending_next_;
@@ -2342,80 +2213,14 @@ private:
         native_order::RequestHandle&, int* raw_index = nullptr) noexcept;
 
 public:
-    // Cumulative physical work, reset at run begin. No decision or state fold
-    // reads these integers. Population snapshots are explicit diagnostics.
-    struct RetirementWork {
-        std::uint64_t placement_sweeps = 0, prefix_sweeps = 0;
-        std::uint64_t row_visits = 0, pin_rows = 0, gate_rows = 0;
-        std::uint64_t candidate_rows = 0, final_rows = 0;
-        std::uint64_t pin_comparisons = 0, peer_visits = 0, held_comparisons = 0;
-        std::uint64_t k3_pairs = 0, root_visits = 0, family_visits = 0;
-        std::uint64_t cohort_rows = 0, certificate_rows = 0, fronts_tested = 0;
-        std::uint64_t missing_fronts = 0, missing_fronts_pinned = 0;
-        std::uint64_t rows_erased = 0, origins_retired = 0;
-        // Slots include empty dense-window slots, as well as returned old rows.
-        // Backing counts are restored/spilled cohort records, not page I/O.
-        std::uint64_t placement_slots = 0, backing_rows_restored = 0;
-        std::uint64_t backing_rows_spilled = 0, spill_rows_visited = 0;
-        // Debug repeats the sweep independently of the decision-path counts.
-        std::uint64_t validation_sweeps = 0, validation_row_visits = 0;
-    };
+    // The queued-request fixture counts both inline and external owners.
     struct RetirementPopulation {
-        std::uint64_t m = 0, R = 0, C = 0;
-        std::uint64_t live = 0, pending = 0, owners = 0, opened = 0, retired_exit_rows = 0;
+        std::uint64_t pending = 0, owners = 0;
     };
-    const RetirementWork& retirement_work() const noexcept { return retirement_work_; }
-    // Explicit observation only: visits placements to classify nonlive exits.
     RetirementPopulation retirement_population() const;
 
 private:
-    RetirementWork retirement_work_{};
-    struct RetirementObservation {
-        PineExecutionAdapter& adapter;
-        RetirementWork& work;
-        std::uint64_t slots, restored, spilled, spill_visits;
-        explicit RetirementObservation(PineExecutionAdapter& owner) noexcept
-            : RetirementObservation(owner, owner.retirement_work_) {}
-        RetirementObservation(PineExecutionAdapter& owner, RetirementWork& destination) noexcept
-            : adapter(owner), work(destination), slots(owner.placement_.visited_slots()),
-              restored(owner.cohorts_by_id_.work_counters().rows_restored),
-              spilled(owner.cohorts_by_id_.work_counters().rows_spilled),
-              spill_visits(owner.cohorts_by_id_.work_counters().rows_visited_by_spill) {}
-        ~RetirementObservation() {
-            const auto& backing = adapter.cohorts_by_id_.work_counters();
-            work.placement_slots += adapter.placement_.visited_slots() - slots;
-            work.backing_rows_restored += backing.rows_restored - restored;
-            work.backing_rows_spilled += backing.rows_spilled - spilled;
-            work.spill_rows_visited += backing.rows_visited_by_spill - spill_visits;
-        }
-    };
-    // Exact current references, never a digest or a historical placement copy.
-    // These sets and the certificate are derived scratch, outside source state.
-    struct RetirementInputs {
-        std::vector<std::uint64_t> roots, askable, groups, marks;
-        std::vector<std::int32_t> bar_numbers;
-        bool operator==(const RetirementInputs& other) const noexcept {
-            return roots == other.roots && askable == other.askable
-                && groups == other.groups && marks == other.marks && bar_numbers == other.bar_numbers;
-        }
-    };
-    struct RetirementGate {
-        RetirementInputs saved, current;
-        bool certified = false;
-        std::int64_t cycle = -1, interval = -1;
-        std::int64_t broker_open = std::numeric_limits<std::int64_t>::min();
-        std::int64_t interval_expiry = std::numeric_limits<std::int64_t>::max();
-        std::int64_t broker_expiry = std::numeric_limits<std::int64_t>::max();
-    };
-    RetirementGate retirement_gate_;
-    void invalidate_retirement() noexcept { retirement_gate_.certified = false; }
-    bool capture_retirement_inputs(RetirementInputs&) const;
-    void observe_retirement_expiry(const PlacementSnapshot&, std::int64_t interval) noexcept;
-    void sweep_retired_rows(const NativeDecisionContext&, RetirementWork&);
     void finish_retirement_phases();
-#ifndef NDEBUG
-    std::array<std::uint64_t, 3> retirement_validation_state() const;
-#endif
 };
 
 } // namespace pineforge::source

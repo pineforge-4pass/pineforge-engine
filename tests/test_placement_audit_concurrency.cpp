@@ -8,17 +8,6 @@
 namespace {
 namespace ps = pineforge::source;
 
-// Reach the running host's placement table without adding a production accessor.
-struct PlacementTag {
-    using type = ps::PlacementTable ps::PineExecutionAdapter::*;
-    friend type access(PlacementTag);
-};
-template<class Tag, typename Tag::type Member>
-struct PrivateAccess {
-    friend typename Tag::type access(Tag) { return Member; }
-};
-template struct PrivateAccess<PlacementTag, &ps::PineExecutionAdapter::placement_>;
-
 class AuditHost final : public ps::PineStrategyHost {
 public:
     explicit AuditHost(std::uint64_t key, AuditHost* peer = nullptr)
@@ -32,7 +21,7 @@ public:
     }
 
     void on_source_bar(const pineforge::Bar&) override {
-        auto& table = adapter_.*access(PlacementTag{});
+        ps::PlacementTable table;
         ps::PlacementSnapshot row;
         row.source_id = "retired";
         row.command_sequence = key_;

@@ -4,6 +4,7 @@
 #include "report_sink_failure_fixture.hpp"
 #include <pineforge/detail/scratch_file.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
+#include "cohort_table_fixture.hpp"
 
 #include <algorithm>
 #include <array>
@@ -18,16 +19,6 @@ constexpr const char* retired_id = "W1-retired-corrupted-cohort";
 namespace orders = pineforge::native_order;
 using RootRow = std::array<std::uint64_t, 2>;
 using RootBatch = std::array<RootRow, orders::TailWindowConfig{}.successor_root_rows>;
-
-// Use the adapter's own stores and codecs, as in test_id_adapter_storage.
-using Adapter = pineforge::source::PineExecutionAdapter;
-template<class Tag, auto Member> struct Access {
-    friend auto access(Tag) { return Member; }
-};
-struct Cohorts { friend auto access(Cohorts); };
-struct ExitRanks { friend auto access(ExitRanks); };
-template struct Access<Cohorts, &Adapter::cohorts_by_id_>;
-template struct Access<ExitRanks, &Adapter::exit_rank_keys_>;
 
 // Match the full batch of (successor, root) pairs before clearing the first root.
 bool poison_at(int fd, std::uint64_t base, const RootBatch& expected) {
@@ -101,11 +92,14 @@ public:
         ++callbacks;
         const auto na = std::numeric_limits<double>::quiet_NaN();
         if (mode == Mode::table_exhaustion) {
-            // The order machine now owns entry names. Exercise the two
-            // production scratch tables directly inside the source callback.
-            auto row = (adapter_.*access(Cohorts{})).emplace(active, {});
+            // Force each labeled store to exhaust the arena in a source callback.
+            cohort_fixture::Table cohorts;
+            detail::DiskIdTable<std::uint32_t> ranks;
+            cohorts.set_store(detail::ScratchStore::cohort);
+            ranks.set_store(detail::ScratchStore::exit_rank);
+            auto row = cohorts.emplace(active, {});
             row.first->second.handle = cohort_open();
-            (adapter_.*access(ExitRanks{})).insert(active, 1);
+            ranks.insert(active, 1);
             return;
         }
         if (mode == Mode::corrupt_cohort && index == 32) {

@@ -128,11 +128,6 @@ struct PublishTag {
     friend type access(PublishTag);
 };
 template struct PrivateAccess<PublishTag, &SourceHost::scheduler_record_range_end>;
-struct PlacementTag {
-    using type = source::PlacementTable Adapter::*;
-    friend type access(PlacementTag);
-};
-template struct PrivateAccess<PlacementTag, &Adapter::placement_>;
 struct PhasesTag {
     using type = detail::ScratchSequence<std::uint8_t> Adapter::*;
     friend type access(PhasesTag);
@@ -151,6 +146,7 @@ template struct PrivateAccess<PhaseDigestTag, &Adapter::exit_phase_digest_>;
 
 struct Host final : SourceHost {
     std::array<Bar, 4> bars{};
+    source::PlacementTable sequences;
     const std::size_t exits;
 
     // The three nearest limits belong to s2, s1 and s0, in that order.
@@ -263,7 +259,7 @@ void same_trade(const Trade& a, const Trade& b) {
 void prepare_publication(Host& host, std::size_t phase_rows, bool unchanged_phases) {
     // Warm the publication itself before the population and counting window.
     host.publish();
-    auto& placement = host.adapter().*access(PlacementTag{});
+    auto& placement = host.sequences;
     for (std::uint64_t index = 0; index < 3; ++index) {
         source::PlacementSnapshot row;
         row.source_id = "s" + std::to_string(index);
@@ -424,8 +420,8 @@ void placement_changes_after_fills(bool exact_pair_first) {
 #endif
     prepare_publication(actual, population, false);
     prepare_publication(expected, population, false);
-    auto& placement = actual.adapter().*access(PlacementTag{});
-    auto& reference = expected.adapter().*access(PlacementTag{});
+    auto& placement = actual.sequences;
+    auto& reference = expected.sequences;
 
     const auto check_output = [&] {
         // Derived from rule 1 (machine play); no TradingView reading
@@ -441,8 +437,6 @@ void placement_changes_after_fills(bool exact_pair_first) {
                                  std::uint64_t answer) {
         CHECK(placement.command_sequence_for(id, from) == answer);
         CHECK(reference.command_sequence_for(id, from) == answer);
-        CHECK(actual.adapter().command_sequence_for_exit(id, from) == answer);
-        CHECK(expected.adapter().command_sequence_for_exit(id, from) == answer);
     };
     const auto check_republication = [&] {
         const auto before = placement.sequence_work();

@@ -17,7 +17,6 @@
 #include "../timezone.hpp"
 #include "../native_execution_consumer.hpp"
 #include "../canonical_json.hpp"
-#include "../scratch_table_binders.hpp"
 #include "pine_account_currency.hpp"
 #include "pine_host_reads.hpp"
 #include "pine_intent_state.hpp"
@@ -465,13 +464,9 @@ void source::PineStrategyHost::prepare_native_begin(const NativeBeginArgs& args)
 
     adapter_.reset_for_run();
     lot_excursion_fx_ = std::numeric_limits<double>::quiet_NaN();
-    adapter_.set_cache_policy_for_run(cache_policy_for_run());
     for (auto& tape : recorded_series_)
         tape.second.rows.set_capacity_bytes(tape.second.cache_capacity_override.value_or(
             cache_policy_for_run().recorded_series_pages.capacity_bytes));
-    const auto& scratch = scratch_tables_for_run();
-    ::pineforge::detail::bind_tree_scratch_tables(adapter_, scratch);
-    ::pineforge::detail::bind_id_pair_scratch_tables(adapter_, scratch);
     auto command_scratch = std::make_shared<SourceExitScratchRun>(cache_policy_for_run().exit_pages);
     auto& consumer = NativeExecutionConsumer::bound(*this);
     using ScratchBinding = NativeExecutionConsumer::CommandScratchBinding;

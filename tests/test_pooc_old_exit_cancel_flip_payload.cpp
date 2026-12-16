@@ -38,8 +38,8 @@ bool near(double a, double b) { return std::fabs(a - b) <= 1e-6; }
 template<class Tag, auto Member> struct Access {
     friend auto access(Tag) { return Member; }
 };
-struct Placements { friend auto access(Placements); };
-template struct Access<Placements, &source::PineExecutionAdapter::placement_>;
+struct Shadows { friend auto access(Shadows); };
+template struct Access<Shadows, &source::PineExecutionAdapter::source_shadow_pending_>;
 
 struct RebuildCase {
     const char* tag;
@@ -223,14 +223,11 @@ int run_field_roundtrip_row() {
     sd::ExitScratchContext payload_context{payload_store, {"pooc-flip-field", 1}};
 
     source::PineExecutionAdapter adapter;
-    auto& placements = adapter.*access(Placements{});
-    source::PlacementSnapshot snapshot;
-    snapshot.family = source::PineOrderFamily::Entry;
-    snapshot.source_id = "New";
-    snapshot.requested_qty = 1.0;
-    snapshot.command_sequence = 23;
-    placements.try_emplace(1, snapshot);
-    auto& live = placements.at(1);
+    auto& live = (adapter.*access(Shadows{})).emplace_back().snapshot;
+    live.family = source::PineOrderFamily::Entry;
+    live.source_id = "New";
+    live.requested_qty = 1.0;
+    live.command_sequence = 23;
     const auto hash = [&] {
         BrokerStateHashSink sink;
         adapter.hash_state(sink);

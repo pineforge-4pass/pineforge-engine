@@ -15,13 +15,6 @@
 #include <variant>
 #include <vector>
 
-#ifndef PINEFORGE_TAIL_WORK
-#define PINEFORGE_TAIL_WORK(site, count) ((void)0)
-#endif
-#ifndef PINEFORGE_BROKER_HASH_OBSERVE
-#define PINEFORGE_BROKER_HASH_OBSERVE(rows, families, archived, digest) ((void)0)
-#endif
-
 namespace pineforge::source::detail {
 static void hash_cancellation_tail(BrokerStateHashSink& f, const PineCancellationReceipt& receipt) {
     f.i(receipt.state);
@@ -495,70 +488,8 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     for (const auto& pair : staged_.inputs) input_keys.push_back(pair.first);
     std::sort(input_keys.begin(), input_keys.end()); f.u(input_keys.size());
     for (const auto& key : input_keys) { f.s(key); f.s(staged_.inputs.at(key)); }
-    // Replay every logical cohort in the same lexicographic order as before,
-    // including retired summaries, without materializing an id-sized vector.
-    f.u(cohorts_by_id_.size());
-    for (const auto& row : cohorts_by_id_.all_sorted()) {
-        const auto& key = row.first; const auto& cohort = row.second;
-        f.s(key); f.u(cohort.handle.value); f.i(cohort.cycle);
-        // The origin roster is append-only; its members fold once each,
-        // when appended (OriginRoster::digest).
-        f.u(cohort.origins.size()); f.u(cohort.origins.digest());
-        hash_native_handle_vector(f, cohort.opened);
-        f.u(cohort.erased_opening_sides);
-        std::vector<std::uint64_t> live_origin_keys;
-        live_origin_keys.reserve(cohort.live_units_by_origin.size());
-        for (const auto& row : cohort.live_units_by_origin) live_origin_keys.push_back(row.first);
-        std::sort(live_origin_keys.begin(), live_origin_keys.end());
-        f.u(live_origin_keys.size());
-        for (const auto incarnation : live_origin_keys) {
-            f.u(incarnation); f.d(cohort.live_units_by_origin.at(incarnation));
-        }
-    }
-    f.u(cohorts_by_id_.size());
-    cohorts_by_id_.for_each_id([&](const auto& key) { f.s(key); });
-    // The rows the table still holds, in incarnation order, and what the
-    // erased ones left: the high water, how many, and a running digest of
-    // their identities (PlacementTable::erased_digest).
-    // O1W's terminally filled, non-revivable limits use the same erase/fold
-    // path. This deliberately changes values inside the retirement epoch;
-    // no hash of a mutable placement is cached.
-    PINEFORGE_BROKER_HASH_OBSERVE(placement_, bracket_families_,
-                                settled_bracket_families_, settled_bracket_digest_);
-    f.u(placement_.high_water()); f.u(placement_.erased_rows()); f.u(placement_.erased_digest());
-    f.u(placement_.size()); const bool fee = default_sizing_reserves_cash_fee();
+    const bool fee = default_sizing_reserves_cash_fee();
     const auto* comments = trade_scratch_run_.get();
-    for (const auto& row : placement_) {
-        PINEFORGE_TAIL_WORK("hash_placements", 1);
-        f.u(row.first); hash_placement(f, row.second, comments, fee);
-    }
-    std::vector<std::uint64_t> live_keys;
-    for (const auto& pair : live_by_source_key_) live_keys.push_back(pair.first);
-    std::sort(live_keys.begin(), live_keys.end()); f.u(live_keys.size());
-    for (const auto key : live_keys) { f.u(key); hash_native_handle(f, live_by_source_key_.at(key)); }
-    std::vector<std::uint64_t> bracket_keys;
-    for (const auto& pair : bracket_families_) bracket_keys.push_back(pair.first);
-    std::sort(bracket_keys.begin(), bracket_keys.end()); f.u(bracket_keys.size());
-    for (const auto key : bracket_keys) {
-        // The settled prefix as its count and running digest, the
-        // working tail in full, and consumed-origin facts, including a
-        // fact-only family whose members were cancelled.
-        const auto& family = bracket_families_.at(key);
-        PINEFORGE_TAIL_WORK("hash_families", 1);
-        f.u(key); f.u(family.settled_count()); f.u(family.settled_digest());
-        hash_native_handle_vector(f, family.working_tail());
-        f.u(family.consumed_facts().size());
-        for (const auto& fact : family.consumed_facts()) { f.u(fact.first); f.u(fact.second); }
-    }
-    // Immutable wholly settled families are still addressable for a later
-    // bracket cancel/re-issue. Their keyed digest changes on archive, restore
-    // and erase, so reads cost only active families. This versioned extension
-    // is absent when no family is archived; the working-tail fold above
-    // keeps its spelling. Run identity is normalized as for native handles.
-    if (!settled_bracket_families_.empty()) {
-        f.s("pineforge-settled-bracket-families/v1");
-        f.u(settled_bracket_families_.size()); f.u(settled_bracket_digest_);
-    }
     f.u(pending_bracket_legs_.size());
     for (const auto& leg : pending_bracket_legs_) {
         hash_native_request(f, leg.request); hash_placement(f, leg.snapshot, comments, fee);
@@ -680,11 +611,7 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     for (const auto& queued : pending_margin_revivals_) {
         hash_placement(f, queued.snapshot, comments, fee); f.i(queued.decline_bar);
     }
-    hash_native_handle_vector(f, live_handles_); hash_native_handle_vector(f, first_open_newborns_);
-    // PendingIntentView is a derived read-only alias of live_handles_. Keep
-    // its historical fingerprint position and bytes without copying the
-    // roster at every mutation boundary.
-    hash_native_handle_vector(f, live_handles_);
+    hash_native_handle_vector(f, first_open_newborns_);
     // No decision reads this log. Each receipt enters the digest once.
     f.u(dropped_close_count_); f.u(dropped_close_digest_);
     f.u(open_entry_fees_.size());
@@ -721,12 +648,6 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
         for (std::size_t index = exit_phase_final_; index < phase_end; ++index)
             f.u(trade_exit_phase_.at(index - trade_prefix.base));
     }
-    // The entry-id table orders children once it holds two ids, and its size
-    // matters once its peak passes 13 keys; below both it decides nothing.
-    if (exit_rank_keys_.size() >= 2 || exit_rank_peak_ > 13 || exit_rank_alt_peak_ > 13) {
-        f.u(exit_rank_keys_.size()); f.u(exit_rank_keys_digest_);
-        f.u(exit_rank_peak_); f.u(exit_rank_alt_peak_);
-    }
     std::vector<std::uint64_t> current_debit_ordinals;
     current_debit_ordinals.reserve(current_debited_applied_ordinals_.size());
     for (const auto ordinal : current_debited_applied_ordinals_) current_debit_ordinals.push_back(ordinal);
@@ -740,7 +661,6 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     std::sort(intraday_relabel_ordinals.begin(), intraday_relabel_ordinals.end());
     f.u(intraday_relabel_ordinals.size());
     for (const auto ordinal : intraday_relabel_ordinals) f.u(ordinal);
-    consumed_partial_exit_cycles_.fold_sorted(f);
     std::vector<std::uint64_t> shadowed_openings, dated_openings;
     for (const auto& row : opening_exit_facts_) {
         if (row.second.shadowed) shadowed_openings.push_back(row.first);

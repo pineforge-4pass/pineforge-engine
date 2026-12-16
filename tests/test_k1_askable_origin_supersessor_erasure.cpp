@@ -1,9 +1,6 @@
-// R6a-F1 reproduction: compare the same public-order tape with retirement
-// erasing rows and retaining every row. No placement/lifecycle is fabricated.
+// R6a-F1 reproduction: compare two runs of the public-order tape.
 // Harness: test_k1_origin_pin_bound.cpp.
 #include <pineforge/source/pine_strategy_host.hpp>
-
-#include "../src/source/pine_placement_retention.hpp"
 
 #include <array>
 #include <cmath>
@@ -75,7 +72,6 @@ struct Observation {
 };
 
 struct Outcome {
-    bool retain_seen = false;
     std::vector<Observation> observations;
     std::vector<Observation> before_reversals;
     std::vector<Trade> trades;
@@ -126,7 +122,6 @@ public:
     }
 
     Outcome finish() {
-        out_.retain_seen = ps::detail::retain_retired_rows();
         out_.error = last_error();
         out_.position = live_position_size();
         out_.equity = current_equity();
@@ -169,16 +164,7 @@ private:
     Outcome out_;
 };
 
-struct RetentionSwitch {
-    explicit RetentionSwitch(bool retain) : previous(ps::detail::retain_retired_rows()) {
-        ps::detail::set_retain_retired_rows(retain);
-    }
-    ~RetentionSwitch() { ps::detail::set_retain_retired_rows(previous); }
-    bool previous;
-};
-
-Outcome run(bool retain) {
-    RetentionSwitch switch_for_run(retain);
+Outcome run() {
     Host host(true);
     const auto bars = tape();
     host.run(bars.data(), static_cast<int>(bars.size()), "1D", "",
@@ -204,8 +190,8 @@ void print_trade(const char* mode, std::size_t index, const Trade& trade) {
 }
 
 void print_outcome(const char* mode, const Outcome& outcome) {
-    std::printf("%s retain_switch=%d error=\"%s\" final_position=%.17g equity_api=%.17g\n",
-                mode, outcome.retain_seen ? 1 : 0, outcome.error.c_str(),
+    std::printf("%s error=\"%s\" final_position=%.17g equity_api=%.17g\n",
+                mode, outcome.error.c_str(),
                 outcome.position, outcome.equity);
     for (const auto& observation : outcome.observations) {
         std::printf(
@@ -257,8 +243,7 @@ bool frozen_pair_was_declined(const Observation& sent, const Observation& settle
         && sent.trades == settled.trades && sent.position == settled.position;
 }
 
-bool controls(const char* mode, const Outcome& outcome, bool retain) {
-    if (!control(mode, "retention mode", outcome.retain_seen == retain)) return false;
+bool controls(const char* mode, const Outcome& outcome) {
     if (!control(mode, "run completed without error", outcome.error.empty())) return false;
     if (!control(mode, "nine before/after callbacks and both reversal attempts",
                  outcome.observations.size() == 18 && outcome.before_reversals.size() == 2)) return false;
@@ -366,41 +351,41 @@ const char* first_differing_field(const Trade& lhs, const Trade& rhs) {
 }
 
 int reproduce() {
-    const Outcome erased = run(false);
-    const Outcome retained = run(true);
+    const Outcome original = run();
+    const Outcome replay = run();
     // Always print all observations and both complete trade lists, including
     // on a setup failure. No literal trade roster is an oracle.
-    print_outcome("ERASE", erased);
-    print_outcome("RETAIN", retained);
-    if (!controls("ERASE", erased, false) || !controls("RETAIN", retained, true))
+    print_outcome("FIRST", original);
+    print_outcome("REPLAY", replay);
+    if (!controls("FIRST", original) || !controls("REPLAY", replay))
         return 1;
     std::size_t first = 0;
-    while (first < erased.trades.size() && first < retained.trades.size()) {
+    while (first < original.trades.size() && first < replay.trades.size()) {
         if (const char* field = first_differing_field(
-                erased.trades[first], retained.trades[first])) {
-            std::printf("K1-REPRO: RED erase!=retain first_trade=%zu field=%s\n",
+                original.trades[first], replay.trades[first])) {
+            std::printf("K1-REPRO: RED first!=replay first_trade=%zu field=%s\n",
                         first, field);
-            print_trade("ERASE first difference", first, erased.trades[first]);
-            print_trade("RETAIN first difference", first, retained.trades[first]);
+            print_trade("FIRST first difference", first, original.trades[first]);
+            print_trade("REPLAY first difference", first, replay.trades[first]);
             return 1;
         }
         ++first;
     }
-    if (erased.trades.size() != retained.trades.size()) {
+    if (original.trades.size() != replay.trades.size()) {
         std::printf(
-            "K1-REPRO: RED erase!=retain first_trade=%zu field=trade_count "
-            "ERASE=%zu RETAIN=%zu\n", first, erased.trades.size(), retained.trades.size());
-        if (first < erased.trades.size())
-            print_trade("ERASE first difference", first, erased.trades[first]);
+            "K1-REPRO: RED first!=replay first_trade=%zu field=trade_count "
+            "FIRST=%zu REPLAY=%zu\n", first, original.trades.size(), replay.trades.size());
+        if (first < original.trades.size())
+            print_trade("FIRST first difference", first, original.trades[first]);
         else
-            std::printf("ERASE first difference trade[%zu] <missing>\n", first);
-        if (first < retained.trades.size())
-            print_trade("RETAIN first difference", first, retained.trades[first]);
+            std::printf("FIRST first difference trade[%zu] <missing>\n", first);
+        if (first < replay.trades.size())
+            print_trade("REPLAY first difference", first, replay.trades[first]);
         else
-            std::printf("RETAIN first difference trade[%zu] <missing>\n", first);
+            std::printf("REPLAY first difference trade[%zu] <missing>\n", first);
         return 1;
     }
-    std::printf("K1-REPRO: GREEN (erase == retain)\n");
+    std::printf("K1-REPRO: GREEN (first == replay)\n");
     return 0;
 }
 } // namespace

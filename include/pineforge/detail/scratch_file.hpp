@@ -214,10 +214,7 @@ public:
     // Optional diagnostic identity; set before open(), including lazy opens.
     // Default unknown, retained by clear/reopen and moves; file mode ignores
     // it. ScratchFile remains noncopyable; owners cloning a store reapply it.
-    // Store labels include cohort (cohorts_by_id_), exit_rank
-    // (exit_rank_keys_), erased_minima (IdPairStore data) and its *_idx
-    // file, partial_cycles (consumed_partial_exit_cycles_ data) and
-    // partial_cycles_idx (hash/fold/journal), and successor_roots.
+    // IdPairStore uses separate labels for its data and index files.
     // Other labels include curve (equity scratch shared by SpillCurve/read windows)
     // and position_tail (the separate position spill). Rehash replacement files
     // inherit their index label before open(); prefixes are never identities.

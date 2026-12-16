@@ -1,6 +1,5 @@
-// CR150 ID-pair integration. Predicted red on d91c96d47d: the fixture
-// consumed/erased observation members are absent; the real nonempty ID-pair
-// binder also throws "bounded IdPair scratch binding is not installed".
+// Compare identical orders while the fixture records their completed pairs
+// in disk and bounded memory stores.
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <pineforge/detail/scratch_slab.hpp>
 #include "order_link_replay.hpp"
@@ -40,20 +39,19 @@ struct Leaves {
             && erased_rows == other.erased_rows && consumed_keys == other.consumed_keys;
     }
 };
-Leaves leaves(const source::PineExecutionAdapter& adapter) {
-    const auto& cycles = adapter.fixture_consumed_partial_exit_cycles();
+Leaves leaves(const detail::IdPairStore<std::int64_t, true>& cycles,
+              const source::PlacementTable& rows) {
     std::vector<std::string> keys;
     for (const auto& entry : cycles) {
         require(!entry.from_entry, "consumed cycles remain in the single-string domain");
         keys.push_back(entry.first);
     }
     std::sort(keys.begin(), keys.end());
-    // Exactly the existing leaf at pine_state_hash.cpp: count, then sorted
-    // strings and signed at(key). There are no harvested digest literals.
+    // Compare the logical keys independently of the broker hash.
     BrokerStateHashSink fold;
     fold.u(keys.size());
     for (const auto& key : keys) { fold.s(key); fold.i(cycles.at(key)); }
-    return {fold.h, adapter.fixture_erased_digest(), adapter.fixture_erased_rows(), keys.size()};
+    return {fold.h, rows.erased_digest(), rows.erased_rows(), keys.size()};
 }
 
 struct CycleImage {
@@ -82,12 +80,6 @@ ScratchManifest envelope() {
     return result;
 }
 
-template<class Tag, auto Member> struct PairAccess { friend auto member(Tag) { return Member; } };
-struct PairRows { friend auto member(PairRows); };
-struct PairCycles { friend auto member(PairCycles); };
-template struct PairAccess<PairRows, &source::PineExecutionAdapter::placement_>;
-template struct PairAccess<PairCycles, &source::PineExecutionAdapter::consumed_partial_exit_cycles_>;
-
 class MultiEntryHost final : public source::PineStrategyHost {
 public:
     explicit MultiEntryHost(std::shared_ptr<ScratchSlab> slab) : slab_(std::move(slab)) {
@@ -110,10 +102,11 @@ public:
             reads.clear();
             peak_position = 0.0;
             before_partial.reset();
-            // Host prepare has already reset every table. Bind the real
-            // production ID-pair seam before the first source command. Trees
-            // and roots stay on disk so this test needs no other lane's stub.
-            if (slab_) detail::bind_id_pair_scratch_tables(adapter_, slab_);
+            rows_.clear();
+            cycles_.clear();
+            rows_.bind_auxiliary_scratch_tables(slab_);
+            cycles_.bind_scratch_tables(slab_, ScratchResource::consumed_data,
+                                        ScratchResource::consumed_index);
         }
         peak_position = std::max(peak_position, std::abs(live_position_size()));
         const int cycle = index / 10;
@@ -147,7 +140,7 @@ public:
             for (const auto& lot : lots) {
                 const int placed = lot.id.front() == 'A' ? 2 : 3;
                 const auto exit = "half-" + lot.id;
-                auto& consumed = adapter_.*member(PairCycles{});
+                auto& consumed = cycles_;
                 if (phase == placed) {
                     require(lot.exits.size() == 1 && lot.exits.front().terms.key == exit,
                             "missing initial half bracket");
@@ -163,7 +156,7 @@ public:
                 row.source_id = exit;
                 row.from_entry = lot.id;
                 row.command_sequence = lot.number;
-                auto& table = adapter_.*member(PairRows{});
+                auto& table = rows_;
                 table.try_emplace(lot.number, row);
                 require(table.erase(lot.number), "retire the filled pair in the minima store");
             }
@@ -171,16 +164,20 @@ public:
         // ANY places a market exit on each remaining lot. Inspect the
         // completed brackets before those new closing legs are attached.
         if (cycle < 12 && phase == 6) strategy_close_all();
-        reads.push_back(leaves(adapter_));
+        reads.push_back(final_leaves());
     }
-    Leaves final_leaves() const { return leaves(adapter_); }
-    std::uint64_t auxiliary_disk_bytes() const { return adapter_.fixture_auxiliary_disk_bytes(); }
+    Leaves final_leaves() const { return leaves(cycles_, rows_); }
+    std::uint64_t auxiliary_disk_bytes() const {
+        return rows_.auxiliary_disk_bytes() + cycles_.disk_bytes();
+    }
     const std::vector<std::uint64_t>& hashes() const { return broker_state_hashes_; }
     std::vector<Leaves> reads;
     std::optional<CycleImage> before_partial;
     double units_before_partial = 0.0, peak_position = 0.0;
     int trades_before_partial = 0;
 private:
+    source::PlacementTable rows_;
+    detail::IdPairStore<std::int64_t, true> cycles_;
     std::shared_ptr<ScratchSlab> slab_;
 };
 

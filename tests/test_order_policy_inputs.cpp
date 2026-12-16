@@ -6,9 +6,7 @@
 #include <string>
 
 namespace adapter_inputs {
-struct Ranks { friend auto member(Ranks); };
 struct Trail { friend auto member(Trail); };
-template struct Access<Ranks, &Adapter::exit_rank_keys_>;
 template struct Access<Trail, &Adapter::has_live_trail_policy>;
 
 struct OpeningHost final : pineforge::source::PineStrategyHost {
@@ -19,13 +17,13 @@ struct OpeningHost final : pineforge::source::PineStrategyHost {
     }
 
     const unsigned keys;
+    pineforge::detail::DiskIdTable<std::uint32_t> ranks;
 
     void on_source_bar(const pineforge::Bar&) override {
         if (pine_bar_index() == 0) {
             namespace storage = pineforge::detail;
             storage::ScratchManifest limits;
             limits.V = limits.B_V = keys;
-            auto& ranks = adapter_.*member(Ranks{});
             ranks.bind_scratch(std::make_shared<storage::ScratchSlab>(limits),
                                storage::ScratchResource::exit_rank);
             ranks.insert("A", 0);
@@ -40,9 +38,8 @@ struct OpeningHost final : pineforge::source::PineStrategyHost {
     }
 
     void check_precommit() {
-        const auto& ranks = adapter_.*member(Ranks{});
         require(ranks.size() == keys && ranks.find("A") && !ranks.find("B"),
-                "the order book must keep B without a second scratch key");
+                "the independent rank store must contain only the seeded keys");
         // The table itself must be full for this to exercise the capacity limit.
         bool full = false;
         try {
@@ -52,22 +49,17 @@ struct OpeningHost final : pineforge::source::PineStrategyHost {
         }
         require(full, "NOT COMPARED: B fits in scratch, expected no room for B");
 
-        auto& row = (adapter_.*member(Placements{})).try_emplace(1).first->second;
-        row.source_id = "B";
-        const auto admit = [&](Family family, double opened) {
-            row.family = family;
+        const auto admit = [&](double opened) {
             pineforge::NativePrecommitView fill{};
             fill.target = {{"order", 1}, 1};
             fill.account.would_open = opened > 0;
             fill.inspected_opened_units = opened;
             fill.inspected_closed_units = 1;
             require(validate_execution_precommit(fill) == pineforge::NativePrecommitVerdict::Admit,
-                    "a full rank table must not block a fill");
+                    "precommit must admit the inspected fill");
         };
-        admit(Family::Order, 0);
-        for (auto family : {Family::Order, Family::Entry, Family::Close, Family::CloseAll,
-                            Family::ExitLimit, Family::ExitStop, Family::ExitTrail, Family::Margin})
-            admit(family, 1);
+        admit(0);
+        admit(1);
     }
 };
 
@@ -93,18 +85,15 @@ void live_orders() {
     const auto& state = adapter.*member(SweepState{});
     const auto unpriced = [&] { return state.live_families[state.market_order_slot] != 0; };
     const auto trail = [&] { return (adapter.*member(Trail{}))(); };
-    auto& row = (adapter.*member(Placements{})).try_emplace(1).first->second;
+    Row row;
     const auto observe = [&](Family family, double limit, double stop) {
         row.family = family;
         row.exit_levels.limit = limit;
         row.exit_levels.stop = stop;
         row.opening = family == Family::Entry || family == Family::Order;
-        auto& handles = adapter.*member(Handles{});
-        handles.push_back({{"order", 1}, 1});
         (adapter.*member(Count{}))(row, true);
         const auto result = std::make_pair(unpriced(), trail());
         (adapter.*member(Count{}))(row, false);
-        handles.clear();
         require(!unpriced() && !trail(), "removing the only live order left a policy count");
         return result;
     };

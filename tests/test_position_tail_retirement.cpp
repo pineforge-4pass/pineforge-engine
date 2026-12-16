@@ -5,29 +5,17 @@ void small_differential() {
     const auto bars = feed(40);
     for (const bool side : {true, false}) {
         ScaleOut kept(side), erased(side);
-        Work old_work, new_work;
-        {
-            Retention reference(true);
-            CountScope scope(old_work);
-            kept.run(bars.data(), static_cast<int>(bars.size()));
-        }
-        {
-            Retention reference(false);
-            CountScope scope(new_work);
-            erased.run(bars.data(), static_cast<int>(bars.size()));
-        }
+        kept.run(bars.data(), static_cast<int>(bars.size()));
+        erased.run(bars.data(), static_cast<int>(bars.size()));
         equal_outcome(kept, erased);
         check(kept.scaled_while_open == erased.scaled_while_open
               && erased.scaled_while_open >= 40, "scale-out commands changed");
         check(kept.pending_order_count() == erased.pending_order_count(),
               "scale-out left different working orders");
         const auto first = erased.broker_state_hash();
-        {
-            Retention reference(false);
-            erased.run(bars.data(), static_cast<int>(bars.size()));
-        }
+        erased.run(bars.data(), static_cast<int>(bars.size()));
         equal_outcome(kept, erased);
-        check(first == erased.broker_state_hash(), "second run kept a retirement memo or archive");
+        check(first == erased.broker_state_hash(), "repeat run changed the broker hash");
     }
 }
 
@@ -325,20 +313,11 @@ std::vector<Bar> margin_feed() {
 }
 
 template<class Host>
-void paired_books(const std::vector<Bar>& bars, Host& kept, Host& erased,
-                  Work& old_work, Work& new_work) {
-    {
-        Retention reference(true);
-        CountScope scope(old_work);
-        kept.run(bars.data(), static_cast<int>(bars.size()));
-        kept.observe_book();
-    }
-    {
-        Retention reference(false);
-        CountScope scope(new_work);
-        erased.run(bars.data(), static_cast<int>(bars.size()));
-        erased.observe_book();
-    }
+void paired_books(const std::vector<Bar>& bars, Host& kept, Host& erased) {
+    kept.run(bars.data(), static_cast<int>(bars.size()));
+    kept.observe_book();
+    erased.run(bars.data(), static_cast<int>(bars.size()));
+    erased.observe_book();
     equal_outcome(kept, erased);
     check(kept.observations == erased.observations, "book or command outcomes changed");
 }
@@ -346,8 +325,7 @@ void paired_books(const std::vector<Bar>& bars, Host& kept, Host& erased,
 void global_limit_differential() {
     const auto bars = global_limit_margin_feed();
     GlobalLimitRevival kept, erased;
-    Work old_work, new_work;
-    paired_books(bars, kept, erased, old_work, new_work);
+    paired_books(bars, kept, erased);
     check(erased.trade_count() > 1, "global half exit was not followed by a margin cut");
     const auto partial = erased.get_trade(0);
     check(partial.exit_id == "X" && partial.exit_bar_index == 5,
@@ -372,18 +350,15 @@ int main() {
         small_differential();
         const auto bars = feed(6);
         SameId kept, erased;
-        Work old_work, new_work;
-        paired_books(bars, kept, erased, old_work, new_work);
+        paired_books(bars, kept, erased);
         check(erased.original && kept.original == erased.original,
               "same-id supersession path was not exercised");
         Recycle old_cycle, new_cycle;
-        Work old_cycle_work, new_cycle_work;
-        paired_books(bars, old_cycle, new_cycle, old_cycle_work, new_cycle_work);
+        paired_books(bars, old_cycle, new_cycle);
         check(old_cycle.second && old_cycle.second == new_cycle.second,
               "reopening changed the replacement place");
         ReissueRevival old_margin, new_margin;
-        Work old_margin_work, new_margin_work;
-        paired_books(margin_feed(), old_margin, new_margin, old_margin_work, new_margin_work);
+        paired_books(margin_feed(), old_margin, new_margin);
         check(new_margin.saw_filled_candidate && old_margin.saw_filled_candidate,
               "different-stop revival supersession was not exercised");
         bool margin_closed = false;

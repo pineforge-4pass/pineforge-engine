@@ -1,7 +1,6 @@
 // Real reversals with storage release/eviction on and off.
 // The script/tape are the Flip shape in test_adapter_lookup_index_witness.
-// No pinned values: the reference keeps cohort rows and empty capacity, as
-// the old implementation did, while placement retirement stays enabled.
+// The reference fixture keeps cohort rows and empty capacity.
 #include <pineforge/detail/adapter_exposure_storage.hpp>
 #include <pineforge/detail/disk_id_table.hpp>
 
@@ -34,7 +33,7 @@ inline Probe* active = nullptr;
 
 // Test-local copies of the old storage operations: erase kept an empty
 // allocation, clear retained capacity, and an empty cohort node stayed in
-// the map. None changes the placement-retirement override or logical state.
+// the map. The fixture owns the table for both policies.
 template<class Container> void old_release_empty(Container&) {}
 template<class Container> void old_clear(Container& container) { container.clear(); }
 inline bool old_retain_cohort() noexcept { return false; }
@@ -56,7 +55,7 @@ inline bool allow_spill(const std::string&) noexcept {
 #include <pineforge/detail/disk_resident_id_table.hpp>
 
 #include <pineforge/source/pine_strategy_host.hpp>
-#include "../src/source/pine_placement_retention.hpp"
+#include "cohort_table_fixture.hpp"
 #include "order_link_replay.hpp"
 
 namespace pineforge::detail {
@@ -84,9 +83,6 @@ void reversal_fixture_clear(Container& container) {
 
 namespace reversal_storage_fixture {
 using namespace pineforge;
-template<class Tag, auto Member> struct Access { friend auto access(Tag) { return Member; } };
-struct Cohorts { friend auto access(Cohorts); };
-template struct Access<Cohorts, &source::PineExecutionAdapter::cohorts_by_id_>;
 constexpr double kNa = std::numeric_limits<double>::quiet_NaN();
 constexpr std::int64_t kStart = 1736121600000LL;
 constexpr int kBars = 96;
@@ -132,10 +128,10 @@ public:
         set_syminfo_session("24x7");
         set_syminfo_mintick(0.25);
         set_broker_state_hash_recording(recording);
-        adapter_.fixture_spill_predicate(&allow_spill);
+        cohorts_.fixture_spill_predicate(&allow_spill);
     }
     void on_source_bar(const Bar& bar) override {
-        adapter_.fixture_cohort_implicit_spill_interval(1);
+        cohorts_.fixture_implicit_spill_interval(1);
         const int i = pine_bar_index();
         const double position = live_position_size();
         const auto& run = source::OrderLinkTest::active(link_);
@@ -149,7 +145,7 @@ public:
         }
         // Drive the old exposure containers directly on each ticket that
         // disappeared from the link. Their storage policy cannot steer fills.
-        auto& table = adapter_.*access(Cohorts{});
+        auto& table = cohorts_;
         for (const auto& old : previous_) {
             if (run.held.count(old.number)) continue;
             ++retired;
@@ -192,6 +188,7 @@ public:
     std::vector<std::uint64_t> reads;
     std::size_t reversals = 0, retired = 0;
 private:
+    cohort_fixture::Table cohorts_;
     int last_side_ = 0;
     std::vector<order_machine::Lot> previous_;
 };
@@ -206,8 +203,6 @@ struct Result {
 };
 
 Result run(bool keep_capacity, bool keep_cohorts, bool magnifier, bool recording) {
-    require(!source::detail::retain_retired_rows(),
-            "the witness requires ordinary placement retirement in every mode");
     const auto bars = tape();
     ReversalHost host(recording);
     Probe probe;

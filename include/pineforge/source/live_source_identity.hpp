@@ -1,9 +1,7 @@
 #pragma once
 
-// A lossless descriptor for represented adapter replacement keys; Unverified
-// retains hash-only behavior. Text already belongs to the placement row; only
-// the shape and frozen suffix live here. No owning string, pointer or id limit.
-#include <pineforge/native_order_identity.hpp>
+// Lossless descriptor for represented replacement keys. The caller owns
+// the text; only the shape and frozen suffix live here.
 
 #include <array>
 #include <charconv>
@@ -181,21 +179,9 @@ struct LiveSourceIdentity {
             identity.spelling = static_cast<std::uint8_t>(index);
             if (identity.matches(key, source, from)) return identity;
         }
-        // Missing grammar coverage must not reject a valid production run.
-        // live_source_value enforces coverage only in the compile-time test seam.
+        // Unclassified spellings retain hash-only behavior.
         return {};
     }
-};
-
-// The native handle stays a base subobject so the existing state hash folds
-// exactly its previous bytes. Identity is verification metadata only.
-struct LiveSourceHandle : native_order::RequestHandle {
-    LiveSourceIdentity identity{};
-    LiveSourceHandle() = default;
-    LiveSourceHandle(const native_order::RequestHandle& handle, std::string_view key,
-                     std::string_view source, std::string_view from)
-        : native_order::RequestHandle(handle),
-          identity(LiveSourceIdentity::capture(key, source, from)) {}
 };
 
 // Resident metadata remains scalar and independent of source-id length.

@@ -61,6 +61,7 @@ void observe(const char* site, const void* owner, std::uint64_t run,
     ::exposure_work_fixture::observe(site, owner, run, count)
 #include "../src/source/pine_adapter.cpp"
 #undef PINEFORGE_LOOKUP_INDEX_WORK
+#include "cohort_table_fixture.hpp"
 
 namespace exposure_work_fixture {
 using namespace pineforge;
@@ -76,8 +77,6 @@ constexpr std::array<int, 3> sizes{{128, 256, 512}};
 constexpr double na = std::numeric_limits<double>::quiet_NaN();
 
 template<class Tag, auto Member> struct Access { friend auto access(Tag) { return Member; } };
-struct Cohorts { friend auto access(Cohorts); };
-template struct Access<Cohorts, &source::PineExecutionAdapter::cohorts_by_id_>;
 struct Exposure { friend auto access(Exposure); };
 template struct Access<Exposure, &source::PineExecutionAdapter::cohort_exposure_for>;
 
@@ -107,7 +106,7 @@ public:
         CHECK(s.seen_at.size() == s.seen.size());
         // Drive the exposure fold directly for each new machine opening.
         // Use only actual lot tickets; a repeated calculation adds no row.
-        auto& table = adapter_.*access(Cohorts{});
+        auto& table = cohorts_;
         while (opened < s.lots.size()) {
             const auto& lot = s.lots[opened];
             CHECK(lot.id == (reused_ ? "entry" : "entry-" + std::to_string(opened)));
@@ -144,6 +143,7 @@ public:
     }
 
 private:
+    cohort_fixture::Table cohorts_;
     int entries_, last_bar_ = -1, issued_ = 0;
     bool reused_;
 };

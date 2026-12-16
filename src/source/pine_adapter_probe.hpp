@@ -12,7 +12,6 @@ namespace pineforge::source::detail {
 // The three slots are ExitLimit, ExitStop and ExitTrail, in that order.
 struct LookupIndexCounts {
     bool present = false;
-    std::size_t cohort_sides = 0;
     std::size_t unbound = 0;
     std::array<std::size_t, 3> legs_by_origin_keys{};
     std::array<std::size_t, 3> legs_by_origin_ids{};

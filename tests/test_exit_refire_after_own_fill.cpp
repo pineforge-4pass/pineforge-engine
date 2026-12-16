@@ -1550,13 +1550,13 @@ private:
     std::int64_t cycle_ = 0;
 };
 
-struct AdmissionPlacementRows {
-    friend auto admission_placement_rows(AdmissionPlacementRows);
+struct AdmissionShadows {
+    friend auto admission_shadows(AdmissionShadows);
 };
-template<auto Member> struct AdmissionPlacementAccess {
-    friend auto admission_placement_rows(AdmissionPlacementRows) { return Member; }
+template<auto Member> struct AdmissionShadowAccess {
+    friend auto admission_shadows(AdmissionShadows) { return Member; }
 };
-template struct AdmissionPlacementAccess<&source::PineExecutionAdapter::placement_>;
+template struct AdmissionShadowAccess<&source::PineExecutionAdapter::source_shadow_pending_>;
 
 void check_admission_fact_roundtrip(CoverTimedAddProbe& probe) {
     namespace sd = source::detail;
@@ -1582,15 +1582,13 @@ void check_admission_fact_roundtrip(CoverTimedAddProbe& probe) {
         sd::ExitScratchContext context{payload_store, {"admission-roundtrip", 1}};
 
         source::PineExecutionAdapter adapter;
-        auto& placements = adapter.*admission_placement_rows(AdmissionPlacementRows{});
-        source::PlacementSnapshot snapshot;
-        snapshot.family = source::PineOrderFamily::ExitLimit;
-        snapshot.source_id = "exit";
-        snapshot.from_entry = "entry";
-        snapshot.requested_qty = 1.0;
-        snapshot.command_sequence = 17;
-        placements.try_emplace(1, snapshot);
-        auto& live = placements.at(1);
+        auto& shadows = adapter.*admission_shadows(AdmissionShadows{});
+        auto& live = shadows.emplace_back().snapshot;
+        live.family = source::PineOrderFamily::ExitLimit;
+        live.source_id = "exit";
+        live.from_entry = "entry";
+        live.requested_qty = 1.0;
+        live.command_sequence = 17;
         const auto hash = [&] {
             BrokerStateHashSink sink;
             adapter.hash_state(sink);

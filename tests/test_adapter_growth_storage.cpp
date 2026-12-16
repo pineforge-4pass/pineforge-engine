@@ -5,7 +5,6 @@
 
 #include <pineforge/detail/adapter_exposure_storage.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
-#include "../src/source/pine_placement_retention.hpp"
 #include "order_link_replay.hpp"
 
 #include <algorithm>
@@ -208,12 +207,6 @@ void closed_id_heap_is_flat() {
     }
 }
 
-struct PinnedOrigins {
-    bool previous = source::detail::retain_retired_rows();
-    PinnedOrigins() { source::detail::set_retain_retired_rows(true); }
-    ~PinnedOrigins() { source::detail::set_retain_retired_rows(previous); }
-};
-
 class SettlementHost final : public source::PineStrategyHost {
 public:
     explicit SettlementHost(int cycles) : cycles_(cycles), exposures_(cycles) {
@@ -292,12 +285,7 @@ struct RunResult {
 };
 
 RunResult live_run(const std::vector<Bar>& bars, int cycles, bool old) {
-    // Retained placement rows pin every origin, so the cohorts cannot spill.
-    // The keeper also prevents a flat-book clear from masking a missing
-    // per-cohort release. Read the saved container pointers only while both
-    // the host and this existing retention override are still alive.
-    PinnedOrigins pinned;
-    const auto erased_before = source::detail::retired_rows_erased();
+    // Read the saved container pointers only while the host is alive.
     SettlementHost host(cycles);
     Probe probe;
     probe.old_implementation = old;
@@ -310,8 +298,6 @@ RunResult live_run(const std::vector<Bar>& bars, int cycles, bool old) {
     }
     active = nullptr;
     require(host.last_error().empty(), "live settlement run completes");
-    require(source::detail::retired_rows_erased() == erased_before,
-            "origin placements remain pinned throughout the run");
     require(host.trade_count() == cycles, "every distinct cohort settles its real trade");
     require(probe.units.size() == static_cast<std::size_t>(cycles)
             && probe.opened.size() == probe.units.size(),
