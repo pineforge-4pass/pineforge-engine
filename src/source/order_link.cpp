@@ -325,9 +325,11 @@ void OrderLink::Run::arrive(double price) {
 order_machine::Due OrderLink::Run::booked(const order_machine::Booked& lot,
                                          order_machine::Steps waiting) {
     // Only a pure opening looks before its fee posts.
-    if (lot.opened && std::abs(lot.steps) == lot.whole && risk.watching_loss())
-        return account.booked(lot, waiting, [this](double equity) { risk.look_loss(equity); });
-    return account.booked(lot, waiting);
+    auto due = lot.opened && std::abs(lot.steps) == lot.whole && risk.watching_loss()
+        ? account.booked(lot, waiting, [this](double equity) { risk.look_loss(equity); })
+        : account.booked(lot, waiting);
+    if (!host.margin_call_enabled()) return {};
+    return due;
 }
 
 void OrderLink::Run::traded(const order_machine::Fill& fill) {
@@ -350,6 +352,7 @@ void OrderLink::Run::traded(const order_machine::Fill& fill) {
 
 order_machine::Due OrderLink::Run::look(double price, order_machine::Steps waiting) {
     auto due = account.look(price, waiting);
+    if (!host.margin_call_enabled()) due = {};
     const bool has_position = !account.state().lots.empty();
     const double equity = account.equity(price);
     risk.mark_day(equity);
@@ -461,6 +464,7 @@ void OrderLink::Run::publish(native_order::ExecutionAppliedEvent event, const or
 }
 
 std::optional<double> OrderLink::liquidation_price() const {
+    if (!host_.margin_call_enabled()) return std::nullopt;
     return run_->account.liquidation_price();
 }
 

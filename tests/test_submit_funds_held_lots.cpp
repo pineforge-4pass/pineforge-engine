@@ -19,10 +19,10 @@ constexpr Row rows[]{
     {"funded long", true, false, 60, true},
     // Both entries fill in full. With zero margin they also stay open.
     {"pending long", true, true, 70, true, 0},
-    // At 100% each fits separately. Together they need 22000. Rule 21b
-    // sells 4 * (2000 / 200) after both buys, not at submission.
-    // Margin sale and remaining long re-pinned without a reading.
-    {"pending long with margin", true, true, 70, true, 100, 40},
+    // At 100% each fits separately. Together they need 22000, and both fill in full.
+    // Margin calls declared off (entry_amount_fixture.hpp:127);
+    // honouring the switch is main's form.
+    {"pending long with margin", true, true, 70, true, 100, 0},
     // (d) Equity 20000, margin 100%, close/open 100, point value 2: short 70 costs 14000, 40 + 70 costs 22000.
     {"held short", false, false, 70, false},
 };

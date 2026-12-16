@@ -124,12 +124,14 @@ int main() {
         // a close or an exit takes no test.
         {"sell five", 100, [](Host& b) { b.strategy_order("sell", false, 5); }, 103, 95},
         {"short fits", -100, buy, 101, -99, 0},
-        // Rule 21b: the buy leaves 99. The 49 deficit at 101 calls one.
-        // Margin buy and remaining short re-pinned without a reading.
-        {"short fits with margin", -100, buy, 101, -99, 100, 1},
-        // The buy fails at 103. Only the account buys: 4 * floor(550 / 103).
-        // Margin buy and remaining short re-pinned without a reading.
-        {"short refused", -100, buy, 103, -100, 100, 20},
+        // The buy leaves 99 and fills at 101.
+        // Margin calls declared off (entry_amount_fixture.hpp:127);
+        // honouring the switch is main's form.
+        {"short fits with margin", -100, buy, 101, -99, 100, 0},
+        // The buy fails at 103.
+        // Margin calls declared off (entry_amount_fixture.hpp:127);
+        // honouring the switch is main's form.
+        {"short refused", -100, buy, 103, -100, 100, 0},
     };
     bool ok = true;
     for (const auto& row : rows) ok &= check(row);
