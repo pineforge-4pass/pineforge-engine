@@ -701,11 +701,11 @@ void Machine::take_call(Round& round) {
 
 void Machine::start() {
     reset_book();
+    for (auto& order : state_.orders)
+        if (order.price.kind != Price::Market) order.first_leg = Passage::Continuous;
 }
 
 void Machine::rest_limits() {
-    for (auto& order : state_.orders)
-        if (order.working_price().kind == Price::Limit) order.first_leg = Passage::Continuous;
     for (auto& lot : state_.lots)
         for (auto& exit : lot.exits)
             for (auto& work : exit.work)
@@ -868,14 +868,14 @@ std::vector<Outcome> Machine::submit(Quote quote, Address target, Ticket continu
     if (why == Why::DirectionChange || (amend && why == Why::Money))
         return {{What::Refused, next.terms.key, before, before, why, state_.here}};
     const bool correction = amend && next.price.kind == Price::Market;
-    const auto grant = [](const Order& order) {
-        return Grant{order.price.level, order.steps, 0, order.price.limit};
-    };
-    // Equal working terms keep the ticket and do not replay
-    // the projected order. Only the owner can have reached this step.
-    if (amend && next.steps && grant(*old) == grant(next)) {
+    // At the same price, the first call sets a new order's place and
+    // the last sets its size. Once it rests, the size must match too.
+    if (amend && next.steps && old->price.level == next.price.level
+        && old->price.limit == next.price.limit
+        && (old->steps == next.steps || (!correction && old->first_leg == Passage::Jump))) {
         old->terms = std::move(next.terms);
         old->side = next.side;
+        old->steps = next.steps;
         return {{correction ? What::Corrected : What::Kept, old->terms.key,
                  before, before, Why::None, state_.here}};
     }
