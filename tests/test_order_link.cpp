@@ -21,6 +21,12 @@ namespace pineforge::source {
 struct OrderLinkTest {
     static auto& machine(OrderLink& link) { return link.run_->machine; }
     static auto& account(OrderLink& link) { return link.run_->account; }
+    static double sell_size(OrderLink& link, double qty) {
+        const auto& run = *link.run_;
+        return pine::orders::order_size(run.settings, run.moment(), order_machine::Side::Sell,
+                                        {}, qty, "strategy.order", &run.machine.price_steps(),
+                                        run.terms.short_margin).units;
+    }
     static const auto& risk(const OrderLink& link) { return link.run_->risk; }
     static auto label_counts(const OrderLink& link) {
         return std::make_pair(link.run_->notes.size(), link.run_->texts.size());
@@ -776,6 +782,23 @@ void sized_calls(int d) {
     }
 }
 
+template<class Action>
+void expect_percent_stop(const char* function, Action action) {
+    try {
+        action();
+        check("percent size", "RE10141", std::string("no error"));
+    } catch (const std::runtime_error& e) {
+        const auto failure = classify_run_failure(e);
+        check("invalid argument", true, failure.code == RunFailureCode::pine_invalid_argument);
+        const auto args = std::string(R"({"argument":"RE10141","function":")") + function
+                        + R"(","rule":"must_be_positive"})";
+        check("percent error fields", args, failure.args ? *failure.args : std::string{});
+        check("percent error message",
+              "Cannot create an order with negative quantity. Current qty_type is "
+              "percent_of_equity and equity is less than 0.", std::string(e.what()));
+    }
+}
+
 void percent_at_deficit(int d, double margin) {
     Strategy s;
     auto& config = s.declaration();
@@ -789,7 +812,7 @@ void percent_at_deficit(int d, double margin) {
     if (!check("NOT COMPARED: equity before the call", -80, account.equity(8))) return;
 
     bool called = false, later = false;
-    const auto message = error([&] {
+    const auto submit = [&] {
         s.play(flat(0, 8), [&](const Piece&, bool) {
             called = true;
             if (d > 0) s.enter("buy", d);
@@ -797,17 +820,18 @@ void percent_at_deficit(int d, double margin) {
         });
         s.play(flat(1, 8), [&](const Piece&, bool) { later = true; });
         s.link.end();
-    });
+    };
+    // Below zero equity, percent sizing stops with RE10141 only on a side without margin.
+    if (margin > 0) check("percent size", "no error", error(submit));
+    else expect_percent_stop(d > 0 ? "strategy.entry" : "strategy.order", submit);
     if (!check("NOT COMPARED: order called", true, called)) return;
-    // Main line src/source/pine_adapter.cpp:4168-4173, :4229-4230, :4252-4253, :10794-10798: no error, the script runs on.
-    check("percent size", "no error", message);
-    check("later bar ran", true, later);
+    // A zero size lets the next bar run; RE10141 stops the run at the call.
+    check("later bar ran", margin > 0, later);
     check("no order waiting", 0u, source::OrderLinkTest::orders(s.link).size());
     check("no position", 0, s.signed_position_size());
     check("no closed trades", 0, s.closed_trade_count());
 }
 
-// Main line src/source/pine_adapter.cpp:6225-6226, :6384-6422, :9285-9293: the call replaces its id; nothing rests.
 void percent_at_deficit_replaces(int d) {
     Strategy s;
     auto& config = s.declaration();
@@ -822,8 +846,9 @@ void percent_at_deficit_replaces(int d) {
 
     // The standing limit sits at 6 or 10 while the price is 8; the third bar's price reaches it.
     const double limit = d > 0 ? 6 : 10;
-    bool standing = false;
-    const auto message = error([&] {
+    bool standing = false, later = false;
+    // Without margin, a percent order below zero equity stops the run with RE10141.
+    expect_percent_stop("strategy.order", [&] {
         s.play(flat(0, 8), [&](const Piece&, bool) {
             s.link.order("B", d > 0, limit, none, 1, {}, {}, 0);
         });
@@ -831,14 +856,86 @@ void percent_at_deficit_replaces(int d) {
         s.play(flat(1, 8), [&](const Piece&, bool) {
             s.link.order("B", d > 0, none, none, none, {}, {}, 0);
         });
-        s.play(flat(2, d > 0 ? 5 : 11));
+        s.play(flat(2, d > 0 ? 5 : 11), [&](const Piece&, bool) { later = true; });
         s.link.end();
     });
     if (!check("NOT COMPARED: standing order", true, standing)) return;
-    check("no error", "no error", message);
-    check("no order waiting", 0u, source::OrderLinkTest::orders(s.link).size());
+    check("no later bar", false, later);
+    // Sizing fails before replacement, so the original limit is still waiting.
+    check("standing limit", 1u, source::OrderLinkTest::orders(s.link).size());
     check("no position", 0, s.signed_position_size());
     check("no closed trades", 0, s.closed_trade_count());
+}
+
+bool losing_long(Strategy& s, double short_margin) {
+    auto& config = s.declaration();
+    config.initial_capital = 8;
+    config.margin_long = 0;
+    config.margin_short = short_margin;
+    config.default_qty_type = static_cast<int>(QtyType::PERCENT_OF_EQUITY);
+    config.default_qty_value = 50;
+    s.begin();
+    s.play(flat(0, 12), [&](const Piece&, bool) { s.enter("long", 1, 2); });
+    s.play(flat(1, 12));
+    s.play(flat(2, 4));
+    // The long needs no margin. Its loss of 2 * (12 - 4) exceeds the initial 8.
+    return check("NOT COMPARED: long units", 2, s.signed_position_size())
+        && check("NOT COMPARED: equity", -8, source::OrderLinkTest::account(s.link).equity(4));
+}
+
+void short_percent_stop(int) {
+    Strategy s;
+    if (!losing_long(s, 0)) return;
+    bool later = false;
+    expect_percent_stop("strategy.entry", [&] {
+        s.play(flat(3, 4), [&](const Piece&, bool) { s.enter("short", -1); });
+        s.play(flat(4, 4), [&](const Piece&, bool) { later = true; });
+        s.link.end();
+    });
+    check("no later bar", false, later);
+    check("long remains", 2, s.signed_position_size());
+    check("no close", 0, s.closed_trade_count());
+}
+
+void margined_sizes_at_deficit(int) {
+    Strategy s;
+    if (!losing_long(s, 100)) return;
+    s.play(flat(3, 4), [&](const Piece&, bool) {
+        check("percent units", 0, source::OrderLinkTest::sell_size(s.link, none));
+        check("fixed units", 0, source::OrderLinkTest::sell_size(s.link, 1));
+        s.link.order("percent", false, none, none, none, {}, {}, 0);
+        s.link.order("fixed", false, none, none, 1, {}, {}, 0);
+    });
+    check("no orders waiting", 0u, source::OrderLinkTest::orders(s.link).size());
+    s.play(flat(4, 4));
+    check("long remains", 2, s.signed_position_size());
+    check("no close", 0, s.closed_trade_count());
+    s.link.end();
+}
+
+void fixed_reversal_at_deficit(double margin, double expected_units) {
+    Strategy s;
+    if (!losing_long(s, margin)) return;
+    s.play(flat(3, 4), [&](const Piece&, bool) {
+        check("reversal units", expected_units, source::OrderLinkTest::sell_size(s.link, 4));
+        s.link.order("reverse", false, none, none, 4, {}, {}, 0);
+    });
+    s.play(flat(4, 4));
+    check("position after reversal", 2 - expected_units, s.signed_position_size());
+    if (check("closed trades", expected_units > 0 ? 1 : 0, s.closed_trade_count()) && expected_units > 0)
+        check("closed long units", 2, s.closed_trade(0).qty);
+    s.link.end();
+}
+
+void close_at_deficit(int) {
+    Strategy s;
+    if (!losing_long(s, 100)) return;
+    s.play(flat(3, 4), [&](const Piece&, bool) { s.link.close("long", {}, none, none, false, 0); });
+    s.play(flat(4, 4));
+    check("flat after close", 0, s.signed_position_size());
+    if (check("closed long", 1, s.closed_trade_count()))
+        check("closed units", 2, s.closed_trade(0).qty);
+    s.link.end();
 }
 
 void declared_size_overrides(int d) {
@@ -2132,10 +2229,15 @@ int main() {
     run("refused group member", refused_group_member, 1);
     run("symbol step ends with run", symbol_step_ends_with_run, 1);
     run("default price tick", default_price_tick, 1);
+    run("short percent entry below zero equity", short_percent_stop, -1);
+    run("margined sizes below zero equity", margined_sizes_at_deficit, -1);
+    run("margined reversal below zero equity", [](int) { fixed_reversal_at_deficit(100, 0); }, -1);
+    run("close below zero equity", close_at_deficit, 1);
+    run("reversal without margin below zero equity", [](int) { fixed_reversal_at_deficit(0, 4); }, -1);
     for (int d : {1, -1}) {
         run("percent at a deficit with margin", [](int dir) { percent_at_deficit(dir, 100); }, d);
         run("percent at a deficit without margin", [](int dir) { percent_at_deficit(dir, 0); }, d);
-        run("percent at a deficit replaces its id", percent_at_deficit_replaces, d);
+        run("percent at a deficit stops before replacement", percent_at_deficit_replaces, d);
         run("market and reuse", market_and_reuse, d);
         run("stop with tick alone", tick_only_stop, d);
         run("resting orders", resting_orders, d);

@@ -265,6 +265,25 @@ bool size_failure(const std::runtime_error& error, const char* function, const c
                  failure.args && *failure.args == args && error.what() == std::string(text), true);
 }
 
+template<class Submit>
+bool percent_stop(Submit submit, const Settings& settings, const Terms& terms, double price) {
+    Account account({settings.step, 1}, terms);
+    auto book = desk(settings.step, &account);
+    book.jump(price);
+    book.start();
+    const char* name = submit == orders::entry ? "strategy.entry" : "strategy.order";
+    try {
+        submit(book, settings, {price, account.equity(price), 1, true},
+               {"percent", Side::Buy}, terms.long_margin);
+    } catch (const std::runtime_error& error) {
+        return size_failure(error, name, "RE10141",
+                   "Cannot create an order with negative quantity. Current qty_type is "
+                   "percent_of_equity and equity is less than 0.")
+            && check("nothing placed on error", book.orders().empty(), true);
+    }
+    return check("missing RE10141", false, true);
+}
+
 bool quantity_at_call() {
     bool ok = true;
     Account mixed({1, 1}, {-1, 1, 0, 1});
@@ -323,8 +342,10 @@ bool quantity_at_call() {
         ok &= compare(1, 10, 0, orders::none, 0);
         ok &= compare(1, 10, -2, orders::none, orders::none);
         ok &= compare(1, 100, -2, orders::none, orders::none, SizeKind::PercentOfEquity, -1);
-        // A valid price and a deficit give a percentage order no units.
-        ok &= compare(1, 100, 2, orders::none, 0, SizeKind::PercentOfEquity, -1);
+        // Without margin, a percent size below zero equity stops even below one step.
+        Settings percent{1, 1, 1};
+        percent.declare_size(SizeKind::PercentOfEquity, 100);
+        ok &= percent_stop(submit, percent, {-1, 1, 0, 0}, 2);
         // Recorded on TradingView (2026-12-15): a size below 0 after the cut to whole steps stops the script at the call.
         ok &= compare(1, 10, 1, -1, orders::none);
         ok &= compare(0.5, 10, 1, -0.5, orders::none);
@@ -348,8 +369,8 @@ bool quantity_at_call() {
 
         for (double limit : {100.0, orders::infinity}) {
             settings.declare_size(SizeKind::PercentOfEquity, 100, Terms::PerOrder, 2, limit);
-            // There is no percentage budget from which to deduct the ticket.
-            ok &= submit_size(settings, 1, -1, orders::none, 0);
+            // Without margin, negative equity stops percent sizing before the order fee.
+            ok &= percent_stop(submit, settings, {-1, 1, 0, 0}, 1);
             ok &= submit_size(settings, 1, 0, orders::none, 0);
         }
     }
@@ -374,22 +395,14 @@ bool free_side_sizes() {
         && check("cash remainder", book.held(), -1);
 }
 
-// A deficit gives no percentage units regardless of the other side's rate.
 bool negative_percent(double short_margin, double limit, double equity, double percent,
                       double price = 4) {
     bool ok = true;
+    Settings settings{1, 1, 1};
+    settings.declare_size(SizeKind::PercentOfEquity, percent, Terms::Percent, 0, limit);
     for (const auto submit : {orders::entry, orders::order}) {
-        const Terms terms{equity, 1, 0, short_margin};
-        Account account({1, 1}, terms);
-        auto book = desk(1, &account);
-        book.jump(price);
-        book.start();
-        Settings settings{1, 1, 1};
-        settings.declare_size(SizeKind::PercentOfEquity, percent, Terms::Percent, 0, limit);
-        const char* name = submit == orders::entry ? "strategy.entry" : "strategy.order";
-        const auto why = submit(book, settings, {price, account.equity(price), 1, true},
-                                {"percent", Side::Buy}, terms.long_margin);
-        ok &= check(name, why == Outcome::Why::NoUnits && book.orders().empty(), true);
+        // A percent buy below zero equity stops when buy margin is zero, whatever the sell rate.
+        ok &= percent_stop(submit, settings, {equity, 1, 0, short_margin}, price);
     }
     return ok;
 }
@@ -425,11 +438,14 @@ bool mixed_rates() {
     ok &= row(orders::entry, SizeKind::Cash, Side::Sell, Why::Money);
     ok &= row(orders::entry, SizeKind::PercentOfEquity, Side::Buy, Why::NoUnits);
     ok &= row(orders::entry, SizeKind::PercentOfEquity, Side::Sell, Why::Money);
-    // Fixed and cash orders have a size; a deficit fails the money check.
-    ok &= row(orders::order, SizeKind::Units, Side::Buy, Why::Money);
-    ok &= row(orders::order, SizeKind::Units, Side::Sell, Why::Money);
-    ok &= row(orders::order, SizeKind::Cash, Side::Buy, Why::Money);
-    ok &= row(orders::order, SizeKind::Cash, Side::Sell, Why::Money);
+    // Below zero equity, buy margin makes a fixed buy zero before the money check.
+    ok &= row(orders::order, SizeKind::Units, Side::Buy, Why::NoUnits);
+    // A prior sell does not give the margined fixed buy any units.
+    ok &= row(orders::order, SizeKind::Units, Side::Sell, Why::NoUnits);
+    // Below zero equity, buy margin makes a cash buy zero before the money check.
+    ok &= row(orders::order, SizeKind::Cash, Side::Buy, Why::NoUnits);
+    // A prior sell does not give the margined cash buy any units.
+    ok &= row(orders::order, SizeKind::Cash, Side::Sell, Why::NoUnits);
     ok &= row(orders::order, SizeKind::PercentOfEquity, Side::Buy, Why::NoUnits);
     ok &= row(orders::order, SizeKind::PercentOfEquity, Side::Sell, Why::NoUnits);
     return ok;
