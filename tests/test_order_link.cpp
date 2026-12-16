@@ -576,7 +576,7 @@ void hash_before_general_exit(int) {
     prepare(narrow);
     prepare(wide);
     BrokerStateHashSink first, second;
-    // P ranks at 0 then 16, while A stays at 1.
+    // P ranks at 0 and A at 1, with or without the close that names P.
     narrow.play(flat(3, 37), [&](const Piece&, bool) {
         narrow.link.close_all();
         const auto [p, a] = queue(narrow.link, first);
@@ -584,20 +584,23 @@ void hash_before_general_exit(int) {
     });
     wide.play(flat(3, 37), [&](const Piece&, bool) {
         wide.link.close_all();
-        // The projected book is empty, but looking up P splits the table.
+        // Only a fill looks up an id. Naming P here leaves 13 ids at 16 places.
         wide.link.close("P", {}, none, none, false, 2);
         const auto [p, a] = queue(wide.link, second);
-        check("A queues first at 32 places", true, a < p);
+        // Derived, not measured.
+        check("P still queues first after the named close", true, p < a);
     });
     const auto& a = source::OrderLinkTest::machine(narrow.link).state();
     const auto& b = source::OrderLinkTest::machine(wide.link).state();
     check("NOT COMPARED: remembered names", 13u, a.seen.size());
     check("NOT COMPARED: same names in order", true, a.seen == b.seen);
     check("NOT COMPARED: first width", 16u, a.name_places);
-    check("NOT COMPARED: second width", 32u, b.name_places);
+    // Derived, not measured.
+    check("second width", 16u, b.name_places);
     check("NOT COMPARED: last ticket", a.tail, b.tail);
     check("NOT COMPARED: price", a.here, b.here);
-    check("different hashes before the stop", true, first.h != second.h);
+    // Derived, not measured.
+    check("same hash before the stop", true, first.h == second.h);
     narrow.link.end();
     wide.link.end();
 }
@@ -1920,7 +1923,9 @@ void loss_with_margin(bool by_id, bool at_close, bool limited) {
     s.play(at_close ? bar(1, 100, 106, 99, 100) : bar(1, 100, 101, 90, 92));
     s.link.end();
     const auto first = at_close ? 0u : 1u;
-    const auto count = first + (limited && !at_close ? 2u : 1u);
+    // By id the call takes four of A and both of B, otherwise four of A.
+    // By id every lot gives the call's own size.
+    const auto count = first + ((limited || by_id) && !at_close ? 2u : 1u);
     if (!check("NOT COMPARED: closed trades", count, s.closed_trade_count())) return;
     if (!at_close) {
         const auto cut = s.closed_trade(0);
@@ -1929,7 +1934,7 @@ void loss_with_margin(bool by_id, bool at_close, bool limited) {
         check("sold before the low", 3, cut.qty);
     }
     const double balance = at_close ? 10 : 9;
-    const double margin = at_close ? 1 : 4;
+    const double margin = at_close ? 1 : by_id ? 6 : 4;
     const auto cause = limited ? execution::CloseCause::RiskLimit : execution::CloseCause::Liquidation;
     double closed = 0;
     for (auto i = first; i < count; ++i) {

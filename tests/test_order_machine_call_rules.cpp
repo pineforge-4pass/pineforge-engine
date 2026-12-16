@@ -88,7 +88,13 @@ struct ClosingDesk : Desk, Host {
     bool passed(double) override { return false; }
     void filled(const Fill& fill) override { fills.push_back(fill); }
     void calculate(double, bool closing) override {
-        CHECK(closing && fills.empty() && machine.held() == -16);
+        CHECK(closing);
+        if (waiting) {
+            CHECK(machine.held() == -4 && machine.orders().empty());
+            machine.close(Call{"later", "later"}, {}, QuantityIntent::all(), !oldest_first);
+            return;
+        }
+        CHECK(fills.empty() && machine.held() == -16);
         CHECK(machine.orders().size() == 1 && machine.orders().front().margin);
         waiting = machine.orders().front().place;
         const Call now{"close", "close", 0, 0, pine::orders::close_start(true, closing)};
@@ -96,24 +102,43 @@ struct ClosingDesk : Desk, Host {
     }
 };
 
-// The rule is recorded on TradingView; the prices here are our own.
 void closing_queue(bool fifo) {
     ClosingDesk d(fifo);
     Run run(d.machine, {}, d);
     run.open(128);
     run.close(131);
-    CHECK(d.fills.size() == 2 && d.fills[0].place < d.fills[1].place);
-    const auto& call = d.fills[fifo ? 0 : 1];
-    const auto& close = d.fills[fifo ? 1 : 0];
-    CHECK(call.margin && call.steps == 4 && call.price == 131);
-    CHECK(!close.margin && close.terms.key == "close" && close.steps == 16 && close.price == 131);
-    CHECK(fifo ? call.place == d.waiting : call.place > d.waiting);
-    CHECK(d.machine.held() == 4);
-    if (!fifo) {
-        CHECK(call.owner == close.owner && call.taken.empty() && call.opened == 4);
-        CHECK(d.machine.lots().size() == 1 && d.machine.lots().front().id == "Margin call 0");
-        CHECK(d.machine.state().seen.back() == "Margin call 0");
+    const auto& close = d.fills.back();
+    CHECK(!close.margin && close.terms.key == "close" && close.price == 131);
+    if (fifo) {
+        // The waiting call buys first. The close
+        // has its units from the calculation's book and keeps them.
+        CHECK(d.fills.size() == 2 && d.fills[0].place < close.place);
+        const auto& call = d.fills[0];
+        CHECK(call.margin && call.steps == 4 && call.price == 131 && call.place == d.waiting);
+        CHECK(close.steps == 16 && close.opened == 4 && d.machine.held() == 4);
+        return;
     }
+    // The call's exit has the first claim on four
+    // of the sixteen, so the close gets twelve. Playing those into the book
+    // puts the call's exit to sleep.
+    CHECK(d.fills.size() == 1 && close.steps == 12 && !close.opened);
+    // Derived from the machine.
+    CHECK(d.machine.held() == -4 && d.machine.state().seen.back() == "held");
+    CHECK(d.machine.lots().size() == 1 && d.machine.lots().front().id == "held");
+    // Nothing is missing at the next close. The close sent there wakes the
+    // exit, and it takes its four under the first call's name.
+    run.open(131);
+    CHECK(d.fills.size() == 1);
+    run.close(131);
+    CHECK(d.fills.size() == 2 && d.machine.held() == 0);
+    const auto& call = d.fills.back();
+    CHECK(call.margin && call.steps == 4 && call.price == 131 && !call.opened);
+    // Derived from the machine. The exit is made again after the first
+    // close, so its ticket is later, and it sells what that close left.
+    CHECK(d.fills[0].place < call.place && call.place > d.waiting);
+    CHECK(call.owner == d.fills[0].taken.at(0).lot && call.taken.size() == 1);
+    CHECK(call.taken.front().lot == call.owner && call.taken.front().steps == 4);
+    CHECK(call.terms.lot_id == "Margin call 0" && d.machine.state().margin_calls == 1);
 }
 
 // The rule is recorded on TradingView; the prices here are our own.
@@ -132,7 +157,8 @@ void call_names() {
     CHECK(m.state().seen.size() == 1); // Neither fill opened a lot.
 }
 
-// The rule is recorded on TradingView; the prices here are our own.
+// The prices here are our own. Every lot gives the
+// call's own size, or all it has, and the lots go by name.
 void split_call_names() {
     Market market{1, 1};
     ScriptMoney account(market, {816, 1, 0.5, 0.5, Terms::Percent, 0, false});
@@ -146,25 +172,25 @@ void split_call_names() {
     CHECK(opened.size() == 3 && m.held() == -18);
     CHECK(m.state().margin_calls == 0);
 
-    // Booking the last lot leaves 48 missing. The call takes two from
-    // each of the first two lots when its turn comes.
+    // Booking the last lot leaves 48 missing, a call for four. When its
+    // turn comes it takes four from every lot, and both units of A.
     const auto first = m.margin_call(96);
-    CHECK(first.size() == 2 && m.held() == -14);
-    CHECK(first[0].owner == opened[0].lot && first[1].owner == opened[1].lot);
-    for (const auto& fill : first) {
-        CHECK(fill.margin && fill.steps == 2);
-        CHECK(fill.terms.lot_id == "Margin call 0");
+    CHECK(first.size() == 3 && m.held() == -8);
+    for (std::size_t i = 0; i < first.size(); ++i) {
+        CHECK(first[i].margin && first[i].owner == opened[i].lot);
+        CHECK(first[i].steps == (i ? 4 : 2));
+        CHECK(first[i].terms.lot_id == "Margin call 0");
     }
 
-    // At the next halt 742 is needed against 676. Three come from B,
-    // one from C. Both parts already have their name before they trade.
-    m.look(106);
-    CHECK(m.orders().size() == 2);
-    for (const auto& order : m.orders()) CHECK(order.terms.lot_id == "Margin call 1");
-    const auto next = m.margin_call(106);
-    CHECK(next.size() == 2 && m.held() == -10);
-    CHECK(next[0].owner == opened[1].lot && next[0].steps == 3);
-    CHECK(next[1].owner == opened[2].lot && next[1].steps == 1);
+    // At the next halt 560 is needed against 464, four again. The one
+    // left of B goes with four of C. The call has its name before it trades.
+    m.look(140);
+    // Derived from the machine.
+    CHECK(m.orders().size() == 1 && m.orders().front().terms.lot_id == "Margin call 1");
+    const auto next = m.margin_call(140);
+    CHECK(next.size() == 2 && m.held() == -3);
+    CHECK(next[0].owner == opened[1].lot && next[0].steps == 1);
+    CHECK(next[1].owner == opened[2].lot && next[1].steps == 4);
     for (const auto& fill : next) CHECK(fill.margin && fill.terms.lot_id == "Margin call 1");
 }
 

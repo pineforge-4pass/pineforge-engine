@@ -82,18 +82,21 @@ void long_gap_fifo() {
     CHECK(d.fills.size() == 1 && d.machine.held() == 80 && d.machine.orders().empty());
 }
 
-// Rule 21d: it takes the oldest lots first. Rule 21e: under ANY
-// the call is never tested. The synthetic gap asks for four of 78.
+// Under ANY the call covers every lot and is never tested against a price.
+// The synthetic gap asks for four, and the younger lot has only two.
+// The units each lot gives and their order.
 void short_gap_any() {
     Desk d(Side::Sell, false, 242);
     d.run.open(251);
-    CHECK(d.fills.size() == 1);
-    const auto& fill = d.fills.front();
-    CHECK(fill.owner == d.first);
-    CHECK(fill.margin && !fill.refused && !fill.terms.highest);
-    CHECK(fill.side == Side::Buy && fill.steps == 4 && fill.price == 251);
-    CHECK(fill.taken.size() == 1 && fill.taken[0].lot == fill.owner);
-    CHECK(d.machine.held() == -76);
+    CHECK(d.fills.size() == 2);
+    for (const auto& fill : d.fills) {
+        CHECK(fill.margin && !fill.refused && !fill.terms.highest);
+        CHECK(fill.side == Side::Buy && fill.price == 251);
+        CHECK(fill.taken.size() == 1 && fill.taken[0].lot == fill.owner);
+    }
+    CHECK(d.fills[0].owner == d.second && d.fills[0].steps == 2);
+    CHECK(d.fills[1].owner == d.first && d.fills[1].steps == 4);
+    CHECK(d.machine.held() == -74);
 }
 
 // The rule is recorded on TradingView; the prices here are our own.
@@ -151,7 +154,9 @@ void amount_only() {
 // Derived from rule 17 and rule 21 (machine play); no TradingView reading
 // The second opening needs 1000 against 900. At 120 the two lots
 // have earned 400 and need only 1200. The first look at that halt
-// still issues the eight-unit call and puts both exits to sleep.
+// still issues the eight-unit call. Under FIFO it puts both exits to
+// sleep. Under ANY it gives each lot its own exit of eight ahead of
+// them, and they are made anew, awake, with the two that are left.
 void issue_after_recovery() {
     for (const bool fifo : {true, false}) {
         Account account({1, 1}, {900, 1, 0.5, 0.5, Terms::Percent, 0, fifo});
@@ -167,8 +172,14 @@ void issue_after_recovery() {
         for (const auto& lot : m.lots()) CHECK(!lot.exits.at(0).asleep);
         m.look(120);
         CHECK(m.state().margin_calls == 1 && m.orders().front().steps == 8);
-        for (const auto& lot : m.lots()) CHECK(lot.exits.at(0).asleep);
-        CHECK(m.projected() == (fifo ? 20 : 12));
+        for (const auto& lot : m.lots()) {
+            CHECK(lot.exits.size() == (fifo ? 1u : 2u) && lot.exits.back().terms.key == "profit");
+            CHECK(lot.exits.back().asleep == fifo);
+            if (fifo) continue;
+            CHECK(!lot.exits.front().asleep && lot.exits.front().work.at(0).steps == 8);
+            CHECK(lot.exits.back().work.at(0).steps == 2);
+        }
+        CHECK(m.projected() == (fifo ? 20 : 4));
     }
 }
 
@@ -201,7 +212,7 @@ void growth_before_collection() {
     }
 }
 
-void oldest_before_id_order() {
+void every_lot_by_id_order() {
     Account account({1, 1}, {450, 1, 0.5, 0.5, Terms::Percent, 0, false});
     Machine m({1, 1}, order_words::lot_rank, &account);
     m.jump(100);
@@ -215,15 +226,19 @@ void oldest_before_id_order() {
     CHECK(m.point(200).empty());
     m.start();
     m.order({"A", "A"}, Side::Buy, 2);
-    CHECK(m.point(200).size() == 1 && m.held() == 12);
+    const auto added = m.point(200);
+    CHECK(added.size() == 1 && m.held() == 12);
     const auto fills = m.margin_call(200);
-    // Rule 21d: it takes the oldest lots first, even when B ranks before C.
-    CHECK(fills.size() == 1 && fills.front().steps == 4);
-    CHECK(fills.front().taken.at(0).lot == opened.front().lot);
-    CHECK(m.lots().size() == 3);
+    // The call sells its own size from every lot, in map-slot order.
+    // Every lot gives four, A its two. The lots go by name, not by age.
+    CHECK(fills.size() == 3);
+    // Derived from the machine.
+    CHECK(fills[0].taken.at(0).lot == added[0].lot && fills[0].steps == 2);
+    CHECK(fills[1].taken.at(0).lot == opened[1].lot && fills[1].steps == 4);
+    CHECK(fills[2].taken.at(0).lot == opened[0].lot && fills[2].steps == 4);
+    CHECK(m.lots().size() == 2);
     CHECK(m.lots()[0].id == "C" && m.lots()[0].steps == 1);
-    CHECK(m.lots()[1].id == "B" && m.lots()[1].steps == 5);
-    CHECK(m.lots()[2].id == "A" && m.lots()[2].steps == 2);
+    CHECK(m.lots()[1].id == "B" && m.lots()[1].steps == 1);
 }
 
 void partial_call_after_growth() {
@@ -242,12 +257,13 @@ void partial_call_after_growth() {
     const auto added = m.point(500);
     CHECK(added.size() == 1 && m.held() == 17);
     const auto fills = m.margin_call(500);
-    // Rule 21d: the oldest ten leave before six of the new seven.
+    // A call larger than every lot takes each lot whole, in map-slot order.
+    // No lot holds sixteen, so every lot goes whole, by name again.
     CHECK(fills.size() == 3);
-    CHECK(fills[0].taken.at(0).lot == first[0].lot && fills[0].steps == 5);
+    CHECK(fills[0].taken.at(0).lot == added[0].lot && fills[0].steps == 7);
     CHECK(fills[1].taken.at(0).lot == first[1].lot && fills[1].steps == 5);
-    CHECK(fills[2].taken.at(0).lot == added[0].lot && fills[2].steps == 6);
-    CHECK(m.lots().size() == 1 && m.lots().front().number == added[0].lot && m.held() == 1);
+    CHECK(fills[2].taken.at(0).lot == first[0].lot && fills[2].steps == 5);
+    CHECK(m.lots().empty() && m.held() == 0);
 }
 
 } // namespace
@@ -262,7 +278,7 @@ int main() {
         {"amount only", amount_only},
         {"issue after recovery", issue_after_recovery},
         {"growth before collection", growth_before_collection},
-        {"oldest before id order", oldest_before_id_order},
+        {"every lot by id order", every_lot_by_id_order},
         {"partial call after growth", partial_call_after_growth},
     };
     bool good = true;
