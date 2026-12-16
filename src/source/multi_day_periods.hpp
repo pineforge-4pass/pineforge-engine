@@ -121,9 +121,9 @@ struct Params {
         if (!allocation_.contains(this, sizeof(*this)))
             out.incomplete(OwnedStorageUnsupported::allocator);
         observe_owned_members(out, tz, session, calendar.timezone(), calendar.literal());
-        // SessionWindow owns only its inline minute/flag fields. The public
-        // calendar accessors expose every external owner (two strings and
-        // this vector); use its capacity, not its live window count.
+        // The calendar owns the part array separately from its window buffer.
+        // The visit above counts both capacities once for shared parameters.
+        out.payload(calendar.part_capacity_bytes());
         const auto& windows = calendar.windows();
         if (out.claim(windows.data()))
             out.payload(out.product(windows.capacity(), sizeof(native_calendar::SessionWindow)));

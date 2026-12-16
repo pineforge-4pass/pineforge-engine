@@ -146,30 +146,9 @@ struct Pinned {
     const char* fingerprint;
 };
 
-// Rule 18b-c: reserve the percent fee and cut the quotient to whole steps,
-// including the default step when the host declares none. Each host type
-// has two results, one per rate source.
-// expectation corrected: 71.786509342348978 -> 71.786497861546877 and
-// -268.32270548365625 -> -268.32242963614817, because batch sizes use that cut.
-constexpr char kBatchA[] =
-    "trades=23 fnv=faaef9cf88337274 net=71.786497861546877 hash=10016267769893787342 error=''";
-constexpr char kBatchB[] =
-    "trades=35 fnv=83b3d0cbc8cf0c9f net=-268.32242963614817 hash=12244315411316913185 error=''";
-// expectation corrected: 17.321792890020646 -> 17.322026796997079 and
-// -306.89379320283734 -> -306.89352845599819, because streams use the same cut.
-constexpr char kStreamA[] =
-    "trades=23 fnv=cc3f93b23b94c17c net=17.322026796997079 hash=18365942940417064320 error=''";
-constexpr char kStreamB[] =
-    "trades=35 fnv=ce6394c5203bc583 net=-306.89352845599819 hash=5855002466703060366 error=''";
-
-constexpr Pinned kPinned[] = {
-    {"batch/A", kBatchA}, {"batch/B", kBatchB},
-    {"stream/A", kStreamA}, {"stream/B", kStreamB},
-    {"interleaved/A", kStreamA}, {"interleaved/B", kStreamB},
-    {"round_robin/A1", kStreamA}, {"round_robin/B", kStreamB}, {"round_robin/A2", kStreamA},
-    {"rebuilt/0", kBatchA}, {"rebuilt/1", kBatchB},
-    {"rebuilt/2", kBatchA}, {"rebuilt/3", kBatchB},
-};
+// expectation corrected: inline fingerprints -> main's fingerprints, no
+// TradingView reading; a sizing rule alone cannot supply the trade and broker hashes.
+#include "test_adapter_host_view_memo_data.hpp"
 
 std::vector<std::pair<std::string, std::string>> observed;
 

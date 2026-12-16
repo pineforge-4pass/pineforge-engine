@@ -328,6 +328,7 @@ public:
     bool valid() const noexcept;
     const std::string& timezone() const noexcept { return timezone_; }
     const std::string& literal() const noexcept { return literal_; }
+    std::size_t part_capacity_bytes() const noexcept { return parts_.capacity() * sizeof(Part); }
     const std::vector<SessionWindow>& windows() const noexcept {
         static const std::vector<SessionWindow> empty;
         if (parts_.empty()) return empty;
