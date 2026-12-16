@@ -191,7 +191,7 @@ the mark and returns -1, as do a NULL handle and a call made once
 
 The source host's `strategy_convert_to_account`, `strategy_convert_to_symbol`
 and `request_currency_rate` share the `currency_conversion` lookup
-(`src/source/pine_strategy_host.cpp:3953`). For a supported pair of different
+(`src/source/pine_strategy_host.cpp:3952`). For a supported pair of different
 currencies, they use the supplied scalar or the curve point in effect at the
 chart bar's open. The lookup never substitutes the ledger's 1.0 fallback for a
 missing rate. If the lookup fails, the direct conversion helpers stop the run
@@ -647,8 +647,10 @@ slots hold a `SessionDay`, changes with it. The stamp rises for these
 declarations although no measured size or offset moves: the pins for 18
 differ from those for 17 only in their stamp row.
 
-The symbol metadata extends the engine and native host layout. Rebuild C++
-callers for `PINEFORGE_HAS_NATIVE_STRATEGY_HOST_V22` and stream layout 25.
+Stream layout 25 also stores `session_kind` in `SymInfo` and `NativeRunSpec`.
+Rebuild C++ callers and the live runner with matching headers for
+`PINEFORGE_HAS_NATIVE_STRATEGY_HOST_V22` and layout 25. The C structures
+and setter signatures are unchanged.
 2.0.0 is the first version with ABI 9 and stream layout 25.
 
 In 2.0.0 `native_order::ActivationGrid` gains `move`, `scale` and `unit` at

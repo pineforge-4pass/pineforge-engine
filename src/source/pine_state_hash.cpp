@@ -463,6 +463,7 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     f.s(staged_.syminfo.ticker); f.s(staged_.syminfo.tickerid); f.s(staged_.syminfo.currency);
     f.s(staged_.syminfo.basecurrency); f.s(staged_.syminfo.type); f.s(staged_.syminfo.timezone);
     f.s(staged_.syminfo.session); f.s(staged_.syminfo.volumetype); f.s(staged_.syminfo.description);
+    if (staged_.syminfo.session_kind != "regular") f.s(staged_.syminfo.session_kind);
     hash_symbol_metadata(f, staged_.syminfo);
     if (session_flags_per_leg_) f.b(true);
     f.d(staged_.syminfo.mintick); f.d(staged_.syminfo.pointvalue); f.d(staged_.syminfo.qty_step); staged_.syminfo.tick_table.hash_into(f);
@@ -472,9 +473,8 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     f.u(staged_.account_fx_per_quote.size());
     for (const auto rate : staged_.account_fx_per_quote) f.d(rate);
     f.b(staged_.quantity_grid.has_value()); if (staged_.quantity_grid) f.d(*staged_.quantity_grid);
-    // Lane XSYM-D: other symbols' feeds, folded only when installed. Their
-    // bars are the projected spec's instrument feeds, which the continuation
-    // digest folds, so the keys and sizes are what this fold adds.
+    // The continuation digest already covers the bars of the requested
+    // feeds. Only their keys and sizes belong in this fold.
     if (!staged_.instrument_feeds.empty()) {
         f.u(staged_.instrument_feeds.size());
         for (const auto& feed : staged_.instrument_feeds) {

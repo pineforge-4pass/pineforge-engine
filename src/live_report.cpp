@@ -274,7 +274,7 @@ report::LiveReportPatch NativeExecutionConsumer::fill_live_report_patch(
     presented.total_trades = static_cast<int>(closed + open);
     presented.trades = rows.empty() ? nullptr : rows.data();
     presented.trades_len = static_cast<int>(rows.size());
-    presented.net_profit = sums.net();
+    presented.net_profit = engine.report_net_after_entries(sums.net());
     presented.input_bars_processed = engine.diag_input_bars_processed_;
     presented.script_bars_processed = engine.diag_script_bars_processed_;
     presented.magnifier_sub_bars_total = engine.diag_magnifier_sub_bars_processed_;
@@ -326,6 +326,7 @@ report::LiveReportPatch NativeExecutionConsumer::fill_live_report_patch(
     presented.metrics.all = all.finish();
     presented.metrics.longs = longs.finish();
     presented.metrics.shorts = shorts.finish();
+    engine.account_unmarked_entries(presented.metrics);
 
     auto equity = state.equity_fold;
     if (equity_count) {

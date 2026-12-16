@@ -33,18 +33,18 @@ qty × pointvalue) × 100`, TradingView-arbitrated).
 | `num_wins` / `num_losses` | Trades with `pnl > 0` / `pnl < 0` | — |
 | `num_even` | Trades with `pnl == 0.0` exactly; break both streaks, excluded from win/loss averages | — |
 | `percent_profitable` | `100 · num_wins / num_trades` | no trades |
-| `net_profit` | Σ pnl (account currency, net of commission) | — |
+| `net_profit` | Σ closed pnl less paid entry fees on open lots | — |
 | `net_profit_pct` | `net_profit / initial_capital · 100` | capital ≤ 0 |
 | `gross_profit` (+`_pct`) | Σ winning pnl (pct vs initial capital) | capital ≤ 0 (pct) |
-| `gross_loss` (+`_pct`) | Σ \|losing pnl\| — positive magnitude | capital ≤ 0 (pct) |
+| `gross_loss` (+`_pct`) | Σ \|closed losing pnl\| plus open entry fees | capital ≤ 0 (pct) |
 | `profit_factor` | `gross_profit / gross_loss` | zero gross loss |
 | `avg_trade` (+`_pct`) | `net_profit / num_trades`; pct = mean `pnl_pct` | no trades |
 | `avg_win` (+`_pct`) | `gross_profit / num_wins`; pct = mean win `pnl_pct` | no wins |
-| `avg_loss` (+`_pct`) | `gross_loss / num_losses` (positive); pct = mean negated loss `pnl_pct` | no losses |
+| `avg_loss` (+`_pct`) | Mean absolute closed loss; pct = mean negated loss `pnl_pct` | no losses |
 | `ratio_avg_win_avg_loss` | `avg_win / avg_loss` | either side empty |
 | `largest_win` (+`_pct`) | Largest win in **currency**; `_pct` = **independent max** of per-trade % (TV convention — may come from a different trade) | no wins |
 | `largest_loss` (+`_pct`) | Same, loss side, positive magnitudes | no losses |
-| `commission_paid` | Σ `pf_trade_t::commission` (captured at close from actual deductions) | — |
+| `commission_paid` | Closed commissions plus paid entry fees on open lots | — |
 | `expectancy` | `(num_wins/n)·avg_win − (num_losses/n)·avg_loss`, currency per trade | no trades |
 | `max_consecutive_wins` / `_losses` | Longest run; even trades reset both | — |
 | `avg_bars_in_trade` / `_wins` / `_losses` | Mean of `exit_bar − entry_bar + 1` (**inclusive** of the entry bar, TV convention), script bars | empty set |

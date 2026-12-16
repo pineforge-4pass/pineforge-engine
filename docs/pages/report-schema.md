@@ -293,7 +293,7 @@ Nonreplayable hosts/presenters require an exact adapter or an explicit refusal; 
 With ordinary equity recording, `set_report_mode_v1(SUMMARY_ONLY)` folds the curve in place; the curve stays resident in the engine.
 On hosts without presentation overrides and without an execution observer, configured or admitted selection window, or observed phase, all four metric blocks are bit-identical to FULL, including Sharpe/Sortino.
 SUMMARY_ONLY's resident-curve fold skips `present_report`; FULL presents, while STREAMED's scratch-curve route presents the held tail with zero trade rows.
-With an eligible Pine terminal quote, this gap resets `net_profit` to the closed-row sum and the last equity point to initial capital plus that sum, so Pine results may differ.
+An eligible Pine terminal quote can change the last equity point. Report net already deducts paid entry fees before presentation.
 This is the gap behind the `PineStrategyHost` refusals above; capture refusals are described in the admission, legacy-control and begin paragraphs.
 
 Transport selection is `--report-mode FULL|SUMMARY_ONLY|STREAMED`. A missing
@@ -490,12 +490,12 @@ Every member of `summary` is present:
 
 | Member | JSON type | Meaning |
 | --- | --- | --- |
-| `total_trades` | integer | Selected report trade count, equal to the sink's `T` count. |
-| `wins` | integer | Trades with positive PnL. |
-| `losses` | integer | Trades with negative PnL. |
+| `total_trades` | integer | Closed trades: sink `count_t - open_count`. |
+| `wins` | integer | Closed trades with positive PnL. |
+| `losses` | integer | Closed trades with negative PnL. |
 | `win_rate_pct` | number | Wins divided by trade count times 100, rounded to four decimal places; zero for no trades. |
-| `net_pnl` | number | Selected report net profit. |
-| `avg_trade` | number | Net profit divided by trade count; zero for no trades. |
+| `net_pnl` | number | Closed PnL less paid entry fees on open lots. |
+| `avg_trade` | number | Net profit divided by closed count; zero for no closes. |
 | `best_trade` | number | Maximum trade PnL; zero for no trades. |
 | `worst_trade` | number | Minimum trade PnL; zero for no trades. |
 | `max_drawdown` | number | Nonpositive ordered trade-PnL-prefix drawdown, not equity drawdown. |
@@ -545,10 +545,10 @@ remain in the sink's single `K` record when outputs are enabled.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `total_trades` | `int` | Logical closed-trade total, including range-end rows. Equals `trades_len` only on the owning-array route; remains T when SUMMARY_ONLY, STREAMED or a legacy sink returns no resident rows. |
+| `total_trades` | `int` | Logical row total, including range-end rows. Equals `trades_len` only on the owning-array route; remains T when SUMMARY_ONLY, STREAMED or a legacy sink returns no resident rows. |
 | `trades` | `pf_trade_t*` | Owning array in report order: script-driven closed rows, then report-only range-end rows. NULL in SUMMARY_ONLY/STREAMED. |
 | `trades_len` | `int` | Resident array length, independent of the logical total. |
-| `net_profit` | `double` | Sum of all closed-trade PnL in account currency. |
+| `net_profit` | `double` | Closed PnL less paid entry fees on open lots, in account currency. |
 
 ### pf_trade_t
 
@@ -573,6 +573,7 @@ typedef struct pf_trade_s {
     int32_t open_at_end;    /* ABI v3: 1 on the range-end close of a position still
                                open after the final bar (TradingView's deep-backtest
                                accounting: exit = last bar at its close, no Signal) */
+    double entry_commission; /* ABI 9: paid entry share, also last in sink T */
 } pf_trade_t;
 ```
 
@@ -706,6 +707,9 @@ typedef struct pf_metrics_s {
 `expectancy`), per-trade averages and extremes (`avg_trade`,
 `avg_win`, `avg_loss`, `largest_win`, `largest_loss` plus their `_pct`
 twins), `commission_paid`, win/loss streaks, and bar-duration averages.
+Only closed rows contribute outcomes, durations and the `avg_trade` denominator.
+Open rows add only their paid entry fees to `gross_loss` and `commission_paid`
+and deduct those fees from net. The open P&L carries no fee.
 Loss-side fields (`gross_loss`, `avg_loss`, `largest_loss`) are
 **positive magnitudes**, matching the TV display convention. `_pct`
 fields are on a 0–100 percent scale. `largest_win_pct` /

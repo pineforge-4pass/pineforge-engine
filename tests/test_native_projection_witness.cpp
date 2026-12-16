@@ -75,12 +75,12 @@ static_assert(sizeof(kHookNames) / sizeof(kHookNames[0]) == kHooks, "one name pe
 enum class Field : int {
     InitialCapital, PointValue, AccountFx, FxTimestamps, FxRates, Mintick, CommissionType,
     CommissionValue, Ticker, TickerId, Type, Currency, BaseCurrency, Description,
-    VolumeType, Timezone, Session, ChartTimezone, Count
+    VolumeType, Timezone, Session, SessionKind, ChartTimezone, Count
 };
 constexpr const char* kFieldNames[] = {
     "initial_capital", "pointvalue", "account_fx", "fx_timestamps", "fx_rates", "mintick",
     "commission_type", "commission_value", "ticker", "tickerid", "type", "currency",
-    "basecurrency", "description", "volumetype", "timezone", "session", "chart_timezone"};
+    "basecurrency", "description", "volumetype", "timezone", "session", "session_kind", "chart_timezone"};
 constexpr int kFields = static_cast<int>(Field::Count);
 static_assert(sizeof(kFieldNames) / sizeof(kFieldNames[0]) == kFields, "one name per field");
 
@@ -175,6 +175,7 @@ struct WitnessHost final : NativeStrategyHost {
         case Field::VolumeType: return &syminfo_.volumetype;
         case Field::Timezone: return &syminfo_.timezone;
         case Field::Session: return &syminfo_.session;
+        case Field::SessionKind: return &syminfo_.session_kind;
         case Field::ChartTimezone: return &chart_timezone_;
         default: return nullptr;
         }
@@ -225,6 +226,7 @@ struct WitnessHost final : NativeStrategyHost {
         case Field::VolumeType: syminfo_.volumetype += "x"; break;
         case Field::Timezone: syminfo_.timezone += "x"; break;
         case Field::Session: syminfo_.session += "x"; break;
+        case Field::SessionKind: syminfo_.session_kind += "x"; break;
         case Field::ChartTimezone: chart_timezone_ += "x"; break;
         case Field::Count: break;
         }

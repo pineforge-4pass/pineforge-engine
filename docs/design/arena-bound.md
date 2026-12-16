@@ -565,7 +565,7 @@ non-command certificates exactly.
 
 These formulas apply to the EngineRecorded streamed invocation. The
 selected recorder appends its anchor and selected observations in one
-writer (`equity_scratch` append at `src/engine_report.cpp:1558`), and capture transfers that writer as `metric_curve`
+writer (`equity_scratch` append at `src/engine_report.cpp:1568`), and capture transfers that writer as `metric_curve`
 instead of copying its prefix (`src/native_execution_consumer.cpp:14888`).
 HostRecorded array presentation and a second full curve are outside this
 profile. Adding another persistent scratch user requires another term and
@@ -645,15 +645,15 @@ or trace calls made inside an unknown loop.
 
 Safe signed JSON integers use <=17 characters, hash64 is 18 quoted
 characters, and f64 conservatively uses <=64 characters: the formatter
-`f64` at `src/report_sink_writer.cpp:285` (its worker `real` at `src/report_sink_writer.cpp:71`) builds scientific output with a fixed
+`f64` at `src/report_sink_writer.cpp:286` (its worker `real` at `src/report_sink_writer.cpp:71`) builds scientific output with a fixed
 buffer then performs bounded exponent relayout. Each input string byte
 becomes at most six JSON bytes, plus two quotes; see
 `src/report_sink_writer.cpp:126`. Counting delimiters and the LF gives:
 
 | Tag | Maximum line bytes, before taking the hard ceiling | Builder |
 | --- | --- | --- |
-| E | 154 | `src/report_sink_writer.cpp:563` |
-| T | 675 + 12*L + 6*commentBytes | `src/report_sink_writer.cpp:587` |
+| E | 154 | `src/report_sink_writer.cpp:564` |
+| T | 675 + 12*L + 6*commentBytes | `src/report_sink_writer.cpp:588` |
 | O | 60 + 65*seriesSlots | `src/report_sink_writer.cpp:690` |
 | V | 239 + 6*messageBytes | `src/report_sink_writer.cpp:703` |
 | K | 6 + 65*constantSlots | `src/report_sink_writer.cpp:723` |

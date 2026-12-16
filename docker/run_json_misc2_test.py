@@ -31,7 +31,7 @@ def test_jailed_route_opens_no_report_artifact(tmp_path, monkeypatch):
     status, stdout, stderr = jailed.invoke(
         tmp_path, monkeypatch, library, "--profile", "jailed")
     assert (status, stderr) == (0, ""), stdout
-    assert json.loads(stdout)["summary"]["total_trades"] == 3
+    assert json.loads(stdout)["summary"]["total_trades"] == 2
     jailed.assert_admission(library, 1, 10, require_arena=True)
     assert opened == [] and files == [] and library.installed == []
 

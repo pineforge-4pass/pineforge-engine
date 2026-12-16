@@ -75,7 +75,7 @@ int main() {
                     "refusal changed the previous FULL configuration");
             require(full.value.metadata.mode == PF_REPORT_MODE_FULL
                         && full.value.report.total_trades == 3
-                        && full.value.report.metrics.all.num_trades == 3,
+                        && full.value.report.metrics.all.num_trades == 0,
                     "refusal did not preserve exact FULL trades");
             require(full.value.report.equity_curve != nullptr
                         && full.value.report.equity_curve_len == (selected ? 7 : 8),
@@ -135,8 +135,7 @@ int main() {
                                 && result.value.metadata.mode == PF_REPORT_MODE_SUMMARY_ONLY,
                             "refused late observer changed summary completion or mode");
                     require(result.value.report.total_trades == 3
-                                && result.value.report.total_trades
-                                    == result.value.report.metrics.all.num_trades,
+                                && result.value.report.metrics.all.num_trades == 0,
                             "refused late observer summary lost exact trades");
                     require(result.value.report.trades == nullptr
                                 && result.value.report.trades_len == 0

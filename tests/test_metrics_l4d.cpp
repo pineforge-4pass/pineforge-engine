@@ -561,15 +561,15 @@ static void test_report_metrics_integration() {
     ReportC rep{};
     s.fill_report(&rep);
     const pf_metrics_t& m = rep.metrics;
-    CHECK(m.all.num_trades == rep.trades_len);
-    double marks = 0.0;
+    int marks = 0;
     for (int i = 0; i < rep.trades_len; ++i)
-        if (rep.trades[i].open_at_end) marks += rep.trades[i].pnl;
+        if (rep.trades[i].open_at_end) ++marks;
+    CHECK(m.all.num_trades == rep.trades_len - marks);
     // Derived from the basis of the recorded reading of an open position at the end of the list; synthetic values.
     const double closed = s.raw_net_profit_sum();
     CHECK(rep.net_profit == closed - s.open_entry_fees_paid());
     // Derived from rule 25 (machine play); no TradingView reading
-    CHECK(std::fabs(m.all.net_profit - closed - marks) < 1e-9);
+    CHECK(std::fabs(m.all.net_profit - (closed - s.open_entry_fees_paid())) < 1e-9);
     CHECK(m.all.num_trades == m.longs.num_trades + m.shorts.num_trades);
     CHECK(m.all.num_trades == m.all.num_wins + m.all.num_losses + m.all.num_even);
     CHECK(std::fabs(m.all.net_profit - (m.longs.net_profit + m.shorts.net_profit)) < 1e-9);

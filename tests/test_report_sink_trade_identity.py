@@ -33,7 +33,7 @@ def wire(path: Path, *, simple: bool) -> None:
                 counts[row[0]] += 1
                 if row[0] == "T":
                     trades += 1
-                    assert len(row) == 21 and row[1] == trades
+                    assert len(row) == 22 and row[1] == trades
                     assert row[5:9] == [100, 100, 1, 0]
                     assert row[9:13] == [0, 0, 0, 0]
                     if simple:

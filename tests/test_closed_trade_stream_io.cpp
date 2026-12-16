@@ -220,12 +220,12 @@ std::string header() {
         "{\"type\":\"T\",\"fields\":[\"n\",\"side\",\"entry_time\",\"exit_time\",\"entry_price\","
         "\"exit_price\",\"qty\",\"pnl\",\"pnl_pct\",\"max_runup\",\"max_drawdown\",\"commission\","
         "\"entry_bar_index\",\"exit_bar_index\",\"open_at_end\",\"entry_incarnation\","
-        "\"close_cause\",\"entry_id\",\"exit_id\",\"exit_comment\"],"
+        "\"close_cause\",\"entry_id\",\"exit_id\",\"exit_comment\",\"entry_commission\"],"
         "\"types\":[\"i64\",\"str\",\"i64\",\"i64\",\"f64?\",\"f64?\",\"f64?\",\"f64?\",\"f64?\","
-        "\"f64?\",\"f64?\",\"f64?\",\"i64\",\"i64\",\"bool\",\"u64\",\"i64\",\"str\",\"str\",\"str\"],"
+        "\"f64?\",\"f64?\",\"f64?\",\"i64\",\"i64\",\"bool\",\"u64\",\"i64\",\"str\",\"str\",\"str\",\"f64?\"],"
         "\"units\":[\"\",\"\",\"unix_ms\",\"unix_ms\",\"quote_ccy\",\"quote_ccy\",\"qty\","
         "\"account_ccy\",\"percent\",\"account_ccy\",\"account_ccy\",\"account_ccy\","
-        "\"script_bar\",\"script_bar\",\"\",\"\",\"\",\"\",\"\",\"\"]}]}\n";
+        "\"script_bar\",\"script_bar\",\"\",\"\",\"\",\"\",\"\",\"\",\"account_ccy\"]}]}\n";
 }
 std::int64_t open_time(Count bar) {
     return trade_retirement_fixture::start_ms
@@ -249,7 +249,7 @@ std::string trade_line(Count index, bool terminal = false) {
         + (terminal ? ",true," : ",false,") + std::to_string(index + 1) + ","
         + std::to_string(static_cast<int>(terminal ? execution::CloseCause::RangeEnd
                                                   : execution::CloseCause::Script))
-        + ",\"flip\"," + (terminal ? "\"\",\"\"" : "\"flip\",\"flip\"") + "]\n";
+        + ",\"flip\"," + (terminal ? "\"\",\"\"" : "\"flip\",\"flip\"") + ",0.0]\n";
 }
 struct Geometry {
     Count trades = 0, extents = 0, text_bytes = 0, retired_bytes = 0;
@@ -257,7 +257,7 @@ struct Geometry {
 };
 void observe(std::string_view line, Count retired, Geometry& geometry) {
     if (line.substr(0, 5) != "[\"T\",") return;
-    std::array<std::string_view, 21> fields{};
+    std::array<std::string_view, 22> fields{};
     std::size_t start = 0;
     for (auto& field : fields) {
         const auto stop = line.find(',', start);
@@ -266,7 +266,7 @@ void observe(std::string_view line, Count retired, Geometry& geometry) {
     }
     if (fields[15] == "true") return; // Report-only mark never enters the ledger.
     require(fields[15] == "false" && fields[18] == "\"flip\""
-            && fields[19] == "\"flip\"" && fields[20] == "\"flip\"]",
+            && fields[19] == "\"flip\"" && fields[20] == "\"flip\"" && fields[21] == "0.0]",
             "produced row does not have the fixture's two IDs and displayed exit comment");
     const auto number = static_cast<Count>(std::stoull(std::string(fields[1])));
     require(number == geometry.trades + 1, "produced closed rows are not contiguous");

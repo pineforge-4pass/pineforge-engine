@@ -275,10 +275,9 @@ bool calc_timing_on(const NativeRunSpec& spec) noexcept {
         || spec.open_bar_view != NativeOpenBarView::Complete;
 }
 
-// `cached`, when given, carries the three bar-array digests this fold takes,
-// already taken of this same spec (NativeExecutionConsumer::spec_bar_digests).
-// The three local digests below answer them instead of re-walking the arrays,
-// so the fold itself is written, and folds, exactly as without a cache.
+// When available, use the bar-array digests already computed for this spec
+// by NativeExecutionConsumer::spec_bar_digests. The cache changes neither
+// the order of the fields nor their contribution to the hash.
 template <class F>
 void hash_spec(F& f, const NativeRunSpec& spec,
                const NativeExecutionConsumer::SpecBarDigests* cached = nullptr) noexcept {
@@ -309,6 +308,7 @@ void hash_spec(F& f, const NativeRunSpec& spec,
     f.s(spec.currency); f.s(spec.basecurrency); f.s(spec.description); f.s(spec.volumetype);
     hash_symbol_metadata(f, spec);
     f.s(spec.timezone); f.s(spec.session); f.s(spec.chart_timezone);
+    if (spec.session_kind != "regular") f.s(spec.session_kind);
     f.d(spec.initial_capital); f.d(spec.point_value); f.d(spec.account_fx); f.d(spec.price_tick);
     f.u(spec.slippage_ticks); f.u(static_cast<uint64_t>(spec.fee_kind)); f.d(spec.fee_value);
     f.b(spec.quantity_grid.has_value()); if (spec.quantity_grid) f.d(*spec.quantity_grid);
@@ -3126,6 +3126,7 @@ bool NativeExecutionConsumer::apply_spec(BacktestEngine& engine, const NativeRun
     engine.syminfo_.volumetype = spec.volumetype;
     engine.syminfo_.timezone = spec.timezone;
     engine.syminfo_.session = spec.session;
+    engine.syminfo_.session_kind = spec.session_kind;
     engine.chart_timezone_ = spec.chart_timezone;
     engine.slippage_ = 0;
     auto parsed_session = native_calendar::parse_session(spec.session, spec.timezone);
@@ -3172,10 +3173,8 @@ inline Word load_word(const char* p) noexcept {
     return word;
 }
 
-// std::string's own equality -- the same length and the same bytes -- with
-// every byte inside one of a few word loads, the last overlapping the word
-// before it: no byte loop and no library call. projection_ok runs it over
-// short strings at every input and callback boundary.
+// At each input and callback boundary, compare the length and every byte
+// of the projected text. The last word may overlap the previous one.
 inline bool same_text(const std::string& a, const std::string& b) noexcept {
     const std::size_t n = a.size();
     if (n != b.size()) return false;
@@ -3233,6 +3232,7 @@ bool NativeExecutionConsumer::projection_ok(const BacktestEngine& engine) const 
         {&SymInfo::volumetype, &NativeRunSpec::volumetype},
         {&SymInfo::timezone, &NativeRunSpec::timezone},
         {&SymInfo::session, &NativeRunSpec::session},
+        {&SymInfo::session_kind, &NativeRunSpec::session_kind},
     };
     for (const Text& text : kSymbolTexts) {
         if (!same_text(engine.syminfo_.*text.first, spec->*text.second)) return false;
@@ -14960,10 +14960,12 @@ void NativeExecutionConsumer::capture_presentation(BacktestEngine& engine) {
             engine.compute_report_sink_trade_metrics(
                 &local, open_storage, open_count);
         }
+        engine.account_unmarked_entries(local.metrics);
         // Omitted rows must never publish empty trade metrics. Judge after
         // the sink fold, which supplies trade metrics without resident rows.
         if (engine.report_mode_ != ReportMode::FULL
-            && local.metrics.all.num_trades != local.total_trades)
+            && local.metrics.all.num_trades != local.total_trades
+                - static_cast<int>(engine.range_end_trades_.size()))
             throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
                 "summary trade metrics differ from the logical trade count");
         if (sink_trades) {
@@ -15707,6 +15709,7 @@ Result closed_trade_record(const Row& row) {
     result.entry_bar_index = row.entry_bar_index;
     result.exit_bar_index = row.exit_bar_index;
     result.open_at_end = row.open_at_end ? 1 : 0;
+    result.entry_commission = row.entry_commission;
     return result;
 }
 } // namespace
@@ -15910,8 +15913,9 @@ void NativeExecutionConsumer::ReportTradeSummary::fold(const TradeC& row) noexce
         if (row.pnl < value.worst_trade) value.worst_trade = row.pnl;
     }
     ++value.count_t;
-    if (row.pnl > 0.0) ++value.wins;
-    if (row.pnl < 0.0) ++value.losses;
+    if (row.open_at_end) ++value.open_count;
+    else if (row.pnl > 0.0) ++value.wins;
+    else if (row.pnl < 0.0) ++value.losses;
     // Keep the exact Python left-fold order over ORIGINAL report P&Ls.
     cumulative += row.pnl;
     if (cumulative > peak) peak = cumulative;
@@ -15952,6 +15956,7 @@ void NativeExecutionConsumer::fill_streamed_report(
         local.needs_aggregation = engine.diag_needs_aggregation_ ? 1 : 0;
         local.bar_magnifier_enabled = engine.bar_magnifier_enabled_ ? 1 : 0;
         engine.fill_metrics_section(&local);
+        engine.account_unmarked_entries(local.metrics);
         engine.fill_security_diag_section(&local);
         engine.fill_trace_section(&local);
         // finish_report_sink resumes T at its global cursor, then writes the

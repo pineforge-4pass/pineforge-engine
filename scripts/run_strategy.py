@@ -1017,6 +1017,7 @@ class TradeC(ctypes.Structure):
         # ABI v3: 1 on the range-end close of a position still open after the
         # final bar (TradingView's deep-backtest accounting; pineforge.h).
         ("open_at_end", ctypes.c_int32),
+        ("entry_commission", ctypes.c_double),
     ]
 
 
@@ -1966,10 +1967,14 @@ def validate_probe_requests(document, label: str = "requests manifest") -> list[
         if entry["valid"]:
             _requests_symbol(entry["canonical"], f"{where}.canonical", label)
             facts = _requests_object(entry["facts"], f"{where}.facts", label)
-            _requests_exact_keys(facts, ("type", "timezone", "session", "currency", "mintick"),
-                                 f"{where}.facts", label)
+            fact_keys = ("type", "timezone", "session", "currency", "mintick")
+            if "tradingHours" in facts:
+                fact_keys += ("tradingHours",)
+            _requests_exact_keys(facts, fact_keys, f"{where}.facts", label)
             for field in ("type", "timezone", "session", "currency"):
                 _requests_text(facts[field], f"{where}.facts.{field}", label, limit=128)
+            if "tradingHours" in facts:
+                _requests_text(facts["tradingHours"], f"{where}.facts.tradingHours", label, limit=128)
             mintick = facts["mintick"]
             if (isinstance(mintick, bool) or not isinstance(mintick, (int, float))
                     or not _requests_finite(mintick) or mintick <= 0):
@@ -2246,6 +2251,8 @@ def _read_probe_requests(probe_dir: Path, manifest_path: Path, slug: str,
             facts.append(("valid", "true"))
             for field in ("type", "timezone", "session", "currency"):
                 facts.append((field, entry["facts"][field]))
+            if "tradingHours" in entry["facts"]:
+                facts.append(("trading_hours", entry["facts"]["tradingHours"]))
             facts.append(("mintick", repr(float(entry["facts"]["mintick"]))))
         else:
             facts.append(("valid", "false"))

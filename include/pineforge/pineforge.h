@@ -103,7 +103,7 @@
  *  current full native C callback table for host-sized cohort and waiting
  *  book closes and for vetoes before settlement. Earlier table lengths
  *  require both slots to be NULL wherever present. */
-/* ABI 9 appends the symbol's country, session corrections and holidays to the native run spec. */
+/* ABI 9 extends the native run spec, pf_trade_t (entry_commission) and sink summary (open_count). */
 #define PF_ABI_VERSION 9
 
 /** Feature probe for the opt-in split chart/request.security feed boundary.
@@ -168,7 +168,7 @@ typedef struct pf_trade_tick_s {
     double   quantity;   /**< Traded quantity in symbol volume units (>= 0). */
 } pf_trade_tick_t;
 
-/** Closed-trade record returned in pf_report_t::trades.
+/** Closed trade or range-end mark returned in pf_report_t::trades.
  *
  *  Layout-compatible with internal `pineforge::TradeC`. */
 typedef struct pf_trade_s {
@@ -176,7 +176,7 @@ typedef struct pf_trade_s {
     int64_t exit_time;      /**< Exit  fill time (Unix ms). */
     double  entry_price;    /**< Entry fill price (incl. slippage). */
     double  exit_price;     /**< Exit  fill price (incl. slippage). */
-    double  pnl;            /**< Net realized PnL in account currency (commission-inclusive). */
+    double  pnl;            /**< Net close PnL, or a hypothetical close for an open_at_end row. */
     double  pnl_pct;        /**< Net return-on-cost in percent: pnl (NET of commission) /
                              *   entry cost (entry_price * qty * pointvalue) * 100. This is
                              *   TradingView's "Net P&L %" convention (synthetic one-unit
@@ -208,6 +208,7 @@ typedef struct pf_trade_s {
                              *   close with no slippage, commission per the strategy's
                              *   rules, pnl/pnl_pct/excursions as for any close.
                              *   Appended in ABI v3. */
+    double entry_commission; /**< Paid entry share of commission, in account currency (ABI 9). */
 } pf_trade_t;
 
 /** Trade-level statistics block — computed once each for all / long / short.
@@ -223,13 +224,13 @@ typedef struct pf_trade_stats_s {
                                         *   Invariant: num_trades == num_wins + num_losses + num_even. */
     double  percent_profitable;        /**< 100 * num_wins / num_trades, in PERCENT (0-100).
                                         *   NaN when num_trades == 0. */
-    double  net_profit;                /**< Sum of pnl (account currency, net of commission). */
+    double  net_profit;                /**< Closed PnL less paid entry fees on open lots. */
     double  net_profit_pct;            /**< net_profit as a percent of initial capital (0-100 scale).
                                         *   NaN when initial capital <= 0. */
     double  gross_profit;              /**< Sum of winning pnl. */
     double  gross_profit_pct;          /**< gross_profit as a percent of initial capital (0-100 scale).
                                         *   NaN when initial capital <= 0. */
-    double  gross_loss;                /**< Sum of |losing pnl| — POSITIVE magnitude (TV display convention). */
+    double  gross_loss;                /**< Sum of |closed losing pnl|, plus the entry fees open lots have paid when range-end rows are reported. */
     double  gross_loss_pct;            /**< gross_loss as a percent of initial capital (0-100 scale).
                                         *   NaN when initial capital <= 0. */
     double  profit_factor;             /**< gross_profit / gross_loss. NaN when gross_loss == 0. */
@@ -239,7 +240,7 @@ typedef struct pf_trade_stats_s {
     double  avg_win;                   /**< gross_profit / num_wins. NaN when num_wins == 0. */
     double  avg_win_pct;               /**< Mean of per-trade pnl_pct over winning trades.
                                         *   NaN when num_wins == 0. */
-    double  avg_loss;                  /**< gross_loss / num_losses (positive magnitude).
+    double  avg_loss;                  /**< Mean magnitude of closed losses only.
                                         *   NaN when num_losses == 0. */
     double  avg_loss_pct;              /**< Mean of the NEGATED pnl_pct of the losing trades. Since
                                         *   pnl_pct is net return-on-cost (sign matches pnl), this is
@@ -259,7 +260,7 @@ typedef struct pf_trade_stats_s {
                                         *   (TV convention, validated 2026-06-12 vs TV export: All
                                         *   "Largest loss %" came from a different trade than the
                                         *   largest USD loss). NaN when num_losses == 0. */
-    double  commission_paid;           /**< Sum of pf_trade_t::commission in the block. */
+    double  commission_paid;           /**< Closed commissions plus open lots' paid entry fees. */
     double  expectancy;                /**< (num_wins/num_trades)*avg_win - (num_losses/num_trades)*avg_loss,
                                         *   account currency per trade. NaN when num_trades == 0. */
     int32_t max_consecutive_wins;      /**< Longest winning run; even trades reset both streaks. */
@@ -317,7 +318,7 @@ typedef struct pf_equity_stats_s {
                                         *   NaN when drawdown is 0. */
     double time_in_market_pct;         /**< PERCENT (0-100) of script bars with an open position
                                         *   at bar close. */
-    double open_pl;                    /**< Mark-to-market open profit at the final bar. */
+    double open_pl;                    /**< Gross open PnL at the final mark, before any fees. */
 } pf_equity_stats_t;
 
 /** Composite metrics container: trade stats (all / long / short) +
@@ -334,7 +335,7 @@ typedef struct pf_metrics_s {
 typedef struct pf_equity_point_s {
     int64_t time_ms;       /**< Script-bar OPEN timestamp (Unix ms). */
     double  equity;        /**< initial_capital + net_profit + open_profit. */
-    double  open_profit;   /**< Mark-to-market open P&L at bar close. */
+    double  open_profit;   /**< Gross open P&L at bar close. Paid entries are in net_profit. */
 } pf_equity_point_t;
 
 /** Per-`request.security()` site diagnostic counters.
@@ -373,17 +374,16 @@ typedef struct pf_trace_entry_s {
 
 typedef struct pf_report_s {
     /* Trades */
-    int             total_trades;       /**< Logical closed-trade count, including
+    int             total_trades;       /**< Logical report row count, including
                                          *   the range-end close of a position still open
                                          *   after the final bar. Equals trades_len on the
                                          *   owning-array route; with a sink trades_len is 0.
                                          *   The opt-in report envelope declares capture
                                          *   separately in <pineforge/report_mode.h>. */
-    pf_trade_t*     trades;             /**< Heap array of closed trades; script-driven exits
+    pf_trade_t*     trades;             /**< Heap array of report rows; booked exits
                                          *   first, then the range-end rows (open_at_end=1). */
     int             trades_len;         /**< Resident length of #trades, not the logical total. */
-    /** Sum of all closed-trade PnL. Hosts that report fees at entry also
-     *  deduct the share of entry fees still carried by open lots. */
+    /** Closed PnL less paid entry fees still carried by open lots. */
     double          net_profit;
 
     /* Bar processing counts */
@@ -422,8 +422,8 @@ typedef struct pf_report_s {
      * (see per-field docs). */
     pf_metrics_t        metrics;
     /* Per-script-bar equity curve (bare host: KernelRecorded); time_ms is the script-bar OPEN
-     * timestamp; equity = initial_capital + net_profit + open_profit less open lots' paid entry fees at
-     * bar close. Free via #report_free or #strategy_native_report_free_v1.
+     * timestamp; equity = initial_capital + net_profit + open_profit at bar close.
+     * Net already includes paid entries. Free via #report_free or #strategy_native_report_free_v1.
      * On a completed KernelRecorded run len == script_bars_processed; a
      * Failed or Aborted run can expose a shorter prefix (check
      * strategy_get_last_error), and metrics describe that prefix. NOTE int64_t
@@ -1752,6 +1752,9 @@ PF_API void strategy_set_syminfo_type(pf_strategy_t s, const char* type);
  *  name: "ticker", "tickerid", "currency", "basecurrency", "description",
  *  "country", "volumetype" (and "type"). Returns 0 when set, -1 for an unknown key,
  *  empty value or NULL. Call before #run_backtest / #run_backtest_full.
+ *  "session_kind" sets the chart's syminfo.session to "regular" (default)
+ *  or "extended". Other values return -1. Set the trading hours separately
+ *  with #strategy_set_syminfo_session.
  *  When chart bars do not identify a break, "session_legs" retains the
  *  range ("leg") or trading day ("day", default) setting; other values
  *  return -1. In the session string, a comma starts a risk day; `U` continues it. */
@@ -1905,6 +1908,8 @@ PF_API int strategy_set_native_security_feed(pf_strategy_t s,
 #define PINEFORGE_HAS_SYMBOL_FEED_COLUMN_V1 1
 /** Feature probe for #strategy_set_symbol_facts. */
 #define PINEFORGE_HAS_SYMBOL_FACTS_V1 1
+/** Separate chart session kind and requested trading hours. */
+#define PINEFORGE_HAS_SESSION_KIND_V1 1
 /** Feature probe for #strategy_set_recorded_series. */
 #define PINEFORGE_HAS_RECORDED_SERIES_V1 1
 
@@ -1951,6 +1956,10 @@ PF_API int strategy_set_symbol_feed_column(pf_strategy_t s, const char* key,
  *  one of @c "canonical", @c "valid" (@c "true" / @c "false"), @c "type",
  *  @c "timezone", @c "session", @c "currency", @c "country", @c "mintick" or @c "pointvalue".
  *  The last two take positive finite decimals and read na when omitted.
+ *  @c "trading_hours" takes local hours such as "1700-1600" or "24x7".
+ *  @c "session" supplies the kind for syminfo.session. Without trading hours
+ *  the clock still reads "session": a kind alone means local midnight.
+ *  An unreadable schedule returns -1 and leaves the earlier facts in place.
  *  @c "session_corrections" appends a yyyymmdd=session row; @c "session_holidays" a yyyymmdd.
  *  The site's @c syminfo.* reads these facts; @c syminfo.tickerid reads
  *  @p key itself. A symbol whose @c valid is

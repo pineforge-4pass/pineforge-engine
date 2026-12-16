@@ -10,11 +10,11 @@ class FeeHost final : public source::PineStrategyHost {
 public:
     double last_net = 0.0;
 
-    FeeHost() {
+    explicit FeeHost(double fee = 2.0, double second_qty = 2.0) : second_qty_(second_qty) {
         source::PineStrategyConfig config;
         config.initial_capital = 10000.0;
         config.commission_type = static_cast<int>(CommissionType::CASH_PER_CONTRACT);
-        config.commission_value = 2.0;
+        config.commission_value = fee;
         configure_pine_strategy(config);
     }
 
@@ -22,11 +22,51 @@ public:
         const double missing = std::numeric_limits<double>::quiet_NaN();
         if (bar_index_ == 0) strategy_entry("first", true);
         if (bar_index_ == 2) strategy_close("first");
-        if (bar_index_ == 4) strategy_entry("second", true, missing, missing, 2.0);
+        if (bar_index_ == 4) strategy_entry("second", true, missing, missing, second_qty_);
         if (bar_index_ == 6) strategy_close("second", {}, 1.0);
         last_net = net_profit();
     }
+
+private:
+    double second_qty_;
 };
+
+void closed_trade_with_paid_open_entry() {
+    std::vector<Bar> bars;
+    for (double price : {100., 100., 100., 108., 108., 100., 104.}) {
+        const auto time = start_ms + static_cast<std::int64_t>(bars.size()) * minute_ms;
+        bars.push_back({price, price, price, price, 1.0, time});
+    }
+    const auto check = [](const auto& host) {
+        Report report;
+        host.fill_report(&report.value);
+        const auto& r = report.value;
+        require(host.last_error().empty() && r.trades_len == 2 && !r.trades[0].open_at_end
+                    && r.trades[0].pnl == 6 && r.trades[1].open_at_end,
+                "expected a 108 - 100 - 1 - 1 close and an open unit");
+        require(r.net_profit == 5 && r.metrics.equity.open_pl == 4,
+                "report must charge the open entry once and leave the mark fee-free");
+        for (const auto* s : {&r.metrics.all, &r.metrics.longs}) {
+            require(s->num_trades == 1 && s->num_wins == 1 && s->num_losses == 0
+                        && s->net_profit == 5 && s->avg_trade == 5
+                        && s->commission_paid == 3 && s->gross_loss == 1,
+                    "one closed win of 6 less one paid open entry must average 5");
+        }
+    };
+    FeeHost pine(1, 1);
+    pine.run(bars.data(), 7, "1", "1", false);
+    check(pine);
+    Host native;
+    native.close_first = true;
+    native.hold_lots = 1;
+    auto config = spec();
+    config.fee_kind = NativeFeeKind::CashPerUnit;
+    config.fee_value = 1;
+    require(native.configure_native(config).status == NativeSetupStatus::Applied,
+            "native fee setup failed");
+    native.run(bars.data(), 7);
+    check(native);
+}
 
 void report_net_profit_basis() {
     std::vector<Bar> bars;
@@ -58,12 +98,12 @@ void report_net_profit_basis() {
             "expected one gain and one open lot");
     require(open.last_net == 12 && result.net_profit == open.last_net,
             "report omitted the open lot's paid entry fee");
-    // The mark at cost includes both legs: -4 - 4 = -8. List net = 16 - 8.
+    // expectation corrected: 8 -> 12, because the -8 mark includes a hypothetical exit.
     // expectation corrected: 10008 -> 10012, because a mark is not a sale (rules 17 and 25).
     // expectation corrected: 8 -> 10, because the first dip to 92 includes the paid entry fee of 2.
     // expectation corrected: 1.5 -> 1.2, because recovery divides the report net of 12 by 10.
     constexpr double recovery = 12.0 / 10.0;
-    require(result.trades[1].pnl == -8 && result.metrics.all.net_profit == 8
+    require(result.trades[1].pnl == -8 && result.metrics.all.net_profit == 12
                 && result.equity_curve_len == 6 && result.equity_curve[5].equity == 10012
                 && result.metrics.equity.max_equity_drawdown == 10
                 && result.metrics.equity.recovery_factor == recovery,
@@ -74,6 +114,10 @@ void report_net_profit_basis() {
     Report streamed;
     batch(sink, 6, streamed);
     require(receipt(sink).complete && streamed.value.net_profit == result.net_profit
+                && streamed.value.metrics.all.net_profit == 12
+                && streamed.value.metrics.all.avg_trade == 12
+                && streamed.value.metrics.all.commission_paid == 8
+                && streamed.value.metrics.all.gross_loss == 4
                 && streamed.value.metrics.equity.recovery_factor == recovery,
             "sink lost the open entry fee");
 
@@ -84,6 +128,8 @@ void report_net_profit_basis() {
     require(live.stream_push_bar(bars[4]) && live.stream_push_bar(bars[5]), "stream input failed");
     const auto patch = reader.update(live, 2, true);
     require(reader.work().fallback_report_reads == 0 && patch.scalars.net_profit == result.net_profit
+                && patch.scalars.metrics.all.net_profit == 12
+                && patch.scalars.metrics.all.num_trades == 1
                 && patch.scalars.metrics.equity.recovery_factor == recovery,
             "live update lost the open entry fee");
     require(live.stream_end(false), "stream end failed");
@@ -94,11 +140,15 @@ void report_net_profit_basis() {
     Report reduced;
     batch(partial, 8, reduced);
     require(partial.raw_net_profit_sum() == 22 && partial.last_net == 20
-                && reduced.value.net_profit == partial.last_net,
+                && reduced.value.net_profit == partial.last_net
+                && reduced.value.metrics.all.net_profit == 20
+                && reduced.value.metrics.all.num_trades == 2
+                && reduced.value.metrics.all.avg_trade == 10
+                && reduced.value.metrics.all.commission_paid == 10
+                && reduced.value.metrics.all.gross_loss == 2,
             "partial close did not leave just the remaining entry fee");
 
-    // The native host reports the same first close, 20 - 2 - 2 = 16,
-    // even after paying 2 on a new unit. It declares no deduction.
+    // expectation corrected: 16 -> 14, because the new unit already paid 2.
     Host native;
     native.close_first = true;
     native.hold_lots = 1;
@@ -111,7 +161,7 @@ void report_net_profit_basis() {
     Report plain;
     native.fill_report(&plain.value);
     require(native.last_error().empty() && native.open_lots() == 1
-                && plain.value.net_profit == 16, "native report deducted an open entry fee");
+                && plain.value.net_profit == 14, "native report omitted the open entry fee");
 }
 
 void require_same_row(const TradeC& actual, const TradeC& expected) {
@@ -132,6 +182,7 @@ void require_same_row(const TradeC& actual, const TradeC& expected) {
 
 int main() {
     return test_main("test_pine_equity_summary_full_parity", [] {
+        closed_trade_with_paid_open_entry();
         report_net_profit_basis();
         const auto bars = quote_tape();
         for (bool long_side : {false, true}) {

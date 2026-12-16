@@ -174,6 +174,7 @@ constexpr Column trade_columns[] = {
     {"exit_bar_index", "i64", "script_bar"}, {"open_at_end", "bool", ""},
     {"entry_incarnation", "u64", ""}, {"close_cause", "i64", ""},
     {"entry_id", "str", ""}, {"exit_id", "str", ""}, {"exit_comment", "str", ""},
+    {"entry_commission", "f64?", "account_ccy"},
 };
 constexpr Column event_columns[] = {
     {"sequence", "u64", ""}, {"output_index", "i64", ""}, {"bar_index", "i64", ""},
@@ -608,6 +609,7 @@ void LineWriter::write_t(std::int64_t n, const pf_trade_t& trade,
         for (const auto value : {entry_id, exit_id, exit_comment}) {
             line.append(','); wire_string(line, value);
         }
+        line.append(','); real(line, trade.entry_commission);
         line.append(']'); state.line(); ++state.trailer.count_t;
         if (trade.entry_bar_index <= 0) state.diagnostics.trade_at_start = 1;
     } catch (...) { state.fail(); throw; }

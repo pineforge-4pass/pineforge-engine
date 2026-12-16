@@ -179,7 +179,7 @@ static void test_open_long_at_end() {
         CHECK(t.exit_id.empty());
         CHECK(t.exit_comment.empty());
     }
-    // Report: the synthetic open lot contributes one closed row.
+    // Report: the open lot contributes a row but no closed trade.
     ReportC rep{};
     eng.fill_report(&rep);
     CHECK(rep.total_trades == 1);                       // pre-fix: 0
@@ -191,10 +191,10 @@ static void test_open_long_at_end() {
         CHECK(rep.trades[0].exit_bar_index == 3);
         CHECK(rep.trades[0].exit_time == 4 * kDay);
     }
-    CHECK(rep.metrics.all.num_trades == 1);
-    CHECK(rep.metrics.longs.num_trades == 1);
-    // The last point is the flat account: the row is closed, nothing is open.
-    CHECK_NEAR(rep.metrics.equity.open_pl, 0.0, 1e-12);
+    // expectation corrected: 1 -> 0 closes and 0 -> 6.50 open, because the unit is still held.
+    CHECK(rep.metrics.all.num_trades == 0);
+    CHECK(rep.metrics.longs.num_trades == 0);
+    CHECK_NEAR(rep.metrics.equity.open_pl, 258.50 - 252.00, 1e-12);
     CHECK_NEAR(eng.curve().back().equity, 100000.0 + (258.50 - 252.00), 1e-9); // 100,006.50
     BacktestEngine::free_report(&rep);
 }
@@ -263,15 +263,13 @@ static void test_commission_applied_like_a_close() {
         CHECK_NEAR(t.pnl, (258.50 - 252.00) - expect_comm, 1e-12);
         CHECK(t.open_at_end);
     }
-    // The last equity point is the flat account: net of both legs'
-    // commission, like TV's own curve after the range-end close.
+    // expectation corrected: 0.5105 -> 0.252 paid, because no exit filled.
     ReportC rep{};
     eng.fill_report(&rep);
     const pf_equity_point_t& last = eng.curve().back();
-    CHECK_NEAR(last.open_profit, 0.0, 1e-12);
-    // Capital + 6.50 gross - 0.5105 commission = 100,005.9895.
-    CHECK_NEAR(last.equity, 100000.0 + (258.50 - 252.00) - (252.00 * 0.001 + 258.50 * 0.001), 1e-9);
-    CHECK_NEAR(rep.metrics.all.commission_paid, 252.00 * 0.001 + 258.50 * 0.001, 1e-12);
+    CHECK_NEAR(last.open_profit, 258.50 - 252.00, 1e-12);
+    CHECK_NEAR(last.equity, 100000.0 + (258.50 - 252.00) - 252.00 * 0.001, 1e-9);
+    CHECK_NEAR(rep.metrics.all.commission_paid, 252.00 * 0.001, 1e-12);
     BacktestEngine::free_report(&rep);
 }
 
@@ -292,8 +290,7 @@ static void test_mark_is_rounded_close_without_slippage() {
     }
 }
 
-// F. Equity curve before the last bar is untouched; the last point is the
-//    flat account.
+// F. The held account is the same at an interior or terminal mark.
 static void test_equity_curve_earlier_points_unchanged() {
     std::printf("-- F: earlier equity points unchanged, last point re-marked flat --\n");
     auto bars = daily_bars(6, 262.00);
@@ -318,24 +315,22 @@ static void test_equity_curve_earlier_points_unchanged() {
     // that bar's close), i.e. the pre-fix reading, since nothing was
     // flattened there.
     CHECK_NEAR(full.curve()[4].open_profit, 256.00 - 252.00, 1e-9); // gross mark = 4.00
-    CHECK_NEAR(full.curve()[4].equity, 100000.0 + (256.00 - 252.00), 1e-9);
-    // The shorter run flattened on ITS last bar (bar 4): its last point is
-    // flat at the net of commission.
-    // Commission 0.252 + 0.256 = 0.508; shorter net PnL = 4 - 0.508 = 3.492.
-    const double comm4 = 252.00 * 0.001 + 256.00 * 0.001;
-    CHECK_NEAR(shorter.curve()[4].open_profit, 0.0, 1e-12);
-    CHECK_NEAR(shorter.curve()[4].equity, 100000.0 + (256.00 - 252.00) - comm4, 1e-9);
+    // expectation corrected: 0 and 0.508 -> 0.252, because both paths paid only the entry.
+    const double entry_fee = 252.00 * 0.001;
+    CHECK_NEAR(full.curve()[4].equity, 100000.0 + (256.00 - 252.00) - entry_fee, 1e-9);
+    CHECK_NEAR(shorter.curve()[4].open_profit, 256.00 - 252.00, 1e-12);
+    CHECK_NEAR(shorter.curve()[4].equity, 100000.0 + (256.00 - 252.00) - entry_fee, 1e-9);
     // Report identities on the full run.
     ReportC rep{};
     full.fill_report(&rep);
     const pf_equity_point_t& last = full.curve().back();
-    CHECK_NEAR(last.open_profit, 0.0, 1e-12);
+    CHECK_NEAR(last.open_profit, 262.00 - 252.00, 1e-12);
     // The curve walk reproduces the re-folded scalars on both runs.
     CHECK_NEAR(rep.metrics.equity.max_equity_drawdown, full.max_dd(), 1e-9);
     CHECK_NEAR(rep.metrics.equity.max_equity_runup, full.max_ru(), 1e-9);
     CHECK(rep.total_trades == 1);
-    CHECK(rep.metrics.all.num_trades == 1);
-    CHECK_NEAR(rep.metrics.all.commission_paid, 252.00 * 0.001 + 262.00 * 0.001, 1e-12);
+    CHECK(rep.metrics.all.num_trades == 0);
+    CHECK_NEAR(rep.metrics.all.commission_paid, entry_fee, 1e-12);
     // time in market counts the last bar as in-market (position open at its
     // close, as before): 5 of 6 bars.
     CHECK_NEAR(rep.metrics.equity.time_in_market_pct, 5.0 / 6.0 * 100.0, 1e-9);
@@ -493,11 +488,8 @@ static void test_walk_reproduces_scalar_extremes_at_the_end() {
         eng.fill_report(&rep);
         CHECK_NEAR(rep.metrics.equity.max_equity_drawdown, eng.max_dd(), 1e-9);
         CHECK_NEAR(rep.metrics.equity.max_equity_runup, eng.max_ru(), 1e-9);
-        // The drawdown runs from the peak mark (266.00, gross) to the
-        // re-marked last point (236.00 net of both legs' commission): the
-        // first cut's scalars still read the gross 266.00 - 236.00 here.
-        // Peak-to-final loss 30 + commissions (0.252 + 0.236) = 30.488.
-        CHECK_NEAR(eng.max_dd(), (266.00 - 236.00) + (252.00 * 0.001 + 236.00 * 0.001), 1e-9);
+        // expectation corrected: 30.488 -> 30, because both points carry the same entry fee.
+        CHECK_NEAR(eng.max_dd(), 266.00 - 236.00, 1e-9);
         BacktestEngine::free_report(&rep);
     }
     // Mirrored: peak on bar 2, trough on bar 3, and the run-up from that
@@ -518,10 +510,8 @@ static void test_walk_reproduces_scalar_extremes_at_the_end() {
         eng.fill_report(&rep);
         CHECK_NEAR(rep.metrics.equity.max_equity_drawdown, eng.max_dd(), 1e-9);
         CHECK_NEAR(rep.metrics.equity.max_equity_runup, eng.max_ru(), 1e-9);
-        // Run-up from the trough mark (244.00, gross) to the re-marked last
-        // point (262.00 net of commission).
-        // Trough-to-final gain 18 - commissions (0.252 + 0.262) = 17.486.
-        CHECK_NEAR(eng.max_ru(), (262.00 - 244.00) - (252.00 * 0.001 + 262.00 * 0.001), 1e-9);
+        // expectation corrected: 17.486 -> 18, because both points carry the same entry fee.
+        CHECK_NEAR(eng.max_ru(), 262.00 - 244.00, 1e-9);
         BacktestEngine::free_report(&rep);
     }
 }

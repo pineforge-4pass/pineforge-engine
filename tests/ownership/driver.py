@@ -240,8 +240,10 @@ def observe_runtime(stdout, exit_status):
         if not isinstance(summary, dict) or not isinstance(trades, list):
             raise ProbeError("success report is missing summary or trades")
         count = summary.get("total_trades")
-        if type(count) is not int or count < 0 or count != len(trades):
-            raise ProbeError("summary.total_trades must equal len(trades)")
+        closed = sum(not row.get("open_at_end", False) for row in trades if isinstance(row, dict))
+        if (type(count) is not int or count != closed
+                or any(not isinstance(row, dict) for row in trades)):
+            raise ProbeError("summary.total_trades must equal the closed trade count")
         return observation("completed", trade_count=count, exit_status=exit_status)
     except (ProbeError, UnicodeError) as error:
         return observation("driver_error", "driver_protocol_invalid", exit_status=exit_status,

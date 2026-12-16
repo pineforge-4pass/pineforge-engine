@@ -390,6 +390,7 @@ void BacktestEngine::fill_report(ReportC* out) const try {
     out->bar_magnifier_enabled = bar_magnifier_enabled_ ? 1 : 0;
 
     fill_metrics_section(out);  // reads out->trades — keep after fill_trades_section
+    account_unmarked_entries(out->metrics);
 
     fill_security_diag_section(out);
     if (report_mode_ == ReportMode::FULL) {
@@ -434,8 +435,8 @@ void BacktestEngine::fill_report(ReportC* out) const try {
 // Copy ``trades_`` — followed by ``range_end_trades_``, the report-only rows
 // of a position still open after the final bar
 // (NativeExecutionConsumer::append_open_position_report_rows) — into a
-// freshly heap-allocated TradeC[] on ``out``. Only booked closes contribute
-// to net profit. Marks are displayed and counted with the other rows.
+// freshly heap-allocated TradeC[] on ``out``. Marks count towards the row
+// extent; only their paid entries contribute to report net.
 // A FULL sink allocates only the range-end view. The SUMMARY_ONLY and STREAMED
 // routes allocate no TradeC array at all: they keep the logical total and fold
 // the same rows one at a time. free_report owns the FULL arrays.
@@ -461,7 +462,7 @@ void BacktestEngine::fill_trades_section(ReportC* out) const {
         ++out->total_trades;
     };
     if (sink_generation) {
-        out->net_profit = report_closed_profit_sums().net();
+        out->net_profit = report_closed_net_profit();
         out->total_trades = static_cast<int>(closed);
     } else {
         internal::ProfitSums sums;
@@ -473,8 +474,17 @@ void BacktestEngine::fill_trades_section(ReportC* out) const {
             if (report_sink_state_.trade_totals_fd >= 0 && out->trades)
                 write_trade_total(i, trade, trade.pnl);
         }
+        out->net_profit = report_net_after_entries(sums.net());
     }
     for (const auto& row : range_end_trades_) append(row);
+}
+
+double BacktestEngine::report_net_after_entries(double closed) const {
+    // The mark freezes the remaining fee shares. A live read or a report
+    // without terminal rows has the same fees in the current book.
+    const double fees = range_end_trades_.empty()
+        ? open_entry_fees(pyramid_entries_) : range_end_trades_.entry_fees_;
+    return report::finite_value(closed - fees, "summary.net_pnl");
 }
 
 internal::ProfitSums BacktestEngine::report_closed_profit_sums() const {
@@ -682,7 +692,7 @@ void BacktestEngine::fill_metrics_section(ReportC* out) const {
             } else {
                 compute_report_sink_trade_metrics(out, nullptr, 0);
             }
-            if (out->metrics.all.num_trades != out->total_trades)
+            if (out->metrics.all.num_trades != out->total_trades - static_cast<int>(range_end_trades_.size()))
                 throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
                     "summary trade metrics differ from the logical trade count");
             const metrics::EquityMetricInputs inputs{
@@ -1752,6 +1762,7 @@ void BacktestEngine::write_report_sink_trades(const TradeC* open_rows, int count
         wire.entry_bar_index = row.entry_bar_index;
         wire.exit_bar_index = row.exit_bar_index;
         wire.open_at_end = row.open_at_end;
+        wire.entry_commission = row.entry_commission;
         sink.writer->write_t(i + INT64_C(1), wire, identity->entry_incarnation,
             classify_report_close_cause(*identity), identity->entry_id,
             identity->exit_id, identity->exit_comment);

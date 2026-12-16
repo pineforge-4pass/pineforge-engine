@@ -546,7 +546,7 @@ _T_FIELDS = (
     "n", "side", "entry_time", "exit_time", "entry_price", "exit_price", "qty",
     "pnl", "pnl_pct", "max_runup", "max_drawdown", "commission", "entry_bar_index",
     "exit_bar_index", "open_at_end", "entry_incarnation", "close_cause", "entry_id",
-    "exit_id", "exit_comment",
+    "exit_id", "exit_comment", "entry_commission",
 )
 _START_MS = 1_700_000_000_000
 _DAY_MS = 86_400_000
@@ -559,7 +559,7 @@ def _equity(offset, equity, open_profit=-0.0):
 def _trade(number, entry_bar_index=1, pnl=0.0, **changes):
     row = dict(zip(_T_FIELDS, (
         number, "long", _START_MS, _START_MS + _DAY_MS, 100.0, 101.0, 2.0,
-        pnl, 1.0, 2.0, -1.0, 0.5, entry_bar_index, 2, False, 0, 0, "", "", "",
+        pnl, 1.0, 2.0, -1.0, 0.5, entry_bar_index, 2, False, 0, 0, "", "", "", 0.25,
     )))
     row.update(changes)
     return Record("T", _T_FIELDS, tuple(row[name] for name in _T_FIELDS))

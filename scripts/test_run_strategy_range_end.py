@@ -463,7 +463,8 @@ class HarnessAbiMirrorTests(unittest.TestCase):
 
     def test_trade_mirror_ends_with_open_at_end(self) -> None:
         names = [name for name, _ in TradeC._fields_]
-        self.assertEqual(names[-3:], ["entry_bar_index", "exit_bar_index", "open_at_end"])
+        self.assertEqual(names[-4:], ["entry_bar_index", "exit_bar_index", "open_at_end",
+                                     "entry_commission"])
 
 
 class FeedBoundTests(unittest.TestCase):

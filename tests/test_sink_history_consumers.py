@@ -57,7 +57,7 @@ def test_json_sink_uses_no_history_accessor(tmp_path, route):
         result = fd_fixture.invoke(source, library, options)
     assert result[0] == 0 and result[2] == "", result
     document = json.loads(result[1])
-    assert document["summary"]["total_trades"] == 3
+    assert document["summary"]["total_trades"] == 2
     assert library.queried > 0
     assert calls == []
 

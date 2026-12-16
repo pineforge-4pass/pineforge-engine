@@ -2038,6 +2038,7 @@ public:
         out.qty = value.qty; out.commission = value.commission;
         out.entry_bar_index = value.entry_bar_index; out.exit_bar_index = value.exit_bar_index;
         out.open_at_end = value.open_at_end ? 1 : 0;
+        out.entry_commission = value.entry_commission;
         row.entry_incarnation = value.entry_incarnation;
         row.close_cause = BacktestEngine::classify_report_close_cause(value);
         row.exit_from_bracket = value.exit_from_bracket ? 1u : 0u;

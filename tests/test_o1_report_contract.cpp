@@ -544,8 +544,9 @@ int main() {
         require(report.trades_len == 3 && report.trades, "legacy fixture must own all trade rows");
         require(report.equity_curve_len == 8 && report.equity_curve,
                 "legacy fixture must own eight equity points");
-        require(report.metrics.all.num_trades == 3, "metrics must cover all three trades");
-        require(report.metrics.longs.num_trades == 2, "fixture must include two long trades");
+        // expectation corrected: 3/2 -> 2/1, because L2 has not closed.
+        require(report.metrics.all.num_trades == 2, "metrics must cover both reversals");
+        require(report.metrics.longs.num_trades == 1, "only L1 closed");
         require(report.metrics.shorts.num_trades == 1, "fixture must include one short trade");
         require(report.trades[2].open_at_end == 1, "logical total must include the terminal row");
         require(report.equity_curve[0].time_ms == bars.front().timestamp,

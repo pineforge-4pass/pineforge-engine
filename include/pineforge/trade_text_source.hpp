@@ -37,6 +37,7 @@ public:
         value.entry_bar_index = row.entry_bar_index;
         value.exit_bar_index = row.exit_bar_index;
         value.open_at_end = row.open_at_end ? 1 : 0;
+        value.entry_commission = row.entry_commission;
         result.entry_incarnation = row.entry_incarnation;
         result.close_cause = BacktestEngine::classify_report_close_cause(row);
         result.exit_from_bracket = row.exit_from_bracket ? 1 : 0;

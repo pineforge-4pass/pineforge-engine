@@ -142,20 +142,18 @@ static void test_reconciliation_identities() {
     // open after the last bar) foot independently: each is the open lot
     // marked at the LAST bar's close, and none of them entered the live
     // accumulators (net_sum() is the blotter's sum alone).
-    double range_end_total = 0.0;
     for (const Trade& t : p.range_end_rows()) {
         CHECK(t.open_at_end);
         CHECK(near(t.exit_price, p.last_close()));
         double expected = (t.is_long ? (t.exit_price - t.entry_price)
                                      : (t.entry_price - t.exit_price)) * t.qty;
         CHECK(near(t.pnl, expected));
-        range_end_total += expected;
     }
 
     ReportC r{}; p.fill_report(&r);
     // Derived from rule 25 (machine play); no TradingView reading
     CHECK(near(r.net_profit, p.net_sum()));
-    CHECK(near(r.metrics.all.net_profit, p.net_sum() + range_end_total));
+    CHECK(near(r.metrics.all.net_profit, recomputed_total));  // no entry fees
     CHECK(r.total_trades == p.trade_count() + (int)p.range_end_rows().size());
     BacktestEngine::free_report(&r);
 }

@@ -300,6 +300,8 @@ static_assert(offsetof(pf_trade_t, exit_bar_index) == offsetof(pineforge::TradeC
               "pf_trade_t::exit_bar_index offset mismatch");
 static_assert(offsetof(pf_trade_t, open_at_end) == offsetof(pineforge::TradeC, open_at_end),
               "pf_trade_t::open_at_end offset mismatch");
+static_assert(offsetof(pf_trade_t, entry_commission) == offsetof(pineforge::TradeC, entry_commission),
+              "pf_trade_t::entry_commission offset mismatch");
 
 /* ── SecurityDiag layout parity ─────────────────────────────────── */
 /* The middle two fields differ in name (complete_count / partial_count
@@ -1081,8 +1083,8 @@ PF_API void strategy_set_syminfo_type(pf_strategy_t s, const char* type) {
 }
 
 /* Generic string-member injection (ticker / tickerid / currency /
- * basecurrency / description / country / volumetype / type). Returns 0 when set, -1
- * for a NULL handle, unknown key or empty value. */
+ * basecurrency / description / country / volumetype / type / session_kind).
+ * Returns 0 when set, -1 for a NULL handle, unknown key or invalid value. */
 PF_API int strategy_set_syminfo_string(pf_strategy_t s, const char* key,
                                        const char* value) {
     return pf_cabi_int(s, [&] {

@@ -83,6 +83,7 @@ std::string snapshot(const NativeRunSpec& s) {
     append(out, s.currency); append(out, s.basecurrency);
     append(out, s.description); append(out, s.volumetype);
     append(out, s.timezone); append(out, s.session); append(out, s.chart_timezone);
+    append(out, s.session_kind);
     append(out, s.initial_capital); append(out, s.point_value);
     append(out, s.account_fx); append(out, s.price_tick);
     append(out, s.price_grid); append(out, s.grid_rounding);
@@ -145,6 +146,7 @@ void strings_and_identity() {
         {&NativeRunSpec::volumetype, Field::VolumeType, false},
         {&NativeRunSpec::timezone, Field::Timezone, true},
         {&NativeRunSpec::session, Field::Session, false},
+        {&NativeRunSpec::session_kind, Field::Session, false},
         {&NativeRunSpec::chart_timezone, Field::ChartTimezone, false},
     };
     for (const auto& field : fields) {

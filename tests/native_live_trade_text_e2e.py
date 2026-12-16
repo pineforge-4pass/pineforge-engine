@@ -34,12 +34,12 @@ def default_bytes(executable, version):
         '{"type":"T","fields":["n","side","entry_time","exit_time","entry_price",'
         '"exit_price","qty","pnl","pnl_pct","max_runup","max_drawdown","commission",'
         '"entry_bar_index","exit_bar_index","open_at_end","entry_incarnation",'
-        '"close_cause","entry_id","exit_id","exit_comment"],'
+        '"close_cause","entry_id","exit_id","exit_comment","entry_commission"],'
         '"types":["i64","str","i64","i64","f64?","f64?","f64?","f64?","f64?",'
-        '"f64?","f64?","f64?","i64","i64","bool","u64","i64","str","str","str"],'
+        '"f64?","f64?","f64?","i64","i64","bool","u64","i64","str","str","str","f64?"],'
         '"units":["","","unix_ms","unix_ms","quote_ccy","quote_ccy","qty",'
         '"account_ccy","percent","account_ccy","account_ccy","account_ccy",'
-        '"script_bar","script_bar","","","","","",""]}]}\n')
+        '"script_bar","script_bar","","","","","","","account_ccy"]}]}\n')
     # Three flat-price bars preserve 10000 equity; entry/close fills are bars 1/2, qty 1.
     records = (
         '["E",1704067200000,10000.0,0.0]\n'
@@ -47,7 +47,7 @@ def default_bytes(executable, version):
         '["E",1704067320000,10000.0,0.0]\n'
         '["T",1,"long",1704067260000,1704067320000,100.0,100.0,1.0,'
         '0.0,0.0,0.0,0.0,0.0,1,2,false,1,1,"L","__close__L",'
-        '"digits 3678.7059999999997"]\n')
+        '"digits 3678.7059999999997",0.0]\n')
     prefix = (header + records).encode()
     # The frozen trailer counts three E rows and one T; its hash excludes itself.
     trailer = (

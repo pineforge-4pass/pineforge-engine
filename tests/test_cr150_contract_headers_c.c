@@ -43,7 +43,8 @@ _Static_assert(offsetof(pf_report_sink_receipt_v1, reserved) == 129, "receipt pa
 _Static_assert(sizeof(((pf_report_sink_receipt_v1*)0)->reserved) == 7, "pad size changed");
 _Static_assert(offsetof(pf_report_sink_receipt_v1, complete) == 136, "completion flag moved");
 _Static_assert(offsetof(pf_report_sink_receipt_v1, trades_retained) == 140, "retention flag moved");
-_Static_assert(sizeof(pf_report_sink_summary_v1) == 64, "summary size changed");
+/* expectation corrected: 64 -> 72, because open_count adds one aligned int64_t. */
+_Static_assert(sizeof(pf_report_sink_summary_v1) == 72, "summary size changed");
 _Static_assert(_Alignof(pf_report_sink_summary_v1) == 8, "summary alignment changed");
 _Static_assert(offsetof(pf_report_sink_summary_v1, struct_size) == 0, "summary size prefix moved");
 _Static_assert(offsetof(pf_report_sink_summary_v1, version) == 4, "summary version moved");
@@ -55,6 +56,7 @@ _Static_assert(offsetof(pf_report_sink_summary_v1, worst_trade) == 40, "summary 
 _Static_assert(offsetof(pf_report_sink_summary_v1, max_drawdown) == 48, "summary drawdown moved");
 _Static_assert(offsetof(pf_report_sink_summary_v1, nonfinite_t_field) == 56, "summary invalid field moved");
 _Static_assert(offsetof(pf_report_sink_summary_v1, complete) == 60, "summary completion moved");
+_Static_assert(offsetof(pf_report_sink_summary_v1, open_count) == 64, "open count moved");
 _Static_assert(_Generic(&strategy_report_sink_summary_v1,
     int (*)(pf_strategy_t, pf_report_sink_summary_v1*): 1, default: 0),
     "summary query signature changed");

@@ -321,6 +321,7 @@ struct TradeC {
     int32_t entry_bar_index;
     int32_t exit_bar_index;
     int32_t open_at_end;         // ABI v3: 1 on the range-end close row (pineforge.h)
+    double entry_commission;     // ABI 9: paid share, excluding any modeled exit
 };
 
 struct SecurityDiagC {
@@ -592,8 +593,8 @@ struct PriceTickTable {
     }
 };
 
-// Pine user enum → str.tostring (field payloads). Transpiler enforces enum decl before
-// input.enum; this clamps the index so bad values never read past the table.
+// The chart clock reads local trading hours from session. The session kind
+// describes which hours the host selected without changing the clock.
 struct SymInfo {
     std::string ticker = "UNKNOWN";
     std::string tickerid = "UNKNOWN";
@@ -612,8 +613,8 @@ struct SymInfo {
     // A declared quantity step takes precedence over a minimum contract.
     // Zero leaves the run to use the machine unit.
     double qty_step = 0.0;
-    // Optional bands for rounding prices without changing the declared tick.
-    PriceTickTable tick_table;
+    PriceTickTable tick_table;  // Optional rounding bands leave the declared tick unchanged.
+    std::string session_kind = "regular";
     double finest_tick() const noexcept {
         return tick_table.empty() ? mintick : tick_table.finest_tick();
     }
@@ -2158,9 +2159,13 @@ protected:
 
     // fill_report helpers (defined in engine_report.cpp).
     void fill_trades_section(ReportC* out) const;
+    double report_net_after_entries(double closed) const;
+    void account_unmarked_entries(pf_metrics_t& blocks) const;
+    // The report already includes paid entries before any presenter or
+    // equity fold, including report modes that need no presentation.
     virtual void present_report(ReportC*) const {}
     // Host declaration, not an override detector: true covers the engine's
-    // empty presenter and is inherited by native subclasses. Any host that
+    // default presenter and is inherited by native subclasses. Any host that
     // overrides present_report MUST also override this hook: return false
     // until its exact bounded-state adapter supports non-FULL capture.
     // Eligibility must be known before begin; inheriting true does not prove
@@ -2528,11 +2533,7 @@ public:
         guard_native_mutation("set_syminfo_type");
         if (!t.empty()) syminfo_.type = t;
     }
-    // Generic string-field injection for the remaining OHLCV-less syminfo
-    // members (ticker / tickerid / currency / basecurrency / description /
-    // country / volumetype / type). Unknown keys and empty values are ignored; returns
-    // true when a field was set.
-    // The session mode supplies a fallback when a break cannot be resolved.
+    // Unknown keys, empty values and invalid session settings leave the previous value in place.
     bool set_syminfo_string(const std::string& key, const std::string& value) {
         guard_native_mutation("set_syminfo_string");
         if (value.empty()) return false;
@@ -2546,7 +2547,11 @@ public:
         case Code::summary: syminfo_.description = value; return true;
         case Code::country: syminfo_.country = value; return true;
         case Code::quantity_kind: syminfo_.volumetype = value; return true;
-        case Code::session_mode: {
+        case Code::session_kind:
+            if (value != "regular" && value != "extended") return false;
+            syminfo_.session_kind = value;
+            return true;
+        case Code::session_mode: {  // Fallback when a break cannot be resolved.
             const auto mode = detail::input_code(value);
             if (mode != Code::per_range && mode != Code::per_date) return false;
             set_syminfo_metadata(key, mode == Code::per_range ? 1.0 : 0.0);
@@ -3222,10 +3227,12 @@ protected:
     void fold_trade_percent_prefix(const Trade& trade);
     // The streaming owner clears this prefix with the run's closed rows.
     void reset_trade_percent_prefix();
-    // A sink hook receives only range-end rows. An edited tail continues
-    // both signed totals of the closed rows in report order.
+    // Keep the sealed prefix strictly booked. Deduct the current open
+    // entries once, after resuming both signed totals.
     internal::ProfitSums report_closed_profit_sums() const;
-    double report_closed_net_profit() const { return report_closed_profit_sums().net(); }
+    double report_closed_net_profit() const {
+        return report_net_after_entries(report_closed_profit_sums().net());
+    }
 
     // Set by every change of native_security_feeds_ (an install, a
     // replacement or a removal, through set_native_security_feed or the

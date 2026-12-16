@@ -3516,6 +3516,17 @@
   },
   {
    "file": "include/pineforge/engine.hpp",
+   "symbol": "session_kind",
+   "scope": [
+    "namespace pineforge #1",
+    "struct SymInfo #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/engine.hpp",
    "symbol": "pyramid_entries_",
    "scope": [
     "namespace pineforge #1",
@@ -4182,6 +4193,20 @@
    ],
    "cls": "assign",
    "spelling": "volumetype = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/engine.hpp",
+   "symbol": "session_kind",
+   "scope": [
+    "namespace pineforge #1",
+    "inline namespace engine_script_run_v22 #2",
+    "class BacktestEngine #1",
+    "bool set_syminfo_string ( const std :: string & key , const std :: string & value ) #1",
+    "switch ( detail :: input_code ( key ) ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "session_kind = . . .",
    "ordinal": 1
   },
   {
@@ -8255,6 +8280,18 @@
    "ordinal": 1
   },
   {
+   "file": "include/pineforge/native_run_spec.hpp",
+   "symbol": "session_kind",
+   "scope": [
+    "namespace pineforge #1",
+    "inline namespace native_run_spec_v3 #1",
+    "struct NativeRunSpec #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
    "file": "include/pineforge/native_toolkit.hpp",
    "symbol": "entries_",
    "scope": [
@@ -10502,300 +10539,6 @@
   },
   {
    "file": "include/pineforge/source/pine_adapter.hpp",
-   "symbol": "tombstones",
-   "scope": [
-    "namespace pineforge :: source #1",
-    "namespace detail #3",
-    "struct PlacementAudit #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: map < std :: uint64_t , std :: unique_ptr < PlacementSnapshot > >",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/source/pine_adapter.hpp",
-   "symbol": "hits",
-   "scope": [
-    "namespace pineforge :: source #1",
-    "namespace detail #3",
-    "struct PlacementAudit #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: map < std :: pair < int , unsigned > , std :: uint64_t >",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/source/pine_adapter.hpp",
-   "symbol": "view",
-   "scope": [
-    "namespace pineforge :: source #1",
-    "namespace detail #3",
-    "struct PlacementAudit #1"
-   ],
-   "cls": "decl",
-   "spelling": "View",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/source/pine_adapter.hpp",
-   "symbol": "reference_",
-   "scope": [
-    "namespace pineforge :: source #1",
-    "class PlacementTable #1",
-    "public : template < bool IsConst > class Iterator #1",
-    "Reference * operator -> ( ) const #1"
-   ],
-   "cls": "grow",
-   "spelling": "reference_ . emplace ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/source/pine_adapter.hpp",
-   "symbol": "before",
-   "scope": [
-    "namespace pineforge :: source #1",
-    "class PlacementTable #1",
-    "public : template < bool IsConst > class Iterator #1",
-    "Iterator operator + + ( int ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "before = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/source/pine_adapter.hpp",
-   "symbol": "window_",
-   "scope": [
-    "namespace pineforge :: source #1",
-    "class PlacementTable #1",
-    "void reserve ( std :: size_t count ) #1"
-   ],
-   "cls": "grow",
-   "spelling": "window_ . reserve ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/source/pine_adapter.hpp",
-   "symbol": "begin",
-   "scope": [
-    "namespace pineforge :: source #1",
-    "class PlacementTable #1"
-   ],
-   "cls": "decl",
-   "spelling": "const_iterator",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/source/pine_adapter.hpp",
-   "symbol": "<temp:const_iterator>",
-   "scope": [
-    "namespace pineforge :: source #1",
-    "class PlacementTable #1",
-    "const_iterator begin ( ) const noexcept #1"
-   ],
-   "cls": "temp",
-   "spelling": "const_iterator",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/source/pine_adapter.hpp",
-   "symbol": "end",
-   "scope": [
-    "namespace pineforge :: source #1",
-    "class PlacementTable #1"
-   ],
-   "cls": "decl",
-   "spelling": "const_iterator",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/source/pine_adapter.hpp",
-   "symbol": "<temp:const_iterator>",
-   "scope": [
-    "namespace pineforge :: source #1",
-    "class PlacementTable #1",
-    "const_iterator end ( ) const noexcept #1"
-   ],
-   "cls": "temp",
-   "spelling": "const_iterator",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/source/pine_adapter.hpp",
-   "symbol": "upper_bound",
-   "scope": [
-    "namespace pineforge :: source #1",
-    "class PlacementTable #1"
-   ],
-   "cls": "decl",
-   "spelling": "const_iterator",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/source/pine_adapter.hpp",
-   "symbol": "<temp:const_iterator>",
-   "scope": [
-    "namespace pineforge :: source #1",
-    "class PlacementTable #1",
-    "const_iterator upper_bound ( std :: uint64_t incarnation ) const noexcept #1"
-   ],
-   "cls": "temp",
-   "spelling": "const_iterator",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/source/pine_adapter.hpp",
-   "symbol": "find",
-   "scope": [
-    "namespace pineforge :: source #1",
-    "class PlacementTable #1"
-   ],
-   "cls": "decl",
-   "spelling": "const_iterator",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/source/pine_adapter.hpp",
-   "symbol": "<temp:const_iterator>",
-   "scope": [
-    "namespace pineforge :: source #1",
-    "class PlacementTable #1",
-    "const_iterator find ( std :: uint64_t incarnation , unsigned line = __builtin_LINE ( ) ) const noexcept #1"
-   ],
-   "cls": "temp",
-   "spelling": "const_iterator",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/source/pine_adapter.hpp",
-   "symbol": "find",
-   "scope": [
-    "namespace pineforge :: source #1",
-    "class PlacementTable #1"
-   ],
-   "cls": "decl",
-   "spelling": "const_iterator",
-   "ordinal": 2
-  },
-  {
-   "file": "include/pineforge/source/pine_adapter.hpp",
-   "symbol": "<temp:const_iterator>",
-   "scope": [
-    "namespace pineforge :: source #1",
-    "class PlacementTable #1",
-    "const_iterator find ( std :: uint64_t incarnation ) const noexcept #1"
-   ],
-   "cls": "temp",
-   "spelling": "const_iterator",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/source/pine_adapter.hpp",
-   "symbol": "node",
-   "scope": [
-    "namespace pineforge :: source #1",
-    "class PlacementTable #1",
-    "template < class . . . Args > std :: pair < iterator , bool > try_emplace ( std :: uint64_t incarnation , Args && . . . args ) #1",
-    "if ( spare_ . empty ( ) ) #1"
-   ],
-   "cls": "alloc",
-   "spelling": "make_unique",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/source/pine_adapter.hpp",
-   "symbol": "audit_",
-   "scope": [
-    "namespace pineforge :: source #1",
-    "class PlacementTable #1",
-    "bool erase ( std :: uint64_t incarnation ) #1"
-   ],
-   "cls": "alloc",
-   "spelling": "make_unique",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/source/pine_adapter.hpp",
-   "symbol": "tombstones",
-   "scope": [
-    "namespace pineforge :: source #1",
-    "class PlacementTable #1",
-    "bool erase ( std :: uint64_t incarnation ) #1"
-   ],
-   "cls": "subscript",
-   "spelling": "tombstones [ . . . ]",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/source/pine_adapter.hpp",
-   "symbol": "spare_",
-   "scope": [
-    "namespace pineforge :: source #1",
-    "class PlacementTable #1",
-    "bool erase ( std :: uint64_t incarnation ) #1"
-   ],
-   "cls": "grow",
-   "spelling": "spare_ . push_back ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/source/pine_adapter.hpp",
-   "symbol": "window_",
-   "scope": [
-    "namespace pineforge :: source #1",
-    "class PlacementTable #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: vector < std :: unique_ptr < PlacementSnapshot > >",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/source/pine_adapter.hpp",
-   "symbol": "old_",
-   "scope": [
-    "namespace pineforge :: source #1",
-    "class PlacementTable #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: vector < std :: pair < std :: uint64_t , std :: unique_ptr < PlacementSnapshot > > >",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/source/pine_adapter.hpp",
-   "symbol": "erased_foreign_ids_",
-   "scope": [
-    "namespace pineforge :: source #1",
-    "class PlacementTable #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: unordered_set < SourceId >",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/source/pine_adapter.hpp",
-   "symbol": "spare_",
-   "scope": [
-    "namespace pineforge :: source #1",
-    "class PlacementTable #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: vector < std :: unique_ptr < PlacementSnapshot > >",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/source/pine_adapter.hpp",
-   "symbol": "hits",
-   "scope": [
-    "namespace pineforge :: source #1",
-    "class PlacementTable #1",
-    "void audit_miss ( std :: uint64_t incarnation , unsigned line ) const noexcept #1"
-   ],
-   "cls": "subscript",
-   "spelling": "hits [ . . . ]",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/source/pine_adapter.hpp",
    "symbol": "positions_",
    "scope": [
     "namespace pineforge :: source #1",
@@ -12498,6 +12241,17 @@
    ],
    "cls": "decl",
    "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/source/pine_strategy_host.hpp",
+   "symbol": "trading_hours",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "struct SymbolFacts #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: optional < std :: string >",
    "ordinal": 1
   },
   {
@@ -30599,6 +30353,19 @@
    "scope": [
     "namespace pineforge #1",
     "namespace report_sink #1",
+    "void LineWriter :: write_t ( std :: int64_t n , const pf_trade_t & trade , std :: uint64_t entry_incarnation , std :: int64_t close_cause , std :: string_view entry_id , std :: string_view exit_id , std :: string_view exit_comment ) #1",
+    "try #1"
+   ],
+   "cls": "grow",
+   "spelling": "line . append ( . . . )",
+   "ordinal": 9
+  },
+  {
+   "file": "src/report_sink_writer.cpp",
+   "symbol": "line",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace report_sink #1",
     "Trailer LineWriter :: write_trailer ( ) #1",
     "try #1"
    ],
@@ -35430,58 +35197,10 @@
   },
   {
    "file": "src/source/pine_adapter.cpp",
-   "symbol": "old_",
-   "scope": [
-    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PlacementTable :: place ( std :: uint64_t incarnation , std :: unique_ptr < PlacementSnapshot > node ) #1",
-    "if ( incarnation < base_ ) #1"
-   ],
-   "cls": "grow",
-   "spelling": "old_ . emplace ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "erased_foreign_ids_",
-   "scope": [
-    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PlacementTable :: remember_erased ( const PlacementSnapshot & row ) #1"
-   ],
-   "cls": "grow",
-   "spelling": "erased_foreign_ids_ . insert ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "old_",
-   "scope": [
-    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "void PlacementTable :: compact ( ) #1",
-    ") #1",
-    "+ + index ) #1"
-   ],
-   "cls": "grow",
-   "spelling": "old_ . emplace_back ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "view",
-   "scope": [
-    ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "namespace detail #2",
-    "const PlacementAudit :: View * placement_audit_tombstones ( const PlacementTable * table ) #1"
-   ],
-   "cls": "grow",
-   "spelling": "view . emplace_back ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
    "symbol": "run",
    "scope": [
     ":: pineforge :: source :: detail :: PositionTailDiagnostics :: pineforge :: source :: detail :: PositionTailNoDiagnostics namespace pineforge :: source #1",
-    "namespace detail #3",
+    "namespace detail #2",
     "namespace #1",
     "std :: shared_ptr < ExitScratchContext > make_exit_scratch ( const native_order :: RunIdentity & identity , CacheCapacity capacity ) #1"
    ],
@@ -35965,92 +35684,6 @@
   },
   {
    "file": "src/source/pine_adapter.cpp",
-   "symbol": "store",
-   "scope": [
-    "namespace pineforge :: source #2",
-    "struct PlacementTable :: SequenceIndex #1"
-   ],
-   "cls": "alloc",
-   "spelling": "make_unique",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "next",
-   "scope": [
-    "namespace pineforge :: source #2",
-    "PlacementTable :: SequenceIndex & PlacementTable :: sequence_index ( ) const #1",
-    "if ( ! sequence_index_ ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "next = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "next",
-   "scope": [
-    "namespace pineforge :: source #2",
-    "PlacementTable :: SequenceIndex & PlacementTable :: sequence_index ( ) const #1",
-    "if ( ! sequence_index_ ) #1"
-   ],
-   "cls": "alloc",
-   "spelling": "make_shared",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "next",
-   "scope": [
-    "namespace pineforge :: source #2",
-    "PlacementTable :: SequenceIndex & PlacementTable :: sequence_index ( ) const #1",
-    "if ( ! sequence_index_ ) #1",
-    "visit_rows ( [ & ] ( std :: uint64_t incarnation , const PlacementSnapshot & row ) #1"
-   ],
-   "cls": "grow",
-   "spelling": "next . insert ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "rows",
-   "scope": [
-    "namespace pineforge :: source #2",
-    "void PlacementTable :: prepare_place ( std :: uint64_t incarnation ) #1",
-    "const auto reserve = [ ] ( auto & rows , std :: size_t required ) #1"
-   ],
-   "cls": "grow",
-   "spelling": "rows . reserve ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "old_",
-   "scope": [
-    "namespace pineforge :: source #2",
-    "void PlacementTable :: prepare_place ( std :: uint64_t incarnation ) #1",
-    "else #1",
-    "if ( window_rows_ ! = 0 && ! dense ) #1",
-    "+ + slot ) #1"
-   ],
-   "cls": "grow",
-   "spelling": "old_ . emplace_back ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "index",
-   "scope": [
-    "namespace pineforge :: source #2",
-    "void PlacementTable :: change_sequences ( std :: uint64_t incarnation , const PlacementSnapshot * before , const PlacementSnapshot * after ) #1",
-    "try #1"
-   ],
-   "cls": "grow",
-   "spelling": "index . insert ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
    "symbol": "next",
    "scope": [
     "namespace pineforge :: source :: detail #1",
@@ -36105,28 +35738,6 @@
    ],
    "cls": "assign",
    "spelling": "next = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "window_",
-   "scope": [
-    "namespace pineforge :: source #3",
-    "void PlacementTable :: grow_window ( std :: size_t index ) #1"
-   ],
-   "cls": "grow",
-   "spelling": "window_ . resize ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_adapter.cpp",
-   "symbol": "old_",
-   "scope": [
-    "namespace pineforge :: source #3",
-    "void PlacementTable :: place_old ( std :: uint64_t incarnation , std :: unique_ptr < PlacementSnapshot > node ) #1"
-   ],
-   "cls": "grow",
-   "spelling": "old_ . emplace ( . . . )",
    "ordinal": 1
   },
   {

@@ -199,8 +199,10 @@ def test_runtime_reader_accepts_one_typed_failure():
 
 def test_runtime_reader_accepts_completed_report():
     actual = runtime_line({
-        "engine": "pineforge", "summary": {"total_trades": 1}, "trades": [{"qty": 1.0}],
+        "engine": "pineforge", "summary": {"total_trades": 1},
+        "trades": [{"qty": 1.0}, {"qty": 1.0, "open_at_end": True}],
     }, 0)
+    assert actual["trade_count"] == 1
     wanted = expectation(outcome="completed", code=None, args={}, min_trades=1, label="control")
     assert compare(wanted, actual)["pass"] is True
 

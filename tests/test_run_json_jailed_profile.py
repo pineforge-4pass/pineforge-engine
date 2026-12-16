@@ -378,7 +378,7 @@ def test_jailed_configures_every_fresh_bench_and_body_handle_without_a_sink(tmp_
                     "--overrides", '{"pyramiding":"2"}', "--limit-live-order-ids", str(live_limit))
     assert (result[0], result[2]) == (0, ""), result
     sinks.assert_run_profile(reports.strict_line(result[1]), "jailed", admitted=True)
-    assert json.loads(result[1])["summary"]["total_trades"] == 3
+    assert json.loads(result[1])["summary"]["total_trades"] == 2
     assert_admission(library, 6, 10, require_arena=True, live_limit=live_limit)
     setter = getattr(library, LIVE_SETTER)
     assert setter.argtypes == [ctypes.c_void_p, ctypes.c_uint64] and setter.restype is ctypes.c_int
@@ -500,7 +500,7 @@ def test_jailed_fd_overrides_sinks_off_after_admission(tmp_path, mode):
         actual["diagnostics"].pop("phase_timing")
         expected["diagnostics"].pop("phase_timing")
     fd_sinks.assert_document(json.dumps(actual, separators=(",", ":")) + "\n", expected)
-    assert actual["summary"]["total_trades"] == len(fd_sinks.PNLS)
+    assert actual["summary"]["total_trades"] == len(fd_sinks.PNLS) - 1
     assert_admission(library, 1, 18 if mode == "selected" else 10, require_arena=True)
     names = [row[0] for row in library.history]
     assert names == ["create", "scratch", "sink", "run", "free"]

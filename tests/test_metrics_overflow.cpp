@@ -620,7 +620,8 @@ void short_span_real_report() {
             }
         }
         // Derived from rule 25 (machine play); no TradingView reading
-        CHECK(report.net_profit == 0 && report.metrics.all.net_profit == 800);
+        // expectation corrected: 800 -> 0, because 900 - 100 remains open.
+        CHECK(report.net_profit == 0 && report.metrics.all.net_profit == 0);
         auto reference = equity_stats_reference::compute_equity_stats(
             expected_curve, 8, spec.initial_capital, "UTC", 100, 900, 0, 0);
         CHECK(std::isfinite(reference.sharpe_bar) && std::isfinite(reference.sortino_bar));

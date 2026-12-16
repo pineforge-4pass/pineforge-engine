@@ -929,7 +929,7 @@ def test_jailed_entry_window_with_an_earlier_served_start(tmp_path, booked, reco
             "applied_runtime": {"input_tf": "15", "script_tf": "15",
                                 "chart_tz": "UTC", "trade_start_ms": prepared.manifest["trade_start_ms"]},
             "applied_inputs": {}, "applied_overrides": {},
-            "summary": {"total_trades": len(trades)},
+            "summary": {"total_trades": len(trades) - 2},  # final two rows are marks
             "input": {"ohlcv": str(prepared.chart), "bars": len(prepared.stamps),
                       "first_ts": start, "last_ts": prepared.stamps[-1]},
         }
@@ -1120,7 +1120,7 @@ def test_jailed_report_replaces_an_early_open_lot_without_a_record(tmp_path):
         return raw, {
             "applied_runtime": {"input_tf": "15", "script_tf": "15", "chart_tz": "UTC",
                                 "trade_start_ms": gate},
-            "applied_inputs": {}, "applied_overrides": {}, "summary": {"total_trades": 1},
+            "applied_inputs": {}, "applied_overrides": {}, "summary": {"total_trades": int(not early)},
             "input": {"ohlcv": str(prepared.chart), "bars": len(stamps),
                       "first_ts": stamps[0], "last_ts": stamps[-1]},
         }

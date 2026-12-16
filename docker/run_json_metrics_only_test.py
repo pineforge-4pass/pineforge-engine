@@ -102,9 +102,8 @@ class MetricsLibrary(ordinary.SinkLibrary):
         report.metrics.equity.cagr, report.metrics.equity.calmar = self.cagr, self.calmar
         report.metrics.equity.sharpe_bar, report.metrics.equity.sortino_bar = 1.125, 2.75
         report.metrics.equity.sharpe_monthly, report.metrics.equity.sortino_monthly = 3.25, 4.5
-        report.metrics.all.num_trades = len(self.pnls)
-        report.metrics.all.net_profit = sum(self.pnls)
-        report.metrics.longs.num_trades, report.metrics.shorts.num_trades = 2, 1
+        report.metrics.all.net_profit = report.net_profit
+        report.metrics.longs.num_trades, report.metrics.shorts.num_trades = 1, 1
         attempt = len(self.executions) - 1
         if attempt < len(self.failures) and self.failures[attempt] is not None:
             self.errors[state] = self.failures[attempt]
