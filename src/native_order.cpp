@@ -6253,9 +6253,9 @@ Preparation<Installed> WorkingRequestCore::apply_matched_trigger(
         if (kind == ActivationKind::StopLimit) {
             last_incarnation_ = live.priority();
             if (book_spill_) book_spill_->replacing(live_index, live.priority());
-            note_repriced(live.handle().incarnation, live.priority());
             const auto at_row = live_.begin() + static_cast<std::ptrdiff_t>(live_index);
             std::rotate(at_row, at_row + 1, live_.end());
+            note_repriced(live_.back().handle().incarnation, live_.back().priority());
         }
         return Installed{finish_direct(first)};
     };

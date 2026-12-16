@@ -160,6 +160,40 @@ void activation_joins_the_limit_queue(bool prepared, bool standing) {
     CHECK(fills[standing ? 1 : 0].request().call_ordinal == (standing ? 1000u : 0u));
 }
 
+void activation_keeps_other_limits_cancellable(bool prepared) {
+    ActivationHost host;
+    host.consumer().set_direct_mutation(!prepared);
+    host.calculation = [](Host& h) {
+        if (h.calculations != 1) return;
+        auto order = tx(1);
+        order.trigger = no::StopLimit{100, 98};
+        const auto y = put(h, order);
+        order.trigger = no::StopLimit{100, 99};
+        const auto x = put(h, order);
+        auto resting = tx(1);
+        resting.trigger = no::Limit{97};
+        const auto ahead = put(h, resting);
+        REQUIRE(!h.activate_current_stop_limit(x));
+
+        // Keep X behind a newer handle in the first half of a 17-row book.
+        for (int i = 0; i < 14; ++i) put(h, resting);
+        // X and 41 cancelled limits leave 42 entries. Y makes 43, over 2*17 + 8.
+        for (int i = 0; i < 41; ++i) {
+            const auto temporary = put(h, order);
+            REQUIRE(!h.activate_current_stop_limit(temporary));
+            REQUIRE(h.cancel(temporary).status == no::CancelStatus::Cancelled);
+        }
+        REQUIRE(!h.activate_current_stop_limit(y));
+        CHECK(h.cancel(x).status == no::CancelStatus::Cancelled);
+        // If X survived the cancel, it now stands first when its limit trades.
+        REQUIRE(h.cancel(ahead).status == no::CancelStatus::Cancelled);
+    };
+    run(host, spec("cancel-after-activation"), {100, 99});
+    completed(host);
+    CHECK(host.calculations == 2);
+    CHECK(events<no::ExecutionAppliedEvent>(host).empty());
+}
+
 // "The buys fill, one after the other, then the sells."
 void collect_before_trading(bool prepared) {
     ActivationHost host;
@@ -315,6 +349,9 @@ int main() {
         });
         test("an armed limit precedes a later limit", [&] {
             activation_joins_the_limit_queue(prepared, false);
+        });
+        test("activating a stop-limit keeps other limits cancellable", [&] {
+            activation_keeps_other_limits_cancellable(prepared);
         });
         test("collect before trading", [&] {
             collect_before_trading(prepared);
