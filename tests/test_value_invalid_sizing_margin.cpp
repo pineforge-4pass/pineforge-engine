@@ -418,7 +418,7 @@ bool same_bits(double left, double right) {
 }
 void finite_boundary_is_bit_identical() {
     row = "finite_boundary_sized_vs_explicit";
-    const double cash = 300.0; // pending the cash cut
+    const double cash = std::nextafter(300.0, 0.0);
     const double quantity = cash / (100.0 * 1.0 * 1.0);
     State sized;
     sized.script = [cash](State& s, int index) {
@@ -441,13 +441,48 @@ void finite_boundary_is_bit_identical() {
     if (actual.trades.size() != 1 || reference.trades.size() != 1) return;
     const auto& a = actual.trades[0];
     const auto& b = reference.trades[0];
-    CHECK(same_bits(a.qty, quantity));
+    // The cash buys just under three units. Submit the uncut quotient
+    // explicitly too, so neither side gets a pre-cut input.
+    CHECK(same_bits(a.qty, 299'999'999.0 * 1e-8));
     CHECK(same_bits(a.qty, b.qty));
     CHECK(same_bits(a.entry_price, b.entry_price));
     CHECK(same_bits(a.exit_price, b.exit_price));
     CHECK(same_bits(a.pnl, b.pnl));
     CHECK(same_bits(a.commission, b.commission));
     CHECK(a.entry_time == b.entry_time && a.exit_time == b.exit_time);
+}
+
+void equity_quotient_at_step() {
+    // Half of 0.6 buys exactly 3 at 0.1, though 0.3 / 0.1 in binary64
+    // is 2.9999999999999996. One smaller budget loses a whole 1e-8 unit.
+    struct Case { const char* name; double equity, expected; };
+    const Case cases[] = {
+        {"equity_on_step", 0.6, 3.0},
+        {"equity_below_step", std::nextafter(0.6, 0.0), 299'999'999.0 * 1e-8},
+    };
+    for (const auto& test : cases) {
+        row = test.name;
+        auto setup = spec();
+        setup.initial_capital = test.equity;
+        State state;
+        state.script = [test](State& s, int index) {
+            if (index) return;
+            no::Sized sized;
+            sized.basis = no::EquityFraction{0.5};
+            sized.time = no::SizeTime::AtAcceptance;
+            sized.grid_policy = no::ExecutionGridPolicy::ExplicitUnits;
+            const auto preview = s.native().native_sized_units(sized, 0.1, test.equity, 1.0);
+            CHECK(preview && same_bits(*preview, test.expected));
+            auto command = request(PF_NATIVE_INTENT_SIZED, 0.5);
+            command.size_basis = PF_NATIVE_SIZE_BASIS_EQUITY_FRACTION;
+            command.size_time = PF_NATIVE_SIZE_AT_ACCEPTANCE;
+            command.grid_policy = PF_NATIVE_GRID_EXPLICIT_UNITS;
+            (void)submit(s, command);
+        };
+        const auto result = run(state, setup, extension(), 0.1);
+        completed(result);
+        CHECK(same_bits(result.signed_units, test.expected));
+    }
 }
 } // namespace
 
@@ -460,6 +495,7 @@ int main() {
     keep_zero_sizing();
     keep_margin_finite_paths();
     finite_boundary_is_bit_identical();
+    equity_quotient_at_step();
     std::printf("Sizing/margin native: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

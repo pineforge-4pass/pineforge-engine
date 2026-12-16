@@ -685,7 +685,15 @@ std::optional<double> sized_basis_units(const native_order::Sized& sized, double
         }
         return std::nullopt;
     }
-    return representable_units(cash / denominator, sized.grid_policy, spec.quantity_grid);
+    double units = cash / denominator;
+    if (!spec.quantity_grid && std::isfinite(units)) {
+        // Divide the decimal amounts before cutting: 0.3 / 0.1 is exactly
+        // three, while the preceding cash value buys less than three.
+        const double quotient = static_cast<double>(order_action::decimal_amount(cash)
+                                                   / order_action::decimal_amount(denominator));
+        units = order_machine::whole_step_size(quotient, order_action::quantity_unit).units;
+    }
+    return representable_units(units, sized.grid_policy, spec.quantity_grid);
 }
 
 const native_order::Sized* sized_intent(const native_order::LiveRequest& live) noexcept {
