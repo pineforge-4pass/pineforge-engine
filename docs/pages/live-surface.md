@@ -47,7 +47,7 @@ these recomputation controls.
 | `strategy_position_avg_price` | The live position's volume-weighted average entry price. `NaN` if `s` is `NULL` or the position is flat. | N/A — read-only. | No |
 | `strategy_position_cycle_seq` | The live position's cycle id: `0` when flat, a fresh nonzero id per open/reversal, unchanged across same-direction adds. `-1` if `s` is `NULL`. | N/A — read-only. | No |
 | `strategy_closed_trade_entry_id` | The entry id of the *i*-th REPORT-row closed trade (same row space as `strategy_closed_trade_entry_incarnation`: `trades_` then the range-end rows). `NULL` on a `NULL` `s` or out-of-range index. | N/A — read-only. | No |
-| `strategy_closed_trade_exit_id` | The engine's own internal exit id (not always the script's `strategy.exit`/`strategy.close` id verbatim — see [String lifetimes and id conventions](#live_surface_strings)). | N/A — read-only. | No |
+| `strategy_closed_trade_exit_id` | The exit name shown in the trade list (see [String lifetimes and id conventions](#live_surface_strings)). | N/A — read-only. | No |
 | `strategy_closed_trade_exit_comment` | The exit comment string, same row space and lifetime as `strategy_closed_trade_entry_id`. | N/A — read-only. | No |
 | `strategy_closed_trade_close_cause` | Why the *i*-th trade exited: `0` UNKNOWN (reserved for a valid trade with no cause; no live derivation currently returns it), `1` SCRIPT, `2` BRACKET, `3` MARGIN_CALL, `4` INTRADAY_LOSS_CAP, `5` INTRADAY_FILL_CAP, `6` RANGE_END (always wins). `-1` if `s` is `NULL` or `trade_index` is out of range, matching every other indexed accessor's bad-index convention. | N/A — read-only. | No |
 | `strategy_position_size` | The script-facing signed position size (`strategy.position_size`; while a same-bar `process_orders_on_close` close is frozen it reads the pre-close position). `NaN` if `s` is `NULL`. | N/A — read-only. | No |
@@ -285,20 +285,17 @@ pointers valid **until the next `run()` (or stream call) on this handle** —
 the same lifetime contract as `strategy_get_last_error`. `NULL` on a `NULL`
 handle or an out-of-range trade index.
 
-`strategy_closed_trade_exit_id`'s string is the engine's own **internal**
-exit id, not always the script's `strategy.exit`/`strategy.close` id
-verbatim:
+`strategy_closed_trade_exit_id` returns the exit name shown in the trade list:
 
 - a real `strategy.exit` bracket leg — the user's own id, unchanged.
-- a `strategy.close(id, ...)` close — `"__close__" + id`.
-- `strategy.close_all()` / a bare-id `strategy.close()` — the literal
-  `"__close__"`.
+- a named `strategy.close(id, ...)` — `"Close entry(s) order " + id`.
+- `strategy.close_all()` or an empty target — `"Close position order"`.
 - a margin-call forced liquidation — the sentinel `"__margin_call__"`.
 - an intraday-cap close (`risk.max_intraday_loss`, or the max-filled-orders
   cap) — empty (`""`).
 
-A caller matching exit ids back to its own `strategy.close` calls should
-strip the `"__close__"` prefix rather than compare verbatim.
+If a close opens a lot on the other side, `strategy_closed_trade_entry_id`
+returns that close's displayed name for the new lot.
 
 `pf_pending_order_v1_t` string fields (`id`, `from_entry`, `oca_name`,
 `comment`) are copied into fixed `char[64]` (`PF_PENDING_ORDER_STR_CAP`)

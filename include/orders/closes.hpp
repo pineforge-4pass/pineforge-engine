@@ -19,6 +19,11 @@ inline std::string close_id(std::size_t number) {
 
 inline const std::string close_all_id = "Close position order";
 
+// The close and any lot it opens show the target, regardless of the call site.
+inline std::string close_name(const std::string& target) {
+    return target.empty() ? close_all_id : "Close entry(s) order " + target;
+}
+
 inline pineforge::QuantityIntent wish(double qty, double percent, double step) {
     using pineforge::QuantityIntent;
     if (!std::isnan(qty) && pineforge::order_action::asked_step_count(qty, step) >= 1)

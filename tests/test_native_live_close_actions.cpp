@@ -68,14 +68,15 @@ int main() {
                   << orders.size() << "/3\n";
         return 1;
     }
-    const char* labels[] = {"Close entry(s) order strategy.close_0", "Close entry(s) order strategy.close_1"};
+    // derived: the shown name of a close-opened lot
+    constexpr auto label = "Close entry(s) order B";
     for (std::size_t i = 0; i < 2; ++i) {
         const auto trade = host.closed_trade(i);
         const auto& order = orders[i + 1];
         if (trade.exit_id != "__close__B" || order.at("leg").text() != "exit"
-            || order.at("id").text() != labels[i] || order.at("contracts").real() != trade.qty
+            || order.at("id").text() != label || order.at("contracts").real() != trade.qty
             || order.at("entry_incarnation").integer<std::uint64_t>() != trade.entry_incarnation) {
-            std::cerr << "FAIL " << order.dump() << " expected exit '" << labels[i]
+            std::cerr << "FAIL " << order.dump() << " expected exit '" << label
                       << "', contracts " << trade.qty << ", lot " << trade.entry_incarnation
                       << ", trade id '" << trade.exit_id << "'/'__close__B'\n";
             return 1;

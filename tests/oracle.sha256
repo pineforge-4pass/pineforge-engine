@@ -16,16 +16,16 @@
     "test_oracle_reversal_close_only.cpp": "2a051039a81b6a382f5a326518b85d82c2c02fb4e34e59ac0303892a57785dc5",
     "test_oracle_reversal_replaced_percent.cpp": "4d9f92dd5c6567b54e18c0abd883ef86053a17746b465bb129c0788bb1aed58b",
     "test_oracle_reversal_same_bar_tx.cpp": "775150f02e5a3ad7fd3c46cc7786a4d03857a2a66aaf3a627743a08831d3161b",
-    "test_oracle_short_seed.cpp": "2f6502a4b0b761ee12ba70a9ce4e9722ce9150dca6afc9aa34bddda23db642b3",
-    "test_oracle_short_seed_percent.cpp": "35994215a3f34736ffbbb2cdfd71721a3304bf450dbcd0339326deb580592c54",
+    "test_oracle_short_seed.cpp": "673a39913be91a087f590829fb4f1676b529c11e4857d5f762eddc3059065f53",
+    "test_oracle_short_seed_percent.cpp": "8ba02ed4a34aa8edf7efcede7764da93dd17fade87ca2576857ce219088e1061",
     "test_oracle_stop_snapshot.cpp": "d3a14a771538873144c8f03a9d8cf391256e9967ad31a03e29e1ed46359daf1d"
   },
   "schema": "pineforge-r4-d-oracle-tree/v2",
-  "treeSha256": "0086050148402b962068e0ddb13f7f0470aab96cb212299bb0aa54c0b2a5b813",
+  "treeSha256": "21d1daa941a5403924dd2ef9f0c1bd449af4c576d7c3390aca7d87326ad272aa",
   "privateFixtureAbsent": [
     "test_oracle_day_key.cpp",
     "test_oracle_reversal_same_bar_tx.cpp",
     "test_oracle_stop_snapshot.cpp"
   ],
-  "treeSha256WithoutPrivate": "46e448dfe3d347b5af6c7397c27e20e1edfa2a221ac41fb2c666938c33985509"
+  "treeSha256WithoutPrivate": "61481d3156ec12b150aac5955907c0e361d4eed8feb123103fcb56cfed2a601e"
 }

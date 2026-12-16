@@ -1196,10 +1196,12 @@ struct ExitText {
 
     std::string value() const {
         if (field == Comment) return trades.exit_comment_at(index);
-        if (field == PositionClose) return pine::orders::close_all_id;
+        if (field == PositionClose) return pine::orders::close_name({});
         auto text = trades.exit_id_at(index);
-        if (field == EntryClose)
-            text.replace(0, sizeof("__close__") - 1, "Close entry(s) order ");
+        if (field == EntryClose) {
+            text.erase(0, sizeof("__close__") - 1);
+            return pine::orders::close_name(text);
+        }
         return text;
     }
 

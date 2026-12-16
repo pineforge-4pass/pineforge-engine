@@ -147,11 +147,11 @@ extern "C" int equivalence_export_actions(void* state, const char* path) {
             if (!applied) continue;
             const int origin = applied->cursor.point.input_interval_index;
             std::size_t closed = 0;
-            // The fill owns this range. Its label names the order, not the trade's exit target.
+            // The fill owns this range. Its actions show the report's exit name.
             for (std::size_t index = applied->first_trade_index;
                  index < exported.size() && index - applied->first_trade_index < applied->closed_trade_count;
                  ++index) {
-                const auto& trade = host->closed_trade(index);
+                const auto& trade = host->materialize_report_trade(static_cast<int>(index));
                 if (exported[index] || trade.open_at_end ||
                     trade.exit_price != applied->resolved_price || trade.exit_bar_index != applied->interval_index()) continue;
                 if (const auto* opening = std::get_if<pineforge::execution::OpeningExposure>(&applied->scope)) {
@@ -162,7 +162,7 @@ extern "C" int equivalence_export_actions(void* state, const char* path) {
                         == selected->incarnations.end()) continue;
                 }
                 output << action(applied->effective_time_ms(), applied->cursor.point.interval_index, false,
-                    trade.is_long, trade.qty, applied->resolved_price, applied->request().label,
+                    trade.is_long, trade.qty, applied->resolved_price, trade.exit_id,
                     trade.entry_incarnation, origin).dump() << '\n';
                 exported[index] = true;
                 ++closed;

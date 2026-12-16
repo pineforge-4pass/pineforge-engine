@@ -5,6 +5,7 @@
 #include "../native_matching.hpp"
 #include "../report_replay.hpp"
 
+#include <orders/closes.hpp>
 #include <pineforge/order_action.hpp>
 #include <pineforge/run_failure.hpp>
 #include <pineforge/source/pine_adapter.hpp>
@@ -282,14 +283,14 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
     case Note::Close:
     case Note::CloseAll:
         intent = note.id.empty() ? Intent::ClosePosition : Intent::CloseEntry;
-        // The request and trade name the target. The action and any
-        // opening remainder carry the order's own label.
+        // Keep the request label in the ledger. Both actions and any
+        // opening remainder show the name of the close.
         close_request.price = fill.price;
         close_request.id = note.kind == Note::CloseAll ? "__close__"
                          : note.id.empty() ? "__pine_close_all" : "__close__" + note.id;
         close_request.comment = note.comment;
         request = std::cref(close_request);
-        part.id = fill.terms.lot_id;
+        part.id = pine::orders::close_name(note.id);
         break;
     case Note::Exit:
         part.comment = texts.at(sender.text);

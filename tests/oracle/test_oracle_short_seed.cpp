@@ -224,7 +224,8 @@ void run_source_order_chain(bool source_long) {
             CHECK(std::fabs(first_long.commission) < 1e-9);
             CHECK(first_long.entry_incarnation != 0);
             CHECK(close_short_long.is_long);
-            CHECK(close_short_long.entry_id == "Close entry(s) order strategy.close_0");
+            // derived: the shown name of a close-opened lot
+            CHECK(close_short_long.entry_id == "Close entry(s) order Short");
             CHECK(close_short_long.exit_id == "Short");
             CHECK(close_short_long.entry_time == 1'800'000);
             CHECK(close_short_long.exit_time == 1'800'000);
@@ -449,7 +450,8 @@ void run_structural_id_control() {
         CHECK(probe.get_trade(1).entry_id == "L");
         CHECK(probe.get_trade(1).exit_id == "S");
         CHECK(probe.get_trade(2).is_long);
-        CHECK(probe.get_trade(2).entry_id == "Close entry(s) order strategy.close_0");
+        // derived: the shown name of a close-opened lot
+        CHECK(probe.get_trade(2).entry_id == "Close entry(s) order S");
         CHECK(probe.get_trade(2).exit_id == "S");
     }
 }
@@ -483,7 +485,8 @@ void run_projected_final_admission_fail_closed() {
         double final_qty() const { return signed_position_size(); }
         bool has_open_materialized_lot() const {
             for (const PyramidEntry& entry : pyramid_entries_) {
-                if (entry.entry_id == "Close entry(s) order strategy.close_0") return true;
+                // derived: the shown name of a close-opened lot
+                if (entry.entry_id == "Close entry(s) order Short") return true;
             }
             return false;
         }
@@ -510,7 +513,8 @@ void run_projected_final_admission_fail_closed() {
     CHECK(!probe.has_open_materialized_lot());
     bool materialized_row = false;
     for (int i = 0; i < probe.trade_count(); ++i) {
-        if (probe.get_trade(i).entry_id == "Close entry(s) order strategy.close_0") materialized_row = true;
+        // derived: the shown name of a close-opened lot
+        if (probe.get_trade(i).entry_id == "Close entry(s) order Short") materialized_row = true;
     }
     CHECK(materialized_row);
 }
@@ -706,7 +710,8 @@ public:
     std::size_t queued_count() const { return queued_count_; }
     bool has_materialized_close_lot() const {
         for (int i = 0; i < trade_count(); ++i) {
-            if (get_trade(i).entry_id == "Close entry(s) order strategy.close_0") return true;
+            // derived: the shown name of a close-opened lot
+            if (get_trade(i).entry_id == "Close entry(s) order Short") return true;
         }
         return false;
     }

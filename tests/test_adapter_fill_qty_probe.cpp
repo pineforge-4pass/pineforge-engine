@@ -405,7 +405,8 @@ void test_short_seed_replay(QtyType sizing) {
     const auto& final_short = f.at_final_short;
     const double seed = closed_lot_qty(f, "Short", "Long", false, 1, price);
     const double first = closed_lot_qty(f, "Long", "Short", true, 2, price);
-    const double second = closed_lot_qty(f, "__close__Short", "Short", true, 2, price);
+    // derived: the shown name of a close-opened lot
+    const double second = closed_lot_qty(f, "Close entry(s) order Short", "Short", true, 2, price);
     const double after = f.live_position_size();
     const char* shape = fixed ? "fixed short seed" : "percent short seed";
     long_entry.print(shape, "Long queued");

@@ -16,7 +16,7 @@
  * all filling at the next open P, TV emits: (1) the old short S exits via
  * order 'Long'; (2) a zero-PnL dur-0 LONG round trip qty L (the frozen
  * default qty), 'Long' -> 'Short'; (3) a second zero-PnL dur-0 LONG round
- * trip qty min(S, L), '__close__Short' -> 'Short'; (4) the end-of-bar
+ * trip qty min(S, L), 'Close entry(s) order Short' -> 'Short'; (4) the end-of-bar
  * position is SHORT max(0, L - S) under id 'Short' (flat when L <= S), and
  * the real opposite entry is NOT queued — the strategy resumes ordinary
  * signal processing from that position.
@@ -162,9 +162,10 @@ void run_percent_remnant_case() {
         CHECK(std::fabs(zero1.pnl) < 1e-9);
 
         // (3) Second zero-PnL dur-0 LONG round trip qty min(S, L),
-        //     '__close__Short' -> 'Short'.
+        //     'Close entry(s) order Short' -> 'Short'.
         CHECK(zero2.is_long);
-        CHECK(zero2.entry_id == "__close__Short");
+        // derived: the shown name of a close-opened lot
+        CHECK(zero2.entry_id == "Close entry(s) order Short");
         CHECK(zero2.exit_id == "Short");
         CHECK(zero2.entry_time == 1'800'000);
         CHECK(zero2.exit_time == 1'800'000);
@@ -261,7 +262,8 @@ void run_percent_flat_case() {
         CHECK(std::fabs(zero1.qty - kL) < 1e-6);
         CHECK(std::fabs(zero1.pnl) < 1e-9);
         CHECK(zero2.is_long);
-        CHECK(zero2.entry_id == "__close__Short");
+        // derived: the shown name of a close-opened lot
+        CHECK(zero2.entry_id == "Close entry(s) order Short");
         CHECK(zero2.exit_id == "Short");
         // min(S, L) == L in the flat regime.
         CHECK(std::fabs(zero2.qty - kL) < 1e-6);
@@ -320,7 +322,8 @@ void run_cash_remnant_case() {
         CHECK(std::fabs(probe.get_trade(1).qty - kL) < 1e-6);
         CHECK(std::fabs(probe.get_trade(1).pnl) < 1e-9);
         CHECK(probe.get_trade(2).is_long);
-        CHECK(probe.get_trade(2).entry_id == "__close__Short");
+        // derived: the shown name of a close-opened lot
+        CHECK(probe.get_trade(2).entry_id == "Close entry(s) order Short");
         CHECK(std::fabs(probe.get_trade(2).qty - kSeedQty) < 1e-6);
         CHECK(std::fabs(probe.get_trade(2).pnl) < 1e-9);
     }
@@ -364,7 +367,8 @@ public:
     double final_qty() const { return signed_position_size(); }
     bool has_materialized_close_trade() const {
         for (int i = 0; i < trade_count(); ++i) {
-            if (get_trade(i).entry_id == "__close__Short") return true;
+            // derived: the shown name of a close-opened lot
+            if (get_trade(i).entry_id == "Close entry(s) order Short") return true;
         }
         return false;
     }
@@ -417,7 +421,8 @@ public:
     double final_qty() const { return signed_position_size(); }
     bool has_materialized_close_trade() const {
         for (int i = 0; i < trade_count(); ++i) {
-            if (get_trade(i).entry_id == "__close__Short") return true;
+            // derived: the shown name of a close-opened lot
+            if (get_trade(i).entry_id == "Close entry(s) order Short") return true;
         }
         return false;
     }
