@@ -130,7 +130,7 @@ std::optional<double> Account::liquidation_price() const {
     const double slope = margin_share(terms_, position) - direction;
     const double base = closed_equity() - fees;
     return solve_margin_level(base - direction * cost * terms_.point_value * rate_,
-                              units * terms_.point_value * rate_, slope, 1.0);
+                              units * terms_.point_value * rate_, slope);
 }
 
 Allowed Account::asked(const Asked& call, Steps available) {

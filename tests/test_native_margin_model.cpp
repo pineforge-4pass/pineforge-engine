@@ -438,6 +438,26 @@ void nearly_parallel_slopes() {
     REQUIRE(host.physical_position().signed_units == 1.0);
     // Equity exceeds the entry cost by 1; the slopes differ by 2^-52.
     CHECK(!host.native_liquidation_price());
+
+    // The same entry cost, now at 100 per point. Scaling before
+    // subtracting would put the first share just outside the cutoff.
+    s.point_value = 100.0;
+    const auto bar = ohlc(0, 1, 1, 1, 1);
+    s.margin->maintenance_long = 0.999999999999;
+    MarginHost inside;
+    inside.open_units = 1.0;
+    drive(inside, s, {bar});
+    REQUIRE(inside.physical_position().signed_units == 1.0);
+    CHECK(!inside.native_liquidation_price());
+
+    // Just outside, the distance from one scales exactly.
+    const double share = 0.9999999999989981;
+    s.margin->maintenance_long = share;
+    MarginHost outside;
+    outside.open_units = 1.0;
+    drive(outside, s, {bar});
+    REQUIRE(outside.physical_position().signed_units == 1.0);
+    CHECK(outside.native_liquidation_price() == (101.0 - 100.0) / (100.0 * (share - 1.0)));
 }
 
 // ------------------------------------------------------------------- 5
