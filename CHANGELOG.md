@@ -12,6 +12,7 @@ version number follows semantic versioning over the surfaces the
 - Broker and stream hashes advance to v20, the native consumer to v11 and the source adapter to v5; compare hashes only within the same version.
 - 2.0.0: Rebuild every C++ strategy module and native host against the 2.0.0 headers and library. The C++ epoch moves from `engine_script_run_v20` to `engine_script_run_v21` so an object built against earlier headers fails at link time instead of reading a changed layout.
 - Pine risk limits now keep one count across windows joined by `U` in `session`. A comma starts a new risk day.
+- 2.0.0: Session text follows TradingView's marks: `U` joins windows on one grid, `A` sets the anchor, and a comma starts a new grid. A split session written with commas that expected one grid must now be written with `U` (for example `0930-1200A0900U1300-1600`).
 - 2.0.0: Native accounts convert at the rate in force at each chart bar's open. Before matching, the opening margin check comes first, then the roll check, both at the same price for the same position.
 - 2.0.0: `strategy_stream_push_calculation` and `BacktestEngine::stream_push_calculation` mark a live calculation at the latest trade price. Scripts declaring `calc_on_every_tick` read the running bar at these points. The ordinary closing calculation still runs.
 - `strategy.default_entry_qty` and orders round the same budget before commission. A waiting margin call takes the oldest open lots first.
