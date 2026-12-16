@@ -4,6 +4,8 @@
 #include <cstddef>
 #include <cstdio>
 #include <initializer_list>
+#include <set>
+#include <tuple>
 
 namespace {
 using namespace entry_amount;
@@ -99,10 +101,11 @@ class LiveBook final : public Host {
 public:
     using Script = void (*)(Host&, source::PineStrategyConfig&);
 
-    LiveBook(int ticks, bool on_close, Schedule schedule, Script script)
+    LiveBook(int ticks, bool on_close, Schedule schedule, Script script, bool any = false)
         : Host(Amount::Fixed, on_close), script_(script) {
         auto config = fixture_configuration();
         config.slippage = ticks;
+        config.close_entries_rule_any = any;
         config.calc_on_order_fills = schedule == Schedule::AfterFills;
         config.calc_on_every_history_tick = schedule == Schedule::History;
         config.varip_storage = source::PineVaripStorage::OutsideStore;
@@ -147,6 +150,50 @@ bool check_live(const char* name, int ticks, bool on_close, LiveBook::Script scr
         return false;
     }
     return true;
+}
+
+void close_three_lots(Host& b, source::PineStrategyConfig& config) {
+    if (b.last_bar == 0) {
+        b.strategy_entry("a", true, missing, missing, 4);
+        b.strategy_entry("b", true, missing, missing, 2);
+    }
+    if (b.last_bar == 1) b.strategy_entry("a", true, missing, missing, 1);
+    if (b.last_bar == 2) {
+        config.close_entries_rule_any = !config.close_entries_rule_any;
+        b.strategy_close_all();
+    }
+}
+
+void close_half(Host& b, source::PineStrategyConfig& config) {
+    if (b.last_bar == 0) b.strategy_entry("a", true, missing, missing, 8);
+    if (b.last_bar == 1) b.strategy_close("a", "", 4);
+    if (b.last_bar == 2) {
+        config.close_entries_rule_any = !config.close_entries_rule_any;
+        b.strategy_close("a", "", missing, 50);
+    }
+}
+
+using ClosingFills = std::multiset<std::tuple<int, double, double>>;
+using ClosedRows = std::multiset<std::tuple<double, double, double>>;
+
+bool check_close_rule(const char* name, bool any, LiveBook::Script script,
+                      const ClosingFills& fills, const ClosedRows& rows, double left) {
+    LiveBook book(0, false, Schedule::Close, script, any);
+    const bool done = book.completed({bar(0, 99, 101, 98, 100), bar(1, 98, 102, 97, 101),
+                                      bar(2, 104, 106, 103, 105), bar(3, 106, 108, 105, 107)});
+    ClosingFills actual;
+    for (const auto& fill : book.fills)
+        if (fill.closed) actual.emplace(fill.bar, fill.price, fill.closed);
+    ClosedRows trades;
+    for (std::size_t i = 0; i < book.closed_trade_count(); ++i) {
+        const auto trade = book.closed_trade(i);
+        trades.emplace(trade.entry_price, trade.exit_price, trade.qty);
+    }
+    if (done && actual == fills && trades == rows && book.live_position_size() == left) return true;
+    std::fprintf(stderr, "%s FAIL: error '%s' closing fills %zu/%zu rows %zu/%zu left %g/%g\n",
+                 name, book.last_error().c_str(), actual.size(), fills.size(), trades.size(),
+                 rows.size(), book.live_position_size(), left);
+    return false;
 }
 
 void enter_then_close(Host& b) {
@@ -262,6 +309,27 @@ int main() {
         }
         if (b.last_bar == 1) b.strategy_close("test");
     }, {{0, NativePathPhase::Close, 100}, {1, NativePathPhase::Close, 101}});
+
+    const ClosedRows whole_lots{{98, 106, 4}, {98, 106, 2}, {104, 106, 1}};
+    // Host contract, the run keeps the close rule it began with:
+    // FIFO closes the lots bought at 98, 98 and 104 in one sale of 4 + 2 + 1 = 7 at 106.
+    ok &= check_close_rule("FIFO close all after writing ANY", false, close_three_lots,
+                           {{3, 106, 7}}, whole_lots, 0);
+
+    // Host contract, the run keeps the close rule it began with:
+    // FIFO sells 4 at 104, then (8 - 4) x 0.5 = 2 at 106, leaving 2.
+    ok &= check_close_rule("FIFO half after writing ANY", false, close_half,
+                           {{2, 104, 4}, {3, 106, 2}}, {{98, 104, 4}, {98, 106, 2}}, 2);
+
+    // Host contract, the run keeps the close rule it began with:
+    // ANY sells the two lots bought at 98 and the one at 104 separately: 4, 2 and 1 at 106.
+    ok &= check_close_rule("ANY close all after writing FIFO", true, close_three_lots,
+                           {{3, 106, 4}, {3, 106, 2}, {3, 106, 1}}, whole_lots, 0);
+
+    // Host contract, the run keeps the close rule it began with:
+    // ANY sells 4 at 104, then 8 x 0.5 = 4 at 106, leaving 0.
+    ok &= check_close_rule("ANY half after writing FIFO", true, close_half,
+                           {{2, 104, 4}, {3, 106, 4}}, {{98, 104, 4}, {98, 106, 4}}, 0);
 
     const ExpectedFill declared{0, NativePathPhase::Close, 100.75};
     // Host contract, the run keeps the on-close switch it began with:

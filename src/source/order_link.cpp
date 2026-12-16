@@ -89,6 +89,7 @@ pine::orders::Settings OrderLink::Run::call_settings(const PineStrategyConfig& c
     next.longs = settings.longs;
     next.shorts = settings.shorts;
     next.most_units = settings.most_units;
+    next.close_by_id = settings.close_by_id;
     return next;
 }
 

@@ -761,10 +761,6 @@ void PineExecutionAdapter::set_configuration(const PineStrategyConfig& config) n
                      normalized.backtest_fill_limits_assumption);
         normalized.backtest_fill_limits_assumption = 0;
     }
-    if (host_ && normalized.close_entries_rule_any != config_.close_entries_rule_any) {
-        const auto& consumer = NativeExecutionConsumer::bound(*host_);
-        if (consumer.running()) consumer.request_core().set_close_order(lot_close_order(normalized));
-    }
     config_ = normalized;
     if (auto* pine = pine_view_of(host_)) pine->link_.run_->configure_calls(config);
 }
