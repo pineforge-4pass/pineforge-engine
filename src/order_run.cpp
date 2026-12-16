@@ -109,23 +109,26 @@ void Run::prices(Quote previous, Quote current) {
     if (count == 2 && distance(ends[1]) > distance(ends[0])) std::swap(ends[0], ends[1]);
     append(current.price);
 
-    double from = previous.price;
+    // The previous calculation ranks the extremes. Crossings start where
+    // the orders last traded or looked, including the new open (rule 1).
     for (int i = 0; i < count; ++i) {
-        const Machine::PriceLeg leg{from, machine_.mark(ends[i]),
+        const Machine::PriceLeg leg{machine_.state().here, machine_.mark(ends[i]),
                                     i ? Passage::Continuous : Passage::Jump};
         prices(ends[i], Machine::Visit::Extreme, [leg](double) { return leg; });
         host_.leaving(NativePathPhase::None);
-        from = ends[i];
     }
 }
 
 void Run::account_print(double price) {
     // A call already made at the preceding look has its units. It
     // trades at this print before another look can change them.
+    const double from = machine_.state().here;
     machine_.begin_tick(price);
     deliver(machine_.margin_call(price));
     machine_.look(price);
     host_.leaving(NativePathPhase::None);
+    // An account-only print did not walk the working orders.
+    machine_.state_.here = from;
 }
 
 void Run::calculate(double price) {

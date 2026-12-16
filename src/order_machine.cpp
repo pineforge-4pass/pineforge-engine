@@ -1739,7 +1739,9 @@ std::vector<Fill> Machine::rounds(Round& round) {
             if (o.price.kind != Price::StopLimit || o.armed || !ready(o)
                 || !reached_at_point(o)) continue;
             o.armed = true;
-            o.first_leg = round.passage();
+            // Rule 13: the stop consumed the jump. The limit works from
+            // this point, including on a return through its trigger.
+            o.first_leg = Passage::Continuous;
             const auto old = std::exchange(o.place, ++state_.tail);
             requeued(old, o.place);
             if (money_) money_->activated(o.terms, o.place, {o.price}, round.price, o.side, o.steps, 0);
