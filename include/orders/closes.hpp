@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -18,6 +19,14 @@ inline std::string close_id(std::size_t number) {
 }
 
 inline const std::string close_all_id = "Close position order";
+
+// Rules 5 and 8: replacement and cancellation use the same working id.
+inline std::string close_key(std::optional<std::size_t> number,
+                             const std::string& target = {}, om::Ticket tail = 0) {
+    if (number) return close_id(*number);
+    if (target.empty()) return close_all_id;
+    return close_id(0) + "#" + std::to_string(tail);
+}
 
 // The close and any lot it opens show the target, regardless of the call site.
 inline std::string close_name(const std::string& target) {
@@ -36,7 +45,7 @@ inline pineforge::QuantityIntent wish(double qty, double percent, double step) {
 // The target selects lots. The call number identifies the order.
 inline Call close_event(const CloseCall& call, bool bar_closing) {
     Call event;
-    event.key = close_id(call.number);
+    event.key = close_key(call.number);
     event.lot_id = event.key;
     event.function = Function::Close;
     event.ref = call.ref;
@@ -47,7 +56,7 @@ inline Call close_event(const CloseCall& call, bool bar_closing) {
 
 // A direct position close has a replacement key and a separate request label.
 inline Call close_all_event(const CloseCall& call, bool bar_closing) {
-    return {"__pine_close_all", "__close__", Function::Close, call.ref,
+    return {close_key(std::nullopt), "__close__", Function::Close, call.ref,
             close_start(call.immediately, bar_closing), {}, call.text};
 }
 

@@ -164,8 +164,9 @@ bool closes() {
     });
     // A direct close_all fills as __close__ and replaces by the position key.
     bool ok = all.play("whole close", bars(5), {{"__close__", counted, 0}});
-    if (position_key != "__pine_close_all") {
-        std::fprintf(stderr, "whole close FAIL: key %s/__pine_close_all\n", position_key.c_str());
+    // expectation corrected: __pine_close_all -> Close position order, because rule 5 names the order of a close_all.
+    if (position_key != "Close position order") {
+        std::fprintf(stderr, "whole close FAIL: key %s/Close position order\n", position_key.c_str());
         ok = false;
     }
     std::vector<std::string> keys;

@@ -249,8 +249,7 @@ void OrderLink::close(const std::string& entry_id, const std::string& comment, d
     const pine::orders::CloseCall call{
         entry_id, 0, finite_amount(qty), finite_amount(percent), immediately};
     auto event = pine::orders::close_event(call, run.closing);
-    // Calls without a site work independently, even on the same bar.
-    event.key += "#" + std::to_string(run.machine.state().tail);
+    event.key = pine::orders::close_key(std::nullopt, entry_id, run.machine.state().tail);
     run.require_live_id(event.key);
     event.text = run.text(comment);
     event.ref = run.note(Run::Note::Close, entry_id, comment);

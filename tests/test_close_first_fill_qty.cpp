@@ -256,7 +256,7 @@ int check_closes_only(bool held_long, bool named_first) {
 }
 
 // The add restores a unit in the projected book between two full closes.
-// Both sell orders can then stand together until the next open.
+// The two sites on bar 1 keep separate orders. The calls on bar 3 share one.
 int check_empty_targets() {
     struct EmptyTargets final : source::PineStrategyHost {
         std::vector<std::string> keys;
@@ -292,10 +292,12 @@ int check_empty_targets() {
     for (int i = 0; i < 5; ++i)
         bars[i] = {100, 100, 100, 100, 1, start + i * interval};
     host.run(bars.data(), 5, "15", "15", false);
-    if (host.last_run_status() || !host.last_error().empty() || host.labels.size() != 4
-        || host.closed_trade_count() != 4 || host.keys.size() != 6) {
+    // expectation corrected: 6 working orders -> 5, because rule 5 gives both closes without a target or a place one id, so the second corrects
+    // the first.
+    if (host.last_run_status() || !host.last_error().empty() || host.labels.size() != 3
+        || host.closed_trade_count() != 3 || host.keys.size() != 5) {
         std::fprintf(stderr, "NOT COMPARED empty targets: status %d/0, error '%s'/'', "
-                     "working %zu/6, closing fills %zu/4, trades %zu/4\n",
+                     "working %zu/5, closing fills %zu/3, trades %zu/3\n",
                      host.last_run_status(), host.last_error().c_str(), host.keys.size(),
                      host.labels.size(), host.closed_trade_count());
         return 1;
@@ -304,12 +306,11 @@ int check_empty_targets() {
     check.label("first key", host.keys[0], "Close entry(s) order strategy.close_0");
     check.label("intervening order", host.keys[1], "add");
     check.label("second key", host.keys[2], "Close entry(s) order strategy.close_1");
+    check.label("corrected close", host.keys[3], "Close position order");
     check.label("next intervening order", host.keys[4], "add");
-    check.number("independent keys", host.keys[3] != host.keys[5], 1);
     check.number("distinct site tickets", host.tickets[0] != host.tickets[1], 1);
-    check.number("distinct short call tickets", host.tickets[2] != host.tickets[3], 1);
-    const char* comments[] = {"first", "second", "third", "fourth"};
-    for (int i = 0; i < 4; ++i) {
+    const char* comments[] = {"first", "second", "fourth"};
+    for (int i = 0; i < 3; ++i) {
         check.label("fill " + std::to_string(i), host.labels[i], "__pine_close_all");
         check.label("comment " + std::to_string(i), host.get_trade(i).exit_comment, comments[i]);
     }

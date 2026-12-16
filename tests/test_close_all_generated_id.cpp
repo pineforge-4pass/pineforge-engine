@@ -51,16 +51,24 @@ SymInfo symbol() {
     return out;
 }
 
-enum class Close { Generated, Named, Direct };
+enum class Close { Generated, Named, Direct, Placed, EmptyAtPlace };
+
+struct Cancel {
+    const char* id = nullptr;
+    int delay = 0;
+    bool any = false;
+};
 
 class CloseAllProbe final : public source::PineNativeHost {
 public:
-    CloseAllProbe(Close how, int lots) : how_(how), lots_(lots) {
+    CloseAllProbe(Close how, int lots, Cancel cancel = {})
+        : how_(how), lots_(lots), cancel_(cancel) {
         source::PineStrategyConfig config;
         config.initial_capital = 100'000.0;
         config.default_qty_type = static_cast<int>(QtyType::FIXED);
         config.default_qty_value = 1.0;
         config.pyramiding = lots;
+        config.close_entries_rule_any = cancel.any;
         config.commission_value = 0.0;
         configure_pine_strategy(config);
     }
@@ -70,15 +78,21 @@ public:
         if (index < lots_) {
             strategy_entry("L" + std::to_string(index + 1), true, kNaN, kNaN, 2.0);
         } else if (index == lots_ + 1) {
+            CHECK(near(live_position_size(), 2.0 * lots_));
             if (how_ == Close::Generated) strategy_close("");
             if (how_ == Close::Named) strategy_close("L1");
             if (how_ == Close::Direct) strategy_close_all();
+            if (how_ == Close::Placed) strategy_close("L1", {}, kNaN, kNaN, false, 3);
+            if (how_ == Close::EmptyAtPlace) strategy_close("", {}, kNaN, kNaN, false, 1);
         }
+        if (cancel_.id && index == lots_ + 1 + cancel_.delay)
+            strategy_cancel(cancel_.id);
     }
 
 private:
     Close how_;
     int lots_;
+    Cancel cancel_;
 };
 
 void run(CloseAllProbe& host) {
@@ -138,9 +152,35 @@ void direct_close_all_keeps_its_id() {
     if (host.trade_count() == 1) CHECK(host.get_trade(0).exit_id == "__close__");
 }
 
+// Rules 5 and 8: cancel finds the working order by its id until it fills.
+void cancel_close_by_id() {
+    constexpr auto position = "Close position order";
+    constexpr auto placed = "Close entry(s) order strategy.close_2";
+    const auto check = [](Close how, Cancel cancel, const char* exit_id) {
+        CloseAllProbe host(how, 1, cancel);
+        run(host);
+        CHECK(host.trade_count() == (exit_id ? 1 : 0));
+        CHECK(near(host.live_position_size(), exit_id ? 0.0 : 2.0));
+        if (exit_id && host.trade_count() == 1) {
+            CHECK(host.get_trade(0).exit_id == exit_id);
+            CHECK(host.get_trade(0).exit_bar_index == 3);
+        }
+    };
+    check(Close::Direct, {position}, nullptr);
+    check(Close::Generated, {position}, nullptr);
+    check(Close::Direct, {position, 0, true}, nullptr);
+    check(Close::Direct, {position, 1}, "__close__");
+    check(Close::Direct, {"__pine_close_all"}, "__close__");
+    check(Close::Generated, {"__pine_close_all"}, "__pine_close_all");
+    check(Close::Placed, {position}, "__close__L1");
+    check(Close::Placed, {placed}, nullptr);
+    check(Close::EmptyAtPlace, {"Close entry(s) order strategy.close_0"}, nullptr);
+}
+
 }  // namespace
 
 int main() {
+    cancel_close_by_id();
     generated_close_all_names_its_fill_the_close_all_id();
     generated_close_all_names_every_lot_it_closes();
     named_close_keeps_its_id();
