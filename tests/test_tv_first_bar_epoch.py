@@ -8,8 +8,9 @@ series origin. A chart whose history starts before 1970 records that bar
 as a negative value. It is a time like any bar after 1970, and so is 0,
 the epoch itself; the window opens on such a bar the same way.
 
-Every metrics.json and feed below is invented: this suite needs no private
-fixture.
+The invented metrics.json records supply the 1968 session open and zero.
+The invented daily feed supplies the signal and entry times, the window
+bounds and the dates in the expected log message. No value here is measured.
 """
 
 from __future__ import annotations

@@ -1,45 +1,13 @@
-// #1357, reported row "case 6": a default-sized market turn from a short into
-// a long, each entry placed together with its own stop-and-limit exit, at a
-// bar whose opening print leaves the short short of margin.
+// The reversal fills before the margin call at the open. Each strategy_entry
+// has a strategy_exit bracket at 560 and 640. Neither level trades.
+// With pyramiding off, the first long turns short at 600 on bar 3 and
+// the next long closes all 12 short contracts in one trade at 604 on bar 5.
 //
-// TradingView's list for this shape: the short was itself opened by a turn
-// from a long two bars before. The turn back into a long fills at the opening
-// print first: it closes the whole short as one trade by the turn's id. The
-// new long is then short of margin by less than one contract: one contract
-// of it is closed by a margin call on its entry bar at that print (the bar
-// opens at its high), and the rest is held. No exit leg fills.
-//
-// The reported run listed the old short in two rows at that print (a
-// one-contract slice, then the rest closed by the turn) and kept the whole
-// new long with no call.
-//
-// Excellent gate that fails on the reported run: qty_ok in
-// scripts/verify_corpus.py (the same-bar quantity check fed by
-// _find_qty_mismatches; count, entry, exit, P&L and coverage all pass there).
-// Why: at this row both lists consolidate to the same quantities, but a
-// later turn of this same shape leaves the engine holding, to the long's exit,
-// the contract TradingView calls at the fill. From that turn on the engine's
-// realized P&L stays above TradingView's (equal before it), and a later
-// same-bar group is sized one contract larger on the engine's side, which the
-// quantity check counts as a mismatch.
-//
-// Base reading (src/source/pine_adapter.cpp, on_bar_open): when the opening
-// print leaves a held short under margin, the one market entry that turns it
-// long fills before the open's own check, with its own bracket beside it, if
-// every other live order is an exit leg that does not trail and whose limit
-// the print does not reach, and the turn is admitted on the untouched book
-// (plain_reversal_admitted_at_open). This book meets that, so the test is
-// expected to pass on the base. It is still unclear why the reported run
-// cut the short before the turn.
-//
-// Target: here, at pyramiding 0, the short was itself opened
-// by a turn from a bracketed long two bars before, as in the reported list.
-//
-// Synthetic numbers, not the reported run's. Cash in money units: capital
-// 145000 sizes 12 contracts at 600 (12000 each) for each entry. At the 604
-// open the short of 12 holds 144040 against 144960 (short by 920). The turn's
-// 12 cost 144960, within the 145000 they were sized on (admitted), and leave
-// the long 920 short, less than one contract: one contract is called.
+// At 20 per point, 145000 buys 12 contracts at 600. The short loses
+// 12 * 4 * 20 = 960, leaving 144040 against 12 * 604 * 20 = 144960
+// required for the new long. The 920 shortfall calls one long contract
+// at the same open, leaving 11 long and three closed trades in all.
+// These values are derived from the order rules, not measured for this exact shape.
 #include <pineforge/bar.hpp>
 #include <pineforge/source/pine_adapter.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
@@ -129,7 +97,7 @@ int main() {
         return 1;
     }
 
-    const char* const gate = " (on the reported run its absence fails qty_ok on a later group)";
+    const char* const gate = " (604 open, margin shortfall 920)";
     int short_rows = 0, short_calls = 0, long_calls = 0, leg_fills = 0;
     double long_called_units = 0.0;
     for (int i = 0; i < book.trade_count(); ++i) {
