@@ -129,13 +129,15 @@ std::uint64_t trace_digest(const Outcome& outcome) {
 // trade, event or continuation moves.
 // expectation corrected: derived trace and continuation -> main's values
 // above, no TradingView reading; the profit correction applies only to the broker column.
+// expectation corrected (own record of six random native books): native fills now land on the declared tick in every grid value
+// (not checked trade by trade), and the state hashes follow version 11 of the native state hash
 const Pin kPins[kScenarios] = {
-    {0x46bb91ff166fac99ull, 0x329d42bb2ae0d645ull, 0x550b5e120866d627ull, 343, 0xfc50af70e6fbd178ull, 3189, 0x50636c7134e712ddull, 681, 181, 470},
-    {0x37bb5f687048c91cull, 0xb6b07ff9b46af5b5ull, 0x4d6725a80c227927ull, 419, 0x035061384ce4a851ull, 5591, 0xef4765aaa4df6c96ull, 1315, 905, 598},
-    {0xe4a64fb96fa60f80ull, 0xd0af39dc9df478c7ull, 0x7c3d7dadbbca6b25ull, 391, 0xad63f1fa3d34f58bull, 3234, 0xc28c69a705a28b32ull, 774, 123, 528},
-    {0xab64870b5fbcfb18ull, 0x27030a4cf9d3e89dull, 0x0be96e43d8d327d8ull, 794, 0x553432ba5afb0756ull, 8826, 0xc007afd9f1d0e5a0ull, 2211, 1214, 1050},
-    {0x107c3360ac411255ull, 0x55023a914f6e7a06ull, 0x34f89621231bfb80ull, 366, 0x07b8afde66beb2bcull, 3116, 0xe793f91e55f5fa44ull, 666, 158, 500},
-    {0x10a993f1387b4eb1ull, 0x15875c093bc31239ull, 0x59ff12fbedac7c0cull, 630, 0x419d9f6ff7266f85ull, 4772, 0xd9400e11c835ee59ull, 1231, 161, 846},
+    {0x1022ea6447895bf8ull, 0x636eadf05817abdaull, 0x37401d70097e045eull, 372, 0x97bb9180669c618full, 3338, 0x2677b4d6724a89f9ull, 712, 168, 497},
+    {0x31e2b862cab17a79ull, 0xca95165618b278b7ull, 0x589375762393d682ull, 422, 0xf8780040847c0b26ull, 5300, 0xa9616bbae49f4a8eull, 1183, 875, 586},
+    {0xff17de2d703d8a85ull, 0xe290d029b1548b54ull, 0xcf1e45c32f597f87ull, 377, 0x5b126e60eb30adf7ull, 2991, 0xdc57c62cd28807f6ull, 667, 145, 488},
+    {0x9715335f3b7e72cfull, 0x2080b70ffa94e2d6ull, 0x9b0a9ef0fdbba8bfull, 762, 0xc57e9e2b496599d1ull, 9487, 0xd9a288dfd7f72033ull, 2400, 1309, 1036},
+    {0x35d1d0cf9d7437cdull, 0xdbd65efffff17a25ull, 0xeff3b16195b0a87cull, 326, 0xc7d27dfc5ff8a2beull, 2986, 0x5bee37d11ab7f3f0ull, 653, 170, 438},
+    {0x086ce4420d19316cull, 0x22107250e94d70c4ull, 0x6adfd84ef1da0a97ull, 519, 0x8309ccf855a73660ull, 4132, 0x85d321a44c02b46bull, 1048, 126, 691},
 };
 #endif
 

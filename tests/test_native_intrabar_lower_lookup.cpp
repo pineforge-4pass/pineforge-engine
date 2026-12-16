@@ -431,13 +431,15 @@ struct Pinned {
 //   k24-lower-tiling: continuation 13919656791735621389ull -> 2399848383813782298ull, broker 141878967005553741ull -> 15498009011447845932ull
 //   k24-lower-ragged: continuation 402609933629186166ull -> 15693711423535157205ull, broker 16362418212088187476ull -> 17541304345566228547ull
 //   k24-lower-raw: continuation 3468495986851218144ull -> 3452767166169586140ull, broker 6617510645695267944ull -> 15034104179332359922ull
+// expectation corrected (own record): the ragged lower feed has 2120 points instead of 2520, its trades are unchanged
+// the state hashes follow version 11 of the native state hash
 const Pinned kPinned[] = {
     {Feed::Tiling, false, "k24-lower-tiling",
-     {39, 0xd2ac6e3a775d5206ull, 4800ull, 2399848383813782298ull, 15498009011447845932ull}},
+     {39, 0xd2ac6e3a775d5206ull, 4800ull, 17270277028782824124ull, 8483281308969989742ull}},
     {Feed::Ragged, false, "k24-lower-ragged",
-     {39, 0xd1675820a42f7e8cull, 2520ull, 15693711423535157205ull, 17541304345566228547ull}},
+     {39, 0xd1675820a42f7e8cull, 2120ull, 7240127787858186881ull, 17059114522268626470ull}},
     {Feed::Tiling, true, "k24-lower-raw",
-     {39, 0xd1675820a42f7e8cull, 960ull, 3452767166169586140ull, 15034104179332359922ull}},
+     {39, 0xd1675820a42f7e8cull, 960ull, 2000017217878499625ull, 2652408320323907104ull}},
 };
 
 void the_selected_sub_bars_feed_the_same_run() {
