@@ -8,6 +8,7 @@
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <optional>
 #include <string>
@@ -185,8 +186,16 @@ public:
         write(at + sizeof(Links), &value, sizeof value);
     }
     std::pair<Offset, bool> insert(const std::string& key, const Value& value) {
-        const auto position = search(key);
+        return insert_with(key, [&]() -> const Value& { return value; });
+    }
+    // Build the value only on a miss, before publishing the new node. The
+    // builder must not mutate this table while the search position is held.
+    template<class MakeValue>
+    std::pair<Offset, bool> insert_with(const std::string& key, MakeValue&& make_value) {
+        InsertWindow window;
+        const auto position = search(key, &window);
         if (position.found != 0) return {position.found, false};
+        const Value& value = make_value();
         const auto parent = position.parent;
         require_new_key(key.size());
         constexpr std::size_t header = sizeof(Links) + sizeof(Value);
@@ -203,7 +212,7 @@ public:
         Links row;
         row.parent = parent;
         row.key_size = key.size();
-        write(at, &row, sizeof row);
+        put_links(at, row, &window);
         write(at + sizeof(Links), &value, sizeof value);
         write(at + header, key.data(), key.size());
         // All data bytes exist before linking the row into the logical table.
@@ -212,16 +221,16 @@ public:
         end_ += header + key.size();
         Links parent_row;
         if (parent != 0) {
-            parent_row = links(parent);
+            parent_row = load_links(parent, &window);
             (position.left ? parent_row.left : parent_row.right) = at;
             // Merge both links when the parent is also the insertion tail.
             if (parent == last_) parent_row.next = at;
-            put_links(parent, parent_row);
+            put_links(parent, parent_row, &window);
         } else root_ = at;
         if (last_ != 0 && last_ != parent) {
-            auto previous = links(last_);
+            auto previous = load_links(last_, &window);
             previous.next = at;
-            put_links(last_, previous);
+            put_links(last_, previous, &window);
         } else if (last_ == 0) first_ = at;
         last_ = at;
         last_lower_ = position.lower;
@@ -230,7 +239,7 @@ public:
         last_lower_key_ = position.lower_key;
         last_upper_key_ = position.upper_key;
         ++size_;
-        rebalance(parent, parent_row, at, row.height);
+        rebalance(parent, parent_row, at, row.height, &window);
         return {at, true};
     }
     template<class F> void for_each_sorted(F&& visit) const {
@@ -246,6 +255,35 @@ public:
     }
 
 private:
+    // One insertion only. At an ordered end the search, parent link and
+    // rotation usually need adjacent records. Read that suffix together,
+    // leaving room for the incoming links. No bytes survive the operation.
+    struct InsertWindow {
+        static constexpr std::size_t capacity = IdTableReadCache::kPageBytes;
+        std::array<unsigned char, capacity + sizeof(Links)> bytes;
+        Offset begin = 0, end = 0;
+
+        bool contains(Offset at, std::size_t length) const noexcept {
+            return at >= begin && at < end && length <= end - at;
+        }
+    };
+
+    void read_insert_window(InsertWindow& window) const {
+        // Estimate locality only. For successive ordered inserts the lowest
+        // rotation spans the last three records; each further AVL level
+        // doubles the span. Mixed keys and variable widths can miss this
+        // estimate: actual offsets always come from the stored links.
+        const auto width = end_ - last_;
+        if (!file_.disk_backed() || read_cache_.enabled() || width > InsertWindow::capacity) return;
+        auto span = 3 * width;
+        for (auto n = size_ + 1; !(n & 1) && span < InsertWindow::capacity; n >>= 1)
+            span *= 2;
+        span = std::min<Offset>({span, InsertWindow::capacity, end_ - 1});
+        window.begin = end_ - span;
+        read(window.begin, window.bytes.data(), static_cast<std::size_t>(span));
+        window.end = end_;
+    }
+
     struct Search {
         Offset found = 0, parent = 0, lower = 0, upper = 0;
         bool left = false;
@@ -256,7 +294,7 @@ private:
             return lo && hi && *lo >= 0 && *hi <= 0;
         }
     };
-    Search search(const std::string& key) const {
+    Search search(const std::string& key, InsertWindow* window = nullptr) const {
         if (gap_.parent != 0 && gap_.covers(key)) {
             // A completed miss found two adjacent sorted rows. Until an
             // insertion changes the tree, their open interval still names
@@ -272,7 +310,7 @@ private:
                 if (upper < 0) return gap_;
             }
         }
-        const auto result = search_from_last(key);
+        const auto result = search_from_last(key, window);
         if (result.found == 0) gap_ = result;
         return result;
     }
@@ -286,13 +324,18 @@ private:
         const auto edge = (left ? last_lower_key_ : last_upper_key_).compare(key);
         return edge && (left ? *edge >= 0 : *edge <= 0);
     }
-    Search search_from_last(const std::string& key) const {
+    Search search_from_last(const std::string& key, InsertWindow* window) const {
         if (last_ != 0 && near_last(key)) {
-            const auto row = links(last_);
+            if (window) {
+                const auto order = last_key_.compare(key);
+                if (order && ((*order > 0 && !last_upper_) || (*order < 0 && !last_lower_)))
+                    read_insert_window(*window);
+            }
+            const auto row = load_links(last_, window);
             int order = 0;
             KeyHint last_hint;
             {
-                const auto stored_key = read_key(last_, row);
+                const auto stored_key = load_key(last_, row, window);
                 order = key.compare(stored_key);
                 last_hint = KeyHint(stored_key);
             }
@@ -349,7 +392,12 @@ private:
         return resource == ScratchResource::cohort ? ScratchResource::cohort_ids_total : resource;
     }
 
-    void read(Offset offset, void* data, std::size_t length) const {
+    void read(Offset offset, void* data, std::size_t length,
+              const InsertWindow* window = nullptr) const {
+        if (window && window->contains(offset, length)) {
+            std::memcpy(data, window->bytes.data() + (offset - window->begin), length);
+            return;
+        }
         // disk_backed() is false for any arena, even an unjailed file arena,
         // and for a slab. Never use the attached arena's inherited fd here.
         read_cache_.read(file_, file_.disk_backed(), end_, 0, offset, data, length);
@@ -409,24 +457,37 @@ private:
         if (at == 0 || at >= end_ || end_ - at < sizeof(Links) + sizeof(Value))
             io_error(EIO, "scratch id invalid offset");
     }
-    Links links(Offset at) const {
+    Links links(Offset at) const { return load_links(at, nullptr); }
+    Links load_links(Offset at, const InsertWindow* window) const {
         validate(at);
         Links row{};
-        read(at, &row, sizeof row);
+        read(at, &row, sizeof row, window);
         if (row.height == 0 || row.height > 128
             || row.key_size > end_ - at - sizeof(Links) - sizeof(Value))
             io_error(EIO, "scratch id invalid node");
         return row;
     }
-    void put_links(Offset at, const Links& row) { write(at, &row, sizeof row); }
+    void put_links(Offset at, const Links& row, InsertWindow* window = nullptr) {
+        write(at, &row, sizeof row);
+        if (!window || !window->end) return;
+        if (at == window->end && at - window->begin <= window->capacity)
+            window->end += sizeof row;
+        if (window->contains(at, sizeof row))
+            std::memcpy(window->bytes.data() + (at - window->begin), &row, sizeof row);
+    }
     std::string read_key(Offset at, const Links& row) const {
+        return load_key(at, row, nullptr);
+    }
+    std::string load_key(Offset at, const Links& row, const InsertWindow* window) const {
         if (row.key_size > std::string{}.max_size())
             io_error(EFBIG, "scratch id key too long");
         std::string key(static_cast<std::size_t>(row.key_size), '\0');
-        read(at + sizeof(Links) + sizeof(Value), key.data(), key.size());
+        read(at + sizeof(Links) + sizeof(Value), key.data(), key.size(), window);
         return key;
     }
-    std::uint64_t height(Offset at) const { return at == 0 ? 0 : links(at).height; }
+    std::uint64_t height(Offset at, const InsertWindow* window = nullptr) const {
+        return at == 0 ? 0 : load_links(at, window).height;
+    }
     void refresh(Links& row) const { row.height = 1 + std::max(height(row.left), height(row.right)); }
     Offset rotate(Offset at, bool left) {
         auto old = links(at);
@@ -455,15 +516,15 @@ private:
         return top_at;
     }
     // Only for frames/heights read without an intervening topology write.
-    // Preserve rotate's publication order and fresh parent/middle link reads.
+    // Rotation ends the insertion, so no later lookup uses the window.
     Offset rotate_single(Offset at, bool left, Links old, Links top,
                          std::uint64_t opposite_height, std::uint64_t middle_height,
-                         std::uint64_t outer_height) {
+                         std::uint64_t outer_height, const InsertWindow* window) {
         const Offset top_at = left ? old.right : old.left;
         const Offset middle_at = left ? top.left : top.right;
         const Offset parent_at = old.parent;
         if (parent_at != 0) {
-            auto parent = links(parent_at);
+            auto parent = load_links(parent_at, window);
             (parent.left == at ? parent.left : parent.right) = top_at;
             put_links(parent_at, parent);
         } else root_ = top_at;
@@ -471,7 +532,7 @@ private:
         old.parent = top_at;
         (left ? old.right : old.left) = middle_at;
         if (middle_at != 0) {
-            auto middle = links(middle_at);
+            auto middle = load_links(middle_at, window);
             middle.parent = at;
             put_links(middle_at, middle);
         }
@@ -485,50 +546,48 @@ private:
         return top_at;
     }
     void rebalance(Offset at, const Links& first_row,
-                   Offset child_at, std::uint64_t child_height) {
+                   Offset child_at, std::uint64_t child_height, InsertWindow* window) {
         bool first_frame = true;
         while (at != 0) {
-            // Only the first frame reuses published links. Each ancestor is
-            // read afresh, carrying only the child height just written below.
-            auto row = first_frame ? first_row : links(at);
+            auto row = first_frame ? first_row : load_links(at, window);
             const auto previous_height = row.height;
             if ((row.left == child_at || row.right == child_at)
                 && (child_height == 0 || child_height > 128))
                 io_error(EIO, "scratch id invalid node");
-            const auto left_height = row.left == child_at ? child_height : height(row.left);
-            const auto right_height = row.right == child_at ? child_height : height(row.right);
+            const auto left_height = row.left == child_at ? child_height : height(row.left, window);
+            const auto right_height = row.right == child_at ? child_height : height(row.right, window);
             first_frame = false;
             row.height = 1 + std::max(left_height, right_height);
             const int lean = static_cast<int>(left_height) - static_cast<int>(right_height);
             if (lean > 1) {
-                const auto child = links(row.left);
-                const auto child_left_height = height(child.left);
-                const auto child_right_height = height(child.right);
+                const auto child = load_links(row.left, window);
+                const auto child_left_height = height(child.left, window);
+                const auto child_right_height = height(child.right, window);
                 if (child_left_height < child_right_height) {
                     (void)rotate(row.left, true);
                     (void)rotate(at, false); // Re-read after the inner mutation.
                 } else {
                     (void)rotate_single(at, false, row, child, right_height,
-                                        child_right_height, child_left_height);
+                                        child_right_height, child_left_height, window);
                 }
                 return; // Insertion's rotation restores the old subtree height.
             } else if (lean < -1) {
-                const auto child = links(row.right);
-                const auto child_left_height = height(child.left);
-                const auto child_right_height = height(child.right);
+                const auto child = load_links(row.right, window);
+                const auto child_left_height = height(child.left, window);
+                const auto child_right_height = height(child.right, window);
                 if (child_left_height > child_right_height) {
                     (void)rotate(row.right, false);
                     (void)rotate(at, true);
                 } else {
                     (void)rotate_single(at, true, row, child, left_height,
-                                        child_left_height, child_right_height);
+                                        child_left_height, child_right_height, window);
                 }
                 return;
             }
             // An unchanged subtree height cannot affect any ancestor.
             // Avoid rewriting it and invalidating otherwise reusable pages.
             if (row.height == previous_height) return;
-            put_links(at, row);
+            put_links(at, row, window);
             child_at = at;
             child_height = row.height;
             at = row.parent;

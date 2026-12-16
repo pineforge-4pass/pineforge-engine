@@ -127,14 +127,18 @@ void stop_limit_models() {
   h.begin=[&](Host& x){auto r=tx(1);r.trigger=no::StopLimit{101,102};p=put(x,r);};
   auto s=spec("R2-T3");s.slippage_ticks=200;CHECK(h.configure_native(s).status==NativeSetupStatus::Applied);
   const Bar b{100,103,99,102,1,T};h.run(&b,1);CHECK(h.native_state().kind==NativeLifecycleKind::Completed);
-  auto f=fills(h,p);CHECK(f.size()==1);if(f.size()==1){CHECK(f[0].raw_price==101);CHECK(f[0].resolved_price==102);}
+  // derived from rule 13: limits have no slippage.
+  // expectation corrected: 102 -> 101, because the limit can fill at activation.
+  auto f=fills(h,p);CHECK(f.size()==1);if(f.size()==1){CHECK(f[0].raw_price==101);CHECK(f[0].resolved_price==101);}
   scenario="T4 discrete stop limit gap";Host d;no::RequestHandle q;
   d.begin=[&](Host& x){auto r=tx(1);r.trigger=no::StopLimit{101,102};q=put(x,r);};
   auto ds=spec("R2-T8");ds.slippage_ticks=200;CHECK(d.configure_native(ds).status==NativeSetupStatus::Applied);
   start_stream(d);d.tick(0,100);d.tick(1,103);CHECK(fills(d,q).empty());
   auto activated=events<no::ActivatedEvent>(d);CHECK(activated.size()==1);
   if(activated.size()==1){CHECK(activated[0].kind==no::ActivationKind::StopLimit);CHECK(activated[0].reached_price==103 && activated[0].cursor.t==0);}
-  d.tick(2,100);auto df=fills(d,q);CHECK(df.size()==1);if(df.size()==1){CHECK(df[0].raw_price==100);CHECK(df[0].resolved_price==102);}
+  // derived from rule 13: limits have no slippage.
+  // expectation corrected: 102 -> 100, because the next print improves on the limit.
+  d.tick(2,100);auto df=fills(d,q);CHECK(df.size()==1);if(df.size()==1){CHECK(df[0].raw_price==100);CHECK(df[0].resolved_price==100);}
   finish(d);
 }
 void partial_reversal_child(double sign,bool derived) {
@@ -183,9 +187,30 @@ void close_lifetime() {
   scenario="C5 close cannot cross cycle";Host c;c.begin=[](Host& x){put(x,tx(5));};start(c,"R2-C5");c.tick(0,100);
   auto reverse=tx(-6);reverse.trigger=no::Limit{105};auto rev=put(c,reverse);
   auto closing=rd(5);closing.capacity=no::PointBudget{2};auto old=put(c,closing);
-  c.tick(1,100);near(c.physical_position().signed_units,3);c.tick(2,105);near(c.physical_position().signed_units,-3);
-  CHECK(fills(c,old).size()==1);auto ce=cancellations(c,old);CHECK(ce.size()==1);
-  if(ce.size()==1){CHECK(ce[0].reason==no::CancelReason::OwnerGone);auto rf=fills(c,rev);CHECK(rf.size()==1);if(rf.size()==1)CHECK(ce[0].cause && ce[0].cause->ordinal==rf[0].ordinal);}
+  c.tick(1,100);near(c.physical_position().signed_units,3);
+  // Derived from the rule: the reference platform has no budget per point.
+  // expectation corrected: 1 fill, -3 -> 2 fills, -5, because the market
+  // close goes first again, leaving one unit for the limit to reverse.
+  c.tick(2,105);near(c.physical_position().signed_units,-5);
+  const auto cf=fills(c,old), rf=fills(c,rev);
+  CHECK(cf.size()==2);CHECK(rf.size()==1);
+  if(cf.size()==2 && rf.size()==1) {
+    CHECK(cf[1].closed_units==2 && !cf[1].terminal);
+    CHECK(cf[1].cursor.point.ordinal==rf[0].cursor.point.ordinal && cf[1].ordinal<rf[0].ordinal);
+    bool one_left=false;
+    for(const auto& row:c.native_events(0)) {
+      if(row.account && row.ordinal==cf[1].ordinal) one_left=row.account->signed_units==1;
+    }
+    CHECK(one_left);
+    CHECK(rf[0].closed_units==1 && rf[0].opened_units==-5);
+  }
+  const auto ce=cancellations(c,old);CHECK(ce.size()==1);
+  if(ce.size()==1) {
+    const auto* left=std::get_if<no::RemainingProjectionUnits>(&ce[0].unexecuted);
+    CHECK(left && left->q==1);
+    CHECK(ce[0].reason==no::CancelReason::OwnerGone);
+    if(rf.size()==1) CHECK(ce[0].cause && ce[0].cause->ordinal==rf[0].ordinal);
+  }
   finish(c);
 }
 void cancel_cohorts() {
@@ -233,14 +258,14 @@ void persistent_trail(double sign) {
   near(h.physical_position().signed_units,0);finish(h);
 }
 void group_actual_quantity() {
-  scenario="G2 physical group quantity";Host h;h.begin=[](Host& x){put(x,tx(-1));};start(h,"R2-G2");h.tick(0,100);
+  scenario="Different group kinds keep their quantities";Host h;h.begin=[](Host& x){put(x,tx(-1));};start(h,"R2-G2");h.tick(0,100);
   auto a=tx(2);a.group=no::Member{7,1,no::GroupEffect::Reduce};auto parent=put(h,a);
   auto b=tx(5);b.trigger=no::Limit{95};b.group=no::Member{7,2,no::GroupEffect::Cancel};auto sibling=put(h,b);
   h.tick(1,100);auto f=fills(h,parent);CHECK(f.size()==1);CHECK(fills(h,sibling).empty());
-  auto reductions=events<no::ReservationReducedEvent>(h);CHECK(reductions.size()==1);
-  if(reductions.size()==1 && f.size()==1){CHECK(reductions[0].cause.ordinal==f[0].ordinal);CHECK(reductions[0].recipient==sibling);CHECK(reductions[0].requested_delta==2 && reductions[0].actual_deduction==2);}
-  h.tick(2,95);auto sf=fills(h,sibling);CHECK(sf.size()==1);if(sf.size()==1)CHECK(sf[0].opened_units==3);
-  near(h.physical_position().signed_units,4);near(h.physical_position().average_price,96.25);finish(h);
+  CHECK(events<no::ReservationReducedEvent>(h).empty());
+  CHECK(cancellations(h,sibling).empty());
+  h.tick(2,95);auto sf=fills(h,sibling);CHECK(sf.size()==1);if(sf.size()==1)CHECK(sf[0].opened_units==5);
+  near(h.physical_position().signed_units,6);near(h.physical_position().average_price,(100+5*95)/6.0);finish(h);
 }
 void group_before_dependencies() {
   scenario="G8 group before dependent cleanup";Host h;no::RequestHandle parent,child,grandchild,filler;
@@ -272,12 +297,14 @@ void market_surface_rejections() {
   CHECK(h.replace_market(handle,bad).status==no::ReplaceStatus::NotWorking);finish(h);
 }
 void nonfinite_slippage() {
-  scenario="limit cannot hide nonfinite slippage";
+  scenario="fill-through cannot hide nonfinite slippage";
   for(double sign:{1.0,-1.0}) {
     Host h;no::RequestHandle handle;
-    h.begin=[&](Host& x){auto r=tx(sign);r.trigger=no::Limit{100};handle=put(x,r);};
     auto s=spec(sign>0?"R2-slip-overflow-L":"R2-slip-overflow-S");
     s.price_tick=std::numeric_limits<double>::max();s.slippage_ticks=2;
+    // derived from rule 12a: the buy stands one tick up, the sell on 0 ticks.
+    // Both limits allow the two ticks of slippage that overflow.
+    h.begin=[&](Host& x){auto r=tx(sign);r.trigger=no::Limit{sign>0?s.price_tick:0,true};handle=put(x,r);};
     CHECK(h.configure_native(s).status==NativeSetupStatus::Applied);
     start_stream(h);h.tick(0,100);
     CHECK(fills(h,handle).empty());

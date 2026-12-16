@@ -170,7 +170,10 @@ class ReadingRulesTests(unittest.TestCase):
     def test_history_without_reference_grades_trades_on_measured_grids(self):
         for grid, bars in (
             ("plain", [history_bar(1, "1m", "none", 0, 4)]),
+            # Derived from rule 1 and rule 24 (machine play); no TradingView reading
             ("one minute", [dict(history_bar(1, "10s", "10s", 6, 24), actual_input_clock="5s")]),
+            # Kept at the earlier value: no TradingView reading yet.
+            # These two fixtures do not include the boundary prices.
             ("quarter hours", [history_bar(15, "1m", "2m", 7, 29),
                                history_bar(15, "1m", "2m", 8, 33, minute=15)]),
         ):
@@ -179,6 +182,8 @@ class ReadingRulesTests(unittest.TestCase):
                 self.assertEqual((result.label, result.matched_count), ("excellent", 1))
 
     def test_history_without_reference_grades_calendar_charts(self):
+        # Derived from rule 1 and rule 24 (machine play); no TradingView reading
+        # Each supplied chart bar has four prices. The trade grade comes from the two tapes.
         for chart, bars in (
             ("daily", [calendar_bar("1D", (2025, 1, day), (2025, 1, day + 1)) for day in (1, 2, 3)]),
             ("weekly", [calendar_bar("1W", (2024, 12, 30), (2025, 1, 6))]),
@@ -198,6 +203,7 @@ class ReadingRulesTests(unittest.TestCase):
 
     def test_history_without_reference_or_coverage_grades_by_base_rules(self):
         result = grade_history(None, coverage=False)
+        # Kept at the earlier value: no TradingView reading yet.
         self.assertEqual((result.label, result.matched_count), ("excellent", 1))
 
     def test_history_reference_without_coverage_is_not_compared(self):
@@ -240,6 +246,7 @@ class ReadingRulesTests(unittest.TestCase):
                       "session": "24x7", "timezone": "UTC", "required_input_clock": "1m",
                       "required_slots": 0, "required_points": 4}]
         result = grade_history([bar], reference=reference)
+        # Kept at the earlier value: no TradingView reading yet.
         self.assertEqual((result.label, result.matched_count), ("excellent", 1))
 
     def test_profile_scan_ignores_string_literals_and_comparisons(self):

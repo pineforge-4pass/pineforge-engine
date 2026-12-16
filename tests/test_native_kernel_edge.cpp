@@ -125,7 +125,7 @@ void session_witness() {
         if (minute >= 12 * 60 + 30 && minute < 13 * 60 + 30) continue;
         bars.push_back({100, 101, 99, 100, 1, day + minute * 60'000LL});
     }
-    auto spec = base_spec("edge-session", "15", "15", "0800-1230,1330-2200");
+    auto spec = base_spec("edge-session", "15", "15", "0800-1230U1330-2200");
     SessionHost batch;
     check(batch.configure_native(spec).status == NativeSetupStatus::Applied,
           "N2 batch configure");

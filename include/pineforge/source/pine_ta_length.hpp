@@ -63,9 +63,9 @@ int simple_ta_length(double value, const char* function, const char* argument);
 int simple_ta_length(int value, const char* function, const char* argument);
 int simple_ta_length(std::int64_t value, const char* function, const char* argument);
 
-// A number argument of the classes below as the double they take: an int or
-// int64 na (the integer sentinel, not a NaN) stays na.
-inline double ta_number(double value) { return value; }
+// A missing numeric argument reaches a TA call as a double NaN, including
+// either infinity or the integer na sentinel. The source value keeps its sign.
+inline double ta_number(double value) { return is_na(value) ? na<double>() : value; }
 inline double ta_number(int value) {
     return is_na(value) ? na<double>() : static_cast<double>(value);
 }
@@ -514,7 +514,7 @@ private:
 // to keep length - 1 previous sources (or all that exist). With na, adjust
 // to length instead and insert nothing. Each step adds its two-sum error to
 // a separate double C. Emit (S + C) / length without folding C back into S.
-// Overflow and retained infinities use the fixed window's recovery rule.
+// If a running addition overflows, this call returns na from that bar on.
 // Recompute starts from the same pre-bar sum, correction, active count and
 // history even when the length changes. Copies retain that checkpoint;
 // storage detaches on mutation. Cache capacity controls residency only.
@@ -532,15 +532,16 @@ public:
     }
 
 private:
+    friend class SeriesMathSum;
+    enum class Output { Mean, Sum, ReplaySum };
     std::uint64_t checked_length(double current_length) const;
     void ensure_capacity(std::size_t count);
-    double update(double source, std::uint64_t length, bool replace);
+    double update(double source, std::uint64_t length, bool replace, Output output = Output::Mean);
 
     struct Window {
         double sum = 0.0;
         double correction = 0.0;
         std::size_t count = 0;
-        bool exact_recovery = false;
     };
 
     ::pineforge::detail::WindowValues<double> history_;
@@ -1278,24 +1279,15 @@ using PineFixedStoch = PineFixedLength<ta::Stoch>;
 using PineFixedWpr = PineFixedLength<ta::WPR>;
 using PineFixedDmi = PineFixedDmiLengths<PineDmiReference>;
 
-// ta.sma with a constant or input length. TradingView reads a quotient with a zero divisor
-// (positive or negative infinity) as na inside the average: it enters no window and the mean
-// of the earlier bars holds (recorded with an average of three bars over five such bars).
-// ta::SMA keeps an infinite source in its window, as IEEE addition does, so this call reads
-// such a source as na before it reaches ta::SMA. The series-length call (SeriesSma) is not
-// changed: no recording covers it.
+// ta.sma with a constant or input length. SMA itself skips missing sources.
 class PineFixedSma : public PineFixedLength<ta::SMA> {
-    static double finite_or_na(double source) {
-        return std::isfinite(source) ? source : na<double>();
-    }
-
 public:
     using PineFixedLength<ta::SMA>::PineFixedLength;
     double compute(double source) {
-        return PineFixedLength<ta::SMA>::compute(finite_or_na(source));
+        return PineFixedLength<ta::SMA>::compute(source);
     }
     double recompute(double source) {
-        return PineFixedLength<ta::SMA>::recompute(finite_or_na(source));
+        return PineFixedLength<ta::SMA>::recompute(source);
     }
 };
 

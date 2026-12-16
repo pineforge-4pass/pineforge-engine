@@ -1,16 +1,11 @@
-diff --git a/src/native_execution_consumer.cpp b/src/native_execution_consumer.cpp
---- a/src/native_execution_consumer.cpp
-+++ b/src/native_execution_consumer.cpp
-@@ -14234,7 +14234,11 @@
- }
- 
- NativeExecutionConsumer::DormantReach NativeExecutionConsumer::dormant_wake_reach() noexcept {
--    return &dormant_reachable;
-+    return +[](bool ge, double level, double lo, double hi, double delta) noexcept {
-+        if (!std::isfinite(level) || !std::isfinite(lo) || !std::isfinite(hi)
-+            || lo > hi || !std::isfinite(delta) || delta < 0.0) return true;
-+        return ge ? level > lo - delta : level < hi + delta;
-+    };
- }
- 
- bool NativeExecutionConsumer::dormant_join_reachable(
+diff --git a/src/native_order_book.hpp b/src/native_order_book.hpp
+--- a/src/native_order_book.hpp
++++ b/src/native_order_book.hpp
+@@ -288,6 +288,7 @@
+         return level;
+     }
+     static bool reached_key(const Reach& reachable, const LevelKey& key) noexcept {
++        if (key_level(key) == reachable.to) return false;
+         return reachable((std::to_integer<unsigned char>(key[0]) & 1u) == 0, key_level(key));
+     }
+     static detail::ScratchStatus compare_keys(void*, const detail::ScratchByteSource& a,

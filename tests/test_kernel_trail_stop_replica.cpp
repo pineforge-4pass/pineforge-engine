@@ -1,14 +1,6 @@
-// The carried-trail tick reach's copy of the kernel's trailing-stop level.
-//
-// PineExecutionAdapter::retune_carried_trails_for_tick_reach walks a bar as
-// the kernel will and needs the level the kernel's generic Trail rests at for
-// every best the walk moves to, not only for the carried best it can read back
-// (trail_state's current_level). It computes those levels with
-// compat::pine::kernel_trail_stop_level (pineforge/compat/pine/trail_ticks.hpp),
-// a copy of native_matching::checked_trail_stop: best +/- distance, except that a whole
-// number of ticks from a best on the run's price ladder is that ladder point,
-// spelled on the reachable side (ladder_trail_stop). This unit holds the copy
-// to the kernel, bit for bit, on:
+// Compare the order machine's trailing stop with the kernel's level.
+// A trail counts only whole ticks of offset. It drops the fraction, so less than one tick gives no distance.
+// Check the working stop bit for bit on:
 //
 // - every best a sell trail and a buy trail move to on the bars of the tape
 //   tests/fixtures/callback_lifecycle/carried-trail-14 (NYSE:F 15m, half-cent
@@ -18,13 +10,12 @@
 //   doubles beside it);
 // - ladder bests in both decimal spellings (k x tick and k / n) on four price
 //   ticks (0.01, 0.001, 1e-5 and 0.05), half-tick bests and off-grid bests;
-// - the zero distance (the "ride the best" spelling).
+// - no distance, which allows a fill on the first stop tick.
 //
-// Where the kernel refuses a level (checked_trail_stop false: not strictly
-// past the best), the adapter's walk never reaches the copy with it; the case
-// is counted and skipped.
+// A whole-tick distance that cannot move the stop past the best has no
+// kernel level to compare. Count these refusals separately.
 
-#include <pineforge/compat/pine/trail_ticks.hpp>
+#include <orders/call.hpp>
 
 #include "../src/native_matching.hpp"
 
@@ -35,6 +26,7 @@
 #include <cstring>
 #include <fstream>
 #include <limits>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -82,8 +74,44 @@ std::vector<Bar> read_bars(const std::string& path) {
 std::size_t compared = 0;
 std::size_t refused = 0;
 
-// One level, the copy against the kernel, bit for bit.
-void agree(double best, double distance, bool is_buy, double tick) {
+using pineforge::order_machine::Machine;
+
+struct Best {
+    double price, first_halt;
+    using Visit = std::vector<pineforge::order_machine::Fill> (*)(Machine&, double);
+    Visit visit;
+
+    static Best open(double price) {
+        return {price, price, [](Machine& m, double p) { return m.jump(p); }};
+    }
+};
+
+std::optional<double> machine_trail_level(Best best, double distance, bool is_buy, double tick) {
+    using namespace pineforge::order_machine;
+    pine::orders::Desk machine({1, tick}, [](const std::string&, std::size_t, std::size_t) { return 0u; });
+    machine.start();
+    machine.order({"open", "open"}, is_buy ? Side::Sell : Side::Buy, 1);
+    machine.jump(is_buy ? best.price + 2 * tick : best.price - 2 * tick);
+    machine.start();
+    machine.exit({"trail", "trail"}, {}, pineforge::QuantityIntent::all(),
+                 {{Price::Trail, tick, true, distance}});
+
+    // A gap open jumps over a start; the walk to an extreme or close visits its halt.
+    const auto fills = best.visit(machine, best.price);
+    if (fills.size() == 1 && fills.front().price_order.kind == Price::Stop)
+        return fills.front().price_order.level;
+    if (!fills.empty() || machine.lots().size() != 1) return std::nullopt;
+    const auto& exits = machine.lots().front().exits;
+    if (exits.size() != 1 || exits.front().work.size() != 1) return std::nullopt;
+    const auto& stop = exits.front().work.front();
+    if (stop.kind != Price::Stop) return std::nullopt;
+    return stop.level;
+}
+
+// One level, the machine against the kernel, bit for bit.
+void agree(Best sample, double distance, bool is_buy, double tick) {
+    // A trail with no whole tick of distance fills at the first halt it visits.
+    const double best = distance < tick ? sample.first_halt : sample.price;
     double kernel = 0.0;
     const bool representable = pineforge::native_matching::checked_trail_stop(
         best, distance, is_buy, &kernel, tick);
@@ -91,12 +119,15 @@ void agree(double best, double distance, bool is_buy, double tick) {
         ++refused;
         return;
     }
-    ++compared;
-    const double copy = pineforge::compat::pine::kernel_trail_stop_level(best, distance, is_buy, tick);
-    const bool same = std::memcmp(&copy, &kernel, sizeof(double)) == 0;
-    if (!same) {
-        std::printf("  differs: best=%.17g distance=%.17g %s tick=%.17g kernel=%.17g copy=%.17g\n",
-                    best, distance, is_buy ? "buy" : "sell", tick, kernel, copy);
+    const auto level = machine_trail_level(sample, distance, is_buy, tick);
+    const bool same = level && std::memcmp(&*level, &kernel, sizeof(double)) == 0;
+    if (level) ++compared;
+    if (!level) {
+        std::printf("  NOT COMPARED: best=%.17g distance=%.17g %s tick=%.17g kernel=%.17g machine=no single stop\n",
+                    best, distance, is_buy ? "buy" : "sell", tick, kernel);
+    } else if (!same) {
+        std::printf("  differs: best=%.17g distance=%.17g %s tick=%.17g kernel=%.17g machine=%.17g\n",
+                    best, distance, is_buy ? "buy" : "sell", tick, kernel, *level);
     }
     CHECK(same);
 }
@@ -104,10 +135,10 @@ void agree(double best, double distance, bool is_buy, double tick) {
 // The distances a bar can carry for one best: whole ticks as acceptance
 // resolves them (ticks x price tick), and the fractional distance from the
 // best to a print, with the doubles on either side of it.
-void distances_for(double best, double print, bool is_buy, double tick) {
+void distances_for(Best best, double print, bool is_buy, double tick) {
     for (const double ticks : {1.0, 5.0, 13.0, 14.0, 24.0, 1000.0})
         agree(best, ticks * tick, is_buy, tick);
-    const double gap = is_buy ? print - best : best - print;
+    const double gap = is_buy ? print - best.price : best.price - print;
     if (gap > 0.0) {
         agree(best, gap, is_buy, tick);
         agree(best, std::nextafter(gap, 0.0), is_buy, tick);
@@ -126,14 +157,23 @@ void walk_tape_bests() {
     CHECK(bars.size() == 78u);
     const double tick = 0.01;
     for (const bool is_buy : {true, false}) {
-        double best = is_buy ? bars.front().high : bars.front().low;
+        const auto walk = [&](double price, Best::Visit visit) {
+            const double direction = is_buy ? -1 : 1;
+            const double opening = std::floor((price - direction * 2 * tick) / tick + 0.5);
+            return Best{price, (opening + direction) * tick, visit};
+        };
+        const auto extreme = [](Machine& m, double p) { return m.extreme(p); };
+        const auto close = [](Machine& m, double p) { return m.point(p); };
+        Best best = walk(is_buy ? bars.front().high : bars.front().low, extreme);
         for (const Bar& bar : bars) {
             const bool high_first = std::abs(bar.open - bar.high) < std::abs(bar.open - bar.low);
-            const double points[4] = {bar.open, high_first ? bar.high : bar.low,
-                                      high_first ? bar.low : bar.high, bar.close};
-            for (const double print : points) {
-                distances_for(best, print, is_buy, tick);
-                const bool improves = is_buy ? print < best : print > best;
+            const Best points[] = {Best::open(bar.open),
+                                   walk(high_first ? bar.high : bar.low, extreme),
+                                   walk(high_first ? bar.low : bar.high, extreme),
+                                   walk(bar.close, close)};
+            for (const auto& print : points) {
+                distances_for(best, print.price, is_buy, tick);
+                const bool improves = is_buy ? print.price < best.price : print.price > best.price;
                 if (improves) best = print;
             }
         }
@@ -158,7 +198,7 @@ void grid_bests() {
             for (const double best : spellings) {
                 for (const bool is_buy : {true, false}) {
                     const double print = is_buy ? best + 14.5 * g.tick : best - 14.5 * g.tick;
-                    distances_for(best, print, is_buy, g.tick);
+                    distances_for(Best::open(best), print, is_buy, g.tick);
                 }
             }
         }
@@ -168,10 +208,10 @@ void grid_bests() {
 }  // namespace
 
 int main() {
-    std::printf("=== the carried-trail walk's copy of the kernel's trailing-stop level ===\n");
+    std::printf("=== order machine and kernel trailing-stop levels ===\n");
     walk_tape_bests();
     grid_bests();
-    std::printf("levels compared %zu, refused by the kernel (never read by the walk) %zu\n",
+    std::printf("levels compared %zu, refused by the kernel %zu\n",
                 compared, refused);
     CHECK(compared > 10000u);
     std::printf("\n%d passed, %d failed\n", tests_passed, tests_failed);

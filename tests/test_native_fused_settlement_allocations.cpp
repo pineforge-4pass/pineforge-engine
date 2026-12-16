@@ -66,7 +66,7 @@ public:
     void hold(bool is_long, double qty) {
         PyramidEntry lot{100.0, 1000, qty, "E", 0};
         lot.entry_incarnation = 7;
-        lot.entry_commission_account = 0.1 * qty;
+        lot.entry_commission_account = 0.1;
         pyramid_entries_.clear();
         pyramid_entries_.push_back(lot);
         position_side_ = is_long ? PositionSide::LONG : PositionSide::SHORT;

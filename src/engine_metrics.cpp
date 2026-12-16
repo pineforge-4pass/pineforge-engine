@@ -744,8 +744,7 @@ pf_trade_stats_t compute_trade_stats(const TradeC* trades, int n,
     return accumulator.finish();
 }
 
-// Report-only state, independent of broker decision counters. These are the
-// old array loop's locals, retained across fold calls without regrouping sums.
+// Report-only state. Each filter keeps its own two totals in row order.
 struct TradeStatsAccumulator::State {
     TradeFilter filter;
     double initial_capital;
@@ -801,7 +800,9 @@ struct TradeStatsAccumulator::State {
         PF_DEFER_TRADE(commission);
 #undef PF_DEFER_TRADE
         ++s.num_trades;
-        s.net_profit = fold_check(s.net_profit + t.pnl, "net_profit");
+        // Preserve the first nonfinite diagnostic, including the distinction
+        // between overflow of the net and overflow of just one gross total.
+        fold_check((s.gross_profit - s.gross_loss) + t.pnl, "net_profit");
         s.commission_paid = fold_check(s.commission_paid + t.commission, "commission_paid");
         pct_sum = fold_check(pct_sum + t.pnl_pct, "avg_trade_pct");
         // TV counts bars-in-trade inclusively of the entry bar (TV=9 vs the
@@ -846,6 +847,7 @@ struct TradeStatsAccumulator::State {
         if (nonfinite_field)
             report::finite_value(kNaN, nonfinite_field, nonfinite_prefix);
         pf_trade_stats_t s = stats;
+        s.net_profit = check(s.gross_profit - s.gross_loss, "net_profit");
         const bool cap_ok = initial_capital > 0.0;
         s.net_profit_pct   = cap_ok ? check(s.net_profit   / initial_capital * 100.0, "net_profit_pct") : kNaN;
         s.gross_profit_pct = cap_ok ? check(s.gross_profit / initial_capital * 100.0, "gross_profit_pct") : kNaN;

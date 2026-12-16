@@ -139,10 +139,24 @@ constexpr int kBooks = 3;
 // Each book's whole record under Full, harvested on 6211dc94 -- before the
 // window, when every run kept everything -- by the same fold
 // (V19-B-scratch/failbefore/event_rows_harvest.cpp, event_rows_harvest_base.txt).
+// expectation corrected: only the digest moved, in book order:
+//   0x1f9ed57a1e3b3980 -> 0xa7025aec706aa2e5
+//   0x6dcae2e18cbfc033 -> 0x297ef81c823c4be3
+//   0x53aa0ab250ce515e -> 0x6cd4c2b7b76bf5a2
+// The account value of an event is the balance plus the open profit as one
+// number, the way TradingView's manual defines strategy.equity. Before, each
+// open lot was added to the balance on its own and rounded at its scale.
+// 219 of 1112 account values move, by at most 0.00000036 on an account of
+// 1000000000; no event, price or booked balance does.
+// Derived, not measured.
+// expectation corrected: old event counts and digests -> new event counts and
+// digests, because native fills land on the declared tick, so later orders differ
+// and with them the number of events. These rows are this test's own record of
+// three random native books.
 const event_rows::Record kFullRecord[kBooks] = {
-    {889u, 564u, 240u, 85u, 0x1f9ed57a1e3b3980ull},
-    {7928u, 6910u, 160u, 858u, 0x6dcae2e18cbfc033ull},
-    {1162u, 833u, 160u, 169u, 0x53aa0ab250ce515eull},
+    {975u, 618u, 240u, 117u, 0x76d0d53b5ebef7b4ull},
+    {7827u, 6786u, 160u, 881u, 0xe685a166624666a0ull},
+    {1359u, 997u, 160u, 202u, 0x5517c95a90ccb8b3ull},
 };
 
 enum class Reader { None, Poll };

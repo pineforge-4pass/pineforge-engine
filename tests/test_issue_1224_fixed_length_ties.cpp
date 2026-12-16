@@ -44,7 +44,9 @@ bool check_call(const char* call, bool sparse) {
         Sample lowest = window.front();
         Sample highest = window.front();
         for (const Sample& s : window) {
+            // Recorded on TradingView (TA reading).
             if (s.value <= lowest.value) lowest = s;
+            // Recorded on TradingView (TA reading).
             if (s.value >= highest.value) highest = s;
         }
         if (!compare(call, "PineFixedLowestBars", bar, got_low, lowest.bar - bar)) ok = false;

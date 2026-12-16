@@ -4,8 +4,8 @@
  * src/engine_trade_accessors.cpp and were under-tested (5% line cov)
  * because the corpus strategies tend to read aggregate state instead of
  * per-pyramid-entry stats. Each accessor has the same three branches:
- *   1. position FLAT  →  na (or 0 for cumulative metrics)
- *   2. idx out of range → na (or 0 for cumulative metrics)
+ *   1. position FLAT → empty entry text, 0 for cumulative metrics, otherwise na
+ *   2. idx out of range → the same defaults as FLAT
  *   3. valid open entry → real value
  *
  * We drive a single strategy that pyramids two long entries on bars 1
@@ -158,7 +158,7 @@ static void test_open_trade_accessors_flat_then_pyramid() {
     };
     strat.run(bars, 6);
 
-    // ---- Bar 0: FLAT — every accessor must return na (or 0 for cumulative metrics) ----
+    // ---- Bar 0: FLAT — no entry has filled yet ----
     {
         const auto& s = strat.snaps[0];
         CHECK(strat.open_count_at[0] == 0);
@@ -166,10 +166,12 @@ static void test_open_trade_accessors_flat_then_pyramid() {
         CHECK(is_na(s.profit_pct_0));
         CHECK(is_na(s.commission_0));
         CHECK(is_na(s.entry_bar_idx_0));
+        // With no open trades, the entry id and comment are empty.
         CHECK(s.entry_comment_0.empty());
         CHECK(s.entry_id_0.empty());
         CHECK(is_na(s.entry_price_0));
-        CHECK(s.entry_time_0 == 0);
+        // The entry time at index zero with no open trades is na.
+        CHECK(is_na(s.entry_time_0));
         CHECK(is_na(s.size_0));
         // Cumulative metrics return 0.0 (not na) when FLAT — the documented
         // semantics; verifies the early-out branches in
@@ -195,10 +197,9 @@ static void test_open_trade_accessors_flat_then_pyramid() {
         // open profit: (close - entry_price) * qty - commission.
         // close=108, entry=105, qty=1, commission = 105 * 1 * 0.1 / 100 = 0.105
         CHECK(near(s.profit_0, (108.0 - 105.0) * 1.0 - 0.105));
-        // profit_percent: net return-on-cost (TV convention, 2026-06-12) =
-        // open_trade_profit / entry_cost * 100 = (3 - 0.105) / (105*1) * 100
-        // = 2.895/105*100 ≈ 2.7571% (was gross (108/105-1)*100 ≈ 2.857%).
-        CHECK(near(s.profit_pct_0, (3.0 - 0.105) / 105.0 * 100.0));
+        // The return uses the share price plus its opening commission as the cost.
+        // Here the gain is 2.895 on 105.105.
+        CHECK(near(s.profit_pct_0, (3.0 - 0.105) / (105.0 + 0.105) * 100.0));
         CHECK(near(s.commission_0, 0.105));
     }
 
@@ -206,15 +207,17 @@ static void test_open_trade_accessors_flat_then_pyramid() {
     {
         const auto& s = strat.snaps[4];
         CHECK(strat.open_count_at[4] == 2);
-        // Index 99 is out of bounds → every accessor returns its NA flavor.
+        // Index 99 is past the last open trade.
         CHECK(is_na(s.profit_99));
         CHECK(is_na(s.profit_pct_99));
         CHECK(is_na(s.commission_99));
         CHECK(is_na(s.entry_bar_idx_99));
+        // The entry id and comment are empty past the last open trade.
         CHECK(s.entry_comment_99.empty());
         CHECK(s.entry_id_99.empty());
         CHECK(is_na(s.entry_price_99));
-        CHECK(s.entry_time_99 == 0);
+        // The entry time one past the last open trade is na.
+        CHECK(is_na(s.entry_time_99));
         CHECK(is_na(s.size_99));
         CHECK(near(s.max_dd_99, 0.0));   // cumulative metric → 0, not na
     }
@@ -337,9 +340,9 @@ static void test_open_trade_zero_price_guard() {
     std::printf("test_open_trade_zero_price_guard\n");
     ZeroPriceProbe p;
     p.inject_zero_priced_pyramid_entry();
-    // open_trade_profit_percent guards `pe.price <= 0.0` → returns na.
+    // Without a fee the total cost is zero, so there is no profit ratio.
     CHECK(is_na(p.pub_profit_pct(0)));
-    // _max_drawdown_percent / _runup_percent guard `cost > 0.0` → returns 0.0.
+    // TradingView reports zero for both excursions at zero cost.
     CHECK(near(p.pub_max_dd_pct(0), 0.0));
     CHECK(near(p.pub_max_run_pct(0), 0.0));
 }
@@ -387,12 +390,12 @@ static void test_chart_time_close_tapes() {
         int early_closes;  // readings TradingView closes before the session's close
     };
     static const Chart charts[] = {
-        {"w11-tclose3-xau1d", "1D", "1800-1700", "America/New_York", 0},
+        {"w11-tclose3-xau1d", "1D", "1700-1700", "America/New_York", 0},
         {"w11-tclose3-btc1d", "1D", "24x7", "UTC", 0},
         {"w11-tclose3-eur1d", "1D", "1700-1700", "America/New_York", 0},
         {"w11-tclose3-aapl1d", "1D", "0930-1600", "America/New_York", 1},
-        {"w11-tclose3-xauw", "1W", "1800-1700", "America/New_York", 1},
-        {"w11-tclose3-xaum", "1M", "1800-1700", "America/New_York", 1},
+        {"w11-tclose3-xauw", "1W", "1700-1700", "America/New_York", 1},
+        {"w11-tclose3-xaum", "1M", "1700-1700", "America/New_York", 1},
     };
     for (const Chart& chart : charts) {
         bool ok = true;
@@ -530,7 +533,7 @@ static void test_chart_time_close_intraday_session_grid() {
 // (lane W12-ENG-TIME; W11-ENG-TIME-COLOR's reviewer): its time_close is its
 // own stamp, as the kernel reads a raw label (the calendar interval that
 // holds it), not the next session's close. A stamp that is also where a
-// session day opens (OANDA's 17:00 ET under 1800-1700 and 1700-1700, CME's
+// session day opens (17:00 ET for a full day starting then, or
 // 17:00 CT) opens that session, and one past the close, in the break, is the
 // next session's (test_chart_time_close_gap_stamps). TradingView stamps its
 // own bars at the open, so no tape reaches this.
@@ -552,15 +555,13 @@ static void test_chart_time_close_close_stamps() {
         {"1D", "1700-1600", "America/Chicago", 1741039200000LL, 1741039200000LL},
         // Controls: Mon 17:00 CT opens Tuesday's CME session.
         {"1D", "1700-1600", "America/Chicago", 1741042800000LL, 1741125600000LL},
-        // OANDA's 17:00 ET stamps open the session after the break.
-        {"1D", "1800-1700", "America/New_York", 1741039200000LL, 1741125600000LL},
+        // The same instant ends the shorter session and starts a full day.
+        {"1D", "1800-1700", "America/New_York", 1741039200000LL, 1741039200000LL},
         {"1D", "1700-1700", "America/New_York", 1741039200000LL, 1741125600000LL},
         // 17:00 ET on an equity, past the close: the next session's.
         {"1D", "0930-1600", "America/New_York", 1741039200000LL, 1741122000000LL},
-        // OANDA's week stamped Fri 2025-03-07 17:00 EST, where its week's
-        // last session closes and the next session opens: the next week's,
-        // closing Fri 03-14 17:00 EDT.
-        {"1W", "1800-1700", "America/New_York", 1741384800000LL, 1741986000000LL},
+        // Friday's close belongs to the ending week unless another day opens there.
+        {"1W", "1800-1700", "America/New_York", 1741384800000LL, 1741384800000LL},
         {"1W", "1700-1700", "America/New_York", 1741384800000LL, 1741986000000LL},
     };
     ZeroPriceProbe p;

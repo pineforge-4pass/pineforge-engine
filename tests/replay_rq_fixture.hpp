@@ -5,13 +5,13 @@
 #include <pineforge/pineforge.h>
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <native_execution_consumer.hpp>
+#include <report_replay.hpp>
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <limits>
-#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -26,23 +26,6 @@ constexpr double absent = std::numeric_limits<double>::quiet_NaN();
 inline void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
 }
-
-// Existing private-access test pattern (test_global_exit_recut_scratch).
-// The only injected state is an OLD sort key (exit phase), never a marker.
-template<class Tag, typename Tag::type Member> struct Access {
-    friend typename Tag::type member(Tag) { return Member; }
-};
-struct Sort {
-    using type = std::optional<std::size_t> (HostBase::*)(
-        TradeLedger&, source::PineExecutionAdapter&);
-    friend type member(Sort);
-};
-template struct Access<Sort, &HostBase::sort_same_bar_exit_trades>;
-struct Phase {
-    using type = void (source::PineExecutionAdapter::*)(std::size_t, std::uint8_t);
-    friend type member(Phase);
-};
-template struct Access<Phase, &source::PineExecutionAdapter::set_exit_phase>;
 
 class Host final : public HostBase {
 public:
@@ -122,7 +105,7 @@ public:
         if (bar == offset + 1)
             strategy_entry("A", true, absent, absent, shape == "sort" ? 4.0 : 2.0);
         if (bar == offset + 2) strategy_exit("global", "", 136.0, absent);
-        if (shape == "sort" && bar == 4) force_real_sort();
+        if (shape == "sort" && bar == 4) amend_tail();
     }
 
     std::size_t ledger_base() const { return trades_.base(); }
@@ -132,32 +115,42 @@ public:
     Trade row(std::size_t index) const { return trades_[index]; }
     double raw_sum_before_extension() const { return BacktestEngine::net_profit(); }
 
-    void force_real_sort() {
+    void amend_tail() {
         require(shape == "sort" && groups == 1 && trades_.size() == 3,
                 "sort fixture did not produce the three real FIFO slices");
         require(row(1).entry_id == "A" && row(2).entry_id == "A"
                 && row(1).qty == 3.0 && row(2).qty == 1.0,
                 "sort fixture lacks distinguishable same-entry tail slices");
-        (adapter_.*member(Phase{}))(1, static_cast<std::uint8_t>(NativePathPhase::High));
-        (adapter_.*member(Phase{}))(2, static_cast<std::uint8_t>(NativePathPhase::Open));
-        const auto moved = (this->*member(Sort{}))(trades_, adapter_);
-        require(moved && *moved == 1 && row(1).qty == 1.0 && row(2).qty == 3.0,
-                "sort_same_bar_exit_trades did not execute its permutation cycles");
-        sort_first = *moved;
-        native_closed_rows_amended(*moved);
+        const Trade first = row(1);
+        trades_.replace(1, row(2));
+        trades_.replace(2, first);
+        adapter_.permute_exit_phases(1, {2, 1});
+        if (auto* replay = report_replay_state()) {
+            const auto marker = replay->trade(1);
+            replay->replace(1, replay->trade(2));
+            replay->replace(2, marker);
+        }
+        sort_first = 1;
+        native_closed_rows_amended(sort_first);
+        require(row(1).qty == 1.0 && row(2).qty == 3.0,
+                "amended FIFO slices did not reach the ledger");
     }
 
 protected:
     void on_native_applied_event(const native_order::ExecutionAppliedEvent& event,
                                  const NativeDecisionContext&) override {
-        if (event.closed_trade_count < 2 || event.first_trade_index >= trades_.size()) return;
+        if (!event.closed_trade_count || event.first_trade_index >= trades_.size()) return;
         if (trades_[event.first_trade_index].exit_id != "global") return;
         require(groups < parents.size(), "unexpected third global close");
-        parents[groups] = event.ordinal;
-        group_first[groups] = event.first_trade_index;
+        // Each notification owns just the slices this fill produced.
+        const auto start = event.first_trade_index;
+        require(start + event.closed_trade_count == trades_.size(),
+                "child did not name its own closed rows");
+        if (!physical_count[groups]) group_first[groups] = start;
+        else require(group_end[groups] == start, "overlapping or missing child rows");
         group_end[groups] = trades_.size();
-        physical_count[groups] = event.closed_trade_count;
-        ++groups;
+        ++physical_count[groups];
+        if (signed_position_size() == 0) parents[groups++] = event.ordinal;
     }
 };
 
@@ -193,9 +186,7 @@ inline std::vector<Bar> tape(const std::string& shape) {
 // External source-command driving is test control, between public C streaming
 // calls, as native stream submit tests do. No observer places commands. Every
 // close and every marker is produced by the normal kernel/adapter pipeline.
-// This shape alone declares zero margins: source placement admission otherwise
-// requires a callback's signal mark/equity, absent between stream inputs
-// (pine_adapter.cpp:7797-7857). Quantities are explicit, never default-sized.
+// This shape alone declares zero margins and uses explicit quantities.
 inline void two_groups(Host& host, const std::vector<Bar>& bars) {
     require(strategy_stream_begin(&host, reinterpret_cast<const pf_bar_t*>(bars.data()),
                                   3, "1", "1") == 0, "stream begin failed");
@@ -203,6 +194,10 @@ inline void two_groups(Host& host, const std::vector<Bar>& bars) {
         const pf_trade_tick_t value{start + 3 * minute + sequence * 1000,
                                     static_cast<std::uint64_t>(sequence), price, 1.0};
         require(strategy_stream_push_tick(&host, &value) == 0, "stream tick failed");
+        // Each order needs a round (rule 13) before the next command.
+        // A trade alone updates the running bar without a calculation.
+        require(strategy_stream_push_calculation(&host, price, value.timestamp) == 0,
+                "stream calculation failed");
     };
     for (int group = 0; group < 2; ++group) {
         const double entry = group == 0 ? 128.0 : 64.0;
@@ -223,6 +218,7 @@ inline void run(Host& host, const std::vector<Bar>& bars, const char* input_tf,
                 MagnifierDistribution distribution) {
     host.groups = 0;
     host.parents = {};
+    host.physical_count = {};
     if (host.shape == "two_groups") {
         two_groups(host, bars);
     } else {

@@ -1,92 +1,121 @@
 #pragma once
 
+#include "native_calendar_memo.hpp"
+
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <string_view>
 
 namespace pineforge::session_grid_policy {
 
-// A recorded window list may have a day mask, but no additional window.
+// One declared window in minutes after local midnight; a close before its open runs over midnight.
+struct WindowMinutes {
+    int open = -1, close = -1;
+    bool wraps() const { return close < open; }
+    bool runs_overnight() const { return close > 0 && close <= open; }
+};
+
+// The first declared window sets the day's stamp, even before the first trade.
+inline WindowMinutes first_window(const native_calendar::SessionCalendar& calendar) {
+    if (calendar.windows().empty()) return {};
+    const auto& window = calendar.windows().front();
+    return {window.start_minutes(), window.end_minutes()};
+}
+
+inline WindowMinutes first_window(std::string_view session, std::string_view timezone,
+                                  std::int64_t ms) {
+    const auto* cal = native_calendar::kept_calendar(session, timezone);
+    return cal ? first_window(native_calendar::schedule_at(*cal, ms)) : WindowMinutes{};
+}
+
+// Offsets from the regular first open, in local minutes. A joined window
+// continues its predecessor's clock even when no bar trades in the break.
+struct Grid {
+    int open = 0;
+    int anchor = 0;
+    int close = 1440;
+    int extended = 1440;
+    int next = 1440;
+};
+
+inline int offset(const native_calendar::SessionCalendar& cal, int minute) {
+    return (minute - cal.origin_minutes() + 1440) % 1440;
+}
+
+inline int duration(int start, int end) {
+    return end > start ? end - start : end + 1440 - start;
+}
+
+inline int regular_end(const native_calendar::SessionCalendar& cal) {
+    int end = 0;
+    for (const auto& w : cal.windows())
+        end = std::max(end, offset(cal, w.start_minutes()) + duration(w.start_minutes(), w.end_minutes()));
+    return cal.all_day() ? 1440 : std::min(end, 1440);
+}
+
+inline Grid grid_at(const native_calendar::SessionCalendar& cal, int minute, std::int64_t bucket_ms) {
+    Grid result;
+    const auto& windows = cal.windows();
+    if (windows.empty()) return result;
+    std::size_t first = 0;
+    for (std::size_t i = 1; i < windows.size(); ++i) {
+        const auto& w = windows[i];
+        if (w.joins_previous()) continue;
+        const int start = offset(cal, w.start_minutes());
+        if (start > minute) result.next = std::min(result.next, start);
+        else if (start > result.open) {
+            result.open = start;
+            first = i;
+        }
+    }
+    const auto& head = windows[first];
+    result.anchor = result.open - (head.start_minutes() - head.anchor_minutes() + 1440) % 1440;
+    result.close = result.extended = result.open;
+    for (std::size_t i = first; i < windows.size(); ++i) {
+        const auto& w = windows[i];
+        if (i != first && !w.joins_previous()) break;
+        const int start = offset(cal, w.start_minutes());
+        // An inner extension can widen the last cell only if the entire
+        // following cell lies in the break. Never shorten a crossing cell.
+        if (minute < result.extended && result.close < result.extended && result.extended <= start) {
+            const auto from_anchor = [&](int m) { return (m - result.anchor) * std::int64_t{60000}; };
+            const auto line = (from_anchor(result.close) + bucket_ms - 1) / bucket_ms * bucket_ms;
+            if (line < from_anchor(result.extended) && line + bucket_ms <= from_anchor(start)) break;
+        }
+        const int end = start + duration(w.start_minutes(), w.end_minutes());
+        if (end > result.close) {
+            result.close = std::min(end, result.next);
+            result.extended = std::min(result.next, std::max(result.close,
+                start + duration(w.start_minutes(), w.extended_end_minutes())));
+        }
+    }
+    return result;
+}
+
+inline bool has_restart(const native_calendar::SessionCalendar& cal) {
+    for (const auto& w : cal.windows())
+        if (w.separator_before() && !w.joins_previous()) return true;
+    return false;
+}
+
+// Day grouping also needs the order of the declared legs.
+inline bool night_leg_first(std::string_view session, std::string_view timezone, std::int64_t ms) {
+    const auto* calendar = native_calendar::kept_calendar(session, timezone);
+    if (!calendar) return false;
+    const auto& active = native_calendar::schedule_at(*calendar, ms);
+    return first_window(active).wraps() && has_restart(active);
+}
+
+// A given window list may have a day mask, but no additional window.
 inline bool has_windows(std::string_view session, std::string_view windows) {
     return session.compare(0, windows.size(), windows) == 0 &&
         (session.size() == windows.size() || session[windows.size()] == ':');
 }
 
 // Allow-list for the stamp lead relative to the first trading open (#1407).
-inline int stamp_lead_minutes(std::string_view session) {
-    return has_windows(session, "1800-1700") ? 60 : 0;
-}
-
-// Allow-list for the grid lead relative to the stamp (#1407).
-inline int grid_lead_minutes(std::string_view session) {
-    return has_windows(session, "0930-1200,1300-1600") ? 30 : 0;
-}
-
-// One declared window in minutes after local midnight; a close before its open runs over midnight.
-struct WindowMinutes {
-    int open = -1, close = -1;
-    bool wraps() const { return close < open; }
-};
-
-// The two windows of a "HHMM-HHMM,HHMM-HHMM" list, alone or before a ":days" mask; false for
-// any other list. A day mask filters dates, not windows.
-inline bool two_windows(std::string_view session, WindowMinutes& first, WindowMinutes& second) {
-    constexpr std::size_t pair_size = 19;
-    if (session.size() < pair_size || session[4] != '-' || session[9] != ',' ||
-        session[14] != '-' || (session.size() > pair_size && session[pair_size] != ':')) return false;
-
-    // Match parse_hhmm in native_calendar.cpp, including 24:00 as a close only.
-    const auto minutes = [session](std::size_t offset, bool is_close) {
-        const auto clock = session.substr(offset, 4);
-        for (char c : clock) {
-            if (c < '0' || c > '9') return -1;
-        }
-        const int hour = (clock[0] - '0') * 10 + (clock[1] - '0');
-        const int minute = (clock[2] - '0') * 10 + (clock[3] - '0');
-        if (is_close && hour == 24 && minute == 0) return 24 * 60;
-        if (hour > 23 || minute > 59) return -1;
-        return hour * 60 + minute;
-    };
-    first = {minutes(0, false), minutes(5, true)};
-    second = {minutes(10, false), minutes(15, true)};
-    return first.open >= 0 && first.close >= 0 && second.open >= 0 && second.close >= 0;
-}
-
-// Open of the final cell of a window [origin, end) on a grid of `width`: the cell that runs to
-// `end`. A last cell that would open in the window's final minute joins the cell before it,
-// which then runs to `end` (the 13:45-13:46 minute of an 08:45-13:46 leg joins the 12:45 hour).
-inline std::int64_t last_cell_open(std::int64_t origin, std::int64_t end, std::int64_t width) {
-    if (width <= 0 || end - origin <= width) return origin;
-    const std::int64_t open = origin + (end - 1 - origin) / width * width;
-    return end - open < width && end - open <= 60000 ? open - width : open;
-}
-
-// Each leg of a two-leg list starts its own intraday grid, in either declared order, when its
-// legs fit the rule below (#1407); night_leg_first is the rule with the night leg declared first.
-// The rule subsumes the earlier allow-list of recorded two-leg lists, which it replaces.
-inline bool windows_anchor_own_grid(std::string_view session) {
-    // HHMM-HHMM,HHMM-HHMM. A day mask filters dates without moving the grid.
-    WindowMinutes first, second;
-    if (!two_windows(session, first, second)) return false;
-    const bool first_wraps = first.wraps();
-    const WindowMinutes& night = first_wraps ? first : second;
-    const WindowMinutes& day = first_wraps ? second : first;
-
-    // The day leg fits between the night close and the next night open. The
-    // midnight split is fitted to the anchored 17:25 and 15:00 opens versus
-    // the dated 19:00 open: more of the night must trade before midnight.
-    // The gap limit is fitted to the anchored 3h45 break before a 5h day leg versus
-    // the dated 10h break before a 1h leg.
-    return 0 < night.close && night.close < day.open && day.open < day.close &&
-           day.close < night.open && night.close < 24 * 60 - night.open &&
-           day.open - night.close <= day.close - day.open;
-}
-
-// A two-leg list declared night leg first: its first window runs over midnight and its legs
-// fit windows_anchor_own_grid. The day leg's close does not enter, nor does a day mask.
-inline bool night_leg_first(std::string_view s) {
-    WindowMinutes first, second;
-    return two_windows(s, first, second) && first.wraps() && windows_anchor_own_grid(s);
+inline int day_stamp_lead(const native_calendar::SessionCalendar& calendar) {
+    return has_windows(calendar.literal(), "1800-1700") ? 60 : 0;
 }
 
 }  // namespace pineforge::session_grid_policy

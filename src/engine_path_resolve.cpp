@@ -53,8 +53,8 @@ bool first_touch_position(const Bar& bar, bool high_first, double level,
         if (level < lo || level > hi) continue;
 
         double pos = static_cast<double>(i - 1);
-        double denom = curr - prev;
-        if (std::abs(denom) > kSegmentDenomEps) {
+        const double denom = curr - prev;
+        if (denom != 0.0) {
             pos += (level - prev) / denom;
         }
         *out_pos = pos;

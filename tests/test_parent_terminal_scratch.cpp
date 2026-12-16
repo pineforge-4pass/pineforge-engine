@@ -27,7 +27,7 @@
 #include <vector>
 
 namespace pineforge {
-inline namespace engine_script_run_v20 {
+inline namespace engine_script_run_v22 {
 
 struct NativeExecutionConsumerProbe {
     using Seeds = std::vector<std::pair<native_order::EventId, native_order::RequestHandle>>;
@@ -97,7 +97,7 @@ struct NativeExecutionConsumerProbe {
     }
 };
 
-}  // inline namespace engine_script_run_v20
+}  // inline namespace engine_script_run_v22
 }  // namespace pineforge
 
 namespace {
@@ -292,6 +292,7 @@ constexpr auto kWaitingOwnerPrefixBytes =
 constexpr auto kWaitingDefinitionBytes =
     kWaitingOwnerPrefixBytes + sizeof(no::WaitForApplied)
     + kArchiveTagBytes + sizeof(no::NoGroup) + kArchiveTagBytes + sizeof(no::Absolute)
+    + 2 * sizeof(std::uint64_t) // open and path priorities
     + sizeof(no::Birth) + kArchiveFlagBytes + sizeof(no::RequestOrigin)
     + kArchiveFlagBytes + sizeof(std::uint64_t) + kArchiveFlagBytes;
 constexpr auto kWaitingAuthorityPrefixBytes =
@@ -900,7 +901,7 @@ void exercise_limits(bool direct) {
         tag + sizeof(no::Transact) + 2 * sizeof(std::uint64_t)
         + tag + sizeof(no::Market) + tag + sizeof(no::ImmediateRemaining)
         + tag + sizeof(no::Independent) + tag + sizeof(no::NoGroup)
-        + tag + sizeof(no::Absolute);
+        + tag + sizeof(no::Absolute) + 2 * sizeof(std::uint64_t);
     constexpr auto accepted_bytes =
         tag + sizeof(std::uint64_t) + flag + sizeof(no::RequestHandle) + request_bytes
         + sizeof(no::Birth) + flag + sizeof(no::RequestOrigin) + flag

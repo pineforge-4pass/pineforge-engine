@@ -66,6 +66,7 @@ public:
     explicit IdTableReadCache(Policy policy) { set_capacity(policy); }
     explicit IdTableReadCache(CacheCapacity capacity)
         : IdTableReadCache(policy_for_capacity(capacity)) {}
+    bool enabled() const noexcept { return slots_ != 0; }
     void set_cache_capacity(CacheCapacity capacity) {
         set_capacity(policy_for_capacity(capacity));
     }

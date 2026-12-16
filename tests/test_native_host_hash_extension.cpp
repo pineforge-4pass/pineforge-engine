@@ -27,8 +27,14 @@ namespace {
 // 10013208167264848130, because v19 folds the broker-state domain
 // pineforge-broker-state/v19 and the closed rows as (count, running digest);
 // the host still folds exactly the default's "no extension" marker.
-constexpr std::uint64_t kMainFreshBrokerState = 11586397687161007292ull;
-constexpr std::uint64_t kMainRoundTripBrokerState = 10013208167264848130ull;
+// expectation corrected: 11586397687161007292 -> 13341547135728765356 and
+// 10013208167264848130 -> 10434666942015078147, because v20 folds the broker-state
+// domain pineforge-broker-state/v20 and no longer the two net profit roundoff
+// words; the closed row digest no longer adds run-up and drawdown when either
+// sample differs from the row's own value; the host still folds exactly the
+// default's 'no extension' marker.
+constexpr std::uint64_t kMainFreshBrokerState = 13341547135728765356ull;
+constexpr std::uint64_t kMainRoundTripBrokerState = 10434666942015078147ull;
 
 constexpr std::uint64_t kProbeExecutionHash = 0x5eed1234abcd0005ull;
 

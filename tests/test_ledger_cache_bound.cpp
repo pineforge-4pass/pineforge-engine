@@ -105,9 +105,8 @@ using Probe = pineforge::detail::TradeLedgerStorageProbe;
 
 // An independent geometry oracle, including key/generation/rank and pointers.
 // Binary search deliberately differs from the product's quotient conversion.
-// Record arithmetic: 184 = 168 + 2 * sizeof(double).
-// Cache entry arithmetic: 184 + 2 * sizeof(Size) + 128.
-constexpr Size entry_bytes = 184 + 2 * sizeof(Size) + 128;
+// A descriptor includes the eight byte total and the eight byte entry clock.
+constexpr Size entry_bytes = 200 + 2 * sizeof(Size) + 128;
 Size pages(Size rows) { return rows / 256 + (rows % 256 != 0); }
 bool fits(Size rows, Size bytes) {
     const auto directory = pages(rows) * sizeof(void*);
@@ -115,7 +114,7 @@ bool fits(Size rows, Size bytes) {
 }
 Size rows_for(Size bytes) {
     // rows_for(bytes) is the largest rows with bytes >= rows * entry_bytes
-    // + pages(rows) * sizeof(void*), where entry_bytes = 184 + 2 * sizeof(Size) + 128.
+    // + pages(rows) * sizeof(void*).
     Size low = 0, high = bytes / entry_bytes;
     while (low < high) {
         const auto middle = low + (high - low) / 2 + 1;
@@ -313,9 +312,9 @@ void associative_and_cold_cost(std::uint64_t seed, Size population) {
     const auto cold = miss.finish();
     const auto after = ledger.read_cache_stats();
     CHECK(after.descriptor_read_count == before.descriptor_read_count + 1);
-    // Descriptor arithmetic: 184 = 168 + 2 * sizeof(double).
-    CHECK(after.descriptor_read_bytes == before.descriptor_read_bytes + 184);
-    CHECK(cold.bytes >= 184 && cold.bytes <= 184 + 128);
+    // A cold read fetches one whole descriptor and at most 128 bytes of text.
+    CHECK(after.descriptor_read_bytes == before.descriptor_read_bytes + 200);
+    CHECK(cold.bytes >= 200 && cold.bytes <= 200 + 128);
     CHECK(cold.reads > 0 && cold.failures == 0);
     CHECK(after.allocation_attempt_count == before.allocation_attempt_count);
     // Recent last-eight reads and noncolliding old rows are separate workloads.

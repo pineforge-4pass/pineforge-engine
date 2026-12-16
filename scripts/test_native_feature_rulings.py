@@ -55,7 +55,7 @@ def drop_row(adr: str, first_cell_prefix: str) -> str:
 
 # project()'s price-tick assignment: every adapter mutation below inserts after
 # it. If it moves, the mutations must fail here instead of passing unchanged.
-ADAPTER_ANCHOR = "    spec.price_tick = staged.syminfo.finest_tick();"
+ADAPTER_ANCHOR = "    spec.price_tick = staged.syminfo.mintick;"
 
 
 def mutate_adapter(addition: str) -> str:
@@ -109,7 +109,7 @@ class NativeFeatureRulings(unittest.TestCase):
                                  f"({rulings.ADR}, between the native-feature-rulings markers)"])
 
     def test_a_ruling_outliving_an_adapter_declaration_fails(self):
-        mutated = mutate_adapter("\n    spec.price_grid = NativePriceGrid::QuantizeFills;")
+        mutated = mutate_adapter("\n    spec.price_grid = NativePriceGrid::QuantizeFillsAndTriggers;")
         self.assertNotEqual(mutated, ADAPTER)
         found = findings(adapter=mutated)
         self.assertEqual(len(found), 1)

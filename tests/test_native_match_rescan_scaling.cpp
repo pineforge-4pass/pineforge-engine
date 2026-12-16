@@ -7,7 +7,7 @@
 // such winner was followed by a rescan of the WHOLE live book, although a
 // refresh at an unmoved cursor changes nothing but the winner's own
 // allowance, so K resting orders cost K full scans of K rows at every point.
-// Lane PERF0-K measured it on spark (bare kernel, FeedTolerant labels):
+// Lane PERF0-K measured it with the bare kernel and FeedTolerant labels:
 // 10 resting limits 9.5 us/bar, 20 30.5, 50 172, 100 626.
 //
 // The witness is the SHAPE of the cost, like
@@ -18,8 +18,7 @@
 // run pays is a larger share of the smaller leg). 8 lies between the two
 // shapes, about twice the linear one and 1.5 times under the quadratic
 // one. The sample is process CPU time (std::clock), best of three per
-// leg. The values the run reaches are pinned elsewhere
-// (test_native_match_hash_witness) and compared bit for bit against the
+// leg. The values the run reaches are compared bit for bit against the
 // full rescan (test_native_match_row_reuse); here only the finished state is
 // checked, so a leg that failed or placed fewer orders cannot pass as cheap.
 // RATIO-HARDEN calibrates the tape length until the best small-leg sample has

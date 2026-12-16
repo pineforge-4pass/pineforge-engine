@@ -1266,13 +1266,9 @@ void replay_failed_capacity(double sign) {
     CHECK(hb.incarnation == ha.incarnation);
 }
 
-// A one-unit fill cannot move a 2^60-unit sibling's remaining units
-// (fl(2^60 - 1) is 2^60). Since R5 lane K-ULP5 that deduction is absorbed -- a
-// ReservationReducedEvent that requests the fill and deducts 0, the recipient's
-// units 2^60 before and after -- and the run goes on; the request core answered
-// UnrepresentableReservation and the run failed with discriminator 7 before.
-// Both replays absorb identically.
-void replay_absorbed_group(double sign) {
+// Both replays leave the order in the other group alone. Even a
+// zero deduction would leave a receipt in the event history.
+void replay_distinct_group_kinds(double sign) {
     Host a, b;
     const char* key = sign > 0 ? "P2-G5-L" : "P2-G5-S";
     start(a, key, 1, 2); start(b, key, 1, 2);
@@ -1284,19 +1280,16 @@ void replay_absorbed_group(double sign) {
     const auto fa = put(a, emit), fb = put(b, emit);
     same_hosts("accepted", a, b);
     CHECK(a.input(0, 100)); CHECK(b.input(0, 100));
-    same_hosts("absorbed", a, b);
+    same_hosts("distinct group kinds", a, b);
     CHECK(a.native_state().kind == NativeLifecycleKind::Running);
     REQUIRE(fills(a, fa).size() == 1);
     CHECK(fills(a, fa)[0].terminal);
     CHECK(fills(a, ra).empty());
-    const auto reduced = events_of<no::ReservationReducedEvent>(a);
-    REQUIRE(reduced.size() == 1);
-    CHECK(reduced[0].recipient == ra);
-    CHECK(reduced[0].cause.ordinal == fills(a, fa)[0].ordinal);
-    same_d(reduced[0].requested_delta, 1);
-    same_d(reduced[0].actual_deduction, 0);
-    same_d(reduced[0].before.q, 0x1p60);
-    same_remaining_proj(reduced[0].after, no::RemainingProjectionUnits{0x1p60});
+    CHECK(events_of<no::ReservationReducedEvent>(a).empty());
+    const auto working = a.native_working_requests();
+    REQUIRE(working.size() == 1);
+    REQUIRE(working[0].definition && working[0].definition->handle == ra);
+    same_remaining_proj(working[0].remaining, no::RemainingProjectionUnits{0x1p60});
     CHECK(cancellations(a, ra).empty());
     same_d(a.physical_position().signed_units, sign);
     // The run goes on: the same next fill on both, and both complete.
@@ -1802,8 +1795,8 @@ int main() {
                  [&] { replay_confirmed_bar(sign); });
         run_case(sign > 0 ? "refused capacity prefix long" : "refused capacity prefix short",
                  [&] { replay_failed_capacity(sign); });
-        run_case(sign > 0 ? "absorbed group prefix long" : "absorbed group prefix short",
-                 [&] { replay_absorbed_group(sign); });
+        run_case(sign > 0 ? "distinct group kinds long" : "distinct group kinds short",
+                 [&] { replay_distinct_group_kinds(sign); });
         run_case(sign > 0 ? "perturb fields long" : "perturb fields short",
                  [&] { perturb_one_field(sign); });
         run_case(sign > 0 ? "perturb owner long" : "perturb owner short",

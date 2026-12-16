@@ -540,39 +540,40 @@ void emit(Scenario scenario, const Observed& got) {
 // expectation corrected (kSubmit_rows, 25 of 32 values), because
 // the state fold now includes the requested exit percentage in placement and
 // exit records. Trade rows and observation counts did not move.
+// expectation corrected: state hashes only; they now fold the order machine's state and no longer the empty adapter tables (own record of the layout)
 constexpr std::uint64_t kSubmit_rows[] = {
-    17389080856104820323ull,
-    16371685345540988634ull,
-    1995475664446732461ull,
-    8762420707432915961ull,
-    1603143814636691179ull,
-    17357747803548663579ull,
-    18037163970732378326ull,
-    2371246501700439212ull,
-    14849492925749842709ull,
-    12684806911810001771ull,
-    8039791119307709607ull,
-    11452669397136121393ull,
-    14678529424483646813ull,
-    17932845571036638158ull,
-    8868440468155221147ull,
-    16643981877315382052ull,
-    15550202741776402033ull,
-    8950761554517475294ull,
-    10632764256159301536ull,
-    7661977854021598567ull,
-    9445853794723566218ull,
-    14271271867330379391ull,
-    10549818928389970403ull,
-    10371751343030568472ull,
-    2549437117963394047ull,
-    15512896986454891304ull,
-    4097833627117121934ull,
-    9457994802980507933ull,
-    5115200833335414941ull,
-    11031137248032488538ull,
-    910170480240597761ull,
-    10962968334804346930ull,
+    10305614569836885014ull,
+    5269696856902845374ull,
+    16465730003455224463ull,
+    9853588424459821225ull,
+    222611368181756164ull,
+    11921513449281896810ull,
+    16205770239884791939ull,
+    2302240468392260397ull,
+    8419012628790494661ull,
+    10404766624727538374ull,
+    11330098960530280649ull,
+    195707355943226067ull,
+    11210350231639829986ull,
+    12852372846657638873ull,
+    6944552055686396254ull,
+    7603568359093331191ull,
+    3636516460305453333ull,
+    363189232562905610ull,
+    17332400963855971472ull,
+    6325565872222583196ull,
+    9660547866683163363ull,
+    7566015998689962194ull,
+    3059594317801657988ull,
+    15583725482041816184ull,
+    2630045321825568308ull,
+    17458823383990656428ull,
+    12045551479555344748ull,
+    15113665220667944644ull,
+    16539064562476368130ull,
+    10031137966171476247ull,
+    17307464933344505889ull,
+    8328581791417396116ull,
 };
 // expectation corrected (kSubmit_reads, 6 of 6 values), because v19 folds the continuation over live state word-wise (native-consumer/v9) and the broker-state hash folds a running closed-row digest (pineforge-broker-state/v19); the trades did not move:
 //   10242542257977841923ull -> 17535387619041092918ull
@@ -629,13 +630,14 @@ constexpr std::uint64_t kSubmit_rows[] = {
 // expectation corrected (kSubmit_reads, 6 of 6 values), because
 // the state fold now includes the requested exit percentage in placement and
 // exit records. Trade rows and observation counts did not move.
+// expectation corrected: state hashes only, as in kSubmit_rows
 constexpr std::uint64_t kSubmit_reads[] = {
-    4550514848205150971ull,
-    3170337163388105734ull,
-    3514737137241908323ull,
-    7738162741099786514ull,
-    11773395729511848744ull,
-    7425348260735112838ull,
+    10571195244978889387ull,
+    8352303198959882188ull,
+    4461164159846372911ull,
+    4059226820208027514ull,
+    4369078247409352897ull,
+    16952979426326019653ull,
 };
 // expectation corrected: kSubmit_final 4550614867809308423ull -> 6186330499779649827ull, because v19 folds the continuation over live state word-wise (native-consumer/v9) and the broker-state hash folds a running closed-row digest (pineforge-broker-state/v19); the trades did not move.
 // expectation corrected (v19-E): kSubmit_final 6186330499779649827ull -> 8426887344131973464ull, because v19-E folds live adapter state (pineforge-source-adapter/v4: retired placement rows are erased, the append-only logs fold as running digests; pineforge-pine-scheduler/v3); the trades did not move; harvested with its switch against main 10f20197 (every old pin reproduced), this tree and V19-E's tip 6e97f272 (identical rows).
@@ -646,7 +648,8 @@ constexpr std::uint64_t kSubmit_reads[] = {
 // expectation corrected (#1204: loss count at rollover, kSubmit_final, 1 of 1 values): 15518171819697274632ull -> 6294748118842066173ull, because #1204 defers the loss day count until chart day rollover, leaving a zero count in the final hash on the day A and D close at a loss; harvested in this test's own PINEFORGE_F9_HARVEST mode on #1204's tree, using this test's harvest output.
 // expectation corrected (T4's merged adapter members, kSubmit_final, 1 of 1 values), because the loss day net result and risk rules (#1178 and #1204) change the hashed state after A closes at a loss.
 //   6294748118842066173ull -> 16660339580100275774ull
-constexpr std::uint64_t kSubmit_final = 10962968334804346930ull;
+// expectation corrected: state hash only, as in kSubmit_rows
+constexpr std::uint64_t kSubmit_final = 8328581791417396116ull;
 constexpr Trade kSubmit_trades[] = {
     {1736121720000LL, 1736122260000LL, 101.5, 102, 2, 0},
     {1736122080000LL, 1736122620000LL, 100, 101, 2, 0},
@@ -821,39 +824,40 @@ constexpr Trade kSubmit_trades[] = {
 // expectation corrected (kReplace_rows, 31 of 32 values), because
 // the state fold now includes the requested exit percentage in placement and
 // exit records. Trade rows and observation counts did not move.
+// expectation corrected: state hashes only, as in kSubmit_rows
 constexpr std::uint64_t kReplace_rows[] = {
-    17389080856104820323ull,
-    13567061375922295317ull,
-    6599061997516940178ull,
-    12092113464673102099ull,
-    5477475361609227324ull,
-    6419456723249209747ull,
-    18155860780988153129ull,
-    7259832810070925941ull,
-    5352132024291088715ull,
-    15048561935810887949ull,
-    12587658962575120213ull,
-    10825127037267714656ull,
-    16991793379138083317ull,
-    2613113751168144611ull,
-    2483982177564016279ull,
-    17796805059974323017ull,
-    9031592530833226482ull,
-    6460824019887242585ull,
-    1562830862792645961ull,
-    10708106439014586078ull,
-    2059295500114152442ull,
-    1681074704259740968ull,
-    1553602229270122932ull,
-    5830418238399666192ull,
-    11599530203655091032ull,
-    14923279291978300723ull,
-    16508884045455240055ull,
-    6294932506502997532ull,
-    9642846837006750451ull,
-    4253117427331915438ull,
-    4365428027173439517ull,
-    11665057005164901996ull,
+    10305614569836885014ull,
+    13487738250850396568ull,
+    11316302449819895903ull,
+    8134408340948113084ull,
+    530242024730989147ull,
+    1547346142669596090ull,
+    18257942942642083736ull,
+    17948424915395354350ull,
+    6236208797568176963ull,
+    16694200766654477000ull,
+    4344020639862518340ull,
+    5125795131595391001ull,
+    13758396218538442313ull,
+    11954686441593561571ull,
+    14092899548350612610ull,
+    12552634170402772916ull,
+    5768060500921327642ull,
+    15572138193787157259ull,
+    7792305656227454157ull,
+    8868830414627331065ull,
+    10024240513666163963ull,
+    2879005124541816399ull,
+    1625105470753498698ull,
+    9198591125237360760ull,
+    11280553588641455803ull,
+    16966894642138080355ull,
+    5845912035010586209ull,
+    11407629034008501995ull,
+    17231391185670673485ull,
+    8505566672550165476ull,
+    14610748897179968318ull,
+    1415389802103680455ull,
 };
 // expectation corrected (kReplace_reads, 8 of 8 values), because v19 folds the continuation over live state word-wise (native-consumer/v9) and the broker-state hash folds a running closed-row digest (pineforge-broker-state/v19); the trades did not move:
 //   8242046592519750921ull -> 5144918420709740188ull
@@ -903,15 +907,16 @@ constexpr std::uint64_t kReplace_rows[] = {
 // expectation corrected (kReplace_reads, 8 of 8 values), because
 // the state fold now includes the requested exit percentage in placement and
 // exit records. Trade rows and observation counts did not move.
+// expectation corrected: state hashes only, as in kSubmit_rows
 constexpr std::uint64_t kReplace_reads[] = {
-    9160970755016990840ull,
-    11190700722061275742ull,
-    1273182391728575484ull,
-    14005365993026626285ull,
-    11188459075582943763ull,
-    5892204188781507286ull,
-    13203993010981413746ull,
-    2900777423107971085ull,
+    5971358562826532227ull,
+    3700714841314356475ull,
+    2095898827066468177ull,
+    15373424783797042716ull,
+    16117937051609216486ull,
+    13483964207892490639ull,
+    1640230881862879136ull,
+    10710171134465834740ull,
 };
 // expectation corrected: kReplace_final 17912935963855979970ull -> 2578691877718696634ull, because v19 folds the continuation over live state word-wise (native-consumer/v9) and the broker-state hash folds a running closed-row digest (pineforge-broker-state/v19); the trades did not move.
 // expectation corrected (v19-E): kReplace_final 2578691877718696634ull -> 836327192465797433ull, because v19-E folds live adapter state (pineforge-source-adapter/v4: retired placement rows are erased, the append-only logs fold as running digests; pineforge-pine-scheduler/v3); the trades did not move; harvested with its switch against main 10f20197 (every old pin reproduced), this tree and V19-E's tip 6e97f272 (identical rows).
@@ -921,7 +926,8 @@ constexpr std::uint64_t kReplace_reads[] = {
 // expectation corrected (kReplace_final, 1 of 1 values), because
 // the state fold now includes the requested exit percentage in placement and
 // exit records. Trade rows and observation counts did not move.
-constexpr std::uint64_t kReplace_final = 11665057005164901996ull;
+// expectation corrected: state hash only, as in kSubmit_rows
+constexpr std::uint64_t kReplace_final = 1415389802103680455ull;
 constexpr Trade kReplace_trades[] = {
     {1736122080000LL, 1736122620000LL, 100.25, 101.25, 2, 0},
 };
@@ -1094,39 +1100,40 @@ constexpr Trade kReplace_trades[] = {
 // expectation corrected (kCancel_rows, 28 of 32 values), because
 // the state fold now includes the requested exit percentage in placement and
 // exit records. Trade rows and observation counts did not move.
+// expectation corrected: state hashes only, as in kSubmit_rows
 constexpr std::uint64_t kCancel_rows[] = {
-    17389080856104820323ull,
-    5210224742817748421ull,
-    10734741983871171399ull,
-    13748146800314208397ull,
-    14528895203139480553ull,
-    13868008060888228778ull,
-    7863201109062855183ull,
-    2309812945248820513ull,
-    797817769646278517ull,
-    15400029153648187092ull,
-    5508086144144501146ull,
-    1735668742605347781ull,
-    10230488889383681319ull,
-    12070734417348875392ull,
-    1399989259588312564ull,
-    10374156767680058382ull,
-    7538882546894605747ull,
-    1523327272214071974ull,
-    11527623040512767377ull,
-    4478576287132703132ull,
-    16635890499781097904ull,
-    13733979725410558208ull,
-    12899977459266917599ull,
-    5165914327062136892ull,
-    12726711744200869436ull,
-    12791724725272005278ull,
-    6851559348548744894ull,
-    14667119734038506217ull,
-    865332549069617586ull,
-    16970635504869674474ull,
-    2306173056293778714ull,
-    1227452336557838121ull,
+    10305614569836885014ull,
+    9334282936565212467ull,
+    10259409541242124292ull,
+    8623230092262604755ull,
+    12337335885295691199ull,
+    5274317655151916143ull,
+    16715184905347328521ull,
+    8193470842114403147ull,
+    17988916693440849362ull,
+    8063011394020002205ull,
+    10644976188251126715ull,
+    5587171412438349257ull,
+    17084265808506535289ull,
+    1555250414407865405ull,
+    4147980972183242814ull,
+    5483851157341872915ull,
+    9012237013155062313ull,
+    11555700565471219103ull,
+    5702859487390436234ull,
+    2667317116067184099ull,
+    13008775784499520454ull,
+    15572522604574412658ull,
+    15132317291331627686ull,
+    7124885916201689102ull,
+    11673667501403643654ull,
+    12945693674109607075ull,
+    14045275311229799850ull,
+    8847532064692760584ull,
+    10171557569916919811ull,
+    2900775016244823984ull,
+    1348438789786349478ull,
+    14902677050695592277ull,
 };
 // expectation corrected (kCancel_reads, 19 of 19 values), because v19 folds the continuation over live state word-wise (native-consumer/v9) and the broker-state hash folds a running closed-row digest (pineforge-broker-state/v19); the trades did not move:
 //   11036775732707302117ull -> 4251966616960422708ull
@@ -1233,33 +1240,35 @@ constexpr std::uint64_t kCancel_rows[] = {
 // expectation corrected (kCancel_reads, 19 of 19 values), because
 // the state fold now includes the requested exit percentage in placement and
 // exit records. Trade rows and observation counts did not move.
+// expectation corrected: state hashes only, as in kSubmit_rows
 constexpr std::uint64_t kCancel_reads[] = {
-    10356371230075807048ull,
-    14683715662370138968ull,
-    2550718477363883455ull,
-    5601223724188828582ull,
-    14008149433870074840ull,
-    16230486599941499064ull,
-    11637990609232176332ull,
-    7744375191101081524ull,
-    14983185980191079996ull,
-    5286803586547654290ull,
-    17020890351191478686ull,
-    16540508219093237314ull,
-    10397125300971365546ull,
-    10495233271567599482ull,
-    9306095038516925346ull,
-    16955529210898303586ull,
-    9365939950690571720ull,
-    16079703013468336149ull,
-    8681623933526810673ull,
+    6189432869311774940ull,
+    15474340607052439264ull,
+    6677694520877016315ull,
+    9738372627586412603ull,
+    1254289261616358499ull,
+    16338486156222398105ull,
+    16667868998392732812ull,
+    7276356626910486330ull,
+    11579794559778547921ull,
+    10985951812485822964ull,
+    8481978662479952915ull,
+    2932881810049559660ull,
+    13273608188606425987ull,
+    12586926942477770513ull,
+    2291363988289519353ull,
+    951750040217407472ull,
+    599087729601919093ull,
+    9819284352458359905ull,
+    11077842114978384593ull,
 };
 // expectation corrected: kCancel_final 547718020446064204ull -> 12693965216151243664ull, because v19 folds the continuation over live state word-wise (native-consumer/v9) and the broker-state hash folds a running closed-row digest (pineforge-broker-state/v19); the trades did not move.
 // expectation corrected (v19-E): kCancel_final 12693965216151243664ull -> 12078141763174815190ull, because v19-E folds live adapter state (pineforge-source-adapter/v4: retired placement rows are erased, the append-only logs fold as running digests; pineforge-pine-scheduler/v3); the trades did not move; harvested with its switch against main 10f20197 (every old pin reproduced), this tree and V19-E's tip 6e97f272 (identical rows).
 // expectation corrected (adapter hash cleanup): kCancel_final 12078141763174815190ull -> 17283281126178883990ull, because adapter hash cleanup moves the Pine hash values once, inside v19: the dead PineExecutionAdapter::path_order_ no longer folds into pineforge-source-adapter/v4, a script cancel retires every leg of each exit it names and the kernel lets a withdrawn leg go, and an origin that can no longer be bound leaves its kernel cohort roster; the trades did not move; harvested with this TU's harvest switch against main 91d65ad6 (every old pin reproduced) and the corrected tree.
 // expectation corrected (integrated source rules v19 hash correction): kCancel_final 17283281126178883990ull -> 7433824449803764975ull [source hash cleanup], because the integrated tree's picks move v19 hash values inside the unreleased epoch: source hash cleanup's hash step (the Pine host's excursion model leaves the source-layer fold; a FIFO exit reserves its own entry's quantity), the current execution order correction's new transient coof_fill_forced_ fold and the post-fill margin correction's post-fill margin waypoint and cash-fee sizing's hash step (the fold folds the sizing snapshot's strategy.equity where a percent-of-equity quantity under a cash fee is recorded); old values are the pins every pick since the pending-entry timestamp correction (1518fa8f) kept, harvested with this TU's own switch on the integrated tree and at every pick boundary; the trades did not move.
 // expectation corrected (scope-allocation hash correction, kCancel_final, 1 of 1 values): 16848897997451921612ull -> 143860904537651269ull, because the removal of the scope-allocation counter fold from the broker-state hash (1b89731330; measured: green on its parent b4a3f76738, red on it) moves the hash; trades, counts and every non-hash value did not move; harvested in this test's own PINEFORGE_F9_HARVEST mode on 2cf32840b8, with private fixtures overlaid, using this test's harvest output.
-constexpr std::uint64_t kCancel_final = 1227452336557838121ull;
+// expectation corrected: state hash only, as in kSubmit_rows
+constexpr std::uint64_t kCancel_final = 14902677050695592277ull;
 constexpr Trade kCancel_trades[] = {
     {1736122980000LL, 1736123340000LL, 101, 102, 2, 0},
 };
@@ -1484,39 +1493,40 @@ constexpr Trade kCancel_trades[] = {
 // expectation corrected (kOca_rows, 29 of 32 values), because
 // the state fold now includes the requested exit percentage in placement and
 // exit records. Trade rows and observation counts did not move.
+// expectation corrected: state hashes only, as in kSubmit_rows
 constexpr std::uint64_t kOca_rows[] = {
-    17389080856104820323ull,
-    7134173598911758360ull,
-    1526590861080641353ull,
-    3506683992356252109ull,
-    8746814092782253067ull,
-    6593947337656247369ull,
-    11640237232896556613ull,
-    5928356884399245557ull,
-    15823346526821813290ull,
-    13222567252337807330ull,
-    5966026171628292947ull,
-    18265299427040402159ull,
-    5232964232586251626ull,
-    1307934425768909537ull,
-    12564756764743434240ull,
-    7597851344892954348ull,
-    11835963102945084475ull,
-    3907004843017750019ull,
-    12719301573442832058ull,
-    12985713485219625230ull,
-    5325681428586386548ull,
-    12920696552357380424ull,
-    1195521243164747737ull,
-    2582011245817491369ull,
-    2832021724829473465ull,
-    11520729938487341786ull,
-    2134120482818117530ull,
-    4590986887722204765ull,
-    4503584556600782814ull,
-    9266690690261802257ull,
-    6796440447176695299ull,
-    1535390383423229108ull,
+    10305614569836885014ull,
+    17512128515459772175ull,
+    15869716097469678366ull,
+    18255688005170294499ull,
+    12155778627007596954ull,
+    10348181843412544840ull,
+    1996129842838842269ull,
+    16392134241167812404ull,
+    2783366482379454557ull,
+    12366507912852337204ull,
+    108559404636206895ull,
+    13090247497839076886ull,
+    8464989269513115843ull,
+    10612503784467368748ull,
+    8631516690809337700ull,
+    4554992345012913727ull,
+    17603934799916649928ull,
+    2312810987803003587ull,
+    5049809991274105297ull,
+    15780244898761293888ull,
+    6172537619637613442ull,
+    11766880162370050060ull,
+    14273458771659965110ull,
+    9462063498901881116ull,
+    2722087418775055549ull,
+    14203697365050052999ull,
+    14660796321828338705ull,
+    4670593494972226667ull,
+    15508554509993856461ull,
+    15470242570956103650ull,
+    15205085864493890894ull,
+    10161883162319467121ull,
 };
 // expectation corrected (kOca_reads, 12 of 12 values), because v19 folds the continuation over live state word-wise (native-consumer/v9) and the broker-state hash folds a running closed-row digest (pineforge-broker-state/v19); the trades did not move:
 //   14283998503469032055ull -> 10089579219758468484ull
@@ -1610,19 +1620,20 @@ constexpr std::uint64_t kOca_rows[] = {
 // expectation corrected (kOca_reads, 12 of 12 values), because
 // the state fold now includes the requested exit percentage in placement and
 // exit records. Trade rows and observation counts did not move.
+// expectation corrected: state hashes only, as in kSubmit_rows
 constexpr std::uint64_t kOca_reads[] = {
-    8604366759355349033ull,
-    11292074426217022981ull,
-    7524582338331280721ull,
-    2421184028741302999ull,
-    4323741253256681933ull,
-    13947251627566967982ull,
-    13334043533476367525ull,
-    8085422187303377403ull,
-    13229330732174769401ull,
-    1410494155240763412ull,
-    16947175918560222972ull,
-    6700528101243315621ull,
+    8983062186179412970ull,
+    13213886311118734154ull,
+    5195586279914553164ull,
+    8198485390289696254ull,
+    12651214226384987297ull,
+    15009899712008025978ull,
+    17623980858608456346ull,
+    5446400121342502196ull,
+    9013319181997670662ull,
+    17348103487787099918ull,
+    14400108102013334225ull,
+    9618755496873629411ull,
 };
 // expectation corrected: kOca_final 13344165461917220241ull -> 14677771083385306600ull, because v19 folds the continuation over live state word-wise (native-consumer/v9) and the broker-state hash folds a running closed-row digest (pineforge-broker-state/v19); the trades did not move.
 // expectation corrected (v19-E): kOca_final 14677771083385306600ull -> 15465526605242472570ull, because v19-E folds live adapter state (pineforge-source-adapter/v4: retired placement rows are erased, the append-only logs fold as running digests; pineforge-pine-scheduler/v3); the trades did not move; harvested with its switch against main 10f20197 (every old pin reproduced), this tree and V19-E's tip 6e97f272 (identical rows).
@@ -1635,7 +1646,8 @@ constexpr std::uint64_t kOca_reads[] = {
 // expectation corrected (kOca_final, 1 of 1 values), because
 // the state fold now includes the requested exit percentage in placement and
 // exit records. Trade rows and observation counts did not move.
-constexpr std::uint64_t kOca_final = 1535390383423229108ull;
+// expectation corrected: state hash only, as in kSubmit_rows
+constexpr std::uint64_t kOca_final = 10161883162319467121ull;
 constexpr Trade kOca_trades[] = {
     {1736121960000LL, 1736122020000LL, 100.75, 100.75, 2, 0},
     {1736122500000LL, 1736122980000LL, 100.5, 101, 2, 0},
@@ -1837,39 +1849,40 @@ constexpr Trade kOca_trades[] = {
 // expectation corrected (kReissue_rows, 32 of 32 values), because
 // the state fold now includes the requested exit percentage in placement and
 // exit records. Trade rows and observation counts did not move.
+// expectation corrected: state hashes only, as in kSubmit_rows
 constexpr std::uint64_t kReissue_rows[] = {
-    10599954306623786680ull,
-    17523448271819266653ull,
-    12659791643508603964ull,
-    4447317572662860938ull,
-    6459261920618534415ull,
-    5815595144399590216ull,
-    18013697359910209980ull,
-    16524263427207130300ull,
-    6545820453181324187ull,
-    5896438737165079983ull,
-    17061685451006904324ull,
-    7480069506682267977ull,
-    6392670495579808187ull,
-    1156633776612989367ull,
-    6965646708088595050ull,
-    11489333388670273360ull,
-    13125990244257952461ull,
-    12508617609072373505ull,
-    484988099057091120ull,
-    13131430761192702152ull,
-    2860592622224674911ull,
-    11187659209048662485ull,
-    15264953490832734656ull,
-    871265321409312294ull,
-    6288254006564296258ull,
-    9895119551238810493ull,
-    10395749097550249098ull,
-    10837734760533751647ull,
-    18239578870345820971ull,
-    9102034477030087914ull,
-    17453640730363322528ull,
-    4251408560746895569ull,
+    7794267370547952784ull,
+    4195907362564614614ull,
+    4370631222013130337ull,
+    10323025519735734168ull,
+    1522553350197589933ull,
+    5247495249058828383ull,
+    9881671281842392087ull,
+    1882984093786927894ull,
+    10512059658900213829ull,
+    4722806652360943867ull,
+    6021931545538487417ull,
+    5828115774870481926ull,
+    15693689255256090870ull,
+    6248517261324663372ull,
+    14524771261195377739ull,
+    13613334578621034275ull,
+    2023531499241640564ull,
+    7503434440289586053ull,
+    13928687426404361142ull,
+    9751283470447253659ull,
+    6691883635097590423ull,
+    16480054790326428672ull,
+    15243811810609349359ull,
+    6495049739084917553ull,
+    11678938939758905469ull,
+    6348830281630474313ull,
+    1223727323574439771ull,
+    10220911010177625326ull,
+    6426247195827453643ull,
+    10339420565343999601ull,
+    9856511373060145520ull,
+    5638725228234255086ull,
 };
 // expectation corrected (kReissue_reads, 22 of 22 values), because v19 folds the continuation over live state word-wise (native-consumer/v9) and the broker-state hash folds a running closed-row digest (pineforge-broker-state/v19); the trades did not move:
 //   3939475029491512578ull -> 12411711249896042591ull
@@ -2015,29 +2028,30 @@ constexpr std::uint64_t kReissue_rows[] = {
 // expectation corrected (kReissue_reads, 22 of 22 values), because
 // the state fold now includes the requested exit percentage in placement and
 // exit records. Trade rows and observation counts did not move.
+// expectation corrected: state hashes only, as in kSubmit_rows
 constexpr std::uint64_t kReissue_reads[] = {
-    5349225559771733107ull,
-    7084122562937612154ull,
-    14665429760958270780ull,
-    13443690026717884619ull,
-    11867859830120453437ull,
-    7742455233906196244ull,
-    15088605668700128971ull,
-    4077550992887473740ull,
-    13631977557141182728ull,
-    16051507460749900675ull,
-    14063971773085946205ull,
-    17666284089188742099ull,
-    10281090513226383082ull,
-    13761242348483924067ull,
-    15851973370488750121ull,
-    4819664074381341101ull,
-    5188093910034302975ull,
-    2024799040708140473ull,
-    14493423754451052677ull,
-    1568648554268486717ull,
-    17738797508942813651ull,
-    9263296937896594393ull,
+    14701513963185915297ull,
+    4603466214332330ull,
+    13396852095379898374ull,
+    15557559163939605528ull,
+    8409633516835002454ull,
+    13307251589448615079ull,
+    4679595388471413336ull,
+    15723658405073053277ull,
+    8491664855323548699ull,
+    14795933590820400475ull,
+    6514692584102573925ull,
+    7446390146547064911ull,
+    9928571609986617149ull,
+    13673723349757380603ull,
+    9941530430619909710ull,
+    16463331202650313864ull,
+    12040959478410560772ull,
+    9071024225558980964ull,
+    933662649580749273ull,
+    2528824478357422212ull,
+    2959042683473875877ull,
+    16570707076430657240ull,
 };
 // expectation corrected: kReissue_final 10597617675334596827ull -> 5214787630894246342ull, because v19 folds the continuation over live state word-wise (native-consumer/v9) and the broker-state hash folds a running closed-row digest (pineforge-broker-state/v19); the trades did not move.
 // expectation corrected (v19-E): kReissue_final 5214787630894246342ull -> 14699793179829041832ull, because v19-E folds live adapter state (pineforge-source-adapter/v4: retired placement rows are erased, the append-only logs fold as running digests; pineforge-pine-scheduler/v3); the trades did not move; harvested with its switch against main 10f20197 (every old pin reproduced), this tree and V19-E's tip 6e97f272 (identical rows).
@@ -2051,7 +2065,8 @@ constexpr std::uint64_t kReissue_reads[] = {
 // expectation corrected (kReissue_final, 1 of 1 values), because
 // the state fold now includes the requested exit percentage in placement and
 // exit records. Trade rows and observation counts did not move.
-constexpr std::uint64_t kReissue_final = 4251408560746895569ull;
+// expectation corrected: state hash only, as in kSubmit_rows
+constexpr std::uint64_t kReissue_final = 5638725228234255086ull;
 constexpr Trade kReissue_trades[] = {
     {1736121660000LL, 1736123040000LL, 100.75, 99.75, 2, 0},
     {1736123100000LL, 1736123460000LL, 100.75, 101, 2, 1},
@@ -2283,39 +2298,40 @@ constexpr Trade kReissue_trades[] = {
 // expectation corrected (kTrail_rows, 32 of 32 values), because
 // the state fold now includes the requested exit percentage in placement and
 // exit records. Trade rows and observation counts did not move.
+// expectation corrected: state hashes only, as in kSubmit_rows
 constexpr std::uint64_t kTrail_rows[] = {
-    10599954306623786680ull,
-    7881324097528806781ull,
-    14805547775761426258ull,
-    12282219184479250773ull,
-    14944236403434571851ull,
-    2196883149908903889ull,
-    6983437440453383455ull,
-    11599195225577186381ull,
-    14028516908544673832ull,
-    14145102149927950677ull,
-    5779836340768423498ull,
-    2544617841485563448ull,
-    13010237815834760758ull,
-    1960978030031256063ull,
-    17727544400200716487ull,
-    16352755037156471185ull,
-    6056260598821855118ull,
-    7959291311354529133ull,
-    17440953118140778569ull,
-    7974972833630231734ull,
-    17960979405453864648ull,
-    18012647648610340888ull,
-    13343082619177185470ull,
-    15357827043559434354ull,
-    14364193872687375146ull,
-    1434257583471280752ull,
-    10305306481416360385ull,
-    9036179553557570872ull,
-    12974338255552201149ull,
-    12954835161694929200ull,
-    15741021538732506942ull,
-    5598520978531235885ull,
+    7794267370547952784ull,
+    3477589743881800958ull,
+    1667974458860274198ull,
+    11775640380185418643ull,
+    14009970267266459438ull,
+    10954481649607198398ull,
+    6976074030549889221ull,
+    18088130595302051571ull,
+    1658353228298303241ull,
+    12003587519468702696ull,
+    8353209983296308411ull,
+    11515782479174796744ull,
+    8684474827969150706ull,
+    17368262901502467415ull,
+    3675955819815246804ull,
+    13965177698472621457ull,
+    12984692830835574404ull,
+    4561642429258271037ull,
+    10129713541908163663ull,
+    2576470603640201073ull,
+    8414383526732076785ull,
+    661921949650250447ull,
+    8206577827144435738ull,
+    5372002954704620828ull,
+    15191369406532405721ull,
+    1213917923419628890ull,
+    17349150598704009426ull,
+    11549575655962813364ull,
+    994179048996933354ull,
+    17928193335158079119ull,
+    7198217540047278746ull,
+    2047232599417174749ull,
 };
 // expectation corrected (kTrail_reads, 2 of 2 values), because v19 folds the continuation over live state word-wise (native-consumer/v9) and the broker-state hash folds a running closed-row digest (pineforge-broker-state/v19); the trades did not move:
 //   3939475029491512578ull -> 12411711249896042591ull
@@ -2335,9 +2351,10 @@ constexpr std::uint64_t kTrail_rows[] = {
 // expectation corrected (kTrail_reads, 2 of 2 values), because
 // the state fold now includes the requested exit percentage in placement and
 // exit records. Trade rows and observation counts did not move.
+// expectation corrected: state hashes only, as in kSubmit_rows
 constexpr std::uint64_t kTrail_reads[] = {
-    5349225559771733107ull,
-    8208056758005307450ull,
+    14701513963185915297ull,
+    18293025734554398887ull,
 };
 // expectation corrected: kTrail_final 2322910976412840875ull -> 11930736200467274982ull, because v19 folds the continuation over live state word-wise (native-consumer/v9) and the broker-state hash folds a running closed-row digest (pineforge-broker-state/v19); the trades did not move.
 // expectation corrected (v19-E): kTrail_final 11930736200467274982ull -> 11018457759974752048ull, because v19-E folds live adapter state (pineforge-source-adapter/v4: retired placement rows are erased, the append-only logs fold as running digests; pineforge-pine-scheduler/v3); the trades did not move; harvested with its switch against main 10f20197 (every old pin reproduced), this tree and V19-E's tip 6e97f272 (identical rows).
@@ -2350,7 +2367,8 @@ constexpr std::uint64_t kTrail_reads[] = {
 // expectation corrected (kTrail_final, 1 of 1 values), because
 // the state fold now includes the requested exit percentage in placement and
 // exit records. Trade rows and observation counts did not move.
-constexpr std::uint64_t kTrail_final = 5598520978531235885ull;
+// expectation corrected: state hash only, as in kSubmit_rows
+constexpr std::uint64_t kTrail_final = 2047232599417174749ull;
 constexpr Trade kTrail_trades[] = {
     {1736121660000LL, 1736121840000LL, 100.25, 100.75, 2, 0},
 };

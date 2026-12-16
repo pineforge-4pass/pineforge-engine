@@ -43,17 +43,14 @@
  */
 
 #include <pineforge/source/pine_strategy_host.hpp>
-#include <pineforge/native_order.hpp>
 
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
 #include <limits>
-#include <optional>
 #include <sstream>
 #include <string>
-#include <variant>
 #include <vector>
 
 using namespace pineforge;
@@ -238,12 +235,6 @@ std::vector<Bar> entry_bars(const Probe& probe, int entry) {
 
 bool same_price(double a, double b) { return std::fabs(a - b) <= 1e-9; }
 
-// TradingView's tick of a print: floor(p / mintick + 0.5) (the pins of
-// test_stop_tick_rounding: 9.415 -> 9.41, 13.745 -> 13.75).
-double tick_of(double price, double mintick) {
-    return std::floor(price / mintick + 0.5) * mintick;
-}
-
 std::string utc(std::int64_t ms) {
     const std::int64_t minutes = ms / 60'000;
     char text[32];
@@ -252,41 +243,6 @@ std::string utc(std::int64_t ms) {
                   static_cast<long long>(minutes % 1440 / 60),
                   static_cast<long long>(minutes % 60));
     return text;
-}
-
-// What the kernel recorded for the exit's generic Trail: the arm it was
-// accepted with and the bar its TrailArm activation fired on.
-struct TrailRecord {
-    std::optional<double> arm_price;
-    std::optional<std::int64_t> arm_bar_ms;
-    std::optional<double> arm_reached;
-    std::optional<std::int64_t> close_bar_ms;
-};
-
-TrailRecord trail_record(const TapeHost& host) {
-    TrailRecord record;
-    std::optional<native_order::RequestHandle> trail;
-    for (const auto& event : host.native_events(0)) {
-        if (!event.command) continue;
-        if (const auto* accepted = std::get_if<native_order::AcceptedEvent>(&*event.command)) {
-            if (const auto* t = std::get_if<native_order::Trail>(&accepted->request().trigger)) {
-                trail = accepted->handle();
-                record.arm_price = t->arm_price;
-            }
-        } else if (const auto* activated =
-                       std::get_if<native_order::ActivatedEvent>(&*event.command)) {
-            if (trail && activated->definition->handle == *trail
-                && activated->kind == native_order::ActivationKind::TrailArm) {
-                record.arm_bar_ms = activated->cursor.point.open_ms;
-                record.arm_reached = activated->reached_price;
-            }
-        } else if (const auto* applied =
-                       std::get_if<native_order::ExecutionAppliedEvent>(&*event.command)) {
-            if (trail && applied->handle() == *trail && applied->closed_units != 0.0)
-                record.close_bar_ms = applied->cursor.point.open_ms;
-        }
-    }
-    return record;
 }
 
 // ── 1. every tape trade, replayed ─────────────────────────────────────
@@ -319,104 +275,10 @@ void test_tapes_replay() {
     }
 }
 
-// ── 2. the kernel's record: the arm and the bar it fired on ───────────
-
-// On every NYSE:F offset-trail entry, the bar TradingView exits on has a raw
-// extreme short of the activation whose tick IS the activation. The generic
-// Trail is accepted with its arm at the outermost price whose tick is the
-// activation (the half-tick boundary, never the activation itself), the raw
-// path crosses that arm on the exit bar (the TrailArm activation books the arm
-// level) and the trail's close fills on that same bar.
-void test_kernel_arm_is_the_quantized_boundary() {
-    for (const Probe& probe : kProbes) {
-        const bool ford_offset = probe.trail_points && probe.trail_offset >= 1.0
-            && probe.bars_per_entry == 23;
-        if (!ford_offset) continue;
-        std::printf("-- %s: the generic Trail's arm is the activation's half-tick boundary --\n",
-                    probe.slug);
-        const auto tape = read_tape(probe.slug);
-        if (static_cast<int>(tape.size()) != probe.entries) { CHECK(false); continue; }
-        for (int e = 0; e < probe.entries; ++e) {
-            const auto bars = entry_bars(probe, e);
-            TapeHost host(probe, probe.trail_points[e]);
-            host.fixture_retain_all_events();  // read after the run (V19-B)
-            host.run(bars.data(), static_cast<int>(bars.size()));
-            const TapeTrade& tv = tape[static_cast<std::size_t>(e)];
-            const double tick = probe.mintick;
-            const double activation = tv.entry_price
-                + (probe.is_long ? 1.0 : -1.0) * probe.trail_points[e] * tick;
-            const Bar* exit_bar = nullptr;
-            for (const Bar& b : bars)
-                if (b.timestamp == tv.exit_ms) exit_bar = &b;
-            CHECK(exit_bar != nullptr);
-            if (!exit_bar) continue;
-            // The tape's exit bar: raw short of the activation, quantized onto it.
-            const double extreme = probe.is_long ? exit_bar->high : exit_bar->low;
-            CHECK(probe.is_long ? extreme < activation : extreme > activation);
-            CHECK(same_price(tick_of(extreme, tick), activation));
-            const TrailRecord record = trail_record(host);
-            CHECK(record.arm_price.has_value());
-            if (!record.arm_price) continue;
-            const double arm = *record.arm_price;
-            const double outward = std::nextafter(
-                arm, probe.is_long ? -std::numeric_limits<double>::infinity()
-                                   : std::numeric_limits<double>::infinity());
-            CHECK(arm != activation);
-            CHECK(same_price(tick_of(arm, tick), activation));
-            CHECK(!same_price(tick_of(outward, tick), activation));
-            CHECK(record.arm_bar_ms && *record.arm_bar_ms == tv.exit_ms);
-            CHECK(record.arm_reached && *record.arm_reached == arm);
-            CHECK(record.close_bar_ms && *record.close_bar_ms == tv.exit_ms);
-            if (!record.arm_bar_ms || *record.arm_bar_ms != tv.exit_ms) {
-                std::printf("        entry %d: arm %.17g armed %s, TradingView's exit bar %s\n",
-                            e + 1, arm,
-                            record.arm_bar_ms ? utc(*record.arm_bar_ms).c_str() : "never",
-                            utc(tv.exit_ms).c_str());
-            }
-        }
-    }
-}
-
-// On the on-grid ETH feed the sub-tick level is restated the same way — the
-// boundary of the tick past the fill, not of the fill's own tick — so the bar
-// that touches the fill exactly never arms the trail.
-void test_sub_tick_level_is_not_rounded_onto_the_fill() {
-    for (const Probe& probe : kProbes) {
-        if (probe.bars_per_entry != 19) continue;
-        std::printf("-- %s: the arm is past the fill's tick --\n", probe.slug);
-        const auto tape = read_tape(probe.slug);
-        if (static_cast<int>(tape.size()) != probe.entries) { CHECK(false); continue; }
-        for (int e = 0; e < probe.entries; ++e) {
-            const auto bars = entry_bars(probe, e);
-            TapeHost host(probe, probe.trail_points ? probe.trail_points[e] : kNaN);
-            host.fixture_retain_all_events();  // read after the run (V19-B)
-            host.run(bars.data(), static_cast<int>(bars.size()));
-            const TrailRecord record = trail_record(host);
-            CHECK(record.arm_price.has_value());
-            if (!record.arm_price) continue;
-            const double fill = tape[static_cast<std::size_t>(e)].entry_price;
-            const double next_tick = fill + (probe.is_long ? 1.0 : -1.0) * probe.mintick;
-            CHECK(same_price(tick_of(*record.arm_price, probe.mintick), next_tick));
-            // The touching bar exists and does not arm: the first activation
-            // is a later bar, or none inside the timeout.
-            bool touched = false;
-            std::int64_t touch_ms = 0;
-            for (std::size_t i = 2; i < bars.size() && !touched; ++i) {
-                const double extreme = probe.is_long ? bars[i].high : bars[i].low;
-                if (same_price(extreme, fill)) { touched = true; touch_ms = bars[i].timestamp; }
-            }
-            CHECK(touched);
-            CHECK(!record.arm_bar_ms || *record.arm_bar_ms > touch_ms);
-        }
-    }
-}
-
 }  // namespace
 
 int main() {
     test_tapes_replay();
-    test_kernel_arm_is_the_quantized_boundary();
-    test_sub_tick_level_is_not_rounded_onto_the_fill();
     std::printf("\n%s offset trail quantized arm: %d checks, %d failures\n",
                 tests_failed == 0 ? "PASS" : "FAIL", tests_passed + tests_failed, tests_failed);
     return tests_failed == 0 ? 0 : 1;

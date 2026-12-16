@@ -20,8 +20,9 @@
 // between x = prev(r) and x = next(r). Every inexact case checks that. So the
 // absorbing lot closes r and the close's total is the request itself.
 //
-// Every case completes with one terminal fill of the close request: closed
-// units and filled_working equal to the request, remaining_after 0. The rows
+// In the host cases U and each lot are admitted separately. The original
+// quotients still define the arithmetic controls below. The fills use the
+// admitted quantities, with no working units left. The rows
 // are the whole lots, then r; the absorbing lot keeps fl(q - r) (or closes
 // whole when r is its full size); every other lot is untouched. The C++ cases
 // run on the request core's staged and direct paths, which must agree bit for
@@ -66,6 +67,7 @@
 // failing check. Source-free: the kernel-only profile registers the row.
 #include "../src/engine_internal.hpp"
 #include "../src/native_execution_consumer.hpp"
+#include "native_admitted_sizes.hpp"
 
 #include <pineforge/native_c_api.h>
 #include <pineforge/native_host.hpp>
@@ -402,8 +404,11 @@ void run_cpp_case(const Case& c, bool expect_inexact) {
     const Outcome direct = run_cpp(c, true);
     print_outcome("staged", staged);
     print_outcome("direct", direct);
-    judge(c, s, staged);
-    judge(c, s, direct);
+    // derived from rule 18 and the 1e-8 unit
+    const Case expected = native_size_fixture::admitted(c);
+    const Split booked = split_of(expected.lots, members_of(expected), expected.units);
+    judge(expected, booked, staged);
+    judge(expected, booked, direct);
     CHECK(staged == direct);
 }
 
@@ -412,18 +417,22 @@ void run_current_case(const Case& c) {
     const Split s = split_of(c.lots, members_of(c), c.units);
     print_split(c.name, s);
     CHECK(s.inexact());
+    // derived from rule 18 and the 1e-8 unit
+    const Case expected = native_size_fixture::admitted(c);
+    const Split booked = split_of(expected.lots, members_of(expected), expected.units);
     for (bool direct : {false, true}) {
         Host* host = nullptr;
         const Outcome o = run_cpp(c, direct, &host);
         print_outcome(direct ? "direct" : "staged", o);
-        judge(c, s, o);
+        judge(expected, booked, o);
         CHECK(host && !host->current_threw_ && host->current_);
         if (host && host->current_) {
             const auto* e = std::get_if<no::ExecutionAppliedEvent>(&*host->current_);
             CHECK(e != nullptr);
             if (e) {
-                CHECK(e->closed_units == c.units);
-                CHECK(e->filled_working == c.units);
+                // derived from rule 18 and the 1e-8 unit
+                CHECK(e->closed_units == expected.units);
+                CHECK(e->filled_working == expected.units);
                 CHECK(e->terminal);
             }
         }
@@ -493,6 +502,9 @@ void run_c_case(const Case& c) {
     const Split s = split_of(c.lots, members_of(c), c.units);
     print_split(c.name, s);
     CHECK(s.inexact());
+    // derived from rule 18 and the 1e-8 unit
+    const Case expected = native_size_fixture::admitted(c);
+    const Split booked = split_of(expected.lots, members_of(expected), expected.units);
     CHost h;
     h.c = &c;
     pf_native_callbacks_v1 table;
@@ -553,17 +565,19 @@ void run_c_case(const Case& c) {
                     f.closed_units, f.opened_units, f.filled_working, f.terminal);
     }
 
-    const double held = fold(s.survivors);
+    // derived from rule 18 and the 1e-8 unit
+    const double held = fold(booked.survivors);
     CHECK(h.error == 0);
     CHECK(rc == PF_NATIVE_OK);
     CHECK(state.lifecycle == PF_NATIVE_LIFECYCLE_COMPLETED);
-    CHECK(lots == s.survivors.size());
+    CHECK(lots == booked.survivors.size());
     CHECK(signed_units == (c.long_book ? held : -held));
     CHECK(h.fills.size() == 1);
     if (h.fills.size() == 1) {
-        CHECK(h.fills.front().closed_units == c.units);
+        // derived from rule 18 and the 1e-8 unit
+        CHECK(h.fills.front().closed_units == expected.units);
         CHECK(h.fills.front().opened_units == 0.0);
-        CHECK(h.fills.front().filled_working == c.units);
+        CHECK(h.fills.front().filled_working == expected.units);
         CHECK(h.fills.front().terminal == 1);
     }
     strategy_native_host_free(h.host);
@@ -720,8 +734,11 @@ void run_battery() {
         const int failures_before = failures;
         const Outcome staged = run_cpp(c, false);
         const Outcome direct = run_cpp(c, true);
-        judge(c, s, staged);
-        judge(c, s, direct);
+        // derived from rule 18 and the 1e-8 unit
+        const Case expected = native_size_fixture::admitted(c);
+        const Split booked = split_of(expected.lots, members_of(expected), expected.units);
+        judge(expected, booked, staged);
+        judge(expected, booked, direct);
         CHECK(staged == direct);
         if (failures != failures_before) {
             ++failed_books;

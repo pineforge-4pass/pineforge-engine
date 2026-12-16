@@ -1,11 +1,11 @@
-// Real settlements with pinned origin rosters, compared with
-// test-local copies of the old retain-capacity operations. No hash pins.
+// Check the link's live storage while a keeper remains open. Drive the
+// adapter's capacity operations separately with the tickets that retire.
 #define PINEFORGE_TEST_ALLOCATION_BYTES
 #include "global_allocation_replacement.hpp"
 
 #include <pineforge/detail/adapter_exposure_storage.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
-#include "../src/source/pine_placement_retention.hpp"
+#include "order_link_replay.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -116,18 +116,6 @@ void growth_fixture_clear(Container& container) {
 }
 } // namespace pineforge::detail
 
-// Compile the actual adapter call sites into this executable, substituting
-// only the two operations above. Its definitions satisfy the adapter symbols
-// before the static archive is searched, so pine_adapter.cpp.o is not pulled
-// from libpineforge.a. All other source/kernel objects are the normal library.
-// Removing a production release call also removes this test's observation;
-// the live witness then fails. No class, access specifier or state is changed.
-#define release_empty_exposure_capacity growth_fixture_release_empty
-#define clear_exposure_storage growth_fixture_clear
-#include "../src/source/pine_adapter.cpp"
-#undef clear_exposure_storage
-#undef release_empty_exposure_capacity
-
 namespace growth_fixture {
 namespace storage = pineforge::detail;
 using namespace pineforge;
@@ -219,15 +207,9 @@ void closed_id_heap_is_flat() {
     }
 }
 
-struct PinnedOrigins {
-    bool previous = source::detail::retain_retired_rows();
-    PinnedOrigins() { source::detail::set_retain_retired_rows(true); }
-    ~PinnedOrigins() { source::detail::set_retain_retired_rows(previous); }
-};
-
 class SettlementHost final : public source::PineStrategyHost {
 public:
-    explicit SettlementHost(int cycles) : cycles_(cycles) {
+    explicit SettlementHost(int cycles) : cycles_(cycles), exposures_(cycles) {
         source::PineStrategyConfig config;
         config.initial_capital = 1000000.0;
         config.default_qty_type = static_cast<int>(QtyType::FIXED);
@@ -250,14 +232,48 @@ public:
         const int cycle = (bar - 1) / 4;
         if (cycle >= cycles_) return;
         const auto id = "settled-" + std::to_string(cycle);
+        const auto& run = source::OrderLinkTest::active(link_);
+        const auto& lots = run.machine.lots();
+        const int phase = (bar - 1) % 4;
+        require(lots.size() == (phase == 1 ? 2u : 1u) && lots.front().id == "keeper"
+                && run.held.size() == lots.size() && run.entry_lots.size() == lots.size(),
+                "settled ids accumulated in the live book");
+        if (phase == 1) {
+            require(lots.back().id == id, "wrong transient opening");
+            if (!cycle) {
+                buckets_ = run.held.bucket_count();
+                capacity_ = run.entry_lots.capacity();
+            }
+            require(run.held.bucket_count() == buckets_ && run.entry_lots.capacity() == capacity_,
+                    "two live tickets grew storage with completed ids");
+            auto& e = exposures_[cycle];
+            e.units.emplace(lots.back().number, lots.back().steps * run.market.step);
+            e.opened.push_back(handle(lots.back().number));
+        }
+        if (phase == 2) {
+            auto& e = exposures_[cycle];
+            require(e.opened.size() == 1 && !run.held.count(e.opened.back().incarnation),
+                    "closed ticket remained held");
+            e.units.erase(e.opened.back().incarnation);
+            e.opened.pop_back();
+            storage::growth_fixture_release_empty(e.units);
+            storage::growth_fixture_release_empty(e.opened);
+        }
         if ((bar - 1) % 4 == 0) strategy_entry(id, true, kNa, kNa, 1.0);
         if ((bar - 1) % 4 == 1)
             strategy_exit("exit-" + id, id, 100.5, kNa, kNa, kNa, kNa, 100.0);
     }
     const std::vector<std::uint64_t>& hashes() const { return broker_state_hashes_; }
-    double keeper_units() const { return adapter_.source_unclosed_qty_for("keeper"); }
+    double keeper_units() const {
+        const auto& run = source::OrderLinkTest::active(link_);
+        const auto& lots = run.machine.lots();
+        require(lots.size() == 1 && lots.front().id == "keeper", "lost keeper");
+        return lots.front().steps * run.market.step;
+    }
 private:
     int cycles_;
+    std::vector<Exposure> exposures_;
+    std::size_t buckets_ = 0, capacity_ = 0;
 };
 
 struct RunResult {
@@ -269,12 +285,7 @@ struct RunResult {
 };
 
 RunResult live_run(const std::vector<Bar>& bars, int cycles, bool old) {
-    // Retained placement rows pin every origin, so the cohorts cannot spill.
-    // The keeper also prevents a flat-book clear from masking a missing
-    // per-cohort release. Read the saved container pointers only while both
-    // the host and this existing retention override are still alive.
-    PinnedOrigins pinned;
-    const auto erased_before = source::detail::retired_rows_erased();
+    // Read the saved container pointers only while the host is alive.
     SettlementHost host(cycles);
     Probe probe;
     probe.old_implementation = old;
@@ -287,11 +298,10 @@ RunResult live_run(const std::vector<Bar>& bars, int cycles, bool old) {
     }
     active = nullptr;
     require(host.last_error().empty(), "live settlement run completes");
-    require(source::detail::retired_rows_erased() == erased_before,
-            "origin placements remain pinned throughout the run");
     require(host.trade_count() == cycles, "every distinct cohort settles its real trade");
-    require(!probe.units.empty() && !probe.opened.empty(),
-            "real settlement reaches both production release call sites");
+    require(probe.units.size() == static_cast<std::size_t>(cycles)
+            && probe.opened.size() == probe.units.size(),
+            "each settled ticket exercised both capacity operations");
     RunResult result;
     for (const auto* units : probe.units) {
         require(units->empty(), "settled cohort retains no live provenance");

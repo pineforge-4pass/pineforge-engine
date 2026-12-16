@@ -444,8 +444,8 @@ std::vector<Probe> probes() {
          close_at(0, hm(2, 0), "B", 1, "close B first"), close_at(0, hm(3, 0), "A", 2, "close A"),
          close_at(0, hm(4, 0), "B", 3, "close B again")}));
 
-    // The scenarios of the retired reservation model's rows
-    // (test_integration_l4d), each strategy.close site a loop of its own
+    // The scenarios of the retired reservation model's rows,
+    // each strategy.close site a loop of its own
     // (tools/siteseq.py): no close holds a standing claim.
     const auto site = [](int step, const char* id, std::uint64_t token, const char* comment) {
         return close_at(8, step, id, token, comment);

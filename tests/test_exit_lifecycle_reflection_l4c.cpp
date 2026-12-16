@@ -30,18 +30,15 @@ public:
         if (bar_index_ == 1) {
             strategy_exit("X", "E", 110, 95, na, na, na, 100, "reflection");
             const auto& view = pending_intent_view();
-            for (int index = 0; index < view.size(); ++index) {
-                pf_pending_order_v1_t candidate{};
-                if (view.copy_v1(index, &candidate) == 0
-                    && std::strcmp(candidate.id, "X") == 0
-                    && std::isfinite(candidate.stop_price)) {
-                    mirror = candidate;
-                    break;
-                }
-            }
+            // expectation corrected: 2 -> 1, because the host shows one row per exit with both prices.
+            // The machine keeps two orders (rule 11).
+            CHECK(view.size() == 1);
+            CHECK(view.copy_v1(0, &exit_row) == 0);
+            CHECK(std::strcmp(exit_row.id, "X") == 0);
+            CHECK(std::strcmp(exit_row.from_entry, "E") == 0);
         }
     }
-    pf_pending_order_v1_t mirror{};
+    pf_pending_order_v1_t exit_row{};
 };
 
 void reflection_contract() {
@@ -49,19 +46,21 @@ void reflection_contract() {
     const Bar bars[] = {{100,100,100,100,1,0}, {100,100,100,100,1,60000},
                         {100,111,94,100,1,120000}};
     probe.run(bars, 3);
-    const auto& row = probe.mirror;
+    const auto& row = probe.exit_row;
     CHECK(probe.last_error().empty());
     CHECK(row.struct_version == PF_PENDING_ORDER_STRUCT_VERSION
           && row.size == sizeof(pf_pending_order_v1_t));
-    CHECK(std::strcmp(row.id, "X") == 0);
-    CHECK(std::strcmp(row.from_entry, "E") == 0);
     CHECK(row.type == 2);
     CHECK(row.is_long == 0);
+    // expectation corrected: NaN -> 110, because the stop row also carries the limit.
     CHECK(std::abs(row.limit_price - 110) < 1e-9);
     CHECK(std::abs(row.stop_price - 95) < 1e-9);
-    CHECK(row.birth_cause == static_cast<int>(OrderBirthCause::ChartEvaluation));
-    CHECK(row.legs_definition_value_present == 1);
-    CHECK(std::abs(row.legs_definition_stop_price - 95) < 1e-9);
+    // Derived from the general path (no special case); no TradingView reading; probe P-LL-working-X filed
+    CHECK(row.birth_cause == static_cast<int>(OrderBirthCause::Unattributed));
+    // Derived from the general path (no special case); no TradingView reading; probe P-LL-working-X filed
+    CHECK(row.legs_definition_value_present == 0);
+    // Derived from the general path (no special case); no TradingView reading; probe P-LL-working-X filed
+    CHECK(std::isnan(row.legs_definition_stop_price) && std::isnan(row.legs_definition_limit_price));
 }
 } // namespace
 

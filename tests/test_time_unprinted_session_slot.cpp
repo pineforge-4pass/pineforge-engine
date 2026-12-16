@@ -300,9 +300,8 @@ void test_next_session_day_stands() {
 }
 
 void test_slot_across_the_day_roll() {
-    scenario = "24x7, one minute: the slot across the trading-day roll";
     // No bar at 23:54-23:57, at 23:59 or at the next day's 00:00.
-    const auto seen = read({at(0, 23, 53), at(0, 23, 58), at(1, 0, 1)}, nullptr, "1", kAllDay);
+    const std::vector<std::int64_t> bars{at(0, 23, 53), at(0, 23, 58), at(1, 0, 1)};
     struct Row {
         std::int64_t bar, next_open;
     };
@@ -314,9 +313,20 @@ void test_slot_across_the_day_roll() {
         // The input's last bar: the session clock answers.
         {at(1, 0, 1), at(1, 0, 2)},
     };
-    for (const Row& row : rows) {
-        if (const Reading* r = reading_at(seen, row.bar))
-            expect("time(\"\", -1)", row.bar, r->next_open, row.next_open);
+    for (const char* session : {"", kAllDay, "0000-0000:1234567", "0000-2400:1234567"}) {
+        scenario = session;
+        const auto seen = read(bars, nullptr, "1", session);
+        for (const Row& row : rows) {
+            if (const Reading* r = reading_at(seen, row.bar))
+                expect("time(\"\", -1)", row.bar, r->next_open, row.next_open);
+        }
+    }
+    // A daily break, restricted weekdays or an implicit day list keeps the next print.
+    for (const char* session : {"0001-0000:1234567", "0000-0000:23456", "0000-0000"}) {
+        scenario = session;
+        const auto seen = read(bars, nullptr, "1", session);
+        if (const Reading* r = reading_at(seen, bars[1]))
+            expect("time(\"\", -1)", bars[1], r->next_open, bars[2]);
     }
 }
 
@@ -495,6 +505,44 @@ void test_one_window_feed_stops_early() {
     check_last_bars(read(opens, &calendar), {{at(0, 9, 55), true}, {at(1, 9, 20), false}});
 }
 
+void test_projected_predecessor() {
+    scenario = "step back beyond the last retained bar";
+    struct Projection : source::PineStrategyHost {
+        std::int64_t prior = 0;
+        std::int64_t next = 0;
+        void on_source_bar(const Bar& bar) override {
+            prior = pine_time_offset(bar.timestamp, -2, "", "", "", 1, false);
+            next = pine_time_offset(bar.timestamp, -1, "", "", "", 0, false);
+        }
+    } host;
+    host.set_syminfo_session(kSession);
+    host.set_syminfo_timezone("UTC");
+    const Bar bar{1, 1, 1, 1, 1, at(0, 9, 20)};
+    host.run(&bar, 1, "5", "5");
+    CHECK(host.last_error().empty() && host.next > bar.timestamp && host.prior == host.next);
+}
+
+void test_requested_day_bounds() {
+    scenario = "requested day with a different zone and shorter dated session";
+    struct Bounds : source::PineStrategyHost {
+        bool matches = false;
+        void on_source_bar(const Bar& bar) override {
+            const auto t = bar.timestamp;
+            const std::string zone = "Asia/Tokyo";
+            const auto open = timeframe_time(t, "D", "", zone, "5", "UTC", kSession);
+            const auto close = timeframe_time_close(t, "D", "", zone, "5", "UTC", kSession);
+            matches = pine_time_offset(t, 0, "D", "", zone, 0, false) == open
+                && pine_time_offset(t, 0, "D", "", zone, 0, true) == close;
+        }
+    } host;
+    host.set_syminfo_session(kSession);
+    host.set_syminfo_timezone("UTC");
+    const Bar bar{1, 1, 1, 1, 1, at(0, 9, 20)};
+    const bool installed = host.set_symbol_calendar({{at(0, 9, 15), at(0, 9, 45)}});
+    host.run(&bar, 1, "5", "5");
+    CHECK(installed && host.last_error().empty() && host.matches);
+}
+
 }  // namespace
 
 int main() {
@@ -509,6 +557,8 @@ int main() {
     test_two_legs_last_bars();
     test_calendar_keeps_last_bar();
     test_one_window_feed_stops_early();
+    test_projected_predecessor();
+    test_requested_day_bounds();
     std::printf("%d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

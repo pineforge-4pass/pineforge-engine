@@ -162,11 +162,16 @@ static void test_percent_of_equity_sizes_against_full_notional() {
     std::printf("test_percent_of_equity_sizes_against_full_notional\n");
     std::vector<Bar> feed = make_feed(200);
 
+    // Each step is a whole number of 1e-8 units: 390625 and 19531250.
+    // Each step then buys the same exposure at point values 50 and 1.
+    constexpr double futures_step = 1.0 / 256;
     PvProbe base(QtyType::PERCENT_OF_EQUITY, 10.0, 0.0);
+    base.set_syminfo_metadata("qty_step", 50 * futures_step);
     base.run(feed.data(), (int)feed.size());
 
     PvProbe fut(QtyType::PERCENT_OF_EQUITY, 10.0, 0.0);
     fut.set_syminfo_pointvalue(50.0);
+    fut.set_syminfo_metadata("qty_step", futures_step);
     fut.run(feed.data(), (int)feed.size());
 
     CHECK(base.trade_count() > 10);
@@ -177,6 +182,7 @@ static void test_percent_of_equity_sizes_against_full_notional() {
         const Trade& b = fut.get_trade(i);
         CHECK(b.entry_price == a.entry_price);
         CHECK(b.exit_price == a.exit_price);
+        CHECK(a.qty >= 50 * futures_step && b.qty >= futures_step);
         // Cash budget buys 50× fewer contracts when each is worth 50×
         // more per point...
         CHECK(near(b.qty, a.qty / 50.0));

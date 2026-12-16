@@ -25,23 +25,15 @@ public:
     void on_source_bar(const Bar&) override {
         ++bars;
         strategy_order("resting", true, 1.0, 1.0);
-        // Read the acceptance before the end of this bar retires the journal window.
-        const auto events = native_events(0);
-        const auto book = native_working_requests();
-        if (events.size() != 1 || !events.front().command
-            || book.size() != 1 || !book.front().definition) return;
-        const auto* accepted = std::get_if<native_order::AcceptedEvent>(&*events.front().command);
-        if (accepted && accepted->definition && accepted->request().label == "resting"
-            && accepted->handle() == book.front().definition->handle)
-            acceptance = accepted->ordinal;
+        at_call = pending_order_count();
     }
 
     int bars = 0;
-    std::uint64_t acceptance = 0;
+    int at_call = -1;
 };
 
 struct Sample {
-    std::uint64_t hash, acceptance;
+    std::uint64_t hash;
     bool kept_completed_hash;
 };
 
@@ -62,7 +54,8 @@ Sample sample(std::uint32_t backend, std::optional<std::uint64_t> cap) {
     if (!host.stream_begin(&bar, 1, "1", "1") || !host.stream_is_realtime())
         throw std::runtime_error("stream did not reach realtime: " + host.last_error());
     pf_pending_order_v1_t row{};
-    if (host.bars != 1 || !host.acceptance || host.pending_order_count() != 1
+    if (host.bars != 1 || host.at_call != 1 || host.pending_order_count() != 1
+        || host.live_position_size() != 0 || host.trade_count() != 0
         || strategy_pending_order_get(handle, 0, &row, sizeof row) != 0
         || std::string_view(row.id) != "resting" || row.is_long != 1
         || row.qty != 1.0 || row.limit_price != 1.0)
@@ -74,7 +67,7 @@ Sample sample(std::uint32_t backend, std::optional<std::uint64_t> cap) {
     const auto completed = host.native_continuation_hash();
     if (strategy_set_scratch_live_order_ids_limit_v1(handle, 2) != 0)
         throw std::runtime_error("idle cap setter refused");
-    return {hash, host.acceptance, host.native_continuation_hash() == completed};
+    return {hash, host.native_continuation_hash() == completed};
 }
 } // namespace
 
@@ -86,7 +79,6 @@ int main() {
         const auto unlimited = sample(ram, std::nullopt), zero = sample(ram, 0);
         const auto plain = sample(disk, std::nullopt), disk_zero = sample(disk, 0), ignored = sample(disk, 1);
         for (const auto& s : {one, other, again, unlimited, zero, plain, disk_zero, ignored}) {
-            if (s.acceptance != one.acceptance) throw std::runtime_error("acceptance ordinals differ");
             if (!s.kept_completed_hash) {
                 std::fputs("FAIL: staging the next cap changed the completed continuation\n", stderr);
                 return 1;

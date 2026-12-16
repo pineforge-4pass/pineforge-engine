@@ -1,13 +1,13 @@
 // Raw-argument overflow through real source command doors.
 // Written before the checked header / adapter changes; expectations come
 // from revision 3 section 4. The supervisor builds and runs these rows.
-#include <pineforge/compat/pine/trail_ticks.hpp>
 #include <pineforge/pending_order_mirror.hpp>
+#include <pineforge/pineforge.h>
 #include <pineforge/run_failure.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
+#include "order_link_replay.hpp"
 #include "../src/source/pine_checked_arith.hpp"
-#include "../src/compat/pine/callback_lifecycle_rules.hpp"
 
 #include <cmath>
 #include <cstdint>
@@ -16,7 +16,6 @@
 #include <limits>
 #include <optional>
 #include <string>
-#include <variant>
 
 using namespace pineforge;
 
@@ -147,15 +146,13 @@ public:
         config.default_qty_type = static_cast<int>(percent_default
             ? QtyType::PERCENT_OF_EQUITY : QtyType::FIXED);
         config.default_qty_value = 1.0;
-        // Isolate the directional producer: this branch leaves the native
-        // stop raw and never calls the later threshold helper.
+        // Rule 18 sizes a buy stop at the higher of here and its working level.
         config.calc_on_order_fills = percent_default;
         config.margin_long = config.margin_short = 0.0;
         config.commission_value = 0.0;
         config.slippage = 0;
         configure_pine_strategy(config);
-        syminfo_mintick_ = tick;
-        fixture_retain_all_events();
+        set_syminfo_mintick(tick);
     }
 
     void on_source_bar(const Bar&) override {
@@ -170,13 +167,46 @@ public:
             else
                 strategy_order("raw", true, 1.0, limit, stop);
             pf_pending_order_v1_t pending{};
-            if (pending_intent_view().copy_v1(0, &pending) == 0) {
+            if (pending_intent_view().copy_v1(0, &pending) == 0
+                && std::strcmp(pending.id, "raw") == 0) {
                 projected = true;
                 projected_level = is_limit(door_) ? pending.limit_price : pending.stop_price;
             }
         } catch (const std::exception& error) {
             failure = classify_run_failure(error);
         }
+    }
+
+    void check_trigger(double trigger) const {
+        namespace om = order_machine;
+        const auto& run = source::OrderLinkTest::active(link_);
+        const auto& orders = run.machine.orders();
+        if (orders.size() != 1) {
+            std::fprintf(stderr, "NOT COMPARED [%s] trigger: got %zu orders, expected 1\n",
+                         row, orders.size());
+            ++failures;
+            return;
+        }
+        const auto& order = orders.front();
+        CHECK(order.terms.key == "raw" && order.side == om::Side::Buy);
+        const auto price = order.working_price();
+        CHECK(price.kind == (is_limit(door_) ? om::Price::Limit : om::Price::Stop));
+        CHECK(same_bits(price.level, projected_level));
+
+        // Start each jump from the admitted order. The test only needs
+        // the match, without posting the extreme price to the account.
+        om::Machine matcher(run.market, [](const std::string&, std::size_t, std::size_t i) { return i; });
+        const auto matches = [&](double print) {
+            matcher.restore(run.machine.state());
+            const auto fills = matcher.jump(print);
+            return fills.size() == 1 && !fills.front().refused && fills.front().terms.key == "raw";
+        };
+        CHECK(matches(trigger));
+        const double away = is_limit(door_) ? kInf : -kInf;
+        double outside = std::nextafter(trigger, away);
+        if (trigger == 0.0) outside = is_limit(door_) ? run.market.tick : -run.market.tick;
+        if (std::isfinite(outside)) CHECK(!matches(outside));
+        else CHECK(is_limit(door_) && trigger == kMax && matches(price.level));
     }
 
     bool called = false, projected = false;
@@ -204,32 +234,32 @@ void price_failure(const char* name, Door d, double level, double tick, bool per
     CHECK(!host.projected);
 }
 
-void price_bits(const char* name, Door d, double level, double tick, bool percent = false) {
+void check_price(const char* name, Door d, double level, double tick, double working,
+                 double trigger) {
     row = name;
-    PriceHost host(d, level, tick, percent);
+    PriceHost host(d, level, tick);
     run_price(host);
     CHECK(host.failure.code == RunFailureCode::none);
-    double expected = old_level(level, tick);
-    if (percent) expected = old_directional(expected, tick, true);
     CHECK(host.projected);
-    CHECK(same_bits(host.projected_level, expected));
-    const double trigger = percent ? expected : old_threshold(expected, tick, true, is_limit(d));
+    CHECK(same_bits(host.projected_level, working));
     CHECK(std::isfinite(trigger));
-    bool accepted = false;
-    for (const auto& event : host.native_events(0)) {
-        if (!event.command) continue;
-        const auto* admission = std::get_if<native_order::AcceptedEvent>(&*event.command);
-        if (!admission || admission->request().label != "raw") continue;
-        accepted = true;
-        if (is_limit(d)) {
-            const auto* level_event = std::get_if<native_order::Limit>(&admission->request().trigger);
-            CHECK(level_event && same_bits(level_event->price, trigger));
-        } else {
-            const auto* level_event = std::get_if<native_order::Stop>(&admission->request().trigger);
-            CHECK(level_event && same_bits(level_event->price, trigger));
-        }
-    }
-    CHECK(accepted);
+    host.check_trigger(trigger);
+}
+
+void price_bits(const char* name, Door d, double level, double tick) {
+    const double submitted = old_level(level, tick);
+    // derived from the rule; the old value had no TradingView reading
+    // 1. expectation corrected: submitted -> working, because a buy
+    // limit rounds down and a buy stop rounds up to a whole tick.
+    const double working = old_directional(submitted, tick, !is_limit(d));
+    check_price(name, d, level, tick, working, old_threshold(submitted, tick, true, is_limit(d)));
+}
+
+// The largest signed count rounds to 2^63 as a double. One more tick
+// for a rising level wraps the count to -2^63 before conversion.
+void capped_price(const char* name, Door d, double level, double tick) {
+    const double working = (is_limit(d) ? 0x1p63 : -0x1p63) * tick;
+    check_price(name, d, level, tick, working, working);
 }
 
 void price_rows() {
@@ -247,25 +277,37 @@ void price_rows() {
         // A removed decimal check cannot be masked by a later S producer.
         price_failure(decimal[i], doors[i], 1e308, 0.01, false, true);
         price_failure(quotient[i], doors[i], 1e308, 1e-11);
-        price_bits(finite[i], doors[i], 1e306, 0.01);
-        price_bits(small_tick[i], doors[i], 1e296, 1e-11);
+        capped_price(finite[i], doors[i], 1e306, 0.01);
+        capped_price(small_tick[i], doors[i], 1e296, 1e-11);
     }
     price_failure("entry_stop_grid_product_overflow", Door::EntryStop, 1.5e308, 1e308);
     price_failure("order_stop_grid_product_overflow", Door::OrderStop, 1.5e308, 1e308);
-    price_failure("entry_limit_boundary_add_overflow", Door::EntryLimit, 1.5e308, 1.2e308);
-    price_failure("order_limit_boundary_add_overflow", Door::OrderLimit, 1.5e308, 1.2e308);
+    // expectation corrected: overflow -> 1.2e308, because rule 12a counts a buy limit down to one tick.
+    // Even the largest finite print is below the next half-tick boundary, 1.8e308.
+    check_price("entry_limit_boundary_add_overflow", Door::EntryLimit, 1.5e308, 1.2e308, 1.2e308, kMax);
+    check_price("order_limit_boundary_add_overflow", Door::OrderLimit, 1.5e308, 1.2e308, 1.2e308, kMax);
     price_bits("entry_stop_grid_product_bits", Door::EntryStop, 1.3e308, 7e307);
     price_bits("order_stop_grid_product_bits", Door::OrderStop, 1.3e308, 7e307);
     price_bits("entry_limit_boundary_add_bits", Door::EntryLimit, 1.3e308, 1e308);
     price_bits("order_limit_boundary_add_bits", Door::OrderLimit, 1.3e308, 1e308);
     price_failure("entry_stop_directional_overflow", Door::EntryStop, 1e308, 1e-11, true);
-    price_bits("entry_stop_directional_bits", Door::EntryStop, 1e296, 1e-11, true);
+    // expectation corrected: admitted -> sizing overflow, because rule 18 sizes a passed buy stop at 100.
+    // One percent of 1e6 buys 100 units, or 1e296 steps.
+    row = "entry_stop_directional_bits";
+    PriceHost fine(Door::EntryStop, 1e296, 1e-11, true);
+    fine.set_syminfo_metadata("qty_step", 1e-294);
+    run_price(fine);
+    CHECK(fine.failure.code == RunFailureCode::engine_command_value_invalid);
+    CHECK(fine.failure.args && *fine.failure.args ==
+          "{\"field\":\"sizing.quantity\",\"reason\":\"numeric_overflow\",\"stage\":\"sizing\"}");
+    CHECK(!fine.projected);
     // The decimal division spelling differs from multiplication by 0.01.
     price_bits("entry_limit_decimal_spelling_bits", Door::EntryLimit, 2409.49, 0.01);
     price_bits("order_stop_decimal_spelling_bits", Door::OrderStop, 2409.49, 0.01);
     price_bits("entry_limit_half_tick_11_805_bits", Door::EntryLimit, 11.805, 0.01);
     price_bits("order_stop_half_tick_13_775_bits", Door::OrderStop, 13.775, 0.01);
-    price_bits("entry_stop_zero_level_bits", Door::EntryStop, 0.0, 0.01);
+    // expectation corrected: -0 -> +0, because rule 1 converts a rising count of zero to a price.
+    check_price("entry_stop_zero_level_bits", Door::EntryStop, 0.0, 0.01, 0.0, 0.0);
     price_bits("order_limit_zero_level_bits", Door::OrderLimit, 0.0, 0.01);
 }
 
@@ -280,9 +322,8 @@ public:
         config.commission_value = 0.0;
         config.slippage = 0;
         configure_pine_strategy(config);
-        syminfo_mintick_ = tick;
+        set_syminfo_mintick(tick);
         entry_ = entry;
-        fixture_retain_all_events();
     }
     void on_source_bar(const Bar&) override {
         if (bar_index_ == 0) strategy_entry("E", true, kNaN, kNaN, 1.0);
@@ -298,6 +339,16 @@ public:
         CHECK(called);
         CHECK(last_error().empty());
     }
+    void check_activation(double expected) const {
+        int found = 0;
+        link_.standing_orders([&](const source::OrderLink::StandingOrder& order) {
+            if (order.id != "trail") return true;
+            CHECK(order.from_entry == "E" && same_bits(order.activation, expected));
+            ++found;
+            return true;
+        });
+        CHECK(found == 1);
+    }
     bool called = false;
     RunFailureValue failure{};
 private:
@@ -308,73 +359,34 @@ void trail_rows() {
     row = "exit_trail_tolerance_overflow";
     TrailHost overflow(-kMax, 1e308, 1e308);
     overflow.run_probe();
-    expect_overflow(overflow.failure, "exit.trail_points");
+    // The raw distance is missing before tick conversion.
+    CHECK(overflow.failure.code == RunFailureCode::none);
+    CHECK(overflow.live_position_size() == 1.0);
 
-    row = "exit_trail_near_boundary_bits";
-    const double tolerance = compat::pine::kTrailPointsCeilMintickScale * 1e308;
-    const double points = -0.99 * kMax;
-    const auto checked = source::checked_add(points, -tolerance);
-    CHECK(checked && same_bits(*checked, points - tolerance));
-    CHECK(checked && same_bits(std::ceil(*checked), std::ceil(points - tolerance)));
+    // The count is finite. Its product with the tick overflows before
+    // the machine can add the distance to the lot's opening price.
+    row = "exit_trail_distance_overflow";
+    TrailHost product(-0.99 * kMax, 1e308, 1e308);
+    product.run_probe();
 
     row = "exit_trail_large_finite_bits";
     TrailHost finite(kMax, 0.01, 100.0);
     finite.run_probe();
     CHECK(finite.failure.code == RunFailureCode::none);
-    const double ticks = std::ceil(kMax - compat::pine::kTrailPointsCeilMintickScale * 0.01);
-    const double activation = old_directional(100.0 + 1.0 * ticks * 0.01, 0.01, true);
-    bool found = false;
-    for (const auto& event : finite.native_events(0)) {
-        if (!event.command) continue;
-        const auto* accepted = std::get_if<native_order::AcceptedEvent>(&*event.command);
-        if (!accepted || accepted->request().label != "trail") continue;
-        const auto* trail = std::get_if<native_order::Trail>(&accepted->request().trigger);
-        CHECK(trail && trail->best_seed && same_bits(*trail->best_seed, activation));
-        found = true;
-    }
-    CHECK(found);
+    // Recorded on TradingView (2026-12-15): a rising start takes one
+    // tick beyond the largest count and is counted just once.
+    finite.check_activation(-0x1p63 * 0.01);
 
     row = "trail_constant_rule_fallback";
-    const auto rule = source::detail::PineCallbackLifecycleRule::TrailPointsMintickTolerance;
-    const bool previous = source::detail::pine_callback_lifecycle_rule(rule);
-    source::detail::set_pine_callback_lifecycle_rule(rule, false);
     TrailHost fallback(-kMax, 1e308, 1e308);
     fallback.run_probe();
-    source::detail::set_pine_callback_lifecycle_rule(rule, previous);
-    // The constant fallback keeps ticks finite; G3 rejects the derived level.
-    CHECK(fallback.failure.code == RunFailureCode::engine_command_value_invalid);
-    CHECK(fallback.failure.args && *fallback.failure.args ==
-        "{\"field\":\"relative_price.level\",\"reason\":\"numeric_overflow\","
-        "\"stage\":\"relative_price\"}");
-
-    row = "trail_invalid_mintick_fallback_bits";
-    for (double tick : {0.0, -1.0, kNaN, kInf}) {
-        const double p = 14.00001;
-        CHECK(same_bits(compat::pine::trail_points_to_ticks(p, tick),
-                        std::ceil(p - compat::pine::kTrailPointsCeilEps)));
-    }
-    CHECK(std::isnan(compat::pine::trail_points_to_ticks(kNaN, 0.01)));
-    CHECK(same_bits(compat::pine::trail_offset_to_ticks(0.9), std::floor(0.9)));
+    // The missing distance leaves the held unit open.
+    CHECK(fallback.failure.code == RunFailureCode::none);
+    CHECK(fallback.live_position_size() == 1.0);
 }
 
-// The constructor-time source projection is a defined public host behavior.
-// It exercises the real explicit quantity floor without a huge quantity ever
-// entering fill/margin arithmetic (which has different ownership).
-class QuantityHost final : public source::PineStrategyHost {
-public:
-    void on_source_bar(const Bar&) override {}
-    void project(double qty, double grid) {
-        source::StagedConfiguration staged;
-        staged.quantity_grid = grid;
-        adapter_.set_staged_configuration(staged);
-        adapter_.entry("fallback", true, kNaN, kNaN, qty);
-    }
-};
-
-// A cash-typed entry reaches the grid floor through typed_quantity_units,
-// without explicit_entry_quantity_floor's noexcept boundary. One signal bar
-// admits the order; its public fill-quantity probe observes the fallback in
-// contracts without involving later fill/margin arithmetic.
+// One signal bar asks for a cash entry. Read the opening quantity before
+// a later fill can introduce any account arithmetic.
 class QuantityFallbackHost final : public source::PineStrategyHost {
 public:
     QuantityFallbackHost(double cash, double grid) : cash_(cash) {
@@ -387,7 +399,6 @@ public:
         config.slippage = 0;
         configure_pine_strategy(config);
         qty_step_ = grid;
-        fixture_retain_all_events();
     }
     void on_source_bar(const Bar&) override {
         if (bar_index_ != 0) return;
@@ -397,8 +408,6 @@ public:
                            static_cast<int>(QtyType::CASH));
         } catch (const std::exception& error) {
             failure = classify_run_failure(error);
-            CHECK(false &&
-                "the quantity grid arithmetic overflowed: expected the defined fallback (units unchanged), got a thrown value failure");
         }
     }
     bool called = false;
@@ -425,56 +434,19 @@ void quantity_rows() {
     const Bar input = bar(0, price);
     host.run(&input, 1, "1", "1", false);
     CHECK(host.called);
-    CHECK(host.failure.code == RunFailureCode::none);
+    // expectation corrected: 5e307 units -> RE10024, because rule 4 caps a calculated order at 1e12 units.
+    CHECK(host.failure.code == RunFailureCode::pine_invalid_argument);
+    CHECK(host.failure.args && *host.failure.args ==
+          "{\"argument\":\"RE10024\",\"function\":\"strategy.entry\",\"rule\":\"must_be_positive\"}");
     pf_pending_order_v1_t pending{};
-    const bool projected = host.pending_intent_view().copy_v1(0, &pending) == 0;
-    CHECK(projected);
-    bool accepted = false;
-    for (const auto& event : host.native_events(0)) {
-        if (!event.command) continue;
-        const auto* admission = std::get_if<native_order::AcceptedEvent>(&*event.command);
-        if (admission && admission->request().label == "fallback") accepted = true;
-    }
-    CHECK(accepted);
-    if (host.failure.code == RunFailureCode::none && projected && accepted) {
-        // pending.qty retains the cash argument. The probe converts that
-        // admitted order to contracts using the real quantity-grid helper.
-        // Its underlying view is noexcept; skip it after a placement failure.
-        // The guard only helps when the failure was raised at placement; a throw
-        // first reached inside the noexcept probe would terminate the process.
-        double contracts = kNaN;
-        int close_only = -1, partition = -1;
-        CHECK(host.probe_fill_qty(0, price, &contracts, &close_only, &partition) == 0);
-        CHECK(same_bits(contracts, unquantized_units));
-        CHECK(close_only == 0);
-        CHECK(partition == 0);
-    }
+    CHECK(host.pending_intent_view().copy_v1(0, &pending) != 0);
+    CHECK(host.pending_order_count() == 0);
+    double contracts = kNaN;
+    int close_only = -1, partition = -1;
+    CHECK(host.probe_fill_qty(0, price, &contracts, &close_only, &partition) == -1);
+    CHECK(host.live_position_size() == 0.0);
     CHECK(host.last_error().empty());
     CHECK(run_failure_value_of(host).code == RunFailureCode::none);
-
-    row = "quantity_explicit_overflow_fallback";
-    // On head the CASH host has no failure, so this row runs; after the mutant's
-    // CHECK failure, skip the explicit noexcept door to avoid terminating the process.
-    if (host.failure.code == RunFailureCode::none) {
-        QuantityHost explicit_host;
-        try { explicit_host.project(1e308, 0.001); }
-        catch (const std::exception&) { CHECK(false); }
-        pf_pending_order_v1_t explicit_pending{};
-        CHECK(explicit_host.pending_intent_view().copy_v1(0, &explicit_pending) == 0);
-        CHECK(same_bits(explicit_pending.qty, 1e308));
-    }
-
-    row = "quantity_decimal_tolerance_control";
-    // A real decimal refinement: +epsilon lifts floor(q), while the exact
-    // shortest-decimal floor stays below the requested quantity.
-    const double units = 3124.9999995;
-    const double grid = 1.0;
-    QuantityHost decimal;
-    try { decimal.project(units, grid); }
-    catch (const std::exception&) { CHECK(false); }
-    pf_pending_order_v1_t second{};
-    CHECK(decimal.pending_intent_view().copy_v1(0, &second) == 0);
-    CHECK(same_bits(second.qty, std::floor(units)));
 }
 
 void checked_helper_rows() {

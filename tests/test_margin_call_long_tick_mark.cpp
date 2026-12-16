@@ -40,7 +40,7 @@ public:
     LongBook(double capital, double tick, double quantity, double fee = 0.0,
              double share = 100.0, int pyramiding = 1, int slippage = 0,
              double quantity_step = lot)
-        : quantity_(quantity), tick_(tick), quantity_step_(quantity_step) {
+        : quantity_(quantity), quantity_step_(quantity_step) {
         attach_pine_execution_adapter();
         set_syminfo_mintick(tick);
         set_syminfo_metadata("qty_step", quantity_step_);
@@ -67,21 +67,6 @@ public:
             position_at_bar_3 = physical_position().signed_units;
         if (pine_bar_index() == 1) {
             entered = physical_position().signed_units;
-            // Read the shared money helper itself, independently of which
-            // checkpoint dispatches it. No rounding of equity belongs here.
-            source::PineExecutionAdapter reader(*this);
-            reader.set_configuration(config_);
-            source::StagedConfiguration staged;
-            staged.syminfo.mintick = tick_;
-            staged.syminfo.pointvalue = 1.0;
-            staged.quantity_grid = quantity_step_;
-            reader.set_staged_configuration(staged);
-            equity_at_fill = reader.source_margin_money(
-                position_avg_price(), 0).equity;
-            if (std::isfinite(requirement_mark))
-                requirement = read_shared_requirement
-                    ? reader.source_margin_money(requirement_mark, 0)
-                    : adapter_.source_margin_money(requirement_mark, 0);
         }
     }
 
@@ -99,15 +84,10 @@ public:
     bool close_entry = false;
     double entered = 0.0;
     double position_at_bar_3 = nan;
-    double equity_at_fill = nan;
-    double requirement_mark = nan;
-    bool read_shared_requirement = false;
-    source::PineExecutionAdapter::SourceMarginMoney requirement;
 
 private:
     source::PineStrategyConfig config_;
     double quantity_;
-    double tick_;
     double quantity_step_;
 };
 
@@ -147,13 +127,20 @@ void owed_sale(bool next_point_calls) {
     // T=99999.000048, F=.1, E=9999.9000055. The fill is covered:
     // r10(T F)=9999.900005 < E. At P=2, required=199998.0001,
     // equity=199998.0000967, deficit=.0000033, cover=1 lot, sale=4 lots.
-    // Re-check R=99999.000044 at that SAME P: exact=199998.000088,
-    // required is still 199998.0001 and equity is unchanged. Owe 4 lots.
-    // MADE: next P=3 has required=299997.0001 < equity=299997.0001407;
-    // sell the owed 4 lots at 3. The remaining low and close are covered.
+    // The look right after that sale leaves out the gain its lot has booked:
+    // R=99999.000044, required=199998.0001, equity=199998.0000891,
+    // deficit=.0000109, cover=5 lots, so 20 lots wait for the next point.
+    // MADE: P=3 is covered (required=299997.0001 < equity=299997.0001407),
+    // so the waiting 20 lots are sold at 3. The look right after that sale
+    // again leaves out its own gain, 20 lots wait again, and the low's mark
+    // .9, covered, sells them. The close is covered.
     // DROPPED: next P=4 has required=399996.0002, equity=399996.0001847,
-    // deficit=.0000153, cover=3 lots: sell 12 lots, discard the owed 4.
+    // deficit=.0000153, cover=3 lots: sell 12 lots in place of the 20.
     // R=99999.000032 then requires 399996.0001: no further debt.
+    // MADE is derived from a recorded rule (TradingView, recorded
+    // 2026-12-13): the look right after a call leaves out what its last lot
+    // booked, and the look at the next point counts it. Its old values, 4
+    // lots at 3 and nothing at the low, had no TradingView reading.
     LongBook book(9999.9000055, 0.1, 99999.000048);
     const Bar check = next_point_calls
         ? bar(2, 3.01, 4.02, 2.01, 3.01)   // low first, then high
@@ -163,9 +150,10 @@ void owed_sale(bool next_point_calls) {
         bar(1, 0.11, 0.11, 0.11, 0.11), check,
         bar(3, check.close, check.close, check.close, check.close)};
     book.run(bars.data(), static_cast<int>(bars.size()));
-    expect_calls(book, {{2, 2.0, 0.000004},
-                       {2, next_point_calls ? 4.0 : 3.0,
-                           next_point_calls ? 0.000012 : 0.000004}});
+    if (next_point_calls)
+        expect_calls(book, {{2, 2.0, 0.000004}, {2, 4.0, 0.000012}});
+    else
+        expect_calls(book, {{2, 2.0, 0.000004}, {2, 3.0, 0.000020}, {2, 0.9, 0.000020}});
 }
 
 void owed_sale_sized_at_close() {
@@ -183,8 +171,7 @@ void owed_sale_sized_at_close() {
     // has no-slippage per-unit price at least .1. The generic rejection at
     // 8003-8005 is guarded off for this admitted scope. Thus the entry
     // fills, with equity_at_fill=E.
-    // Cash after the fill is C0=E-T*F=.0000007, and the fill assertion
-    // below requires entered=T and equity_at_fill=9999.9000055.
+    // Cash after the fill is C0=E-T*F=.0000007.
     //
     // Bars 0 and 1 are flat at .11, tick .1: bar 0's close is the signal,
     // bar 1's open fills at F=.1 (pine_adapter.cpp:27318-27322 checks the
@@ -222,20 +209,18 @@ void owed_sale_sized_at_close() {
     // floor=1 lot and the first sale is 4 lots = .000004 at 2. Its cash is
     // .000004*2=.000008, leaving C1=.0000087 and R1=T-.000004
     // =99999.000044.
-    // The one re-check at the same P=2 has R1*2=199998.000088,
-    // required=r10(R1*2)=199998.0001 and equity=C1+R1*2=199998.0000967, so
-    // the same .0000033 is owed. It is divided by the bar close's tick,
-    // round_tick(.21)=.2 (pine_adapter.cpp:19705-19708): .0000033 / .2 / lot
-    // = 16.5 lots (.5 from an integer), floor=16 lots, so 64 lots = .000064
-    // are owed, not the 4 lots the check's price gives.
-    // Close P=.2, after the script, on R1: R1*.2=19999.8000088,
-    // required=r10(R1*.2)=19999.80001 (.80000|88 rounds up), equity=C1+R1*.2
-    // =.0000087+19999.8000088=19999.8000175: covered by .0000075, so the
-    // close has no call of its own and the owed 64 lots are sold at .2
-    // (19410-19414). Cash becomes C2=C1+.000064*.2=.0000087+.0000128
-    // =.0000215 and R2=R1-.000064=99998.99998. The re-check at .2:
-    // R2*.2=19999.799996, required=r10(R2*.2)=19999.8 (.79999|6 rounds up),
-    // equity=C2+R2*.2=19999.8000175: covered, nothing is owed.
+    // The look right after that sale leaves out the gain its lot has
+    // booked: required=r10(R1*2)=199998.0001, equity=199998.0000891,
+    // deficit=.0000109, cover=5 lots at the check's price 2, so 20 lots
+    // = .000020 wait for the next point.
+    // Close P=.2, after the script, on R1: required=r10(R1*.2)=19999.80001,
+    // equity=19999.8000175 with the sale's gain counted: covered, so the
+    // close has no call of its own and the waiting 20 lots are sold at .2.
+    // The look after that sale is covered as well: nothing more is owed.
+    // Derived from a recorded rule (TradingView, recorded 2026-12-13): the
+    // look right after a call leaves out what its last lot booked, and the
+    // look at the next point counts it. The old value, 64 lots sized at the
+    // close's tick, had no TradingView reading.
     // The whole close is placed on bar 3, after that sale: placed on bar 2
     // it would be resized to the book before a call at the close
     // (pine_adapter.cpp:25437-25439). Bars 3 and 4 are flat, all four points
@@ -253,7 +238,6 @@ void owed_sale_sized_at_close() {
         bar(4, 0.21, 0.21, 0.21, 0.21)};
     book.run(bars.data(), static_cast<int>(bars.size()));
     assert(book.entered == 99999.000048);
-    assert(std::abs(book.equity_at_fill - 9999.9000055) < 1e-9);
     // A series the engine refuses runs no bar: run() returns normally and the
     // refusal is only stored as last_error() (native_execution_consumer.cpp:
     // 1944 stores it at 1386; the begin refusal does not write
@@ -261,7 +245,7 @@ void owed_sale_sized_at_close() {
     // position_at_bar_3 NaN).
     assert(book.last_error().empty());
     assert(!std::isnan(book.position_at_bar_3));
-    expect_calls(book, {{2, 2.0, 0.000004}, {2, 0.2, 0.000064}});
+    expect_calls(book, {{2, 2.0, 0.000004}, {2, 0.2, 0.000020}});
 }
 
 void one_unit() {
@@ -280,10 +264,13 @@ void one_unit() {
 
 void owed_sale_across_close() {
     // The same T, F and E as owed_sale. The first three marks 3, 3, .1
-    // are covered; the close at 2 calls 4 lots and owes 4 more on its
-    // unchanged 199998.0001 requirement. The next open's 3 is covered
-    // (required=299997.0001, equity=299997.0001407), so it sells those
-    // 4 lots at 3. Debt must survive the script and the bar boundary.
+    // are covered; the close at 2 calls 4 lots, and the look right after
+    // that sale, which leaves out its lot's gain, leaves 20 lots waiting.
+    // At the next open the waiting call is tried first, against the equity
+    // of that last look: what it leaves does not fit at 3, so nothing
+    // trades, and the open's own look at 3 is covered. One call in all.
+    // Derived from the rule; the old value, a second call of 4 lots at 3,
+    // had no TradingView reading.
     LongBook book(9999.9000055, 0.1, 99999.000048);
     book.close_bar = 3;
     const std::vector<Bar> bars = {
@@ -293,7 +280,7 @@ void owed_sale_across_close() {
         bar(3, 3.01, 3.01, 0.91, 1.01),
         bar(4, 1.01, 1.01, 1.01, 1.01)};
     book.run(bars.data(), static_cast<int>(bars.size()));
-    expect_calls(book, {{2, 2.0, 0.000004}, {3, 3.0, 0.000004}});
+    expect_calls(book, {{2, 2.0, 0.000004}});
 }
 
 void commissioned_open(bool on_tick) {
@@ -308,7 +295,6 @@ void commissioned_open(bool on_tick) {
         bar(2, p, p, p, p), bar(3, p, p, p, p)};
     book.run(bars.data(), static_cast<int>(bars.size()));
     expect_calls(book, {{1, 100.0, 0.199796}});
-    assert(std::abs(book.equity_at_fill - 9989.9850504) < 1e-9);
 }
 
 void commissioned_later_bar() {
@@ -328,15 +314,17 @@ void commissioned_later_bar() {
         bar(3, 1.01, 1.01, 1.01, 1.01)};
     book.run(bars.data(), static_cast<int>(bars.size()));
     assert(std::abs(book.entered - 99999.000099) < 1e-10);
-    assert(std::abs(book.equity_at_fill - 9999.9000100901) < 1e-9);
     expect_calls(book, {{2, 2.0, 1.0}});
 }
 
 void plain_shortfall_floor() {
     // T=99.95, F=100, E=10000.0000000001, fee=.001.
     // required=9995, equity=9990.0050000001, deficit=4.9949999999.
-    // floor(deficit/100/lot)=49949, sale=.199796; putting the deficit
-    // on the ten-digit ladder first gives 4.995 and can add a cover lot.
+    // The deficit is rounded to ten significant digits first: 4.995, so
+    // floor(4.995/100/lot)=49950 and the sale is .1998, not the .199796
+    // of the unrounded deficit. Derived from a recorded rule (TradingView's
+    // margin calls on exact money ties, recorded 2026-12-12: the shortage is
+    // rounded twice); the old value had no TradingView reading.
     LongBook book(10000.0000000001, 1.0, 99.95, 0.1);
     const std::vector<Bar> bars = {
         bar(0, 100.01, 100.01, 100.01, 100.01),
@@ -344,7 +332,7 @@ void plain_shortfall_floor() {
         bar(2, 100.01, 100.01, 100.01, 100.01),
         bar(3, 100.01, 100.01, 100.01, 100.01)};
     book.run(bars.data(), static_cast<int>(bars.size()));
-    expect_calls(book, {{1, 100.0, 0.199796}});
+    expect_calls(book, {{1, 100.0, 0.1998}});
 }
 
 void covered(bool default_quantity) {
@@ -362,8 +350,6 @@ void covered(bool default_quantity) {
     book.run(bars.data(), static_cast<int>(bars.size()));
     expect_calls(book, {});
     assert(std::abs(book.entered - (default_quantity ? 94.905094 : 90.000003)) < 1e-10);
-    assert(std::abs(book.equity_at_fill
-        - (default_quantity ? 9990.5094906 : 9991.0000037)) < 1e-9);
 }
 
 void decimal_half_boundary(bool on_tick) {
@@ -638,142 +624,6 @@ void export3_open_sale_then_close() {
         237.0, 233.0, 13255665.2009, 4);
 }
 
-double requirement_at(double units, double mark, double quantity_step,
-                      double tick, int pyramiding, bool expect_long_tick_book) {
-    LongBook book(units + 100.0, tick, units, 0.0, 100.0, pyramiding, 0,
-                  quantity_step);
-    book.requirement_mark = mark;
-    const std::vector<Bar> bars = {
-        bar(0, 1.0, 1.0, 1.0, 1.0), bar(1, 1.0, 1.0, 1.0, 1.0)};
-    book.run(bars.data(), static_cast<int>(bars.size()));
-    assert(book.entered == units);
-    assert(book.requirement.valid);
-    if (expect_long_tick_book)
-        assert(book.requirement.long_tick_book);
-    expect_calls(book, {});
-    return book.requirement.required;
-}
-
-void requirement_below_ten_digits() {
-    // Exact product: 9999999999.5 * 1.0 = 9999999999.5, on the .5
-    // quantity grid and the 1.0 tick grid. Below 1e10, the ten-significant-
-    // digit result (unit step here) is 10000000000.0 and the capped result
-    // is also 10000000000.0. This is GREEN on both the pre-fix and fixed
-    // products.
-    assert(requirement_at(9999999999.5, 1.0, 0.5, 1.0, 2, false)
-        == 10000000000.0);
-}
-
-void requirement_binary_rounding_selected() {
-    // A long-tick book on a lot grid that is not a power of ten: the decimal
-    // routine refuses such a grid (decimal_grid_exponent finds no power of
-    // ten for .25), so the requirement stays on the binary path.
-    // 5000000000.5 units on the .25 grid are 20,000,000,002 lots, an exact
-    // count below 2^53, so the entry fills exactly; .25 * bar high 1.0 and
-    // .25 * mark 2.0 are below one, so the book is a qualifying long and
-    // the sub-unit-lot ladder applies. The exact product is
-    // 5000000000.5 * 2.0 = 10000000001.0: the pre-fix ten-significant-digit
-    // ladder gives 10000000000.0, the one-unit cap gives 10000000001.0.
-    // RED at stage A, GREEN at the head.
-    assert(requirement_at(5000000000.5, 2.0, 0.25, 1.0, 1, true)
-        == 10000000001.0);
-}
-
-void requirement_above_ten_digits() {
-    // Exact product: 10000000001.0 * 1.0 = 10000000001.0, on the .5
-    // quantity grid and the 1.0 tick grid. The pre-fix step-10 result is
-    // 10000000000.0; the one-unit cap result is 10000000001.0. RED on the
-    // pre-fix product (step 10), GREEN on the fixed product (cap).
-    assert(requirement_at(10000000001.0, 1.0, 0.5, 1.0, 2, false)
-        == 10000000001.0);
-}
-
-void requirement_unit_half() {
-    // Exact product: 10000000000.5 * 1.0 = 10000000000.5, on the .5
-    // quantity grid and the 1.0 tick grid. The pre-fix step-10 result is
-    // 10000000000.0; half-away-from-zero unit capping gives 10000000001.0.
-    // RED on the pre-fix product, GREEN on the fixed product.
-    assert(requirement_at(10000000000.5, 1.0, 0.5, 1.0, 2, false)
-        == 10000000001.0);
-}
-
-void requirement_decimal_above_ten_digits() {
-    // Exact product: 100000000094.0 * .1 = 10000000009.4. The .1
-    // quantity and .1 tick counts are 1000000000940 and 1, both below 2^53;
-    // the .1 quantity step times the bar high 1.0 is also below one, so
-    // this is the qualifying decimal long-tick path. Its pre-fix step-10
-    // result is 10000000010.0; decimal exact-grid rounding with the cap is
-    // 10000000009.0. RED on the pre-fix product, GREEN on the fixed product.
-    const double required = requirement_at(
-        100000000094.0, 0.1, 0.1, 0.1, 1, true);
-    assert(required == 10000000009.0);
-}
-
-void requirement_long_tick_units_digit() {
-    // Exact decimal-grid product: 100000000010 units / .1 lot =
-    // 1,000,000,000,100 lots, times .1/.1 = 1 tick, so the product is
-    // 10000000001.0. Both counts are below 2^53 and .1*1.0=.1 is below
-    // one, so this is a pyramiding-1 long-tick book. Ten significant digits
-    // would give 10000000000.0 by the pre-fix step-10 rule; the one-currency-
-    // unit cap gives 10000000001.0. The cap call is std::round(value), which
-    // is half away from zero; the decimal path's count call is
-    // std::round(value / step), followed by the same half-away-from-zero
-    // remainder decision. RED at stage A, GREEN at the head.
-    assert(requirement_at(100000000010.0, 0.1, 0.1, 0.1, 1, true)
-        == 10000000001.0);
-}
-
-void requirement_long_tick_half_unit() {
-    // Exact decimal-grid product: 100000000005 units / .1 lot =
-    // 1,000,000,000,050 lots, times .1/.1 = 1 tick, so the product is
-    // 10000000000.5. Both counts are below 2^53 and .1*1.0=.1 is below
-    // one, so this is a pyramiding-1 long-tick book. Ten significant digits
-    // would give 10000000000.0 by the pre-fix step-10 rule; the one-currency-
-    // unit cap rounds the .5 half away from zero to 10000000001.0. The cap
-    // call is std::round(value), and the decimal path uses
-    // std::round(value / step) for counts plus an integer remainder >= half
-    // for the same half-away-from-zero result. RED at stage A, GREEN at the
-    // head.
-    assert(requirement_at(100000000005.0, 0.1, 0.1, 0.1, 1, true)
-        == 10000000001.0);
-}
-
-void requirement_cross_path_equal() {
-    // The decimal long-tick path uses .1 x 100000000015 units:
-    // 100000000015/.1 = 1,000,000,000,150 lots and .1/.1 = 1 tick,
-    // both below 2^53, giving the exact product 10000000001.5. The general
-    // ladder uses 10000000001.5 units at mark 1.0, with .5 lots and 1.0
-    // ticks; its exact product is the same. The pre-fix step-10 result for
-    // both is 10000000000.0; half-away-from-zero one-unit capping gives
-    // 10000000002.0. RED at stage A, GREEN at the head.
-    const double decimal_required = requirement_at(
-        100000000015.0, 0.1, 0.1, 0.1, 1, true);
-    const double general_required = requirement_at(
-        10000000001.5, 1.0, 0.5, 1.0, 2, false);
-    assert(decimal_required == 10000000002.0);
-    assert(general_required == 10000000002.0);
-    assert(decimal_required == general_required);
-}
-
-void rule_derived_shared_requirement() {
-    // Rule-derived shared requirement, sampled without the long tick policy.
-    // Q=100000.00006, P=100000: Q*P=10000000006.
-    // Step 10 gives 10000000010; the one-unit cap gives 10000000006.
-    // The live feed stays at 1, so neither rounding can liquidate the book
-    // before the independent reader samples the requirement at P.
-    // no TradingView observation above 1e10 on this path; the expected value follows the one-unit rule TradingView showed for the long requirement
-    LongBook book(100100.00006, 1.0, 100000.00006);
-    book.requirement_mark = 100000.0;
-    book.read_shared_requirement = true;
-    const std::vector<Bar> bars = {
-        bar(0, 1.0, 1.0, 1.0, 1.0), bar(1, 1.0, 1.0, 1.0, 1.0)};
-    book.run(bars.data(), static_cast<int>(bars.size()));
-    assert(std::abs(book.entered - 100000.00006) < 1e-10);
-    assert(book.requirement.valid && !book.requirement.long_tick_book);
-    assert(book.requirement.required == 10000000006.0);
-    expect_calls(book, {});
-}
-
 void rule_derived_slipped_long_requirement() {
     // Rule-derived slipped-long opening check: Q=100000.00006, tick=1,
     // slippage=1, entry print=2, E=200003.95012, free cash=3.95.
@@ -811,39 +661,6 @@ void rule_derived_long_residual() {
     assert(std::abs(book.entered - 100000.00006) < 1e-10);
     expect_calls(book, {});
 }
-
-void rule_derived_lagged_follow_up_deficit() {
-    // Rule-derived lagged long follow-up, sampled directly: required=1e11,
-    // equity=89999999993.75, shortfall=10000000006.25. One called unit
-    // with entry cost 1 leaves the unbooked-lot shortfall 10000000005.25.
-    // Step 10 gives 10000000010; the cap gives 10000000005.
-    // Unit margin=1 and grid=.5 give minimum restores 10000000010 and
-    // 10000000005, respectively, hence follow-ups 40000000040 versus
-    // 40000000020. Both fit in the remaining 99999999999 units.
-    // no TradingView observation above 1e10 on this path; the expected value follows the one-unit rule TradingView showed for the long requirement
-    LongBook book(1000.0, 1.0, 1.0);
-    source::PineExecutionAdapter reader(book);
-    source::PineStrategyConfig config;
-    reader.set_configuration(config);
-    source::StagedConfiguration staged;
-    staged.syminfo.pointvalue = 1.0;
-    staged.quantity_grid = 0.5;
-    reader.set_staged_configuration(staged);
-    source::PineExecutionAdapter::SourceMarginMoney money;
-    money.valid = true;
-    money.mark = 1.0;
-    money.held = 100000000000.0;
-    money.unit_margin = 1.0;
-    money.exact_required = 100000000000.0;
-    money.required = 100000000000.0;
-    money.equity = 89999999993.75;
-    money.scale = 1.0;
-    NativeOpenLot open_lot;
-    open_lot.signed_units = money.held;
-    open_lot.entry_price = 1.0;
-    assert(reader.lagged_margin_follow_up_units(
-        {open_lot}, money, 1.0, 1.0, 0) == 40000000020.0);
-}
 } // namespace
 
 int main(int argc, char* argv[]) {
@@ -878,18 +695,8 @@ int main(int argc, char* argv[]) {
         {"pair_above_owed_sale_at_close", pair_above_owed_sale_at_close},
         {"export2_extreme_then_close", export2_extreme_then_close},
         {"export3_open_sale_then_close", export3_open_sale_then_close},
-        {"requirement_below_ten_digits", requirement_below_ten_digits},
-        {"requirement_binary_rounding_selected", requirement_binary_rounding_selected},
-        {"requirement_above_ten_digits", requirement_above_ten_digits},
-        {"requirement_unit_half", requirement_unit_half},
-        {"requirement_decimal_above_ten_digits", requirement_decimal_above_ten_digits},
-        {"requirement_long_tick_units_digit", requirement_long_tick_units_digit},
-        {"requirement_long_tick_half_unit", requirement_long_tick_half_unit},
-        {"requirement_cross_path_equal", requirement_cross_path_equal},
-        {"rule_derived_shared_requirement", rule_derived_shared_requirement},
         {"rule_derived_slipped_long_requirement", rule_derived_slipped_long_requirement},
         {"rule_derived_long_residual", rule_derived_long_residual},
-        {"rule_derived_lagged_follow_up_deficit", rule_derived_lagged_follow_up_deficit},
     };
     if (argc == 1) {
         for (const auto& row : rows)

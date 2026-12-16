@@ -99,11 +99,15 @@ NativeLossLimit loss(double value, bool percent = false) {
 // One literal host: a rule per script-bar calculation, the risk ledger
 // recorded at every bar, and every applied fill kept in order.
 struct RiskHost final : Host {
+    std::function<void(RiskHost&, int)> opening;
     std::function<void(RiskHost&, int)> rule;
     int bars = 0;
     std::vector<NativeRiskState> ledger;
     std::vector<std::string> applied_labels;
 
+    void on_native_bar_open(const Bar&, const NativeDecisionContext& context) override {
+        if (opening) opening(*this, context.coordinate.interval_index);
+    }
     void on_native_bar(const Bar& bar, const NativeDecisionContext& context) override {
         Host::on_native_bar(bar, context);
         const int index = bars++;
@@ -364,6 +368,132 @@ void intraday_loss_absolute_and_percent() {
     }
 }
 
+void intraday_loss_starts_after_the_opening_round() {
+    auto s = risk_spec("opening-round");
+    s.close_execution = NativeCloseExecution::NextEligiblePoint;
+    s.price_tick = 1.0;
+    s.slippage_ticks = 1;
+    s.fee_value = 4.0;
+    NativeRiskLimits limits;
+    limits.max_intraday_loss = loss(8.0);
+    s.risk = limits;
+    for (bool immediate : {false, true}) {
+        RiskHost host;
+        host.rule = [immediate](RiskHost& self, int index) {
+            if (index != 0) return;
+            (void)put(self, tx(1.0, "queued"));
+            if (!immediate) (void)put(self, tx(1.0, "second"));
+        };
+        if (immediate) {
+            host.opening = [](RiskHost& self, int index) {
+                if (index == 1) (void)r4_test::apply(self, put(self, tx(1.0, "second")));
+            };
+        }
+        drive(host, s, {flat_bar(T, 100.0), flat_bar(T + kDay, 100.0),
+                        flat_bar(T + kDay + kHour, 96.0)});
+        if (host.ledger.size() != 3) {
+            std::fprintf(stderr, "NOT COMPARED %s: expected 3 bars, got %zu, error '%s'\n",
+                         immediate ? "mixed" : "queued", host.ledger.size(), host.last_error().c_str());
+            CHECK(false);
+            continue;
+        }
+        // Derived from rule 2, rule 3, rule 13 and rule 16 (machine play); no TradingView reading
+        if (host.ledger[1].fills_today != 2) {
+            std::fprintf(stderr, "NOT COMPARED %s: expected 2 opening fills, got %llu\n",
+                         immediate ? "mixed" : "queued",
+                         static_cast<unsigned long long>(host.ledger[1].fills_today));
+            CHECK(false);
+            continue;
+        }
+        // Derived from rule 2, rule 17 and rule 22 (machine play); no TradingView reading
+        // Two buys at 101 marked at 100, with two fees of four.
+        CHECK(host.ledger[1].day_open_equity == 99'990.0);
+        CHECK(!host.ledger[1].blocked);
+        // Derived from rule 1, rule 2, rule 17 and rule 22 (machine play); no TradingView reading
+        // At 96 the same two units mark at 99,982, eight below the opening balance.
+        const auto fired = risk_events(host);
+        REQUIRE(fired.size() == 1);
+        CHECK(fired.front().kind == no::RiskLimitKind::MaxIntradayLoss);
+        CHECK(fired.front().cursor.point.interval_index == 2);
+        CHECK(fired.front().observed == 8.0);
+    }
+}
+
+void opening_mark_does_not_evaluate_the_loss_threshold() {
+    auto s = risk_spec("opening-mark");
+    NativeRiskLimits limits;
+    limits.max_intraday_loss = loss(0x1p1023, true);
+    s.risk = limits;
+    RiskHost host;
+    REQUIRE(host.configure_native(s).status == NativeSetupStatus::Applied);
+    const Bar bar = flat_bar(T, 100.0);
+    host.run(&bar, 1);
+    // Recording the mark is not a risk evaluation. On a quiet bar the
+    // existing threshold error belongs to the look at the close.
+    CHECK(host.bars == 1);
+    CHECK(host.native_state().kind == NativeLifecycleKind::Failed);
+    CHECK(!host.last_error().empty());
+}
+
+// "Mark at the opening quote after the first round of fills and their fees have settled."
+void opening_fees_set_the_baseline() {
+    auto s = risk_spec("fees-at-open");
+    s.fee_value = 3;
+    s.risk.emplace().max_intraday_loss = loss(5);
+    RiskHost host;
+    host.beginning = [](Host& b) {
+        put(b, tx(1, "first"));
+        put(b, tx(1, "second"));
+    };
+    drive(host, s, hourly({100, 100, 97}));
+    REQUIRE(host.ledger.size() == 3);
+    CHECK(host.ledger[0].day_open_equity == 99994);
+    CHECK(!host.ledger[1].blocked);
+    const auto fired = risk_events(host);
+    REQUIRE(fired.size() == 1);
+    CHECK(fired[0].cursor.point.interval_index == 2);
+    CHECK(fired[0].observed == 6);
+}
+
+// "a day loses if the equity at its end, open profit included, is below that of the day before; a day that doesn't sets the count back."
+void daily_mark_is_not_the_slipped_sale() {
+    auto s = risk_spec("daily-mark");
+    s.price_tick = 1;
+    s.slippage_ticks = 2;
+    s.risk.emplace().max_consecutive_loss_days = 2;
+    RiskHost host;
+    host.rule = [](RiskHost& h, int i) {
+        if (i == 0) put(h, tx(2));
+        if (i == 2) put(h, reduce(1));
+    };
+    drive(host, s, {flat_bar(T, 88), flat_bar(T + kHour, 100),
+                    flat_bar(T + kDay, 101), flat_bar(T + 2*kDay, 100),
+                    flat_bar(T + 3*kDay, 100)});
+    REQUIRE(host.ledger.size() == 5);
+    REQUIRE(host.rows().size() == 1);
+    CHECK(host.rows()[0].exit_price == 99);
+    CHECK(host.ledger[3].consecutive_loss_days == 0);
+    CHECK(host.ledger[4].consecutive_loss_days == 1);
+}
+
+// "Mark at the opening quote after the first round of fills and their fees have settled."
+void child_open_does_not_reset_the_day() {
+    auto s = risk_spec("child-open");
+    s.risk.emplace().max_intraday_loss = loss(5);
+    IntrabarPath::lower_tf lower;
+    lower.tf = "30";
+    lower.bars = {{110, 110, 105, 105, 3, T}};
+    s.intrabar.value = lower;
+    RiskHost host;
+    host.beginning = [](Host& h) {
+        put(h, tx(1));
+        put(h, {no::Transact{1}, "second", "", no::Stop{105}});
+    };
+    drive(host, s, {{100, 110, 100, 105, 3, T}});
+    CHECK(risk_events(host).empty());
+    CHECK(host.native_risk_state().day_open_equity == s.initial_capital);
+}
+
 // ------------------------------------------------------------------- 4
 // FlattenAndBlock: the breach closes the book with exactly one
 // kernel-originated Flatten at the point it was measured at, and then blocks.
@@ -400,8 +530,6 @@ void flatten_and_block_issues_one_kernel_flatten() {
     CHECK(flattens[0] == 2);
     for (const auto& row : events<no::ExecutionAppliedEvent>(host)) {
         if (row.request().label != kRiskLabel) continue;
-        // Booked at the bar-open price the breach was measured at, for the
-        // whole book: the 100 of bar 0 plus bar 1's admitted 1-unit probe.
         near(row.resolved_price, 88.0);
         near(row.closed_units, 101.0);
     }
@@ -536,6 +664,122 @@ void consecutive_loss_days_counts_realized_losses() {
     }
 }
 
+void consecutive_loss_days_mark_open_lots_at_the_close() {
+    auto s = risk_spec("marked-loss-days");
+    s.report_policy = NativeReportPolicy::HostRecorded;
+    NativeRiskLimits limits;
+    limits.max_consecutive_loss_days = 2;
+    limits.action = NativeRiskAction::FlattenAndBlock;
+    s.risk = limits;
+    RiskHost host;
+    host.rule = [](RiskHost& self, int index) {
+        if (index == 0) (void)put(self, tx(1.0, "hold"));
+    };
+    // The second day gains from its open but loses from the first close.
+    // The gap to 120 is outside both completed days.
+    drive(host, s, {flat_bar(T, 100.0), flat_bar(T + kHour, 99.0),
+                    flat_bar(T + kDay, 97.0), flat_bar(T + kDay + kHour, 98.0),
+                    flat_bar(T + 2 * kDay, 120.0)});
+    REQUIRE(host.ledger.size() == 5);
+    // Derived from rule 3, rule 13 and rule 16 (machine play); no TradingView reading
+    REQUIRE(filled_bars(host, "hold") == std::vector<int>{0});
+    // Derived from rule 17 and rule 22 (machine play); no TradingView reading
+    CHECK(host.ledger[2].consecutive_loss_days == 1);
+    CHECK(host.ledger[4].consecutive_loss_days == 2);
+    const auto fired = risk_events(host);
+    REQUIRE(fired.size() == 1);
+    CHECK(fired.front().kind == no::RiskLimitKind::MaxConsecutiveLossDays);
+    CHECK(fired.front().cursor.point.interval_index == 4);
+    CHECK(filled_bars(host, kRiskLabel) == std::vector<int>{4});
+    CHECK(host.net() == 20.0);
+    CHECK(host.physical_position().signed_units == 0.0);
+}
+
+void losing_day_marks_the_whole_position_on_tick() {
+    auto s = risk_spec("weighted-day-close");
+    s.initial_capital = 64.0;
+    s.price_tick = 1.0;
+    NativeRiskLimits limits;
+    limits.max_consecutive_loss_days = 1;
+    limits.action = NativeRiskAction::FlattenAndBlock;
+    s.risk = limits;
+    RiskHost host;
+    host.rule = [](RiskHost& self, int index) {
+        if (index == 0) (void)put(self, tx(1.0, "first"));
+        if (index == 1) (void)put(self, flat("take"));
+        if (index == 2) (void)put(self, tx(1.0, "one"));
+        if (index == 3) (void)put(self, tx(2.0, "two"));
+        if (index == 4) {
+            // Derived from rule 3, rule 15 and rule 17 (machine play); no TradingView reading
+            CHECK(self.net() == 2.0);
+            CHECK(self.physical_position().signed_units == 3.0);
+            CHECK(self.physical_position().average_price == 302.0 / 3.0);
+        }
+    };
+    drive(host, s, {flat_bar(T, 98.0), flat_bar(T + kHour, 100.0),
+                    flat_bar(T + 2 * kHour, 100.0), flat_bar(T + 3 * kHour, 101.0),
+                    flat_bar(T + 4 * kHour, 100.25), flat_bar(T + kDay, 103.0)});
+    // Derived from rule 1, rule 17 and rule 22 (machine play); no TradingView reading
+    // Mark 100.25 at 100. With two earned and three units at 302 / 3,
+    // 66 + (100 - 302 / 3) * 3 is just below 64 in binary64.
+    CHECK(host.native_risk_state().consecutive_loss_days == 1);
+    CHECK(host.native_risk_state().blocked);
+    // The sale at 103 adds (103 - 100) + 2 * (103 - 101) to the two earned.
+    CHECK(filled_bars(host, kRiskLabel) == std::vector<int>{5});
+    CHECK(host.net() == 9.0);
+    CHECK(host.physical_position().signed_units == 0.0);
+}
+
+void losing_day_weights_a_single_fill() {
+    auto s = risk_spec("weighted-single-fill");
+    s.initial_capital = 512.0;
+    s.price_tick = 0.1;
+    NativeRiskLimits limits;
+    limits.max_consecutive_loss_days = 1;
+    limits.action = NativeRiskAction::FlattenAndBlock;
+    s.risk = limits;
+    RiskHost host;
+    host.rule = [](RiskHost& self, int index) {
+        if (index == 0) (void)put(self, tx(3.0, "three"));
+    };
+    drive(host, s, {flat_bar(T, 102.4), flat_bar(T + kDay, 103.0)});
+    // Derived from rule 17 and rule 22 (machine play); no TradingView reading
+    // (3 * 102.4) / 3 is one binary64 step above the closing tick.
+    // The close is below 512, even though all units came in one fill.
+    REQUIRE(filled_bars(host, "three") == std::vector<int>{0});
+    CHECK(host.native_risk_state().consecutive_loss_days == 1);
+    CHECK(filled_bars(host, kRiskLabel) == std::vector<int>{1});
+}
+
+void losing_day_uses_the_declared_tick() {
+    auto s = risk_spec("declared-closing-tick");
+    s.initial_capital = 512.0;
+    s.price_tick = 1.0;
+    NativeRiskLimits limits;
+    limits.max_consecutive_loss_days = 1;
+    limits.action = NativeRiskAction::FlattenAndBlock;
+    s.risk = limits;
+    RiskHost host;
+    host.rule = [](RiskHost& self, int index) {
+        if (index == 0) (void)put(self, tx(1.0, "one"));
+    };
+    SymInfo symbol;
+    symbol.mintick = s.price_tick;
+    symbol.tick_table = {{100}, {1, 4}};
+    const Bar bars[] = {flat_bar(T, 104.0), flat_bar(T + kHour, 103.0),
+                        flat_bar(T + kDay, 104.0)};
+    REQUIRE(host.configure_native(s).status == NativeSetupStatus::Applied);
+    host.run(bars, 3, s.input_tf, s.script_tf, InputsMap{}, symbol);
+    REQUIRE(host.native_state().kind == NativeLifecycleKind::Completed);
+    REQUIRE(host.price_tick_table().tick_at(103.0) == 4.0);
+    // Derived from rule 1, rule 17 and rule 22 (machine play); no TradingView reading
+    // The declared tick keeps 103, so the close marks at 511. A band
+    // of four would round back to the entry price and erase the loss.
+    REQUIRE(filled_bars(host, "one") == std::vector<int>{0});
+    CHECK(host.native_risk_state().consecutive_loss_days == 1);
+    CHECK(filled_bars(host, kRiskLabel) == std::vector<int>{2});
+}
+
 void consecutive_loss_days_resets_on_zero_result() {
     auto s = risk_spec("l9-loss-days-zero");
     NativeRiskLimits limits;
@@ -641,15 +885,6 @@ void fills_per_day_counts_and_resets() {
 }
 
 // ------------------------------------------------------------------ 7b
-// The close calculation is the third evaluation point. Bar 1 OPENS at the
-// running peak and closes 12 lower, so the drawdown does not exist at its
-// open and does exist at its close:
-//   bar 1 open  @ 100 : equity 100000, drawdown    0  (limit 1000: nothing)
-//   bar 1 close @  88 : equity  98800, drawdown 1200  (>= 1000: breach)
-// The probe the host submits in that same calculation is matched after it,
-// so it is the very next opening — and it is refused. Nothing is refused
-// earlier: the ledger the host itself reads at that calculation, before the
-// close evaluation, is still open.
 void drawdown_at_close_blocks_the_same_point() {
     auto s = risk_spec("l9-close-point");
     NativeRiskLimits limits;
@@ -672,18 +907,12 @@ void drawdown_at_close_blocks_the_same_point() {
     CHECK(fired[0].kind == no::RiskLimitKind::MaxDrawdown);
     near(fired[0].limit, 1000.0);
     near(fired[0].observed, 1200.0);
-    // Measured at bar 1, not bar 2: the close of the bar the drawdown
-    // appeared in.
     CHECK(fired[0].cursor.point.interval_index == 1);
-    // The entry of bar 0 was admitted; the probe of bar 1, matched after that
-    // same calculation, is the first opening the block refuses.
     CHECK(filled_bars(host, "enter") == std::vector<int>{0});
     CHECK(filled_bars(host, "probe").empty());
     CHECK(refused_bars(host, no::MatchRejectReason::RiskLimit)
           == (std::vector<int>{1, 2}));
     near(host.physical_position().signed_units, 100.0);
-    // And no earlier: at bar 1's own calculation — before the close
-    // evaluation — the ledger the host reads is still open.
     REQUIRE(host.ledger.size() == 3);
     CHECK(!host.ledger[0].blocked);
     CHECK(!host.ledger[1].blocked);
@@ -772,10 +1001,9 @@ void configuration_is_validated() {
 //         mday*100+month of the chart timezone (pine_adapter.cpp:11461-11485).
 //         The kernel keys on the calendar day ordinal of the spec timezone.
 //         Same boundary here, different key.
-//       * MG12 (cancel-pending): TV's forced close also latches
-//         intraday_cancel_pending and withdraws the working orders
-//         (pine_adapter.cpp:12556-12565). The kernel blocks openings and
-//         leaves every working order where it is.
+//       * MG12 (cancel-pending): TV's forced close also withdraws the working
+//         orders. The kernel blocks openings and leaves every working order
+//         where it is.
 //       * MG12 (fill pricing and comment): TV submits its Flatten with
 //         NearestTick pricing and the legacy comment "Close Position (Max
 //         intraday Loss)"; the kernel books AsPresented at the evaluation
@@ -939,12 +1167,21 @@ void twin_of_adapter_risk_halts() {
 }  // namespace
 
 int main() {
+    test("closing equity uses the quote", daily_mark_is_not_the_slipped_sale);
+    test("opening basis is set once", child_open_does_not_reset_the_day);
+    test("fees in the opening baseline", opening_fees_set_the_baseline);
     test("neutral-without-risk", neutral_without_risk);
     test("drawdown", drawdown_absolute_and_percent);
     test("intraday-loss", intraday_loss_absolute_and_percent);
+    test("intraday-loss-opening-round", intraday_loss_starts_after_the_opening_round);
+    test("opening-mark-threshold", opening_mark_does_not_evaluate_the_loss_threshold);
     test("flatten-and-block", flatten_and_block_issues_one_kernel_flatten);
     test("day-basis", intraday_block_lifts_by_day_basis);
     test("consecutive-loss-days", consecutive_loss_days_counts_realized_losses);
+    test("consecutive-loss-days-open-lot", consecutive_loss_days_mark_open_lots_at_the_close);
+    test("losing-day-weighted-close", losing_day_marks_the_whole_position_on_tick);
+    test("losing-day-single-fill", losing_day_weights_a_single_fill);
+    test("losing-day-declared-tick", losing_day_uses_the_declared_tick);
     test("consecutive-loss-days-zero-result", consecutive_loss_days_resets_on_zero_result);
     test("consecutive-loss-days-gap", consecutive_loss_days_keeps_streak_across_days_without_bars);
     test("fills-per-day", fills_per_day_counts_and_resets);

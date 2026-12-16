@@ -30,7 +30,7 @@
  *   E. Partial exit variant: exactly ONE margin-call slice on the bar (the
  *      end-of-bar cascade is consumed by the chronological slice; the
  *      survivor is re-checked from the next bar on).
- *   F. Emulator off -> nothing fires.
+ *   F. At zero margin the limit takes the full short.
  *   G. Handle reuse: a rerun reproduces the same rows (bar-keyed one-shot
  *      markers reset with reset_run_state).
  */
@@ -107,19 +107,17 @@ public:
 
     ChronologyShortProbe(ExitKind kind, double exit_level,
                          double exit_qty_percent = 100.0,
-                         bool disable_mc = false)
+                         double margin = 100.0)
         : kind_(kind), exit_level_(exit_level),
           exit_qty_percent_(exit_qty_percent) {
         initial_capital_ = 9373.54;
         default_qty_type_ = QtyType::FIXED;
         commission_type_ = CommissionType::PERCENT;
         commission_value_ = 0.0;
-        margin_long_ = 100.0;
-        margin_short_ = 100.0;
+        margin_long_ = margin_short_ = margin;
         process_orders_on_close_ = false;
         qty_step_ = 0.0001;
         syminfo_mintick_ = 0.01;
-        if (disable_mc) set_margin_call_enabled(false);
     }
 
     void on_source_bar(const Bar& /*bar*/) override {
@@ -279,7 +277,7 @@ static void test_partial_exit_single_slice_per_bar() {
     CHECK(eng.position_size() < 0.0);  // survivor carried past the event bar
 }
 
-// ---- F: emulator off -> nothing fires --------------------------------------
+// ---- F: zero margin leaves the full size for the limit ---------------------
 
 static void test_disabled_emulator_stays_quiet() {
     std::printf("test_disabled_emulator_stays_quiet\n");
@@ -288,7 +286,7 @@ static void test_disabled_emulator_stays_quiet() {
     ChronologyShortProbe eng(ChronologyShortProbe::ExitKind::TpLimit,
                              /*exit_level=*/3664.69,
                              /*exit_qty_percent=*/100.0,
-                             /*disable_mc=*/true);
+                             /*margin=*/0.0);
     eng.run(bars.data(), (int)bars.size());
 
     CHECK(eng.trade_count() == 1);

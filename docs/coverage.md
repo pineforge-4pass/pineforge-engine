@@ -62,7 +62,7 @@
 ## Public C ABI
 
 `<pineforge/pineforge.h>` is the **single canonical consumer header**. It has
-exactly 121 public `PF_API` declarations: 101 of the 112 runtime implementations (the other eleven are declared in `execution_observer.h`, `selected_window.h` and `report_sink.h`) and twenty
+exactly 123 public `PF_API` declarations: 103 of the 114 runtime implementations (the other eleven are declared in `execution_observer.h`, `selected_window.h` and `report_sink.h`) and twenty
 per-strategy generated exports. Every compiled PineForge strategy `.so` exports
 that public set, except that `strategy_declares_bar_magnifier` is exported only
 by a script that declares `use_bar_magnifier = true` and the three [outputs](outputs.md) exports only by a module that records outputs; older modules lack the six
@@ -86,6 +86,7 @@ module inventory; the grouped table below is a guide, not the count:
 | `strategy_set_trade_start_time`          | Earliest Unix-ms at which order commands may fire                 |
 | `strategy_stream_begin`                  | Warm on confirmed OHLCV and enter realtime mode                   |
 | `strategy_stream_push_tick`              | Push one normalized ordered trade                                |
+| `strategy_stream_push_calculation`       | Calculate on the running bar at a given price and time           |
 | `strategy_stream_push_ticks`             | Push one contiguous ordered-trade array                           |
 | `strategy_stream_advance_time`            | Confirm elapsed bars and materialize quiet intervals              |
 | `strategy_stream_end`                    | End the realtime lifecycle                                       |
@@ -133,7 +134,7 @@ single `.hpp`):
 
 | Module             | Header                   | Source                                                                                                                                                                                                                                   | Pine-facing role                                                                                                                                              |
 | ------------------ | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Public C ABI       | `pineforge.h`            | `c_abi.cpp` (+ layout `static_assert`s)                                                                                                                                                                                                                       | 121 public `PF_API` declarations: 101 of the 112 runtime implementations plus twenty per-strategy generated exports. `strategy_set_account_currency_fx_scalar` installs the host-supplied scalar account-currency rate. `strategy_configure_native_fx_curve_v1` stages the additive native FX curve. `strategy_set_scratch_tables_v1` selects the scratch-table backend. `strategy_set_scratch_live_order_ids_limit_v1` (`include/pineforge/pineforge.h`) optionally limits active order IDs in bounded scratch; zero sets no separate limit. `strategy_release_run_results_v1` (`include/pineforge/pineforge.h`) releases completed-run scratch after the last result read. `strategy_set_cache_policy_v1` selects optional resident cache allowances. `report_sink.h` adds the T-summary query `strategy_report_sink_summary_v1`. `pf_report_cache_stats` reads run-wide command-cache and ledger diagnostics. `pf_output_series_limit_set_checked` and `pf_output_series_limit_failure` configure and report the creation-time recorded-series limit. `pf_ta_lookback_limit_set_checked` (`include/pineforge/pineforge.h`) sets the maximum bars back for series-length TA before the strategy is created. |
+| Public C ABI       | `pineforge.h`            | `c_abi.cpp` (+ layout `static_assert`s) | 123 public `PF_API` declarations: 103 of the 114 runtime implementations plus twenty per-strategy generated exports. `strategy_set_account_currency_fx_scalar` installs the host-supplied scalar account-currency rate. `strategy_configure_native_fx_curve_v1` stages the additive native FX curve. `strategy_set_scratch_tables_v1` selects the scratch-table backend. `strategy_set_scratch_live_order_ids_limit_v1` (`include/pineforge/pineforge.h`) optionally limits active order IDs in bounded scratch; zero sets no separate limit. `strategy_release_run_results_v1` (`include/pineforge/pineforge.h`) releases completed-run scratch after the last result read. `strategy_set_cache_policy_v1` selects optional resident cache allowances. `report_sink.h` adds the T-summary query `strategy_report_sink_summary_v1`. `pf_report_cache_stats` reads run-wide command-cache and ledger diagnostics. `pf_output_series_limit_set_checked` and `pf_output_series_limit_failure` configure and report the creation-time recorded-series limit. `pf_ta_lookback_limit_set_checked` (`include/pineforge/pineforge.h`) sets the maximum bars back for series-length TA before the strategy is created. |
 | Engine             | `engine.hpp`             | `engine_run.cpp`, `engine_stream.cpp`, `engine_execution.cpp`, `engine_orders.cpp`, `engine_path_resolve.cpp`, `engine_trade_accessors.cpp`, `engine_security.cpp`, `engine_lower_tf.cpp`, `engine_report.cpp`, `native_execution_consumer.cpp` | One-shot and continuous lifecycle, native request matching/settlement, orders, reports, inputs / syminfo, magnifier, TF aggregation, and `request.security` plumbing.                  |
 | Engine internals   | `engine_internal.hpp`    | (private cross-TU header)                                                                                                                                                                                                                | `pineforge::internal::*` types and helpers shared between engine `.cpp` partitions; not part of the public ABI.                                               |
 | Technical analysis | `ta.hpp`                 | `ta_moving_averages.cpp`, `ta_oscillators.cpp`, `ta_volatility_trend.cpp`, `ta_extremes_volume.cpp`, `ta_misc.cpp`                                                                                                                       | Official `ta.*` functions and series variables backed by stateful runtime classes with `compute` / `recompute`, plus `pivot_point_levels(...)` free function. |
@@ -271,14 +272,28 @@ the Pine adapter enforces them (`PineExecutionAdapter::update_risk_state`):
 
 | Pine limit                                            | Effect                                                                                                        |
 | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `strategy.risk.allow_entry_in` | Block entries against the allowed direction.                                                                  |
+| `strategy.risk.allow_entry_in` | Block entries against the allowed direction at their call; units that close the opposite position stay.       |
 | `strategy.risk.max_position_size` | Block new entries when current `position_qty_` ≥ cap.                                                         |
 | `strategy.risk.max_drawdown` | Halt strategy when peak-to-trough drawdown crosses the cap (absolute $ or % of peak equity).                  |
 | `strategy.risk.max_intraday_loss` | Close the position when the intraday loss reaches the cap, then block placements for the rest of the risk day. |
 | `strategy.risk.max_cons_loss_days` | Halt strategy after N consecutive losing days.                                                                |
 | `strategy.risk.max_intraday_filled_orders` | The fill that spends the last slot triggers the cap close. Further fills and order placements are blocked until the next risk day (`compat::pine::IntradayCap`, `include/pineforge/compat/pine/intraday_cap.hpp`). |
 
-The filled-order cap and both loss rules share one risk day: timed sessions use the unmerged exchange session boundary; continuous or unset sessions roll at midnight in the exchange time zone.
+For timed sessions, a risk day begins on the first bar of a session.
+In the symbol's `session` field, not `session_display`, a comma starts a
+new session and `U` joins another piece to the same session. After the
+fill limit is reached, the first order allowed is the one called at the
+close of the new session's first bar. A call on the previous bar still
+belongs to the old day even if it would fill at the new open.
+An overnight session belongs to the next listed trading date, so `U`
+can join Friday evening to Monday morning. Continuous or unset sessions
+roll at midnight in the exchange time zone.
+
+Derived from “a day loses if the equity at its end, open profit included,
+is below that of the day before”: the daily loss limit and the losing-day
+streak use the same risk day, without separate readings on these strings.
+The TradingView reading covered the filled-order limit only and did not
+cover US extended hours or days with changed hours.
 
 The drawdown and consecutive-loss-day halts are one-way: once either
 latches, no new entries are accepted for the remainder of the run. None of
@@ -1131,6 +1146,57 @@ source assigns `trail_points`, `trail_offset` or `trail_price` (outside
 comments) gets the production profile, with
 the same count and entry limits, exit within 0.02%, and P&L within 1%.
 The entry, exit and P&L gates are graded per strategy at the 90th percentile, not every trade.
+
+For a TradingView trade list, `inputs.json` can record the served chart
+range and an explicit cut made by the reference producer.
+
+- `tv_served_range_ms` records the chart range TradingView served. Its
+  `from` and `to` are integer Unix milliseconds, with `from` no later
+  than `to`. The run includes the whole bar opening at `to` for an
+  inclusive range. A trade can enter and
+  exit on that bar. A position still open after it has an open row at
+  that bar's opening time and closing price, with no exit name. No later
+  bar contributes a fill.
+- Whoever cuts a reference list records `tv_trades_cut_end_ms` in
+  `inputs.json`. This optional integer is a UTC timestamp in Unix
+  milliseconds. The list contains only trades that ended strictly before
+  that instant. The key works with or without either range.
+
+The requested range comes from `metrics.json` beside the trade list, or
+the file named by `tv_metrics_json`. The runner and verifier read `from`
+and `to` in `rangeProvenance.requestedRange`, `wsProvenance.requestedRange`
+or `range.requested`. A recorded timestamp in milliseconds takes
+precedence over the corresponding top-level date, read at midnight UTC.
+Without a served range, the run includes the bar opening at the requested
+end. Without either end the run reaches the last loaded bar. An earlier
+`ohlcv_end_ms` limits the run in either case. Both runners use the same
+inclusive `ohlcv_start_ms` and `ohlcv_end_ms` bounds.
+
+With a recorded range, both runners trade once from the first loaded
+bar at or after the returned start, or the served start if no returned
+start was recorded. With only a requested range, they use the first
+loaded bar. Earlier bars cannot place orders. The same range end
+applies to marked and unmarked rows.
+
+Without a recorded range, the list starts one feed interval before
+the first reference entry. The signal bar before the fill can be
+earlier across a gap. The runners first allow orders from the start
+of the loaded feed. If a trade enters before the list starts, they
+run again from the earlier of the signal bar and the list start and
+report that run. If both gates admit the same bars, they run only
+once with the signal gate.
+
+The requested start filters the list without moving the run start.
+Earlier fills still affect the account. The verifier applies the later
+of the served and requested starts to both lists and reports the rows
+it removes. An entry exactly at that start stays on the list.
+
+`Trade #` starts at 1 in engine order. `Cumulative PnL` sums the listed
+profits in that order. The CSV prints the newest pair first.
+
+Only `tv_trades_cut_end_ms` cuts exits in the verifier. It reports
+`cut by the list's own end, n` and the UTC entry and exit times of
+each removed row on both sides.
 
 ### Grading profiles and sweep limits
 

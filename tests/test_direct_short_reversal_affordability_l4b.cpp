@@ -47,18 +47,16 @@ class PublicReversal final : public source::PineStrategyHost {
 public:
     enum class Mode { Default, Explicit, Direction, Add };
 
-    explicit PublicReversal(Mode mode, bool margin_enabled = true) : mode_(mode) {
+    explicit PublicReversal(Mode mode, double margin = 100.0) : mode_(mode) {
         source::PineStrategyConfig config;
         config.initial_capital = 10000.0;
         config.default_qty_type = static_cast<int>(QtyType::PERCENT_OF_EQUITY);
         config.default_qty_value = 100.0;
         config.commission_type = static_cast<int>(CommissionType::PERCENT);
         config.commission_value = 0.0;
-        config.margin_long = 100.0;
-        config.margin_short = 100.0;
+        config.margin_long = config.margin_short = margin;
         config.pyramiding = mode == Mode::Add ? 2 : 1;
         configure_pine_strategy(config);
-        margin_call_enabled_ = margin_enabled;
         syminfo_mintick_ = 0.01;
         qty_step_ = 0.0001;
     }
@@ -145,7 +143,6 @@ public:
         config.margin_short = 100.0;
         config.pyramiding = 1;
         configure_pine_strategy(config);
-        margin_call_enabled_ = true;
         syminfo_mintick_ = 0.01;
         qty_step_ = 0.0001;
     }
@@ -169,7 +166,6 @@ public:
         config.margin_short = 100.0;
         config.pyramiding = 1;
         configure_pine_strategy(config);
-        margin_call_enabled_ = true;
         syminfo_mintick_ = 0.01;
         qty_step_ = 0.0001;
         set_syminfo_metadata("margin_zero_cover_full_liquidation",
@@ -196,7 +192,6 @@ public:
         config.margin_short = 100.0;
         config.pyramiding = 1;
         configure_pine_strategy(config);
-        margin_call_enabled_ = true;
         syminfo_mintick_ = 0.01;
         qty_step_ = 0.0001;
         set_syminfo_metadata("margin_zero_cover_full_liquidation", 1.0);
@@ -224,8 +219,8 @@ void public_default_reversal_observes_margin_slice_contract() {
 }
 
 void explicit_and_default_reversal_keep_public_close_results() {
-    PublicReversal explicit_probe(PublicReversal::Mode::Explicit, false);
-    PublicReversal default_probe(PublicReversal::Mode::Default, false);
+    PublicReversal explicit_probe(PublicReversal::Mode::Explicit, 0.0);
+    PublicReversal default_probe(PublicReversal::Mode::Default, 0.0);
     const auto bars = tape();
     explicit_probe.run(bars.data(), static_cast<int>(bars.size()));
     default_probe.run(bars.data(), static_cast<int>(bars.size()));
@@ -242,8 +237,8 @@ void explicit_and_default_reversal_keep_public_close_results() {
 }
 
 void direction_and_add_controls_remain_command_driven() {
-    PublicReversal direction(PublicReversal::Mode::Direction, false);
-    PublicReversal add(PublicReversal::Mode::Add, false);
+    PublicReversal direction(PublicReversal::Mode::Direction, 0.0);
+    PublicReversal add(PublicReversal::Mode::Add, 0.0);
     const auto bars = tape();
     // The comparison below reads both runs' whole event records (V19-B).
     direction.fixture_retain_all_events();

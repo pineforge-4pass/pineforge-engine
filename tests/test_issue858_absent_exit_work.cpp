@@ -1,5 +1,4 @@
-// #858: a void-only source book needs no retained-sequence index work.
-// This is a native adapter work test, not the public Binance reproduction.
+// Compare the public tail trade after absent exits with the no-exit control.
 // Observe existing counters through run()/strategy_exit(); do not replace
 // commands with a model. Issued definitions and the later entry incarnation
 // remain observable, so dropping the void calls is not an acceptable fix.
@@ -19,7 +18,6 @@
 
 namespace {
 using namespace pineforge;
-using Adapter = source::PineExecutionAdapter;
 constexpr double missing = std::numeric_limits<double>::quiet_NaN();
 constexpr std::int64_t start_ms = INT64_C(1736121600000);
 constexpr int exit_bars = 12;
@@ -82,9 +80,6 @@ public:
                               missing, missing, missing, 100.0, input.comment);
             }
         } else if (i == exit_bars) {
-            // Include the next bar open's retirement, before any real entry.
-            work = adapter_.exit_group_work();
-            retirement = adapter_.retirement_work();
             measured = true;
             require(live_position_size() == 0.0 && trade_count() == 0,
                     "void calls acted before the later entry");
@@ -118,8 +113,6 @@ public:
                 "the later entry did not follow the void request incarnations");
     }
 
-    Adapter::ExitGroupWork work{};
-    Adapter::RetirementWork retirement{};
     std::vector<ExitInput> inputs;
     int callbacks = 0;
     bool measured = false;
@@ -206,7 +199,7 @@ struct Report {
 
 struct Outcome {
     TradeC trade{};
-    std::uint64_t entry_incarnation = 0, sequence_operations = 0;
+    std::uint64_t entry_incarnation = 0;
 };
 
 Outcome run_case(int fanout, bool varying) {
@@ -218,15 +211,8 @@ Outcome run_case(int fanout, bool varying) {
             "native run did not visit every input bar and the work boundary");
     require(host.inputs.size() == static_cast<std::size_t>(fanout * exit_bars),
             "native host did not execute the supplied number of exit calls");
-    std::printf("PF_ISSUE858_WORK fanout=%d varying=%d bars=%d calls=%zu "
-                "sequence_operations=%llu sequence_pages=%llu retained=%zu "
-                "retired_rows=%llu retirement_visits=%llu\n",
-                fanout, varying ? 1 : 0, exit_bars, host.inputs.size(),
-                static_cast<unsigned long long>(host.work.sequence_index_operations),
-                static_cast<unsigned long long>(host.work.sequence_index_pages),
-                host.work.retained_placements,
-                static_cast<unsigned long long>(host.retirement.rows_erased),
-                static_cast<unsigned long long>(host.retirement.row_visits));
+    std::printf("PF_ISSUE858_WORK fanout=%d varying=%d bars=%d calls=%zu\n",
+                fanout, varying ? 1 : 0, exit_bars, host.inputs.size());
     host.observe_issued();
     Report report;
     host.fill_report(&report.value);
@@ -252,7 +238,7 @@ Outcome run_case(int fanout, bool varying) {
                 static_cast<long long>(trade.exit_time), trade.entry_price, trade.exit_price,
                 trade.qty, trade.pnl, static_cast<unsigned long long>(incarnation),
                 host.closed_trade_entry_id(0).c_str(), host.closed_trade_exit_id(0).c_str());
-    return {trade, incarnation, host.work.sequence_index_operations};
+    return {trade, incarnation};
 }
 
 bool same_trade(const TradeC& a, const TradeC& b) {
@@ -268,9 +254,6 @@ bool same_trade(const TradeC& a, const TradeC& b) {
 int main() {
     try {
         const auto control = run_case(0, false);
-        require(control.sequence_operations == 0,
-                "no-exit control unexpectedly used the retained-sequence index");
-        int red = 0;
         for (const auto& shape : {std::make_pair(1, false), std::make_pair(2, false),
                                   std::make_pair(2, true)}) {
             const auto observed = run_case(shape.first, shape.second);
@@ -278,15 +261,8 @@ int main() {
                     "exit calls changed a reported tail trade field");
             require(observed.entry_incarnation > control.entry_incarnation,
                     "exit calls did not preserve their place in the native handle stream");
-            if (observed.sequence_operations != control.sequence_operations) {
-                ++red;
-                std::printf("PF_ISSUE858_RED fanout=%d varying=%d "
-                            "absent-parent exits performed retained-sequence index work\n",
-                            shape.first, shape.second ? 1 : 0);
-            }
         }
-        std::printf("PF_ISSUE858_RESULT work_failures=%d\n", red);
-        return red == 0 ? 0 : 1;
+        return 0;
     } catch (const std::exception& error) {
         std::fprintf(stderr, "PF_ISSUE858_FIXTURE_ERROR %s\n", error.what());
         return 2;

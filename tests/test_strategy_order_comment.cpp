@@ -382,11 +382,9 @@ void test_a_resting_orders_comment_reaches_the_pending_mirror() {
     CHECK(comment_hash[0] != comment_hash[1]);
 }
 
-// A selected window replays what its pre-roll placed. The order placed on the
-// last bar before the window carries its comment through the replay into the
-// trade list; one placed without a comment leaves the entry row empty.
-void test_a_pre_roll_order_keeps_its_comment_through_the_replay() {
-    std::printf("test_a_pre_roll_order_keeps_its_comment_through_the_replay\n");
+// Only the order inside the window can supply the trade's comment.
+void test_a_pre_roll_order_leaves_no_trade_comment() {
+    std::printf("test_a_pre_roll_order_leaves_no_trade_comment\n");
     const int count = 8;
     const std::vector<Bar> bars = flat_bars(count);
     for (int with_comment = 0; with_comment < 2; ++with_comment) {
@@ -401,20 +399,23 @@ void test_a_pre_roll_order_keeps_its_comment_through_the_replay() {
         select_from(probe, 3, count);
         probe.run(bars.data(), count, "1", "1", false);
         CHECK(probe.last_error().empty());
-        CHECK(probe.trade_count() == 1);
-        if (probe.trade_count() != 1) continue;
-        const Trade trade = probe.get_trade(0);
-        CHECK(trade.is_long);
-        CHECK(trade.entry_id == "pre");
-        CHECK(trade.entry_comment == (with_comment ? "pre-note" : ""));
-        CHECK(trade.exit_id == "close");
-        CHECK(trade.exit_comment == "post-note");
+        // expectation corrected: 1 closed long -> 1 open short, because
+        // the earlier buy never trades (derived, not measured).
+        CHECK(probe.trade_count() == 0);
+        CHECK(probe.report_trade_count() == 1);
+        if (probe.report_trade_count() != 1) continue;
+        const Trade trade = probe.get_report_trade(0);
+        CHECK(!trade.is_long && trade.open_at_end);
+        CHECK(trade.entry_id == "close");
+        CHECK(trade.entry_comment == "post-note");
+        CHECK(trade.entry_time == bars[5].timestamp);
+        CHECK(trade.qty == 1.0);
         CHECK(bits(trade.entry_price) == bits(100.0));
         CHECK(bits(trade.exit_price) == bits(100.0));
     }
 }
 
-// The state a paused selected run keeps for the replay holds the order's
+// The state of a selected run paused before the window holds the order's
 // comment: the digest of that state tells two comments apart, and an order
 // without a comment digests as it did before the comment existed (its literal is
 // in test_strategy_order_without_comment.cpp).
@@ -463,7 +464,7 @@ int main() {
     test_a_pending_orders_comment_is_part_of_the_state();
     test_a_comment_that_is_not_utf8_is_refused();
     test_a_resting_orders_comment_reaches_the_pending_mirror();
-    test_a_pre_roll_order_keeps_its_comment_through_the_replay();
+    test_a_pre_roll_order_leaves_no_trade_comment();
     test_a_retained_pre_roll_orders_comment_is_part_of_the_state();
     std::printf("\n=== Results: %d checks, %d failures ===\n", checks, failures);
     return failures == 0 ? 0 : 1;

@@ -1,9 +1,7 @@
 #pragma once
 
-// A lossless descriptor for represented adapter replacement keys; Unverified
-// retains hash-only behavior. Text already belongs to the placement row; only
-// the shape and frozen suffix live here. No owning string, pointer or id limit.
-#include <pineforge/native_order_identity.hpp>
+// Lossless descriptor for represented replacement keys. The caller owns
+// the text; only the shape and frozen suffix live here.
 
 #include <array>
 #include <charconv>
@@ -23,7 +21,7 @@ struct LiveSourceIdentity {
     // production leaves them unprotected, never broken by an incomplete table.
     enum class Shape : std::uint8_t {
         Source, PairFamily, Bracket, CloseId, ShortHold, CurrentExit,
-        MarginRevival, Cover, Spelling, SeparatedFamily, Unverified
+        MarginRevival, Cover, Spelling, SeparatedFamily, CloseLot, Unverified
     };
     struct Spelling {
         std::string_view prefix;
@@ -44,6 +42,7 @@ struct LiveSourceIdentity {
     }};
 
     std::uint64_t number = 0;
+    std::uint64_t lot = 0;  // CloseLot: the order that opened the lot
     Shape shape = Shape::Unverified;
     std::uint8_t family = 0;
     std::uint8_t spelling = 0;
@@ -95,6 +94,10 @@ struct LiveSourceIdentity {
         case Shape::CloseId:
             matched = consume(key, source) && consume(key, "#close#")
                 && consume_number(key, number);
+            break;
+        case Shape::CloseLot:
+            matched = consume(key, source) && consume(key, "#close#")
+                && consume_number(key, number) && consume(key, "#") && consume_number(key, lot);
             break;
         case Shape::ShortHold:
             matched = consume(key, "__short_seed_partial_hold__") && consume(key, source);
@@ -154,10 +157,18 @@ struct LiveSourceIdentity {
             }
         }
         suffix = key;
-        if (consume(suffix, source) && consume(suffix, "#close#")
-            && read_number(suffix, identity.number)) {
-            identity.shape = Shape::CloseId;
-            if (identity.matches(key, source, from)) return identity;
+        if (consume(suffix, source) && consume(suffix, "#close#")) {
+            if (read_number(suffix, identity.number)) {
+                identity.shape = Shape::CloseId;
+                if (identity.matches(key, source, from)) return identity;
+            }
+            const auto separator = suffix.find('#');
+            if (separator != std::string_view::npos
+                && read_number(suffix.substr(0, separator), identity.number)
+                && read_number(suffix.substr(separator + 1), identity.lot)) {
+                identity.shape = Shape::CloseLot;
+                if (identity.matches(key, source, from)) return identity;
+            }
         }
         identity.shape = Shape::Spelling;
         for (std::size_t index = 0; index < spellings.size(); ++index) {
@@ -168,21 +179,9 @@ struct LiveSourceIdentity {
             identity.spelling = static_cast<std::uint8_t>(index);
             if (identity.matches(key, source, from)) return identity;
         }
-        // Missing grammar coverage must not reject a valid production run.
-        // live_source_value enforces coverage only in the compile-time test seam.
+        // Unclassified spellings retain hash-only behavior.
         return {};
     }
-};
-
-// The native handle stays a base subobject so the existing state hash folds
-// exactly its previous bytes. Identity is verification metadata only.
-struct LiveSourceHandle : native_order::RequestHandle {
-    LiveSourceIdentity identity{};
-    LiveSourceHandle() = default;
-    LiveSourceHandle(const native_order::RequestHandle& handle, std::string_view key,
-                     std::string_view source, std::string_view from)
-        : native_order::RequestHandle(handle),
-          identity(LiveSourceIdentity::capture(key, source, from)) {}
 };
 
 // Resident metadata remains scalar and independent of source-id length.

@@ -30,29 +30,22 @@ default that is the established behaviour. The surface is **not** close-only.
 | `on_native_recalculate` (`native_host.hpp:933`) | every calculation of the run, tagged with its reason; the default forwards to `on_native_bar` | *Calculation timing* |
 | `on_native_sub_bar` (`native_host.hpp:948`) | after each retained lower-timeframe sub-bar's whole path | *Sub-bars* |
 | `on_native_applied` (`native_host.hpp:958`) | after each applied execution — the calculate-on-fill point | *Native requests* |
-| `on_native_margin_call` (`native_host.hpp:1021`) | right after the `on_native_applied` of a kernel liquidation's own fill | *Margin and liquidation* |
+| `on_native_print_end` (`native_host.hpp:1439`) | once after the fills at a print, before the next price | *Native requests* |
+| `on_native_margin_call` (`native_host.hpp:1018`) | right after the `on_native_applied` of a kernel liquidation's own fill | *Margin and liquidation* |
 
 **The answering hooks** — each is consulted, and each has a default that is
 the kernel's own answer: `resolve_execution_terms` (`native_host.hpp:967`),
-`validate_execution_precommit` (`native_host.hpp:980`),
-`resolve_margin_requirement` (`native_host.hpp:996`), `margin_check_allowed`
-(`native_host.hpp:1008`), `resolve_margin_call_units` (`native_host.hpp:1015`),
-`resolve_anchored_level` (`native_host.hpp:1032`), `owns_lot_excursions` /
-`closed_lot_excursion` (`native_host.hpp:1050`) and the hash seam
+the C++ settlement validator,
+`resolve_margin_requirement` (`native_host.hpp:993`), `margin_check_allowed`
+(`native_host.hpp:1005`), `resolve_margin_call_units` (`native_host.hpp:1012`),
+`resolve_anchored_level` (`native_host.hpp:1029`), `owns_lot_excursions` /
+`closed_lot_excursion` (`native_host.hpp:1047`) and the hash seam
 `hash_host_extension`. Each is documented beside the feature it shapes.
 
-**Declaring a hook the host does not have.** Two of those defaults still cost
-the kernel work at every bar or fill. A host whose `on_native_bar_open` does
-nothing says so with `declare_native_bar_open_hook(false)`
-(`native_host.hpp:1067`), and one that keeps the default
-`validate_execution_precommit` with `declare_native_precommit_hook(false)`
-(`native_host.hpp:1075`). The kernel then makes no bar-open call, and neither
-consults the precommit hook nor builds the settlement preview it would have been
-shown, unless the host owns lot excursions, which that preview's closing rows
-consult. It keeps every effect of its own that the skipped call's boundary has,
-so a declaring host's run is its empty-hook run, value for value. A declaration
-stands, across runs, until the host makes another. A C host's callback table
-declares both (*Driving the kernel from C*).
+**Bar-open callbacks.** A C++ host whose `on_native_bar_open` does nothing
+can call `declare_native_bar_open_hook(false)`. The kernel keeps the opening
+point and its effects but skips the callback. A C host leaves `on_bar_open`
+unset for the same behavior. C fills always use the kernel's admission.
 
 **Where to go from here.** *Lifecycle and run identity* → *NativeRunSpec*
 (price grid, feed policies, the intrabar path, validation) → *Native requests*
@@ -173,9 +166,16 @@ Required:
 - `tickerid`
 - scheduling `timezone` (must resolve; empty is not UTC)
 - `initial_capital`, `point_value`, `account_fx`: finite, strictly positive.
-  `price_tick`: finite and nonnegative; zero means raw, unquantized prices.
+  `price_tick`: finite and nonnegative; zero with no separate tick in the
+  symbol metadata means raw, unquantized prices.
   `account_fx` is the pre-first-rate fallback; an optional immutable native FX
   curve is staged separately below.
+
+Declare `pricescale` and `minmove` with `set_syminfo_metadata` before the run:
+without them the engine infers the scale from the tick's decimal places, so
+`1/512 = 0.001953125` (nine places) gives scale `1e9` and a buy entry limit
+at `1.0` can round down to tick 511, whereas `pricescale = 512` and `minmove = 1`
+give exactly 512 ticks.
 
 Always set, with documented defaults in the header:
 
@@ -184,10 +184,10 @@ Always set, with documented defaults in the header:
 - `session`: empty and `"24x7"` are **distinct** all-day literals
 - `chart_timezone`: optional observation metadata; empty stays empty and is
   not the scheduling calendar
-- `slippage_ticks`: `0` .. `INT_MAX`. Buy adds, sell subtracts
-  `ticks * price_tick` **once** to form the kernel default price. The terms
-  resolver receives that default; an accepted override is final and is not
-  slipped a second time. No mintick snap.
+- `slippage_ticks`: `0` .. `INT_MAX`. For markets, stops and `fill_through`
+  limits, start on the nearest tick and apply slippage **once**: add ticks
+  for buys and subtract them for sells. Bounded limits take no slippage.
+  The terms resolver receives that default; an accepted override is final.
 - `fee_kind` / `fee_value`: `Percent`, `CashPerUnit`, `CashPerExecution`;
   `fee_value` finite and ≥ 0. A percent fee is
   `abs(units) × price × point_value × account_fx × fee_value / 100`.
@@ -204,13 +204,15 @@ Always set, with documented defaults in the header:
 
 Optional, absent unless set:
 
-- `quantity_grid`: finite > 0; **admission only**, never resizes quantity
+- `quantity_grid`: finite > 0 when declared; checks explicit units without resizing them. Without it, explicit sizes and sizes calculated from cash or equity are cut down to whole `1e-8` units.
 - `quantity_tolerance`: finite > 0, in units; two quantities within it are one
   quantity to the settlement (a close within it of a FIFO boundary ends there,
   a dust lot a close reaches closes whole). See *What a host gets from a
   quantity* below.
 - `max_abs_units`: finite > 0; opening cap on the resulting book
-- `max_open_lots`: positive; surviving + new lots
+- `max_open_lots`: positive; counts filled lots on the requested side at
+  submit or replace. Pending orders neither take nor free a place. The
+  limit is not checked again at the fill.
 - `initial_margin_fraction`: finite > 0 as a fraction, not a percent. Opening
   admission only; no maintenance liquidation.
 - `margin`: the generic per-side broker margin model, including its two money
@@ -284,9 +286,8 @@ script bar:
   continuous matching between generated samples; `DistributionSamples`
   restricts eligibility to the sample points themselves. Each retained bar is
   walked through its own four turning points, a repeated one included when a
-  leg has zero length (an open at its own low), and a bar that traded nothing
-  at one price (volume 0, open = high = low = close) is one discrete point,
-  walked once (`tests/test_native_intrabar_turning_points.cpp`).
+  leg has zero length (an open at its own low), a flat zero-volume bar too
+  (`tests/test_native_intrabar_turning_points.cpp`).
 - `IntrabarPath::synthesized{…}` — the same sampler over the script bar's own
   OHLC path, with no retained feed. Its eligibility is point-only by
   construction, so it carries no `sample_eligibility` member and delivers no
@@ -335,132 +336,81 @@ property is pinned beside the feature that added the field
 
 ### Price grid
 
-`price_grid` is an opt-in instrument tick ladder, `None` by default. `None` is
-exactly the established behaviour: `price_tick` is only the slippage
-multiplier and every booked price is the raw modeled one. The source layer
-never sets it, so Pine-compatible runs are unchanged.
+**Breaking change for native hosts in 2.0.0.** `None` no longer books raw
+prices with a positive `price_tick`: every default fill lands on the tick
+in every grid mode. A run with `price_tick` 0 and no other tick declaration
+is unchanged.
 
-- `QuantizeFills`: the kernel rounds the fill basis onto `price_tick`
-  **before** slippage, which is itself a whole number of ticks. A limit
-  order's protection cap moves to the tick on its own side, so limit-or-better
-  survives the grid.
-- `QuantizeFillsAndTriggers`: a resting trigger is additionally tested against
-  the tick-quantized path instead of the raw one. The order's own level is
-  untouched and stays the modeled price a crossing books. This is the generic
-  mechanism only; TradingView's exact half-tick rule is a source-layer quirk
-  and stays there.
-- `grid_rounding`: `HalfUp` (default) is the nearest tick with ties away from
-  zero. `Directional` rounds toward the region the order needs — a buy limit
-  down, a sell limit up, a stop and a market fill to the adverse side.
-- `price_grid != None` requires `price_tick > 0`. A zero tick keeps its
-  documented unquantized meaning instead of silently disabling the grid:
-  `configure_native` fails with `GridRequiresPriceTick` on field `PriceGrid`.
-- The grid is folded into the run-spec hash only when it is set, so a default
-  spec keeps its established continuation identity.
+For raw, unquantized prices, use `None`, set `price_tick` to 0 and omit the
+`pricescale` and `minmove` pair. A valid pair supplies its own tick
+(`minmove / pricescale`) even when `price_tick` is 0. Without a tick,
+`slippage_ticks` is still accepted from 0 through `INT_MAX` but adds nothing.
+There is no slippage setting in price units. To model it, adjust the price
+in your host's `resolve_execution_terms` hook.
+
+For example, a market buy at 100.10 with two ticks of slippage books
+100.50 on a 0.25 ladder: the nearest tick is 400 and the buy adds two,
+so the fill is `402 × 0.25`. With no tick the same buy books 100.10.
+Setting `price_tick` to 0 while supplying `pricescale = 4` and
+`minmove = 1` still gives the matcher a tick of 0.25, so the buy
+still books 100.50.
+
+A positive `price_tick` puts both fills and resting orders on the ladder.
+The C++ and C APIs accept the same three `price_grid` values:
+
+- `None` (0, the default) also allows a zero tick, which leaves prices raw.
+- `QuantizeFills` (1) and `QuantizeFillsAndTriggers` (2) require a positive
+  tick. With either sign of zero, configuration fails with
+  `GridRequiresPriceTick` on `PriceGrid`.
+
+With a declared tick, both `grid_rounding` values (`HalfUp` and
+`Directional`) count a print as `floor(price / tick + 0.5)`. Ties go to
+the higher tick. A market order books that tick plus signed slippage.
+The default price is the tick count times the tick, which can differ by
+one binary64 step from the decimal literal. A host can override the price
+through `resolve_execution_terms`.
+
+Order levels round toward the region that triggers them: up for a buy
+stop or sell limit, down for a sell stop or buy limit. A trail starts like
+a limit and tracks the best raw print. The run-spec digest includes
+`price_tick`; the two grid words do not select different price arithmetic.
+
 - The grid shapes the kernel's default resolved price. A host that overrides
   the price through `resolve_execution_terms` owns that value itself.
-- **Exactness.** A ladder price is a fixed point of the grid: a level
-  bit-identical to either binary64 spelling of its tick — `k * price_tick`, or
-  for a decimal tick `k / (1 / price_tick)`, the double a decimal literal
-  parses to — maps to index `k` whatever the quotient's last bit says (the
-  nanotick guard alone misindexes ladder prices from about k = 1.7e7, a
-  five-decimal instrument above 167.82), is booked as presented by
-  `QuantizeFills`, and is its own limit-or-better cap. The `HalfUp` trigger
+- **Exactness.** To place a level, divide the price by `1 / pricescale` in
+  double arithmetic. Count from the last tick passed in the direction of
+  travel. Keep that tick if the difference in price steps is at most
+  `0.01 / pricescale`; otherwise take the next tick in that direction.
+  Even a price written on a tick can move. With a tick of `1e-8`, dividing
+  `0.23955506` by `1e-8` gives `23955505.999999996`. That is more than
+  `1e-10` below tick `23955506`, so a falling level stands on `23955505`
+  and a rising level on `23955506`. The `HalfUp` trigger
   threshold is the exact boundary of `grid_round_half_up` — the last raw price
   whose nearest tick is still inside the region — not the product
-  `(k ± 0.5) * tick`: an exact half-tick print rounds away from zero and so
-  lies outside a `<=` region. The Pine adapter still runs with `None`.
-  TradingView quantizes per order kind — stop and limit legs and a trail's
-  activation, with or without a trailing offset (the trailing activation measurement's tapes, below)
-  and at the placement close too (lane E9), against the tick-quantized bar,
-  a one-shot booking the tick that bar reaches; the trail stop, the running
-  best, stop-limit entries and the calc_on_order_fills cursors against the raw path
-  (engine.hpp, design-stop-tick-rounding and design-trail-activation-tick-bar)
-  — whereas the run spec's grid is one rule for every trigger the matcher
-  tests. A per-kind grid mask would spell that inconsistency into the kernel
-  and is not generic. What was measured as this row's divergence — the trail
-  stop, where `best - offset` lands one ULP under a ladder point on about 14%
-  of (best, offset) pairs on a two-decimal feed, so the grid fired it a bar
-  before the raw path did — was not the per-kind rule at all but a level the
-  kernel spelled wrong on both paths, and the integer-tick trailing stop closed it: see *A trail
-  stop a whole number of ticks away* below. The two paths now agree on that
-  row (tests/test_adapter_grid_relower.cpp section 5).
-- **The reached rule.** Under `QuantizeFillsAndTriggers` the
-  tick-quantized print **is** the reached price. The matcher's verdict is
-  authoritative, and the core re-validates every activation — stop,
-  stop-limit, trail arm, trail stop — on the same ladder with the same
-  arithmetic: the consumer hands `native_order::ActivationGrid` to
-  `prepare_trigger` the way acceptance receives `CommandContext::price_tick`,
-  so a hit the matcher reports is never refused. Reached means the level
-  itself (a crossing hit books the level) or a print inside the quantized
-  region: its nearest tick under `HalfUp`, its enclosing tick on the region's
-  side under `Directional`, at or past the level's own ladder point. The
-  activation's recorded `reached_price` is that quantized print. A limit has
-  no core re-validation; its gate is limit-or-better on the resolved price,
-  which the grid's cap keeps. One rule for every kind: a trail's running best
-  is the quantized print too (nearest under `HalfUp`, the favourable enclosing
-  tick under `Directional`), `best - offset` is tested by the same rule, and a
-  zero-offset ride exits on the first print strictly past the best on the
-  ladder. TradingView's per-kind split (a raw best and a raw trail stop next
-  to quantized stop and limit legs) is not spelled here; the adapter keeps it
-  on `None`. The fill books where the mode already says a fill books: the
-  level, or the gapped open, then the fill rounding, then
-  `resolve_execution_terms`. Example: a buy stop at 100.50 on a 0.25 ladder
-  with the bar opening at 100.40 activates at the open and books 100.50; under
-  `None` and `QuantizeFills` the raw open never reaches it and nothing fills.
-- Scope per mode. `None` and `QuantizeFills` keep the raw compare on the raw
-  print for every activation, bit for bit (`QuantizeFills` quantizes fills
-  only). Only `QuantizeFillsAndTriggers` tests and re-validates on the ladder.
-  The alternative reading — the raw print stays authoritative and the matcher
-  must not accept a quantized touch at a resting cursor — was rejected: an
-  intrabar crossing already books a quantized touch at the level, so it would
-  make a gapped open second-class for no reason but the core's compare, and
-  it would collapse the trigger mode toward `QuantizeFills`. A leg born at a
-  bar's calculation is first tested at the next point (its own birth print is
-  excluded), so a `close_execution = AfterCalculation` leg reissued at the
+  `(k ± 0.5) * tick`. The boundary calculation breaks ties toward the higher
+  price, so the upper half-tick lies outside a `<=` region. The Pine adapter
+  still runs with `None`.
+- **The reached rule.** Compare the print and working level in ticks,
+  including any required limit penetration. A crossing books the level;
+  a stop already reached at the open uses the opening print, rounded to
+  the nearest tick before slippage. For example, on a 0.25 ladder the
+  100.40 open counts as tick 402, so a buy stop at 100.50 fills there
+  even under `None`. Without a tick the raw 100.40 falls short.
+- A leg born at a bar's calculation is first tested at the next point (its own
+  birth print is excluded), so a `close_execution = AfterCalculation` leg reissued at the
   close and reached by that close's print fills at the next open
   (the private test `test_native_price_grid`, sections L8b-1 to L8b-4).
-- The Pine adapter's grid re-lowering is waived: measured-infeasible. The
-  trial has the
-  adapter submit raw levels (`source_trigger_threshold` answering the level
-  itself) and `project()` declare `QuantizeFillsAndTriggers` with `HalfUp`.
-  The first blocker is closed — no run aborts any more (the first trial
-  measured nine NYSE:F / AAPL zero-offset-trail tapes and six
-  `process_orders_on_close` panels failing with "native working-request
-  preparation failed"; under the trial
-  `test_zero_offset_trail_rides_l4c` passed 449 of 450 and
-  `test_pooc_short_close_tick_l4d` 183 of 183). The second blocker is what is
-  left and it has no adapter-side remedy: TradingView quantizes per order
-  kind, the grid is one rule for the run. The old N13 trial moved 30 pinned checks in four units; that is a historical
-  measurement, not a current-head result. The current native-only ruling keeps
-  `NativePriceGrid::None` for the adapter. The four units were — 24 in `test_coof_market_limit_recross_l4c` (an on-grid exit
-  limit stays raw under `calc_on_order_fills`), 3 in
-  `test_stop_tick_rounding_l4d` (a stop booked 14.01 on another bar where
-  TradingView books 13.98), 2 in `test_adapter_grid_relower` (the trail stop
-  one ULP under its ladder point exits a bar early) and 1 in
-  `test_zero_offset_trail_rides_l4c` (the quantized running best) — plus 12
-  checks with an adapter-side cause (the grid pre-rounds
-  `default_resolved_price`, 196.135 booking 196.14 for TradingView's 196.13;
-  a rounded-money liquidation twin; eight pending-book digests where a
-  bit-equal re-issue keeps a request the adapter replaces today). The corpus
-  cannot arbitrate: all 312 probes run a 0.01 tick on an on-grid feed, and
-  under the trial 5 of them differ only in the engine-only entry-incarnation
-  column. No class of triggers is byte-identical on its own, because the
-  grid is a run-wide switch and a per-kind mask is not generic; the adapter
-  stays on `None` and keeps `source_trigger_threshold`.
-- **Native-only by ruling.** The waiver above is final, and it
-  is not a gap: the grid is a native-host feature whose consumers are native
-  hosts. ADR-0001 ("Kernel capabilities the Pine adapter does not declare")
-  records the ruling and `scripts/check_native_feature_rulings.py` holds it:
-  the check fails if `project()` ever starts assigning `price_grid` while the
-  ruling stands, or if the ruling loses its executed consumers.
-  `examples/native/native_price_grid_strategy.cpp` runs one strategy on one
-  sub-tick tape under `None`, `QuantizeFills` with `HalfUp`, `QuantizeFills`
-  with `Directional` and `QuantizeFillsAndTriggers`, and asserts every booked
-  price against a hand-computed one (the same market entry books 100.10,
-  100.00, 100.25 and 100.00; the breakout stop at 99.75 fills only under the
-  trigger mode, from a raw high of 99.65); `native_price_grid_c.c` is the same
-  host through the C API, with the same numbers.
+- **Native-only by ruling.** ADR-0001 reserves `price_grid` and
+  `grid_rounding` for native hosts. `scripts/check_native_feature_rulings.py`
+  checks that the Pine adapter leaves them unset and that the ruling
+  names native consumers.
+
+- `examples/native/native_price_grid_strategy.cpp` checks the raw and
+  booked prices under five configurations: `None` and both rounding
+  values for each of `QuantizeFills` and `QuantizeFillsAndTriggers`.
+  In all five, the 100.10 open books at 100.00 and the raw high of
+  99.65 reaches the 99.75 breakout. `native_price_grid_c.c` checks
+  the same five fills per run through the C API.
 
 Timeframe arguments on `run` / `stream_begin` must be **omitted/empty or
 byte-identical** to the spec. Conflicting values are a preflight refusal:
@@ -468,9 +418,9 @@ byte-identical** to the spec. Conflicting values are a preflight refusal:
 spec fields.
 
 The rich `run(bars, n, input_tf, script_tf, inputs, syminfo, overrides, …)`
-overload (`engine.hpp:2336`) is **not** refused as a source mutation: it
+overload (`engine.hpp:2374`) is **not** refused as a source mutation: it
 reaches `NativeExecutionConsumer::run_rich`
-(`src/native_execution_consumer.hpp:209`), which admits the begin, checks the
+(`src/native_execution_consumer.hpp:211`), which admits the begin, checks the
 timeframe arguments against the spec, preflights and pumps the batch exactly
 like the plain overload. `inputs` / `syminfo` / `overrides` are carried only as
 `NativeBeginArgs` fields to `prepare_native_begin` — the overrides as the
@@ -499,7 +449,7 @@ Serialized external C++ calls may command only **between realtime inputs**,
 never reentrantly during input processing. A host written in C issues the same
 five commands through `strategy_native_submit_v1` / `_replace_v1` /
 `_cancel_v1` / `_cancel_all_v1` / `_cancel_where_v1`
-(`native_c_api.h:2829-2917`), under the same legality rule; see *Driving the
+(`native_c_api.h:2696-2784`), under the same legality rule; see *Driving the
 kernel from C* below.
 
 A C++ caller driving `WorkingRequestCore` directly must set the submit or
@@ -526,8 +476,9 @@ value types; source-specific Pine lowering remains codegen/adapter work.
 
 A limit is two facts. Its level gates the fill: the modeled path has to reach
 it, and a crossing books the level itself while a point already inside the
-region (a gap open) books that print. Its bound caps the resolved fill at the
-level after slippage. `Limit{price, fill_through}` keeps the gate and drops
+region (a gap open) books that print. A bounded limit, including an armed
+stop-limit, takes no slippage and caps the resolved fill at its level.
+`Limit{price, fill_through}` keeps the gate and drops
 the bound (market-if-touched): slippage, or a host's own
 `resolve_execution_terms` answer, may carry the fill past the level, where a
 bounded limit is capped or — for host terms past the level — refused with
@@ -536,7 +487,7 @@ durable request state and is folded into the identities whether or not it
 mattered. Pinned from a bare host, both sides, in
 `tests/test_native_limit_fill_through.cpp`.
 
-At host epoch `engine_script_run_v20` (`native_host.hpp:20`), general requests
+At host epoch `engine_script_run_v22` (`native_host.hpp:20`), general requests
 also support explicit
 `native_order::ReverseTo{signed_units}` and `HostSized`. A `HostSized{Open,
 Side}` request binds its units at a matching candidate through the host's
@@ -601,9 +552,13 @@ callback's quote and calendar-derived decision context. AsPresented uses that
 price; NearestTick uses the existing rounding primitive. Configured directional
 slippage applies once. An ordinary execution notification anchors at its
 resolved execution price. A current execution notification inherits its cause's
-quote, so a chain does not compound slippage. Finite nonpositive current prices
-are permitted for pure closes; opening effects and ordinary matching keep their
-positive-price restriction. Native opening admission still decides separately.
+quote, so a chain does not compound slippage.
+
+With explicit units (`Transact`, `ReverseTo` or `Reduce` with `ExplicitUnits`),
+both current execution and ordinary matching allow a finite calculated price
+of zero or less. Other quantities and prices substituted by the host require
+a positive price, except that a pure current close can use any finite price.
+Opening admission still applies separately.
 
 `NativeCurrentExecutionPreview::settlement_readiness` reports the financial
 pre-source preparation boundary. It is independent of the account projection's
@@ -624,6 +579,15 @@ submissions. Notifications never automatically execute newborn requests and
 have no semantic 64-execution cap. Failure after a physical commit discards the
 host; a failed host cannot retry.
 
+Override the protected C++ hook `on_native_print_end(context)` to act on
+the book left by all fills at a price. A print with no fills makes no call.
+Two orders filled at the same level on a continuous path share one call;
+the next level gets its own, even on the same leg. Each sampled or observed
+print is distinct, even if the price repeats. The last fill's decision
+point is current. You can submit, replace, cancel and execute orders here.
+An `execute_current` fill gets its usual `on_native_applied` notification
+without starting another end callback for the same print.
+
 The engine fields a run projects from its spec (the capital, point value, FX
 scalar and curve, tick, commission and the instrument and zone strings) are
 compared with the applied spec before every in-callback execution
@@ -637,7 +601,7 @@ pump's operation (`Input` or `Stream`) and ordinal 0; until then the run goes on
 with the configuration it wrote, fills and notifications included.
 
 Generated Pine code runs on this same consumer: `source::PineStrategyHost`
-derives from `NativeStrategyHost` (`pine_strategy_host.hpp:431`) and lowers
+derives from `NativeStrategyHost` (`pine_strategy_host.hpp:433`) and lowers
 every `strategy.*` command into the native requests above. What the source
 layer keeps on top of them is TradingView's *policy* — the command batching,
 the priority and activation quirks, the money rounding — never a second
@@ -649,21 +613,29 @@ a host reacts to its own execution and may submit again. A request born there,
 mid-bar on a continuous segment, is eligible on the **remaining path suffix** of
 that segment — the birth is admitted at the current cursor and the geometric
 search then sees only the unconsumed suffix (`born_on_remaining_path`,
-`native_execution_consumer.cpp:7311-7315`). Requests accepted before the
+`native_execution_consumer.cpp:7852-7856`). Requests accepted before the
 segment, and discrete points, keep the ordinary birth gate above.
 
 `on_native_bar_open` fires at the modeled opening, before that point's matching
-pass (`native_execution_consumer.cpp:9055`). **Lookahead warning:** the
+pass (`native_execution_consumer.cpp:9813`). **Lookahead warning:** the
 `Bar` it receives is the *complete* script bar — the consumer has already set
-`engine.current_bar_ = open_view` (`native_execution_consumer.cpp:8979`), the
+`engine.current_bar_ = open_view` (`native_execution_consumer.cpp:9068`), the
 complete bar unless the spec asks for `NativeOpenBarView::OpenOnly` — so its
 high, low and close are the finished bar's, not what is known at the open. A
 host that must decide on open-only information reads
-`current_partial_bar()` (`native_host.hpp:1093`; C:
+`current_partial_bar()` (`native_host.hpp:1076`; C:
 `strategy_native_partial_bar_v1`), the lookahead-free bar so far (at the bar
 open, the open alone), or declares `NativeOpenBarView::OpenOnly`, which masks this one
 callback's bar down to its open. Both are under *The bar so far, and the
 open-bar view* below.
+
+Without a declared grid, submit and replace cut the magnitude of a `Transact`,
+`ReverseTo`, explicit `Reduce` or `PointBudget` down to whole `1e-8` units
+before issuing a handle. The stored size is the count times `1e-8`, with the
+original sign. A zero count has the same refusal as a zero input. See
+[order machine rule 18](../order-machine.md). This does not install a grid
+in the run spec. The kernel uses the same minimum unit when it converts a
+`Sized` cash or equity basis. It does not cut a host's own terms answer.
 
 A `quantity_grid`, when present, admits Transact/Reduce quantities on the
 exact binary64 grid in `native_order.hpp`, and a `Reduce` whose units are a
@@ -681,7 +653,12 @@ Flatten is not gridded. Rejection does not rewrite the attempted bits.
 - `Accepted` — timeline ordinal + `RequestHandle` `(session, run, incarnation)`.
   Immutable birth is `(acceptance_ordinal, decision_floor)`. Lots and fees do
   not change.
-- `Rejected` — rejection ordinal, no handle (`InvalidQuantity` / `OffGrid`).
+- `Rejected` — rejection ordinal and reason, no handle.
+
+After validating the quantity, the kernel checks the lot limit before the
+market-only shape and trigger checks. If the requested side is full, a
+request with a valid quantity but an invalid market-only trigger reports
+`PlacementAdmission` instead of `InvalidTrigger`.
 
 Ordinary queued fills appear later as `ExecutionAppliedEvent` on the same command history
 (`native_events(0)`). Default market requests retain acceptance/incarnation
@@ -702,11 +679,12 @@ For independent market requests, Reduce/Flatten use **current** exposure,
 not the acceptance-cycle book: a flatten accepted while flat can still close a
 same-point opening that already filled. If the book is flat at execution,
 Reduce/Flatten terminalize `NoEffectEvent`: no execution identity, no fill,
-no fee, no physical action. `MatchRejectedEvent` is an event ordinal without
-execution identity (opening direction, max units/lots, initial margin,
-nonpositive resolved price, or a quantity the settlement cannot book exactly on
-the book it met -- `UnrepresentableQuantity`, which ends that request and not
-the run; see *What a host gets from a quantity* below). An opening denial rejects the **entire**
+no fee, no physical action. `MatchRejectedEvent` has an event ordinal but
+no execution identity. It can report an opening direction, unit limit or
+initial margin refusal, a nonpositive price where a positive price is required,
+or a quantity the settlement cannot book exactly on the book it met
+(`UnrepresentableQuantity`, which ends that request and not the run; see
+*What a host gets from a quantity* below). An opening denial rejects the **entire**
 Transact, including a proposed close remainder; it does not close old
 exposure first. Closing-only Reduce/Flatten remain allowed while opening
 limits are already exceeded.
@@ -724,8 +702,9 @@ lot's identity (`ordinal`, `entry_incarnation`, `cycle`), its booking facts
 (`entry_commission`) and three fields marked at `mark`: `unrealized_pnl` —
 the lot's own term of `native_marked_equity(mark)`, fee-net, so the realized
 balance plus the rows is the marked equity — and the gross
-`favorable_excursion` / `adverse_excursion` the kernel has sampled along the
-delivered path with `mark` folded in. It reads only what the book holds and
+`favorable_excursion` / `adverse_excursion` the kernel has sampled at every
+print and fill the lot was open for, on whole ticks where the run fills on
+them, with `mark` folded in. It reads only what the book holds and
 moves nothing (no fill, no hash, no row); a NaN `mark` keeps the booking facts
 and leaves `unrealized_pnl` NaN. It is the `strategy.opentrades.*` surface of
 a bare host; the field-by-field map is in
@@ -780,10 +759,10 @@ id → handle book a host wants to *re-price* from, rather than a predicate, is
 `native_toolkit::OrderBook<Key>`.
 
 A leg can be placed before its owner has a price. `Request::anchor` defaults
-to `Absolute{}` — the level written in the trigger. `FromOwnerFill{offset,
-ticks}` instead defers it: when the owner's fill arms the request, the level
-becomes `fill + offset`, with `offset` signed (adverse is negative) and
-spelled in price ticks when `ticks` is set. The anchor applies to `Limit` and
+to `Absolute{}` — the price written in the trigger. With `FromOwnerFill{offset,
+ticks}`, the request stores the plain sum `fill + offset` when the owner
+fills, unless the host supplies a price. Acceptance converts a signed offset
+in ticks to price units when `ticks` is set. The anchor applies to `Limit` and
 `Stop` prices and to a `Trail` arm threshold. **The rule for the anchored
 field is that you do not write it**: leave it at its own absence — the `0.0`
 `Limit::price` and `Stop::price` already default to, and either an absent
@@ -791,8 +770,10 @@ field is that you do not write it**: leave it at its own absence — the `0.0`
 other level is rejected, because the arm would silently overwrite it.
 `Market`, `StopLimit`, and any owner other
 than `WaitForApplied` are rejected too, because only that relation arms. The
-`ArmedEvent` carries the materialized definition: from then on the request
-reads as the absolute level it now is.
+`ArmedEvent` and the working book show the stored price as `Absolute`.
+Matching places that price on the declared tick exactly as for a direct
+request. For example, with a tick of `0.03125`, a sell limit at `100 + 0.1`
+reads `100.1` in the book and works at `100.125`.
 
 ```cpp
 native_order::Request stop{native_order::Reduce{native_order::OwnerOpenedUnits{}}, "sl", ""};
@@ -803,37 +784,32 @@ stop.anchor = native_order::FromOwnerFill{-10.0, /*ticks=*/true};  // ten ticks 
 
 #### Anchored legs as bracket children
 
-An anchored leg is hostable as a first-class bracket child through three
-opt-in knobs, each defaulting to the behaviour above, and one measured
-fact. The kernel owns the mechanism — the arm, the once-only
-materialization, representability, the `ArmedEvent`, visibility, matching —
-and the host supplies policy through a hook, exactly as
-`resolve_execution_terms` owns the fill price.
+The host can supply a different request price when the leg arms. The kernel
+checks the price, records the `ArmedEvent` and matches the leg.
 
-- **Rounding.** `FromOwnerFill{offset, ticks, rounding}`: `rounding` is a
-  `NativeAnchorRounding` — `Raw` (default: `fill + offset` exactly), `HalfUp`
-  (nearest tick, ties away from zero) or `Directional` (toward the region the
-  leg needs, relative to its own trigger kind and side exactly as
-  `NativeGridRounding` documents: a buy limit down, a sell limit up, a stop the
-  other way; a trail arm threshold is reached from the favourable side and
-  rounds like a limit). The ladder is `NativeRunSpec::price_tick` and the
-  arithmetic is the price grid's own. A non-`Raw` rounding needs a positive tick
-  at acceptance (`InvalidTrigger` otherwise, like a tick spelling). It is a
-  generic instrument grid; a source language's trigger projection is not a
-  kernel option.
+- **Rounding.** `FromOwnerFill{offset, ticks, rounding}` accepts `Raw`
+  (default), `HalfUp` and `Directional`. All three keep the same sum and
+  use the same working level. Buy limits and sell stops round down; sell
+  limits and buy stops round up. A trail start rounds like a limit. As for
+  a direct request, the grid counts an exit limit or stop twice and an
+  opening price or trail start once. `HalfUp`, `Directional` and offsets
+  in ticks require a positive tick at acceptance (`InvalidTrigger` otherwise).
+  Without a tick, `Raw` uses the stored price as the working level.
 - **The arm hook.** `resolve_anchored_level(const NativeAnchoredLevelView&)`
   is consulted exactly once per materialization, before the `ArmedEvent` is
   built. The view is read-only: the owner (handle, its fill's ordinal, the lot
   it opened, its resolved price and cursor), the leg (handle, side — a closing
   leg trades against the lot the fill opened — and trigger kind), the
   resolved offset in price units, the run's price tick and `kernel_level`,
-  the level the kernel would install after the rounding. `nullopt` keeps the
-  kernel level; a returned value is installed, still subject to the kernel's
-  representability check, whose failure is the existing `PreparationError`
-  path (`NonrepresentableQuantity`, reported as a settlement failure). A
-  throwing hook latches `CallbackException`. TradingView's half-tick arm and
-  its ULP walk are a quirk the Pine adapter applies inside this hook, never a
-  kernel option.
+  the working level for `fill + offset` on the declared tick. `nullopt`
+  keeps the plain sum in the request. A returned price is stored as supplied.
+  Either price must be finite and nonnegative, and a trail start must be
+  positive (`NonrepresentableQuantity`, reported as a settlement failure).
+  At execution, `NativeExecutionTermsFacts::trigger_level` gives the working
+  level of the matched trigger. For a trail this is the stop after activation. A
+  throwing hook latches `CallbackException`. The Pine adapter does not
+  override this hook. It sends exit terms to the order machine through
+  `OrderLink::exit`.
 - **Visibility.** `WaitForApplied{parent, visibility}` — the one owner
   relation that arms — takes a `NativeArmVisibility`: `Working` (default) or
   `PendingUntilArmed`, under which an unarmed leg is not a working order. It
@@ -886,11 +862,11 @@ The arm chronology of one leg:
 1. `submit` — accepted with `Wait` authority (`AcceptedEvent`). Under
    `PendingUntilArmed` it is absent from `native_working_requests()`.
 2. The owner fills — its `ExecutionAppliedEvent` seeds the arm drain.
-3. Materialization, once: `fill + offset` → the rounding → the hook →
-   representability → the level is written into the leg's trigger and the
-   anchor becomes `Absolute`.
-4. `ArmedEvent` — carries the materialized definition; every later reader
-   (the live book, the C working rows, matching) sees that level.
+3. The hook sees the working tick of `fill + offset`. The kernel checks
+   the plain sum or the hook's replacement price for representability,
+   writes it into the trigger and changes the anchor to `Absolute`.
+4. `ArmedEvent`, the live book and the C working rows show the stored price.
+   Matching places it on the tick.
 5. Matching from the owner fill's remaining path on (suffix eligibility): a
    waiting leg never matches before its arm under either visibility.
 
@@ -919,8 +895,9 @@ Trailing offsets accept the same two spellings. `Trail::ticks` is a
 `TrailTicks{n}` offset resolved against the run's price tick at acceptance:
 the accepted request carries the resolved price distance and no spelling, so
 a tick-spelled trail and its price-spelled equal behave identically bar for
-bar. A zero offset is legal and means *ride the best*: the level is the
-running best itself and the exit is the first move strictly past it. Negative
+bar. An offset below one tick gives no distance. The stop is the running
+best rounded outward. A print that rounds onto the stop fills it in that
+round. A print one tick farther in the favourable direction leaves it live. Negative
 and nonfinite offsets remain rejected, and a tick spelling without a usable
 price tick is rejected rather than read as a price.
 
@@ -986,21 +963,21 @@ on every re-issue: its placement table, bracket families and pending-order
 rows name each placement by the incarnation its command was issued, so it
 keeps plain handles.
 
-What the Pine adapter takes from this set is the tick spelling and the
-anchored child. A source `trail_offset` is a tick count, so `exit()` hands the
-kernel a `TrailTicks` and the acceptance path resolves it against the run's
-`price_tick` — the very `syminfo.mintick` the adapter projects — instead of
-multiplying the count by the tick itself. A relative bracket leg — a
+The Pine adapter passes relative exits to the order machine. It converts
+tick distances to price units, and the machine combines each distance with
+the lot's opening price before counting the working level.
+
+**Earlier adapter design.** The following comparison describes the former
+anchored-child path and its measurements. A relative bracket leg — a
 `strategy.exit(from_entry=…, profit=…, loss=…, trail_points=…)` operand
-queued while its parent entry has not filled — is the anchored child above:
-at the end of the source evaluation in which the queued exit and its live
-parent both exist, `anchor_relative_exits` submits each such leg as the very
+queued while its parent entry has not filled — was an anchored child.
+When the queued exit and its live parent both existed, the adapter submitted the
 request `exit()` submits at the parent's fill, placed ahead of it: a
 `HostSized` close under `WaitForApplied{parent, PendingUntilArmed,
 AfterArmPrint, Book}` with a tick-spelled `FromOwnerFill{±ticks, true,
-Directional}` anchor in the exit's own OCA group. The kernel computes the
-level (`fill ± ticks` on the tick ladder); `resolve_anchored_level` restates
-only TradingView's spelling of that ladder point and its trigger projection —
+Directional}` anchor in the exit's own OCA group. The kernel computed the
+level (`fill ± ticks` on the tick ladder); the former adapter then restated
+the reference platform's spelling of that ladder point and its trigger projection —
 the half-tick threshold of the quantized bar, a raw on-grid limit under
 `calc_on_order_fills`, the one-shot trail touch — through the same two
 functions `exit()` uses. The parent's fill point still runs the source
@@ -1023,8 +1000,7 @@ leaves (flat, a reversal, a later same-id add), under `calc_on_order_fills`
 and `process_orders_on_close` as well; and because it is `AfterArmPrint`, a
 level the fill print already satisfies behaves as the callback-born leg
 does. Otherwise the children are withdrawn before the path resumes and the
-fill point submits as it always did. What stays off the kernel path, each
-with its measurement (`tests/test_adapter_brackets_relower.cpp`):
+fill point submits as it always did. What stays off the kernel path:
 
 | Shape | `{anchored, adopted, withdrawn}` | Why |
 | --- | --- | --- |
@@ -1056,7 +1032,7 @@ cannot receive a fresh partial bracket merely because the caller changes
 its percentage or cancels its members. Unfilled withdrawals remain
 replaceable. The
 family keeps consumed facts separately from members
-(`record_consumed`, `include/pineforge/source/pine_adapter.hpp:1330`), refuses
+(`record_consumed`, `include/pineforge/source/pine_adapter.hpp:1191`), refuses
 to archive a fact-only family, and drops its facts at the opening's lifetime
 boundary. This policy uses native opening/fill provenance; native hosts
 continue to choose their own bracket policy.
@@ -1230,15 +1206,13 @@ mutating the run spec mid-run.
 **Opening admission.** With a model set, `initial_long` / `initial_short`
 replace the single scalar for that run: an opening is refused with
 `MatchRejectReason::InitialMargin` when
-`resulting_abs_notional × initial_<side> > marked_equity − ticket`. A host
-that answers `AdmitWithHostMargin` from `validate_execution_precommit` still
-takes that one check over, exactly as before. The comparison's FX-bearing
-terms — the notional, the marked equity and a percent-fee ticket — convert at
-the rate of the gate's own point, as every check point below does: the
-candidate gate's matching cursor, and for the placement gate the acceptance
-point a `Sized{SizeTime::AtAcceptance}` froze its units at, never the later bar
-clock an applied callback drained at its bar's calculation is presented. The
-freeze takes its equity basis at that same point
+`resulting_abs_notional × initial_<side> > marked_equity − ticket`. A C++
+settlement validator can take that check over with `AdmitWithHostMargin`.
+The notional, marked equity and percentage ticket use the opening rate of
+the gate's chart bar. The placement gate uses the bar where a `Sized`
+request freezes its units at acceptance. The candidate gate uses the
+matching cursor's bar. A callback presenting a later clock changes neither
+rate. The freeze prices equity and unit cost with the same quote
 (`tests/test_native_margin_fx_clock.cpp`, section 8).
 
 **Opening admission and liquidation are two separate broker functions, and a
@@ -1248,7 +1222,7 @@ side and the HOST owns opening admission there, while the kernel keeps the
 side's liquidation mechanism in full. This matters because the opening gate
 has two sites, not one — the candidate gate, where a host opts out per
 opening by answering `AdmitWithHostMargin`, and the placement gate that
-freezes a `Sized{SizeTime::AtAcceptance}` quantity, where no candidate verdict
+checks a `Sized` quantity, where no candidate verdict
 exists yet. A zero initial is the only spelling that covers both, so it is the
 one a host with its own pre-trade money rule uses; the Pine adapter is exactly
 that host, and declares its TradingView margin percents as maintenance only.
@@ -1267,40 +1241,19 @@ required(P) = Q × P × pv × fx × maintenance
 L           : equity(L) == required(L)
 ```
 
-`fx` is the rate of the CHECK POINT being taken, not of the bar the engine
-happens to be presenting: `account_currency_fx_at(cursor.point
-.effective_time_ms)`, what the declared `NativeFxCurve` has in force at that
-point's own instant, on the curve's own step semantics — a step is in force
-from its timestamp onward, and the run's scalar `account_fx` holds before the
-first one. It is the rate BOTH terms convert at, the requirement and the
-marked equity it is compared with, and the rate `L` is solved at; at every
-check kind (`BarOpen`, `AfterApplied`, `Calculation`, `FxRoll`,
-`IntrabarSample`), in batch and
-in stream alike. A run that declares no curve has one rate at every instant,
-so the rule is inert there by construction.
+`fx` is the account rate in force at the chart bar's open. The last curve
+point at or before that open supplies the rate, or `account_fx` before the
+first point. The bar keeps that rate through its closing print, even if the
+print shares a timestamp with the next open. Every check (`BarOpen`,
+`AfterApplied`, `Calculation`, `FxRoll`, `IntrabarSample`) uses it for
+equity, the requirement and the level `L`.
 
-The presented bar clock is a LATER instant whenever the walk has moved past
-the point being checked — an applied fill drained at its script bar's
-calculation is presented that bar's close coordinate while its cursor still
-stands on the opening print it filled on — and converting there calls a margin
-the account never owed (`tests/test_native_margin_fx_clock.cpp`). The rest of
-the kernel already converts at the cursor: a `Sized` request freezes its units
-at the acceptance coordinate's rate, and an execution term records its
-`active_fx` at its own cursor. A current execution does too: since the
-execution-rate and clock correction, `execute_current` converts at its cursor's rate, threaded through
-its terms facts, inspection, preview and settlement contexts, and it neither
-writes nor restores the engine's presented clock, so its own hooks and the
-host after it see the frame's clock. Its preview, `inspect_current_execution`,
-still converts at the presented clock's rate, so the preview and the
-execution disagree only when an FX step falls between the presented clock and
-the cursor. The host queries are the exception, and they
-are the rule restated: `native_liquidation_price()`, `native_open_lots(mark)`
-and `native_marked_equity(mark)` have no cursor of their own, so they answer at
-the rate of the instant the engine is presenting. So do the kernel's own
-run-end rows (`record_open_position_report_rows`): they convert at the rate of
-the run's last presented instant, while the shared producer they call,
-`append_open_position_report_rows`, converts at whatever rate its caller hands
-it — the Pine source layer hands it the rate of TradingView's range-end mark.
+The same opening quote applies to sizing, execution terms, preview,
+settlement, risk and account queries. A commission keeps the rate of the
+bar where it was paid. A later callback timestamp does not move the quote.
+The terminal row uses the last equity
+point's time, or the current bar's timestamp if there is no point. Its
+rate is the opening quote of the bar that supplied the last close.
 
 Both sides are affine in `P`, so `L` is unique unless the slopes coincide —
 `maintenance == 1.0` on a LONG, where equity and requirement move together and
@@ -1317,8 +1270,8 @@ position has already paid. The two agree whenever no open entry paid one.
 
 **Arming (`PathAdverseExtreme`, the default).** At every script-bar open and
 after every applied fill, the kernel measures the requirement against the most
-adverse price the modeled script path still reaches — the same sizing mark a
-whole-bar broker check would use. At the open that is the rest of the bar.
+adverse positive price the modeled script path still reaches.
+At the open that is the rest of the bar.
 After a fill it is the rest of the segment the fill was matched on and the
 waypoints after it: a request matched at a driver point was reached on the
 segment into it, so a limit filled on its way down to the bar's low still
@@ -1328,9 +1281,9 @@ The path already passed do not count (the intrabar margin correction;
 on the fill's bar, private tapes `pm2-m7-lim-*` of `margin_entry_bar`, `-slim-*`,
 `-s1lim-*`). If that
 mark breaches, the kernel rests its own `Reduce` (or `Flatten`) with
-`Stop{L}`, bound to the live book. The reduction therefore *fills at the
-liquidation level*, where the account actually runs out of margin, while it is
-*sized at* the adverse mark. With a declared `IntrabarPath` there is no
+`Stop{L}`, bound to the live book. The reduction is *sized at* the
+adverse mark. When the path crosses the stop, it fills at the working
+tick of the solved level. With a declared `IntrabarPath` there is no
 whole-bar waypoint model. On a path matched as continuous segments (a
 `lower_tf` path under `ContinuousSegments`) the kernel re-evaluates at each
 delivered sample: the bar's first sample is its `BarOpen` point, and every
@@ -1390,33 +1343,21 @@ is accepted. A book that is flat or no longer breached withdraws it outright.
 at a script calculation point, against that bar's close. A breach there is
 liquidated immediately as a current execution. Nothing fills mid-path.
 
-**The FX roll (`NativeMarginCheckKind::FxRoll`).** `required(P)` carries the
-account rate, so under a declared `NativeFxCurve` an account can cross its
-maintenance line while every price stands still. A step of the curve is
-therefore a check point of its own: the first walked driver point the account
-converts at a different rate than the previous walked point, offered immediately
-before that point is matched. The walk has not moved yet — a discrete point is
-measured at its own price, a segment at its origin with its destination among
-the waypoints that remain — so the mark is the unchanged price and only the
-rate is new. From there it is an ordinary path check: the level is re-solved
-at the new rate and the reduction is rested, re-priced or withdrawn. A level
-the new rate moved *inside* the segment that remains is reached by that same
-segment and fills AT the level. A level already through the standing price is
-treated like any slice rested mid-path: it is not owed the print its birth
-segment has consumed and takes the next one. With the confirmed OHLC path, a
-curve point stamped at a script bar's open activates at the PREVIOUS bar's
-Close coordinate, whose effective time is that same instant — the roll the bar
-open used to see one point late, after the Close segment had run under the new
-rate against a level solved under the old one. A curve point that restates the
-running rate is not a step; a run without a curve has no such point; and
-`CalculationOnly`, which measures at its calculation alone, is not offered it
-— its next calculation already converts at the new rate. The detection reads
-the driver log and the immutable curve, so it adds no run state and moves no
-continuation identity (`tests/test_native_margin_fx_roll.cpp`). It is stated
-in the same cursor time every check is taken in — a point's rate is
-`account_currency_fx_at(its own effective time)` — so "the rate the next match
-will use differs from the one the last point used" and "each point converts at
-its own instant" are one rule, not a special case beside one.
+**The FX roll (`NativeMarginCheckKind::FxRoll`).** At a chart bar's open,
+`BarOpen` comes first, then `FxRoll` if the opening rate changed. Both
+come before matching and use the same price for the same position: the
+worst positive price still ahead for the side held, or the point's own
+price without modeled waypoints. If the opening price triggers a drawdown
+close, risk covers the short first and both checks see a flat book.
+
+For example, a long at an open of 100 with a low of 97 still ahead is
+checked at 97 at both offers. If the low is zero and the close is 97,
+the zero waypoint is ignored. Each offer reports whether a liquidation
+rests at that moment. A stop armed by `BarOpen` is visible at `FxRoll`
+unless it filled or was withdrawn in between.
+
+A quote that repeats the current rate produces no roll. A run without a
+curve has no roll, and `CalculationOnly` checks only at calculation time.
 
 **The requirement hook.** At EVERY kernel check point, BEFORE the breach
 test, the host is offered the two numbers the kernel is about to compare:
@@ -1455,7 +1396,7 @@ struct NativeMarginCheckPoint {
     NativePhysicalPosition position;
     double mark;
     native_order::MatchCursor cursor;  // cursor.point.path_phase is the waypoint
-    bool liquidation_resting;          // a slice is live from an earlier point
+    bool liquidation_resting;          // a liquidation rests at the moment of the offer
 };
 virtual bool margin_check_allowed(const NativeMarginCheckPoint&) const;  // true
 ```
@@ -1497,52 +1438,25 @@ folds into the model's digest only when set, so a model that does not name its
 ticket digests as it did before they existed
 (`tests/test_native_margin_kernel_r5.cpp`).
 
-**The TradingView margin call is this model.** The Pine adapter sets `margin`
-from `strategy(margin_long=, margin_short=)` — the two percents are the
-maintenance fractions — with `PathAdverseExtremeMark`, the equity basis its
-commission type implies, `RealizedOnly` for the reported level and
-`"__margin_call__"` / `"Margin call"` for the ticket. It declares **no sizing
-knob**: `resolve_margin_call_units` answers every call the kernel makes on its
-behalf, so `sizing`, `shortfall_multiple` and `liquidation_min_units` would be
-set only to be shadowed, and TradingView's slice — the restore lot-floored
-*before* the 4×, floored again, and the one-contract whole-drop band for a
-sub-lot restore — is not a generic policy the kernel could spell
-(`scripts/check_adapter_spec_shadowing.py` fails the gate if a shadowed field
-is ever declared again — a source guard of every `ci_verify.py` profile and of
-`ci_preflight.py`, before anything is configured, as well as a CTest row —
-and the private test `test_adapter_margin_relower` MG-F3 pins
-the gridded case where the two orders of floor and multiple part: 4 lots, not
-5). The kernel then solves,
-schedules, places, re-prices, books and reports every resting liquidation; the
-adapter answers `margin_check_allowed` with TradingView's scheduling — which
-includes the post-exit re-size: when a priced bracket leg of the script bar
-fills, the slice resting at that bar's adverse extreme was sized on the
-pre-exit book, and the legacy broker cancelled and re-scheduled it there
-(`margin_check_allowed` `pine_adapter.cpp:23345-23385`), so the adapter admits
-the kernel's own point for that driver point while (and only while) a slice
-rests —
-`resolve_margin_requirement` with its ten-significant-digit money and
-fee-adjusted equity, `resolve_margin_call_units` with its lot-floored 4×
-restore and whole-drop band, and `resolve_execution_terms` with its
-tick-quantized fill price. The presence of `margin` IS
-`set_margin_call_enabled()`. What stays adapter-side is what no check point of
-the kernel's can reach: the bar-open mark checkpoint and the script-close pass
-(the kernel checks once per point, at the remaining path's adverse mark), the
-account-currency FX rollover revaluation (the adapter refuses the kernel's
-`FxRoll` point by kind: TradingView's rollover is its broker-open slice, taken
-on the source's own sub-bar rate), and the
-one-contract 1×-long money call — which is not a maintenance liquidation
-at all and fires on the favorable side of the path. The pre-open admission
-slice stays adapter-side as well, though the kernel's `AfterApplied` point
-after the open fill does reach its bar. Measured against the
-adapter as it stood before the re-lowering, on the same books, bit for bit:
-the private test `test_adapter_margin_relower`.
+**Pine margin calls.** The order link converts the two margin percentages
+to fractions in the account terms (`margin_long` `src/source/order_link.cpp:99`).
+With calls enabled, the account supplies the machine's money decisions
+(`money` `src/source/order_link_run.hpp:58-60`). For a shortfall, `assess`
+(`src/order_money.cpp:41-58`) floors the missing quantity to steps, takes four
+times that count or, for a sub-step deficit, the rounded step count for one
+unit, and caps the result at the holding. The machine updates waiting calls
+in `update` (`src/order_machine.cpp:374-390`).
 
-Measured against the kernel's own points (the kernel/adapter differential study,
-the private test `test_adapter_margin_schedule_differential`): the same bars and
-orders through the adapter and through a bare host whose hooks answer
-TradingView's money and slice, so that only the kernel's own scheduling,
-check kinds and opening gate differ. A gap-open breach books the adapter's
+The old adapter scheduling and sizing overrides are gone. The remaining
+`margin_check_allowed` (`pine_adapter.cpp:3304-3306`) accepts each point;
+`resolve_margin_requirement` (`pine_adapter.cpp:3310-3313`) supplies no
+override. The comparison below records the former adapter's behavior.
+
+The kernel/adapter differential study compared the two schedules. In
+the private test `test_adapter_margin_schedule_differential`, the same bars and
+orders ran through the adapter and through a bare host whose hooks answered
+with TradingView's money and slice, so that only the kernel's scheduling,
+check kinds and opening gate differed. A gap-open breach books the adapter's
 market execution at the open, sized on the open's money; the kernel's mark
 check rests its slice at the remaining path's adverse extreme and
 `CalculationOnly` executes at the calculation, so no kernel check kind books
@@ -1686,8 +1600,9 @@ refuses every placement for the day and withdraws the working book (the
 kernel checks at its three points, closes at that point under its own ticket
 and blocks openings only); the filled-orders cap charges slots, transfers
 quota and closes at the fill or the bar's better extreme. The cap and both
-loss rules share the unmerged exchange session boundary for timed sessions
-and roll at midnight in the exchange time zone for continuous or unset sessions.
+loss limits share a risk day. It starts at the first open and at each
+open after a comma in `session`; `U` continues the same day. Continuous
+or unset sessions roll at midnight in the exchange time zone.
 The kernel counts settled fills, closes at the evaluation point and uses the
 day basis and time zone in its spec. `tests/test_adapter_risk_relower.cpp`
 compares the adapter and kernel outcomes; the rulings and the corpus measurement
@@ -1760,7 +1675,10 @@ At **one** point, in this order and no other:
    applied and still delivered to `on_native_applied`; only the calculation
    it would have driven is dropped. `native_recalculation_count()` and
    `native_recalculations_skipped()` report both totals.
-4. With `EveryModeledPoint`, one `Tick` recalculation after the point's
+4. When no more orders match at this price, `on_native_print_end` runs
+   once if any filled. Each fill has had its margin check by then. The
+   matcher continues with the orders still working.
+5. With `EveryModeledPoint`, one `Tick` recalculation after the point's
    matching is finished. `on_native_tick` stays the observation hook and
    still runs **before** the print is matched.
 
@@ -1849,15 +1767,11 @@ discrete matching point of the delivered path.
 
 #### The second fill simulation is gone
 
-The repository holds **one** fill simulation: `src/native_matching.hpp` driven
-by `NativeExecutionConsumer`. The TradingView exit-path resolver that used to
-sit beside it — `internal::resolve_exit_path_fill`, a 930-line intrabar walk
-in `src/source/pine_path_resolve.cpp` — has no declaration, no shipped body
-and no test-only copy left; the re-lowerings took its last production caller
-and the header that preserved its body for the trail suites was retired with
-it. `src/source/pine_path_resolve.cpp` still holds
-`internal::entry_stop_first_touch` (`pine_path_resolve.cpp:36`), the one
-function of that file a live caller reaches.
+Native requests use `src/native_matching.hpp` through
+`NativeExecutionConsumer`. The old Pine path resolver was removed, along with
+the walk in `resolve_exit_path_fill`. The implementation of `entry_stop_first_touch`
+is gone; its declaration remains (`entry_stop_first_touch` `src/engine_internal.hpp:109`). The order machine
+now finds the next crossing in `next` (`src/order_machine.cpp:1102`).
 
 Those rows are now a matcher-side projection. `tests/trail_exit_product_probe.hpp`
 builds each resolver scenario — a position at an entry price with a carried
@@ -1876,9 +1790,8 @@ spelling of a zero-tick offset), and a level fill is
 coordinate rather than on a price — a one-shot's crossing is the adapter's
 half-tick arm threshold, half a tick before the activation, not the level —
 the row carries its `expectation corrected:` note, and the three suites are
-registered in `tests/twin_parity_inventory.json`'s `observableRewrites` with
-their new assertion digests. Every TradingView number those suites pin is
-unchanged.
+updated with their new assertion digests. Every other number those suites
+pin is unchanged.
 
 P9 left one ruling open, and lane E5 settled it with TradingView's own tapes
 (the private fixture set `offset_trail_arm`, replayed by
@@ -1915,29 +1828,28 @@ next bar would. The generic answer is `Trail::best_seed` above: the leg names
 the level its ride starts at, and the adapter names the activation, or the
 favourable one of the activation and the placement print when that print
 already armed it. The kernel's own crossing is then the price the adapter
-books, which is what the three trail twin suites now assert. The sibling stop
-an explicit-zero trail rests beside its `Trail` stays: a `Stop` is reached by
-a touch and a zero-distance ride needs a move strictly past the best, so they
-differ exactly on a print that lands ON the carried best. TradingView books
-the touch at the open: 16 of 16 taped trades of that shape, which a kernel
-host reproduces only with both legs (the private test `test_zero_trail_sibling_stop`).
+books, which is what the three trail twin suites now assert. A `Stop` and
+a zero-distance `Trail` both fill on a touch of their working tick.
+TradingView books the touch at the open in 16 of 16 taped trades of that
+shape. Before the change a kernel host reproduced those fills only with both
+legs (the private test `test_zero_trail_sibling_stop`).
 
-Two kernel helpers went with it. `BacktestEngine::round_to_mintick_directional`
-and `BacktestEngine::apply_slippage` were the pre-R5 spelling of the
-directional tick snap and the slippage step; the kernel fills on
-`native_matching::grid_round_directional` and `native_matching::apply_slippage`
-instead (`native_execution_consumer.cpp`), so the pair had no caller in `src/`
-at all and has been deleted from the public header. A native host that wants a
-computed level on the ladder declares `NativeRunSpec::price_grid`; it does not
-snap by hand.
+A native host declares `price_tick` and supplies the computed level.
+The matcher places it on the ladder even under `NativePriceGrid::None`.
+For example, on a 0.25 tick a sell stop at 98.125 works at 98.00.
+If the price crosses the stop, the default fill starts at 98.00.
+If the next bar instead opens below it at 97.80, the default fill
+starts at the opening print's nearest tick, 97.75. In either case
+the kernel then subtracts the sell order's slippage in ticks.
+The host need not round the stop or the print itself.
 
 ## One physical book
 
 There is one engine lot/account book. Native matching inspects settlement,
 admits openings against the frozen spec, then commits once. Fees are quoted
 on that execution (percent of absolute notional, cash per unit, or one cash
-ticket per execution). Slippage is applied to the raw observed/modeled price
-as described above. Native account rows follow lots, remaining entry costs,
+ticket per execution). The kernel applies slippage after counting the price
+in ticks. Native account rows follow lots, remaining entry costs,
 and realized balance at the matching coordinate.
 
 ## Reading the run back
@@ -1968,8 +1880,8 @@ there lists what it leaves out.
 | `current_partial_bar()` | the lookahead-free bar so far, through the last path point consumed | `strategy_native_partial_bar_v1` |
 | `native_series_bar(i)` | the latest delivered bucket of subscription `i` | `strategy_native_series_bar_v1` |
 | `native_recalculation_count()` / `native_recalculations_skipped()` | the calculations the cadence drove and the ones its per-point bound dropped | `strategy_native_recalculations_v1` |
-| `native_decision_floor()` (`native_host.hpp:1408`) | the run's monotonic decision floor in epoch ms — the same value `NativeStateView::decision_floor_ms` carries, and the lower bound every request's birth is compared against | `pf_native_state_v1::decision_floor_ms` |
-| `native_consumed_high_water()` (`native_host.hpp:1413`) | the highest `run_number` this host has consumed. It lives **outside** per-run reset, so the next configure on the same host needs a strictly larger number; a fresh host reads 0 | `pf_native_state_v1::consumed_high_water` |
+| `native_decision_floor()` (`native_host.hpp:1391`) | the run's monotonic decision floor in epoch ms — the same value `NativeStateView::decision_floor_ms` carries, and the lower bound every request's birth is compared against | `pf_native_state_v1::decision_floor_ms` |
+| `native_consumed_high_water()` (`native_host.hpp:1396`) | the highest `run_number` this host has consumed. It lives **outside** per-run reset, so the next configure on the same host needs a strictly larger number; a fresh host reads 0 | `pf_native_state_v1::consumed_high_water` |
 | `native_continuation_hash()` | the consumer's continuation identity: a fold of its live state (*What the continuation and the broker-state hash fold*), the timezone folded by its content, so the same spec over the same bars and zone rules answers the same value on every host | `strategy_native_continuation_hash_v1` |
 | `native_sized_units(sized, price, equity, fx)` | the kernel's own `Sized` resolution as a pure query | `strategy_native_sized_units_v1` |
 | `inspect_current_execution(cmd)` | `NativeCurrentExecutionPreview`, with a `NativeCurrentRefusal` `native_host.hpp:717` when the command cannot be consumed here | none in 1.0 (scheduled for 1.1.0): `strategy_native_execute_current_v1` applies the command and is no preview |
@@ -2013,7 +1925,7 @@ bar instead, for a host whose last input is still forming; a D/W/M bar holds
 whole days, so all four are true. Every callback of one script bar carries
 the same four, fills and fill recalculations included, and a C host reads
 the first three from `pf_native_decision_v1`'s session bytes
-(`native_c_api.h:1500`). The kernel resolves each session day once through
+(`native_c_api.h:1470`). The kernel resolves each session day once through
 `native_calendar::session_day_at` (`native_calendar.hpp:459`), which a host
 may call too. the private test `test_native_session_day_facts` replays the
 TradingView session tapes through a bare host. It is a presentation snapshot
@@ -2028,15 +1940,14 @@ decision context plus the print's sequence, where zero keeps the public
 
 **Cohorts.** A cohort is a host-built roster of openings a later close binds
 to: `cohort_open()` answers a `native_order::CohortHandle`, `cohort_add`
-(`native_host.hpp:1318`) enrolls one accepted opening's handle,
-`cohort_remove` (`native_host.hpp:1321`) takes it back off, and a request with
+(`native_host.hpp:1301`) enrolls one accepted opening's handle,
+`cohort_remove` (`native_host.hpp:1304`) takes it back off, and a request with
 `owner = native_order::BindCohort{cohort}` closes what the roster holds at
 the match. The C spellings are `strategy_native_cohort_open_v1` / `_add_v1` /
-`_remove_v1`; in C the pairing is fixed — a `BindCohort` owner is reachable
-only with `PF_NATIVE_INTENT_HOST_SIZED`, whose units the `on_close_units`
-hook answers. `tests/test_native_adapter_lowering_l1.cpp` pins enrollment and
-the cohort close from a bare host, and the cohort scenario of
-`tests/test_native_c_api.c` does the same from C.
+`_remove_v1`. C can maintain a roster, but cannot submit a close whose size
+is resolved by the host at the match. Use `PF_NATIVE_OWNER_BIND_OPENING` or
+`PF_NATIVE_OWNER_BIND_OPENINGS` to name the live lots at submission. The C
+example in `tests/test_native_c_api.c` reads the cycle from the open lot.
 
 ### What a run keeps of its events {#native_engine_event_retention}
 
@@ -2069,15 +1980,15 @@ The kernel never drops an event its own live state still reads. A queued
 applied notification (and the margin receipt it carries) pins the window at
 its execution, a live deferred group-adjustment chain pins it at its head,
 and the rest of what the journal used to answer is state now: a request's
-replace-chain root is `RequestDefinition::root` (`native_order.hpp:834`) and
+replace-chain root is `RequestDefinition::root` (`native_order.hpp:908`) and
 the order core's chain index, which is all a cohort command reads about a
 request that is no longer working; a trail's arm ordinal
 (`NativeTrailState::activation_ordinal`) is its tracking state's
-(`TrailTrack` `native_order.hpp:733`); the FX-roll margin check reads the
-last two driver points' instants; and a group-effect receipt whose outcome
+(`TrailTrack` `native_order.hpp:807`); the FX-roll margin check reads the
+chart opens of the last two driver points; and a group-effect receipt whose outcome
 event was dropped stands on its own record. A host that wants the whole run
-after it has ended asks for `Full` (or `Commands`); the Pine adapter declares
-`Window` and acknowledges its receipt cursor as it observes the journal.
+after it has ended asks for `Full` (or `Commands`); the Pine host uses
+`Window` and acknowledges each applied event by its ordinal.
 
 A C host spells the retention in `pf_native_run_spec_ext_v1`'s fifth layout
 (below). A C caller that does not send it — `strategy_configure_native_v1`,
@@ -2103,10 +2014,10 @@ host that marks its own equity keeps this default and owns the whole series.
 
 **The scalar extremes are not part of that bargain.** `max_drawdown_`,
 `max_runup_` and `max_contracts_held_all_` / `_long_` / `_short_` — read back
-through `max_drawdown_percent()` (`engine.hpp:1998`), `max_runup_percent()`
-(`engine.hpp:1383`) and `max_contracts_held_all/long/short()`
-(`max_contracts_held_all` `engine.hpp:2411-2413`) — are a property of the RUN: what it drew down, what
-it ran up, the most it ever held. The kernel folds them (`update_equity_extremes`, `engine.hpp:1808`) at every script
+through `max_drawdown_percent()` (`engine.hpp:2036`), `max_runup_percent()`
+(`engine.hpp:1423`) and `max_contracts_held_all/long/short()`
+(`max_contracts_held_all` `engine.hpp:2449-2451`) — are a property of the RUN: what it drew down, what
+it ran up, the most it ever held. The kernel folds them (`update_equity_extremes`, `engine.hpp:1846`) at every script
 calculation under `HostRecorded` and `KernelRecorded`. Under
 `KernelRecordedAtHostMarks`, it folds them at the host-mark callbacks instead, so
 the host controls the cadence. A `HostRecorded` host reads them truthfully without
@@ -2121,20 +2032,20 @@ per script calculation — after the callback returns, and after the
 with the **script interval's open**, at the same instant as that
 calculation's extremes fold, so the curve is identical with and without an
 intrabar path and a re-walk of it reproduces the scalars above bit for bit
-(`compute_equity_stats`, `engine_metrics.cpp:981`, "MUST mirror
+(`compute_equity_stats`, `engine_metrics.cpp:983`, "MUST mirror
 update_equity_extremes"). The result is one point per script bar, a finite
 drawdown/run-up walk, and metrics computed over a real series.
 
 The per-bar **broker-state hash** is a row of that same report, so
 `KernelRecorded` records it too. It stays behind the recording switch it
 always had — `set_broker_state_hash_recording(true)`
-(`engine.hpp:2810`; C: `strategy_set_broker_state_hash_recording`), off by
+(`engine.hpp:2833`; C: `strategy_set_broker_state_hash_recording`), off by
 default, set while no run is active — because each row is a full
 `broker_state_hash()` over the lots and the closed rows (since v19 a row costs
 the live state, not the run's length: the closed rows enter through a running
 digest). With the switch on,
 one row follows each point, after the extremes that point just folded
-(`record_script_report_point`, `native_execution_consumer.cpp:10030`), so
+(`record_script_report_point`, `native_execution_consumer.cpp:10814`), so
 
 ```text
 broker_state_hash_len == equity_curve_len == script_bars_processed
@@ -2260,14 +2171,14 @@ bare host's own rows get theirs: the margin model's liquidation books
 under the ticket the model or the run named. A host running its own forced
 close states the cause on the row it produced.
 
-`closed_trade_close_cause(i)` (`engine.hpp:2408`) is the C++ read and
-`strategy_closed_trade_close_cause` (`pineforge.h:1620`) the C one, with the
+`closed_trade_close_cause(i)` (`engine.hpp:2446`) is the C++ read and
+`strategy_closed_trade_close_cause` (`pineforge.h:1626`) the C one, with the
 same numbering: `-1` for a bad index or a NULL handle, `0` UNKNOWN, `1`
 SCRIPT, `2` BRACKET, `3` MARGIN_CALL, `4` INTRADAY_LOSS_CAP, `5`
 INTRADAY_FILL_CAP, `6` RANGE_END. A row closed at the end of the run
 (`open_at_end`) always answers `6`, ahead of every other cause. The ticket a
 row was booked under is `strategy_closed_trade_entry_id` /
-`_exit_id` / `_exit_comment` (`pineforge.h:1553-1555`), which index exactly the
+`_exit_id` / `_exit_comment` (`pineforge.h:1557-1559`), which index exactly the
 rows of `fill_report`'s trade array and take any handle this engine produces
 — including a `pf_strategy_t` from `strategy_native_host_create_v1`, which is
 how a C host reads back the ticket its own margin model declared.
@@ -2292,11 +2203,11 @@ struct RegimeHost : pineforge::NativeStrategyHost {
 };
 ```
 
-- `hash_host_extension` (`engine.hpp:674`, protected virtual on
+- `hash_host_extension` (`engine.hpp:707`, protected virtual on
   `BacktestEngine`) is called exactly once per hash, last, after the kernel's
   fold. What it writes is part of the scalar `broker_state_hash()`, of every
   per-bar row a `KernelRecorded` run records, and of `stream_state_hash()`.
-- `BrokerStateHashSink` (`engine.hpp:616`) is a complete public type: FNV-1a
+- `BrokerStateHashSink` (`engine.hpp:649`) is a complete public type: FNV-1a
   over a canonical byte spelling — `d` (a double; `-0.0` folds as `0.0`, every
   NaN as one quiet NaN), `i`, `u`, `b`, `s` (length, then bytes), `bytes`.
 - An override **replaces** the default. A host that overrides nothing folds
@@ -2321,8 +2232,8 @@ struct RegimeHost : pineforge::NativeStrategyHost {
 
 ### What the continuation and the broker-state hash fold
 
-Both digests fold **state**, not history (the v19 value epoch, the v19 live-state hash change:
-`pineforge-broker-state/v19`, stream fingerprint 19).
+Both digests fold **state**, not history. The current domains are
+`native-consumer/v11` and `pineforge-broker-state/v20`.
 
 - `native_continuation_hash()` folds what a resume continues from: the three
   semantic versions; the lifecycle and its phase; the bound session, the
@@ -2344,7 +2255,7 @@ Both digests fold **state**, not history (the v19 value epoch, the v19 live-stat
   lane V19-B) folds where it exists: the order core's chain index — each
   replace successor's root, once, at the replace — a trail's arm ordinal in
   its tracking state, and, under a staged FX curve and a margin model, the
-  two driver-point instants the FX-roll check reads. The acknowledgement and
+  two chart opening times the FX-roll check reads. The acknowledgement and
   the event high waters are readback bookkeeping and fold nowhere. So equal state answers an equal value,
   two command histories that reach one state answer one value, and a read costs
   the live state whatever the run's length. A cohort roster is live state as
@@ -2372,7 +2283,7 @@ Both digests fold **state**, not history (the v19 value epoch, the v19 live-stat
   the final mark, forgets them. Debug builds re-fold every digested row at each
   run's end and abort on a final row changed without a name. A C host never
   writes a closed row and has nothing to name.
-- `stream_state_hash()` leads with fingerprint version 19 and the
+- `stream_state_hash()` leads with fingerprint version 20 and the
   broker-state hash above.
 - The continuation a run's final `broker_state_hash()` folds is latched at
   the last script point and taken at once (the deferred continuation capture had latched a view
@@ -2390,8 +2301,9 @@ Timestamps are **Unix milliseconds**. Confirmed bars require positive finite
 OHLC (high ≥ max(open, close), low ≤ min(open, close)) and finite nonnegative volume,
 strictly increasing non-overlapping input slots, and a canonical slot label
 (`interval.open_ms` or the scheduled clipped `eligible_open_ms`). Supply
-**positive** prices: ticks require a positive finite price, and matching
-rejects a nonpositive resolved price.
+**positive** prices: ticks require a positive finite price. With explicit
+units, rounding or slippage can still produce a finite fill price of zero
+or less.
 
 Timeframe literals (spec is the authority; duration is never inferred from
 the first two bars):
@@ -2447,7 +2359,7 @@ no source layer and no Pine expression.
 
 ```cpp
 NativeTimeframeSubscription hourly;
-hourly.tf = "60";                    // pairs with input_tf like script_tf does
+hourly.tf = "60";                    // e.g. over 15-minute input
 hourly.lookahead = false;            // barmerge.lookahead_off (the default)
 hourly.gaps = false;                 // barmerge.gaps_off (the default)
 // hourly.authoritative_bars = …;    // optional exchange bars, see below
@@ -2478,17 +2390,26 @@ thing same-period instances cannot each own is a different
 `authoritative_bars` feed. Calendar feeds match by unit and count: `M` and
 `1M` share prices, while `3M`, `12M` and `3551W` each have their own. Fixed
 feeds match by duration: `60S` and `1` share prices, while `1440` and `D`
-are distinct. Two conflicting feeds for
-the same period are refused
-(`DuplicateSubscriptionTimeframe`), while declaring the same bars twice — or
-leaving one, or both, empty — is accepted.
+are distinct. Two conflicting feeds for the same period are refused
+(`DuplicateSubscriptionTimeframe`). Declaring the same bars twice or leaving
+one or both feeds empty creates no conflict.
 
-**Validation (at `configure_native`).** Each `tf` must parse and must pair
-with `input_tf` exactly as `script_tf` does. Named refusals:
+**Validation (at `configure_native`).** Each `tf` must parse. When the kernel
+derives a series from the chart feed, `tf` pairs with `input_tf` as `script_tf`
+does. For fixed intervals (seconds or minutes), the input interval must divide
+the requested interval evenly.
+
+A coarser fixed interval need not be an integer multiple if this subscription
+or another for the same period supplies valid, nonempty `authoritative_bars`.
+For example, on 60-minute input a 75-minute series is accepted with 75-minute
+`authoritative_bars` and refused without them. This exception does not apply
+to `script_tf`.
+
+Named refusals:
 
 | `NativeRunSpecError` | Cause |
 | --- | --- |
-| `InvalidSubscriptionTimeframe` | unparseable literal, or a pairing `script_tf` would not accept |
+| `InvalidSubscriptionTimeframe` | unparseable literal or a pairing outside the rules above |
 | `SubscriptionFinerThanInput` | strictly finer than `input_tf` — a lower-timeframe array is a different contract and is not promoted |
 | `DuplicateSubscriptionTimeframe` | two series declaring **different** `authoritative_bars` for the same calendar unit and count, or for fixed periods of equal duration |
 | `UnorderedSubscriptionBars` | `authoritative_bars` not strictly increasing in time |
@@ -2693,9 +2614,9 @@ registration, and the kernel registers the same sites `sec_id` by index and
 steps them with its pump; the adapter's own pump feeds nothing for that run
 (`PineStrategyHost::declare_security_sites_to_kernel`). The route is taken only
 where the kernel step *is* the Pine step: a batch run with `input_tf ==
-script_tf`, no auxiliary feed, no range-start warmup flag, no historical
-lookahead projection, no forex/cfd intraday daily request (the OTC pins), and
-every site `lookahead_off`, not Heikin-Ashi and not lower-timeframe. Every
+script_tf`, no auxiliary feed, no requested openings to filter and no historical
+lookahead projection. Each site uses `lookahead_off` and needs neither Heikin-Ashi
+nor lower-timeframe processing. Every
 other shape — streams (the kernel takes confirmed bars only), the bar
 magnifier and aggregated charts (the calling-bar deferrals), `lookahead_on`
 (per-input peeks and the merge latch), `ticker.heikinashi`, both
@@ -2707,8 +2628,8 @@ condition of the predicate is pinned, with what it changes where it can be
 tripped alone, by `tests/test_adapter_security_route_conditions.cpp`: on the
 feeds measured the magnifier and an aggregated chart change no delivered
 value (conservative exclusions, not calling-bar deferrals the kernel lacks),
-while the range-start cut, the projection's incomplete tail, `lookahead_on`
-and the OTC pins do; a registry whose `sec_id`s are not dense from 0 and a
+while the data window, the projection's incomplete tail and `lookahead_on`
+can change the result. A registry whose `sec_id`s are not dense from 0 and a
 pairing the kernel refuses at `declare_timeframe_subscriptions` keep the
 evaluator too.
 
@@ -2781,10 +2702,10 @@ existed (each folds only where a host opted in). The feed drives nothing by
 itself — no matching point, no calculation, no script bar; it is read only by
 the series that name it.
 
-A series built from the feed pairs with the **feed's** timeframe exactly as
-`script_tf` pairs with `input_tf`, so it may be finer than the input (`"5"`
-over a `"15"` input and a `"1"` feed), equal to it, or coarser (`"60"`, `"D"`)
-— and a series of the feed's own timeframe passes every feed bar through.
+For a series built from the auxiliary feed, the subscription rules above use
+the **feed's** timeframe in place of `input_tf`. The series may be finer than
+the input (`"5"` over a `"15"` input and a `"1"` feed), equal to it, or coarser
+(`"60"`, `"D"`). A series of the feed's own timeframe passes every feed bar through.
 `lookahead`, `gaps`, `authoritative_bars`, the series-instance rule, the
 callback, the pull accessor and the chronology against the script interval
 are all as above; a series still built from the input is unchanged by the
@@ -2885,8 +2806,8 @@ known — applies to the feed's own successor exactly as it does to the input's.
 answers `false`, exactly as before, and the generic door is
 `NativeRunSpec::auxiliary_feed`. TradingView's
 chart-slice mapping (chart bars re-keyed by the session they cover, calendar
-charts routed by their actual stamps, pre-range coverage left inert, the
-range-start cut), the calling-bar completions and the deferred first-bucket
+charts routed by their actual stamps, history from the data start), the
+calling-bar completions and the deferred first-bucket
 publication are state and code of `source::PineStrategyHost`
 (`src/source/pine_aux_security.cpp`) and are not reachable from a native host.
 
@@ -2909,16 +2830,13 @@ stays excluded, on three measurements:
    an auxiliary feed (`git -C corpus grep -l aux_security` is empty at the
    pinned corpus), so whole-corpus byte-identity says
    nothing about a re-lowered auxiliary path either way.
-2. **The slice is not the generic one.** TradingView leaves feed coverage
-   before the first chart bar inert and cuts the bucket in progress at the
-   range start; the kernel routes by time and folds that history on the first
-   input. Over one feed with an hour of history the adapter publishes two
-   hourly buckets and a bare host three
-   (`tests/test_native_auxiliary_feed_twin.cpp`, row B) — and every
-   split feed the adapter serves carries such history. Under an auxiliary
-   feed every site finer than the chart additionally carries a Pine-only
-   completion rule (`calling_close_completes_partial` /
-   `calling_open_latches_first`), set unconditionally at validation.
+2. **The slice is not the generic one.** An opening before the UTC data
+   date contributes nothing to a request. Eligible auxiliary bars before the
+   first chart open advance history without entering the first chart array.
+   The kernel instead folds available history on the first input
+   (`tests/test_native_auxiliary_feed_twin.cpp`, row B). Finer requests also
+   use the adapter's close or first-bucket merge rules
+   (`calling_close_completes_partial` / `calling_open_latches_first`).
 3. **The evaluation point differs on every shape**, the congruent one
    included. The adapter publishes a chart bar's slice at that bar's
    *calculation*, after the bar's own matching pass; the kernel delivers a
@@ -2946,8 +2864,8 @@ are the consumer's delivery rules, applied around it.
 
 TradingView's `request.security` semantics are **not** in the kernel. The
 `barmerge.lookahead_on` merge latch, `barmerge.gaps_on` and the
-calling-bar publication gates, `ticker.heikinashi` substitution, the KI-55
-range-start cut with its OTC-daily pins, the historical lookahead projection,
+calling-bar publication gates, `ticker.heikinashi` substitution, the requested
+data window, the historical lookahead projection,
 `request.security_lower_tf` emulation, the deferred auxiliary chart slice and
 the `validate_security_timeframes` diagnostics are state and code of the Pine
 source host (`source::PineStrategyHost`, `src/source/pine_security_eval.cpp`):
@@ -3092,7 +3010,7 @@ each feed's key, sha256 and bar count in the run provenance.
 
 A host that wants only the running aggregate — no series instance, no
 `gaps`/`lookahead` rule, nothing folded into the continuation identity —
-aggregates the input itself. `TimeframeAggregator` (`timeframe.hpp:394`) is
+aggregates the input itself. `TimeframeAggregator` (`timeframe.hpp:405`) is
 public and engine-free; feed it from `on_native_input`, which runs once per
 accepted confirmed input bar before that bar is aggregated or matched
 (`on_native_input` `native_host.hpp:895`). Include
@@ -3121,14 +3039,14 @@ Only completed buckets are published, so this recipe has no lookahead by
 construction. It is the same class the kernel's own subscription evaluator
 aggregates with, and the one the kernel's `script_bucket_completions` query
 feeds when the Pine scheduler asks how its input span buckets
-(`ScriptBucketCursor::next` `native_execution_consumer.cpp:15501`). What it does
+(`ScriptBucketCursor::next` `native_execution_consumer.cpp:16304`). What it does
 **not** give you is what a
 declared subscription does: an `authoritative_bars` feed, the `gaps` and
 `lookahead` delivery rules, the lazy-seal chronology, a C spelling, and the
 series' place in the run's continuous identity. Prefer `subscriptions` unless
 you want none of those.
 
-`set_native_security_feed` (`engine.hpp:2246`) is the host ingress for
+`set_native_security_feed` (`engine.hpp:2284`) is the host ingress for
 `authoritative_bars` installed before a run — see *Authoritative bars* above —
 and not a way to register a series: registration is
 `NativeRunSpec::subscriptions` or `declare_timeframe_subscriptions`. In-run the
@@ -3185,7 +3103,7 @@ These are existing refusals, not implied future features:
 - In-session gaps on a realtime stream, and in a `Canonical` stream warmup
 - Source `calc_on_every_tick` / `calc_on_order_fills` enabled (the runner
   rejects an explicit true override, and the Pine host refuses a stream begin
-  with `calc_on_order_fills`, `pine_strategy_host.cpp:629-633`). This is a
+  with `calc_on_order_fills`, `pine_strategy_host.cpp:529-533`). This is a
   **source-route** refusal, not a limit on the native hooks: `on_native_tick`
   and `on_native_applied` are delivered on a stream, and a native host's own
   `NativeRunSpec::calculation` is accepted there, where `EveryModeledPoint`
@@ -3194,8 +3112,7 @@ These are existing refusals, not implied future features:
   `stream_advance_time`) on a stream that declares a `NativeFxCurve`; confirmed
   bars run under one (see @ref native_engine_stream_fx)
 - A timestamped FX series staged through the mutable setter ingress
-  (`set_account_currency_fx_series`) on `stream_begin`; its owner revalues on a
-  broker clock of its own, which has no realtime route. A compiled Pine
+  (`set_account_currency_fx_series`) on `stream_begin`. A compiled Pine
   strategy with the same account and quote currency leaves the series unused.
 - Auxiliary/native security feeds, source magnifier/tail/probe/hash/trace
   setters, `set_input`, and Pine
@@ -3209,16 +3126,15 @@ These are existing refusals, not implied future features:
   recorded request series
 
 A C host has the same stream and the same commands. Streaming needs no new
-symbol — `strategy_stream_begin` and its family (`pineforge.h:827`) take
+symbol — `strategy_stream_begin` and its family (`pineforge.h:831`) take
 a `pf_strategy_t` from `strategy_native_host_create_v1` unchanged — and
-`strategy_native_submit_v1` (`native_c_api.h:2757`) obeys the one legality
+`strategy_native_submit_v1` (`native_c_api.h:2696`) obeys the one legality
 rule its C++ spelling does.
 
-Rebuild strategy libraries against this engine's ABI 7. A module with the
+Rebuild strategy libraries against this engine's ABI 8. A module with the
 matching ABI but without the native contract is legacy and cannot take
-`--native-config`; a module stamped 6 or older is refused by the ABI check first.
-<!-- expectation corrected: 6 -> 7, because the public source-adapter placement
-struct gains the exit's requested percentage. -->
+`--native-config`; a module stamped 7 or older is refused by the ABI check first.
+<!-- expectation corrected: 7 -> 8, because the old host-sized intent is rejected. -->
 
 ## Errors
 
@@ -3401,14 +3317,14 @@ Empty timeframe strings are also valid (`run(bars, n)` and
 ## Terms, reversal, precommit, FX curve
 
 The two const host hooks are present at the current host epoch,
-`engine_script_run_v20` (`native_host.hpp:20`).
+`engine_script_run_v22` (`native_host.hpp:20`).
 `resolve_execution_terms` sees read-only
 candidate facts and returns a resolved price plus units for an unresolved
 request: required for `HostSized`, optional for `Sized` and `ScopeFraction`,
 whose units the kernel resolves first (see *Sizing without a host override*). Its default is the identity price with no units. A
-`NativePrecommitView` is then available to
-`validate_execution_precommit` after the ordinary execution is prepared and
-before any physical effect; returning `Refuse` records a nonfinancial
+`NativePrecommitView` is then available to the C++ settlement validator
+after the ordinary execution is prepared and before any physical effect;
+returning `Refuse` records a nonfinancial
 `HostPrecommit` rejection. The validator runs once only for an Applied-ready
 physical attempt and never during `inspect_current_execution`.
 
@@ -3419,7 +3335,7 @@ candidate rematches may re-resolve price but not size. `CloseOpposite` uses the
 existing whole-book Flatten path when it must close an absorbed roster.
 
 A `Transact` that crosses the book (it closes the opposite position and opens
-the rest on its own side) is charged exactly its units. The settlement
+the rest on its own side) is charged exactly its admitted units. The settlement
 computes the opening in binary64 as the units minus the closed part, and
 closed + |opened| can round one ulp either side of the units; the fill's
 `filled_working` is the request's units, so the one fill finishes it (the
@@ -3469,8 +3385,10 @@ and quantities"); what a host sees:
   `pf_native_run_spec_ext_v1`. The Pine adapter does not declare it and keeps
   its own `1e-10` rule (`docs/native-settlement.md`, "Quantity tolerance").
 - A deduction an OCA-Reduce sibling cannot take is absorbed, and the run goes
-  on (the absorbed-deduction rule). In a group with `GroupEffect::Reduce` a member's fill is
-  deducted from every live sibling: from its remaining units (a
+  on (the absorbed-deduction rule). With `GroupEffect::Reduce`, a fill cancels
+  siblings known to trade on the opposite side and deducts its units from
+  siblings on the same side or whose direction is still unknown.
+  The deduction comes from the sibling's remaining units (a
   `ReservationReducedEvent`; C `PF_NATIVE_EVENT_RESERVATION_REDUCED`), or,
   while its units are not known, into its pending total (a
   `DeferredGroupAdjustmentEvent`; C `PF_NATIVE_EVENT_DEFERRED_GROUP`), which
@@ -3511,21 +3429,31 @@ request.intent = no::Sized{no::Side::Long, no::EquityFraction{0.10}};
 submit(request);                                  // 10 % of marked equity
 ```
 
-`SizeBasis` is `CashValue{cash}` in account currency or `EquityFraction{f}`, a
-fraction in `(0, 1]` of marked equity at the sizing point. Resolution is
-`units = cash / (price * point_value * fx)`, where `price` is the sizing-point
-price. `SizeTime::AtMatch` (the default) resolves at the matching candidate;
-`SizeTime::AtAcceptance` freezes the units against the command point when the
-request is accepted. `reserve_percent_fee` divides the
+`SizeBasis` supplies `CashValue{cash}` in account currency or
+`EquityFraction{f}`, a fraction in `(0, 1]` of marked equity. The kernel
+divides that amount by `price * point_value * fx` and applies the quantity
+grid when it converts the basis to units.
+
+`SizeTime::AtAcceptance` converts and checks the units at submit or replace,
+using the order's expected price, the opening FX rate of the call's chart bar
+and equity marked at the call's nearest tick. It keeps those units until
+execution. `SizeTime::AtMatch` (the default) converts at the match, using the
+opening FX rate of the match's chart bar and the current book marked at the
+sizing price.
+
+`reserve_percent_fee` divides the
 sizing cash by `1 + fee_value / 100` when the run's fee kind is
 `NativeFeeKind::Percent`, and is an exact no-op for every other fee kind.
 `NativeRunSpec::fee_value` is a percent, exactly as the charge reads it
 (`calc_commission` bills `fee_value / 100` of the account notional), so a
-0.1 % fee reserves 0.1 % of the sizing cash. `grid_policy` reuses
-`ExecutionGridPolicy`: `SnapToGrid` floors the units onto the run's
-`quantity_grid`; `ExplicitUnits` keeps the literal quotient, which the ordinary
-on-grid terms gate then refuses as `InvalidTerms` when a grid is configured and
-the quotient is off it. The two are identical on an ungridded run.
+0.1 % fee reserves 0.1 % of the sizing cash.
+
+Without a `quantity_grid`, both `ExecutionGridPolicy` choices cut the
+decimal quotient down to whole `1e-8` units. The stored size is the count
+times `1e-8`. For example, 1000 at 300 buys `333333333 × 1e-8` units.
+With a declared grid, `SnapToGrid` floors the units onto it. `ExplicitUnits`
+keeps the literal quotient, which the ordinary terms gate refuses as
+`InvalidTerms` if it is off that grid.
 
 The grid floor is the largest grid multiple at or below the quotient: it never
 lands above it, and a quotient of at least one whole step is never refused for
@@ -3536,14 +3464,12 @@ rebuilding it one ulp away. No proportional epsilon is applied: a floor that
 rounded 2.9999995 up to a full three units on a one-unit grid would book a
 quantity the basis cannot fund.
 
-The kernel resolves the basis *before* the host hook and publishes the result
-as the facts' `RemainingUnits`, so a `resolve_execution_terms` override still
-has the last word: return your own units to replace the kernel's, or the
-default identity terms to accept them. That holds for both sizing points:
-an `AtAcceptance` request reaches the candidate with a deferred quantity
-carrying its frozen number, so there is exactly one terms pass in which a host
-quirk — a money band, an affordability rule, a floor of its own — sees the
-kernel's quantity and may answer with a different one. A basis that is not
+At the candidate the kernel publishes the resulting units as the facts'
+`RemainingUnits`. A `resolve_execution_terms` override still has the last
+word: return your own units to replace the kernel's, or the default identity
+terms to accept them. Without a decision point at the call, only `AtMatch`
+with `Resolved` can supply a sizing quote.
+Without a host override, a missing quote or a basis that is not
 representable — not finite, not positive, or below one grid step after
 snapping — is `MatchRejectReason::TermsUnresolved` at the candidate. An invalid
 basis (`fraction` outside `(0, 1]`, `cash <= 0`) is
@@ -3562,44 +3488,24 @@ than that book is `InvalidTerms`.
 
 #### The sizing price
 
-`SizePrice` chooses *which* price the basis converts at. `Resolved` (the
-default) keeps today's price — the candidate's default resolved price for
-`AtMatch`, the raw acceptance-point price for `AtAcceptance`. `Signal` sizes
-against the expected market fill instead: the decision-point price at
-placement (the current bar's close, or the last print, at submit), moved by
-the run's slippage on the request's own side
-(`price ± slippage_ticks * price_tick`) and then rounded onto the run's price
-grid when `NativeRunSpec::price_grid` is set (`HalfUp` is the nearest tick;
-`NativePriceGrid::None` leaves it unrounded).
+At the call, the sizing price is what the order would take if the market
+went straight from the decision point to the order (rule 18a). Use the
+nearest declared tick for the current price. As in matching, round buy
+stops and sell limits up, sell stops and buy limits down.
 
-The signal price is frozen when the request is accepted. It therefore composes
-with `SizeTime`: with `AtAcceptance` both the price and the units are decided
-at placement, and with `AtMatch` the basis still converts at that frozen signal
-price at every later candidate, however far the market has moved. A `Signal`
-request accepted with no decision point has no price to freeze and stays
-`TermsUnresolved`.
+- A market order uses the current price plus slippage for a buy or minus
+  slippage for a sale.
+- A stop uses the higher of the current price and the stop for a buy, or
+  the lower for a sale, then applies the same signed slippage.
+- A limit takes the better of the current price and its level without
+  slippage: the lower price for a buy, the higher for a sale.
+- A stop-limit first finds where the stop arms, then prices the limit from
+  there without slippage. From 100, a buy with stop 110 and limit 115
+  sizes at 110. With a limit of 105 it sizes at 105.
 
-`SignalOnTick` is the same rule measured on the instrument's own tick ladder
-(`NativeRunSpec::price_tick`) instead of the run's fill grid, and quantized
-*before* the slippage as well as after: `round_tick(round_tick(price) ± slippage_ticks · price_tick)`.
-Two things make it distinct from `Signal`, and both are generic. First,
-`price_tick` is the instrument's resolution and the run already declares it as
-the slippage multiplier, so a price the market *prints* lives on that ladder
-whether or not the run also quantizes the prices it *books* — `price_grid`
-governs fills, not what a signal was worth, and a run that leaves it at `None`
-can still size against the printed price. Second, slippage is a whole number of
-ticks, so it carries a ladder price to another ladder price: pre-rounding makes
-`round(p) ± n·tick` exact and leaves the second rounding a binary64
-re-normalization, where rounding only afterwards composes two different
-quantizations of the same print.
-
-The rule is generic — "size against the price you expect to pay" — and names no
-source language. A source layer that divides by
-`nearest_tick(nearest_tick(signal_close) ± slippage · mintick)` while booking
-its own fill prices spells that as `{SizePrice::SignalOnTick,
-price_tick = its mintick, slippage_ticks = its slippage}`; one that has adopted
-the kernel's fill grid spells the single-rounding form as
-`{SizePrice::Signal, price_grid = QuantizeFills, grid_rounding = HalfUp}`.
+`SizePrice::Resolved` (the default) uses this price at `AtAcceptance` and
+the match price at `AtMatch`. `Signal` and `SignalOnTick` store the price
+from the call on the request for either timing choice.
 
 #### What a source adapter keeps
 
@@ -3609,7 +3515,7 @@ quantity is frozen at the command) onto `Sized{CashValue, AtAcceptance,
 SignalOnTick, ExplicitUnits}` and keeps exactly three things of its own, all of
 them rounding or admission quirks the kernel deliberately does not model:
 *which* equity a percentage is taken of and its ten-significant-digit money
-rounding, which it hands over as the `CashValue` basis; its two lot floors,
+rounding, which it hands over as the `CashValue` basis; its two lot floors for declared grids,
 which is why it asks for `ExplicitUnits` and floors the kernel's quotient in
 its `resolve_execution_terms` override; and its own placement-time money-band
 and affordability gates, which consume a quantity before any request exists and
@@ -3625,8 +3531,8 @@ multiple such as `0.0392` on a `0.0001` grid comes out `0.0391` — both measure
 in `tests/test_adapter_sizing_relower.cpp` ("the source lot floors are not
 the kernel floor"). Paths whose
 sizing price is not the signal rule — a fill-time resize, a pure-stop entry
-sized at its trigger level, a typed percentage reversal sized from the
-hypothetical flatten's balance — keep `HostSized{Open}` and their own terms
+sized at its trigger level, a typed percentage whose money is the same sum as
+the default percentage's — keep `HostSized{Open}` and their own terms
 branch (same test, "pure-stop default entry keeps its own branch"), but that
 branch converts through the same query: the at-fill default resize is
 `default_sizing_units()` at the fill price, and a typed per-call quantity
@@ -3654,26 +3560,32 @@ conversion and plain binary64 both refuse the lot the rule admits
 kernel's resolution as a pure query: `units = cash / (price × point_value × fx)`
 with `cash` the basis value or `fraction × equity`, net of the percent fee
 reserve when the intent asks for it, then the intent's grid policy — the very
-function the kernel runs at acceptance and at the candidate. It moves nothing
+function the kernel runs at the call. It moves nothing
 and freezes nothing. `nullopt` means the run is not configured or the basis is
 unresolvable at those inputs: a non-positive money or denominator, or a
-below-one-step quotient under `SnapToGrid`. A host that gates a command on its
+quotient below one step under `SnapToGrid` or below `1e-8` under either
+policy when there is no declared grid. A host that gates a command on its
 quantity before it submits — an affordability check, a sibling reservation —
 reads the number here instead of keeping its own copy of the conversion
 (`tests/test_native_sizing_bases.cpp`, "sizing preview").
 
 #### Placement-time admission
 
-An `AtAcceptance` quantity is also an admission input at placement, not only at
-the candidate: when the request is accepted the kernel runs the run's own
-opening admission — `allowed_open_directions`, `max_abs_units`,
-`max_open_lots` and the initial-margin gate — against the frozen quantity at
-the sizing price, converting at the acceptance point's rate, the one the
-quantity was frozen at. A quantity the run cannot admit is
-`RequestRejectReason::PlacementAdmission` at submit, so no request is ever
-created for it. `AtMatch` has no placement quantity and keeps the candidate
-gate it always had. A host that owns its own margin rule declares no kernel
-margin, exactly as it does for the candidate gate, and only the caps apply.
+At submit or replace, `max_open_lots` refuses an opening if the filled lots
+on the requested side already reach the limit. A close or a request for the
+other side is exempt. This check needs no quantity, so it also applies to
+host-sized openings.
+
+For a `Sized` opening with `AtAcceptance`, the kernel also checks the frozen quantity
+against `allowed_open_directions`, `max_abs_units` and initial margin
+using the sizing price and the call's conversion rate. The candidate
+still checks the resulting position at execution. A host that manages
+its own margin declares no kernel margin at either stage.
+
+Any admission refusal at submit or replace returns
+`RequestRejectReason::PlacementAdmission` (7) without creating a handle.
+A refused replacement leaves the original order working with its priority
+and children.
 
 ### Fractional reduces
 
@@ -3700,14 +3612,14 @@ A native C++ host can submit or replace a `BindOpenings` close with either an
 inline list or an external reader. The order core freezes the accepted handles
 in canonical order. The continuation hash includes the same count and handles
 in either form, both for the request owner (`hash_owner`,
-`src/native_execution_consumer.cpp:836`) and for its authority (`hash_authority`,
-`src/native_execution_consumer.cpp:917`). Two such closes share a sibling claim
+`src/native_execution_consumer.cpp:851`) and for its authority (`hash_authority`,
+`src/native_execution_consumer.cpp:948`). Two such closes share a sibling claim
 only when their cycles and canonical lists match (`same_reduction_scope`,
-`src/native_execution_consumer.cpp:740`). If a required handle cannot be read,
+`src/native_execution_consumer.cpp:755`). If a required handle cannot be read,
 the hash or sizing call reports the failure without returning a partial result.
 The host builds its opening observations from the supplied handles. C callers
 pass them as an array of opening incarnation numbers in `owner_incarnations`
-(`include/pineforge/native_c_api.h:2186`).
+(`include/pineforge/native_c_api.h:2144`).
 
 `ScopeBasis` chooses *when* the scope is measured. `AtMatch` (the default)
 reads the bound scope as it stands at the matching candidate, so two 50 %
@@ -3748,8 +3660,8 @@ The Pine adapter emits `Sized` for the default-quantity entries above and no
 Pine/generated hosts derive from `pineforge::source::PineStrategyHost`, which
 derives from `NativeStrategyHost`; handwritten native hosts also derive from
 `NativeStrategyHost`. The source adapter/scheduler hash domain is
-`kSourceAdapterDomain` `pine_adapter.hpp:61`
-(`"pineforge-source-adapter/v4"`), while the public C ABI remains version 4.
+`kSourceAdapterDomain` `pine_adapter.hpp:65`
+(`"pineforge-source-adapter/v5"`), while the public C ABI remains version 4.
 
 The ownership switch is complete: the compatibility loop and the source
 pending-order type are gone, and source commands lower into native requests.
@@ -3785,11 +3697,6 @@ class NativeSelectedExample final : public pineforge::NativeStrategyHost {
             return {facts.default_resolved_price, 2.0, no::OpeningShape::Transact};
         }
         return {facts.default_resolved_price, std::nullopt, no::OpeningShape::Transact};
-    }
-
-    pineforge::NativePrecommitVerdict validate_execution_precommit(
-            const pineforge::NativePrecommitView&) const override {
-        return pineforge::NativePrecommitVerdict::Proceed;
     }
 
     void on_native_bar(const pineforge::Bar&,
@@ -3878,12 +3785,9 @@ A curve declared through `configure_native_fx_curve` (C:
 `strategy_configure_native_fx_curve_v1`) is the run's **FX epoch**: immutable
 from Ready to the end of the run, refused with `WrongPhase` once the run is
 Running, and named by the continuation identity before the first warmup bar. A
-stream runs under it exactly as a batch does. The account converts at
-`account_currency_fx_at(effective time)` of each driver point, confirmed input
-reaches those points through the same `consume_confirmed_input` a batch uses,
-and so a stream of confirmed bars converts — and takes its
-`NativeMarginCheckKind::FxRoll` check points — exactly where a batch of the same
-bars does, whether a step lands in the warmup replay or in realtime
+stream of confirmed bars uses the same chart opening quotes as a batch.
+At a change of rate it offers `BarOpen` and then `NativeMarginCheckKind::FxRoll`
+before matching, whether the step lands in the warmup replay or in realtime
 (`tests/test_native_margin_fx_roll.cpp`, the stream twin: every offered check
 point, requirement, receipt, closed row and the book left behind, ordinal for
 ordinal). The last point's rate carries forward for as long as the stream
@@ -3897,28 +3801,14 @@ Two limits are permanent parts of that contract, not pending work:
   point — a rate that arrived mid-run would retroactively be a different run.
 - **Confirmed bars only.** Tick-driven input is refused on a stream that
   declares a curve (`"a declared native FX curve requires confirmed-bar stream
-  input"`; a refusal, not a failure — the stream keeps running). The reason is
-  the conversion clock, not the curve: an observation hook runs before its
-  print has moved the engine's presented clock, and a partially finalized slot
-  calculates at its own OPEN, behind prints it has already matched. Re-measured
-  with a step at T+90s: the T+100s and T+110s prints were observed with the
-  presented clock still standing at T+70s, so `active_account_currency_fx()`
-  answered the pre-step rate there. That clock is what every SCRIPT-VISIBLE
-  conversion reads — `open_trade_profit()`, `marked_equity()`, the equity
-  curve — which is what the refusal guards, and it is a different surface from
-  the margin model's own conversion: a check point converts at its cursor
-  ("Margin and liquidation", above) and would be correct on the tick route
-  too, but the money the script reads there would not be. Rather than convert one run
-  on two clocks, the tick route stays closed. Moving that clock changes what
-  the run's timestamp sinks (the stream state hash, trace rows) present on the
-  tick route, so it is a change of its own, with its own pins, and not a
-  condition this contract waits on.
+  input"`; the stream keeps running). On an observed opening print the tick
+  callback can trade after the opening check and before matching. That
+  input path cannot carry a declared curve.
 
 The series of the mutable setter ingress (`set_account_currency_fx_series`,
 the source providers' route) keeps its `stream_begin` refusal
-(`"timestamped account-currency FX is not supported by streaming"`): that
-series belongs to an owner that revalues on a broker-open clock of its own,
-which has no realtime route. This refusal applies when the series is used for
+(`"timestamped account-currency FX is not supported by streaming"`).
+This refusal applies when the series is used for
 conversion. A compiled Pine strategy whose account uses the chart's quote
 currency starts with no broker curve even if the host has supplied one.
 
@@ -3938,14 +3828,14 @@ its own has passed:
 | `hello_kernel_c.c` | the same host from C, through `<pineforge/native_c_api.h>` | `tests/test_native_c_api.c` |
 | `native_market_strategy.cpp` | batch and stream lifecycles; also the live runner's MODULE | `tests/test_native_example_batch.cpp`, `tests/test_streaming.cpp` |
 | `native_selected_strategy.cpp` | `HostSized`, `BindOpening(s)`, `execute_current`, `ReverseTo`; also a MODULE | `tests/test_native_example_selected.cpp`, `tests/test_native_current_execution.cpp` |
-| `native_bracket_strategy.cpp` | `submit_bracket` with three `FromOwnerFill` legs on a tick ladder — take-profit, stop-loss and a trail's arm threshold, each snapped `Directional` and asserted on the ladder (103.25, 98.00, 101.75); `PendingUntilArmed`, so the working rows go from 1 to 3 at the fill; the one-cancels-all group, whose take-profit fill cancels both siblings with `CancelReason::Group` | `tests/test_native_toolkit_bracket.cpp`, `tests/test_native_anchored_legs.cpp` |
+| `native_bracket_strategy.cpp` | Three `FromOwnerFill` legs: the 100.10 open books at 100.00, so `ArmedEvent` stores 103.125, 98.125 and 101.625. The hook sees the working ticks 103.25, 98.00 and 101.75. With `PendingUntilArmed` the working rows go from 1 to 3; the take-profit fill cancels both siblings with `CancelReason::Group`. | `tests/test_native_toolkit_bracket.cpp`, `tests/test_native_anchored_legs.cpp` |
 | `native_sized_report_strategy.cpp` | `Sized{CashValue}` / `Sized{EquityFraction}` resolved by the kernel; `report_policy = KernelRecorded`, `report_open_position_at_end`, reading `fill_report` | `tests/test_native_sizing_bases.cpp`, `tests/test_native_report_truth.cpp` |
-| `native_margin_strategy.cpp` | `NativeMarginModel` (initial gate, `native_liquidation_price`, kernel liquidation, `MarginCallEvent`); `margin_check_allowed`, `resolve_margin_requirement` | `tests/test_native_margin_model.cpp`, `tests/test_native_margin_hooks.cpp` |
+| `native_margin_strategy.cpp` | `NativeMarginModel` (initial gate, `native_liquidation_price`, kernel liquidation, `MarginCallEvent`); `margin_check_allowed`, `resolve_margin_requirement` | `tests/test_native_margin_model.cpp` |
 | `native_calc_on_fills_strategy.cpp` | `NativeCalculationTrigger::BarCloseAndFills`, `on_native_recalculate`, `current_partial_bar`, `NativeOpenBarView::OpenOnly` | `tests/test_native_calc_timing.cpp` |
 | `native_htf_strategy.cpp` | `declare_timeframe_subscriptions`, `on_native_timeframe_bar`, `native_series_bar`, `gaps`, a `LazyComplete` bucket | `tests/test_native_htf_subscriptions.cpp` |
 | `native_trail_risk_strategy.cpp` | `Trail` with `TrailTicks`, `trail_state`, `native_working_requests`, `cancel_where`; `NativeRiskLimits::max_fills_per_day`, `native_risk_state`, `NativeRiskEvent` | `tests/test_native_risk_limits.cpp`, `tests/test_native_trail_state_l5k.cpp` |
-| `native_price_grid_strategy.cpp` | `NativePriceGrid` `None` / `QuantizeFills` / `QuantizeFillsAndTriggers` and `NativeGridRounding` `HalfUp` / `Directional` on one sub-tick tape: raw against booked price per fill, a ladder level as a fixed point, the stop only the quantized path reaches, `GridRequiresPriceTick` | the private test `test_native_price_grid` |
-| `native_price_grid_c.c` | the same four runs from C: `PF_NATIVE_SPEC_EXT_PRICE_GRID` through `strategy_configure_native_ext_v1`, fills read back from `strategy_native_events_v1` with the C++ host's numbers | `tests/test_native_c_api.c` |
+| `native_price_grid_strategy.cpp` | Five configurations on a 0.25 ladder: raw and booked prices, a limit on its tick, a gap through a stop, a high that reaches the breakout in ticks, and `GridRequiresPriceTick` | the private test `test_native_price_grid` |
+| `native_price_grid_c.c` | The same five runs from C: `PF_NATIVE_SPEC_EXT_PRICE_GRID` through `strategy_configure_native_ext_v1`, fills read back from `strategy_native_events_v1` with the C++ host's numbers | `tests/test_native_c_api.c` |
 | `native_risk_limits_strategy.cpp` | the money limits: `max_intraday_loss` as a percent of the day's opening equity, `max_consecutive_loss_days`, `max_drawdown`; `FlattenAndBlock` and the kernel's own flatten (`RequestOrigin::KernelRisk`, ticket `__kernel_risk__`); `CalendarDayInTimezone`, the next-day re-arm, the ledger per day | `tests/test_native_risk_limits.cpp` |
 | `native_auxiliary_feed_strategy.cpp` | `NativeRunSpec::auxiliary_feed`: a `"5"` series over 15-minute inputs built from a 1-minute feed (`NativeSeriesSource::AuxiliaryFeed`), every bucket against its hand aggregation, routing by time, and the refusal without a feed (`SubscriptionWithoutAuxiliaryFeed`) | `tests/test_native_auxiliary_feed.cpp`, `tests/test_native_auxiliary_feed_stream.cpp` |
 | `native_open_lots_strategy.cpp` | `native_open_lots(mark)` lot by lot and `native_marked_equity(mark)`; a FIFO partial reduce taking its share of the entry fee; the report accessors a host inherits; which report policy folds the extremes | `tests/test_native_open_lots.cpp` |
@@ -3966,9 +3856,9 @@ exits 0, and it printed its summary line — `closed trades: [1-9]`; the market
 host's line must also show a closed trade from its stream drive, the
 selected host's pins its one host-sized opening of 2 units and its one
 selected close, and the bracket, fee-reserve, FX-roll and broker-hash hosts'
-lines pin their headline numbers: the three arm levels, the working rows and
-the two group cancels; 46 against 47 shares and both commissions; the roll's
-units and mark and the step-free run's zero margin calls; one hash row per
+lines pin their headline numbers: three stored prices and their working levels,
+the working rows and two group cancels; 46 against 47 shares and both commissions;
+750 units at the roll on bar 4 and zero rolls and margin calls without the step; one hash row per
 script bar, all of them moved by the extension, none shared between a batch
 and a stream. CTest cannot assert both on one row (`PASS_REGULAR_EXPRESSION`
 replaces the exit-code check), so every row runs its host through
@@ -4163,11 +4053,9 @@ published length, so a caller compiled against an earlier layout keeps working
 and gets the defaults. Where an anchored leg is armed is answered through
 `pf_native_callbacks_v1::on_anchored_level`, the C route of
 `resolve_anchored_level`, or left to the kernel's level.
-`PF_NATIVE_INTENT_HOST_SIZED` is refused with `PF_NATIVE_E_UNSUPPORTED` but for
-the two closes the kernel spells no other way — a cohort close
-(`PF_NATIVE_OWNER_BIND_COHORT`) and a `WAIT_FOR_APPLIED` child that carries
-the arm tail — whose units `on_close_units` answers: `HostSized` is otherwise
-the adapter's sizing seam, and a C host sizes with `Sized`.
+A C host supplies an opening amount with `PF_NATIVE_INTENT_SIZED`. A closing
+child uses `PF_NATIVE_INTENT_REDUCE` or `PF_NATIVE_INTENT_FLATTEN`; its arm
+scope selects the owner's lot or the book.
 
 **The run specification.** `strategy_configure_native_v1` still takes the v1
 spec. The fields added after it — report policy and the open-position row,
@@ -4196,7 +4084,7 @@ C enumeration beside the field in `native_c_api.h`:
 | `close_execution` | base | `pf_native_close_execution_e` | `PF_NATIVE_CLOSE_EXECUTION_NEXT_ELIGIBLE_POINT`, `_AFTER_CALCULATION` |
 | `allowed_open_directions` | base | `pf_native_open_directions_e` | `PF_NATIVE_OPEN_DIRECTIONS_BOTH`; also `_NONE` (the zero word: a zero-filled spec admits no opening), `_LONG`, `_SHORT` |
 | `report_policy` | ext | `pf_native_report_policy_e` | `PF_NATIVE_REPORT_HOST_RECORDED`, `_KERNEL_RECORDED` |
-| `price_grid` | ext | `pf_native_price_grid_e` | `PF_NATIVE_PRICE_GRID_NONE`, `_QUANTIZE_FILLS`, `_QUANTIZE_FILLS_AND_TRIGGERS` |
+| `price_grid` | ext | `pf_native_price_grid_e` | `PF_NATIVE_PRICE_GRID_NONE` (0), `_QUANTIZE_FILLS` (1), `_QUANTIZE_FILLS_AND_TRIGGERS` (2) |
 | `grid_rounding` | ext | `pf_native_grid_rounding_e` | `PF_NATIVE_GRID_ROUNDING_HALF_UP`, `_DIRECTIONAL` |
 | `calculation` | ext | `pf_native_calc_trigger_e` | `PF_NATIVE_CALC_TRIGGER_BAR_CLOSE`, `_BAR_CLOSE_AND_FILLS`, `_EVERY_MODELED_POINT` |
 | `open_bar_view` | ext | `pf_native_open_bar_view_e` | `PF_NATIVE_OPEN_BAR_VIEW_COMPLETE`, `_OPEN_ONLY` |
@@ -4334,18 +4222,18 @@ by-name refusal above with the reason in `strategy_get_last_error`.
 `tests/test_native_c_api.c` runs the batch, the stream and each refusal from
 pure C.
 
-**The callback table.** `pf_native_callbacks_v1` has **four published
-lengths** and the runtime accepts each: the layout this header first shipped
-(`PF_NATIVE_CALLBACKS_V1_BASE_SIZE`, again the offset of the first appended
-field rather than a literal), that plus seven hooks — the six below and
-`on_close_units` (`PF_NATIVE_CALLBACKS_V1_HOOKS_SIZE`), that plus the policy-hook tail
-(`PF_NATIVE_CALLBACKS_V1_POLICY_SIZE`), and the current one, whose trailing
-`reserved1` marker (required zero, checked at host creation) says the host reads the
-lot-excursion facts' `entry_commission` tail. A host compiled against an
-earlier layout keeps working and simply has none of the later hooks
-installed, which is exactly the kernel's own default for each. The policy-hook
-layout already receives the decision's session tail; the later marker affects
-only the lot-excursion facts tail.
+**The callback table.** Build against ABI 8 and set `struct_size` to
+`sizeof(pf_native_callbacks_v1)` to use all callbacks. The ABI 8 header also
+defines four shorter lengths: the base (`PF_NATIVE_CALLBACKS_V1_BASE_SIZE`),
+the hook table (`PF_NATIVE_CALLBACKS_V1_HOOKS_SIZE`), the policy table
+(`PF_NATIVE_CALLBACKS_V1_POLICY_SIZE`) and the lot facts table
+(`PF_NATIVE_CALLBACKS_V1_LOT_FACTS_SIZE`). The policy table receives the
+decision's session tail. The lot facts table adds `reserved1` to signal
+that the host reads `entry_commission` in the lot excursion facts.
+The full table adds `reserved2` and allows `on_close_units` and
+`on_precommit`. Shorter tables must leave those callbacks `NULL` wherever
+present. Set both reserved fields to zero where present. Rebuild modules
+compiled before ABI 8.
 
 Two of the six are ordinary observation callbacks. `on_recalculate` is
 `on_native_recalculate`: every calculation of the run arrives there, tagged
@@ -4370,25 +4258,9 @@ unwinding through them, which is the one thing this boundary must never do. A
 host that must abort does it from an observation callback, where the
 established "non-zero ends the run `Failed`" rule is untouched.
 
-A fifth answering hook, `on_close_units`, is the **units half** of
-`resolve_execution_terms`; the price and shape half is `on_execution_terms`. It is
-consulted for `PF_NATIVE_INTENT_HOST_SIZED` candidates and nothing else, and
-it is what makes `PF_NATIVE_OWNER_BIND_COHORT` reachable: the kernel pairs
-that owner with exactly one intent, a host-sized close, whose quantity comes
-from the terms pass. `pf_native_close_view_v1` carries `scope_exposure_units`
-— for a cohort close, the live units of the roster's own openings — plus the
-price the kernel would settle at and the cursor; the price and opening-shape
-halves of the terms answer stay the kernel's.
-
-So a C cohort close is: `strategy_native_cohort_open_v1`, one
-`strategy_native_cohort_add_v1` per opening (and `_remove_v1` to take one back
-off), then a `PF_NATIVE_INTENT_HOST_SIZED` request with
-`owner = PF_NATIVE_OWNER_BIND_COHORT` and `cohort` set, with `on_close_units`
-answering how much of the roster's exposure to take. HOST_SIZED under any
-other owner, but a `WAIT_FOR_APPLIED` child carrying the arm tail (above),
-stays `PF_NATIVE_E_UNSUPPORTED`: every other host-sized shape
-needs the parts of the terms answer that are not exposed, so it is refused at
-submit rather than accepted and then left unresolvable at the candidate.
+`on_execution_terms` can supply the settlement price, opening shape and
+grid policy. The order supplies the quantity, and the kernel checks the
+opening margin. These checks run without a C verdict callback.
 
 Installing `on_lot_excursion` at all is `owns_lot_excursions() == true`: the
 consumer then stops sampling excursion at matched trigger
@@ -4446,7 +4318,7 @@ fails when this table cites a row once too few or too many.
 | C++ capability absent from the 1.0 C surface | reason, and the C route | checker row |
 |---|---|---|
 | `prepare_native_begin` | Offered once per begin with that begin's arguments (`NativeBeginArgs`: the bars, the timeframe literals, the magnifier settings, the stream facts, and the rich overload's inputs, symbol and opaque overrides). A C host supplies each of them itself: it declares its run with `strategy_configure_native_ext_v1` and begins in `on_run_begin`. | COVERAGE `[--] prepare_native_begin` |
-| `inspect_current_execution` | Scheduled for 1.1.0. The preview (`NativeCurrentExecutionPreview`) carries the refusal, the settlement readiness, the account projection, the closed rows' P&L and the terms outcome, and moves nothing. C has no non-mutating call: `strategy_native_execute_current_v1` applies the command, so it is not a preview. The facts are representable (`pf_native_precommit_view_v1` flattens them for `on_precommit`); the call is what is missing. | COVERAGE `[--] inspect_current_execution` |
+| `inspect_current_execution` | The C++ preview carries the refusal, settlement readiness, account projection, closed rows' P&L and terms outcome. C has no such read; `strategy_native_execute_current_v1` applies the command. | COVERAGE `[--] inspect_current_execution` |
 | `submit_market`, `replace_market` | C++ conveniences that refuse a non-market trigger, capacity, owner, group, anchor or late-sized intent instead of dropping it. C has no market-only guard: the same request is `strategy_native_submit_v1` / `_replace_v1` with `PF_NATIVE_TRIGGER_MARKET` and a zero-filled struct. | COVERAGE `[--] submit_market`, `[--] replace_market` |
 | `native_closed_rows_amended` | A C++ host that writes the kernel's closed rows names the first one it changed here. C has no write access to the rows, so it has nothing to name. | COVERAGE `[--] native_closed_rows_amended` |
 | `native_aggregates_input_bars()` | Whether the configured run's script bars are buckets the kernel gathers from its input bars (`native_calendar::pairing_aggregates` of the pairing it resolved), since the adapter state consolidation. Its one reader is the Pine host, which re-dates a closed row onto the aggregated script bar TradingView reports; a C host reads the rows the kernel books as they are, and names both timeframes in its own spec. | COVERAGE `[--] native_aggregates_input_bars` |
@@ -4458,32 +4330,26 @@ fails when this table cites a row once too few or too many.
 | the working request's whole definition (`NativeWorkingRequest::definition`) | `pf_native_working_v1` reads back the request's tags, levels, relation tail, origin, label and comment. It leaves out a reduce's size kind, claim and basis, the `Sized` block (side, basis, time, price, grid policy, fee reserve), `Limit::fill_through`, a host-sized request's kind and side, every `BindOpenings` handle past the first, the predecessor, root, priority and kept binding, and the trail's seed. The seed is a submission value (`pf_native_request_v1::trail_best_seed`); the live ride is `strategy_native_trail_state_v1`. | `C_V1_EXCLUSIONS["working_definition"]` |
 | `NativeDecisionContext::closes_session_day_open_ended` | The C decision carries the other three session-day facts (`in_session`, `opens_session_day`, `closes_session_day`). The fourth differs from `closes_session_day` only on a batch's final bar, for a host recomputing a batch whose last input is still forming; a C host's live edge is a `strategy_stream_*` stream, and the decision's session tail gives the calendar facts for a host that applies its own rule. | `C_V1_EXCLUSIONS["open_ended_session_day"]` |
 | the rest of the callback contexts | The decision has no input interval, no source price time, no driver statistics and no quote origin ordinal (`NativeCurrentPointView::quote_origin_ordinal`). `on_input` gets the bar, its index and whether it completes a script interval, without the input or script interval; `on_tick` gets no sequence. | `C_V1_EXCLUSIONS["callback_contexts"]` |
-| host-sized openings, and host-sized closes outside two shapes (`HostSized{Open}`, `HostSized{Close}` under `Independent`, `BindOpening` or `BindOpenings`) | The C surface accepts `PF_NATIVE_INTENT_HOST_SIZED` as a cohort close or a Book-scoped `WAIT_FOR_APPLIED` child only, and refuses every other use as `PF_NATIVE_E_UNSUPPORTED`. A C host sizes an opening with `Sized`. | `C_V1_EXCLUSIONS["host_sized_opening"]`; the refusal is asserted in `tests/test_native_c_api.c` |
-| the units answer of `resolve_execution_terms` | A C++ hook may replace the kernel's units for an unresolved `Sized` or `ScopeFraction` candidate. `on_execution_terms` answers the price, the opening shape and the grid policy only, and `on_close_units` is consulted for a host-sized candidate and nothing else. | `C_V1_EXCLUSIONS["terms_units"]` |
+| Host-sized openings and closes | A C host sizes an opening with `Sized` and closes exposure with `Reduce` or `Flatten`. | `C_V1_EXCLUSIONS["host_sized_opening"]` |
+| the units answer of `resolve_execution_terms` | A C++ hook may replace units for an unresolved candidate. The C terms hook answers only the price, opening shape and grid policy. | `C_V1_EXCLUSIONS["terms_units"]` |
 | `ClosedLotExcursionFacts::account_fx` | The rate a closing row's P&L and excursion columns take, so an excursion owner answering in the row's currency converts at it. `pf_native_lot_excursion_v1` has no rate, so a C owner in an FX-converted run cannot. | `C_V1_EXCLUSIONS["excursion_fx"]` |
 | folding any bytes into the broker-state hash (`hash_host_extension`'s `BrokerStateHashSink`) | A C++ override folds what it likes and may replace the default. `on_hash_extension` answers one 64-bit digest, which the kernel folds after its own bytes under a tag, so a C host's extended hash never equals a C++ host's own fold of the same state. | `C_V1_EXCLUSIONS["hash_sink"]` |
 | `declare_opened_lot_entry_bar_mask` outside `on_applied` | The C++ seam has no phase rule; the C spelling is legal inside `on_applied` alone and `PF_NATIVE_E_STATE` everywhere else. | `C_V1_EXCLUSIONS["entry_bar_mask_phase"]`; the refusals before and after a run are asserted in `tests/test_native_c_api.c` |
 | `NativeRunSpec::timeframe_undetected` | No C spec carries it and the base spec requires both timeframe literals, so a C run always names its timeframes. | `C_V1_EXCLUSIONS["timeframe_undetected"]` |
 | instrument feeds (`NativeRunSpec::instrument_feeds`, `NativeSeriesSource::InstrumentFeed`) | No lane. A C run spec installs no instrument feed and a C subscription row carries no instrument key, so a C host cannot read another instrument's bars through the kernel: `pf_native_series_source_e` leaves `InstrumentFeed` unnamed, and `pf_native_spec_error_e` / `pf_native_spec_field_e` name its refusals only so the translation stays exhaustive. `strategy_set_symbol_feed` and its three siblings in `pineforge.h` are the Pine source host's door (a bare host answers them `-1`), not a C host's. | `C_V1_EXCLUSIONS["instrument_feeds"]` |
 | run statistics through the inherited accessors (`net_profit()`, `open_profit()`, `open_trades_capital_held()`, `max_runup_percent()`, `max_drawdown_percent()`, `active_account_currency_fx()`, `max_contracts_held_all()` and its long / short siblings, `eventrades()`) | Live, C reads `strategy_initial_capital`, `strategy_current_equity`, `strategy_position_size`, `strategy_native_marked_equity_v1` and the raw realized accumulator through `strategy_net_profit_sum`. The remaining statistics come from a filled report's `pf_metrics_t`, whose drawdown and run-up are walked from the recorded curve; C has no maximum contracts held and no capital held. | `C_V1_EXCLUSIONS["inherited_statistics"]` |
-| the hook views' definitions (`NativeExecutionTermsFacts`, `NativePrecommitView`) and the cursors | The C++ views carry the request's definition, its allowance or scope, and the settlement readiness; the C views carry the intent and trigger tags. A C cursor carries the ordinal, the effective time, `t`, the interval index, the provenance and the phase, never the coordinate's interval instants or source price time, and event rows and the decision drop `t`. | `C_V1_EXCLUSIONS["hook_views"]` |
+| the request definition and cursor in `NativeExecutionTermsFacts` | The C terms view carries the intent and trigger tags. Its cursor carries the ordinal, effective time, `t`, interval index, provenance and phase. | `C_V1_EXCLUSIONS["hook_views"]` |
 | the command events' payloads | `pf_native_event_v1` flattens the event kinds into one tagged record with each kind's documented fields. It drops the definitions and the rejected or attempted requests, the command surface, the authority before and after, the remaining, allowance and pending projections, the cause and receipt ids, the attempted terms and the terms' resolved input, the requested delta, prior adjustment ids and `ReplacedEvent::kept_handle()`. | `C_V1_EXCLUSIONS["event_payloads"]` |
 | the command results (`SubmitResult`, `ReplaceResult`, `CancelResult`, `NativeCurrentExecutionResult`) | C returns the handle or the refusal, or a status, without the event ordinal; `strategy_native_execute_current_v1` returns the outcome's code, not the event. The event history (`strategy_native_events_v1`) is the route. | `C_V1_EXCLUSIONS["command_results"]` |
 | `native_state()`'s staged spec and failure context (`NativeStateView::spec`, `NativeFailure::context`) | `pf_native_state_v1` carries the lifecycle, the failure's code, operation, discriminator and ordinal, and the phase facts, but not the spec or the failure's cause ordinal, recipient and cursor. | `C_V1_EXCLUSIONS["state_view"]` |
-| two minor ones: `trace(name, value)`, and re-declaring the optional hooks after creation | A C++ host writes report trace rows; C can turn tracing on (`strategy_set_trace_enabled`) and read the rows a report carries, not write one. A C++ declaration of `on_bar_open` or `on_precommit` stands until the host makes another; a C table fixes both once, at `strategy_native_host_create_v1`, which moves no value. | `C_V1_EXCLUSIONS["host_minor"]` |
+| `trace(name, value)` and re-declaring the bar-open hook | A C++ host can write report trace rows. C can enable tracing and read the report's rows. A C table fixes its bar-open callback at host creation. | `C_V1_EXCLUSIONS["host_minor"]` |
 | the C++ library around the host | Spec and curve validation and digests (`validate_native_run_spec`, `normalize_native_run_spec`, the subscription and auxiliary-feed validators, `native_run_spec_digest` and the other digests, `validate_native_fx_curve`, `native_fx_curve_digest`); the input preflight (`preflight_native_inputs`, `native_bar_structurally_valid`); the calendar utilities of `native_calendar.hpp` (the civil-date pair `native_civil_date` / `native_civil_days` and `pairing_aggregates` among them, since the adapter state consolidation); the request helpers (`quantity_on_grid`, `market_request`); the module export macro of `native_module.hpp`; the run identity a `RequestHandle` carries. A C host validates by configuring (`strategy_configure_native_ext_result_v1` leaves the handle unconfigured on a refusal) and has no digest. The kernel's own machinery (`WorkingRequestCore`, `INativeDriverSink`) is no host surface in either language. | `C_V1_EXCLUSIONS["library_facilities"]` |
 | `native_toolkit.hpp` | Header-only C++ over the host's own commands: `submit_bracket` and its receipt, and the `OrderBook<Key>` id book. A C host writes the same commands itself: each bracket leg is a `strategy_native_submit_v1` with `PF_NATIVE_OWNER_WAIT_FOR_APPLIED` and a `PF_NATIVE_GROUP_MEMBER` group, answering its own refusal, and an id book is its own key-to-handle map over `_submit_v1` / `_replace_v1` / `_cancel_v1`. | `C_V1_EXCLUSIONS["toolkit"]` |
 
-Every policy hook has a C callback since the C policy-hook integration:
-`validate_execution_precommit` is `on_precommit`, `resolve_anchored_level`
-`on_anchored_level`, the price and shape half of `resolve_execution_terms`
-`on_execution_terms`, `declare_auxiliary_feed`
-`strategy_native_declare_auxiliary_feed_v1` and `native_sized_units`
-`strategy_native_sized_units_v1`. A callback carries the facts and answers its
-C struct declares; what it leaves out is in the table above. A table that leaves `on_bar_open` or
-`on_precommit` out declares that hook absent when the host is created
-(`declare_native_bar_open_hook` / `declare_native_precommit_hook`, the
-optional-hook and quiet-point changes), which moves no value.
+C hosts can set an anchored level with `on_anchored_level`, set price terms
+with `on_execution_terms`, declare a feed with
+`strategy_native_declare_auxiliary_feed_v1`, and query order sizing through
+`strategy_native_sized_units_v1`. The kernel owns settlement admission.
 
 **The same strategy through both surfaces (the kernel/adapter differential study).**
 `tests/test_native_acid_composite.cpp` drives one Pine-free strategy through
@@ -4563,15 +4429,13 @@ so `pf_native_callbacks_v1` does not move.
 
 These are contract, not pending work.
 
-- **No broker-open FX epoch clock, and none is needed.** The declared
-  `NativeFxCurve` is the run's FX epoch, a step of it is the `FxRoll` margin
-  check point, and a confirmed-bar stream runs under it as a batch does
-  (@ref native_engine_stream_fx). Tick-driven input under a declared curve
-  stays refused, for the conversion-clock reason stated there.
+- **The FX curve is fixed at begin.** A confirmed-bar stream uses the
+  opening quote for each chart bar. A change of rate adds `FxRoll` after
+  `BarOpen` and before matching. Tick-driven input cannot use a declared
+  curve (@ref native_engine_stream_fx).
 - **The precommit verdict is not previewed.**
   `inspect_current_execution` reports typed terms outcomes — facts about the
-  proposed terms — and never the host's own `validate_execution_precommit`
-  verdict, which runs once, on the physical attempt.
+  proposed terms. The C++ settlement validator runs on the physical attempt.
 - **A series finer than the input needs a declared feed.** Without
   `NativeRunSpec::auxiliary_feed` a subscription finer than `input_tf` is
   refused at configure rather than emulated. Another symbol is addressable
@@ -4599,13 +4463,13 @@ constructor/member cut has since landed: `engine.hpp` has **zero** references to
 `CapAttachment`, `OrderPriority` or `IntradayCap`. `NativeStrategyHost` is
 zero-argument (`native_host.hpp:865`); the `CapAttachment` constructor belongs
 to `source::PineStrategyHost` (`pine_strategy_host.hpp:430-433`), and the cap
-type itself lives in the adapter (`IntradayCap` `intraday_cap.hpp:90`).
+type itself lives in the adapter (`IntradayCap` `intraday_cap.hpp:68`).
 
 Nor is there a build-level one. The two source sets are disjoint:
-`PINEFORGE_SOURCE_LAYER_SOURCES` (`CMakeLists.txt:92`) holds all six
-`src/compat/pine/` units and all sixteen `src/source/` ones, and
-`PINEFORGE_KERNEL_SOURCES` (`CMakeLists.txt:120`) holds the kernel's own
-sixty-six, which are what `add_library` (`CMakeLists.txt:188`) compiles into
+`PINEFORGE_SOURCE_LAYER_SOURCES` (`CMakeLists.txt:92`) lists the
+`src/compat/pine/` and `src/source/` units. Only
+`PINEFORGE_KERNEL_SOURCES` (`CMakeLists.txt:119`) goes into the archive that
+`add_library` (`CMakeLists.txt:190`) builds as
 `pineforge_kernel`. `libpineforge.a` still carries both sets when
 `PINEFORGE_BUILD_SOURCE_LAYER` is ON, which is the default; the kernel archive
 exists either way. The installed-header closure is clean too, which the
@@ -4659,8 +4523,7 @@ A kernel witness therefore never shares a translation unit with its adapter
 twin: the native half is source-free, the twin lives in a sibling
 `tests/test_<feature>_twin.cpp` that the reach check drops, and what both need
 sits in a source-free `tests/<feature>_fixture.hpp`. The feature suites follow
-that split — `test_native_report_truth`, `test_native_margin_hooks`,
-`test_native_calc_timing`, `test_native_htf_subscriptions`,
+that split — `test_native_report_truth`, `test_native_htf_subscriptions`,
 `test_native_price_grid` and `test_l11a_host_excursion` each run kernel-only
 with their twin beside them — so the kernel-only profile proves the kernel's
 own features, not only the rows that happened to be source-free.
@@ -4668,7 +4531,7 @@ own features, not only the rows that happened to be source-free.
 `python3 scripts/ci_verify.py kernel` is the profile that verifies the
 kernel-only build (Release, live runner ON, tutorial OFF, source layer OFF);
 CI runs it as the `kernel-only` job. The profile carries a **row floor**, its
-number in the `PRIVATE_FIXTURE_PROFILE_FLOORS` ci_verify.py:820 table in
+number in the `PRIVATE_FIXTURE_PROFILE_FLOORS` ci_verify.py:824 table in
 `scripts/ci_verify.py`: the count the kernel-only CTest set is
 expected to run with the private overlay present, minus the pinned
 private-fixture rows of `tests/private_fixture_rows.txt` it registers as SKIP

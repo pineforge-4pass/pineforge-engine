@@ -16,14 +16,14 @@
 // the continuation hash read at every bar and at every applied fill, the
 // broker hash, every trade, the event census. test_native_match_row_reuse
 // compares two runs of one configuration through it (the matcher's row reuse
-// on and off); test_native_match_hash_witness pins a few configurations'
-// values harvested before the lane.
+// on and off).
 //
-// Source-free: kernel-only builds register both rows.
+// Source-free: kernel-only builds register the rows that use it.
 #pragma once
 
 #include <pineforge/native_host.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -172,7 +172,7 @@ struct Outcome {
     long replaced = 0;
     long cancelled = 0;
     long applied = 0;
-    long unordered = 0;  // bars whose working book was not in incarnation order
+    long unordered = 0;  // bars where the working handles disagree with the events
     std::string error;
     bool completed = false;
 };
@@ -192,6 +192,73 @@ inline std::uint64_t fnv_f64(std::uint64_t h, double v) {
     return fnv_u64(h, bits);
 }
 
+// Replay the events independently of the book used to choose the next commands.
+class ExpectedQueue {
+public:
+    bool matches(const NativeStrategyHost& host, const std::vector<NativeWorkingRequest>& working) {
+        for (const auto& event : host.native_events(last_ordinal_)) {
+            if (event.command) apply(*event.command);
+            last_ordinal_ = event.ordinal;
+        }
+        auto row = working.begin();
+        for (const auto& entry : queue_) {
+            if (entry.hidden) continue;
+            if (row == working.end() || row->definition->handle != entry.handle) return false;
+            ++row;
+        }
+        return row == working.end();
+    }
+
+private:
+    struct Entry {
+        no::RequestHandle handle;
+        bool hidden;
+    };
+    std::vector<Entry> queue_;
+    std::uint64_t last_ordinal_ = 0;
+
+    void append(const no::RequestDefinition& order) {
+        const auto* wait = std::get_if<no::WaitForApplied>(&order.request.owner);
+        const bool hidden = wait && wait->visibility == no::NativeArmVisibility::PendingUntilArmed;
+        queue_.push_back({order.handle, hidden});
+    }
+
+    auto find(const no::RequestHandle& handle) {
+        return std::find_if(queue_.begin(), queue_.end(),
+                            [&](const Entry& entry) { return entry.handle == handle; });
+    }
+
+    void erase(const no::RequestHandle& handle) {
+        const auto it = find(handle);
+        if (it != queue_.end()) queue_.erase(it);
+    }
+
+    void apply(const no::CommandEvent& event) {
+        if (const auto* accepted = std::get_if<no::AcceptedEvent>(&event)) {
+            append(*accepted->definition);
+        } else if (const auto* replaced = std::get_if<no::ReplacedEvent>(&event)) {
+            erase(replaced->predecessor());
+            append(*replaced->successor_definition);
+        } else if (const auto* armed = std::get_if<no::ArmedEvent>(&event)) {
+            // A hidden leg becomes visible in the place it took at acceptance.
+            const auto it = find(armed->definition->handle);
+            if (it != queue_.end()) it->hidden = false;
+        } else if (const auto* activated = std::get_if<no::ActivatedEvent>(&event)) {
+            if (activated->kind != no::ActivationKind::StopLimit) return;
+            const auto it = find(activated->definition->handle);
+            if (it != queue_.end()) std::rotate(it, it + 1, queue_.end());
+        } else if (const auto* applied = std::get_if<no::ExecutionAppliedEvent>(&event)) {
+            if (applied->terminal) erase(applied->handle());
+        } else if (const auto* cancelled = std::get_if<no::CancelledEvent>(&event)) {
+            erase(cancelled->handle());
+        } else if (const auto* rejected = std::get_if<no::MatchRejectedEvent>(&event)) {
+            erase(rejected->handle());
+        } else if (const auto* none = std::get_if<no::NoEffectEvent>(&event)) {
+            erase(none->handle());
+        }
+    }
+};
+
 class BookHost : public NativeStrategyHost {
 public:
     explicit BookHost(const BookConfig& config) : config_(config), rng_(config.seed) {}
@@ -200,6 +267,7 @@ public:
 
     void on_native_run_begin() override {
         rng_ = Rng(config_.seed);
+        expected_ = {};
         entries_.clear();
         cohort_.reset();
         bar_ = 0;
@@ -280,17 +348,9 @@ protected:
     virtual void after_command() {}
 
 private:
-    // The working book, as the host sees it; its order is the kernel's.
     void observe_book() {
         const auto working = native_working_requests();
-        std::uint64_t previous = 0;
-        for (const auto& row : working) {
-            if (row.definition->handle.incarnation <= previous) {
-                ++outcome.unordered;
-                break;
-            }
-            previous = row.definition->handle.incarnation;
-        }
+        if (!expected_.matches(*this, working)) ++outcome.unordered;
         handles_.clear();
         for (const auto& row : working) handles_.push_back(row.definition->handle);
     }
@@ -444,6 +504,7 @@ private:
 
     BookConfig config_;
     Rng rng_;
+    ExpectedQueue expected_;
     std::vector<no::RequestHandle> handles_;
     std::vector<no::RequestHandle> entries_;
     std::optional<no::CohortHandle> cohort_;

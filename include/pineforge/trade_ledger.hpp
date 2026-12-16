@@ -20,7 +20,7 @@ namespace report { class TradeSourceV1; }
 
 // The 1.11 public layout change updates the shared engine epoch once.
 // This SIDE source deliberately does not perform a separate local bump.
-inline namespace engine_script_run_v20 {
+inline namespace engine_script_run_v22 {
 
 // Exact global row space. base() is the publication/fold boundary; an
 // unsealed exit-time group can have arbitrary length and cannot be retired.
@@ -45,14 +45,14 @@ public:
     // The fixed descriptor width is part of the ledger I/O contract. The
     // implementation asserts it against State::Record after that private
     // storage type is complete.
-    static constexpr size_type kRecordBytes = 184;
+    static constexpr size_type kRecordBytes = 200;
     static constexpr size_type kResidentRows = 64;
     // ledger_cache_max_bytes bounds optional hot storage. Each entry contains a
-    // 184-byte numeric/extent record, a global key and generation/flags,
+    // 200-byte numeric/extent record, a global key and generation/flags,
     // and exactly 128 inline string bytes (all four strings combined).
     // String validity, short-ID length and replacement rank share the generation
     // word; no separate replacement directory exists. On 64-bit targets:
-    // 184 + 16 + 128 = 328 bytes, with no additional alignment padding.
+    // 200 + 16 + 128 = 344 bytes, with no additional alignment padding.
     // Byte allowances include both entries and the private page directory.
     // No per-entry heap allocation or growing offset/string directory.
     static constexpr size_type kCacheStringBytes = 128;
@@ -234,9 +234,6 @@ public:
     double qty_at(size_type global) const;
     double max_runup_at(size_type global) const;
     double max_drawdown_at(size_type global) const;
-    // Trade::sampled_max_runup / sampled_max_drawdown: NaN when the row has none.
-    double sampled_max_runup_at(size_type global) const;
-    double sampled_max_drawdown_at(size_type global) const;
     bool is_long_at(size_type global) const;
     std::string entry_comment_at(size_type global) const;
     std::string exit_comment_at(size_type global) const;
@@ -262,6 +259,8 @@ public:
     /// Append at the logical global end (3.4:613-616).
     void push_back(const Trade& trade);
     void push_back(Trade&& trade);
+    // Keep the fees still held at this close for later amendments.
+    void push_back(const Trade& trade, double outstanding);
 
     // A rewind can cross the resident window, but not the published base.
     void resize(size_type global_end);
@@ -303,11 +302,16 @@ public:
 
 private:
     friend class BacktestEngine;
+    friend class NativeStrategyHost;
     friend struct detail::TradeLedgerStorageProbe;
     struct PercentFold {
+        // Keep the signed list sum with the ordered percentage sums so a
+        // seal or a rewind preserves the exact sequence of additions.
+        double pnl_sum = 0.0;
         double all_sum = 0.0, win_sum = 0.0, loss_sum = 0.0;
         size_type all_count = 0, win_count = 0, loss_count = 0;
         void add(double pnl, double pct) noexcept {
+            pnl_sum += pnl;
             all_sum += pct;
             ++all_count;
             if (pnl > 0.0) { win_sum += pct; ++win_count; }
@@ -315,6 +319,7 @@ private:
         }
     };
     const PercentFold& percent_fold() const;
+    void rebuild_close_totals(size_type first_row);
 
     // Run-begin policy and non-public storage census; neither changes this
     // installed object's layout or the logical trade/hash representation.
@@ -346,5 +351,5 @@ private:
     std::unique_ptr<State> state_;
 };
 
-} // inline namespace engine_script_run_v20
+} // inline namespace engine_script_run_v22
 } // namespace pineforge

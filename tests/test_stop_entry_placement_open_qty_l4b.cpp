@@ -7,11 +7,11 @@
  * placement-checked on that quantity at tick(close) (family E). The frozen
  * quantity is what admission costs and dispatch opens on every fill shape
  * (gap-through, intrabar touch, delayed touch); it is never re-sized while
- * resting. Non-default sizing, limit and stop-limit shapes carry no snapshot.
+ * resting. The order link holds the units. The fixture view preserves the
+ * caller's omitted quantity and has no separate STOP sizing snapshot.
  *
  * Rule, tapes (scratchpad/r7/pins/f15-stopsize-*) and the volatility-expansion stop probe:
- * PendingOrder::default_stop_placement_qty (engine.hpp) and
- * tests/test_default_pct_stop_sizing.cpp. Before this round the snapshot
+ * rules 4, 18 and 20 in docs/order-machine.md. Before this round the snapshot
  * was a next-open-only, all-in, margin-100 special case sized at the CLOSE;
  * the expectations re-pinned here are listed in the commit.
  */
@@ -76,7 +76,6 @@ enum class PostPlacementMutation {
     NONE,
     REALIZED_EQUITY_GAIN,
     COMMISSION,
-    SLIPPAGE,
     MARGIN,
     DEFAULT_SIZING,
 };
@@ -107,8 +106,8 @@ public:
     double stop = 120.0;
     double limit = 80.0;
     double placement_snapshot_qty = kNaN;
-    double placement_snapshot_basis = kNaN;
-    double reissue_snapshot_qty = kNaN;
+    double placed_units = kNaN;
+    double reissued_units = kNaN;
     bool placed_at_0 = false;
     bool placed_at_reissue = false;
 
@@ -133,12 +132,13 @@ public:
             placed_at_0 = order != nullptr;
             if (order != nullptr) {
                 placement_snapshot_qty = order->default_stop_placement_qty;
-                placement_snapshot_basis = order->default_stop_sizing_price;
+                placed_units = working_units();
             }
         } else if (bar_index_ == reissue_bar) {
             placed_at_reissue = order != nullptr;
             if (order != nullptr) {
-                reissue_snapshot_qty = order->default_stop_placement_qty;
+                CHECK(std::isnan(order->default_stop_placement_qty));
+                reissued_units = working_units();
             }
         }
         if (bar_index_ != 0) return;
@@ -152,14 +152,10 @@ public:
                 // Model an independent intervening round trip that realizes a
                 // gain and returns broker state to flat before this STOP's
                 // next-open adjudication.
-                net_profit_sum_ = 1000.0;
+                set_closed_profit_sums({1000.0, 0.0});
                 break;
             case PostPlacementMutation::COMMISSION:
                 commission_value_ = 0.1;
-                break;
-            case PostPlacementMutation::SLIPPAGE:
-                slippage_ = 1;
-                syminfo_mintick_ = 0.01;
                 break;
             case PostPlacementMutation::MARGIN:
                 margin_short_ = 50.0;
@@ -170,6 +166,19 @@ public:
                 default_qty_value_ = 7.0;
                 break;
         }
+    }
+
+    // Each probe submits only E. Check the executable size separately from
+    // the omitted quantity in the script-facing view, even for a refused gap.
+    double working_units() const {
+        double units = kNaN;
+        const int count = link_.standing_orders([&](const source::OrderLink::StandingOrder& row) {
+            CHECK(row.id == "E");
+            units = row.units;
+            return true;
+        });
+        CHECK(count == 1);
+        return units;
     }
 
     const PendingOrder* pending() const {
@@ -193,7 +202,7 @@ static void run(Probe& probe, const std::vector<Bar>& bars) {
 }
 
 void test_default_placement_snapshot() {
-    std::printf("-- production default captures the STOP snapshot --\n");
+    std::printf("-- the order link sizes the STOP without a public snapshot --\n");
 
     // A short stop ABOVE the close (120 > 100) is already beyond the level:
     // TV's market-at-next-open order, sized at tick(close) = 100 -> 100.
@@ -203,14 +212,12 @@ void test_default_placement_snapshot() {
     if (beyond.pending() != nullptr) {
         CHECK(std::isnan(beyond.pending()->qty));
         CHECK(std::isnan(beyond.pending()->frozen_default_qty));
-        CHECK_NEAR(beyond.pending()->default_stop_placement_qty,
-                   100.0, 1e-12);
-        CHECK_NEAR(beyond.pending()->default_stop_sizing_price,
-                   100.0, 1e-12);
-        CHECK_NEAR(beyond.pending()->default_stop_placement_equity,
-                   10000.0, 1e-12);
-        CHECK_NEAR(beyond.pending()->default_stop_placement_signal_close,
-                   100.0, 1e-12);
+        // expectation corrected: 100/100/10000/100 -> NaN, because an omitted size has no public sizing snapshot.
+        CHECK(std::isnan(beyond.pending()->default_stop_placement_qty));
+        CHECK(std::isnan(beyond.pending()->default_stop_sizing_price));
+        CHECK(std::isnan(beyond.pending()->default_stop_placement_equity));
+        CHECK(std::isnan(beyond.pending()->default_stop_placement_signal_close));
+        CHECK_NEAR(beyond.placed_units, 100.0, 1e-12);
     }
 
     // A buy stop above the close is sized at the LEVEL: floor(10000 / 120,
@@ -221,10 +228,10 @@ void test_default_placement_snapshot() {
     run(at_level, {bar(1000, 100, 100, 100, 100)});
     CHECK(at_level.pending() != nullptr);
     if (at_level.pending() != nullptr) {
-        CHECK_NEAR(at_level.pending()->default_stop_placement_qty,
-                   83.3333, 1e-12);
-        CHECK_NEAR(at_level.pending()->default_stop_sizing_price,
-                   120.0, 1e-12);
+        // expectation corrected: 83.3333/120 -> NaN, because rule 18 fixes working units without a written size.
+        CHECK(std::isnan(at_level.pending()->default_stop_placement_qty));
+        CHECK(std::isnan(at_level.pending()->default_stop_sizing_price));
+        CHECK_NEAR(at_level.placed_units, 83.3333, 1e-12);
     }
 }
 
@@ -253,7 +260,8 @@ void test_positive_gap_declines_both_directions() {
         bar(2000, 110, 111, 109, 110),
     });
     CHECK(long_probe.placed_at_0);
-    CHECK_NEAR(long_probe.placement_snapshot_qty, 95.238, 1e-9);
+    CHECK(std::isnan(long_probe.placement_snapshot_qty));
+    CHECK_NEAR(long_probe.placed_units, 95.238, 1e-9);
     CHECK(long_probe.side() == PositionSide::FLAT);
     CHECK(long_probe.trade_count() == 0);
 }
@@ -287,7 +295,8 @@ void test_accepted_gap_dispatches_placement_quantity() {
         bar(2000, 90, 91, 89, 90),
     });
     CHECK(half.placed_at_0);
-    CHECK_NEAR(half.placement_snapshot_qty, 52.6315, 1e-9);
+    CHECK(std::isnan(half.placement_snapshot_qty));
+    CHECK_NEAR(half.placed_units, 52.6315, 1e-9);
     CHECK(half.side() == PositionSide::SHORT);
     CHECK_NEAR(half.entry_price(), 90.0, 1e-12);
     CHECK_NEAR(half.position_qty(), 52.6315, 1e-9);
@@ -342,13 +351,14 @@ void test_prequantized_dispatch_preserves_exact_binary_lot() {
         bar(2000, 33327.77, 33328.0, 33327.0, 33327.5),
     });
     CHECK(probe.side() == PositionSide::SHORT);
-    CHECK(probe.placement_snapshot_qty == 0.3);
+    CHECK(std::isnan(probe.placement_snapshot_qty));
+    CHECK(probe.placed_units == 0.3);
     CHECK(probe.position_qty() == 0.3);
     CHECK(probe.ledger_qty() == 0.3);
 }
 
-void test_zero_open_falls_back_without_frozen_qty() {
-    std::printf("-- zero open stays on the baseline dispatch path --\n");
+void test_zero_open_keeps_placement_qty() {
+    std::printf("-- a zero open is within the placement ceiling --\n");
 
     Probe baseline;
     baseline.is_long = false;
@@ -367,11 +377,15 @@ void test_zero_open_falls_back_without_frozen_qty() {
     });
 
     CHECK(enabled.side() == baseline.side());
-    CHECK(enabled.placement_snapshot_qty == 100.0);
+    CHECK(std::isnan(enabled.placement_snapshot_qty));
+    CHECK(enabled.placed_units == 100.0);
     CHECK(enabled.position_qty() == baseline.position_qty());
     CHECK(enabled.ledger_qty() == baseline.ledger_qty());
-    CHECK(enabled.position_qty() == 0.0);
-    CHECK(enabled.ledger_qty() == 0.0);
+    // expectation corrected: 0 -> 100, because rule 20 tests zero against the ceiling without resizing.
+    CHECK(enabled.side() == PositionSide::SHORT);
+    CHECK(enabled.entry_price() == 0.0);
+    CHECK(enabled.position_qty() == 100.0);
+    CHECK(enabled.ledger_qty() == 100.0);
 }
 
 void test_replacement_reissues_the_snapshot() {
@@ -393,9 +407,10 @@ void test_replacement_reissues_the_snapshot() {
         bar(3000, 40, 41, 39, 40),
     });
     CHECK(probe.placed_at_0);
-    CHECK_NEAR(probe.placement_snapshot_qty, 100.0, 1e-12);
+    CHECK(std::isnan(probe.placement_snapshot_qty));
+    CHECK_NEAR(probe.placed_units, 100.0, 1e-12);
     CHECK(probe.placed_at_reissue);
-    CHECK_NEAR(probe.reissue_snapshot_qty, 125.0, 1e-12);
+    CHECK_NEAR(probe.reissued_units, 125.0, 1e-12);
     CHECK(probe.side() == PositionSide::SHORT);
     CHECK_NEAR(probe.entry_price(), 40.0, 1e-12);
     CHECK_NEAR(probe.position_qty(), 125.0, 1e-12);
@@ -434,7 +449,7 @@ void test_intervening_equity_change_while_flat_keeps_snapshot() {
     // re-issues it). pct 50 sell stop 95 -> 52.6315 placed; realized equity
     // then moves to 11000 with nothing re-issued; the 90 gap-open fills the
     // placement lot 52.6315 (a fill-time re-size would open 61.1111), and the
-    // fill is admitted against the equity at the fill (4736.8 <= 11000).
+    // fill is admitted against the equity at the call (4736.835 <= 10000).
     Probe probe(QtyType::PERCENT_OF_EQUITY, 50.0, 100.0);
     probe.is_long = false;
     probe.stop = 95.0;
@@ -444,7 +459,8 @@ void test_intervening_equity_change_while_flat_keeps_snapshot() {
         bar(1000, 100, 100, 100, 100),
         bar(2000, 90, 91, 89, 90),
     });
-    CHECK_NEAR(probe.placement_snapshot_qty, 52.6315, 1e-9);
+    CHECK(std::isnan(probe.placement_snapshot_qty));
+    CHECK_NEAR(probe.placed_units, 52.6315, 1e-9);
     CHECK(probe.side() == PositionSide::SHORT);
     CHECK_NEAR(probe.entry_price(), 90.0, 1e-12);
     CHECK_NEAR(probe.position_qty(), 52.6315, 1e-9);
@@ -452,42 +468,48 @@ void test_intervening_equity_change_while_flat_keeps_snapshot() {
 }
 
 void test_placement_to_fill_config_changes() {
-    std::printf("-- placement-to-fill config changes: the snapshot holds while the partition holds --\n");
+    std::printf("-- later fixture edits do not change the working stop --\n");
 
-    // Buy stop 105 above the close 100: 95.238 = floor(10000 / 105) placed
-    // (9523.8 <= 10000). Bar 1 opens 104 and touches 105: the placement lot
-    // fills at the level (95.238 x 105 = 9999.99 <= 10000) whatever moved
-    // in the commission / slippage / margin settings since the call — the
-    // order's quantity is the order's. Slippage moves the booked price one
-    // tick. A declaration change to FIXED sizing leaves the default-percent
-    // partition, so the snapshot is not consumed and the fill-time FIXED
-    // quantity (7) opens.
+    // Keep the rule 18 sizing price at 105 including slippage. Cutting
+    // 10000 / 105 to 0.0001 steps places 95.238 units. Without slippage
+    // the open at 104 and touch of 105 cost 95.238 x 105 = 9999.99.
+    constexpr double tick = 0.01;
     struct Expected {
         PostPlacementMutation mutation;
         PositionSide side;
         double qty;
         double price;
+        int slippage_ticks = 0;
+        double open = 104.0;
     };
     const Expected expected[] = {
         {PostPlacementMutation::COMMISSION,
          PositionSide::LONG, 95.238, 105.0},
-        {PostPlacementMutation::SLIPPAGE,
-         PositionSide::LONG, 95.238, 105.01},
+        // SLIPPAGE: the 104.99 stop sizes at 105; the 105 open slips to 105.01.
+        // expectation corrected: 95.238 at 105 -> flat, because rule 20 rejects 95.238 x 105.01 = 10000.94238.
+        {PostPlacementMutation::NONE,
+         PositionSide::FLAT, 0.0, kNaN, 1, 105.0},
         {PostPlacementMutation::MARGIN,
          PositionSide::LONG, 95.238, 105.0},
+        // expectation corrected: 7 -> 95.238, because rule 18 fixes the size at the call.
         {PostPlacementMutation::DEFAULT_SIZING,
-         PositionSide::LONG, 7.0, 105.0},
+         PositionSide::LONG, 95.238, 105.0},
     };
     for (const Expected& value : expected) {
         Probe probe;
+        source::StrategyOverrides overrides;
+        overrides.slippage = value.slippage_ticks;
+        probe.set_strategy_override(overrides);
+        probe.set_syminfo_mintick(tick);
         probe.is_long = true;
-        probe.stop = 105.0;
+        probe.stop = 105.0 - value.slippage_ticks * tick;
         probe.post_placement_mutation = value.mutation;
         run(probe, {
             bar(1000, 100, 100, 100, 100),
-            bar(2000, 104, 106, 103, 105),
+            bar(2000, value.open, 106, 103, 105),
         });
-        CHECK_NEAR(probe.placement_snapshot_qty, 95.238, 1e-9);
+        CHECK(std::isnan(probe.placement_snapshot_qty));
+        CHECK_NEAR(probe.placed_units, 95.238, 1e-9);
         CHECK(probe.side() == value.side);
         CHECK_NEAR(probe.position_qty(), value.qty, 1e-9);
         CHECK_NEAR(probe.ledger_qty(), value.qty, 1e-9);
@@ -585,7 +607,7 @@ int main() {
     test_accepted_gap_dispatches_placement_quantity();
     test_one_step_favorable_gap_keeps_signal_close_lot();
     test_prequantized_dispatch_preserves_exact_binary_lot();
-    test_zero_open_falls_back_without_frozen_qty();
+    test_zero_open_keeps_placement_qty();
     test_replacement_reissues_the_snapshot();
     test_rejected_reissue_cancels_resting_snapshot();
     test_intervening_equity_change_while_flat_keeps_snapshot();

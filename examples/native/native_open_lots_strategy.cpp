@@ -99,7 +99,7 @@ public:
         double netprofit = 0.0;       // strategy.netprofit
         double grossprofit = 0.0;     // strategy.grossprofit
         double grossloss = 0.0;       // strategy.grossloss
-        double openprofit = 0.0;      // strategy.openprofit
+        double openprofit = 0.0;      // gross move on the remaining units
         double avg_trade = 0.0;       // strategy.avg_trade
         double capital_held = 0.0;    // strategy.opentrades.capital_held
         int wintrades = 0;            // strategy.wintrades
@@ -143,7 +143,8 @@ private:
 
         // The protected report accessors, refreshed at every calculation so the
         // last calculation's values are the run's.
-        statistics.equity = current_equity() + open_profit(bar.close);
+        // Marked equity also deducts the entry fees still on the open lots.
+        statistics.equity = snaps.back().marked_equity;
         statistics.netprofit = net_profit();
         statistics.grossprofit = gross_profit();
         statistics.grossloss = gross_loss();
@@ -364,9 +365,12 @@ int main() {
                 stats.curve_points,
                 bare_stats.max_drawdown, bare_stats.max_runup, bare_stats.contracts_held,
                 bare_stats.curve_points);
-    // The marked equity peaks at bar 5 and only falls after it, so this tape's
-    // run-up is legitimately zero and the drawdown is the whole fall.
-    check(near(stats.max_drawdown, 16.5) && near(stats.max_runup, 0.0)
+    // The last callback sees the curve through bar 6, before bar 7 is folded.
+    // expectation corrected: 16.5 -> 14, because the curve deducts open
+    // entry fees. Bar 5 peaks at 10000 + 4 + 6 + 0 = 10010. Bar 6 realizes
+    // 3.50 - 2.50 - 2 = -1 and marks 0.50 - 3.50 = -3, leaving 9996.
+    // Each new peak resets the trough; no recovery follows the last peak.
+    check(near(stats.max_drawdown, 14.0) && near(stats.max_runup, 0.0)
           && near(stats.contracts_held, 4.0),
           "KernelRecorded folds the equity extremes and the position-size peak");
     check(near(bare_stats.max_drawdown, stats.max_drawdown)

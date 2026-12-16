@@ -153,6 +153,13 @@ struct ScriptHost final : public NativeStrategyHost {
         const auto it = script.find(b);
         if (it != script.end()) it->second(*this);
     }
+    // Gives an open lot a size off the grid. No fill can: it settles a lot
+    // in whole steps.
+    void seed(std::size_t index, double units) {
+        pyramid_entries_.at(index).qty = units;
+        position_qty_ = 0;
+        for (const auto& lot : pyramid_entries_) position_qty_ += lot.qty;
+    }
     const no::WorkingRequestCore& core() const {
         return as_native_consumer(execution_consumer()).request_core();
     }
@@ -541,10 +548,10 @@ void bound(no::GroupEffect effect) {
 
 // K-ULP5's finding 2 (item 5 of this lane): on a 0.1 quantity grid, a request
 // whose pending group deduction its units absorb settles them all in one fill
-// (settles_in_one_fill, src/native_execution_consumer.cpp). L1 =
-// 0.30000000000000004 less a bound close of 0.3 leaves one ulp,
-// 5.5511151231257827e-17; L2 = 1001.1 less a bound close of 1000 leaves
-// 1.1000000000000227, off the grid. F, bound to L2, closes it all: a
+// (settles_in_one_fill, src/native_execution_consumer.cpp). Both lots are
+// seeded off the grid: L1 holds 5.5511151231257827e-17 and L2
+// 1.1000000000000227. Cuts of larger lots left these sizes before a fill
+// settled a lot in whole steps. F, bound to L2, closes it all: a
 // ScopeFraction{1}, or a host-sized close the host answers with its scope's
 // total. D, a market Reduce of the dust lot bound to L1 in F's Reduce group,
 // defers the dust into F's pending total, below half an ulp of the
@@ -559,18 +566,16 @@ enum class GridClose { Fraction, HostSized, HostSizedCurrent };
 
 void grid_absorbed(GridClose kind) {
     const bool current = kind == GridClose::HostSizedCurrent;
+    const double dust = 0.30000000000000004 - 0.3;
+    const double residue = 1001.1 - 1000.0;
     Script s;
     s[0] = [](ScriptHost& p) {
-        p.sub("L1", tx(0.30000000000000004));
-        p.sub("L2", tx(1001.1));
+        p.sub("L1", tx(0.1));
+        p.sub("L2", tx(1.1));
     };
-    s[2] = [](ScriptHost& p) {
-        auto cut1 = red(0.3);
-        cut1.owner = no::BindOpening{p.h["L1"], p.cycle()};
-        p.sub("cut1", cut1);
-        auto cut2 = red(1000.0);
-        cut2.owner = no::BindOpening{p.h["L2"], p.cycle()};
-        p.sub("cut2", cut2);
+    s[2] = [dust, residue](ScriptHost& p) {
+        p.seed(0, dust);
+        p.seed(1, residue);
     };
     s[4] = [kind, current](ScriptHost& p) {
         no::Request f;
@@ -603,8 +608,6 @@ void grid_absorbed(GridClose kind) {
         const double px = i < 8 ? 100.0 : 90.0;
         tape.push_back(Bar{px, px, px, px, 10.0, 60'000LL * (i + 1)});
     }
-    const double dust = 0.30000000000000004 - 0.3;
-    const double residue = 1001.1 - 1000.0;
     const std::string name = kind == GridClose::Fraction ? "grid-absorbed-fraction"
         : current ? "grid-absorbed-host-current" : "grid-absorbed-host";
     std::optional<Outcome> staged;

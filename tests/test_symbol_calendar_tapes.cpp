@@ -27,10 +27,12 @@
 //    setter does, a day missing fails the run naming it, and days out of order
 //    are refused. The days a run begins with are consumed, so a reused host's
 //    next announcement starts from none; a day key whose index is no decimal
-//    number is no day; a count that is no number >= 0 removes the calendar.
+//    number is no day; an invalid count is refused before installation.
 // 5. The calendar's slots are an intraday chart's bars and a 1D chart's days:
 //    a W or M chart's bars are no calendar day, so it reads its own history,
-//    with the calendar installed as without it.
+//    with the calendar installed as without it. Its period boundaries are the
+//    calendar's listed ones: an M chart's time_close is its month's last
+//    listed close.
 //
 // Source-bound (includes pineforge/source): release profile only.
 
@@ -44,6 +46,7 @@
 #include <fstream>
 #include <map>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -309,9 +312,9 @@ void test_xau_flags() {
     const std::string dir = PINEFORGE_SYMBOL_CALENDAR_FIXTURE_DIR;
     int feed_differ = 0;
     for (const char* slug : kXauWindows) {
-        const Outcome with = replay(dir, slug, slug, Probe::Flags, "1800-1700",
+        const Outcome with = replay(dir, slug, slug, Probe::Flags, "1700-1700",
                                     "America/New_York", &calendar);
-        const Outcome without = replay(dir, slug, slug, Probe::Flags, "1800-1700",
+        const Outcome without = replay(dir, slug, slug, Probe::Flags, "1700-1700",
                                        "America/New_York", nullptr, false, 0);
         std::printf("  %-30s %5d cells: calendar %d differ, feed %d differ\n", slug, with.cells,
                     with.differ, without.differ);
@@ -366,9 +369,9 @@ void test_time_bars_back_tapes() {
     for (const auto& [slug, probe] :
          {std::pair<const char*, Probe>{"te-time-bb-chart-xau15", Probe::TimeChart},
           {"te-time-bb-tf-xau15", Probe::TimeTf}}) {
-        const Outcome with = replay(dir, slug, "te-time-bb-chart-xau15", probe, "1800-1700",
+        const Outcome with = replay(dir, slug, "te-time-bb-chart-xau15", probe, "1700-1700",
                                     "America/New_York", &calendar);
-        const Outcome without = replay(dir, slug, "te-time-bb-chart-xau15", probe, "1800-1700",
+        const Outcome without = replay(dir, slug, "te-time-bb-chart-xau15", probe, "1700-1700",
                                        "America/New_York", nullptr, false, 0);
         std::printf("  %-30s %5d cells: calendar %d differ, feed %d differ\n", slug, with.cells,
                     with.differ, without.differ);
@@ -383,14 +386,14 @@ void test_metadata_transport() {
     const Sessions calendar = read_calendar("xc-cal-xau15");
     const std::string dir = PINEFORGE_SYMBOL_CALENDAR_FIXTURE_DIR;
     const char* slug = "xc-flags-xau15-jul4";
-    const Outcome via = replay(dir, slug, slug, Probe::Flags, "1800-1700", "America/New_York",
+    const Outcome via = replay(dir, slug, slug, Probe::Flags, "1700-1700", "America/New_York",
                                &calendar, true);
     CHECK(via.error.empty());
     CHECK(via.cells > 0);
     CHECK(via.differ == 0);
     // A day the count names but no key carries fails the run, naming it.
     Sessions gapped = calendar;
-    CalendarHost host(Probe::Flags, "1800-1700", "America/New_York");
+    CalendarHost host(Probe::Flags, "1700-1700", "America/New_York");
     host.set_syminfo_metadata("symbol_calendar_days", 3.0);
     host.set_syminfo_metadata("symbol_calendar_open:0", static_cast<double>(gapped[0].first));
     host.set_syminfo_metadata("symbol_calendar_close:0", static_cast<double>(gapped[0].second));
@@ -402,7 +405,7 @@ void test_metadata_transport() {
     CHECK(host.last_error().find("symbol calendar: session day 1 of 3 is missing")
           != std::string::npos);
     // Days out of order are refused, and nothing is installed.
-    CalendarHost refused(Probe::Flags, "1800-1700", "America/New_York");
+    CalendarHost refused(Probe::Flags, "1700-1700", "America/New_York");
     CHECK(!refused.set_symbol_calendar({{gapped[1].first, gapped[1].second},
                                         {gapped[0].first, gapped[0].second}}));
     CHECK(!refused.set_symbol_calendar({{gapped[0].second, gapped[0].first}}));
@@ -433,7 +436,7 @@ void test_metadata_per_run() {
                              flat_bar(calendar[0].first + 75 * kMinute)};
     // A reused host: the next run's announcement starts from none, so a day
     // it leaves out is missing, not the run before's.
-    CalendarHost host(Probe::Flags, "1800-1700", "America/New_York");
+    CalendarHost host(Probe::Flags, "1700-1700", "America/New_York");
     send_calendar(host, calendar, 3, {0, 1, 2});
     host.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
     CHECK(host.last_error().empty());
@@ -449,24 +452,32 @@ void test_metadata_per_run() {
     CHECK(host.last_error().empty());
     CHECK(host.symbol_calendar().empty());
     // A day key whose index is no decimal number is no day.
-    CalendarHost malformed(Probe::Flags, "1800-1700", "America/New_York");
+    CalendarHost malformed(Probe::Flags, "1700-1700", "America/New_York");
     send_calendar(malformed, calendar, 2, {0});
     send_calendar(malformed, calendar, 2, {1}, "x");
     malformed.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
     CHECK(malformed.last_error().find("symbol calendar: session day 1 of 2 is missing")
           != std::string::npos);
-    // A count that is no number >= 0 removes the calendar.
+    // An invalid announcement cannot erase the installed sessions.
     for (const double count : {std::nan(""), -1.0}) {
-        CalendarHost removed(Probe::Flags, "1800-1700", "America/New_York");
-        send_calendar(removed, calendar, 2, {0, 1});
-        removed.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
-        CHECK(removed.last_error().empty());
-        CHECK(removed.symbol_calendar().size() == 2);
-        removed.set_syminfo_metadata("symbol_calendar_days", count);
-        CHECK(removed.symbol_calendar().empty());
-        removed.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
-        CHECK(removed.last_error().empty());
-        CHECK(removed.symbol_calendar().empty());
+        CalendarHost installed(Probe::Flags, "1700-1700", "America/New_York");
+        send_calendar(installed, calendar, 2, {0, 1});
+        installed.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
+        CHECK(installed.last_error().empty());
+        CHECK(installed.symbol_calendar().size() == 2);
+        const auto previous = installed.symbol_calendar();
+        bool rejected = false;
+        try {
+            installed.set_syminfo_metadata("symbol_calendar_days", count);
+        } catch (const std::invalid_argument& error) {
+            rejected = std::string(error.what()) == "integer out of range";
+        }
+        // Derived from the rule; the old value had no TradingView reading.
+        CHECK(rejected && installed.symbol_calendar() == previous);
+        installed.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
+        CHECK(installed.last_error().empty());
+        // Derived from the rule; the old value had no TradingView reading.
+        CHECK(installed.symbol_calendar() == previous);
     }
 }
 
@@ -477,6 +488,7 @@ void test_weekly_and_monthly_charts() {
     const Sessions calendar = read_calendar("xc-cal-xau15");
     for (const char* tf : {"W", "M"}) {
         std::vector<Bar> bars;
+        std::vector<std::int64_t> last_close;   // each period's last listed close
         long long period = -1;
         for (const auto& day : calendar) {
             // The period of the day's trading date: its close's New York date.
@@ -489,20 +501,36 @@ void test_weekly_and_monthly_charts() {
                 key = std::stoll(spell(day.second - 5 * 3600000LL).substr(0, 2));
             }
             if (key != period) {
+                if (bars.size() >= 40) break;
                 period = key;
                 bars.push_back(flat_bar(day.first));
+                last_close.push_back(day.second);
             }
-            if (bars.size() >= 40) break;
+            last_close.back() = day.second;
         }
-        CalendarHost plain(Probe::TimeChart, "1800-1700", "America/New_York");
-        CalendarHost with(Probe::TimeChart, "1800-1700", "America/New_York");
+        CalendarHost plain(Probe::TimeChart, "1700-1700", "America/New_York");
+        CalendarHost with(Probe::TimeChart, "1700-1700", "America/New_York");
         CHECK(with.set_symbol_calendar(calendar));
         plain.run(bars.data(), static_cast<int>(bars.size()), tf, tf);
         with.run(bars.data(), static_cast<int>(bars.size()), tf, tf);
         CHECK(plain.last_error().empty());
         CHECK(with.last_error().empty());
         CHECK(plain.seen.size() == bars.size());
-        CHECK(with.seen == plain.seen);
+        if (tf[0] == 'W') CHECK(with.seen == plain.seen);
+        // derived, not measured: a monthly chart's period boundaries follow the installed calendar
+        std::size_t n = 0;
+        for (const auto& [ts, cells] : plain.seen) {
+            const std::size_t i = n++;
+            const auto other = with.seen.find(ts);
+            if (tf[0] != 'M') continue;
+            CHECK(other != with.seen.end() && other->second.size() == cells.size());
+            if (other == with.seen.end() || other->second.size() != cells.size()) continue;
+            CHECK(other->second[7] == spell(last_close[i]));   // the month's last listed close
+            for (std::size_t c = 0; c < cells.size(); ++c) {   // the rest reads the bars, past either end aside
+                const bool past_end = c == 5 ? i == 0 : c != 0 && i + 5 >= bars.size();
+                if (c != 7 && !past_end) CHECK(other->second[c] == cells[c]);
+            }
+        }
         int differ = 0;
         for (const auto& [ts, cells] : plain.seen) {
             const auto other = with.seen.find(ts);

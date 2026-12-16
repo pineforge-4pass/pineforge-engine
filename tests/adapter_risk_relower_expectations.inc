@@ -45,7 +45,7 @@ const Expected kDrawdownCadence{
 // Tape d4a SHA-256: 8a5bd165a195e74ecf72ce6336a369b7892828acef6ee5dccf662be38440dc4a
 const Expected kDrawdownReversal{
     "MG10-b",
-    "L 100 @0:100->2:94 pnl=-600 id='S' c='' cause=1 | S 100 @2:94->2:94 pnl=0 id='' c='Close Position (Max Drawdown)' cause=4 | pos=0",
+    "L 100 @0:100->2:94 pnl=-600 id='S' c='' cause=1 | S 100 @2:94->3:94 pnl=0 id='' c='Close Position (Max Drawdown)' cause=4 | pos=0",
     "pos=100"};
 
 // expectation corrected: 5 rows (day 4 refused) -> 6 rows (day 4 admitted),
@@ -75,7 +75,8 @@ const Expected kIntradayPath{
 
 const Expected kIntradayOpen{
     "MG12-b",
-    "L 100 @0:100->25:88 pnl=-1200 id='' c='Close Position (Max intraday Loss)' cause=4 | pos=0",
+    // re-pinned without a reading: flat -> L2 at 79, because its limit stays queued.
+    "L 100 @0:100->25:88 pnl=-1200 id='' c='Close Position (Max intraday Loss)' cause=4 | L 100 @48:79->49:79 pnl=0 id='' c='' cause=6 | pos=100",
     "L 100 @1:100->26:88 pnl=-1200 id='__kernel_risk__' c='Risk limit' cause=4 | pos=100"};
 
 const Expected kFillCap{

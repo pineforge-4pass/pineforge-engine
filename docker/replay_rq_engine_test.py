@@ -216,7 +216,8 @@ def test_unamended_and_terminal_rows_have_neutral_markers_and_terminal_equity_op
     rq.assert_q_schedule(result.document, "ordinary")
     last = result.document["equity_curve"][-1]
     assert last["equity_basis"] == "range_end"
-    rq.same(last["open_profit"], 0.0)
+    # Derived from rule 17 and rule 25 (machine play); no TradingView reading
+    rq.same(last["open_profit"], 144.0 - 128.0)
     assert rq.bits(last["equity"]) != rq.bits(10000.0 + result.document["replay"]["net_profit_sum"])
 
 
@@ -247,9 +248,7 @@ def test_nondyadic_unamended_pnl_is_the_exact_settlement_operand(
     rq.assert_exact(document, "nondyadic")
     rq.assert_q_schedule(document, "nondyadic")
 
-    presented = [+0.0]
-    for row in rows[:3]:
-        presented.append(presented[-1] + row["pnl"])
+    presented = [rq.signed_net(row["pnl"] for row in rows[:cutoff]) for cutoff in range(4)]
     total = document["replay"]["net_profit_sum"]
     rq.same(presented[-1], total)
     assert rq.bits(presented[-1] + rows[3]["pnl"]) != rq.bits(total)
@@ -276,11 +275,9 @@ def test_nondyadic_unamended_pnl_is_the_exact_settlement_operand(
         return float("%.10g" % value)
 
     # Negative control: precision is deliberately lost only in this fold.
-    rounded = [+0.0]
-    for row in rows[:3]:
-        rounded.append(rounded[-1] + sig10(row["pnl"]))
+    rounded = rq.signed_net(sig10(row["pnl"]) for row in rows[:3])
     assert any(rq.bits(sig10(row["pnl"])) != rq.bits(row["pnl"]) for row in rows[:3])
-    assert rq.bits(rounded[-1]) != rq.bits(total)
+    assert rq.bits(rounded) != rq.bits(total)
 
 
 @pytest.mark.parametrize("route", ["array", "sink"])
@@ -367,7 +364,7 @@ def test_array_and_sink_json_pass_through_every_rq_member_from_the_real_run(tmp_
 
 
 @pytest.mark.parametrize("route", ["array", "sink"])
-def test_exact_replay_uses_booking_order_when_any_report_order_changes_the_sum(
+def test_exact_replay_keeps_signed_totals_when_report_order_changes_a_running_sum(
         tmp_path, monkeypatch, route):
     """DELTA:106,110,117; DELTA-2:35. Kill a report-sum substitute for S3."""
     result = rq.invoke(tmp_path, monkeypatch, "cancellation", route=route)

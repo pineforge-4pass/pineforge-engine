@@ -71,7 +71,8 @@ int main() {
     off.fill_report(&r_off);
     CHECK(r_off.trades_len == 1 && r_off.trades[0].open_at_end == 1);   // range-end row
     const double eq_off_last = r_off.equity_curve[r_off.equity_curve_len - 1].equity;
-    CHECK(near(r_off.equity_curve[r_off.equity_curve_len - 1].open_profit, 0.0));  // range-end re-mark
+    // Derived from rule 17 and rule 25 (machine play); no TradingView reading
+    CHECK(near(r_off.equity_curve[r_off.equity_curve_len - 1].open_profit, 6.0));
     BacktestEngine::free_report(&r_off);
 
     // Flag on, horizon 1000 bars.
@@ -88,8 +89,7 @@ int main() {
     CHECK(r_on.trades_len == 0);                     // no open_at_end row
     const double eq_on_last = r_on.equity_curve[r_on.equity_curve_len - 1].equity;
     // Both runs hold 1 unit bought at bar 3's open (103) and the last close is 109:
-    // open_profit 6 is kept on the tail equity point; the flag-off curve was
-    // re-marked by the range-end close and equals initial + realized 6 too.
+    // Both report the same open profit with or without an extra row.
     CHECK(near(eq_on_last, eq_off_last));
     CHECK(near(r_on.equity_curve[r_on.equity_curve_len - 1].open_profit, 6.0));
     BacktestEngine::free_report(&r_on);

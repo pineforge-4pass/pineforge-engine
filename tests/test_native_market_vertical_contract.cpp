@@ -1169,7 +1169,7 @@ int main() {
                                 fed_two, kOpen102, before));
     }
 
-    // F4 same-point +2, Reduce1, Flatten sees preceding effects; three tickets 18.
+    // Each close sees the preceding fill. Three tickets cost 3 * 6 = 18.
     {
         const int before = failures;
         FixtureHost host;
@@ -1190,6 +1190,7 @@ int main() {
         for (int i = 0; i < 3; ++i) {
             expect_modeled_open_fill(applied_at(events, i), kOpen102, kOpen102, kT1);
         }
+        CHECK(host.trade_count() == 2);
         near(host.physical_position().signed_units, 0.0);
         near(sum_tickets(events), 18.0);
         near(host.native_marked_equity(kOpen102), 9982.0);
@@ -1284,7 +1285,7 @@ int main() {
             near(sum_tickets(events), 12.0);
             CHECK(host.source_observation() == poisoned);
             if (host.physical_lots().size() == 1)
-                near(host.physical_lots().front().entry_commission_account, 4.0);
+                near(host.physical_lots().front().entry_fee(2), 4.0);
             if (host.trade_count() == 1) {
                 const auto& trade = host.get_trade(0);
                 near(trade.qty, 1.0); near(trade.entry_price, 102.0);
@@ -1342,18 +1343,25 @@ int main() {
         spec.max_open_lots = 1;
         host.script = [](FixtureHost& h, const Bar&, const NativeDecisionContext&) {
             if (h.callbacks == 1) h.submit_market(tx(1.0, "first"));
-            if (h.callbacks == 2) h.submit_market(tx(1.0, "second"));
+            if (h.callbacks == 2) {
+                const auto result = h.submit_market(tx(1.0, "second"));
+                CHECK(result.status == SubmitStatus::Accepted && result.handle);
+                CHECK(!result.reason);
+            }
         };
         require_applied_setup(host, spec);
         host.run(three_cross, 3);
         expect_completed(host);
         const auto events = copy_commands(host);
         CHECK(count_applied(events) == 1);
+        CHECK(count_kind(events, "Accepted") == 2);
+        CHECK(count_kind(events, "Rejected") == 0);
         CHECK(count_kind(events, "MatchRejected") == 1);
         bool lots_reason = false;
         for (const auto& e : events) {
             if (const auto* mr = as_event<MatchRejectedEvent>(e))
-                lots_reason = mr->reason == MatchRejectReason::MaxOpenLots;
+                lots_reason = mr->request().label == "second"
+                    && mr->reason == MatchRejectReason::MaxOpenLots;
         }
         CHECK(lots_reason);
         CHECK(host.trade_count() == 0);
@@ -1395,7 +1403,7 @@ int main() {
                                 fed_three, kOpen104, before));
     }
 
-    // F5 raw off-tick, slip 0: both sides keep 100.004; close preserves entry time.
+    // F5 derived from the declared-tick rule: raw 100.004 books at 100 on both sides.
     {
         const int before = failures;
         FixtureHost host;
@@ -1409,22 +1417,22 @@ int main() {
         expect_completed(host);
         const auto events = copy_commands(host);
         CHECK(count_applied(events) == 2);
-        expect_modeled_open_fill(applied_at(events, 0), kRawOffTick, kRawOffTick, kT1);
-        expect_modeled_open_fill(applied_at(events, 1), kRawOffTick, kRawOffTick, kT3);
+        expect_modeled_open_fill(applied_at(events, 0), kRawOffTick, kOpen100, kT1);
+        expect_modeled_open_fill(applied_at(events, 1), kRawOffTick, kOpen100, kT3);
         CHECK(host.trade_count() == 1);
-        near(host.get_trade(0).entry_price, kRawOffTick);
-        near(host.get_trade(0).exit_price, kRawOffTick);
+        near(host.get_trade(0).entry_price, kOpen100);
+        near(host.get_trade(0).exit_price, kOpen100);
         CHECK(host.get_trade(0).entry_time == kT1);
         CHECK(host.get_trade(0).exit_time == kT3);
         arts.push_back(make_art("R1-native-contract-F5-raw-off-tick", spec, host,
                                 fed_raw, kRawOffTick, before));
     }
 
-    // F5 slip 2 ticks: buy plus / sell minus once; no mintick snap.
+    // F5 derived from the declared-tick rule: slippage follows opening tick 100.
     {
         const int before = failures;
-        const double buy = kRawOffTick + 2.0 * kTick;
-        const double sell = kRawOffTick - 2.0 * kTick;
+        const double buy = kOpen100 + 2.0 * kTick;
+        const double sell = kOpen100 - 2.0 * kTick;
         FixtureHost host;
         auto spec = spec_for("R1-native-contract-F5-slippage-two-ticks", 1);
         spec.slippage_ticks = 2;

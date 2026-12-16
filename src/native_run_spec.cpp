@@ -2,7 +2,9 @@
 #include <pineforge/native_bar_views.hpp>
 #include <pineforge/market_driver.hpp>
 #include <pineforge/native_calendar.hpp>
+#include <pineforge/order_machine.hpp>
 #include "native_feed_period.hpp"
+#include "native_price_grid.hpp"
 
 #include <cmath>
 #include <cstring>
@@ -139,16 +141,6 @@ bool valid_path_order(NativePathOrder order) noexcept {
     case NativePathOrder::Auto:
     case NativePathOrder::HighFirst:
     case NativePathOrder::LowFirst:
-        return true;
-    }
-    return false;
-}
-
-bool valid_price_grid(NativePriceGrid grid) noexcept {
-    switch (grid) {
-    case NativePriceGrid::None:
-    case NativePriceGrid::QuantizeFills:
-    case NativePriceGrid::QuantizeFillsAndTriggers:
         return true;
     }
     return false;
@@ -641,6 +633,7 @@ Result validate_values(const NativeRunSpec& spec, const NativeBarViews& views) n
         {spec.currency, Field::Currency, false},
         {spec.basecurrency, Field::BaseCurrency, false},
         {spec.description, Field::Description, false},
+        {spec.country, Field::Country, false},
         {spec.volumetype, Field::VolumeType, false},
         {spec.timezone, Field::Timezone, true},
         {spec.session, Field::Session, false},
@@ -650,6 +643,13 @@ Result validate_values(const NativeRunSpec& spec, const NativeBarViews& views) n
         const auto result = validate_string(value.value, value.field, value.required);
         if (!result) return result;
     }
+    for (const auto& row : spec.session_corrections) {
+        if (!valid_session_date(row.first)) return {Error::InvalidSession, Field::SessionCorrections};
+        const auto result = validate_string(row.second, Field::SessionCorrections, false);
+        if (!result) return result;
+    }
+    for (const auto date : spec.session_holidays)
+        if (!valid_session_date(date)) return {Error::InvalidSession, Field::SessionHolidays};
     if (spec.timeframe_undetected
         && (!spec.input_tf.empty() || !spec.script_tf.empty() || spec.intrabar.lower())) {
         return {Error::InvalidUndetectedTimeframe, Field::TimeframeUndetected};
@@ -672,18 +672,13 @@ Result validate_values(const NativeRunSpec& spec, const NativeBarViews& views) n
     for (const auto& value : financial) {
         if (!positive(value.value)) return {Error::NotFinitePositive, value.field};
     }
-    // A38: zero is the explicit unquantized-price sentinel. Preserve either
-    // zero sign for the exact-bit spec hash; only nonfinite and negative
-    // values are invalid.
+    // Either sign of zero is valid only without a price grid.
     if (!std::isfinite(spec.price_tick) || spec.price_tick < 0.0)
         return {Error::NotFinitePositive, Field::PriceTick};
-    if (!valid_price_grid(spec.price_grid))
+    if (!internal::valid_price_grid(spec.price_grid))
         return {Error::UnknownPriceGrid, Field::PriceGrid};
     if (!valid_grid_rounding(spec.grid_rounding))
         return {Error::UnknownGridRounding, Field::GridRounding};
-    // L8: a quantizing grid needs a real tick ladder. price_tick == 0 keeps
-    // its documented unquantized meaning instead of silently disabling the
-    // grid the host asked for.
     if (spec.price_grid != NativePriceGrid::None && !(spec.price_tick > 0.0))
         return {Error::GridRequiresPriceTick, Field::PriceGrid};
     if (spec.slippage_ticks > static_cast<std::uint32_t>(std::numeric_limits<int>::max()))
@@ -825,33 +820,27 @@ NativeRunSpecValidation validate_run_spec_views(const NativeRunSpec& spec,
             active_field = Field::ScriptTimeframe;
             const auto script = native_calendar::parse_timeframe(spec.script_tf);
             if (!script) return {Error::InvalidTimeframe, active_field};
-            if (const auto* lower = spec.intrabar.lower()) {
+            const auto* lower = spec.intrabar.lower();
+            const auto fits_chart = [&](const native_calendar::Timeframe& tf) {
+                const auto pair = native_calendar::compatibility(tf, *script);
+                // A retained lower feed can also be the batch input. Its
+                // bars need not divide a fixed chart interval evenly.
+                return pair.pairing == native_calendar::TimeframePairing::Passthrough
+                    || native_calendar::pairing_aggregates(pair)
+                    || (lower && (views.lower_path || !lower->bars.empty())
+                        && tf.literal() == lower->tf && tf.is_fixed() && script->is_fixed()
+                        && pair.pairing == native_calendar::TimeframePairing::IndivisibleFixed);
+            };
+            if (lower) {
                 active_field = Field::IntrabarTimeframe;
                 const auto path_tf = native_calendar::parse_timeframe(lower->tf);
-                if (!path_tf) return {Error::InvalidIntrabarPath, active_field};
-                switch (native_calendar::compatibility(*path_tf, *script).pairing) {
-                case native_calendar::TimeframePairing::Passthrough:
-                case native_calendar::TimeframePairing::SameUnitMultiple:
-                case native_calendar::TimeframePairing::FixedDivisible:
-                case native_calendar::TimeframePairing::FixedToCalendar:
-                case native_calendar::TimeframePairing::CalendarToCalendar:
-                    break;
-                default:
+                if (!path_tf || !fits_chart(*path_tf))
                     return {Error::InvalidIntrabarPath, active_field};
-                }
             }
             // Configure admits the complete batch contract, including monthly.
             // The host must apply stream_compatibility separately at stream begin.
-            switch (native_calendar::compatibility(*input, *script).pairing) {
-            case native_calendar::TimeframePairing::Passthrough:
-            case native_calendar::TimeframePairing::SameUnitMultiple:
-            case native_calendar::TimeframePairing::FixedDivisible:
-            case native_calendar::TimeframePairing::FixedToCalendar:
-            case native_calendar::TimeframePairing::CalendarToCalendar:
-                break;
-            default:
+            if (!fits_chart(*input))
                 return {Error::IncompatibleTimeframes, active_field};
-            }
             std::optional<native_calendar::Timeframe> auxiliary;
             if (spec.auxiliary_feed) {
                 active_field = Field::AuxiliaryFeedTimeframe;
@@ -895,10 +884,7 @@ NativeRunSpecValidation validate_native_run_spec(const NativeRunSpec& spec) noex
 }
 
 NativeRunSpecValidation normalize_native_run_spec(NativeRunSpec& spec) noexcept {
-    const auto result = validate_native_run_spec(spec);
-    if (!result) return result;
-    if (spec.fee_value == 0.0) spec.fee_value = 0.0;
-    return {};
+    return native_bar_views_v1::normalize_native_run_spec(spec, {});
 }
 
 std::uint64_t native_intrabar_path_digest(const IntrabarPath& path) noexcept {

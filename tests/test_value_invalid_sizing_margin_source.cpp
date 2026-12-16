@@ -29,9 +29,9 @@ class Probe final : public PineStrategyHost {
 public:
     explicit Probe(QtyType type = QtyType::PERCENT_OF_EQUITY,
                    double value = 100.0, CommissionType fee = CommissionType::PERCENT,
-                   double fee_value = 0.0, double margin = 0.0) {
+                   double fee_value = 0.0, double margin = 0.0, double capital = 1000.0) {
         PineStrategyConfig config;
-        config.initial_capital = 1000.0;
+        config.initial_capital = capital;
         config.default_qty_type = static_cast<int>(type);
         config.default_qty_value = value;
         config.commission_type = static_cast<int>(fee);
@@ -129,22 +129,44 @@ void row1_cash_arithmetic_overflow() {
     };
     failed(run(unit_cost), "sizing.quantity", "sizing", "nonfinite");
 
-    row = "row1_cash_fee_output_overflow";
+    row = "row1_finite_cash_fee_quotient";
     Probe fee_output(QtyType::PERCENT_OF_EQUITY, 100, CommissionType::CASH_PER_CONTRACT, 1);
     fee_output.script = [](Probe& p, int index) {
         if (index) return;
         auto sizing = snapshot();
         sizing.price = largest / 2.0;
-        (void)p.fixture_units(sizing);
+        // Derived from rule 18c; no TradingView reading of these numbers
+        // The quotient is finite but smaller than the host's first step.
+        CHECK(same_bits(p.fixture_units(sizing), 0.0));
     };
-    failed(run(fee_output), "sizing.quantity", "sizing", "nonfinite");
+    completed(run(fee_output));
+
+    row = "row1_cash_fee_output_overflow";
+    // Derived from rule 18c; no TradingView reading of these numbers
+    struct Quote { double share, price; };
+    for (const auto quote : {Quote{100, largest / 2.0}, Quote{0.99999999996, 1.7976931349e307}}) {
+        Probe fee_output(QtyType::PERCENT_OF_EQUITY, quote.share, CommissionType::CASH_PER_CONTRACT, 1);
+        fee_output.set_syminfo_mintick(1.0);
+        fee_output.set_syminfo_metadata("qty_step", 1.0);
+        fee_output.script = [quote](Probe& p, int index) {
+            if (index) return;
+            auto sizing = snapshot();
+            sizing.price = quote.price;
+            CHECK(p.fixture_units(sizing) == 0.0);
+            CHECK(p.default_entry_qty(quote.price) == 0.0);
+        };
+        const auto result = run(fee_output);
+        completed(result);
+        CHECK(fee_output.calls > 1);
+        CHECK(result.trades.empty());
+    }
 
     row = "row1_cash_fee_divisor_overflow";
     Probe divisor(QtyType::PERCENT_OF_EQUITY, 100, CommissionType::CASH_PER_CONTRACT, largest);
     divisor.script = [](Probe& p, int index) {
         if (index) return;
         auto sizing = snapshot();
-        sizing.strategy_equity = 1.0;
+        sizing.equity = sizing.strategy_equity = 1.0;
         sizing.price = largest / 2.0;
         (void)p.fixture_units(sizing);
     };
@@ -155,7 +177,7 @@ void row1_cash_arithmetic_overflow() {
     subtraction.script = [](Probe& p, int index) {
         if (index) return;
         auto sizing = snapshot();
-        sizing.strategy_equity = largest / 2.0;
+        sizing.equity = sizing.strategy_equity = largest / 2.0;
         (void)p.fixture_units(sizing);
     };
     failed(run(subtraction), "sizing.quantity", "sizing", "nonfinite");
@@ -183,20 +205,75 @@ void row3_nonfinite_equity() {
             Probe probe(QtyType::PERCENT_OF_EQUITY, 100,
                         cash_fee ? CommissionType::CASH_PER_CONTRACT : CommissionType::PERCENT,
                         cash_fee ? 1.0 : 0.0);
-            probe.script = [cash_fee, equity](Probe& p, int index) {
+            probe.script = [equity](Probe& p, int index) {
                 if (index) return;
                 auto sizing = snapshot();
-                if (cash_fee) sizing.strategy_equity = equity;
-                else sizing.equity = equity;
+                sizing.equity = sizing.strategy_equity = equity;
                 (void)p.fixture_units(sizing);
             };
             failed(run(probe), "sizing.basis", "sizing", "nonfinite");
         }
     }
 }
+void size_error(const Result& result) {
+    CHECK(result.rc == -1);
+    CHECK(result.status == 1);
+    CHECK(result.code == "pine_invalid_argument");
+    CHECK(result.args == "{\"argument\":\"RE10024\",\"function\":\"strategy.entry\",\"rule\":\"must_be_positive\"}");
+    CHECK(result.trades.empty());
+}
+
+void explicit_quantity_waits_for_negative_limit() {
+    row = "explicit_quantity_waits_for_negative_limit";
+    Probe probe;
+    probe.set_syminfo_string("ticker", "MADE_UP_CROSS_ZERO");
+    probe.set_syminfo_mintick(1.0);
+    // The second bar reaches zero. Only the third reaches the buy limit.
+    const Bar bars[] = {
+        {2, 3,  1, 2, 1, 1736121600000LL},
+        {2, 2,  0, 1, 1, 1736121660000LL},
+        {1, 2, -1, 1, 1, 1736121720000LL},
+    };
+    probe.script = [](Probe& p, int index) {
+        if (!index) p.strategy_entry("L", true, -1.0, nan, 1.0);
+        if (index == 1) {
+            CHECK(p.pending_order_count() == 1);
+            CHECK(p.position_units() == 0.0);
+        }
+    };
+    probe.run(bars, 3);
+    CHECK(probe.last_error().empty());
+    CHECK(probe.report_trade_count() == 1);
+    if (probe.report_trade_count() != 1) return;
+    const auto trade = probe.get_report_trade(0);
+    CHECK(trade.open_at_end);
+    CHECK(trade.entry_bar_index == 2);
+    CHECK(trade.entry_price == -1.0);
+    CHECK(trade.qty == 1.0);
+}
+
+void equity_size_stops_at_negative_limit() {
+    row = "equity_size_stops_at_negative_limit";
+    Probe probe;
+    probe.set_syminfo_string("ticker", "MADE_UP_CROSS_ZERO");
+    probe.set_syminfo_mintick(1.0);
+    // Dividing a positive share of equity by the limit gives a negative quantity.
+    probe.script = [](Probe& p, int index) {
+        if (!index) p.strategy_entry("L", true, -1.0);
+    };
+    const Result result = run(probe);
+    CHECK(result.rc == -1);
+    CHECK(result.status == 1);
+    CHECK(result.code == "strategy_runtime_error");
+    CHECK(probe.last_error().find("RE10024: negative price for cash sizing") != std::string::npos);
+    CHECK(result.trades.empty());
+    CHECK(probe.calls == 1);
+    CHECK(probe.position_units() == 0.0);
+}
+
 void row7_placement_requirement_overflow() {
-    // L6: finite explicit overflow is KEEP; declaration-derived requirements
-    // and nonfinite placement inputs remain G. Preserve the exact G payload.
+    // Derived from rule 18c; no TradingView reading of these numbers
+    // The cut leaves more than a trillion units before margin is asked.
     for (const bool is_long : {false, true}) {
         row = is_long ? "row7_default_long_placement_overflow"
                       : "row7_default_short_placement_overflow";
@@ -204,35 +281,12 @@ void row7_placement_requirement_overflow() {
         default_units.script = [is_long](Probe& p, int index) {
             if (!index) p.strategy_entry("L", is_long);
         };
-        failed(run(default_units), "margin.required", "margin", "nonfinite");
-    }
-    for (const bool default_quantity : {false, true}) {
-        for (const double value : {inf, -inf, nan}) {
-            row = default_quantity ? "row7_default_pointvalue_nonfinite"
-                                   : "row7_explicit_pointvalue_nonfinite";
-            Probe probe(QtyType::FIXED, 1.0, CommissionType::PERCENT, 0.0, 100.0);
-            probe.script = [default_quantity, value](Probe& p, int index) {
-                if (index) return;
-                // Inject the derived placement tuple on an adapter bound to
-                // the running host. The host's admitted run spec stays valid;
-                // a declaration refusal must not stand in for the G producer.
-                PineExecutionAdapter placement(p);
-                PineStrategyConfig config;
-                config.initial_capital = 1000.0;
-                config.margin_long = config.margin_short = 100.0;
-                placement.set_configuration(config);
-                StagedConfiguration staged;
-                staged.syminfo.mintick = 0.01;
-                staged.syminfo.pointvalue = value;
-                placement.set_staged_configuration(staged);
-                placement.entry("G", true, nan, nan, default_quantity ? nan : 1.0);
-            };
-            failed(run(probe), "margin.required", "margin", "nonfinite");
-        }
+        size_error(run(default_units));
     }
 }
 void keep_finite_explicit_placement_overflow() {
-    // expectation corrected (#1208: TradingView stops the run on an explicit quantity above 1e12)
+    // Derived from rule 18c; no TradingView reading of these numbers
+    // A size above 1,000,000,000,000 units after the cut to whole steps stops the script.
     for (const double margin : {100.0, 200.0}) {
         for (const bool is_long : {false, true}) {
             for (const double units : {1.0e307, 1.0e308}) {
@@ -252,11 +306,7 @@ void keep_finite_explicit_placement_overflow() {
                     }
                 };
                 const auto result = run(probe);
-                CHECK(result.rc == -1);
-                CHECK(result.status == 1);
-                CHECK(result.code == "strategy_value_invalid");
-                CHECK(result.args == "{\"field\":\"entry.qty\",\"reason\":\"numeric_overflow\"}");
-                CHECK(result.trades.empty());
+                size_error(result);
                 CHECK(!continued);
                 CHECK(probe.position_units() == 0.0);
             }
@@ -270,17 +320,31 @@ void keep_defined_zero_equity() {
             Probe probe(QtyType::PERCENT_OF_EQUITY, 100,
                         cash_fee ? CommissionType::CASH_PER_CONTRACT : CommissionType::PERCENT,
                         cash_fee ? 1.0 : 0.0);
-            probe.script = [cash_fee, equity](Probe& p, int index) {
+            probe.script = [equity](Probe& p, int index) {
                 if (index) return;
                 auto sizing = snapshot();
-                if (cash_fee) sizing.strategy_equity = equity;
-                else sizing.equity = equity;
+                sizing.equity = sizing.strategy_equity = equity;
                 const double units = p.fixture_units(sizing);
                 CHECK(same_bits(units, 0.0));
                 if (units > 0.0) p.strategy_entry("unexpected", true, nan, nan, units);
             };
             const auto result = run(probe);
-            completed(result);
+            if (equity < 0) {
+                // Without margin a share of negative equity stops the script at
+                // the query itself. With margin the same query quotes zero.
+                CHECK(result.rc == -1);
+                CHECK(result.status == 1);
+                CHECK(result.code == "pine_invalid_argument");
+                CHECK(result.args == "{\"argument\":\"RE10141\",\"function\":"
+                                     "\"strategy.default_entry_qty\",\"rule\":\"must_be_positive\"}");
+                Probe margined(QtyType::PERCENT_OF_EQUITY, 100,
+                               cash_fee ? CommissionType::CASH_PER_CONTRACT : CommissionType::PERCENT,
+                               cash_fee ? 1.0 : 0.0, 100);
+                margined.script = probe.script;
+                completed(run(margined));
+            } else {
+                completed(result);
+            }
             CHECK(result.trades.empty());
             CHECK(probe.position_units() == 0.0);
         }
@@ -294,36 +358,48 @@ void keep_defined_zero_equity() {
     completed(result);
     CHECK(result.trades.empty());
 }
-void keep_disabled_margin() {
-    for (const double margin : {0.0, -1.0}) {
+void nonpositive_margin_price_test() {
+    struct Case { double margin; std::size_t trades; };
+    const Case cases[] = {
+        // Rule 20: no margin means no price ceiling on the opening fill.
+        {0.0, 1},
+        // Derived from rule 19c and rule 7 (machine play); no TradingView reading
+        {-1.0, 0},
+    };
+    for (const auto& test : cases) {
         row = "row8_keep_nonpositive_margin_model";
-        Probe probe(QtyType::FIXED, 1.0, CommissionType::PERCENT, 0.0, margin);
+        Probe probe(QtyType::FIXED, 1.0, CommissionType::PERCENT, 0.0, test.margin);
         probe.script = [](Probe& p, int index) {
             if (!index) p.strategy_entry("L", true, nan, nan, 1.0);
             if (index == 2) p.strategy_close("L");
         };
         const auto result = run(probe);
         completed(result);
-        CHECK(result.trades.size() == 1);
+        CHECK(result.trades.size() == test.trades);
         const auto state = probe.native_state();
         CHECK(state.spec && !state.spec->margin);
     }
 }
-void finite_boundary_is_bit_identical() {
+
+constexpr double last_step_below_three = 299'999'999 * order_action::quantity_unit;
+
+void finite_boundary_sized_vs_explicit() {
     row = "source_finite_boundary_sized_vs_explicit";
     const double cash = std::nextafter(300.0, 0.0);
-    const double expected = cash / (100.0 * 1.0 * 1.0);
+    const double raw_units = cash / (100.0 * 1.0 * 1.0);
     Probe sized(QtyType::CASH, cash, CommissionType::PERCENT, 0.0, 100.0);
-    sized.script = [expected](Probe& p, int index) {
+    sized.script = [](Probe& p, int index) {
         if (!index) {
-            CHECK(same_bits(p.fixture_units(snapshot()), expected));
+            // Rule 18c: round cash before dividing by the price.
+            CHECK(same_bits(p.fixture_units(snapshot()), 3.0));
+            CHECK(p.default_entry_qty(100.0) == 3.0);
             p.strategy_entry("L", true);
         }
         if (index == 2) p.strategy_close("L");
     };
     Probe explicit_units(QtyType::FIXED, 1.0, CommissionType::PERCENT, 0.0, 100.0);
-    explicit_units.script = [expected](Probe& p, int index) {
-        if (!index) p.strategy_entry("L", true, nan, nan, expected);
+    explicit_units.script = [raw_units](Probe& p, int index) {
+        if (!index) p.strategy_entry("L", true, nan, nan, raw_units);
         if (index == 2) p.strategy_close("L");
     };
     const auto actual = run(sized);
@@ -334,47 +410,48 @@ void finite_boundary_is_bit_identical() {
     if (actual.trades.size() != 1 || reference.trades.size() != 1) return;
     const auto& a = actual.trades[0];
     const auto& b = reference.trades[0];
-    CHECK(same_bits(a.qty, expected));
-    CHECK(same_bits(a.qty, b.qty));
+    // Derived from rule 18b and rule 18c (machine play); no TradingView reading
+    // Cash rounds to 300 before division by 100; explicit units just below three lose one step.
+    CHECK(same_bits(a.qty, 3.0));
+    CHECK(same_bits(b.qty, last_step_below_three));
     CHECK(same_bits(a.entry_price, b.entry_price));
     CHECK(same_bits(a.exit_price, b.exit_price));
     CHECK(same_bits(a.pnl, b.pnl));
     CHECK(same_bits(a.commission, b.commission));
     CHECK(a.entry_time == b.entry_time && a.exit_time == b.exit_time);
 }
-void finite_cash_fee_boundary_is_bit_identical() {
+void finite_cash_fee_boundary_uses_the_rounded_share() {
     row = "source_finite_cash_fee_boundary";
     const double money = std::nextafter(303.0, 0.0);
-    // The frozen pre-change grouping: first convert the cash-fee budget,
-    // then divide by the same 100 * point-value * FX denominator.
-    const double expected = (money * 100.0 / (100.0 + 1.0)) / (100.0 * 1.0 * 1.0);
     Probe derived(QtyType::PERCENT_OF_EQUITY, 100.0,
                   CommissionType::CASH_PER_CONTRACT, 1.0, 100.0);
-    derived.script = [money, expected](Probe& p, int index) {
+    derived.script = [money](Probe& p, int index) {
         if (!index) {
             auto sizing = snapshot();
-            sizing.strategy_equity = money;
+            sizing.equity = sizing.strategy_equity = money;
             const double units = p.fixture_units(sizing);
-            CHECK(same_bits(units, expected));
+            // Derived from rule 18b; no TradingView reading of these numbers
+            CHECK(same_bits(units, 3.0));
             p.strategy_entry("L", true, nan, nan, units);
         }
         if (index == 2) p.strategy_close("L");
     };
     Probe reference(QtyType::PERCENT_OF_EQUITY, 100.0,
                     CommissionType::CASH_PER_CONTRACT, 1.0, 100.0);
-    reference.script = [expected](Probe& p, int index) {
-        if (!index) p.strategy_entry("L", true, nan, nan, expected);
+    reference.script = [](Probe& p, int index) {
+        if (!index) p.strategy_entry("L", true, nan, nan, 3.0);
         if (index == 2) p.strategy_close("L");
     };
     const auto actual = run(derived);
-    const auto old_grouping = run(reference);
+    const auto explicit_size = run(reference);
     completed(actual);
-    completed(old_grouping);
-    CHECK(actual.trades.size() == 1 && old_grouping.trades.size() == 1);
-    if (actual.trades.size() != 1 || old_grouping.trades.size() != 1) return;
+    completed(explicit_size);
+    CHECK(actual.trades.size() == 1 && explicit_size.trades.size() == 1);
+    if (actual.trades.size() != 1 || explicit_size.trades.size() != 1) return;
     const auto& a = actual.trades[0];
-    const auto& b = old_grouping.trades[0];
-    CHECK(same_bits(a.qty, expected));
+    const auto& b = explicit_size.trades[0];
+    // Derived from rule 18b; no TradingView reading of these numbers
+    CHECK(same_bits(a.qty, 3.0));
     CHECK(same_bits(a.qty, b.qty));
     CHECK(same_bits(a.entry_price, b.entry_price));
     CHECK(same_bits(a.exit_price, b.exit_price));
@@ -382,17 +459,126 @@ void finite_cash_fee_boundary_is_bit_identical() {
     CHECK(same_bits(a.commission, b.commission));
     CHECK(a.entry_time == b.entry_time && a.exit_time == b.exit_time);
 }
+
+void signed_query_cuts_whole_steps_after_fees() {
+    row = "signed_query_cuts_whole_steps_after_fees";
+    Probe probe(QtyType::PERCENT_OF_EQUITY, 50, CommissionType::CASH_PER_CONTRACT, 10);
+    probe.set_syminfo_metadata("qty_step", 1.0);
+    probe.script = [](Probe& p, int index) {
+        if (index) return;
+        // Derived from rule 18b; no TradingView reading of these numbers
+        // Half of 1000 buys four whole units at 100 plus 10 per unit.
+        auto sizing = snapshot();
+        CHECK(p.fixture_units(sizing) == 4.0);
+        sizing.price = -sizing.price;
+        CHECK(p.fixture_units(sizing) == -4.0);
+        // The negative price gives the whole quantity a negative sign.
+        CHECK(p.default_entry_qty(sizing.price) == -4.0);
+    };
+    completed(run(probe));
+    CHECK(probe.calls > 0);
+
+    // Derived from rule 18b; no TradingView reading of these numbers
+    Probe edge(QtyType::PERCENT_OF_EQUITY, 0.7, CommissionType::CASH_PER_CONTRACT,
+               0.6, 0.0, 100.0);
+    edge.set_syminfo_mintick(0.1);
+    edge.set_syminfo_metadata("qty_step", 1.0);
+    edge.script = [](Probe& p, int index) {
+        if (!index) CHECK(p.default_entry_qty(-0.1) == -1.0);
+    };
+    completed(run(edge));
+    CHECK(edge.calls > 0);
+}
+
+void per_contract_fee_keeps_an_exact_step() {
+    row = "per_contract_fee_keeps_an_exact_step";
+    for (double share : {0.7, 0.70000000004}) {
+        Probe probe(QtyType::PERCENT_OF_EQUITY, share, CommissionType::CASH_PER_CONTRACT,
+                    0.6, 0.0, 100.0);
+        probe.set_syminfo_mintick(0.1);
+        probe.set_syminfo_metadata("qty_step", 1.0);
+        probe.script = [](Probe& p, int index) {
+            if (index) return;
+            // Derived from rule 18b; no TradingView reading of these numbers
+            // Both shares round to 0.7, exactly the cost of one unit at 0.1 + 0.6.
+            CHECK(p.default_entry_qty(0.1) == 1.0);
+        };
+        completed(run(probe));
+        CHECK(probe.calls > 0);
+    }
+}
+
+void percentage_fee_rounds_the_price_before_division() {
+    row = "percentage_fee_rounds_the_price_before_division";
+    Probe probe(QtyType::PERCENT_OF_EQUITY, 100, CommissionType::PERCENT, 10, 0, 110);
+    probe.set_syminfo_mintick(1.0);
+    probe.set_syminfo_metadata("qty_step", 1.0);
+    double quoted = nan;
+    probe.script = [&quoted](Probe& p, int index) {
+        if (!index) {
+            // Derived from rule 18b; no TradingView reading of these numbers
+            // The price including the fee rounds to 110. The share buys one unit.
+            quoted = p.default_entry_qty(100);
+            CHECK(quoted == 1.0);
+            p.strategy_entry("share", true);
+        }
+        if (index == 1) CHECK(p.position_units() == quoted);
+    };
+    const auto result = run(probe);
+    completed(result);
+    CHECK(probe.calls > 1);
+}
+
+void round_the_budget_before_subtracting_the_ticket() {
+    row = "round_the_budget_before_subtracting_the_ticket";
+    // Derived from rule 18b; no TradingView reading of these numbers
+    Probe probe(QtyType::PERCENT_OF_EQUITY, 100, CommissionType::CASH_PER_ORDER,
+                1'000'000'000.0, 0.0, 1'000'000'000.25);
+    probe.set_syminfo_mintick(1.0);
+    probe.set_syminfo_metadata("qty_step", 0.1);
+    probe.script = [](Probe& p, int index) {
+        if (index) return;
+        CHECK(same_bits(p.default_entry_qty(1.0), 0.0));
+        CHECK(same_bits(p.default_entry_qty(-1.0), 0.0));
+    };
+    completed(run(probe));
+    CHECK(probe.calls > 0);
+
+    // Derived from rule 18b and rule 18c; no TradingView reading of these numbers
+    Probe edge(QtyType::PERCENT_OF_EQUITY, 100, CommissionType::CASH_PER_ORDER,
+               1.0, 0.0, std::nextafter(1.1, 0.0));
+    edge.set_syminfo_mintick(1.0);
+    edge.script = [](Probe& p, int index) {
+        if (!index) CHECK(same_bits(p.default_entry_qty(1.0), 0.1));
+    };
+    completed(run(edge));
+    CHECK(edge.calls > 0);
+
+    Probe short_of_fee(QtyType::PERCENT_OF_EQUITY, 100, CommissionType::CASH_PER_ORDER,
+                       2.0, 0.0, 1.0);
+    short_of_fee.script = [](Probe& p, int index) {
+        if (!index) CHECK(p.default_entry_qty(1.0) == -1.0);
+    };
+    completed(run(short_of_fee));
+    CHECK(short_of_fee.calls > 0);
+}
 } // namespace
 int main() {
     row1_cash_arithmetic_overflow();
     row1_nonfinite_conversion_input();
     row3_nonfinite_equity();
+    explicit_quantity_waits_for_negative_limit();
+    equity_size_stops_at_negative_limit();
     row7_placement_requirement_overflow();
     keep_finite_explicit_placement_overflow();
     keep_defined_zero_equity();
-    keep_disabled_margin();
-    finite_boundary_is_bit_identical();
-    finite_cash_fee_boundary_is_bit_identical();
+    nonpositive_margin_price_test();
+    finite_boundary_sized_vs_explicit();
+    finite_cash_fee_boundary_uses_the_rounded_share();
+    signed_query_cuts_whole_steps_after_fees();
+    per_contract_fee_keeps_an_exact_step();
+    percentage_fee_rounds_the_price_before_division();
+    round_the_budget_before_subtracting_the_ticket();
     std::printf("Sizing/margin source: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

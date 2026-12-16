@@ -12,11 +12,14 @@ So the committed tapes are a stale oracle; treating them as the byte oracle
 would fail on every commit and gate nothing.
 
 WHAT IS PINNED INSTEAD. ``scripts/corpus_parity_baseline.txt`` records the
-sha256 of every ``engine_trades.csv`` this engine produces at the corpus
-commit the ``corpus`` gitlink names. That is a byte oracle with a keeper: it
-moves only when someone runs ``--update``, and the commit that does carries
-the evidence. Re-deriving the trades and finding one probe's sha256 moved IS
-"TradingView parity changed" for that probe.
+sha256 of each ``engine_trades.csv`` at the commit the ``corpus`` gitlink
+names. Use the verifier's entry identity for each row. Number lots from
+1 in order of first appearance in the file and put that number in every
+identity cell on the row. Leave those cells blank when there is no lot
+identity. This ignores engine renumbering but detects a change in which
+rows share a lot. Keep all other text as read, including quotes and number
+spelling. Only ``--update`` records a new baseline, and the commit that
+moves it carries the evidence.
 
 The corpus tape stays in the picture as the locator, not the gate: for a
 probe whose hash moved, this prints the first rows where its file differs
@@ -49,6 +52,7 @@ import io
 from pathlib import Path
 import subprocess
 import sys
+from typing import Iterator, Mapping, NamedTuple
 
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE = ROOT / 'scripts' / 'corpus_parity_baseline.txt'
@@ -57,6 +61,8 @@ BASELINE = ROOT / 'scripts' / 'corpus_parity_baseline.txt'
 # Adding one here is a deliberate act: it declares that the corpus tape cannot
 # speak about that column. The baseline still pins every byte of it.
 ALLOWED_EXTRA_COLUMNS = ('Engine range-end',)
+# In preference order when reading a trade with both spellings.
+ENTRY_IDENTITY_COLUMNS = ('Engine entry incarnation', 'Engine entry ID')
 
 TRADES = 'engine_trades.csv'
 
@@ -77,6 +83,71 @@ def committed_paths(corpus: Path) -> list[str]:
 
 def rows_of(text: str) -> list[list[str]]:
     return list(csv.reader(io.StringIO(text)))
+
+
+def entry_identity(row: Mapping[str, str | None]) -> str:
+    """Select before stripping: a present zero or whitespace masks later columns."""
+    for name in ENTRY_IDENTITY_COLUMNS:
+        value = row.get(name)
+        if value:
+            identity = str(value).strip()
+            return '' if identity == '0' else identity
+    return ''
+
+
+def raw_fields(row: str) -> list[str]:
+    """Split at unquoted commas, leaving each field's spelling intact."""
+    if '"' not in row:
+        return row.split(',')
+    fields = []
+    start = 0
+    quoted = False
+    for i, char in enumerate(row):
+        if char == '"':
+            # A doubled quote toggles twice, so the field stays quoted.
+            quoted = not quoted
+        elif char == ',' and not quoted:
+            fields.append(row[start:i])
+            start = i + 1
+    if quoted:
+        raise ValueError('A quoted field cannot contain a line break in a trades file')
+    fields.append(row[start:])
+    return fields
+
+
+class IdentityRow(NamedTuple):
+    original: str
+    fields: list[str]
+    ending: str
+
+
+def identity_rows(text: str) -> Iterator[IdentityRow]:
+    """Rank the verifier's chosen lot once per row, keeping the original rows."""
+    columns: list[tuple[int, str]] = []
+    ranks: dict[str, int] = {}
+    for number, line in enumerate(io.StringIO(text), start=1):
+        row = line.rstrip('\r\n')
+        fields = raw_fields(row)
+        if number == 1:
+            for i, name in enumerate(next(csv.reader([row]))):
+                if name in ENTRY_IDENTITY_COLUMNS:
+                    columns.append((i, name))
+        elif columns:
+            # Read CSV values for identity only; keep all other fields verbatim.
+            cells = next(csv.reader([row])) if '"' in row else fields
+            identity = entry_identity({
+                name: cells[i] for i, name in columns if i < len(cells)
+            })
+            rank = str(ranks.setdefault(identity, len(ranks) + 1)) if identity else ''
+            for i, _ in columns:
+                if i < len(fields):
+                    fields[i] = rank
+        yield IdentityRow(row, fields, line[len(row):])
+
+
+def trades_digest(text: str) -> str:
+    produced = ''.join(','.join(row.fields) + row.ending for row in identity_rows(text))
+    return hashlib.sha256(produced.encode()).hexdigest()
 
 
 def header_problem(path: str, tape: str, produced: str) -> str | None:
@@ -100,20 +171,21 @@ def header_problem(path: str, tape: str, produced: str) -> str | None:
 
 def first_differing_rows(path: str, tape: str, produced: str, lines: int) -> list[str]:
     """Where the produced file parts from the pinned corpus tape."""
-    want, got = rows_of(tape), rows_of(produced)
-    width = len(want[0]) if want else 0
+    want, got = list(identity_rows(tape)), list(identity_rows(produced))
+    width = len(want[0].fields) if want else 0
     out: list[str] = []
     for line, (want_row, got_row) in enumerate(zip(want, got), start=1):
-        if want_row[:width] != got_row[:width]:
+        if (want_row.fields[:width] != got_row.fields[:width]
+                or want_row.ending != got_row.ending):
             out.append(f'  {path}: row {line} (vs the pinned corpus tape)')
-            out.append(f"    tape:     {','.join(want_row[:width])}")
-            out.append(f"    produced: {','.join(got_row[:width])}")
+            out.append(f'    tape:     {want_row.original}')
+            out.append(f'    produced: {got_row.original}')
         if len(out) >= lines:
             return out[:lines]
     if not out:
         if len(want) != len(got):
             out.append(f'  {path}: {len(want) - 1} tape rows, {len(got) - 1} produced')
-        else:
+        elif any(a.fields != b.fields for a, b in zip(want, got)):
             out.append(f'  {path}: identical to the pinned corpus tape on every '
                        'recorded column; the move is in a trailing column')
     return out[:lines]
@@ -227,7 +299,7 @@ def main() -> int:
             missing.append(path)
             continue
         produced = produced_path.read_text()
-        digests[path] = hashlib.sha256(produced.encode()).hexdigest()
+        digests[path] = trades_digest(produced)
         tape = git(corpus, 'show', f'HEAD:{path}')
         if tape == produced:
             same_as_tape += 1

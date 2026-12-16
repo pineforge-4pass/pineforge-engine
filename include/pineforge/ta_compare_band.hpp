@@ -26,9 +26,9 @@
 // helpers live in the source-layer header
 // <pineforge/source/pine_float_compare.hpp>.
 //
-// na (NaN) operands make every relational false, `!=` included; infinities
-// compare by value (equal infinities are equal, a finite/infinite pair is
-// ordered).
+// A non-finite operand makes both == and != false. Ordered comparisons keep
+// the sign of an infinity and use the band only between finite values.
+// A NaN makes every ordered comparison false.
 #include <cmath>
 
 namespace pineforge {
@@ -36,15 +36,11 @@ namespace pineforge {
 inline constexpr double kFloatCompareBand = 1e-10;
 
 inline bool float_band_eq(double a, double b) {
-    if (std::isnan(a) || std::isnan(b)) return false;
-    return a == b
-        || (std::isfinite(a) && std::isfinite(b)
-            && std::fabs(a - b) <= kFloatCompareBand);
+    return std::fabs(a - b) <= kFloatCompareBand;
 }
 
 inline bool float_band_ne(double a, double b) {
-    if (std::isnan(a) || std::isnan(b)) return false;
-    return !float_band_eq(a, b);
+    return std::isfinite(a) && std::isfinite(b) && std::fabs(a - b) > kFloatCompareBand;
 }
 
 inline bool float_band_gt(double a, double b) {
@@ -58,13 +54,13 @@ inline bool float_band_lt(double a, double b) {
 }
 
 inline bool float_band_ge(double a, double b) {
-    if (std::isnan(a) || std::isnan(b)) return false;
-    return a > b || float_band_eq(a, b);
+    return a >= b || (std::isfinite(a) && std::isfinite(b)
+                      && std::fabs(a - b) <= kFloatCompareBand);
 }
 
 inline bool float_band_le(double a, double b) {
-    if (std::isnan(a) || std::isnan(b)) return false;
-    return a < b || float_band_eq(a, b);
+    return a <= b || (std::isfinite(a) && std::isfinite(b)
+                      && std::fabs(a - b) <= kFloatCompareBand);
 }
 
 }  // namespace pineforge

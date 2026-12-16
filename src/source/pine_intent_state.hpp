@@ -3,12 +3,9 @@
 // Selected-window capture: the source layer's record of the last pre-roll
 // evaluation, parked with the consumer for one run. A selected run feeds the
 // bars before the window's start T through the script body with the book
-// inactive. The nine command doors and the six risk setters of PineStrategyHost
-// append here instead of reaching the adapter (the risk setters still apply
-// live as well), and a later step replays the rows at the window's first Open.
-// This header is the representation, the two seam accessors
-// (selected_intents, selected_replay_point) and the capture helpers the host's
-// hooks share. It replays nothing and places nothing.
+// inactive. The nine command doors and six risk setters record their calls
+// for the state hash of a paused run. Risk settings apply live. The calls
+// expire at the next open without placing orders.
 //
 // The state is the consumer's mandatory NativeHostState slot, never the
 // optional NativeHostCache: it is allocated outside the kernel, keyed by owner
@@ -154,9 +151,7 @@ inline const char kPineIntentStateKind = 0;
 // Written only while `capturing`, which spans exactly one evaluation of a bar
 // labelled before T. `rows` is that evaluation's alone: every pre-roll
 // evaluation resets it, even a script that calls nothing, and a suppressed
-// pre-roll tail resets it to an empty last-present evaluation. `replay_point`
-// is transient (the replay's own RAII sets and clears it); it is neither
-// hashed nor adopted.
+// pre-roll tail resets it to an empty last-present evaluation.
 struct PineIntentState : NativeHostState {
     PineIntentState(const NativeStrategyHost* owner_host, std::uint64_t native_run) noexcept
         : NativeHostState(&kPineIntentStateKind), owner(owner_host), run(native_run) {}
@@ -165,7 +160,7 @@ struct PineIntentState : NativeHostState {
     std::uint64_t run = 0;
     bool has_evaluation = false;
     bool capturing = false;
-    bool replayed = false;
+    bool replayed = false; // Part of the state hash; earlier calls never run again.
     std::int64_t label_ms = 0;
     PineStrategyConfig start_config{};
     PineStrategyConfig end_config{};
@@ -173,19 +168,17 @@ struct PineIntentState : NativeHostState {
     PineReplayRiskConfig end_risk{};
     NativeCurrentPointView terminal_point{};
     std::vector<PineIntentRow> rows;
-    const NativeCurrentPointView* replay_point = nullptr;
     // Not part of the capture. The consumer has one host-state slot and a
     // selected run's capture holds it, so the other state the Pine layer parks
     // for a run is kept here: timeframe.change's N-day partitions
     // (TimeframeChangeState, pine_host_reads.hpp). Null until a call asks for
     // one. Like the slot's own occupant it is dropped with this state at the
-    // next run's begin, and it is neither hashed nor replayed.
+    // next run's begin, and it is not hashed.
     std::unique_ptr<NativeHostState> timeframe_change;
 };
 
 // A selected pre-roll call the capture cannot take is the engine's fault, never
-// the script's: it fails the run. It never drops the intent and never replays
-// it from a default point.
+// the script's: it fails the run.
 [[noreturn]] inline void intent_outside_bracket() {
     throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
                                   "selected pre-roll command outside its capture bracket");
@@ -203,9 +196,7 @@ struct PineIntentState : NativeHostState {
                                   "selected run begin without a running spec for its intent state");
 }
 
-// The consumer's live frame point: valid inside the callback that asked, and
-// the point a row retains. Read from the consumer itself, never through the
-// adapter's replay-aware read.
+// Each row records the consumer's live point while the callback is active.
 inline const NativeCurrentPointView* intent_live_point(const NativeStrategyHost& host) noexcept {
     return NativeExecutionConsumer::bound(host).current_point();
 }
@@ -226,15 +217,6 @@ inline PineIntentState* selected_intents(const NativeStrategyHost& host) noexcep
     if (spec == nullptr || state->owner != &host || state->run != spec->identity.run_number)
         return nullptr;
     return state;
-}
-
-// The retained point of the row being replayed, or null: no selected state, or
-// no replay open. The private seam the adapter's read path consumes. Allocates
-// nothing.
-inline const NativeCurrentPointView* selected_replay_point(
-        const NativeStrategyHost& host) noexcept {
-    const PineIntentState* const state = selected_intents(host);
-    return state != nullptr ? state->replay_point : nullptr;
 }
 
 // Parks the state of a selected run, from on_native_run_begin: after the
@@ -322,7 +304,6 @@ inline void reset_intent_evaluation(PineIntentState& state, std::int64_t label_m
     state.rows.clear();
     state.has_evaluation = true;
     state.capturing = false;
-    state.replayed = false;
     state.label_ms = label_ms;
     state.start_config = config;
     state.end_config = config;

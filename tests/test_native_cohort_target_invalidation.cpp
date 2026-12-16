@@ -146,7 +146,12 @@ void applied_host_write() {
     std::size_t retired = 0, after = 0;
     h.calculation = [&](Host& host) {
         if (host.bars == 1) {
-            const auto tiny = put(host, {no::Transact{0x1p-40}, "small physical lot", ""});
+            // derived from rule 18 and the 1e-8 unit
+            const auto refused = host.submit({no::Transact{0x1p-40}, "below one unit", ""});
+            require(refused.status == no::SubmitStatus::Rejected && !refused.handle
+                    && refused.reason == no::RequestRejectReason::InvalidQuantity,
+                    "sub-unit opening received a handle");
+            const auto tiny = put(host, {no::Transact{1e-8}, "small physical lot", ""});
             const auto cohort = host.cohort_open();
             host.cohort_add(cohort, tiny);
             (void)apply(host, tiny);
@@ -166,10 +171,10 @@ void applied_host_write() {
     };
     h.notification = [&](Host& host, const no::ExecutionAppliedEvent&) {
         if (retired) return;
-        // Hand arithmetic: 2^-40 < 2^-35, while both other lots have 1 unit.
-        // This host write therefore retires exactly the small opening.
+        // derived from rule 18 and the 1e-8 unit
+        // Retire the one-unit opening, leaving the two larger lots.
         const auto before = host.physical_position().lot_count;
-        host.retire_lots_at_most(0x1p-35);
+        host.retire_lots_at_most(1e-8);
         require(host.physical_position().lot_count + 1 == before, "host writer was not reached");
         require(!Probe::valid(host.consumer()), "host writer kept the pre-callback generation valid");
         judge(host, *witness);
@@ -251,7 +256,7 @@ int main() {
     row("index does not survive begin", reuse);
     row("intrabar fill window", intrabar);
     row("observed tick fill window", observed_ticks);
-    row("applied host retires a physical opening", applied_host_write);
+    row("sub-unit refusal then retirement of one unit", applied_host_write);
     row("non-applied settlement window", [] { failed_settlement_window(Fault::Settlement); });
     row("direct install fails after settlement", [] { failed_settlement_window(Fault::DirectInstall); });
     row("prepared install fails after settlement", [] { failed_settlement_window(Fault::PreparedInstall); });

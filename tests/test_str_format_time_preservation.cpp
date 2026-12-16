@@ -1,3 +1,4 @@
+#include "str_format_failure.hpp"
 #include <pineforge/str_utils.hpp>
 
 #include <clocale>
@@ -63,9 +64,6 @@ constexpr FormatTimeCase cases[] = {
     {"raw_percent_MM", 1706746029000LL, "%MM", "UTC", "%m", 2},
     {"raw_percent_mm", 1706746029000LL, "%mm", "UTC", "%M", 2},
 
-    {"unmeasured_unmatched_quote", 1706746029000LL, "'yyyy Z", "UTC", "'2024 Z", 7},
-    {"unmeasured_unmatched_tail", 1706746029000LL, "yyyy 'T' HH 'tail", "UTC",
-     "2024 'T' 00 'tail", 17},
     {"empty_format", 1706746029000LL, "", "UTC", "", 0},
 
     // Measured TradingView strings, including their lengths.
@@ -140,6 +138,16 @@ constexpr FormatTimeCase cases[] = {
 #endif
 };
 
+constexpr struct {
+    const char* name;
+    const char* pattern;
+} invalid_patterns[] = {
+    // Recorded on TradingView (text reading).
+    {"unmatched_quote", "'yyyy Z"},
+    // Recorded on TradingView (text reading).
+    {"unmatched_tail", "yyyy 'T' HH 'tail"},
+};
+
 bool check_format_time(const FormatTimeCase& test_case) {
     try {
         const std::string actual = pineforge::str_format_time(
@@ -185,12 +193,25 @@ int main() {
             ++failed;
         }
     }
+    for (const auto& test : invalid_patterns) {
+        const auto got = format_failure([&] {
+            pineforge::str_format_time(1704067200000LL, test.pattern, "UTC");
+        });
+        const std::string expected = std::string("Error before the first bar: Invalid `format` "
+            "value for the str.format_time() function: `") + test.pattern + "`.";
+        if (got != expected) {
+            std::fprintf(stderr, "FAIL: %s expected=\"%s\" got=\"%s\"\n",
+                         test.name, expected.c_str(), got.c_str());
+            ++failed;
+        }
+    }
     if (had_previous_tz) {
         ::setenv("TZ", previous_tz_value.c_str(), 1);
     } else {
         ::unsetenv("TZ");
     }
     ::tzset();
-    std::printf("%zu cases, %d failed\n", sizeof(cases) / sizeof(cases[0]), failed);
+    std::printf("%zu cases, %d failed\n", sizeof(cases) / sizeof(cases[0])
+                + sizeof(invalid_patterns) / sizeof(invalid_patterns[0]), failed);
     return failed == 0 ? 0 : 1;
 }

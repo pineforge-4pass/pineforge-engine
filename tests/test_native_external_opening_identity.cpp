@@ -8,7 +8,7 @@
 #include <new>
 
 namespace pineforge {
-inline namespace engine_script_run_v20 {
+inline namespace engine_script_run_v22 {
 struct NativeExecutionConsumerProbe {
     static native_order::WorkingRequestCore& core(NativeExecutionConsumer& c) {
         return c.requests_;
@@ -20,7 +20,8 @@ struct NativeExecutionConsumerProbe {
                                       const native_order::LiveRequest& net) {
         NativeExecutionTermsFacts facts{};
         facts.scope_exposure_units = 10;
-        return NativeExecutionConsumer::bound(host).resolve_sized_units(host, net, facts);
+        const auto& consumer = NativeExecutionConsumer::bound(host);
+        return consumer.resolve_sized_units(host, net, facts);
     }
 };
 }

@@ -82,7 +82,10 @@ double BacktestEngine::supplied_account_currency_fx_at(int64_t timestamp_ms) con
 }
 
 double BacktestEngine::active_account_currency_fx() const {
-    return account_currency_fx_at(current_bar_.timestamp);
+    const auto* consumer = execution_consumer_slot_.ptr.get();
+    const auto at = consumer ? as_native_consumer(*consumer).active_fx_time(current_bar_.timestamp)
+                             : current_bar_.timestamp;
+    return account_currency_fx_at(at);
 }
 
 // Reset per-run state, preserving handle configuration (test_handle_reuse_reset.cpp).
@@ -92,8 +95,6 @@ void BacktestEngine::reset_run_state() {
     trades_.reserve(256);
     range_end_trades_.clear();
     net_profit_sum_ = 0.0;
-    net_profit_roundoff_bound_ = 0.0;
-    net_profit_roundoff_value_ = 0.0;
     gross_profit_sum_ = 0.0;
     gross_loss_sum_ = 0.0;
     win_trades_count_ = 0;

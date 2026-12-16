@@ -57,9 +57,11 @@ namespace no = pineforge::native_order;
 constexpr double kCash = 1497700.0;        // JPY the host spends on the opening
 constexpr double kFx = 150.0;              // JPY per USD
 constexpr double kFeePercent = 0.1;        // 0.1 % of the account notional
-constexpr double kSizingPrice = 212.35;    // the 212.33 close on the 0.05 ladder
-constexpr double kEntryPrice = 212.45;     // the next bar's open
-constexpr double kExitPrice = 213.05;      // the open after the flatten
+// expectation corrected: 212.45 -> 4249 * 0.05, because a fill books the
+// tick product, one binary64 step above the decimal literal in this case.
+constexpr double kSizingPrice = 4247 * 0.05;  // 212.33 / 0.05 = 4246.6 -> 212.35
+constexpr double kEntryPrice = 4249 * 0.05;   // next open: 212.45
+constexpr double kExitPrice = 4261 * 0.05;    // open after the flatten: 213.05
 
 // Money is compared to a relative 1e-9: binary64 carries the JPY amounts
 // above to about 1e-10 of their size, and nothing here rounds to a currency.

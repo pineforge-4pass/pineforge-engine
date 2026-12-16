@@ -328,7 +328,15 @@ Golden recompute(const std::vector<Bar>& bars) {
         row.qty = kQuantity;
         row.is_long = signal % 2 == 0;
         row.entry_id = entry_id(signal);
-        row.exit_id = signal + 1 < kClosedRows ? entry_id(signal + 1) : "__close__";
+        // Exit identity derived from rule 15 and the Pine mapping. A turn
+        // closes with the next entry; the last order closes the position.
+        // The wire uses the displayed id for an omitted comment, while the
+        // ledger keeps the request id and the original empty comment.
+        struct ExitText { const char* ledger; const char* report; };
+        const auto exit = signal + 1 < kClosedRows
+            ? ExitText{entry_id(signal + 1), entry_id(signal + 1)}
+            : ExitText{"__close__", "Close position order"};
+        row.exit_id = exit.ledger;
         row.entry_incarnation = signal + 1; // One accepted request per source calculation.
         row.pnl = (row.is_long ? row.exit_price - row.entry_price
                                : row.entry_price - row.exit_price) * row.qty;
@@ -344,7 +352,7 @@ Golden recompute(const std::vector<Bar>& bars) {
             + std::to_string(row.exit_bar_index) + ",false,"
             + std::to_string(row.entry_incarnation) + ","
             + std::to_string(static_cast<int>(execution::CloseCause::Script)) + ",\""
-            + row.entry_id + "\",\"" + row.exit_id + "\",\"\"]\n";
+            + row.entry_id + "\",\"" + exit.report + "\",\"" + exit.report + "\"]\n";
     }
     report_sink::Sha256 hash;
     hash.update(result.prefix);

@@ -335,14 +335,15 @@ class ManifestCheckerTests(unittest.TestCase):
                 text = path.read_text(encoding="utf-8")
                 start = text.index(signature)
                 end = text.index("\n}", start)
-                # Keep the literal in other functions and in a comment at
-                # this site: neither may satisfy the function's code anchor.
-                self.assertIn(literal, text[:start] + text[end:])
+                # Supply the other function ourselves: 4d87266e7 removed the
+                # last unrelated isfinite calls. Neither its code nor a
+                # comment at the original site may satisfy the anchor.
+                other = f"\nstatic bool unrelated(bool {literal}) {{ return {literal}; }}\n"
                 body, changed = re.subn(r"\b" + re.escape(literal) + r"\b",
                                         replacement, text[start:end])
                 self.assertGreater(changed, 0)
                 body += f"\n    // Previous KEEP anchor: {literal}\n"
-                path.write_text(text[:start] + body + text[end:], encoding="utf-8")
+                path.write_text(text[:start] + body + text[end:] + other, encoding="utf-8")
                 try:
                     self.reject("kept-branch-anchor",
                                 f"{name}: anchor {literal} absent in {function}", copied_tree=True)
@@ -530,6 +531,61 @@ class ManifestCheckerTests(unittest.TestCase):
         path.write_text(text.replace(call, "", 1), encoding="utf-8")
         self.reject("admission-route", "src/source/pine_strategy_commands.cpp:strategy_entry/9: helper calls differ from manifest", copied_tree=True)
 
+    def reject_route_edit(self, file, before, after, finding):
+        # Start each mutation from the original, including within a subtest.
+        text = (ROOT / file).read_text(encoding="utf-8")
+        self.assertEqual(text.count(before), 1)
+        (self.root / file).write_text(text.replace(before, after, 1), encoding="utf-8")
+        result = self.run_checker(copied_tree=True)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(result.stderr, "")
+        self.assertEqual(result.stdout.splitlines(), [finding])
+
+    # The live routes own admission and risk settings (derived, not measured).
+    def test_cancel_without_admission_is_rejected(self):
+        self.copy_tree()
+        self.reject_route_edit(
+            "src/source/pine_strategy_commands.cpp", "admit_strategy_cancel(id);", "",
+            "ownership[admission-route]: src/source/pine_strategy_commands.cpp:"
+            "strategy_cancel/1: helper calls differ from manifest")
+
+    def test_live_risk_without_link_setter_is_rejected(self):
+        self.copy_tree()
+        self.reject_route_edit(
+            "src/source/pine_strategy_host.cpp", "link_.most_drawdown(value, percent);", "",
+            "ownership[admission-route]: src/source/pine_strategy_host.cpp:"
+            "set_pine_risk_max_drawdown/2: helper calls differ from manifest")
+
+    def test_unlisted_risk_overload_is_rejected(self):
+        self.copy_tree()
+        setter = "void source::PineStrategyHost::set_pine_risk_direction(int direction)"
+        self.reject_route_edit(
+            "src/source/pine_strategy_host.cpp", setter,
+            "void source::PineStrategyHost::set_pine_risk_direction() {}\n" + setter,
+            "ownership[admission-route-set]: missing src/source/pine_strategy_host.cpp:"
+            "set_pine_risk_direction/0")
+
+    def test_missing_live_risk_admission_is_rejected(self):
+        self.copy_tree()
+        self.reject_route_edit(
+            "src/source/pine_strategy_host.cpp", "admit_pine_risk_max_drawdown(value, percent);", "",
+            "ownership[admission-route]: src/source/pine_strategy_host.cpp:"
+            "set_pine_risk_max_drawdown/2: helper calls differ from manifest")
+
+    def test_run_applies_risk_after_starting_the_link(self):
+        self.copy_tree()
+        apply = "apply_link_risk(link_, adapter_.capture_replay_risk_config());"
+        for before, after, route in (
+                (apply, "", "on_native_run_begin/0"),
+                ("link_.begin();\n    " + apply, apply + "\n    link_.begin();", "on_native_run_begin/0"),
+                ("link.most_units(risk.max_position_size);", "", "apply_link_risk/2"),
+                ("link.most_losing_days(", "link.most_fills_per_day(", "apply_link_risk/2")):
+            with self.subTest(before=before, after=after):
+                self.reject_route_edit(
+                    "src/source/pine_strategy_host.cpp", before, after,
+                    "ownership[admission-route]: src/source/pine_strategy_host.cpp:"
+                    f"{route}: helper calls differ from manifest")
+
     def test_source_helper_code_removal_is_rejected(self):
         self.copy_tree()
         path = self.root / "src/source/pine_value_admission.hpp"
@@ -588,6 +644,12 @@ class ManifestCheckerTests(unittest.TestCase):
             with self.subTest(descriptor=name):
                 self.assertEqual(actual["native_order." + name],
                                  {"file": file, "anchor": name, "fields": fields})
+
+    def test_field_declared_with_nested_type_uses_member_name(self):
+        cpp_files = self.native_order_descriptor_fixture(
+            "struct Request { struct Ordering { unsigned rank{}; } priority{}; };")
+        actual = ownership.discover_descriptors(cpp_files)
+        self.assertEqual(actual["native_order.Request"]["fields"], ["priority"])
 
     def test_native_order_descriptor_without_provider_is_rejected(self):
         cpp_files = self.native_order_descriptor_fixture(

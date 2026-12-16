@@ -15,7 +15,7 @@
 #include <variant>
 #include <vector>
 
-#ifndef PINEFORGE_HAS_NATIVE_STRATEGY_HOST_V20
+#ifndef PINEFORGE_HAS_NATIVE_STRATEGY_HOST_V22
 #error "L1 requires the v17 native host surface"
 #endif
 
@@ -322,6 +322,9 @@ public:
             configured.currency = args.syminfo->currency;
             configured.basecurrency = args.syminfo->basecurrency;
             configured.description = args.syminfo->description;
+            configured.country = args.syminfo->country;
+            configured.session_corrections = args.syminfo->session_corrections;
+            configured.session_holidays = args.syminfo->session_holidays;
             configured.volumetype = args.syminfo->volumetype;
             configured.timezone = args.syminfo->timezone;
             configured.session = args.syminfo->session;
@@ -654,6 +657,26 @@ void intrabar_path_witness() {
     CHECK((opens == std::vector<std::int64_t>{kT, kT + 60000, kT + 120000, kT + 180000}));
 }
 
+void flat_lower_rows_walk_four_samples() {
+    struct FlatRows final : TermsHost {
+        std::vector<int> samples;
+        void on_native_sub_bar(const Bar&, const NativeDecisionContext& context) override {
+            samples.push_back(context.driver_statistics.samples_per_sub_bar);
+        }
+    } host;
+    auto spec = spec_for("flat-lower-rows", 1, "2", "2");
+    IntrabarPath::lower_tf lower;
+    lower.tf = "1";
+    lower.bars = {bar(kT), bar(kT + 60000)};
+    lower.bars.front().volume = 0.0;
+    spec.intrabar.value = std::move(lower);
+    CHECK(host.configure_native(spec).status == NativeSetupStatus::Applied);
+    const Bar chart = bar(kT);
+    host.run(&chart, 1);
+    CHECK(host.native_state().kind == NativeLifecycleKind::Completed);
+    CHECK((host.samples == std::vector<int>{4, 4}));
+}
+
 bool coarse_stop_fills_with(
         IntrabarPath::SampleEligibility eligibility, MagnifierDistribution distribution,
         NativeDecisionContext* final_context) {
@@ -677,23 +700,14 @@ void distribution_samples_witness() {
         IntrabarPath::SampleEligibility::ContinuousSegments,
         MagnifierDistribution::UNIFORM, &continuous));
 
-    struct Expected {
-        MagnifierDistribution distribution;
-        bool fills;
-    };
-    const Expected expected[] = {
-        {MagnifierDistribution::UNIFORM, false},
-        {MagnifierDistribution::COSINE, true},
-        {MagnifierDistribution::TRIANGLE, false},
-        {MagnifierDistribution::ENDPOINTS, true},
-        {MagnifierDistribution::FRONT_LOADED, false},
-        {MagnifierDistribution::BACK_LOADED, false},
-    };
-    for (const auto& row : expected) {
+    for (auto distribution : {MagnifierDistribution::UNIFORM, MagnifierDistribution::COSINE,
+                              MagnifierDistribution::TRIANGLE, MagnifierDistribution::ENDPOINTS,
+                              MagnifierDistribution::FRONT_LOADED, MagnifierDistribution::BACK_LOADED}) {
         NativeDecisionContext context{};
         CHECK(coarse_stop_fills_with(
             IntrabarPath::SampleEligibility::DistributionSamples,
-            row.distribution, &context) == row.fills);
+            distribution, &context) == (distribution == MagnifierDistribution::COSINE
+                                        || distribution == MagnifierDistribution::ENDPOINTS));
         CHECK(context.driver_statistics.intrabar_path_enabled);
         CHECK(context.driver_statistics.sub_bars_per_script_bar == 1);
         CHECK(context.driver_statistics.samples_per_sub_bar == 4);
@@ -732,21 +746,13 @@ bool coarse_stop_fills_synthesized(MagnifierDistribution distribution,
 }
 
 void synthesized_distribution_samples_witness() {
-    struct Expected {
-        MagnifierDistribution distribution;
-        bool fills;
-    };
-    const Expected expected[] = {
-        {MagnifierDistribution::UNIFORM, false},
-        {MagnifierDistribution::COSINE, true},
-        {MagnifierDistribution::TRIANGLE, false},
-        {MagnifierDistribution::ENDPOINTS, true},
-        {MagnifierDistribution::FRONT_LOADED, false},
-        {MagnifierDistribution::BACK_LOADED, false},
-    };
-    for (const auto& row : expected) {
+    for (auto distribution : {MagnifierDistribution::UNIFORM, MagnifierDistribution::COSINE,
+                              MagnifierDistribution::TRIANGLE, MagnifierDistribution::ENDPOINTS,
+                              MagnifierDistribution::FRONT_LOADED, MagnifierDistribution::BACK_LOADED}) {
         NativeDecisionContext context{};
-        CHECK(coarse_stop_fills_synthesized(row.distribution, &context) == row.fills);
+        CHECK(coarse_stop_fills_synthesized(distribution, &context)
+              == (distribution == MagnifierDistribution::COSINE
+                  || distribution == MagnifierDistribution::ENDPOINTS));
         CHECK(context.driver_statistics.intrabar_path_enabled);
         CHECK(context.driver_statistics.sub_bars_per_script_bar == 1);
         CHECK(context.driver_statistics.samples_per_sub_bar == 4);
@@ -1094,6 +1100,7 @@ int main() {
     membership_permutation_witness();
     pre_open_witness();
     intrabar_path_witness();
+    flat_lower_rows_walk_four_samples();
     distribution_samples_witness();
     synthesized_distribution_samples_witness();
     intrabar_decision_floor_witness();

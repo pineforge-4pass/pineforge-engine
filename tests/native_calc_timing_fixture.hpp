@@ -2,9 +2,7 @@
 // Shared fixture of the R5 L5 calculation-timing witnesses: the check
 // harness, the base run spec, the minute tape and the partial-bar printer. It
 // is source-free so that tests/test_native_calc_timing.cpp (the native half)
-// runs under PINEFORGE_BUILD_SOURCE_LAYER=OFF, while
-// tests/test_native_calc_timing_twin.cpp (the adapter twin) binds
-// pineforge/source and is registered only when the source layer is built.
+// runs under PINEFORGE_BUILD_SOURCE_LAYER=OFF.
 #include <pineforge/native_host.hpp>
 
 #include <cmath>

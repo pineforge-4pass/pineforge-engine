@@ -103,7 +103,7 @@ void prime(BacktestEngine& engine) {
 const char* kEarnings = "earnings|TEST:F|actual|-|gaps_on|lookahead_off";
 
 // A strategy reading one recorded series per chart bar, and (optionally) one
-// foreign site: its close, its column and its syminfo.type.
+// foreign site: its close, its column, its type and its declared tick.
 class Reader final : public source::PineStrategyHost {
 public:
     std::string key = kEarnings;
@@ -111,8 +111,11 @@ public:
     bool foreign = false;
     std::vector<double> series;
     std::vector<double> close, column;
+    std::vector<double> requested_ticks, chart_ticks;
     std::vector<std::string> type;
+    SymInfo chart_info, requested_info;
     double close_ = na<double>(), column_ = na<double>();
+    double requested_tick_ = na<double>();
     std::string type_;
     void configure_security_evaluators() override {
         security_eval_states_.clear();
@@ -122,15 +125,77 @@ public:
         close_ = bar.close;
         column_ = security_column_value(sec_id, "carry");
         type_ = syminfo_.type;
+        requested_info = syminfo_;
+        requested_tick_ = syminfo_mintick_;
     }
     void clear_security(int) override { close_ = na<double>(); }
     void on_source_bar(const Bar&) override {
+        chart_info = syminfo_;
         if (read_series) series.push_back(recorded_series_value(key));
         close.push_back(close_);
         column.push_back(column_);
         type.push_back(type_);
+        requested_ticks.push_back(requested_tick_);
+        chart_ticks.push_back(syminfo_mintick_);
     }
 };
+
+void supplied_symbol_metadata() {
+    scenario = "supplied symbol metadata";
+    const auto chart = daily_chart(2);
+    const auto run = [&](Reader& reader) {
+        prime(reader);
+        reader.read_series = false;
+        reader.run(chart.data(), static_cast<int>(chart.size()), "D", "D", false, 4,
+                   MagnifierDistribution::ENDPOINTS);
+        CHECK(reader.last_error().empty());
+        CHECK(reader.close.size() == chart.size());
+        return reader.broker_state_hash();
+    };
+    Reader empty;
+    run(empty);
+    CHECK(empty.chart_info.country.empty());
+    CHECK(empty.chart_info.session_corrections.empty());
+    CHECK(empty.chart_info.session_holidays.empty());
+
+    const auto with_rows = [&](const char* country, bool correction) {
+        Reader reader;
+        const auto s = handle(reader);
+        CHECK(strategy_set_syminfo_string(s, "country", country) == 0);
+        if (correction)
+            CHECK(strategy_add_syminfo_session_correction(s, 20300102, "0930-1300") == 0);
+        CHECK(strategy_add_syminfo_session_holiday(s, 20300103) == 0);
+        const auto hash = run(reader);
+        CHECK(reader.chart_info.country == country);
+        const auto& rows = reader.chart_info.session_corrections;
+        CHECK(rows.size() == (correction ? 1u : 0u));
+        if (correction && !rows.empty()) {
+            CHECK(rows.front().first == 20300102);
+            CHECK(rows.front().second == "0930-1300");
+        }
+        CHECK(reader.chart_info.session_holidays == std::vector<std::int32_t>{20300103});
+        return hash;
+    };
+    const auto supplied = with_rows("XX", true);
+    CHECK(supplied != with_rows("YY", true));
+    CHECK(supplied != with_rows("XX", false));
+
+    const auto with_point_value = [&](const char* value) {
+        Reader reader;
+        CHECK(strategy_set_symbol_facts(handle(reader), "SYN:A", "pointvalue", value) == 0);
+        return run(reader);
+    };
+    CHECK(with_point_value("2.5") != with_point_value("8"));
+
+    Reader refused;
+    const auto s = handle(refused);
+    CHECK(strategy_add_syminfo_session_correction(s, 20300230, "0930-1300") != 0);
+    CHECK(strategy_add_syminfo_session_correction(s, 20300102, nullptr) != 0);
+    CHECK(strategy_add_syminfo_session_holiday(s, 20300229) != 0);
+    run(refused);
+    CHECK(refused.chart_info.session_corrections.empty());
+    CHECK(refused.chart_info.session_holidays.empty());
+}
 
 // ---- 1. the recorded series -------------------------------------------------
 
@@ -217,7 +282,14 @@ void setters_install_a_foreign_site() {
     prime(reader);
     reader.foreign = true;
     reader.read_series = false;
+    reader.set_syminfo_mintick(0.25);
     const pf_strategy_t s = handle(reader);
+    CHECK(strategy_set_syminfo_string(s, "country", "XX") == 0);
+    CHECK(strategy_add_syminfo_session_correction(s, 20300102, "0930-1300") == 0);
+    CHECK(strategy_add_syminfo_session_holiday(s, 20300103) == 0);
+    CHECK(strategy_set_symbol_facts(s, "SYN:US10Y", "country", "YY") == 0);
+    CHECK(strategy_set_symbol_facts(s, "SYN:US10Y", "session_corrections", "20300104=1000-1200") == 0);
+    CHECK(strategy_set_symbol_facts(s, "SYN:US10Y", "session_holidays", "20300105") == 0);
     CHECK(strategy_set_symbol_feed(s, "SYN:US10Y", "1D", bars.data(), closes.data(),
                                    static_cast<int>(bars.size())) == 0);
     CHECK(strategy_set_symbol_feed_column(s, "SYN:US10Y", "D", "carry", carry.data(),
@@ -229,14 +301,28 @@ void setters_install_a_foreign_site() {
                MagnifierDistribution::ENDPOINTS);
     CHECK(reader.last_error().empty());
     CHECK(reader.close.size() == chart.size());
+    CHECK(reader.chart_info.country == "XX");
+    CHECK(reader.requested_info.country == "YY");
+    CHECK(reader.chart_info.session_corrections.size() == 1
+          && reader.chart_info.session_corrections.front().first == 20300102);
+    CHECK(reader.requested_info.session_corrections.size() == 1
+          && reader.requested_info.session_corrections.front().first == 20300104
+          && reader.requested_info.session_corrections.front().second == "1000-1200");
+    CHECK(reader.chart_info.session_holidays == std::vector<std::int32_t>{20300103});
+    CHECK(reader.requested_info.session_holidays == std::vector<std::int32_t>{20300105});
     for (std::size_t j = 0; j < reader.close.size(); ++j) {
-        if (j == 0) {
+        CHECK(reader.chart_ticks[j] == 0.25);
+        // Derived, not measured. expectation corrected: one -> two blank
+        // reads, because the first row opens before midnight UTC.
+        if (j < 2) {
             CHECK(std::isnan(reader.close[j]));
+            CHECK(std::isnan(reader.column[j]));
             continue;
         }
         CHECK(reader.close[j] == bars[j - 1].close);
         CHECK(reader.column[j] == carry[j - 1]);
         CHECK(reader.type[j] == "bond");
+        CHECK(reader.requested_ticks[j] == 0.001);
     }
 
     // A symbol with no bars over the run: a feed of n == 0 is installed (a
@@ -260,6 +346,80 @@ void setters_install_a_foreign_site() {
         CHECK(std::isnan(barren.close[j]));
         CHECK(std::isnan(barren.column[j]));
     }
+}
+
+struct PointValueReader final : source::PineStrategyHost {
+    struct Site {
+        const char* symbol;
+        const char* timeframe;
+        double expected;
+        double value = 0.0;  // Neither a valid fact nor na: a missed read must fail.
+        bool read = false;
+    };
+    std::vector<Site> sites;
+    std::size_t chart_bars = 0;
+
+    void configure_security_evaluators() override {
+        security_eval_states_.clear();
+        int id = 0;
+        for (const auto& site : sites)
+            register_security_eval(id++, site.symbol, site.timeframe, input_tf_, false, false, false);
+    }
+    void evaluate_security(int sec_id, const Bar&, bool) override {
+        sites.at(sec_id).value = syminfo_.pointvalue;
+        sites.at(sec_id).read = true;
+    }
+    void on_source_bar(const Bar&) override {
+        ++chart_bars;
+        CHECK(syminfo_.pointvalue == 64.0);
+        for (const auto& site : sites) {
+            // Derived, not measured: the day and the week that were already open
+            // are left out. The next day has closed by the second chart bar,
+            // the next week by the sixth.
+            const std::size_t first = std::string(site.timeframe) == "1D" ? 2 : 6;
+            CHECK(site.read == (chart_bars >= first));
+            if (!site.read) continue;
+            if (std::isnan(site.expected)) CHECK(std::isnan(site.value));
+            else CHECK(site.value == site.expected);
+        }
+    }
+};
+
+void requested_point_values() {
+    scenario = "requested point values";
+    PointValueReader reader;
+    prime(reader);
+    const pf_strategy_t s = handle(reader);
+    strategy_set_syminfo_pointvalue(s, 64.0);
+    const auto chart = daily_chart(8);
+    const std::pair<const char*, double> symbols[] = {
+        {"SYN:A", 2.5}, {"SYN:B", 8.0}, {"SYN:C", 0.125}, {"SYN:D", na<double>()}};
+    for (const auto& [key, value] : symbols) {
+        CHECK(strategy_set_symbol_facts(s, key, "mintick", "0.01") == 0);
+        if (!std::isnan(value))
+            CHECK(strategy_set_symbol_facts(s, key, "pointvalue", std::to_string(value).c_str()) == 0);
+    }
+    // Both feeds have a closed bar at the first chart open. It opened before the
+    // start date, so each site begins with the next bar of its own feed.
+    const std::pair<const char*, std::int64_t> frames[] = {{"1D", kDay}, {"1W", 7 * kDay}};
+    for (const auto& [tf, span] : frames) {
+        std::vector<pf_bar_t> bars;
+        std::vector<std::int64_t> closes;
+        for (auto t = kFirstOpen; t <= chart.back().timestamp; t += span) {
+            bars.push_back(pf_bar_t{3.0, 4.0, 2.0, 3.5, 9.0, t - span});
+            closes.push_back(t);
+        }
+        for (const auto& [key, value] : symbols) {
+            CHECK(strategy_set_symbol_feed(s, key, tf, bars.data(), closes.data(),
+                                           static_cast<int>(bars.size())) == 0);
+            reader.sites.push_back({key, tf, value});
+        }
+    }
+    reader.run(chart.data(), static_cast<int>(chart.size()), "D", "D", false, 4,
+               MagnifierDistribution::ENDPOINTS);
+    CHECK(reader.last_error().empty());
+    CHECK(reader.chart_bars == chart.size());
+    for (const auto& site : reader.sites) CHECK(site.read);
 }
 
 // ---- 3. argument refusals ------------------------------------------------
@@ -300,6 +460,14 @@ void argument_refusals() {
     CHECK(strategy_set_symbol_facts(s, "K", "type", nullptr) == -1);
     CHECK(strategy_set_symbol_facts(s, "K", "mintick", "0") == -1);
     CHECK(strategy_set_symbol_facts(s, "K", "mintick", "0.01x") == -1);
+    for (const char* bad : {"0", "-2", "inf", "text"}) {
+        CHECK(strategy_set_symbol_facts(s, "K", "pointvalue", bad) == -1);
+        CHECK(std::string(strategy_get_last_error(s))
+              == std::string("strategy_set_symbol_facts: pointvalue must be a positive decimal, got '")
+                     + bad + "'");
+        CHECK(std::string(strategy_get_last_error_code(s)) == "symbol_metadata_rejected");
+        CHECK(std::string(strategy_get_last_error_args(s)) == R"({"field":"point_value"})");
+    }
     CHECK(strategy_set_recorded_series(nullptr, kEarnings, &close, &value, 1) == -1);
     CHECK(strategy_set_recorded_series(s, nullptr, &close, &value, 1) == -1);
     CHECK(strategy_set_recorded_series(s, kEarnings, nullptr, &value, 1) == -1);
@@ -420,8 +588,10 @@ static_assert(OverloadProbe::Binds<OverloadProbe, const std::string&>::value,
 }  // namespace
 
 int main() {
+    supplied_symbol_metadata();
     recorded_series_exact_on_event_bars();
     setters_install_a_foreign_site();
+    requested_point_values();
     argument_refusals();
     bare_host_answers_minus_one();
     streams_refuse_request_data();

@@ -1,21 +1,7 @@
-// R5 lane PERF-P23: the Pine adapter's host view against dynamic_cast's, run by
-// run.
-//
-// PineExecutionAdapter took dynamic_cast<PineStrategyHost*> of its bound host
-// at 25 sites, several of them every bar (the account-FX lookup, the
-// percent-commission sizing basis, the leg order). The lane memoises that
-// answer per thread, keyed by the host's address, the address of its complete
-// object and its dynamic type (pine_view in src/source/pine_adapter.cpp); the
-// adapter gains no member, because it is a by-value member of
-// PineStrategyHost. The memo has to answer as dynamic_cast did whichever host
-// asks, in whatever order. This witness runs two Pine host classes that reach
-// those sites on every bar -- percent-of-equity sizing under a percent
-// commission with pyramiding, over a staged account-FX series in batch --
-// alone as a batch and as a stream, as two live streams interleaved bar by bar, three
-// streams at once in a round robin, and rebuilt in turn in one block of
-// storage. Every run's trades, net profit and broker-state hash are pinned,
-// harvested at the lane's base fc7aad62 (PF_HOST_VIEW_MEMO_DUMP=1), and every
-// shared or rebuilt run must also equal its host class's run alone.
+// A host's trades and profit must be its own, even when another host uses
+// the same thread or takes its place in storage. Compare each stream to a
+// solo stream and each rebuilt host to a solo batch: only batches use the
+// series of account rates.
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include <algorithm>
@@ -160,6 +146,8 @@ struct Pinned {
     const char* fingerprint;
 };
 
+// expectation corrected: inline fingerprints -> main's fingerprints, no
+// TradingView reading; a sizing rule alone cannot supply the trade and broker hashes.
 #include "test_adapter_host_view_memo_data.hpp"
 
 std::vector<std::pair<std::string, std::string>> observed;
@@ -295,7 +283,8 @@ int main() {
         }
         CHECK(same);
     }
-    std::printf("  %zu runs pinned; batch A %s\n", observed.size(), batch_a.c_str());
+    if (failed == 0)
+        std::printf("  %zu runs pinned; batch A %s\n", observed.size(), batch_a.c_str());
     std::printf("test_adapter_host_view_memo: %d passed, %d failed\n", passed, failed);
     return failed == 0 ? 0 : 1;
 }

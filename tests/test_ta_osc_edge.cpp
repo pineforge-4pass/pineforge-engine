@@ -70,10 +70,7 @@
  *                    flat window of a varying source (0/17). The two surviving
  *                    hypotheses demand OPPOSITE fixes, so na would be wrong
  *                    under both.
- *   ta.mfi   = 100.0 UNVERIFIED — DO NOT "FIX". Agrees with TradingView in the
- *                    all-constant construction, but is untested at a real flat
- *                    window; ta.cci is the standing proof that this exact
- *                    construction can mislead.
+ *   ta.mfi   = 100.0 Confirmed for flat and zero-flow windows.
  *   ta.wpr   -> na   already na; no pending change.
  *
  * test_degenerate_arms_negative_control() below pins stoch/cci/mfi at their
@@ -108,8 +105,7 @@ static bool near(double a, double b, double tol = 1e-9) {
 }
 
 // ----------------------------------------------------------------------------
-// RSI na-input early return (lines 34-36): once past the first bar, an na
-// source must short-circuit to na before touching the RMA chain.
+// RSI warmup needs valid changes to seed its averages.
 // ----------------------------------------------------------------------------
 static void test_rsi_na_input() {
     std::printf("test_rsi_na_input\n");
@@ -118,10 +114,9 @@ static void test_rsi_na_input() {
     CHECK(is_na(rsi.compute(10.0)));
     // Subsequent finite bars stay na during warmup (RMA seed not reached).
     CHECK(is_na(rsi.compute(11.0)));
-    // na source on a non-first bar hits the `if (is_na(src)) return na` arm
-    // *before* bar_count is consulted -> na, no state advance crash.
+    // Neither difference adjacent to the missing sample is defined.
     CHECK(is_na(rsi.compute(na<double>())));
-    // Still produces na (RMA hasn't seeded after the na bar was skipped).
+    // The averages still lack their seed.
     CHECK(is_na(rsi.compute(12.0)));
     // After enough finite bars RSI eventually becomes finite; a strictly
     // rising tail collapses rma_down to 0 -> RSI == 100 (short-circuit arm).
@@ -399,8 +394,7 @@ static void test_cog_degenerate_is_na() {
 //
 // These assertions pin CURRENT ENGINE BEHAVIOUR, not correctness. stoch's 50.0
 // is known-wrong with an unresolved correct value; cci's 0.0 is split between
-// two hypotheses that demand opposite fixes; mfi's 100.0 is unverified at a
-// real flat window. See the status block at the top of this file.
+// two hypotheses that demand opposite fixes. A later reading confirms MFI.
 //
 // If you are here because you extended the tsi/cog/cmo -> na fix to these arms
 // and this test now fails: that is the test doing its job. Do not "fix" the
@@ -429,12 +423,14 @@ static void test_degenerate_arms_negative_control() {
     CHECK(near(cci.recompute(7.0), 0.0));
 
     // ta.mfi with no negative money flow -> exactly 100.0 (NOT na).
-    // UNVERIFIED at a real flat window. MFI(5) needs length+1 = 6 bars.
+    // MFI(5) needs length+1 = 6 bars.
     ta::MFI mfi(5);
     double m = std::numeric_limits<double>::quiet_NaN();
     for (int i = 0; i < 6; ++i) m = mfi.compute(9.0, 100.0);
     CHECK(!is_na(m));
+    // Recorded on TradingView (TA reading).
     CHECK(near(m, 100.0));
+    // Recorded on TradingView (TA reading).
     CHECK(near(mfi.recompute(9.0, 100.0), 100.0));
 }
 

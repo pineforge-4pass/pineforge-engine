@@ -5,8 +5,8 @@
 //
 // TradingView compiles a series length for each of them (observed in
 // November 2026 on synthetic scripts whose length changes on every bar).
-// What TradingView computes after a length change is not recorded by a tape
-// for any of the ten: the rule below is this layer's definition of it.
+// The replay rules below specify finite results. A running math.sum that
+// overflows stays na even when the length changes.
 //
 // Every class takes the length on each call, as SeriesSma does, and answers
 // what the fixed-length class of <pineforge/ta.hpp> answers for that length
@@ -33,23 +33,23 @@
 // * ta.range is the high minus the low of the last `length` present sources.
 //   It answers na until it has that many, including when the length grows.
 //   A missing source adds no value to either window.
-// * A call whose window needs more inputs than the site holds answers na and
-//   builds nothing, so a very long length allocates nothing.
+// * A call whose window needs more inputs than the site holds answers na.
+//   No allocation is proportional to a length beyond the retained inputs.
 //
 // The length is checked before anything is updated, by SeriesSma's rule and
 // with SeriesSma's errors: an na or infinite length, a length below one
 // after truncation toward zero, or a length beyond a configured lookback cap
 // stops the run. Lookback is unlimited unless the host sets a cap; with a
-// cap a site retains its last cap + 2 inputs.
+// cap a site retains its last cap + 2 inputs (math.sum uses SeriesSma's
+// cap + 1 ring and a separate saved eviction).
 //
 // recompute() runs the current call again with other inputs, or another
 // length, from the state the call found. Each compute() is one logical
 // update of its site.
 //
-// math.sum and the biased ta.stdev keep compensated running sums. Those sums
-// restart from the replayed window on a length change; SeriesSma, the one
-// series-length sum recorded on TradingView, adjusts one running pair
-// instead. The two can differ in the last bits of a sum.
+// math.sum and the biased ta.stdev replay their finite sums on a length
+// change. SeriesSma adjusts one running pair instead, so the two can differ
+// in the last bits of a sum.
 #include <pineforge/source/pine_ta_length.hpp>
 #include <pineforge/detail/ta_lookback.hpp>
 #include <pineforge/na.hpp>
@@ -194,35 +194,6 @@ void build_window(std::optional<Window>& window, int length, bool option) {
     }
 }
 
-// math::Sum's compute() and recompute() on the window math::Sum uses, with
-// the window's storage observable.
-class SumWindow {
-    KahanWindowSum window_;
-
-public:
-    explicit SumWindow(int length) : window_(length) {}
-    double compute(double src) {
-        if (is_na(src)) {
-            window_.note_no_push();
-            return window_.seeded() ? window_.sum() : na<double>();
-        }
-        const double sum = window_.push(src);
-        return window_.seeded() ? sum : na<double>();
-    }
-    double recompute(double src) {
-        if (is_na(src)) {
-            window_.unpush();
-            window_.note_no_push();
-            return window_.seeded() ? window_.sum() : na<double>();
-        }
-        const double sum = window_.repush(src);
-        return window_.seeded() ? sum : na<double>();
-    }
-    void observe_owned_storage(OwnedStorage& out) const noexcept {
-        window_.observe_owned_storage(out);
-    }
-};
-
 // A site of a function whose fixed-length class `Window` skips na sources:
 // the site retains its non-na sources and `Window` holds the last `length`
 // of them. `option` is the function's second constructor argument (biased),
@@ -339,17 +310,31 @@ public:
     SeriesMathSum(const SeriesMathSum&) = default;
     SeriesMathSum& operator=(const SeriesMathSum&) = default;
     double compute(double source, double length) {
-        return core_.update("sum", source, length, false, false);
+        return update(source, length, false);
     }
     double recompute(double source, double length) {
-        return core_.update("sum", source, length, false, true);
+        return update(source, length, true);
     }
     void observe_owned_storage(OwnedStorage& out) const noexcept {
         core_.observe_owned_storage(out);
     }
 
 private:
-    series_stats_detail::ValidSources<series_stats_detail::SumWindow> core_;
+    double update(double source, double length, bool replace) {
+        const auto requested = series_stats_detail::checked_length(length, "sum", core_.max_lookback_);
+        // As with ValidSources, replay the first full window of each length
+        // and any replacement of that bar. The ring also carries partial sums.
+        const bool replay = requested != full_length_ || (replace && replayed_);
+        const auto mode = replay ? SeriesSma::Output::ReplaySum : SeriesSma::Output::Sum;
+        const double value = core_.update(source, requested, replace, mode);
+        full_length_ = core_.active_.count == requested ? requested : 0;
+        replayed_ = replay;
+        return value;
+    }
+
+    SeriesSma core_;
+    std::uint64_t full_length_ = 0;
+    bool replayed_ = false;
 };
 
 // ta.stdev(source, length, biased) with a series length. `biased` is taken

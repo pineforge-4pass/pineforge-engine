@@ -133,13 +133,17 @@ Decimal decimal(const std::string& text) {
     return result;
 }
 
-Decimal filled_decimal(double qty) {
+// The tape's Size (qty) is TradingView's print: at most 5 decimals, trailing
+// zeros trimmed. Compare at those printed digits, never closer (owner rule,
+// 12-13): the engine quantity is printed at 5 decimals the same way. A
+// quantity one 0.00001 step away, or sized on a 0.0001 step, still differs.
+constexpr int kTvQtyDecimals = 5;
+
+Decimal printed_decimal(double qty) {
     require(std::isfinite(qty) && qty > 0.0, "invalid engine filled quantity");
-    // No precision argument: to_chars emits the shortest decimal that
-    // round-trips to this exact filled double. An adjacent double differs.
     char text[1024];
     const auto written = std::to_chars(text, text + sizeof text, qty,
-                                       std::chars_format::fixed);
+                                       std::chars_format::fixed, kTvQtyDecimals);
     require(written.ec == std::errc{}, "cannot serialize engine filled quantity");
     return decimal(std::string(text, written.ptr));
 }
@@ -402,7 +406,7 @@ void run_row(const Row& row, const std::vector<Bar>& bars) {
         }
         ++joined;
         const Trade& got = found->second;
-        const bool same = got.is_long && filled_decimal(got.qty) == tv.qty
+        const bool same = got.is_long && printed_decimal(got.qty) == tv.qty
             && got.exit_time == tv.exit_ms;
         if (same) ++equal;
         else {

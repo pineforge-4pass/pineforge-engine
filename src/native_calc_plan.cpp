@@ -47,12 +47,15 @@ Plan plan_schedule(const State& before, std::uint32_t cadence, const Event* even
     std::uint64_t planned = 0;
     std::vector<Point> rows;
 
-    // Whether the timebase holds time boundaries at an instant. A clock with no
-    // slot there says nothing against it, so such an instant keeps the bounded
-    // rules; only a slot that says it is unbounded lifts them.
-    const auto has_boundaries = [&clock](std::int64_t instant) {
-        Slot slot;
-        return !clock(instant, slot) || slot.bounded;
+    // A later event cannot change the end of a bar that is already open.
+    // Zero represents both a raw label and a timed close at the epoch.
+    // Only a bar already open before the epoch can have the latter end.
+    const auto timed_close_due = [&](std::int64_t at) {
+        if (!s.bar_open || at < s.open_end_ms) return false;
+        if (s.open_end_ms != 0) return true;
+        Slot previous;
+        return s.has_prev_event && s.prev_event_ms < 0
+            && clock(s.prev_event_ms, previous) && previous.bounded;
     };
 
     for (std::size_t index = 0; index < count; ++index) {
@@ -125,19 +128,17 @@ Plan plan_schedule(const State& before, std::uint32_t cadence, const Event* even
             return true;
         };
 
-        // Time reaching the end of the open bar closes it before the event's own
-        // payload is applied, and ends its lifecycle: whatever the event does
-        // next belongs to a bar opened after it. A timebase without time
-        // boundaries keeps no end: its bars close on data alone.
-        if (s.bar_open && at >= s.open_end_ms && has_boundaries(at)) {
-            if (!emit(Phase::Pre, s.open_end_ms, s.last_bar_key, s.calc_in_bar,
-                      Finality::Confirmed)) {
-                return refused(failure);
-            }
+        const auto close_bar = [&](Phase phase, std::int64_t end) -> bool {
+            if (!emit(phase, end, s.last_bar_key, s.calc_in_bar, Finality::Confirmed))
+                return false;
             s.bar_open = false;
             s.open_end_ms = 0;
             s.calc_in_bar = 0;
-        }
+            return true;
+        };
+
+        if (timed_close_due(at) && !close_bar(Phase::Pre, s.open_end_ms))
+            return refused(failure);
 
         // Quiet intervals the event passes over: each one that ends by the event
         // and that the timebase says yields a bar is a bar lifecycle of its own,
@@ -158,9 +159,11 @@ Plan plan_schedule(const State& before, std::uint32_t cadence, const Event* even
             s.cursor_ms = slot.next_open_ms;
         }
 
+        if (!s.bar_open && event.kind != EventKind::AdvanceTime && !open_bar())
+            return refused(failure);
+
         switch (event.kind) {
         case EventKind::Tick:
-            if (!s.bar_open && !open_bar()) return refused(failure);
             if ((cadence & kCadenceTick) != 0) {
                 if (!emit(Phase::Post, at, s.last_bar_key, s.calc_in_bar,
                           Finality::Provisional)) {
@@ -171,13 +174,7 @@ Plan plan_schedule(const State& before, std::uint32_t cadence, const Event* even
             break;
         case EventKind::WarmupBar:
         case EventKind::Bar:
-            if (!s.bar_open && !open_bar()) return refused(failure);
-            if (!emit(Phase::Post, at, s.last_bar_key, s.calc_in_bar, Finality::Confirmed)) {
-                return refused(failure);
-            }
-            s.bar_open = false;
-            s.open_end_ms = 0;
-            s.calc_in_bar = 0;
+            if (!close_bar(Phase::Post, at)) return refused(failure);
             break;
         case EventKind::AdvanceTime:
             if (s.bar_open && (cadence & kCadenceAdvanceTime) != 0) {
@@ -219,7 +216,7 @@ std::uint64_t combine(std::uint64_t legacy, std::uint64_t group) noexcept {
 }  // namespace pineforge::native_calc
 
 namespace pineforge {
-inline namespace engine_script_run_v20 {
+inline namespace engine_script_run_v22 {
 
 // The consumer's schedule group. It is opt-in and per run: the group belongs to
 // the run generation it was enabled in (the high-water the next begin must
@@ -285,5 +282,5 @@ std::uint64_t NativeExecutionConsumer::calc_continuation_hash() const noexcept {
     return native_calc::combine(legacy, native_calc::digest(calc_group_->state));
 }
 
-}  // inline namespace engine_script_run_v20
+}  // inline namespace engine_script_run_v22
 }  // namespace pineforge

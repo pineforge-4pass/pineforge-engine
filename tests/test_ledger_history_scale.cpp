@@ -2,6 +2,7 @@
 // --write-reference artifacts; --compare-reference streams them one row at a
 // time. The default also checks an append-time oracle before any eviction.
 #include "../src/native_execution_consumer.hpp"
+#include "../src/source/order_link_run.hpp"
 #include <pineforge/report_sink.h>
 #include <pineforge/source/pine_strategy_host.hpp>
 
@@ -20,6 +21,17 @@
 #include <type_traits>
 #include <unistd.h>
 #include <utility>
+
+namespace pineforge::source {
+struct OrderLinkTest {
+    // Settle each immediate close before reusing its place. One working
+    // order suffices even when the ledger has hundreds of thousands of rows.
+    static void settle_immediate(OrderLink& link) {
+        auto& run = *link.run_;
+        for (const auto& fill : run.machine.this_point()) run.filled(fill);
+    }
+};
+} // namespace pineforge::source
 
 namespace {
 using namespace pineforge;
@@ -170,7 +182,7 @@ public:
         configure_pine_strategy(config);
         set_syminfo_session("24x7");
         set_syminfo_timezone("UTC");
-        syminfo_mintick_ = 0.01;
+        set_syminfo_mintick(0.01);
     }
     const TradeLedger& ledger() const { return trades_; }
     std::size_t observed = 0, peak_rows = 0, peak_checkpoints = 0;
@@ -185,16 +197,19 @@ public:
             // One physical opening, one script bar, an arbitrarily long
             // amendable exit-time block. The conservative seal cannot retire
             // any of it, even though a report sink is installed.
-            for (std::size_t i = 0; i < count_; ++i)
+            for (std::size_t i = 0; i < count_; ++i) {
                 strategy_close("seed", "closed history", 1.0, missing, true);
+                source::OrderLinkTest::settle_immediate(link_);
+            }
         }
     }
     void on_native_applied_event(const native_order::ExecutionAppliedEvent& event,
-                                 const NativeDecisionContext& context) override {
+                                 const NativeDecisionContext&) override {
         for (std::size_t i = 0; i < event.closed_trade_count; ++i) {
             const Trade row = get_trade(static_cast<int>(event.first_trade_index + i));
             std::string bytes = encoded(row);
-            const auto phase = static_cast<std::uint8_t>(context.coordinate.path_phase);
+            // The callback frame is the bar's; the cursor is the fill's.
+            const auto phase = static_cast<std::uint8_t>(event.cursor.point.path_phase);
             if (observed == 0) phase_seen_ = phase;
             require(phase == phase_seen_, "same-bar fixture unexpectedly mixes exit phases");
             append(bytes, phase);
@@ -295,8 +310,10 @@ void run(std::size_t count, const std::string& artifact_prefix, bool write_refer
     }};
     host.run(bars.data(), static_cast<int>(bars.size()));
     require(host.last_error().empty(), host.last_error().c_str());
-    require(host.observed == count, "fixture did not close the requested real population");
-    require(host.closed_trade_count() == count, "real closed-trade count is wrong");
+    if (host.observed != count || host.closed_trade_count() != count)
+        throw std::runtime_error("NOT COMPARED: expected " + std::to_string(count)
+            + " closes, observed " + std::to_string(host.observed) + " in callbacks and "
+            + std::to_string(host.closed_trade_count()) + " in the ledger");
     require(host.ledger().base() == 0, "fixture did not pin its full exit-time block");
     require(host.get_trade(0).exit_time == host.get_trade(static_cast<int>(count - 1)).exit_time,
             "fixture trades do not share one exit time");

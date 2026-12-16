@@ -144,9 +144,7 @@ int main() {
         {"cash per contract", true, 100, CommissionType::CASH_PER_CONTRACT, 1, capital - 100, 101},
         // #1346, no commission. No TradingView side: a derived row; the expected value,
         // pct x call-bar equity / limit, follows from the percent form above at a zero
-        // rate and from rule P without a commission (measured on TradingView with owned
-        // scripts, 2026-12-07, at margin 0, adds and reversals alike: the P rows of
-        // test_percent_limit_placement_fit.cpp). The base already sized this case so.
+        // rate. The base already sized this case so.
         {"no commission", true, 25, CommissionType::PERCENT, 0, capital, 100},
         // No TradingView side: a host-only fee switch; TradingView fixes the
         // commission for the run, so a fee changed while the order rests has no

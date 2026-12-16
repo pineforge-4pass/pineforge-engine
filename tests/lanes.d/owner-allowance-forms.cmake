@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_owner_allowance_forms)
+pineforge_add_unit_test(test_owner_allowance_forms)

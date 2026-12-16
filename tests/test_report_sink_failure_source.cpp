@@ -4,7 +4,9 @@
 #include "report_sink_failure_fixture.hpp"
 #include <pineforge/detail/scratch_file.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
+#include "cohort_table_fixture.hpp"
 
+#include <algorithm>
 #include <array>
 #include <dirent.h>
 
@@ -14,50 +16,30 @@ namespace detail = pineforge::detail;
 constexpr auto chunk = detail::ScratchArena::kChunkBytes;
 constexpr const char* retired_id = "W1-retired-corrupted-cohort";
 
-// The same explicit-instantiation access seam as test_id_adapter_storage: no
-// changed class definition and no production friend. Used only to assert the
-// setup assumption below (the target is on disk, not resident).
-using Adapter = pineforge::source::PineExecutionAdapter;
-template<class Tag, auto Member> struct Access {
-    friend auto access(Tag) { return Member; }
-};
-struct Cohorts { friend auto access(Cohorts); };
-template struct Access<Cohorts, &Adapter::cohorts_by_id_>;
+namespace orders = pineforge::native_order;
+using RootRow = std::array<std::uint64_t, 2>;
+using RootBatch = std::array<RootRow, orders::TailWindowConfig{}.successor_root_rows>;
 
-// Locate by the real AVL-node layout AND its unique key, never by an fd
-// number/prefix or an English error. Both file mode and arena mode use the
-// same 56-byte links + 40-byte CohortFacts::Record; offset zero is a sentinel.
-bool poison_at(int fd, std::uint64_t base, const std::string& id) {
-    constexpr auto links_bytes = 7 * sizeof(std::uint64_t);
-    constexpr auto record_bytes = 5 * sizeof(std::uint64_t);
-    std::array<std::uint64_t, 7> links{};
-    if (::pread(fd, links.data(), links_bytes, static_cast<off_t>(base + 1))
-            != static_cast<ssize_t>(links_bytes)
-        || links[4] != id.size() || links[5] == 0 || links[5] > 128)
+// Match the full batch of (successor, root) pairs before clearing the first root.
+bool poison_at(int fd, std::uint64_t base, const RootBatch& expected) {
+    RootBatch rows{};
+    if (::pread(fd, rows.data(), sizeof rows, static_cast<off_t>(base))
+            != static_cast<ssize_t>(sizeof rows) || rows != expected)
         return false;
-    std::string key(id.size(), '\0');
-    const auto key_offset = base + 1 + links_bytes + record_bytes;
-    if (::pread(fd, key.data(), key.size(), static_cast<off_t>(key_offset))
-            != static_cast<ssize_t>(key.size()) || key != id)
-        return false;
-    std::uint64_t handle = 0;
-    const auto record_offset = base + 1 + links_bytes;
-    require(::pread(fd, &handle, sizeof handle, static_cast<off_t>(record_offset))
-                == static_cast<ssize_t>(sizeof handle)
-                && handle != 0,
-            "poison witness found a valid production cohort record");
-    const std::uint64_t invalid_handle = 0;
-    require(::pwrite(fd, &invalid_handle, sizeof invalid_handle, static_cast<off_t>(record_offset))
-                == static_cast<ssize_t>(sizeof invalid_handle),
-            "corrupt the real retired cohort handle");
+    require(rows.front()[1] != 0, "spilled successor must have a valid root");
+    const std::uint64_t invalid_root = 0;
+    require(::pwrite(fd, &invalid_root, sizeof invalid_root,
+                     static_cast<off_t>(base + sizeof(std::uint64_t)))
+                == static_cast<ssize_t>(sizeof invalid_root),
+            "corrupt the first spilled successor root");
     return true;
 }
 
-void poison_cohort(int arena_fd) {
+void poison_root(int arena_fd, const RootBatch& expected) {
     if (arena_fd >= 0) {
         const auto supplied = detail::ScratchArena::attached()->stats().bytes_supplied;
         for (std::uint64_t base = 0; base + chunk <= supplied; base += chunk)
-            if (poison_at(arena_fd, base, retired_id)) return;
+            if (poison_at(arena_fd, base, expected)) return;
     } else {
 #if defined(__linux__)
         DIR* descriptors = ::opendir("/proc/self/fd");
@@ -73,7 +55,8 @@ void poison_cohort(int arena_fd) {
                 continue;
             struct stat status{};
             const int fd = static_cast<int>(number);
-            if (::fstat(fd, &status) == 0 && S_ISREG(status.st_mode) && poison_at(fd, 0, retired_id)) {
+            if (::fstat(fd, &status) == 0 && S_ISREG(status.st_mode) && status.st_nlink == 0
+                    && poison_at(fd, 0, expected)) {
                 found = true;
                 break;
             }
@@ -81,10 +64,10 @@ void poison_cohort(int arena_fd) {
         ::closedir(descriptors);
         if (found) return;
     }
-    throw std::runtime_error("production retired cohort record was not materialized");
+    throw std::runtime_error("production successor root batch was not materialized");
 }
 
-enum class Mode { corrupt_cohort, sealed_trade, cohort_exhaustion, exit_rank_exhaustion };
+enum class Mode { corrupt_cohort, sealed_trade, table_exhaustion };
 
 class Host final : public pineforge::source::PineStrategyHost {
 public:
@@ -103,42 +86,40 @@ public:
         set_syminfo_timezone("UTC");
         set_syminfo_session("24x7");
         set_syminfo_mintick(0.25);
-        // The later measurement made the implicit cohort spill amortised (once per
-        // interval, 64 at least); this fixture needs the retired target on
-        // disk after the all_sorted walk, as the eager spill used to leave it.
-        // Only the spill timing changes; the codec rejection is still real.
-        adapter_.fixture_cohort_implicit_spill_interval(1);
     }
     void on_source_bar(const pineforge::Bar&) override {
         const int index = pine_bar_index();
         ++callbacks;
         const auto na = std::numeric_limits<double>::quiet_NaN();
-        if (mode == Mode::cohort_exhaustion) {
-            // Header and value fit the first chunk, then this key needs one
-            // additional chunk. The refusal must name the production cohort.
-            strategy_entry(std::string(static_cast<std::size_t>(chunk), 'c'), true, na, na, 1.0);
+        if (mode == Mode::table_exhaustion) {
+            // Force each labeled store to exhaust the arena in a source callback.
+            cohort_fixture::Table cohorts;
+            detail::DiskIdTable<std::uint32_t> ranks;
+            cohorts.set_store(detail::ScratchStore::cohort);
+            ranks.set_store(detail::ScratchStore::exit_rank);
+            auto row = cohorts.emplace(active, {});
+            row.first->second.handle = cohort_open();
+            ranks.insert(active, 1);
             return;
         }
         if (mode == Mode::corrupt_cohort && index == 32) {
-            // all_sorted()'s Range pins its first row even after the loop
-            // iterator advances. A different cohort must sort first: then
-            // advancing past our retired target spills it before poisoning.
-            // Otherwise the next find() overwrites the poison with the valid
-            // resident record before the real codec can see it.
-            require(!active.empty() && active < retired_id,
-                    "poison target must follow another cohort in hash order");
-            pineforge::BrokerStateHashSink hash;
-            adapter_.hash_state(hash);
-            // Setup assumption, named so a later spill change fails HERE and
-            // not as "callbacks=64": the corrupted record is the only copy.
-            const auto& cohorts = adapter_.*access(Cohorts{});
-            require(cohorts.find_resident(retired_id) == cohorts.end(),
-                    "poison target must be spilled (not resident) before it is corrupted");
-            poison_cohort(arena_fd);
+            const orders::Request request{orders::Transact{1.0}, retired_id, ""};
+            const auto root = submit(request).handle.value();
+            const auto first = replace(root, request).successor.value();
+            const auto cohort = cohort_open();
+            cohort_add(cohort, first);
+            // The replacement after the last pair spills the entire batch.
+            RootBatch expected{};
+            auto live = first;
+            std::generate(expected.begin(), expected.end(), [&] {
+                const RootRow row{live.incarnation, root.incarnation};
+                live = replace(live, request).successor.value();
+                return row;
+            });
+            poison_root(arena_fd, expected);
             poisoned = true;
-            // Mutation: replace row.handle == 0 with false in production
-            // CohortFacts::restore_record; the checks below must turn red.
-            strategy_entry(retired_id, true, na, na, 1.0);
+            // Removing a replaced member must restore its root from scratch.
+            cohort_remove(cohort, first);
             return;
         }
         if (index % 4 == 0) {
@@ -178,9 +159,9 @@ void cohort_restore_translator(bool arena) {
             pineforge::run_failure_code_of(host), pineforge::run_failure_args_of(host),
             host.last_error().c_str());
         // No fill recalculations: callbacks at indices 0..32 total 32 + 1.
-        // A real codec rejection at recurrence must prevent index 33.
+        // Rejecting the invalid root must prevent the next callback.
         require(host.poisoned && host.callbacks == 33,
-                "real cohort codec rejection must interrupt its recurrence");
+                "invalid successor root must interrupt cohort removal");
         expect_engine_failure(host, "{}", pineforge::RunFailureCode::scratch_io_failed,
                               pineforge::RunFailureClass::resource);
     }
@@ -215,10 +196,11 @@ void production_table_identity(bool large_key) {
             "create real source exhaustion backing");
     detail::ScratchArena::attach(backing.value, supplied);
     {
-        Host host(large_key ? Mode::cohort_exhaustion : Mode::exit_rank_exhaustion);
+        Host host(Mode::table_exhaustion);
+        host.active = large_key ? std::string(static_cast<std::size_t>(chunk), 'c') : retired_id;
         run(host, tape(2));
-        // A large cohort key spills into a second chunk during submission.
-        // A short key fits; its fill then needs the separate exit-rank store.
+        // A large cohort key spills into a second chunk during insertion.
+        // A short key fits; the separate exit-rank store then needs a chunk.
         require(host.callbacks == 1, "production table must fail during its first entry");
         expect_engine_failure(host, exhaustion_args(supplied, chunk, chunk, chunk,
                                                     large_key ? "cohort" : "exit_rank"));

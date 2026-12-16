@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Focused runner proof for native higher-timeframe request.security feeds.
+"""Focused runner proof for native request.security feeds.
 
 ``inputs.json::native_security_feeds`` maps a requested timeframe ("D") to the
 exchange's own OHLCV export of that timeframe; the runner hashes each file at
@@ -167,6 +167,19 @@ class NativeSecurityFeedRunnerTests(unittest.TestCase):
             self.assertEqual(recorded["source_file_sha256"],
                              kwargs["native_security_feeds"]["D"]["source_file_sha256"])
             self.assertEqual(len(recorded["source_values_sha256"]), 64)
+
+            _write_bars(root / "seconds.csv", [20.0, 40.0], step_ms=15_000)
+            _, mixed = inputs_run_kwargs(
+                {"native_security_feeds": {"D": "daily.csv", "15S": "seconds.csv"}},
+                root, chart)
+            fake = _FakeLibrary()
+            _strategy(fake).run(chart, input_tf="15", script_tf="15",
+                                native_security_feeds=mixed["native_security_feeds"])
+            self.assertEqual(fake.events[1:], [
+                ("native", "15S", 2, [20.0, 40.0]),
+                ("native", "D", 2, [111.5, 222.5]),
+                ("run", 2, [100.0, 200.0]),
+            ])
 
     def test_engine_rejection_and_missing_feature_fail_closed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

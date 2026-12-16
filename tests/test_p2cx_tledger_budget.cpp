@@ -17,11 +17,11 @@ constexpr Size table_bytes(Size rows) { return page_count(rows) * sizeof(void*);
 // this declared cache cap separately from its two 64 KiB scratch windows.
 // resident_cache_bytes() includes sizeof(TradeLedger)+sizeof(State); it is
 // not constexpr, so budgets_and_accounting checks that full bound at runtime.
-// Layout arithmetic: 184 = 168 + 2 * sizeof(double); 328 = 184
-// + 2 * sizeof(Size) + 128; 21495808 = 65536 * 328.
+// The sink has 65536 slots of 344 bytes each. The page directory is
+// charged separately from those entries.
 static_assert(TradeLedger::kSinkCacheRows == 65536
-              && TradeLedger::kSinkCacheRows * TradeLedger::kLedgerEntryBytes == 21495808,
-              "sink-run ledger cache must declare exactly 21,495,808 entry bytes");
+              && TradeLedger::kSinkCacheRows * TradeLedger::kLedgerEntryBytes == 22544384,
+              "sink-run ledger cache must declare exactly 22,544,384 entry bytes");
 static_assert(TradeLedger::kSinkCacheRows == TradeLedger::kDefaultCacheRows,
               "sink-run ledger cache cap must equal the default cap");
 
@@ -126,12 +126,13 @@ void accounting_of(const Size budget, const Size population) {
 }
 
 void budgets_and_accounting() {
-    CHECK(TradeLedger::kLedgerEntryBytes == 328);
+    // One slot holds a 200 byte record, two words and 128 bytes of text.
+    CHECK(TradeLedger::kLedgerEntryBytes == 344);
     CHECK(TradeLedger::kDefaultCacheRows == 65536);
     CHECK(TradeLedger::kMaxCacheRows == 1048576);
     const TradeLedger empty;
     const auto sink_bound = TradeLedger::resident_cache_bytes(TradeLedger::kSinkCacheRows);
-    CHECK(sink_bound == empty.cache_resident_bytes() + 21495808
+    CHECK(sink_bound == empty.cache_resident_bytes() + 22544384
                        + table_bytes(TradeLedger::kSinkCacheRows));
     CHECK(sink_bound <= TradeLedger::resident_cache_bytes(TradeLedger::kDefaultCacheRows));
     // Exceed the small/default caps by three rows, and fill each exactly (a

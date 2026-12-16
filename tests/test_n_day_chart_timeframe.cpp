@@ -419,9 +419,8 @@ void stream_tick_labels() {
     assert(probe.stream_push_tick(last));
     assert(probe.stream_advance_time(local_stamp(3, 18)));
     assert(probe.rows.size() == 1);
-    // The old observed-tick path uses the 17:00 daily compatibility label,
-    // floored at the session after warmup, even on a multi-day chart.
-    assert(probe.rows[0].stamp == local_stamp(1, 17));
+    // The first session after warmup opens at 18:00 on the symbol clock.
+    assert(probe.rows[0].stamp == local_stamp(1, 18));
     assert(probe.rows[0].index == 0);
     assert(probe.rows[0].open == warmup.open);
     assert(probe.rows[0].close == last.price);
@@ -1197,6 +1196,30 @@ void calendar_request_tail() {
 }
 
 void calendar_stream_and_live_controls() {
+    // Derived from the engine's stream contract; no TradingView reading.
+    // Each half day takes three inputs. Warm up one input into the third bar.
+    {
+        const auto bars = calendar_inputs(9);
+        CalendarTailProbe half_day("720", false, false);
+        const bool began = half_day.stream_begin(bars.data(), 7, "240", "720");
+        assert(began);
+        assert(half_day.rows.size() == 2);
+        assert(!half_day.rows[0].islast && !half_day.rows[1].islast);
+
+        const bool continued = half_day.stream_push_bar(bars[7]);
+        assert(continued);
+        assert(half_day.rows.size() == 2);
+        assert(!half_day.rows.back().islast);
+
+        const bool completed = half_day.stream_push_bar(bars[8]);
+        assert(completed);
+        assert(half_day.rows.size() == 3);
+        calendar_bar_equal(half_day.rows.back().bar, calendar_fold(bars, 6, 9, bars[6].timestamp));
+        assert(half_day.rows.back().islast);
+        const bool ended = half_day.stream_end(false);
+        assert(ended);
+    }
+
     for (const auto& test : calendar_cases) {
         const int complete_inputs = test.boundaries[2] * 6;
         const auto input = calendar_inputs(complete_inputs + test.tail_inputs);
@@ -1956,11 +1979,11 @@ void selected_calendar_refusals() {
         bars.push_back({10.0, 10.0, 10.0, 10.0, 1.0, i * hour});
 
     const auto check = [&](std::int64_t start, const char* chart_timezone,
-                           const char* code, const char* args) {
+                           const char* code, const std::string& args, const char* session) {
         Probe chart(Action::Hold);
         auto handle = static_cast<pf_strategy_t>(&chart);
         strategy_set_syminfo_timezone(handle, "UTC");
-        strategy_set_syminfo_session(handle, "24x7");
+        strategy_set_syminfo_session(handle, session);
         strategy_set_chart_timezone(handle, chart_timezone);
         auto window = selected_window(bars);
         window.start_ms = start;
@@ -1981,9 +2004,13 @@ void selected_calendar_refusals() {
         assert(chart.report_trade_count() == 0);
     };
     check(hour + minute, "UTC", "window_boundary_unaligned",
-          R"({"bound":"start","next_boundary_ms":7200000,"previous_boundary_ms":3600000,"value_ms":3660000})");
-    check(hour, "America/New_York", "window_calendar_unsupported",
-          R"({"session":null,"timezone":"America/New_York"})");
+          R"({"bound":"start","next_boundary_ms":7200000,"previous_boundary_ms":3600000,"value_ms":3660000})", "24x7");
+    for (const char* session : {"", "24x7", "0000-0000:1234567", "0000-2400:1234567"})
+        check(hour, "America/New_York", "window_calendar_unsupported",
+              R"({"session":null,"timezone":"America/New_York"})", session);
+    for (const char* session : {"0001-0000:1234567", "0000-0000:23456", "0000-0000"})
+        check(hour, "America/New_York", "window_calendar_unsupported",
+              std::string(R"({"session":")") + session + R"(","timezone":"America/New_York"})", session);
 }
 } // namespace
 

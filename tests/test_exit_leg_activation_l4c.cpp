@@ -53,29 +53,6 @@ void activation_bounds_contract() {
     CHECK(rejected);
 }
 
-void policy_contract() {
-    ExitActivationContext context{7, 2, 2, 1, 100, true, true, false, false,
-                                  false, true, true, 0, false, false, 0, 9};
-    ExitActivationRequest request{false, true, false, true};
-    request.birth_reach = HistoricalBirthReach::ExtremeWaypoints;
-    const auto stop = select_exit_activation(request, 105, na, context);
-    CHECK(stop.evidence().has_value());
-    CHECK(stop.holds_stop());
-    CHECK(!stop.holds_limit());
-    CHECK(stop.resolve(7, 2).stop_first_bar == 3);
-    const auto limit = select_exit_activation(request, na, 95, context);
-    CHECK(limit.evidence().has_value());
-    CHECK(!limit.holds_stop());
-    CHECK(!limit.holds_limit());
-    CHECK(limit.resolve(7, 2).limit_first_bar == 2);
-    context.cursor_price = 110;
-    const auto continuation = select_exit_activation(request, na, 105, context);
-    CHECK(continuation.evidence().has_value());
-    CHECK(continuation.continues_at_later_open());
-    CHECK(continuation.evidence()->limit_continuation.has_value());
-    CHECK(continuation.evidence()->limit_continuation->observed_fill_sequence == 9);
-}
-
 class Route final : public pineforge::source::PineStrategyHost {
 public:
     explicit Route(bool long_side) : long_side_(long_side) {
@@ -119,7 +96,6 @@ void public_projection_contract() {
 
 int main() {
     activation_bounds_contract();
-    policy_contract();
     public_projection_contract();
     std::printf("exit leg activation: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

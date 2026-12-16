@@ -133,7 +133,7 @@ void test_position_pending_order_and_equity_continue() {
     CHECK(strategy.stream_end(false));
 }
 
-void test_raw_tick_gap_fill_uses_observed_price_and_time() {
+void test_raw_tick_gap_fill_uses_print_price_and_time() {
     StopStrategy strategy;
     const Bar warmup[] = {
         flat_bar(100.0, 0),
@@ -143,11 +143,12 @@ void test_raw_tick_gap_fill_uses_observed_price_and_time() {
     CHECK(strategy.stream_push_tick(tick(120'010, 10, 100.0)));
     CHECK(near(strategy.position_size(), 0.0));
 
-    // No synthetic interpolation from 100 to 105: the first observed print
-    // beyond the 103 stop is 105, so a stop-market order gaps to 105.
     CHECK(strategy.stream_push_tick(tick(120'250, 11, 105.0)));
     CHECK(near(strategy.position_size(), 1.0));
     CHECK(near(strategy.entry_price(), 105.0));
+    // expectation corrected: 180000 -> 120250, because a resting order trades at the state of the chart that reaches it
+    CHECK(strategy.entry_time() == 120'250);
+    CHECK(strategy.stream_advance_time(180'000));
     CHECK(strategy.entry_time() == 120'250);
 }
 
@@ -293,7 +294,12 @@ void test_order_action_exact_tick_time_and_comments() {
     const auto b = strategy.stream_order_action_at(0);
     CHECK(b.sequence == 2 && b.timestamp_ms == 120'234 && b.bar_index == 2);
     CHECK(!b.is_entry && b.is_long && b.quantity == 1 && b.price == 110);
-    CHECK(b.order_id == "__close__L" && b.comment == "partial");
+    const auto row = strategy.get_trade(0);
+    CHECK(row.exit_id == "__close__L" && row.exit_comment == "partial");
+    const auto& displayed = strategy.materialize_report_trade(0);
+    CHECK(displayed.exit_id == "Close entry(s) order L" && displayed.exit_comment == "partial");
+    // derived: the shown name of a close
+    CHECK(b.order_id == "Close entry(s) order L" && b.comment == "partial");
     CHECK(b.entry_incarnation == a.entry_incarnation);
 }
 
@@ -406,7 +412,7 @@ void test_confirmed_mtf_and_rejected_input() {
 
 int main() {
     test_position_pending_order_and_equity_continue();
-    test_raw_tick_gap_fill_uses_observed_price_and_time();
+    test_raw_tick_gap_fill_uses_print_price_and_time();
     test_partial_mtf_aggregator_survives_handoff();
     test_clock_materializes_quiet_bars();
     test_clock_skips_out_of_session_intervals();

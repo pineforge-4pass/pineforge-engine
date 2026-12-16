@@ -1,8 +1,7 @@
 // #1391: a stop that is live into the night leg of a split session fills on
 // the night leg's open bar.
 //
-// The session lists a night leg and then a day leg, and the run says that its
-// comma-separated ranges are separate sessions (session_legs = leg). The
+// The exchange session lists a night leg and a day leg separated by a comma. The
 // script takes a long market entry on the day leg's first regular bar when
 // flat, and on the day leg's last regular bar places a stop exit at that
 // bar's low. The stop is live from the next bar, the night leg's open bar.
@@ -12,10 +11,7 @@
 //     the exit is on that bar at its open.
 //   touch_fills_at_stop: the night-leg open bar opens above the stop and its
 //     low reaches it, so the exit is on that bar at the stop.
-//   session_legs_off_control: the bars of the first row with
-//     session_legs = day. The session day then starts at the night leg, the
-//     day leg's open is not a first regular bar, and the script takes no
-//     entry, so there is no exit.
+//   session_legs_off_control: the comma still marks the day leg's first bar.
 //
 // In every row the bar after the night-leg open bar also trades through the
 // stop, so an exit one bar late shows as a different exit time.
@@ -92,9 +88,8 @@ public:
     }
 };
 
-// Runs one row. With expect_exit false the row expects no trade at all.
 bool check_row(const char* row, bool session_legs, const Bar& night_open, const Bar& after,
-               bool expect_exit, double exit_price) {
+               double exit_price) {
     const std::vector<Bar> bars = night_leg_bars(night_open, after);
     NightLegStopScript script(session_legs);
     script.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
@@ -103,18 +98,6 @@ bool check_row(const char* row, bool session_legs, const Bar& night_open, const 
                              "actual status=%d error='%s'\n",
                      row, script.last_run_status(), script.last_error().c_str());
         return false;
-    }
-    if (!expect_exit) {
-        if (script.trade_count() != 0) {
-            const Trade trade = script.get_trade(0);
-            std::fprintf(stderr, "ROW %s FAIL: expected no trade, actual count=%d, first "
-                                 "entry=%lld exit=%lld\n",
-                         row, script.trade_count(), static_cast<long long>(trade.entry_time),
-                         static_cast<long long>(trade.exit_time));
-            return false;
-        }
-        std::printf("ROW %s PASS\n", row);
-        return true;
     }
     if (script.trade_count() != 1) {
         std::fprintf(stderr, "ROW %s FAIL: expected one trade, actual count=%d\n", row,
@@ -149,7 +132,7 @@ int main() {
     // open bar that gaps through a live stop fills it at its open (3 of 3).
     if (!check_row("gap_fills_at_night_open", true,
                    candle(stamp(1, 1725), 95, 96, 94, 95),
-                   candle(stamp(1, 1740), 95, 96, 94, 95), true, 95)) {
+                   candle(stamp(1, 1740), 95, 96, 94, 95), 95)) {
         ++failed;
     }
     // Expected by hand: the 17:25 bar opens at 100 and its low of 98 reaches
@@ -158,15 +141,15 @@ int main() {
     // touches a live stop fills it at the stop.
     if (!check_row("touch_fills_at_stop", true,
                    candle(stamp(1, 1725), 100, 100.5, 98, 99.5),
-                   candle(stamp(1, 1740), 97, 98, 96, 97), true, kStop)) {
+                   candle(stamp(1, 1740), 97, 98, 96, 97), kStop)) {
         ++failed;
     }
-    // Expected by hand, engine-only: with session_legs = day the session day
-    // opens at the night leg, so the 08:45 bar is not a first regular bar and
-    // the script never enters.
+    // expectation corrected: no trade -> the same gap fill, because D1 marks
+    // the leg open independently of the risk metadata.
+    // derived from the rule (TradingView readings W2 + W3, 2026-12-11); the old value had no TradingView reading
     if (!check_row("session_legs_off_control", false,
                    candle(stamp(1, 1725), 95, 96, 94, 95),
-                   candle(stamp(1, 1740), 95, 96, 94, 95), false, kNaN)) {
+                   candle(stamp(1, 1740), 95, 96, 94, 95), 95)) {
         ++failed;
     }
     return failed == 0 ? 0 : 1;

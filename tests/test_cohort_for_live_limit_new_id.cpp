@@ -1,57 +1,41 @@
-// CR-365 R2-A: a new source id refused at the live cohort limit.
-//
-// The canonical PineExecutionAdapter::cohort_for must refuse such an id before
-// the host issues a cohort handle or receipt. Use explicitly configured
-// limits on either side of the former cap. Build the live set from real
-// pending entries and compare with the read-only ticket for that state and
-// the largest handle the kernel really issued to a live row.
+// A new id at the live limit must fail the run without changing the orders.
+#include <pineforge/pineforge.h>
 #include <pineforge/source/pine_strategy_host.hpp>
 
-#include <algorithm>
+#include "../src/source/order_link_run.hpp"
+
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <exception>
 #include <limits>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
 
-namespace {
-using Adapter = pineforge::source::PineExecutionAdapter;
-namespace detail = pineforge::detail;
-
-// The same explicit-instantiation access seam as test_id_adapter_storage.cpp:
-// no changed class definition or production friend.
-template<class Tag, auto Member> struct Access {
-    friend auto access(Tag) { return Member; }
-};
-struct Cohorts { friend auto access(Cohorts); };
-struct CohortFor { friend auto access(CohortFor); };
-template struct Access<Cohorts, &Adapter::cohorts_by_id_>;
-template struct Access<CohortFor, &Adapter::cohort_for>;
-
-struct Refusal {
-    bool refused = false;
-    std::string what, args;
-    int code = -1;
-};
-
-template<class Call> Refusal attempt(Call&& call) {
-    Refusal result;
-    try {
-        call();
-    } catch (const detail::ScratchCapacityError& error) {
-        const auto failure = pineforge::classify_run_failure(error);
-        result.refused = true;
-        result.what = error.what();
-        result.args = failure.args ? *failure.args : std::string("<none>");
-        result.code = static_cast<int>(failure.code);
+namespace pineforge::source {
+// The same read-only view of the working orders as in test_order_link.
+struct OrderLinkTest {
+    static const auto& orders(const OrderLink& link) {
+        return link.run_->machine.orders();
     }
-    return result;
+    static bool has_cover(const OrderLink& link) {
+        return !link.run_->machine.cover().empty();
+    }
+};
+} // namespace pineforge::source
+
+namespace {
+std::string entry_id(std::size_t index) {
+    return "live-" + std::to_string(index);
 }
 
-class LiveLimitHost final : public pineforge::source::PineStrategyHost {
+double entry_price(std::size_t index) {
+    return 1.0 + 0.25 * index; // Even the last buy limit lies below every low.
+}
+
+class LiveLimitHost : public pineforge::source::PineStrategyHost {
 public:
     explicit LiveLimitHost(std::size_t limit) : limit_(limit) {
         pineforge::source::PineStrategyConfig config;
@@ -66,97 +50,124 @@ public:
         descriptor.struct_size = static_cast<std::uint32_t>(sizeof descriptor);
         descriptor.version = 1;
         descriptor.backend = PF_SCRATCH_TABLE_BOUNDED_MEMORY;
-        const int tables = set_scratch_tables_v1(&descriptor);
-        const int cap = strategy_set_scratch_live_order_ids_limit_v1(
-            static_cast<pineforge::BacktestEngine*>(this), limit_);
+        const int tables = strategy_set_scratch_tables_v1(handle(), &descriptor);
+        const int cap = strategy_set_scratch_live_order_ids_limit_v1(handle(), limit_);
         if (tables != 0 || cap != 0)
-            fail("NOT COMPARED: expected setter statuses 0/0; scratch="
-                 + std::to_string(tables) + " limit=" + std::to_string(cap));
+            throw std::runtime_error("NOT COMPARED: expected setter statuses 0/0; scratch="
+                                     + std::to_string(tables) + " limit=" + std::to_string(cap));
     }
+
+    pf_strategy_t handle() { return static_cast<pineforge::BacktestEngine*>(this); }
 
     void on_source_bar(const pineforge::Bar&) override {
         const auto bar = static_cast<std::size_t>(pine_bar_index());
-        const auto na = std::numeric_limits<double>::quiet_NaN();
-        if (bar < limit_) {
-            strategy_entry("live-" + std::to_string(bar), true, 1.0, na, 1.0); // Never fills.
-        } else if (bar == limit_) {
-            probe();
+        if (bar == limit_) {
+            setup_error = order_mismatch();
+            if (!setup_error.empty()) return;
+            attempted = true;
         }
+        strategy_entry(entry_id(bar), true, entry_price(bar),
+                       std::numeric_limits<double>::quiet_NaN(), 1.0);
     }
 
-    bool probed = false;
-    std::string verdict;
+    std::string order_mismatch() const {
+        const auto& orders = pineforge::source::OrderLinkTest::orders(link_);
+        if (orders.size() != limit_)
+            return "expected " + std::to_string(limit_) + " working orders, got "
+                + std::to_string(orders.size());
+        for (std::size_t i = 0; i < limit_; ++i) {
+            const auto& order = orders[i];
+            const auto price = order.working_price();
+            if (order.terms.key != entry_id(i) || price.kind != pineforge::order_machine::Price::Limit
+                || price.level != entry_price(i))
+                return "expected " + entry_id(i) + " limit " + std::to_string(entry_price(i))
+                    + ", got " + order.terms.key + " kind " + std::to_string(price.kind)
+                    + " price " + std::to_string(price.level);
+        }
+        return {};
+    }
+
+    bool attempted = false;
+    std::string setup_error;
 
 private:
     const std::size_t limit_;
-
-    void fail(const std::string& why) {
-        if (verdict.empty()) verdict = why;
-    }
-
-    void probe() {
-        probed = true;
-        auto& table = adapter_.*access(Cohorts{});
-        const std::size_t limit = limit_;
-        std::size_t live = 0;
-        std::uint64_t max_handle = 0;
-        for (const auto& row : table.resident_rows()) {
-            if (!row.second.spillable()) ++live;
-            max_handle = std::max<std::uint64_t>(max_handle, row.second.handle.value);
-        }
-        const auto logical = table.size();
-        const auto resident = table.resident_size();
-        // The ticket the table itself raises for another new id in this state.
-        const auto reference = attempt([&] { table.require_insert("cr365-live-limit-reference"); });
-        const auto hash_before = broker_state_hash_projection();
-        const auto actual = attempt([&] { (void)(adapter_.*access(CohortFor{}))("cr365-live-limit-new-id"); });
-        const auto hash_after = broker_state_hash_projection();
-        const auto next = cohort_open();
-        std::printf("R2-A live_limit=%zu live=%zu resident=%zu logical=%llu max_handle=%llu "
-                    "next_handle=%llu reference_refused=%d actual_refused=%d resource=%s code=%d "
-                    "text=\"%s\"\n",
-                    limit, live, resident, static_cast<unsigned long long>(logical),
-                    static_cast<unsigned long long>(max_handle),
-                    static_cast<unsigned long long>(next.value), reference.refused ? 1 : 0,
-                    actual.refused ? 1 : 0, actual.args.c_str(), actual.code, actual.what.c_str());
-        if (live != limit || resident < limit || logical != live)
-            return fail("NOT COMPARED: live cohort set is not at its limit (live=" + std::to_string(live)
-                        + " limit=" + std::to_string(limit) + " logical=" + std::to_string(logical) + ")");
-        if (!reference.refused || reference.what != detail::scratch_resident_cohort_limit_message(limit))
-            return fail("BEHAVIOR: expected table ticket text '"
-                        + detail::scratch_resident_cohort_limit_message(limit)
-                        + "'; actual '" + reference.what + "'");
-        if (!actual.refused)
-            return fail("BEHAVIOR: cohort_for accepted a new id at the live cohort limit");
-        if (actual.what != reference.what || actual.args != reference.args || actual.code != reference.code)
-            return fail("BEHAVIOR: cohort_for refused with a different resource or text than the table limit ("
-                        + actual.args + " / " + actual.what + ")");
-        if (hash_after != hash_before || table.size() != logical || table.resident_size() != resident)
-            return fail("BEHAVIOR: the refused cohort_for mutated source or kernel state");
-        if (next.value != max_handle + 1)
-            return fail("BEHAVIOR: the refused cohort_for consumed a host cohort handle (next="
-                        + std::to_string(next.value) + " expected=" + std::to_string(max_handle + 1) + ")");
-    }
 };
+
+void exit_without_a_target_at_limit() {
+    struct ExitHost final : LiveLimitHost {
+        ExitHost() : LiveLimitHost(1) {}
+        void on_source_bar(const pineforge::Bar& bar) override {
+            if (pine_bar_index() == 0) {
+                LiveLimitHost::on_source_bar(bar);
+                return;
+            }
+            setup_error = order_mismatch();
+            if (!setup_error.empty()) return;
+            attempted = true;
+            strategy_exit("X", "absent", 2100.0, std::numeric_limits<double>::quiet_NaN());
+        }
+        bool has_cover() const { return pineforge::source::OrderLinkTest::has_cover(link_); }
+    } host;
+    const pineforge::Bar bars[] = {
+        {2000, 2001, 1999, 2000, 1000, 86'400'000},
+        {2000, 2001, 1999, 2000, 1000, 86'460'000},
+    };
+    host.run(bars, 2, "1", "1");
+    if (!host.attempted)
+        throw std::runtime_error("NOT COMPARED: expected one exit attempt, got none: "
+                                 + host.setup_error + host.last_error());
+    if (!host.last_error().empty())
+        throw std::runtime_error("the exit with no target failed: " + host.last_error());
+    // Derived from rule 4, rule 5, rule 6, rule 9 and rule 13 (machine play); no TradingView reading
+    if (host.has_cover() || !host.order_mismatch().empty())
+        throw std::runtime_error("an unrelated exit must leave only the waiting entry: "
+                                 + host.last_error() + host.order_mismatch());
+}
+
+void check_limit(std::size_t limit, const std::string& printed_limit) {
+    LiveLimitHost host(limit);
+    std::vector<pineforge::Bar> bars(limit + 1);
+    for (std::size_t i = 0; i < bars.size(); ++i)
+        bars[i] = {2000.0, 2001.0, 1999.0, 2000.0, 1000.0,
+                   86'400'000LL + static_cast<std::int64_t>(i) * 60'000};
+    host.run(bars.data(), static_cast<int>(bars.size()), "1", "1");
+
+    if (!host.setup_error.empty())
+        throw std::runtime_error("NOT COMPARED: " + host.setup_error);
+    if (!host.attempted)
+        throw std::runtime_error("NOT COMPARED: expected one extra entry, got none; run error: "
+                                 + host.last_error());
+
+    const auto handle = host.handle();
+    const int status = strategy_last_run_status(handle);
+    const std::string text = strategy_get_last_error(handle);
+    const std::string code = strategy_get_last_error_code(handle);
+    const std::string args = strategy_get_last_error_args(handle);
+    const std::string expected = "more than " + printed_limit
+        + " order ids active at once (placed and not yet closed or cancelled); "
+          "close or cancel orders sooner, or reuse ids";
+    if (status != 1 || text != expected || code != "scratch_capacity_exceeded"
+        || args != R"({"resource":"cohort_orders_live"})")
+        throw std::runtime_error("BEHAVIOR: expected status 1 and live id refusal '" + expected
+                                 + "'; got status " + std::to_string(status) + " " + code
+                                 + " " + args + " '" + text + "'");
+    const auto mismatch = host.order_mismatch();
+    if (!mismatch.empty()) throw std::runtime_error("BEHAVIOR: after refusal, " + mismatch);
+    const auto open = host.native_open_lots(bars.back().close).size();
+    const auto closed = host.closed_trade_count();
+    if (open != 0 || closed != 0)
+        throw std::runtime_error("BEHAVIOR: expected no trades, got " + std::to_string(open)
+                                 + " open and " + std::to_string(closed) + " closed");
+}
 } // namespace
 
 int main() {
     try {
-        for (const std::size_t limit : {4097, 2}) {
-            LiveLimitHost host(limit);
-            if (!host.verdict.empty()) throw std::runtime_error(host.verdict);
-            std::vector<pineforge::Bar> bars(limit + 1);
-            for (std::size_t i = 0; i < bars.size(); ++i)
-                bars[i] = {100.0, 101.0, 99.0, 100.0, 1000.0,
-                           1736121600000LL + static_cast<std::int64_t>(i) * 60000};
-            host.run(bars.data(), static_cast<int>(bars.size()), "1", "1");
-            if (!host.last_error().empty())
-                throw std::runtime_error("NOT COMPARED: expected no run error; actual: " + host.last_error());
-            if (!host.probed)
-                throw std::runtime_error("NOT COMPARED: expected probe count 1; actual 0");
-            if (!host.verdict.empty()) throw std::runtime_error(host.verdict);
-        }
-        std::puts("cohort_for live-limit new id: OK");
+        exit_without_a_target_at_limit();
+        check_limit(4097, "4,097");
+        check_limit(2, "2");
+        std::puts("new order id at the live limit: OK");
         return 0;
     } catch (const std::exception& error) {
         const std::string_view message = error.what();

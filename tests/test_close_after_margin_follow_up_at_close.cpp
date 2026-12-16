@@ -24,15 +24,24 @@
  *   - the open lot's entry signal is the close's comment;
  *   - a later strategy.close of the long entry's id leaves the lot open.
  *
- * The bars and the money are invented. Equity 1512, point value 1, tick 1,
- * quantity step 1, no commission. The short of 13 is sent at bar 0's close of
- * 100 and fills two ticks lower, at 98. Bar 3 opens at 101 nearer its low of
- * 100, so its path is open, low, high 110, close 104. At the high the book
- * lacks 74 of its 1430 requirement, less than one unit's margin: one unit is
- * called, filled at 112. Re-marked at that fill the book of 12 still lacks 14,
- * more than two slippage steps, while the close's own check finds it covered:
- * one more unit is owed to the close, filled at 106. The legs' stops at 130
- * and limits at 70 are never reached.
+ * Derived, not measured: the bars and the money are invented. Recorded on
+ * TradingView 2026-12-13, with orders on the close: a call found at the close
+ * trades first, then the script's close takes every unit held before the call,
+ * and the called units end open on the other side. Here the second call is found
+ * at the high, at the first call's fill, and waits for the close; three untouched
+ * brackets rest beside the short.
+ *
+ * Equity 1500, point value 1, tick 1, quantity step 1, no commission. The
+ * short of 13 is sent at bar 0's close of 100 and fills two ticks lower, at 98.
+ * Bar 3 opens at 101 nearer its low of 100, so its path is open, low, high 110,
+ * close 104. At the high the 13 units need 1430 against an equity of 1344. The
+ * shortfall of 86 is less than one unit's margin: one unit is called, filled at
+ * 112. The check at that fill leaves out the called unit's own loss: the 12
+ * units left need 1344 against 1332. The shortfall of 12 calls one more unit at
+ * the next point, the close, filled at 106. The close itself is covered, so no
+ * third call follows. The legs' stops at 130 and limits at 70 are never
+ * reached. (Expectation corrected: the equity was 1512, where that second check
+ * is exactly covered and no second call is due.)
  */
 
 #include <cmath>
@@ -92,7 +101,7 @@ public:
         set_syminfo_pointvalue(1.0);
         set_syminfo_metadata("qty_step", 1.0);
         source::PineStrategyConfig config;
-        config.initial_capital = 1512.0;
+        config.initial_capital = 1500.0;
         config.default_qty_type = static_cast<int>(QtyType::FIXED);
         config.default_qty_value = 1.0;
         config.pyramiding = 0;

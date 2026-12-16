@@ -172,7 +172,10 @@ public:
     const Bar& bar() const { return current_bar_; }
     int bar_idx() const { return bar_index_; }
     int trades() const { return static_cast<int>(trades_.size()); }
-    bool recalc_active() const { return coof_fill_recalc_active_; }
+    // Fills so far, as a script can count them: every entry fill adds an open
+    // trade, every closed lot moves one open trade to the closed list (so it
+    // adds 2 - 1). The count only grows, one step per filled lot.
+    int fills_seen() const { return opentrades() + 2 * trades(); }
 };
 
 void dump_trades(const BacktestEngine& e, const char* title) {
@@ -317,7 +320,13 @@ public:
 
     void on_source_bar(const Bar& b) override {
         const int64_t next_ts = b.timestamp + kDayMs;
-        const bool ordinary = !recalc_active();
+        // With calc_on_order_fills a calculation that follows a fill is the
+        // fill's recalculation; one with no fill since the last calculation is
+        // the bar's ordinary close. A script sees that as a change in its own
+        // trade counts (the retired adapter's internal recalc flag is gone).
+        const int seen = fills_seen();
+        const bool recalc = seen != fills_at_last_calc_;
+        const bool ordinary = !recalc;
         // D-1's ordinary close calc: arm tomorrow's trigger.
         auto nx = plan_.find(next_ts);
         if (nx != plan_.end() && ordinary) {
@@ -333,7 +342,7 @@ public:
         auto it = plan_.find(b.timestamp);
         if (it != plan_.end()) {
             const Plan& pl = it->second;
-            if (pl.trigger == "LL" && pl.recalc_born && recalc_active()
+            if (pl.trigger == "LL" && pl.recalc_born && recalc
                 && has_lot("X") && !has_lot("LL") && !ll_armed_) {
                 ll_armed_ = true;
                 strategy_order("LL", true, 1.0, pl.level);
@@ -343,7 +352,7 @@ public:
                 const Bar& prev = feed_[static_cast<size_t>(bar_index_ - 1)];
                 EngineFiring f;
                 f.ts = b.timestamp;
-                f.in_recalc = recalc_active();
+                f.in_recalc = recalc;
                 f.confirmed = confirmed();
                 f.sensors = encode_context(b, prev, confirmed(), tv_cycle(b.timestamp));
                 f.trigger_fill = lot_price(pl.trigger);
@@ -355,6 +364,7 @@ public:
                 ll_armed_ = false;
             }
         }
+        fills_at_last_calc_ = seen;
     }
 
 private:
@@ -370,6 +380,7 @@ private:
     std::map<int64_t, Plan> plan_;
     int fired_ = -1;
     bool ll_armed_ = false;
+    int fills_at_last_calc_ = 0;
 };
 
 void test_engine_recalc_context_matches_tape() {

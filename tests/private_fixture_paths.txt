@@ -6,11 +6,17 @@
 // overlay restores, so a skip marker must be one of these exactly.
 // manifest: l44/pr1-manifest.tsv sha256 9a2727d455c1b470d515665428e2c6e090a22ac07f87255d1ca9c20d5528bd62
 // manifest: l50/pr1b-inventory.tsv sha256 4c59bcf9e5ec145df37c23f9ac5c63fdd0fc3d97e69ab81b283fc0fb2a90cdec
-// dirs: 2704
+// dirs counts the D lines, files the F lines and paths both. They include the
+// fixture directory and the one fixture file that each of the seven *_private
+// rows reads at run time (daily_loss_booked_marks, daily_loss_fill_sequence,
+// entry_fee_reserve, order_calculations, order_link_default_size,
+// order_link_margin, order_link_programs), and the us_equity_captures
+// directory with the four files that four more *_private rows read.
+// dirs: 2712
 // expectation corrected: 10236 -> 10238 files and 12940 -> 12942 paths,
 // because the series-origin tape reader also requires its feed and bounds.
-// files: 10238
-// paths: 12942
+// files: 10249
+// paths: 12961
 D tests/fixtures/add_sibling_margin
 D tests/fixtures/add_sibling_margin/tailb-adds-mkt-c0s0
 D tests/fixtures/add_sibling_margin/tailb-adds-mkt-c10s2
@@ -489,6 +495,8 @@ D tests/fixtures/daily_break_close/w11-tclose3-eur1d
 D tests/fixtures/daily_break_close/w11-tclose3-xau1d
 D tests/fixtures/daily_break_close/w11-tclose3-xaum
 D tests/fixtures/daily_break_close/w11-tclose3-xauw
+D tests/fixtures/daily_loss_booked_marks
+D tests/fixtures/daily_loss_fill_sequence
 D tests/fixtures/daily_magnifier
 D tests/fixtures/daily_magnifier/xc-dmag-dip-off-xau1d
 D tests/fixtures/daily_magnifier/xc-dmag-dip-xau1d
@@ -501,6 +509,7 @@ D tests/fixtures/dst_day_close/w12-tzscan-capitalcom-btcusd
 D tests/fixtures/e19_allin_trim
 D tests/fixtures/e19_allin_trim/hthin-e19-allin-trim
 D tests/fixtures/e19_excursion_tape/hm-e19-coof-scratch
+D tests/fixtures/entry_fee_reserve
 D tests/fixtures/exit_binding
 D tests/fixtures/exit_binding/bars
 D tests/fixtures/exit_binding/base
@@ -2075,6 +2084,10 @@ D tests/fixtures/open_entry_fee_charged/s5c-equity-nofee-pct
 D tests/fixtures/open_fill_order
 D tests/fixtures/open_fill_order/r1c-ra-prior-limit
 D tests/fixtures/open_fill_order/w8a-dca-open
+D tests/fixtures/order_calculations
+D tests/fixtures/order_link_default_size
+D tests/fixtures/order_link_margin
+D tests/fixtures/order_link_programs
 D tests/fixtures/pending_entry_trail
 D tests/fixtures/pending_entry_trail/hm-orders-h3-f-long-pending-seed
 D tests/fixtures/pending_entry_trail/hm-orders-h3-f-short-pending-seed
@@ -2638,8 +2651,6 @@ D tests/fixtures/symbol_calendar/xc-flags-xau15-memorial
 D tests/fixtures/symbol_calendar/xc-flags-xau15-thanksgiving
 D tests/fixtures/symbol_calendar/xc-flags-xau15-yearend
 D tests/fixtures/syminfo_mincontract
-D tests/fixtures/syminfo_mincontract/aapl-15
-D tests/fixtures/syminfo_mincontract/aapl-1d
 D tests/fixtures/syminfo_mincontract/btcusdt-15
 D tests/fixtures/syminfo_mincontract/btcusdt-1d
 D tests/fixtures/syminfo_mincontract/es1-15
@@ -2650,6 +2661,8 @@ D tests/fixtures/syminfo_mincontract/eurusd-15
 D tests/fixtures/syminfo_mincontract/eurusd-1d
 D tests/fixtures/syminfo_mincontract/f-15
 D tests/fixtures/syminfo_mincontract/f-1d
+D tests/fixtures/syminfo_mincontract/mincontract_case_a-15
+D tests/fixtures/syminfo_mincontract/mincontract_case_a-1d
 D tests/fixtures/syminfo_mincontract/nifty-15
 D tests/fixtures/syminfo_mincontract/nifty-1d
 D tests/fixtures/syminfo_mincontract/nq1-15
@@ -2703,6 +2716,7 @@ D tests/fixtures/tvdef_drops/tdd-r3-reversal-voids-global-exit
 D tests/fixtures/tvdef_drops/tdd-r3-reversal-voids-global-exit-fixed1
 D tests/fixtures/tvdef_drops/tdd-r3-reversal-voids-global-exit-half
 D tests/fixtures/tvdef_drops/tdd-r3b-reversal-voids-right-side-exit
+D tests/fixtures/us_equity_captures
 D tests/fixtures/whole_lot_tie
 D tests/fixtures/whole_lot_tie/jd-drift-over
 D tests/fixtures/whole_lot_tie/jd-drift-under
@@ -5143,6 +5157,8 @@ F tests/fixtures/daily_break_close/w11-tclose3-xauw/meta.json
 F tests/fixtures/daily_break_close/w11-tclose3-xauw/metrics.json
 F tests/fixtures/daily_break_close/w11-tclose3-xauw/strategy.pine
 F tests/fixtures/daily_break_close/w11-tclose3-xauw/tv_trades.csv
+F tests/fixtures/daily_loss_booked_marks/rows.tsv
+F tests/fixtures/daily_loss_fill_sequence/rows.tsv
 F tests/fixtures/daily_magnifier/README.md
 F tests/fixtures/daily_magnifier/bars.inc
 F tests/fixtures/daily_magnifier/xc-dmag-dip-off-xau1d/meta.json
@@ -5188,6 +5204,7 @@ F tests/fixtures/e19_excursion_tape/hm-e19-coof-scratch/tv_trades.csv
 F tests/fixtures/e19_excursion_tape/hm-e19-stop-reversal-grouping/meta.json
 F tests/fixtures/e19_excursion_tape/hm-e19-stop-reversal-grouping/metrics.json
 F tests/fixtures/e19_excursion_tape/tv_rows.inc
+F tests/fixtures/entry_fee_reserve/rows.tsv
 F tests/fixtures/exit_binding/README.md
 F tests/fixtures/exit_binding/bars/ethusdtp-2025-10-30-2025-11-05.csv
 F tests/fixtures/exit_binding/base/metrics.json
@@ -10155,6 +10172,10 @@ F tests/fixtures/open_fill_order/w8a-dca-open/meta.json
 F tests/fixtures/open_fill_order/w8a-dca-open/metrics.json
 F tests/fixtures/open_fill_order/w8a-dca-open/strategy.pine
 F tests/fixtures/open_fill_order/w8a-dca-open/tv_trades.csv
+F tests/fixtures/order_calculations/programs.tsv
+F tests/fixtures/order_link_default_size/rows.tsv
+F tests/fixtures/order_link_margin/programs.tsv
+F tests/fixtures/order_link_programs/programs.tsv
 F tests/fixtures/pending_entry_trail/README.md
 F tests/fixtures/pending_entry_trail/bars.inc
 F tests/fixtures/pending_entry_trail/hm-orders-h3-f-long-pending-seed/meta.json
@@ -12499,14 +12520,6 @@ F tests/fixtures/symbol_calendar/xc-flags-xau15-yearend/metrics.json
 F tests/fixtures/symbol_calendar/xc-flags-xau15-yearend/strategy.pine
 F tests/fixtures/symbol_calendar/xc-flags-xau15-yearend/tv_trades.csv
 F tests/fixtures/syminfo_mincontract/README.md
-F tests/fixtures/syminfo_mincontract/aapl-15/meta.json
-F tests/fixtures/syminfo_mincontract/aapl-15/metrics.json
-F tests/fixtures/syminfo_mincontract/aapl-15/strategy.pine
-F tests/fixtures/syminfo_mincontract/aapl-15/tv_trades.csv
-F tests/fixtures/syminfo_mincontract/aapl-1d/meta.json
-F tests/fixtures/syminfo_mincontract/aapl-1d/metrics.json
-F tests/fixtures/syminfo_mincontract/aapl-1d/strategy.pine
-F tests/fixtures/syminfo_mincontract/aapl-1d/tv_trades.csv
 F tests/fixtures/syminfo_mincontract/btcusdt-15/meta.json
 F tests/fixtures/syminfo_mincontract/btcusdt-15/metrics.json
 F tests/fixtures/syminfo_mincontract/btcusdt-15/strategy.pine
@@ -12547,6 +12560,14 @@ F tests/fixtures/syminfo_mincontract/f-1d/meta.json
 F tests/fixtures/syminfo_mincontract/f-1d/metrics.json
 F tests/fixtures/syminfo_mincontract/f-1d/strategy.pine
 F tests/fixtures/syminfo_mincontract/f-1d/tv_trades.csv
+F tests/fixtures/syminfo_mincontract/mincontract_case_a-15/meta.json
+F tests/fixtures/syminfo_mincontract/mincontract_case_a-15/metrics.json
+F tests/fixtures/syminfo_mincontract/mincontract_case_a-15/strategy.pine
+F tests/fixtures/syminfo_mincontract/mincontract_case_a-15/tv_trades.csv
+F tests/fixtures/syminfo_mincontract/mincontract_case_a-1d/meta.json
+F tests/fixtures/syminfo_mincontract/mincontract_case_a-1d/metrics.json
+F tests/fixtures/syminfo_mincontract/mincontract_case_a-1d/strategy.pine
+F tests/fixtures/syminfo_mincontract/mincontract_case_a-1d/tv_trades.csv
 F tests/fixtures/syminfo_mincontract/nifty-15/meta.json
 F tests/fixtures/syminfo_mincontract/nifty-15/metrics.json
 F tests/fixtures/syminfo_mincontract/nifty-15/strategy.pine
@@ -12747,6 +12768,10 @@ F tests/fixtures/tvdef_drops/tdd-r3b-reversal-voids-right-side-exit/meta.json
 F tests/fixtures/tvdef_drops/tdd-r3b-reversal-voids-right-side-exit/metrics.json
 F tests/fixtures/tvdef_drops/tdd-r3b-reversal-voids-right-side-exit/strategy.pine
 F tests/fixtures/tvdef_drops/tdd-r3b-reversal-voids-right-side-exit/tv_trades.csv
+F tests/fixtures/us_equity_captures/test_engine_trade_accessors.tsv
+F tests/fixtures/us_equity_captures/test_fx_excursion_per_bar_factor.tsv
+F tests/fixtures/us_equity_captures/test_fx_excursion_percent_two_factors.tsv
+F tests/fixtures/us_equity_captures/test_pine_trade_samples.tsv
 F tests/fixtures/whole_lot_tie/README.md
 F tests/fixtures/whole_lot_tie/bars.inc
 F tests/fixtures/whole_lot_tie/jd-drift-over/meta.json

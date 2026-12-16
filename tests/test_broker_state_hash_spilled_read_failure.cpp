@@ -244,7 +244,7 @@ void check_failure_code(const Host& host) {
 // records the value.
 //
 // The run: four script bars on the chart timeframe. Bar 1 places kResidentRows
-// resting strategy.order limits (the book's resident bound, so the journal
+// resting native limits (the book's resident bound, so the journal
 // has paged already); bar 2 places the rest, and the 4,097th live row is the
 // book's first spill: its files are the unlinked descriptors that appear
 // across bar 2's order calls. At the fault bar the script truncates them,
@@ -335,8 +335,9 @@ public:
 
 private:
     void place(std::size_t i) {
-        strategy_order("rest" + std::to_string(i), true, 1.0,
-                       50.0 - static_cast<double>(i % 100) * 0.25);
+        // The hash readers belong to the Pine host, but the spill belongs
+        // to its native request book. Pine orders stay in the link.
+        CHECK(submit(limit_buy(50.0 - static_cast<double>(i % 100) * 0.25)).handle.has_value());
     }
 
     PineMode mode_;

@@ -423,7 +423,7 @@ void SeriesSma::ensure_capacity(std::size_t count) {
     history_ = std::move(next);
 }
 
-double SeriesSma::update(double source, std::uint64_t length, bool replace) {
+double SeriesSma::update(double source, std::uint64_t length, bool replace, Output output) {
     const bool push = !is_na(source);
     const auto head = replace ? pre_update_head_ : head_;
     const auto count = replace ? pre_update_count_ : count_;
@@ -440,26 +440,25 @@ double SeriesSma::update(double source, std::uint64_t length, bool replace) {
 
     Window next = replace ? pre_update_active_ : active_;
     const auto keep = static_cast<std::size_t>(std::min<std::uint64_t>(count, length - push));
-    if (push || next.count != keep) {
-        bool finite = !next.exact_recovery;
-        const auto add = [&](double value) {
-            return ::pineforge::detail::add_window_value(next.sum, next.correction, value);
-        };
-        // Adjust the previous suffix oldest first in both directions.
-        for (auto back = next.count; finite && back > keep; --back)
-            finite = add(-prior(back));
-        for (auto back = keep; finite && back > next.count; --back)
-            finite = add(prior(back));
-        next.count = keep + push;
-        if (!finite || (push && !add(source))) {
-            const auto newest = [&](std::size_t i) {
-                if (!push) return prior(i + 1);
-                return i == 0 ? source : prior(i);
-            };
-            ::pineforge::detail::recover_window_sum(next.sum, next.correction,
-                                                    next.exact_recovery, next.count, newest);
-        }
+    const auto add = [&](double value) {
+        ::pineforge::detail::add_window_value(next.sum, next.correction, value);
+    };
+    // Adjust the previous suffix oldest first, even during warm-up.
+    for (auto back = next.count; back > keep; --back)
+        add(-prior(back));
+    for (auto back = keep; back > next.count; --back)
+        add(prior(back));
+    next.count = keep + push;
+    if (output == Output::ReplaySum && next.count == length) {
+        // math.sum rounds a new length by replaying its retained sources.
+        // Retire the adjusted total first: finite sums cancel exactly, but
+        // a non-finite sum leaves NaN, including on an overflowing removal.
+        const double total = next.sum + next.correction;
+        next.sum = total - total;
+        next.correction = 0.0;
+        for (auto back = keep; back > 0; --back) add(prior(back));
     }
+    if (push) add(source);
 
     // Complete all reads, growth and the single required write before
     // publishing either the logical window or the rewind record.
@@ -480,8 +479,9 @@ double SeriesSma::update(double source, std::uint64_t length, bool replace) {
     count_ = count + (push && !full);
     current_pushed_ = push;
     active_ = next;
-    return next.count == length ? (next.sum + next.correction) / static_cast<double>(length)
-                                : na<double>();
+    if (next.count != length) return na<double>();
+    const double sum = next.sum + next.correction;
+    return output == Output::Mean ? sum / static_cast<double>(length) : sum;
 }
 
 double SeriesSma::compute(double source, double current_length) {

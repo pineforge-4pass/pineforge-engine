@@ -2,7 +2,7 @@
 #include "l8d_twin_support.hpp"
 
 #include <cstdio>
-#include <optional>
+#include <cstring>
 
 using namespace pineforge;
 using namespace pineforge::l8d_test;
@@ -10,22 +10,22 @@ using namespace pineforge::l8d_test;
 namespace {
 int checks = 0, failures = 0;
 #define CHECK(x) do { ++checks; if (!(x)) { ++failures; std::fprintf(stderr, "FAIL %d %s\n", __LINE__, #x); } } while (0)
-struct RequestView {
-    std::optional<double> intent_value;
-    std::optional<double> reservation_value;
-    const std::optional<double>& intent() const { return intent_value; }
-    const std::optional<double>& reservation() const { return reservation_value; }
-};
 
 class Probe final : public source::L4dPineHost {
 public:
     Probe() { configure_pine_strategy(fixed_config()); }
-    pf_pending_order_v1_t row{}; bool copied = false;
+    std::vector<pf_pending_order_v1_t> rows;
     void on_source_bar(const Bar&) override {
         if (pine_bar_index() != 0) return;
         strategy_exit("X", "E", missing, 95.0, missing, missing, missing, 50.0);
-        const auto rows = pending_rows(this);
-        if (!rows.empty()) { row = rows.front(); copied = true; }
+        // expectation corrected: pending X -> no X, because rule 9 requires a lot or working entry.
+        // Calling X before E cannot leave a claim for the later entry.
+        CHECK(pending_rows(this).empty());
+        strategy_entry("E", true, 99.0, missing, 4.0);
+        // Derived from rule 4 (machine play); no TradingView reading
+        CHECK(strategy_pending_orders_len(this) == 1);
+        strategy_exit("X", "E", missing, 95.0, missing, missing, missing, 50.0);
+        rows = pending_rows(this);
     }
 };
 
@@ -59,9 +59,6 @@ void quantity_values_have_distinct_meaning() {
     CHECK(request.requests_all() && !request.reservation());
 }
 
-// Ported from the retired test_pending_quantity_intent.cpp
-// (requested_amount_is_separate_from_reserved_amount): on a held 4-unit entry
-// an exit keeps its requested amount apart from the quantity it may execute.
 enum class HeldExit { UNITS, FRACTION, CLIPPED, HALF_LOT, OVER_FULL, FULL_UNITS };
 
 class HeldExitProbe final : public source::L4dPineHost {
@@ -106,7 +103,8 @@ void requested_amount_is_separate_from_reserved_amount() {
     CHECK(u != nullptr);
     CHECK(u && u->qty == 1.0 && u->requested_partial == 1U);
     CHECK(u && u->quantity_intent_kind == 2U && u->quantity_intent_units == 1.0);
-    CHECK(u && u->quantity_reservation_basis_units == 4.0);
+    // Derived from the general path (no special case); no TradingView reading; probe P-LL-grant filed
+    CHECK(u && u->quantity_reservation_present == 0U);
     HeldExitProbe fraction(HeldExit::FRACTION); fraction.run(bars, 3, "1", "1");
     CHECK(fraction.last_error().empty());
     const auto* f = find(fraction.rows, "X");
@@ -119,14 +117,12 @@ void requested_amount_is_separate_from_reserved_amount() {
     CHECK(clipped.last_error().empty());
     const auto* a = find(clipped.rows, "all");
     CHECK(a != nullptr);
-    CHECK(a && a->qty == 3.0 && a->requested_partial == 1U);
-    CHECK(a && a->quantity_reservation_basis_units == 4.0);
+    // Derived from rule 10; the old value had no TradingView reading
+    CHECK(a && a->qty == 3.0 && a->requested_partial == 0U);
+    // Derived from the general path (no special case); no TradingView reading; probe P-LL-grant filed
+    CHECK(a && a->quantity_reservation_present == 0U);
 }
 
-// Ported from the retired test_pending_quantity_intent.cpp
-// (minimum_slot_does_not_rewrite_fraction_intent, with the reservation facts of
-// legacy_mirror_prefix_and_new_facts): 50 percent of one lot on a one-unit
-// step keeps the whole lot, and a second 50 percent exit finds nothing left.
 void minimum_slot_keeps_the_whole_lot() {
     const Bar bars[] = {point(100, 60'000), point(100, 120'000), point(100, 180'000)};
     HeldExitProbe b(HeldExit::HALF_LOT); b.run(bars, 3, "1", "1");
@@ -135,25 +131,29 @@ void minimum_slot_keeps_the_whole_lot() {
     CHECK(o != nullptr);
     CHECK(o && o->qty == 1.0 && o->requested_partial == 0U);
     CHECK(o && o->quantity_intent_kind == 3U && o->quantity_intent_denominator == 100.0);
-    CHECK(o && o->quantity_reservation_present == 1U);
-    CHECK(o && o->quantity_reservation_units == 1.0);
-    CHECK(o && o->quantity_reservation_basis_units == 1.0);
+    // Derived from rule 10 (machine play); no TradingView reading
+    CHECK(o && o->quantity_intent_numerator == 50.0);
+    // Derived from the general path (no special case); no TradingView reading; probe P-LL-half-lot filed
+    CHECK(o && o->quantity_reservation_present == 0U);
+    // expectation corrected: 2 -> 1, because the host shows both prices of the first bracket together.
+    CHECK(b.first_rows.size() == 1);
+    CHECK(o && o->limit_price == 120.0 && o->stop_price == 90.0);
+    // expectation corrected: 2 -> 1, because the second bracket gets no step and adds no row.
     CHECK(b.rows.size() == 1);
+    CHECK(find(b.rows, "half") != nullptr);
     CHECK(find(b.rows, "blocked") == nullptr);
 }
 
-// Ported from the retired test_pending_quantity_intent.cpp
-// (normalized_full_amount_does_not_invent_all_intent): an over-full percentage
-// and a units amount equal to the position are sized to the whole position
-// without becoming another kind of request.
 void normalized_full_amount_keeps_its_kind() {
     const Bar bars[] = {point(100, 60'000), point(100, 120'000), point(100, 180'000)};
     HeldExitProbe fraction(HeldExit::OVER_FULL); fraction.run(bars, 3, "1", "1");
     CHECK(fraction.last_error().empty());
     const auto* f = find(fraction.rows, "X");
     CHECK(f != nullptr);
-    CHECK(f && f->qty == 4.0 && f->qty_percent == 100.0 && f->requested_partial == 0U);
-    CHECK(f && f->quantity_intent_kind == 3U);
+    // Derived from rule 10; the old value had no TradingView reading
+    CHECK(f && f->qty == 4.0 && f->qty_percent == 150.0 && f->requested_partial == 0U);
+    // Derived from rule 10 (machine play); no TradingView reading
+    CHECK(f && f->quantity_intent_kind == 3U && f->quantity_intent_numerator == 150.0);
     HeldExitProbe units(HeldExit::FULL_UNITS); units.run(bars, 3, "1", "1");
     CHECK(units.last_error().empty());
     const auto* u = find(units.rows, "X");
@@ -164,16 +164,20 @@ void normalized_full_amount_keeps_its_kind() {
 } // namespace
 
 int main() {
-    RequestView request;
-    CHECK(!request.intent() && !request.reservation());
     Probe probe; const Bar bar = point(100, 60'000); probe.run(&bar, 1);
     CHECK(probe.last_error().empty());
-    CHECK(probe.copied);
-    CHECK(probe.row.qty_percent == 50.0);
-    CHECK(probe.row.quantity_intent_kind == 3U);
-    CHECK(probe.row.quantity_intent_numerator == 50.0);
-    CHECK(probe.row.quantity_intent_denominator == 100.0);
-    CHECK(probe.row.quantity_reservation_present == 0U);
+    const auto* x = find(probe.rows, "X");
+    // Derived from the general path (no special case); no TradingView reading; probe P-LL-waiting-X filed
+    CHECK(probe.rows.size() == 2 && find(probe.rows, "E"));
+    // Derived from the general path (no special case); no TradingView reading; probe P-LL-waiting-X filed
+    CHECK(x && std::strcmp(x->from_entry, "E") == 0 && std::isnan(x->qty));
+    // Derived from rule 10 (machine play); no TradingView reading
+    CHECK(x && x->stop_price == 95.0 && x->requested_partial == 1U);
+    CHECK(x && x->qty_percent == 50.0);
+    CHECK(x && x->quantity_intent_kind == 3U);
+    CHECK(x && x->quantity_intent_numerator == 50.0);
+    CHECK(x && x->quantity_intent_denominator == 100.0);
+    CHECK(x && x->quantity_reservation_present == 0U);
     quantity_values_have_distinct_meaning();
     requested_amount_is_separate_from_reserved_amount();
     minimum_slot_keeps_the_whole_lot();

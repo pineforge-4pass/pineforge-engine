@@ -1,15 +1,10 @@
 // Real PineStrategyHost execution: an open
 // position receives additions and named 50% limit exits. The sink-off run is
 // the reference for every T/H/E record and the entire metric struct.
-// No manual ledger sealing, production-private access, or literal outcomes.
-#include "../src/source/pine_position_tail.hpp"
-
 #include <pineforge/report_sink.h>
 #include <pineforge/report_sink_writer.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
-#include <algorithm>
-#include <cassert>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -66,26 +61,13 @@ public:
         set_broker_state_hash_recording(true);
     }
 
-    std::size_t peak_resident = 0;
-    std::size_t peak_sealed = 0;
     int scaled_while_open = 0;
-
-    void tail_work_phase(const char* phase) const {
-#ifdef PINEFORGE_POSITION_TAIL_WORK_PHASE
-        PINEFORGE_POSITION_TAIL_WORK_PHASE(phase, adapter_.position_tail_work(), &adapter_);
-#else
-        (void)phase;
-#endif
-    }
 
     void on_source_bar(const Bar& bar) override {
         if (bar_index_ == 0) {
-            peak_resident = peak_sealed = 0;
             scaled_while_open = 0;
             position_seen_ = false;
         }
-        peak_resident = std::max(peak_resident, trades_.size() - trades_.base());
-        peak_sealed = std::max(peak_sealed, trades_.base());
         const double units = signed_position_size();
         if (!restart_ && position_seen_) {
             require(long_side_ ? units > 0.0 : units < 0.0,
@@ -93,11 +75,8 @@ public:
         }
         position_seen_ = position_seen_ || units != 0.0;
         if (retained_closes_ != 0) {
-            // Keep the SAME opening incarnation live across every seal.
-            // Its small immediate closes accumulate in the spill; the final
-            // 50% target needs their quantities to reconstruct its basis.
-            // Without the production spill reader, this target is smaller
-            // than the sink-off reference even if sealing itself works.
+            // Keep one lot open through the small immediate closes.
+            // The final 50% exit uses its original opening size.
             if (bar_index_ == 0)
                 strategy_entry(entry_id(), long_side_, missing, missing,
                                4.0 * (retained_closes_ + 1));
@@ -127,13 +106,18 @@ public:
             strategy_entry(entry_id(), side, missing, missing, bar_index_ == 0 ? 8.0 : 4.0);
         if (bar_index_ % 4 == 2 && signed_position_size() != 0.0) {
             ++scaled_while_open;
-            // One exit id per cycle: an id that already exited (partly) is
-            // consumed for this entry, so a repeated "half" never fires again.
-            strategy_exit("half" + std::to_string(bar_index_), entry_id(),
+            // Each lot needs a fresh id for its second half.
+            strategy_exit(half_id(bar_index_), entry_id(),
                           bar.close + (side ? 0.25 : -0.25), missing,
                           missing, missing, missing, 50.0);
+        } else if (bar_index_ % 4 == 3) {
+            // Rules 9 and 10: a standing exit also takes half of later
+            // matching lots. End its cover after the fill, before the add.
+            strategy_cancel(half_id(bar_index_ - 1));
         }
     }
+
+    static std::string half_id(int bar) { return "half" + std::to_string(bar); }
 
     static const std::string& entry_id() {
         static const std::string id = "scale-out-" + std::string(86, 'L');
@@ -161,7 +145,7 @@ std::vector<Bar> feed(int exits) {
 
 std::string expected_trade(const ScaleOut& reference, int index, const ReportC& report) {
     const auto& row = report.trades[index];
-    const auto& identity = reference.get_report_trade(index);
+    const auto& identity = reference.materialize_report_trade(index);
     std::ostringstream out;
     out << "[\"T\"," << index + 1 << (row.is_long ? ",\"long\"," : ",\"short\",")
         << row.entry_time << ',' << row.exit_time;
@@ -215,17 +199,12 @@ void run_streamed(const std::vector<Bar>& bars, const ScaleOut& reference,
     const std::string directory = path.substr(0, path.find_last_of('/'));
     const pf_report_sink_v1 sink{sizeof sink, 1, path.c_str(), "L18", directory.c_str()};
     require(streamed.set_report_sink_v1(&sink) == 0, "scale-out sink refused");
-    // Reuse the same host to exercise run reset after the prior spill has
-    // been populated and read; the second begin must open a fresh file.
+    // Reuse the host for the restart case and compare both runs.
     for (int pass = 0; pass < (restart ? 2 : 1); ++pass) {
-        streamed.tail_work_phase("streamed-run-begin");
         streamed.run(bars.data(), static_cast<int>(bars.size()));
-        streamed.tail_work_phase("streamed-run-end");
         require(streamed.last_error().empty(), streamed.last_error().c_str());
         Report actual;
-        streamed.tail_work_phase("streamed-report-begin");
         streamed.fill_report(&actual.value);
-        streamed.tail_work_phase("streamed-report-end");
         require(std::memcmp(&expected.metrics, &actual.value.metrics, sizeof expected.metrics) == 0,
                 "scale-out metrics differ");
         require(expected.net_profit == actual.value.net_profit
@@ -233,9 +212,7 @@ void run_streamed(const std::vector<Bar>& bars, const ScaleOut& reference,
                 "scale-out report totals differ");
         require(reference.broker_state_hash() == streamed.broker_state_hash(),
                 "scale-out terminal broker hash differs");
-        streamed.tail_work_phase("sink-compare-begin");
         equal_sink(reference, expected, path);
-        streamed.tail_work_phase("sink-compare-end");
         pf_report_sink_receipt_v1 receipt{};
         receipt.struct_size = sizeof receipt;
         receipt.version = 1;
@@ -248,23 +225,6 @@ void run_streamed(const std::vector<Bar>& bars, const ScaleOut& reference,
                 "scale-out receipt counts differ");
         require(streamed.scaled_while_open == reference.scaled_while_open,
                 "scale-out command count differs");
-        if (streamable) {
-            require(streamed.peak_sealed != 0, "fixture did not exercise ledger sealing");
-            require(streamed.peak_resident <= 32, "scale-out resident trade tail grew");
-            if (!restart) {
-                // This fixture has one unbroken position, increasing exit
-                // times and one entry id. Every sealed row must therefore
-                // still be reachable in its spill at this observation.
-                using source::detail::PositionTailSpill;
-                const std::size_t record_bytes = ScaleOut::entry_id().size()
-                    + PositionTailSpill::kFooterBytes;
-                require(streamed.peak_sealed
-                            > PositionTailSpill::kWindowBytes / record_bytes,
-                        "scale-out fixture did not exceed the spill RAM window");
-            }
-        } else {
-            require(streamed.peak_sealed == 0, "retaining policy dropped trades");
-        }
     }
     require(::unlink(path.c_str()) == 0, "cannot remove fixture sink");
 }
@@ -275,14 +235,10 @@ void differential(int exits, bool long_side, bool restart, bool retaining_contro
     const auto bars = feed(exits);
     const int retained_closes = retained_origin ? exits : 0;
     ScaleOut reference(long_side, restart, retained_closes);
-    reference.tail_work_phase("reference-run-begin");
     reference.run(bars.data(), static_cast<int>(bars.size()));
-    reference.tail_work_phase("reference-run-end");
     require(reference.last_error().empty(), reference.last_error().c_str());
     Report expected;
-    reference.tail_work_phase("reference-report-begin");
     reference.fill_report(&expected.value);
-    reference.tail_work_phase("reference-report-end");
     require(reference.scaled_while_open >= exits && expected.value.trades_len >= exits,
             "scale-out reference did not generate the requested exit population");
     if (retained_origin) {

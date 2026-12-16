@@ -105,8 +105,10 @@ observation for each live command: N simultaneous resting orders can retain
 N(N-1)/2 prior-book rows. This cost still needs a separate representation change;
 the journal is not a fixed-memory or durable venue-event store.
 
-The C pending-order accessor copies the predecessor column from the placement
-snapshot, at its original offset.
+The C pending-order accessor keeps the predecessor column at its original
+offset. A working price's queue place is not a predecessor. The host reports
+one row per exit on each lot, even when the limit and stop occupy different
+places.
 
 These identities belong to one engine run. Reset begins a new run; callers must
 not submit persisted receipts from a different engine or run. External broker

@@ -19,7 +19,9 @@ namespace pineforge::live {
 
 struct NativeConfigValues {
     std::string session_key, input_tf, script_tf, ticker, tickerid, type, currency, basecurrency,
-        description, volumetype, timezone, session, chart_timezone;
+        description, country, volumetype, timezone, session, chart_timezone;
+    SessionCorrections session_corrections;
+    SessionHolidays session_holidays;
     std::uint64_t run_number = 1, max_open_lots = 0;
     double initial_capital = 0, point_value = 0, account_fx = 0, price_tick = 0, fee_value = 0,
         quantity_grid = 0, max_abs_units = 0, initial_margin_fraction = 0;

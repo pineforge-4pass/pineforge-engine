@@ -1037,33 +1037,34 @@ void a_t8_point_budget_binding_and_price_rematch() {
 }
 
 void a_t13_post_binding_no_change_is_contract_failure() {
-    TermsHost host;
-    bool injected = false;
-    host.resolver = [&](const NativeExecutionTermsFacts& facts) {
-        if (std::holds_alternative<no::HostSized>(facts.definition->request.intent)
-            && std::holds_alternative<no::RemainingDeferred>(facts.remaining)) {
+    const no::OrderIntent sources[] = {
+        no::HostSized{no::HostSizedKind::Open, no::Side::Long},
+        no::Sized{no::Side::Long, no::CashValue{100.0}}
+    };
+    for (const auto& source : sources) {
+        TermsHost host;
+        bool injected = false;
+        host.resolver = [&](const NativeExecutionTermsFacts& facts) {
             host.inject_post_binding_no_change(facts.target);
             injected = true;
             return no::ExecutionTerms{facts.default_resolved_price, 1.0,
                                        no::OpeningShape::Transact};
-        }
-        return no::ExecutionTerms{facts.default_resolved_price, std::nullopt,
-                                   no::OpeningShape::Transact};
-    };
-    host.beginning = [](Host& base) {
-        put(static_cast<TermsHost&>(base), host_open(no::Side::Long, "force-nochange"));
-    };
-    run(host, spec("force-post-binding-nochange"), {100.0});
-    CHECK(injected);
-    CHECK(host.native_state().kind == NativeLifecycleKind::Failed);
-    CHECK(host.native_state().failure.code == NativeFailureCode::Contract);
-    const auto receipts = events<no::TermsResolvedEvent>(host);
-    REQUIRE(receipts.size() == 1);
-    CHECK(receipts.front().request().label == "force-nochange");
-    CHECK(receipts.front().input.terms.units);
-    CHECK(bits(*receipts.front().input.terms.units) == bits(1.0));
-    CHECK(events<no::ExecutionAppliedEvent>(host).empty());
-    CHECK(host.lots().empty() && host.rows().empty() && accounts(host) == 0);
+        };
+        host.beginning = [&](Host& base) {
+            put(base, no::Request{source, "force-nochange", ""});
+        };
+        run(host, spec("force-post-binding-nochange"), {100.0});
+        CHECK(injected);
+        CHECK(host.native_state().kind == NativeLifecycleKind::Failed);
+        CHECK(host.native_state().failure.code == NativeFailureCode::Contract);
+        const auto receipts = events<no::TermsResolvedEvent>(host);
+        REQUIRE(receipts.size() == 1);
+        CHECK(receipts.front().request().label == "force-nochange");
+        CHECK(receipts.front().input.terms.units);
+        CHECK(bits(*receipts.front().input.terms.units) == bits(1.0));
+        CHECK(events<no::ExecutionAppliedEvent>(host).empty());
+        CHECK(host.lots().empty() && host.rows().empty() && accounts(host) == 0);
+    }
 }
 
 void a_t8b_explicit_equivalent_allowance_and_t8c_identity_control() {
@@ -1131,7 +1132,8 @@ void a_t11b_queued_notification_uses_final_terms_price() {
         REQUIRE(std::holds_alternative<no::ExecutionAppliedEvent>(result));
         const auto& applied = std::get<no::ExecutionAppliedEvent>(result);
         CHECK(applied.raw_price == 101.0);
-        CHECK(applied.resolved_price == 101.1);
+        // expectation corrected: 101.1 -> 1011 * 0.1, because rules 1 and 13 add one tick to 1010 before multiplying.
+        CHECK(applied.resolved_price == 1011 * 0.1);
         observed = true;
     };
     run(host, configuration, {100});
@@ -1146,9 +1148,11 @@ void a_t11_identity_infinity_and_nan_attempts() {
         auto configuration = spec(sign > 0 ? "terms-inf-buy" : "terms-inf-sell");
         configuration.price_tick = std::numeric_limits<double>::max();
         configuration.slippage_ticks = 2;
-        host.beginning = [sign](Host& base) {
+        host.beginning = [sign, tick = configuration.price_tick](Host& base) {
             auto request = tx(sign, sign > 0 ? "inf-buy" : "inf-sell");
-            request.trigger = no::Limit{100.0};
+            // derived from rule 12a: the buy stands one tick up, the sell on 0 ticks.
+            // Both limits allow the two ticks of slippage that overflow.
+            request.trigger = no::Limit{sign > 0 ? tick : 0.0, true};
             put(static_cast<TermsHost&>(base), request);
         };
         run(host, configuration, {100});
@@ -1476,10 +1480,10 @@ void a_t15_price_boundary_and_a_t16_flat_preview() {
         const auto open = put(h, tx(1, "would-open"));
         const auto before_terms = events<no::TermsResolvedEvent>(h).size();
         const auto open_result = h.execute_current(command(open));
-        REQUIRE(std::holds_alternative<no::MatchRejectedEvent>(open_result));
-        CHECK(std::get<no::MatchRejectedEvent>(open_result).reason
-              == no::MatchRejectReason::NonpositivePrice);
-        CHECK(events<no::TermsResolvedEvent>(h).size() == before_terms);
+        REQUIRE(std::holds_alternative<no::ExecutionAppliedEvent>(open_result));
+        const auto& fill = std::get<no::ExecutionAppliedEvent>(open_result);
+        CHECK(fill.resolved_price == 0 && fill.opened_units == 1);
+        CHECK(events<no::TermsResolvedEvent>(h).size() == before_terms + 1);
         reached = true;
     };
     run(current, spec("terms-current-price-boundary"), {100});
@@ -1493,10 +1497,11 @@ void a_t15_price_boundary_and_a_t16_flat_preview() {
     queued.beginning = [](Host& base) { put(static_cast<TermsHost&>(base), tx(1, "queued-zero")); };
     run(queued, spec("terms-queued-price-boundary"), {100});
     completed(queued);
-    const auto queued_rejection = last_event<no::MatchRejectedEvent>(queued);
-    REQUIRE(queued_rejection);
-    CHECK(queued_rejection->reason == no::MatchRejectReason::NonpositivePrice);
-    CHECK(events<no::TermsResolvedEvent>(queued).empty());
+    const auto queued_fill = last_event<no::ExecutionAppliedEvent>(queued);
+    REQUIRE(queued_fill);
+    CHECK(queued_fill->resolved_price == 0 && queued_fill->opened_units == 1);
+    CHECK(events<no::TermsResolvedEvent>(queued).size() == 1);
+    CHECK(events<no::MatchRejectedEvent>(queued).empty());
 
     TermsHost flat;
     bool called = false;
@@ -1699,7 +1704,8 @@ void rounded_crossing_collision_keeps_request_origin() {
     REQUIRE(receipts.size() == 2);
     const auto& younger = receipts.back();
     CHECK(younger.input.price_kind == no::NativeCandidatePriceKind::TriggerLevel);
-    CHECK(younger.input.shared_cursor_collision);
+    // expectation corrected: true -> false, because rule 12a puts both sell limits on tick 200.
+    CHECK(!younger.input.shared_cursor_collision);
     CHECK(bits(younger.input.raw_price) == bits(2.0));
     CHECK(bits(younger.input.terms.resolved_price) == bits(2.0));
     const auto younger_facts = std::find_if(first.resolved_facts.begin(), first.resolved_facts.end(),
@@ -1708,9 +1714,11 @@ void rounded_crossing_collision_keeps_request_origin() {
         });
     REQUIRE(younger_facts != first.resolved_facts.end());
     CHECK(younger_facts->price_kind == no::NativeCandidatePriceKind::TriggerLevel);
-    CHECK(younger_facts->shared_cursor_collision);
+    // expectation corrected: true -> false, because rule 12a gives the quote and the receipt the same level.
+    CHECK(!younger_facts->shared_cursor_collision);
     REQUIRE(younger_facts->trigger_level);
-    CHECK(bits(*younger_facts->trigger_level) == bits(1.9999999999999998));
+    // expectation corrected: 1.9999999999999998 -> 2.0, because rule 12a places a sell limit on the higher tick.
+    CHECK(bits(*younger_facts->trigger_level) == bits(2.0));
     CHECK(bits(younger_facts->raw_price) == bits(2.0));
     CHECK(first.native_continuation_hash() != 0);
     CHECK(first.native_continuation_hash() == second.native_continuation_hash());

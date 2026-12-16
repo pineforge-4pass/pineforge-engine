@@ -26,6 +26,7 @@
 
 namespace {
 using namespace pineforge;
+using execution::CloseCause;
 using source::detail::PositionTailBinding;
 using source::detail::PositionTailSpill;
 
@@ -59,7 +60,19 @@ Trade make_row(std::size_t index, std::size_t id_size) {
     trade.entry_incarnation = static_cast<std::uint64_t>(index) * 7919 + 1;
     trade.is_long = index % 3 != 0;
     trade.exit_id = index % 2 ? source::kMarginCallLabel : "ordinary";
+    trade.close_cause = index % 2 ? CloseCause::Liquidation : CloseCause::Unspecified;
     return trade;
+}
+
+void exit_label_is_not_a_liquidation(const char* directory) {
+    PositionTailSpill spill(directory);
+    Trade exit{};
+    exit.exit_id = source::kMarginCallLabel;
+    exit.exit_from_bracket = true;
+    spill.append(exit);
+    auto cursor = spill.size_bytes();
+    PositionTailSpill::Row row;
+    assert(spill.previous(cursor, row) && !row.margin_call);
 }
 
 void equal_row(const PositionTailSpill& spill, const PositionTailSpill::Row& actual,
@@ -68,7 +81,7 @@ void equal_row(const PositionTailSpill& spill, const PositionTailSpill::Row& act
     assert(std::memcmp(&actual.qty, &expected.qty, sizeof actual.qty) == 0);
     assert(actual.entry_incarnation == expected.entry_incarnation);
     assert(actual.is_long == expected.is_long);
-    assert(actual.margin_call == (expected.exit_id == source::kMarginCallLabel));
+    assert(actual.margin_call == (expected.close_cause == CloseCause::Liquidation));
     assert(actual.entry_id_size == expected.entry_id.size());
     assert(spill.entry_id_equals(actual, expected.entry_id));
     std::string different = expected.entry_id;
@@ -297,6 +310,7 @@ void failures(const char* directory) {
 
 int main() {
     Directory directory;
+    exit_label_is_not_a_liquidation(directory.path);
     backwards(directory.path);
     file_clear_and_release(directory.path);
     window_edges(directory.path);

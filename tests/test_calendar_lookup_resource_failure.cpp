@@ -20,7 +20,7 @@
 #include "fail_alloc_seam.hpp"
 
 namespace pineforge {
-inline namespace engine_script_run_v20 {
+inline namespace engine_script_run_v22 {
 
 struct NativeExecutionConsumerProbe {
     static bool in_session(const BacktestEngine& host, std::int64_t ms) {
@@ -31,7 +31,7 @@ struct NativeExecutionConsumerProbe {
     }
 };
 
-}  // inline namespace engine_script_run_v20
+}  // inline namespace engine_script_run_v22
 }  // namespace pineforge
 
 namespace {

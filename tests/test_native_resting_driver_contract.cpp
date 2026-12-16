@@ -337,9 +337,13 @@ void budget_across_same_segment_rescans(double sign) {
 
 void exact_stop_activation_price() {
     Host h; no::RequestHandle order;
-    constexpr double level=.2055;
+    constexpr double tick=.0001;
+    // expectation corrected: .2055 -> 2055 * .0001, because rule 1 uses the tick product at the crossing.
+    constexpr double level=2055*tick;
     h.beginning=[&](Host& self){auto r=tx(1,"exact-threshold");r.trigger=no::Stop{level};order=put(self,r);};
-    configure(h,"exact-stop-threshold");
+    auto s=specification("exact-stop-threshold");
+    s.price_tick=tick;
+    REQUIRE(h.configure_native(s).status==NativeSetupStatus::Applied);
     const Bar bar{.1,.3,.09,.2,1,T}; h.run(&bar,1);
     REQUIRE(h.native_state().kind==NativeLifecycleKind::Completed);
     const auto a=events<no::ActivatedEvent>(h,order); const auto f=fills(h,order);

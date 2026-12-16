@@ -17,7 +17,7 @@
 #include <vector>
 
 namespace pineforge {
-inline namespace engine_script_run_v20 {
+inline namespace engine_script_run_v22 {
 
 /// Where a host stands. Read it off native_state().kind; nothing else reports it.
 /// Unconfigured is a fresh host, Ready a staged spec, Running a consumed begin
@@ -461,9 +461,9 @@ struct NativeAuxiliaryAppendResult {
     std::size_t index = 0;
 };
 
-/// Which price a current execution settles at: the active callback's quote as
-/// presented, or that quote on the instrument's nearest tick. Configured
-/// directional slippage applies once either way.
+/// Both words settle the active callback's quote on the instrument's nearest
+/// tick, or as presented if no tick is declared. Configured directional
+/// slippage applies once either way.
 enum class NativeCurrentPriceRule : std::uint8_t { AsPresented = 0, NearestTick = 1 };
 /// Where a price came from: the callback's own market decision point, or the
 /// execution it is anchored to. A current execution inherits its cause's quote, so
@@ -491,12 +491,12 @@ struct NativeExecutionTermsFacts {
     /// request's level. The receipt keeps this distinction durable.
     bool shared_cursor_collision = false;
     double raw_price = 0.0;
-    std::optional<double> trigger_level;
+    std::optional<double> trigger_level;  ///< Working level on the declared tick, when present.
     NativeCurrentQuoteKind quote_kind = NativeCurrentQuoteKind::MarketDecision;
     NativeCurrentPriceRule price_rule = NativeCurrentPriceRule::AsPresented;
     double default_resolved_price = 0.0;
-    std::int64_t fx_effective_time_ms = 0;
-    double active_fx = 1.0;
+    std::int64_t fx_effective_time_ms = 0;  ///< Chart open, even for a later fill.
+    double active_fx = 1.0;                ///< Rate in force at that open.
     double pending_group_deduction = 0.0;
 };
 
@@ -556,16 +556,17 @@ struct NativeMarginCallView {
 /// DistributionSamples) is not offered it -- a request armed at a discrete
 /// point is matched only at a later one -- and is checked at its first
 /// sample and after fills;
-/// Calculation is the script calculation of a CalculationOnly model; FxRoll is
-/// a step of the
-/// run's declared NativeFxCurve: the first driver point the account converts
-/// at a different rate than the point before it, offered immediately before
-/// that point is matched, with the price where the walk left it -- the
-/// requirement moved though no price did. A run that declares no curve has no
-/// such point, and a CalculationOnly model, which measures at its calculation
-/// alone, is not offered it. These are the kernel's own points: a broker model
-/// that checks somewhere else is a host policy, expressed by suppressing the
-/// points it does not share.
+/// Calculation is the script calculation of a CalculationOnly model.
+/// At a chart bar's open, BarOpen comes first, then FxRoll if the opening
+/// rate changed. Both come before matching and use the same price for the
+/// same position: the worst positive price still ahead for the side held,
+/// or the point's own price without modeled waypoints. If opening risk
+/// closes the position first, both checks see a flat book.
+/// On observed prints on_native_tick can also trade before matching, but
+/// declared curves require confirmed bars.
+/// A run without a curve has no FxRoll, and a CalculationOnly model is not
+/// offered one. A host with its own schedule can suppress checks it does
+/// not need.
 enum class NativeMarginCheckKind : std::uint32_t {
     BarOpen = 0,
     AfterApplied = 1,
@@ -582,11 +583,8 @@ struct NativeMarginCheckPoint {
     NativePhysicalPosition position;
     double mark = 0.0;
     native_order::MatchCursor cursor;
-    /// Whether the model already holds a liquidation resting from an earlier
-    /// admitted point. A host that suppresses points -- and therefore owns
-    /// when a slice sized on a book that has since shrunk is re-sized -- needs
-    /// to tell "re-size the live slice" from "take a new one" apart. The
-    /// default host admits every point and never reads this.
+    /// True if a liquidation rests at the moment of the offer. At FxRoll
+    /// this includes one armed by BarOpen unless filled or withdrawn in between.
     bool liquidation_resting = false;
 };
 
@@ -632,9 +630,9 @@ enum class NativeAnchoredTrigger : std::uint8_t {
 /// trades against the lot the fill opened), `trigger` which trigger receives
 /// the level, `offset` the anchor's resolved offset in price units,
 /// `price_tick` the run's tick (0 when the run has none) and `kernel_level`
-/// the level the kernel would install: fill + offset after the anchor's own
-/// rounding. A host that answers with a value owns the installed level; the
-/// kernel's representability check still applies.
+/// the default working level: fill + offset placed on the declared tick.
+/// The request keeps the plain sum unless the host supplies a price.
+/// Matching places the stored price on the tick as for a direct request.
 struct NativeAnchoredLevelView {
     native_order::RequestHandle owner;
     std::uint64_t owner_applied_ordinal = 0;
@@ -684,8 +682,9 @@ struct NativeCurrentPointView {
 
 /// Read-only projection of a live generic Trail request. Before its arm is
 /// reached, activated is false and the numeric/ordinal fields are zero. Once
-/// armed, best_price and current_level are the exact raw matcher values and
-/// activation_ordinal identifies the TrailArm event that began tracking.
+/// armed, best_price tracks the best print from the start tick or a better
+/// opening, current_level is the working stop, and activation_ordinal
+/// identifies the TrailArm event that began tracking.
 struct NativeTrailState {
     bool activated = false;
     double best_price = 0.0;
@@ -854,7 +853,7 @@ enum class NativeCalculationReason : std::uint8_t {
 // same inline engine epoch as BacktestEngine so old-header/new-library
 // linkage cannot resolve an unversioned constructor against a different
 // base layout.
-#define PINEFORGE_HAS_NATIVE_STRATEGY_HOST_V20 1
+#define PINEFORGE_HAS_NATIVE_STRATEGY_HOST_V22 1
 /// The public native host: an abstract subclass of BacktestEngine with no
 /// PineScript on it. Subclass it, override on_native_bar (the only pure-virtual),
 /// configure_native(spec), then run() or the stream_* family. Noncopyable and
@@ -963,7 +962,7 @@ public:
     /// identity price with no units, which is what every bare host wants. Answering no
     /// units for a HostSized candidate is MatchRejectReason::TermsUnresolved. It does
     /// not supply a second matcher, book or cash path. C spelling: on_execution_terms
-    /// (price, shape, grid) and on_close_units (a host-sized close's units only).
+    /// (price, shape, grid) and on_close_units (host-sized closes only).
     virtual native_order::ExecutionTerms resolve_execution_terms(
             const NativeExecutionTermsFacts& facts) const {
         return {facts.default_resolved_price, std::nullopt,
@@ -973,10 +972,7 @@ public:
     /// and never during inspect_current_execution. Proceed takes the kernel's own
     /// path, Refuse records a nonfinancial HostPrecommit rejection, and
     /// AdmitWithHostMargin hands that one opening margin check to the host. The
-    /// default proceeds; a host that keeps it says so:
-    /// declare_native_precommit_hook(false). C spelling:
-    /// pf_native_callbacks_v1::on_precommit, the view flattened into
-    /// pf_native_precommit_view_v1.
+    /// default proceeds. C spelling: pf_native_callbacks_v1::on_precommit.
     virtual NativePrecommitVerdict validate_execution_precommit(
             const NativePrecommitView&) const {
         return NativePrecommitVerdict::Admit;
@@ -1020,15 +1016,15 @@ public:
     /// ordinary on_native_applied for the same fill, with the same cursor.
     virtual void on_native_margin_call(const native_order::MarginCallEvent&) {}
 
-    /// The level an anchored leg (FromOwnerFill) is about to be armed at,
-    /// offered to the host exactly once per materialization, before the
-    /// ArmedEvent is built. Returning nullopt installs the kernel level
-    /// (fill + offset after the anchor's rounding); a returned value is the
-    /// level to install, still subject to the kernel's representability
-    /// check, whose failure is the existing PreparationError path. The
-    /// mechanism (the arm, the once-only materialization, the ArmedEvent,
-    /// matching) stays the kernel's; only the policy of where the level sits
-    /// is the host's, exactly as resolve_execution_terms owns the fill price.
+    /// Called once per FromOwnerFill leg before the ArmedEvent is built.
+    /// `kernel_level` is the working level if the host returns nullopt.
+    /// For example, a sell limit at 100 + 0.1 on a 0.25 tick works at
+    /// 100.25. The ArmedEvent and working request both show 100.1.
+    /// Returning 100.25 explicitly would store 100.25 instead.
+    ///
+    /// Returning nullopt stores fill + offset. Returning a price stores it
+    /// as supplied. The stored price must be finite and nonnegative, and
+    /// positive for a trail start, or the arm fails with PreparationError.
     virtual std::optional<double> resolve_anchored_level(
             const NativeAnchoredLevelView&) const {
         return std::nullopt;
@@ -1052,12 +1048,6 @@ public:
         return {};
     }
 
-    /// Which of two optional hooks this host implements (the optional-hook and quiet-point changes). A host
-    /// that declares nothing implements both, which is every host written before
-    /// the declarations existed; a declaration stands, across runs, until the
-    /// host makes another. Neither moves a value: each lets the kernel skip work
-    /// whose only reader is a hook the host does not have.
-    ///
     /// declare_native_bar_open_hook(false): on_native_bar_open does nothing, so
     /// the kernel does not call it. It keeps every effect of the call's boundary
     /// that is its own -- the decision context, the point's epoch, the complete
@@ -1065,13 +1055,10 @@ public:
     /// notifications -- so the run is the run of a host whose hook is empty. C
     /// spelling: a pf_native_callbacks_v1 without on_bar_open declares it.
     void declare_native_bar_open_hook(bool implemented);
-    /// declare_native_precommit_hook(false): validate_execution_precommit is the
-    /// default admission, so the kernel does not consult it, and builds the
-    /// settlement preview it would have been shown (prepare, then project) only
-    /// for a host that owns lot excursions, whose closed_lot_excursion every
-    /// closing row of that preview consults. The abort check that follows the
-    /// hook is kept. C spelling: a pf_native_callbacks_v1 without on_precommit
-    /// declares it.
+    /// Declare false to use default admission without calling
+    /// validate_execution_precommit. Only a host that owns lot excursions
+    /// still needs the settlement preview. The default is true, and a
+    /// declaration stands across runs until the host changes it.
     void declare_native_precommit_hook(bool implemented);
 
     /// The bar so far, folded from the path points this script bar has
@@ -1339,11 +1326,10 @@ public:
     /// sizing price, a marked equity and an account FX rate -- as a pure query.
     /// units = cash / (price * point_value * fx), cash the basis value or
     /// fraction * equity, net of the percent fee reserve when the intent asks
-    /// for it, then the intent's grid policy: this is the same function the
-    /// kernel runs at acceptance (SizeTime::AtAcceptance) and at the candidate
-    /// (AtMatch), so a host that gates a command on its quantity before it
-    /// submits reads the number here rather than keeping its own copy of the
-    /// conversion. nullopt when the run is not configured or the basis is
+    /// for it, then the intent's grid policy. The kernel converts cash or
+    /// equity to units once at submit or replace. A host can preview that
+    /// conversion here before placing an order.
+    /// nullopt when the run is not configured or the basis is
     /// unresolvable at those inputs (non-positive money or denominator, a
     /// below-one-step quotient under SnapToGrid). Observation only: it moves
     /// nothing and freezes nothing.
@@ -1427,7 +1413,7 @@ public:
     /// above stays unchanged.
     uint64_t native_order_fill_digest() const;
     /// The closed rows (the engine's trades_) are part of broker_state_hash(), folded
-    /// once each through a running digest (pineforge-broker-state/v19). A row is final
+    /// once each through a running digest (pineforge-broker-state/v20). A row is final
     /// once the applied notification of the execution that booked it has returned; a
     /// host may amend it until then. A host that amends or reorders a final row names
     /// the first row it changed here, before the next hash read, and the kernel folds
@@ -1447,7 +1433,14 @@ protected:
     // Before the first point, and under a policy whose host owns the report
     // cadence, it folds the live continuation.
     std::uint64_t broker_state_hash_projection() const override;
+
+    /// Once after the fills at a print, before the next price. Each of
+    /// the fills has had its own margin check by then. The last fill's
+    /// decision point is current. Commands and execute_current are legal:
+    /// their fills still report through on_native_applied but do not end
+    /// this print a second time.
+    virtual void on_native_print_end(const NativeDecisionContext&) {}
 };
 
-}  // inline namespace engine_script_run_v20
+}  // inline namespace engine_script_run_v22
 }  // namespace pineforge

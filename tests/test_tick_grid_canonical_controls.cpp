@@ -11,11 +11,9 @@
 
 // Controls for the observed-tick stop-limit fill on ticks other than 0.01, in
 // the same shape: the stop prints at its level beyond the limit and activates
-// the order, a later print at the limit enters one unit on that bar, and the
-// fill books RN(n * tick), the binary64 product of the print's grid index n
-// (floor for a buy, ceil for a sell). The kernel admits every product here
-// against its limit, so each row books that product, bit for bit, before and
-// after the stop-limit repair; a change to that booking turns a row red.
+// the order, then the price returns to or through the working limit.
+// The fill books RN(n * tick), the binary64 product of the limit's grid
+// index n and the tick size. Each row checks that product bit for bit.
 //
 // RN is binary64 round to nearest, ties to even; a price in [2^e, 2^(e+1))
 // has ulp 2^(e-52).
@@ -41,7 +39,7 @@
 // Each print p is the decimal literal of its grid point, and p / tick lies
 // within 2e-10 of n (three roundings of relative size at most 2^-53,
 // n <= 500000), so floor(p / tick + 1e-9) and ceil(p / tick - 1e-9) both
-// select n. Every row passes before and after the repair.
+// select n.
 
 namespace {
 using namespace pineforge;
@@ -134,8 +132,7 @@ void drive(Probe& probe, const Case& row, Input input) {
     std::uint64_t sequence = 0;
     const int touch_bar = input == Input::DelayedTouch ? 3 : 2;
     // One tick is strictly below every buy limit, and 200 is strictly above
-    // every sell limit; both are on every grid here (n derived above). These
-    // mutants must change the entry-price bound.
+    // every sell limit. BetterPrint crosses the limit on each grid.
     const double reached = input == Input::BetterPrint
         ? (row.is_long ? row.tick : 200.0) : row.limit;
     for (int bar = 1; bar <= 5; ++bar) {
@@ -165,20 +162,20 @@ void drive(Probe& probe, const Case& row, Input input) {
 
 bool check(const Case& row, Input input) {
     // At bar 2 the stop print activates, but is worse than the limit and
-    // cannot fill. The next print is exactly the written limit: entry is
-    // bar 2 at its product, one unit. DelayedTouch moves that print to bar 3.
+    // cannot fill. The return reaches the limit on bar 2. DelayedTouch
+    // moves that touch to the open of bar 3.
     // UnreachedStop removes activation; UntouchedLimit removes every
-    // eligible print: either gives zero trades. BetterPrint falsifies price,
-    // DoubleQuantity falsifies qty=1, EarlierClose falsifies exit_bar=4+1.
-    // Closing at close 4 first executes on open 5, so the trade is closed.
+    // eligible print: either gives zero trades.
+    // DoubleQuantity falsifies qty=1, EarlierClose falsifies exit_bar=4.
     const bool fills = input != Input::UnreachedStop && input != Input::UntouchedLimit;
     const int expected_count = fills ? 1 : 0;
     const int expected_bar = fills ? (input == Input::DelayedTouch ? 3 : 2) : -1;
-    const double expected_price = fills
-        ? (input == Input::BetterPrint ? (row.is_long ? row.tick : 200.0) : row.product)
-        : kNa;
+    // Recorded on TradingView (live prints reading).
+    // A limit that has waited through a calculation fills at its own price when a later print reaches or passes it.
+    const double expected_price = fills ? row.product : kNa;
     const double expected_qty = input == Input::DoubleQuantity ? 2 * 1.0 : 1.0;
-    const int expected_exit = input == Input::EarlierClose ? 3 + 1 : 4 + 1;
+    // expectation corrected: 4/5 -> 3/4, because the closing print can fill the order.
+    const int expected_exit = input == Input::EarlierClose ? 3 : 4;
     Probe probe(row, input);
     std::string error;
     try {

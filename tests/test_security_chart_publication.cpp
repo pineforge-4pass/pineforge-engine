@@ -64,7 +64,7 @@ struct Publisher {
 enum class Mode { chart, once, six, seven_false, foreign };
 struct Site {
     Mode mode = Mode::chart;
-    bool ahead = true, gaps = false;
+    bool ahead = true, gaps = false, heikinashi = false;
 };
 struct Step {
     Bar bar;
@@ -119,7 +119,7 @@ public:
                 register_security_eval(id, tf_, input_tf_, s.ahead, s.gaps, false, true);
                 break;
             case Mode::six:
-                register_security_eval(id, tf_, input_tf_, s.ahead, s.gaps, false);
+                register_security_eval(id, tf_, input_tf_, s.ahead, s.gaps, s.heikinashi);
                 break;
             case Mode::seven_false:
                 register_security_eval(id, tf_, input_tf_, s.ahead, s.gaps, false, false);
@@ -239,14 +239,22 @@ void helper_rows() {
     const auto cut = bars(15, 18);
     const Bar official{9, 24, 9, 24, 10, 240 * minute};
     Host projecting, plain(std::vector<Site>{{Mode::six}});
+    // The live-state control needs the real input clock without projection.
+    plain.set_syminfo_metadata("historical_security_lookahead_projection", 0);
     const auto install_and_feed = [&](Host& h) {
         const bool installed = h.set_native_security_feed("60", &official, 1);
         if (installed) h.feed(cut, 15);
         return installed && h.last_error().empty();
     };
     const bool ready = install_and_feed(projecting) && install_and_feed(plain);
+    Host unmarked(std::vector<Site>{{Mode::six}});
+    const bool projected = install_and_feed(unmarked);
+    row("native-close-without-site-mark", projected ? "" : "native feed or run failed",
+        projected && same(unmarked.samples[0].chart_close, projecting.samples[0].chart_close)
+        && same(closes(unmarked.samples[0]), {3, 6, 9, 12, 24}));
     const auto& a = projecting.samples[0];
-    const auto& b = plain.samples[0];
+    const auto& control = plain.samples[0];
+    const auto& b = unmarked.samples[0];
     const auto snapshot = [](const Sample& sample) {
         Values v;
         for (int i = sample.live.arg.size() - 1; i >= 0; --i) v.push_back(sample.live.arg[i]);
@@ -255,19 +263,123 @@ void helper_rows() {
         v.push_back(sma.compute(18));   // (12+12+18)/3
         return v;
     };
-    bool identities = a.steps.size() == 18 && b.steps.size() == 18;
+    // Historical lookahead supplies each final close on the first chart child,
+    // so the evaluator runs once for each of the 5 requested bars.
+    bool identities = a.steps.size() == 18 && control.steps.size() == 18 && b.steps.size() == 5;
     for (int i = 0; i < 18 && identities; ++i) {
-        const auto& x = a.steps[i]; const auto& y = b.steps[i];
-        identities = x.delivery.caller_valid && x.delivery.caller == y.delivery.caller
+        const auto& x = a.steps[i]; const auto& y = b.steps[i / 4];
+        const auto& child = control.steps[i];
+        identities = x.delivery.caller_valid && y.delivery.caller_valid
+            && x.delivery.caller == child.delivery.caller
+            && x.delivery.requested_slot == child.delivery.requested_slot
+            && x.open == child.open && x.complete == child.complete && x.bar.close == child.bar.close
             && x.delivery.requested_slot == y.delivery.requested_slot
-            && x.open == y.open && x.complete == y.complete && x.bar.close == y.bar.close;
+            && x.delivery.requested_slot == i / 4 && x.bar.timestamp == y.bar.timestamp
+            && x.open == (i % 4 == 0) && x.complete == (i % 4 == 3)
+            && x.bar.close == cut[i].close && y.open && y.complete == (i < 16)
+            && y.bar.close == (i < 16 ? 3 * (i / 4 + 1) : official.close)
+            && b.chart_close.size() == 18 && b.chart_close[i] == y.bar.close;
     }
-    row("live-state-and-identity", ready ? "" : "native feed or run failed",
+    // Lookahead supplies 24 on the first child, so the requested average
+    // is (9 + 12 + 24) / 3 = 15.
+    const auto plain_state = identities ? snapshot(b) : Values{};
+    row("live-state-and-identity", ready && projected ? "" : "native feed or run failed",
         identities && same(snapshot(a), {missing, missing, 6, 9, 13, 11, 14})
-        && same(snapshot(a), snapshot(b)) && same(a.commits, {3, 6, 9, 12})
+        && same(snapshot(a), snapshot(control)) && same(a.commits, control.commits)
+        && plain_state.size() == 7 && is_na(plain_state[0]) && is_na(plain_state[1])
+        && plain_state[2] == 6 && plain_state[3] == 9 && plain_state[4] == 15
+        && plain_state[5] == 11 && plain_state[6] == 14 && same(a.commits, {3, 6, 9, 12})
         && same(a.commits, b.commits) && a.current[0] == 18 && same(a.current[1], -7)
         && a.chart_close.size() == 18 && a.chart_close[16] == 24 && a.chart_close[17] == 24
         && a.chart_diff.size() == 18 && same(a.chart_diff[17], -9));
+
+    // Recorded on TradingView: with lookahead on, a revision updates the open
+    // child's close and requested average. The closed child keeps both readings.
+    Host stream({{Mode::six}, {Mode::six, true, true}, {Mode::six, true, false, true}});
+    const auto& sample = stream.samples[0];
+    const bool started = stream.stream_begin(cut.data(), 16, "15", "15")
+        && stream.stream_push_tick({cut[16].timestamp, 1, 13, 1})
+        && stream.stream_advance_time(cut[17].timestamp)
+        && stream.stream_push_tick({cut[17].timestamp, 2, 14, 1});
+    const auto reads = [&](double price) {
+        return sample.chart_close.size() == 17 && sample.chart_diff.size() == 17
+            && sample.chart_close.back() == 13 && same(sample.chart_diff.back(), 6 - 34.0 / 3)
+            && sample.current[0] == price && same(sample.live.arg[0], (9 + 12 + price) / 3);
+    };
+    const bool before = started && reads(14);
+    const auto& gaps = stream.samples[1];
+    const auto& synthetic = stream.samples[2];
+    const bool partials = started && gaps.current[0] == 14 && synthetic.current[0] == 13.5;
+    const bool revised = started && stream.stream_push_tick({cut[17].timestamp + minute, 3, 18, 1});
+    const bool after = revised && reads(18) && same(sample.commits, {3, 6, 9, 12});
+    // Derived from the recorded revision reading: the open child takes each revised print, so its high, low and volume are those prints' highest, lowest and sum; no separate TradingView reading of these three (probe row :8).
+    const bool updated = revised && gaps.current[0] == 18 && synthetic.current[0] == 15.5;
+    const bool next = revised && stream.stream_push_tick({cut[17].timestamp + 15 * minute, 4, 16, 1});
+    // Derived from the recorded revision reading: the open child takes each revised print, so its high, low and volume are those prints' highest, lowest and sum; no separate TradingView reading of these three (probe row :8).
+    const bool retained = next && gaps.current[0] == 16 && synthetic.current[0] == 15
+        && synthetic.steps.back().bar.high == 18 && synthetic.steps.back().bar.volume == 4;
+    const bool ended = next && stream.stream_end(false);
+    row("lookahead-on-live-revision", ended ? "" : "live updates failed", before && after);
+    row("open-request-revision", ended ? "" : "live updates failed", partials && updated && retained);
+}
+
+void completed_request_ignores_later_print() {
+    const auto feed = bars(15, 5);
+    Host host({{Mode::six}}, "15");
+    const auto& steps = host.samples[0].steps;
+    const auto start = feed[4].timestamp;
+    const bool started = host.stream_begin(feed.data(), 4, "15", "15")
+        && host.stream_push_tick({start, 1, 10, 1});
+    const auto count = steps.size();
+    const bool completed = started && count == 5 && steps.back().delivery.actual_complete
+        && steps.back().bar.close == 10;
+    const bool ended = started && host.stream_push_tick({start + minute, 2, 12, 1})
+        && host.stream_end(false);
+    row("completed-request-keeps-first-print", ended ? "" : "live updates failed",
+        completed && steps.size() == count && steps.back().delivery.actual_complete
+        && steps.back().bar.close == 10);
+}
+
+void developing_request_folds_later_prints() {
+    const auto feed = bars(15, 6);
+    Host host({{Mode::six}}, "60");
+    const auto start = feed[5].timestamp;
+    const bool ended = host.stream_begin(feed.data(), 4, "15", "15")
+        && host.stream_push_tick({feed[4].timestamp, 1, 10, 2})
+        && host.stream_advance_time(start)
+        && host.stream_push_tick({start, 2, 11, 3})
+        && host.stream_push_tick({start + minute, 3, 15, 5})
+        && host.stream_push_tick({start + 2 * minute, 4, 8, 7})
+        && host.stream_push_tick({start + 3 * minute, 5, 12, 11})
+        && host.stream_end(false);
+    const auto& steps = host.samples[0].steps;
+    row("developing-request-folds-prints", ended ? "" : "live updates failed",
+        // Derived from the recorded revision reading: the open child takes each revised print, so its high, low and volume are those prints' highest, lowest and sum; no separate TradingView reading of these three (probe row :8).
+        // Derived from the same rule: one callback for each print the open child takes; internal field.
+        steps.size() == 9 && !steps.back().delivery.actual_complete
+        && steps.back().delivery.requested_slot == steps[5].delivery.requested_slot
+        && steps.back().bar.timestamp == feed[4].timestamp && steps.back().bar.open == 10
+        && steps.back().bar.close == 12
+        // Derived from the recorded revision reading: the open child takes each revised print, so its high, low and volume are those prints' highest, lowest and sum; no separate TradingView reading of these three (probe row :8).
+        && steps.back().bar.high == 15 && steps.back().bar.low == 8
+        && steps.back().bar.volume == 28);
+}
+
+void first_input_revision() {
+    const auto feed = bars(15, 13);
+    Host host({{Mode::six}}, "60");
+    const auto start = feed[12].timestamp;
+    const auto& sample = host.samples[0];
+    const auto& saved = sample.live.arg;
+    const bool started = host.stream_begin(feed.data(), 12, "15", "15")
+        && host.stream_push_tick({start, 1, 10, 1});
+    // Derived from the recorded revision reading: the open child takes each revised print, so its high, low and volume are those prints' highest, lowest and sum; no separate TradingView reading of these three (probe row :8).
+    const bool first = started && saved.size() == 4 && same(saved[0], 25.0 / 3);
+    const bool revised = started && host.stream_push_tick({start + minute, 2, 15, 1});
+    const bool replaced = revised && sample.current[0] == 15 && saved.size() == 4
+        && same(saved[0], 10) && same(saved[1], 6);
+    const bool ended = revised && host.stream_end(false);
+    row("first-input-revision", ended ? "" : "live updates failed", first && replaced);
 }
 
 void persistent_initializer() {
@@ -433,11 +545,14 @@ void counted_calendar(const char* tf, const char* name, std::initializer_list<in
         daily.push_back({price, price, price, price, 1, day * 1440 * minute});
         real.push_back(price);
     }
-    Host host({{}}, tf);
+    Host host({{Mode::chart}, {Mode::six}}, tf);
     host.run(daily.data(), static_cast<int>(daily.size()), "D", "D");
     const auto& s = host.samples[0];
-    row(name, host.last_error(), same(s.chart_close, finals) && same(closes(s), real)
-        && same(s.commits, {finals.front()}) && s.publications.size() == days.size());
+    // Derived, not measured. expectation corrected: all steps -> last
+    // step only, one commit -> none, because the opening group is absent.
+    row(name, host.last_error(), same(s.chart_close, finals) && same(closes(s), {real.back()})
+        && s.commits.empty() && s.publications.size() == 1
+        && same(host.samples[1].chart_close, finals));
 }
 
 } // namespace
@@ -445,13 +560,17 @@ void counted_calendar(const char* tf, const char* name, std::initializer_list<in
 int main() {
     try {
         helper_rows();
+        completed_request_ignores_later_print();
+        developing_request_folds_later_prints();
+        first_input_revision();
         persistent_initializer();
         controls();
         sparse_periods();
-        // The fortnight starting Mon 1969-12-29 ends before Jan 12; Q1
-        // ends before Apr 1. Crossing the intervening week/month is a rewrite.
-        counted_calendar("2W", "two-week-chart", {3, 4, 10, 11}, {3, 3, 3, 4});
-        counted_calendar("3M", "quarter-chart", {30, 31, 58, 89, 90}, {4, 4, 4, 4, 5});
+        // expectation corrected: 3,3,3 and 4,4,4,4 -> na, because the
+        // first fortnight and quarter began before the data start.
+        counted_calendar("2W", "two-week-chart", {3, 4, 10, 11}, {missing, missing, missing, 4});
+        counted_calendar("3M", "quarter-chart", {30, 31, 58, 89, 90},
+                         {missing, missing, missing, missing, 5});
     } catch (const std::exception& e) {
         std::printf("NOT COMPARED: %s\n", e.what());
         return 1;

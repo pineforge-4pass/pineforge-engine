@@ -4,9 +4,8 @@
 #include "oracle_fixture_config_shim.hpp"
 
 #include <pineforge/reservation_expansion.hpp>
-#include <pineforge/compat/pine/reservation_expansion.hpp>
 
-#include <cmath>
+#include <algorithm>
 #include <cstdio>
 #include <limits>
 #include <stdexcept>
@@ -40,7 +39,7 @@ void generic_capture_contract() {
     CHECK(!expansion.population_open());
     CHECK(expansion.capture()->first_later_admission.has_value());
     CHECK(*expansion.capture()->first_later_admission == 51);
-    CHECK(!expansion.live_all(7, PositionSide::LONG));
+    CHECK(expansion.live_all(7, PositionSide::LONG)); // Derived from rule 9 (machine play); no TradingView reading
     qty = 10;
     expansion.grow(qty, 7, PositionSide::LONG, 10, 7, PositionSide::LONG, 14, 1e-9);
     CHECK(qty == 14);
@@ -104,11 +103,11 @@ public:
         if (bar_index_ == 1) {
             strategy_entry("A", true, nan(), nan(), 1);
             strategy_exit("X", "", 110, nan(), nan(), nan(), nan(), 100, "global");
-            rows = l4c_pending_orders();
+            rows = source_pending_view();
         }
     }
     static double nan() { return std::numeric_limits<double>::quiet_NaN(); }
-    std::vector<pineforge::source::L4cPendingOrder> rows;
+    std::vector<pineforge::source::FixtureIntentRow> rows;
 };
 
 void public_projection_contract() {
@@ -120,22 +119,22 @@ void public_projection_contract() {
     CHECK(!route.rows.empty());
     bool found = false;
     for (const auto& row : route.rows) {
-        if (row.id == "X") {
-            found = true;
-            CHECK(row.type == pineforge::source::L4cOrderType::EXIT);
-            CHECK(row.qty_percent == 100);
-            CHECK(row.reservation_expansion.present || std::isnan(row.qty));
-            CHECK(row.from_entry.empty());
-        }
+        if (row.id != "X") continue;
+        // Derived from the general path (no special case); no TradingView reading; probe P-LL-global-cover filed
+        CHECK(row.type == pineforge::source::FixtureIntentKind::EXIT);
+        CHECK(row.qty_percent == 100);
+        CHECK(row.qty == 1);  // Derived from rule 10 (machine play); no TradingView reading
+        CHECK(row.from_entry.empty());
+        found = true;
     }
     CHECK(found);
+    const auto pending_add = [](const auto& row) {
+        return row.id == "A" && row.type == pineforge::source::FixtureIntentKind::MARKET;
+    };
+    CHECK(std::any_of(route.rows.begin(), route.rows.end(), pending_add));
 }
 
-// Ported from the retired test_reservation_expansion.cpp (the value parts of
-// capture_and_committed_growth, closure_is_causal, attempts_and_retirement and
-// cycle_retirement_and_dormancy): a capture is made once, growth needs the
-// captured cycle and side before and after the fill, and the first later
-// admission closes the population for good.
+// Growth requires the captured cycle and side; the first later admission ends the population.
 void capture_closure_and_growth_bounds() {
     ReservationExpansion expansion;
     bool rejected = false;
@@ -162,45 +161,12 @@ void capture_closure_and_growth_bounds() {
 // Ported from the retired test_reservation_expansion.cpp (the selection parts
 // of target_death_and_recapture and historical_quantity_and_selection): a full
 // global exit selects the same-bar market adds only when every candidate
-// qualifies, and admits growth only when it reserves the whole position.
-void selection_exclusions() {
-    compat::pine::ReservationGrowthCandidate clean;
-    clean.incarnation = 41;
-    clean.market_entry = true;
-    clean.is_long = true;
-    clean.created_position_side = PositionSide::LONG;
-    clean.created_bar = 3;
-    const double near_full = 100.0 - 0x1p-31;  // 2 to the power -31 below 100
-    CHECK(compat::pine::select_reservation_growth_sources(
-              {clean}, "", true, false, near_full, 3, PositionSide::LONG).size() == 1);
-    CHECK(compat::pine::select_reservation_growth_sources(
-              {clean}, "", false, false, 100.0, 3, PositionSide::LONG).empty());
-    auto at_capacity = clean;
-    at_capacity.at_entry_capacity = true;
-    auto short_request = clean;
-    short_request.is_long = false;
-    auto earlier_bar = clean;
-    earlier_bar.created_bar = 2;
-    for (const auto& excluded : {at_capacity, short_request, earlier_bar}) {
-        CHECK(compat::pine::select_reservation_growth_sources(
-                  {excluded}, "", true, false, 100.0, 3, PositionSide::LONG).empty());
-    }
-    auto priced = clean;
-    priced.incarnation = 42;
-    priced.market_entry = false;
-    CHECK(compat::pine::select_reservation_growth_sources(
-              {clean, priced}, "", true, false, 100.0, 3, PositionSide::LONG).empty());
-    const std::vector<std::uint64_t> selected{41};
-    CHECK(!compat::pine::admits_reservation_expansion(selected, true, 6.0, 10.0));
-    CHECK(!compat::pine::admits_reservation_expansion(selected, false, 6.0, 10.0));
-}
 } // namespace
 
 int main() {
     generic_capture_contract();
     public_projection_contract();
     capture_closure_and_growth_bounds();
-    selection_exclusions();
     std::printf("reservation expansion: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

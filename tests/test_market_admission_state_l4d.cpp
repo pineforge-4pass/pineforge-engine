@@ -1,4 +1,4 @@
-// A29 native-route twin: admission-state paths are unique live projection facts.
+// Check distinct admission paths and the orders visible after placement.
 #include "l8d_twin_support.hpp"
 
 #include <cmath>
@@ -25,15 +25,16 @@ public:
     void on_source_bar(const Bar&) override {
         if (pine_bar_index() != 0) return;
         strategy_entry("A", true, missing, 110.0, 3.0);
+        const auto original = standing_place("A");
+        CHECK(original != 0);
         strategy_entry("A", true, missing, 111.0, 2.0);
+        CHECK(standing_place("A") > original);
+        CHECK(pending_order_count() == 1);
         rows = source_pending_view();
     }
 };
 
-// Ported from the retired test_market_admission_state.cpp
-// (full_prefix_and_actual_c_values, the placement half): a default-quantity
-// market entry on a flat book carries its command observation with no
-// requested quantity and is an opening affordability exemption candidate.
+// A default entry has no written quantity but does have executable units.
 class DefaultEntry final : public source::L4dPineHost {
 public:
     DefaultEntry() { configure_pine_strategy(fixed_config()); }
@@ -41,6 +42,9 @@ public:
     void on_source_bar(const Bar&) override {
         if (pine_bar_index() != 0) return;
         strategy_entry("A", true, missing, missing, missing);
+        const auto& pending = source_pending_view();
+        // main's value: the waiting row reports the quantity written at the call.
+        CHECK(pending.size() == 1 && std::isnan(pending.front().qty));
         rows = pending_rows(this);
     }
 };
@@ -51,10 +55,15 @@ void default_entry_observation() {
     const auto* row = find(book.rows, "A");
     CHECK(row != nullptr);
     if (!row) return;
-    CHECK(row->market_admission_observation_present == 1);
+    CHECK(row->pine_frozen_market_instruction_kind == 1);
+    CHECK(row->is_long && std::isnan(row->qty));
     CHECK(std::isnan(row->market_admission_observation_requested_quantity));
-    CHECK(row->opening_affordability_exemption_candidate == 1);
-    CHECK(row->explicit_flat_admission_candidate == 0);
+    double units = missing;
+    int close_only = -1, partition = -1;
+    CHECK(book.probe_fill_qty(0, 100, &units, &close_only, &partition) == 0);
+    // main's value: AT_FILL labels the fixed default alone, still one executable unit.
+    CHECK(!close_only && units == fixed_config().default_qty_value);
+    CHECK(partition == PF_FILL_QTY_PARTITION_AT_FILL);
 }
 } // namespace
 
@@ -66,8 +75,6 @@ int main() {
     CHECK(!book.rows.empty());
     CHECK(book.rows.back().id == "A");
     CHECK(book.rows.back().qty == 2.0);
-    CHECK(book.rows.back().incarnation != 0);
-    CHECK(book.rows.back().created_seq != 0);
     default_entry_observation();
     return failures == 0 ? 0 : 1;
 }

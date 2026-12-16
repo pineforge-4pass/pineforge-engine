@@ -15,6 +15,7 @@
 #include <pineforge/bar.hpp>
 #include <pineforge/engine.hpp>
 #include <pineforge/pending_order_mirror.hpp>
+#include <pineforge/run_failure.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include "oracle_fixture_config_shim.hpp"
@@ -57,16 +58,21 @@ double decimal_value(Decimal value) {
 // The expected quantity: scale the request and the step to one integer
 // denominator, divide the integers, and rebuild the largest multiple of the
 // step not above the request.
-double decimal_floor(Decimal quotient, Decimal step) {
+std::int64_t decimal_lots(Decimal quotient, Decimal step) {
     const int places = std::max(quotient.places, step.places);
     const std::int64_t quotient_scaled =
         quotient.mantissa * power10(places - quotient.places);
     const std::int64_t step_scaled =
         step.mantissa * power10(places - step.places);
-    const std::int64_t lots = quotient_scaled / step_scaled;
-    const std::int64_t result_scaled = lots * step_scaled;
-    return static_cast<double>(result_scaled)
-        / static_cast<double>(power10(places));
+    return quotient_scaled / step_scaled;
+}
+
+double decimal_floor(Decimal quotient, Decimal step) {
+    return decimal_value({decimal_lots(quotient, step) * step.mantissa, step.places});
+}
+
+double machine_floor(double quantity) {
+    return std::floor(std::abs(quantity) / order_action::quantity_unit) * order_action::quantity_unit;
 }
 
 std::uint64_t bits(double value) {
@@ -146,7 +152,7 @@ void check_explicit_entry(const char* row, double request, Decimal requested,
         const double expected = decimal_floor(requested, step);
         CHECK(bits(probe.last_trade_quantity()) == bits(expected));
     } else {
-        CHECK(bits(probe.last_trade_quantity()) == bits(request));
+        CHECK(bits(probe.last_trade_quantity()) == bits(machine_floor(request)));
     }
 }
 
@@ -182,7 +188,7 @@ void test_explicit_entry_path() {
                          3.3900000000000006, Decimal{33900000000000006LL, 16},
                          step);
 
-    // With no grid, expected is the original request with identical bits.
+    // Without a declaration the request is just below 339 million units.
     check_explicit_entry("below 3.39, zero step",
                          3.3899999999998727, Decimal{33899999999998727LL, 16},
                          step, false);
@@ -223,13 +229,13 @@ public:
             if (oca_type_ == 1) {
                 strategy_order("sibling", is_long_, 1.0, is_long_ ? 0.5 : 1.5,
                                kNaN, "cancel", 1);
-                sibling_at_placement = pending_quantity("sibling");
+                read_pending_quantity("sibling", sibling_at_placement);
             }
-            source_quantity = pending_quantity("open");
+            read_pending_quantity("open", source_quantity);
         }
         if (pine_bar_index() == placement_bar + 1) {
             position_after_primary = live_position_size();
-            sibling_after_primary = pending_quantity("sibling");
+            sibling_pending = read_pending_quantity("sibling", sibling_after_primary);
         }
         if (pine_bar_index() == close_bar) {
             position_before_close = live_position_size();
@@ -239,20 +245,23 @@ public:
 
     double source_quantity = kNaN;
     double sibling_at_placement = kNaN;
-    double sibling_after_primary = kNaN;
+    double sibling_after_primary = 0;
+    bool sibling_pending = true;
     double position_after_primary = kNaN;
     double position_before_close = kNaN;
 
 private:
-    double pending_quantity(const char* id) const {
+    bool read_pending_quantity(const char* id, double& units) const {
         for (int i = 0; i < pending_order_count(); ++i) {
             pf_pending_order_v1_t row{};
             if (pending_intent_view().copy_v1(i, &row) == 0
                 && std::strcmp(row.id, id) == 0) {
-                return row.quantity_intent_units;
+                CHECK(row.quantity_intent_kind == 2U);
+                units = row.quantity_intent_units;
+                return true;
             }
         }
-        return kNaN;
+        return false;
     }
 
     double requested_;
@@ -260,6 +269,17 @@ private:
     int oca_type_;
     double opposite_units_;
 };
+
+// expectation corrected: trade 2.5 -> RE10024 and no fills, because a plain order rejects a negative size.
+void check_negative_order(const ExplicitOrderProbe& probe) {
+    const auto failure = run_failure_value_of(probe);
+    CHECK(failure.code == RunFailureCode::pine_invalid_argument);
+    CHECK(failure.args && *failure.args ==
+          "{\"argument\":\"RE10024\",\"function\":\"strategy.order\",\"rule\":\"must_be_positive\"}");
+    CHECK(probe.last_error().find("RE10024") != std::string::npos);
+    CHECK(probe.trade_count() == 0);
+    CHECK(probe.live_position_size() == 0.0);
+}
 
 void test_explicit_order_decimal_boundary(const char* cancel_control_row = nullptr) {
     struct Row {
@@ -291,9 +311,13 @@ void test_explicit_order_decimal_boundary(const char* cancel_control_row = nullp
             const double step = row.has_grid ? decimal_value(row.step) : 0.0;
             // Integer decimal division is independent of both engine floors.
             const double expected = row.has_grid
-                ? decimal_floor(row.magnitude, row.step) : std::abs(row.request);
+                ? decimal_floor(row.magnitude, row.step) : machine_floor(row.request);
             ExplicitOrderProbe probe(row.request, step, is_long);
             probe.run(bars.data(), static_cast<int>(bars.size()));
+            if (row.request < 0) {
+                check_negative_order(probe);
+                continue;
+            }
             CHECK(probe.last_error().empty());
             CHECK(bits(probe.source_quantity) == bits(row.request));
             CHECK(bits(probe.position_before_close) == bits(is_long ? expected : -expected));
@@ -318,33 +342,47 @@ void test_explicit_order_decimal_boundary(const char* cancel_control_row = nullp
             std::printf("  strategy.order oca.cancel %s %s\n",
                         is_long ? "long" : "short", row.name);
             const double step = row.has_grid ? decimal_value(row.step) : 0.0;
-            const double expected = row.has_grid
-                ? decimal_floor(row.magnitude, row.step) : std::abs(row.request);
+            const Decimal grid = row.has_grid ? row.step : Decimal{1, 8};
+            const auto primary = decimal_lots(row.magnitude, grid);
+            const auto h = grid.mantissa * power10(8 - grid.places);
             // A selected cancellation-only control also runs on the earlier
             // unfloored tree. Its quantities must equal either the independent
             // decimal floor or the raw input magnitude. The default matrix
             // always requires the exact floor, including the above-grid row.
-            const auto matches_units = [&](double actual) {
-                return bits(actual) == bits(expected)
+            const auto matches_units = [&](double actual, bool sibling = false) {
+                // expectation corrected: 4.3900000000000006 -> 4.3899999999999997, because rule 18 converts the total count once.
+                const auto total = primary + (sibling ? 100000000 / h : 0);
+                return bits(actual) == bits((total * h) * 1e-8)
                     || (cancel_control_row
-                        && bits(actual) == bits(std::abs(row.request)));
+                        && bits(actual) == bits(std::abs(row.request) + sibling));
             };
             ExplicitOrderProbe probe(row.request, step, is_long, 1);
             probe.run(cancel_bars.data(), static_cast<int>(cancel_bars.size()));
+            if (row.request < 0) {
+                check_negative_order(probe);
+                continue;
+            }
             CHECK(probe.last_error().empty());
             CHECK(bits(probe.source_quantity) == bits(row.request));
             CHECK(bits(probe.sibling_at_placement) == bits(1.0));
-            CHECK(std::isnan(probe.sibling_after_primary));
+            // A market order belongs to no group: the limit it names one with
+            // keeps working and adds its lot when its price is reached.
+            CHECK(probe.sibling_pending);
+            CHECK(bits(probe.sibling_after_primary) == bits(1.0));
             CHECK(matches_units(is_long ? probe.position_after_primary
                                         : -probe.position_after_primary));
             CHECK(matches_units(is_long ? probe.position_before_close
-                                        : -probe.position_before_close));
-            CHECK(probe.trade_count() == 1);
+                                        : -probe.position_before_close, true));
+            CHECK(probe.trade_count() == 2);
             CHECK(probe.live_position_size() == 0.0);
-            for (std::size_t i = 0; i < probe.trade_count(); ++i) {
-                CHECK(probe.get_trade(i).entry_id != "sibling");
-            }
-            if (probe.trade_count() != 1) continue;
+            if (probe.trade_count() != 2) continue;
+            const auto added = probe.get_trade(1);
+            CHECK(bits(added.qty) == bits(1.0));
+            CHECK(added.is_long == is_long);
+            CHECK(added.entry_id == "sibling");
+            CHECK(added.entry_time == cancel_bars[2].timestamp);
+            CHECK(added.exit_time == cancel_bars[2].timestamp);
+            CHECK(!added.open_at_end);
             const auto trade = probe.get_trade(0);
             CHECK(matches_units(trade.qty));
             CHECK(trade.is_long == is_long);
@@ -372,13 +410,20 @@ void test_oca_cancel_floored_opposite_bound() {
         CHECK(probe.last_error().empty());
         CHECK(bits(probe.source_quantity) == bits(request));
         CHECK(bits(probe.sibling_at_placement) == bits(1.0));
-        CHECK(probe.position_after_primary == 0.0);
+        // expectation corrected: flat -> the signed remainder, because the
+        // whole raw order trades and only the held part closes the seed.
+        // Derived, not measured: 2.625 rounds down to 2.5 in quarter steps,
+        // so the primary order closes one unit and opens 1.5 on bar 1.
+        const double remainder = executable - opposite_units;
+        const double position = is_long ? remainder : -remainder;
+        CHECK(bits(probe.position_after_primary) == bits(position));
+        // The market order left the limit alone, so its lot joins the book.
+        CHECK(probe.sibling_pending);
         CHECK(bits(probe.sibling_after_primary) == bits(1.0));
-        CHECK(bits(probe.position_before_close)
-              == bits(is_long ? 1.0 : -1.0));
+        CHECK(bits(probe.position_before_close) == bits(position + (is_long ? 1.0 : -1.0)));
         CHECK(probe.live_position_size() == 0.0);
-        CHECK(probe.trade_count() == 2);
-        if (probe.trade_count() != 2) continue;
+        CHECK(probe.trade_count() == 3);
+        if (probe.trade_count() != 3) continue;
         const auto seed = probe.get_trade(0);
         CHECK(bits(seed.qty) == bits(opposite_units));
         CHECK(seed.is_long == !is_long);
@@ -386,19 +431,24 @@ void test_oca_cancel_floored_opposite_bound() {
         CHECK(seed.entry_time == bars[0].timestamp);
         CHECK(seed.exit_time == bars[1].timestamp);
         CHECK(!seed.open_at_end);
-        const auto sibling = probe.get_trade(1);
-        CHECK(bits(sibling.qty) == bits(1.0));
-        CHECK(sibling.is_long == is_long);
-        CHECK(sibling.entry_id == "sibling");
-        CHECK(sibling.entry_time == bars[3].timestamp);
-        CHECK(sibling.exit_time == bars[3].timestamp);
-        CHECK(!sibling.open_at_end);
+        const auto opened = probe.get_trade(1);
+        CHECK(bits(opened.qty) == bits(remainder));
+        CHECK(opened.is_long == is_long);
+        CHECK(opened.entry_id == "open");
+        CHECK(opened.entry_time == bars[1].timestamp);
+        CHECK(opened.exit_time == bars[3].timestamp);
+        CHECK(!opened.open_at_end);
+        const auto added = probe.get_trade(2);
+        CHECK(bits(added.qty) == bits(1.0));
+        CHECK(added.is_long == is_long);
+        CHECK(added.entry_id == "sibling");
+        CHECK(added.entry_time == bars[3].timestamp);
+        CHECK(added.exit_time == bars[3].timestamp);
+        CHECK(!added.open_at_end);
     }
 }
 
-// #1181: pins cash and percent-of-equity lot flooring once a run declares
-// qty_step or mincontract on syminfo metadata (and the unfloored control when
-// neither key is declared).
+// Cash and percent sizing use the declared lot size or whole machine units.
 class CashPercentStepProbe final : public pineforge::source::PineStrategyHost {
 public:
     CashPercentStepProbe(QtyType qty_type, double qty_value, bool is_long,
@@ -501,7 +551,7 @@ void test_cash_and_percent_qty_step_floor() {
                 CHECK(std::fabs(trade.pnl - row.expected_pnl) <= 1e-6);
             } else {
                 CHECK(trade.qty > row.expected_qty + 1e-5);
-                CHECK(std::fabs(trade.qty - row.cash_budget / row.entry_price) <= 1e-9);
+                CHECK(trade.qty == machine_floor(row.cash_budget / row.entry_price));
             }
         }
     }

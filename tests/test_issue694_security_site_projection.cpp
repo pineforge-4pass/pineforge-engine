@@ -371,14 +371,17 @@ void check_daily_close(const std::vector<Bar>& bars, bool previous) {
     changed[23].high += 10.0;
     changed[23].close += 10.0;
     const RunResult control = run(changed);
-    const bool control_present = !control.sites.empty();
+    // Only the first day's final changes, visible that day or one day later for close[1].
+    auto changed_want = want;
+    const auto first = changed_want.begin() + (previous ? 24 : 0);
+    std::fill(first, first + 24, 1033.0);
+    const bool control_present = control.sites.size() == 1;
     const std::vector<double> control_values = control_present
         ? control.sites[0].chart : std::vector<double>{};
-    const bool control_pass = got.error.empty() && control.error.empty() && present
-        && control_present && !same_values(values, control_values);
-    std::printf("ROW %s CONTROL changed_close=%.2f baseline_close=%.2f "
-                "expected_different=1 error=\"%s\"\n", row, changed[23].close, bars[23].close,
-                control.error.c_str());
+    const bool control_pass = control.error.empty() && control_present && same_values(control_values, changed_want);
+    std::printf("ROW %s CONTROL sites=%zu expected=1 chart=%s expected=%s error=\"%s\"\n",
+                row, control.sites.size(), text_of(control_values).c_str(),
+                text_of(changed_want).c_str(), control.error.c_str());
     std::printf("ROW %s CONTROL %s\n", row, control_pass ? "PASS" : "FAIL");
     if (!control_pass) ++rows_failed;
 }
@@ -396,8 +399,9 @@ void check_native_forming_tail() {
                   host.seven_argument()};
     check_chart("forming-hour-excludes-native-final", "red-on-base", got, 0,
                 {400, 400, 400, 400, 50, 60}, true);
-    check_chart("run-level-projection-keeps-native-final", "control", got, 1,
-                {400, 400, 400, 400, 800, 800}, false);
+    // Derived from the rule; the old value had no TradingView reading.
+    check_chart("run-level-projection-excludes-native-final", "red-on-base", got, 1,
+                {400, 400, 400, 400, 50, 60}, false);
 
     const auto& seen = got.sites[0];
     std::string slots;
@@ -657,11 +661,11 @@ int main() {
         const Observed& site = host.observed().empty() ? empty : host.observed()[0];
         const std::vector<double> closes = dispatch_closes(site);
         const std::vector<double> want = developing_closes(six);
-        const bool pass = accepted && same_values(closes, want);
+        const bool pass = accepted && host.last_error().empty() && same_values(closes, want);
         std::printf("[694-B5] ROW %s RUN kind=control registration=%s\n", row,
                     form_name(host.seven_argument()));
-        std::printf("[694-B5] ROW %s OBSERVED dispatch_closes=%s stream_calls_accepted=%d\n", row,
-                    text_of(closes).c_str(), accepted ? 1 : 0);
+        std::printf("[694-B5] ROW %s OBSERVED dispatch_closes=%s stream_calls_accepted=%d error=\"%s\"\n",
+                    row, text_of(closes).c_str(), accepted ? 1 : 0, host.last_error().c_str());
         std::printf("[694-B5] ROW %s EXPECTED dispatch_closes=%s stream_calls_accepted=1\n", row,
                     text_of(want).c_str());
         finish(row, pass);

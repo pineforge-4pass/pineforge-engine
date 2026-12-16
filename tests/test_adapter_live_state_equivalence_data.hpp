@@ -657,113 +657,115 @@
 // every closed-trade field, the equity curve and the market-admission journal are unchanged on
 // all 108 runs, and so are the trades, commands and rows placed below. No TradingView side:
 // this table is the engine's own transcript.
+// expectation corrected (own record of 108 random scripts): the order machine books their orders, and no adapter row is placed any more
+// 40 scripts end early, derived from rule 5: an entry for the other side under the id of an order that still waits is refused
 constexpr std::uint64_t kTranscriptDigests[] = {
-    10484575106627610933ull,  // reversals seed 104729, 111 trades, 388 commands, 429 rows placed
-    14834891068035538950ull,  // reversals seed 209458, 125 trades, 379 commands, 419 rows placed
-    1560332053451322009ull,  // reversals seed 314187, 254 trades, 759 commands, 785 rows placed
-    10780798674075800278ull,  // reversals seed 418916, 102 trades, 374 commands, 361 rows placed
-    7045452669148249391ull,  // reversals seed 523645, 101 trades, 422 commands, 380 rows placed
-    13767040196954754311ull,  // reversals seed 628374, 131 trades, 411 commands, 402 rows placed
-    5827042249220337439ull,  // reversals seed 733103, 136 trades, 382 commands, 406 rows placed
-    18137534486151253190ull,  // reversals seed 837832, 88 trades, 401 commands, 368 rows placed
-    4153702978131183870ull,  // reversals seed 942561, 99 trades, 408 commands, 363 rows placed
-    8757993731442994622ull,  // reversals seed 1047290, 137 trades, 390 commands, 398 rows placed
-    9181469735500585481ull,  // reversals seed 1152019, 141 trades, 392 commands, 444 rows placed
-    7708885121498642792ull,  // reversals seed 1256748, 114 trades, 405 commands, 377 rows placed
-    1888896217584708243ull,  // reversals seed 1361477, 94 trades, 410 commands, 379 rows placed
-    8748120808643914734ull,  // reversals seed 1466206, 154 trades, 387 commands, 435 rows placed
-    1875304251182007306ull,  // reversals seed 1570935, 69 trades, 344 commands, 269 rows placed
-    4014625916943380951ull,  // reversals seed 1675664, 117 trades, 406 commands, 435 rows placed
-    69699727213954377ull,  // reversals seed 1780393, 177 trades, 662 commands, 633 rows placed
-    5153115766403044240ull,  // reversals seed 1885122, 127 trades, 396 commands, 403 rows placed
-    16441157018529293392ull,  // reversals seed 1989851, 170 trades, 429 commands, 454 rows placed
-    5585910951086753177ull,  // reversals seed 2094580, 91 trades, 384 commands, 349 rows placed
-    17704428141097979788ull,  // reversals seed 2199309, 118 trades, 401 commands, 392 rows placed
-    12287066987437543674ull,  // reversals seed 2304038, 162 trades, 409 commands, 437 rows placed
-    8681138773242298886ull,  // reversals seed 2408767, 138 trades, 418 commands, 419 rows placed
-    13424162528966327017ull,  // reversals seed 2513496, 103 trades, 396 commands, 385 rows placed
-    9609334740337453035ull,  // reversals seed 2618225, 103 trades, 422 commands, 399 rows placed
-    7931512990799000630ull,  // reversals seed 2722954, 136 trades, 388 commands, 436 rows placed
-    7036404911743384537ull,  // reversals seed 2827683, 45 trades, 340 commands, 197 rows placed
-    17962420233508510384ull,  // reversals seed 2932412, 90 trades, 366 commands, 328 rows placed
-    2716406233421659438ull,  // reversals seed 3037141, 110 trades, 405 commands, 399 rows placed
-    13535830516332949158ull,  // reversals seed 3141870, 66 trades, 347 commands, 260 rows placed
-    4241486495194426493ull,  // reversals seed 3246599, 157 trades, 467 commands, 538 rows placed
-    1516575125218046665ull,  // reversals seed 3351328, 101 trades, 414 commands, 364 rows placed
-    5151114504476772257ull,  // reversals seed 3456057, 87 trades, 373 commands, 349 rows placed
-    1112674512218968213ull,  // reversals seed 3560786, 154 trades, 403 commands, 453 rows placed
-    14005058445344910826ull,  // reversals seed 3665515, 136 trades, 393 commands, 423 rows placed
-    694722996320661303ull,  // reversals seed 3770244, 34 trades, 321 commands, 226 rows placed
-    7631166344980683806ull,  // brackets seed 104730, 64 trades, 561 commands, 551 rows placed
-    6170036268351348546ull,  // brackets seed 209459, 78 trades, 581 commands, 675 rows placed
-    9079259433252568545ull,  // brackets seed 314188, 131 trades, 857 commands, 1028 rows placed
-    10674799238747367312ull,  // brackets seed 418917, 82 trades, 510 commands, 570 rows placed
-    11275447159855079133ull,  // brackets seed 523646, 70 trades, 527 commands, 502 rows placed
-    6449421340933078498ull,  // brackets seed 628375, 95 trades, 581 commands, 773 rows placed
-    18064183876040526946ull,  // brackets seed 733104, 84 trades, 576 commands, 672 rows placed
-    5594303264902617135ull,  // brackets seed 837833, 68 trades, 551 commands, 570 rows placed
-    14749746403695977459ull,  // brackets seed 942562, 92 trades, 543 commands, 593 rows placed
-    2269854000479907148ull,  // brackets seed 1047291, 82 trades, 519 commands, 685 rows placed
-    14867201622009824371ull,  // brackets seed 1152020, 73 trades, 559 commands, 664 rows placed
-    10131485922339152568ull,  // brackets seed 1256749, 63 trades, 510 commands, 419 rows placed
-    11924255892558983205ull,  // brackets seed 1361478, 72 trades, 514 commands, 555 rows placed
-    4707440399479642750ull,  // brackets seed 1466207, 88 trades, 544 commands, 637 rows placed
-    1840317948496816927ull,  // brackets seed 1570936, 67 trades, 475 commands, 604 rows placed
-    7511551212698897353ull,  // brackets seed 1675665, 68 trades, 551 commands, 625 rows placed
-    8990808173556202571ull,  // brackets seed 1780394, 100 trades, 714 commands, 741 rows placed
-    13979340154734825526ull,  // brackets seed 1885123, 71 trades, 533 commands, 678 rows placed
-    2148797622514009200ull,  // brackets seed 1989852, 81 trades, 528 commands, 545 rows placed
-    5077956663339491892ull,  // brackets seed 2094581, 69 trades, 538 commands, 608 rows placed
-    16052092596072743655ull,  // brackets seed 2199310, 66 trades, 465 commands, 566 rows placed
-    15958042201931065762ull,  // brackets seed 2304039, 85 trades, 597 commands, 683 rows placed
-    4576879564921688296ull,  // brackets seed 2408768, 66 trades, 571 commands, 776 rows placed
-    13980419071557901015ull,  // brackets seed 2513497, 79 trades, 517 commands, 527 rows placed
-    6913748660735329928ull,  // brackets seed 2618226, 69 trades, 524 commands, 573 rows placed
-    809654228098392961ull,  // brackets seed 2722955, 75 trades, 535 commands, 721 rows placed
-    12221371351031086687ull,  // brackets seed 2827684, 63 trades, 552 commands, 509 rows placed
-    4590000052356610526ull,  // brackets seed 2932413, 75 trades, 529 commands, 571 rows placed
-    13280847700371251073ull,  // brackets seed 3037142, 58 trades, 525 commands, 567 rows placed
-    15158206526527249180ull,  // brackets seed 3141871, 85 trades, 534 commands, 585 rows placed
-    11508077103980736931ull,  // brackets seed 3246600, 110 trades, 637 commands, 875 rows placed
-    12073246740391623006ull,  // brackets seed 3351329, 74 trades, 545 commands, 582 rows placed
-    9962232765573717565ull,  // brackets seed 3456058, 81 trades, 509 commands, 562 rows placed
-    2351116758189969974ull,  // brackets seed 3560787, 77 trades, 508 commands, 590 rows placed
-    11872197817406688672ull,  // brackets seed 3665516, 80 trades, 559 commands, 732 rows placed
-    7829536292179344651ull,  // brackets seed 3770245, 74 trades, 520 commands, 580 rows placed
-    4387085907896924393ull,  // chains seed 104731, 67 trades, 318 commands, 348 rows placed
-    316528014281307215ull,  // chains seed 209460, 73 trades, 385 commands, 434 rows placed
-    14229756315978941364ull,  // chains seed 314189, 78 trades, 464 commands, 424 rows placed
-    10295289914312933368ull,  // chains seed 418918, 47 trades, 306 commands, 349 rows placed
-    13002099250505271216ull,  // chains seed 523647, 47 trades, 314 commands, 327 rows placed
-    10518599289064923967ull,  // chains seed 628376, 80 trades, 361 commands, 403 rows placed
-    7869620251686212714ull,  // chains seed 733105, 84 trades, 376 commands, 360 rows placed
-    13579386805045764576ull,  // chains seed 837834, 46 trades, 360 commands, 410 rows placed
-    12097472474913453568ull,  // chains seed 942563, 56 trades, 343 commands, 361 rows placed
-    14707856003134786672ull,  // chains seed 1047292, 38 trades, 360 commands, 341 rows placed
-    34989496416065461ull,  // chains seed 1152021, 69 trades, 342 commands, 353 rows placed
-    11197882389506625387ull,  // chains seed 1256750, 67 trades, 316 commands, 313 rows placed
-    9452674918638865055ull,  // chains seed 1361479, 65 trades, 309 commands, 326 rows placed
-    3214734381358745682ull,  // chains seed 1466208, 82 trades, 369 commands, 386 rows placed
-    12725829250325958341ull,  // chains seed 1570937, 76 trades, 352 commands, 359 rows placed
-    12187800940692644534ull,  // chains seed 1675666, 70 trades, 341 commands, 340 rows placed
-    701229142288743902ull,  // chains seed 1780395, 85 trades, 460 commands, 434 rows placed
-    10692675159923509396ull,  // chains seed 1885124, 80 trades, 354 commands, 302 rows placed
-    16801597868765460573ull,  // chains seed 1989853, 75 trades, 352 commands, 337 rows placed
-    15825395124586632927ull,  // chains seed 2094582, 36 trades, 316 commands, 367 rows placed
-    2173005111558824715ull,  // chains seed 2199311, 56 trades, 321 commands, 328 rows placed
-    2067406138442590773ull,  // chains seed 2304040, 58 trades, 339 commands, 376 rows placed
-    3323261507573868190ull,  // chains seed 2408769, 75 trades, 331 commands, 329 rows placed
-    13643554968630524069ull,  // chains seed 2513498, 61 trades, 341 commands, 368 rows placed
-    12864180259329576369ull,  // chains seed 2618227, 51 trades, 339 commands, 386 rows placed
-    14056000057525249212ull,  // chains seed 2722956, 75 trades, 336 commands, 379 rows placed
-    955468971017179055ull,  // chains seed 2827685, 61 trades, 331 commands, 289 rows placed
-    138872665274385285ull,  // chains seed 2932414, 64 trades, 337 commands, 369 rows placed
-    9101553280156104781ull,  // chains seed 3037143, 61 trades, 344 commands, 412 rows placed
-    8900205362492194955ull,  // chains seed 3141872, 74 trades, 368 commands, 385 rows placed
-    7635582975153580753ull,  // chains seed 3246601, 83 trades, 450 commands, 478 rows placed
-    1929695959001241948ull,  // chains seed 3351330, 49 trades, 316 commands, 347 rows placed
-    9342010465536040276ull,  // chains seed 3456059, 43 trades, 310 commands, 268 rows placed
-    8336609619271978858ull,  // chains seed 3560788, 61 trades, 366 commands, 411 rows placed
-    3237659452575730331ull,  // chains seed 3665517, 68 trades, 349 commands, 327 rows placed
-    13603201876638057071ull,  // chains seed 3770246, 73 trades, 345 commands, 307 rows placed
+    10072624658719965060ull,  // reversals seed 104729, 89 trades, 384 commands
+    2806761050391153700ull,  // reversals seed 209458, 34 trades, 109 commands, error: Error on bar 75: The 'strategy.order' call already generated an order with the 'o' ID in the 'long' direction, which cannot be changed to 'short'. Cancel the existing 'o' order and create a new order in the desired direction, or specify a different 'id' for the 'short' order.
+    13304622133953185197ull,  // reversals seed 314187, 16 trades, 63 commands, error: Error on bar 28: The 'strategy.order' call already generated an order with the 'o' ID in the 'long' direction, which cannot be changed to 'short'. Cancel the existing 'o' order and create a new order in the desired direction, or specify a different 'id' for the 'short' order.
+    14207897040417424852ull,  // reversals seed 418916, 56 trades, 212 commands, error: Error on bar 182: The 'strategy.order' call already generated an order with the 'o' ID in the 'long' direction, which cannot be changed to 'short'. Cancel the existing 'o' order and create a new order in the desired direction, or specify a different 'id' for the 'short' order.
+    16027379053943266386ull,  // reversals seed 523645, 104 trades, 418 commands
+    994216418986296334ull,  // reversals seed 628374, 138 trades, 412 commands
+    10012551921127651017ull,  // reversals seed 733103, 139 trades, 379 commands
+    6686198700434733603ull,  // reversals seed 837832, 91 trades, 395 commands
+    3634119083886097786ull,  // reversals seed 942561, 4 trades, 18 commands, error: Error on bar 10: The 'strategy.order' call already generated an order with the 'o' ID in the 'long' direction, which cannot be changed to 'short'. Cancel the existing 'o' order and create a new order in the desired direction, or specify a different 'id' for the 'short' order.
+    285999384546378233ull,  // reversals seed 1047290, 140 trades, 377 commands
+    7071613536289895565ull,  // reversals seed 1152019, 116 trades, 333 commands, error: Error on bar 279: The 'strategy.order' call already generated an order with the 'o' ID in the 'long' direction, which cannot be changed to 'short'. Cancel the existing 'o' order and create a new order in the desired direction, or specify a different 'id' for the 'short' order.
+    13119845121337171678ull,  // reversals seed 1256748, 101 trades, 399 commands
+    14256388269026642991ull,  // reversals seed 1361477, 97 trades, 407 commands
+    9426602639782601126ull,  // reversals seed 1466206, 145 trades, 380 commands
+    16940522716184986946ull,  // reversals seed 1570935, 59 trades, 184 commands, error: Error on bar 148: The 'strategy.order' call already generated an order with the 'o' ID in the 'short' direction, which cannot be changed to 'long'. Cancel the existing 'o' order and create a new order in the desired direction, or specify a different 'id' for the 'long' order.
+    4759244616816567169ull,  // reversals seed 1675664, 107 trades, 408 commands
+    5658420752351492199ull,  // reversals seed 1780393, 151 trades, 590 commands
+    5763665618467156626ull,  // reversals seed 1885122, 120 trades, 382 commands
+    16978952751228591615ull,  // reversals seed 1989851, 153 trades, 401 commands
+    8218298833581243541ull,  // reversals seed 2094580, 95 trades, 370 commands
+    4997293707865155040ull,  // reversals seed 2199309, 48 trades, 185 commands, error: Error on bar 162: The 'strategy.order' call already generated an order with the 'o' ID in the 'long' direction, which cannot be changed to 'short'. Cancel the existing 'o' order and create a new order in the desired direction, or specify a different 'id' for the 'short' order.
+    3780529790382761039ull,  // reversals seed 2304038, 152 trades, 414 commands
+    17917276891517412999ull,  // reversals seed 2408767, 82 trades, 246 commands, error: Error on bar 194: The 'strategy.order' call already generated an order with the 'o' ID in the 'long' direction, which cannot be changed to 'short'. Cancel the existing 'o' order and create a new order in the desired direction, or specify a different 'id' for the 'short' order.
+    17238032209752139494ull,  // reversals seed 2513496, 102 trades, 399 commands
+    1714528938822263705ull,  // reversals seed 2618225, 112 trades, 412 commands
+    13415254857775352941ull,  // reversals seed 2722954, 25 trades, 90 commands, error: Error on bar 74: The 'strategy.order' call already generated an order with the 'o' ID in the 'short' direction, which cannot be changed to 'long'. Cancel the existing 'o' order and create a new order in the desired direction, or specify a different 'id' for the 'long' order.
+    2851245348152421038ull,  // reversals seed 2827683, 101 trades, 385 commands
+    1028041137810020235ull,  // reversals seed 2932412, 92 trades, 366 commands
+    6358769478036597570ull,  // reversals seed 3037141, 37 trades, 141 commands, error: Error on bar 118: The 'strategy.order' call already generated an order with the 'o' ID in the 'long' direction, which cannot be changed to 'short'. Cancel the existing 'o' order and create a new order in the desired direction, or specify a different 'id' for the 'short' order.
+    2814805086757101949ull,  // reversals seed 3141870, 78 trades, 350 commands
+    6243384013676001821ull,  // reversals seed 3246599, 101 trades, 305 commands, error: Error on bar 208: The 'strategy.order' call already generated an order with the 'o' ID in the 'short' direction, which cannot be changed to 'long'. Cancel the existing 'o' order and create a new order in the desired direction, or specify a different 'id' for the 'long' order.
+    7945663236020643539ull,  // reversals seed 3351328, 22 trades, 120 commands, error: Error on bar 103: The 'strategy.order' call already generated an order with the 'o' ID in the 'long' direction, which cannot be changed to 'short'. Cancel the existing 'o' order and create a new order in the desired direction, or specify a different 'id' for the 'short' order.
+    1651711774307527260ull,  // reversals seed 3456057, 91 trades, 375 commands
+    11862498186734534662ull,  // reversals seed 3560786, 38 trades, 93 commands, error: Error on bar 79: The 'strategy.order' call already generated an order with the 'o' ID in the 'short' direction, which cannot be changed to 'long'. Cancel the existing 'o' order and create a new order in the desired direction, or specify a different 'id' for the 'long' order.
+    17563780147067952095ull,  // reversals seed 3665515, 131 trades, 392 commands
+    2147778396575428774ull,  // reversals seed 3770244, 77 trades, 385 commands
+    1800368097091101488ull,  // brackets seed 104730, 66 trades, 544 commands
+    13804686841977147472ull,  // brackets seed 209459, 70 trades, 595 commands
+    4038593664375790500ull,  // brackets seed 314188, 126 trades, 815 commands
+    13399321850005613860ull,  // brackets seed 418917, 63 trades, 556 commands
+    14146523487185329870ull,  // brackets seed 523646, 64 trades, 529 commands
+    4664608784080627561ull,  // brackets seed 628375, 87 trades, 582 commands
+    1876160733553283596ull,  // brackets seed 733104, 98 trades, 576 commands
+    15232520802712651859ull,  // brackets seed 837833, 61 trades, 501 commands
+    3523087286389442963ull,  // brackets seed 942562, 74 trades, 489 commands
+    18019277011000360480ull,  // brackets seed 1047291, 78 trades, 527 commands
+    12296541479456943426ull,  // brackets seed 1152020, 71 trades, 592 commands
+    14314226415019467534ull,  // brackets seed 1256749, 61 trades, 488 commands
+    17782746916410750969ull,  // brackets seed 1361478, 58 trades, 530 commands
+    4212041784180206663ull,  // brackets seed 1466207, 70 trades, 574 commands
+    2507038915251792411ull,  // brackets seed 1570936, 65 trades, 537 commands
+    2605125756294671316ull,  // brackets seed 1675665, 62 trades, 553 commands
+    1134085050807614850ull,  // brackets seed 1780394, 74 trades, 676 commands
+    265098249416040427ull,  // brackets seed 1885123, 71 trades, 570 commands
+    7180967619813697651ull,  // brackets seed 1989852, 71 trades, 564 commands
+    2990465672149005815ull,  // brackets seed 2094581, 65 trades, 536 commands
+    812767179298516886ull,  // brackets seed 2199310, 79 trades, 508 commands
+    924253304578997063ull,  // brackets seed 2304039, 81 trades, 575 commands
+    17426659882534297980ull,  // brackets seed 2408768, 69 trades, 593 commands
+    12528569811281712721ull,  // brackets seed 2513497, 80 trades, 526 commands
+    14987831637667754200ull,  // brackets seed 2618226, 51 trades, 513 commands
+    18142256619978532066ull,  // brackets seed 2722955, 81 trades, 531 commands
+    14534915681058359519ull,  // brackets seed 2827684, 66 trades, 565 commands
+    5101839885961003402ull,  // brackets seed 2932413, 66 trades, 535 commands
+    11668477232132640216ull,  // brackets seed 3037142, 50 trades, 525 commands
+    10556122117953265757ull,  // brackets seed 3141871, 70 trades, 569 commands
+    11524841084112294183ull,  // brackets seed 3246600, 93 trades, 671 commands
+    5718562124536038239ull,  // brackets seed 3351329, 81 trades, 565 commands
+    16019328768883778405ull,  // brackets seed 3456058, 68 trades, 548 commands
+    12960189263146538351ull,  // brackets seed 3560787, 75 trades, 508 commands
+    6343942114830143517ull,  // brackets seed 3665516, 66 trades, 509 commands
+    1970642281613653605ull,  // brackets seed 3770245, 82 trades, 514 commands
+    13636318122190339331ull,  // chains seed 104731, 45 trades, 258 commands, error: Error on bar 266: The 'strategy.order' call already generated an order with the 'R2' ID in the 'long' direction, which cannot be changed to 'short'. Cancel the existing 'R2' order and create a new order in the desired direction, or specify a different 'id' for the 'short' order.
+    17906080339603979443ull,  // chains seed 209460, 5 trades, 16 commands, error: Error on bar 13: The 'strategy.order' call already generated an order with the 'R1' ID in the 'long' direction, which cannot be changed to 'short'. Cancel the existing 'R1' order and create a new order in the desired direction, or specify a different 'id' for the 'short' order.
+    8090907080520923624ull,  // chains seed 314189, 20 trades, 87 commands, error: Error on bar 68: The 'strategy.order' call already generated an order with the 'R1' ID in the 'short' direction, which cannot be changed to 'long'. Cancel the existing 'R1' order and create a new order in the desired direction, or specify a different 'id' for the 'long' order.
+    154473284185004193ull,  // chains seed 418918, 27 trades, 234 commands, error: Error on bar 242: The 'strategy.order' call already generated an order with the 'R2' ID in the 'short' direction, which cannot be changed to 'long'. Cancel the existing 'R2' order and create a new order in the desired direction, or specify a different 'id' for the 'long' order.
+    15773741966543593245ull,  // chains seed 523647, 21 trades, 143 commands, error: Error on bar 150: The 'strategy.order' call already generated an order with the 'R1' ID in the 'short' direction, which cannot be changed to 'long'. Cancel the existing 'R1' order and create a new order in the desired direction, or specify a different 'id' for the 'long' order.
+    7015355689678577000ull,  // chains seed 628376, 52 trades, 222 commands, error: Error on bar 198: The 'strategy.order' call already generated an order with the 'R1' ID in the 'short' direction, which cannot be changed to 'long'. Cancel the existing 'R1' order and create a new order in the desired direction, or specify a different 'id' for the 'long' order.
+    18433924879220356266ull,  // chains seed 733105, 19 trades, 92 commands, error: Error on bar 76: The 'strategy.order' call already generated an order with the 'R1' ID in the 'long' direction, which cannot be changed to 'short'. Cancel the existing 'R1' order and create a new order in the desired direction, or specify a different 'id' for the 'short' order.
+    6242436774724484528ull,  // chains seed 837834, 44 trades, 358 commands
+    10952045346382026703ull,  // chains seed 942563, 22 trades, 96 commands, error: Error on bar 92: The 'strategy.order' call already generated an order with the 'R1' ID in the 'long' direction, which cannot be changed to 'short'. Cancel the existing 'R1' order and create a new order in the desired direction, or specify a different 'id' for the 'short' order.
+    11403574745520094401ull,  // chains seed 1047292, 56 trades, 352 commands
+    8335510730217515575ull,  // chains seed 1152021, 21 trades, 103 commands, error: Error on bar 94: The 'strategy.order' call already generated an order with the 'R1' ID in the 'short' direction, which cannot be changed to 'long'. Cancel the existing 'R1' order and create a new order in the desired direction, or specify a different 'id' for the 'long' order.
+    4689611536501194060ull,  // chains seed 1256750, 9 trades, 41 commands, error: Error on bar 36: The 'strategy.order' call already generated an order with the 'R1' ID in the 'short' direction, which cannot be changed to 'long'. Cancel the existing 'R1' order and create a new order in the desired direction, or specify a different 'id' for the 'long' order.
+    16333412959392046753ull,  // chains seed 1361479, 29 trades, 126 commands, error: Error on bar 133: The 'strategy.order' call already generated an order with the 'R2' ID in the 'short' direction, which cannot be changed to 'long'. Cancel the existing 'R2' order and create a new order in the desired direction, or specify a different 'id' for the 'long' order.
+    2523850052954271080ull,  // chains seed 1466208, 27 trades, 168 commands, error: Error on bar 128: The 'strategy.order' call already generated an order with the 'R2' ID in the 'long' direction, which cannot be changed to 'short'. Cancel the existing 'R2' order and create a new order in the desired direction, or specify a different 'id' for the 'short' order.
+    11127951675813651983ull,  // chains seed 1570937, 65 trades, 357 commands
+    2866468166930863695ull,  // chains seed 1675666, 63 trades, 322 commands
+    15483547721734408726ull,  // chains seed 1780395, 11 trades, 63 commands, error: Error on bar 41: The 'strategy.order' call already generated an order with the 'R2' ID in the 'long' direction, which cannot be changed to 'short'. Cancel the existing 'R2' order and create a new order in the desired direction, or specify a different 'id' for the 'short' order.
+    16549713065939041828ull,  // chains seed 1885124, 58 trades, 250 commands, error: Error on bar 226: The 'strategy.order' call already generated an order with the 'R1' ID in the 'short' direction, which cannot be changed to 'long'. Cancel the existing 'R1' order and create a new order in the desired direction, or specify a different 'id' for the 'long' order.
+    2018922294522579704ull,  // chains seed 1989853, 20 trades, 104 commands, error: Error on bar 97: The 'strategy.order' call already generated an order with the 'R2' ID in the 'short' direction, which cannot be changed to 'long'. Cancel the existing 'R2' order and create a new order in the desired direction, or specify a different 'id' for the 'long' order.
+    16540619915700699710ull,  // chains seed 2094582, 21 trades, 184 commands, error: Error on bar 180: The 'strategy.order' call already generated an order with the 'R1' ID in the 'long' direction, which cannot be changed to 'short'. Cancel the existing 'R1' order and create a new order in the desired direction, or specify a different 'id' for the 'short' order.
+    14991535906198560625ull,  // chains seed 2199311, 41 trades, 316 commands
+    10540853890989629452ull,  // chains seed 2304040, 62 trades, 344 commands, error: Error on bar 315: The 'strategy.order' call already generated an order with the 'R1' ID in the 'short' direction, which cannot be changed to 'long'. Cancel the existing 'R1' order and create a new order in the desired direction, or specify a different 'id' for the 'long' order.
+    16623768523021400985ull,  // chains seed 2408769, 57 trades, 299 commands, error: Error on bar 274: The 'strategy.order' call already generated an order with the 'R2' ID in the 'long' direction, which cannot be changed to 'short'. Cancel the existing 'R2' order and create a new order in the desired direction, or specify a different 'id' for the 'short' order.
+    17289882392078964469ull,  // chains seed 2513498, 43 trades, 334 commands
+    14433584471204035905ull,  // chains seed 2618227, 44 trades, 316 commands, error: Error on bar 281: The 'strategy.order' call already generated an order with the 'R1' ID in the 'long' direction, which cannot be changed to 'short'. Cancel the existing 'R1' order and create a new order in the desired direction, or specify a different 'id' for the 'short' order.
+    1558288454917133476ull,  // chains seed 2722956, 65 trades, 358 commands
+    12441488471902037861ull,  // chains seed 2827685, 35 trades, 136 commands, error: Error on bar 139: The 'strategy.order' call already generated an order with the 'R2' ID in the 'long' direction, which cannot be changed to 'short'. Cancel the existing 'R2' order and create a new order in the desired direction, or specify a different 'id' for the 'short' order.
+    12399326622335665967ull,  // chains seed 2932414, 16 trades, 138 commands, error: Error on bar 139: The 'strategy.order' call already generated an order with the 'R2' ID in the 'short' direction, which cannot be changed to 'long'. Cancel the existing 'R2' order and create a new order in the desired direction, or specify a different 'id' for the 'long' order.
+    11250039595030547267ull,  // chains seed 3037143, 53 trades, 291 commands, error: Error on bar 284: The 'strategy.order' call already generated an order with the 'R1' ID in the 'short' direction, which cannot be changed to 'long'. Cancel the existing 'R1' order and create a new order in the desired direction, or specify a different 'id' for the 'long' order.
+    12127754345209766868ull,  // chains seed 3141872, 85 trades, 369 commands
+    17144859241797376981ull,  // chains seed 3246601, 63 trades, 411 commands
+    9858899994416860930ull,  // chains seed 3351330, 19 trades, 114 commands, error: Error on bar 119: The 'strategy.order' call already generated an order with the 'R1' ID in the 'long' direction, which cannot be changed to 'short'. Cancel the existing 'R1' order and create a new order in the desired direction, or specify a different 'id' for the 'short' order.
+    9469799152835920023ull,  // chains seed 3456059, 2 trades, 12 commands, error: Error on bar 10: The 'strategy.order' call already generated an order with the 'R1' ID in the 'short' direction, which cannot be changed to 'long'. Cancel the existing 'R1' order and create a new order in the desired direction, or specify a different 'id' for the 'long' order.
+    15957818485789637339ull,  // chains seed 3560788, 5 trades, 34 commands, error: Error on bar 27: The 'strategy.order' call already generated an order with the 'R2' ID in the 'short' direction, which cannot be changed to 'long'. Cancel the existing 'R2' order and create a new order in the desired direction, or specify a different 'id' for the 'long' order.
+    12853674125343926886ull,  // chains seed 3665517, 15 trades, 80 commands, error: Error on bar 76: The 'strategy.order' call already generated an order with the 'R1' ID in the 'long' direction, which cannot be changed to 'short'. Cancel the existing 'R1' order and create a new order in the desired direction, or specify a different 'id' for the 'short' order.
+    7257579474530457521ull,  // chains seed 3770246, 59 trades, 287 commands, error: Error on bar 271: The 'strategy.order' call already generated an order with the 'R2' ID in the 'long' direction, which cannot be changed to 'short'. Cancel the existing 'R2' order and create a new order in the desired direction, or specify a different 'id' for the 'short' order.
 };

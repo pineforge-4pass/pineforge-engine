@@ -12,8 +12,9 @@ namespace {
 using namespace pineforge;
 
 constexpr char kSplitSession[] = "1500-0500,0845-1345:23456";
-constexpr char kMiddayBreakSession[] = "0930-1200,1300-1600:23456";
-constexpr char kOvernightBreakSession[] = "1900-0745,0830-1320:23456";
+// Recorded on TradingView: the exchange session's comma splits legs, U joins them.
+constexpr char kMiddayBreakSession[] = "0930-1200U1300-1600:23456";
+constexpr char kOvernightBreakSession[] = "1900-0745U0830-1320:23456";
 constexpr char kSingleLegSession[] = "0930-1600";
 constexpr char kLegacySplitSession[] = "1725-0500,0845-1345:23456";
 constexpr std::int64_t kMinute = 60'000;
@@ -264,16 +265,14 @@ bool legacy_short_and_full_legs_unchanged() {
 
 int main() {
     int failed = 0;
-    // Expected by hand: all four flags are true at 15:00 and 08:45 leg opens,
-    // and at 04:45 and 13:30 leg closes; every bar remains in market.
+    // The 15:00 chart prints 04:45; the 17:25 chart prints 04:55.
     // Cite: #1391 (measured on TradingView with owned scripts (2026-12-07): per-leg session flags on a split session)
     if (!split_session_flags()) ++failed;
     // Expected by hand: resetting at each of four leg opens permits two
     // entries in every leg, for eight entries over two complete session days.
     // Cite: #1391 (measured on TradingView with owned scripts (2026-12-07): per-leg session flags on a split session)
     if (!counter_resets_per_leg()) ++failed;
-    // Controls on made-up feeds, no TradingView side: what a single-leg session
-    // and a session without session_legs = "leg" do must not move.
+    // A single leg includes breaks joined by U.
     if (!single_leg_unchanged()) ++failed;
     if (!midday_break_is_per_day()) ++failed;
     if (!overnight_break_is_per_day()) ++failed;

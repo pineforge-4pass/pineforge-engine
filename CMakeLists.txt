@@ -91,17 +91,16 @@ endif()
 # only when PINEFORGE_BUILD_SOURCE_LAYER is ON.
 set(PINEFORGE_SOURCE_LAYER_SOURCES
     src/compat/pine/exit_activation.cpp
-    src/compat/pine/exit_lifecycle.cpp
     src/compat/pine/market_admission.cpp
-    src/compat/pine/order_birth.cpp
-    src/compat/pine/order_priority.cpp
-    src/compat/pine/reservation_expansion.cpp
     src/source/magnifier_intrabars.cpp
     src/source/market_admission.cpp
     src/source/admission_journal_codec.cpp
+    src/source/order_link.cpp
+    src/source/order_link_calls.cpp
+    src/source/order_link_book.cpp
+    src/source/order_link_view.cpp
     src/source/pine_adapter.cpp
     src/source/pine_position_tail.cpp
-    src/source/pine_path_resolve.cpp
     src/source/pine_scheduler_native.cpp
     src/source/pine_scheduler.cpp
     src/source/pine_strategy_host.cpp
@@ -140,6 +139,9 @@ set(PINEFORGE_KERNEL_SOURCES src/array.cpp
     src/engine_trade_accessors.cpp
     src/pending_order_mirror.cpp
     src/native_order.cpp
+    src/order_machine.cpp
+    src/order_run.cpp
+    src/order_money.cpp
 
     src/native_journal_codec.cpp
     src/engine_consumer.cpp
@@ -243,7 +245,7 @@ foreach(_pf_library ${PINEFORGE_LIBRARY_TARGETS})
         # IEEE-754 double independently, matching the Pine reference.
         -ffp-contract=off
         # Start every function on a 64-byte (cache-line) boundary. The per-bar
-        # Pine path is front-end bound (spark's Cortex-A725: 24-28 L1i refills
+        # Pine path is front-end bound (Cortex-A725: 24-28 L1i refills
         # per 1,000 instructions, 31-32 % of cycles stalled on fetch), so its
         # speed hangs on where hot functions fall against cache lines and
         # fetch blocks, which any edit before them moves: never-executed
@@ -280,9 +282,9 @@ foreach(_pf_library ${PINEFORGE_LIBRARY_TARGETS})
     # nested calls, long `+` / `and` chains and nested blocks fail past about
     # 250 levels, `not` chains past about 125. Every clang-compiled consumer
     # TU gets 1024. Measured on the 312 corpus strategy TUs: byte-identical
-    # objects with and without it (clang 18 on spark, Apple clang 17) and the
+    # objects with and without it (clang 18, Apple clang 17) and the
     # same compile time (summed CPU-time ratio 1.0002 and 0.9998 in the two
-    # orders on spark's idle cores). GCC has no such limit and no such flag.
+    # orders on idle cores with clang 18). GCC has no such limit and no such flag.
     target_compile_options(${_pf_library} INTERFACE
         $<$<COMPILE_LANG_AND_ID:CXX,Clang,AppleClang>:-fbracket-depth=1024>)
 

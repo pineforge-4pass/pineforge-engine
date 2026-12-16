@@ -252,6 +252,20 @@ void factory_validation() {
 
     Host same;
     same.prepare("3", "3", 180000);
+    factory_error([&] { same.make_runtime_security_cursor("", false, false, true); },
+        RunFailureCode::request_timeframe_unsupported,
+        "{\"reason\":\"lower_tf_not_finer_than_script\",\"script_tf\":\"3\"}",
+        "request.security_lower_tf: requested timeframe must be finer than the chart timeframe");
+    auto enclosing = same.make_runtime_security_cursor("3", false, false, false);
+    {
+        PineRuntimeSecurityScope scope(same, enclosing);
+        for (const std::string selected : {"", "3"}) {
+            factory_error([&] { same.make_runtime_security_cursor(selected, false, false, true); },
+                RunFailureCode::request_timeframe_unsupported,
+                "{\"reason\":\"lower_tf_not_finer_than_script\",\"script_tf\":\"3\"}",
+                "request.security_lower_tf: requested timeframe must be finer than the chart timeframe");
+        }
+    }
     factory_error([&] { same.make_runtime_security_cursor("1", false, false, false); },
         RunFailureCode::request_timeframe_unsupported,
         "{\"input_tf\":\"3\",\"reason\":\"finer_than_input\"}",

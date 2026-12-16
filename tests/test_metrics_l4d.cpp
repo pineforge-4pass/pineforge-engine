@@ -56,6 +56,7 @@ namespace {
 
 class MomoFlip : public pineforge::source::PineStrategyHost {
 public:
+    using PineStrategyHost::open_entry_fees_paid;
     double prev_close_ = std::numeric_limits<double>::quiet_NaN();
     MomoFlip() {
         initial_capital_ = 1'000'000;
@@ -142,6 +143,7 @@ static void test_equity_curve_basic() {
     CHECK((int64_t)s.curve().size() == rep.script_bars_processed);
     CHECK(!s.curve().empty());
     const pf_equity_point_t& last = s.curve().back();
+    // Rule 17: the account deducts only the commission already paid.
     CHECK(std::fabs(last.equity - (1'000'000.0 + rep.net_profit + last.open_profit)) < 1e-9);
     for (size_t i = 1; i < s.curve().size(); ++i)
         CHECK(s.curve()[i].time_ms > s.curve()[i - 1].time_ms);
@@ -560,7 +562,14 @@ static void test_report_metrics_integration() {
     s.fill_report(&rep);
     const pf_metrics_t& m = rep.metrics;
     CHECK(m.all.num_trades == rep.trades_len);
-    CHECK(std::fabs(m.all.net_profit - rep.net_profit) < 1e-9);
+    double marks = 0.0;
+    for (int i = 0; i < rep.trades_len; ++i)
+        if (rep.trades[i].open_at_end) marks += rep.trades[i].pnl;
+    // Derived from the basis of the recorded reading of an open position at the end of the list; synthetic values.
+    const double closed = s.raw_net_profit_sum();
+    CHECK(rep.net_profit == closed - s.open_entry_fees_paid());
+    // Derived from rule 25 (machine play); no TradingView reading
+    CHECK(std::fabs(m.all.net_profit - closed - marks) < 1e-9);
     CHECK(m.all.num_trades == m.longs.num_trades + m.shorts.num_trades);
     CHECK(m.all.num_trades == m.all.num_wins + m.all.num_losses + m.all.num_even);
     CHECK(std::fabs(m.all.net_profit - (m.longs.net_profit + m.shorts.net_profit)) < 1e-9);
@@ -569,7 +578,8 @@ static void test_report_metrics_integration() {
     // Guarded so a regression CHECK-fails (above) instead of segfaulting here.
     if (rep.equity_curve != nullptr && rep.equity_curve_len > 0) {
         const pf_equity_point_t& last = rep.equity_curve[rep.equity_curve_len - 1];
-        CHECK(std::fabs(last.equity - (1'000'000.0 + rep.net_profit + m.equity.open_pl)) < 1e-9);
+        // Rule 17: the held position contributes its mark less its paid fees.
+        CHECK(std::fabs(last.equity - (1'000'000.0 + closed + (m.equity.open_pl - s.open_entry_fees_paid()))) < 1e-9);
         // curve dd walk must reproduce the engine's internal scalar extreme
         CHECK(std::fabs(m.equity.max_equity_drawdown - s.max_dd()) < 1e-9);
         // report curve must be a faithful copy of the internal one

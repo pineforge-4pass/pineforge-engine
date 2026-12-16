@@ -239,6 +239,8 @@ std::string trade_line(Count index, bool terminal = false) {
     const Count exit_bar = terminal ? index : index + 1;
     const auto entry_time = open_time(index);
     const auto exit_time = open_time(exit_bar);
+    // expectation corrected: blank -> flip, because the report displays the closing order's
+    // name when it has no comment. A terminal mark has no closing order (rule 25).
     return "[\"T\"," + std::to_string(index + 1)
         + (index % 2 == 0 ? ",\"long\"," : ",\"short\",")
         + std::to_string(entry_time) + "," + std::to_string(exit_time)
@@ -247,7 +249,7 @@ std::string trade_line(Count index, bool terminal = false) {
         + (terminal ? ",true," : ",false,") + std::to_string(index + 1) + ","
         + std::to_string(static_cast<int>(terminal ? execution::CloseCause::RangeEnd
                                                   : execution::CloseCause::Script))
-        + ",\"flip\"," + (terminal ? "\"\"" : "\"flip\"") + ",\"\"]\n";
+        + ",\"flip\"," + (terminal ? "\"\",\"\"" : "\"flip\",\"flip\"") + "]\n";
 }
 struct Geometry {
     Count trades = 0, extents = 0, text_bytes = 0, retired_bytes = 0;
@@ -264,11 +266,12 @@ void observe(std::string_view line, Count retired, Geometry& geometry) {
     }
     if (fields[15] == "true") return; // Report-only mark never enters the ledger.
     require(fields[15] == "false" && fields[18] == "\"flip\""
-            && fields[19] == "\"flip\"" && fields[20] == "\"\"]",
-            "produced row does not have the fixture's two IDs and empty comments");
+            && fields[19] == "\"flip\"" && fields[20] == "\"flip\"]",
+            "produced row does not have the fixture's two IDs and displayed exit comment");
     const auto number = static_cast<Count>(std::stoull(std::string(fields[1])));
     require(number == geometry.trades + 1, "produced closed rows are not contiguous");
     Count bytes = 0, extents = 0;
+    // Only the two IDs occupy ledger extents; the report derives the comment.
     for (auto field : {fields[18], fields[19]}) {
         require(field.size() >= 2 && field.front() == '"' && field.back() == '"',
                 "unexpected escaped ID in fixed fixture");

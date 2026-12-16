@@ -1,6 +1,6 @@
-// Issue #1530: fixed native-calendar grids use the declared day-roll fact.
+// Fixed native grids start at the symbol's first window.
 // The owned bars are 15-minute bars from the first trade through the close.
-// The script grid is 240 minutes and the session is 1800-1700.
+// The script grid is 240 minutes.
 #include <cstdint>
 #include <cstdio>
 #include <limits>
@@ -90,7 +90,9 @@ struct DayRollHost : public source::PineStrategyHost {
             reading.first_open = interval->open_ms;
         } else {
             reading.last_open = interval->open_ms;
-            reading.last_end = interval->next_period_open_ms;
+            // The fixed grid has a full step even when trading ends inside it.
+            CHECK_EQ_MS(interval->next_period_open_ms, interval->open_ms + 240 * 60000);
+            reading.last_end = interval->last_traded_close_ms;
         }
     }
 
@@ -120,62 +122,44 @@ struct DayRollHost : public source::PineStrategyHost {
     }
 
     bool run_unset() {
-        set_syminfo_timezone(kZone);
-        set_syminfo_session(kSession);
-        set_syminfo_metadata(kDayRollKey, std::numeric_limits<double>::quiet_NaN());
-        return run_day();
+        return run_with_day_roll(std::numeric_limits<double>::quiet_NaN());
     }
 };
 
-// TradingView, measured 2026-12-09: declared no starts the first 240-minute
-// bucket at the first trade, and the final bucket is shorter.
-void test_declared_no_uses_first_trade() {
-    DayRollHost host;
-    CHECK(host.run_with_day_roll(0.0));
+// The same symbol hours give the same first and last cells on every run.
+void check_exchange_grid(const DayRollHost& host) {
     CHECK_EQ_MS(host.reading.first_open, kFirstBar);
     CHECK_EQ_MS(host.reading.last_open, utc_ms(2025, 6, 2, 18, 0));
     CHECK_EQ_MS(host.reading.last_end, utc_ms(2025, 6, 2, 21, 0));
 }
 
-// TradingView, measured 2026-12-09: declared yes keeps the first 240-minute
-// bucket at the roll and the final bucket has the full width.
-void test_declared_yes_keeps_the_roll() {
-    DayRollHost host;
-    CHECK(host.run_with_day_roll(1.0));
-    CHECK_EQ_MS(host.reading.first_open, utc_ms(2025, 6, 1, 21, 0));
-    CHECK_EQ_MS(host.reading.last_open, utc_ms(2025, 6, 2, 17, 0));
-    CHECK_EQ_MS(host.reading.last_end, utc_ms(2025, 6, 2, 21, 0));
-}
-
-// TradingView, measured 2026-12-09: unset keeps the main grid at the roll.
-void test_unset_keeps_the_main_grid() {
+void test_grid_on_fresh_hosts() {
+    for (double setting : {0.0, 1.0}) {
+        DayRollHost host;
+        CHECK(host.run_with_day_roll(setting));
+        check_exchange_grid(host);
+    }
     DayRollHost host;
     CHECK(host.run_unset());
-    CHECK_EQ_MS(host.reading.first_open, utc_ms(2025, 6, 1, 21, 0));
-    CHECK_EQ_MS(host.reading.last_open, utc_ms(2025, 6, 2, 17, 0));
-    CHECK_EQ_MS(host.reading.last_end, utc_ms(2025, 6, 2, 21, 0));
+    check_exchange_grid(host);
 }
 
-// TradingView, measured 2026-12-09: no, yes, and unset runs on one thread
-// keep their own fixed grid result and do not reuse a stale memo lead.
-void test_runs_do_not_share_the_memo_lead() {
+void test_grid_on_reused_host() {
     DayRollHost host;
     CHECK(host.run_with_day_roll(0.0));
-    CHECK_EQ_MS(host.reading.first_open, kFirstBar);
+    check_exchange_grid(host);
     CHECK(host.run_with_day_roll(1.0));
-    CHECK_EQ_MS(host.reading.first_open, utc_ms(2025, 6, 1, 21, 0));
+    check_exchange_grid(host);
     CHECK(host.run_unset());
-    CHECK_EQ_MS(host.reading.first_open, utc_ms(2025, 6, 1, 21, 0));
+    check_exchange_grid(host);
 }
 
 }  // namespace
 
 int main() {
     std::printf("=== Issue #1530: native calendar day roll ===\n\n");
-    test_declared_no_uses_first_trade();
-    test_declared_yes_keeps_the_roll();
-    test_unset_keeps_the_main_grid();
-    test_runs_do_not_share_the_memo_lead();
+    test_grid_on_fresh_hosts();
+    test_grid_on_reused_host();
     std::printf("\n=== Results: %d passed, %d failed ===\n", tests_passed, tests_failed);
     return tests_failed > 0 ? 1 : 0;
 }

@@ -206,8 +206,8 @@ def corpus_input_values(params, *, declared_input_names=None) -> dict[str, str]:
     }
 
 
-def declared_pine_input_names(lib, state) -> frozenset[str]:
-    """Read the existing v1 settings receipt; a missing binding is never empty."""
+def _settings_receipt_bytes(lib, state) -> bytes:
+    """Read the v1 settings receipt from the supplied strategy handle."""
     version = getattr(lib, "strategy_settings_api_version", None)
     getter = getattr(lib, "strategy_get_effective_settings", None)
     if version is None or getter is None:
@@ -239,8 +239,14 @@ def declared_pine_input_names(lib, state) -> frozenset[str]:
         raise RuntimeError(
             f"NEEDS declared Pine input receipt: read returned {status}: "
             + error.value.decode("utf-8", "replace"))
+    return receipt.value
+
+
+def declared_pine_input_names(lib, state) -> frozenset[str]:
+    """Read the existing v1 settings receipt; a missing binding is never empty."""
+    receipt = _settings_receipt_bytes(lib, state)
     try:
-        rows = json.loads(receipt.value.decode("utf-8"))["inputs"]
+        rows = json.loads(receipt.decode("utf-8"))["inputs"]
         if (not isinstance(rows, list)
                 or any(not isinstance(row, dict)
                        or not isinstance(row.get("name"), str) for row in rows)):
@@ -741,6 +747,43 @@ def build_fingerprint(provenance: dict) -> dict:
 # <<< fingerprint helpers
 
 
+def _fingerprint_strategy(cpp_path: Path, receipt: dict, overrides: dict) -> dict:
+    """Resolve the existing fingerprint fields without assuming any defaults."""
+    required = STRATEGY_SEED.keys() | overrides.keys()
+    strategy = {}
+    for row in receipt.get("overrides") or ():
+        name = row.get("name")
+        text = row.get("effective_value")
+        if name not in required or not isinstance(text, str) or not text:
+            continue
+        # Even whole-valued doubles arrive as text in the receipt.
+        value = float(text) if row.get("type") == "float" else _coerce_scalar(text)
+        # Preserve an override's spelling in existing digests only when it
+        # denotes the effective value, including a qualified enum or index.
+        wire = overrides.get(name)
+        options = row.get("options") or ()
+        if wire is not None and (
+                _coerce_scalar(wire) == value
+                or (text in options and (wire.rsplit(".", 1)[-1].lower() == text.lower()
+                                         or wire == str(options.index(text))))):
+            value = wire
+        strategy[name] = value
+
+    if required - strategy.keys():
+        with suppress(OSError):
+            cpp = cpp_path.read_text(encoding="utf-8", errors="replace")
+            # Comments and quoted examples are not constructor assignments.
+            cpp = re.sub(r"""//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'""",
+                         " ", cpp, flags=re.DOTALL)
+            for name, value in parse_strategy_params(cpp).items():
+                strategy.setdefault(name, value)
+    missing = required - strategy.keys()
+    if missing:
+        raise ValueError("missing strategy settings in strategy_get_effective_settings "
+                         "and generated.cpp: " + ", ".join(sorted(missing)))
+    return strategy
+
+
 # Timestamped quote->account FX is fingerprinted from the exact values passed
 # through the C ABI, not merely from provider-file metadata.  The raw file hash
 # remains useful provenance, while this canonical digest proves the effective
@@ -1090,10 +1133,10 @@ class ReportC(ctypes.Structure):
 # without growing the C report/trade layouts.
 # test_run_strategy_range_end.py pins this constant to the header's
 # macro, because the campaign's verifier runs every probe through THIS
-# harness and a stale guard here is a run-error on every slug (the
-# f-1d spark pre-check of 2026-09-02 found exactly that: ".so reports
-# 3, harness expects 2" x64).
-EXPECTED_PF_ABI = 7  # expectation corrected: 6 -> 7, because PlacementSnapshot gains the exit's requested percentage.
+# harness and a stale guard here is a run-error on every slug. The
+# range-end check on 2026-09-02 failed all 64 probes with the same
+# mismatch: ".so reports 3, harness expects 2".
+EXPECTED_PF_ABI = 9  # The native run spec includes symbol metadata.
 
 
 def _check_abi(lib: ctypes.CDLL) -> None:
@@ -3031,7 +3074,8 @@ class Strategy:
             probe_requests: dict | None = None,
             ohlcv_tail_bar: "tuple | None" = None,
             on_report=None,
-            loop_timing: dict | None = None) -> dict:
+            loop_timing: dict | None = None,
+            fingerprint_settings: dict | None = None) -> dict:
         """Read OHLCV from CSV, drive the engine, return a report dict.
 
         ``preloaded_bars`` (a ``(BarC[], n)`` tuple, already trimmed) lets a
@@ -3079,6 +3123,9 @@ class Strategy:
 
         ``loop_timing`` (when given) receives ``engine_loop_seconds`` for
         the native call, outside the returned report dict.
+
+        ``fingerprint_settings`` receives the effective settings receipt
+        when available, before the handle that ran the strategy is freed.
 
         ``dump_book`` adds ``pending_orders`` -- the post-run resting-order
         book as a list of dicts (read_pending_orders, ABI v4 task 7), each
@@ -3512,6 +3559,12 @@ class Strategy:
             # Preserve the exact values sent on this live handle for provenance.
             # Fingerprinting must not reclassify on a fresh strategy instance.
             result["applied_inputs"] = dict(inputs)
+            if fingerprint_settings is not None:
+                fingerprint_settings.clear()
+                with suppress(RuntimeError, ValueError, TypeError):
+                    receipt = json.loads(_settings_receipt_bytes(self.lib, state).decode("utf-8"))
+                    if isinstance(receipt, dict):
+                        fingerprint_settings.update(receipt)
             result_ready = True
             return result
         finally:
@@ -4205,7 +4258,7 @@ def _apply_range_end_regime(strategy_dir: Path, meta: dict, run_kwargs: dict) ->
     open lots of the grid-bot probes pair exactly (the XLM probe's
     marks agree with TV to the cent except for a FIFO lot-size split)
     and single-open-row probes A / B (one Open row each) grade 100% at every
-    p90 = 0 (spark diag/r4, 2026-09-02).
+    p90 = 0 (open-position comparison, 2026-09-02).
 
     Only called with a TV tape window in use; an explicit
     --emit-window-ohlcv / --no-trim-output run measures the feed it was
@@ -5833,6 +5886,9 @@ def _main_run(args, resources) -> int:
             run_ohlcv, run_kwargs = plan.ohlcv_path, plan.run_kwargs
             print(f"  magnifier: {plan.status}: {plan.detail}")
 
+        if args.fingerprint_json is not None:
+            run_kwargs["fingerprint_settings"] = {}
+
         def run_engine(start_ms):
             loop_timing.clear()
             result = strat.run(run_ohlcv, params=params,
@@ -6089,7 +6145,7 @@ def _main_run(args, resources) -> int:
                 runtime_kwargs, trade_start_ms)
             if report.get("probe_requests"):
                 runtime["requests"] = report["probe_requests"]
-            fp = build_fingerprint(build_provenance(
+            provenance = build_provenance(
                 engine_version(strat.lib),
                 cpp_path if cpp_path.exists() else None,
                 False,  # run_strategy.py drives a prebuilt .so; no transpile this run
@@ -6097,7 +6153,10 @@ def _main_run(args, resources) -> int:
                 overrides_applied,
                 runtime,
                 source_feed_sha256=report.get("source_feed_sha256"),
-            ))
+            )
+            provenance["strategy"] = _fingerprint_strategy(
+                cpp_path, run_kwargs["fingerprint_settings"], overrides_applied)
+            fp = build_fingerprint(provenance)
             args.fingerprint_json.parent.mkdir(parents=True, exist_ok=True)
             with args.fingerprint_json.open("w", encoding="utf-8") as f:
                 json.dump(fp, f, indent=2)

@@ -1,5 +1,4 @@
-// Public run/C ABI outputs, with the production adapter optionally
-// compiled with a narrow key. No copied collision-verification implementation.
+// Distinct order ids must survive even when the adapter hashes them alike.
 #include <pineforge/native_module.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
@@ -9,6 +8,10 @@
 #include <limits>
 #include <string>
 #include <vector>
+
+#ifdef PINEFORGE_TEST_NARROW_SOURCE_KEY
+bool narrow_source_keys_match(const std::string& first, const std::string& second);
+#endif
 
 namespace {
 using namespace pineforge;
@@ -29,38 +32,51 @@ struct PendingSnapshot {
     }
 };
 
-void check_collision_args(const std::string& args) {
-    if (args != "{\"reason\":\"order_key_hash_collision\"}") {
-        std::fprintf(stderr,
-            "collision output args: got %s; want {\"reason\":\"order_key_hash_collision\"}\n",
-            args.c_str());
-    }
-    CHECK(args == "{\"reason\":\"order_key_hash_collision\"}");
+void check_order(const pf_pending_order_v1_t& row, const std::string& id, double limit, double stop) {
+    CHECK(std::string(row.id) == id.substr(0, sizeof row.id - 1));
+    CHECK(row.id_truncated == (id.size() >= sizeof row.id));
+    CHECK(row.qty == 1.0);
+    CHECK(std::isnan(limit) ? std::isnan(row.limit_price) : row.limit_price == limit);
+    CHECK(std::isnan(stop) ? std::isnan(row.stop_price) : row.stop_price == stop);
 }
 
-void check_retained_order(BacktestEngine& engine, const PendingSnapshot& before,
-                          const std::string& first, double limit, double stop) {
+// Compare the book on either side of the second call, before either price trades.
+void check_pending(BacktestEngine& engine, const PendingSnapshot& before,
+                   const std::string& first, const std::string& second, double limit, double stop) {
     const auto strategy = static_cast<pf_strategy_t>(&engine);
-    // Hand oracle: bar 0 submits one unit; bar 1 stays at 100, above the
-    // resting limit (90) or below the resting stop (110). Nothing can fill.
-    CHECK(before.count == 1);
-    CHECK(before.copy_status == 0);
-    CHECK(std::string(before.row.id) == first.substr(0, sizeof before.row.id - 1));
-    CHECK(before.row.id_truncated == (first.size() >= sizeof before.row.id));
-    CHECK(before.row.qty == 1.0);
-    CHECK(std::isnan(limit) ? std::isnan(before.row.limit_price) : before.row.limit_price == limit);
-    CHECK(std::isnan(stop) ? std::isnan(before.row.stop_price) : before.row.stop_price == stop);
-    CHECK(strategy_pending_orders_len(strategy) == before.count);
+    const bool retain = first != second;
+    const bool add_limit = std::isfinite(limit);
+    const int expected = static_cast<int>(retain) + static_cast<int>(add_limit);
+    const int count = strategy_pending_orders_len(strategy);
+    if (before.count != 1 || before.copy_status != 0 || count != expected) {
+        std::fprintf(stderr, "NOT COMPARED %s/%s: pending before %d/1, copy %d/0, after %d/%d\n",
+                     first.c_str(), second.c_str(), before.count, before.copy_status, count, expected);
+        ++failures;
+        return;
+    }
+    check_order(before.row, first, limit, stop);
     pf_pending_order_v1_t after{};
-    const int copied = strategy_pending_order_get(strategy, 0, &after, sizeof after);
-    CHECK(copied == 0);
-    if (copied == 0 && before.copy_status == 0) {
+    const auto read_order = [&](int index) {
+        const int status = strategy_pending_order_get(strategy, index, &after, sizeof after);
+        if (status == 0) return true;
+        std::fprintf(stderr, "NOT COMPARED %s/%s: pending order %d copy returned %d, expected 0\n",
+                     first.c_str(), second.c_str(), index, status);
+        ++failures;
+        return false;
+    };
+    if (retain) {
+        if (!read_order(0)) return;
         // Compare every public field, including identity, incarnation and
         // quantity receipts, without depending on C struct padding.
-        int count = 0;
-        const auto* fields = strategy_pending_order_layout(&count);
-        CHECK(fields != nullptr && count > 0);
-        for (int i = 0; fields && i < count; ++i) {
+        int field_count = 0;
+        const auto* fields = strategy_pending_order_layout(&field_count);
+        if (!fields || field_count <= 0) {
+            std::fprintf(stderr, "NOT COMPARED: pending layout present=%d, fields=%d; expected 1, >0\n",
+                         fields != nullptr, field_count);
+            ++failures;
+            return;
+        }
+        for (int i = 0; i < field_count; ++i) {
             const auto& field = fields[i];
             const bool in_bounds = field.offset <= sizeof after
                 && field.size <= sizeof after - field.offset;
@@ -69,25 +85,32 @@ void check_retained_order(BacktestEngine& engine, const PendingSnapshot& before,
             const bool same = std::memcmp(
                 reinterpret_cast<const unsigned char*>(&before.row) + field.offset,
                 reinterpret_cast<const unsigned char*>(&after) + field.offset, field.size) == 0;
-            if (!same) std::fprintf(stderr, "collision changed pending field %s\n", field.name);
+            if (!same) std::fprintf(stderr, "second id changed pending field %s\n", field.name);
             CHECK(same);
         }
     }
-    // One unchanged first record leaves no slot for the second key.
-    CHECK(strategy_pending_order_get(strategy, 1, &after, sizeof after) == -1);
-    CHECK(engine.trade_count() == 0);
+    if (add_limit && read_order(count - 1)) check_order(after, second, 80.0, na);
+    CHECK(strategy_pending_order_get(strategy, count, &after, sizeof after) == -1);
+}
+
+void check_completed(BacktestEngine& engine, int expected_trades) {
+    const auto strategy = static_cast<pf_strategy_t>(&engine);
+    CHECK(strategy_last_run_status(strategy) == 0);
+    CHECK(std::string(strategy_get_last_error_code(strategy)).empty());
+    CHECK(std::string(strategy_get_last_error_args(strategy)).empty());
+    CHECK(std::string(strategy_get_last_error(strategy)).empty());
+    CHECK(strategy_pending_orders_len(strategy) == 0);
+    CHECK(engine.trade_count() == expected_trades);
     CHECK(engine.live_position_size() == 0.0);
     ReportEnvelopeV1 envelope{};
     envelope.metadata.struct_size = sizeof envelope.metadata;
     envelope.metadata.version = 1;
     CHECK(engine.fill_report_envelope_v1(&envelope) == PF_REPORT_MODE_ACCEPTED);
-    // Failed runs may expose their already completed prefix, but cannot
-    // publish a completed report or a trade from the colliding operation.
-    CHECK(envelope.metadata.complete == 0);
-    CHECK(envelope.metadata.trades.logical_count == 0);
-    CHECK(envelope.report.total_trades == 0);
-    CHECK(envelope.report.trades_len == 0);
-    CHECK(envelope.report.trades == nullptr);
+    CHECK(envelope.metadata.complete == 1);
+    CHECK(envelope.metadata.trades.logical_count == expected_trades);
+    CHECK(envelope.report.total_trades == expected_trades);
+    CHECK(envelope.report.trades_len == expected_trades);
+    CHECK((envelope.report.trades != nullptr) == (expected_trades != 0));
     BacktestEngine::free_report(&envelope.report);
 }
 
@@ -116,6 +139,7 @@ public:
             const double limit = bar_index_ == 0 ? 90.0 : 80.0;
             if (use_order) strategy_order(id, true, 1.0, limit);
             else strategy_entry(id, true, limit, na, 1.0);
+            if (bar_index_ == 1) check_pending(*this, before_second, first, second, 90.0, na);
         }
         if (bar_index_ == 3) strategy_close_all();
     }
@@ -126,7 +150,7 @@ PINEFORGE_EXPORT_NATIVE_STRATEGY(SourceKeyAliasProbe);
 
 namespace {
 void run_case(const std::string& first, const std::string& second, bool use_order,
-              bool refuse, int expected_trades) {
+              int expected_trades) {
     const auto strategy = strategy_create(nullptr);
     CHECK(strategy != nullptr);
     if (!strategy) return;
@@ -146,69 +170,30 @@ void run_case(const std::string& first, const std::string& second, bool use_orde
     pf_report_t report{};
     run_backtest_full(strategy, bars.data(), static_cast<int>(bars.size()),
                       "1", "1", 0, 4, PF_MAGNIFIER_ENDPOINTS, &report);
-    const std::string code = strategy_get_last_error_code(strategy);
-    const std::string args = strategy_get_last_error_args(strategy);
-    const std::string error = strategy_get_last_error(strategy);
-    const int status = strategy_last_run_status(strategy);
-    if (refuse) {
-        if (code != "engine_invariant" || status != 1) {
-            std::fprintf(stderr,
-                "expected source-key collision refusal for %s/%s; got status=%d code=%s trades=%d error=%s\n",
-                first.c_str(), second.c_str(), status, code.c_str(),
-                report.trades_len, error.c_str());
-        }
-        CHECK(code == "engine_invariant");
-        check_collision_args(args);
-        CHECK(status == 1);
-        CHECK(error == "Pine live source key collision");
-        CHECK(report.total_trades == 0);
-        CHECK(report.trades_len == 0);
-        CHECK(report.trades == nullptr);
-        check_retained_order(*probe, probe->before_second, first, 90.0, na);
-
-        // A cheap public-run witness for another invariant: retrying the
-        // failed handle refuses configuration, with no collision reason.
-        pf_report_t retry_report{};
-        run_backtest_full(strategy, bars.data(), static_cast<int>(bars.size()),
-                          "1", "1", 0, 4, PF_MAGNIFIER_ENDPOINTS, &retry_report);
-        CHECK(std::string(strategy_get_last_error_code(strategy)) == "engine_invariant");
-        CHECK(std::string(strategy_get_last_error_args(strategy)) == "{}");
-        CHECK(std::string(strategy_get_last_error(strategy))
-              == "Pine native adapter failed to configure projected run spec");
-        CHECK(strategy_last_run_status(strategy) == 1);
-        CHECK(retry_report.total_trades == 0);
-        CHECK(retry_report.trades_len == 0);
-        report_free(&retry_report);
+    check_completed(*probe, expected_trades);
+    if (!report.trades || report.trades_len != expected_trades
+        || report.total_trades != expected_trades) {
+        std::fprintf(stderr, "NOT COMPARED %s/%s: got %d rows, total %d, data %d; "
+                             "expected %d trades with data\n",
+                     first.c_str(), second.c_str(), report.trades_len, report.total_trades,
+                     report.trades != nullptr, expected_trades);
+        ++failures;
     } else {
-        CHECK(code.empty());
-        CHECK(args.empty());
-        CHECK(error.empty());
-        CHECK(status == 0);
-        CHECK(report.trades_len == expected_trades);
-        // Hand oracle: the first live buy fills at 90, the second at 80;
-        // both close at 80. Replacing the same id removes the 90 order.
-        bool found_first = false, found_second = false;
+        // The open reaches 90 before the low reaches 80. FIFO reports the
+        // older lot first, unless the second call replaced the first order.
         for (int i = 0; i < report.trades_len; ++i) {
+            const bool older = first != second && i == 0;
             const auto& trade = report.trades[i];
             const char* entry_id = strategy_closed_trade_entry_id(strategy, i);
-            CHECK(entry_id != nullptr);
-            if (!entry_id) continue;
+            CHECK(entry_id && entry_id == (older ? first : second));
+            CHECK(trade.entry_bar_index == 2);
+            CHECK(trade.exit_bar_index == 4);
+            CHECK(trade.open_at_end == 0);
             CHECK(trade.qty == 1.0);
+            CHECK(trade.entry_price == (older ? 90.0 : 80.0));
             CHECK(trade.exit_price == 80.0);
-            if (first != second && std::string(entry_id) == first) {
-                found_first = true;
-                CHECK(trade.entry_price == 90.0);
-                CHECK(trade.pnl == -10.0);
-            } else if (std::string(entry_id) == second) {
-                found_second = true;
-                CHECK(trade.entry_price == 80.0);
-                CHECK(trade.pnl == 0.0);
-            } else {
-                CHECK(false);
-            }
+            CHECK(trade.pnl == (older ? -10.0 : 0.0));
         }
-        CHECK(found_second);
-        CHECK(found_first == (first != second));
     }
     report_free(&report);
     strategy_free(strategy);
@@ -235,6 +220,7 @@ public:
         if (bar_index_ == 1) {
             before_second.capture(*this);
             strategy_entry(second_, true, na, 110.0, 3.0);
+            check_pending(*this, before_second, first_, second_, na, 110.0);
         }
         if (bar_index_ == 3) strategy_close_all();
     }
@@ -243,8 +229,7 @@ private:
     std::string first_, second_;
 };
 
-void run_lookup_case(const std::string& first, const std::string& second,
-                     bool refuse, int expected_trades) {
+void run_lookup_case(const std::string& first, const std::string& second, int expected_trades) {
     SourceKeyLookupProbe probe(first, second);
     std::vector<Bar> bars{
         {100.0, 100.0, 100.0, 100.0, 1.0, 1700000040000LL},
@@ -254,73 +239,53 @@ void run_lookup_case(const std::string& first, const std::string& second,
         {110.0, 110.0, 110.0, 110.0, 1.0, 1700000280000LL},
     };
     probe.run(bars.data(), static_cast<int>(bars.size()));
-    const auto strategy = static_cast<pf_strategy_t>(static_cast<BacktestEngine*>(&probe));
-    const std::string code = strategy_get_last_error_code(strategy);
-    const std::string args = strategy_get_last_error_args(strategy);
-    const int status = strategy_last_run_status(strategy);
-    if (refuse) {
-        if (code != "engine_invariant" || status != 1) {
-            std::fprintf(stderr,
-                "expected source-key lookup collision refusal for %s/%s; got status=%d code=%s trades=%d error=%s\n",
-                first.c_str(), second.c_str(), status, code.c_str(),
-                probe.trade_count(), probe.last_error().c_str());
-        }
-        CHECK(code == "engine_invariant");
-        check_collision_args(args);
-        CHECK(status == 1);
-        CHECK(probe.last_error() == "Pine live source key collision");
-        CHECK(probe.trade_count() == 0);
-        check_retained_order(probe, probe.before_second, first, na, 110.0);
-    } else {
-        CHECK(code.empty());
-        CHECK(args.empty());
-        CHECK(probe.last_error().empty());
-        CHECK(status == 0);
-        CHECK(probe.trade_count() == expected_trades);
-        // Hand oracle: at the 100 signal the first stop needs 1*100*50% = 50
-        // of margin, within the 100 equity. The second needs 3*100*50% = 150,
-        // so admission returns before submit_or_replace. A same-id refusal
-        // cancels the first stop; a distinct id must leave it alone. That
-        // surviving buy fills at 110 on bar 2 and closes at 110 on bar 4:
-        // (110-110)*1 = 0. Guarding only submit_or_replace cannot pass this.
-        for (int i = 0; i < probe.trade_count(); ++i) {
-            const auto trade = probe.get_trade(i);
-            CHECK(trade.entry_id == first);
-            CHECK(trade.entry_bar_index == 2);
-            CHECK(trade.exit_bar_index == 4);
-            CHECK(trade.entry_price == 110.0);
-            CHECK(trade.exit_price == 110.0);
-            CHECK(trade.qty == 1.0);
-            CHECK(trade.pnl == 0.0);
-        }
+    check_completed(probe, expected_trades);
+    if (probe.trade_count() != expected_trades) {
+        std::fprintf(stderr, "NOT COMPARED %s/%s: got %d stop trades, expected %d\n",
+                     first.c_str(), second.c_str(), probe.trade_count(), expected_trades);
+        return;
+    }
+    if (expected_trades) {
+        const auto trade = probe.get_trade(0);
+        CHECK(trade.entry_id == first);
+        CHECK(trade.entry_bar_index == 2);
+        CHECK(trade.exit_bar_index == 4);
+        CHECK(trade.entry_price == 110.0);
+        CHECK(trade.exit_price == 110.0);
+        CHECK(trade.qty == 1.0);
+        CHECK(trade.pnl == 0.0);
     }
 }
 } // namespace
 
 int main() {
-    // FNV basis mod 4 = 3; prime mod 4 = 3. A=65 and E=69 both
-    // equal 1 mod 4: ((3 xor 1)*3*3) mod 4 = 2 after the NUL
-    // separator. B=66 gives ((3 xor 2)*3*3) mod 4 = 1.
-    // The separator belongs to source_key, never to an input id.
+    const std::string prefix(512, 'Q');
 #ifdef PINEFORGE_TEST_NARROW_SOURCE_KEY
-    constexpr bool narrow = true;
-#else
-    constexpr bool narrow = false;
-#endif
-    for (const bool use_order : {false, true}) {
-        run_case("A", "E", use_order, narrow, 2);
-        run_case("E", "A", use_order, narrow, 2);
-        run_case("A", "A", use_order, false, 1);
-        run_case("A", "B", use_order, false, 2);
-        // Arbitrary-length ids are compared in their entirety.
-        const std::string prefix(512, 'Q');
-        run_case(prefix + "A", prefix + "E", use_order, narrow, 2);
+    const bool short_match = narrow_source_keys_match("A", "E");
+    const bool long_match = narrow_source_keys_match(prefix + "A", prefix + "E");
+    const bool control_match = narrow_source_keys_match("A", "B");
+    if (!short_match || !long_match || control_match) {
+        std::fprintf(stderr, "NOT COMPARED: narrow key matches short=%d long=%d control=%d; "
+                             "expected 1, 1, 0\n", short_match, long_match, control_match);
+        return 1;
     }
-    // Admission's cancellation lookup returns without ever submitting the
-    // unaffordable second stop, so it must verify identity independently.
-    run_lookup_case("A", "E", narrow, 1);
-    run_lookup_case("E", "A", narrow, 1);
-    run_lookup_case("A", "A", false, 0);
-    run_lookup_case("A", "B", false, 1);
+#endif
+    // Derived from rule 5, not measured
+    // expectation corrected: refusal -> two trades, because only a matching
+    // full id replaces the first limit, even when the hashes match.
+    for (const bool use_order : {false, true}) {
+        run_case("A", "E", use_order, 2);
+        run_case("E", "A", use_order, 2);
+        run_case("A", "A", use_order, 1);
+        run_case("A", "B", use_order, 2);
+        run_case(prefix + "A", prefix + "E", use_order, 2);
+    }
+    // Derived from rule 19, not measured
+    // expectation corrected: refusal -> one trade, because the second stop
+    // needs 150 against 100 equity. With no units it cancels only its own id.
+    run_lookup_case("A", "E", 1);
+    run_lookup_case("E", "A", 1);
+    run_lookup_case("A", "A", 0);
+    run_lookup_case("A", "B", 1);
     return failures == 0 ? 0 : 1;
 }

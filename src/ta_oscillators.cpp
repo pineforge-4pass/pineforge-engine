@@ -68,8 +68,13 @@ double RSI::compute(double src) {
         return na<double>();
     }
 
-    if (rma_down_val == 0.0) {
+    // Test each average against 1e-10, loss first.
+    constexpr double kRsiAverageLimit = 1e-10;
+    if (rma_down_val <= kRsiAverageLimit) {
         return 100.0;
+    }
+    if (rma_up_val <= kRsiAverageLimit) {
+        return 0.0;
     }
 
     double rs = rma_up_val / rma_down_val;
@@ -161,9 +166,7 @@ double Stoch::sample(double src, double high, double low, bool advance) {
     const double hi = advance ? highest.compute(high) : highest.recompute(high);
     const double lo = advance ? lowest.compute(low) : lowest.recompute(low);
     result_.begin_bar(advance);
-    // An all-na bar's value is not measured; keep its existing na result.
-    const bool hold = is_na(src) && !is_na(high) && !is_na(low);
-    return result_.finish(hold, src, hi, lo);
+    return result_.finish(is_na(src), src, hi, lo);
 }
 
 // --- Change ---
@@ -289,23 +292,29 @@ double ROC::compute(double src) {
     return (src - prev) / prev * 100.0;
 }
 
+namespace {
+// A run of length n consists of n strict adjacent moves. Count the
+// moves in the retained samples, including while the window fills.
+template<class Before>
+double directional_run(const OwnedDeque<double>& values, int length, Before before) {
+    long long moves = 0;
+    for (std::size_t i = 1; i < values.size(); ++i) {
+        // A tie or a move in the opposite direction breaks the run.
+        if (!before(values[i - 1], values[i])) return 0.0;
+        ++moves;
+    }
+    return moves >= length;
+}
+}  // namespace
+
 // --- Rising ---
 
 Rising::Rising(int length) : length_(length) {}
 
 double Rising::compute(double src) {
     const long long keep = static_cast<long long>(length_) + 1;
-    if (!bar_.push(buffer_, src, keep) || static_cast<long long>(buffer_.size()) < keep) {
-        return 0.0;
-    }
-
-    // Check if each consecutive pair is rising
-    for (std::size_t i = 1; i < buffer_.size(); ++i) {
-        if (buffer_[i] <= buffer_[i - 1]) {
-            return 0.0;
-        }
-    }
-    return 1.0;
+    if (!bar_.push(buffer_, src, keep)) return 0.0;
+    return directional_run(buffer_, length_, [](double a, double b) { return a < b; });
 }
 
 // --- Falling ---
@@ -314,17 +323,8 @@ Falling::Falling(int length) : length_(length) {}
 
 double Falling::compute(double src) {
     const long long keep = static_cast<long long>(length_) + 1;
-    if (!bar_.push(buffer_, src, keep) || static_cast<long long>(buffer_.size()) < keep) {
-        return 0.0;
-    }
-
-    // Check if each consecutive pair is falling
-    for (std::size_t i = 1; i < buffer_.size(); ++i) {
-        if (buffer_[i] >= buffer_[i - 1]) {
-            return 0.0;
-        }
-    }
-    return 1.0;
+    if (!bar_.push(buffer_, src, keep)) return 0.0;
+    return directional_run(buffer_, length_, [](double a, double b) { return a > b; });
 }
 
 // --- CCI (Commodity Channel Index) ---
@@ -473,6 +473,7 @@ double MFI::compute(double src, double vol) {
         pos_sum += pos_buffer_[i - 1];
         neg_sum += neg_buffer_[i - 1];
     }
+    // Zero negative flow gives 100 even when positive flow is also zero.
     if (neg_sum == 0) return 100.0;
     return 100.0 - 100.0 / (1.0 + pos_sum / neg_sum);
 }

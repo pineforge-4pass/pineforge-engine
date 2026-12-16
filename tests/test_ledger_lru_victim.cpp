@@ -10,13 +10,13 @@ namespace {
 using namespace p2cx_tledger;
 using Size = TradeLedger::size_type;
 
-// Record arithmetic: 184 = 168 + 2 * sizeof(double).
-// Cache entry arithmetic: 184 + 2 * sizeof(Size) + 128.
-constexpr Size entry_bytes = 184 + 2 * sizeof(Size) + 128;
+// Each record stores the booked total and the entry clock, eight bytes each.
+// Each slot adds two words and 128 bytes of text to that record.
+constexpr Size entry_bytes = 200 + 2 * sizeof(Size) + 128;
 constexpr Size sets = 256;            // rows / ways: every multiple of this number maps to set 0
 constexpr Size rows = 4 * sets;       // a cache of exactly 1,024 entries, four ways per set
 constexpr Size pages = rows / 256;
-// The 184-byte record makes the budget 1024 * 328 + 4 * 8, so capacity is
+// The 200-byte record makes the budget 1024 * 344 + 4 * 8, so capacity is
 // 1024; sets=256 and the sixth key still evicts k3 after the stated hits.
 
 void lru_victim_order() {

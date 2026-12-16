@@ -1,6 +1,7 @@
 #include "engine_internal.hpp"
 #include "engine_settlement_stage.hpp"
 #include "engine_value_invalid.hpp"
+#include "native_execution_consumer.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -22,6 +23,9 @@ thread_local std::int64_t (*execution_counter_fixture)(const char*, std::int64_t
 void fixture_execution_values(double (*fixture)(const char*, double)) noexcept {
     execution_value_fixture = fixture;
 }
+double fixture_execution_value(const char* site, double value) {
+    return execution_value_fixture ? execution_value_fixture(site, value) : value;
+}
 void fixture_execution_counters(
         std::int64_t (*fixture)(const char*, std::int64_t)) noexcept {
     execution_counter_fixture = fixture;
@@ -38,7 +42,21 @@ std::atomic<unsigned> settlement_path_mode{0u};
 std::atomic<std::uint64_t> settlement_path_fused[internal::kSettlementEntries];
 std::atomic<std::uint64_t> settlement_path_staged[internal::kSettlementEntries];
 
+// Both admission and the projected account value the resolved quote itself.
+double settlement_notional(double units, double price, double point_value, double fx) noexcept {
+    return units * std::abs(price) * point_value * fx;
+}
+
+// Rule 17: fold the opening share after the surviving lots. Starting the
+// sum at +0 also keeps a zero share of a rebate from becoming a -0 balance.
+double projected_entry_cost(double carried, order_action::CommissionBasis ticket, double opening) noexcept {
+    return carried + order_action::commission_share(ticket, opening);
+}
+
 double checked_modeled_execution_commission(double value) {
+#ifdef PINEFORGE_VALUE_INVALID_FIXTURES
+    value = internal::fixture_execution_value("fee.modeled", value);
+#endif
     if (!std::isfinite(value)) {
         engine_command_value_invalid_or_count("fee.commission", EngineValueStage::fee,
                                               EngineValueReason::numeric_overflow);
@@ -47,10 +65,8 @@ double checked_modeled_execution_commission(double value) {
 }
 
 #ifdef PINEFORGE_VALUE_INVALID_FIXTURES
-double fixture_execution_value(const char* site, double value) {
-    return internal::execution_value_fixture
-        ? internal::execution_value_fixture(site, value) : value;
-}
+using internal::fixture_execution_value;
+
 std::int64_t fixture_execution_counter(const char* site, std::int64_t value) {
     return internal::execution_counter_fixture
         ? internal::execution_counter_fixture(site, value) : value;
@@ -153,91 +169,29 @@ struct CloseSplit {
     double kept = 0.0;
 };
 
+// A positive movement must change the balance. A prior balance within
+// the host's quantity resolution can remain as individual lots even if
+// it no longer changes the sum.
+bool quantity_progress(double before, double amount, double sum, double resolution) {
+    return std::isfinite(sum) && (sum != amount || before <= resolution);
+}
+
+CloseSplit close_whole_lot(const PyramidEntry& lot, double& closed) {
+    closed += lot.qty;
+    if (!std::isfinite(closed)) return {execution::Status::UnrepresentableQuantity};
+    return {execution::Status::Applied, lot.qty, 0.0};
+}
+
 // Identical FIFO arithmetic for inspection and commit. Book callers pass
 // their original request unchanged; selected reductions pass the request
 // capped to selected exposure, independently of unrelated physical lots.
 //
-// A reduction closes whole every lot its rest exceeds, and recomputes the rest
-// from the binary64 sum closed so far, C. The lot it ends in -- the first lot
-// its rest r = fl(requested - C) does not exceed, or a whole lot whose sum
-// reaches the request -- closes r and keeps fl(qty - r) > 0, or closes whole
-// when r is its full size. The close is then charged exactly the request:
-// closed is `requested`, not fl(C + r). That sum can land one ulp either side
-// of the request, and then no binary64 r' has fl(C + r') == requested either
-// (C + r is a tie on the request's grid that rounds to an even neighbour), so
-// no row can be chosen to add up to it; above, the split was refused, and
-// below, a 2^-51 rest was left over. A sum that is the request is unchanged.
-// A whole lot whose sum falls short is not where the request ends: the rest
-// beyond it is real, and the walk goes on (the exact-sum opening rule).
-//
-// One exception to closing r: when the lot's full size brings the sum exactly
-// to the request, fl(C + qty) == requested -- the request is the binary64 sum
-// of the lots through this one, as a close of the book's own held total or of
-// a FIFO prefix of it is -- the lot closes whole even if r comes out below its
-// size. A binary64 then brings C to the request, so fl(C + r) does too (the
-// tie above is the only way it misses): both splits add up to the request and
-// differ only by fl(qty - r), at most one ulp of it -- the rounding of
-// requested - C or of the request itself, not a quantity the request asked to
-// keep. Kept, it was a dust lot, and a dust position after a close of the
-// whole book. The rows are now the whole lots and add up to the request;
-// closed, remaining and every other lot are what the walk gave before
-// (the exact-sum closing rule).
-CloseSplit next_close_split(const PyramidEntry& lot, bool closes, bool flatten,
-                            double requested, double& closed, double& remaining) {
-    const double amount = !closes ? 0.0
-        : flatten ? lot.qty : std::min(lot.qty, remaining);
-    if (amount == 0.0) return {execution::Status::Applied, 0.0, lot.qty};
-    const double kept = lot.qty - amount;
-    const double next_closed = closed + amount;
-    if (!std::isfinite(next_closed) || kept == lot.qty
-        || (!flatten && closed != 0.0
-            && (next_closed == closed || next_closed == amount)))
-        return {execution::Status::UnrepresentableQuantity};
-    if (!flatten) {
-        if (next_closed > requested || (next_closed < requested && kept != 0.0)) {
-            closed = requested;
-            remaining = 0.0;
-            return {execution::Status::Applied, amount, kept};
-        }
-        // Here a kept part means next_closed == requested.
-        if (kept != 0.0 && closed + lot.qty == requested) {
-            closed = requested;
-            remaining = 0.0;
-            return {execution::Status::Applied, lot.qty, 0.0};
-        }
-        const double next_remaining = requested - next_closed;
-        if (next_remaining == remaining)
-            return {execution::Status::UnrepresentableQuantity};
-        remaining = next_remaining;
-    }
-    closed = next_closed;
-    return {execution::Status::Applied, amount, kept};
-}
-
-// The same walk under a declared quantity tolerance t > 0
-// (NativeRunSpec::quantity_tolerance): two quantities within t of each other
-// are one quantity. A close that comes within t of a FIFO boundary -- the
-// binary64 sum of the scope's lots through one of them -- ends at that
-// boundary, and a lot of at most t that binary64 cannot take off the rest or
-// the running sum closes whole with the close that reaches it. Each such end
-// is charged the request, as a split its rows cannot add up to is (above):
-//   - the lot the request ends in would keep at most t: it closes whole;
-//   - a rest above zero and at most t is left after a whole lot, and the next
-//     member lot is larger than t: the walk ends before it, untouched; a next
-//     lot of at most t closes whole instead (the rule above), so a dust lot
-//     behind the boundary is taken, not left; after the scope's last lot the
-//     caller ends the walk the same way (finish_tolerant_walk);
-//   - a whole lot of at most t that cannot move the rest or the running sum,
-//     or a running sum of at most t that this lot's close absorbs -- the dust
-//     lot a close meets at the head of a book -- closes whole, and the walk
-//     goes on.
-// What stays refused is what no tolerance turns into a quantity: a rest below
-// half an ulp of the first lot it meets (a request of at most t, or a lot far
-// larger than the rest), and a rest or running sum above t that a lot absorbs.
-// Zero is not a boundary to snap to: a request of at most t closes what it
-// asks of a larger lot, or is refused (the representable-quantity refusal change).
-CloseSplit tolerant_close_split(const PyramidEntry& lot, double requested,
-                                double tolerance, double& closed, double& remaining) {
+// Charge a cut from the order's remainder, not by adding the cut back to
+// earlier rows: that addition can land on either side of the request.
+// A whole FIFO prefix that sums to the request leaves no part of its last
+// lot. A host may also declare nearby boundaries equal; the default is zero.
+CloseSplit next_close_split(const PyramidEntry& lot, double requested,
+                            double tolerance, double& closed, double& remaining) {
     if (remaining == 0.0) return {execution::Status::Applied, 0.0, lot.qty};
     if (closed != 0.0 && remaining <= tolerance && lot.qty > tolerance) {
         closed = requested;
@@ -246,62 +200,87 @@ CloseSplit tolerant_close_split(const PyramidEntry& lot, double requested,
     }
     double amount = std::min(lot.qty, remaining);
     double kept = lot.qty - amount;
-    const bool snaps_whole = kept != 0.0 && kept <= tolerance;
-    if (snaps_whole) {
+    const bool ends_inside = kept != 0.0;
+    if (kept <= tolerance) {
         amount = lot.qty;
         kept = 0.0;
     }
-    const bool dust_lot = amount == lot.qty && lot.qty <= tolerance;
     const double next_closed = closed + amount;
-    if (!std::isfinite(next_closed) || kept == lot.qty
-        || (closed != 0.0 && next_closed == closed && !dust_lot)
-        || (closed != 0.0 && next_closed == amount && closed > tolerance))
+    // A whole lot can disappear from a sum only within the host's
+    // declared quantity resolution. A partial cut must move its lot.
+    if (!quantity_progress(closed, amount, next_closed, tolerance) || kept == lot.qty
+        || (next_closed == closed && lot.qty > tolerance))
         return {execution::Status::UnrepresentableQuantity};
-    if (snaps_whole) {
-        closed = requested;
-        remaining = 0.0;
-        return {execution::Status::Applied, amount, kept};
+    if (kept != 0.0 && next_closed == requested && closed + lot.qty == requested) {
+        amount = lot.qty;
+        kept = 0.0;
     }
-    if (next_closed > requested || (next_closed < requested && kept != 0.0)) {
-        closed = requested;
-        remaining = 0.0;
-        return {execution::Status::Applied, amount, kept};
-    }
-    if (kept != 0.0 && closed + lot.qty == requested) {
-        closed = requested;
-        remaining = 0.0;
-        return {execution::Status::Applied, lot.qty, 0.0};
-    }
-    const double next_remaining = requested - next_closed;
-    if (next_remaining == remaining && !dust_lot)
+    const double charged = ends_inside ? requested : std::min(requested, next_closed);
+    const double next_remaining = requested - charged;
+    if (next_remaining == remaining && lot.qty > tolerance)
         return {execution::Status::UnrepresentableQuantity};
     remaining = next_remaining;
-    closed = next_closed;
+    closed = charged;
     return {execution::Status::Applied, amount, kept};
 }
 
-// The walk's one close-level step: the exact walk, or the tolerant one when
-// the run declared a tolerance and this lot is a member of a close that is not
-// a Flatten.
-CloseSplit close_split(const PyramidEntry& lot, bool closes, bool flatten,
-                       double requested, double tolerance, double& closed,
-                       double& remaining) {
-    if (tolerance > 0.0 && closes && !flatten)
-        return tolerant_close_split(lot, requested, tolerance, closed, remaining);
-    return next_close_split(lot, closes, flatten, requested, closed, remaining);
-}
-
-// After the scope's last lot: a tolerant walk that closed every member whole
-// with a rest of at most t left ends at the scope's end, charged the request,
-// and a transaction opens nothing for that rest (tolerant_close_split).
-void finish_tolerant_walk(double tolerance, bool closes, bool flatten, double requested,
-                          double& closed, double& remaining) {
-    if (tolerance > 0.0 && closes && !flatten && closed != 0.0 && remaining > 0.0
-        && remaining <= tolerance) {
-        closed = requested;
-        remaining = 0.0;
+// Count the order once and spend its steps in FIFO order. Whole lots keep
+// their booked quantities. Counts determine which lots survive. A reversal
+// opens only the part of the order left after the booked closes.
+// Only an order on the step grid is counted; rounding noise within the grid
+// test still counts as on it. An order really off the grid (a whole off-grid
+// lot, or a size the terms admit off the grid) takes the exact walk. So
+// does a book with any fractional lot, from the start of the walk.
+class LotRemainder {
+public:
+    static double step(const IExecutionConsumer* consumer) {
+        const auto* spec = consumer ? as_native_consumer(*consumer).state_spec() : nullptr;
+        return spec ? spec->quantity_grid.value_or(0.0) : 0.0;
     }
-}
+
+    static order_action::BookSteps counts(double requested, double step,
+            const std::vector<PyramidEntry>& lots, const execution::CloseScope& scope,
+            const std::unordered_set<std::uint64_t>* selected = nullptr) {
+        if (!order_action::on_quantity_grid(requested, step)) return {};
+        return order_action::BookSteps::from(lots, step, [&](const PyramidEntry& lot) {
+            return selected ? selected->count(lot.entry_incarnation) != 0
+                            : selected_for_close(scope, lot);
+        });
+    }
+
+    static double allocation(double requested, bool scoped_reduction,
+                             double held, order_action::BookSteps book) {
+        return scoped_reduction ? std::min(requested, book.units(held)) : requested;
+    }
+
+    LotRemainder(double requested, order_action::BookSteps book)
+        : balance_(requested, book.step()) {}
+
+    CloseSplit take(const PyramidEntry& lot, bool closes, bool flatten, double requested,
+                    double tolerance, double& closed, double& remaining) {
+        if (!closes) return {execution::Status::Applied, 0.0, lot.qty};
+        if (flatten) return close_whole_lot(lot, closed);
+        if (!balance_.counted())
+            return next_close_split(lot, requested, tolerance, closed, remaining);
+        if (!balance_.unspent()) return {execution::Status::Applied, 0.0, lot.qty};
+        const double amount = balance_.take(lot.qty, requested, closed);
+        return {execution::Status::Applied, amount, balance_.kept()};
+    }
+
+    void finish(double tolerance, bool closes, bool flatten, double requested,
+                double& closed, double& remaining) const {
+        if (!closes || flatten) return;
+        if (balance_.counted()) {
+            remaining = order_action::StepBalance::uncharged(requested, closed);
+        } else if (closed != 0.0 && remaining <= tolerance) {
+            closed = requested;
+            remaining = 0.0;
+        }
+    }
+
+private:
+    order_action::StepBalance balance_;
+};
 
 execution::AccountEffectProjection invalid_projection(execution::Status status) {
     execution::AccountEffectProjection out;
@@ -354,7 +333,6 @@ SettlementPathCounts settlement_path_counts() noexcept {
 struct BacktestEngine::NativeSettlementRows {
     std::vector<Trade> closed_trades;
 };
-
 
 bool BacktestEngine::NativeSettlementStage::OneLot::admit(
         const BacktestEngine& engine, internal::SettlementEntry entry,
@@ -410,15 +388,17 @@ bool BacktestEngine::NativeSettlementStage::OneLot::stage(
         book_or_opening, action, engine.position_cycle_seq_, lots, held);
     if (selection.status != Status::Applied) return false;
     const bool scoped = std::holds_alternative<execution::OpeningExposure>(book_or_opening);
-    const double allocation_requested = scoped && reduce
-        ? std::min(requested, selection.held) : requested;
     const double signed_held = engine.position_side_ == PositionSide::SHORT
         ? -selection.held : selection.held;
     if (!flatten && requested == 0.0) return false;
     if ((flatten || reduce) && lots.empty()) return false;
-    if (reduce && !order_action::plan(signed_held, order_action::Reduce{allocation_requested}))
+    const double step = LotRemainder::step(engine.execution_consumer_slot_.ptr.get());
+    const auto book = LotRemainder::counts(requested, step, lots, book_or_opening);
+    const double allocation_requested = LotRemainder::allocation(
+        requested, scoped && reduce, selection.held, book);
+    if (reduce && !order_action::plan(signed_held, order_action::Reduce{allocation_requested}, book))
         return false;
-    if (transact && !order_action::plan(signed_held, *transact)) return false;
+    if (transact && !order_action::plan(signed_held, *transact, book)) return false;
 
     incoming = transact && transact->signed_units < 0.0
         ? PositionSide::SHORT : PositionSide::LONG;
@@ -430,19 +410,19 @@ bool BacktestEngine::NativeSettlementStage::OneLot::stage(
         const bool closes_member = (flatten || reduce || opposite)
             && selected_for_close(book_or_opening, lots.front());
         const double tolerance = engine.native_quantity_tolerance_;
-        const auto split = close_split(lots.front(), closes_member, flatten,
-                                       allocation_requested, tolerance, closed, remaining);
+        LotRemainder rest(allocation_requested, book);
+        const auto split = rest.take(lots.front(), closes_member, flatten,
+                                     allocation_requested, tolerance, closed, remaining);
         // An addition keeps the lot whole and a partial close keeps a part of
         // it: both leave a survivor, which is the chain's.
         if (split.status != Status::Applied || split.amount == 0.0 || split.kept != 0.0)
             return false;
-        finish_tolerant_walk(tolerance, closes_member, flatten, allocation_requested,
-                             closed, remaining);
+        rest.finish(tolerance, closes_member, flatten, allocation_requested, closed, remaining);
         closes = true;
         closing = split.amount;
     }
     // A Ready stage of this shape closes the lot or opens: it has an effect.
-    opening = !transact ? 0.0 : opposite ? remaining : requested;
+    opening = transact ? internal::transaction_opening(*transact, closed, book.step()) : 0.0;
     return finish(engine, fill, quote_fx);
 }
 
@@ -465,8 +445,7 @@ bool BacktestEngine::NativeSettlementStage::OneLot::stage(
     was_long = engine.position_side_ == PositionSide::LONG;
     // Whole-lot Flatten allocation of the opposite lot; the opening is the
     // exact target, independently of it.
-    double remaining = 0.0;
-    const auto split = next_close_split(lots.front(), true, true, 0.0, closed, remaining);
+    const auto split = close_whole_lot(lots.front(), closed);
     if (split.status != Status::Applied) return false;
     closes = true;
     closing = split.amount;
@@ -479,8 +458,9 @@ bool BacktestEngine::NativeSettlementStage::OneLot::finish(
         const BacktestEngine& engine, const execution::Fill& fill, double quote_fx) {
     fx = quote_fx;
     quote(engine, fill);
-    ticket = 0.0;
-    const double costs[2] = {close_cost, open_cost};
+    double sum = 0.0;
+    const double costs[2] = {order_action::commission_share(ticket, closing),
+                             order_action::commission_share(ticket, opening)};
     for (int index = closes ? 0 : 1; index < 2; ++index) {
         double cost = costs[index];
 #ifdef PINEFORGE_VALUE_INVALID_FIXTURES
@@ -491,17 +471,16 @@ bool BacktestEngine::NativeSettlementStage::OneLot::finish(
                                                   EngineValueReason::nonfinite);
             return false;
         }
-        ticket += costs[index];
+        sum += costs[index];
 #ifdef PINEFORGE_VALUE_INVALID_FIXTURES
-        ticket = fixture_execution_value("fee.one_lot.sum", ticket);
+        sum = fixture_execution_value("fee.one_lot.sum", sum);
 #endif
-        if (!std::isfinite(ticket)) {
+        if (!std::isfinite(sum)) {
             engine_command_value_invalid_or_count("fee.commission", EngineValueStage::fee,
                                                   EngineValueReason::numeric_overflow);
             return false;
         }
     }
-    if (fill.commission_account) ticket = *fill.commission_account;
     // Nothing survives: the resulting book is the opening alone.
     after_qty = 0.0;
     if (opening > 0.0) {
@@ -509,62 +488,16 @@ bool BacktestEngine::NativeSettlementStage::OneLot::finish(
         if (!std::isfinite(next)) return false;
         after_qty = next;
     }
-    after_price = opening > 0.0 ? fill.price : 0.0;
+    order_machine::EntryValue entries;
+    entries.add(engine.accounting_price(fill.price), opening);
+    after_price = entries.average(after_qty);
     return true;
 }
 
-// quote_execution_commissions(closing_quantities, opening, fill, fx) for at
-// most one closed quantity, into {close_cost, open_cost}.
 void BacktestEngine::NativeSettlementStage::OneLot::quote(
         const BacktestEngine& engine, const execution::Fill& fill) {
-    close_cost = 0.0;
-    open_cost = 0.0;
-    const auto native_modeled_commission = [&](double quantity) {
-        if (engine.commission_type_ == CommissionType::PERCENT) {
-            return checked_modeled_execution_commission(
-                std::abs(fill.price) * quantity * engine.syminfo_.pointvalue
-                * fx * (engine.commission_value_ / 100.0));
-        }
-        return checked_modeled_execution_commission(engine.calc_commission(fill.price, quantity));
-    };
-    if (!fill.commission_account && engine.commission_type_ != CommissionType::CASH_PER_ORDER) {
-        if (closes) close_cost = native_modeled_commission(closing);
-        open_cost = opening > 0.0 ? native_modeled_commission(opening) : 0.0;
-        return;
-    }
-    double units = opening;
-    if (closes) units += closing;
-#ifdef PINEFORGE_VALUE_INVALID_FIXTURES
-    units = fixture_execution_value("fee.one_lot.units", units);
-#endif
-    if (units == 0.0) return;
-    if (!std::isfinite(units)) {
-        engine_command_value_invalid_or_count("fee.commission", EngineValueStage::fee,
-                                              EngineValueReason::numeric_overflow);
-        open_cost = std::numeric_limits<double>::quiet_NaN();
-        return;
-    }
-    double quoted = fill.commission_account
-        ? *fill.commission_account : engine.calc_commission(fill.price, units);
-#ifdef PINEFORGE_VALUE_INVALID_FIXTURES
-    quoted = fixture_execution_value("fee.one_lot.ticket", quoted);
-#endif
-    if (!std::isfinite(quoted)) {
-        engine_command_value_invalid_or_count("fee.commission", EngineValueStage::fee,
-            fill.commission_account ? EngineValueReason::nonfinite
-                                    : EngineValueReason::numeric_overflow);
-        open_cost = std::numeric_limits<double>::quiet_NaN();
-        return;
-    }
-    double remaining_fee = quoted;
-    if (closes) {
-        double share = opening == 0.0 ? remaining_fee : quoted * (closing / units);
-        share = quoted >= 0.0 ? std::clamp(share, 0.0, remaining_fee)
-                              : std::clamp(share, remaining_fee, 0.0);
-        remaining_fee -= share;
-        close_cost = share;
-    }
-    open_cost = opening > 0.0 ? remaining_fee : 0.0;
+    ticket = engine.quote_execution_commissions(fill, fx, &closing, closes ? 1 : 0, opening,
+        "fee.one_lot.units", "fee.one_lot.ticket");
 }
 
 // build_native_settlement_close_rows' one row, before its exit id, comment
@@ -574,7 +507,8 @@ Trade BacktestEngine::NativeSettlementStage::OneLot::close_row(
         const execution::PhysicalExecutionContext& context) const {
     const PyramidEntry& lot = engine.pyramid_entries_.front();
     return engine.build_close_trade_with_costs(lot, closing, fill.price, was_long,
-        engine.allocated_entry_commission(lot, closing), close_cost, context);
+        engine.allocated_entry_commission(lot, closing),
+        order_action::commission_share(ticket, closing), context);
 }
 
 execution::SettlementInspection BacktestEngine::NativeSettlementStage::OneLot::inspect(
@@ -585,9 +519,9 @@ execution::SettlementInspection BacktestEngine::NativeSettlementStage::OneLot::i
     out.opened_units = incoming == PositionSide::SHORT ? -opening : opening;
     out.resulting_abs_units = after_qty;
     out.resulting_lot_count = opening > 0.0 ? 1 : 0;
-    out.resulting_abs_notional = after_qty * std::abs(fill.price)
-        * engine.syminfo_.pointvalue * fx;
-    out.current_ticket = ticket;
+    out.resulting_abs_notional = settlement_notional(after_qty, fill.price,
+                                                    engine.syminfo_.pointvalue, fx);
+    out.current_ticket = ticket.amount;
     out.would_open = opening > 0.0;
     out.incoming_short = incoming == PositionSide::SHORT;
     return out;
@@ -612,7 +546,7 @@ execution::AccountEffectProjection BacktestEngine::NativeSettlementStage::OneLot
         built.emplace(close_row(engine, fill, at_rate));
         row = &*built;
     }
-    double realized = engine.net_profit_sum_;
+    auto sums = engine.closed_profit_sums();
     if (row) {
         // The preview stage keeps its money-only check: the staged route has no
         // full-row check before its commit stage either, and the fused and staged
@@ -620,27 +554,22 @@ execution::AccountEffectProjection BacktestEngine::NativeSettlementStage::OneLot
         // guard (an invariant, not Pine parity) sits in OneLot::prepare below.
         if (!std::isfinite(row->pnl) || !std::isfinite(row->commission))
             return invalid_projection(Status::InvalidAccounting);
-        realized += row->pnl;
+        sums.add(row->pnl);
     }
-    realized += engine.initial_capital_;
+    const double realized = engine.initial_capital_ + sums.net();
     if (!std::isfinite(realized))
         return invalid_projection(Status::InvalidAccounting);
 
     const double account_fx = fx;
     const double pv = engine.syminfo_.pointvalue;
-    const PositionSide resulting_side = opening > 0.0 ? incoming : PositionSide::FLAT;
-    const double direction = resulting_side == PositionSide::SHORT ? -1.0 : 1.0;
-    double remaining = 0.0;
-    double equity = realized;
-    if (opening > 0.0) {
-        const double paid = open_cost;
-        remaining += paid;
-        equity += direction * (fill.price - fill.price) * opening * pv * account_fx
-            - paid;
-    }
+    // Even one entry goes through the weighted average before the mark.
+    const double remaining = projected_entry_cost(0.0, ticket, opening);
+    const double open = engine.position_profit_at(
+        opening > 0.0 ? incoming : PositionSide::FLAT, after_price, after_qty, fill.price, fx);
+    const double equity = realized + (open - remaining);
     if (!std::isfinite(remaining) || !std::isfinite(equity)
         || !std::isfinite(after_qty)
-        || !std::isfinite(ticket))
+        || !std::isfinite(ticket.amount))
         return invalid_projection(Status::InvalidAccounting);
 
     execution::AccountEffectProjection out;
@@ -649,8 +578,8 @@ execution::AccountEffectProjection BacktestEngine::NativeSettlementStage::OneLot
     out.opened_units = incoming == PositionSide::SHORT ? -opening : opening;
     out.resulting_abs_units = after_qty;
     out.resulting_lot_count = opening > 0.0 ? 1 : 0;
-    out.resulting_abs_notional = after_qty * std::abs(fill.price) * pv * account_fx;
-    out.current_ticket = ticket;
+    out.resulting_abs_notional = settlement_notional(after_qty, fill.price, pv, account_fx);
+    out.current_ticket = ticket.amount;
     out.would_open = opening > 0.0;
     out.incoming_short = incoming == PositionSide::SHORT;
     out.realized_balance = realized;
@@ -683,20 +612,13 @@ execution::Status BacktestEngine::NativeSettlementStage::OneLot::prepare(
     if (!std::isfinite(after_qty) || !std::isfinite(after_price))
         return Status::InvalidAccounting;
 
-    double next_profit = engine.net_profit_sum_;
-    double next_gross_profit = engine.gross_profit_sum_;
-    double next_gross_loss = engine.gross_loss_sum_;
+    auto sums = engine.closed_profit_sums();
     if (row) {
         if (!internal::closed_row_all_finite(*row))
             return Status::InvalidAccounting;
-        next_profit += row->pnl;
-        if (row->pnl > 0.0) next_gross_profit += row->pnl;
-        if (row->pnl < 0.0) next_gross_loss += row->pnl;
+        sums.add(row->pnl);
     }
-    if (!std::isfinite(next_profit) || !std::isfinite(next_gross_profit)
-        || !std::isfinite(next_gross_loss))
-        return Status::InvalidAccounting;
-    return Status::Applied;
+    return sums.finite() ? Status::Applied : Status::InvalidAccounting;
 }
 
 execution::Status BacktestEngine::NativeSettlementStage::OneLot::preview(
@@ -747,16 +669,23 @@ execution::Result BacktestEngine::NativeSettlementStage::OneLot::settle(
     // commit_prepared_native_settlement_stage.
     const size_t first_trade = engine.trades_.size();
     const size_t first_action = engine.stream_order_actions_.size();
-    if (row) engine.record_close_trade(std::move(*row));
+    if (row) {
+        auto prefix = engine.trade_list_fold();
+        internal::set_close_total(*row, prefix, 0.0);
+        if (engine.execution_consumer_slot_.ptr)
+            as_native_consumer(*engine.execution_consumer_slot_.ptr)
+                .observe_margin_cut(engine, nullptr, 0, 0, closing, fill.price, fx);
+        engine.record_close_trade(std::move(*row), 0.0, fill.id);
+    }
     if (closed > 0.0) engine.reset_position_state_to_flat();
     if (opening > 0.0) {
         PyramidEntry lot{fill.price, context.effective_time_ms, opening, fill.id,
                          context.interval_index};
         lot.entry_incarnation = fill.incarnation;
         lot.entry_comment = fill.comment;
-        lot.entry_commission_account = open_cost;
+        lot.set_entry_commission(ticket);
         if (engine.position_side_ == PositionSide::FLAT) {
-            engine.open_quoted_position(incoming, std::move(lot));
+            engine.open_quoted_position(incoming, std::move(lot), after_price);
         } else {
             engine.append_quoted_lot(std::move(lot), after_qty, after_price);
         }
@@ -767,7 +696,7 @@ execution::Result BacktestEngine::NativeSettlementStage::OneLot::settle(
     applied.status = execution::Status::Applied;
     applied.closed_units = closed;
     applied.opened_units = incoming == PositionSide::SHORT ? -opening : opening;
-    applied.current_ticket = ticket;
+    applied.current_ticket = ticket.amount;
     applied.first_trade_index = first_trade;
     applied.closed_trade_count = count;
     applied.opened_lot_incarnation = opening > 0.0 ? fill.incarnation : 0;
@@ -797,22 +726,27 @@ execution::Status BacktestEngine::allocate_native_settlement_closes(
         const execution::CloseScope& book_or_opening,
         double& remaining) const {
     using execution::Status;
-    const bool consume_selected_exactly = stage.use_selected
-        && !stage.flatten
-        && stage.allocation_requested == stage.selected_held;
+    // A request capped to all the units of a scope takes its lots whole,
+    // whether that scope names one opening or several.
+    const bool whole_scope = stage.flatten
+        || (stage.scoped && stage.closes && stage.allocation_requested == stage.selected_held);
     if (!stage.flatten || stage.scoped)
         stage.survivors.reserve(pyramid_entries_.size());
     stage.closing_indices.reserve(stage.closes ? pyramid_entries_.size() : 0);
     stage.closing_quantities.reserve(stage.closes ? pyramid_entries_.size() : 0);
+    const auto book = LotRemainder::counts(stage.requested,
+        LotRemainder::step(execution_consumer_slot_.ptr.get()), pyramid_entries_,
+        book_or_opening, stage.use_selected ? &stage.selected_ids : nullptr);
+    LotRemainder rest(stage.allocation_requested, book);
     double closed = 0.0;
     for (size_t index = 0; index < pyramid_entries_.size(); ++index) {
         const auto& lot = pyramid_entries_[index];
         const bool member = stage.use_selected
             ? stage.selected_ids.count(lot.entry_incarnation) != 0
             : selected_for_close(book_or_opening, lot);
-        const auto split = close_split(
+        const auto split = rest.take(
             lot, stage.closes && member,
-            stage.flatten || consume_selected_exactly,
+            whole_scope,
             stage.allocation_requested, native_quantity_tolerance_, closed, remaining);
         if (split.status != Status::Applied) return split.status;
         if (split.amount == 0.0) {
@@ -825,19 +759,12 @@ execution::Status BacktestEngine::allocate_native_settlement_closes(
             auto survivor = lot;
             const double scale = split.kept / lot.qty;
             survivor.qty = split.kept;
-            survivor.max_runup *= scale;
-            survivor.max_drawdown *= scale;
-            // A sampled copy (NaN when there is none) scales with it.
-            survivor.sampled_max_runup *= scale;
-            survivor.sampled_max_drawdown *= scale;
-            survivor.entry_commission_account = open_entry_commission(lot)
-                - allocated_entry_commission(lot, split.amount);
+            survivor.scale_excursions(scale);
             stage.survivors.push_back(std::move(survivor));
         }
     }
-    finish_tolerant_walk(native_quantity_tolerance_, stage.closes,
-                         stage.flatten || consume_selected_exactly,
-                         stage.allocation_requested, closed, remaining);
+    rest.finish(native_quantity_tolerance_, stage.closes, whole_scope,
+                stage.allocation_requested, closed, remaining);
     stage.closed = closed;
     return Status::Applied;
 }
@@ -904,9 +831,6 @@ void BacktestEngine::stage_native_settlement(
         fail(selection.status);
         return;
     }
-    stage.selected_held = selection.held;
-    stage.allocation_requested = stage.scoped && reduce
-        ? std::min(stage.requested, selection.held) : stage.requested;
     const double signed_held = position_side_ == PositionSide::SHORT
         ? -selection.held : selection.held;
     if (!stage.flatten && stage.requested == 0.0) { no_effect(); return; }
@@ -914,12 +838,18 @@ void BacktestEngine::stage_native_settlement(
         no_effect();
         return;
     }
+    const double step = LotRemainder::step(execution_consumer_slot_.ptr.get());
+    const auto book = LotRemainder::counts(stage.requested, step, pyramid_entries_,
+        book_or_opening, stage.use_selected ? &stage.selected_ids : nullptr);
+    stage.selected_held = selection.held;
+    stage.allocation_requested = LotRemainder::allocation(
+        stage.requested, stage.scoped && reduce, selection.held, book);
     if (reduce && !order_action::plan(signed_held,
-            order_action::Reduce{stage.allocation_requested})) {
+            order_action::Reduce{stage.allocation_requested}, book)) {
         fail(Status::UnrepresentableQuantity);
         return;
     }
-    if (transact && !order_action::plan(signed_held, *transact)) {
+    if (transact && !order_action::plan(signed_held, *transact, book)) {
         fail(Status::UnrepresentableQuantity);
         return;
     }
@@ -937,10 +867,10 @@ void BacktestEngine::stage_native_settlement(
         fail(status);
         return;
     }
-    stage.opening = !transact ? 0.0 : stage.opposite ? remaining : stage.requested;
-    if (stage.opening > 0.0 && stage.opposite && !stage.survivors.empty()) {
-        fail(Status::UnrepresentableQuantity);
-        return;
+    if (stage.opposite && !stage.survivors.empty()) {
+        if (remaining > 0.0) { fail(Status::UnrepresentableQuantity); return; }
+    } else if (transact) {
+        stage.opening = internal::transaction_opening(*transact, stage.closed, book.step());
     }
     finish_native_settlement_stage(stage, fill);
 }
@@ -1010,10 +940,14 @@ void BacktestEngine::finish_native_settlement_stage(
         stage.phase = NativeSettlementStage::Phase::Invalid;
         stage.status = status;
     };
-    stage.current_costs = quote_execution_commissions(
-        stage.closing_quantities, stage.opening, fill, stage.fx);
-    stage.ticket = 0.0;
-    for (double cost : stage.current_costs) {
+    stage.ticket = quote_execution_commissions(fill, stage.fx, stage.closing_quantities.data(),
+        stage.closing_quantities.size(), stage.opening,
+        "fee.staged.units", "fee.staged.ticket");
+    double sum = 0.0;
+    // Check every charge in booking order, including the opening last.
+    stage.closing_quantities.push_back(stage.opening);
+    for (double units : stage.closing_quantities) {
+        double cost = order_action::commission_share(stage.ticket, units);
 #ifdef PINEFORGE_VALUE_INVALID_FIXTURES
         cost = fixture_execution_value("fee.staged.cost", cost);
 #endif
@@ -1023,48 +957,40 @@ void BacktestEngine::finish_native_settlement_stage(
             fail(Status::InvalidAccounting);
             return;
         }
-        stage.ticket += cost;
+        sum += cost;
 #ifdef PINEFORGE_VALUE_INVALID_FIXTURES
-        stage.ticket = fixture_execution_value("fee.staged.sum", stage.ticket);
+        sum = fixture_execution_value("fee.staged.sum", sum);
 #endif
-        if (!std::isfinite(stage.ticket)) {
+        if (!std::isfinite(sum)) {
             engine_command_value_invalid_or_count("fee.commission", EngineValueStage::fee,
                                                   EngineValueReason::numeric_overflow);
             fail(Status::InvalidAccounting);
             return;
         }
     }
-    // A caller-pinned ticket is the canonical inspected value. Allocation
-    // shares may sum one ULP away after proportional division; settlement
-    // installs the inspected ticket, while the shares retain its residue.
-    if (fill.commission_account) stage.ticket = *fill.commission_account;
+    stage.closing_quantities.pop_back();
     double after_qty = 0.0;
-    double weighted = 0.0;
+    order_action::BookSteps book{LotRemainder::step(execution_consumer_slot_.ptr.get())};
+    order_machine::EntryValue entries;
     for (const auto& lot : stage.survivors) {
         after_qty += lot.qty;
-        weighted += lot.price * lot.qty;
+        book.add(lot.qty);
+        entries.add(accounting_price(lot.price), lot.qty);
     }
     if (stage.opening > 0.0) {
         const double next = after_qty + stage.opening;
-        // Under a quantity tolerance t, a surviving book of at most t that the
-        // opening absorbs stays as it is -- dust beside the new lot, which
-        // the next close takes whole (tolerant_close_split) -- and is not a
-        // refusal (the representable-quantity refusal change). An opening the book absorbs still is.
-        const bool dust_book = native_quantity_tolerance_ > 0.0
-            && after_qty <= native_quantity_tolerance_;
-        if (!std::isfinite(next) || (after_qty > 0.0
-            && (next == after_qty || (next == stage.opening && !dust_book)))) {
+        if (!quantity_progress(after_qty, stage.opening, next, native_quantity_tolerance_)
+            || next == after_qty) {
             fail(Status::UnrepresentableQuantity);
             return;
         }
         after_qty = next;
-        weighted += fill.price * stage.opening;
+        book.add(stage.opening);
+        entries.add(accounting_price(fill.price), stage.opening);
     }
-    const size_t after_lots = stage.survivors.size() + (stage.opening > 0.0 ? 1 : 0);
-    stage.after_qty = after_qty;
-    stage.after_price = after_lots == 1
-        ? (stage.opening > 0.0 ? fill.price : stage.survivors.front().price)
-        : after_qty > 0.0 ? weighted / after_qty : 0.0;
+    stage.after_qty = book.units(after_qty);
+    stage.after_price = entries.average(stage.after_qty);
+    stage.exit_id = fill.id;
     stage.phase = NativeSettlementStage::Phase::Ready;
     stage.status = Status::Applied;
 }
@@ -1229,6 +1155,17 @@ execution::Result BacktestEngine::settle_source_staged_execution(
     if (const auto status = prepare_native_settlement_commit(stage, fill, context, rows);
         status != execution::Status::Applied)
         return {status};
+    // Each slice has the exit of the whole close it replaces.
+    for (const auto& row : rows.closed_trades) {
+        for (std::size_t i = 0; i < stage.close_slice_count; ++i) {
+            auto& slice = stage.close_slices[i];
+            slice.exit_time = row.exit_time;
+            slice.exit_id = row.exit_id;
+            slice.exit_comment = row.exit_comment;
+            slice.exit_from_bracket = row.exit_from_bracket;
+            slice.exit_intent = row.exit_intent;
+        }
+    }
     if (const auto status = preflight_native_settlement_effects(stage, lifecycle, rows);
         status != execution::Status::Applied)
         return {status};
@@ -1241,14 +1178,17 @@ void BacktestEngine::build_native_settlement_close_rows(
         NativeSettlementRows& rows) const {
     auto& closed_trades = rows.closed_trades;
     closed_trades.reserve(stage.closing_indices.size());
+    // Each close takes its share directly from the whole order, including any opening.
     for (size_t i = 0; i < stage.closing_indices.size(); ++i) {
         const auto& lot = pyramid_entries_[stage.closing_indices[i]];
         auto trade = build_close_trade_with_costs(lot, stage.closing_quantities[i],
             fill.price, stage.was_long,
             allocated_entry_commission(lot, stage.closing_quantities[i]),
-            stage.current_costs[i], context);
-        trade.exit_id = fill.id;
+            order_action::commission_share(stage.ticket, stage.closing_quantities[i]), context);
+        trade.exit_id = stage.exit_id;
         trade.exit_comment = fill.comment;
+        trade.exit_from_bracket = stage.exit_from_bracket;
+        trade.exit_intent = stage.exit_intent;
         trade.close_cause = fill.close_cause;
         closed_trades.push_back(std::move(trade));
     }
@@ -1274,20 +1214,13 @@ execution::Status BacktestEngine::prepare_native_settlement_commit(
     if (!std::isfinite(stage.after_qty) || !std::isfinite(stage.after_price))
         return Status::InvalidAccounting;
 
-    double next_profit = net_profit_sum_;
-    double next_gross_profit = gross_profit_sum_;
-    double next_gross_loss = gross_loss_sum_;
+    auto sums = closed_profit_sums();
     for (const auto& trade : rows.closed_trades) {
         if (!internal::closed_row_all_finite(trade))
             return Status::InvalidAccounting;
-        next_profit += trade.pnl;
-        if (trade.pnl > 0.0) next_gross_profit += trade.pnl;
-        if (trade.pnl < 0.0) next_gross_loss += trade.pnl;
+        sums.add(trade.pnl);
     }
-    if (!std::isfinite(next_profit) || !std::isfinite(next_gross_profit)
-        || !std::isfinite(next_gross_loss))
-        return Status::InvalidAccounting;
-    return Status::Applied;
+    return sums.finite() ? Status::Applied : Status::InvalidAccounting;
 }
 
 execution::Status BacktestEngine::preview_native_settlement_commit(
@@ -1414,11 +1347,42 @@ execution::Result BacktestEngine::commit_prepared_native_settlement_stage(
     // lifecycle exceptions still abort the owning engine run; this internal
     // synchronous kernel does not promise recovery/replay of a failed commit.
     // Lifecycle effects are already reflected by the native request core.
-    for (auto& trade : closed_trades) record_close_trade(std::move(trade));
+    auto* consumer = execution_consumer_slot_.ptr
+        ? &as_native_consumer(*execution_consumer_slot_.ptr) : nullptr;
+    if (!closed_trades.empty()) {
+        auto prefix = trade_list_fold();
+        std::size_t removed = 0;
+        for (size_t i = 0; i < closed_trades.size(); ++i) {
+            const auto index = stage.closing_indices[i];
+            if (consumer && consumer->has_position_margin()) {
+                const double cut = stage.closing_quantities[i];
+                removed += cut == pyramid_entries_[index].qty;
+                // Only earlier rows have posted to the balance.
+                consumer->observe_margin_cut(*this, stage.survivors.data(), index + 1 - removed,
+                                             index, cut, fill.price, stage.fx);
+            }
+            // Until the last row, every cut took a whole lot. Spend it
+            // on the outgoing book so the remaining fees add in the same
+            // order as if the closes had arrived in separate fills.
+            const bool last = i + 1 == closed_trades.size();
+            if (!last) pyramid_entries_[index].qty = 0.0;
+            const double outstanding = open_entry_fees(last ? stage.survivors : pyramid_entries_);
+            auto& trade = closed_trades[i];
+            internal::set_close_total(trade, prefix, outstanding);
+            record_close_trade(std::move(trade), outstanding, fill.id);
+        }
+    }
     if (stage.closed > 0.0) {
         if (stage.survivors.empty()) {
             reset_position_state_to_flat();
         } else {
+            if (consumer) {
+                for (std::size_t i = stage.closing_indices.size(); i-- > 0;) {
+                    const auto index = stage.closing_indices[i];
+                    if (stage.closing_quantities[i] >= pyramid_entries_[index].qty)
+                        consumer->forget_fee_marks(index);
+                }
+            }
             pyramid_entries_ = std::move(stage.survivors);
             position_qty_ = stage.after_qty;
             position_entry_price_ = stage.after_price;
@@ -1426,14 +1390,13 @@ execution::Result BacktestEngine::commit_prepared_native_settlement_stage(
         }
     }
     if (stage.opening > 0.0) {
-        const double opening_commission = stage.current_costs.back();
         PyramidEntry lot{fill.price, context.effective_time_ms, stage.opening, fill.id,
                          context.interval_index};
         lot.entry_incarnation = fill.incarnation;
         lot.entry_comment = fill.comment;
-        lot.entry_commission_account = opening_commission;
+        lot.set_entry_commission(stage.ticket);
         if (position_side_ == PositionSide::FLAT) {
-            open_quoted_position(stage.incoming, std::move(lot));
+            open_quoted_position(stage.incoming, std::move(lot), stage.after_price);
         } else {
             append_quoted_lot(std::move(lot), stage.after_qty, stage.after_price);
         }
@@ -1444,7 +1407,7 @@ execution::Result BacktestEngine::commit_prepared_native_settlement_stage(
     applied.closed_units = stage.closed;
     applied.opened_units = stage.incoming == PositionSide::SHORT
         ? -stage.opening : stage.opening;
-    applied.current_ticket = stage.ticket;
+    applied.current_ticket = stage.ticket.amount;
     applied.first_trade_index = first_trade;
     applied.closed_trade_count = closed_trades.size();
     applied.opened_lot_incarnation = stage.opening > 0.0 ? fill.incarnation : 0;
@@ -1509,9 +1472,9 @@ execution::SettlementInspection BacktestEngine::inspect_native_settlement_stage(
         ? -stage.opening : stage.opening;
     out.resulting_abs_units = stage.after_qty;
     out.resulting_lot_count = stage.survivors.size() + (stage.opening > 0.0 ? 1 : 0);
-    out.resulting_abs_notional = stage.after_qty * std::abs(fill.price)
-        * syminfo_.pointvalue * fx;
-    out.current_ticket = stage.ticket;
+    out.resulting_abs_notional = settlement_notional(stage.after_qty, fill.price,
+                                                    syminfo_.pointvalue, fx);
+    out.current_ticket = stage.ticket.amount;
     out.would_open = stage.opening > 0.0;
     out.incoming_short = stage.incoming == PositionSide::SHORT;
     if (stage.closed == 0.0 && stage.opening == 0.0) {
@@ -1571,14 +1534,15 @@ execution::AccountEffectProjection BacktestEngine::project_native_settlement_sta
         const double pv = syminfo_.pointvalue;
         double abs_units = 0.0;
         for (const auto& lot : pyramid_entries_) abs_units += lot.qty;
+        abs_units = order_action::BookSteps::from(pyramid_entries_,
+            LotRemainder::step(execution_consumer_slot_.ptr.get())).units(abs_units);
         out.resulting_abs_units = abs_units;
         out.resulting_lot_count = pyramid_entries_.size();
-        out.resulting_abs_notional =
-            abs_units * std::abs(fill.price) * pv * fx;
+        out.resulting_abs_notional = settlement_notional(abs_units, fill.price, pv, fx);
         double remaining = 0.0;
         for (const auto& lot : pyramid_entries_)
             remaining += open_entry_commission(lot);
-        out.realized_balance = initial_capital_ + net_profit_sum_;
+        out.realized_balance = current_equity();
         out.remaining_entry_cost = remaining;
         out.marked_equity = marked_equity_at(fill.price, stage.fx);
         out.cycle_after = pyramid_entries_.empty() ? 0 : position_cycle_seq_;
@@ -1621,13 +1585,13 @@ execution::AccountEffectProjection BacktestEngine::project_native_settlement_sta
     NativeSettlementRows rows;
     build_native_settlement_close_rows(stage, fill, context, rows);
 
-    double realized = net_profit_sum_;
+    auto sums = closed_profit_sums();
     for (const auto& trade : rows.closed_trades) {
         if (!std::isfinite(trade.pnl) || !std::isfinite(trade.commission))
             return invalid_projection(Status::InvalidAccounting);
-        realized += trade.pnl;
+        sums.add(trade.pnl);
     }
-    realized += initial_capital_;
+    const double realized = initial_capital_ + sums.net();
     if (!std::isfinite(realized))
         return invalid_projection(Status::InvalidAccounting);
 
@@ -1636,25 +1600,19 @@ execution::AccountEffectProjection BacktestEngine::project_native_settlement_sta
     const PositionSide resulting_side = !stage.survivors.empty()
         ? position_side_
         : stage.opening > 0.0 ? stage.incoming : PositionSide::FLAT;
-    const double direction = resulting_side == PositionSide::SHORT ? -1.0 : 1.0;
     double remaining = 0.0;
-    double equity = realized;
     for (const auto& lot : stage.survivors) {
         if (!std::isfinite(lot.qty) || lot.qty <= 0.0 || !std::isfinite(lot.price))
             return invalid_projection(Status::InvalidAccounting);
-        const double paid = open_entry_commission(lot);
-        remaining += paid;
-        equity += direction * (fill.price - lot.price) * lot.qty * pv * fx - paid;
+        remaining += open_entry_commission(lot);
     }
-    if (stage.opening > 0.0) {
-        const double paid = stage.current_costs.back();
-        remaining += paid;
-        equity += direction * (fill.price - fill.price) * stage.opening * pv * fx
-            - paid;
-    }
+    remaining = projected_entry_cost(remaining, stage.ticket, stage.opening);
+    const double open = position_profit_at(
+        resulting_side, stage.after_price, stage.after_qty, fill.price, fx);
+    const double equity = realized + (open - remaining);
     if (!std::isfinite(remaining) || !std::isfinite(equity)
         || !std::isfinite(stage.after_qty)
-        || !std::isfinite(stage.ticket))
+        || !std::isfinite(stage.ticket.amount))
         return invalid_projection(Status::InvalidAccounting);
 
     execution::AccountEffectProjection out;
@@ -1664,9 +1622,8 @@ execution::AccountEffectProjection BacktestEngine::project_native_settlement_sta
         ? -stage.opening : stage.opening;
     out.resulting_abs_units = stage.after_qty;
     out.resulting_lot_count = stage.survivors.size() + (stage.opening > 0.0 ? 1 : 0);
-    out.resulting_abs_notional =
-        stage.after_qty * std::abs(fill.price) * pv * fx;
-    out.current_ticket = stage.ticket;
+    out.resulting_abs_notional = settlement_notional(stage.after_qty, fill.price, pv, fx);
+    out.current_ticket = stage.ticket.amount;
     out.would_open = stage.opening > 0.0;
     out.incoming_short = stage.incoming == PositionSide::SHORT;
     out.realized_balance = realized;
@@ -1690,67 +1647,45 @@ execution::AccountEffectProjection BacktestEngine::project_native_settlement_sta
     return out;
 }
 
-std::vector<double> BacktestEngine::quote_execution_commissions(
-        const std::vector<double>& closed_units, double opening_units,
-        const execution::Fill& fill, double fx) const {
-    // Unit/notional schedules are quoted at each physical allocation. A flat
-    // ticket charge is shared across the entire execution, including a flip's
-    // opening remainder. Row count must not multiply a per-order fee.
-    std::vector<double> costs(closed_units.size() + 1, 0.0);
-    const auto native_modeled_commission = [&](double quantity) {
-        // Native resolved executions charge a positive percentage against
-        // absolute resolved notional. Keep calc_commission's signed-price
-        // behavior unchanged for all legacy Pine paths.
-        if (commission_type_ == CommissionType::PERCENT) {
-            return checked_modeled_execution_commission(
-                std::abs(fill.price) * quantity * syminfo_.pointvalue
-                * fx * (commission_value_ / 100.0));
-        }
-        return checked_modeled_execution_commission(calc_commission(fill.price, quantity));
-    };
-    if (!fill.commission_account && commission_type_ != CommissionType::CASH_PER_ORDER) {
-        for (size_t i = 0; i < closed_units.size(); ++i)
-            costs[i] = native_modeled_commission(closed_units[i]);
-        costs.back() = opening_units > 0.0 ? native_modeled_commission(opening_units) : 0.0;
-        return costs;
-    }
+double BacktestEngine::execution_ticket(const execution::Fill& fill, double units, double fx) const {
+    if (fill.commission_account) return *fill.commission_account;
+    const double ticket = execution_commission_at(fill.price, units, fx);
+    return commission_type_ == CommissionType::CASH_PER_ORDER
+        ? ticket : checked_modeled_execution_commission(ticket);
+}
+
+order_action::CommissionBasis BacktestEngine::quote_execution_commissions(
+        const execution::Fill& fill, double fx,
+        const double* closed_units, size_t count, double opening_units,
+        [[maybe_unused]] const char* units_site, [[maybe_unused]] const char* ticket_site) const {
+    order_action::BookSteps book{LotRemainder::step(execution_consumer_slot_.ptr.get())};
     double units = opening_units;
-    for (double quantity : closed_units) units += quantity;
+    if (opening_units > 0.0) book.add(opening_units);
+    for (size_t i = 0; i < count; ++i) {
+        units += closed_units[i];
+        book.add(closed_units[i]);
+    }
+    units = book.units(units);
 #ifdef PINEFORGE_VALUE_INVALID_FIXTURES
-    units = fixture_execution_value("fee.staged.units", units);
+    units = fixture_execution_value(units_site, units);
 #endif
-    if (units == 0.0) return costs;
+    if (units == 0.0) return {};
     if (!std::isfinite(units)) {
         engine_command_value_invalid_or_count("fee.commission", EngineValueStage::fee,
                                               EngineValueReason::numeric_overflow);
-        costs.back() = std::numeric_limits<double>::quiet_NaN();
-        return costs;
+        return {std::numeric_limits<double>::quiet_NaN()};
     }
-    double ticket = fill.commission_account
-        ? *fill.commission_account : calc_commission(fill.price, units);
+    double ticket = execution_ticket(fill, units, fx);
 #ifdef PINEFORGE_VALUE_INVALID_FIXTURES
-    ticket = fixture_execution_value("fee.staged.ticket", ticket);
+    ticket = fixture_execution_value(ticket_site, ticket);
 #endif
     if (!std::isfinite(ticket)) {
         engine_command_value_invalid_or_count("fee.commission", EngineValueStage::fee,
             fill.commission_account ? EngineValueReason::nonfinite
                                     : EngineValueReason::numeric_overflow);
-        costs.back() = std::numeric_limits<double>::quiet_NaN();
-        return costs;
+        return {std::numeric_limits<double>::quiet_NaN()};
     }
-    double remaining_fee = ticket;
-    for (size_t i = 0; i < closed_units.size(); ++i) {
-        double share = opening_units == 0.0 && i + 1 == closed_units.size()
-            ? remaining_fee : ticket * (closed_units[i] / units);
-        // Floating allocation must not invent a negative charge from a
-        // positive ticket (or vice versa); the final effect owns the residue.
-        share = ticket >= 0.0 ? std::clamp(share, 0.0, remaining_fee)
-                              : std::clamp(share, remaining_fee, 0.0);
-        remaining_fee -= share;
-        costs[i] = share;
-    }
-    costs.back() = opening_units > 0.0 ? remaining_fee : 0.0;
-    return costs;
+    return order_action::commission_basis(ticket, units);
 }
 
 double BacktestEngine::marked_equity(double price) const {
@@ -1763,15 +1698,13 @@ double BacktestEngine::marked_equity_at(double price, double fx) const {
             && position_side_ != PositionSide::SHORT)
         || (position_side_ == PositionSide::FLAT) != pyramid_entries_.empty())
         return std::numeric_limits<double>::quiet_NaN();
-    double equity = initial_capital_ + net_profit_sum_;
-    const double direction = position_side_ == PositionSide::SHORT ? -1.0 : 1.0;
+    double fees = 0.0;
     for (const auto& lot : pyramid_entries_) {
         if (!std::isfinite(lot.qty) || lot.qty <= 0.0 || !std::isfinite(lot.price))
             return std::numeric_limits<double>::quiet_NaN();
-        equity += direction * (price - lot.price) * lot.qty * syminfo_.pointvalue
-            * fx - open_entry_commission(lot);
+        fees += open_entry_commission(lot);
     }
-    return equity;
+    return current_equity() + (open_profit_at(price, fx) - fees);
 }
 
 } // namespace pineforge

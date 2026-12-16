@@ -73,11 +73,12 @@ void test_carried_script_reads_partial_before_close_or_reverse() {
             CHECK(engine.second_closed == 2);
             CHECK(engine.rows().size() == (action == Action::HOLD ? 3u : 4u));
             if (engine.rows().size() < 3) continue;
-            CHECK(engine.rows()[0].exit_id == "__margin_call__");
+            // Recorded on TradingView (margin-call names reading): order id "Margin call N", exit id "Close position order", comment "Margin call".
+            CHECK(engine.rows()[0].exit_id == "Close position order");
             CHECK(engine.rows()[0].exit_time == 2000);
             CHECK(near(engine.rows()[0].qty, 0.1574));
             CHECK(near(engine.rows()[0].exit_price, 110675.31));
-            CHECK(engine.rows()[1].exit_id == "__margin_call__");
+            CHECK(engine.rows()[1].exit_id == "Close position order");
             CHECK(engine.rows()[1].exit_time == 3000);
             CHECK(near(engine.rows()[1].qty, 0.11264));
             CHECK(near(engine.rows()[1].exit_price, 111326.2));
@@ -162,7 +163,8 @@ void test_fresh_close_fill_and_earlier_stop_are_not_replayed() {
     engine.run(fresh.data(), static_cast<int>(fresh.size()));
     CHECK(near(engine.view, -10.0));
     CHECK(engine.rows().size() == 1);
-    CHECK(!engine.rows().empty() && engine.rows()[0].exit_id != "__margin_call__");
+    // Recorded on TradingView (margin-call names reading): order id "Margin call N", exit id "Close position order", comment "Margin call".
+    CHECK(!engine.rows().empty() && engine.rows()[0].exit_id != "Close position order");
     const std::vector<Bar> stop = {
         {100.0, 100.0, 100.0, 100.0, 1, 1000},
         {100.0, 120.0, 99.0, 110.0, 1, 2000},
@@ -222,7 +224,8 @@ void test_full_liquidation_retires_only_the_old_owned_bracket() {
     CHECK(!engine.dead_bracket_visible);
     CHECK(engine.rows().size() == 2);
     if (engine.rows().size() != 2) return;
-    CHECK(engine.rows()[0].exit_id == "__margin_call__");
+    // Recorded on TradingView (margin-call names reading): order id "Margin call N", exit id "Close position order", comment "Margin call".
+    CHECK(engine.rows()[0].exit_id == "Close position order");
     CHECK(near(engine.rows()[0].qty, 0.07912));
     CHECK(near(engine.rows()[0].exit_price, 114564.69));
     CHECK(engine.rows()[1].entry_time == 2000);

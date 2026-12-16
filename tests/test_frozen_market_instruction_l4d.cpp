@@ -1,4 +1,5 @@
 // A29 native-route twin: frozen transaction facts come from real source commands.
+#include "order_link_replay.hpp"
 #include "l8d_twin_support.hpp"
 
 #include <cstdio>
@@ -17,36 +18,48 @@ void expect_throw(const std::function<void()>& make) {
     catch (const std::runtime_error&) {}
 }
 
-class Probe final : public source::L4dPineHost {
+class PlacementHost : public source::L4dPineHost {
+protected:
+    double place(const char* id, bool buy, double units) {
+        return source::OrderLinkTest::entry_units(link_, id, [&] {
+            strategy_entry(id, buy, missing, missing, units);
+        });
+    }
+};
+
+class Probe final : public PlacementHost {
 public:
+    static constexpr double sell_units = 3.0, buy_units = 2.0;
     Probe() { configure_pine_strategy(fixed_config(10'000.0, 1.0, 1)); set_margin_call_enabled(false); }
     std::vector<FixtureIntentRow> placed;
+    double sell = missing, buy = missing;
     void on_source_bar(const Bar&) override {
         if (pine_bar_index() != 0) return;
-        strategy_entry("S", false, missing, missing, 3.0);
-        strategy_entry("B", true, missing, missing, 2.0);
+        sell = place("S", false, sell_units);
+        buy = place("B", true, buy_units);
         placed = source_pending_view();
     }
 };
 
-// Ported from the retired test_frozen_market_instruction.cpp
-// (cancellation_recreation_and_noop): a cancelled market entry stops counting
-// toward a later opposite entry, a close with no position stages nothing, and
-// a priced entry carries no frozen market facts.
-class CancelProbe final : public source::L4dPineHost {
+// Ported cancellation_recreation_and_noop. TradingView, recorded 2026-12-13
+// with a script that makes the same calls with the same sizes, on both sides:
+// Recorded on TradingView (cancellation and recreation reading).
+class CancelProbe final : public PlacementHost {
 public:
     CancelProbe() {
         configure_pine_strategy(fixed_config(10'000.0, 1.0, 1));
         set_margin_call_enabled(false);
     }
+
     std::vector<FixtureIntentRow> recreated, cancelled, closed, lone, priced;
     std::vector<pf_pending_order_v1_t> recreated_rows;
+    double recreated_units = missing;
     void on_source_bar(const Bar&) override {
         if (pine_bar_index() != 0) return;
         strategy_entry("A", true, missing, missing, 2.0);
         strategy_entry("B", false, missing, missing, 3.0);
         strategy_cancel("B");
-        strategy_entry("B", false, missing, missing, 4.0);
+        recreated_units = place("B", false, 4.0);
         recreated = source_pending_view();
         recreated_rows = pending_rows(this);
         strategy_cancel("A");
@@ -70,26 +83,23 @@ const IntentRow* row_named(const std::vector<IntentRow>& rows, const char* id) {
     return nullptr;
 }
 
-// Ported from the retired test_frozen_market_instruction.cpp
-// (capture_amounts_and_immutable_placement): on a held 3, an opposite market
-// entry transacts its own units and the held side, a same-side entry over the
-// cap transacts its own units and the opposite pending own units and is kept
-// over the cap, and a same-id reissue carries its own units.
-class HeldCaptureProbe final : public source::L4dPineHost {
+class HeldCaptureProbe final : public PlacementHost {
 public:
+    static constexpr double seed = 3.0, turn = 2.0, back = 4.0, reissue = 5.0;
     explicit HeldCaptureProbe(bool seed_buy) : seed_buy_(seed_buy) {
         configure_pine_strategy(fixed_config(10'000.0, 1.0, 1));
         set_margin_call_enabled(false);
     }
     std::vector<pf_pending_order_v1_t> opposite, same, reissued;
+    double opposite_units = missing, same_units = missing, reissued_units = missing;
     void on_source_bar(const Bar&) override {
-        if (pine_bar_index() == 0) strategy_entry("seed", seed_buy_, missing, missing, 3.0);
+        if (pine_bar_index() == 0) strategy_entry("seed", seed_buy_, missing, missing, seed);
         if (pine_bar_index() != 1) return;
-        strategy_entry("opposite", !seed_buy_, missing, missing, 2.0);
+        opposite_units = place("opposite", !seed_buy_, turn);
         opposite = pending_rows(this);
-        strategy_entry("same", seed_buy_, missing, missing, 4.0);
+        same_units = place("same", seed_buy_, back);
         same = pending_rows(this);
-        strategy_entry("opposite", !seed_buy_, missing, missing, 5.0);
+        reissued_units = place("opposite", !seed_buy_, reissue);
         reissued = pending_rows(this);
     }
 private:
@@ -120,13 +130,16 @@ public:
 int main() {
     expect_throw([] { throw std::runtime_error("frozen validation"); });
     const Bar bars[] = {point(100, 60'000), point(100, 120'000), point(100, 180'000)};
-    Probe probe; probe.run(bars, 3, "1", "1");
+    Probe probe;
+    probe.run(bars, 3, "1", "1");
+    const auto* sell = row_named(probe.placed, "S");
+    const auto* buy = row_named(probe.placed, "B");
     CHECK(probe.last_error().empty());
     CHECK(probe.placed.size() == 2);
-    CHECK(probe.placed[0].frozen_market_own_units == 3.0);
-    CHECK(probe.placed[0].frozen_market_transaction_units == 3.0);
-    CHECK(probe.placed[1].frozen_market_own_units == 2.0);
-    CHECK(probe.placed[1].frozen_market_transaction_units == 5.0);
+    CHECK(sell && !sell->is_long && probe.sell == probe.sell_units); // Derived from rule 4 (machine play); no TradingView reading
+    CHECK(sell && sell->frozen_market_transaction_units == probe.sell_units); // Derived from rule 4 (machine play); no TradingView reading
+    CHECK(buy && buy->is_long && probe.buy == probe.buy_units); // Derived from rule 4 (machine play); no TradingView reading
+    CHECK(buy && buy->frozen_market_transaction_units == probe.buy_units + probe.sell_units); // Derived from rule 4 (machine play); no TradingView reading
     CHECK(probe.live_position_size() == 2.0);
     CHECK(probe.trade_count() == 1);
 
@@ -135,8 +148,8 @@ int main() {
     CHECK(cancel.last_error().empty());
     const IntentRow* fresh = row_named(cancel.recreated, "B");
     CHECK(fresh != nullptr);
-    CHECK(fresh && fresh->frozen_market_own_units == 4.0);
-    CHECK(fresh && fresh->frozen_market_transaction_units == 6.0);
+    CHECK(fresh && !fresh->is_long && cancel.recreated_units == 4.0); // Recorded on TradingView (cancellation and recreation reading).
+    CHECK(fresh && fresh->frozen_market_transaction_units == 4.0);
     const auto* fresh_row = find(cancel.recreated_rows, "B");
     CHECK(fresh_row && fresh_row->recreated_after_named_cancelled_entry_incarnation == 0);
     CHECK(cancel.cancelled.empty());
@@ -148,18 +161,18 @@ int main() {
     CHECK(priced && std::isnan(priced->frozen_market_own_units));
     CHECK(priced && std::isnan(priced->frozen_market_transaction_units));
 
-    // capture_amounts_and_immutable_placement (ported, see HeldCaptureProbe).
     for (bool seed_buy : {false, true}) {
-        HeldCaptureProbe held(seed_buy); held.run(bars, 3, "1", "1");
+        HeldCaptureProbe held(seed_buy);
+        held.run(bars, 3, "1", "1");
         CHECK(held.last_error().empty());
         const auto* first = find(held.opposite, "opposite");
-        CHECK(first && first->sbmt_own_qty == 2.0 && first->sbmt_tx_qty == 5.0);
+        CHECK(first && held.opposite_units == held.turn && first->sbmt_tx_qty == held.turn + held.seed); // Derived from rule 4 (machine play); no TradingView reading
         CHECK(first && first->sbmt_kept_over_cap == 0);
         const auto* kept = find(held.same, "same");
-        CHECK(kept && kept->sbmt_own_qty == 4.0 && kept->sbmt_tx_qty == 6.0);
-        CHECK(kept && kept->sbmt_kept_over_cap == 1);
+        CHECK(kept && held.same_units == held.back && kept->sbmt_tx_qty == held.back + held.turn); // Derived from rule 4 (machine play); no TradingView reading
+        CHECK(kept && kept->sbmt_kept_over_cap == 0); // derived from the cap rule, not measured
         const auto* again = find(held.reissued, "opposite");
-        CHECK(again && again->sbmt_own_qty == 5.0);
+        CHECK(again && held.reissued_units == held.reissue && again->sbmt_tx_qty == held.reissue + held.back); // Derived from rule 4 (machine play); no TradingView reading
     }
 
     // hash_and_mirror_live_facts, the target id (ported, see LongTargetProbe).

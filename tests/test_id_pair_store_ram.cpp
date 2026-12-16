@@ -300,15 +300,27 @@ void limit_messages_and_oversized_components() {
         Store bytes;
         bytes.bind_scratch_tables(slab, data, index);
         bytes.insert_or_assign(std::string(40, 'x'), 2);
-        text_refusal(data, consumed
+        const auto byte_limit = consumed
             ? "partially filled exits use more than 0 bytes in one run; use shorter ids or reuse ids"
-            : "retired order ids use more than 0 bytes in one run; use shorter ids or reuse ids",
-            [&] { bytes.preflight_assign(""); });
-        text_refusal(data, "id longer than 64 bytes",
+            : "retired order ids use more than 0 bytes in one run; use shorter ids or reuse ids";
+        text_refusal(data, byte_limit, [&] { bytes.preflight_assign(""); });
+        // The same full region refuses either component by its aggregate limit.
+        text_refusal(data, byte_limit,
             [&] { bytes.preflight_assign(std::string(65, 'x')); });
-        text_refusal(data, "id longer than 64 bytes",
+        text_refusal(data, byte_limit,
             [&] { bytes.preflight_assign("x", std::string_view(std::string(65, 'y'))); });
     }
+    ScratchManifest joined;
+    joined.K_c = 1;
+    const std::string exit(65, 'x'), owner(65, 'y');
+    joined.B_c = exit.size() + 1 + owner.size();
+    auto slab = std::make_shared<ScratchSlab>(joined);
+    Store consumed;
+    consumed.bind_scratch_tables(slab, ScratchResource::consumed_data, ScratchResource::consumed_index);
+    consumed.preflight_joined_single(exit, '\x1f', owner);
+    const auto key = exit + '\x1f' + owner;
+    require(consumed.insert_or_assign(key, 9) && consumed.lookup(key) == 9u,
+            "joined preflight and insertion charge both components and the separator");
     // The old oversized fixture remains covered on the ordinary disk path.
     Store disk;
     const std::string first(513, 'a'), second(1025, 'b');

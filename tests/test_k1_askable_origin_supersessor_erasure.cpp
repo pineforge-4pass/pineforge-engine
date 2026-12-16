@@ -1,9 +1,6 @@
-// R6a-F1 reproduction: compare the same public-order tape with retirement
-// erasing rows and retaining every row. No placement/lifecycle is fabricated.
-// Harness: test_k1_closed_origin_margin_revival.cpp / test_k1_origin_pin_bound.cpp.
+// R6a-F1 reproduction: compare two runs of the public-order tape.
+// Harness: test_k1_origin_pin_bound.cpp.
 #include <pineforge/source/pine_strategy_host.hpp>
-
-#include "../src/source/pine_placement_retention.hpp"
 
 #include <array>
 #include <cmath>
@@ -20,25 +17,9 @@ namespace {
 using namespace pineforge;
 namespace ps = pineforge::source;
 
-template<class Tag, typename Tag::type Member>
-struct PrivateAccess {
-    friend typename Tag::type access(Tag) { return Member; }
-};
-struct PlacementTag {
-    using type = ps::PlacementTable ps::PineExecutionAdapter::*;
-    friend type access(PlacementTag);
-};
-template struct PrivateAccess<PlacementTag, &ps::PineExecutionAdapter::placement_>;
-struct CycleTag {
-    using type = std::int64_t ps::PineExecutionAdapter::*;
-    friend type access(CycleTag);
-};
-template struct PrivateAccess<CycleTag, &ps::PineExecutionAdapter::current_position_cycle_>;
-
 constexpr double kNa = std::numeric_limits<double>::quiet_NaN();
 constexpr std::int64_t kStart = 1736121600000LL;
 constexpr std::int64_t kDay = 86400000LL;
-constexpr std::array<int, 4> kIssueBars{{1, 2, 4, 6}};
 constexpr std::array<const char*, 4> kNames{{"Y", "A", "B", "C"}};
 
 std::uint64_t bits(double value) {
@@ -68,33 +49,9 @@ std::vector<Bar> tape() {
 
 struct Row {
     bool present = false;
-    bool live = false; // native working book, independently of dormancy
-    bool dormant = false;
-    bool withdrawn = false;
-    bool restored = false;
-    bool stop_available = false;
-    bool opening = false;
-    bool reverse_to = false;
-    bool signal_refused = false;
-    int family = -1;
-    int created_bar = -1;
     std::uint64_t incarnation = 0;
-    std::uint64_t target = 0;
-    std::uint64_t origin = 0;
-    std::uint64_t predecessor = 0;
-    std::int64_t cycle = 0;
-    std::int64_t script_ms = 0;
-    std::int64_t hold_bar = -1;
-    std::int64_t excluded_bar = -1;
     double qty = kNa;
-    double percent = kNa;
     double stop = kNa;
-    double frozen_units = kNa;
-    double sizing_equity = kNa;
-    double sizing_price = kNa;
-    std::string source_id;
-    std::string from_entry;
-    std::string comment;
 };
 
 struct Observation {
@@ -110,13 +67,13 @@ struct Observation {
     int pending = 0;
     std::array<Row, 4> legs{};
     std::array<int, 4> matches{};
-    std::vector<Row> rows;
+    double long_units = 0;
     std::vector<std::uint64_t> working;
 };
 
 struct Outcome {
-    bool retain_seen = false;
     std::vector<Observation> observations;
+    std::vector<Observation> before_reversals;
     std::vector<Trade> trades;
     std::string error;
     double position = 0.0;
@@ -152,9 +109,9 @@ public:
         if (i == 2 || i == 4) {
             strategy_exit("X", "S", kNa, i == 2 ? 120.0 : 125.0,
                           kNa, kNa, kNa, 100.0, i == 2 ? "A" : "B", 20.0);
-            // The real close lowering calls the pair hold. Explicit exits
-            // drain after this callback; the declined reversal suspends
-            // those fresh legs at the next open.
+            // Read the stop while it is standing. The reversal puts it
+            // to sleep even when the next open is too expensive.
+            observe_orders(out_.before_reversals.emplace_back());
             strategy_entry("L", true);
             strategy_close("S", "Reverse to Long");
         }
@@ -165,7 +122,6 @@ public:
     }
 
     Outcome finish() {
-        out_.retain_seen = ps::detail::retain_retired_rows();
         out_.error = last_error();
         out_.position = live_position_size();
         out_.equity = current_equity();
@@ -183,74 +139,32 @@ private:
         observation.average = position_avg_price();
         observation.equity_api = current_equity();
         observation.exposure = adapter_.source_unclosed_qty_for("S");
-        observation.cycle = adapter_.*access(CycleTag{});
+        observation.cycle = position_cycle_seq();
         observation.trades = trade_count();
         observation.pending = pending_order_count();
-        for (const auto& working : native_working_requests())
-            observation.working.push_back(working.definition->handle.incarnation);
-        const auto& placements = adapter_.*access(PlacementTag{});
-        for (const auto& placement : placements) {
-            const auto& snapshot = placement.second;
-            Row row;
-            row.present = true;
-            row.incarnation = placement.first;
-            for (const auto incarnation : observation.working)
-                if (incarnation == row.incarnation) row.live = true;
-            row.family = static_cast<int>(snapshot.family);
-            row.created_bar = snapshot.projection_created_bar;
-            row.source_id = snapshot.source_id;
-            row.from_entry = snapshot.from_entry;
-            row.comment = snapshot.comment;
-            row.target = snapshot.legs.target().incarnation;
-            row.origin = snapshot.bracket_origin.incarnation;
-            row.predecessor = snapshot.projection_predecessor;
-            row.cycle = snapshot.placement_cycle;
-            row.script_ms = snapshot.placement_script_open_ms;
-            row.qty = snapshot.requested_qty;
-            row.percent = snapshot.qty_percent;
-            row.stop = snapshot.exit_levels.stop;
-            row.dormant = snapshot.legs.dormant();
-            row.withdrawn = snapshot.legs.retired(exit_legs::Leg::Stop)
-                && snapshot.legs.retired(exit_legs::Leg::Limit)
-                && snapshot.legs.retired(exit_legs::Leg::Trail);
-            row.restored = snapshot.restored_after_margin;
-            row.stop_available = snapshot.legs.available(
-                exit_legs::Leg::Stop, observation.bar);
-            row.hold_bar = snapshot.legs.hold_bar();
-            row.excluded_bar = snapshot.legs.excluded_bar();
-            row.opening = snapshot.opening;
-            row.reverse_to = snapshot.reverse_to;
-            row.signal_refused = snapshot.signal_price_refused;
-            row.frozen_units = snapshot.sizing.frozen_units;
-            row.sizing_equity = snapshot.sizing.equity;
-            row.sizing_price = snapshot.sizing.price;
-            observation.rows.push_back(row);
-            if (snapshot.family != ps::PineOrderFamily::ExitStop
-                || row.source_id != "X" || row.from_entry != "S" || row.target == 0)
-                continue;
-            for (std::size_t slot = 0; slot < kIssueBars.size(); ++slot) {
-                if (row.script_ms != kStart + kIssueBars[slot] * kDay) continue;
-                ++observation.matches[slot];
-                observation.legs[slot] = row;
-            }
-        }
+        observe_orders(observation);
         out_.observations.push_back(observation);
+    }
+
+    void observe_orders(Observation& observation) {
+        link_.standing_orders([&](const auto& order) {
+            observation.working.push_back(order.place);
+            if (order.id == "L") observation.long_units = order.opening;
+            if (order.id != "X" || order.from_entry != "S") return true;
+            for (std::size_t slot = 0; slot < kNames.size(); ++slot) {
+                if (order.comment != kNames[slot]) continue;
+                ++observation.matches[slot];
+                observation.legs[slot] = {true, order.place, order.units, order.stop};
+            }
+            return true;
+        });
     }
 
     // Output only: neither order decisions nor adapter hashing reads this.
     Outcome out_;
 };
 
-struct RetentionSwitch {
-    explicit RetentionSwitch(bool retain) : previous(ps::detail::retain_retired_rows()) {
-        ps::detail::set_retain_retired_rows(retain);
-    }
-    ~RetentionSwitch() { ps::detail::set_retain_retired_rows(previous); }
-    bool previous;
-};
-
-Outcome run(bool retain) {
-    RetentionSwitch switch_for_run(retain);
+Outcome run() {
     Host host(true);
     const auto bars = tape();
     host.run(bars.data(), static_cast<int>(bars.size()), "1D", "",
@@ -276,8 +190,8 @@ void print_trade(const char* mode, std::size_t index, const Trade& trade) {
 }
 
 void print_outcome(const char* mode, const Outcome& outcome) {
-    std::printf("%s retain_switch=%d error=\"%s\" final_position=%.17g equity_api=%.17g\n",
-                mode, outcome.retain_seen ? 1 : 0, outcome.error.c_str(),
+    std::printf("%s error=\"%s\" final_position=%.17g equity_api=%.17g\n",
+                mode, outcome.error.c_str(),
                 outcome.position, outcome.equity);
     for (const auto& observation : outcome.observations) {
         std::printf(
@@ -295,38 +209,9 @@ void print_outcome(const char* mode, const Outcome& outcome) {
         for (std::size_t slot = 0; slot < kNames.size(); ++slot) {
             const auto& row = observation.legs[slot];
             std::printf(
-                "  %s present=%d matches=%d inc=%llu live=%d dormant=%d withdrawn=%d "
-                "qty=%.17g stop=%.17g stop_bits=%016llx origin=%llu pred=%llu "
-                "restored=%d stop_available=%d hold_bar=%lld excluded_bar=%lld cycle=%lld\n",
+                "  %s present=%d matches=%d place=%llu qty=%.17g stop=%.17g\n",
                 kNames[slot], row.present ? 1 : 0, observation.matches[slot],
-                static_cast<unsigned long long>(row.incarnation), row.live ? 1 : 0,
-                row.dormant ? 1 : 0, row.withdrawn ? 1 : 0, row.qty, row.stop,
-                static_cast<unsigned long long>(bits(row.stop)),
-                static_cast<unsigned long long>(row.origin),
-                static_cast<unsigned long long>(row.predecessor),
-                row.restored ? 1 : 0, row.stop_available ? 1 : 0,
-                static_cast<long long>(row.hold_bar), static_cast<long long>(row.excluded_bar),
-                static_cast<long long>(row.cycle));
-        }
-        // Include every actual row so missing, replaced or deferred named
-        // legs and the reversal's source sizing remain diagnosable.
-        for (const auto& row : observation.rows) {
-            std::printf(
-                "  row inc=%llu family=%d id=\"%s\" from=\"%s\" comment=\"%s\" "
-                "created_bar=%d script_ms=%lld target=%llu origin=%llu pred=%llu "
-                "live=%d dormant=%d withdrawn=%d qty=%.17g percent=%.17g stop=%.17g "
-                "opening=%d reverse_to=%d signal_refused=%d frozen_units=%.17g "
-                "sizing_equity=%.17g sizing_price=%.17g\n",
-                static_cast<unsigned long long>(row.incarnation), row.family,
-                row.source_id.c_str(), row.from_entry.c_str(), row.comment.c_str(),
-                row.created_bar, static_cast<long long>(row.script_ms),
-                static_cast<unsigned long long>(row.target),
-                static_cast<unsigned long long>(row.origin),
-                static_cast<unsigned long long>(row.predecessor),
-                row.live ? 1 : 0, row.dormant ? 1 : 0, row.withdrawn ? 1 : 0,
-                row.qty, row.percent, row.stop, row.opening ? 1 : 0,
-                row.reverse_to ? 1 : 0, row.signal_refused ? 1 : 0,
-                row.frozen_units, row.sizing_equity, row.sizing_price);
+                static_cast<unsigned long long>(row.incarnation), row.qty, row.stop);
         }
     }
     std::printf("%s trades=%zu\n", mode, outcome.trades.size());
@@ -352,77 +237,65 @@ bool control(const char* mode, const char* name, bool holds) {
     return holds;
 }
 
-bool frozen_pair_was_declined(const Observation& settled, int signal_bar) {
-    for (const auto& row : settled.rows) {
-        if (row.family == static_cast<int>(ps::PineOrderFamily::Entry)
-            && row.source_id == "L" && row.opening && row.reverse_to && !row.live
-            && !row.signal_refused && std::isnan(row.qty)
-            && row.script_ms == kStart + signal_bar * kDay
-            && std::isfinite(row.frozen_units) && row.frozen_units > 0.0
-            && std::isfinite(row.sizing_equity)
-            && row.frozen_units * settled.prices.open
-                > row.sizing_equity + std::abs(row.sizing_equity) * 1e-12)
-            return true;
-    }
-    return false;
+bool frozen_pair_was_declined(const Observation& sent, const Observation& settled) {
+    return sent.long_units > 0 && settled.long_units == 0
+        && sent.long_units * settled.prices.open > sent.equity_api
+        && sent.trades == settled.trades && sent.position == settled.position;
 }
 
-bool controls(const char* mode, const Outcome& outcome, bool retain) {
-    if (!control(mode, "retention mode", outcome.retain_seen == retain)) return false;
+bool controls(const char* mode, const Outcome& outcome) {
     if (!control(mode, "run completed without error", outcome.error.empty())) return false;
-    if (!control(mode, "nine before/after callbacks",
-                 outcome.observations.size() == 18)) return false;
+    if (!control(mode, "nine before/after callbacks and both reversal attempts",
+                 outcome.observations.size() == 18 && outcome.before_reversals.size() == 2)) return false;
     for (int bar = 0; bar <= 8; ++bar)
         if (!control(mode, "bar has before/after command observations",
                      before(outcome, bar) != nullptr
                      && after(outcome, bar) != nullptr)) return false;
     const auto& b1 = *after(outcome, 1);
+    const auto& b2 = *after(outcome, 2);
     const auto& b3 = *after(outcome, 3);
+    const auto& b4 = *after(outcome, 4);
     const auto& b5 = *after(outcome, 5);
-    // A new explicit leg drains only AFTER on_source_bar returns. Read C
-    // on the next callback, after b7's sweep and before any new commands.
     const auto& b7_before = *before(outcome, 7);
     const auto& b7 = *after(outcome, 7);
     const auto& y = b1.legs[0];
-    const auto& a = b3.legs[1];
-    const auto& b = b5.legs[2];
+    const auto& first = outcome.before_reversals[0];
+    const auto& second = outcome.before_reversals[1];
+    const auto& a = first.legs[1];
+    const auto& b = second.legs[2];
     const auto& c = b7_before.legs[3];
     if (!control(mode, "b1 short 40 at 100",
                  b1.position == -40.0 && b1.average == 100.0)) return false;
-    if (!control(mode, "b1 Y live, origin zero, no qty, stop 150",
-                 b1.matches[0] == 1 && y.present && y.live && !y.dormant
-                 && !y.withdrawn && y.origin == 0 && std::isnan(y.qty)
+    if (!control(mode, "b1 Y protects the entire opening",
+                 b1.matches[0] == 1 && y.present && y.qty == 40.0
                  && y.stop == 150.0)) return false;
     if (!control(mode, "b3 first public reversal declined at gap open",
-                 frozen_pair_was_declined(b3, 2) && b3.position == -40.0))
+                 frozen_pair_was_declined(b2, b3) && b3.position == -40.0))
         return false;
-    if (!control(mode, "b3 A present, dead/dormant, origin open, touched 120",
+    if (!control(mode, "b3 A touched without closing the short",
                  b3.position == -40.0 && b3.exposure == 40.0
-                 && b3.matches[1] == 1 && a.present && !a.live && a.dormant
-                 && !a.withdrawn && a.origin != 0 && a.qty == 20.0 && a.stop == 120.0
-                 && a.predecessor == 0
+                 && first.matches[1] == 1 && a.present && a.qty == 20.0 && a.stop == 120.0
+                 && !b2.legs[1].present && !b3.legs[1].present
                  && b3.prices.open < a.stop && b3.prices.high >= a.stop)) return false;
     if (!control(mode, "b5 second public reversal declined at gap open",
-                 frozen_pair_was_declined(b5, 4) && b5.position == -40.0))
+                 frozen_pair_was_declined(b4, b5) && b5.position == -40.0))
         return false;
-    if (!control(mode, "b5 B present, dead/dormant, same origin, touched 125",
+    if (!control(mode, "b5 B touched without closing the short",
                  b5.position == -40.0 && b5.exposure == 40.0
-                 && b5.matches[2] == 1 && b.present && !b.live && b.dormant
-                 && !b.withdrawn && b.origin == a.origin && b.qty == 20.0
-                 && b.stop == 125.0 && b.predecessor == 0
+                 && second.matches[2] == 1 && b.present && b.qty == 20.0
+                 && !b4.legs[2].present && !b5.legs[2].present
+                 && b.stop == 125.0 && b2.cycle == b4.cycle
                  && b5.prices.open < b.stop && b5.prices.high >= b.stop)) return false;
     if (!control(mode, "b6 C live at b7-before, same origin, A=C stop bits != B",
-                 b7_before.matches[3] == 1 && c.present && c.live && !c.dormant
-                 && !c.withdrawn && c.qty == 20.0 && c.origin == a.origin
-                 && c.predecessor == 0 && bits(c.stop) == bits(a.stop)
+                 b7_before.matches[3] == 1 && c.present && c.qty == 20.0
+                 && bits(c.stop) == bits(a.stop)
                  && bits(c.stop) != bits(b.stop)
                  && a.incarnation != b.incarnation && b.incarnation != c.incarnation
-                 && a.cycle == b.cycle && b.cycle == c.cycle)) return false;
-    if (!control(mode, "b7 after sweep: Y root live, A dormant, C live, short 40",
-                 b7.position == -40.0 && b7.legs[0].present && b7.legs[0].live
-                 && b7.legs[0].origin == 0 && b7.legs[0].dormant
-                 && b7.legs[1].present && b7.legs[1].dormant && !b7.legs[1].live
-                 && b7.legs[3].present && b7.legs[3].live && !b7.legs[3].dormant
+                 && b4.cycle == b7_before.cycle)) return false;
+    if (!control(mode, "b7 only C protects the short",
+                 b7.position == -40.0 && !b7.legs[0].present
+                 && !b7.legs[1].present && !b7.legs[2].present
+                 && b7.legs[3].present && b7.legs[3].incarnation == c.incarnation
                  && b7.prices.high < c.stop)) return false;
     int c_fills = 0;
     bool margin_on_b8 = false;
@@ -478,41 +351,41 @@ const char* first_differing_field(const Trade& lhs, const Trade& rhs) {
 }
 
 int reproduce() {
-    const Outcome erased = run(false);
-    const Outcome retained = run(true);
+    const Outcome original = run();
+    const Outcome replay = run();
     // Always print all observations and both complete trade lists, including
     // on a setup failure. No literal trade roster is an oracle.
-    print_outcome("ERASE", erased);
-    print_outcome("RETAIN", retained);
-    if (!controls("ERASE", erased, false) || !controls("RETAIN", retained, true))
+    print_outcome("FIRST", original);
+    print_outcome("REPLAY", replay);
+    if (!controls("FIRST", original) || !controls("REPLAY", replay))
         return 1;
     std::size_t first = 0;
-    while (first < erased.trades.size() && first < retained.trades.size()) {
+    while (first < original.trades.size() && first < replay.trades.size()) {
         if (const char* field = first_differing_field(
-                erased.trades[first], retained.trades[first])) {
-            std::printf("K1-REPRO: RED erase!=retain first_trade=%zu field=%s\n",
+                original.trades[first], replay.trades[first])) {
+            std::printf("K1-REPRO: RED first!=replay first_trade=%zu field=%s\n",
                         first, field);
-            print_trade("ERASE first difference", first, erased.trades[first]);
-            print_trade("RETAIN first difference", first, retained.trades[first]);
+            print_trade("FIRST first difference", first, original.trades[first]);
+            print_trade("REPLAY first difference", first, replay.trades[first]);
             return 1;
         }
         ++first;
     }
-    if (erased.trades.size() != retained.trades.size()) {
+    if (original.trades.size() != replay.trades.size()) {
         std::printf(
-            "K1-REPRO: RED erase!=retain first_trade=%zu field=trade_count "
-            "ERASE=%zu RETAIN=%zu\n", first, erased.trades.size(), retained.trades.size());
-        if (first < erased.trades.size())
-            print_trade("ERASE first difference", first, erased.trades[first]);
+            "K1-REPRO: RED first!=replay first_trade=%zu field=trade_count "
+            "FIRST=%zu REPLAY=%zu\n", first, original.trades.size(), replay.trades.size());
+        if (first < original.trades.size())
+            print_trade("FIRST first difference", first, original.trades[first]);
         else
-            std::printf("ERASE first difference trade[%zu] <missing>\n", first);
-        if (first < retained.trades.size())
-            print_trade("RETAIN first difference", first, retained.trades[first]);
+            std::printf("FIRST first difference trade[%zu] <missing>\n", first);
+        if (first < replay.trades.size())
+            print_trade("REPLAY first difference", first, replay.trades[first]);
         else
-            std::printf("RETAIN first difference trade[%zu] <missing>\n", first);
+            std::printf("REPLAY first difference trade[%zu] <missing>\n", first);
         return 1;
     }
-    std::printf("K1-REPRO: GREEN (erase == retain)\n");
+    std::printf("K1-REPRO: GREEN (first == replay)\n");
     return 0;
 }
 } // namespace

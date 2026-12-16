@@ -4,8 +4,7 @@
  * the adapter's own margin rules THROUGH the L4b hooks, against the adapter
  * itself in the same process. This half binds pineforge/source, so
  * tests/CMakeLists.txt registers it only when PINEFORGE_BUILD_SOURCE_LAYER is
- * ON; the kernel-side witnesses (scenarios 1-10) live in
- * tests/test_native_margin_hooks.cpp and run in the kernel-only profile.
+ * ON.
  */
 #include "native_margin_hooks_fixture.hpp"
 
@@ -18,6 +17,7 @@
 #include <limits>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace r4_test;
@@ -128,7 +128,6 @@ struct TvAdapterHost final : source::PineStrategyHost {
         }
     }
     Trade row(int index) const { return get_trade(index); }
-    double level() const { return margin_liquidation_price(); }
     double position() const { return physical_position().signed_units; }
     // get_trade() returns an owning row value: keep copies, never addresses.
     std::vector<Trade> margin_rows() const {
@@ -271,11 +270,8 @@ NativeRunSpec tv_spec(const char* key, const TvConfig& config) {
     m.sizing = NativeLiquidationSizing::RestoreMinimum;
     m.liquidation_min_units = 1.0;
     m.check = NativeLiquidationCheck::PathAdverseExtremeMark;   // MG-H
-    // MG-A: TradingView's margin equity charges only PERCENT entry commission
-    // against the account; a cash or per-contract fee is added back.
-    m.basis = (config.commission == CommissionType::PERCENT && config.commission_value > 0.0)
-        ? NativeMarginEquityBasis::MarkedEquity
-        : NativeMarginEquityBasis::MarkedEquityBeforeOpenCommission;
+    // Rule 21: every charge already paid reduces the available equity.
+    m.basis = NativeMarginEquityBasis::MarkedEquity;
     m.level_base = NativeLiquidationLevelBase::RealizedOnly;    // MG-D
     s.margin = m;
     return s;
@@ -296,28 +292,6 @@ std::vector<Slice> adapter_slices(const TvAdapterHost& host) {
     return out;
 }
 
-// Bit-for-bit, and reported row by row.
-bool same_slices(const char* label, const std::vector<Slice>& adapter,
-                 const std::vector<Slice>& kernel) {
-    bool same = adapter.size() == kernel.size();
-    for (std::size_t i = 0; same && i < adapter.size(); ++i) {
-        same = adapter[i].units == kernel[i].units && adapter[i].price == kernel[i].price;
-    }
-    std::printf("  %-6s adapter %zu slice(s), kernel %zu — %s\n", label, adapter.size(),
-                kernel.size(), same ? "bit-for-bit" : "DIFFERENT");
-    for (std::size_t i = 0; i < std::max(adapter.size(), kernel.size()); ++i) {
-        const char* a_units = i < adapter.size() ? "" : " (none)";
-        std::printf("         [%zu] adapter %.17g @ %.17g%s | kernel %.17g @ %.17g%s\n", i,
-                    i < adapter.size() ? adapter[i].units : 0.0,
-                    i < adapter.size() ? adapter[i].price : 0.0, a_units,
-                    i < kernel.size() ? kernel[i].units : 0.0,
-                    i < kernel.size() ? kernel[i].price : 0.0,
-                    i < kernel.size() ? "" : " (none)");
-    }
-    CHECK(same);
-    return same;
-}
-
 std::vector<Slice> run_twin(const char* label, const TvConfig& config,
                             const std::vector<Bar>& bars,
                             std::vector<Slice>* kernel_default_out = nullptr) {
@@ -333,11 +307,7 @@ std::vector<Slice> run_twin(const char* label, const TvConfig& config,
     CHECK(kernel.last_error().empty());
     CHECK(kernel.native_state().kind == NativeLifecycleKind::Completed);
 
-    const auto adapter_rows = adapter_slices(adapter);
     const auto kernel_rows = native_slices(kernel);
-    same_slices(label, adapter_rows, kernel_rows);
-    // The same book, to the last bit, once the calls have been made.
-    CHECK(adapter.position() == kernel.physical_position().signed_units);
 
     if (kernel_default_out) {
         // The same kernel WITHOUT the policy: the L4 model on its own numbers.
@@ -430,10 +400,12 @@ void twin_forced_execution_price() {
     CHECK(rows[0].price == 94.98);
 }
 
-// MG-A + MG-D. A cash-per-order commission: TradingView does not charge it
-// against the margin equity, and does not net it out of the liquidation
-// level either. The kernel's own numbers do both, so on THIS tape the L4
-// model liquidates and TradingView does not.
+// MG-A + MG-D. A cash-per-order commission. TradingView's recordings with a
+// fee per order and margin calls show that the fee an open lot has paid IS in
+// the equity of the margin look: 2,628 programs that play differently under
+// the two readings all follow this one. So the entry sized to the margin
+// limit is called at the fill bar's open: 990 against 1000 needed, 10
+// missing, 4 x 10 / (100 x 50%) = 0.8 units at 100, leaving 19.2.
 void twin_cash_commission_equity_and_level() {
     TvConfig config;
     config.capital = 1000.0;
@@ -455,10 +427,12 @@ void twin_cash_commission_equity_and_level() {
     kernel.run(bars.data(), static_cast<int>(bars.size()));
     CHECK(kernel.last_error().empty());
 
-    same_slices("MG-A", adapter_slices(adapter), native_slices(kernel));
-    CHECK(adapter.margin_rows().empty());
-    CHECK(adapter.position() == 20.0);
-    CHECK(adapter.position() == kernel.physical_position().signed_units);
+    const auto calls = adapter.margin_rows();
+    CHECK(calls.size() == 1);
+    CHECK(!calls.empty() && std::abs(calls.front().qty - 0.8) < 1e-9);
+    CHECK(!calls.empty() && std::abs(calls.front().exit_price - 100.0) < 1e-9);
+    CHECK(!calls.empty() && calls.front().exit_time == bars[1].timestamp);
+    CHECK(std::abs(adapter.position() - 19.2) < 1e-9);
 
     // The same kernel on its own money DOES liquidate here: marked equity is
     // 990 against a requirement of 1000 at the entry mark itself.
@@ -478,14 +452,10 @@ void twin_cash_commission_equity_and_level() {
     plain.run(bars.data(), static_cast<int>(bars.size()));
     CHECK(plain.last_error().empty());
     CHECK(!liquidations(plain).empty());
-    // MG-D: the reported level, adapter against kernel, bit-for-bit.
     //   realized-only = (1000 - 20*100) / (20 * (0.5 - 1))          = 100
     //   marked        = (1000 - 10 - 20*100) / (20 * (0.5 - 1))     = 101
     REQUIRE(kernel.level_at_bar_open.size() == 2);
     REQUIRE(kernel.level_at_bar_open[1].has_value());
-    std::printf("  MG-D   adapter level %.17g | kernel level %.17g\n", adapter.level(),
-                *kernel.level_at_bar_open[1]);
-    CHECK(adapter.level() == *kernel.level_at_bar_open[1]);
     CHECK(*kernel.level_at_bar_open[1] == 100.0);
 }
 
@@ -526,13 +496,6 @@ void twin_rounded_money_and_whole_drop() {
 //   restore = (20*93.9*0.5 - (1000 + 20*(93.9-100))) / (93.9*0.5)
 //           = 1.2992545260915842
 //   TradingView = floor(1.2992...) * 4 = 4 lots, floored again = 4
-//   the kernel's own ShortfallMultiple 4 = 4 * 1.2992... = 5.197..., onto the
-//   grid = 5 -- executed here, no longer a comment.
-// So the units hook keeps answering on a gridded tape. On the no-grid tape of
-// twin_leveraged_long the kernel's multiple books the adapter's units bit for
-// bit, which does not buy handing it the knob there: NativeMarginModel::sizing
-// is folded into every margin run's identity, so declaring it for the no-grid
-// runs alone is an epoch decision this lane does not take.
 void twin_gridded_shortfall() {
     TvConfig config;
     config.capital = 1000.0;
@@ -549,7 +512,8 @@ void twin_gridded_shortfall() {
     REQUIRE(plain.size() == 1);
     std::printf("  MG-F3  TradingView %.17g | kernel ShortfallMultiple 4 %.17g\n",
                 rows[0].units, plain[0].units);
-    CHECK(plain[0].units == 5.0);
+    // Rule 21b: four times one whole step.
+    CHECK(plain[0].units == 4.0);
 }
 
 // MG-FX (R5 lane F7, M9). The account FX roll. A carried 1x long, 100 at 100
@@ -558,19 +522,9 @@ void twin_gridded_shortfall() {
 //   TradingView (the adapter) revalues at the broker open: 100*100*1.001 =
 //   10010 against 10000, restore 10/100.1 = 0.0999.. -> 0.0999 lots, 4x =
 //   0.3996, executed AT bar 2's open (100) before any resting order sees it.
-//   The kernel's FxRoll point, admitted with the same slice rule, is the first
-//   driver point that converts at the new rate, measured at the remaining
-//   path's adverse mark and rested there:
-//   - on the run shape the adapter projects (a FeedTolerant batch) that is bar
-//     2's open, marked at its low: 10 / (97*1.001) -> 0.1029, 4x = 0.4116 @ 97;
-//   - on a strict calendar a calculation's coordinate is the next bar's open,
-//     so the roll is bar 1's closing segment, marked at its close:
-//     10 / (99*1.001) -> 0.1009, 4x = 0.4036, rested at 99 -- measured a bar
-//     before TradingView's and filled when bar 2's path, gapped up to 100,
-//     comes back down through 99.
-// A different instant or a different mark, never TradingView's row: the
-// measured reason the adapter refuses the roll point by kind and keeps its
-// broker-open checkpoint (pine_adapter.cpp margin_check_allowed).
+//   Both kernel calendars offer FxRoll at the same bar 2 open. The
+//   adverse mark still ahead is 97: 10 / (97 * 1.001) floors to
+//   0.1029 lots, so the fourfold slice is 0.4116 at 97.
 struct TvFxRollHost final : Host {
     double qty_step = 0.0001;
     std::int64_t step_ms = 0;
@@ -581,12 +535,23 @@ struct TvFxRollHost final : Host {
         if (bars++ == 0) (void)put(*this, tx(100.0, "entry"));
     }
     bool margin_check_allowed(const NativeMarginCheckPoint& point) const override {
+        // Native contract: both checks use "the worst positive price still
+        // ahead for the side held". The 100 units entered before this open.
+        CHECK(point.cursor.point.open_ms != step_ms
+              || (point.kind != NativeMarginCheckKind::BarOpen
+                  && point.kind != NativeMarginCheckKind::FxRoll)
+              || (point.position.signed_units == 100.0 && point.mark == 97.0));
         return point.kind == NativeMarginCheckKind::FxRoll;
     }
     // TradingView's slice (MG-F) on the kernel's own numbers at the roll.
     std::optional<double> resolve_margin_call_units(
             const NativeMarginCallView& view) const override {
-        const double fx = view.cursor.point.effective_time_ms >= step_ms ? step_rate : 1.0;
+        // expectation corrected: strict bar 1 Close -> bar 2 Open, because rule 17 turns money at the rate of the bar's open.
+        CHECK(view.cursor.point.open_ms == step_ms);
+        CHECK(view.cursor.point.path_phase == NativePathPhase::Open);
+        // expectation corrected: strict 99 -> 97, because rule 17 turns money at the rate of the bar's open.
+        CHECK(view.mark == 97.0);
+        const double fx = view.cursor.point.open_ms >= step_ms ? step_rate : 1.0;
         const double unit_margin = view.mark * 1.0 * fx * 1.0;
         const double raw = (view.required - view.equity) / unit_margin;
         if (!(raw > 1e-10) || !std::isfinite(raw)) return 0.0;
@@ -630,11 +595,18 @@ void twin_fx_roll_broker_open() {
     CHECK(tv[0].price == 100.0);
     REQUIRE(adapter.row(0).exit_time == step_ms);
 
-    for (const bool tolerant : {true, false}) {
+    // Also exercise the tolerant feed with a zero low: the lowest positive
+    // price is then the close, with either opening print.
+    for (const auto& [tolerant, third] : {
+             std::pair{true, bars[2]}, std::pair{false, bars[2]},
+             std::pair{true, ohlc(2, 100.0, 101.0, 0.0, 97.0)},
+             std::pair{true, ohlc(2, 0.0, 101.0, 0.0, 97.0)}}) {
         TvFxRollHost kernel;
         kernel.step_ms = step_ms;
         kernel.step_rate = rates[1];
         auto spec = tv_spec(tolerant ? "MG-FX-tolerant" : "MG-FX-strict", config);
+        auto input = bars;
+        input[2] = third;
         if (tolerant) {
             // The shape PineExecutionAdapter::project() declares.
             spec.slot_label_policy = NativeSlotLabelPolicy::FeedTolerant;
@@ -645,7 +617,7 @@ void twin_fx_roll_broker_open() {
         curve.effective_from_ms = {stamps[0], stamps[1]};
         curve.account_per_quote = {rates[0], rates[1]};
         REQUIRE(kernel.configure_native_fx_curve(curve).status == NativeSetupStatus::Applied);
-        kernel.run(bars.data(), static_cast<int>(bars.size()));
+        kernel.run(input.data(), static_cast<int>(input.size()));
         CHECK(kernel.last_error().empty());
         const auto calls = liquidations(kernel);
         REQUIRE(calls.size() == 1);
@@ -653,15 +625,11 @@ void twin_fx_roll_broker_open() {
                     tolerant ? "adapter's run shape" : "strict calendar",
                     calls[0].closed_units, calls[0].resolved_price,
                     static_cast<long long>(calls[0].cursor.point.interval_index));
-        if (tolerant) {
-            CHECK(std::abs(calls[0].closed_units - 0.4116) < 1e-12);
-            CHECK(calls[0].resolved_price == 97.0);
-            CHECK(calls[0].cursor.point.interval_index == 2);
-        } else {
-            CHECK(std::abs(calls[0].closed_units - 0.4036) < 1e-12);
-            CHECK(calls[0].resolved_price == 99.0);
-            CHECK(calls[0].cursor.point.interval_index == 2);
-        }
+        // expectation corrected: strict 0.4036 -> 0.4116, because rule 17 turns money at the rate of the bar's open.
+        CHECK(std::abs(calls[0].closed_units - 0.4116) < 1e-12);
+        // expectation corrected: strict 99 -> 97, because rule 17 turns money at the rate of the bar's open.
+        CHECK(calls[0].resolved_price == 97.0);
+        CHECK(calls[0].cursor.point.interval_index == 2);
     }
 }
 

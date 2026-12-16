@@ -764,7 +764,7 @@ void Journal::reflect(const std::string& path,const FieldVisitor& visit)const {
     } else r.array(outstanding_sequences_,path+".outstanding_sequences",[&](auto sequence,const auto& p){r.field(p,"sequence",sequence);});
     r.array(events(),path+".events",[&](const auto& event,const auto& p){r.event(event,p);});
     // These are the original event fold and its derived lookup index, not new
-    // broker hash bytes. The v4 count/digest already covers their observations.
+    // broker hash bytes. The count and digest already cover their observations.
     if (retired_prefix_.count != 0) {
         r.field(path+".base","count",uint64_t(retired_prefix_.count));
         r.field(path+".base","digest",retired_prefix_.digest);

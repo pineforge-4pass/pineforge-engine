@@ -21,7 +21,7 @@
 //     every trade, folded into digests;
 //
 // observed on engine main f71cd820 (the tree before this lane) and pinned
-// here. Portability follows test_adapter_receipts_in_place.cpp: the
+// here. For portability, the
 // projection folds one fixed execution hash instead of the consumer's
 // continuation, and every price sits on its tick.
 //
@@ -382,23 +382,27 @@ constexpr Script kScripts[] = {Script::ExitReissue, Script::FarReissue, Script::
 // expectation corrected (kPins, 32 values over 16 of 16 rows), because the
 // broker state fold now includes the requested exit percentage in placement
 // and exit records. Trade fingerprints and both counts did not move.
+// expectation corrected, derived from rules 1 and 12: in the four TrailReissue rows the first trade now leaves at 102.75, one bar later,
+// because equal distances go to the low first and a new offset keeps the trail's best price; with the magnifier and no smaller bars,
+// the bar's own path counts: the low first here too. The trades of the other twelve rows did not move.
+// The row digests and final hashes fold the order machine's state and no longer the empty adapter tables (own record of the layout)
 const Pin kPins[] = {
-    {Script::ExitReissue, false, false, 0x61ddbcaea00b306aull, 60ull, 14707033587653385324ull, 0x584fc4b9ebbba609ull, 4},
-    {Script::ExitReissue, false, true, 0x402124edddf03006ull, 60ull, 234821898704167754ull, 0x584fc4b9ebbba609ull, 4},
-    {Script::ExitReissue, true, false, 0xc067ac480620746cull, 60ull, 15520599494906925851ull, 0x41e6c3b1e0481c20ull, 4},
-    {Script::ExitReissue, true, true, 0x1494916c3d346fd9ull, 60ull, 800826749871841135ull, 0x41e6c3b1e0481c20ull, 4},
-    {Script::FarReissue, false, false, 0x82b0bc01f55f0fcfull, 60ull, 824092636372030ull, 0x7aac154ea6a8629aull, 4},
-    {Script::FarReissue, false, true, 0x94e19d21f77a72bdull, 60ull, 11912297967462840368ull, 0x7aac154ea6a8629aull, 4},
-    {Script::FarReissue, true, false, 0xf0f25b431673ce19ull, 60ull, 13313422614139146546ull, 0xfdb435b76f2571b6ull, 4},
-    {Script::FarReissue, true, true, 0x4cc0c82d2c931133ull, 60ull, 13757019912378575034ull, 0xfdb435b76f2571b6ull, 4},
-    {Script::EntryReissue, false, false, 0x7d8d85102f5b7864ull, 60ull, 15480015130536944477ull, 0xfa79a63a9a8de06aull, 29},
-    {Script::EntryReissue, false, true, 0xd27128dd71db79bcull, 60ull, 2654992799400686879ull, 0xfa79a63a9a8de06aull, 29},
-    {Script::EntryReissue, true, false, 0xdae4b2377618bf30ull, 60ull, 7088285047853295969ull, 0xfa79a63a9a8de06aull, 29},
-    {Script::EntryReissue, true, true, 0x3c16f5962399ae46ull, 60ull, 12259620442062718091ull, 0xfa79a63a9a8de06aull, 29},
-    {Script::TrailReissue, false, false, 0x609ad855c27060a1ull, 60ull, 17379723826132641138ull, 0xd64b560956c46b33ull, 3},
-    {Script::TrailReissue, false, true, 0xb20c30ed9907a77eull, 60ull, 9017003679349672084ull, 0x5241bc8c55a4a4a3ull, 3},
-    {Script::TrailReissue, true, false, 0x895c36e14ed61572ull, 60ull, 7272997171250485573ull, 0xcdcafa54f49f508aull, 3},
-    {Script::TrailReissue, true, true, 0x05d4baf8b852427aull, 60ull, 13439184025844740812ull, 0x45d4c2aceeb466faull, 3},
+    {Script::ExitReissue, false, false, 0x5cbc33336746deb1ull, 60ull, 10599473434438646898ull, 0x584fc4b9ebbba609ull, 4},
+    {Script::ExitReissue, false, true, 0x4cf96ab9d4a50233ull, 60ull, 16928984706967435340ull, 0x584fc4b9ebbba609ull, 4},
+    {Script::ExitReissue, true, false, 0xf8ae71be1a4cf318ull, 60ull, 10839382839941555039ull, 0x41e6c3b1e0481c20ull, 4},
+    {Script::ExitReissue, true, true, 0x408c29a0ac29b3e8ull, 60ull, 17370811164941812349ull, 0x41e6c3b1e0481c20ull, 4},
+    {Script::FarReissue, false, false, 0x4021f7497a18e1e6ull, 60ull, 12574078003503260658ull, 0x7aac154ea6a8629aull, 4},
+    {Script::FarReissue, false, true, 0x8ea8b4ff85a3e5d4ull, 60ull, 3279717364492628812ull, 0x7aac154ea6a8629aull, 4},
+    {Script::FarReissue, true, false, 0x8adf54e7848b01c9ull, 60ull, 5148413154140447688ull, 0xfdb435b76f2571b6ull, 4},
+    {Script::FarReissue, true, true, 0x44ebfbc5ddaeb10eull, 60ull, 16695304612237502358ull, 0xfdb435b76f2571b6ull, 4},
+    {Script::EntryReissue, false, false, 0x98d1b327709b87bbull, 60ull, 14855131985032791024ull, 0xfa79a63a9a8de06aull, 29},
+    {Script::EntryReissue, false, true, 0x15b8d9a3c0afdbd9ull, 60ull, 14576692763929304366ull, 0xfa79a63a9a8de06aull, 29},
+    {Script::EntryReissue, true, false, 0x464bfc300f25caacull, 60ull, 12672340433849223462ull, 0xfa79a63a9a8de06aull, 29},
+    {Script::EntryReissue, true, true, 0xbf6f640b2fa7b3e8ull, 60ull, 7720974418335531532ull, 0xfa79a63a9a8de06aull, 29},
+    {Script::TrailReissue, false, false, 0x3dc3532356e46962ull, 60ull, 14161594748917024996ull, 0x8eb5bdb429f6a089ull, 3},
+    {Script::TrailReissue, false, true, 0xbb7b09c8e09ecbdfull, 60ull, 12173981793658076442ull, 0x8eb5bdb429f6a089ull, 3},
+    {Script::TrailReissue, true, false, 0xd1d7b50249eefd70ull, 60ull, 9312527706475333570ull, 0x8b0ddde366eb3a4cull, 3},
+    {Script::TrailReissue, true, true, 0x4a1ec75595c3c959ull, 60ull, 16922256944269562240ull, 0x8b0ddde366eb3a4cull, 3},
 };
 
 void the_scripts_produce_the_values_pinned_before_the_lane() {

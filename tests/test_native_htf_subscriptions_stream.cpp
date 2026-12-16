@@ -802,6 +802,38 @@ void test_installed_feed_survives_a_second_begin() {
     CHECK(host.stream_end(false));
 }
 
+void test_host_replaces_subscription_feed_between_runs() {
+    scenario = "host replaces a subscription feed before the next begin";
+    const auto bars = quarter_hour_bars(5);
+    const auto stamp = bars.front().timestamp;
+    const Bar original{200, 210, 190, 205, 20, stamp};
+    const Bar replacement{300, 310, 290, 305, 30, stamp};
+    NativeRunSpec spec = base_spec("15", "15", "host-feed-replacement");
+    NativeTimeframeSubscription hourly;
+    hourly.tf = "60";
+    hourly.authoritative_bars = {original};
+    spec.subscriptions.push_back(hourly);
+    SeriesHost host;
+    CHECK(host.configure_native(spec).status == NativeSetupStatus::Applied);
+    CHECK(host.stream_begin(bars.data(), static_cast<int>(bars.size()), "15", "15"));
+    CHECK(host.deliveries.size() == 1);
+    if (host.deliveries.size() == 1) CHECK(host.deliveries.front().bar.close == original.close);
+    CHECK(host.stream_end(false));
+
+    // The second subscription supplies no bars. Its period is the same,
+    // but the last writer of that feed is now the host.
+    host.deliveries.clear();
+    CHECK(host.set_native_security_feed(hourly.tf, &replacement, 1));
+    spec.identity = {"host-feed-replacement", 2};
+    spec.subscriptions.front().authoritative_bars.clear();
+    CHECK(host.configure_native(spec).status == NativeSetupStatus::Applied);
+    CHECK(host.stream_begin(bars.data(), static_cast<int>(bars.size()), "15", "15"));
+    CHECK(host.deliveries.size() == 1);
+    if (host.deliveries.size() == 1) CHECK(host.deliveries.front().bar.close == replacement.close);
+    CHECK(host.native_security_substitutions() == 1);
+    CHECK(host.stream_end(false));
+}
+
 // ---- 10. the pump is ordered against the script interval ------------------
 //
 // Input "15", script "60", a 09:30-16:00 New York session: seven script bars a
@@ -1002,6 +1034,7 @@ int main() {
     test_authoritative_bars_cover_the_warmup();
     test_tick_input_is_refused_while_subscribed();
     test_installed_feed_survives_a_second_begin();
+    test_host_replaces_subscription_feed_between_runs();
     test_lazy_seal_precedes_the_pump();
     std::printf("native HTF subscriptions (stream): %d checks, %d failures\n",
                 checks, failures);

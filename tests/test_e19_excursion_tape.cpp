@@ -1,15 +1,7 @@
-// R5 wave H, lane H-MEASURE, row E19 / G2-22: the excursion model, measured
-// against TradingView.
-//
-// RULING A48 keeps per-lot MFE/MAE in the Pine source host
-// (PineStrategyHost::owns_lot_excursions, closed_lot_excursion /
-// owner_lot_excursion in src/source/pine_strategy_host.cpp, the H/L/C walk
-// sample_open_trade_extremes with its entry-bar masks), while the kernel keeps
-// a sampler of its own for every other host (NativeExecutionConsumer::
-// apply_excursion at each delivered path point, and the closing-row fold in
-// build_close_trade_with_costs). The ruling was pinned against ab9714be's
-// rows (tests/test_l11a_host_excursion_twin.cpp); this row pins both models
-// against TradingView's own tape.
+// The Pine host and the bare host both use the kernel's lot sampler.
+// Each lot sees the path from its own entry, including the bar's open
+// while it is held. Each fill marks the lots left open; the closing row
+// includes its own fill. The Pine host trades in whole ticks.
 //
 // The tape: TradingView export hm-e19-stop-reversal-grouping
 // (the full range covered) of corpus probe order-stop-entry-reversal-grouping-01
@@ -23,44 +15,16 @@
 //     at the prior bar's low, a flatten), so every fill is the same fill;
 // and every closed row is compared with the tape's (fixtures/.../tv_rows.inc).
 //
-// What the lane's corpus-wide measurement found (both models run over the 312
-// probes: 431 390 trades, the two agree on all but 341; of the 326 of those a
-// TradingView export identifies, the kernel's number is TradingView's on 315
-// and the adapter's on none) is what these rows pin, one of each class:
-//   A. entry-bar over-mask: a stop entry that fills at the bar's open has no
-//      path before it, yet the adapter masks the entry bar's adverse or
-//      favorable extreme (day 0 LREV: adverse 0 where TradingView has -3.22;
-//      day 1 SREV: favorable 1.47 where TradingView has 6.97);
-//   B. exit-bar over-fold: a lot closed at the exit bar's open still takes
-//      that bar's later extreme (day 1 L1/L2: adverse -16.35 / -3.44 where
-//      TradingView has -13.75 / -0.43, the entry bars' lows);
-//   C. an open print ahead of a same-bar stop fill: TradingView counts the
-//      exit bar's open (3925.80) in the favorable excursion; neither model
-//      samples a bar's open print, so both report the fill alone here
-//      (13.64 / 7.78, day 2 L1/L2) against TradingView's 13.65 / 7.79. (Under
-//      the Pine run's own price grid the kernel sampler reads the stop's
-//      half-tick crossing instead, 13.645 -- the "overshoot" the l11a twin
-//      retired in favour of ab9714be's 13.64; TradingView has neither.)
-// The other six rows are controls: all three agree.
+// Recorded on TradingView:
+//   A. A stop entry at the open sees both later turns of the entry bar.
+//   B. A lot closed at the open sees neither later turn of the exit bar.
+//   C. Before the stop fills, the exit bar's open (3925.80) counts for both
+//      lots. Both hosts take the recorded run-ups of 13.65 and 7.79.
+// The other six rows are controls.
 //   D. a calc_on_order_fills scratch (second tape, hm-e19-coof-scratch: a
 //      long market entry fills at the 00:30 open and its own fill
 //      recalculation closes it at the same print): TradingView reports 0 / 0
-//      on all four days, and so does the kernel; the adapter folds the whole
-//      entry bar into the lot (ab9714be pine_scheduler.cpp:357-366's
-//      update_per_trade_extremes on every fill recalculation).
-//
-// The adapter columns were pinned as MEASURED DIVERGENCES, to flip when a lane
-// moved the Pine host onto the kernel sampler.
-//
-// expectation corrected (R5 lane H-THIN, E19): that lane is this one. The Pine
-// host no longer owns lot excursions (owns_lot_excursions is the kernel's
-// default, false), so the kernel samples its lots and the adapter columns are
-// TradingView's wherever the kernel's are: classes A and B and all four COOF
-// scratches flip to the tape (adapter == TradingView 6 -> 10 of 12, 0 -> 4 of
-// 4). Class C stays off the tape on both sides, and the Pine run shows the
-// kernel sampler's reading under the adapter's per-kind tick rules: the
-// stop's half-tick crossing, 13.645 / 7.785 (was 13.64 / 7.78), 0.005 closer
-// to TradingView's 13.65 / 7.79.
+//      on all four days.
 #include <pineforge/bar.hpp>
 #include <pineforge/engine.hpp>
 #include <pineforge/native_host.hpp>
@@ -199,8 +163,10 @@ const Measured kMeasured[] = {
     {170, 11.55, 0.43, 11.55, 0.43, "B exit-bar over-fold (adverse)"},
     {171, 6.97, 13.62, 6.97, 13.62, "A entry-bar over-mask (favorable)"},
     {172, 4.50, 21.77, 4.50, 21.77, "control"},
-    {797, 13.645, 5.77, 13.64, 5.77, "C open print before a same-bar stop fill"},
-    {798, 7.785, 6.01, 7.78, 6.01, "C open print before a same-bar stop fill"},
+    // expectation corrected: 13.645/13.64 -> 13.65 and 7.785/7.78 -> 7.79,
+    // because both hosts now count the recorded open before the stop.
+    {797, 13.65, 5.77, 13.65, 5.77, "C open print before a same-bar stop fill"},
+    {798, 7.79, 6.01, 7.79, 6.01, "C open print before a same-bar stop fill"},
     {799, 5.69, 22.27, 5.69, 22.27, "control"},
     {800, 3.08, 24.92, 3.08, 24.92, "control"},
 };
@@ -359,26 +325,15 @@ int main() {
         CHECK(near(a.max_drawdown, m->a_adv));
         CHECK(near(x.max_runup, m->k_fav));
         CHECK(near(x.max_drawdown, m->k_adv));
-        const bool control = std::string(m->cls) == "control";
-        const bool class_c = m->cls[0] == 'C';
-        if (control) {
-            CHECK(a_is_tv);
-            CHECK(k_is_tv);
-        } else if (class_c) {
-            CHECK(!a_is_tv);
-            CHECK(!k_is_tv);
-        } else {
-            // Classes A and B: the kernel sampler is TradingView's, and so is
-            // the adapter since it reads the kernel's (was CHECK(!a_is_tv)).
-            CHECK(a_is_tv);
-            CHECK(k_is_tv);
-        }
+        CHECK(a_is_tv);
+        CHECK(k_is_tv);
     }
     CHECK(n == 12);
     std::printf("tape rows %d: adapter == TradingView %d, kernel == TradingView %d\n",
                 n, agree_adapter, agree_kernel);
-    CHECK(agree_adapter == 10);
-    CHECK(agree_kernel == 10);
+    // expectation corrected: 10 -> 12 for both, because both opens now count.
+    CHECK(agree_adapter == 12);
+    CHECK(agree_kernel == 12);
     test_coof_scratch();
     std::printf("test_e19_excursion_tape: %d passed, %d failed\n", passed, failed);
     return failed == 0 ? 0 : 1;

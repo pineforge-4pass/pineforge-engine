@@ -266,12 +266,9 @@ void test_commissioned_fee_only_shortfall_fills_then_trims() {
     CHECK_NEAR(eng.position_size(), 8.0, 1e-9);
 }
 
-// GREEN-D. pct=99 twin of RED-3's arithmetic — the flag is set ONLY at exactly
-// 100%, so pct=99 is never gap-rejected: the entry FILLS. frozen
-// floor(1000*0.99/100)=9; the 120 fill is over budget by restore 0.6667, which
-// floors sub-lot (qty_step 1), so the broker closes one whole contract and the
-// position holds 8. That floor-zero lot is the generic TV rule and carries no
-// side or commission conditioning — this is the commission-free LONG shape.
+// At 99% of equity the close sets the entry size to nine units. At the
+// higher open they cost 9 x 120 = 1080, more than the 1000 available.
+// The whole entry is refused at the fill, so there is nothing to trim.
 void test_pct99_twin_fills() {
     std::printf("-- GREEN-D: pct=99 twin fills (rule requires exactly 100) --\n");
     Probe eng(/*pct=*/99.0, /*capital=*/1000.0, /*qty_step=*/1.0,
@@ -282,10 +279,13 @@ void test_pct99_twin_fills() {
         mk_bar(2000, 120, 125,  80, 110),   // over budget, sub-lot restore
     };
     eng.run(bars.data(), (int)bars.size());
-    CHECK(eng.position_side_ == PositionSide::LONG);   // NOT gap-rejected
-    CHECK_NEAR(eng.position_size(), 8.0, 1e-9);
-    CHECK(eng.trade_count() == 1);
-    CHECK(eng.exit_comment(0) == std::string("Margin call"));
+    // Recorded on TradingView at 99% of equity. The open of 120 exceeds
+    // the price limit of 1000 / 9. Position and trade expectation corrected:
+    // long 8, one margin call -> flat, no trades, because 9 x 120 exceeds 1000.
+    // The whole opening is refused at the fill, leaving nothing to trim.
+    CHECK(eng.position_side_ == PositionSide::FLAT);
+    CHECK_NEAR(eng.position_size(), 0.0, 1e-9);
+    CHECK(eng.trade_count() == 0);
 }
 
 // GREEN-E. Gap-DOWN true-flat all-in: notional 100*98 = 9800 < equity 10000,

@@ -64,13 +64,12 @@ std::uint64_t bits(double value) {
 }
 
 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
+constexpr double kFractionalStep = 0.0001;
 
-// src/source/pine_adapter.cpp floor_quantity_grid, restated (file-local there).
-double floor_quantity_grid(double units, double grid) {
-    if (!std::isfinite(units) || units <= 0.0) return 0.0;
-    if (!(grid > 0.0) || !std::isfinite(grid)) return units;
-    const double floored = std::floor(units / grid + 1e-6) * grid;
-    return floored < units ? floored : units;
+// Count whole steps, then express their size in hundred-millionths of a unit.
+double floor_quantity_grid(double units, double step) {
+    const double steps = std::floor(units / step);
+    return (steps * std::round(step * 1e8)) * 1e-8;
 }
 
 Bar mk_bar(int index, double o, double h, double l, double c) {
@@ -88,7 +87,7 @@ struct Case {
     const char* name;
     double capital;
     double price;         // every bar's open, high, low and close but bar 1's low
-    double qty_step;      // 0 = no quantity grid
+    double qty_step;      // 0 leaves the step to the adapter
     double fee_percent;
     double margin;
     QtyType type;
@@ -96,6 +95,16 @@ struct Case {
     double limit;         // NaN: a market entry
     double expected;      // the contracts TradingView's declared default books
 };
+
+// derived from recorded rules 18b, 18c: After fees, the budget buys 399.6003 contracts.
+const Case percent_with_fee{
+    "percent 50 @125 fee 0.1", 100000.0, 125.0, kFractionalStep, 0.1, 100.0,
+    QtyType::PERCENT_OF_EQUITY, 50.0, kNaN,
+    floor_quantity_grid(50000.0 / (125.0 * (1.0 + 0.1 / 100.0)), kFractionalStep)};
+// derived from recorded rules 18a, 18c: At the limit price, the budget buys 8.0645 contracts.
+const Case cash_at_limit{
+    "cash 1000 limit 124", 100000.0, 125.0, kFractionalStep, 0.0, 100.0,
+    QtyType::CASH, 1000.0, 124.0, floor_quantity_grid(1000.0 / 124.0, kFractionalStep)};
 
 // Bar 0 is the signal; bar 1 reaches `limit` (its low) or fills the market
 // entry at its open; bar 4 closes everything.
@@ -159,23 +168,19 @@ void a_typed_entry_is_admitted_and_booked_like_its_declared_default() {
         // R5 lane F7's finding: 1000 / 125 = 8 contracts, 1000 of margin.
         {"cash 1000 @125", 100000.0, 125.0, 0.0, 0.0, 100.0, QtyType::CASH, 1000.0, kNaN, 8.0},
         // Money smaller than one contract: 99 / 125 = 0.792.
-        {"cash 99 @125 on 100", 100.0, 125.0, 0.0, 0.0, 100.0, QtyType::CASH, 99.0, kNaN,
+        {"cash 99 @125 on 100", 100.0, 125.0, kFractionalStep, 0.0, 100.0, QtyType::CASH, 99.0, kNaN,
          99.0 / 125.0},
         // 50 % of 100 000 at 5000 = 10 contracts (the percentage as units cost 250 000).
         {"percent 50 @5000", 100000.0, 5000.0, 0.0, 0.0, 100.0, QtyType::PERCENT_OF_EQUITY,
          50.0, kNaN, 10.0},
-        // The percentage fee is reserved out of the money: 50 000 / 1.001 / 125.
-        {"percent 50 @125 fee 0.1", 100000.0, 125.0, 0.0, 0.1, 100.0,
-         QtyType::PERCENT_OF_EQUITY, 50.0, kNaN, 50000.0 / (1.0 + 0.1 / 100.0) / 125.0},
+        percent_with_fee,
         // A lot grid floors the quotient: 1000 / 99.99 = 10.001 -> 10.
         {"cash 1000 @99.99 grid 1", 100000.0, 99.99, 1.0, 0.0, 100.0, QtyType::CASH, 1000.0,
          kNaN, 10.0},
         // Margin 50 admits money twice the equity's half: 150 000 / 125 = 1200.
         {"cash 150000 @125 m50", 100000.0, 125.0, 0.0, 0.0, 50.0, QtyType::CASH, 150000.0,
          kNaN, 1200.0},
-        // A LIMIT entry converts at its own fill: 1000 / 124.
-        {"cash 1000 limit 124", 100000.0, 125.0, 0.0, 0.0, 100.0, QtyType::CASH, 1000.0, 124.0,
-         1000.0 / 124.0},
+        cash_at_limit,
         // Unaffordable money is not admitted, typed or declared (pin-cash-afford-m100).
         {"cash 200000 @125 m100", 100000.0, 125.0, 0.0, 0.0, 100.0, QtyType::CASH, 200000.0,
          kNaN, 0.0},
@@ -216,10 +221,8 @@ void a_typed_entry_probe_answers_its_booked_contracts() {
     const Case cases[] = {
         {"cash 1000 @99.99 grid 1", 100000.0, 99.99, 1.0, 0.0, 100.0, QtyType::CASH, 1000.0,
          kNaN, 10.0},
-        {"percent 50 @125 fee 0.1", 100000.0, 125.0, 0.0, 0.1, 100.0,
-         QtyType::PERCENT_OF_EQUITY, 50.0, kNaN, 50000.0 / (1.0 + 0.1 / 100.0) / 125.0},
-        {"cash 1000 limit 124", 100000.0, 125.0, 0.0, 0.0, 100.0, QtyType::CASH, 1000.0, 124.0,
-         1000.0 / 124.0},
+        percent_with_fee,
+        cash_at_limit,
         {"percent 20 limit 124 grid 0.001", 100000.0, 125.0, 0.001, 0.0, 100.0,
          QtyType::PERCENT_OF_EQUITY, 20.0, 124.0, floor_quantity_grid(20000.0 / 124.0, 0.001)},
     };

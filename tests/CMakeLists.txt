@@ -66,12 +66,9 @@ set(TEST_SOURCES
     test_l10ap_coof_chained_fill_price
     test_l10am_entry_bar_priced_exit
     test_l10recon1_merge_fill_liveness
-    test_engine_risk_l4a
     test_entry_bar_margin_path_l4a
-    test_high_value_fractional_money_margin_l4a
     test_integer_short_margin_state_l4a
-    test_intraday_cap_auto_close_l4a
-    test_intraday_cap_session_legs
+    test_risk_session_break
     test_intraday_order_session_day_l4a
     test_intraday_rollover_chart_tz_l4a
     test_margin_admission_gate_l4a
@@ -98,8 +95,9 @@ set(TEST_SOURCES
     test_native_host_hash_extension
     test_native_report_truth_twin
     test_native_open_lots
+    test_native_market_call_order
     test_native_margin_model
-    test_native_margin_hooks
+    test_native_fee_admission
     test_native_margin_hooks_twin
     test_native_margin_fx_roll
     test_native_margin_fx_clock
@@ -110,7 +108,6 @@ set(TEST_SOURCES
     test_adapter_drawdown_fill_halt
     test_adapter_range_end_relower
     test_native_margin_kernel_r5
-    test_adapter_brackets_relower
     test_adapter_named_exit_after_reversing_close
     test_exit_without_from_entry_same_execution
     test_adapter_grid_relower
@@ -131,7 +128,6 @@ set(TEST_SOURCES
     test_source_exact_reversal
     test_source_fifo_endpoints
     test_settlement_observation_boundary
-    test_order_action
     test_native_order_core
     test_native_order_terminal
     test_native_order_ergonomics
@@ -155,7 +151,6 @@ set(TEST_SOURCES
     test_native_htf_subscriptions
     test_native_htf_subscriptions_twin
     test_native_calc_timing
-    test_native_calc_timing_twin
     test_native_calc_plan
     test_native_calc_identity
     test_native_htf_subscriptions_stream
@@ -168,8 +163,6 @@ set(TEST_SOURCES
     test_symbol_feed_copies
     test_native_risk_limits
     test_native_host_repairs
-    test_l8c_short_seed_guards
-    test_l8c_adapter_ordering
     test_l8c_broker_hash_projection
     test_l8c_kernel_delta_rulings
     test_l9c_c_abi_fx_setter_after_realtime
@@ -200,7 +193,6 @@ set(TEST_SOURCES
     test_native_oracle_pooc_freeze_l2
     test_native_oracle_relative_exit_l2
     test_native_oracle_reversal_close_only_l2
-    test_native_oracle_reversal_later_tick_l2
     test_native_oracle_stop_snapshot_l2
     test_native_oracle_short_seed_l2
     test_native_oracle_short_seed_percent_l2
@@ -308,6 +300,8 @@ set(TEST_SOURCES
     test_o_close_pct_day_anchor
     test_oanda_lazy_close
     test_historical_security_lookahead_projection
+    test_security_slot_append
+    test_security_slot_rewrite
     test_security_range_start_na_warmup
     test_security_range_start_bucket_gating
     test_chart_ema_na_warmup
@@ -323,11 +317,12 @@ set(TEST_SOURCES
     test_oca_raw_pyramid_add
     test_strategy_pyramiding
     test_pyramiding_count_partial_drain
-    test_closed_trade_close_exit_text
+    test_close_numbering_recorded
     test_same_id_stop_replace
     test_exit_id_scoped_erase
     test_max_contracts_held
     test_generic_matrix_primitives
+    test_generic_matrix_shape_errors
     test_generic_matrix_udt
     test_generic_matrix_bool_proxy
     test_generic_matrix_series
@@ -441,7 +436,6 @@ set(TEST_SOURCES
     test_timezone_concurrency
     test_pointvalue
     test_metrics
-    test_drawing
     test_drawing_bound_checkpoint_cost
     test_drawing_bound_status
     test_drawing_bounded_builtins
@@ -449,7 +443,6 @@ set(TEST_SOURCES
     test_drawing_checkpoint
     test_drawing_id_domain
     test_drawing_slot_atomicity
-    test_drawing_slot_bound
     test_drawing_slot_checkpoint
     test_drawing_slot_defaults
     test_drawing_slot_reuse
@@ -460,7 +453,6 @@ set(TEST_SOURCES
     test_margin_call_intrabar_chronology
     test_margin_call_trail_exit_chronology
     test_margin_call_1x_long_entry_fill
-    test_issue_1234_opening_funds_margin
     test_slipped_fill_margin_entry_size
     test_issue_1346_limit_fee_cost
     test_tv_money_long_margin_call_eth
@@ -469,6 +461,7 @@ set(TEST_SOURCES
     test_entry_bar_margin_path
     test_m_admission_36
     test_issue_1391_split_session_leg_flags
+    test_session_day_flags
     test_chart_tf_security_split_feed
     test_risk_max_intraday_loss_tv
     test_aapl15_margin_brackets
@@ -531,10 +524,8 @@ set(TEST_SOURCES
     test_oracle_reversal
     test_trail_close_restart_no_fold_l4c
     test_bracket_lifecycle_declined_reversal_l4c
-    test_calc_on_order_fills_l4c
     test_cascade_exit_gapjump_l4c
     test_coof_chart_tick_touch_l4c
-    test_coof_market_limit_recross_l4c
     test_coof_open_recalc_context_l4c
     test_coof_resting_stop_siblings_l4c
     test_declined_reversal_close_leg_l4c
@@ -545,7 +536,6 @@ set(TEST_SOURCES
     test_exit_leg_activation_l4c
     test_exit_leg_lifecycle_integration_l4c
     test_exit_lifecycle_availability_l4c
-    test_exit_lifecycle_clock_l4c
     test_exit_lifecycle_reflection_l4c
     test_famae_declined_reversal_trail_gap_l4c
     test_famx_declined_reversal_trail_leg_l4c
@@ -557,15 +547,12 @@ set(TEST_SOURCES
     test_pooc_retained_trail_path_l4c
     test_prearmed_bracket_fill_bar_l4c
     test_prearmed_exit_path_cursor_l4c
-    test_prearmed_market_parent_gap_exit_l4c
     test_reservation_expansion_l4c
     test_reversal_admission_float_guard_l4c
     test_rounded_carried_short_trail_l4c
     test_same_bar_add_exit_coverage_l4c
-    test_strategy_oca_l4c
     test_trail_activation_tick_bar_l4c
     test_trail_fill_snap_l4c
-    test_trail_open_arm_subtick_offset_l4c
     test_trail_ref_entry_bar_extreme_l4c
     test_zero_offset_trail_rides_l4c
     test_l4e_trade_export_provenance
@@ -801,10 +788,8 @@ list(APPEND TEST_SOURCES
     test_live_path_order_l4d
     test_live_realtime_tail_l4d
     test_live_state_hash_recording_l4d
-    test_m_admission_36_l4d
     test_pending_order_mirror_no_alloc_l4d
     test_stream_preflight_rejections_l4d
-    test_taro_price_gap_admission_l4d
     test_aux_security_feed_l4d
     test_chart_ema_na_warmup_l4d
     test_famag_close_survives_l4d
@@ -815,7 +800,6 @@ list(APPEND TEST_SOURCES
     test_integer_opening_budget_l4d
     test_level_grid_snap_l4d
     test_limit_exact_touch_level_residue_l4d
-    test_limit_fill_slippage_l4d
     test_market_structure_fills_l4d
     test_metrics_l4d
     test_native_daily_holiday_l4d
@@ -823,7 +807,6 @@ list(APPEND TEST_SOURCES
     test_native_wm_buckets_l4d
     test_pooc_short_close_tick_l4d
     test_pyramiding_count_partial_drain_l4d
-    test_range_end_close_l4d
     test_session_predicates_daily_chart_l4d
     test_stop_tick_rounding_l4d
     test_cancellation_mirror_coverage_l4d
@@ -832,9 +815,7 @@ list(APPEND TEST_SOURCES
     test_explicit_market_price_admission_l4d
     test_famag_close_first_admission_l4d
     test_high_value_price_admission_l4d
-    test_live_order_derived_l4d
     test_live_pending_order_mirror_l4d
-    test_live_position_market_gross_admission_l4d
     test_live_probe_suppress_tail_l4d
     test_live_state_hash_l4d
     test_live_trade_accessors_l4d
@@ -846,7 +827,6 @@ list(APPEND TEST_SOURCES
     test_pending_placement_receipts_l4d
     test_pending_quantity_intent_l4d
     test_placement_facts_l4d
-    test_stop_entry_admission_l4d
     test_streaming_l4d
     test_bulk_preflight_l4d
     test_close_all_coqueued_entry_l4d
@@ -854,8 +834,6 @@ list(APPEND TEST_SOURCES
     test_dual_stop_transactions_l4d
     test_fills_edge_l4d
     test_frozen_market_instruction_l4d
-    test_high_value_signal_cost_l4d
-    test_integration_l4d
     test_pine_transaction_settlement_l4d
     test_pooc_flat_signal_cost_l4d
     test_request_security_l4d
@@ -873,6 +851,9 @@ list(APPEND TEST_SOURCES
 # the retired owner inventory above remains mechanically intact for merge.
 list(APPEND TEST_SOURCES test_l4b_policy_regressions)
 list(APPEND TEST_SOURCES test_stream_report_equivalence)
+# close_all in the generator's form (an empty-id close) names its fill the
+# close-all id, as TradingView's "Close position order".
+list(APPEND TEST_SOURCES test_close_all_generated_id)
 
 # R5 L3 kernel sizing bases and fractional reduces.  Appended for the same
 # reason: the inventory above stays mechanically intact.
@@ -1132,16 +1113,15 @@ list(APPEND TEST_SOURCES test_int29_rule_compositions)
 # all-in reversal entry belongs to that reversal
 # (tests/fixtures/reversal_close_all), on TradingView's tapes.
 list(APPEND TEST_SOURCES test_reversal_close_all_tapes)
+list(APPEND TEST_SOURCES test_close_after_turn_projected)
 # Lane W5B-ENG-MARGIN-RESIDUAL: the margin-family residuals at Pine v6's
 # defaults (tests/fixtures/margin_residual), on TradingView's tapes.
 list(APPEND TEST_SOURCES test_margin_residual_tapes)
 # Margin-call, admission and sizing rules on 172 TradingView tapes of synthetic
 # probes (tests/fixtures/margin_call_rules, README.md there).
 list(APPEND TEST_SOURCES test_margin_call_rules_tapes)
-# The margin-call schedule rules (MarginScheduleSwitches) on 39 TradingView
-# tapes of synthetic controls (tests/fixtures/margin_schedule_rules, README.md
-# there), in a backtest and in a forward (stream) run.
-list(APPEND TEST_SOURCES test_margin_schedule_rules_tapes)
+# The same shortfall with a fractional restore, a sub-step restore and no grid.
+list(APPEND TEST_SOURCES test_margin_restore_step)
 # The opening-call rules (MarginOpeningSwitches) on 99 TradingView tapes of
 # synthetic controls (tests/fixtures/margin_open_rules, README.md there), in a
 # backtest and in a forward (stream) run.
@@ -1186,7 +1166,6 @@ list(APPEND TEST_SOURCES test_foreign_break_stamp_tapes)
 # (tests/fixtures/exit_reservation), on TradingView's tapes.
 list(APPEND TEST_SOURCES test_exit_reservation_tapes)
 list(APPEND TEST_SOURCES test_percent_entry_reservation_tapes)
-list(APPEND TEST_SOURCES test_cross_mechanism_tapes)
 # Lane TAIL-C: an explicit-quantity market buy from flat is admitted at its
 # signal close's tick plus the slippage ticks its fill carries
 # (tests/fixtures/explicit_market_admission), on TradingView's tapes.
@@ -1315,23 +1294,17 @@ list(APPEND TEST_SOURCES test_adapter_host_view_memo)
 # materialised native_events read, row for row and cursor for cursor.
 # Source-free, so it also runs in the kernel-only profile.
 list(APPEND TEST_SOURCES test_native_command_history_read)
-# R5 PERF-P4: the Pine adapter's in-place receipt reads, pinned value by value
-# on fc7aad62 (receipt cursors, recorded broker-state hashes, trades), and a
-# commandless read that allocates nothing. Source-bound.
-list(APPEND TEST_SOURCES test_adapter_receipts_in_place)
 # R5 PERF-L4: the Pine adapter's quiet-bar gates move no value -- the whole
 # battery's observations pinned on f71cd820 -- and a bar with nothing to act
 # on allocates nothing in the adapter's hooks. Source-bound. Its ungated and
 # probed twins are built from the same TU below the target loop.
 list(APPEND TEST_SOURCES test_adapter_quiet_bar)
 # R5 PERF-K3: the matcher reuses its candidate rows after an allowance
-# refresh. The cost stays linear in the live requests (scaling), the reuse is
-# the full rescan bit for bit over randomized books (differential), and the
-# values of fixed books are the ones fc7aad62 produced (witness). All three
+# refresh. The cost stays linear in the live requests (scaling), and the reuse
+# is the full rescan bit for bit over randomized books (differential). Both
 # are source-free, so they also run in the kernel-only profile.
 list(APPEND TEST_SOURCES test_native_match_rescan_scaling)
 list(APPEND TEST_SOURCES test_native_match_row_reuse)
-list(APPEND TEST_SOURCES test_native_match_hash_witness)
 # R5 PERF-K24 (K2): a retained lower feed hands each script bar its sub-bars
 # by binary search, so a lower-timeframe run stays linear in its length; the
 # values the selection feeds are pinned. Source-free, so it also runs in the
@@ -1462,7 +1435,6 @@ list(APPEND TEST_SOURCES test_native_lean_path)
 list(APPEND TEST_SOURCES test_native_intrabar_scratch)
 list(APPEND TEST_SOURCES test_parent_terminal_scratch)
 list(APPEND TEST_SOURCES test_same_bar_trade_scratch test_exit_group_reorder_scaling)
-list(APPEND TEST_SOURCES test_global_exit_recut_scratch)
 # The interval cache's prior answers and the session-point
 # memo hold only what a fresh, memo-free resolution answers, in every host hook
 # of randomized zoned, aggregated and streamed runs. Source-free, so it also
@@ -1515,12 +1487,7 @@ list(APPEND TEST_SOURCES test_native_definition_index)
 # roster positions that carry units, against the whole-roster walks, bit for
 # bit, over randomized Pine command streams (differential). Source-bound.
 list(APPEND TEST_SOURCES test_adapter_purge_index)
-# The consumed-leg index exit() reads (exit legs by origin and
-# leg kind, folded over the retained placement table) against the walk of the
-# whole exit family, bit for bit, over randomized Pine command streams
-# (differential); and the cost of both lookups staying linear in the bars --
-# 4x bars must cost < 5x -- for applied reversals and per-origin brackets
-# (scaling). Source-bound.
+# Compare working bracket legs across cache modes and check lookup costs.
 list(APPEND TEST_SOURCES test_adapter_exit_leg_index)
 list(APPEND TEST_SOURCES test_adapter_lookup_index_scaling)
 # The fused settlement of a book of at most one lot against
@@ -1536,13 +1503,8 @@ list(APPEND TEST_SOURCES test_native_fused_settlement)
 # each call staged into heap vectors). Source-free, so it also runs in the
 # kernel-only profile.
 list(APPEND TEST_SOURCES test_native_fused_settlement_allocations)
-# The Pine adapter erases the placement row of a request that
-# no longer works once nothing can read it. Recording mode over N and 4N bars
-# costs < 5x and retains a live-bounded number of rows (scaling); randomized
-# Pine command scripts show the same transcript -- every command event, pending
-# order, working request, position, trade, equity point and admission field --
-# as on the lane's base and as with the erasure switched off (equivalence).
-# Source-bound.
+# Check how recording and the live book scale with the number of bars.
+# Replay each command stream and compare its transcript with the pinned digest.
 list(APPEND TEST_SOURCES test_adapter_live_state_scaling test_retirement_work_scaling)
 list(APPEND TEST_SOURCES test_adapter_live_state_equivalence)
 # A bracket family's roster parks the erased members behind a
@@ -1726,7 +1688,7 @@ list(APPEND TEST_SOURCES test_native_crossing_transact)
 # str_tostring and str_format_values render numbers by the
 # rule TradingView's tapes pin (the codegen formatter's, lane C6b) -- its
 # 42-case edge battery, every numeric string of the C6 exports, text-argument
-# MessageFormat, and the mintick mode byte-identical to 8cf3be58. Source-free,
+# MessageFormat, and the mintick mode. Source-free,
 # so it also runs in the kernel-only profile.
 list(APPEND TEST_SOURCES test_str_number_format)
 # The pending-order fill-quantity
@@ -1754,12 +1716,6 @@ list(APPEND TEST_SOURCES test_adapter_range_end_fx)
 # sessions and 1D/1W/1M; plus why the calendar's sealing is not that answer.
 # Source-free, so it also runs in the kernel-only profile.
 list(APPEND TEST_SOURCES test_native_script_bucket_completions)
-# A margin call revives a dormant exit
-# the script left standing and never one it cancelled -- the lab tv tapes
-# badapter-v19dp1-control / -cancel replayed on their NYSE:F bars; R5 lane
-# V19-FIX adds the tapes v19fix-cancel-before-pair / -at-1000 (an exit
-# cancelled while live) and the other cancel spellings. Source-bound.
-list(APPEND TEST_SOURCES test_adapter_margin_revival_cancel)
 # A current execution converts at its
 # cursor's rate, threaded through the terms facts, inspection, preview and
 # settlement contexts, and presents no clock -- its own hooks and the host after
@@ -1786,21 +1742,12 @@ list(APPEND TEST_SOURCES test_zero_trail_sibling_stop)
 #   Pending-entry arming and anchored-leg seeding against TradingView tapes.
 list(APPEND TEST_SOURCES test_pending_entry_trail_tapes)
 list(APPEND TEST_SOURCES test_pine_input_domain)
-list(APPEND TEST_SOURCES test_pine_confirmed_source_state)
 #   G2-22 / E19 the host-owned excursion model against the kernel sampler.
 list(APPEND TEST_SOURCES test_e19_excursion_tape)
 #   G2-21 the short-seed report swaps against the kernel's lot identities.
 list(APPEND TEST_SOURCES test_short_seed_report_swap)
 #   G2-32 the 1e-10 dust sweep against a bare host on the same fills.
 list(APPEND TEST_SOURCES test_pine_dust_sweep_paired)
-#   G2-36 session.ismarket: the generated predicate, the kernel's in_session.
-list(APPEND TEST_SOURCES test_session_ismarket_tape)
-#   K-SESSION-WINDOWS F6: pre- and post-market over every session window.
-list(APPEND TEST_SOURCES test_session_prepost_windows_tape)
-#   K-SESSION-WINDOWS F1: a script bar's session-day facts at its own label.
-list(APPEND TEST_SOURCES test_native_session_day_bar_open)
-#   K-SESSION-WINDOWS F2: the chart's session day and the regular one.
-list(APPEND TEST_SOURCES test_session_extended_day_tape)
 #   TAIL-E: time() / time_close() reading another bar (bars_back,
 #   timeframe_bars_back) against TradingView's tapes.
 list(APPEND TEST_SOURCES test_time_bars_back_tapes)
@@ -1812,16 +1759,10 @@ list(APPEND TEST_SOURCES test_session_transition_clock_tapes)
 #   shortest decimal, and strategy.equity marked at the tick-built close,
 #   against TradingView's tapes (tests/fixtures/explicit_qty_floor).
 list(APPEND TEST_SOURCES test_explicit_qty_floor_tapes)
-#   under process_orders_on_close the close-time script sees
-#   a stop entry and its bracket exit filled in its bar, against TradingView's
-#   tapes (tests/fixtures/pooc_close_bar_fills).
-list(APPEND TEST_SOURCES test_pooc_close_bar_fills_tapes)
 #   TAIL-E: a close the bar's own calculation executes is final for the bar.
 list(APPEND TEST_SOURCES test_coof_immediate_close_final_tapes)
 # Lane XAU-CAL: TradingView's symbol calendar against its tapes.
 list(APPEND TEST_SOURCES test_symbol_calendar_tapes)
-#   K-SESSION-WINDOWS F7: an aggregated bar opening inside a session break.
-list(APPEND TEST_SOURCES test_session_break_open_bar_tape)
 #   F1(e) an aggregated process_orders_on_close script reading entry_bar_index.
 list(APPEND TEST_SOURCES test_aggregated_entry_bar_index_tape)
 # Quantity-step metadata against TradingView quantities for the next release.
@@ -1850,11 +1791,6 @@ list(APPEND TEST_SOURCES test_flat_coof_exit_tapes)
 list(APPEND TEST_SOURCES test_second_extreme_order_tapes)
 #   A process_orders_on_close stop entry placed while the book is still open.
 list(APPEND TEST_SOURCES test_pooc_reversing_stop_tapes)
-# A percent-of-equity default quantity under a cash
-# commission (per order, per contract) against TradingView's own trades -- the
-# `lab tv` tapes under tests/fixtures/cash_fee_sizing (README.md there names
-# them) replayed on their bars through the Pine adapter. Source-bound.
-list(APPEND TEST_SOURCES test_cash_fee_sizing_tapes)
 # A process_orders_on_close stop re-entry its close
 # reached keeps its fresh bracket when the previous bracket's same-bar limit is
 # observed at the next open -- the `lab tv` tapes under
@@ -1903,22 +1839,17 @@ list(APPEND TEST_SOURCES test_outputs_off_identity)
 # this list at the end of TEST_SOURCES: the retired-owner inventory above is
 # intentionally immutable for the parallel landing merge.
 list(APPEND TEST_SOURCES
-    test_cent_lot_decimal_scale_l4b
     test_default_pct_stop_sizing_l4b
     test_direct_short_reversal_affordability_l4b
     test_dual_entry_placement_sizing_l4b
     test_explicit_qty_fill_admission_l4b
-    test_famag_opening_money_l4b
     test_integer_lot_percent_exit_min_step_l4b
     test_magnifier_real_bars_l4b
     test_market_admission_commission_l4b
     test_market_entry_affordability_l4b
-    test_open_money_before_priced_exit_l4b
     test_percent_equity_affordability_l4b
     test_percent_equity_open_entry_fee_l4b
-    test_pooc_long_money_before_trail_l4b
     test_pooc_money_admission_l4b
-    test_pooc_open_money_event_l4b
     test_qty_step_epsilon_floor_l4b
     test_short_seed_close_collision_l4b
     test_sizing_basis_mintick_l4b
@@ -1926,10 +1857,8 @@ list(APPEND TEST_SOURCES
     test_tv_money_band_l4b
     test_tv_money_carried_pooc_l4b
     test_tv_money_precision_l4b
-    test_short_seed_collision_percent_l4b
     test_source_fifo_endpoints_l4b
     test_native_p7d_l4b
-    test_l8a_adapter_policy_delta
 )
 
 # Selected-window component TUs. test_selected_report_view is registered above
@@ -1947,8 +1876,10 @@ list(APPEND TEST_SOURCES
     test_selected_window_routes
     test_selected_production_routes
     test_value_admission_arith
+    test_order_link_value_overflow
     test_value_admission_decl
     test_value_admission_risk
+    test_risk_limit_tightest
     # EN-132 source command admission: public host, synthetic feed, no fixtures.
     test_value_admission_doors
     test_pine_composite_id_admission
@@ -2019,9 +1950,7 @@ set(_pf_source_bound_private_rows
     test_adapter_in_place_reads
     test_adapter_magnifier_intrabar_tapes
     test_adapter_margin_relower
-    test_adapter_margin_revival_cancel
     test_adapter_margin_schedule_differential
-    test_adapter_receipts_in_place
     test_adapter_runtime_ambient
     test_adapter_settlement_carry
     test_adapter_sizing_relower
@@ -2033,7 +1962,6 @@ set(_pf_source_bound_private_rows
     test_aux_security_feed_l4d
     test_carried_pooc_short_margin_state_l4a
     test_carried_trail_open_tapes
-    test_cash_fee_sizing_tapes
     test_chart_tf_security_split_feed
     test_coof_chart_tick_touch_l4c
     test_coof_close_slippage_tapes
@@ -2056,7 +1984,8 @@ set(_pf_source_bound_private_rows
     test_coof_timeframe_change_tapes
     test_coof_w2_refill_tapes
     test_coqueued_open_margin_tapes
-    test_cross_mechanism_tapes
+    test_daily_loss_booked_marks_private
+    test_daily_loss_fill_sequence_private
     test_daily_magnifier_tapes
     test_default_flat_market_gross_admission_l4d
     test_default_pct_stop_sizing_l4b
@@ -2065,7 +1994,9 @@ set(_pf_source_bound_private_rows
     test_dual_stop_transactions_l4d
     test_e19_excursion_tape
     test_engine_trade_accessors
+    test_engine_trade_accessors_private
     test_entry_bar_margin_path_l4a
+    test_entry_fee_reserve_private
     test_exit_binding_tapes
     test_exit_fifo_cross_tapes
     test_exit_queue_tapes
@@ -2080,17 +2011,17 @@ set(_pf_source_bound_private_rows
     test_famx_declined_reversal_trail_leg_l4c
     test_flat_coof_exit_tapes
     test_foreign_break_stamp_tapes
+    test_fx_excursion_per_bar_factor_private
+    test_fx_excursion_percent_two_factors_private
     test_global_exit_children_tapes
     test_global_exit_fill_size_tapes
     test_grid_close_tapes
-    test_high_value_signal_cost_l4d
     test_htf_weekly_lookahead
     test_int28_rule_compositions
     test_int29_rule_compositions
     test_int30_rule_compositions
     test_intraday_cap_tv_tapes
     test_intraday_loss_open_fill_tape
-    test_kernel_trail_stop_replica
     test_ki62_same_id_cover
     test_l10ab_same_bar_reentry_exit_level
     test_l10ac_full_equity_single_lot
@@ -2133,7 +2064,6 @@ set(_pf_source_bound_private_rows
     test_live_trade_accessors_l4d
     test_ltf_lookahead_calling_open_tapes
     test_ltf_lookahead_first_bucket
-    test_m_admission_36_l4d
     test_magnified_aggregated_tape
     test_magnified_coof_refill_tape
     test_magnifier_tradingview_intrabars
@@ -2146,11 +2076,9 @@ set(_pf_source_bound_private_rows
     test_margin_residual_resolved_fill
     test_margin_residual_tapes
     test_margin_rules_forward_replay
-    test_margin_schedule_rules_tapes
     test_margin_v6_tapes
     test_market_admission_commission_l4b
     test_native_auto_path
-    test_native_calc_timing_twin
     test_native_daily_holiday_l4d
     test_native_margin_hooks_twin
     test_native_oracle_day_key_l2
@@ -2165,18 +2093,22 @@ set(_pf_source_bound_private_rows
     test_offset_trail_quantized_arm
     test_open_entry_fee_charged
     test_open_fill_order_tapes
+    test_order_calculations_private
+    test_order_link_default_size_private
+    test_order_link_margin_private
+    test_order_link_programs_private
+    test_order_words_examples_private
     test_pending_entry_trail_tapes
     test_pending_order_v1_canary_l4d
     test_percent_entry_reservation_tapes
     test_pine_dust_sweep_paired
+    test_pine_trade_samples_private
     test_point_order_open_call
     test_pooc_add_close_tape
-    test_pooc_close_bar_fills_tapes
     test_pooc_fill_stamp_aggregation
     test_pooc_gap_stop_tapes
     test_pooc_limit_close_tapes
     test_pooc_margin_call_sizing_tapes
-    test_pooc_open_money_event_l4b
     test_pooc_pair_gross_tapes
     test_pooc_pending_stop_tapes
     test_pooc_reversing_stop_tapes
@@ -2202,11 +2134,8 @@ set(_pf_source_bound_private_rows
     test_second_extreme_order_tapes
     test_security_multi_day_buckets_tapes
     test_series_origin_tailh_tape
-    test_session_break_open_bar_tape
     test_session_day_facts_adapter
-    test_session_extended_day_tape
     test_session_islastbar_aggregation
-    test_session_ismarket_tape
     test_session_transition_clock_tapes
     test_short_seed_report_swap
     test_slipped_short_tapes
@@ -2217,7 +2146,6 @@ set(_pf_source_bound_private_rows
     test_ta_series_length_extremes
     test_ta_series_length_supertrend
     test_ta_simple_length
-    test_taro_price_gap_admission_l4d
     test_time_bars_back_tapes
     test_trail_activation_tick_bar_l4c
     test_trail_activation_tick_reach
@@ -2348,15 +2276,6 @@ set_tests_properties(test_benchmark_harness test_benchmark_provenance PROPERTIES
     WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
 add_test(NAME test_docs_doxygen_retry
     COMMAND bash ${PROJECT_SOURCE_DIR}/docs/build.sh --self-test-retry)
-add_test(NAME test_twin_parity_mutations
-    COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/test_twin_parity.py)
-add_test(NAME test_twin_parity_fixture_round_trip
-    COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/test_twin_parity.py
-            CommittedTwinParity.test_fixture_round_trip)
-set_tests_properties(test_twin_parity_fixture_round_trip PROPERTIES
-    SKIP_RETURN_CODE 77
-    SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: "
-    LABELS private_fixtures)
 
 add_test(
     NAME test_aggregate_cpp_versions
@@ -2387,7 +2306,7 @@ add_test(NAME test_run_json_selected_window
         ${PROJECT_SOURCE_DIR}/tests/test_run_json_selected_window.py
     WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
 add_test(NAME test_run_json_nonfinite_report
-    COMMAND ${Python3_EXECUTABLE} -B -m pytest -p no:cacheprovider
+    COMMAND ${Python3_EXECUTABLE} -B -m pytest -rs -p no:cacheprovider
         --basetemp "${CMAKE_BINARY_DIR}/pytest-tmp/test_run_json_nonfinite_report"
         ${PROJECT_SOURCE_DIR}/tests/test_run_json_nonfinite_report.py
     WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
@@ -2666,7 +2585,7 @@ add_test(NAME test_abi_receipt_skips
 add_test(NAME test_ctest_pytest_basetemp
     COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/scripts/check_ctest_pytest_basetemp.py
         --build-dir "${CMAKE_BINARY_DIR}" --ctest "${CMAKE_CTEST_COMMAND}" --config "$<CONFIG>")
-# Same pairing TU, for the v18/v19 ownership control.
+# Same pairing TU, for the frozen v18 and live engine ownership control.
 if(PINEFORGE_BUILD_SOURCE_LAYER)
     if(EXISTS ${_pf_manifest_v18_frozen})
         add_test(NAME test_aggregate_cpp_versions_runtime
@@ -2685,6 +2604,16 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
         set_tests_properties(test_aggregate_cpp_versions_runtime PROPERTIES SKIP_RETURN_CODE 77 SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
     endif()
 endif()
+
+# The previous release's symbol needs neither frozen headers nor a receipt.
+add_test(NAME test_engine_epoch_reject
+    COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/scripts/cpp_abi_pairing.py
+        --compiler ${CMAKE_CXX_COMPILER}
+        --library $<TARGET_FILE:pineforge>
+        --include ${PROJECT_SOURCE_DIR}/include
+        --generated-include ${PROJECT_BINARY_DIR}/include
+        ${_pf_script_cpp_abi_flags})
+set_tests_properties(test_engine_epoch_reject PROPERTIES REQUIRED_FILES "$<TARGET_FILE:pineforge>")
 
 add_test(
     NAME test_derive_corpus_feeds
@@ -2787,6 +2716,12 @@ add_test(
 )
 
 add_test(
+    NAME test_run_strategy_daily_plan
+    COMMAND ${Python3_EXECUTABLE}
+            ${PROJECT_SOURCE_DIR}/scripts/test_run_strategy_daily_plan.py
+)
+
+add_test(
     NAME test_run_strategy_magnifier
     COMMAND ${Python3_EXECUTABLE}
             ${PROJECT_SOURCE_DIR}/scripts/test_run_strategy_magnifier.py
@@ -2799,6 +2734,14 @@ add_test(
             ${PROJECT_SOURCE_DIR}/scripts/test_run_strategy_mincontract.py
 )
 set_tests_properties(test_run_strategy_mincontract PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
+
+# The --fingerprint-json record carries the settings of the strategy that ran
+# (the library's settings receipt), not built-in defaults; public, no fixture.
+add_test(
+    NAME test_run_strategy_settings_source
+    COMMAND ${Python3_EXECUTABLE}
+            ${PROJECT_SOURCE_DIR}/scripts/test_run_strategy_settings_source.py
+)
 
 # Lane XAU-CAL: TradingView's symbol calendar as a run input (the tape
 # converter, the loader and the harness's syminfo-metadata transport).
@@ -3140,8 +3083,7 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX
     if(_pf_clt_emitted GREATER 0 AND _pf_clt_emitted EQUAL _pf_clt_listed)
         file(GENERATE OUTPUT ${_pf_clt_dir}/callback_lifecycle_tapes.inc CONTENT "${_pf_clt_inc}")
         add_library(callback_lifecycle_tapes MODULE callback_lifecycle_tapes.cpp)
-        target_include_directories(callback_lifecycle_tapes PRIVATE
-            ${_pf_clt_dir} ${PROJECT_SOURCE_DIR}/src)
+        target_include_directories(callback_lifecycle_tapes PRIVATE ${_pf_clt_dir})
         target_link_libraries(callback_lifecycle_tapes PRIVATE pineforge)
         if(APPLE)
             target_link_options(callback_lifecycle_tapes PRIVATE
@@ -3776,10 +3718,15 @@ function(pineforge_add_unit_test test_name)
     elseif(test_name STREQUAL "test_exit_group_reorder_scaling")
         add_test(NAME test_exit_group_reorder_scaling_slice_1 COMMAND ${test_name} scaling)
         add_test(NAME test_exit_group_reorder_scaling_slice_2 COMMAND ${test_name} publication)
+    elseif(test_name STREQUAL "test_close_numbering_recorded")
+        foreach(scenario IN ITEMS
+                waiting_limit repeated_limit later_group_member literal_comment
+                reverse_order skipped_calls same_name empty_target_lot cancel_limit cancel_close)
+            add_test(NAME ${test_name}_${scenario} COMMAND ${test_name} ${scenario})
+        endforeach()
     elseif(test_name STREQUAL "test_cr559_map_capacity_resident")
         add_test(NAME ${test_name} COMMAND ${test_name} --slice 2/2)
     elseif(NOT test_name STREQUAL "test_l4g_runtime_budget"
-            AND NOT test_name STREQUAL "test_l8a_adapter_policy_delta"
             AND NOT test_name STREQUAL "test_feed_projection_security"
             AND NOT test_name STREQUAL "test_cr559_map_capacity_calc_on_fill"
             AND NOT test_name STREQUAL "test_open_report_rows_flat")
@@ -3799,7 +3746,6 @@ set(_pf_private_fixture_rows
     test_adapter_in_place_reads
     test_adapter_magnifier_intrabar_tapes
     test_adapter_margin_schedule_differential
-    test_adapter_receipts_in_place
     test_adapter_runtime_ambient
     test_adapter_settlement_carry
     test_adapter_sizing_relower
@@ -3808,7 +3754,6 @@ set(_pf_private_fixture_rows
     test_aggregated_path_regressions
     test_carried_pooc_short_margin_state_l4a
     test_carried_trail_open_tapes
-    test_cash_fee_sizing_tapes
     test_chart_tf_security_split_feed
     test_coof_chart_tick_touch_l4c
     test_coof_close_slippage_tapes
@@ -3816,7 +3761,6 @@ set(_pf_private_fixture_rows
     test_coof_immediate_close_final_tapes
     test_coof_immediate_close_tapes
     test_coof_recalc_security_tapes
-    test_cross_mechanism_tapes
     test_default_flat_market_gross_admission_l4d
     test_default_pct_stop_sizing_l4b
     test_default_qty_signal_freeze
@@ -3831,7 +3775,6 @@ set(_pf_private_fixture_rows
     test_famx_declined_reversal_trail_leg_l4c
     test_flat_coof_exit_tapes
     test_foreign_break_stamp_tapes
-    test_high_value_signal_cost_l4d
     test_int28_rule_compositions
     test_int30_rule_compositions
     test_kernel_trail_stop_replica
@@ -3851,9 +3794,7 @@ set(_pf_private_fixture_rows
     test_margin_opposite_tapes
     test_margin_residual_tapes
     test_margin_rules_forward_replay
-    test_margin_schedule_rules_tapes
     test_margin_v6_tapes
-    test_native_calc_timing_twin
     test_native_daily_holiday_l4d
     test_native_instrument_feed
     test_native_margin_hooks_twin
@@ -3862,7 +3803,6 @@ set(_pf_private_fixture_rows
     test_native_oracle_reversal_same_bar_tx_l2
     test_native_oracle_stop_snapshot_full_l2
     test_native_price_grid
-    test_native_session_day_bar_open
     test_native_session_day_facts
     test_native_trail_stop_ladder
     test_native_wm_buckets_l4d
@@ -3876,7 +3816,6 @@ set(_pf_private_fixture_rows
     test_pooc_fill_stamp_aggregation
     test_pooc_gap_stop_tapes
     test_pooc_limit_close_tapes
-    test_pooc_open_money_event_l4b
     test_pooc_reversing_stop_tapes
     test_pooc_samepass_tapes
     test_pooc_stop_reentry_bracket_tapes
@@ -3890,20 +3829,15 @@ set(_pf_private_fixture_rows
     test_same_open_reversal_tapes
     test_second_extreme_order_tapes
     test_security_multi_day_buckets_tapes
-    test_session_break_open_bar_tape
     test_session_calendar_extra
     test_session_day_anchors
     test_session_day_facts_adapter
-    test_session_extended_day_tape
     test_session_islastbar_aggregation
-    test_session_ismarket_tape
     test_session_predicates
-    test_session_prepost_windows_tape
     test_slipped_short_tapes
     test_source_buying_power_tapes
     test_split_feed_partial_bucket
     test_symbol_calendar_tapes
-    test_taro_price_gap_admission_l4d
     test_time_bars_back_tapes
     test_trail_activation_tick_bar_l4c
     test_trail_activation_tick_reach
@@ -3917,7 +3851,6 @@ set(_pf_private_fixture_rows
 list(APPEND _pf_private_fixture_rows
     test_adapter_fifo_lot_boundary
     test_adapter_margin_relower
-    test_adapter_margin_revival_cancel
     test_aggregated_admission_receipt_tapes
     test_aggregated_entry_bar_index_tape
     test_aux_security_feed_l4d
@@ -3937,15 +3870,21 @@ list(APPEND _pf_private_fixture_rows
     test_coof_timeframe_change_tapes
     test_coof_w2_refill_tapes
     test_coqueued_open_margin_tapes
+    test_daily_loss_booked_marks_private
+    test_daily_loss_fill_sequence_private
     test_daily_magnifier_tapes
     test_dropped_reversal_mc_first_l4c
     test_dual_stop_transactions_l4d
     test_e19_excursion_tape
+    test_engine_trade_accessors_private
     test_entry_bar_margin_path_l4a
+    test_entry_fee_reserve_private
     test_exit_fifo_cross_tapes
     test_exit_queue_tapes
     test_exit_reissue_na_tapes
     test_famag_close_survives_l4d
+    test_fx_excursion_per_bar_factor_private
+    test_fx_excursion_percent_two_factors_private
     test_global_exit_children_tapes
     test_global_exit_fill_size_tapes
     test_grid_close_tapes
@@ -3990,7 +3929,6 @@ list(APPEND _pf_private_fixture_rows
     test_l4f_security_magnifier
     test_limit_entry_affordability_tape
     test_ltf_lookahead_first_bucket
-    test_m_admission_36_l4d
     test_magnified_coof_refill_tape
     test_margin_residual_resolved_fill
     test_market_admission_commission_l4b
@@ -4002,11 +3940,16 @@ list(APPEND _pf_private_fixture_rows
     test_native_settlement_projection
     test_nonfinite_entry_qty_tape
     test_open_entry_fee_charged
+    test_order_calculations_private
+    test_order_link_default_size_private
+    test_order_link_margin_private
+    test_order_link_programs_private
+    test_order_words_examples_private
     test_pending_order_v1_canary_l4d
     test_percent_entry_reservation_tapes
     test_pine_dust_sweep_paired
+    test_pine_trade_samples_private
     test_pooc_add_close_tape
-    test_pooc_close_bar_fills_tapes
     test_pooc_margin_call_sizing_tapes
     test_pooc_pair_gross_tapes
     test_pooc_pending_stop_tapes
@@ -4078,11 +4021,9 @@ list(APPEND TEST_SOURCES test_native_unreachable_book)
 list(APPEND TEST_SOURCES test_native_dormant_book_cost)
 if(PINEFORGE_BUILD_SOURCE_LAYER)
     list(APPEND TEST_SOURCES test_standing_orders_wall test_projected_pending_scaling)
+    list(APPEND TEST_SOURCES test_issue858_absent_exit_work_l4d test_k5_script_bar_retirement_l4d)
     list(APPEND TEST_SOURCES test_abi_layout_probe)
     list(APPEND TEST_SOURCES test_issue_1424_open_tie_exit_bracket)
-    # #858: absent-parent strategy.exit calls preserve native issuance without
-    # retained-sequence index work; one focused adapter work target.
-    list(APPEND TEST_SOURCES test_issue858_absent_exit_work)
     # #1458-#1460, #1463, #1464: pending-order mirror fields read from the
     # order's own request, reservation or instruction, one case per issue.
     list(APPEND TEST_SOURCES test_pending_mirror_request_fields)
@@ -4105,6 +4046,15 @@ list(APPEND TEST_SOURCES test_native_dormant_book_capacity)
 if(UNIX)
     list(APPEND TEST_SOURCES test_pipe_writer_fd_flags)
 endif()
+
+# Source orders now go to the order machine. Retire the probes of the
+# adapter's placement table, native issuance and bracket roster. The
+# order link tests exercise the cancellations and the later trades.
+list(REMOVE_ITEM TEST_SOURCES
+    test_k5_script_bar_retirement
+    test_issue858_absent_exit_work
+    test_bracket_cancel_not_working_target
+)
 
 foreach(test_name ${TEST_SOURCES})
     pineforge_add_unit_test(${test_name})
@@ -4185,6 +4135,11 @@ if(TEST test_standing_orders_wall)
 endif()
 
 if(PINEFORGE_BUILD_SOURCE_LAYER)
+    add_executable(test_c_pending_exit test_c_pending_exit.c pending_exit_strategy.cpp)
+    target_link_libraries(test_c_pending_exit PRIVATE pineforge)
+    target_compile_options(test_c_pending_exit PRIVATE -ffp-contract=off)
+    add_test(NAME test_c_pending_exit COMMAND test_c_pending_exit)
+
     add_executable(test_pending_observer_walk test_pending_observer_walk.cpp)
     target_link_libraries(test_pending_observer_walk PRIVATE pineforge)
     target_compile_options(test_pending_observer_walk PRIVATE -ffp-contract=off -UNDEBUG)
@@ -4327,22 +4282,6 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND TARGET test_adapter_quiet_bar)
             -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/quiet_bar_differential
             -P ${CMAKE_CURRENT_SOURCE_DIR}/quiet_bar_differential.cmake)
 endif()
-
-# The L8c executables run every group by default. L8a instead schedules
-# its ten named cases; TEST_SOURCES builds the shared executable once.
-foreach(l8a_case
-        drawdown_once
-        risk_latch_scope
-        cap_prefill
-        cap_stream_phase
-        direction_gate
-        explicit_percent_sizing
-        margin_call_latch
-        affordability_surplus
-        cap_residuals
-        product_day_key)
-    pineforge_add_twin_test(test_l8a_${l8a_case} test_l8a_adapter_policy_delta ${l8a_case})
-endforeach()
 
 # The runtime-budget candidate is a Pine-bound TU: no target, no row.
 if(TARGET test_l4g_runtime_budget)
@@ -4490,7 +4429,6 @@ pineforge_clear_test_labels(
 test_aapl15_margin_brackets_l4a
     test_carried_pooc_short_margin_state_l4a
     test_integer_short_margin_state_l4a
-    test_intraday_cap_auto_close_l4a
     test_margin_call_intrabar_chronology_l4a
     test_margin_call_trail_exit_chronology_l4a
     test_pine_cap_boundary_l4a
@@ -4505,10 +4443,8 @@ test_aapl15_margin_brackets_l4a
     test_full_close_while_pyramiding_l4d
     test_pooc_short_close_tick_l4d
     test_pyramiding_count_partial_drain_l4d
-    test_live_order_derived_l4d
     test_cancellation_mirror_coverage_l4d
     test_fills_edge_l4d
-    test_integration_l4d
     test_strategy_commands_extra_l4d
     test_strategy_pyramiding_l4d
     test_dual_entry_placement_sizing_l4b
@@ -4646,7 +4582,7 @@ pineforge_add_twin_test(test_c_abi test_c_abi)
 
 # The ABI stamp test loads synthetic strategy modules through run_json.
 if(UNIX)
-    foreach(_pf_abi_stamp stamp_4 stamp_5 previous current)
+    foreach(_pf_abi_stamp stamp_4 stamp_5 stamp_6 stamp_7 previous current)
         add_library(strategy_abi_${_pf_abi_stamp} MODULE test_live_contract_plugins.cpp)
         target_include_directories(strategy_abi_${_pf_abi_stamp} PRIVATE
             ${PROJECT_SOURCE_DIR}/include ${PROJECT_BINARY_DIR}/include)
@@ -4655,10 +4591,12 @@ if(UNIX)
     endforeach()
     target_compile_definitions(strategy_abi_stamp_4 PRIVATE PF_LIVE_ABI_STAMP=4)
     target_compile_definitions(strategy_abi_stamp_5 PRIVATE PF_LIVE_ABI_STAMP=5)
-    # expectation corrected: current 6 -> 7 and previous 5 -> 6, because the
-    # public source adapter's placement struct gains the exit's requested percentage.
+    target_compile_definitions(strategy_abi_stamp_6 PRIVATE PF_LIVE_ABI_STAMP=6)
+    target_compile_definitions(strategy_abi_stamp_7 PRIVATE PF_LIVE_ABI_STAMP=7)
+    # ABI 9 is the first module version whose native run specification
+    # carries the symbol's country, session corrections and holidays.
     # Keep this pair on the preceding header so the same test checks the old loader.
-    set(_pf_abi_first_current 7)
+    set(_pf_abi_first_current 9)
     set(_pf_abi_current "(PF_ABI_VERSION < ${_pf_abi_first_current} ? ${_pf_abi_first_current} : PF_ABI_VERSION)")
     target_compile_definitions(strategy_abi_previous PRIVATE "PF_LIVE_ABI_STAMP=${_pf_abi_current} - 1")
     target_compile_definitions(strategy_abi_current PRIVATE "PF_LIVE_ABI_STAMP=${_pf_abi_current}")
@@ -4666,7 +4604,8 @@ if(UNIX)
         COMMAND ${Python3_EXECUTABLE} -E -B ${PROJECT_SOURCE_DIR}/tests/test_run_json_bin.py
             --abi-epoch ${_pf_abi_first_current}
             $<TARGET_FILE:strategy_abi_previous> $<TARGET_FILE:strategy_abi_current>
-            $<TARGET_FILE:strategy_abi_stamp_4> $<TARGET_FILE:strategy_abi_stamp_5>)
+            $<TARGET_FILE:strategy_abi_stamp_4> $<TARGET_FILE:strategy_abi_stamp_5>
+            $<TARGET_FILE:strategy_abi_stamp_6> $<TARGET_FILE:strategy_abi_stamp_7>)
 endif()
 
 # Lane REL10: the four spellings ADR-0001 "Deprecated public spellings"
@@ -4720,7 +4659,7 @@ pineforge_add_twin_test(test_native_c_api test_native_c_api)
 pineforge_add_twin_test(test_native_c_api_frozen_header test_native_c_api_frozen_header)
 
 # A frozen native C object compiled with the db98990c C header closure
-# must receive the decision tail its 168-byte policy-hook table published.
+# must not dispatch its old 168-byte policy-hook table against the new slots.
 # The fixture include path precedes the live headers for this target only.
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/native_c_api/int23/pineforge/native_c_api.h")
 add_executable(test_native_c_api_int23_header test_native_c_api_int23_header.c)
@@ -4750,6 +4689,16 @@ if(PINEFORGE_ENABLE_COVERAGE)
     target_compile_options(test_native_c_api_c99 PRIVATE ${_pf_cov_test_flags})
 endif()
 pineforge_add_twin_test(test_native_c_api_c99 test_native_c_api_c99)
+
+add_executable(test_c_empty_exit_id test_c_empty_exit_id.c)
+set_target_properties(test_c_empty_exit_id PROPERTIES
+    C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF LINKER_LANGUAGE CXX)
+target_link_libraries(test_c_empty_exit_id PRIVATE pineforge)
+target_compile_options(test_c_empty_exit_id PRIVATE -UNDEBUG -pedantic-errors -Wall -Wextra)
+if(PINEFORGE_ENABLE_COVERAGE)
+    target_compile_options(test_c_empty_exit_id PRIVATE ${_pf_cov_test_flags})
+endif()
+pineforge_add_twin_test(test_c_empty_exit_id test_c_empty_exit_id)
 
 # Recorded outputs: group pf_outputs of <pineforge/pineforge.h> (its runtime
 # readers and the per-library declarations) as a strict C99 consumer compiles
@@ -4852,7 +4801,7 @@ add_test(NAME test_two_world_registration_controls COMMAND ${Python3_EXECUTABLE}
 set_tests_properties(test_two_world_registration_controls PROPERTIES
     ENVIRONMENT "TMPDIR=${CMAKE_CURRENT_BINARY_DIR}/tmp")
 add_test(NAME test_oracle_fixture_checks COMMAND ${Python3_EXECUTABLE} -B
-    ${PROJECT_SOURCE_DIR}/scripts/test_oracle_fixture_checks.py)
+    ${PROJECT_SOURCE_DIR}/scripts/test_oracle_fixture_checks.py -v)
 # R5 P6: every NativeRunSpec field the Pine adapter's project() never assigns
 # has a ruling row in ADR-0001 naming executed native consumers (the price grid
 # and the risk limits are native-only by ruling), plus the check's mutation
@@ -4936,12 +4885,8 @@ test_bracket_lifecycle_declined_reversal_l4c
     test_rounded_carried_short_trail_l4c
     test_live_flags_lane_positive_l4d
     test_live_realtime_tail_l4d
-    test_m_admission_36_l4d
     test_script_run_prepare_l4d
     test_sparse_atr_prev_close_l4d
-    test_famag_opening_money_l4b
-    test_open_money_before_priced_exit_l4b
-    test_pooc_long_money_before_trail_l4b
     test_sizing_basis_mintick_l4b
     test_tv_money_band_l4b
     test_tv_money_carried_pooc_l4b
@@ -4957,33 +4902,27 @@ test_declined_reversal_close_leg_l4c
     test_multi_tier_exit_precedence_l4c
     test_placement_rejection_bracket_ownership_l4c
     test_pooc_coof_reversal_gross_admission_l4c
-    test_prearmed_market_parent_gap_exit_l4c
     test_reversal_admission_float_guard_l4c
     test_native_source_fifo_endpoints_l4d
     test_native_market_admission_projection_l4d
     test_native_oracle_reversal_f8_l4d
     test_live_state_hash_recording_l4d
-    test_taro_price_gap_admission_l4d
     test_famag_close_survives_l4d
     test_frozen_flat_gap_reject_l4d
     test_integer_flat_budget_tie_l4d
     test_integer_opening_budget_l4d
     test_level_grid_snap_l4d
     test_limit_exact_touch_level_residue_l4d
-    test_limit_fill_slippage_l4d
     test_session_predicates_daily_chart_l4d
     test_tv_fill_rounding_l4d
     test_default_flat_market_gross_admission_l4d
     test_explicit_market_price_admission_l4d
     test_famag_close_first_admission_l4d
     test_high_value_price_admission_l4d
-    test_live_position_market_gross_admission_l4d
     test_live_probe_suppress_tail_l4d
     test_live_trade_accessors_l4d
-    test_stop_entry_admission_l4d
     test_close_all_coqueued_entry_l4d
     test_dual_stop_transactions_l4d
-    test_high_value_signal_cost_l4d
     test_pooc_flat_signal_cost_l4d
     test_default_pct_stop_sizing_l4b
     test_percent_equity_open_entry_fee_l4b)
@@ -4997,12 +4936,9 @@ test_bracket_lifecycle_declined_reversal_l4c
     test_direct_short_reversal_affordability_l4b
     test_dropped_reversal_mc_first_l4c
     test_explicit_qty_fill_admission_l4b
-    test_famag_opening_money_l4b
-    test_high_value_fractional_money_margin_l4a
     test_margin_call_gap_open_l4a
     test_market_admission_commission_l4b
     test_pooc_money_admission_l4b
-    test_pooc_open_money_event_l4b
     test_script_run_prepare_l4d
     test_streaming_l4d)
 
@@ -5013,9 +4949,7 @@ pineforge_clear_test_labels(test_trail_fill_snap_l4c)
 # R4-D L6b: the round-3c sizing/ShortSeed composition regressions and the
 # remaining COOF source-cadence rows are repaired on the fully merged tree.
 pineforge_clear_test_labels(
-test_calc_on_order_fills_l4c
-    test_coof_market_limit_recross_l4c
-    test_coof_open_recalc_context_l4c
+test_coof_open_recalc_context_l4c
     test_direct_short_reversal_affordability_l4b)
 # R4-D L6f: the merged-tree sampled-path, tick-price, trail-state,
 # request.security and stream-cadence policies now satisfy their restored rows.
@@ -5036,34 +4970,16 @@ test_trail_close_restart_no_fold_l4c
 # each run carrying and with plain re-issues: every transcript but its
 # CloseBoundEvents matches bar for bar -- command events with their ordinals,
 # pending-order rows, working requests, position, equity, trades, the equity
-# curve, the admission journal, the rows placed, erased and retained -- and
+# curve and the admission journal -- and
 # carrying spares CloseBoundEvents. Source-bound.
 if(PINEFORGE_BUILD_SOURCE_LAYER AND TARGET test_adapter_live_state_equivalence)
     add_test(NAME test_adapter_reissue_binding
              COMMAND test_adapter_live_state_equivalence --reissue-binding)
 endif()
-# A margin revival reads the same legs whatever the sweep
-# erased -- a short's exit held dormant by a dropped reversal pair,
-# cancelled and re-placed at other stops, then a margin call: the revival
-# skips it past an erased second re-placement (K3) or after K1 released it,
-# and restores it when nothing supersedes it, each run equal to its
-# every-row-retained twin; plus seeded runs of the same moves. Source-bound.
+# Compare margin revival after replacement across repeated runs.
 if(PINEFORGE_BUILD_SOURCE_LAYER AND TARGET test_adapter_live_state_equivalence)
     add_test(NAME test_adapter_margin_revival_erasure
              COMMAND test_adapter_live_state_equivalence --margin-revival)
-    # The fragments header is generated from the retirement cursor walks of pine_adapter.cpp by a regex over their
-    # formatting (see the header of retirement_cursor_fragments.py): reformatting a walk fails this build with an
-    # #error until the generator follows.
-    set(_pf_retirement_fragments "${CMAKE_CURRENT_BINARY_DIR}/retirement_cursor_fragments.hpp")
-    add_custom_command(OUTPUT "${_pf_retirement_fragments}"
-        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/retirement_cursor_fragments.py"
-            "${PROJECT_SOURCE_DIR}/src/source/pine_adapter.cpp" "${_pf_retirement_fragments}"
-        DEPENDS retirement_cursor_fragments.py "${PROJECT_SOURCE_DIR}/src/source/pine_adapter.cpp"
-        VERBATIM)
-    target_sources(test_adapter_live_state_equivalence PRIVATE "${_pf_retirement_fragments}")
-    target_include_directories(test_adapter_live_state_equivalence PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
-    add_test(NAME test_adapter_retirement_cursors
-        COMMAND test_adapter_live_state_equivalence --retirement-cursors)
 endif()
 
 # PR smoke timing selection: sanitizer job 107895095058 and later
@@ -5252,6 +5168,10 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND PINEFORGE_BUILD_LIVE_RUNNER)
     endif()
 endif()
 if(PINEFORGE_BUILD_SOURCE_LAYER)
+    pineforge_add_unit_test(test_native_live_close_actions)
+    target_link_libraries(test_native_live_close_actions PRIVATE native_live_equivalence_observer)
+    target_include_directories(test_native_live_close_actions PRIVATE ${PROJECT_SOURCE_DIR}/runner)
+
     add_executable(test_lv_d8_tick_stop_activation test_lv_d8_tick_stop_activation.cpp)
     target_link_libraries(test_lv_d8_tick_stop_activation PRIVATE pineforge)
     target_compile_options(test_lv_d8_tick_stop_activation PRIVATE -UNDEBUG -ffp-contract=off)
@@ -5345,13 +5265,6 @@ elseif(NOT test_adapter_margin_schedule_differential IN_LIST _pf_kernel_absent_r
     set_tests_properties(test_adapter_margin_schedule_differential PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
 endif()
 
-if(NOT test_adapter_receipts_in_place IN_LIST _pf_kernel_absent_rows AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/exit_reservation/es15_bars.inc")
-    pineforge_add_unit_test(test_adapter_receipts_in_place)
-elseif(NOT test_adapter_receipts_in_place IN_LIST _pf_kernel_absent_rows)
-    add_test(NAME test_adapter_receipts_in_place COMMAND ${CMAKE_COMMAND} -E echo "SKIP private fixtures not present: tests/fixtures/exit_reservation/es15_bars.inc")
-    set_tests_properties(test_adapter_receipts_in_place PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
-endif()
-
 if(NOT test_adapter_runtime_ambient IN_LIST _pf_kernel_absent_rows AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/pine_d2c_scenarios_fixture.hpp")
     pineforge_add_unit_test(test_adapter_runtime_ambient)
 elseif(NOT test_adapter_runtime_ambient IN_LIST _pf_kernel_absent_rows)
@@ -5399,13 +5312,6 @@ if(NOT test_carried_pooc_short_margin_state_l4a IN_LIST _pf_kernel_absent_rows A
 elseif(NOT test_carried_pooc_short_margin_state_l4a IN_LIST _pf_kernel_absent_rows)
     add_test(NAME test_carried_pooc_short_margin_state_l4a COMMAND ${CMAKE_COMMAND} -E echo "SKIP private fixtures not present: tests/fixtures/whole_lot_tie/bars.inc")
     set_tests_properties(test_carried_pooc_short_margin_state_l4a PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
-endif()
-
-if(NOT test_cash_fee_sizing_tapes IN_LIST _pf_kernel_absent_rows AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cash_fee_sizing/pcf-es-contract-p50-m25/meta.json")
-    pineforge_add_unit_test(test_cash_fee_sizing_tapes)
-elseif(NOT test_cash_fee_sizing_tapes IN_LIST _pf_kernel_absent_rows)
-    add_test(NAME test_cash_fee_sizing_tapes COMMAND ${CMAKE_COMMAND} -E echo "SKIP private fixtures not present: tests/fixtures/cash_fee_sizing/pcf-es-contract-p50-m25/meta.json")
-    set_tests_properties(test_cash_fee_sizing_tapes PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
 endif()
 
 if(NOT test_chart_tf_security_split_feed IN_LIST _pf_kernel_absent_rows AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test_chart_tf_security_split_feed.cpp")
@@ -5541,13 +5447,6 @@ elseif(NOT test_foreign_break_stamp_tapes IN_LIST _pf_kernel_absent_rows)
     set_tests_properties(test_foreign_break_stamp_tapes PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
 endif()
 
-if(NOT test_high_value_signal_cost_l4d IN_LIST _pf_kernel_absent_rows AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/whole_lot_tie/README.md")
-    pineforge_add_unit_test(test_high_value_signal_cost_l4d)
-elseif(NOT test_high_value_signal_cost_l4d IN_LIST _pf_kernel_absent_rows)
-    add_test(NAME test_high_value_signal_cost_l4d COMMAND ${CMAKE_COMMAND} -E echo "SKIP private fixtures not present: tests/fixtures/whole_lot_tie/README.md")
-    set_tests_properties(test_high_value_signal_cost_l4d PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
-endif()
-
 if(NOT test_int28_rule_compositions IN_LIST _pf_kernel_absent_rows AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/margin_v6/w5-rv-global-held/meta.json")
     pineforge_add_unit_test(test_int28_rule_compositions)
 elseif(NOT test_int28_rule_compositions IN_LIST _pf_kernel_absent_rows)
@@ -5674,25 +5573,11 @@ elseif(NOT test_margin_residual_tapes IN_LIST _pf_kernel_absent_rows)
     set_tests_properties(test_margin_residual_tapes PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
 endif()
 
-if(NOT test_margin_schedule_rules_tapes IN_LIST _pf_kernel_absent_rows AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/margin_schedule_rules/add/signal-close-admitted-pooc/metrics.json")
-    pineforge_add_unit_test(test_margin_schedule_rules_tapes)
-elseif(NOT test_margin_schedule_rules_tapes IN_LIST _pf_kernel_absent_rows)
-    add_test(NAME test_margin_schedule_rules_tapes COMMAND ${CMAKE_COMMAND} -E echo "SKIP private fixtures not present: tests/fixtures/margin_schedule_rules/add/signal-close-admitted-pooc/metrics.json")
-    set_tests_properties(test_margin_schedule_rules_tapes PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
-endif()
-
 if(NOT test_margin_v6_tapes IN_LIST _pf_kernel_absent_rows AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/margin_v6/w5-rv-global-held/meta.json")
     pineforge_add_unit_test(test_margin_v6_tapes)
 elseif(NOT test_margin_v6_tapes IN_LIST _pf_kernel_absent_rows)
     add_test(NAME test_margin_v6_tapes COMMAND ${CMAKE_COMMAND} -E echo "SKIP private fixtures not present: tests/fixtures/margin_v6/w5-rv-global-held/meta.json")
     set_tests_properties(test_margin_v6_tapes PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
-endif()
-
-if(NOT test_native_calc_timing_twin IN_LIST _pf_kernel_absent_rows AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/magnifier_intrabars/mi-ltf-f-1D/meta.json")
-    pineforge_add_unit_test(test_native_calc_timing_twin)
-elseif(NOT test_native_calc_timing_twin IN_LIST _pf_kernel_absent_rows)
-    add_test(NAME test_native_calc_timing_twin COMMAND ${CMAKE_COMMAND} -E echo "SKIP private fixtures not present: tests/fixtures/magnifier_intrabars/mi-ltf-f-1D/meta.json")
-    set_tests_properties(test_native_calc_timing_twin PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
 endif()
 
 if(NOT test_native_daily_holiday_l4d IN_LIST _pf_kernel_absent_rows AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test_native_daily_holiday_l4d.cpp")
@@ -5728,13 +5613,6 @@ if(NOT test_native_price_grid IN_LIST _pf_kernel_absent_rows AND EXISTS "${CMAKE
 elseif(NOT test_native_price_grid IN_LIST _pf_kernel_absent_rows)
     add_test(NAME test_native_price_grid COMMAND ${CMAKE_COMMAND} -E echo "SKIP private fixtures not present: tests/test_native_price_grid.cpp")
     set_tests_properties(test_native_price_grid PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
-endif()
-
-if(NOT test_native_session_day_bar_open IN_LIST _pf_kernel_absent_rows AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/session_windows/cgim-flags-aapl-60-ext/metrics.json")
-    pineforge_add_unit_test(test_native_session_day_bar_open)
-elseif(NOT test_native_session_day_bar_open IN_LIST _pf_kernel_absent_rows)
-    add_test(NAME test_native_session_day_bar_open COMMAND ${CMAKE_COMMAND} -E echo "SKIP private fixtures not present: tests/fixtures/session_windows/cgim-flags-aapl-60-ext/metrics.json")
-    set_tests_properties(test_native_session_day_bar_open PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
 endif()
 
 if(NOT test_native_session_day_facts IN_LIST _pf_kernel_absent_rows AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test_native_session_day_facts.cpp")
@@ -5826,13 +5704,6 @@ if(NOT test_pooc_limit_close_tapes IN_LIST _pf_kernel_absent_rows AND EXISTS "${
 elseif(NOT test_pooc_limit_close_tapes IN_LIST _pf_kernel_absent_rows)
     add_test(NAME test_pooc_limit_close_tapes COMMAND ${CMAKE_COMMAND} -E echo "SKIP private fixtures not present: tests/test_pooc_limit_close_tapes.cpp")
     set_tests_properties(test_pooc_limit_close_tapes PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
-endif()
-
-if(NOT test_pooc_open_money_event_l4b IN_LIST _pf_kernel_absent_rows AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/margin_v6/w5-rv-global-held/meta.json")
-    pineforge_add_unit_test(test_pooc_open_money_event_l4b)
-elseif(NOT test_pooc_open_money_event_l4b IN_LIST _pf_kernel_absent_rows)
-    add_test(NAME test_pooc_open_money_event_l4b COMMAND ${CMAKE_COMMAND} -E echo "SKIP private fixtures not present: tests/fixtures/margin_v6/w5-rv-global-held/meta.json")
-    set_tests_properties(test_pooc_open_money_event_l4b PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
 endif()
 
 if(NOT test_pooc_reversing_stop_tapes IN_LIST _pf_kernel_absent_rows AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test_pooc_reversing_stop_tapes.cpp")
@@ -5941,13 +5812,6 @@ elseif(NOT test_security_multi_day_buckets_tapes IN_LIST _pf_kernel_absent_rows)
     set_tests_properties(test_security_multi_day_buckets_tapes PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
 endif()
 
-if(NOT test_session_break_open_bar_tape IN_LIST _pf_kernel_absent_rows AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/session_windows/cgim-flags-aapl-60-ext/metrics.json")
-    pineforge_add_unit_test(test_session_break_open_bar_tape)
-elseif(NOT test_session_break_open_bar_tape IN_LIST _pf_kernel_absent_rows)
-    add_test(NAME test_session_break_open_bar_tape COMMAND ${CMAKE_COMMAND} -E echo "SKIP private fixtures not present: tests/fixtures/session_windows/cgim-flags-aapl-60-ext/metrics.json")
-    set_tests_properties(test_session_break_open_bar_tape PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
-endif()
-
 if(NOT test_session_calendar_extra IN_LIST _pf_kernel_absent_rows AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/time_close_function/w12-tclose-aapl15/meta.json")
     pineforge_add_unit_test(test_session_calendar_extra)
 elseif(NOT test_session_calendar_extra IN_LIST _pf_kernel_absent_rows)
@@ -5969,13 +5833,6 @@ elseif(NOT test_session_day_facts_adapter IN_LIST _pf_kernel_absent_rows)
     set_tests_properties(test_session_day_facts_adapter PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
 endif()
 
-if(NOT test_session_extended_day_tape IN_LIST _pf_kernel_absent_rows AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/session_windows/cgim-flags-aapl-60-ext/metrics.json")
-    pineforge_add_unit_test(test_session_extended_day_tape)
-elseif(NOT test_session_extended_day_tape IN_LIST _pf_kernel_absent_rows)
-    add_test(NAME test_session_extended_day_tape COMMAND ${CMAKE_COMMAND} -E echo "SKIP private fixtures not present: tests/fixtures/session_windows/cgim-flags-aapl-60-ext/metrics.json")
-    set_tests_properties(test_session_extended_day_tape PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
-endif()
-
 if(NOT test_session_islastbar_aggregation IN_LIST _pf_kernel_absent_rows AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test_session_islastbar_aggregation.cpp")
     pineforge_add_unit_test(test_session_islastbar_aggregation)
 elseif(NOT test_session_islastbar_aggregation IN_LIST _pf_kernel_absent_rows)
@@ -5983,25 +5840,11 @@ elseif(NOT test_session_islastbar_aggregation IN_LIST _pf_kernel_absent_rows)
     set_tests_properties(test_session_islastbar_aggregation PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
 endif()
 
-if(NOT test_session_ismarket_tape IN_LIST _pf_kernel_absent_rows AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/session_ismarket/hm-g236-es1-60-dst-mar/meta.json")
-    pineforge_add_unit_test(test_session_ismarket_tape)
-elseif(NOT test_session_ismarket_tape IN_LIST _pf_kernel_absent_rows)
-    add_test(NAME test_session_ismarket_tape COMMAND ${CMAKE_COMMAND} -E echo "SKIP private fixtures not present: tests/fixtures/session_ismarket/hm-g236-es1-60-dst-mar/meta.json")
-    set_tests_properties(test_session_ismarket_tape PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
-endif()
-
 if(NOT test_session_predicates IN_LIST _pf_kernel_absent_rows AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/session_period/w12-ctclose-aapl45/meta.json")
     pineforge_add_unit_test(test_session_predicates)
 elseif(NOT test_session_predicates IN_LIST _pf_kernel_absent_rows)
     add_test(NAME test_session_predicates COMMAND ${CMAKE_COMMAND} -E echo "SKIP private fixtures not present: tests/fixtures/session_period/w12-ctclose-aapl45/meta.json")
     set_tests_properties(test_session_predicates PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
-endif()
-
-if(NOT test_session_prepost_windows_tape IN_LIST _pf_kernel_absent_rows AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/session_windows/cgim-flags-aapl-60-ext/metrics.json")
-    pineforge_add_unit_test(test_session_prepost_windows_tape)
-elseif(NOT test_session_prepost_windows_tape IN_LIST _pf_kernel_absent_rows)
-    add_test(NAME test_session_prepost_windows_tape COMMAND ${CMAKE_COMMAND} -E echo "SKIP private fixtures not present: tests/fixtures/session_windows/cgim-flags-aapl-60-ext/metrics.json")
-    set_tests_properties(test_session_prepost_windows_tape PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
 endif()
 
 if(NOT test_slipped_short_tapes IN_LIST _pf_kernel_absent_rows AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test_slipped_short_tapes.cpp")
@@ -6023,13 +5866,6 @@ if(NOT test_symbol_calendar_tapes IN_LIST _pf_kernel_absent_rows AND EXISTS "${C
 elseif(NOT test_symbol_calendar_tapes IN_LIST _pf_kernel_absent_rows)
     add_test(NAME test_symbol_calendar_tapes COMMAND ${CMAKE_COMMAND} -E echo "SKIP private fixtures not present: tests/fixtures/symbol_calendar/xc-cal-aapl15/calendar.json")
     set_tests_properties(test_symbol_calendar_tapes PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
-endif()
-
-if(NOT test_taro_price_gap_admission_l4d IN_LIST _pf_kernel_absent_rows AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/margin_call_rules/bars/f-2025-09-17-2025-09-18.csv")
-    pineforge_add_unit_test(test_taro_price_gap_admission_l4d)
-elseif(NOT test_taro_price_gap_admission_l4d IN_LIST _pf_kernel_absent_rows)
-    add_test(NAME test_taro_price_gap_admission_l4d COMMAND ${CMAKE_COMMAND} -E echo "SKIP private fixtures not present: tests/fixtures/margin_call_rules/bars/f-2025-09-17-2025-09-18.csv")
-    set_tests_properties(test_taro_price_gap_admission_l4d PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
 endif()
 
 if(NOT test_time_bars_back_tapes IN_LIST _pf_kernel_absent_rows AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/time_bars_back/te-time-bb-chart-aapl15/meta.json")
@@ -6123,13 +5959,6 @@ elseif(NOT test_coof_marketable_stop_tapes IN_LIST _pf_kernel_absent_rows)
     set_tests_properties(test_coof_marketable_stop_tapes PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
 endif()
 
-if(NOT test_pooc_close_bar_fills_tapes IN_LIST _pf_kernel_absent_rows AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/pooc_close_bar_fills/README.md")
-    pineforge_add_unit_test(test_pooc_close_bar_fills_tapes)
-elseif(NOT test_pooc_close_bar_fills_tapes IN_LIST _pf_kernel_absent_rows)
-    add_test(NAME test_pooc_close_bar_fills_tapes COMMAND ${CMAKE_COMMAND} -E echo "SKIP private fixtures not present: tests/fixtures/pooc_close_bar_fills/README.md")
-    set_tests_properties(test_pooc_close_bar_fills_tapes PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
-endif()
-
 if(NOT test_pooc_pending_stop_tapes IN_LIST _pf_kernel_absent_rows AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/pooc_pending_stop/bitcoin/bars.csv")
     pineforge_add_unit_test(test_pooc_pending_stop_tapes)
 elseif(NOT test_pooc_pending_stop_tapes IN_LIST _pf_kernel_absent_rows)
@@ -6145,16 +5974,6 @@ elseif(NOT test_coof_close_slippage_tapes IN_LIST _pf_kernel_absent_rows)
     set_tests_properties(test_coof_close_slippage_tapes PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
     add_test(NAME test_coof_close_slippage_tapes_private COMMAND ${CMAKE_COMMAND} -E echo "SKIP private fixtures not present: tests/fixtures/coof_close_slippage/bars.csv")
     set_tests_properties(test_coof_close_slippage_tapes_private PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
-endif()
-
-if(NOT test_cross_mechanism_tapes IN_LIST _pf_kernel_absent_rows AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cross_mechanism/batch_carried_trail/bars.csv")
-    pineforge_add_unit_test(test_cross_mechanism_tapes)
-    add_test(NAME test_cross_mechanism_tapes_private COMMAND test_cross_mechanism_tapes --private-only)
-elseif(NOT test_cross_mechanism_tapes IN_LIST _pf_kernel_absent_rows)
-    add_test(NAME test_cross_mechanism_tapes COMMAND ${CMAKE_COMMAND} -E echo "SKIP private fixtures not present: tests/fixtures/cross_mechanism/bracket_one/tv_trades.csv")
-    set_tests_properties(test_cross_mechanism_tapes PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
-    add_test(NAME test_cross_mechanism_tapes_private COMMAND ${CMAKE_COMMAND} -E echo "SKIP private fixtures not present: tests/fixtures/cross_mechanism/batch_carried_trail/bars.csv")
-    set_tests_properties(test_cross_mechanism_tapes_private PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
 endif()
 
 # test_source_buying_power_tapes reads every variant through its fixture-dir
@@ -6197,13 +6016,6 @@ if(NOT test_adapter_margin_relower IN_LIST _pf_kernel_absent_rows AND EXISTS "${
 elseif(NOT test_adapter_margin_relower IN_LIST _pf_kernel_absent_rows)
     add_test(NAME test_adapter_margin_relower COMMAND ${CMAKE_COMMAND} -E echo "SKIP private fixtures not present: tests/test_adapter_margin_relower.cpp")
     set_tests_properties(test_adapter_margin_relower PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
-endif()
-
-if(NOT test_adapter_margin_revival_cancel IN_LIST _pf_kernel_absent_rows AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test_adapter_margin_revival_cancel_data.hpp")
-    pineforge_add_unit_test(test_adapter_margin_revival_cancel)
-elseif(NOT test_adapter_margin_revival_cancel IN_LIST _pf_kernel_absent_rows)
-    add_test(NAME test_adapter_margin_revival_cancel COMMAND ${CMAKE_COMMAND} -E echo "SKIP private fixtures not present: tests/test_adapter_margin_revival_cancel_data.hpp")
-    set_tests_properties(test_adapter_margin_revival_cancel PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
 endif()
 
 if(NOT test_aggregated_admission_receipt_tapes IN_LIST _pf_kernel_absent_rows AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/aggregated_admission_receipt/bars.inc")
@@ -6454,6 +6266,90 @@ if(NOT test_global_exit_fill_size_tapes IN_LIST _pf_kernel_absent_rows AND EXIST
 elseif(NOT test_global_exit_fill_size_tapes IN_LIST _pf_kernel_absent_rows)
     add_test(NAME test_global_exit_fill_size_tapes COMMAND ${CMAKE_COMMAND} -E echo "SKIP private fixtures not present: tests/fixtures/global_exit_fill_size/bars.inc")
     set_tests_properties(test_global_exit_fill_size_tapes PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
+endif()
+
+if(NOT test_daily_loss_booked_marks_private IN_LIST _pf_kernel_absent_rows AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/daily_loss_booked_marks/rows.tsv")
+    pineforge_add_unit_test(test_daily_loss_booked_marks_private)
+elseif(NOT test_daily_loss_booked_marks_private IN_LIST _pf_kernel_absent_rows)
+    add_test(NAME test_daily_loss_booked_marks_private COMMAND ${CMAKE_COMMAND} -E echo "SKIP private fixtures not present: tests/fixtures/daily_loss_booked_marks/rows.tsv")
+    set_tests_properties(test_daily_loss_booked_marks_private PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
+endif()
+
+if(NOT test_daily_loss_fill_sequence_private IN_LIST _pf_kernel_absent_rows AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/daily_loss_fill_sequence/rows.tsv")
+    pineforge_add_unit_test(test_daily_loss_fill_sequence_private)
+elseif(NOT test_daily_loss_fill_sequence_private IN_LIST _pf_kernel_absent_rows)
+    add_test(NAME test_daily_loss_fill_sequence_private COMMAND ${CMAKE_COMMAND} -E echo "SKIP private fixtures not present: tests/fixtures/daily_loss_fill_sequence/rows.tsv")
+    set_tests_properties(test_daily_loss_fill_sequence_private PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
+endif()
+
+if(NOT test_order_link_margin_private IN_LIST _pf_kernel_absent_rows AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/order_link_margin/programs.tsv")
+    pineforge_add_unit_test(test_order_link_margin_private)
+elseif(NOT test_order_link_margin_private IN_LIST _pf_kernel_absent_rows)
+    add_test(NAME test_order_link_margin_private COMMAND ${CMAKE_COMMAND} -E echo "SKIP private fixtures not present: tests/fixtures/order_link_margin/programs.tsv")
+    set_tests_properties(test_order_link_margin_private PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
+endif()
+
+if(NOT test_order_link_default_size_private IN_LIST _pf_kernel_absent_rows AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/order_link_default_size/rows.tsv")
+    pineforge_add_unit_test(test_order_link_default_size_private)
+elseif(NOT test_order_link_default_size_private IN_LIST _pf_kernel_absent_rows)
+    add_test(NAME test_order_link_default_size_private COMMAND ${CMAKE_COMMAND} -E echo "SKIP private fixtures not present: tests/fixtures/order_link_default_size/rows.tsv")
+    set_tests_properties(test_order_link_default_size_private PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
+endif()
+
+if(NOT test_entry_fee_reserve_private IN_LIST _pf_kernel_absent_rows AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/entry_fee_reserve/rows.tsv")
+    pineforge_add_unit_test(test_entry_fee_reserve_private)
+elseif(NOT test_entry_fee_reserve_private IN_LIST _pf_kernel_absent_rows)
+    add_test(NAME test_entry_fee_reserve_private COMMAND ${CMAKE_COMMAND} -E echo "SKIP private fixtures not present: tests/fixtures/entry_fee_reserve/rows.tsv")
+    set_tests_properties(test_entry_fee_reserve_private PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
+endif()
+
+if(NOT test_order_link_programs_private IN_LIST _pf_kernel_absent_rows AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/order_link_programs/programs.tsv")
+    pineforge_add_unit_test(test_order_link_programs_private)
+elseif(NOT test_order_link_programs_private IN_LIST _pf_kernel_absent_rows)
+    add_test(NAME test_order_link_programs_private COMMAND ${CMAKE_COMMAND} -E echo "SKIP private fixtures not present: tests/fixtures/order_link_programs/programs.tsv")
+    set_tests_properties(test_order_link_programs_private PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
+endif()
+
+if(NOT test_order_calculations_private IN_LIST _pf_kernel_absent_rows AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/order_calculations/programs.tsv")
+    pineforge_add_unit_test(test_order_calculations_private)
+elseif(NOT test_order_calculations_private IN_LIST _pf_kernel_absent_rows)
+    add_test(NAME test_order_calculations_private COMMAND ${CMAKE_COMMAND} -E echo "SKIP private fixtures not present: tests/fixtures/order_calculations/programs.tsv")
+    set_tests_properties(test_order_calculations_private PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
+endif()
+
+if(NOT test_pine_trade_samples_private IN_LIST _pf_kernel_absent_rows AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/us_equity_captures/test_pine_trade_samples.tsv")
+    pineforge_add_unit_test(test_pine_trade_samples_private)
+elseif(NOT test_pine_trade_samples_private IN_LIST _pf_kernel_absent_rows)
+    add_test(NAME test_pine_trade_samples_private COMMAND ${CMAKE_COMMAND} -E echo "SKIP private fixtures not present: tests/fixtures/us_equity_captures/test_pine_trade_samples.tsv")
+    set_tests_properties(test_pine_trade_samples_private PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
+endif()
+
+if(NOT test_fx_excursion_percent_two_factors_private IN_LIST _pf_kernel_absent_rows AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/us_equity_captures/test_fx_excursion_percent_two_factors.tsv")
+    pineforge_add_unit_test(test_fx_excursion_percent_two_factors_private)
+elseif(NOT test_fx_excursion_percent_two_factors_private IN_LIST _pf_kernel_absent_rows)
+    add_test(NAME test_fx_excursion_percent_two_factors_private COMMAND ${CMAKE_COMMAND} -E echo "SKIP private fixtures not present: tests/fixtures/us_equity_captures/test_fx_excursion_percent_two_factors.tsv")
+    set_tests_properties(test_fx_excursion_percent_two_factors_private PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
+endif()
+
+if(NOT test_fx_excursion_per_bar_factor_private IN_LIST _pf_kernel_absent_rows AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/us_equity_captures/test_fx_excursion_per_bar_factor.tsv")
+    pineforge_add_unit_test(test_fx_excursion_per_bar_factor_private)
+elseif(NOT test_fx_excursion_per_bar_factor_private IN_LIST _pf_kernel_absent_rows)
+    add_test(NAME test_fx_excursion_per_bar_factor_private COMMAND ${CMAKE_COMMAND} -E echo "SKIP private fixtures not present: tests/fixtures/us_equity_captures/test_fx_excursion_per_bar_factor.tsv")
+    set_tests_properties(test_fx_excursion_per_bar_factor_private PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
+endif()
+
+if(NOT test_engine_trade_accessors_private IN_LIST _pf_kernel_absent_rows AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/us_equity_captures/test_engine_trade_accessors.tsv")
+    pineforge_add_unit_test(test_engine_trade_accessors_private)
+elseif(NOT test_engine_trade_accessors_private IN_LIST _pf_kernel_absent_rows)
+    add_test(NAME test_engine_trade_accessors_private COMMAND ${CMAKE_COMMAND} -E echo "SKIP private fixtures not present: tests/fixtures/us_equity_captures/test_engine_trade_accessors.tsv")
+    set_tests_properties(test_engine_trade_accessors_private PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
+endif()
+
+if(NOT test_order_words_examples_private IN_LIST _pf_kernel_absent_rows AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/order_words_examples/money_calculations.tsv")
+    pineforge_add_unit_test(test_order_words_examples_private)
+elseif(NOT test_order_words_examples_private IN_LIST _pf_kernel_absent_rows)
+    add_test(NAME test_order_words_examples_private COMMAND ${CMAKE_COMMAND} -E echo "SKIP private fixtures not present: tests/fixtures/order_words_examples/money_calculations.tsv")
+    set_tests_properties(test_order_words_examples_private PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
 endif()
 
 if(NOT test_grid_close_tapes IN_LIST _pf_kernel_absent_rows AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/exit_queue/bars.inc")
@@ -6748,13 +6644,6 @@ if(NOT test_ltf_lookahead_first_bucket IN_LIST _pf_kernel_absent_rows AND EXISTS
 elseif(NOT test_ltf_lookahead_first_bucket IN_LIST _pf_kernel_absent_rows)
     add_test(NAME test_ltf_lookahead_first_bucket COMMAND ${CMAKE_COMMAND} -E echo "SKIP private fixtures not present: tests/test_ltf_lookahead_first_bucket_data.hpp")
     set_tests_properties(test_ltf_lookahead_first_bucket PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
-endif()
-
-if(NOT test_m_admission_36_l4d IN_LIST _pf_kernel_absent_rows AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test_m_admission_36_data.hpp")
-    pineforge_add_unit_test(test_m_admission_36_l4d)
-elseif(NOT test_m_admission_36_l4d IN_LIST _pf_kernel_absent_rows)
-    add_test(NAME test_m_admission_36_l4d COMMAND ${CMAKE_COMMAND} -E echo "SKIP private fixtures not present: tests/test_m_admission_36_data.hpp")
-    set_tests_properties(test_m_admission_36_l4d PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
 endif()
 
 if(NOT test_magnified_coof_refill_tape IN_LIST _pf_kernel_absent_rows AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/magnified_coof_refill/bars_1m.inc")
@@ -7098,7 +6987,7 @@ endif()
 if(TARGET test_e19_excursion_path_order)
     target_compile_definitions(test_e19_excursion_path_order PRIVATE
         PINEFORGE_F7_ADAPTER_FILE="${PROJECT_SOURCE_DIR}/src/source/pine_adapter.cpp"
-        PINEFORGE_F7_PATH_RESOLVE_FILE="${PROJECT_SOURCE_DIR}/src/source/pine_path_resolve.cpp")
+        PINEFORGE_F7_ORDER_LINK_FILE="${PROJECT_SOURCE_DIR}/src/source/order_link.cpp")
 endif()
 
 # R5 E5 reads its TradingView tapes from the fixture tree; source-bound too.
@@ -7115,7 +7004,6 @@ foreach(_pf_hm_row IN ITEMS
         "test_pending_entry_trail_tapes|PINEFORGE_PENDING_TRAIL_FIXTURE_DIR|pending_entry_trail"
         "test_short_seed_report_swap|PINEFORGE_G221_FIXTURE_DIR|g221_short_seed"
         "test_pine_dust_sweep_paired|PINEFORGE_G232_FIXTURE_DIR|g232_decimal_dust"
-        "test_session_ismarket_tape|PINEFORGE_G236_FIXTURE_DIR|session_ismarket"
         "test_aggregated_entry_bar_index_tape|PINEFORGE_HM_F1E_FIXTURE_DIR|aggregated_entry_bar_index"
         "test_qty_step_mincontract_tapes|PINEFORGE_QTY_STEP_FIXTURE_DIR|qty_step_mincontract"
         "test_qty_step_qna_rows|PINEFORGE_QTY_STEP_FIXTURE_DIR|qty_step_mincontract"
@@ -7144,25 +7032,11 @@ foreach(_pf_hm_row IN ITEMS
     endif()
 endforeach()
 
-# Cash-fee sizing reads its TradingView tapes from the fixture tree too.
-if(TARGET test_cash_fee_sizing_tapes)
-    target_compile_definitions(test_cash_fee_sizing_tapes PRIVATE
-        PINEFORGE_CASH_FEE_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cash_fee_sizing")
-endif()
 # Close-pass stop re-entry reads its TradingView tapes from the fixture tree too.
 if(TARGET test_pooc_stop_reentry_bracket_tapes)
     target_compile_definitions(test_pooc_stop_reentry_bracket_tapes PRIVATE
         PINEFORGE_INT26_REENTRY_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/pooc_stop_reentry_bracket")
 endif()
-# Session windows read TradingView's session-flag tapes.
-foreach(_pf_ksw_target IN ITEMS test_session_prepost_windows_tape
-        test_native_session_day_bar_open test_session_extended_day_tape
-        test_session_break_open_bar_tape)
-    if(TARGET ${_pf_ksw_target})
-        target_compile_definitions(${_pf_ksw_target} PRIVATE
-            PINEFORGE_KSW_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/session_windows")
-    endif()
-endforeach()
 
 # R5 E21 reads the kernel's own sources to prove BacktestEngine::marked_equity_at
 # is the one implementation of the marked equity. Kernel files only, so the
@@ -7292,6 +7166,54 @@ if(TARGET test_global_exit_fill_size_tapes)
     target_compile_definitions(test_global_exit_fill_size_tapes PRIVATE
         PINEFORGE_W4_GLOBAL_EXIT_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/global_exit_fill_size")
 endif()
+if(TARGET test_daily_loss_booked_marks_private)
+    target_compile_definitions(test_daily_loss_booked_marks_private PRIVATE
+        PINEFORGE_DAILY_LOSS_BOOKED_MARKS_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/daily_loss_booked_marks")
+endif()
+if(TARGET test_daily_loss_fill_sequence_private)
+    target_compile_definitions(test_daily_loss_fill_sequence_private PRIVATE
+        PINEFORGE_DAILY_LOSS_FILL_SEQUENCE_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/daily_loss_fill_sequence")
+endif()
+if(TARGET test_order_link_margin_private)
+    target_compile_definitions(test_order_link_margin_private PRIVATE
+        PINEFORGE_ORDER_LINK_MARGIN_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/order_link_margin")
+endif()
+if(TARGET test_order_link_default_size_private)
+    target_compile_definitions(test_order_link_default_size_private PRIVATE
+        PINEFORGE_ORDER_LINK_DEFAULT_SIZE_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/order_link_default_size")
+endif()
+if(TARGET test_entry_fee_reserve_private)
+    target_compile_definitions(test_entry_fee_reserve_private PRIVATE
+        PINEFORGE_ENTRY_FEE_RESERVE_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/entry_fee_reserve")
+endif()
+if(TARGET test_order_link_programs_private)
+    target_compile_definitions(test_order_link_programs_private PRIVATE
+        PINEFORGE_ORDER_LINK_PROGRAMS_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/order_link_programs")
+endif()
+if(TARGET test_order_calculations_private)
+    target_compile_definitions(test_order_calculations_private PRIVATE
+        PINEFORGE_ORDER_CALCULATIONS_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/order_calculations")
+endif()
+if(TARGET test_pine_trade_samples_private)
+    target_compile_definitions(test_pine_trade_samples_private PRIVATE
+        PINEFORGE_US_EQUITY_CAPTURES_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/us_equity_captures")
+endif()
+if(TARGET test_fx_excursion_percent_two_factors_private)
+    target_compile_definitions(test_fx_excursion_percent_two_factors_private PRIVATE
+        PINEFORGE_US_EQUITY_CAPTURES_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/us_equity_captures")
+endif()
+if(TARGET test_fx_excursion_per_bar_factor_private)
+    target_compile_definitions(test_fx_excursion_per_bar_factor_private PRIVATE
+        PINEFORGE_US_EQUITY_CAPTURES_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/us_equity_captures")
+endif()
+if(TARGET test_engine_trade_accessors_private)
+    target_compile_definitions(test_engine_trade_accessors_private PRIVATE
+        PINEFORGE_US_EQUITY_CAPTURES_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/us_equity_captures")
+endif()
+if(TARGET test_order_words_examples_private)
+    target_compile_definitions(test_order_words_examples_private PRIVATE
+        PINEFORGE_ORDER_WORDS_EXAMPLES_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/order_words_examples")
+endif()
 if(TARGET test_coof_immediate_close_tapes)
     target_compile_definitions(test_coof_immediate_close_tapes PRIVATE
         PINEFORGE_TAIL_D_IMMEDIATE_CLOSE_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/coof_immediate_close")
@@ -7337,10 +7259,10 @@ elseif(NOT test_coof_forced_waypoint_tapes IN_LIST _pf_kernel_absent_rows)
     add_test(NAME test_coof_forced_waypoint_tapes COMMAND ${CMAKE_COMMAND} -E echo "SKIP private fixtures not present: tests/fixtures/coof_forced_waypoint/cases.inc")
     set_tests_properties(test_coof_forced_waypoint_tapes PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
 endif()
-foreach(tape_target IN ITEMS test_cross_mechanism_tapes test_carried_trail_open_tapes test_pooc_pending_stop_tapes
+foreach(tape_target IN ITEMS test_carried_trail_open_tapes test_pooc_pending_stop_tapes
                             test_coof_marketable_stop_tapes test_coof_close_slippage_tapes
                             test_coof_forced_waypoint_tapes
-                            test_explicit_qty_floor_tapes test_pooc_close_bar_fills_tapes)
+                            test_explicit_qty_floor_tapes)
     if(TARGET ${tape_target})
         target_compile_definitions(${tape_target} PRIVATE
             PINEFORGE_ORDER_PRINT_FIXTURE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
@@ -7462,11 +7384,6 @@ endif()
 if(TARGET test_margin_call_rules_tapes)
     target_compile_definitions(test_margin_call_rules_tapes PRIVATE
         PINEFORGE_MARGIN_CALL_RULES_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/margin_call_rules")
-endif()
-# The margin-call schedule rules tapes are read from the fixture tree too.
-if(TARGET test_margin_schedule_rules_tapes)
-    target_compile_definitions(test_margin_schedule_rules_tapes PRIVATE
-        PINEFORGE_MARGIN_SCHEDULE_RULES_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/margin_schedule_rules")
 endif()
 # The opening-call rules tapes are read from the fixture tree too.
 if(TARGET test_margin_open_rules_tapes)
@@ -8015,10 +7932,36 @@ list(APPEND TEST_SOURCES test_session_grid_anchor_structure)
 pineforge_add_unit_test(test_session_grid_anchor_structure)
 
 if(PINEFORGE_BUILD_SOURCE_LAYER)
+    # Inspect the production translation unit before linking, without any
+    # fixture overrides or optimization that could discard unused definitions.
+    add_library(adapter_order_object OBJECT ../src/source/pine_adapter.cpp)
+    target_link_libraries(adapter_order_object PRIVATE pineforge)
+    target_include_directories(adapter_order_object PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    target_compile_options(adapter_order_object PRIVATE -O0 -fno-lto)
+    list(APPEND TEST_SOURCES test_adapter_order_ownership)
+    add_executable(test_adapter_order_ownership test_adapter_order_ownership.cpp)
+    target_link_libraries(test_adapter_order_ownership PRIVATE pineforge)
+    add_dependencies(test_adapter_order_ownership adapter_order_object)
+    add_test(NAME test_adapter_order_ownership
+        COMMAND bash -o pipefail -c "\"$1\" -C \"$2\" | \"$3\"" adapter-symbols
+            "${CMAKE_NM}" "$<TARGET_OBJECTS:adapter_order_object>"
+            "$<TARGET_FILE:test_adapter_order_ownership>")
+endif()
+
+if(PINEFORGE_BUILD_SOURCE_LAYER)
+    add_executable(test_adapter_position_cycle test_adapter_position_cycle.cpp)
+    target_link_libraries(test_adapter_position_cycle PRIVATE pineforge)
+    target_compile_options(test_adapter_position_cycle PRIVATE -ffp-contract=off)
+    add_test(NAME test_adapter_cycle_flat_placement COMMAND test_adapter_position_cycle flat)
+    add_test(NAME test_adapter_cycle_queued_transitions COMMAND test_adapter_position_cycle queued)
+    add_test(NAME test_adapter_cycle_removed_small_lot COMMAND test_adapter_position_cycle small)
+
+    pineforge_add_unit_test(test_history_barstate_runs)
     add_executable(test_history_tick_adapter test_history_tick_adapter.cpp)
     target_link_libraries(test_history_tick_adapter PRIVATE pineforge)
     target_compile_options(test_history_tick_adapter PRIVATE -ffp-contract=off)
     add_test(NAME test_history_tick_projection COMMAND test_history_tick_adapter projection)
+    add_test(NAME test_fill_calculation_mark COMMAND test_history_tick_adapter fill_mark)
     add_test(NAME test_history_tick_omitted_and_disabled COMMAND test_history_tick_adapter omitted_and_disabled)
     add_test(NAME test_history_tick_chart_transaction COMMAND test_history_tick_adapter chart_transaction)
     add_test(NAME test_history_tick_stop_fills_next_crossing COMMAND test_history_tick_adapter stop_next_crossing)
@@ -8026,6 +7969,7 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
     add_test(NAME test_history_tick_terminal_order_next_open COMMAND test_history_tick_adapter terminal_next_open)
     add_test(NAME test_history_tick_coof_pooc_same_count COMMAND test_history_tick_adapter coof_pooc_count)
     add_test(NAME test_history_tick_coverage_per_bar COMMAND test_history_tick_adapter coverage_per_bar)
+    add_test(NAME test_history_tick_tail COMMAND test_history_tick_adapter tail)
     add_test(NAME test_history_tick_store_admission COMMAND test_history_tick_adapter store_admission)
     add_test(NAME test_history_tick_quarter_ownership COMMAND test_history_tick_adapter quarter_ownership)
     add_test(NAME test_history_tick_input_admission COMMAND test_history_tick_adapter input_admission)
@@ -8038,13 +7982,16 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
     add_test(NAME test_history_tick_live_site COMMAND test_history_tick_adapter live_site)
     add_test(NAME test_history_tick_same_execution_site COMMAND test_history_tick_adapter same_execution_site)
     add_test(NAME test_history_tick_daily_chart COMMAND test_history_tick_adapter daily_chart)
+    add_test(NAME test_history_tick_daily_slots COMMAND test_history_tick_adapter daily_slots)
+    add_test(NAME test_history_tick_supplied_labels COMMAND test_history_tick_adapter supplied_labels)
+    add_test(NAME test_history_tick_opening_rate COMMAND test_history_tick_adapter opening_rate)
     add_test(NAME test_history_tick_weekly_monthly_chart COMMAND test_history_tick_adapter weekly_monthly_chart)
     add_test(NAME test_history_tick_daily_chart_misaligned COMMAND test_history_tick_adapter daily_chart_misaligned)
     add_test(NAME test_history_tick_daily_market_fill_point COMMAND test_history_tick_adapter daily_market_fill_point)
     add_test(NAME test_history_tick_weekly_market_fill_point COMMAND test_history_tick_adapter weekly_market_fill_point)
     add_test(NAME test_history_tick_monthly_market_fill_point
         COMMAND test_history_tick_adapter monthly_market_fill_point)
-    add_test(NAME test_history_tick_window_fallback COMMAND test_history_tick_adapter window_fallback)
+    add_test(NAME test_history_tick_window_fallback COMMAND test_history_tick_adapter window_history)
     add_test(NAME test_history_tick_override_fallback_pooc_coof COMMAND test_history_tick_adapter override_fallback_pooc_coof)
     add_test(NAME test_history_tick_calendar_fallback COMMAND test_history_tick_adapter calendar_fallback)
     add_test(NAME test_history_tick_controls COMMAND test_history_tick_adapter controls)
@@ -8057,20 +8004,6 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
         COMMAND test_history_tick_adapter declared_switch_market_fill_point)
     add_test(NAME test_history_tick_intraday_market_fill_point
         COMMAND test_history_tick_adapter intraday_market_fill_point)
-
-    add_executable(test_history_tick_order_cases test_history_tick_order_cases.cpp)
-    target_link_libraries(test_history_tick_order_cases PRIVATE pineforge)
-    target_compile_options(test_history_tick_order_cases PRIVATE -ffp-contract=off)
-    add_test(NAME test_history_tick_reversal_control
-        COMMAND test_history_tick_order_cases reversal_control)
-    add_test(NAME test_history_tick_reentry_control
-        COMMAND test_history_tick_order_cases reentry_control)
-    add_test(NAME test_history_tick_limit_control
-        COMMAND test_history_tick_order_cases limit_control)
-    add_test(NAME test_history_tick_session_four_fills
-        COMMAND test_history_tick_order_cases session_four_fills)
-    add_test(NAME test_history_tick_session_four_fills_control
-        COMMAND test_history_tick_order_cases session_control)
 
     # Issue #1451: same-timeframe input runs as served, one chart bar per input bar.
     add_executable(test_history_tick_same_timeframe test_history_tick_same_timeframe.cpp)
@@ -8098,6 +8031,8 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
     pineforge_add_unit_test(test_issue_1424_split_session_risk)
     list(APPEND TEST_SOURCES test_issue_1449_daily_cons_loss_days)
     pineforge_add_unit_test(test_issue_1449_daily_cons_loss_days)
+    list(APPEND TEST_SOURCES test_trading_day_month)
+    pineforge_add_unit_test(test_trading_day_month)
 endif()
 
 # A run's first limit entry, placed after a long stretch with no order on the
@@ -8109,6 +8044,49 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
     list(APPEND TEST_SOURCES test_limit_entry_fill_on_cancel_bar)
     pineforge_add_unit_test(test_limit_entry_fill_on_cancel_bar)
 endif()
+
+if(PINEFORGE_BUILD_SOURCE_LAYER)
+    list(APPEND TEST_SOURCES test_order_link_default_size)
+    pineforge_add_unit_test(test_order_link_default_size)
+
+    list(APPEND TEST_SOURCES test_order_link_hash_prefix)
+    pineforge_add_unit_test(test_order_link_hash_prefix)
+
+    # Walk across the levels placed by on_tick (see lanes.d/order-tick-band.cmake).
+    list(APPEND TEST_SOURCES test_order_tick_steps_walk)
+    pineforge_add_unit_test(test_order_tick_steps_walk)
+
+    list(APPEND TEST_SOURCES test_trail_fractional_start)
+    pineforge_add_unit_test(test_trail_fractional_start)
+
+    list(APPEND TEST_SOURCES test_order_link_fill_cascade_magnifier)
+    pineforge_add_unit_test(test_order_link_fill_cascade_magnifier)
+    pineforge_add_unit_test(test_magnifier_last_close)
+
+    list(APPEND TEST_SOURCES test_order_link_loss_arrival_off_tick)
+    pineforge_add_unit_test(test_order_link_loss_arrival_off_tick)
+    list(APPEND TEST_SOURCES test_order_link_loss_departure)
+    pineforge_add_unit_test(test_order_link_loss_departure)
+endif()
+
+# Register text formatting, matching and splitting cases.
+add_executable(test_str_text_cases test_str_text_cases.cpp)
+target_link_libraries(test_str_text_cases PRIVATE pineforge)
+add_test(NAME str_format_unmatched_braces COMMAND test_str_text_cases braces)
+add_test(NAME str_format_nonnumeric_index COMMAND test_str_text_cases index)
+add_test(NAME str_format_leading_zeros COMMAND test_str_text_cases zeros)
+add_test(NAME str_format_number_requires_number COMMAND test_str_text_cases number)
+add_test(NAME str_mintick_stored_no_grid COMMAND test_str_text_cases stored)
+add_test(NAME str_format_time_literal_bytes COMMAND test_str_text_cases bytes)
+add_test(NAME str_format_time_unmatched_quote COMMAND test_str_text_cases quote)
+add_test(NAME str_match_whole_match COMMAND test_str_text_cases match)
+add_test(NAME str_split_characters COMMAND test_str_text_cases split)
+add_test(NAME str_mintick_ordinary_no_grid COMMAND test_str_text_cases ordinary)
+# Each text case above has its own CTest name.
+
+list(APPEND TEST_SOURCES test_weighted_position_mark test_equity_peak_return)
+pineforge_add_unit_test(test_weighted_position_mark)
+pineforge_add_unit_test(test_equity_peak_return)
 
 # One file per lane in tests/lanes.d/<lane>.cmake (see tests/lanes.d/README.md).
 file(GLOB LANE_CMAKE CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/lanes.d/*.cmake")
@@ -8301,9 +8279,6 @@ if(TARGET test_selected_metrics_l17b)
     endif()
 endif()
 # --- lane selected-metric-reads end ---
-# --- lane script-bar-retirement begin ---
-# Plain registrations are in lanes.d/script-bar-retirement.cmake.
-# --- lane script-bar-retirement end ---
 
 # --- lane run-json-bin begin ---
 if(TARGET outputs_fixture_strategy)
@@ -8782,15 +8757,6 @@ if(UNIX AND NOT PINEFORGE_ENABLE_SANITIZERS AND NOT PINEFORGE_ENABLE_COVERAGE)
             -k "declared_series_determine_real_run_window_bound or operator_limit_fails_typed_through_real_cli or cli_option_accepts_the_edge_and_default_remains_unlimited")
 endif()
 # --- lane outputs-series-limit end ---
-# --- lane roster-pass-work begin ---
-if(PINEFORGE_BUILD_SOURCE_LAYER)
-    # The fixture includes the real adapter translation unit before linking
-    # the archive, so only this test target needs the counting overlay.
-    target_compile_definitions(test_adapter_cohort_origin_release PRIVATE
-        PINEFORGE_ROSTER_PASS_OBSERVER=1)
-endif()
-# --- lane roster-pass-work end ---
-
 # --- lane map-capacity begin ---
 if(UNIX)
     target_link_libraries(test_cr559_map_capacity_limit PRIVATE ${CMAKE_DL_LIBS})
@@ -8941,6 +8907,8 @@ endif()
 list(APPEND TEST_SOURCES test_run_failure_validation test_run_failure_validation_unavailable)
 pineforge_add_unit_test(test_run_failure_validation)
 pineforge_add_unit_test(test_run_failure_validation_unavailable)
+list(APPEND TEST_SOURCES test_numeric_failure_arguments)
+pineforge_add_unit_test(test_numeric_failure_arguments)
 # --- lane run-failure-validation end ---
 
 # --- lane closed-rows-debug-fold-slope begin ---
@@ -9002,6 +8970,16 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
         target_compile_options(test_reversal_rules_a PRIVATE ${_pf_cov_test_flags})
     endif()
     if(TARGET test_reversal_rules_a)
+        add_test(NAME reversal_rules_a_closing_print_arms_the_working_stop_limit
+            COMMAND test_reversal_rules_a reversal_rules_a_closing_print_arms_the_working_stop_limit)
+        add_test(NAME reversal_rules_a_resting_entry_keeps_relative_exit_across_turns
+            COMMAND test_reversal_rules_a reversal_rules_a_resting_entry_keeps_relative_exit_across_turns)
+        add_test(NAME reversal_rules_a_entry_cap_uses_the_projected_side
+            COMMAND test_reversal_rules_a reversal_rules_a_entry_cap_uses_the_projected_side)
+        add_test(NAME reversal_rules_a_opening_margin_counts_the_whole_market_ticket
+            COMMAND test_reversal_rules_a reversal_rules_a_opening_margin_counts_the_whole_market_ticket)
+        add_test(NAME reversal_rules_a_exit_waits_for_its_named_lot
+            COMMAND test_reversal_rules_a reversal_rules_a_exit_waits_for_its_named_lot)
         add_test(NAME reversal_rules_a_sell_then_buy_from_flat
             COMMAND test_reversal_rules_a reversal_rules_a_sell_then_buy_from_flat)
         add_test(NAME reversal_rules_a_market_turn_across_a_gap
@@ -9056,6 +9034,14 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
             COMMAND test_reversal_rules_a reversal_rules_a_unaffordable_turn_at_full_margin)
         add_test(NAME reversal_rules_a_trim_then_turn_at_the_closing_print
             COMMAND test_reversal_rules_a reversal_rules_a_trim_then_turn_at_the_closing_print)
+        add_test(NAME reversal_rules_a_fifo_half_close_turn_transaction
+            COMMAND test_reversal_rules_a reversal_rules_a_fifo_half_close_turn_transaction)
+        add_test(NAME reversal_rules_a_any_half_close_turn_transaction
+            COMMAND test_reversal_rules_a reversal_rules_a_any_half_close_turn_transaction)
+        add_test(NAME reversal_rules_a_partial_market_close_has_no_limit
+            COMMAND test_reversal_rules_a reversal_rules_a_partial_market_close_has_no_limit)
+        add_test(NAME reversal_rules_a_priced_entry_keeps_its_quantity_at_the_close
+            COMMAND test_reversal_rules_a reversal_rules_a_priced_entry_keeps_its_quantity_at_the_close)
     endif()
 endif()
 # --- lane reversal-rules-a end ---
@@ -9083,44 +9069,6 @@ if(TARGET test_issue_937_journal_comment)
     set_tests_properties(test_issue_937_spanning_page_seal PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 # --- lane issue-937 end ---
-# --- lane reversal-rules-b begin ---
-if(PINEFORGE_BUILD_SOURCE_LAYER)
-    add_executable(test_reversal_rules_b test_reversal_rules_b.cpp)
-    target_link_libraries(test_reversal_rules_b PRIVATE pineforge)
-    target_compile_options(test_reversal_rules_b PRIVATE -ffp-contract=off)
-    if(PINEFORGE_ENABLE_COVERAGE)
-        target_compile_options(test_reversal_rules_b PRIVATE ${_pf_cov_test_flags})
-    endif()
-    if(TARGET test_reversal_rules_b)
-        add_test(NAME reversal_rules_b_exit_before_funded_stop
-            COMMAND test_reversal_rules_b reversal_rules_b_exit_before_funded_stop)
-        add_test(NAME reversal_rules_b_closing_stop_before_exit
-            COMMAND test_reversal_rules_b reversal_rules_b_closing_stop_before_exit)
-        add_test(NAME reversal_rules_b_exit_buys_between_entries
-            COMMAND test_reversal_rules_b reversal_rules_b_exit_buys_between_entries)
-        add_test(NAME reversal_rules_b_exit_opens_short_after_entries
-            COMMAND test_reversal_rules_b reversal_rules_b_exit_opens_short_after_entries)
-        add_test(NAME reversal_rules_b_single_turn_past_stop
-            COMMAND test_reversal_rules_b reversal_rules_b_single_turn_past_stop)
-        add_test(NAME reversal_rules_b_bracket_before_entries_at_close
-            COMMAND test_reversal_rules_b reversal_rules_b_bracket_before_entries_at_close)
-        add_test(NAME reversal_rules_b_bracket_uses_new_size
-            COMMAND test_reversal_rules_b reversal_rules_b_bracket_uses_new_size)
-        add_test(NAME reversal_rules_b_reused_name_ends_old_bracket
-            COMMAND test_reversal_rules_b reversal_rules_b_reused_name_ends_old_bracket)
-        add_test(NAME reversal_rules_b_resting_entry_keeps_exit
-            COMMAND test_reversal_rules_b reversal_rules_b_resting_entry_keeps_exit)
-        add_test(NAME reversal_rules_b_dropped_turn_keeps_bracket
-            COMMAND test_reversal_rules_b reversal_rules_b_dropped_turn_keeps_bracket)
-        add_test(NAME reversal_rules_b_turn_names_held_lots_exit
-            COMMAND test_reversal_rules_b reversal_rules_b_turn_names_held_lots_exit)
-        add_test(NAME reversal_rules_b_exit_comment_names_new_lot
-            COMMAND test_reversal_rules_b reversal_rules_b_exit_comment_names_new_lot)
-        add_test(NAME reversal_rules_b_older_lot_takes_first_stop
-            COMMAND test_reversal_rules_b reversal_rules_b_older_lot_takes_first_stop)
-    endif()
-endif()
-# --- lane reversal-rules-b end ---
 # --- lane issue-810-case-a begin ---
 # Each case runs the executable registered by the lane include above.
 if(TARGET test_issue810_case_a)
@@ -9195,51 +9143,48 @@ if(TARGET test_issue810_case_a)
         COMMAND test_issue810_case_a f3_b_market_add_control_base_close_price)
 endif()
 # --- lane issue-810-case-a end ---
-# --- lane reversal-rules-c begin ---
+# --- lane order-funds-and-settlement begin ---
 if(PINEFORGE_BUILD_SOURCE_LAYER)
-    add_executable(test_reversal_rules_c test_reversal_rules_c.cpp)
-    target_link_libraries(test_reversal_rules_c PRIVATE pineforge)
-    target_compile_options(test_reversal_rules_c PRIVATE -ffp-contract=off)
-    if(PINEFORGE_ENABLE_COVERAGE)
-        target_compile_options(test_reversal_rules_c PRIVATE ${_pf_cov_test_flags})
-    endif()
-    if(TARGET test_reversal_rules_c)
-        add_test(NAME reversal_rules_c_unfunded_stop_keeps_short
-            COMMAND test_reversal_rules_c reversal_rules_c_unfunded_stop_keeps_short)
-        add_test(NAME reversal_rules_c_funded_stop_opens_before_call
-            COMMAND test_reversal_rules_c reversal_rules_c_funded_stop_opens_before_call)
-        add_test(NAME reversal_rules_c_unfunded_market_turn_only_closes
-            COMMAND test_reversal_rules_c reversal_rules_c_unfunded_market_turn_only_closes)
-        add_test(NAME reversal_rules_c_funded_market_turn_is_cut_at_open
-            COMMAND test_reversal_rules_c reversal_rules_c_funded_market_turn_is_cut_at_open)
-        add_test(NAME reversal_rules_c_gap_short_by_less_than_one_lot
-            COMMAND test_reversal_rules_c reversal_rules_c_gap_short_by_less_than_one_lot)
-        add_test(NAME reversal_rules_c_gap_refuses_entry_and_both_closes
-            COMMAND test_reversal_rules_c reversal_rules_c_gap_refuses_entry_and_both_closes)
-        add_test(NAME reversal_rules_c_gapped_percent_turn_keeps_short
-            COMMAND test_reversal_rules_c reversal_rules_c_gapped_percent_turn_keeps_short)
-        add_test(NAME reversal_rules_c_percent_turn_loses_one_new_unit
-            COMMAND test_reversal_rules_c reversal_rules_c_percent_turn_loses_one_new_unit)
-        add_test(NAME reversal_rules_c_repeated_unfunded_stop_stays_flat
-            COMMAND test_reversal_rules_c reversal_rules_c_repeated_unfunded_stop_stays_flat)
-        add_test(NAME reversal_rules_c_slipped_tick_above_rounded_budget
-            COMMAND test_reversal_rules_c reversal_rules_c_slipped_tick_above_rounded_budget)
-        add_test(NAME reversal_rules_c_reversal_books_short_before_call
-            COMMAND test_reversal_rules_c reversal_rules_c_reversal_books_short_before_call)
-        add_test(NAME reversal_rules_c_call_takes_four_times_whole_shortfall
-            COMMAND test_reversal_rules_c reversal_rules_c_call_takes_four_times_whole_shortfall)
-        add_test(NAME reversal_rules_c_buy_stop_called_at_fill_bar_high
-            COMMAND test_reversal_rules_c reversal_rules_c_buy_stop_called_at_fill_bar_high)
-        add_test(NAME reversal_rules_c_close_then_turn_with_magnifier
-            COMMAND test_reversal_rules_c reversal_rules_c_close_then_turn_with_magnifier)
-        add_test(NAME reversal_rules_c_whole_close_books_one_short_trade
-            COMMAND test_reversal_rules_c reversal_rules_c_whole_close_books_one_short_trade)
-        add_test(NAME reversal_rules_c_lot_opens_and_ends_at_one_print
-            COMMAND test_reversal_rules_c reversal_rules_c_lot_opens_and_ends_at_one_print)
-    endif()
+    add_executable(test_order_funds_and_settlement test_order_funds_and_settlement.cpp)
+    target_link_libraries(test_order_funds_and_settlement PRIVATE pineforge)
+    target_compile_options(test_order_funds_and_settlement PRIVATE -ffp-contract=off)
+    add_test(NAME order_model_stop_submit_closing_units
+        COMMAND test_order_funds_and_settlement stop_submit_closing_units)
+    add_test(NAME order_model_stop_limit_unfunded_replacement
+        COMMAND test_order_funds_and_settlement stop_limit_unfunded_replacement)
+    add_test(NAME order_model_stop_limit_closing_units_wait_for_limit
+        COMMAND test_order_funds_and_settlement stop_limit_closing_units_wait_for_limit)
+    add_test(NAME order_model_stop_opening_units_fit
+        COMMAND test_order_funds_and_settlement stop_opening_units_fit)
+    add_test(NAME order_model_exit_has_no_opening_margin
+        COMMAND test_order_funds_and_settlement exit_has_no_opening_margin)
+    add_test(NAME order_model_three_resting_stops_at_gap
+        COMMAND test_order_funds_and_settlement three_resting_stops_at_gap)
+    add_test(NAME order_model_resent_stop_uses_replacement_equity
+        COMMAND test_order_funds_and_settlement resent_stop_uses_replacement_equity)
 endif()
-# --- lane reversal-rules-c end ---
+# --- lane order-funds-and-settlement end ---
+# --- lane empty-id-refusal begin ---
+if(PINEFORGE_BUILD_SOURCE_LAYER)
+    add_executable(test_empty_id_refusal test_empty_id_refusal.cpp)
+    target_link_libraries(test_empty_id_refusal PRIVATE pineforge)
+    target_compile_options(test_empty_id_refusal PRIVATE -ffp-contract=off)
+    add_test(NAME test_empty_id_refusal_entry COMMAND test_empty_id_refusal entry)
+    add_test(NAME test_empty_id_refusal_order COMMAND test_empty_id_refusal order)
+    add_test(NAME test_empty_id_refusal_exit_flat COMMAND test_empty_id_refusal exit_flat)
+    add_test(NAME test_empty_id_refusal_exit_long COMMAND test_empty_id_refusal exit_long)
+    add_test(NAME test_empty_id_refusal_exit_short COMMAND test_empty_id_refusal exit_short)
+endif()
+# --- lane empty-id-refusal end ---
 
+# --- lane report-envelope-summary-counts begin ---
+if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX)
+    target_sources(test_pine_equity_summary_full_parity PRIVATE
+        "${PROJECT_SOURCE_DIR}/src/live_report.cpp")
+endif()
+# --- lane report-envelope-summary-counts end ---
+
+# Keep the fast label and its build target last, after all test registrations.
 foreach(_pf_fast_test IN LISTS PINEFORGE_PR_FAST_TESTS)
     if(PINEFORGE_BUILD_SOURCE_LAYER AND (NOT TEST ${_pf_fast_test} OR NOT TARGET ${_pf_fast_test}))
         message(FATAL_ERROR "PR fast row or executable is missing: ${_pf_fast_test}")

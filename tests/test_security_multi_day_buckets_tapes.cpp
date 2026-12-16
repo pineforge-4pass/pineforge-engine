@@ -276,7 +276,7 @@ void test_every_weekday_on_oanda() {
     const Lane eur{"pf-taila-ndgrid-eurusd-d", "America/New_York", "1700-1700", "forex",
                    1704146400000, 0};
     CHECK(replay(eur) == 604);
-    const Lane xau{"pf-taila-ndgrid-xauusd-d", "America/New_York", "1800-1700", "cfd",
+    const Lane xau{"pf-taila-ndgrid-xauusd-d", "America/New_York", "1700-1700", "cfd",
                    1704146400000, 0};
     CHECK(replay(xau) == 601);
 }

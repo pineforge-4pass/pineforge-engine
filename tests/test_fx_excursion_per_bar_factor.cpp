@@ -96,10 +96,70 @@ void excursions_take_each_bar_at_its_own_factor() {
     near("drawdown", row.max_drawdown, (100.0 - 90.0) * 10.0 * 1.0);
 }
 
+class SplitHost final : public source::PineStrategyHost {
+public:
+    SplitHost() {
+        initial_capital_ = 10000;
+        commission_type_ = CommissionType::PERCENT;
+        commission_value_ = 1;
+        margin_long_ = margin_short_ = 0;
+        process_orders_on_close_ = false;
+        set_syminfo_mintick(0.01);
+    }
+
+    void on_source_bar(const Bar&) override {
+        if (pine_bar_index() == 0) strategy_entry("L", true, kNaN, kNaN, 2.0);
+        if (pine_bar_index() == 2) strategy_close("L", "", 1.0);
+        if (pine_bar_index() == 3 && trade_count() == 1) {
+            up = closed_trade_max_runup_percent(0);
+            down = closed_trade_max_drawdown_percent(0);
+        }
+    }
+
+    double up = kNaN, down = kNaN;
+};
+
+// TradingView keeps each extreme at its own rate. Both the closed unit
+// and the survivor bear their own opening fee. A gain below that fee
+// gives zero run-up; the same fee adds to the loss.
+void split_excursions(double high, double expected_up) {
+    SplitHost host;
+    const std::vector<Bar> bars{flat_at(0, 100), flat_at(1, 100),
+        bar_at(2, 100, high, 95, 100), flat_at(3, 100), flat_at(4, 100)};
+    const std::int64_t times[]{0, 3 * kMinute};
+    const double rates[]{2, 1};
+    FX_CHECK(host.set_account_currency_fx_series(times, rates, 2));
+    run_plain(host, bars);
+    require_completed(host);
+    if (host.trade_count() != 1 || host.report_trade_count() != 2) {
+        std::fprintf(stderr, "NOT COMPARED: expected one close and two rows, got %d and %d\n",
+                     host.trade_count(), host.report_trade_count());
+        FX_CHECK(false);
+        return;
+    }
+    for (int i = 0; i < 2; ++i) {
+        const auto row = host.get_report_trade(i);
+        FX_CHECK(row.open_at_end == (i == 1));
+        FX_CHECK(row.qty == 1);
+        near("unit run-up after opening fee", row.max_runup, expected_up);
+        near("unit drawdown including opening fee", row.max_drawdown, 12);
+    }
+    // With no fee, a zero cost gives zero excursions and a loss on a negative
+    // cost is a positive run-up: the price alone does not decide the cost.
+    // The closed trade's cost includes the opening fee but excludes the exit
+    // fee. Each unit here carries half the opening fee of four, so each unit
+    // costs 100 + 2.
+    near("closed run-up percent", host.up, expected_up / 102 * 100);
+    // The exit fee is paid, and the divisor stays 102.
+    near("closed drawdown percent", host.down, 12.0 / 102 * 100);
+}
+
 }  // namespace
 
 int main() {
     std::printf("-- run-up and drawdown take each bar's excursion at that bar's factor\n");
     excursions_take_each_bar_at_its_own_factor();
+    split_excursions(104, 6);    // Gain 8 less 2 paid at entry.
+    split_excursions(100.5, 0);  // Gain 1 cannot cover the opening fee.
     return finish("excursions at each bar's factor");
 }

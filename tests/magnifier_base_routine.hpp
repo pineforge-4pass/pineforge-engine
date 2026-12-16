@@ -1,12 +1,11 @@
-// R5 lane D2-A: the magnifier sampler as it stood at the lane's base
-// (10f20197), and the bars its witnesses sample.
+// Reference sampler and the bars its witnesses sample. The original
+// arithmetic is retained with exact equality for coincident turns.
 //
 // The lane rewrites the sampler twice over -- it keeps no scratch between
 // calls and is handed its leg order (tests/test_magnifier_ordered_sampler.cpp),
 // and it takes four ENDPOINTS samples directly
 // (tests/test_magnifier_endpoints4.cpp) -- and both witnesses hold it to this
-// transcription, bit for bit. The arithmetic is the base routine's, statement
-// for statement; its three thread_local scratch vectors are locals here (each
+// transcription, bit for bit. Its three thread_local scratch vectors are locals here (each
 // was fully assigned before it was read), and the leg order it read through
 // bar_path_uses_high_first under the path-order override is passed in.
 //
@@ -65,9 +64,8 @@ inline void endpoints(std::vector<double>& t_values, int N, double len0, double 
     std::vector<double> mandatory;
     mandatory.assign({0.0, b0, b1, 1.0});
     std::sort(mandatory.begin(), mandatory.end());
-    mandatory.erase(std::unique(mandatory.begin(), mandatory.end(),
-        [](double a, double b) { return std::fabs(a - b) < internal::kPathTimeEps; }),
-        mandatory.end());
+    // Derived from rule 1 (machine play); no TradingView reading
+    mandatory.erase(std::unique(mandatory.begin(), mandatory.end()), mandatory.end());
     if (N == static_cast<int>(mandatory.size())) {
         t_values.resize(N);
         for (int i = 0; i < N; ++i)
@@ -89,7 +87,7 @@ inline void endpoints(std::vector<double>& t_values, int N, double len0, double 
         double t = static_cast<double>(i) / (remaining + 1);
         bool dup = false;
         for (double m : mandatory) {
-            if (std::fabs(t - m) < internal::kPathTimeEps) { dup = true; break; }
+            if (t == m) { dup = true; break; }
         }
         if (!dup) all_t.push_back(t);
     }
@@ -186,7 +184,7 @@ inline bool four_distinct_times(const Bar& bar, bool high_first) {
     if (!(l.total > 0.0) || !std::isfinite(l.total)) return false;
     const double t[4] = {0.0, l.len0 / l.total, (l.len0 + l.len1) / l.total, 1.0};
     for (int i = 0; i < 3; ++i) {
-        if (std::fabs(t[i] - t[i + 1]) < internal::kPathTimeEps) return false;
+        if (t[i] == t[i + 1]) return false;
     }
     return true;
 }
@@ -215,7 +213,7 @@ inline std::vector<Bar> sampler_bars() {
     bars.push_back(make_bar(100, 110, 90, 100));  // a tie: |H-O| == |O-L|
     bars.push_back(make_bar(100, 100, 100, 101)); // H == L, C apart
     bars.push_back(make_bar(100, 110, 110, 105)); // H == L, O apart
-    // Legs closer than the dedup tolerance relative to the path.
+    // Very short legs with distinct turning times.
     bars.push_back(make_bar(100, 100 + 1e-11, 90, 95));
     bars.push_back(make_bar(1e6, 1e6 + 1e-7, 1e6 - 50, 1e6 - 10));
     bars.push_back(make_bar(100, 110, 90, 90 + 1e-12));

@@ -1,12 +1,9 @@
 {
-  "outcome": "failed",
-  "code": "strategy_value_invalid",
-  "args": {
-    "field": "entry.limit_price",
-    "reason": "nonfinite"
-  },
-  "min_trades": 0,
-  "label": "S",
-  "pinned_by": "EN-132 S1a rules 2, 5; D2; revision 3 Appendix B entry.limit_price and Appendix D",
+  "outcome": "completed",
+  "code": null,
+  "args": {},
+  "min_trades": 1,
+  "label": "control",
+  "pinned_by": "Derived from the locked text: an infinite opening price isn't given; no TradingView reading",
   "native_boundary_control": "tests/test_value_admission_doors.cpp"
 }

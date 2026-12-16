@@ -25,14 +25,14 @@
 #include <vector>
 
 namespace pineforge {
-inline namespace engine_script_run_v20 {
+inline namespace engine_script_run_v22 {
 // The consumer's private group state, for seeding and reading it.
 struct NativeExecutionConsumerProbe {
     static native_calc::State& state(NativeExecutionConsumer& consumer) {
         return consumer.calc_group_->state;
     }
 };
-}  // inline namespace engine_script_run_v20
+}  // inline namespace engine_script_run_v22
 }  // namespace pineforge
 
 namespace {
@@ -66,7 +66,10 @@ int failures = 0;
 // none of this group's code: continuation hash 8797707128881238685
 // (0x7a17bc057ee3529d) and one trade row.
 // expectation corrected (#1223): 8797707128881238685 -> 3880617907096792917, because the consumer identity stepped to native-consumer/v10; the trade row count did not move.
-constexpr std::uint64_t kBaseContinuationHash = 3880617907096792917ULL;
+// expectation corrected: 3880617907096792917 -> 181051035247162548, because
+// the consumer identity stepped to native-consumer/v11, which also folds
+// the declared tick, move and scale; the trade row count did not move.
+constexpr std::uint64_t kBaseContinuationHash = 181051035247162548ULL;
 constexpr std::size_t kBaseTradeRows = 1;
 
 class Host final : public NativeStrategyHost {

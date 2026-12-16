@@ -525,7 +525,8 @@ void range_end_fold_matches_array() {
             double expected[] = {10000.0, 10000.0, 0.0, 0.0};
             // Independent in-memory reference, including the original seed.
             const auto fold = [&](double value) {
-                if (value > expected[0]) { expected[0] = value; expected[1] = value; }
+                // Derived from rule 17 (machine play); no TradingView reading
+                if (value >= expected[0]) { expected[0] = value; expected[1] = value; }
                 if (value < expected[1]) expected[1] = value;
                 expected[2] = std::max(expected[2], expected[0] - value);
                 expected[3] = std::max(expected[3], value - expected[1]);

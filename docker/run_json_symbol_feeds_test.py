@@ -26,7 +26,8 @@ ETH = {"ticker": "ETHUSDT", "tickerid": "BINANCE:ETHUSDT", "type": "crypto",
        "currency": "USDT", "basecurrency": "ETH", "mintick": 0.01, "pointvalue": 1.0,
        "mincontract": 0.0001, "session": "24x7", "timezone": "UTC", "country": None}
 ETH_FACTS = [(b"canonical", b"BINANCE:ETHUSDT"), (b"type", b"crypto"), (b"timezone", b"UTC"),
-             (b"session", b"24x7"), (b"currency", b"USDT"), (b"mintick", b"0.01")]
+             (b"session", b"24x7"), (b"currency", b"USDT"), (b"mintick", b"0.01"),
+             (b"pointvalue", b"1.0")]
 
 
 class FakeLib:
@@ -97,7 +98,8 @@ def test_facts_then_feeds_keyed_by_the_exact_string_and_canonical_timeframe(tmp_
     facts = [c for c in lib.calls if c[0] == "strategy_set_symbol_facts"]
     assert facts == [("strategy_set_symbol_facts", ST, b"BINANCE:ETHUSDT", f, v)
                      for f, v in ETH_FACTS]
-    assert [c[0] for c in lib.calls] == ["strategy_set_symbol_facts"] * 6 \
+    # expectation corrected: 6 -> 7, because the supplied point value is also installed.
+    assert [c[0] for c in lib.calls] == ["strategy_set_symbol_facts"] * 7 \
         + ["strategy_set_symbol_feed"] * 2
     (_, k1, tf1, rows1, close1, n1), (_, k2, tf2, rows2, close2, n2) = feed_calls(lib)
     assert (k1, tf1, n1, k2, tf2, n2) == (b"BINANCE:ETHUSDT", b"240", 3,
@@ -114,7 +116,7 @@ def test_record_names_what_was_installed(tmp_path):
     assert rec["canonicalization"] == "pf-symbol-feed-barc-close-le-v1"
     assert eth["facts"] == {"canonical": "BINANCE:ETHUSDT", "type": "crypto",
                             "timezone": "UTC", "session": "24x7", "currency": "USDT",
-                            "mintick": 0.01}
+                            "mintick": 0.01, "pointvalue": 1.0}
     assert sorted(eth["feeds"]) == ["1D", "240"]
     assert eth["feeds"]["240"]["bars"] == 3
     assert (eth["feeds"]["240"]["first_ts"], eth["feeds"]["240"]["last_ts"]) == (T0, T0 + 2 * H4)
@@ -131,6 +133,31 @@ def test_a_wrapped_syminfo_is_read_like_a_flat_one(tmp_path):
     flat = run_json.load_symbol_feeds(eth_index(tmp_path))[0]["facts"]
     wrapped = run_json.load_symbol_feeds(eth_index(tmp_path, {"syminfo": ETH}))[0]["facts"]
     assert flat == wrapped
+
+
+def test_point_value_is_installed_only_for_the_symbol_that_supplied_it(tmp_path):
+    lib = fake_lib()
+    path = index(tmp_path, {
+        "SYN:A": {"syminfo": {"pointvalue": 7.25}, "feeds": {"D": "a.csv"}},
+        "SYN:B": {"syminfo": {"mintick": 0.25}, "feeds": {"D": "b.csv"}},
+    }, {"a.csv": csv_text(bars(T0, DAY, 2)), "b.csv": csv_text(bars(T0, DAY, 2))})
+    symbols = run_json.load_symbol_feeds(path)
+    run_json.install_symbol_feeds(lib, ST, symbols)
+    assert [c[2:] for c in lib.calls if c[0] == "strategy_set_symbol_facts"] == [
+        (b"SYN:A", b"pointvalue", b"7.25"), (b"SYN:B", b"mintick", b"0.25")]
+    recorded = run_json.symbol_feeds_record(symbols)["symbols"]
+    assert recorded["SYN:A"]["facts"] == {"pointvalue": 7.25}
+    assert "pointvalue" not in recorded["SYN:B"]["facts"]
+
+
+@pytest.mark.parametrize("value", [0, -2, math.inf, "2.5", False])
+def test_invalid_requested_point_value_names_the_field(tmp_path, value):
+    path = index(tmp_path, {"SYN:A": {"syminfo": {"pointvalue": value}}})
+    with pytest.raises(run_json.RunFailure) as exc:
+        run_json.load_symbol_feeds(path)
+    assert exc.value.code == "symbol_metadata_rejected"
+    assert exc.value.code_args == {"field": "point_value"}
+    assert "syminfo.pointvalue must be a positive finite number" in str(exc.value)
 
 
 def test_time_close_column_gives_each_close(tmp_path):

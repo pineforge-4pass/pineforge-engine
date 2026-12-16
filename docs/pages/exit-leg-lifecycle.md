@@ -31,20 +31,17 @@ limit and trail availability are queried independently of their trigger presence
 and existing activation readiness. Suspension of one leg grants no other leg's
 permission.
 
-`include/pineforge/compat/pine/exit_lifecycle.hpp` (`select_exit_suspension` and its siblings) selects the existing suspension, pair hold and
-predecessor-stop policy. It preserves legacy bar-only/cycle-ID tests without
-claiming the old cause proves ownership of the new target. Native validation
-uses the actual current target. Repeated decline does not clear a retirement.
-Queue predecessor and selected revival-definition predecessor are distinct.
-Pair hold cancels scheduled release while retaining old-stop evidence; a later
-replacement follows the established current-versus-retained selection rule.
+The former Pine suspension and revival selectors were removed with the old
+order path. Placement evidence still distinguishes stop and limit holds in
+`ExitActivationPolicy::holds_stop` (`src/compat/pine/exit_activation.cpp:21`)
+and `ExitActivationPolicy::holds_limit` (`src/compat/pine/exit_activation.cpp:27`).
 
-The selected old stop participates only in the immediate margin-event comparison,
-even if the successor lacks a stop. Successor prices remain afterward. Revival
-activates all qualifying definitions before the independent readiness check;
-the already-committed risk action is unaffected by an unready user leg. Existing
-vector-first, whole-survivor, attribution and OCA behavior stays on its current
-direct execution path. No agenda dispatch or financial-accounting change is added.
+The order link hands the exit call to the order rules in `OrderLink::exit`
+(`src/source/order_link_calls.cpp:233-252`). The machine puts existing exits
+to sleep for a market exit (`sleep_exits` `src/order_machine.cpp:960`) and
+reviews reservations per lot (`review` `src/order_machine.cpp:871-899`).
+When it rebuilds the working legs, a repeated call can keep a matching
+record's place (`make` `src/order_machine.cpp:803-824`).
 
 One observation window owns its current and pre-observation extrema. It omits the
 selected decline observation in the reducer itself, keeps disabled-trail observations for historical

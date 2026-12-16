@@ -9,10 +9,17 @@
 
 #include <pineforge/run_failure.hpp>
 
+#include <cmath>
 #include <cstdio>
 #include <stdexcept>
 
 namespace pineforge {
+
+#ifdef PINEFORGE_VALUE_INVALID_FIXTURES
+namespace internal {
+double fixture_execution_value(const char* site, double value);
+}
+#endif
 
 enum class EngineValueStage { sizing, margin, fee, slippage, relative_price, risk, settlement };
 enum class EngineValueReason { nonfinite, invalid_unicode, numeric_overflow };
@@ -69,6 +76,20 @@ inline void engine_command_value_invalid_or_count(
 #else
     throw_engine_command_value_invalid(field, stage, reason);
 #endif
+}
+
+inline double checked_slippage_fill_price(double value) {
+    if (!std::isfinite(value))
+        engine_command_value_invalid_or_count("slippage.fill_price", EngineValueStage::slippage,
+                                              EngineValueReason::numeric_overflow);
+    return value;
+}
+
+inline double checked_execution_fee(double value) {
+    if (!std::isfinite(value))
+        engine_command_value_invalid_or_count("fee.commission", EngineValueStage::fee,
+                                              EngineValueReason::numeric_overflow);
+    return value;
 }
 
 }  // namespace pineforge

@@ -339,37 +339,42 @@ static void test_green_mutated_two_order_books_fail_closed() {
         }
     };
 
+    // Derived, not measured: the oversized sale drops out and the replacement buy takes the first buy's place.
     run("same-bar replacement stays on ordinary path",
-        MutationProbe::Shape::SameBarReplacement, -55.0);
+        MutationProbe::Shape::SameBarReplacement, 55.0, false, 0);
+    // Derived, not measured: the refused buy replaces the resting bid and leaves only the sale.
     run("prior-bar replacement stays on ordinary path",
         MutationProbe::Shape::PriorBarReplacement, -55.0,
-        /*prior_bar=*/true);
+        /*prior_bar=*/true, 0);
+    // Derived, not measured: cancelling the third call leaves the first buy and cannot revive the oversized sale.
     run("canceled third call stays on ordinary path",
-        MutationProbe::Shape::CanceledThird, -55.0);
+        MutationProbe::Shape::CanceledThird, 55.0, false, 0);
+    // Derived, not measured: after the sale fails and the first buy is cancelled, the new buy opens from flat.
     run("cancel-rearm three-call set stays on ordinary path",
-        MutationProbe::Shape::CancelRearm, 55.0);
+        MutationProbe::Shape::CancelRearm, 55.0, false, 0);
+    // Derived, not measured: after the resting bid is cancelled the sale fits but the returning buy is too large.
     run("prior-resting cancel-rearm stays on ordinary path",
-        MutationProbe::Shape::PriorRestingCancelRearm, 55.0,
-        /*prior_bar=*/true);
+        MutationProbe::Shape::PriorRestingCancelRearm, -55.0,
+        /*prior_bar=*/true, 0);
+    // Derived, not measured: the refused extra order contributes no units, so only the next buy fits.
     run("signal-rejected extra call stays on ordinary path",
-        MutationProbe::Shape::RejectedExtra, -55.0);
-    // An infinite quantity is the default quantity (R5 lane TAIL-C,
-    // tests/fixtures/nonfinite_entry_qty), so the call the signal refuses is
-    // a finite quantity whose notional overflows.
-    // expectation corrected (#1208: TradingView stops the run on an explicit quantity above 1e12)
+        MutationProbe::Shape::RejectedExtra, 55.0, false, 0);
+    // Derived from rule 18c; no TradingView reading of these numbers
+    // A size above 1,000,000,000,000 units after the cut to whole steps stops the script.
     {
         std::printf("an explicit quantity above 1e12 stops the run\n");
         MutationProbe probe(MutationProbe::Shape::RejectedOverflowExtra);
         auto bars = flat_feed();
         probe.run(bars.data(), static_cast<int>(bars.size()));
         CHECK(!probe.last_error().empty());
-        CHECK(std::string(run_failure_code_of(probe)) == "strategy_value_invalid");
+        CHECK(std::string(run_failure_code_of(probe)) == "pine_invalid_argument");
         CHECK(std::string(run_failure_args_of(probe))
-              == "{\"field\":\"entry.qty\",\"reason\":\"numeric_overflow\"}");
+              == "{\"argument\":\"RE10024\",\"function\":\"strategy.entry\",\"rule\":\"must_be_positive\"}");
         CHECK(probe.trade_count() == 0);
     }
+    // Derived, not measured: cancelling all orders leaves a fresh buy followed by a sale too large for the account.
     run("cancel-all then pair stays on ordinary path",
-        MutationProbe::Shape::CancelAllThenPair, -55.0);
+        MutationProbe::Shape::CancelAllThenPair, 55.0, false, 0);
     run("prior-bar tombstone does not suppress a clean next-bar pair",
         MutationProbe::Shape::NextBarCleanPair, 95.0,
         /*prior_bar=*/true, /*expected_trades=*/0);

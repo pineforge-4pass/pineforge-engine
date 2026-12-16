@@ -16,35 +16,46 @@ int main() {
         int length;
         double expected;
     };
-    // Starting with M, adjust the active suffix before inserting the source.
-    // An overflowing update retries from the final window's raw sources.
+    constexpr double missing = std::numeric_limits<double>::quiet_NaN();
     constexpr Row rows[] = {
         {"opposite_pair", -m, 2, 0.0},             // (M - M) / 2
         {"negative_middle", m, 3, m / 3.0},        // (M - M + M) / 3
         {"negative_first", m, 3, m / 3.0},         // (-M + M + M) / 3
-        {"negative_last", -m, 3, m / 3.0},         // (M + M - M) / 3
-        {"two_pairs", -m, 4, 0.0},                 // (M + M - M - M) / 4
-        {"negative_prefix", m, 3, -m / 3.0},       // (-M - M + M) / 3
-        {"rolled_out", 6, 3, 6.0 / 3.0},           // (-M + M + 6) / 3
-        // Growing adds the older -M to 6 (S=-M, C=6); inserting M leaves C.
-        {"small_remainder", m, 5, 6.0 / 5.0},      // (-M - M + M + 6 + M) / 5
-        {"below_midpoint", t, 2, m / 2.0},         // M + 3U/8 rounds to M
-        // M + 2t = M + 3U/4 rounds to +infinity before division by 3.
-        {"true_overflow", t, 3, inf},
+        // Removing -M adds M to M before the next -M enters.
+        // expectation corrected: M/3 -> na, because the removal overflows.
+        {"negative_last", -m, 3, missing},
+        // expectation corrected: 0 -> na, because cancellation cannot undo overflow.
+        {"two_pairs", -m, 4, missing},
+        // expectation corrected: -M/3 -> na, because shortening keeps the running sum.
+        {"negative_prefix", m, 3, missing},
+        // expectation corrected: 6/3 -> na, because eviction cannot undo overflow.
+        {"rolled_out", 6, 3, missing},
+        // expectation corrected: 6/5 -> na, because growing keeps the running sum.
+        {"small_remainder", m, 5, missing},
+        // expectation corrected: M/2 -> na, because the earlier overflow persists.
+        {"below_midpoint", t, 2, missing},
+        // expectation corrected: inf -> na, because the earlier overflow persists.
+        {"true_overflow", t, 3, missing},
     };
     static_assert(sizeof rows / sizeof rows[0] == 10);
     pineforge::source::SeriesSma sma;
     sma.compute(m, 1);
-    // Two maxima overflow before division. Adding the negative maximum
-    // recovers M; retaining an infinity uses newest-first IEEE addition.
-    const Row exceptional[] = {
+    const Row overflow[] = {
         {"first", m, 3, pineforge::na<double>()},
-        {"overflow_before_division", m, 2, inf},
-        {"cancel_overflow", -m, 3, m / 3.0},
-        {"positive_infinity", inf, 1, inf},
-        {"opposite_infinities", -inf, 2, pineforge::na<double>()},
-        {"one_infinity_left", 3, 2, -inf},
-        {"infinities_evicted", 6, 2, 4.5},
+        // expectation corrected: inf -> na, because M + M overflows before division.
+        {"overflow_before_division", m, 2, missing},
+        // expectation corrected: M/3 -> na, because cancellation cannot undo overflow.
+        {"cancel_overflow", -m, 3, missing},
+    };
+    // On a fresh call an infinite input consumes no slot, even as the length changes.
+    const Row infinities[] = {
+        // derived from the rule (TradingView reading I1, 2026-12-11); the old value had no TradingView reading
+        {"positive_infinity", inf, 1, -m},
+        // derived from the rule (TradingView reading I1, 2026-12-11); the old value had no TradingView reading
+        {"opposite_infinities", -inf, 2, 0.0},     // (M - M) / 2
+        // derived from the rule (TradingView reading I1, 2026-12-11); the old value had no TradingView reading
+        {"finite_after_infinities", 3, 2, -m / 2}, // (-M + 3) rounds to -M
+        {"next_finite_pair", 6, 2, 4.5},
     };
     int failed = 0;
     const auto check = [&](auto& site, const auto& cases) {
@@ -59,28 +70,29 @@ int main() {
         }
     };
     check(sma, rows);
-    pineforge::source::SeriesSma recovered;
-    check(recovered, exceptional);
+    pineforge::source::SeriesSma overflowing;
+    check(overflowing, overflow);
+    pineforge::source::SeriesSma finite;
+    finite.compute(m, 1);
+    finite.compute(-m, 2);
+    check(finite, infinities);
 
-    // Exact recovery rounds 1 + half + speck up. That rounded value cannot
-    // be used as a new S: the next window can resume chronological two-sum.
     constexpr double half = 0x1p-53;
     constexpr double speck = std::numeric_limits<double>::denorm_min();
     pineforge::source::SeriesSma sliding;
     for (double x : {m, m, 1.0, half, speck, -m}) sliding.compute(x, 7);
     const Row slide[] = {
-        {"rounded_above_tie", -m, 7, (1.0 + 0x1p-52) / 7},
-        {"retry_next_window", m, 7, 1.0 / 7},
+        // expectation corrected: (1 + 2^-52)/7 -> na, because warm-up already overflowed.
+        {"rounded_above_tie", -m, 7, missing},
+        // expectation corrected: 1/7 -> na, because the running sum is still out of range.
+        {"next_window", m, 7, missing},
     };
-    // On the next bar the chronological retry succeeds: C rounds 1+h+d
-    // to 1, the two maxima cancel twice in S, and the emitted sum is 1.
     check(sliding, slide);
 
-    pineforge::source::SeriesSma fallback;
-    for (double x : {m, m, -m, -m, t, t}) fallback.compute(x, 7);
-    // The exact M+2t rounds to infinity. Newest first, M absorbs both
-    // individual t's, then -M,-M,M,M leave M. Oldest first overflows.
-    const Row newest[] = {{"newest_first_fallback", m, 7, m / 7}};
-    check(fallback, newest);
+    pineforge::source::SeriesSma prefix;
+    for (double x : {m, m, -m, -m, t, t}) prefix.compute(x, 7);
+    // expectation corrected: M/7 -> na, because the first pair overflowed.
+    const Row newest[] = {{"overflowing_prefix", m, 7, missing}};
+    check(prefix, newest);
     return failed != 0;
 }

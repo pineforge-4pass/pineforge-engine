@@ -455,6 +455,7 @@ struct RefMFI {
         double neg_sum = 0.0;
         for (double value : pos_) pos_sum += value;
         for (double value : neg_) neg_sum += value;
+        // Recorded on TradingView (TA reading).
         if (neg_sum == 0.0) return 100.0;
         return 100.0 - 100.0 / (1.0 + pos_sum / neg_sum);
     }
@@ -551,6 +552,12 @@ void test_rci() {
 }
 
 void test_median() {
+    ta::Median signed_median(5);
+    std::array<double, 5> values{1.0, -0.0, 0.0, -0.0, 1.0};
+    double middle = 0;
+    for (double x : values) middle = signed_median.compute(x);
+    std::sort(values.begin(), values.end());
+    check_value(middle, values[2], "middle order statistic", 5, 4);
     for (int length : kLengths) {
         ta::Median actual(length);
         RefMedian reference(length);
@@ -582,6 +589,15 @@ void test_alma() {
 }
 
 void test_mode() {
+    ta::Mode winner(2);
+    winner.compute(0.0);
+    winner.compute(-0.0);
+    std::unordered_map<double, int> retained;
+    for (double x : {-0.0, -0.0}) ++retained[x];
+    check_value(winner.compute(-0.0), retained.begin()->first, "retained key", 2, 2);
+    std::unordered_map<double, int> mixed;
+    for (double x : {-0.0, 0.0}) ++mixed[x];
+    check_value(winner.compute(0.0), mixed.begin()->first, "first equal key", 2, 3);
     for (int length : kLengths) {
         ta::Mode actual(length);
         RefMode reference(length);

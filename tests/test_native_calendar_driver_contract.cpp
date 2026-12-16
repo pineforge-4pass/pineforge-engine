@@ -1267,18 +1267,18 @@ void lunch_quiet_slot() {
     if (!setup(host, value)) return;
     const Bar morning = flat(1749465000000LL, 101); // Jun9 10:30..11:30 UTC
     CHECK(host.stream_begin(&morning, 1, "", ""));
-    CHECK(host.stream_advance_time(1749475800000LL)); // 13:30
+    CHECK(host.stream_advance_time(1749477600000LL)); // 14:00
     if (count(host, 2)) {
         const auto& c = host.contexts[1].coordinate;
-        CHECK(c.open_ms == 1749472200000LL); // nominal 12:30
-        CHECK(c.eligible_open_ms == 1749474000000LL); // clipped 13:00
-        CHECK(c.last_traded_close_ms == 1749475800000LL);
+        CHECK(c.open_ms == 1749474000000LL); // 13:00
+        CHECK(c.eligible_open_ms == c.open_ms);
+        CHECK(c.last_traded_close_ms == 1749477600000LL);
         bar_values(host.bars[1], 101, 101, 101, 101, 0);
     }
     const auto carried = points(host, NativePriceProvenance::CarriedOpen);
     CHECK(carried.size() == 1);
     if (!carried.empty()) {
-        CHECK(carried[0].coordinate.open_ms == 1749472200000LL);
+        CHECK(carried[0].coordinate.open_ms == 1749474000000LL);
         CHECK(carried[0].coordinate.effective_time_ms == 1749474000000LL);
     }
     CHECK(host.stream_end(false));
@@ -1287,7 +1287,7 @@ void lunch_quiet_slot() {
 void lunch_real_off_session_and_replay() {
     TraceHost a, b;
     auto value = spec("60", "60");
-    value.session = "0930-1130,1300-1600";
+    value.session = "0930-1130U1300-1600";
     if (!setup(a, value) || !setup(b, value)) return;
     const Bar morning = flat(1749465000000LL, 100);
     for (TraceHost* host : {&a, &b}) {
@@ -1325,6 +1325,15 @@ void nominal_and_clipped_confirmed_labels() {
     auto value = spec("60", "60");
     value.session = "0930-1130,1300-1600";
     const Bar duplicate[] = {flat(1749472200000LL), flat(1749474000000LL)};
+    TraceHost restarted;
+    if (!setup(restarted, value)) return;
+    restarted.run(duplicate + 1, 1);
+    if (count(restarted, 1)) {
+        CHECK(restarted.contexts[0].coordinate.open_ms == 1749474000000LL);
+        CHECK(restarted.contexts[0].coordinate.next_period_open_ms == 1749477600000LL);
+    }
+    // A joined grid gives one cell a nominal and a tradable opening.
+    value.session = "0930-1130U1300-1600";
     TraceHost refused;
     if (!setup(refused, value)) return;
     const auto before = refused.native_continuation_hash();
@@ -1350,7 +1359,7 @@ void nominal_label_of_realtime_successor() {
     auto value = spec("60", "60");
     value.session = "0930-1600,1700-2000";
     const Bar warmup = flat(1704209400000LL);  // Jan 2, 15:30 UTC
-    const Bar successor = flat(1704213000000LL);  // 16:30 nominal, 17:00 eligible
+    const Bar successor = flat(1704214800000LL);  // 17:00 restart
     TraceHost host;
     if (!setup(host, value)) return;
     CHECK(host.stream_begin(&warmup, 1, "", ""));
@@ -1364,9 +1373,9 @@ void nominal_label_of_realtime_successor() {
     CHECK(host.stream_end(false));
     if (!count(host, 2)) return;
     const auto& coordinate = host.contexts[1].coordinate;
-    CHECK(coordinate.open_ms == 1704213000000LL);
+    CHECK(coordinate.open_ms == 1704214800000LL);
     CHECK(coordinate.eligible_open_ms == 1704214800000LL);
-    CHECK(coordinate.last_traded_close_ms == 1704216600000LL);
+    CHECK(coordinate.last_traded_close_ms == 1704218400000LL);
 }
 
 void friday_monday_continuity() {

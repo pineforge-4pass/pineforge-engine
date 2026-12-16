@@ -324,6 +324,88 @@ static void test_session_parse() {
     CHECK(!parse_session("1H-2H", "UTC"));
 }
 
+static void test_prior_evening_start() {
+    const auto monday = native_civil_days(2030, 1, 7);
+    for (const auto& sample : {std::make_pair("1500F-0500,0845-1345E0845-1346", 15 * 60),
+                               std::make_pair("1725F-0500,0845-1345E0845-1346", 17 * 60 + 25)}) {
+        const auto calendar = parse_session(sample.first, "UTC");
+        CHECK(calendar.has_value());
+        if (!calendar) continue;
+        const auto& windows = calendar->windows(monday);
+        CHECK_EQ(windows.size(), 2u);
+        if (windows.size() != 2) continue;
+        CHECK_EQ(windows[0].start_minutes(), sample.second);
+        CHECK_EQ(monday + windows[0].start_day_offset(), native_civil_days(2030, 1, 6));
+        CHECK_EQ(windows[0].end_day_offset(), 0);
+        CHECK_EQ(windows[0].end_minutes(), 5 * 60);
+        CHECK(!windows[1].joins_previous());
+        CHECK_EQ(windows[1].start_minutes(), 8 * 60 + 45);
+        CHECK_EQ(windows[1].start_day_offset(), 0);
+        CHECK_EQ(windows[1].end_minutes(), 13 * 60 + 45);
+        CHECK_EQ(windows[1].extended_end_minutes(), 13 * 60 + 46);
+    }
+}
+
+static void test_masked_parts_before_date_change() {
+    const auto calendar = parse_session(
+        "0900-1100,1300-1500:23456|0900-1100:7#19890206/0900-1130E0900-1137U1230-1531", "UTC");
+    CHECK(calendar.has_value());
+    if (!calendar) return;
+    const auto friday = native_civil_days(1988, 1, 1);
+    const auto saturday = friday + 1;
+    const auto later = native_civil_days(1992, 1, 6);
+    CHECK_EQ(calendar->windows(friday).size(), 2u);
+    CHECK_EQ(calendar->on_day(saturday).day_mask(), 1u << 7);
+    const auto& short_day = calendar->windows(saturday);
+    CHECK_EQ(short_day.size(), 1u);
+    if (short_day.size() == 1) CHECK_EQ(short_day[0].end_minutes(), 11 * 60);
+    const auto& joined = calendar->windows(later);
+    CHECK_EQ(joined.size(), 2u);
+    if (joined.size() == 2) {
+        CHECK_EQ(joined[0].extended_end_minutes(), 11 * 60 + 37);
+        CHECK(joined[1].joins_previous());
+        CHECK_EQ(joined[1].end_minutes(), 15 * 60 + 31);
+    }
+    const auto partial = parse_session("bad:23456|0900-1100:7#19890206/1015-1530", "UTC");
+    CHECK(partial.has_value());
+    if (partial) {
+        CHECK(partial->windows(friday).empty());
+        CHECK_EQ(partial->windows(saturday).size(), 1u);
+        CHECK_EQ(partial->on_day(later).origin_minutes(), 10 * 60 + 15);
+    }
+}
+
+static void test_shifted_week_start() {
+    const auto calendar = parse_session(
+        "1715-0300A1700U0915-1200E0914-1200U1300-1630E1259-1630:3456|"
+        "1715F3-0300F2U0915-1200E0914-1200U1300-1630E1259-1630:2#20260720/"
+        "1700-0300U0915-1200E0914-1200U1300-1630E1259-1630:3456|"
+        "1700F3-0300F2U0915-1200E0914-1200U1300-1630E1259-1630:2", "UTC");
+    CHECK(calendar.has_value());
+    if (!calendar) return;
+    const auto monday = native_civil_days(2024, 1, 8);
+    const auto& first = calendar->windows(monday);
+    const auto& second = calendar->windows(monday + 1);
+    CHECK_EQ(first.size(), 3u);
+    CHECK_EQ(second.size(), 3u);
+    if (first.size() != 3 || second.size() != 3) return;
+    CHECK_EQ(monday + first[0].start_day_offset(), native_civil_days(2024, 1, 5));
+    CHECK_EQ(monday + first[0].end_day_offset(), native_civil_days(2024, 1, 6));
+    CHECK_EQ(first[0].start_minutes(), 17 * 60 + 15);
+    CHECK_EQ(first[0].end_minutes(), 3 * 60);
+    CHECK_EQ(first[0].anchor_minutes(), first[0].start_minutes());
+    CHECK_EQ(second[0].anchor_minutes(), 17 * 60);
+    CHECK_EQ(second[0].start_minutes(), 17 * 60 + 15);
+    CHECK(second[1].joins_previous() && second[2].joins_previous());
+    const auto& next = calendar->windows(native_civil_days(2027, 1, 4));
+    CHECK_EQ(next.size(), 3u);
+    if (next.size() == 3) {
+        CHECK_EQ(next[0].start_minutes(), 17 * 60);
+        CHECK_EQ(next[0].start_day_offset(), -3);
+        CHECK_EQ(next[0].end_day_offset(), -2);
+    }
+}
+
 static void test_multi_window_last_close() {
     std::printf("test_multi_window_last_close\n");
     auto cal = must_cal("0930-1130,1300-1600", "America/New_York");
@@ -650,8 +732,7 @@ static void test_codex_audit_regressions() {
         CHECK(in_session(brk, before->next_input_open_ms));
     }
 
-    // P1-3: next_input skips the closed lunch; 13:00 reopen is off the 60m
-    // origin grid (12:30). Nominal open of the 13:00 query may be 12:30.
+    // The afternoon grid restarts at its own open.
     auto lunch = must_cal("0930-1130,1300-1600", "UTC");
     auto h1 = must_tf("60");
     auto at11 = must_iv(lunch, h1, kUtcJun10_1100);
@@ -660,10 +741,10 @@ static void test_codex_audit_regressions() {
     CHECK(at11.next_input_open_ms != kUtcJun10_1230);
     CHECK(!in_session(lunch, kUtcJun10_1230));
     auto at13 = must_iv(lunch, h1, kUtcJun10_1300);
-    CHECK_EQ(at13.open_ms, kUtcJun10_1230);
+    CHECK_EQ(at13.open_ms, kUtcJun10_1300);
     CHECK_EQ(at13.eligible_open_ms, kUtcJun10_1300);
     CHECK(in_session(lunch, at13.eligible_open_ms));
-    CHECK(!in_session(lunch, at13.open_ms));
+    CHECK(in_session(lunch, at13.open_ms));
 
     // Each window uses its opening weekday. Friday afternoon and Monday
     // morning trade in one D interval; the Sunday afternoon window is closed.
@@ -1477,6 +1558,9 @@ int main() {
     test_timeframe_forms();
     test_pairings();
     test_session_parse();
+    test_prior_evening_start();
+    test_masked_parts_before_date_change();
+    test_shifted_week_start();
     test_multi_window_last_close();
     test_overnight_origin_1800();
     test_full_day_and_2359();

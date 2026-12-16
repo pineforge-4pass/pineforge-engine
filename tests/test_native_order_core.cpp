@@ -226,13 +226,18 @@ void flatten_and_signed_reduce() {
 
     const double denorm = std::numeric_limits<double>::denorm_min();
     const auto reduce = core.submit(rd(denorm, "dust"), 8, inc, ord);
-    CHECK(reduce.status == SubmitStatus::Accepted);
-    CHECK(bits_eq(reduce_qty(core.live().back().request().intent), denorm));
+    // derived from rule 18 and the 1e-8 unit
+    CHECK(reduce.status == SubmitStatus::Rejected);
+    CHECK(reduce.reason == RequestRejectReason::InvalidQuantity);
+    CHECK(!reduce.handle && inc == 2);
+    const auto* rejected = as<RejectedEvent>(core.history().back());
+    CHECK(rejected && bits_eq(reduce_qty(rejected->request.intent), denorm));
 
     const auto sell = core.submit(tx(-4.0, "sell"), 9, inc, ord);
     CHECK(sell.status == SubmitStatus::Accepted);
     CHECK(bits_eq(transact_qty(core.live().back().request().intent), -4.0));
-    CHECK(core.live().size() == 3);
+    // derived from rule 18 and the 1e-8 unit
+    CHECK(core.live().size() == 2);
 }
 
 void grid_accepts_and_preserves_bits() {
@@ -430,6 +435,20 @@ void replace_valid_invalid_and_stale_cancel() {
         CHECK(nw2->target == h1);
         CHECK(nw2->attempted.has_value());
         CHECK(nw2->attempted->label == "ghost");
+    }
+
+    // derived from rule 18 and the 1e-8 unit
+    const auto subunit = core.replace(h2, tx(-5e-9), 40, inc, ord);
+    CHECK(subunit.status == ReplaceStatus::ReplaceRejected && !subunit.successor);
+    CHECK(subunit.reason == RequestRejectReason::InvalidQuantity);
+    const auto* rejected = as<ReplaceRejectedEvent>(core.history().back());
+    CHECK(rejected && bits_eq(transact_qty(rejected->attempted.intent), -5e-9));
+    CHECK(core.find_live(h2));
+    const auto cut = core.replace(h2, tx(-0.120000009), 40, inc, ord);
+    CHECK(cut.status == ReplaceStatus::Replaced && cut.successor);
+    if (cut.successor) {
+        const auto* stored = core.find_live(*cut.successor);
+        CHECK(stored && bits_eq(transact_qty(stored->request().intent), -12'000'000 * 1e-8));
     }
 }
 

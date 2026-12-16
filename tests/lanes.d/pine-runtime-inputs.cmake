@@ -1,0 +1,8 @@
+if(PINEFORGE_BUILD_SOURCE_LAYER)
+    list(APPEND TEST_SOURCES test_pine_clock_inputs)
+    pineforge_add_unit_test(test_pine_clock_inputs)
+    list(APPEND TEST_SOURCES test_pine_scheduler_inputs)
+    pineforge_add_unit_test(test_pine_scheduler_inputs)
+    list(APPEND TEST_SOURCES test_pine_enum_lookup)
+    pineforge_add_unit_test(test_pine_enum_lookup)
+endif()

@@ -19,8 +19,8 @@
  * restated here from the builder: (fill - entry) * qty * point value * fx
  * less the entry share and an exit fee at the same rate, the excursions the
  * owner's range-end branch answers (the carried extremes against the mark)
- * converted at that rate. Section 2, the clock: no source-layer file writes
- * current_bar_.timestamp (the grep the lane's acceptance names).
+ * converted at that rate. The host also observes the clock and rate while
+ * the row is built. Section 2 asks for a size across an intrabar rate step.
  */
 
 #include <algorithm>
@@ -89,9 +89,18 @@ public:
         pyramiding_ = 1;
         margin_call_enabled_ = false;
     }
-    void on_source_bar(const Bar&) override {
+    void on_source_bar(const Bar& bar) override {
+        script_time = bar.timestamp;
         if (bar_index_ == 0) strategy_entry("L", true);
     }
+    // This lot stays open. Its closing row is the terminal mark.
+    ClosedLotExcursion closed_lot_excursion(const ClosedLotExcursionFacts& facts) const override {
+        CHECK(current_bar_.timestamp == script_time);
+        mark_fx = facts.account_fx;
+        return source::PineStrategyHost::closed_lot_excursion(facts);
+    }
+    std::int64_t script_time = 0;
+    mutable double mark_fx = kNaN;
     using BacktestEngine::account_currency_fx_at;
     using BacktestEngine::equity_curve_;
     using BacktestEngine::pyramid_entries_;
@@ -151,10 +160,15 @@ void the_range_end_rows_convert_at_the_mark() {
         // The mark is the terminal bar's close on the chart tick.
         const double fill = row.exit_price;
         const double pv = 1.0;
-        const double entry_fee = lot.entry_commission_account;
-        const double exit_fee = fill * lot.qty * pv * fx * (0.1 / 100.0);
+        const double entry_fee = lot.entry_fee(lot.qty);
+        // Here the fee is between .1 and 1 per unit and between 1 and 10
+        // per fill. Ten significant digits give the two scales below.
+        const double unit_fee = std::round(fill * pv * fx * 0.001 * 1e10) / 1e10;
+        const double exit_fee = std::round(unit_fee * lot.qty * 1e9) / 1e9;
         double pnl = (fill - lot.price) * lot.qty * pv * fx;
-        pnl -= entry_fee + exit_fee;
+        // expectation corrected: 25.584375000000001 -> 25.584374999999998, because rule 17 charges entry then exit.
+        pnl -= entry_fee;
+        pnl -= exit_fee;
         const double entry_cost = lot.price * lot.qty * pv * fx;
         const double pnl_pct = (pnl / entry_cost) * 100.0;
         // The owner's range-end branch: the carried extremes against the mark.
@@ -169,6 +183,8 @@ void the_range_end_rows_convert_at_the_mark() {
                     c.name, static_cast<long long>(mark_time), fx, row.pnl, pnl, row.commission,
                     entry_fee + exit_fee, row.max_runup, runup);
         CHECK(mark_time == anchor);
+        CHECK(host.script_time == anchor);
+        CHECK(bits(host.mark_fx) == bits(fx));
         CHECK(row.open_at_end);
         CHECK(row.exit_time == mark_time);
         CHECK(bits(row.pnl) == bits(pnl));
@@ -188,6 +204,41 @@ std::string read_file(const std::string& path) {
 }
 #endif
 
+void sizing_uses_the_callers_clock() {
+    struct SizingHost final : Host {
+        std::vector<double> sizes;
+        SizingHost() {
+            source::PineStrategyConfig config;
+            config.initial_capital = 10000.0;
+            config.default_qty_type = static_cast<int>(QtyType::PERCENT_OF_EQUITY);
+            config.default_qty_value = 10.0;
+            config.commission_value = 0.0;
+            configure_pine_strategy(config);
+        }
+        void on_source_bar(const Bar& bar) override {
+            Host::on_source_bar(bar);
+            const auto floor = native_decision_floor();
+            const double equity = native_marked_equity(bar.close);
+            sizes.push_back(default_entry_qty(10.0));
+            CHECK(native_decision_floor() == floor);
+            CHECK(native_marked_equity(bar.close) == equity);
+        }
+    } host;
+    const Bar bars[] = {mk_bar(0, 100, 100, 100, 100),
+                        mk_bar(300000, 100, 120, 100, 120),
+                        mk_bar(600000, 120, 120, 120, 120)};
+    const std::int64_t times[] = {0, 450000};
+    const double rates[] = {1.0, 2.0};
+    CHECK(host.set_account_currency_fx_series(times, rates, 2));
+    host.run(bars, 3);
+    CHECK(host.last_error().empty());
+    // Ten units bought at 100 gain 200 in quote currency. At 120 the
+    // budget is 10% of 10,200 until the next open, then 10% of 10,400.
+    // The same rate prices each hypothetical unit at 10, then 20.
+    CHECK(host.physical_position().signed_units == 10.0);
+    CHECK(host.sizes == std::vector<double>({100.0, 102.0, 52.0}));
+}
+
 void the_source_layer_writes_no_clock() {
 #if defined(PINEFORGE_B_ADAPTER_SOURCE_DIR)
     const std::string dir = PINEFORGE_B_ADAPTER_SOURCE_DIR;
@@ -196,7 +247,7 @@ void the_source_layer_writes_no_clock() {
                              "pine_scheduler_native.cpp", "pine_scheduler.cpp",
                              "pine_security_eval.cpp", "pine_aux_security.cpp",
                              "pine_state_hash.cpp", "pine_strategy_commands.cpp",
-                             "pine_path_resolve.cpp", "market_admission.cpp"}) {
+                             "market_admission.cpp"}) {
         const std::string text = read_file(dir + "/" + file);
         CHECK(!text.empty());
         std::size_t at = 0;
@@ -225,6 +276,7 @@ void test(const char* name, void (*fn)()) {
 int main() {
     test("the range-end rows convert at the mark's rate",
          the_range_end_rows_convert_at_the_mark);
+    test("sizing uses the caller's clock", sizing_uses_the_callers_clock);
     test("the source layer writes no clock", the_source_layer_writes_no_clock);
     std::printf("R5 B-ADAPTER range-end FX: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

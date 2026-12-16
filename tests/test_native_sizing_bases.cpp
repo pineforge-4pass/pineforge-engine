@@ -159,8 +159,11 @@ void differential_sized_matches_hand_resolved_host_sized() {
             // the charge it reserves against is fee_value/100 of the notional
             // (engine.hpp calc_commission).
             if (reserve) cash /= 1.0 + fee_value / 100.0;
-            double units = hand_units(cash, price, 1.0, facts.active_fx);
-            if (grid) units = hand_floor(units, *grid);
+            // HostSized answers pass through without a cut, so the host must count the steps.
+            // derived from rule 18c: every size is cut down to whole units (1e-8 without a declared step), never rounded up.
+            // expectation corrected: 99.99900000999989 -> 99.99900000, because the reserve leaves just under the next step.
+            const double quotient = hand_units(cash, price, 1.0, facts.active_fx);
+            const double units = hand_floor(quotient, grid.value_or(1e-8));
             return no::ExecutionTerms{price, units, no::OpeningShape::Transact};
         };
         const auto hand_applied = open_once(
@@ -259,19 +262,16 @@ void the_grid_floor_never_lands_above_the_quotient() {
     CHECK(no::quantity_on_grid(applied.opened_units, 1.0));
     CHECK(host.lots().size() == 1);
 
-    // A quotient inside the engine's on-grid tolerance keeps its own binary64
-    // representation instead of being knocked a whole step down: one ulp below
-    // three units is still three units, bit for bit.
+    // "r(money) divided by price × point value, then cut down to whole steps by its decimal digits: a quotient that lies on a step is a whole one."
+    // Admission to the grid does not give the quotient another step.
     const double near_three = std::nextafter(3.0, 0.0);
     CHECK(no::quantity_on_grid(near_three, 1.0));
-    TermsHost tolerant;
-    const auto tolerated = open_once(
-        tolerant, setup,
+    TermsHost below;
+    const auto cut = open_once(
+        below, setup,
         sized_open(no::CashValue{near_three * 100.0}), {100.0});
-    scenario = "grid floor keeps a within-tolerance quotient";
-    CHECK(bits(tolerated.opened_units) == bits(near_three * 100.0 / 100.0));
-    CHECK(tolerated.opened_units > 2.0);
-    CHECK(tolerated.opened_units < 3.0);
+    scenario = "round cash before counting steps";
+    CHECK(cut.opened_units == 3.0);
 
     // A quotient at or above one step is never refused for being off the grid.
     for (const double cash : {100.0, 199.0, 250.0, 299.9999, 1000.0}) {
@@ -295,7 +295,9 @@ void cash_value_units_are_exact_and_the_sizing_point_matters() {
         const auto applied = open_once(host, spec("l3-cash"),
                                        sized_open(no::CashValue{1000.0}), {price});
         scenario = "cash value exactness";
-        CHECK(bits(applied.opened_units) == bits(1000.0 / price));
+        // derived from rule 18c: every size is cut down to whole units (1e-8 without a declared step), never rounded up.
+        // expectation corrected: 3.3333333333333335 -> 3.33333333, because 1000 at 300 buys 333333333 whole units.
+        CHECK(bits(applied.opened_units) == bits(hand_floor(1000.0 / price, 1e-8)));
         CHECK(bits(applied.resolved_price) == bits(price));
     }
 
@@ -322,8 +324,30 @@ void cash_value_units_are_exact_and_the_sizing_point_matters() {
     completed(host);
     scenario = "acceptance vs match sizing point";
     REQUIRE(opened.size() == 2);
-    CHECK(bits(opened[0]) == bits(1000.0 / 100.0));
-    CHECK(bits(opened[1]) == bits(1000.0 / 200.0));
+    CHECK(bits(opened[0]) == bits(10.0));
+    CHECK(bits(opened[1]) == bits(5.0));
+}
+
+void the_signal_price_marks_the_book_at_the_match() {
+    auto setup = spec("signal-equity");
+    setup.close_execution = NativeCloseExecution::NextEligiblePoint;
+    TermsHost host;
+    host.calculation = [](Host& h) {
+        if (h.calculations != 1) return;
+        put(h, tx(10.0));
+        no::Sized add{no::Side::Long, no::EquityFraction{0.5},
+                      no::SizeTime::AtMatch, no::SizePrice::Signal};
+        put(h, {add, "add", ""});
+    };
+    run(host, setup, {100.0, 200.0});
+    completed(host);
+    const auto fills = events<no::ExecutionAppliedEvent>(host);
+    REQUIRE(fills.size() == 2);
+    CHECK(fills[0].opened_units == 10.0 && fills[0].resolved_price == 200.0);
+    CHECK(fills[1].resolved_price == 200.0);
+    // The first fill loses 1000 when marked at the frozen signal of 100.
+    // Half of 9000 buys 45, versus 50 at the call or 25 at the open.
+    CHECK(fills[1].opened_units == 45.0);
 }
 
 // --- 3. rejections ---------------------------------------------------------
@@ -382,8 +406,8 @@ void invalid_bases_are_rejected_and_dust_is_unresolved() {
     CHECK(dust_reached);
 }
 
-// ExplicitUnits keeps the literal quotient. On a gridded run that is admitted
-// only when the quotient already sits on the grid.
+// With a declared grid, ExplicitUnits keeps the literal quotient and admits
+// it only when the quotient already sits on the grid.
 void explicit_units_policy_keeps_the_literal_quotient() {
     auto setup = spec("l3-explicit-grid");
     setup.quantity_grid = 1.0;
@@ -433,6 +457,7 @@ void scope_fractions_claim_gross_or_net_of_siblings() {
     // One 10-unit lot with a live 5-unit sibling reduce bound to the same
     // book: Gross claims 5 (5 + 5 across the two siblings), NetOfSiblings
     // claims half of the unclaimed 5.
+    // Kept at the earlier value: no TradingView reading yet.
     for (const Row& row : {Row{"gross sibling claim", no::ScopeClaim::Gross, 5.0},
                            Row{"net-of-siblings claim", no::ScopeClaim::NetOfSiblings, 2.5}}) {
         TermsHost host;
@@ -473,6 +498,108 @@ void scope_fractions_claim_gross_or_net_of_siblings() {
     run(sequential, spec("l3-sequential"), {100.0});
     completed(sequential);
     CHECK(sequential_reached);
+}
+
+void a_later_plan_does_not_reserve_ahead_of_an_earlier_one() {
+    TermsHost host;
+    bool reached = false;
+    host.calculation = [&](Host& base) {
+        auto& h = static_cast<TermsHost&>(base);
+        if (reached) return;
+        reached = true;
+        (void)apply(h, put(h, tx(10.0, "lot")));
+        (void)put(h, resting_reduce(2.0, 1.0, "first"));
+        auto share = fraction_close(0.2, no::ScopeClaim::Gross, "share");
+        share.trigger = no::Stop{1.0};
+        (void)put(h, share);
+        const auto middle = put(h, fraction_close(1.0, no::ScopeClaim::NetOfSiblings));
+        (void)put(h, resting_reduce(4.0, 1.0, "last"));
+        const auto applied = apply(h, middle);
+        // Derived from rule 10 (machine play); no TradingView reading
+        CHECK(applied.closed_units == 6.0);
+    };
+    scenario = "claims follow placement, not match order";
+    run(host, spec("claim-order"), {100.0});
+    completed(host);
+    CHECK(reached);
+}
+
+void repricing_does_not_resize_an_earlier_share() {
+    TermsHost host;
+    bool reached = false;
+    host.calculation = [&](Host& h) {
+        if (reached) return;
+        reached = true;
+        (void)apply(h, put(h, tx(10.0, "lot")));
+        const auto first = put(h, resting_reduce(2.0, 1.0, "first"));
+        auto half = fraction_close(0.5, no::ScopeClaim::NetOfSiblings, "half");
+        half.trigger = no::Stop{1.0};
+        (void)put(h, half);
+        const auto last = put(h, fraction_close(1.0, no::ScopeClaim::NetOfSiblings));
+        const auto preview = h.inspect_current_execution(command(last));
+        REQUIRE(preview.settlement_readiness == ex::Status::Applied);
+        // Derived from rule 10 and rule 11 (machine play); no TradingView reading
+        // The first two plans take 2 and half of 10. Moving the first
+        // price to the back of the queue still leaves 3 for the last.
+        CHECK(preview.account.closed_units == 3.0);
+        no::ReplaceOptions options;
+        options.keep_handle = true;
+        const auto changed = h.replace(first, resting_reduce(2.0, 2.0, "first"), options);
+        REQUIRE(changed.status == no::ReplaceStatus::Replaced && changed.successor == first);
+        CHECK(apply(h, last).closed_units == 3.0);
+    };
+    scenario = "price priority does not set the share basis";
+    run(host, spec("claim-reprice"), {100.0});
+    completed(host);
+    CHECK(reached);
+}
+
+void a_zero_share_leaves_the_lot_available() {
+    TermsHost host;
+    bool reached = false;
+    host.calculation = [&](Host& h) {
+        if (reached) return;
+        reached = true;
+        (void)apply(h, put(h, tx(10.0, "lot")));
+        auto small = fraction_close(0.01, no::ScopeClaim::Gross, "small");
+        small.trigger = no::Stop{1.0};
+        (void)put(h, small);
+        const auto last = put(h, fraction_close(1.0, no::ScopeClaim::NetOfSiblings));
+        // Kept at the earlier value: no TradingView reading yet.
+        CHECK(apply(h, last).closed_units == 10.0);
+    };
+    scenario = "a percent share below one step leaves the whole lot";
+    auto setup = spec("claim-step");
+    setup.quantity_grid = 1.0;
+    run(host, setup, {100.0});
+    completed(host);
+    CHECK(reached);
+}
+
+void a_rounded_zero_does_not_block_another_plan() {
+    TermsHost host;
+    bool reached = false;
+    host.calculation = [&](Host& h) {
+        if (reached) return;
+        reached = true;
+        (void)apply(h, put(h, tx(0.25, "lot")));
+        auto tiny = fraction_close(std::numeric_limits<double>::denorm_min(),
+                                   no::ScopeClaim::Gross, "tiny");
+        tiny.trigger = no::Stop{1.0};
+        (void)put(h, tiny);
+        const auto next = put(h, fraction_close(1.0, no::ScopeClaim::NetOfSiblings));
+        const auto preview = h.inspect_current_execution(command(next));
+        REQUIRE(preview.settlement_readiness == ex::Status::Applied);
+        // Kept at the earlier value: no TradingView reading yet.
+        CHECK(preview.account.closed_units == 0.25);
+        (void)put(h, resting_reduce(0.125, 2.0, "later"));
+        // Derived from rule 10 (machine play); no TradingView reading
+        CHECK(apply(h, next).closed_units == preview.account.closed_units);
+    };
+    scenario = "an underflowing share leaves the next close executable";
+    run(host, spec("claim-underflow"), {100.0});
+    completed(host);
+    CHECK(reached);
 }
 
 // ScopeBasis::AtAcceptance freezes the SIZE of the bound scope when the
@@ -518,6 +645,7 @@ void the_scope_basis_chooses_when_the_scope_is_measured() {
 
     // NetOfSiblings subtracts the live sibling claims from the FROZEN basis.
     // One 10-unit lot, a live 5-unit resting sibling, then a 50 % fraction.
+    // Kept at the earlier value: no TradingView reading yet.
     for (const Row& row : {Row{"at-acceptance gross claim", no::ScopeBasis::AtAcceptance, 5.0, 0.0},
                            Row{"at-acceptance net claim", no::ScopeBasis::AtAcceptance, 2.5, 0.0}}) {
         const bool net = row.first == 2.5;
@@ -602,6 +730,8 @@ void the_scope_basis_chooses_when_the_scope_is_measured() {
     // caller converts percent -> fraction itself: the kernel never divides by
     // 100, because scope * percent / 100 is a different binary64 value.
     const double scope = 698554.2358392038;
+    // derived from rule 18 and the 1e-8 unit
+    constexpr double booked = 69'855'423'583'920 * 1e-8;
     CHECK(bits(scope * 50.0 / 100.0) != bits(scope * (50.0 / 100.0)));
     TermsHost exact;
     bool exact_reached = false;
@@ -610,8 +740,10 @@ void the_scope_basis_chooses_when_the_scope_is_measured() {
         if (exact_reached) return;
         exact_reached = true;
         (void)apply(h, put(h, tx(scope, "lot")));
+        // derived from rule 18 and the 1e-8 unit
+        CHECK(bits(h.physical_position().signed_units) == bits(booked));
         const auto applied = apply(h, put(h, fraction_close(0.5, no::ScopeClaim::Gross, "half")));
-        CHECK(bits(applied.closed_units) == bits(scope * 0.5));
+        CHECK(bits(applied.closed_units) == bits(booked * 0.5));
         CHECK(bits(applied.closed_units) != bits(scope * 50.0 / 100.0));
     };
     scenario = "scope * fraction is one multiplication";
@@ -655,6 +787,67 @@ void a_pending_parent_defers_the_fraction_until_the_parent_fills() {
     CHECK(bits(closed.front()) == bits(5.0));
     CHECK(host.lots().size() == 1);
     CHECK(bits(host.lots().front().qty) == bits(5.0));
+}
+
+void book_claims_belong_to_one_position() {
+    struct ClaimHost : TermsHost {
+        double claimed(const no::RequestHandle& handle, std::int64_t cycle, no::Side side) {
+            auto& consumer = as_native_consumer(execution_consumer());
+            const auto* row = consumer.requests_.find_live(handle);
+            REQUIRE(row);
+            auto candidate = *row;
+            no::BookClose book;
+            book.cycle = cycle;
+            book.side = side;
+            candidate.authority = book;
+            const auto left = consumer.unclaimed_units(*this, candidate, position_qty_, position_qty_);
+            REQUIRE(left);
+            return position_qty_ - *left;
+        }
+    } host;
+    host.calculation = [&](Host& h) {
+        (void)apply(h, put(h, tx(8.0)));
+        (void)put(h, resting_reduce(2.0, 1.0, "sibling"));
+        const auto target = put(h, fraction_close(0.5, no::ScopeClaim::NetOfSiblings));
+        // Derived from rule 10 and rule 15 (machine play); no TradingView reading
+        CHECK(host.claimed(target, h.cycle(), no::Side::Long) == 2.0);
+        CHECK(host.claimed(target, h.cycle() + 1, no::Side::Long) == 0.0);
+        CHECK(host.claimed(target, h.cycle(), no::Side::Short) == 0.0);
+    };
+    run(host, spec("book-claims"), {100.0});
+    completed(host);
+    CHECK(host.calculations == 1);
+}
+
+void waiting_fraction_at_acceptance() {
+    struct WaitingHost : TermsHost {
+        double frozen(const no::RequestHandle& child) {
+            auto& consumer = as_native_consumer(execution_consumer());
+            const auto* live = consumer.requests_.find_live(child);
+            REQUIRE(live && live->sizing_scope);
+            return *live->sizing_scope;
+        }
+    } host;
+    host.calculation = [&](Host& h) {
+        (void)apply(h, put(h, tx(8.0, "held")));
+        const auto parent = put(h, tx(4.0, "pending"));
+        for (auto scope : {no::NativeArmScope::OwnerLot, no::NativeArmScope::Book}) {
+            auto child = fraction_close(0.5, no::ScopeClaim::Gross, "half",
+                                        no::ScopeBasis::AtAcceptance);
+            no::WaitForApplied owner{parent};
+            owner.scope = scope;
+            child.owner = owner;
+            const auto handle = put(h, child);
+            // This is the native acceptance basis, not the eventual fill.
+            // Kept at the earlier value: no TradingView reading yet.
+            CHECK(host.frozen(handle) == 8.0);
+        }
+    };
+    auto setup = spec("waiting-fraction");
+    setup.close_execution = NativeCloseExecution::NextEligiblePoint;
+    run(host, setup, {100.0});
+    completed(host);
+    CHECK(host.calculations == 1);
 }
 
 // --- 5. adapter neutrality --------------------------------------------------
@@ -776,7 +969,7 @@ void payload_fields(Archive& a, T& v) {
 //
 // R5 N11: a host may ask the kernel what a Sized basis resolves to at a given
 // price, equity and FX before it submits anything. The answer is the function
-// the kernel itself runs at acceptance and at the candidate, so a host that
+// the kernel itself runs at the call, so a host that
 // gates a command on its quantity -- an affordability check, a sibling
 // reservation -- never needs a copy of the conversion. It moves nothing.
 void the_sizing_preview_is_the_acceptance_arithmetic() {
@@ -798,11 +991,11 @@ void the_sizing_preview_is_the_acceptance_arithmetic() {
     const auto hash_before = host.native_continuation_hash();
     const auto events_before = host.native_events(0).size();
 
-    // ExplicitUnits publishes the raw quotient: 5000 / 1.001 / 100 = 49.95...
+    // With a declared grid, ExplicitUnits publishes the raw quotient: 5000 / 1.001 / 100 = 49.95...
     const auto raw = host.native_sized_units(cash, 100.0, 10000.0, 1.0);
     REQUIRE(raw.has_value());
     CHECK(bits(*raw) == bits(hand_units(5000.0 / (1.0 + 0.1 / 100.0), 100.0, 1.0, 1.0)));
-    // SnapToGrid floors it exactly as the candidate would.
+    // SnapToGrid floors it exactly as the call would.
     no::Sized snapped = cash;
     snapped.grid_policy = no::ExecutionGridPolicy::SnapToGrid;
     const auto floored = host.native_sized_units(snapped, 100.0, 10000.0, 1.0);
@@ -908,14 +1101,21 @@ int main() {
     test("grid floor never lands above the quotient",
          the_grid_floor_never_lands_above_the_quotient);
     test("cash value and sizing point", cash_value_units_are_exact_and_the_sizing_point_matters);
+    test("the signal price marks the book at the match", the_signal_price_marks_the_book_at_the_match);
     test("invalid bases and unrepresentable dust",
          invalid_bases_are_rejected_and_dust_is_unresolved);
     test("explicit units grid policy", explicit_units_policy_keeps_the_literal_quotient);
     test("scope fraction gross and net of siblings",
          scope_fractions_claim_gross_or_net_of_siblings);
+    test("only earlier plans reserve units", a_later_plan_does_not_reserve_ahead_of_an_earlier_one);
+    test("share before and after a reprice", repricing_does_not_resize_an_earlier_share);
+    test("a share below one step", a_zero_share_leaves_the_lot_available);
+    test("a share that rounds to zero", a_rounded_zero_does_not_block_another_plan);
     test("scope basis chooses when the scope is measured",
          the_scope_basis_chooses_when_the_scope_is_measured);
     test("pending bracket parent", a_pending_parent_defers_the_fraction_until_the_parent_fills);
+    test("book claims on one position", book_claims_belong_to_one_position);
+    test("waiting fraction at acceptance", waiting_fraction_at_acceptance);
     test("sizing preview is the acceptance arithmetic",
          the_sizing_preview_is_the_acceptance_arithmetic);
     test("codec exception is confined to payload_fields",

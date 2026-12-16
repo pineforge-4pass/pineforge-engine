@@ -771,7 +771,8 @@ void test_request_security_finer_tf_sparse_boundary_uses_final_caller_child() {
     magnified.run(input_bars.data(), static_cast<int>(input_bars.size()),
                   "60", "1D", true, 4,
                   MagnifierDistribution::ENDPOINTS);
-    check(magnified, "magnified batch", /*expects_replay=*/false);
+    // Derived from the rule; the old value had no TradingView reading.
+    check(magnified, "magnified batch", /*expects_replay=*/true);
 
     FinerTfPublishGateHarness stream(
         /*lookahead_on=*/true, /*requested_tf=*/"60", /*input_tf=*/"60");

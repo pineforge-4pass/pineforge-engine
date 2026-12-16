@@ -102,7 +102,7 @@ class RuleTests(unittest.TestCase):
                      'cmake/PineForgeConfig.cmake', 'docs/CMakeLists.txt', 'docs/pages/x.cmake',
                      '.github/workflows/ci.yml', '.github/pull_request_template.md',
                      'benchmarks/README.md', 'benchmarks/results/speed.md',
-                     'tests/twin_parity_ledger.md', 'tests/fixtures/cash_fee_sizing/README.md',
+                     'tests/notes.md', 'tests/fixtures/x/README.md',
                      'scripts/README.md', 'corpus', '.gitmodules', 'VERSION', 'LICENSE',
                      'README', 'README.MD', 'docs', 'documentation/x.md.txt',
                      # A git control file decides how the checkout writes its neighbours.

@@ -5,10 +5,12 @@
 #include <pineforge/timeframe.hpp>
 
 #include "../src/native_execution_consumer.hpp"
+#include "../src/source/multi_day_periods.hpp"
 
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
@@ -202,6 +204,73 @@ bool same_bar(const Bar& left, const Bar& right) {
         && left.close == right.close && left.volume == right.volume;
 }
 
+void missing_exchange_bar_on_double_completion() {
+    // The second input reveals the missing end of the first hour and
+    // completes the next hour itself. Only the latter has an exchange bar.
+    auto bars = chart(2, 15);
+    bars.back().timestamp = kStart + 105 * kMinute;
+    const Bar official{200, 210, 190, 205, 12, kStart + 60 * kMinute};
+    auto spec = spec_for("15", "15");
+    spec.subscriptions.push_back({"60", {official}, false, false});
+    NativeProbe host;
+    CHECK(host.configure_native(spec).status == NativeSetupStatus::Applied);
+    host.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
+    CHECK(host.last_error().empty());
+    // Derived from the rule; the old value had no TradingView reading.
+    CHECK(host.delivered.size() == 2);
+    CHECK(!host.delivered.empty() && same_bar(host.delivered.front(), bars.front()));
+    CHECK(!host.delivered.empty() && same_bar(host.delivered.back(), official));
+}
+
+std::int64_t next_open(const void* holder, std::size_t position) {
+    const auto& bars = *static_cast<const std::vector<Bar>*>(holder);
+    return position + 1 < bars.size() ? bars[position + 1].timestamp
+                                      : std::numeric_limits<std::int64_t>::max();
+}
+
+void fixed_cursor_replays_a_short_day_at_the_next_boundary() {
+    const auto spec = spec_for("15", "60", "UTC", "0930-1600:23456");
+    auto bars = chart(3, 15);
+    bars[0].timestamp = kStart + (4 * 1440 + 570) * kMinute;
+    bars[1].timestamp = bars[0].timestamp + 15 * kMinute;
+    bars[2].timestamp = bars[0].timestamp + 3 * 1440 * kMinute;
+    ScriptBucketCursor cursor(spec, {}, bars.front().timestamp, bars.back().timestamp,
+                              {next_open, &bars});
+    CHECK(!cursor.next(bars[0]).complete);
+    const auto friday = cursor.next(bars[1]);
+    // Derived from the rule; the old value had no TradingView reading.
+    CHECK(!friday.complete && !friday.boundary);
+    const auto monday = cursor.next(bars[2]);
+    // Derived from the rule; the old value had no TradingView reading.
+    CHECK(monday.complete && monday.boundary);
+}
+
+void generated_cursor_uses_the_next_trading_date() {
+    // Thursday and Friday share a period. Monday starts another one,
+    // but the batch stops before it closes.
+    const auto spec = spec_for("15", "2D", "UTC", "0930-1600:23456");
+    auto bars = chart(4, 15);
+    bars[0].timestamp = kStart + (3 * 1440 + 570) * kMinute;
+    bars[1].timestamp = bars[0].timestamp + 1440 * kMinute;
+    bars[2].timestamp = bars[0].timestamp + 4 * 1440 * kMinute;
+    bars[3].timestamp = bars[2].timestamp + 15 * kMinute;
+    source::MultiDayFeeds feeds;
+    feeds.days = 2;
+    feeds.chart = bars.data();
+    feeds.n_chart = static_cast<int>(bars.size());
+    feeds.tz = spec.timezone;
+    feeds.session = spec.session;
+    const auto periods = source::make_multi_day_period_source(feeds);
+    CHECK(periods != nullptr);
+    ScriptBucketCursor cursor(spec, periods, bars.front().timestamp, bars.back().timestamp,
+                              {next_open, &bars});
+    CHECK(!cursor.next(bars[0]).complete);
+    const auto friday = cursor.next(bars[1]);
+    CHECK(friday.complete && !friday.boundary);
+    CHECK(!cursor.next(bars[2]).complete);
+    CHECK(!cursor.next(bars[3]).complete);
+}
+
 void subscriptions_borrow_the_forward_look() {
     // Friday's half-day ends before the declared session. Its known Monday
     // successor completes D on Friday; the last row still has successor 0.
@@ -297,6 +366,9 @@ void subscriptions_borrow_the_forward_look() {
 int main() {
     cursors_match_the_stored_flags();
     scheduler_has_no_flag_arrays_and_restarts_hashes();
+    missing_exchange_bar_on_double_completion();
+    fixed_cursor_replays_a_short_day_at_the_next_boundary();
+    generated_cursor_uses_the_next_trading_date();
     subscriptions_borrow_the_forward_look();
     std::printf("Completion checks: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

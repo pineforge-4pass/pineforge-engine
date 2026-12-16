@@ -1,8 +1,8 @@
 #pragma once
 
 #include <cstdint>
+#include <limits>
 #include <optional>
-#include <utility>
 
 namespace pineforge::compat::pine {
 
@@ -12,17 +12,14 @@ struct OrderRiskDay { int64_t key; };
 inline bool operator==(OrderRiskDay a, OrderRiskDay b) { return a.key == b.key; }
 inline bool operator!=(OrderRiskDay a, OrderRiskDay b) { return !(a == b); }
 
-// One counted, committed close can lend its quota slot to one designated
-// opposite order. The two operations still emit separate broker fill events,
-// FIFO rows and callbacks. A slot is never identified by a reusable Pine ID.
+// Retained for callers of the old quota API and its state hash. Orders
+// reported by the broker no longer share a slot.
 struct CloseQuotaTransfer {
     OrderRiskDay day;
     uint64_t close_fill;
     int source_bar;
     uint64_t inheritor;
 };
-
-enum class QuotaAdmission { Blocked, BelowLimit, ReachedLimit };
 
 class IntradayOrderBudget {
 public:
@@ -38,50 +35,7 @@ public:
         day_ = day;
         charged_slots_ = 0;
         latched_ = false;
-        expire_transfer();
-    }
-    void latch() { if (day_) latched_ = true; }
-    void expire_transfer() { transfer_.reset(); }
-    void decline(uint64_t incarnation) {
-        if (transfer_ && transfer_->inheritor == incarnation) expire_transfer();
-    }
-    bool can_inherit(OrderRiskDay day, int bar, uint64_t incarnation,
-                     uint64_t latest_committed_fill) const {
-        return transfer_ && day_ && *day_ == day && transfer_->day == day
-            && transfer_->source_bar == bar && incarnation != 0
-            && transfer_->inheritor == incarnation
-            && transfer_->close_fill == latest_committed_fill;
-    }
-
-    // The established policy charges a matched attempt BEFORE dispatch. It
-    // can charge a no-op; factor A filters only its proven MARKET subset at
-    // the caller. Do not silently reinterpret this as a committed-fill count.
-    // Both charging methods require the caller's positive configured limit.
-    QuotaAdmission admit_matched_attempt(OrderRiskDay day, int limit, int bar,
-                                        uint64_t incarnation,
-                                        uint64_t latest_committed_fill) {
-        enter_day(day);
-        const bool inherited = can_inherit(day, bar, incarnation,
-                                           latest_committed_fill);
-        if (latched_ && !inherited) return QuotaAdmission::Blocked;
-        if (inherited) expire_transfer();
-        else ++charged_slots_;
-        return charged_slots_ >= limit ? QuotaAdmission::ReachedLimit
-                                       : QuotaAdmission::BelowLimit;
-    }
-
-    // Called only AFTER the direct close commits and receives a broker fill
-    // sequence. An uncounted close cannot create a transferable debit.
-    void count_committed_close(OrderRiskDay day, int limit, uint64_t close_fill,
-                               int source_bar, uint64_t inheritor) {
-        enter_day(day);
-        expire_transfer();
-        if (latched_) return;
-        ++charged_slots_;
-        if (inheritor != 0) {
-            transfer_ = CloseQuotaTransfer{day, close_fill, source_bar, inheritor};
-        }
-        if (charged_slots_ >= limit) latch();
+        transfer_.reset();
     }
 
 private:

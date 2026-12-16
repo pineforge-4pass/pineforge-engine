@@ -217,7 +217,7 @@ const detail::ScratchReadback& journal_readback(const Journal&);
 class Allocation;
 class Journal {
 public:
-    // The retired window's v4 fold, not a second event history. The rejection
+    // The retired window's fold, not a second event history. The rejection
     // bar is an index into the same folded observations, for the command gate.
     struct Prefix {
         std::size_t count = 0;
@@ -250,13 +250,13 @@ public:
     }
     // Explicit diagnostic projection, like the native Full event observer.
     // Install before a run; keeps original reflection paths for tools which
-    // deliberately inspect every event. Execution and v4 hash bytes are equal
+    // deliberately inspect every event. Execution and hash bytes are equal
     // under both storage policies. Ordinary hosts always use the window.
     void retain_full_observation_history();
     // Called only at a completed script-bar boundary, after every retained
-    // event has entered the v4 fold and no producer can insert before it.
+    // event has entered the fold and no producer can insert before it.
     void retire_prefix(std::size_t count, uint64_t digest, uint64_t last_sequence);
-    // Current v4 continuation, read fieldwise without an owning event snapshot.
+    // Current continuation, read fieldwise without an owning event snapshot.
     // Filtering requires a validated nonzero prefix and an unchanged rejection
     // gate before its surviving tail can be refolded. Only reset starts a new
     // lifetime.
@@ -288,7 +288,7 @@ private:
     };
     mutable RejectionGate rejection_gate_;
     // Observation-only configuration, persistent across reset like recording;
-    // not independent broker state and deliberately absent from the v4 fold.
+    // not independent broker state and deliberately absent from the fold.
     bool retain_full_observation_history_ = false;
 };
 // Ephemeral ownership of an unfinished event. Completed/reclaimed IDs cannot

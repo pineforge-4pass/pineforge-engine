@@ -1,10 +1,10 @@
 // Issue #1189, the control: a constant-tick run with no price-banded tick
 // table is the run it was before the table existed.
 //
-// The strategy and the feed are the two flat stop-entry controls of
-// tests/test_issue_1141_held_stop_entry.cpp (rows rk1 and rk2, bar magnifier
-// off, tick 0.01): one stop entry from flat with a 400-tick loss exit. Their
-// trades are pinned there and repeated here. This file calls nothing the
+// The strategy and the feed are two flat stop-entry controls (rows rk1 and
+// rk2, bar magnifier off, tick 0.01): one stop entry from flat with a
+// 400-tick loss exit. Their
+// trades are pinned here. This file calls nothing the
 // table added, so it builds on the commit before the table and on the commit
 // with it.
 //
@@ -179,7 +179,7 @@ int run_case(const Case& c) {
     std::printf("CONTROL-STATE-HASH %s %016llx\n", c.tag,
                 static_cast<unsigned long long>(host.hash_now()));
 
-    // The trades tests/test_issue_1141_held_stop_entry.cpp pins for rk1 / rk2.
+    // The pinned trades of rk1 / rk2.
     bool ok = host.closed_trade_count() == 1;
     if (ok) {
         const Trade got = host.get_trade(0);
