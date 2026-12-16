@@ -43,7 +43,8 @@ public:
         if (pine_bar_index() != 0) return;
         strategy_entry("A", true, missing, missing, missing);
         const auto& pending = source_pending_view();
-        CHECK(pending.size() == 1 && std::isnan(pending.front().qty));
+        // The waiting size is the size fixed at the call.
+        CHECK(pending.size() == 1 && pending.front().qty == fixed_config().default_qty_value);
         rows = pending_rows(this);
     }
 };

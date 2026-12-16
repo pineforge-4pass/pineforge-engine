@@ -26,6 +26,9 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <optional>
+#include <string>
+#include <vector>
 
 namespace {
 using k3_book::BookConfig;
@@ -138,6 +141,55 @@ const Pin kPins[kScenarios] = {
 };
 #endif
 
+namespace no = pineforge::native_order;
+using Labels = std::vector<std::string>;
+
+class QueueHost final : public pineforge::NativeStrategyHost {
+public:
+    Labels placed, triggered, replaced;
+
+    void on_native_bar(const pineforge::Bar&, const pineforge::NativeDecisionContext&) override {
+        const no::Transact buy{1.0};
+        if (!b_) {
+            submit({buy, "A", "", no::StopLimit{105, 95}});
+            b_ = submit({buy, "B", "", no::Limit{90}}).handle;
+            submit({buy, "C", "", no::Limit{85}});
+            placed = labels();
+            return;
+        }
+        triggered = labels();
+        replace(*b_, {buy, "B", "", no::Limit{89}});
+        replaced = labels();
+    }
+
+private:
+    std::optional<no::RequestHandle> b_;
+
+    Labels labels() const {
+        Labels result;
+        for (const auto& row : native_working_requests())
+            result.push_back(row.definition->request.label);
+        return result;
+    }
+};
+
+void triggering_and_replacing_move_orders_to_the_back() {
+    QueueHost host;
+    const auto setup = host.configure_native(k3_book::make_spec({}, {}));
+    CHECK(setup.status == pineforge::NativeSetupStatus::Applied);
+    if (setup.status != pineforge::NativeSetupStatus::Applied) return;
+    // The second bar reaches A's stop but stays above every buy limit.
+    const pineforge::Bar bars[] = {
+        {100, 100, 100, 100, 1, 1736121600000LL},
+        {100, 106,  99, 104, 1, 1736121900000LL},
+    };
+    host.run(bars, 2);
+    CHECK(host.native_state().kind == pineforge::NativeLifecycleKind::Completed);
+    CHECK((host.placed == Labels{"A", "B", "C"}));
+    CHECK((host.triggered == Labels{"B", "C", "A"}));
+    CHECK((host.replaced == Labels{"C", "A", "B"}));
+}
+
 void the_edge_books_produce_the_values_pinned_before_the_lane() {
     for (int index = 0; index < kScenarios; ++index) {
         const BookConfig config = scenario(index);
@@ -181,6 +233,7 @@ void the_edge_books_produce_the_values_pinned_before_the_lane() {
 }  // namespace
 
 int main() {
+    triggering_and_replacing_move_orders_to_the_back();
     the_edge_books_produce_the_values_pinned_before_the_lane();
     std::printf("%d checks\n", checks);
     if (failures == 0) std::printf("test_native_match_band_witness: ok\n");

@@ -144,9 +144,8 @@ std::vector<Leg> trades(Row r) {
     }
     if (r.split())
         legs.push_back({r.held(), r.held_long, 1, 3, 1, first});
-    // Recorded family, derived for this row: a close takes the smallest of its quantity, the
-    // units its id holds and what the projected position still shows on that side.
-    // expectation corrected: 2 -> 1 closed trades, because the old side has no units left.
+    // After the reversal the reused ID has no units left on the old side.
+    // The second close closes nothing, leaving one closed trade.
     if (r.calls == Calls::Reopen) return legs;
     const int exit = r.calls == Calls::Reopened ? 4 : 5;
     legs.push_back({r.next(), !r.held_long, 3, exit, 1, std::string("__close__") + r.next()});

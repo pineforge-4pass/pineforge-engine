@@ -438,7 +438,7 @@ void closing_loss_halts() {
     const auto rule = expected_row(tape, "B", true, s.b, s.entry_order,
                                   s.close_order, "", kDrawdownText,
                                   execution::CloseCause::RiskLimit);
-    // expectation corrected: 2 rows, flat -> 3 rows, long 1, because P fills and stays open.
+    // P stays working at the halt, fills later and remains open at the end.
     Trade waiting{};
     waiting.entry_id = "P";
     waiting.is_long = true;
