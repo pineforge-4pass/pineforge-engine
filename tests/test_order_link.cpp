@@ -21,11 +21,14 @@ namespace pineforge::source {
 struct OrderLinkTest {
     static auto& machine(OrderLink& link) { return link.run_->machine; }
     static auto& account(OrderLink& link) { return link.run_->account; }
-    static double sell_size(OrderLink& link, double qty) {
+    static double size(OrderLink& link, order_machine::Side side, double qty, const char* function) {
         const auto& run = *link.run_;
-        return pine::orders::order_size(run.settings, run.moment(), order_machine::Side::Sell,
-                                        {}, qty, "strategy.order", &run.machine.price_steps(),
-                                        run.terms.short_margin).units;
+        const auto margin = side == order_machine::Side::Buy ? run.terms.long_margin : run.terms.short_margin;
+        return pine::orders::order_size(run.settings, run.moment(), side, {}, qty, function,
+                                        &run.machine.price_steps(), margin).units;
+    }
+    static double sell_size(OrderLink& link, double qty) {
+        return size(link, order_machine::Side::Sell, qty, "strategy.order");
     }
     static const auto& risk(const OrderLink& link) { return link.run_->risk; }
     static auto label_counts(const OrderLink& link) {
@@ -782,21 +785,87 @@ void sized_calls(int d) {
     }
 }
 
+void check_percent_stop(const char* function, const RunFailureValue& failure) {
+    check("invalid argument", true, failure.code == RunFailureCode::pine_invalid_argument);
+    const auto args = std::string(R"({"argument":"RE10141","function":")") + function
+                    + R"(","rule":"must_be_positive"})";
+    check("percent error fields", args, failure.args ? *failure.args : std::string{});
+}
+
 template<class Action>
 void expect_percent_stop(const char* function, Action action) {
     try {
         action();
         check("percent size", "RE10141", std::string("no error"));
     } catch (const std::runtime_error& e) {
-        const auto failure = classify_run_failure(e);
-        check("invalid argument", true, failure.code == RunFailureCode::pine_invalid_argument);
-        const auto args = std::string(R"({"argument":"RE10141","function":")") + function
-                        + R"(","rule":"must_be_positive"})";
-        check("percent error fields", args, failure.args ? *failure.args : std::string{});
+        check_percent_stop(function, classify_run_failure(e));
         check("percent error message",
               "Cannot create an order with negative quantity. Current qty_type is "
               "percent_of_equity and equity is less than 0.", std::string(e.what()));
     }
+}
+
+// Rule 18b (5): "With both margins at 0" a share of negative equity stops the script; otherwise it quotes 0 units.
+void negative_equity_size(int held, int entry, int margin_long, int margin_short) {
+    struct Host final : source::PineStrategyHost {
+        int held, entry;
+        bool called = false, later = false;
+
+        Host(int held, int entry, int margin_long, int margin_short) : held(held), entry(entry) {
+            source::PineStrategyConfig config;
+            config.initial_capital = 240;
+            config.default_qty_type = static_cast<int>(QtyType::PERCENT_OF_EQUITY);
+            config.default_qty_value = 10;
+            config.margin_long = margin_long;
+            config.margin_short = margin_short;
+            config.pyramiding = 2;
+            configure_pine_strategy(config);
+        }
+
+        void on_source_bar(const Bar& bar) override {
+            if (pine_bar_index() == 0) {
+                if (held) strategy_entry("held", held > 0, none, none, 1);
+                return;
+            }
+            if (pine_bar_index() == 2) {
+                later = true;
+                return;
+            }
+            // Supply the same loss to the host and order book at the call,
+            // after the opening fill and before another margin check can liquidate it.
+            auto& account = source::OrderLinkTest::account(link_);
+            auto state = account.state();
+            state.loss = 320;
+            account.restore(state);
+            set_closed_profit_sums({0, -320});
+            check("position at call", held, signed_position_size());
+            check("order equity", -80, account.equity(bar.close));
+            check("query equity", -80, current_equity());
+            called = true;
+            if (entry) {
+                strategy_entry("new", entry > 0);
+                // The order can include a closing leg; check the opening size alone.
+                const auto direction = entry > 0 ? order_machine::Side::Buy : order_machine::Side::Sell;
+                check("entry units", 0, source::OrderLinkTest::size(link_, direction, none, "strategy.entry"));
+            } else {
+                check("default units", 0, default_entry_qty(bar.close));
+            }
+            state.loss = 0;
+            account.restore(state);
+            set_closed_profit_sums({});
+        }
+    } host(held, entry, margin_long, margin_short);
+    const Bar bars[] = {{8, 8, 8, 8, 1, 60000}, {8, 8, 8, 8, 1, 120000},
+                        {8, 8, 8, 8, 1, 180000}};
+    host.run(bars, 3, "1", "1");
+    check("sizing call reached", true, host.called);
+    const bool stops = margin_long == 0 && margin_short == 0;
+    if (stops)
+        check_percent_stop(entry ? "strategy.entry" : "strategy.default_entry_qty",
+                           run_failure_value_of(host));
+    else
+        check("completed", std::string{}, host.last_error());
+    check("later bar ran", !stops, host.later);
 }
 
 void percent_at_deficit(int d, double margin) {
@@ -821,7 +890,7 @@ void percent_at_deficit(int d, double margin) {
         s.play(flat(1, 8), [&](const Piece&, bool) { later = true; });
         s.link.end();
     };
-    // Below zero equity, percent sizing stops with RE10141 only on a side without margin.
+    // Both sides have the same margin here.
     if (margin > 0) check("percent size", "no error", error(submit));
     else expect_percent_stop(d > 0 ? "strategy.entry" : "strategy.order", submit);
     if (!check("NOT COMPARED: order called", true, called)) return;
@@ -2229,6 +2298,20 @@ int main() {
     run("refused group member", refused_group_member, 1);
     run("symbol step ends with run", symbol_step_ends_with_run, 1);
     run("default price tick", default_price_tick, 1);
+    for (int held : {0, 1, -1}) {
+        for (int entry : {0, 1, -1}) {
+            for (int margin_long : {0, 50}) {
+                for (int margin_short : {0, 50}) {
+                    const auto name = std::string(entry ? "entry" : "query") + " below zero, held "
+                        + std::to_string(held) + ", margins " + std::to_string(margin_long)
+                        + "/" + std::to_string(margin_short);
+                    run(name.c_str(), [=](int) {
+                        negative_equity_size(held, entry, margin_long, margin_short);
+                    }, entry);
+                }
+            }
+        }
+    }
     run("short percent entry below zero equity", short_percent_stop, -1);
     run("margined sizes below zero equity", margined_sizes_at_deficit, -1);
     run("margined reversal below zero equity", [](int) { fixed_reversal_at_deficit(100, 0); }, -1);

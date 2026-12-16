@@ -64,15 +64,14 @@ inline bool unfunded(const Settings& settings, const Moment& moment, double qty)
         && moment.equity <= 0;
 }
 
-// Below zero equity a share of equity is a negative size. A side that needs
-// margin buys none of it. Without margin the size stops the script; a negative
-// unit price fails before the share is considered.
+// A share of negative equity buys nothing if either margin is positive.
+// With both margins zero, a negative unit price fails before the share does.
 template<class UnitPrice>
 inline bool negative_share(const Settings& settings, const Moment& moment, double qty,
-                           double margin, const char* function, UnitPrice unit_price) {
+                           const char* function, UnitPrice unit_price) {
     if (std::isfinite(qty) || settings.size_kind != SizeKind::PercentOfEquity || !(moment.equity < 0))
         return false;
-    if (margin > 0) return true;
+    if (settings.margin_long > 0 || settings.margin_short > 0) return true;
     pineforge::order_action::sizing_unit_value(unit_price(), settings.point_value, moment.rate);
     throw pineforge::coded<std::runtime_error>(
         pineforge::RunFailureCode::pine_invalid_argument,
@@ -105,8 +104,7 @@ inline om::OrderSize order_size(const Settings& settings, const Moment& moment,
                                 om::Side side, const om::Price& price, double qty,
                                 const char* function, const om::PriceSteps* grid = nullptr,
                                 double margin = 0) {
-    // The requested side's margin decides a share of negative equity.
-    if (negative_share(settings, moment, qty, margin, function,
+    if (negative_share(settings, moment, qty, function,
                        [&] { return size_price(settings, moment, side, price, grid); }))
         return {0, 0};
     // Any other size below zero equity buys nothing on a side that needs margin.

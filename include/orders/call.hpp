@@ -421,6 +421,7 @@ struct Settings {
     double most_units = infinity;
     bool close_by_id = false;
     double unit = 0;  // The price step, 1 / pricescale; 0 = the tick is the price step.
+    double margin_long = 0, margin_short = 0;  // Declared percentages.
 
     // Only a share of equity reserves commission. A call can
     // replace the declared size, so set every operand on each declaration.

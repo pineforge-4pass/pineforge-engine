@@ -1296,12 +1296,10 @@ double PineExecutionAdapter::default_sizing_quotient(
                                              EngineValueReason::nonfinite);
         return 0.0;
     }
-    // A share of negative equity is a sale, so the short side's margin decides
-    // it by the orders' own rule: no units with margin, a stop without it.
     const double price = std::abs(sizing.price);
     if (::pine::orders::negative_share(settings, {price, sizing.equity, sizing.fx, false},
-                                       ::pine::orders::none, config_.margin_short / 100,
-                                       "strategy.default_entry_qty", [price] { return price; }))
+                                       ::pine::orders::none, "strategy.default_entry_qty",
+                                       [price] { return price; }))
         return 0.0;
     const auto from_cash = [](double cash, order_action::UnitCost cost) {
         if (!std::isfinite(cash) || !std::isfinite(cost.total)) {

@@ -266,16 +266,20 @@ bool size_failure(const std::runtime_error& error, const char* function, const c
 }
 
 template<class Submit>
-bool percent_stop(Submit submit, const Settings& settings, const Terms& terms, double price) {
+bool percent_at_deficit(Submit submit, const Settings& settings, const Terms& terms,
+                        double price, bool stops = true) {
     Account account({settings.step, 1}, terms);
     auto book = desk(settings.step, &account);
     book.jump(price);
     book.start();
     const char* name = submit == orders::entry ? "strategy.entry" : "strategy.order";
     try {
-        submit(book, settings, {price, account.equity(price), 1, true},
-               {"percent", Side::Buy}, terms.long_margin);
+        const auto why = submit(book, settings, {price, account.equity(price), 1, true},
+                                {"percent", Side::Buy}, terms.long_margin);
+        if (!stops)
+            return check(name, why == Outcome::Why::NoUnits && book.orders().empty(), true);
     } catch (const std::runtime_error& error) {
+        if (!stops) return check(name, false, true);
         return size_failure(error, name, "RE10141",
                    "Cannot create an order with negative quantity. Current qty_type is "
                    "percent_of_equity and equity is less than 0.")
@@ -345,7 +349,7 @@ bool quantity_at_call() {
         // Without margin, a percent size below zero equity stops even below one step.
         Settings percent{1, 1, 1};
         percent.declare_size(SizeKind::PercentOfEquity, 100);
-        ok &= percent_stop(submit, percent, {-1, 1, 0, 0}, 2);
+        ok &= percent_at_deficit(submit, percent, {-1, 1, 0, 0}, 2);
         // Recorded on TradingView (2026-12-15): a size below 0 after the cut to whole steps stops the script at the call.
         ok &= compare(1, 10, 1, -1, orders::none);
         ok &= compare(0.5, 10, 1, -0.5, orders::none);
@@ -370,7 +374,7 @@ bool quantity_at_call() {
         for (double limit : {100.0, orders::infinity}) {
             settings.declare_size(SizeKind::PercentOfEquity, 100, Terms::PerOrder, 2, limit);
             // Without margin, negative equity stops percent sizing before the order fee.
-            ok &= percent_stop(submit, settings, {-1, 1, 0, 0}, 1);
+            ok &= percent_at_deficit(submit, settings, {-1, 1, 0, 0}, 1);
             ok &= submit_size(settings, 1, 0, orders::none, 0);
         }
     }
@@ -399,11 +403,11 @@ bool negative_percent(double short_margin, double limit, double equity, double p
                       double price = 4) {
     bool ok = true;
     Settings settings{1, 1, 1};
+    settings.margin_short = short_margin * 100;
     settings.declare_size(SizeKind::PercentOfEquity, percent, Terms::Percent, 0, limit);
-    for (const auto submit : {orders::entry, orders::order}) {
-        // A percent buy below zero equity stops when buy margin is zero, whatever the sell rate.
-        ok &= percent_stop(submit, settings, {equity, 1, 0, short_margin}, price);
-    }
+    for (const auto submit : {orders::entry, orders::order})
+        ok &= percent_at_deficit(submit, settings, {equity, 1, 0, short_margin}, price,
+                                 short_margin == 0);
     return ok;
 }
 
@@ -417,6 +421,7 @@ bool mixed_rates() {
         book.start();
         const orders::Moment at{4, account.equity(4), 1, true};
         Settings settings{1, 1, 1};
+        settings.margin_long = terms.long_margin * 100;
         settings.declare_size(kind, 50);
         const auto sell = [&] {
             return submit(book, settings, at, {"sell", Side::Sell, 2}, terms.short_margin);
@@ -549,6 +554,7 @@ int main() {
     ok &= quantity_at_call();
     ok &= free_side_sizes();
     ok &= negative_percent(0, 100, -8, 50);
+    // expectation corrected: RE10141 -> NoUnits. Rule 18b (5): a margin is declared, so a share of negative equity buys nothing.
     ok &= negative_percent(1, orders::infinity, -8, 50);
     ok &= negative_percent(0, 100, -10, 10);
     ok &= negative_percent(0, 100, -10, 0);

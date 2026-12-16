@@ -36,9 +36,11 @@ pine::orders::Settings order_settings(const PineStrategyConfig& config,
     using namespace pine::orders;
     Settings settings{market.step, market.tick, point_value};
     settings.entries = std::max(1, config.pyramiding);
+    settings.margin_long = config.margin_long;
+    settings.margin_short = config.margin_short;
     settings.declare_size(size_kind(config.default_qty_type), config.default_qty_value,
                           fee_kind(config.commission_type), config.commission_value,
-                          config.margin_long == 0 && config.margin_short == 0 ? 100.0 : infinity);
+                          settings.margin_long == 0 && settings.margin_short == 0 ? 100.0 : infinity);
     settings.slippage = config.slippage;
     settings.close_by_id = config.close_entries_rule_any;
     settings.unit = market.unit;
@@ -90,7 +92,7 @@ OrderLink::Run::Run(PineStrategyHost& owner, const PineStrategyConfig& config, P
       market(pricing.market),
       settings(order_settings(config, market, host.syminfo_.pointvalue)),
       terms{config.initial_capital, settings.point_value,
-            config.margin_long / 100, config.margin_short / 100,
+            settings.margin_long / 100, settings.margin_short / 100,
             fee_kind(config.commission_type), config.commission_value,
             !settings.close_by_id},
       account(market, terms),
