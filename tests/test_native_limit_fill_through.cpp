@@ -4,6 +4,7 @@
 // the kernel-only profile.
 #include "native_current_fixture.hpp"
 
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <optional>
@@ -372,14 +373,23 @@ void declared_price_step_places_the_stop() {
     REQUIRE(fills.size() == 1);
     CHECK(fills[0].resolved_price == 10);
 
-    // derived from the declared-tick rule: the unit of price is the quarter tick.
-    Host raw;
-    raw.calculation = h.calculation;
-    run(raw, s, {9, 10.1});
-    completed(raw);
-    const auto stops = events<no::ExecutionAppliedEvent>(raw);
-    REQUIRE(stops.size() == 1);
-    CHECK(stops[0].resolved_price == 10);
+    // Synthetic control: 10.1 reaches 10, then the next bar reaches 10.25.
+    const auto unscaled = [&](double level, int bar, double expected) {
+        Host raw;
+        raw.calculation = [level](Host& b) {
+            if (b.calculations == 1) put(b, {no::Transact{1}, "buy", "", no::Stop{level}});
+        };
+        run(raw, s, {9, 10.1, 10.25});
+        completed(raw);
+        const auto stops = events<no::ExecutionAppliedEvent>(raw);
+        REQUIRE(stops.size() == 1);
+        CHECK(stops[0].interval_index() == bar);
+        CHECK(stops[0].resolved_price == expected);
+    };
+    constexpr double last = 10 + 1e-6;
+    unscaled(last, 1, 10);
+    // expectation corrected: 10 on bar 1 -> 10.25 on bar 2, because without a declared scale the engine counts in the tick's decimals (main's form for a tick without a declared scale).
+    unscaled(std::nextafter(last, 11.0), 2, 10.25);
 
     // "But if it lies hardly past a tick, it stands on that tick."
     // A move count alone also leaves the stop and opening raw.

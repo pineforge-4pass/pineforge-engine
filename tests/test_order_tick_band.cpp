@@ -58,6 +58,27 @@ void direct(Side side) {
     }
 }
 
+// Synthetic levels straddling rule 1's edge at 100. At scale one the
+// sum rounds outwards; at scale 100 it is the last double still inside.
+template<int Scale, int Move>
+void tick_only(Side side) {
+    constexpr double tick = double(Move) / Scale;
+    const auto declared = fill_run_grid(tick, 1, Scale, Move);
+    const auto inferred = fill_run_grid(tick, 1);
+    for (auto kind : {Price::Limit, Price::Stop, Price::Trail}) {
+        const double d = Price{kind}.reached_above(side) ? 1 : -1;
+        const double last = Scale == 1 ? std::nextafter(100 + d * 0.01, 100.0)
+                                       : 100 + d * 0.000001;
+        const double next = std::nextafter(last, 100 + d);
+        for (auto steps : {declared.prices, inferred.prices, PriceSteps{}}) {
+            expect(on_tick({kind, last}, side, tick, steps).level == 100,
+                   "last price inside left its tick");
+            expect(on_tick({kind, next}, side, tick, steps).level == 100 + d * tick,
+                   "first price outside stayed");
+        }
+    }
+}
+
 std::size_t rank_lot(const std::string&, std::size_t, std::size_t) { return 0; }
 
 // A finer price step narrows the allowance even with the same tick.
@@ -75,7 +96,7 @@ void price_step(Side side) {
                                    ", got " + std::to_string(placed));
         expect(m.extreme(100).size() == (fills ? 1u : 0u), "wrong fill count at the touch");
     };
-    Market grid{1, 0.25};
+    Market grid = Grid{4, 1}.market();
     auto cents = grid;
     cents.unit = 0.01;
     stop(cents, 100 + d * grid.tick, false);
@@ -145,6 +166,8 @@ void quarter_ticks(Side side) {
 int main() {
     const struct { const char* name; void (*run)(Side); } rows[] = {
         {"direct", direct}, {"price step", price_step},
+        {"tick 0.25", tick_only<100, 25>}, {"tick 5", tick_only<1, 5>},
+        {"tick 100", tick_only<1, 100>},
         {"whole ticks", whole_ticks}, {"stop-limit", stop_limit},
         {"five steps", five_steps}, {"quarter ticks", quarter_ticks}};
     bool good = true;

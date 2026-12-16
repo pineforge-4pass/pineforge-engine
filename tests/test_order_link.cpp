@@ -257,6 +257,7 @@ void close_call_keys(int d) {
 
 void quarter_tick_stops(int d) {
     constexpr double touch = 100;
+    constexpr double last = touch + 1e-6;
     const struct {
         double tick, scale, past, buy_stop;
         bool fills;
@@ -266,8 +267,10 @@ void quarter_tick_stops(int d) {
         {0.25, 100, 0.0000005, 100,    true},
         {0.25,   4, 0.0001,    100,    true},
         {0.25,   8, 0.0001,    100,    true},
-        // Without a pair the quarter tick is one step, with scale four.
-        {0.25,   0, 0.0001,    100,    true},
+        // At scale 100 the two adjacent prices straddle the allowance of 0.0001 cents.
+        {0.25, 0, last - touch, 100, true},
+        // expectation corrected: 100 at the touch -> 100.25 on the next tick, because without a declared scale the engine counts in the tick's decimals (main's form for a tick without a declared scale).
+        {0.25, 0, std::nextafter(last, touch + 1) - touch, 100.25, false},
     };
     for (const auto& row : rows) {
         Strategy s;
@@ -285,6 +288,8 @@ void quarter_tick_stops(int d) {
         check("working stop", touch + d * (row.buy_stop - touch), pending.front().price.level);
         s.play(d > 0 ? bar(1, 99, 100, 99, 99) : bar(1, 101, 101, 100, 101));
         check("position after touch", row.fills ? d : 0, s.signed_position_size());
+        s.play(flat(2, touch + d * row.tick));
+        check("position after next tick", d, s.signed_position_size());
         s.link.end();
     }
 }
@@ -1396,21 +1401,23 @@ void tick_only_stop(int d) {
     Strategy s;
     s.set_syminfo_mintick(0.25);
     s.begin();
-    // The excess is 0.002 ticks, within 0.01 / 4.
+    // The excess is 0.05 cents, beyond 0.01 / 100 cents.
     s.play(flat(0, 40), [&](const Piece&, bool) {
         s.enter("stop", d, 1, none, 40 + d * 0.2505);
     });
-    const double expected = 40 + d * 0.25;
+    // expectation corrected: 40 ± 0.25 -> 40 ± 0.50, because without a declared scale the engine counts in the tick's decimals (main's form for a tick without a declared scale).
+    const double expected = 40 + d * 0.50;
     const auto& orders = source::OrderLinkTest::orders(s.link);
     if (check("NOT COMPARED: pending stop", 1u, orders.size()))
         check("stop level", expected, orders.front().price.level);
 
-    // Both extremes reach the adjacent tick on the first bar.
+    // The first bar reaches one tick in each direction, the second reaches two.
     s.play(bar(1, 40, 40.2, 39.8, 40));
     s.play(bar(2, 40, 40.5, 39.5, 40));
     const auto lots = s.native_open_lots(40);
     if (check("NOT COMPARED: filled stop", 1u, lots.size())) {
-        check("trigger bar", 1, lots.front().entry_bar_index);
+        // expectation corrected: 1 -> 2, because without a declared scale the engine counts in the tick's decimals (main's form for a tick without a declared scale).
+        check("trigger bar", 2, lots.front().entry_bar_index);
         check("stop fill", expected, lots.front().entry_price);
     }
     s.link.end();
@@ -1424,13 +1431,15 @@ void tick_only_exit(int) {
     s.play(flat(0, 0.6), [&](const Piece&, bool) { s.enter("lot", -1, 1); });
     s.play(flat(1, 0.6), [&](const Piece&, bool) {
         auto exit = whole_exit("out", "lot");
-        // The second count must still see three ticks.
+        // The excess is 0.005 tenths, beyond 0.01 / 10 tenths.
         exit.stop = 3 * tick + 0.0005;
         s.link.exit(exit);
     });
     s.play(bar(2, 0.6, 1.2, 0.6, 1.2));
-    if (check("NOT COMPARED: closed lot", 1u, s.closed_trade_count()))
-        check("exit stop fill", 3 * tick, s.closed_trade(0).exit_price);
+    if (check("NOT COMPARED: closed lot", 1u, s.closed_trade_count())) {
+        // expectation corrected: 3 ticks -> 4 ticks, because without a declared scale the engine counts in the tick's decimals (main's form for a tick without a declared scale).
+        check("exit stop fill", 4 * tick, s.closed_trade(0).exit_price);
+    }
     s.link.end();
 }
 
@@ -2067,7 +2076,7 @@ void exact_quotient_sizes() {
               pine::orders::own_units(settings, {10, 100, 1, true}, order_machine::Side::Buy,
                                       stop, none, &desk.price_steps()));
     }, 1);
-    run("sizing with the tick as the price step", [](int) {
+    run("sizing with a tick and no declared scale", [](int) {
         constexpr double tick = 0x1p-30;
         const pine::orders::Settings settings{1, tick, 1};
         const pine::orders::Moment moment{1000 * tick, 1, 1, true};
@@ -2075,12 +2084,13 @@ void exact_quotient_sizes() {
             return pine::orders::size_price(settings, moment, order_machine::Side::Buy,
                                            {order_machine::Price::Stop, level});
         };
-        // The price step sets the allowance at the tick.
-        // At 1024 the next double is 2^-42 steps away, below 0.01 / 2^30.
-        check("next double", 1024 * tick, stop_price(std::nextafter(1024 * tick, 1.0)));
+        // The shortest decimal of 2^-30 has 25 places. Both gaps exceed 1e-52 in price.
+        // expectation corrected: 1024 ticks -> 1025 ticks, because without a declared scale the engine counts in the tick's decimals (main's form for a tick without a declared scale).
+        check("next double", 1025 * tick, stop_price(std::nextafter(1024 * tick, 1.0)));
         // The same distance test applies below a tick for a buy limit.
         const auto limit = order_machine::Price{order_machine::Price::Limit, (999 - 0x1p-38) * tick};
-        check("limit just below", 999 * tick,
+        // expectation corrected: 999 ticks -> 998 ticks, because without a declared scale the engine counts in the tick's decimals (main's form for a tick without a declared scale).
+        check("limit just below", 998 * tick,
               pine::orders::size_price(settings, moment, order_machine::Side::Buy, limit));
     }, 1);
     struct Example {

@@ -1254,7 +1254,9 @@ protected:
     }
     double level_on_price_grid(double level) const {
         const auto grid = symbol_grid(syminfo_.mintick, qty_step_);
-        return grid.prices.grid(grid.tick).nearby(level, internal::PriceGrid::band_points / grid.prices.scale);
+        const auto prices = grid.prices.grid(grid.tick);
+        const double band = internal::PriceGrid::band_points / grid.prices.scale;
+        return prices.nearby(level, band * ((1.0 / grid.prices.scale) / prices.step()));
     }
     // --- Commission helper ---
     // PERCENT commission is a % of the order's notional value. The notional

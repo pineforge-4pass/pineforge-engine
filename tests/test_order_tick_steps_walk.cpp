@@ -23,6 +23,7 @@ struct Walk {
     double scale = 100;
     const char* metadata = "pricescale";
     double value = 100;
+    int machine_stop_ticks = stop_ticks;
 };
 
 struct Host final : om::Host {
@@ -53,7 +54,7 @@ void machine(const Walk& w) {
         throw std::runtime_error("expected to finish the move flat");
     const auto& exit = host.fills.back();
     if (exit.terms.key != "out" || exit.price_order.kind != om::Price::Stop ||
-        exit.price != w.stop_ticks * w.tick || exit.price_order.level != exit.price)
+        exit.price != w.machine_stop_ticks * w.tick || exit.price_order.level != exit.price)
         throw std::runtime_error("stop and fill must have the same tick price");
 }
 
@@ -135,8 +136,9 @@ int main() {
         {"long", true, 0.05, 1.25, 1.20, 1.10, 24},
         // Here the tick product rounds below the step product, missing a buy stop.
         {"short below stop", false, 0.15, 1.65, 1.80, 2.10, 12},
-        // A move without a scale leaves the tick as one step.
-        {"declared move", true, 0.125, 1.50, 1.25 - 1e-6, 1.00, 10, 8, "minmove", 125},
+        // The script infers 1000 points per unit. The machine supplies a step of 1/8.
+        // expectation corrected: 10 ticks -> 9 ticks, because without a declared scale the engine counts in the tick's decimals (main's form for a tick without a declared scale).
+        {"declared move", true, 0.125, 1.50, 1.25 - 1e-6, 1.00, 9, 8, "minmove", 125, 10},
     };
     bool ok = true;
     for (const auto& walk : walks) {

@@ -86,21 +86,22 @@ struct RunGrid {
     PriceSteps prices;
 };
 
-// A pair specifies the tick by division. With only a tick, keep its exact
-// spelling as the price step. Only a missing quantity step uses the book's unit.
+// A pair specifies the tick by division. Otherwise keep the tick's exact spelling.
 inline RunGrid fill_run_grid(double tick, double step, double scale = 0, double move = 0) noexcept {
     if (!(step > 0) || !std::isfinite(step)) step = order_action::quantity_unit;
     if (whole_price_count(scale) && whole_price_count(move))
         return {move / scale, step, {1.0 / scale, move, scale}};
     if (tick == 0.0) return {tick, step, {}};
+    // An invalid tick falls back to SymInfo's default minimum of one cent.
     if (tick < 0 || !std::isfinite(tick)) tick = 0.01;
-    // Taking the reciprocal twice can move the tick by one bit.
-    return {tick, step, {tick, 1, 1.0 / tick}};
+    const double unit = whole_price_count(scale) && whole_price_count(tick * scale) ? 1.0 / scale : 0;
+    const auto counts = internal::PriceGrid{tick, unit}.counts();
+    return {tick, step, {unit, counts.move, counts.scale}};
 }
 
 // Compare the distance past the last tick with the band in price steps.
 // Subtracting the band before rounding can lose the last bit of a level
-// just outside it. Without a separate price step, use the tick.
+// just outside it.
 inline Price on_tick(Price price, Side side, double tick, PriceSteps steps) {
     if (price.kind == Price::Market) return price;
     const auto grid = steps.grid(tick);
@@ -363,7 +364,7 @@ struct Market {
     double tick = 0; // caller supplies minmove / pricescale
     double slippage = 0; // price against the order, for market orders and stops
     double through = 0;  // distance past a limit required at the open and on a move
-    double unit = 0; // the price step, 1 / pricescale; 0 = the tick is the price step
+    double unit = 0; // the price step, 1 / pricescale; 0 = infer the counts from the tick
 };
 
 // A trail counts only whole ticks of offset. It drops the fraction, so less than one tick gives no distance.

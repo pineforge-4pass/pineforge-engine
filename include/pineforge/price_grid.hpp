@@ -1,5 +1,7 @@
 #pragma once
 
+#include <pineforge/order_action.hpp>
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -25,15 +27,22 @@ struct PriceGrid {
     bool active() const noexcept { return tick > 0 && std::isfinite(tick); }
     // Use the declared price step, otherwise the host's default of one tick.
     double step() const noexcept { return unit == 0 ? tick : unit; }
-    double pricescale() const noexcept {
-        if (declared_scale > 0) return declared_scale;
+    struct Counts { double scale, move; };
+    Counts counts() const noexcept {
+        if (declared_scale > 0) return {declared_scale, declared_move};
+        if (unit == 0 && active()) {
+            const order_action::SizeDecimal d(tick);
+            constexpr double largest = std::numeric_limits<double>::max();
+            // Positive powers are already in tick. Cap both counts at the same scale.
+            const double scale = std::min<long double>(largest, std::pow(10.L, std::max(0, -d.power)));
+            return {scale, std::clamp(double(d.digits), tick, std::min(1.0, tick) * largest)};
+        }
         const double inverse = 1.0 / step();
         const double scale = std::round(inverse);
-        return scale > 0 && 1.0 / scale == step() ? scale : inverse;
+        return {scale > 0 && 1.0 / scale == step() ? scale : inverse, std::round(tick / step())};
     }
-    double minmove() const noexcept {
-        return declared_move > 0 ? declared_move : std::round(tick / step());
-    }
+    double pricescale() const noexcept { return counts().scale; }
+    double minmove() const noexcept { return counts().move; }
 
     // Division only proposes an index. Either spelling of the tick must
     // match the price exactly, even when price / step() lost its last bit.
@@ -56,8 +65,7 @@ struct PriceGrid {
     double level_index(double price, bool above) const noexcept {
         if (!active() || !std::isfinite(price)) return price;
         const double direction = above ? 1.0 : -1.0;
-        const double scale = pricescale();
-        const double move = minmove();
+        const auto [scale, move] = counts();
         // Keep the book's signed endpoints and wrap the price-step product
         // once. The outermost finite price also represents an unbounded level.
         const double quotient = price / tick;

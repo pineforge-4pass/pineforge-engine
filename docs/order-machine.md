@@ -184,6 +184,7 @@ Keep fractional distances until the level is found, except for the trail offset 
 There is one allowance. It needs the symbol's `pricescale` and `minmove`.
 With only `minmove` and a tick, divide `minmove` by the tick to get `pricescale`.
 If neither field is supplied, the scale is missing market data. The tick alone cannot identify it.
+With only a tick, the engine uses 10 raised to the number of decimal places in its shortest decimal spelling; this is an assumption, not a rule.
 Count the level in scale units: `y = price / (1 / pricescale)`.
 Let k be the last tick passed, a multiple of `minmove`.
 Going up, if `y − k ≤ 0.01 / pricescale`, keep k. Going down, use `k − y`.
