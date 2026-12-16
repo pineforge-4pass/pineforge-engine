@@ -57,7 +57,7 @@ struct NativePriceOrigin {
     bool modeled;
 };
 
-// Metadata belongs to the origin, not to each recorded coordinate.
+// Metadata belongs to the origin, not to each stored coordinate.
 inline constexpr auto kNativePriceOrigins = [] {
     std::array<NativePriceOrigin, UINT8_MAX + 1> origins{};
 #define PF_PRICE_ORIGIN(name, byte, modeled) origins[byte] = {modeled};

@@ -202,7 +202,7 @@ struct Lane {
                 ordered = false;
                 continue;
             }
-            // Derived from the general path (no special case); no TradingView reading; internal: no visible output
+            // Store the next day internally without emitting it.
             head = day;
             seen = true;
             live = true;
@@ -233,7 +233,7 @@ public:
         auto& first = !chart_.live || (aux_.live && aux_.head.ordinal < chart_.head.ordinal)
             ? aux_ : chart_;
         out = first.head;
-        // Derived from the general path (no special case); no TradingView reading; internal: no visible output
+        // Refilling the selected feed is internal and emits no extra day.
         first.refill(ordered_);
         return true;
     }

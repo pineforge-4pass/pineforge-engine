@@ -969,7 +969,7 @@ std::size_t source::PineStrategyHost::publish_lower_tf_rows(
         NativeExecutionConsumer::bound(*this).pump_ambient(), chart_day_partition_,
         foreign_context_ == nullptr);
     pine.lower_tf_sub_bar_index = publish ? 0 : -1;
-    // Recorded on TradingView: each child belongs to the interval
+    // Each child belongs to the interval
     // (open, close] containing its close. The final traded millisecond
     // locates that interval on the session clock.
     const auto bucket = [&](const Bar& child) {
@@ -1912,7 +1912,7 @@ void source::PineStrategyHost::read_foreign_intrabar_arrays(const Bar& chart_bar
             const Bar& bar = feed.bars.data[at];
             const auto close = feed.close_ms[at];
             if (close > *chart_close) break;
-            // Recorded on TradingView: the child belongs to the interval
+            // The child belongs to the interval
             // whose open precedes its close and whose end includes it.
             site.eval.current_sub_bar_count = elements + (close > chart_bar.timestamp);
             run_foreign_site_bar(sec_id, site, bar, close);

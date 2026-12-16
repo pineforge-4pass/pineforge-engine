@@ -1851,7 +1851,7 @@ AggregatedBar feed_calendar_mode(const Bar& input_bar, FeedState s,
                 input_bar.timestamp, atz, asess, cal_period);
         }
     }
-    // Recorded short days end on a listed session's last bar. On a quote
+    // Listed short days end on the session's last bar. On a quote
     // stream the intraday chart waits for the next open, but the daily
     // chart reaches the scheduled close even when prints stop early.
     // In either case the next input must leave this period.

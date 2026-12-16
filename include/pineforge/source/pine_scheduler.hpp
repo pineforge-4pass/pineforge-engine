@@ -198,8 +198,8 @@ public:
                                  const NativeDecisionContext& context) const noexcept;
     std::optional<Bar> broker_bar(const PineStrategyHost& host,
                                   const NativeDecisionContext& context) const {
-        // Sale and valuation followed the hourly turn on the six distinguishing days.
-        // Recorded on TradingView (scheduler reading).
+        // Prefer the bar on the lower path. If none matches, look for
+        // a confirmed input bar, then a retained bar with the same open time.
         if (const Bar* sub = lower_path_bar_at(host, context)) return *sub;
         if (const auto observed = confirmed_input_bar_at(context.sub_bar_open_ms)) return observed;
         const auto& bars = retained_.bars;

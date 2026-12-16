@@ -10,8 +10,8 @@
 
 namespace pine::orders {
 
-// Recorded on TradingView (2026-12-15): trail_offset counts in whole ticks,
-// a fraction is dropped. A negative or missing one is zero.
+// Count trail_offset in whole ticks, dropping any fraction.
+// A negative or missing offset counts as zero.
 inline double trail_offset_ticks(double offset) {
     return std::floor(std::fmax(0.0, offset));
 }

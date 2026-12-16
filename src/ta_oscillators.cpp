@@ -68,7 +68,7 @@ double RSI::compute(double src) {
         return na<double>();
     }
 
-    // Recorded on TradingView, 2026-12-13: ta.rsi tests each average against 1e-10, loss first.
+    // Test each average against 1e-10, loss first.
     constexpr double kRsiAverageLimit = 1e-10;
     if (rma_down_val <= kRsiAverageLimit) {
         return 100.0;
@@ -299,7 +299,7 @@ template<class Before>
 double directional_run(const OwnedDeque<double>& values, int length, Before before) {
     long long moves = 0;
     for (std::size_t i = 1; i < values.size(); ++i) {
-        // Recorded on TradingView (TA reading).
+        // A tie or a move in the opposite direction breaks the run.
         if (!before(values[i - 1], values[i])) return 0.0;
         ++moves;
     }
@@ -473,7 +473,7 @@ double MFI::compute(double src, double vol) {
         pos_sum += pos_buffer_[i - 1];
         neg_sum += neg_buffer_[i - 1];
     }
-    // Recorded on TradingView (TA reading).
+    // Zero negative flow gives 100 even when positive flow is also zero.
     if (neg_sum == 0) return 100.0;
     return 100.0 - 100.0 / (1.0 + pos_sum / neg_sum);
 }

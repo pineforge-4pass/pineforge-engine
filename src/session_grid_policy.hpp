@@ -107,7 +107,7 @@ inline bool night_leg_first(std::string_view session, std::string_view timezone,
     return first_window(active).wraps() && has_restart(active);
 }
 
-// A recorded window list may have a day mask, but no additional window.
+// A given window list may have a day mask, but no additional window.
 inline bool has_windows(std::string_view session, std::string_view windows) {
     return session.compare(0, windows.size(), windows) == 0 &&
         (session.size() == windows.size() || session[windows.size()] == ':');

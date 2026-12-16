@@ -442,7 +442,7 @@ void OrderLink::Run::book_fill(const order_machine::Fill& fill, pine::orders::Se
     event.first_trade_index = end - event.closed_trade_count;
     for (auto i = event.first_trade_index; i < end; ++i) {
         if (rows.empty()) broken("The trade list closed a trade the account still holds");
-        // TradingView keeps the slice's extremes at the rates when they
+        // Keep the slice's extremes at the rates in effect when they
         // occurred. The account has already charged its share of the entry fee.
         host.trades_.modify(i, [row = rows.front()](Trade& trade) {
             trade.max_runup = row.run_up;

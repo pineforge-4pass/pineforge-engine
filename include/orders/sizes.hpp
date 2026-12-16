@@ -111,7 +111,7 @@ inline om::OrderSize order_size(const Settings& settings, const Moment& moment,
                          moment.equity, moment.rate, purchase);
     auto size = detail::whole_step_size(std::abs(quantity), settings.step);
     size.units *= sign(quantity);
-    // Recorded on TradingView (2026-12-15): a size above 1,000,000,000,000 units after the cut to whole steps stops the script.
+    // A size above 1,000,000,000,000 units after the cut to whole steps stops the script.
     constexpr double maximum_units = 1'000'000'000'000;
     if (!std::isfinite(quantity) || size.units < 0 || size.units > maximum_units)
         throw pineforge::coded<std::runtime_error>(

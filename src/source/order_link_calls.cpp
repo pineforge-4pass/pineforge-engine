@@ -258,7 +258,7 @@ void OrderLink::close(const std::string& entry_id, const std::string& comment, d
 
 pine::orders::Call OrderLink::Run::admit_close(const pine::orders::CloseCall& call) const {
     auto event = pine::orders::close_event(call, closing);
-    // Derived from the general path (no special case); no TradingView reading; internal: no visible output
+    // The internal check on the close key produces no visible output.
     require_live_id(event.key);
     return event;
 }
@@ -301,11 +301,11 @@ void OrderLink::exit(const Exit& call) {
     run.require_live_id(call.id);
     // A reservation alone has no order note. Zero is reserved at run start.
     const auto ref = declares_leg(call) ? run.note(Run::Note::Exit, call.id, call.comment) : 0;
-    // Recorded on TradingView (exit label reading).
+    // Choose a label separately for each exit leg.
     const auto leg_text = [&](const std::optional<std::string>& leg) {
-        // Recorded on TradingView (empty exit leg comment reading).
+        // A nonempty leg comment takes priority.
         return run.text(leg && !leg->empty() ? *leg
-                        // Recorded on TradingView (empty exit comment reading).
+                        // Use the exit comment if nonempty, otherwise the exit ID.
                         : !call.comment.empty() ? call.comment
                         : call.id);
     };

@@ -68,7 +68,7 @@ public:
         fill_price_ = price;
     }
 
-    // Recorded on TradingView: mark the whole book, including all fees,
+    // Mark the whole book, including all fees,
     // at the first account look after one or more fills took units.
     void drawdown(double equity) {
         if (!cuts_since_look_) return;

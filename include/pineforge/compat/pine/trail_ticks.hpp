@@ -6,18 +6,18 @@
 
 namespace pineforge::compat::pine {
 
-// Pinned with `lab tv` on NYSE:F 15m:
-//   trail_offset 0.3 / (syminfo.mintick * 10)  (= 2.9999999999999996)
-//     -> 2 ticks (synthetic trough 19.80: fill 19.82
-//     = trough + 2t; a tolerant floor would trail 3t and print 19.83)
+// Floor the offset without a tolerance. With a tick size of 0.01,
+// 0.3 / (0.01 * 10) gives 2.9999999999999996, which floors to 2 ticks.
+// From a trough of 19.80, the fill is 19.80 + 2 * 0.01 = 19.82.
+// A tolerant floor would use 3 ticks and give 19.83.
 inline double trail_offset_to_ticks(double trail_offset) {
     return std::floor(trail_offset);  // exact; NaN stays NaN
 }
 
-// TradingView's recorded trail_points readings (NYSE:F 15m and the
-// callback-lifecycle *-trailpts-* tapes), kept as written before 4a62bf63 so the
-// private trail tests that check them still build. The machine no longer calls
-// these; its trail start uses the order's price grid.
+// These helpers round trail_points up after subtracting a tolerance.
+// Use 0.008 times the tick size for a positive, finite tick size.
+// Otherwise, or when no tick size is given, subtract 0.00005.
+// The trail start itself uses the order's price grid.
 constexpr double kTrailPointsCeilEps = 5e-5;
 
 inline double trail_points_to_ticks(double trail_points) {

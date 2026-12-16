@@ -53,7 +53,7 @@ template <class Base>
 
 // A rectangular matrix has two dimensions even when it has no elements.
 // Keep both in the shared value copied by snapshots and by copy().
-// Recorded on TradingView (matrix reading).
+// Store the width separately so it survives even when there are no rows.
 template <typename Row>
 struct MatrixRows {
     std::vector<Row> data;
@@ -71,7 +71,7 @@ struct MatrixRows {
             matrix_call_error<std::out_of_range>(
                 "matrix.add_row", "row_index_out_of_range",
                 "matrix.add_row: row index out of range");
-        // Recorded on TradingView (matrix reading).
+        // Once the matrix has a shape, each new row must match its width.
         if (has_shape() && values.size() != width)
             matrix_call_error<std::runtime_error>(
                 "matrix.add_row", "values_size_mismatch",
@@ -93,7 +93,7 @@ struct MatrixRows {
                 "matrix.add_col: values size must equal rows()");
         // The first column supplies the height. Commit only after every
         // insertion succeeds, including conversions into byte-backed rows.
-        // Recorded on TradingView (matrix reading).
+        // Even a column with no rows increases the width by one.
         auto next = data;
         next.resize(values.size());
         for (size_t r = 0; r < next.size(); ++r)
@@ -184,7 +184,7 @@ inline void reshape_impl(MatrixRows<Row>& matrix, int new_rows, int new_cols,
     const int64_t total = static_cast<int64_t>(new_rows) * static_cast<int64_t>(new_cols);
     if (total > static_cast<int64_t>(std::numeric_limits<int>::max()))
         matrix_limit_error<std::runtime_error>("matrix.reshape: dimension overflow");
-    // Recorded on TradingView (matrix reading).
+    // Reshaping must preserve the total number of elements.
     if (static_cast<size_t>(total) != data.size() * matrix.width)
         matrix_call_error<std::runtime_error>(
             "matrix.reshape", "element_count_mismatch",
@@ -300,7 +300,7 @@ public:
     [[nodiscard]] static GenericMatrix new_(int rows, int cols) {
         static_assert(std::is_default_constructible_v<T>,
                       "matrix.new: no-init overload requires default-constructible T");
-        // Recorded on TradingView (matrix reading).
+        // Without an initializer, fill every cell with na<T>().
         return new_(rows, cols, na<T>());
     }
 
@@ -582,7 +582,7 @@ public:
     }
 
     [[nodiscard]] static GenericMatrix new_(int rows, int cols) {
-        // Recorded on TradingView (matrix reading).
+        // Boolean cells default to false.
         return new_(rows, cols, false);
     }
 

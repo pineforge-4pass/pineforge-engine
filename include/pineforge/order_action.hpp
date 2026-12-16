@@ -101,11 +101,11 @@ inline double fill_commission(CommissionType kind, double value, double price,
     case CommissionType::CASH_PER_ORDER: return value;
     case CommissionType::CASH_PER_CONTRACT: return rounded_money(units * value);
     }
-    // Derived from the general path (no special case); no TradingView reading; internal: no visible output
+    // Internal fallback: no visible output.
     return std::numeric_limits<double>::quiet_NaN();
 }
 
-// Recorded on TradingView (2026-12-15): divide whole units of 0.00000001.
+// Divide quantities as whole counts of 0.00000001 units.
 inline constexpr double quantity_unit = 0.00000001;
 
 // A finite native size can overflow when divided by 1e-8. Count in blocks

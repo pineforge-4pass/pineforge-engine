@@ -147,7 +147,7 @@ static_assert(std::numeric_limits<double>::is_iec559
               && std::numeric_limits<double>::digits == 53, "binary64 proof");
 
 // Keep a single time boundary for the summary and both row sources.
-// Kept at the earlier value: no TradingView reading yet.
+// An exit precedes the position only if its time is strictly before the opening.
 inline bool before_position(std::int64_t exit_time, std::int64_t opening) noexcept {
     return exit_time < opening;
 }

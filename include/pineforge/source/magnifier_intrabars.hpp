@@ -79,7 +79,7 @@ std::unique_ptr<NativeLowerPathSource> make_magnifier_path_source(
     const std::string& script_tf, const std::string& session,
     const std::string& timezone);
 
-// The recorded chart columns share one ordered set of open times. They
+// The given chart columns share one ordered set of open times. They
 // supply the same boundary prints to the path builder and the script.
 using ChartLookup = std::function<std::optional<Bar>(std::int64_t)>;
 std::vector<HistoryTickCoverage> history_tick_window(

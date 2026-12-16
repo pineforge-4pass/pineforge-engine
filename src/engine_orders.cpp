@@ -1968,7 +1968,7 @@ void TradeLedger::seal(size_type global_end) {
 
 // Both the live accessor and retained pages expose this native report value.
 // A terminal mark describes an open lot. For a settled row the closer's
-// recorded cause takes precedence over the order family.
+// stored cause takes precedence over the order family.
 int BacktestEngine::classify_report_close_cause(const Trade& value) {
     const auto cause = value.open_at_end ? execution::CloseCause::RangeEnd
         : value.close_cause != execution::CloseCause::Unspecified ? value.close_cause

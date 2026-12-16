@@ -479,7 +479,7 @@ Text format_values(const Text& fmt, const Args& args) {
             invalid_format("str.format", "unparseable", "can't parse argument number: ", index_text);
 
         const size_t index = argument_position(index_text, args.size());
-        // Recorded on TradingView (text reading).
+        // Leave the placeholder intact if its argument is missing.
         if (index >= args.size()) {
             result += fmt.substr(i, end - i + 1);
             i = end + 1;
@@ -545,7 +545,7 @@ static std::string tick_text(double value, double mintick) {
         mt *= 10.0;
         ++decimals;
     }
-    // Recorded on TradingView (text reading).
+    // Round to the nearest tick before formatting the decimal places.
     double rounded = std::round(value / mintick) * mintick;
     std::ostringstream oss;
     oss << std::fixed << std::setprecision(decimals) << rounded;

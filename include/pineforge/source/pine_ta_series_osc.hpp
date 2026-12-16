@@ -291,7 +291,7 @@ private:
         const double hi = highest_.update_series(high, length, advance, true, "stoch").value;
         const double lo = lowest_.update_series(low, length, advance, false, "stoch").value;
         result_.begin_bar(advance);
-        // Recorded on TradingView (TA reading).
+        // A missing source keeps the previous result even as the bounds update.
         return result_.finish(is_na(source), source, hi, lo);
     }
 

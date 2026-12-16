@@ -11,7 +11,7 @@ namespace pineforge::source {
 
 namespace {
 
-// Derived from the locked text: an infinite opening price isn't given; no TradingView reading
+// Treat an infinite opening price as missing.
 double opening_price(double price) noexcept {
     return std::isinf(price) ? std::numeric_limits<double>::quiet_NaN() : price;
 }

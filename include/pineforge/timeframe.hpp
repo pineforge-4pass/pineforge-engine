@@ -645,9 +645,9 @@ public:
             || !native_late_opens_.empty();
     }
 
-    /// The D/W/M completion rule (TradingView weekly readings W2 and W3,
-    /// the 15-minute weekly reading with early-close days and the
-    /// lazy-close rows; measured): a period completes on the input whose
+    /// For daily, weekly and monthly periods, use the session template
+    /// to decide which input completes the period, including when the
+    /// last session closes early. A period completes on the input whose
     /// chart bar's close reaches the period's close as the session template
     /// knows it, and a period no input reached completes on the next
     /// period's first input. The template's close is the close of the

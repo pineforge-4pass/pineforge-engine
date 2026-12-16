@@ -877,7 +877,7 @@ void PineScheduler::play_chart_bar(const Bar& bar, const NativeDecisionContext& 
     bool first = !realtime || coof_callback_script_open_ != chart.timestamp;
     // The walk can publish a settled fill before its first calculation.
     // All notifications and calculations in this walk belong to one bar.
-    // Recorded on TradingView (2026-12-15): reads share the chart index.
+    // All reads of the bar share one chart index.
     if (first) {
         ++host.source_bar_index_;
         const auto& machine = host.link_.run_->machine;

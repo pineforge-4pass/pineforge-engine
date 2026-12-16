@@ -1119,7 +1119,7 @@ What Machine::make(Lot& lot, Exit& x, Round& round, double at, Steps wanted, Ste
         p.steps = units;
         if (units && p.level) p.valuation = Grant{p.level, units, p.client_terms};
         p.reservation = p.valuation;
-        // Compare the grant recorded before the group cut.
+        // Compare the grant stored before the group cut.
         if (same && p.valuation && prev->reservation == p.valuation
             && (target == x.number || x.made == wanted || x.made != units)) {
             p.reservation = prev->reservation;

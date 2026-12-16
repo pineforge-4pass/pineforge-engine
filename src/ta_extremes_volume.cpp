@@ -1047,7 +1047,7 @@ ExtremeCallWindow::Result ExtremeCallWindow::sample(double src, long long length
         long long best_at = call;
         for (long long i = call - length + 1; i <= call; ++i) {
             const double v = values_.read(slot(i));
-            // Recorded on TradingView (TA reading).
+            // On a tie, replace the earlier extreme with this one.
             if (is_na(best) || (want_max ? v >= best : v <= best)) {
                 best = v;
                 best_at = i;
@@ -1062,7 +1062,7 @@ ExtremeCallWindow::Result ExtremeCallWindow::sample(double src, long long length
         state_.value = src;
         state_.value_at = call;
         state_.bar = bar;
-    // Recorded on TradingView (TA reading).
+    // Only a present input can replace the cached extreme.
     } else if (!is_na(src)
                && (is_na(state_.value)
                    || (want_max ? src >= state_.value : src <= state_.value))) {
@@ -1160,7 +1160,7 @@ SeriesCallWindow::Result SeriesCallWindow::sample(double src, long long length, 
     const auto first = std::max(0LL, state_.count - length);
     const auto cached_at = state_.value_at;
     const auto consider = [&](long long i, double v) {
-        // Recorded on TradingView (TA reading).
+        // For equal extremes, keep the one with the later call index.
         if (state_.value_at < 0 || (want_max ? v > state_.value : v < state_.value)
             || (v == state_.value && i > state_.value_at)) {
             state_.value_at = i;

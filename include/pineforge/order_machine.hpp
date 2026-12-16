@@ -264,9 +264,9 @@ struct Order {
     // A close spends matching lots first, then the oldest remaining lots.
     Target close;
     Ticket place = 0; // zero until queued
-    // StopLimit: the stop has been reached. Recorded: the limit works on
-    // after the price has left the stop again, on later bars too, so the
-    // price alone can't tell it.
+    // Once a StopLimit reaches its stop, the limit stays active even
+    // if the price moves away from the stop or a new bar starts.
+    // The current price alone cannot tell us whether the stop was reached.
     bool armed = false;
     bool margin = false;  // a waiting call keeps its terms; close takes the whole balance
     Ticket team = 0; // collected orders keep the group they joined

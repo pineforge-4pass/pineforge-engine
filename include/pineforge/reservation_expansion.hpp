@@ -25,7 +25,7 @@ public:
     const std::optional<ReservationExpansionCapture>& capture() const noexcept {
         return capture_;
     }
-    // This describes the captured roster only. Later admissions do
+    // This describes the stored roster only. Later admissions do
     // not end the call's cover of the position (rule 9).
     bool population_open() const noexcept {
         return capture_ && !capture_->first_later_admission;
