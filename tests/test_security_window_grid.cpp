@@ -10,6 +10,7 @@
 #include <initializer_list>
 #include <limits>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -43,6 +44,8 @@ void append_window(std::vector<Bar>& chart, int date, int open, int close, int s
         chart.push_back(Bar{100, 100, 100, 100, 1, at});
 }
 
+using VolumeChanges = std::vector<std::pair<std::int64_t, double>>;
+
 class SecurityGridProbe final : public source::PineStrategyHost {
 public:
     SecurityGridProbe(const char* session, const char* tf, bool read_forming)
@@ -63,19 +66,27 @@ public:
     void evaluate_security(int sec_id, const Bar& bar, bool is_complete) override {
         if (sec_id != 0) return;
         if (read_forming_) {
+            if (security_series_slot_is_new(sec_id)) previous_volume_ = volume_;
+            volume_ = bar.volume;
             if (opens.empty() || opens.back() != bar.timestamp) opens.push_back(bar.timestamp);
         } else if (is_complete) {
             opens.push_back(bar.timestamp);
         }
     }
 
-    void on_source_bar(const Bar&) override {}
+    void on_source_bar(const Bar& bar) override {
+        if (read_forming_ && (changes.empty() || changes.back().second != previous_volume_))
+            changes.emplace_back(bar.timestamp, previous_volume_);
+    }
 
     std::vector<std::int64_t> opens;
+    VolumeChanges changes;
 
 private:
     std::string requested_tf_;
     bool read_forming_;
+    double volume_ = 0;
+    double previous_volume_ = 0;
 };
 
 struct Result {
@@ -85,7 +96,8 @@ struct Result {
 
 Result read_request(const char* session, const char* tf, const std::vector<Bar>& chart,
                     const std::vector<std::int64_t>& expected,
-                    const std::string& chart_tf = "15", bool read_forming = false) {
+                    const std::string& chart_tf = "15", bool read_forming = false,
+                    const VolumeChanges& previous = {}) {
     SecurityGridProbe probe(session, tf, read_forming);
     probe.run(chart.data(), static_cast<int>(chart.size()), chart_tf, chart_tf);
     if (!probe.last_error().empty())
@@ -97,6 +109,18 @@ Result read_request(const char* session, const char* tf, const std::vector<Bar>&
     }
     if (probe.opens.size() != expected.size())
         return {"request labels " + std::to_string(expected.size()), std::to_string(probe.opens.size())};
+    if (!previous.empty()) {
+        if (probe.changes.size() != previous.size())
+            return {"previous volume readings " + std::to_string(previous.size()),
+                    std::to_string(probe.changes.size())};
+        for (std::size_t i = 0; i < previous.size(); ++i) {
+            const auto [at, volume] = previous[i];
+            const auto [when, got] = probe.changes[i];
+            if (at != when || volume != got)
+                return {"previous volume " + std::to_string(volume) + " at " + std::to_string(at),
+                        std::to_string(got) + " at " + std::to_string(when)};
+        }
+    }
     return {};
 }
 
@@ -271,6 +295,28 @@ bool print_row(const char* name, Result result) {
     return false;
 }
 
+bool long_request_rows() {
+    std::vector<Bar> chart;
+    for (int day = 0; day < 2; ++day) {
+        append_window(chart, day, 1500, 2900);
+        append_window(chart, day, 3245, 3745);
+    }
+    const std::vector<std::int64_t> opens = {
+        stamp(0, 1500), stamp(1, 845), stamp(1, 1500), stamp(2, 845)};
+    // Each input trades one unit. The previous volume changes on the first
+    // chart bar of the next window, then holds until that window ends.
+    const VolumeChanges previous = {{opens[0], 0}, {opens[1], 56}, {opens[2], 20}, {opens[3], 56}};
+    // derived from the measured rule; not measured on TradingView
+    bool ok = print_row("split_windows_1440", first_difference({
+        read_request("1500-0500,0845-1345", "1440", chart, opens),
+        read_request("1500-0500,0845-1345", "1440", chart, opens, "15", true, previous)}));
+
+    // derived from the measured rule; not measured on TradingView
+    ok &= print_row("joined_windows_1440", read_request(
+        "1500-0500U0845-1345", "1440", chart, {stamp(0, 1500), stamp(1, 1500)}));
+    return ok;
+}
+
 bool measured_april_rows() {
     const auto night = [](const char* session, const char* tf, Edges edges) {
         return origins(session, tf, edges, {}, kMeasuredTuesday, {{*edges.begin(), 2900}});
@@ -381,6 +427,7 @@ bool measured_november_rows() {
 
 int main() {
     bool ok = print_row("security_a_15m_to_60m", run_request());
+    ok &= long_request_rows();
     // derived from the measured rule; not measured on TradingView
     ok &= print_row("day_then_night", check_cells(kDayNight, 15, kDayNightCells, "240", stamp(0, 1345)));
     // derived from the measured rule; not measured on TradingView

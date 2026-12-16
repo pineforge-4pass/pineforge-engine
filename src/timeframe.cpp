@@ -326,7 +326,7 @@ IntradayBucket intraday_bucket(int64_t ms, int64_t bucket_sec, const std::string
     const auto* schedule = native_calendar::kept_calendar(session, tz);
     const auto* cal = schedule ? &native_calendar::schedule_at(*schedule, ms) : nullptr;
     const int stamp_minutes = cal ? cal->origin_minutes() : 0;
-    const bool window_grid = cal && bucket_sec < kSecPerDay && cal->has_grid_marks();
+    const bool window_grid = cal && bucket_sec <= kSecPerDay && cal->has_grid_marks();
     // A named session's intraday grid measures elapsed time from its
     // session-day open. Reading one UTC-date offset would insert or remove a
     // cell when the zone changes offset inside that session day.
