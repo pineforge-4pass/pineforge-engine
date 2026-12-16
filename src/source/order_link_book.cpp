@@ -678,11 +678,10 @@ bool OrderLink::Run::book_children() {
                     recut ? whole[slice.lot] : host.trades_.numeric_at(first + j),
                     settlement + slice.lot, parent, j, slices.size(), slice.child, units);
                 marker.fifo = recut;
-                // Derived from the general path (no special case); no TradingView reading; internal: no visible output
-                if (recut) {
-                    marker.whole_exit_fee = whole[slice.lot].exit_commission;
-                    marker.transaction_fee = whole[slice.child].exit_commission;
-                }
+                // A disabled fee has no operands. An enabled fee can round to zero.
+                if (recut && terms.fee != 0.0)
+                    marker.exit_fees = report::ReplayTrade::ExitFees{
+                        whole[slice.lot].exit_commission, whole[slice.child].exit_commission};
                 replay->replace(first + j, marker);
             }
         }

@@ -553,7 +553,9 @@ void current_guard_and_price_domain() {
     CHECK(std::holds_alternative<PreparedExecution>(fixture.core.prepare_execution(
         target, proposal, fixture.ordinal)));
     proposal.resolved_price = -1.0;
-    error_is(fixture.core.prepare_execution(target, proposal, fixture.ordinal), CoreFailure::InvalidProposal);
+    // expectation corrected: InvalidProposal -> prepared, because explicit units need no sizing quote (rules 13, 18).
+    CHECK(std::holds_alternative<PreparedExecution>(fixture.core.prepare_execution(
+        target, proposal, fixture.ordinal)));
     proposal.cursor = context.cursor;
     proposal.resolved_price = std::numeric_limits<double>::infinity();
     error_is(fixture.core.prepare_execution(target, proposal, fixture.ordinal), CoreFailure::InvalidProposal);

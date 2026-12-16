@@ -222,7 +222,9 @@ void the_money_band_price_is_not_the_kernel_conversion() {
                 band_price, price, band_price < price ? "drop" : "admit", *kernel_lots, lots,
                 equity / lots);
     CHECK(!(band_price < price));
-    CHECK(*kernel_lots == lots);
+    // expectation corrected: 10000 -> equity / price, because ExplicitUnits uses the unrounded cash (main).
+    CHECK(*kernel_lots == equity / price);
+    CHECK(*kernel_lots < lots);
     CHECK(equity / lots < price);
 }
 
@@ -373,6 +375,7 @@ public:
     double before_final = kNaN;
     double average_before_final = kNaN;
     std::uint64_t filled_short = 0;
+    double opened_short = kNaN, closed_long = kNaN;
 
 protected:
     void on_native_applied_event(const native_order::ExecutionAppliedEvent& event,
@@ -384,6 +387,8 @@ protected:
             at_final_short = probe_order(*this, "Short", kEntryRow, event.resolved_price);
         } else if (event.request().label == "Short") {
             filled_short = event.handle().incarnation;
+            opened_short = event.opened_units;
+            closed_long = event.closed_units;
         }
     }
 };
@@ -432,15 +437,17 @@ void test_short_seed_replay(QtyType sizing) {
     CHECK(near(second, std::min(seed, first)));
     CHECK(near(f.before_final, first + second));
     CHECK(near(f.average_before_final, price));
-    CHECK(final_short.index >= 0 && final_short.rc == 0);
-    CHECK(f.filled_short != 0 && queued_short.incarnation == f.filled_short
-          && final_short.incarnation == f.filled_short);
+    // expectation corrected: waiting -> absent, because rule 13 collects both sides before the buys fill.
+    CHECK(final_short.index == -1 && final_short.rc == -1);
+    CHECK(final_short.incarnation == 0 && std::isnan(final_short.qty));
+    CHECK(f.filled_short != 0 && queued_short.incarnation == f.filled_short);
     // On the seed side the queued Short reports the whole frozen transaction.
     CHECK(queued_short.close_only == 0 && near(queued_short.qty, first + second - after));
-    // Against both longs it reports only what that same sell reopens.
+    // Read the partition while queued and the actual split from that sell's journal event.
     CHECK(after <= 0.0 && near(-after, first - second));
-    CHECK(final_short.partition == PF_FILL_QTY_PARTITION_FROZEN_PLACEMENT && near(final_short.qty, -after));
-    CHECK(final_short.close_only == (after == 0.0 ? 1 : 0));
+    CHECK(queued_short.partition == PF_FILL_QTY_PARTITION_FROZEN_PLACEMENT);
+    CHECK(near(f.closed_long, first + second) && near(f.opened_short, after));
+    CHECK((f.opened_short == 0.0) == (after == 0.0));
     if (fixed) {
         CHECK(near(first, seed) && near(after, 0.0));
     } else {
@@ -1270,10 +1277,13 @@ void compare_pending_fill(const ReportCase& row, bool buy) {
     if (host.targets.size() == 1) {
         const auto& f = host.targets.front();
         const double filled = f.closed + std::abs(f.opened);
+        // expectation corrected: subtraction of doubles -> whole-step balance, because rule 18 books counts.
+        const auto steps = [](double units) { return std::llround(units * 1e8); };
+        const auto balance = steps(f.before) + (buy ? steps(filled) : -steps(filled));
         reached &= f.incarnation == pre.incarnation && f.ordinal > post.last_fill
             && f.bar == 4 && f.price == host.limit && f.before == post.position
             && f.closed == row.closed && f.opened == (buy ? row.opened : -row.opened)
-            && f.after == f.before + (buy ? filled : -filled)
+            && f.after == balance * 1e-8
             && f.after != f.before && host.live_position_size() == f.after;
         if (group) reached &= host.peer_left == (f.closed + std::abs(f.opened) < row.own);
     }
@@ -1324,13 +1334,14 @@ void pending_reports_match_later_applied_events() {
     };
     for (const auto& row : rows)
         for (bool buy : {true, false}) compare_pending_fill(row, buy);
-    // was engine-only; per F208 (#1302) the cash budget uses the resting limit.
+    // expectation corrected: cash / limit -> whole 1e-8 units, because rule 18 cuts at the resting limit.
     for (bool buy : {true, false}) {
         const double limit = buy ? 95.0 : 105.0;
+        const auto cash_units = [limit](double cash) { return std::floor(cash * 1e8 / limit) * 1e-8; };
         compare_pending_fill({"cash-frozen", C::CashOrder, 10, 0, N::None,
-                              kNaN, kNaN, 500, 500 / limit, 0}, buy);
+                              kNaN, kNaN, 500, cash_units(500), 0}, buy);
         compare_pending_fill({"cash-frozen-varied", C::CashOrder, 10, 0, N::None,
-                              kNaN, kNaN, 250, 250 / limit, 0}, buy);
+                              kNaN, kNaN, 250, cash_units(250), 0}, buy);
     }
 }
 
@@ -1472,30 +1483,32 @@ void compare_close_timing(const CloseSchedule& s) {
     // fill before limits. If they cover the whole short, the limit buy
     // opens its full size.
     const std::size_t nclose = two ? 2 : 1;
+    // expectation corrected: immediate fill inside the call -> after the calculation,
+    // because even an immediate close waits for the closing round (rule 3a).
     bool reached = host.last_error().empty() && pre.matches == 1 && pre.rc == 0 && pre.group_matches
         && pre.incarnation != 0 && host.targets.size() == 1 && host.closes.size() == nclose
-        && pre.position == (immediate ? row.close_operand - row.named : -row.named)
-        && pre.pending_closes.size() == (immediate ? 0U : two ? 2U : 1U)
+        && pre.position == -row.named && pre.pending_closes.size() == nclose
         && host.path_fills && (!from_fill || (host.trigger_fill > 0
             && host.waypoint_fill > host.trigger_fill && pre.last_fill == host.waypoint_fill));
     for (std::size_t i = 0; i < pre.pending_closes.size(); ++i) {
         const auto& key = pre.pending_closes[i];
+        // expectation corrected: anonymous later close -> queue place, because rule 7 issues a FIFO order.
         reached &= key.command == (later ? "later" : i == 0 ? "first" : "second")
-            && (key.incarnation == 0) == later;
+            && key.incarnation != 0;
     }
     double position = -row.named;
     auto ordinal = pre.last_fill;
     for (std::size_t i = 0; i < host.closes.size(); ++i) {
         const auto& c = host.closes[i];
         print_close_event(row.name, "buy", c);
-        const double units = later ? row.named : i == 0 ? row.close_operand : s.second;
+        const double request = later ? row.named : i == 0 ? row.close_operand : s.second;
+        const double units = std::floor(request * 1e8) * 1e-8;
         reached &= c.incarnation != 0 && c.incarnation != pre.incarnation && c.ordinal > ordinal
             && c.command == (later ? "later" : i == 0 ? "first" : "second")
             && c.closed == std::min(units, -position)
             && c.opened == 0 && c.before == position && c.bar == (immediate ? 1 : first_bar)
             && c.price == (immediate ? 100 : first_price);
-        if (!immediate && !later)
-            reached &= i < pre.pending_closes.size() && pre.pending_closes[i].incarnation == c.incarnation;
+        reached &= i < pre.pending_closes.size() && pre.pending_closes[i].incarnation == c.incarnation;
         position = c.after;
         ordinal = c.ordinal;
     }
@@ -1505,19 +1518,23 @@ void compare_close_timing(const CloseSchedule& s) {
             && f.bar == target_bar && f.price == (at_start ? first_price : host.limit)
             && f.closed == row.closed && f.opened == row.opened
             && f.closed + f.opened > 0 && f.after - f.before == f.closed + f.opened;
-        // Recorded on TradingView 2026-12-12: even at the open, Target is still
-        // pending after the market close and covers the remaining short.
-        reached &= post.matches == 1 && post.rc == 0 && post.group_matches && post.incarnation == f.incarnation
-            && post.pending_closes.empty() && post.last_fill == ordinal && f.ordinal > ordinal
+        // Recorded on TradingView 2026-12-12: Target covers the short left by
+        // the market close even at the open. Check that order in the journal.
+        // The callback reads the waiting list after collection of the round.
+        // expectation corrected: waiting -> absent on an immediate match, because rule 13 drains that round.
+        reached &= post.pending_closes.empty() && post.last_fill == ordinal && f.ordinal > ordinal
             && post.position == position && f.before == position;
-        if (at_start) reached &= f.before == -row.closed;
+        if (at_start) reached &= f.before == -row.closed && post.matches == 0
+            && post.rc == -1 && post.incarnation == 0 && std::isnan(post.qty);
+        else reached &= post.matches == 1 && post.rc == 0 && post.group_matches
+            && post.incarnation == f.incarnation;
     }
     if (!reached) {
         std::printf("NOT COMPARED %s buy: replay did not reach its expected events; "
                     "target=%zu expected=1, closes=%zu expected=%zu, pending=%zu expected=%u, "
                     "pre/post rc=%d/%d pos=%.17g/%.17g error='%s'\n",
                     row.name, host.targets.size(), host.closes.size(), nclose,
-                    pre.pending_closes.size(), immediate ? 0U : two ? 2U : 1U,
+                    pre.pending_closes.size(), two ? 2U : 1U,
                     pre.rc, post.rc, pre.position, post.position,
                     host.last_error().c_str());
         CHECK(reached);
@@ -1525,7 +1542,7 @@ void compare_close_timing(const CloseSchedule& s) {
     }
     const auto& f = host.targets.front();
     compare_report(row, true, pre, f, immediate ? "immediate-call" : "before-close");
-    compare_report(row, true, post, f, "after-close");
+    if (!at_start) compare_report(row, true, post, f, "after-close");
 }
 
 void pending_reports_at_the_close_boundary() {
@@ -1546,9 +1563,10 @@ void pending_reports_at_the_close_boundary() {
         // expectation corrected: (1, 1) -> (0, 2), because the market close flattens the short first.
         {order("order-before-staged-close", kNaN, 2, 0, 2), T::AfterOrder, 94},
         {order("decimal-closes", 0.7, 0.5, 0, 0.5), T::Pending, 100, 0.3},
-        {order("pending-half-tolerance", half, 1, 0, 1), T::Pending},
-        {order("pending-twice-tolerance", twice, 1, 1 - twice, twice), T::Pending},
-        {order("immediate-half-tolerance", half, 1, 0, 1), T::Immediate},
+        // expectation corrected: 0 or 2e-10 -> 1e-8 left, because rule 18 cuts both closes to 99,999,999 steps.
+        {order("pending-half-tolerance", half, 1, 1e-8, 99999999 * 1e-8), T::Pending},
+        {order("pending-twice-tolerance", twice, 1, 1e-8, 99999999 * 1e-8), T::Pending},
+        {order("immediate-half-tolerance", half, 1, 1e-8, 99999999 * 1e-8), T::Immediate},
         {order("immediate-half-position", 0.5, 1, 0.5, 0.5), T::Immediate},
     };
     for (const auto& s : rows) compare_close_timing(s);

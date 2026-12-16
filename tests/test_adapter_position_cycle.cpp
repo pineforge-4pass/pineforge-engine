@@ -61,7 +61,9 @@ public:
                 strategy_order("next", true, 1);
             if (bar == 3 && require("fresh cycle after small close",
                                     position_cycle_seq() > small_cycle_, true))
-                measure_live("next", 1);
+                // expectation corrected: 1 -> 1 - small_lot, because rule 18 floors the decimal quotient.
+                // 1.4551915228366852e-11 fits 68,719,476,735 times in 1.
+                measure_live("next", 1.0 - small_lot);
         }
     }
 

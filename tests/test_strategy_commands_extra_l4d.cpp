@@ -361,7 +361,7 @@ static void run_reservation_case(bool explicit_qty,
                                   /*trail_price=*/kNaN, /*qty_percent=*/100.0,
                                   /*comment=*/"x", /*qty=*/1.0);
                 } else {
-                    // The default request is 100% of the original lot.
+                    // The default requests the whole lot without specifying a share.
                     strategy_exit("X", "L", /*limit=*/9999.0, /*stop=*/kNaN);
                 }
                 // Snapshot the resulting pending EXIT orders.
@@ -416,7 +416,8 @@ static void test_exit_qty_reservation_with_fixed_close() {
         CHECK(std::isnan(cqp));
         CHECK(near(xq, 2.0));        // clamped to leftover 2
         // Derived from the general path (no special case); no TradingView reading; probe P-LL-exit-share filed
-        CHECK(near(xqp, 100.0));
+        // expectation corrected: 100 -> na, because rule 10 distinguishes the whole lot from a share.
+        CHECK(std::isnan(xqp));
     }
 }
 

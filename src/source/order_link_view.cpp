@@ -94,6 +94,7 @@ int OrderLink::standing_orders(const std::function<bool(const StandingOrder&)>& 
     const auto& state = run.machine.state();
     const double step = run.market.step, tick = run.market.tick;
     const auto held = run.machine.held();
+    const auto projected = run.machine.projected();
     int count = 0;
     const auto emit = [&](const Row& row) {
         ++count;
@@ -146,7 +147,10 @@ int OrderLink::standing_orders(const std::function<bool(const StandingOrder&)>& 
         levels.price[price.kind] = price.level;
         levels.give(row, price.limit);
         if (!order.close && !order.margin) {
-            const auto opposite = std::max<Steps>(0, row.buy ? -held : held);
+            // Market calls already played into the book. Only a priced
+            // order can use that balance without counting its own play.
+            const auto before = price.kind == Price::Market ? held : projected;
+            const auto opposite = std::max<Steps>(0, row.buy ? -before : before);
             row.opening = step_units(std::max<Steps>(0, order.steps - opposite), step);
             row.partition = run.notes[run.machine.sender(order).ref].partition;
         }

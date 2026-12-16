@@ -248,9 +248,8 @@ void ReportReplay::write_r(std::size_t global, bool terminal) {
             "trades.recut.whole_pnl", "trades.recut.whole_commission",
             "trades.recut.whole_max_runup", "trades.recut.whole_max_drawdown"};
         for (std::size_t i = 0; i < 6; ++i) line += "," + real(values[i], fields[i]);
-        // Derived from the general path (no special case); no TradingView reading; internal: no visible output
-        line += row.fifo ? "," + real(row.whole_exit_fee, "trades.recut.whole_exit_fee")
-            + "," + real(row.transaction_fee, "trades.recut.transaction_fee") : ",null,null";
+        line += row.exit_fees ? "," + real(row.exit_fees->whole, "trades.recut.whole_exit_fee")
+            + "," + real(row.exit_fees->transaction, "trades.recut.transaction_fee") : ",null,null";
     }
     line += "]";
     writer_->companion_record(line);

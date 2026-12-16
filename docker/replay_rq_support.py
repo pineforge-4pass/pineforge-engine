@@ -277,18 +277,19 @@ def source(qty, entry=128, exit_price=136, fee=1):
 def nondyadic_source(qty, entry, exit_price):
     """Independent binary64 oracle; no report value or rounding seeds it."""
     qty = float(qty)
-    pointvalue, fx, fee = 1.0, 1.0, 0.07
-    entry_commission = fee * qty
-    exit_commission = fee * qty
-    # Only profit uses the tick products. Excursions track the raw move.
-    bought, sold = round(entry * 10) * 0.1, round(exit_price * 10) * 0.1
-    gross = (exit_price - entry) * qty * pointvalue * fx
-    pnl = (sold - bought) * qty * pointvalue * fx - (entry_commission + exit_commission)
+    pointvalue, fx = 1.0, 1.0
+    # expectation corrected: binary fee product -> whole cents, because rule 17 charges each ticket.
+    entry_commission = exit_commission = 7 * qty / 100
+    bought, sold = round(entry * 10), round(exit_price * 10)
+    # Keep the tick products for profit and subtract the tickets in settlement order.
+    pnl = (sold * 0.1 - bought * 0.1) * qty * pointvalue * fx - entry_commission - exit_commission
+    # The flat bars move by whole tenths; both money extrema include the entry ticket.
+    move_cents = (sold - bought) * 10
     entry_cost = entry * qty * pointvalue * fx
     return {"qty": qty, "entry_price": entry, "exit_price": exit_price,
             "pnl": pnl, "commission": entry_commission + exit_commission,
-            "max_runup": max(0.0, max(0.0, gross) - entry_commission),
-            "max_drawdown": max(0.0, max(0.0, -gross) + entry_commission),
+            "max_runup": max(0, move_cents - 7) * qty / 100,
+            "max_drawdown": (max(0, -move_cents) + 7) * qty / 100,
             "pnl_pct": (pnl / entry_cost) * 100.0}
 
 

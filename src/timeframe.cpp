@@ -327,7 +327,8 @@ IntradayBucket intraday_bucket(int64_t ms, int64_t bucket_sec, const std::string
     const int64_t bucket_ms = bucket_sec * 1000;
     const auto* schedule = native_calendar::kept_calendar(session, tz);
     const auto* cal = schedule ? &native_calendar::schedule_at(*schedule, ms) : nullptr;
-    const int stamp_minutes = cal ? cal->origin_minutes() - day_stamp_lead_minutes(cal) : 0;
+    const int lead = day_stamp_lead_minutes(cal);
+    const int stamp_minutes = cal ? cal->origin_minutes() - lead : 0;
     const bool window_grid = cal && bucket_sec <= kSecPerDay && cal->has_grid_marks();
     // A named session's intraday grid measures elapsed time from its
     // session-day open. Reading one UTC-date offset would insert or remove a
@@ -340,7 +341,8 @@ IntradayBucket intraday_bucket(int64_t ms, int64_t bucket_sec, const std::string
     const int64_t into = (clock % kMsPerDay + kMsPerDay) % kMsPerDay;  // elapsed since the day's stamp
     const auto group = window_grid ? session_grid_policy::grid_at(*cal, static_cast<int>(into / 60000), bucket_ms)
                                    : session_grid_policy::Grid{};
-    const int close_minute = window_grid ? group.close : cal ? session_grid_policy::regular_end(*cal) : 1440;
+    const int close_minute = window_grid ? group.close
+        : cal ? session_grid_policy::regular_end(*cal) + lead : 1440;
     const int64_t day_start = dated ? calendar_sum(ms, -into) : session_wall_minute_ms(stamp, tz);
     const auto at_minute = [&](int minute) {
         return dated ? calendar_sum(day_start, minute * int64_t{60000})
@@ -1029,7 +1031,7 @@ int64_t session_period_last_traded_close_ms(int64_t ms, const std::string& tz,
 }
 
 /// Exclusive close (real epoch ms) of the session WINDOW that holds `ms`, where an intraday bucket
-/// that ends at `bucket_end_ms` is clipped. Only a restart ends a grid.
+/// that ends at `bucket_end_ms` is clipped. A break can end trading without ending the grid.
 static int64_t session_window_close_ms(int64_t ms, const std::string& tz,
                                        const std::string& session, int64_t bucket_ms, int64_t bucket_end_ms,
                                        std::optional<int64_t> next_input_ms) {
@@ -1041,9 +1043,18 @@ static int64_t session_window_close_ms(int64_t ms, const std::string& tz,
         const auto minute = static_cast<int>((local - stamp * 60000) / 60000);
         const auto group = session_grid_policy::grid_at(*cal, minute, bucket_ms);
         const auto plain = session_wall_minute_ms(stamp + group.close, tz);
-        if (group.extended == group.close || bucket_end_ms < plain) return plain;
-        const auto end = session_wall_minute_ms(stamp + group.extended, tz);
-        return next_input_ms && *next_input_ms >= plain && *next_input_ms < end ? plain : end;
+        if (group.extended != group.close && bucket_end_ms >= plain) {
+            const auto end = session_wall_minute_ms(stamp + group.extended, tz);
+            return next_input_ms && *next_input_ms >= plain && *next_input_ms < end ? plain : end;
+        }
+        // A joined cell trades through a break only if it reaches past the reopen.
+        SessionDaySchedule windows;
+        parse_session_breaks(cal, windows);
+        for (int i = 1; i < windows.count; ++i) {
+            if (bucket_end_ms <= session_wall_minute_ms(stamp + windows.opens()[i], tz))
+                return std::min(plain, session_wall_minute_ms(stamp + windows.closes()[i - 1], tz));
+        }
+        return plain;
     }
     return session_period_last_traded_close_ms(ms, tz, session, CalendarPeriod::DAY);
 }

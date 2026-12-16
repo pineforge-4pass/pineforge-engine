@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace pineforge {
@@ -18,7 +19,8 @@ struct ReplayTrade {
     std::uint64_t slice = 0, slices = 0, child = 0;
     double transaction_qty = 0, whole_qty = 0, whole_pnl = 0;
     double whole_commission = 0, whole_runup = 0, whole_drawdown = 0;
-    double whole_exit_fee = 0, transaction_fee = 0;
+    struct ExitFees { double whole, transaction; };
+    std::optional<ExitFees> exit_fees;
     bool marked = false, fifo = false;
 };
 
