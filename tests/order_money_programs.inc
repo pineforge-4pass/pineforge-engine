@@ -138,121 +138,28 @@
  "Z=exit:Z:S:all:buy:stp10600",
  "1:S:-180@10000:mkt 2:Margin:+4@10400:mkt 2:X:+60@9700:lim 2:Y:+60@9600:lim",
  "0,-180,-56,-56,-56,-56,-56,-56,-56,-56"},
-// Recorded on TradingView with other numbers. Half of the equity per
-// entry. On one bar the script closes its short, enters long, closes the
-// long and enters short. There is no long to close yet, and the second
-// short would leave more than the account can carry.
-{"capital=10000;long=1;short=1;slippage=0;fee=percent 0;step=1;tick=0.01;point=1",
- "1", "yes", "-", "-",
- "10000,10000,10000,10000 10000,10000,9900,9900 "
- "9900,9950,9900,9950 9950,9950,9950,9950 "
- "9950,9950,9950,9950 9950,9950,9950,9950 "
- "9950,9950,9950,9950 9950,9950,9950,9950 "
- "9950,9950,9950,9950 9950,9950,9950,9950 "
- "9950",
- "0.1 1=entry:S:sell:50:mkt | 1.1 2=close:S:all:line1 3=entry:L:buy:50:mkt "
- "4=close:L:all:line2 5=entry:S:sell:50:mkt | 4.1 6=close_all",
- "0:1:-50@10000:mkt 1:2:+50@9900:mkt 1:3:+50@9900:mkt 4:6:-50@9950:mkt",
- "0,-50,50,50,50,0,0,0,0,0"},
-// Recorded on TradingView with other numbers. The same calls with all of
-// the equity, traded at the next open.
-{"capital=10000;long=1;short=1;slippage=0;fee=percent 0;step=1;tick=0.01;point=1",
+// Made-up. A long with money enough for its whole margin, closed by id at
+// the open after the call.
+{"capital=7000;long=1;short=1;slippage=0;fee=percent 0;step=1;tick=0.01;point=1",
  "1", "no", "-", "-",
- "10000,10000,10000,10000 10000,10000,9900,9900 "
- "9900,9950,9900,9950 9950,9950,9950,9950 "
- "9950,9950,9950,9950 9950,9950,9950,9950 "
- "9950,9950,9950,9950 9950,9950,9950,9950 "
- "9950,9950,9950,9950 9950,9950,9950,9950 "
- "9950",
- "0.1 1=entry:S:sell:100:mkt | 1.1 2=close:S:all:line1 3=entry:L:buy:102:mkt "
- "4=close:L:all:line2 5=entry:S:sell:102:mkt | 4.1 6=close_all",
- "1:1:-100@10000:mkt 2:2:+100@9900:mkt 2:3:+102@9900:mkt 5:6:-102@9950:mkt",
- "0,-100,102,102,102,0,0,0,0,0"},
-// Derived, not measured. The first calls with twenty times the money: now
-// the second short trades too.
-{"capital=200000;long=1;short=1;slippage=0;fee=percent 0;step=1;tick=0.01;point=1",
- "1", "yes", "-", "-",
- "10000,10000,10000,10000 10000,10000,9900,9900 "
- "9900,9950,9900,9950 9950,9950,9950,9950 "
- "9950,9950,9950,9950 9950,9950,9950,9950 "
- "9950,9950,9950,9950 9950,9950,9950,9950 "
- "9950,9950,9950,9950 9950,9950,9950,9950 "
- "9950",
- "0.1 1=entry:S:sell:50:mkt | 1.1 2=close:S:all:line1 3=entry:L:buy:50:mkt "
- "4=close:L:all:line2 5=entry:S:sell:50:mkt | 4.1 6=close_all",
- "0:1:-50@10000:mkt 1:2:+50@9900:mkt 1:3:+50@9900:mkt 1:5:-100@9900:mkt 4:6:+50@9950:mkt",
- "0,-50,-50,-50,-50,0,0,0,0,0"},
-// Recorded on TradingView. Units and fills are the recorded ones; prices,
-// fee and capital are one and a half times. A long of two fifths of the
-// equity is closed and a short is opened at the next open. The whole short
-// fills; the fees leave it short of money in its first bar.
-{"capital=29874852000;long=1;short=1;slippage=0;fee=unit 1500;step=1;tick=0.5;point=200",
- "1", "no", "L", "L:+1952@61200",
- "61380,61380,61380,61380 61380,61416,61272,61305 "
- "61305,61305,61305,61305 61305,61305,61305,61305 "
- "61305,61305,61305,61305 61305,61305,61305,61305 "
- "61305,61305,61305,61305 61305,61305,61305,61305 "
- "61305,61305,61305,61305 61305,61305,61305,61305 "
- "61305",
- "0.1 1=close:L:all:line1 2=entry:T:sell:4872:mkt",
- "1:1:-1952@61380:mkt 1:2:-4872@61380:mkt 1:Margin:+1@61380:mkt 1:Margin:+20@61416:mkt",
- "1952,-4851,-4851,-4851,-4851,-4851,-4851,-4851,-4851,-4851"},
-// Recorded on TradingView. Units and fills are the recorded ones; prices,
-// fee and capital are one and a half times. One stop turns a small long
-// into a short inside the bar, and the calls follow it.
-{"capital=30189266100;long=1;short=1;slippage=0;fee=unit 1500;step=1;tick=0.5;point=200",
- "1", "no", "L", "L:+498@60558",
- "60456,60456,60456,60456 60450,60498,60420,60489 "
- "60489,60669,60489,60594 60594,60594,60594,60594 "
- "60594,60594,60594,60594 60594,60594,60594,60594 "
- "60594,60594,60594,60594 60594,60594,60594,60594 "
- "60594,60594,60594,60594 60594,60594,60594,60594 "
- "60594",
- "0.1 2=entry:T:sell:4992:stp60450",
- "1:2:-5490@60450:stp 1:Margin:+1@60450:mkt 1:Margin:+28@60498:mkt 2:Margin:+28@60669:mkt",
- "498,-4963,-4935,-4935,-4935,-4935,-4935,-4935,-4935,-4935"},
-// Recorded on TradingView: a stop for a fiftieth of a short and a margin
-// call at one open. No call waits over the gap, so the stop fills first
-// and the call is for what is still missing after it.
-{"capital=100000;long=1;short=1;slippage=0;fee=percent 0;step=1;tick=0.01;point=1",
+ "20000,20000,20000,20000 20010,20060,19980,20040 "
+ "20040,20090,20020,20070 20070,20080,20030,20050 "
+ "20050,20050,20050,20050 20050,20050,20050,20050 "
+ "20050,20050,20050,20050 20050,20050,20050,20050 "
+ "20050,20050,20050,20050 20050,20050,20050,20050",
+ "0.1 A=entry:E:buy:17:mkt | 3.1 B=close:E:all:line1",
+ "1:A:+17@20010:mkt 4:B:-17@20050:mkt",
+ "0,17,17,17,0,0,0,0,0,0"},
+// Made-up. A short with money enough for its margin; its exit, called at
+// the entry bar's close, goes up first to miss the stop and fills at the
+// limit on the way down.
+{"capital=9000;long=1;short=1;slippage=0;fee=percent 0;step=1;tick=0.01;point=1",
  "1", "no", "-", "-",
- "10000,10000,10000,10000 10000,10000,10000,10000 "
- "10010,10010,10010,10010 10300,10300,10300,10300 "
- "10300,10300,10300,10300 10400,10400,10400,10400 "
- "10400,10400,10400,10400 10400,10400,10400,10400 "
- "10400,10400,10400,10400 10400,10400,10400,10400 "
- "10400",
- "0.1 1=entry:S:sell:1000:mkt 2=exit:X:S:20:buy:stp10051 | "
- "4.1 3=close_all",
- "1:1:-1000@10000:mkt 2:Margin:+4@10010:mkt 3:2:+20@10300:stp "
- "3:Margin:+136@10300:mkt 5:3:+840@10400:mkt",
- "0,-1000,-996,-840,-840,0,0,0,0,0"},
-// Recorded on TradingView: the open leaves a long short of money, and an
-// order that turns it fills there. It closes the long whole; nothing is
-// called.
-{"capital=20204;long=0.5;short=0.5;slippage=0;fee=percent 0;step=1;tick=1;point=4",
- "1", "no", "-", "-",
- "100,100,100,100 100,100,100,100 "
- "100,100,100,100 87,87,87,87 "
- "87,87,87,87 87,87,87,87 "
- "87,87,87,87 87,87,87,87 "
- "87,87,87,87 87,87,87,87 "
- "87",
- "0.1 1=entry:L:buy:90:mkt 2=exit:X:L:all:sell:lim200+stp25 | "
- "2.1 3=entry:S:sell:50:mkt 4=exit:Y:S:all:buy:lim25+stp200",
- "1:1:+90@100:mkt 3:3:-140@87:mkt",
- "0,90,90,-50,-50,-50,-50,-50,-50,-50"},
-// Recorded on TradingView: the same for a short, with all the equity in
-// each order. The short closes whole; one unit of the new long is called.
-{"capital=20204;long=1;short=1;slippage=0;fee=percent 0;step=1;tick=1;point=4",
- "1", "no", "-", "-",
- "100,100,100,100 100,100,100,100 "
- "100,100,100,100 101,101,101,101 "
- "101,101,101,101 101,101,101,101 "
- "101,101,101,101 101,101,101,101 "
- "101,101,101,101 101,101,101,101 "
- "101",
- "0.1 1=entry:S:sell:50:mkt 2=exit:X:S:all:buy:lim50+stp200 | "
- "2.1 3=entry:L:buy:50:mkt 4=exit:Y:L:all:sell:lim200+stp50",
- "1:1:-50@100:mkt 3:3:+100@101:mkt 3:Margin:-1@101:mkt",
- "0,-50,-50,49,49,49,49,49,49,49"},
+ "20000,20000,20000,20000 20020,20070,19990,20030 "
+ "20030,20060,19880,19920 19920,19920,19920,19920 "
+ "19920,19920,19920,19920 19920,19920,19920,19920 "
+ "19920,19920,19920,19920 19920,19920,19920,19920 "
+ "19920,19920,19920,19920 19920,19920,19920,19920",
+ "0.1 S=entry:S:sell:23:mkt | 1.1 X=exit:X:S:all:buy:lim19900+stp20150",
+ "1:S:-23@20020:mkt 2:X:+23@19900:lim",
+ "0,-23,0,0,0,0,0,0,0,0"},

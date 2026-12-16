@@ -12,8 +12,7 @@
 // purge now skips it.
 //
 // This test opens short and reverses into long. A strategy.entry reversal
-// into short reaches the purge as well, which
-// tests/test_batched_reversal_direction.cpp holds. A strategy.order that
+// into short reaches the purge as well. A strategy.order that
 // crosses zero never reaches it; that flip, and the reversal into short, are
 // covered by tests/test_flip_reused_id_closed_row_debit.cpp.
 //

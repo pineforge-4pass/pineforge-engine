@@ -171,11 +171,9 @@ def guard_environment() -> dict:
     """The environment the harness hands a REAL source guard (`extra_env`).
 
     Two things in it are the guard's own to read. The temp area is the first
-    (`_guard_temp_environment`). The overlay mode is the second:
-    check_twin_parity.py reads PINEFORGE_PRIVATE_FIXTURES live
-    (private_fixture_policy.private_fixtures_overlay), and without the flag it
-    requires every file its ledger states is not in the public tree to be
-    absent (check_public_references). setUpModule removes the flag so that the
+    (`_guard_temp_environment`). The overlay mode is the second: a guard
+    reads PINEFORGE_PRIVATE_FIXTURES live
+    (private_fixture_policy.private_fixtures_overlay). setUpModule removes the flag so that the
     scripted DRIVER runs in the fixture-absent world; that describes the
     driver, not the tree the guard reads. A suite started in the overlay job
     has the overlay files in the tree and the flag in its inherited
@@ -388,7 +386,6 @@ class Scripted:
                 'source-guard-run-failure-codes': 'check_run_failure_codes.py',
                 'source-guard-run-failure-diff': 'gen_run_failure_catalog_diff.py',
                 'source-guard-selected-window-ownership': 'check_selected_window_ownership.py',
-                'source-guard-twin-parity': 'check_twin_parity.py',
             }
             for key, needle in needles.items():
                 if key in self.exits and any(needle in part for part in argv):
@@ -1668,7 +1665,6 @@ class RowFloorConfig(unittest.TestCase):
             self.assertEqual(len(pinned), pin_count)
             inventory = (*pinned, *(f'public_{row:03}' for row in range(public)), *labelled)
         commands = {name: 0 for name in LAB_SHARD_GUARDS}
-        commands['source-guard-twin-parity'] = 0
         commands.update(exits)
         skipped = commands.pop('ctest_skipped', () if overlay else pinned)
         summaries = []
@@ -1838,7 +1834,7 @@ class RowFloorConfig(unittest.TestCase):
                     shared |= {'require-websocket'}
                 if profile == 'native':
                     local |= LAB_SHARD_ABI
-                    shared |= {'source-guard-twin-parity', 'native-include-independence'}
+                    shared |= {'native-include-independence'}
                 else:
                     local |= {'abi-providers-skipped', 'live-test-inventory',
                               'live-test-inventory-required'}
@@ -1986,7 +1982,6 @@ class RowFloorConfig(unittest.TestCase):
             first.add('native-include-independence')
         if profile == 'release':
             first.update(LAB_RELEASE_PACKAGE)
-            first.add('source-guard-twin-parity')
         if profile == 'kernel':
             first.update(('kernel-residuals', 'native-help'))
         if profile == 'sanitizers':
@@ -2254,7 +2249,7 @@ class RowFloorConfig(unittest.TestCase):
     def test_explicit_release_exclusion_still_uses_unsharded_accounting(self):
         labelled = SHARD_SLOW_FIXTURE_NAMES
         inventory = (*(f'public_{row}' for row in range(1024)), *labelled)
-        commands = {name: 0 for name in LAB_SHARD_GUARDS | {'source-guard-twin-parity'}}
+        commands = {name: 0 for name in LAB_SHARD_GUARDS}
         code, summary, _, _ = DriverOrderingAndAggregation.run_profile(
             self, 'release', extra=['--exclude-label', 'custom-label'],
             ctest_shard_inventory=inventory, ctest_shard_labelled=labelled,
@@ -2271,7 +2266,7 @@ class RowFloorConfig(unittest.TestCase):
         self.assertEqual(command[command.index('-LE') + 1], 'custom-label')
 
     def test_full_driver_one_of_one_preserves_unsharded_execution_and_accounting(self):
-        commands = {name: 0 for name in LAB_SHARD_GUARDS | {'source-guard-twin-parity'}}
+        commands = {name: 0 for name in LAB_SHARD_GUARDS}
         for profile in ('release', 'debug', 'sanitizers', 'kernel'):
             with self.subTest(profile=profile):
                 sharded = self.shard_summaries(1, profile=profile)[0]
@@ -3244,7 +3239,7 @@ class CTestTargetMapping(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory(prefix='ci-build-dispatch-')
         self.addCleanup(temporary.cleanup)
         build = Path(temporary.name) / 'build'
-        commands = {name: 0 for name in LAB_SHARD_GUARDS | {'source-guard-twin-parity'}}
+        commands = {name: 0 for name in LAB_SHARD_GUARDS}
         commands.update(exits)
         if profile == 'sanitizers' and shard is not None:
             commands.setdefault('ctest_shard_inventory', (
@@ -3365,7 +3360,7 @@ class CTestTargetMapping(unittest.TestCase):
                 self.addCleanup(temporary.cleanup)
                 build = Path(temporary.name) / 'build'
                 control = 'additional_selected_row'
-                commands = {name: 0 for name in LAB_SHARD_GUARDS | {'source-guard-twin-parity'}}
+                commands = {name: 0 for name in LAB_SHARD_GUARDS}
                 scripted = Scripted(build, ROOT, 'live-sanitizers',
                                     ctest_registered_names=(control,),
                                     ctest_build_omit_output=control if defect == 'output' else None,
@@ -3974,7 +3969,6 @@ class DriverOrderingAndAggregation(unittest.TestCase):
         self.assertEqual(calls, [["build-once"]])
 
     def run_profile(self, profile='release', extra=None, **exits):
-        exits.setdefault('source-guard-twin-parity', 0)
         return DriverOrderingAndAggregation.run_scripted(self, profile, extra, **exits)
 
     def run_scripted(self, profile, extra=None, **exits):
@@ -4043,7 +4037,7 @@ class DriverOrderingAndAggregation(unittest.TestCase):
                 self.assertTrue(last.endswith('  ' + expected), last)
 
     def test_profile_summaries_match_lab_exclusion_declarations(self):
-        commands = {name: 0 for name in LAB_SHARD_GUARDS | {'source-guard-twin-parity'}}
+        commands = {name: 0 for name in LAB_SHARD_GUARDS}
         for profile, excluded in LAB_SHARD_EXCLUDE.items():
             with self.subTest(profile=profile):
                 code, summary, _, _ = self.run_profile(profile, **commands)
@@ -4099,7 +4093,7 @@ class DriverOrderingAndAggregation(unittest.TestCase):
                 with self.subTest(profile=profile, declared=declared), \
                         tempfile.TemporaryDirectory() as temporary:
                     build = Path(temporary) / 'build'
-                    scripted = Scripted(build, ROOT, profile, **{'source-guard-twin-parity': 0})
+                    scripted = Scripted(build, ROOT, profile)
 
                     def runner(argv, **kwargs):
                         if argv[0] == 'ctest' and '--show-only=json-v1' in argv:
@@ -4332,20 +4326,6 @@ class DriverOrderingAndAggregation(unittest.TestCase):
         self.assertNotIn('abi-v16-frozen', scripted.names())
         self.assertNotIn('abi-v18-frozen', scripted.names())
         self.assertIn('ctest', scripted.names())
-
-    def test_twin_parity_guard_runs_for_release_and_native_only(self):
-        for profile, expected in (("release", True), ("native", True),
-                                  ("debug", False), ("sanitizers", False)):
-            with self.subTest(profile=profile):
-                code, summary, _, build_dir = self.run_scripted(profile)
-                self.assertEqual(code, 0, failure_report(summary, build_dir))
-                self.assertEqual('source-guard-twin-parity' in stage_names(summary), expected)
-
-    def test_twin_parity_failure_skips_configure(self):
-        code, summary, scripted, _ = self.run_profile(**{'source-guard-twin-parity': 1})
-        self.assertEqual(code, 1)
-        self.assertIn('source-guard-twin-parity', failure_stages(summary))
-        self.assertFalse(any(argv[0] == 'cmake' and '-S' in argv for argv in scripted.calls))
 
     def test_native_include_independence_failure_stops_before_abi(self):
         code, summary, scripted, _ = self.run_profile(**{'native-include-independence': 1})
@@ -7528,9 +7508,8 @@ class NativeLiveEquivalenceCTest(unittest.TestCase):
         probes = driver_probes((ROOT / 'tests' / 'native_live_equivalence_e2e.py').read_text())
         pinned = ci_verify.private_fixture_rows(ROOT)
         self.assertNotIn('native_live_equivalence_e2e', pinned)
-        # expectation corrected: 382 -> 383, because the twin parity round trip row is pinned.
-        # expectation corrected: 383 -> 385, because the two daily loss *_private rows are pinned.
-        self.assertEqual(len(pinned), 385 - 1 + len(probes))
+        # The pinned rows, with the fifteen *_private rows that read their fixture at run time.
+        self.assertEqual(len(pinned), 377 - 1 + len(probes))
         for probe in probes:
             self.assertIn('native_live_equivalence_e2e_' + probe, pinned)
 

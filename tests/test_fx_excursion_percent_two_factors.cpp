@@ -1,12 +1,10 @@
 /*
  * TradingView showed 826.1342 and 1948.123 euros at the extremes.
  * Converting at exit instead would have given 820.570262 and 1936.543578.
- * The percentage basis comes from the separate two-share trade at 5.88
- * with a dollar opening fee: its cost stayed 12.76 after the exit fee.
- * With no fee, a loss of 171.92 on signed cost -1.54 gave 11163.6364%
- * run-up. At positive cost, 0.11 and 0.14 on the first closed trade
- * gave 0.2285951787% and 0.2909393184%. Here the cost is 1000 with
- * no fee, so each closed percentage is its booked amount divided by ten.
+ * A percentage divides a booked amount by the entry cost: the price times
+ * the size plus the opening fee, without the exit fee. On a negative cost a
+ * loss counts as run-up. Here the cost is 1000 with no fee, so each closed
+ * percentage is its booked amount divided by ten.
  *
  * Scenario (one-minute chart, no magnifier, long 10, no commission, point
  * value 1, margin off):
@@ -118,14 +116,14 @@ void closed_percents_keep_the_extremes_across_a_factor_change() {
     near("open trade size on bar 3", host.reads.open_size, 10.0);
     near("open run-up percent on bar 3", host.reads.open_runup, 20.0);
     near("open drawdown percent on bar 3", host.reads.open_drawdown, 10.0);
-    // The closed trade keeps the amounts booked at each extreme (TradingView fxca, trade E), even on later reads (s141r3).
+    // The closed trade keeps the amounts booked at each extreme, even on later reads.
     // TradingView reading: in fxca, trade E closed with €826.1342 run-up at the extreme rate. Here 400 on 1000 gives 40%.
     near("closed run-up percent on the exit bar", host.reads.closed_runup_exit_bar, 40.0);
     // TradingView reading: in fxca, trade E closed with €1948.123 drawdown at the extreme rate. Here 200 on 1000 gives 20%.
     near("closed drawdown percent on the exit bar", host.reads.closed_drawdown_exit_bar, 20.0);
-    // TradingView reading: in s141r3, the first trade still showed $0.11 run-up and 0.2285951787% when flat. Here 400 stays 40%.
+    // Read again on the next bar, flat: the booked 400 still gives 40%.
     near("closed run-up percent on the next bar", host.reads.closed_runup_next_bar, 40.0);
-    // TradingView reading: in s141r3, the first trade still showed $0.14 drawdown and 0.2909393184% when flat. Here 200 stays 20%.
+    // Read again on the next bar, flat: the booked 200 still gives 20%.
     near("closed drawdown percent on the next bar", host.reads.closed_drawdown_next_bar, 20.0);
 }
 

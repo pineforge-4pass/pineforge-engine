@@ -204,15 +204,15 @@ int64_t session_trading_day_open_ms(int64_t bar_ms,
 // syminfo.session is the regular session: session.isfirstbar_regular /
 // islastbar_regular mark its day, and session.isfirstbar / islastbar the
 // chart's, which on an extended-hours chart takes in the pre- and post-market
-// bars the chart holds (PineStrategyHost's session flags, tests/
-// test_session_extended_day_tape.cpp). A chart without extended hours holds
-// none, so there each pair is one bar.
+// bars the chart holds (PineStrategyHost's session flags). A chart
+// without extended hours holds none, so there each pair is one
+// bar.
 //
 // Pre/post-market predicates assume standard US ETH windows around the day:
 //   premarket : 04:00 – its first open, postmarket: its last close – 20:00,
 // over every window in any order; a break between windows is neither, and an
-// overnight or 24-hour session has neither (TradingView's TSE, HKEX, CBOT, CME
-// and OANDA tapes, tests/test_session_prepost_windows_tape.cpp).
+// overnight or 24-hour session has
+// neither.
 // ---------------------------------------------------------------------------
 
 bool session_in_market(const std::string& session,

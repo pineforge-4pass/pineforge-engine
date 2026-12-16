@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Market entries from the money recordings, with the quantity left to the host.
+// Market entries with the quantity left to the default size.
 #include "order_link_replay.hpp"
 
 namespace {
@@ -15,30 +15,28 @@ struct Account {
     double fee, tick, step, point;
 };
 
-// The table expands defaults into units. Recover the common cash budget
-// independently of the tested fills: order_link_margin.inc:423 has 93750
-// at 1600 ticks and :427 has 100000 at 1500 ticks, both with tick 0.01.
-constexpr double cash = 100'000 * (1500 * 0.01);
-constexpr Account bnr1{QtyType::CASH, cash, 2, 60, 100, 0,
-                       CommissionType::CASH_PER_CONTRACT, 0.5, 0.01, 0.0001, 1};
-constexpr Account bnr3{QtyType::CASH, cash, 2, 60, 100, 0,
-                       CommissionType::CASH_PER_CONTRACT, 0.62, 0.25, 1, 5};
-constexpr Account bor4{QtyType::CASH, cash, 2, 60, 100, 0,
-                       CommissionType::CASH_PER_CONTRACT, 0.005, 0.01, 1, 1};
+// The three cash accounts share one budget. A cash budget reserves no
+// per-contract fee: the units are the budget over price times point value.
+constexpr double cash = 1'200'000;
+constexpr Account cash_fine{QtyType::CASH, cash, 2, 50, 90, 0,
+                            CommissionType::CASH_PER_CONTRACT, 0.4, 0.05, 0.001, 2};
+constexpr Account cash_coarse{QtyType::CASH, cash, 2, 50, 90, 0,
+                              CommissionType::CASH_PER_CONTRACT, 0.7, 0.5, 1, 0.002};
+constexpr Account cash_whole{QtyType::CASH, cash, 2, 50, 90, 0,
+                             CommissionType::CASH_PER_CONTRACT, 0.004, 0.0007, 1, 0.75};
 
-// Other calls pin the whole percentages to the recorded step:
-// order_link_margin.inc:6 (298.0811 at 3356.89), :719 (295.7086 at
-// 3347.39 plus 0.5 per unit), :246 (9610 at 38.07 plus 2.5 per order).
-constexpr Account bmc1{QtyType::PERCENT_OF_EQUITY, 100, 3, 100, 100, 0,
-                       CommissionType::PERCENT, 0, 0.01, 0.0001, 1};
-constexpr Account bnp1{QtyType::PERCENT_OF_EQUITY, 99, 1, 100, 100, 1,
-                       CommissionType::CASH_PER_CONTRACT, 0.5, 0.01, 0.0001, 1};
-constexpr Account bnq2{QtyType::PERCENT_OF_EQUITY, 100, 4, 40, 70, 2,
-                       CommissionType::CASH_PER_ORDER, 2.5, 0.01, 1, 1};
+// A share of equity keeps ten digits of the budget (half up), takes off a
+// fee per order and adds a fee per unit to the price times point value.
+constexpr Account whole_equity{QtyType::PERCENT_OF_EQUITY, 100, 2, 100, 100, 0,
+                               CommissionType::PERCENT, 0, 0.05, 0.001, 2};
+constexpr Account reversal{QtyType::PERCENT_OF_EQUITY, 97, 1, 100, 100, 3,
+                           CommissionType::CASH_PER_CONTRACT, 0.3, 0.05, 0.001, 2};
+constexpr Account added{QtyType::PERCENT_OF_EQUITY, 98, 3, 30, 60, 3,
+                        CommissionType::CASH_PER_ORDER, 1.75, 0.02, 1, 0.002};
 
 struct Ticks { int open, high, low, close; };
 
-struct Recording {
+struct Case {
     const char* name;
     Account account;
     double capital;
@@ -50,45 +48,53 @@ struct Recording {
     double before = 0, after = 0;
 };
 
-const Recording recordings[] = {
-    // Recorded on TradingView: 839420 / ((41971 * 0.1) * 100) is just
-    // below two. Open one tick lower so either size could fill.
+const Case cases[] = {
+    // 6 / ((3 * 0.1) * 10) is just below two: 3 * 0.1 is
+    // 0.30000000000000004, so one unit costs 3.0000000000000004.
+    // Open one tick lower so either size could fill.
     {"price before point value",
-     {QtyType::PERCENT_OF_EQUITY, 100, 1, 100, 100, 0, CommissionType::PERCENT, 0, 0.1, 1, 100},
-     839420, {{41971,41971,41971,41971}, {41970,41970,41970,41970}},
-     "A", true, 839420, 1, 41970},
-    // order_link_margin.inc:258, bnr1 n=0, 0.0
-    {"bnr1 0", bnr1, 1000000,
-     {{333658,334847,333476,334740}, {334741,335300,334599,334862}},
-     "B", true, 1000000, 448.1089, 334741},
-    // order_link_margin.inc:292, bnr3 n=15, 0.0
-    {"bnr3 15", bnr3, 991969.45,
-     {{23745,23754,23744,23745}, {23745,23747,23721,23722}},
-     "C", true, 991969.45, 50, 23745},
-    // order_link_margin.inc:429, bor4 n=13, 6.13. Flat through close 6.
-    {"bor4 13", bor4, 1010732.2400000007,
-     {{1524,1525,1521,1523}, {1522,1522,1519,1522}},
-     "C", true, 1010732.2400000007, 98489, 1522},
-    // order_link_margin.inc:18, bmc1 n=194, 0.0
-    {"bmc1 194", bmc1, 909133.5591349994,
-     {{324636,325389,323640,324767}, {324766,324966,323600,323954}},
-     "B", true, 909133.5591349994, 279.934, 324766},
-    // order_link_margin.inc:178, bnp1 n=1, 5.10. The sale also closes P.
-    {"bnp1 1", bnp1, 999043.199288,
-     {{334961,335949,334917,335689}, {335689,336802,335456,336181},
-      {336181,336300,335758,335905}, {335905,335905,335086,335395},
-      {335396,335641,335124,335506}, {335506,335607,335023,335434},
-      {335435,335577,334720,334816}},
-     "D", false, 998141.7575600002, -589.1373, 335434,
-     {{Kind::Order, "0.0", "P", {}, true, 294.5888}}, 294.5888, -294.5485},
-    // order_link_margin.inc:245, bnq2 n=88, 1.1. B loses one tick plus its fee.
-    {"bnq2 88", bnq2, 812607.7599999984,
-     {{3224,3236,3220,3220}, {3220,3225,3218,3221}, {3221,3231,3221,3228}},
-     "C", true, 812353.0599999984, 25204, 3223,
-     {{Kind::Entry, "0.0", "B", {}, true}}, 25220, 50424},
+     {QtyType::PERCENT_OF_EQUITY, 100, 1, 100, 100, 0, CommissionType::PERCENT, 0, 0.1, 1, 10},
+     6, {{3,3,3,3}, {2,2,2,2}},
+     "A", true, 6, 1, 2},
+    // 1200000 / (25040.15 * 2) = 23.9615..., cut to 23.961.
+    {"cash fine step", cash_fine, 1050000,
+     {{500791,500812,500774,500803}, {500804,500829,500786,500817}},
+     "B", true, 1050000, 23.961, 500804},
+    // 1200000 / (58416.5 * 0.002) = 10271.07..., cut to 10271 whole units.
+    {"cash coarse step", cash_coarse, 975310.25,
+     {{116828,116840,116822,116833}, {116833,116839,116817,116821}},
+     "C", true, 975310.25, 10271, 116833},
+    // 1200000 / (85.4329 * 0.75) = 18728.15..., cut to 18728. The fill bar
+    // opens a tick lower.
+    {"cash whole units", cash_whole, 1020404.68,
+     {{122058,122071,122033,122047}, {122046,122052,122019,122040}},
+     "C", true, 1020404.68, 18728, 122046},
+    // 876543.211 (ten digits) / (3243.50 * 2) = 135.1230..., cut to 135.123.
+    {"whole equity", whole_equity, 876543.2109876543,
+     {{64800,64950,64760,64870}, {64869,64900,64700,64750}},
+     "B", true, 876543.2109876543, 135.123, 64869},
+    // P fills 43.625 units at 7011.80 (three ticks above the open); by the
+    // call it has paid 13.0875 and is 1.50 per unit lower, so equity is
+    // 612345.678 - 13.0875 - 130.875 = 612201.7155. 97% of it is 593835.664
+    // to ten digits; the sale uses 7010.15 * 2 + 0.30 = 14020.6 per unit:
+    // 42.3545..., cut to 42.354. The sale also closes P.
+    {"reversal", reversal, 612345.678,
+     {{140213,140251,140197,140233}, {140233,140276,140184,140206},
+      {140206,140229,140168,140187}},
+     "D", false, 612201.7155, -85.979, 140203,
+     {{Kind::Order, "setup", "P", {}, true, 43.625}}, 43.625, -42.354},
+    // B: (708987.6444 - 1.75) / (4208.80 * 0.002) = 84226.6..., cut to 84226.
+    // It fills at 4208.80 and is 9.80 per unit lower by the call:
+    // 723456.78 - 1.75 - 1650.8296 = 721804.2004. C: (707368.1164 - 1.75)
+    // / (4199.06 * 0.002) = 84229.1..., cut to 84229.
+    {"added entry", added, 723456.78,
+     {{210391,210452,210377,210437}, {210437,210470,209921,209950},
+      {209950,209998,209931,209977}},
+     "C", true, 721804.2004, 84229, 209953,
+     {{Kind::Entry, "setup", "B", {}, true}}, 84226, 168455},
 };
 
-Program program_for(const Recording& r) {
+Program program_for(const Case& r) {
     Program p;
     const auto& a = r.account;
     p.config.initial_capital = r.capital;
@@ -115,7 +121,7 @@ Program program_for(const Recording& r) {
 }
 
 class Host final : public FillPlayer {
-    const Recording& row_;
+    const Case& row_;
 
     void calculation(std::size_t i, const Bar& bar) override {
         FillPlayer::calculation(i, bar);
@@ -126,14 +132,14 @@ class Host final : public FillPlayer {
     }
 
 public:
-    Host(const Program& p, const Recording& r) : FillPlayer(p), row_(r) {}
+    Host(const Program& p, const Case& r) : FillPlayer(p), row_(r) {}
     double before = omitted, equity = omitted;
 };
 
 // "x to ten significant digits, half up, but never coarser than one whole unit of money"
 // "r(money) divided by price × point value, then cut down to whole steps by its decimal digits"
 bool rounded_cash_order() {
-    const Recording r{"rounded cash",
+    const Case r{"rounded cash",
         {QtyType::CASH, 1.99999999996e-300, 1, 100, 100, 0, CommissionType::PERCENT, 0, 1, 1, 1e-300},
         1, {{1,1,1,1}, {1,1,1,1}}, "A", true, 1, 2, 1};
     const auto p = program_for(r);
@@ -149,7 +155,7 @@ bool rounded_cash_order() {
     return false;
 }
 
-bool check(const Recording& r) {
+bool check(const Case& r) {
     try {
         const auto p = program_for(r);
         Host host(p, r);
@@ -239,27 +245,22 @@ bool converted_size(const char* name, double money, double price, double point,
 int main() {
     std::cerr << std::setprecision(17);
     bool ok = rounded_cash_order();
-    for (const auto& r : recordings) ok &= check(r);
-    // Derived from rule 18b; no TradingView reading of these numbers
+    for (const auto& r : cases) ok &= check(r);
     // 60.00000004 / r(10.000000006 * 5 * 1.2) = 60.00000004 / 60.00000004 = 1.
     // Cutting the price first gives 10.00000001 * 5 * 1.2 = 60.00000006;
     // cutting the fee-inclusive price first gives 12.00000001 * 5 = 60.00000005.
     // Either leaves only 999999 steps for the quote and the order.
     ok &= converted_size("point before fee", 60.00000004, 10.000000006, 5, 1,
                          CommissionType::PERCENT, 20, 1'000'000);
-    // Derived from rule 18b; no TradingView reading of these numbers
     // V = 40 * 1.00000000015 = 40.000000006. 64.00000001 / r(V * 1.6) = 1.
     // r(40.00000001 * 1.6) = 64.00000002; 64.00000001 / 64.00000002 gives 999999 steps.
     ok &= converted_size("rate before fee", 64.00000001, 40, 1, 1.00000000015,
                          CommissionType::PERCENT, 60, 1'000'000);
-    // Derived from rule 18b; no TradingView reading of these numbers
     // 500 / (8 * 3 * 2 + 2) = 10. Scaling the fee by 3 gives 500 / 54 = 9259259 steps;
     // scaling it by 2 gives 500 / 52 = 9615384 steps.
     ok &= converted_size("contract fee", 500, 8, 3, 2, CommissionType::CASH_PER_CONTRACT, 2, 10'000'000);
-    // Derived from rule 18b; no TradingView reading of these numbers
-    // (260 - 10) / (20 * 1.25) = 10. Converting the ticket gives (260 - 12.5) / 25 = 9.9.
+    // (260 - 10) / (20 * 1.25) = 10. Converting the order fee gives (260 - 12.5) / 25 = 9.9.
     ok &= converted_size("order fee", 260, 20, 1, 1.25, CommissionType::CASH_PER_ORDER, 10, 10'000'000);
-    // Derived from rule 18b; no TradingView reading of these numbers
     // 40 / (40 * 1.0000000001) = 40 / 40.000000004, just below one.
     // Cutting V gives 40 / 40 = 1, or 1000000 steps instead of 999999.
     ok &= converted_size("no fee", 40, 40, 1, 1.0000000001, CommissionType::PERCENT, 0, 999'999);

@@ -113,7 +113,6 @@ COMMAND_CENSUS_EXEMPTIONS = (
     ('scripts/test_symbol_calendar.py', 'unnamed before this change'),
     ('scripts/test_ta_history_cache_split.py',
      'runs as the CTest row test_ta_history_cache_slices_cover'),
-    ('scripts/test_twin_parity.py', 'unnamed before this change'),
     ('scripts/test_two_world_registration.py', 'unnamed before this change'),
     ('scripts/test_verify_corpus_count_rule.py', 'unnamed before this change'),
     ('scripts/test_verify_corpus_open_mark.py', 'unnamed before this change'),

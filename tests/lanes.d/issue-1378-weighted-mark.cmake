@@ -1,2 +1,0 @@
-list(APPEND TEST_SOURCES test_issue_1378_weighted_mark)
-pineforge_add_unit_test(test_issue_1378_weighted_mark)

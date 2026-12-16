@@ -4,8 +4,7 @@
  * the adapter's own margin rules THROUGH the L4b hooks, against the adapter
  * itself in the same process. This half binds pineforge/source, so
  * tests/CMakeLists.txt registers it only when PINEFORGE_BUILD_SOURCE_LAYER is
- * ON; the kernel-side witnesses (scenarios 1-10) live in
- * tests/test_native_margin_hooks.cpp and run in the kernel-only profile.
+ * ON.
  */
 #include "native_margin_hooks_fixture.hpp"
 

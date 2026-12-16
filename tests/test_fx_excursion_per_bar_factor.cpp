@@ -144,13 +144,13 @@ void split_excursions(double high, double expected_up) {
         near("unit run-up after opening fee", row.max_runup, expected_up);
         near("unit drawdown including opening fee", row.max_drawdown, 12);
     }
-    // With no fee, zero cost gave zero excursions and a loss on negative
-    // cost gave positive run-up. The price alone does not decide the cost.
-    // The closed trade's cost includes the opening fee but excludes the exit fee
-    // (TradingView s141r4). Each unit here carries half the opening fee of four.
-    // TradingView reading: s141r4 used $1 cost for two shares at $0 with a $1 opening fee, even after closing. Here each unit costs 100 + 2.
+    // With no fee, a zero cost gives zero excursions and a loss on a negative
+    // cost is a positive run-up: the price alone does not decide the cost.
+    // The closed trade's cost includes the opening fee but excludes the exit
+    // fee. Each unit here carries half the opening fee of four, so each unit
+    // costs 100 + 2.
     near("closed run-up percent", host.up, expected_up / 102 * 100);
-    // TradingView reading: s141r4 showed 17330% closed drawdown on that $1 cost, excluding the $1 exit fee. Here the divisor stays 102.
+    // The exit fee is paid, and the divisor stays 102.
     near("closed drawdown percent", host.down, 12.0 / 102 * 100);
 }
 

@@ -478,7 +478,7 @@ and `<pineforge/native_module.hpp>` (@ref native_engine).
   `pineforge-broker-state/v19` and `pineforge-source-adapter/v4` and the stream
   fingerprint's version 19; witness rows pin values —
   `test_native_host_hash_extension`, `test_native_lean_path`,
-  `test_native_match_hash_witness`, `test_native_continuation_view`,
+  `test_native_continuation_view`,
   `test_adapter_quiet_bar`, `test_publication_witness` among them. Two limits:
   the native continuation hash folds the resolved timezone's resource digest,
   so a tzdata release that rewrites a zone moves the value of a run in that

@@ -166,13 +166,13 @@ static void test_open_trade_accessors_flat_then_pyramid() {
         CHECK(is_na(s.profit_pct_0));
         CHECK(is_na(s.commission_0));
         CHECK(is_na(s.entry_bar_idx_0));
-        // Before the first fill, the entry comment, id and time are all na (TradingView s141r3).
-        // TradingView reading: s141r3 returned na, distinct from "", for the entry comment at index zero before the first fill.
+        // Before the first fill, the entry comment, id and time are all na.
+        // The entry comment at index zero is na, distinct from "".
         CHECK(is_na(s.entry_comment_0) && s.entry_comment_0 != "");
-        // TradingView reading: s141r3 returned na for the entry id at index zero with no open trades.
+        // So is the entry id at index zero with no open trades.
         CHECK(is_na(s.entry_id_0) && s.entry_id_0 != "");
         CHECK(is_na(s.entry_price_0));
-        // TradingView reading: s141r3 returned na for the entry time at index zero with no open trades.
+        // The entry time at index zero with no open trades is na.
         CHECK(is_na(s.entry_time_0));
         CHECK(is_na(s.size_0));
         // Cumulative metrics return 0.0 (not na) when FLAT — the documented
@@ -199,8 +199,8 @@ static void test_open_trade_accessors_flat_then_pyramid() {
         // open profit: (close - entry_price) * qty - commission.
         // close=108, entry=105, qty=1, commission = 105 * 1 * 0.1 / 100 = 0.105
         CHECK(near(s.profit_0, (108.0 - 105.0) * 1.0 - 0.105));
-        // The return uses the share price plus its opening commission as the cost (TradingView s141r4).
-        // TradingView reading: s141r4 used $12.76 for two open shares at $5.88 with a $1 fee. Here the gain is 2.895 on 105.105.
+        // The return uses the share price plus its opening commission as the cost.
+        // Here the gain is 2.895 on 105.105.
         CHECK(near(s.profit_pct_0, (3.0 - 0.105) / (105.0 + 0.105) * 100.0));
         CHECK(near(s.commission_0, 0.105));
     }
@@ -214,13 +214,13 @@ static void test_open_trade_accessors_flat_then_pyramid() {
         CHECK(is_na(s.profit_pct_99));
         CHECK(is_na(s.commission_99));
         CHECK(is_na(s.entry_bar_idx_99));
-        // Past the last open trade, the entry comment, id and time are all na (TradingView s141r3).
-        // TradingView reading: s141r3 returned na, distinct from "", for the comment one past the last open trade.
+        // Past the last open trade, the entry comment, id and time are all na.
+        // The comment one past the last open trade is na, distinct from "".
         CHECK(is_na(s.entry_comment_99) && s.entry_comment_99 != "");
-        // TradingView reading: s141r3 returned na for the entry id one past the last open trade.
+        // So is the entry id one past the last open trade.
         CHECK(is_na(s.entry_id_99) && s.entry_id_99 != "");
         CHECK(is_na(s.entry_price_99));
-        // TradingView reading: s141r3 returned na for the entry time one past the last open trade.
+        // The entry time one past the last open trade is na.
         CHECK(is_na(s.entry_time_99));
         CHECK(is_na(s.size_99));
         CHECK(near(s.max_dd_99, 0.0));   // cumulative metric → 0, not na

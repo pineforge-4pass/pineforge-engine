@@ -27,28 +27,35 @@ constexpr Bar bar(int open, int high, int low, int close, std::int64_t time) {
     return {open * tick, high * tick, low * tick, close * tick, 1, time};
 }
 
-// Rule 18: divide the budget by the cost of one step. Express both
-// amounts in millionths so integer division gives the whole step count.
+// Divide the budget by the cost of one step. Express both amounts in
+// millionths so integer division gives the whole step count.
 constexpr std::int64_t steps(std::int64_t budget, std::int64_t cost_per_unit) {
     return budget * 10'000 / cost_per_unit;
 }
 
+// Each budget lies about half a step above a whole binary fraction of a
+// unit (sixteenths, such as 312.5625), so the expected units are exact and
+// no step count sits on a boundary.
 constexpr Entry entries[]{
-    // order_link_margin.inc:295. 150% gives 1498057.836. The sell uses
-    // 3356.88 at the call, or 3357.215688 including 0.01 percent.
-    {"C", false, 998705.2242285, 150, 50, 50, 1, CommissionType::PERCENT, 0.01,
-     {bar(334961, 335949, 334917, 335689, 60000), bar(335689, 336802, 335456, 336181, 120000)},
-     335688, steps(1'498'057'836'000, 3'357'215'688), steps(1'498'057'836'000, 3'356'880'000)},
-    // order_link_margin.inc:179. 99% gives 991921.9989. The buy uses
-    // 3345.86 (one tick above the fill) plus 0.50 per contract.
-    {"B", true, 1001941.41306, 99, 100, 100, 1, CommissionType::CASH_PER_CONTRACT, 0.5,
-     {bar(333993, 334700, 333913, 334585, 60000), bar(334584, 335020, 334419, 334889, 120000)},
-     334585, steps(991'921'998'900, 3'346'360'000), steps(991'921'998'900, 3'345'860'000)},
-    // order_link_margin.inc:225. 100% less one fee of 2.50 gives
-    // 1007654.567. Both budgets use 3668.02 per unit.
-    {"C", true, 1007657.0672719998, 100, 40, 70, 2, CommissionType::CASH_PER_ORDER, 2.5,
-     {bar(367182, 367558, 366618, 366800, 60000), bar(366800, 368964, 366760, 368734, 120000)},
-     366802, steps(1'007'654'567'000, 3'668'020'000), steps(1'007'657'067'000, 3'668'020'000)},
+    // 140% of 919934.0971429 is 1287907.73600006, or 1287907.736 to ten
+    // digits. The sell uses 4120.48 at the call (the close less two ticks),
+    // or 4121.304096 including 0.02 percent: 312.5 units, against 312.5625
+    // without the fee.
+    {"C", false, 919934.0971429, 140, 45, 45, 2, CommissionType::PERCENT, 0.02,
+     {bar(411900, 412300, 411700, 412050, 60000), bar(412050, 412600, 411950, 412500, 120000)},
+     412048, steps(1'287'907'736'000, 4'121'304'096), steps(1'287'907'736'000, 4'120'480'000)},
+    // 96% of 1089622.3218754 is 1046037.429 to ten digits. The buy uses
+    // 2587.20 (the close plus three ticks, one tick above the fill) plus
+    // 0.40 per contract: 404.25 units, against 404.3125 without the fee.
+    {"B", true, 1089622.3218754, 96, 90, 95, 3, CommissionType::CASH_PER_CONTRACT, 0.4,
+     {bar(258530, 258910, 258470, 258717, 60000), bar(258716, 259040, 258650, 258880, 120000)},
+     258719, steps(1'046'037'429'000, 2'587'600'000), steps(1'046'037'429'000, 2'587'200'000)},
+    // 95% of 957897.6065264 is 910002.7262 to ten digits; less one fee of
+    // 7.72 it is 909995.0062. Both budgets use 123.52 per unit (the close
+    // plus four ticks): 7367.1875 units, against 7367.25 without the fee.
+    {"C", true, 957897.6065264, 95, 35, 65, 4, CommissionType::CASH_PER_ORDER, 7.72,
+     {bar(12331, 12356, 12322, 12348, 60000), bar(12348, 12383, 12340, 12371, 120000)},
+     12352, steps(909'995'006'200, 123'520'000), steps(910'002'726'200, 123'520'000)},
 };
 
 class Host final : public source::PineStrategyHost {

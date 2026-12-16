@@ -105,7 +105,7 @@ struct Samples final : source::PineStrategyHost {
         near(open_trade_max_drawdown_percent(0), 3, "sampled drawdown");
     }
 
-    // TradingView includes only the opening fee in the cost of two shares.
+    // Only the opening fee is part of the cost of the four units.
     // A negative cost turns a loss into a positive percentage excursion.
     void percentages(double price, double mark, double exit, double fee, double open_loss, double closed_loss,
                      double open_profit_pct, double closed_profit_pct,
@@ -113,7 +113,7 @@ struct Samples final : source::PineStrategyHost {
         position_side_ = PositionSide::LONG;
         PyramidEntry lot{};
         lot.price = price;
-        lot.qty = 2;
+        lot.qty = 4;
         lot.entry_commission_account = fee / lot.qty;
         lot.max_drawdown = open_loss;
         pyramid_entries_.push_back(lot);
@@ -155,17 +155,17 @@ struct Samples final : source::PineStrategyHost {
     }
 
     void zero_cost() {
-        // TradingView keeps both excursion percentages at zero when the
-        // entire entry cost is zero, even when the price moves.
+        // Both excursion percentages stay at zero when the entire entry
+        // cost is zero, even when the price moves.
         position_side_ = PositionSide::LONG;
         PyramidEntry lot{};
-        lot.qty = 2;
+        lot.qty = 4;
         lot.entry_commission_account = 0;
-        lot.max_drawdown = 87.3;
+        lot.max_drawdown = 64.9;
         pyramid_entries_.push_back(lot);
         Trade row{};
-        row.qty = 2;
-        row.max_drawdown = 172.30;
+        row.qty = 4;
+        row.max_drawdown = 129.7;
         trades_.push_back(row);
         check(is_na(open_trade_profit_percent(0)) && is_na(closed_trade_profit_percent(0)),
               "missing return at zero cost");
@@ -179,56 +179,59 @@ struct Samples final : source::PineStrategyHost {
         missing(na<int>());
         position_side_ = PositionSide::LONG;
         // The hand-built rows bypass settlement, which records the fill bar's open.
-        source::OrderLinkTest::record_open(link_, 6487, INT64_C(1704215700000));
-        for (const char* name : {"Omit", "Empty", "WithNote"}) {
+        source::OrderLinkTest::record_open(link_, 4213, INT64_C(1690871400000));
+        for (const char* name : {"First", "Blank", "Noted"}) {
             PyramidEntry lot{};
             Trade trade{};
             lot.entry_id = trade.entry_id = name;
-            if (lot.entry_id == "WithNote") lot.entry_comment = trade.entry_comment = "Note";
-            lot.price = trade.entry_price = 48.12;
-            lot.qty = trade.qty = 1;
+            if (lot.entry_id == "Noted") lot.entry_comment = trade.entry_comment = "Memo";
+            lot.price = trade.entry_price = 36.45;
+            lot.qty = trade.qty = 5;
             lot.entry_commission_account = 0;
-            lot.time = trade.entry_time = INT64_C(1704215700000);
-            lot.entry_bar_index = trade.entry_bar_index = 6487;
-            lot.max_runup = trade.max_runup = 0.11;
-            lot.max_drawdown = trade.max_drawdown = 0.14;
+            lot.time = trade.entry_time = INT64_C(1690871400000);
+            lot.entry_bar_index = trade.entry_bar_index = 4213;
+            lot.max_runup = trade.max_runup = 0.27;
+            lot.max_drawdown = trade.max_drawdown = 0.42;
             pyramid_entries_.push_back(lot);
             trades_.push_back(trade);
         }
         missing(-1);
         missing(3);
-        // With three trades, TradingView returned Omit, bar 6487 and
-        // 1704215700000 for an na index, both while open and after closing.
-        // The two blank comments read Omit and Empty; Note stayed Note.
+        // With three trades, an na index reads the first trade (First, bar
+        // 4213, its entry time), both while open and after closing. The two
+        // blank comments read First and Blank; Memo stays Memo. Each
+        // percentage is the amount over the cost 36.45 * 5 with no fee.
         const auto index = na<int>();
-        check(open_trade_entry_id(index) == "Omit" && closed_trade_entry_id(index) == "Omit",
+        check(open_trade_entry_id(index) == "First" && closed_trade_entry_id(index) == "First",
               "na index selects the first trade");
-        check(open_trade_entry_time(index) == INT64_C(1704215700000)
-              && closed_trade_entry_time(index) == INT64_C(1704215700000)
-              && open_trade_entry_bar_index(index) == 6487
-              && closed_trade_entry_bar_index(index) == 6487, "first trade time and bar");
-        check(open_trade_entry_comment(index) == "Omit" && closed_trade_entry_comment(index) == "Omit"
-              && closed_trade_entry_comment_equals(index, "Omit"), "omitted entry comment");
-        check(open_trade_entry_comment(1) == "Empty" && closed_trade_entry_comment(1) == "Empty",
+        check(open_trade_entry_time(index) == INT64_C(1690871400000)
+              && closed_trade_entry_time(index) == INT64_C(1690871400000)
+              && open_trade_entry_bar_index(index) == 4213
+              && closed_trade_entry_bar_index(index) == 4213, "first trade time and bar");
+        check(open_trade_entry_comment(index) == "First" && closed_trade_entry_comment(index) == "First"
+              && closed_trade_entry_comment_equals(index, "First"), "omitted entry comment");
+        check(open_trade_entry_comment(1) == "Blank" && closed_trade_entry_comment(1) == "Blank",
               "empty entry comment");
-        check(closed_trade_entry_comment_equals(1, "Empty")
+        check(closed_trade_entry_comment_equals(1, "Blank")
               && !closed_trade_entry_comment_equals(1, ""),
               "empty comment compares as its entry id");
-        check(open_trade_entry_comment(2) == "Note" && closed_trade_entry_comment(2) == "Note",
+        check(open_trade_entry_comment(2) == "Memo" && closed_trade_entry_comment(2) == "Memo",
               "authored entry comment");
-        check(closed_trade_entry_comment_equals(2, "Note")
-              && !closed_trade_entry_comment_equals(2, "WithNote"),
+        check(closed_trade_entry_comment_equals(2, "Memo")
+              && !closed_trade_entry_comment_equals(2, "Noted"),
               "authored comment compares as text");
-        near(open_trade_max_drawdown(index), 0.14, "first open drawdown");
-        near(open_trade_max_drawdown_percent(index), 0.2909393184, "first open drawdown percent");
-        near(open_trade_max_runup(index), 0.11, "first open run-up");
-        near(open_trade_max_runup_percent(index), 0.2285951787, "first open run-up percent");
+        const double cost = 36.45 * 5;
+        near(open_trade_max_drawdown(index), 0.42, "first open drawdown");
+        near(open_trade_max_drawdown_percent(index), 0.42 / cost * 100, "first open drawdown percent");
+        near(open_trade_max_runup(index), 0.27, "first open run-up");
+        near(open_trade_max_runup_percent(index), 0.27 / cost * 100, "first open run-up percent");
         pyramid_entries_.clear();
         position_side_ = PositionSide::FLAT;
-        near(closed_trade_max_drawdown(index), 0.14, "first settled drawdown");
-        near(closed_trade_max_drawdown_percent(index), 0.2909393184, "first settled drawdown percent");
-        near(closed_trade_max_runup(index), 0.11, "first settled run-up");
-        near(closed_trade_max_runup_percent(index), 0.2285951787, "first settled run-up percent");
+        near(closed_trade_max_drawdown(index), 0.42, "first settled drawdown");
+        near(closed_trade_max_drawdown_percent(index), 0.42 / cost * 100,
+             "first settled drawdown percent");
+        near(closed_trade_max_runup(index), 0.27, "first settled run-up");
+        near(closed_trade_max_runup_percent(index), 0.27 / cost * 100, "first settled run-up percent");
     }
 };
 } // namespace
@@ -240,14 +243,17 @@ int main() {
     Samples{}.index_reads();
     Samples{}.zero_cost();
     Samples{}.signed_returns();
-    // TradingView uses 12.76 for the two shares both before and after closing.
-    Samples{}.percentages(5.88, 5.38, 4.88, 1, 1, 3, -200 / 12.76, -400 / 12.76,
-                          0, 100 / 12.76, 0, 300 / 12.76);
-    Samples{}.percentages(0, -43.65, -86.15, 1, 87.30, 173.30, -8830, -17430, 0, 8730, 0, 17330);
-    Samples{}.percentages(-0.77, -44.23, -86.73, 1, 87.12, 172.92, 16281.4815, 32207.4074,
-                          16133.3333, 0, 32022.2222, 0);
-    // TradingView also reverses the extremes at negative cost without fees.
-    Samples{}.percentages(-0.77, -43.83, -86.73, 0, 86.12, 171.92, 5592.2078, 11163.6364,
-                          5592.2078, 0, 11163.6364, 0);
+    // The four units cost 7.35 * 4 + 1.5 = 30.9 both before and after
+    // closing: the exit fee is not part of the cost.
+    Samples{}.percentages(7.35, 6.95, 6.40, 1.5, 2.1, 4.4, -310 / 30.9, -680 / 30.9,
+                          0, 210 / 30.9, 0, 440 / 30.9);
+    // At a zero price the cost is the opening fee alone, 2.5.
+    Samples{}.percentages(0, -31.40, -62.80, 2.5, 62.6, 126.5, -5124, -10248, 0, 2504, 0, 5060);
+    // A negative cost, -1.15 * 4 + 1.5 = -3.1, turns each loss into a gain.
+    Samples{}.percentages(-1.15, -52.35, -103.70, 1.5, 204.8, 410.2, -206.3 / -3.1 * 100,
+                          -413.2 / -3.1 * 100, 204.8 / 3.1 * 100, 0, 410.2 / 3.1 * 100, 0);
+    // The extremes also swap sides at a negative cost without fees, -4.6.
+    Samples{}.percentages(-1.15, -51.95, -103.70, 0, 203.2, 410.2, -203.2 / -4.6 * 100,
+                          -410.2 / -4.6 * 100, 203.2 / 4.6 * 100, 0, 410.2 / 4.6 * 100, 0);
     return failures == 0 ? 0 : 1;
 }

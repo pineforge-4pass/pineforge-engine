@@ -1,6 +1,6 @@
 {
   "files": {
-    "README.md": "36b94c5f566702ca6de6b0a3a9ccdaf44e2218786d4306e489f17b10b827468b",
+    "README.md": "3c953d4976a5a2a188c61655f34d71483be66cd5e5f06e7069ba626c95baed18",
     "test_oracle_coof.cpp": "e006f06456b5020f51034a24b3dd99732df53028c8105a32220ad48790f0a903",
     "test_oracle_day_key.cpp": "9571b0753c5e37a71446dcb8861f0a5366b461cd5bef459979ca1a3cb6317081",
     "test_oracle_deferred_any_witnesses.cpp": "c7fc11a952d45971eb42a602bf5a37328b6527aabb1c1948e197383ff7727ab3",
@@ -14,7 +14,6 @@
     "test_oracle_pooc_immediate.cpp": "fb3ac00970cdd71f6a37a7065e0c39835d2ad1c82732aaeefdda3b496fe48faf",
     "test_oracle_relative_exit.cpp": "67c28772bfd2b422bef440689b26b08df08a39d1d9a54bfd45f5331f8cbef3a6",
     "test_oracle_reversal_close_only.cpp": "2a051039a81b6a382f5a326518b85d82c2c02fb4e34e59ac0303892a57785dc5",
-    "test_oracle_reversal_later_tick.cpp": "ce99af3726134a43926201597a1afffec3fc3134b334f37c8febb6b20ddc80a6",
     "test_oracle_reversal_replaced_percent.cpp": "4d9f92dd5c6567b54e18c0abd883ef86053a17746b465bb129c0788bb1aed58b",
     "test_oracle_reversal_same_bar_tx.cpp": "775150f02e5a3ad7fd3c46cc7786a4d03857a2a66aaf3a627743a08831d3161b",
     "test_oracle_short_seed.cpp": "37447561cfa3b12c94136f6487b3b3793818a8cd873f248c61a93caaac65843e",
@@ -22,11 +21,11 @@
     "test_oracle_stop_snapshot.cpp": "d3a14a771538873144c8f03a9d8cf391256e9967ad31a03e29e1ed46359daf1d"
   },
   "schema": "pineforge-r4-d-oracle-tree/v2",
-  "treeSha256": "bb0c88618e94907737e870cc551e40babd734d8b90427c9bd9529184364eab7a",
+  "treeSha256": "cb053764cc496cbd7e749ad9410f7d26621b93e04fda0ae6ed2544aec206038f",
   "privateFixtureAbsent": [
     "test_oracle_day_key.cpp",
     "test_oracle_reversal_same_bar_tx.cpp",
     "test_oracle_stop_snapshot.cpp"
   ],
-  "treeSha256WithoutPrivate": "ac93a13ff538a54c9ef4b114ccc3e386e4bc83efc6a0e8543b438b29a3155141"
+  "treeSha256WithoutPrivate": "df184dbd725a25f401d6f5afc86b8b3b7b777c8f04ebb1c5a398cf3b8f5be8fa"
 }

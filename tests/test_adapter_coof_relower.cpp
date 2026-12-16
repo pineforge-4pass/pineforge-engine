@@ -20,8 +20,7 @@
 // this 15-minute chart 2-minute bars, the chart bar's open print first when
 // its price differs from theirs
 // (tests/fixtures/magnifier_intrabars) -- not the 1-minute feed, so the
-// cascade's waypoints moved (tests/test_native_calc_timing_twin.cpp spells
-// them out); its callback rows are b0cec54's.
+// cascade's waypoints moved; its callback rows are b0cec54's.
 //
 // Corpus breadth is not in this file: the 64 corpus/validation probes whose
 // strategy.pine declares calc_on_order_fills are covered by the whole-corpus

@@ -31,7 +31,7 @@ almost every rule below exists to keep a change from quietly moving a byte.
 | `src/engine_*.cpp`, `src/native_*.cpp`, `src/ta_*.cpp`, `src/market_*.cpp` | the kernel | `scripts/check_kernel_residuals.py`, `scripts/test_native_source_guard.py` |
 | `src/source/`, `src/compat/pine/` | the Pine adapter | `scripts/check_adapter_spec_shadowing.py` |
 | `src/c_abi.cpp`, `src/native_c_host.cpp` | the two C surfaces | `scripts/check_c_abi_runtime.py`, `scripts/check_native_c_api_surface.py` |
-| `tests/` | unit, replay and pure-C tests | the CTest row floors in `scripts/ci_verify.py`, `scripts/check_twin_parity.py` |
+| `tests/` | unit, replay and pure-C tests | the CTest row floors in `scripts/ci_verify.py` |
 | `examples/native/` | Pine-free native hosts, each a CTest row | `scripts/check_native_include_independence.py`, `scripts/test_example_runner.py` |
 | `corpus/` (submodule) | the 312-probe TradingView parity population | `scripts/check_corpus_parity.sh` |
 | `benchmarks/` | the cross-engine and throughput harnesses | — |
@@ -120,8 +120,7 @@ finding to report, not a step to take.
 
 8. **A frozen assertion is not rewritten to fit new behaviour.** The twin
    suites pin legacy `CHECK`s at a historical commit; changing one is arguing
-   with the pin, not with the code. *Enforced:*
-   `scripts/check_twin_parity.py`.
+   with the pin, not with the code.
 
 9. **Documentation cites the tree by `path:line`, and the citation resolves.**
    *Enforced:* `scripts/check_doc_anchors.py` (the anchor grammar is in that
@@ -276,8 +275,7 @@ through `NativeStrategyHost` native_host.hpp:865, or C through the
 
 **twin** — a test unit compiled twice, once against a frozen historical header
 closure and once against the current one, so a behaviour change has to be
-argued rather than absorbed. `scripts/check_twin_parity.py` freezes the
-legacy suites' assertions.
+argued rather than absorbed.
 
 **ledgered assertion** — a check whose expected value is recorded with the
 measurement that produced it, so a later change to it is visible as a change to

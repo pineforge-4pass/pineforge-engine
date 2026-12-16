@@ -18,11 +18,11 @@
 //     60-minute bar that opens at 12:00, inside the break, holds the 12:30
 //     reopen, and the 240-minute bars open at 09:00 and 13:00, with none
 //     between them: the 09:00 bar holds the morning and the half hour after
-//     the reopen (test_session_break_open_bar_tape.cpp replays those tapes);
+//     the reopen;
 //   - 1900-0745,0830-1320 in America/Chicago. On CBOT:ZC1! the 60-minute bar
 //     that opens at 08:00 holds the 08:30 reopen, and the 240-minute bars open
 //     every four hours from 19:00: the 07:00 bar holds the minutes before the
-//     07:45 break and those from the 08:30 reopen to 11:00 (the same replay);
+//     07:45 break and those from the 08:30 reopen to 11:00;
 //   - 0930-1600 in America/New_York: 09:30 .. 15:30, and 09:30, 13:30 (NYSE:F,
 //     test_pine_time_day_stamp_grid.cpp);
 //   - 24x7 in UTC: the epoch grid.

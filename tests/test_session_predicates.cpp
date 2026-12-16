@@ -850,9 +850,7 @@ static void test_wall_clock_day_defers_to_native_partition() {
 // session of several windows with no list trades Monday to Friday (lab tv
 // w11-sessmask-btc15 and w11-sessmask2-btc15, tests/fixtures/session_clock),
 // so a Saturday is neither before its open nor after its close, as it is not
-// in market. No TradingView chart of such a session holds a Saturday bar; the
-// weekday readings are TSE:7203's and HKEX:700's
-// (test_session_prepost_windows_tape).
+// in market.
 static void test_prepost_market_day_list() {
     std::printf("test_prepost_market_day_list\n");
     const std::string tse = "0900-1130,1230-1530";

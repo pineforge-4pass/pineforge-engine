@@ -18,8 +18,7 @@
 // run pays is a larger share of the smaller leg). 8 lies between the two
 // shapes, about twice the linear one and 1.5 times under the quadratic
 // one. The sample is process CPU time (std::clock), best of three per
-// leg. The values the run reaches are pinned elsewhere
-// (test_native_match_hash_witness) and compared bit for bit against the
+// leg. The values the run reaches are compared bit for bit against the
 // full rescan (test_native_match_row_reuse); here only the finished state is
 // checked, so a leg that failed or placed fewer orders cannot pass as cheap.
 // RATIO-HARDEN calibrates the tape length until the best small-leg sample has

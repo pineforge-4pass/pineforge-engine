@@ -158,9 +158,9 @@ int main() {
                    {{at(0, 1725), at(1, last), true, false},
                     {at(1, 845), at(1, 1344), true, true}})) return 1;
     }
-    // The recorded 06:00 and 08:45 prints are internal even over the weekend.
+    // The 06:00 and 08:45 bars are internal even over the weekend.
     // Supply the endpoints directly; the chart need not print every grid slot.
-    if (!check("1700-0601U0845-1546:23456", 15,
+    if (!check("1700-0612U0845-1558:23456", 15,
                {{at(3, 1700), at(3, 1700), true, false},
                 {at(4, 600), at(4, 600), false, false},
                 {at(4, 845), at(4, 845), false, false},
@@ -169,8 +169,8 @@ int main() {
                 {at(5, 600), at(5, 600), false, false},
                 {at(7, 845), at(7, 845), false, false},
                 {at(7, 1545), at(7, 1545), false, true}})) return 1;
-    // Recorded on TradingView: the holiday schedule joins 15:45 to 17:00.
-    if (!check("0845-1546U1700-0601:23456", 15,
+    // The holiday schedule joins 15:45 to 17:00.
+    if (!check("0845-1558U1700-0612:23456", 15,
                {{at(0, 845), at(0, 845), true, false},
                 {at(0, 1545), at(0, 1545), false, false},
                 {at(0, 1700), at(0, 1700), false, false},

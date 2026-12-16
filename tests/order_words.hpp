@@ -92,42 +92,42 @@ inline constexpr char money_example[] =
     "set\ttest\tn\taccount\tcap\torders on close\tids before\tlots before\tbars\tcalls\t"
     "fills\tposition at each close\tmargin calls\ttouches\tdecides\tfirst extreme\traw bars\t"
     "equity at each close\tclose rule\tcalc after fills\tfill limits beyond\tcalculations\n"
-    "walk\trecorded\t701\tcapital=8500;long=1;short=1;slippage=0;fee=unit 0;step=1;tick=1;point=1"
-    "\t5\tno\t-\t-\t43,43,43,43 43,49,41,47 47,47,47,47 47,47,47,47 47,47,47,47 "
-    "47,47,47,47 47,47,47,47 47,47,47,47 47,47,47,47 47,47,47,47 ?"
-    "\t0.2 buy=entry:lot:buy:7:mkt | 1.2 sell=close:lot:all:line1!"
-    "\t1:buy:+7@43:mkt 1:sell:-7@47:mkt\t0,7,0,0,0,0,0,0,0,0\t0\t-\t-\tLLLLLLLLL\t-"
-    "\t8500,8528,8528,8528,8528,8528,8528,8528,8528,8528\tANY\tyes\t0"
-    "\t0.2:0:8500.00 1.1:7:8500.00 1.2:7:8528.00 2.1:0:8528.00 3.1:0:8528.00 "
-    "4.1:0:8528.00 5.1:0:8528.00 6.1:0:8528.00 7.1:0:8528.00 8.1:0:8528.00 9.1:0:8528.00\n"
-    "walk\trecorded\t703\tcapital=7450;long=1;short=1;slippage=0;fee=unit 0;step=1;tick=1;point=1"
-    "\t5\tyes\t-\t-\t43,43,43,43 43,51,37,43 43,43,43,43 43,43,43,43 43,43,43,43 "
-    "43,43,43,43 43,43,43,43 43,43,43,43 43,43,43,43 43,43,43,43 43"
-    "\t0.1 bid=order:bid:buy:7:lim38:cancel=pair offer=entry:ask:sell:7:lim57:cancel=pair "
-    "guard=exit:guard:bid:all:sell:start57+start_ticks15+offset6:reduce=rest "
-    "target=exit:target:ask:all:buy:profit13+loss16 | 1.1 cancel_all"
+    "mock\tfit\t21\tcapital=6240;long=1;short=1;slippage=0;fee=unit 0;step=1;tick=1;point=1"
+    "\t5\tno\t-\t-\t112,112,112,112 112,120,109,117 117,117,117,117 117,117,117,117 117,117,117,117 "
+    "117,117,117,117 117,117,117,117 117,117,117,117 117,117,117,117 117,117,117,117 ?"
+    "\t0.2 buy=entry:lot:buy:4:mkt | 1.2 sell=close:lot:all:line1!"
+    "\t1:buy:+4@112:mkt 1:sell:-4@117:mkt\t0,4,0,0,0,0,0,0,0,0\t0\t-\t-\tLLLLLLLLL\t-"
+    "\t6240,6260,6260,6260,6260,6260,6260,6260,6260,6260\tANY\tyes\t0"
+    "\t0.2:0:6240.00 1.1:4:6240.00 1.2:4:6260.00 2.1:0:6260.00 3.1:0:6260.00 "
+    "4.1:0:6260.00 5.1:0:6260.00 6.1:0:6260.00 7.1:0:6260.00 8.1:0:6260.00 9.1:0:6260.00\n"
+    "mock\tfit\t23\tcapital=5310;long=1;short=1;slippage=0;fee=unit 0;step=1;tick=1;point=1"
+    "\t5\tyes\t-\t-\t96,96,96,96 96,104,91,96 96,96,96,96 96,96,96,96 96,96,96,96 "
+    "96,96,96,96 96,96,96,96 96,96,96,96 96,96,96,96 96,96,96,96 96"
+    "\t0.1 bid=order:bid:buy:2:lim92:cancel=pair offer=entry:ask:sell:2:lim109:cancel=pair "
+    "guard=exit:guard:bid:all:sell:start109+start_ticks12+offset4:reduce=rest "
+    "target=exit:target:ask:all:buy:profit11+loss14 | 1.1 cancel_all"
     "\t-\t0,0,0,0,0,0,0,0,0,0\t0\t-\t-\tLLLLLLLLL\t-"
-    "\t7450,7450,7450,7450,7450,7450,7450,7450,7450,7450\tFIFO\tno\t3"
-    "\t0.1:0:7450.00 1.1:0:7450.00 2.1:0:7450.00 3.1:0:7450.00 4.1:0:7450.00 "
-    "5.1:0:7450.00 6.1:0:7450.00 7.1:0:7450.00 8.1:0:7450.00 9.1:0:7450.00\n";
+    "\t5310,5310,5310,5310,5310,5310,5310,5310,5310,5310\tFIFO\tno\t3"
+    "\t0.1:0:5310.00 1.1:0:5310.00 2.1:0:5310.00 3.1:0:5310.00 4.1:0:5310.00 "
+    "5.1:0:5310.00 6.1:0:5310.00 7.1:0:5310.00 8.1:0:5310.00 9.1:0:5310.00\n";
 
-// The last order closes the trade at the next open, after the recorded
-// fills. It also earns a calculation outside the recorded window.
+// The last order closes the trade at the next open, after the listed
+// fills. It also earns a calculation outside the listed window.
 inline constexpr char money_trade_example[] =
     "set\ttest\tn\taccount\tcap\torders on close\tids before\tlots before\tbars\tcalls\t"
     "fills\tposition at each close\tmargin calls\ttouches\tdecides\tfirst extreme\traw bars\t"
     "equity at each close\tclose rule\tcalc after fills\tfill limits beyond\tcalculations\ttrades\n"
-    "walk\trecorded\t709\tcapital=7377;long=1;short=1;slippage=0;fee=unit 0;step=1;tick=1;point=1"
-    "\t5\tno\t-\t-\t61,61,61,61 67,69,66,67 67,67,67,67 67,67,67,67 67,67,67,67 "
-    "67,67,67,67 67,67,67,67 67,67,67,67 67,67,67,67 67,67,67,67 73"
-    "\t0.1 buy=entry:lot:buy:5:lim68+stp63 | 9.1 settle=close_all"
-    "\t1:buy:+5@67:sl\t0,5,5,5,5,5,5,5,5,5\t0\t-\t-\tLLLLLLLLL\t-"
-    "\t7377,7377,7377,7377,7377,7377,7377,7377,7377,7377\tFIFO\tyes\t0"
-    "\t0.1:0:7377.00 1.1:5:7377.00 1.2:5:7377.00 2.1:5:7377.00 3.1:5:7377.00 "
-    "4.1:5:7377.00 5.1:5:7377.00 6.1:5:7377.00 7.1:5:7377.00 8.1:5:7377.00 9.1:5:7377.00"
-    "\t5@67>73:?/?\n";
+    "mock\tfit\t29\tcapital=6115;long=1;short=1;slippage=0;fee=unit 0;step=1;tick=1;point=1"
+    "\t5\tno\t-\t-\t88,88,88,88 94,97,92,94 94,94,94,94 94,94,94,94 94,94,94,94 "
+    "94,94,94,94 94,94,94,94 94,94,94,94 94,94,94,94 94,94,94,94 99"
+    "\t0.1 buy=entry:lot:buy:3:lim95+stp90 | 9.1 settle=close_all"
+    "\t1:buy:+3@94:sl\t0,3,3,3,3,3,3,3,3,3\t0\t-\t-\tLLLLLLLLL\t-"
+    "\t6115,6115,6115,6115,6115,6115,6115,6115,6115,6115\tFIFO\tyes\t0"
+    "\t0.1:0:6115.00 1.1:3:6115.00 1.2:3:6115.00 2.1:3:6115.00 3.1:3:6115.00 "
+    "4.1:3:6115.00 5.1:3:6115.00 6.1:3:6115.00 7.1:3:6115.00 8.1:3:6115.00 9.1:3:6115.00"
+    "\t3@94>99:?/?\n";
 
-// Reserve this exception for a missing or contradictory recording.
+// Reserve this exception for a missing or contradictory table entry.
 // A reader that cannot decode a supplied value has failed the replay.
 struct InvalidRecording : std::invalid_argument {
     using std::invalid_argument::invalid_argument;
@@ -266,9 +266,11 @@ inline std::string join(const Words& parts, const std::string& separator = " ") 
 
 // Check the reader's public verdict and totals together. Keep the expected
 // failure reports out of the run's output unless a check itself fails.
+// The example is a settlement table: its header and one program row.
 template<class Replay>
-bool check_money_outcomes(Replay replay, bool expect_extra_fill_success = false) {
-    std::istringstream sample(money_trade_example);
+bool check_money_outcomes(Replay replay, bool expect_extra_fill_success = false,
+                          const std::string& example = money_trade_example) {
+    std::istringstream sample(example);
     std::string header, line;
     std::getline(sample, header);
     std::getline(sample, line);
@@ -497,7 +499,7 @@ inline double price_distance(const std::string& distance, double base, bool fixe
     return number<double>(distance);
 }
 
-// The recording numbers cycles independently in each set. Neither the
+// The table numbers cycles independently in each set. Neither the
 // table's row number nor the test class is part of the key.
 class ProgramBars {
     std::map<std::pair<std::string, std::string>, Window> windows_;
@@ -808,7 +810,7 @@ inline std::string amount(Steps steps, std::size_t places) {
     return digits;
 }
 
-// Decode the recorded step before playing. Only the number of whole
+// Decode the table's step before playing. Only the number of whole
 // steps comes from the engine when a fill or trade is reported.
 struct UnitScale {
     Steps digits;

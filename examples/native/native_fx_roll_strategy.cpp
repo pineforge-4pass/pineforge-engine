@@ -22,12 +22,12 @@
 // both measure the requirement at the low still ahead of the position.
 //
 // The liquidation level is the price where the marked equity meets the
-// requirement. With K = 3,000,000 - 23,968.125 (the entry fee, paid at 150):
+// requirement. With K = 3,000,000 - 20,250 (the entry fee, paid at 150):
 //
-//   L(fx) = (213.05 * 750 * fx - K) / (750 * fx * 0.9)
-//   L(150) = 207.3293...     L(160) = 209.1663...
+//   L(fx) = (180.00 * 750 * fx - K) / (750 * fx * 0.9)
+//   L(150) = 170.5703...     L(160) = 172.4097...
 //
-// Bar 5 crashes to 208.40: through L(160), not through L(150). With the step
+// Bar 5 crashes to 171.50: through L(160), not through L(150). With the step
 // the kernel liquidates the whole position at L(160); the same run with a
 // curve that never steps (only the restating point) offers no FxRoll point at
 // all and liquidates nothing. The rate moved the line, not the price.
@@ -53,7 +53,7 @@ namespace no = pineforge::native_order;
 
 constexpr std::int64_t kQuarter = 15LL * 60LL * 1000LL;
 constexpr double kUnits = 750.0;
-constexpr double kEntryPrice = 213.05;
+constexpr double kEntryPrice = 180.00;
 constexpr double kFeePercent = 0.1;          // 0.1 % of the account notional
 constexpr double kCapital = 3000000.0;       // JPY
 constexpr double kMaintenance = 0.10;
@@ -166,13 +166,13 @@ pineforge::NativeRunSpec make_spec() {
 
 // open, high, low, close, volume, timestamp (Unix milliseconds).
 const pineforge::Bar kBars[] = {
-    {212.95, 213.10, 212.85, 213.02,  900.0, 0 * kQuarter},   // submit 750 shares
-    {213.05, 213.20, 212.90, 213.10, 1200.0, 1 * kQuarter},   // filled at 213.05
-    {213.10, 213.25, 212.95, 213.15,  900.0, 2 * kQuarter},   // the restating point
-    {213.15, 213.30, 212.90, 213.00,  900.0, 3 * kQuarter},   // 150 through the close
-    {213.00, 213.10, 212.75, 212.80, 1200.0, 4 * kQuarter},   // 160 from this open
-    {212.60, 212.70, 208.40, 208.90, 3000.0, 5 * kQuarter},   // the crash
-    {208.90, 209.20, 208.60, 209.00,  900.0, 6 * kQuarter},
+    {179.85, 180.10, 179.70, 179.95,  900.0, 0 * kQuarter},   // submit 750 shares
+    {180.00, 180.20, 179.80, 180.10, 1200.0, 1 * kQuarter},   // filled at 180.00
+    {180.10, 180.30, 179.85, 180.15,  900.0, 2 * kQuarter},   // the restating point
+    {180.15, 180.35, 179.80, 179.90,  900.0, 3 * kQuarter},   // 150 through the close
+    {179.90, 180.05, 179.65, 179.70, 1200.0, 4 * kQuarter},   // 160 from this open
+    {179.40, 179.45, 171.50, 172.00, 3000.0, 5 * kQuarter},   // the crash
+    {172.00, 172.35, 171.70, 172.15,  900.0, 6 * kQuarter},
 };
 constexpr int kBarCount = 7;
 
@@ -255,10 +255,10 @@ int main() {
     assert(stepped.level_bar4 && near(*stepped.level_bar4, level(160.0), 1e-9));
 
     // Bar 5 crosses L(160): the kernel flattens the book at the level, under
-    // the model's ticket, and books the loss and the exit fee at 160.
+    // the model's label, and books the loss and the exit fee at 160.
     assert(stepped.margin_call.has_value());
     const auto& call = *stepped.margin_call;
-    std::printf("margin call: %g units at %.6f, position %g -> %g, ticket %s\n", call.units,
+    std::printf("margin call: %g units at %.6f, position %g -> %g, label %s\n", call.units,
                 call.mark, call.position_before, call.position_after,
                 call.request().label.c_str());
     assert(call.units == kUnits && call.position_before == kUnits && call.position_after == 0.0);

@@ -1,2 +1,0 @@
-list(APPEND TEST_SOURCES test_order_lookup_whole_removal)
-pineforge_add_unit_test(test_order_lookup_whole_removal)

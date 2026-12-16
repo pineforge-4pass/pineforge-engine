@@ -32,9 +32,7 @@
 // expected to pass on the base. It is still unclear why the reported run
 // cut the short before the turn.
 //
-// Target, apart from the closest rows in the tree: the bracketed turn of
-// test_margin_call_bracketed_turn_at_open (row B1) turns a short opened from
-// flat, at pyramiding 1. Here, at pyramiding 0, the short was itself opened
+// Target: here, at pyramiding 0, the short was itself opened
 // by a turn from a bracketed long two bars before, as in the reported list.
 //
 // Synthetic numbers, not the reported run's. Cash in money units: capital

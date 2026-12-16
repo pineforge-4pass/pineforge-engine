@@ -23,10 +23,8 @@
 //   6. recalculations record no report point: under KernelRecorded the curve
 //      still has one point per script bar;
 //   7. a default spec hashes to the pre-L5 continuation constant;
-//   8. TWIN: the adapter's calc_on_order_fills probe from
-//      tests/test_native_l4c_coof_literals.cpp, re-expressed natively — in
-//      tests/test_native_calc_timing_twin.cpp, which binds pineforge/source.
-//      This TU is source-free and runs in the kernel-only profile.
+//
+// This TU is source-free and runs in the kernel-only profile.
 
 #include "native_calc_timing_fixture.hpp"
 

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-// Recorded on TradingView: the trade list, including each lot left open.
+// Replay order programs through the strategy host and compare the trade list,
+// including each lot left open. The rows are made up; the private fixture rows
+// run in test_order_link_programs_private.cpp.
 #include "order_link_replay.hpp"
 
 namespace {

@@ -16,10 +16,9 @@
 // the continuation hash read at every bar and at every applied fill, the
 // broker hash, every trade, the event census. test_native_match_row_reuse
 // compares two runs of one configuration through it (the matcher's row reuse
-// on and off); test_native_match_hash_witness pins a few configurations'
-// values harvested before the lane.
+// on and off).
 //
-// Source-free: kernel-only builds register both rows.
+// Source-free: kernel-only builds register the rows that use it.
 #pragma once
 
 #include <pineforge/native_host.hpp>

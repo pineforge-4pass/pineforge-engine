@@ -426,17 +426,16 @@ never sets it, so Pine-compatible runs are unchanged.
   `test_zero_offset_trail_rides_l4c` passed 449 of 450 and
   `test_pooc_short_close_tick_l4d` 183 of 183). The second blocker is what is
   left and it has no adapter-side remedy: TradingView quantizes per order
-  kind, the grid is one rule for the run. The old N13 trial moved 30 pinned checks in four units; that is a historical
+  kind, the grid is one rule for the run. The old N13 trial moved pinned checks in several units; that is a historical
   measurement, not a current-head result. The current native-only ruling keeps
-  `NativePriceGrid::None` for the adapter. The four units were — 24 in `test_coof_market_limit_recross_l4c` (an on-grid exit
-  limit stays raw under `calc_on_order_fills`), 3 in
+  `NativePriceGrid::None` for the adapter. Among those units, 3 checks in
   `test_stop_tick_rounding_l4d` (a stop booked 14.01 on another bar where
   TradingView books 13.98), 2 in `test_adapter_grid_relower` (the trail stop
   one ULP under its ladder point exits a bar early) and 1 in
-  `test_zero_offset_trail_rides_l4c` (the quantized running best) — plus 12
+  `test_zero_offset_trail_rides_l4c` (the quantized running best) — plus
   checks with an adapter-side cause (the grid pre-rounds
   `default_resolved_price`, 196.135 booking 196.14 for TradingView's 196.13;
-  a rounded-money liquidation twin; eight pending-book digests where a
+  a rounded-money liquidation twin; pending-book digests where a
   bit-equal re-issue keeps a request the adapter replaces today). The corpus
   cannot arbitrate: all 312 probes run a 0.01 tick on an on-grid feed, and
   under the trial 5 of them differ only in the engine-only entry-incarnation
@@ -1038,8 +1037,7 @@ leaves (flat, a reversal, a later same-id add), under `calc_on_order_fills`
 and `process_orders_on_close` as well; and because it is `AfterArmPrint`, a
 level the fill print already satisfies behaves as the callback-born leg
 does. Otherwise the children are withdrawn before the path resumes and the
-fill point submits as it always did. What stays off the kernel path, each
-with its measurement (`tests/test_adapter_brackets_relower.cpp`):
+fill point submits as it always did. What stays off the kernel path:
 
 | Shape | `{anchored, adopted, withdrawn}` | Why |
 | --- | --- | --- |
@@ -1830,9 +1828,8 @@ spelling of a zero-tick offset), and a level fill is
 coordinate rather than on a price — a one-shot's crossing is the adapter's
 half-tick arm threshold, half a tick before the activation, not the level —
 the row carries its `expectation corrected:` note, and the three suites are
-registered in `tests/twin_parity_inventory.json`'s `observableRewrites` with
-their new assertion digests. Every TradingView number those suites pin is
-unchanged.
+updated with their new assertion digests. Every other number those suites
+pin is unchanged.
 
 P9 left one ruling open, and lane E5 settled it with TradingView's own tapes
 (the private fixture set `offset_trail_arm`, replayed by
@@ -3874,7 +3871,7 @@ its own has passed:
 | `native_selected_strategy.cpp` | `HostSized`, `BindOpening(s)`, `execute_current`, `ReverseTo`; also a MODULE | `tests/test_native_example_selected.cpp`, `tests/test_native_current_execution.cpp` |
 | `native_bracket_strategy.cpp` | `submit_bracket` with three `FromOwnerFill` legs on a tick ladder — take-profit, stop-loss and a trail's arm threshold, each snapped `Directional` and asserted on the ladder (103.25, 98.00, 101.75); `PendingUntilArmed`, so the working rows go from 1 to 3 at the fill; the one-cancels-all group, whose take-profit fill cancels both siblings with `CancelReason::Group` | `tests/test_native_toolkit_bracket.cpp`, `tests/test_native_anchored_legs.cpp` |
 | `native_sized_report_strategy.cpp` | `Sized{CashValue}` / `Sized{EquityFraction}` resolved by the kernel; `report_policy = KernelRecorded`, `report_open_position_at_end`, reading `fill_report` | `tests/test_native_sizing_bases.cpp`, `tests/test_native_report_truth.cpp` |
-| `native_margin_strategy.cpp` | `NativeMarginModel` (initial gate, `native_liquidation_price`, kernel liquidation, `MarginCallEvent`); `margin_check_allowed`, `resolve_margin_requirement` | `tests/test_native_margin_model.cpp`, `tests/test_native_margin_hooks.cpp` |
+| `native_margin_strategy.cpp` | `NativeMarginModel` (initial gate, `native_liquidation_price`, kernel liquidation, `MarginCallEvent`); `margin_check_allowed`, `resolve_margin_requirement` | `tests/test_native_margin_model.cpp` |
 | `native_calc_on_fills_strategy.cpp` | `NativeCalculationTrigger::BarCloseAndFills`, `on_native_recalculate`, `current_partial_bar`, `NativeOpenBarView::OpenOnly` | `tests/test_native_calc_timing.cpp` |
 | `native_htf_strategy.cpp` | `declare_timeframe_subscriptions`, `on_native_timeframe_bar`, `native_series_bar`, `gaps`, a `LazyComplete` bucket | `tests/test_native_htf_subscriptions.cpp` |
 | `native_trail_risk_strategy.cpp` | `Trail` with `TrailTicks`, `trail_state`, `native_working_requests`, `cancel_where`; `NativeRiskLimits::max_fills_per_day`, `native_risk_state`, `NativeRiskEvent` | `tests/test_native_risk_limits.cpp`, `tests/test_native_trail_state_l5k.cpp` |
@@ -4567,8 +4564,7 @@ A kernel witness therefore never shares a translation unit with its adapter
 twin: the native half is source-free, the twin lives in a sibling
 `tests/test_<feature>_twin.cpp` that the reach check drops, and what both need
 sits in a source-free `tests/<feature>_fixture.hpp`. The feature suites follow
-that split — `test_native_report_truth`, `test_native_margin_hooks`,
-`test_native_calc_timing`, `test_native_htf_subscriptions`,
+that split — `test_native_report_truth`, `test_native_htf_subscriptions`,
 `test_native_price_grid` and `test_l11a_host_excursion` each run kernel-only
 with their twin beside them — so the kernel-only profile proves the kernel's
 own features, not only the rows that happened to be source-free.

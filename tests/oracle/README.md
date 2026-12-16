@@ -22,7 +22,6 @@ dead source list cannot be mistaken for executable coverage.
 | `pooc_immediate` | `test_native_oracle_pooc_immediate_l2` |
 | `relative_exit` | `test_native_oracle_relative_exit_l2` |
 | `reversal_close_only` | `test_native_oracle_reversal_close_only_l2` |
-| `reversal_later_tick` | `test_native_oracle_reversal_later_tick_l2` |
 | `reversal_replaced_percent` | `test_native_oracle_reversal_replaced_percent_l2` |
 | `reversal_same_bar_tx` | `test_native_oracle_reversal_same_bar_tx_l2` |
 | `short_seed` | `test_native_oracle_short_seed_full_l2` |

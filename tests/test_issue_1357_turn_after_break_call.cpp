@@ -22,9 +22,7 @@
 // reported run cut the short before the turn.
 //
 // Target, apart from the closest rows in the tree: the plain turn of
-// test_margin_call_bracketed_turn_at_open (row B2) leaves its short under
-// margin at the open of the bar right after its signal bar, at pyramiding 1;
-// the plain turn of test_issue_1357_margin_call_slices (row C3) fills after
+// test_issue_1357_margin_call_slices (row C3) fills after
 // a break, but its explicit short stays funded at that open. Here, at
 // pyramiding 0, the default-sized short is under margin at the open of the
 // first bar after a break of seventeen bars, as in the reported list.

@@ -74,8 +74,7 @@ The public C layouts and stream API 1 are unchanged; `PF_ABI_VERSION` holds the 
 orientations, quantity ownership, whole-book revocation, replacement,
 cancellation, hash sensitivity, string truncation and the full public prefix
 with literal price-100 fixtures and direct native command transitions. It left
-the build with the legacy owner (`tests/twin_parity_inventory.json`,
-"removed"); the registered row is its native-route twin
+the build with the legacy owner; the registered row is its native-route twin
 `test_frozen_market_instruction_l4d`, which takes the frozen transaction facts
 from real source commands. Neither uses external tapes, expected provider
 trades or a grader.

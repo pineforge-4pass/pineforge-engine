@@ -21,7 +21,7 @@
 //     every trade, folded into digests;
 //
 // observed on engine main f71cd820 (the tree before this lane) and pinned
-// here. Portability follows test_adapter_receipts_in_place.cpp: the
+// here. For portability, the
 // projection folds one fixed execution hash instead of the consumer's
 // continuation, and every price sits on its tick.
 //

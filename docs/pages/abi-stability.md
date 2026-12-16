@@ -834,11 +834,7 @@ leaves the roster at the next bar open. The dead
 leg order a run declares folds in the spec digest, `NativeRunSpec::path_order`).
 Trades move only where a margin call used to revive an exit the script had
 cancelled while it was live, or while the adapter had it parked for a
-margin-call slice, as the TradingView tapes (`tests/test_adapter_margin_revival_cancel.cpp`) v19fix-cancel-before-pair,
-v19fix-cancel-at-1000, v19fix-gapped-stop-cancel and
-v19fix-gapped-stop-cancel-after-pair show TradingView never does; the values
-the tree pins were re-pinned once more, each marked "expectation corrected
-(V19-FIX, ...)".
+margin-call slice; the values the tree pins were re-pinned once more.
 The adapter state consolidation moves them once more, inside the v19 epoch before its first release and with
 the source extension still v4, in one hash step. The Pine host no longer owns
 lot excursions: it keeps the kernel's `owns_lot_excursions()` default, so the

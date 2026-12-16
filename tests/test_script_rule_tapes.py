@@ -17,10 +17,9 @@ and, row for row, the same side, quantity (8 decimals), entry and exit time, and
 entry and exit price (6 decimals), and the PnL within the report's float32 print,
 max(1e-4, 1.2e-7 |pnl|). Both sides are sorted by the same key.
 
-The hand-ported hosts in test_explicit_qty_floor_tapes.cpp and
-test_pooc_close_bar_fills_tapes.cpp add what trades cannot show: the
-strategy.equity / openprofit / netprofit / position_size readouts at the read bar
-(to 10 decimals) and the guarded re-arm's branch with its position readouts.
+The hand-ported host in test_explicit_qty_floor_tapes.cpp adds what trades
+cannot show: the strategy.equity / openprofit / netprofit / position_size
+readouts at the read bar (to 10 decimals).
 
 usage: test_script_rule_tapes.py <fixtures dir> <module> <scripts dir> [--root NAME]...
   --root limits the run to the named fixture roots (default: both); ctest runs one

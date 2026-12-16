@@ -297,9 +297,7 @@ unslipped quote outside the scope (a commission, pyramiding above 1, another
 order resting, a risk rule); inside it the fill check replaces that check.
 The tests these narrowings keep green name the regime they pin:
 `test_tv_money_precision_l4b` and `test_l10ac_full_equity_single_lot`
-(continuous quantity), `test_taro_price_gap_admission_l4d` (calc_on_order_fills
-and magnifier scope controls), `test_m_admission_36_l4d` (a stop that
-reverses), `test_stop_entry_placement_open_qty_l4b` (a default stop with
+(continuous quantity), `test_stop_entry_placement_open_qty_l4b` (a default stop with
 slippage), `test_default_flat_market_gross_admission_l4d`,
 `test_same_open_reversal_tapes` and `test_same_point_entries_tapes` (same-open
 pairs), `test_integer_opening_budget_l4d` (another order resting).
@@ -385,7 +383,7 @@ commission and no intraday cap or risk rule.
 Not implemented: the residual call on the G + L cash after a trade history
 whose net profit carries tracked roundoff (it moved TradingView-pinned
 residual and opening-budget tests), the slipped long's call at the low or the
-close (it contradicts `tests/test_pooc_open_money_event_l4b.cpp`), the generic quantum
+close, the generic quantum
 and the close-point check for a long with a fee or slippage, the close-point
 reversal when the unslipped scope's opening call falls on the `close_all` bar
 under calc_on_order_fills, and margin checks on the reversed position.

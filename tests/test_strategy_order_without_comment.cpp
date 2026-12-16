@@ -259,8 +259,8 @@ void test_the_open_trade_has_no_comment() {
     CHECK(probe.trade_count() == 0);
     CHECK(bits(probe.live_position_size()) == bits(1.0));
     CHECK(probe.open_trade_entry_id(0) == "held");
-    // A blank entry comment displays the order id (TradingView s141r3).
-    // TradingView reading: s141r3 showed Omit and Empty on the open trades with omitted and blank comments. Here the id is held.
+    // A blank entry comment displays the order id: an open trade whose comment
+    // was omitted or left blank shows its own id. Here the id is held.
     CHECK(probe.open_trade_entry_comment(0) == "held");
 }
 
@@ -268,8 +268,7 @@ void test_the_open_trade_has_no_comment() {
 // the last bar before the window, without a comment. The digest is what this
 // call produced before the comment existed; an order with an empty comment has
 // to keep adding the same bytes. The digest covers the whole broker state of the
-// paused run, as the pinned per-bar digests of test_adapter_receipts_in_place.cpp
-// do: any change of the hashed state moves it, and the host's UTC zoneinfo file
+// paused run: any change of the hashed state moves it, and the host's UTC zoneinfo file
 // is part of it. It folds values in host byte order; both target machines are
 // little-endian.
 constexpr std::int64_t kWindowT0 = 1704067200000LL;

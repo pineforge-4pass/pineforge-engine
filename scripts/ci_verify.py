@@ -154,7 +154,7 @@ SANITIZER_FLAG = '-fsanitize=address,undefined'
 #            test_native_callback_caches
 #   +1 P4    test_native_command_history_read
 #   +3 K3    test_native_match_rescan_scaling, test_native_match_row_reuse,
-#            test_native_match_hash_witness
+#            and one row since moved out of the public tree
 #   +2 K24   test_native_intrabar_lower_lookup, test_native_batch_log_presize
 #   +3 K1    test_native_calendar_hash_witness, test_native_calendar_memo,
 #            test_native_calendar_memo_cost
@@ -289,11 +289,7 @@ SANITIZER_FLAG = '-fsanitize=address,undefined'
 # still skips on a system libcurl.
 # 293 run = those 291 plus lane K-SESSION-WINDOWS' two source-free rows,
 # counted with ctest -N on the rebased tree (kernel profile, 294 registered):
-#   +1 F6 test_session_prepost_windows_tape (pre- and post-market over every
-#         session window, on TradingView's session-flag tapes)
-#   +1 F1 test_native_session_day_bar_open (a script bar's session-day facts
-#         at its own label, on TradingView's extended-hours and break-open
-#         tapes)
+#   +2 F6, F1 two rows since moved out of the public tree
 # Both register in release too. 294 registered, 293 run: the WebSocket row
 # still skips on a system libcurl.
 # 295 run = those 293 plus lane RUN-HARNESS's two source-free harness suites,
@@ -377,7 +373,7 @@ SANITIZER_FLAG = '-fsanitize=address,undefined'
 # five source-bound ones the kernel profile does not build:
 #   +1 P1    test_adapter_continuation_view
 #   +1 P23   test_adapter_host_view_memo
-#   +1 P4    test_adapter_receipts_in_place
+#   +1 P4    a row since moved out of the public tree
 #   +2 P5611 test_chart_day_key_arithmetic, test_aggregates_input_bars_literals
 # No release row skips, so 607 registered is 607 run.
 # 619 = those 607 plus the twelve rows of the second performance update: the
@@ -422,7 +418,7 @@ SANITIZER_FLAG = '-fsanitize=address,undefined'
 #   +4 B-ADAPTER test_adapter_fill_qty_probe,
 #                test_adapter_typed_entry_admission,
 #                test_adapter_range_end_fx,
-#                test_adapter_margin_revival_cancel
+#                a row since moved out of the public tree
 #   +1 close-quantity and adapter update     test_adapter_dual_entry_tie (the ruling on typed entry admission's
 #                finding 1)
 # B-C-SURFACE's witnesses are rows inside test_native_c_api.
@@ -443,14 +439,14 @@ SANITIZER_FLAG = '-fsanitize=address,undefined'
 #   +4 G2-22, G2-21, G2-32, G2-36 test_e19_excursion_tape,
 #                                 test_short_seed_report_swap,
 #                                 test_pine_dust_sweep_paired,
-#                                 test_session_ismarket_tape
+#                                 a row since moved out of the public tree
 #   +3 F1(e), F1 magnified, G2-23 test_aggregated_entry_bar_index_tape,
 #                                 test_magnified_aggregated_tape,
 #                                 test_adapter_security_route_conditions
 #   +3 PAR-ORDERS-2 items 1-3     test_flat_coof_exit_tapes,
 #                                 test_second_extreme_order_tapes,
 #                                 test_pooc_reversing_stop_tapes
-#   +1 PAR-CASHFEE                test_cash_fee_sizing_tapes
+#   +1 PAR-CASHFEE                a row since moved out of the public tree
 # PAR-MARGIN's own count also held the margin differential, which that lane
 # had cherry-picked for its pins; it counts once, as H-MEASURE's. No release
 # row skips, so 702 registered is 702 run.
@@ -489,10 +485,7 @@ SANITIZER_FLAG = '-fsanitize=address,undefined'
 # 724 = those 720 plus lane K-SESSION-WINDOWS' four, counted with ctest -N on
 # the rebased tree: its two KERNEL_MIN_TESTS rows above, which register here
 # too, and two source-bound rows:
-#   +1 F2 test_session_extended_day_tape (session.isfirstbar / islastbar and
-#         their _regular twins through the Pine host)
-#   +1 F7 test_session_break_open_bar_tape (aggregated bars that open inside a
-#         session break)
+#   +2 F2, F7 two rows since moved out of the public tree
 # No release row skips, so 724 registered is 724 run.
 # 748 = those 724 plus the order and margin update's twenty-two source-bound rows and the run harness's
 # two kernel-profile rows above, counted with ctest -N on the integrated tree
@@ -781,9 +774,11 @@ LIVE_SANITIZERS_MIN_TESTS = 21  # 13 - 1 + 8 probe rows + 1 cover row; see docs/
 # floor constants RELEASE_MIN_TESTS and KERNEL_MIN_TESTS (named here, not by line,
 # so a move cannot stale this note) keep their values; the campaign's own
 # gate is PRIVATE_FIXTURE_PROFILE_FLOORS below, the one place its numbers
-# live. The class-fix round added the three remaining split parents (test_coof_close_slippage_tapes, test_cross_mechanism_tapes, test_margin_rules_forward_replay): each reads its fixture data at run time, the private-fixture removals take the whole directory it reads (the removed file beside distributed ones in PR 1, the remaining files in PR 1b), and the row had stayed unconditionally registered -- the fixture-less tree would have run it against absent data. Each now pins whole beside its *_private half on the same EXISTS guard (tests/CMakeLists.txt), exactly as test_source_buying_power_tapes already did at 324; a two-world registration sweep over tests/CMakeLists.txt and runner/CMakeLists.txt closes at `duplicate names: 0` in both worlds. test_callback_lifecycle_tapes joined at 123: its tapes.txt is a distributed list the private-fixture PR leaves in the tree, but 60 of the cases it names are removed, so tests/CMakeLists.txt registers the row as a placeholder while the listed cases are incomplete. One of the 324, test_run_json_outputs, is registered only by the release-shaped profiles (the source layer gates its block); the observed-skip lowering counts it only in the profiles it registers in, so the kernel profile is no longer lowered one row deeper than the rows it skips. Six more joined at 129 (the fifth proof-box round): test_native_oracle_day_key_l2 and test_native_oracle_reversal_same_bar_tx_l2 (their twin source #includes oracle/test_oracle_*.cpp), test_adapter_in_place_reads, test_adapter_runtime_ambient and test_adapter_settlement_carry (tests/pine_d2c_scenarios_fixture.hpp), and test_coof_forced_waypoint_tapes (tests/fixtures/coof_forced_waypoint/cases.inc) -- each target now exists only while its removed include does, so the compile that killed the fifth configure-through run cannot recur. The PR 1b batch moved the remaining 6,242 fixture/probe files (l50/pr1b-inventory.tsv) and took the count to 319: 134 rows in tests/CMakeLists.txt (each a row whose source .cpp, quoted #include or runtime fixture the removal takes, or one of five fixture-fed targets) and 53 in runner/CMakeLists.txt (the strategy-capabilities and confirmed-capabilities e2e rows), and 3 rows whose fixture data the sources read at run time through their fixture-dir defines (test_color_tapes, test_session_transition_clock_tapes, test_source_buying_power_tapes); PR 1's fix round then pinned five rows of its own that PR 1b's 319 does not carry -- test_carried_trail_open_tapes, pinned whole, and the *_private halves of test_coof_close_slippage_tapes, test_cross_mechanism_tapes, test_source_buying_power_tapes and test_margin_rules_forward_replay (each parent row keeps replaying the distributed part, the *_private row beside it runs the same binary with --private-only) -- and the union of the two pin sets, sorted and de-duplicated, is 324; the pinned file header still names the PR 1 manifest sha. The stream-security round took it to 361: tests/CMakeLists.txt registered the fifteen test_stream_security_<case> targets, from fixtures/stream_security/<case>/generated.cpp, inside an unguarded bare-form foreach -- the shape the box's run 1 died on at configure (add_executable could not find the removed source), and the shape the four class sweeps' line walker did not expand -- so each case now sits on its own if(EXISTS ...) and, absent, registers its two rows plus the four test_stream_security_control_* rows as pinned SKIP placeholders: 327 + 34 = 361. The kernel-python round (L6's S-73 two-mode round 4, class 4) took it to 364: three Python rows the kernel profile runs outside the placeholder loop now skip whole when their private input is gone instead of failing on read_text() -- test_native_cpp_abi (scripts/check_native_cpp_abi.py gates on tests/fixtures/native_cpp_abi/), test_pending_order_v1_full_prefix and test_pending_order_v1_compiler_prefix (the two check_pending_order_prefix* scripts gate on tests/fixtures/script_cpp_abi/basev8 and basev9) -- each printing the pinned literal and exiting 77 under SKIP_RETURN_CODE 77, each carrying LABELS private_fixtures so the pinned-vs-labelled self-test still closes at zero. The same round replaced the static lowering (floor minus PRIVATE_FIXTURE_ROW_COUNT, which read -36 for the kernel floor) with an observed-skip lowering, bounded then by a floor-minimum constant of 1; PR 1b's second pass (L5 01:43's ruling) replaced that bound with a per-profile margin. The fix round (R2-F1) replaced that whole machinery with PRIVATE_FIXTURE_PROFILE_FLOORS: the observed-skip lowering moved with the registry it was meant to check (release absent ran 603 against a floor of 602 after two of main's rows had already left the registry, and up to 99 kernel rows could vanish with the floor still met), and no margin repairs a floor that follows the run down. PR 1b's first pass, L5 01:37, took it back down to 347: it had also guarded the 17 legacy-owner base names (L3A_LEGACY_OWNER_TEST_SOURCES intersected with the private rows), which main never compiles -- only their _l4a/_l4b/_l4c/_l4d twins run -- and the fix dropped those guard blocks and moved this count and the pinned file together (364 -> 347), restoring main's registry. PR 1b's second pass (L5 01:43, class 3) took it to 351: the four receipt-gated rows in tests/CMakeLists.txt are now registered on an EXISTS guard over the seven ABI-provider manifests their providers gate on, so absent manifests make each the pinned SKIP placeholder (the literal, LABELS private_fixtures, SKIP_RETURN_CODE 77) and present manifests leave the registration exactly as it was -- check_abi_receipt_skips no longer counts them as failures whose input is simply absent, the preparer's own 77+literal is a skip rather than a failed preparation (ensure_prepared_provider accepts it), and the four skips are pinned accounting like every other private-fixture row's. The class-sweep round (the private-fixtures lane's iteration 2) took it to 354: scripts/check_private_fixture_reads.py found three rows (test_coof_marketable_stop_tapes, test_pooc_close_bar_fills_tapes, test_pooc_pending_stop_tapes) still registered by the TEST_SOURCES loop while every case each replays sits under a removed directory -- they ran on the fixture-less tree and aborted -- and each now pins whole on a removed file it reads, with the kernel-absent branch its source-bound TU needs.
-# expectation corrected: 380 -> 382, because two entry replays require private tapes.
-PRIVATE_FIXTURE_ROW_COUNT = 385  # expectation corrected: 383 -> 385, because the two daily loss *_private rows are pinned.
+# live. PRIVATE_FIXTURE_ROW_COUNT is the number of rows in tests/private_fixture_rows.txt:
+# each row tests/CMakeLists.txt or runner/CMakeLists.txt registers as a pinned SKIP
+# placeholder when the private fixtures are absent. A test that leaves the public tree
+# whole leaves this count with its rows.
+PRIVATE_FIXTURE_ROW_COUNT = 377  # includes the fifteen *_private rows that read their fixture at run time.
 PRIVATE_FIXTURE_LABEL = 'private_fixtures'
 PRIVATE_FIXTURE_ROWS_FILE = 'tests/private_fixture_rows.txt'
 # The literal every private-fixtures placeholder prints before CTest marks it
@@ -1159,7 +1154,6 @@ NATIVE_INCLUDE_INDEPENDENCE_PROFILES = frozenset(('release', 'native', 'kernel')
 # kernel profile's own claim, run right after the build so a failing name is
 # reported before the suite runs.
 KERNEL_RESIDUALS_PROFILES = frozenset(('kernel',))
-TWIN_PARITY_PROFILES = frozenset(('release', 'native'))
 # The Pine-free hosts under examples/native/ are built, and their example_*
 # ctest rows executed, in the two profiles they are written for: the default
 # release build and the kernel-only one. Every example links PineForge::kernel.
@@ -1181,7 +1175,7 @@ class ConfigError(Exception):
 
 SMOKE_STAGES = ('smoke-configure', 'smoke-build', 'smoke-version', 'smoke-version-check')
 CTEST_SHARED_STAGES = frozenset(name for name, _ in SOURCE_GUARD_SCRIPTS) | frozenset({
-    'source-guard-twin-parity', 'native-include-independence', 'kernel-residuals',
+    'native-include-independence', 'kernel-residuals',
     'install', *SMOKE_STAGES, 'native-help', 'require-websocket',
 })
 CTEST_SHARD_PROFILES = frozenset((
@@ -1824,8 +1818,6 @@ def ctest_shared_stages(profile: str, require_websocket: bool) -> frozenset[str]
     names = {name for name, _ in SOURCE_GUARD_SCRIPTS}
     if profile == 'release':
         names.update(('install', *SMOKE_STAGES))
-    if profile in TWIN_PARITY_PROFILES:
-        names.add('source-guard-twin-parity')
     if profile in NATIVE_INCLUDE_INDEPENDENCE_PROFILES:
         names.add('native-include-independence')
     if profile in KERNEL_RESIDUALS_PROFILES:
@@ -2427,10 +2419,6 @@ def native_include_independence_command(cfg: VerifyConfig, prefix: Path) -> list
     if not cfg.profile.source_layer:
         argv += ['--kernel-archive', str(cfg.build_dir / 'lib' / 'libpineforge_kernel.a')]
     return argv
-
-
-def twin_parity_command(source: Path) -> list[str]:
-    return [sys.executable, str(source / 'scripts/check_twin_parity.py')]
 
 
 def kernel_residuals_command(cfg: VerifyConfig) -> list[str]:
@@ -3455,9 +3443,7 @@ class Driver:
                 'exitCode': result.returncode,
                 'log': stage['log'],
             }
-            if name == 'private-fixture-paths' or (
-                    name == 'source-guard-twin-parity' and private_fixtures_overlay()
-                    and b'NOT COMPARED:' in body):
+            if name == 'private-fixture-paths':
                 # Preserve the checker's revision and missing input in the summary.
                 failure['error'] = stage['error'] = body.decode('utf-8', 'replace').strip()
             self.failures.append(failure)
@@ -3800,11 +3786,6 @@ class Driver:
             result = self.invoke(name, argv,
                                  accept_skip=not private_fixtures_overlay())
             if result.returncode != 0 and self.stages[-1]['status'] != 'skipped':
-                guard_failed = True
-        if (self.cfg.profile.name in TWIN_PARITY_PROFILES
-                and self.shared_stage('source-guard-twin-parity')):
-            if self.invoke('source-guard-twin-parity',
-                           twin_parity_command(self.cfg.source)).returncode != 0:
                 guard_failed = True
         if guard_failed:
             return self.finish('failed', 1)

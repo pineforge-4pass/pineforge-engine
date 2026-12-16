@@ -17,7 +17,7 @@
 // strategy instance is constructed per backtest).
 //
 // The arenas are also part of the generated script state that calc_on_order_fills
-// checkpoints by value -- TradingView rolls a fill recalculation's drawing edits
+// checkpoints by value -- a fill recalculation's drawing edits roll
 // back with the script's variables. Unbound arenas retain the vector/shared-
 // block representation below. Explicitly configured slot arenas share a
 // complete occupied value and stage mutations before publication. Both
@@ -112,7 +112,7 @@ struct DrawingAllocationResult {
 // ---- error type (spec §3.7) ------------------------------------------------
 // Derives from std::runtime_error so BacktestEngine::run()'s existing
 // `catch (const std::exception& e)` (src/engine_run.cpp) halts the backtest
-// exactly like TradingView when a drawing op touches a na handle.
+// when a drawing op touches a na handle.
 // Invalid script drawing accesses retain the existing typed drawing errors.
 struct pine_drawing_error : std::runtime_error {
     explicit pine_drawing_error(const std::string& msg) : std::runtime_error(msg) {}
@@ -564,18 +564,18 @@ inline DrawingBoundConfig drawing_bound(
 
 namespace detail {
 
-// Recorded on TradingView (DRW2 reading): 16 lines were created on one
-// bar. With max_lines_count = 3, line.all grew to 8, kept 7–9 at creation
-// 9 and 13–15 at 15. With max_lines_count = 7, it grew to 12 and kept
-// 7–13 at creation 13. Five extra lines fit before the oldest six go.
-// With the box count omitted, the first collection was at creation 56.
+// Drawings are collected in batches. Up to kDrawingObservedSlack objects
+// beyond the declared count fit; the creation after that makes the oldest
+// kDrawingCollectionBatch go. With the declared count omitted, the first
+// collection comes at creation kDrawingDefaultCount +
+// kDrawingCollectionBatch.
 inline constexpr std::int32_t kDrawingCollectionBatch = 6;
 inline constexpr std::int32_t kDrawingObservedSlack = kDrawingCollectionBatch - 1;
 inline constexpr std::int32_t kDrawingDefaultCount = 56 - kDrawingCollectionBatch;
 inline constexpr std::int32_t kDrawingLinefillObservedBound = 10;
 
-// The sampled storage peaks are 15 labels at a declaration of 10
-// and 10 lines and boxes at 5.
+// The settled storage peak of a declaration is its count plus
+// kDrawingObservedSlack, for lines, boxes and labels alike.
 // The settled peak excludes the pending creation that triggers collection.
 template <class Rec>
 inline DrawingBoundConfig drawing_bound_from_declared_count(
@@ -596,10 +596,9 @@ inline DrawingBoundConfig drawing_bound_from_declared_count(
             pending_creation_slots};
 }
 
-// The supplied TradingView measurement has no declaration for this kind.  Its
-// only qualified sample reached 10 while the line sample used declared 5; the
-// measurement is silent about any other relation.  Keep that observed value
-// as a caller-settable parameter rather than deriving a new rule.
+// Linefill has no declared-count field.  Its default bound is
+// kDrawingLinefillObservedBound, kept as a caller-settable parameter
+// rather than derived from the count of another kind.
 inline DrawingBoundConfig drawing_bound_from_linefill_sample(
         std::int32_t sampled_bound = kDrawingLinefillObservedBound,
         std::uint32_t pending_creation_slots = DrawingBoundConfig{}.pending_creation_slots) {
@@ -709,8 +708,8 @@ template <class Rec>
 inline DrawingBoundConfig drawing_bound_from_declared_count(
         std::int32_t declared_count = detail::kDrawingDefaultCount,
         std::uint32_t pending_creation_slots = DrawingBoundConfig{}.pending_creation_slots) {
-    // Kept at the earlier value: no TradingView reading yet.
-    // Label and box declarations specify storage. Only line.all was measured.
+    // Kept at the earlier value.
+    // Label and box declarations specify storage. Only a line declaration sets a limit.
     return detail::drawing_bound_from_declared_count<Rec>(
         declared_count, pending_creation_slots);
 }
@@ -868,7 +867,7 @@ public:
         const auto peak = static_cast<std::uint64_t>(bound_config_->slot_bound);
         if (bound_config_->line_limit && required > peak) {
             const auto excess = required - *bound_config_->line_limit;
-            // Kept at the earlier value: no TradingView reading yet.
+            // Kept at the earlier value.
             // Only older lines can leave. If the prefix would include the
             // incoming line, its creation still uses ordinary storage.
             if (excess <= live) {
@@ -1088,7 +1087,7 @@ struct DrawingBuiltinAccess {
             return slot < 0
                 || !a.bound_->slots.read(static_cast<std::uint32_t>(slot)).value->alive;
         }
-        // Recorded on TradingView (drawing reading).
+        // A resident linefill is never missing; another kind is once not alive.
         if constexpr (std::is_same_v<Rec, LinefillRec>) return false;
         else return !a.alive(h.id);
     }
@@ -1097,7 +1096,7 @@ struct DrawingBuiltinAccess {
     static const Rec& read(const DrawingArena<Rec>& a, Handle h) {
         if (h.id < 0 || h.id >= a.size())
             drawing_na_error(drawing_object_code<Rec>(), "drawing access on na handle");
-        // Recorded on TradingView (drawing reading).
+        // A missing record reads as the na record.
         if (missing(a, h)) return drawing_missing_record<Rec>();
         if (a.bound_config_) return a.bound_read(h.id);
         const Rec& r = a.recs_.read(static_cast<std::uint32_t>(h.id));
@@ -1114,7 +1113,7 @@ struct DrawingBuiltinAccess {
             a.stale_sink_.reset();
             return;
         }
-        // Recorded on TradingView (drawing reading).
+        // An edit of a missing resident record changes nothing.
         if (missing(a, h)) return;
         apply(a.recs_.write(static_cast<std::uint32_t>(h.id)));
     }
@@ -1143,7 +1142,7 @@ inline Handle drawing_builtin_allocate(DrawingArena<Rec>& arena, Rec&& record) {
 
 // Copy the value exposed by the getters before allocation can evict a record.
 // Only an ID the arena never issued has no value to copy.
-// Recorded on TradingView (drawing reading).
+// A missing source copies its na value.
 template <class Rec, class Handle>
 inline Handle drawing_builtin_copy(DrawingArena<Rec>& arena, Handle source) {
     if (arena.access_status(source.id) == DrawingAccessStatus::invalid) return Handle{};
@@ -1194,19 +1193,19 @@ inline void pf_line_set_second_point(DrawingArena<LineRec>& a, Line h, ChartPoin
     detail::DrawingBuiltinAccess::edit(a, h, [=](LineRec& r) { r.x2 = pf_point_x(p, r.xloc); r.y2 = p.price; });
 }
 inline void pf_line_set_xloc(DrawingArena<LineRec>& a, Line h, int64_t x1, int64_t x2, XLoc xloc) {
-    // REINTERPRET: stores new numbers + flag; does NOT convert coord spaces (TV-faithful, spec §3.9).
+    // REINTERPRET: stores new numbers + flag; does NOT convert coord spaces (spec §3.9).
     detail::DrawingBuiltinAccess::edit(a, h, [=](LineRec& r) { r.x1 = x1; r.x2 = x2; r.xloc = xloc; });
 }
 
 // real computation: infinite line, ignores extend; valid for xloc.bar_index (spec §3.6).
 inline double pf_line_get_price(DrawingArena<LineRec>& a, Line h, int64_t x) {
-    // Recorded on TradingView (drawing reading).
+    // A missing line reads as the na record, so its price is na.
     const LineRec& r = detail::DrawingBuiltinAccess::read(a, h);
-    if (r.xloc == XLoc::bar_time)                 // TV errors on bar_time lines
+    if (r.xloc == XLoc::bar_time)                 // bar_time lines are an argument error
         detail::drawing_argument_error("line.get_price", "xloc",
                                        DiagnosticCode::index_required,
                                        "line.get_price requires xloc.bar_index");
-    if (r.x1 == r.x2) return na<double>();              // degenerate vertical -> na (matches TV)
+    if (r.x1 == r.x2) return na<double>();              // degenerate vertical -> na
     return r.y1 + (r.y2 - r.y1) / (double)(r.x2 - r.x1) * (double)(x - r.x1); // infinite line, ignores extend
 }
 
@@ -1272,7 +1271,7 @@ inline Label pf_label_new(DrawingArena<LabelRec>& a, int64_t x, double y, std::s
 }
 inline Label pf_label_new_pt(DrawingArena<LabelRec>& a, ChartPoint point, std::string text,
                              YLoc yloc = YLoc::price) {
-    // Recorded on TradingView (drawing reading).
+    // A point label takes the point's bar index and price, with xloc.bar_index.
     return pf_label_new(a, point.index, point.price, std::move(text), XLoc::bar_index, yloc);
 }
 

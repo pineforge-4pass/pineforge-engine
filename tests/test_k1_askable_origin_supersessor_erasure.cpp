@@ -1,6 +1,6 @@
 // R6a-F1 reproduction: compare the same public-order tape with retirement
 // erasing rows and retaining every row. No placement/lifecycle is fabricated.
-// Harness: test_k1_closed_origin_margin_revival.cpp / test_k1_origin_pin_bound.cpp.
+// Harness: test_k1_origin_pin_bound.cpp.
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include "../src/source/pine_placement_retention.hpp"

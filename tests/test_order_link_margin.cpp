@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Recorded money programs start at a closing calculation and end at an open.
+// Money programs start at a closing calculation and end at an open.
 #include "order_link_replay.hpp"
 #include "recorded_compare.hpp"
 
@@ -15,11 +15,6 @@ const Table tables[] = {
 #include "order_link_margin.inc"
     {"money calculations", order_words::money_example},
     {"money settlements", order_words::money_trade_example},
-    {"repeated closes", R"PFTSV(set	test	n	account	cap	orders on close	ids before	lots before	bars	calls	fills	position at each close	margin calls	touches	decides	first extreme	raw bars	equity at each close	trades
-twice	close	1	capital=689374.4499999976;long=0.4;short=0.7;slippage=2;fee=order 2.5;step=1;tick=0.01;point=1	4	no	P,D,F,A,Q,B,C,V	-	3831,3836,3820,3824 3823,3833,3821,3831 3831,3835,3830,3832 3832,3832,3821,3822 3822,3824,3817,3822 3822,3826,3809,3810 3810,3813,3807,3809 3810,3811,3797,3802 3801,3803,3796,3800 3800,3803,3796,3802 3802	0.1 0.0=entry:C:sell:6699:mkt | 4.1 4.5=close_all 4.6=order:P:sell:18044:mkt 4.7=close_all 4.8=exit:Y:B:all:buy:stp3837 4.9=entry:A:buy:18025:mkt | 5.1 5.10=exit:Y:B:1349:buy:lim3791 5.11=entry:C:sell:18012:mkt | 9.1 cancel_all C=order:F:buy:18012:mkt	1:0.0:-6699@3821:mkt 5:4.7:+6699@3824:mkt 5:4.9:+36069@3824:mkt 5:4.6:-18044@3820:mkt 6:5.11:-36037@3808:mkt 10:C:+18012@3804:mkt	0,-6699,-6699,-6699,-6699,18025,-18012,-18012,-18012,-18012	0	default percent_of_equity	leave_own	LLHHHLHHH	38.305,38.36,38.205,38.24 38.23,38.33,38.21,38.305 38.31,38.35,38.3,38.32 38.32,38.32,38.21,38.215 38.215,38.24,38.165,38.22 38.22,38.255,38.09,38.1 38.1,38.13,38.07,38.09 38.095,38.11,37.97,38.02 38.01,38.03,37.96,38 38,38.03,37.96,38.02 38.02,38.02,37.78,37.86	689374.4499999976,688702.0499999976,688635.0599999976,689304.9599999976,689304.9599999976,685918.2199999976,685375.0999999975,686635.9399999975	6699@3821>3824:265.46/-940.36 18044@3824>3820:0/-723.0107 18025@3824>3808:359.25067/-2885.2493 18012@3808>3804:2160.1904/-901.84955
-twice	close	2	capital=384766.409999999;long=0.4;short=0.7;slippage=2;fee=order 2.5;step=1;tick=0.01;point=1	4	no	P,D,F,A,Q,B,C,V,close_line4	-	4217,4218,4213,4213 4213,4218,4210,4214 4215,4217,4208,4210 4210,4213,4204,4209 4209,4215,4204,4208 4208,4217,4196,4200 4254,4332,4250,4288 4289,4298,4266,4272 4272,4314,4267,4304 4303,4317,4299,4314 4314	0.1 0.0=entry:C:buy:9128:mkt | 1.1 1.1=entry:B:buy:22787:mkt | 3.1 3.3=exit:V:*:half:sell:lim4419+stp3999 3.4=exit:V:*:half:sell:lim4222 | 4.1 4.5=close_all 4.6=entry:B:buy:13683:mkt 4.7=close_all 4.8=exit:X:A:all:buy:lim4204+stp4212 4.9=entry:C:buy:6843:mkt | 5.1 5.10=exit:V:*:half:sell:lim4410 | 9.1 cancel_all Z=order:F:buy:1:mkt	1:0.0:+9128@4215:mkt 5:4.6:+13683@4210:mkt 5:4.9:+6843@4210:mkt 5:4.7:-9128@4206:mkt 5:Margin:-20526@4206:mkt 10:Z:+1@4316:mkt	0,9128,9128,9128,9128,0,0,0,0,0	1	cost refused, default percent_of_equity, exit asleep, margin open	look_off call_once	LHHLHLHLL	42.17,42.18,42.13,42.13 42.13,42.18,42.1,42.14 42.15,42.17,42.08,42.1 42.1,42.13,42.04,42.09 42.09,42.145,42.04,42.08 42.08,42.17,41.955,42 42.54,43.32,42.5,42.88 42.885,42.98,42.66,42.72 42.72,43.14,42.67,43.04 43.03,43.17,42.99,43.14 43.14,43.5,43.13,43.42	384766.4099999990,384672.6299999990,384307.5099999990,384216.2299999991,384124.9499999990,383111.3499999987,383111.3499999987,383111.3499999987	9128@4215>4206:271.34/-1006.58 13683@4210>4206:0/-549.82 6843@4210>4206:0/-276.22
-twice	close	3	capital=781039.5242319996;long=1;short=1;slippage=0;fee=percent 0;step=0.0001;tick=0.01;point=1	3	no	F,B,P,C,Q,D,A,close_all	-	161617,162076,161591,162029 162029,162061,161462,161565 161565,161606,161000,161152 161152,161496,161141,161277 161278,161375,160780,160867 160868,161824,160796,161630 161630,161959,161511,161601 161600,162129,161553,161970 161970,162245,161689,161819 161818,162677,161616,162400 162401	0.1 0.0=order:P:buy:67.4851:mkt | 1.1 1.1=order:P:buy:483.7106:mkt | 3.1 3.3=exit:Y:A:all:buy:lim161116+stp161438 3.4=exit:V:*:half:sell:lim161922+stp160632 | 4.1 4.5=entry:B:buy:417.5464:mkt 4.6=entry:C:buy:77.605:mkt 4.7=close_all 4.8=exit:V:*:all:sell:lim161832+stp159902 4.9=close_all | 5.1 5.10=entry:A:sell:483.1078:mkt | 6.1 6.12=order:Q:sell:57.9916:lim162409 6.13=entry:C:buy:483.264:mkt | 9.1 cancel_all Z=order:F:buy:0.0001:mkt	1:0.0:+67.4851@162029:mkt 5:4.6:+77.605@160868:mkt 5:4.9:-67.4851@160868:mkt 6:5.10:-560.7128@161630:mkt 6:Margin:+7.8504@161959:mkt 7:6.13:+475.2574@161600:mkt 10:Z:+0.0001@162401:mkt	0,67.4851,67.4851,67.4851,67.4851,77.605,-475.2574,0,0,0	1	closing part only, cost refused, exit asleep, margin extreme	cost_off leave_own call_once	hhlhlllhl	-	781039.5242319996,780726.3933679997,780447.6799049997,780532.0362799997,780255.3473699996,780847.3723209995,780959.3691509991,780964.1217249990	67.4851@162029>160868:21.595232/-842.8889 77.605@160868>161630:741.9038/-55.8756 7.8504@161630>161959:9.341976/-25.827816 475.2574@161630>161600:565.55634/-1563.5968
-)PFTSV"},
 };
 
 constexpr int closes = 10;
@@ -304,18 +299,20 @@ struct Money {
     }
 };
 
-// R sells the carried F lot at the next open. Check that the run finishes
-// independently of the comparison with the recorded fills and balances.
-bool carried_lot_closes_at_open() {
-    const std::string label = "bmc1 blind n=2";
-    std::istringstream input(tables[0].text);
+// The first program that holds a lot before its first bar sells it at the
+// next open. Check that the run finishes independently of the comparison
+// with the expected fills and balances.
+bool carried_lot_closes_at_open(const std::string& text) {
+    std::istringstream input(text);
     std::string line;
+    read_line(input, line);
     while (read_line(input, line)) {
         const auto row = split(line, '\t');
-        if (row.size() < 3 || identity(row) != label) continue;
+        if (row.size() < 8 || row[7] == "-") continue;
+        const auto label = identity(row);
         try {
             if (row.size() < split(Money::header.required, '\t').size())
-                recording_fault("the recorded money program lacks columns", line);
+                recording_fault("the money program lacks columns", label);
             const MoneyProgram program(row);
             try {
                 MoneyPlayer host(program);
@@ -333,14 +330,14 @@ bool carried_lot_closes_at_open() {
         }
         return false;
     }
-    std::cout << "NOT COMPARED expected " << label << ", got no matching row\n";
+    std::cout << "NOT COMPARED expected a program that holds a lot before its first bar, got none\n";
     return false;
 }
 
 // The first embedded program sells at the high and buys back at the
 // last open. With no fees, its best gain is the fall to the lowest low.
-bool money_readings() {
-    std::istringstream sample(tables[0].text);
+bool money_readings(const std::string& text) {
+    std::istringstream sample(text);
     std::string header, row;
     read_line(sample, header);
     read_line(sample, row);
@@ -363,8 +360,8 @@ bool money_readings() {
 } // namespace
 
 int main() {
-    const bool carried = carried_lot_closes_at_open();
-    const bool readings = money_readings();
+    const bool carried = carried_lot_closes_at_open(tables[0].text);
+    const bool readings = money_readings(tables[0].text);
     const bool outcomes = order_words::check_money_outcomes([](std::istream& input, const std::string& name) {
         return table<Money>(input, name, true);
     });

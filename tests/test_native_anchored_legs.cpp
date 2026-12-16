@@ -61,7 +61,7 @@ Bar ohlc(int index, double o, double h, double l, double c) {
     return {o, h, l, c, 1.0, kT + static_cast<std::int64_t>(index) * 60000};
 }
 
-// The R4 bracket staircase (tests/test_adapter_brackets_relower.cpp, feed()):
+// The bracket staircase:
 // a rise past the bracket levels, a retrace deep enough to take a stop, a
 // flat tail and a second-cycle entry ground. Every price sits on the 0.01
 // grid and every level is a binary-exact multiple of it.
@@ -1058,11 +1058,9 @@ void facts_resolve_at_the_arm() {
 // A native host places a Market parent with two anchored legs through
 // submit_bracket on the 0.01 grid, rounding Directional, and implements the
 // adapter's trigger projection inside the arm hook and its fill booking
-// inside resolve_execution_terms. The expected rows are the R4 harness's
-// R4_PINNED_DATA (tests/test_adapter_brackets_relower.cpp on branch
-// r5/R4-adapter-brackets, harvested from the unchanged adapter on engine main
-// 04330d4 with -DPINEFORGE_R4_HARVEST), re-harvested identically on this
-// tree's parent 3f6fd57 before this lane. Times are compared by bar index.
+// inside resolve_execution_terms. The expected rows were harvested from the
+// unchanged adapter on engine main 04330d4 and re-harvested identically on
+// this tree's parent 3f6fd57 before this lane. Times are compared by bar index.
 //
 // Adapter policy copied verbatim as TEST policy (never kernel options):
 //   directional_tick          src/source/pine_adapter.cpp:297-301
