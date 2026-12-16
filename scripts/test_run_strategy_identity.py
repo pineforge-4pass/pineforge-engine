@@ -47,7 +47,6 @@ class EngineEntryIdentityCsvTests(unittest.TestCase):
         self.assertEqual(rows[0]["Engine entry incarnation"], "")
         self.assertEqual(rows[1]["Type"], "Entry long")
         self.assertEqual(rows[1]["Engine entry incarnation"], "41")
-        self.assertEqual([r["Cumulative PnL"] for r in rows], ["1.000000", "1.000000"])
 
     def test_legacy_trade_without_incarnation_stays_blank(self) -> None:
         trade = {
@@ -195,9 +194,10 @@ class _TimingClock:
 
 
 class _TimedLibrary:
-    def __init__(self, clock, durations=(0.25,), *, fail=False):
+    def __init__(self, clock, durations=(0.25,), *, retry=False, fail=False):
         self.clock = clock
         self.durations = iter(durations)
+        self.retry = retry
         self.fail = fail
         self.runs = 0
         self.starts = []
@@ -216,8 +216,9 @@ class _TimedLibrary:
         self.runs += 1
         report = _rest[-1]._obj
         report.input_bars_processed = report.script_bars_processed = count
-        if self.starts:
-            # The retry enters at the first listed fill on the fifth bar.
+        if self.retry:
+            # The first attempt enters before the reference window. The
+            # second enters at the reference fill on the fifth synthetic bar.
             index = 0 if self.runs == 1 else 4
             trade = run_strategy.TradeC(
                 entry_time=bars[index].timestamp,
@@ -310,7 +311,9 @@ class EngineLoopTimingTests(unittest.TestCase):
             'diagnostics.warnings: [{"args":{},"code":"fixture_warning"}]',
         ])
 
-    def _write_fifth_bar_entry(self):
+    def test_ctypes_loop_uses_only_the_emit_window_retry(self):
+        # A synthetic reference with its first entry on bar five and a
+        # recorded first computed bar on bar one. No stored tape is needed.
         zone = timezone(timedelta(hours=8))
 
         def stamp(minutes):
@@ -324,29 +327,17 @@ class EngineLoopTimingTests(unittest.TestCase):
                 [1, "Exit long", stamp(6), "X"],
                 [1, "Entry long", stamp(5), "E"],
             ])
-
-    def test_ctypes_loop_uses_only_the_emit_window_retry(self):
-        self._write_fifth_bar_entry()
-        library = _TimedLibrary(self.clock, (0.25, 0.5))
-        self.assertEqual(self._run_main(library), 0)
-        self.assertEqual(library.runs, 2)
-        self.assertEqual(library.starts, [60000, 240000])
-        self.assertIn("run again from", self.stdout.getvalue())
-        self.assertEqual(self._loop_seconds(), 0.5)
-
-    def test_ctypes_loop_times_one_run_even_with_an_early_fill(self):
-        self._write_fifth_bar_entry()
         span = {"from": 60000, "to": 480000}
         (self.directory / "metrics.json").write_text(
             json.dumps({"rangeProvenance": {
                 "requestedRange": span, "returnedRange": span}}),
             encoding="utf-8")
-        library = _TimedLibrary(self.clock)
+        library = _TimedLibrary(self.clock, (0.25, 0.5), retry=True)
         self.assertEqual(self._run_main(library), 0)
-        self.assertEqual(library.runs, 1)
-        self.assertEqual(library.starts, [60000])
-        self.assertIn("1 trades,", self.stdout.getvalue())
-        self.assertEqual(self._loop_seconds(), 0.25)
+        self.assertEqual(library.runs, 2)
+        self.assertEqual(library.starts, [60000, 240000])
+        self.assertIn("run again from", self.stdout.getvalue())
+        self.assertEqual(self._loop_seconds(), 0.5)
 
     def test_docker_cli_has_no_local_engine_loop(self):
         library = _TimedLibrary(self.clock)

@@ -204,11 +204,13 @@ class DeclaredOriginTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         metadata = _metadata(calls[0])
         # The origin is the reference's bar, not the feed's first bar. Here the
-        # trading window opens on that bar too; the origin still
+        # trading window opens on that bar too (_tv_open_start); the origin still
         # comes from the record, as the feed that starts after it shows below.
         self.assertEqual(metadata.get(ORIGIN_KEY), ORIGIN)
-        # Trading starts on the recorded first computed bar when it is loaded.
+        # expectation corrected: ENTRY - MIN15 -> ORIGIN, because _tv_open_start opens
+        # the first run on TV's first computed bar when it is loaded.
         self.assertEqual(calls[0]["trade_start_time_ms"], ORIGIN)
+        # expectation corrected: assertNotEqual -> assertEqual, for the same reason.
         self.assertEqual(metadata.get(ORIGIN_KEY), calls[0]["trade_start_time_ms"])
         self.assertNotEqual(metadata.get(ORIGIN_KEY), first)
         # The feed is handed over whole: nothing trims it to the origin.
@@ -226,7 +228,8 @@ class DeclaredOriginTests(unittest.TestCase):
         # The reference's bar is declared as it is, earlier than the feed.
         self.assertEqual(list(metadata.items())[:2], [(ORIGIN_KEY, ORIGIN), (SECURITY_KEY, 0)])
         self.assertLess(metadata.get(ORIGIN_KEY, first), first)
-        # Trading starts on the first available bar after the recorded origin.
+        # expectation corrected: ENTRY - MIN15 -> first, because _tv_open_start opens the
+        # first run on the first loaded bar after TV's first computed bar.
         self.assertEqual(calls[0]["trade_start_time_ms"], first)
         self.assertEqual(calls[0]["bars_csv"], feed)
         self.assertIsNone(calls[0].get("ohlcv_start_ms"))
@@ -245,14 +248,18 @@ class DeclaredOriginTests(unittest.TestCase):
         self.assertEqual(calls[0].get("ohlcv_start_ms"), trim)
         self.assertIn("starts later, at 2025-04-01 01:00 UTC", _origin_line(printed))
 
-    def test_an_early_fill_keeps_the_run_at_the_origin(self) -> None:
+    def test_a_run_repeated_from_the_signal_bar_keeps_the_origin(self) -> None:
+        # The first run opens its window on TradingView's first bar and enters
+        # before TradingView's first entry, so it runs again from the signal
+        # bar: the window moves, the origin does not.
         early = _trade(ORIGIN + 2 * MIN15, ORIGIN + 6 * MIN15)
         printed, calls, _ = self._run(
-            ORIGIN, trades_by_call=[[early, _trade(ENTRY, EXIT)]])
-        self.assertEqual(len(calls), 1)
+            ORIGIN, trades_by_call=[[early, _trade(ENTRY, EXIT)], [_trade(ENTRY, EXIT)]])
+        self.assertEqual(len(calls), 2)
         self.assertEqual(calls[0]["trade_start_time_ms"], ORIGIN)
-        self.assertEqual(_metadata(calls[0]).get(ORIGIN_KEY), ORIGIN)
-        self.assertIn("2 trades,", printed)
+        self.assertEqual(calls[1]["trade_start_time_ms"], ENTRY - MIN15)
+        for call in calls:
+            self.assertEqual(_metadata(call).get(ORIGIN_KEY), ORIGIN)
         self.assertEqual(printed.count("  series-origin: "), 1)
 
     def test_a_probe_that_switches_the_chart_seeding_off_wins(self) -> None:

@@ -43,9 +43,7 @@ from fractions import Fraction
 from math import isfinite
 from pathlib import Path
 
-from corpus_trades_identity import entry_identity
 from parity_paths import resolve_paths
-from run_strategy import _tv_requested_stamp, _tv_tape_metrics
 
 # THIS FILE IS THE CANONICAL PARITY RUBRIC (single source of truth).
 # pineforge-utils/validator/validate.py and any other comparator must track
@@ -62,9 +60,9 @@ STRICT_ENTRY_DELTA = 0.0001    # 0.01%
 STRICT_EXIT_DELTA  = 0.0001    # 0.01%
 STRICT_PNL_DELTA   = 0.01      # 1.0%
 
-PRODUCTION_COUNT_DELTA = STRICT_COUNT_DELTA
+PRODUCTION_COUNT_DELTA = 0.01    # 1.0%   — same as strict
 PRODUCTION_ENTRY_DELTA = 0.0001  # 0.01%  — entries must stay tight
-PRODUCTION_EXIT_DELTA  = 0.0002  # 0.02% — exits absorb trail fill drift
+PRODUCTION_EXIT_DELTA  = 0.0002  # 0.02%  — exits absorb trail fill drift
 PRODUCTION_PNL_DELTA   = 0.01    # 1.0%   — same P&L limit as strict
 
 STRONG_COUNT_DELTA = 0.06
@@ -390,7 +388,6 @@ class VerificationResult:
     pnlpct_deltas: list[float] = field(default_factory=list, repr=False)
     # Applied profile policy; early returns never reach the metric gates.
     grading_policy: dict | None = field(default=None, repr=False)
-    cut_by_list_end_count: int = 0
 
     @property
     def tier(self) -> str:
@@ -448,7 +445,6 @@ class VerificationResult:
             "notes": self.notes,
             "eng_common_window_trimmed_count": self.eng_common_window_trimmed_count,
             "common_window_start": self.common_window_start,
-            "cut_by_list_end_count": self.cut_by_list_end_count,
         }
         if self.qty_mismatches:
             row["qty_ok"] = self.qty_ok
@@ -588,7 +584,13 @@ def parse_trades(csv_path: Path, *, tz) -> list[TradePair]:
                 r["entry_time"] = parse_dt(time_field, tz)
                 r["entry_price"] = price
                 r["entry_signal"] = row.get("Signal") or ""
-                r["entry_identity"] = entry_identity(row)
+                raw_identity = str(
+                    row.get("Engine entry incarnation")
+                    or row.get("Engine entry ID")
+                    or ""
+                ).strip()
+                r["entry_identity"] = (
+                    raw_identity if raw_identity not in {"", "0"} else "")
             else:
                 r["exit_time"] = parse_dt(time_field, tz)
                 r["exit_price"] = price
@@ -672,6 +674,8 @@ def pair_range_end_marks(
     """
     tv_marks = [t for t in tv if t.open_mark]
     eng_marks = [e for e in eng if e.open_mark]
+    if not tv_marks or not eng_marks:
+        return [], tv, eng
     pairs = align_by_time(tv_marks, eng_marks)
     paired = {id(t) for t, _ in pairs} | {id(e) for _, e in pairs}
     return (pairs,
@@ -1110,32 +1114,17 @@ def load_strategy_metadata(strategy_dir: Path) -> dict:
         return json.load(f)
 
 
-def _tv_range_ms(meta: dict, key: str) -> tuple[int, int] | None:
-    """Recorded UTC bounds, in whole milliseconds."""
-    if key not in meta:
+def _tv_served_range_ms(meta: dict) -> tuple[int, int] | None:
+    """Recorded TV interval for this tape, inclusive UTC epoch milliseconds."""
+    if "tv_served_range_ms" not in meta:
         return None
-    span = meta[key]
+    span = meta["tv_served_range_ms"]
     if isinstance(span, dict):
         lo, hi = span.get("from"), span.get("to")
         if type(lo) is int and type(hi) is int and lo <= hi:
             return lo, hi
-    raise ValueError(f"NOT COMPARED: {key} requires integer from <= to "
+    raise ValueError("NOT COMPARED: tv_served_range_ms requires integer from <= to "
                      f"in UTC milliseconds; got {span!r}")
-
-
-def _tv_trades_cut_end_ms(meta: dict) -> int | None:
-    """Only the producer of a cut reference can declare its exclusive exit end."""
-    if "tv_trades_cut_end_ms" not in meta:
-        return None
-    end = meta["tv_trades_cut_end_ms"]
-    if type(end) is not int:
-        raise ValueError("NOT COMPARED: tv_trades_cut_end_ms requires an integer "
-                         f"in UTC milliseconds; got {end!r}")
-    return end
-
-
-def _tv_served_range_ms(meta: dict) -> tuple[int, int] | None:
-    return _tv_range_ms(meta, "tv_served_range_ms")
 
 
 def _apply_declared_tier_override(label: str, meta: dict) -> str:
@@ -1356,12 +1345,14 @@ def trim_to_common_match_window(
     if not matched:
         return tv, eng
     lo, hi, _ = _common_window_ms(matched, served_range_ms)
-    if served_range_ms is not None:
-        hi = served_range_ms[1]
-    def inside(rows):
-        return [t for t in rows if lo <= t.entry_time * 1000 <= hi]
-
-    return inside(tv), inside(eng)
+    if served_range_ms is None:
+        tv_trim = [t for t in tv if lo <= t.entry_time * 1000 <= hi]
+        eng_trim = [e for e in eng if lo <= e.entry_time * 1000 <= hi]
+    else:
+        served_hi = served_range_ms[1]
+        tv_trim = [t for t in tv if lo <= t.entry_time * 1000 <= served_hi]
+        eng_trim = [e for e in eng if lo <= e.entry_time * 1000 <= served_hi]
+    return tv_trim, eng_trim
 
 
 def relative_max(a: float, b: float) -> float:
@@ -1618,29 +1609,6 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
 
     tv_raw_all = parse_trades(tv_path, tz=tv_tzinfo(meta))
     eng_raw_all = parse_trades(eng_path, tz=timezone.utc)
-    served_range = _tv_served_range_ms(meta)
-    metrics = _tv_tape_metrics(strategy_dir, meta)
-    asked_start = _tv_requested_stamp(metrics, "from")
-    cut_end = _tv_trades_cut_end_ms(meta)
-    start = (asked_start or served_range or (None,))[0]
-    cut_rows = []
-    end_count = 0
-
-    def listed(rows, side):
-        nonlocal end_count
-        kept = []
-        for trade in rows:
-            if start is not None and trade.entry_time * 1000 < start:
-                cut_rows.append((side, "entry before the list start", trade))
-            elif cut_end is not None and trade.exit_time * 1000 >= cut_end:
-                cut_rows.append((side, "exit at or after the declared end", trade))
-                end_count += 1
-            else:
-                kept.append(trade)
-        return kept
-
-    tv_raw_all = listed(tv_raw_all, "reference")
-    eng_raw_all = listed(eng_raw_all, "engine")
     # The entry keys TradingView proves to hold two or more physical entries
     # (distinct non-empty Signals at one time/price/direction) are read from
     # the tape as exported, BEFORE the marks pair off below: an Open row's
@@ -1681,23 +1649,11 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
     # engine never had counts as missing, before the first pair as well. Its
     # last bar is in the window on both sides (trim_to_common_match_window).
     window_pairs = matched + mark_pairs
+    served_range = _tv_served_range_ms(meta)
     window_start = (_common_window_ms(window_pairs, served_range)[2]
                     if window_pairs else None)
     tv_cmp, eng_cmp = trim_to_common_match_window(tv, eng, window_pairs, served_range)
     matched = align_by_time(tv_cmp, eng_cmp)
-
-    def with_range_notes(notes: str) -> str:
-        if not cut_rows:
-            return notes
-        parts = [notes] if notes else []
-        if end_count:
-            parts.append(f"cut by the list's own end, {end_count}")
-        for side, reason, trade in cut_rows:
-            entry = datetime.fromtimestamp(trade.entry_time, timezone.utc)
-            exit_ = datetime.fromtimestamp(trade.exit_time, timezone.utc)
-            parts.append(f"{side}: {reason}, entry={entry:%Y-%m-%d %H:%M} UTC "
-                         f"exit={exit_:%Y-%m-%d %H:%M} UTC (trade {trade.trade_num})")
-        return "; ".join(parts)
 
     # Optional interior trim: drop edge / warmup bars from the headline stats.
     trim_bars = int(meta.get("trim_bars", 0) or 0)
@@ -1715,32 +1671,10 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
     else:
         tv_gate, eng_gate = tv_cmp, eng_cmp
 
-    # A paired terminal row has an entry but no closing execution. Put
-    # those entries back before counting, keeping the close schedule apart.
-    def _split_interior(pairs: list[tuple[TradePair, TradePair]]) -> list[tuple[TradePair, TradePair]]:
-        if bounds is None:
-            return pairs
-        return [(t, e) for t, e in pairs if is_interior(t.entry_time * 1000, bounds)]
-
-    gating_matched = _split_interior(matched)
-    gate_marks = _split_interior(mark_pairs)
-    entry_pairs = gating_matched + gate_marks
-    tv_entries = tv_gate + [t for t, _ in gate_marks]
-    eng_entries = eng_gate + [e for _, e in gate_marks]
-    tv_gate_n, eng_gate_n = len(tv_entries), len(eng_entries)
-
-    # Coverage uses the served range, or the whole tape if no range was
-    # recorded. Only an unmatched open row is outside that population.
-    tv_population = tv if served_range is None else tv_cmp
-    matched_tv_ids = {id(t) for t, _ in matched + mark_pairs}
-    cov_denom_n = sum(
-        (not t.open_mark or id(t) in matched_tv_ids)
-        and (bounds is None or is_interior(t.entry_time * 1000, bounds))
-        for t in tv_population + [t for t, _ in mark_pairs]
-    )
-
     if not matched and not mark_pairs:
+        tv_gate_n, eng_gate_n = len(tv_gate), len(eng_gate)
         count_abs_delta = tv_gate_n + eng_gate_n
+        closed_tv = sum(not t.open_mark for t in tv_gate)
         count_ok = count_abs_delta == 0
         label = _apply_declared_tier_override("minimal", meta)
         return VerificationResult(
@@ -1748,8 +1682,7 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
             rel=rel,
             label=label,
             profile=resolve_profile(strategy_dir, meta),
-            notes=with_range_notes(str(meta.get("notes", "")).strip() or "no aligned trades"),
-            cut_by_list_end_count=end_count,
+            notes=str(meta.get("notes", "")).strip() or "no aligned trades",
             tv_path=tv_path,
             eng_path=eng_path,
             no_aligned_trades=True,
@@ -1763,8 +1696,8 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
             warmup_bars=warmup_bars,
             bounds=bounds,
             common_window_start=window_start,
-            coverage_tv_count=cov_denom_n,
-            unmatched_total=cov_denom_n,
+            coverage_tv_count=closed_tv,
+            unmatched_total=closed_tv,
             unmatched_in_window=max(tv_gate_n, eng_gate_n),
             count_delta=count_abs_delta / max(tv_gate_n, eng_gate_n, 1),
             count_abs_delta=count_abs_delta,
@@ -1790,13 +1723,28 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
     }
     grade_percentile = grading_policy["percentile"]
 
+    def _split_interior(pairs: list[tuple[TradePair, TradePair]]) -> list[tuple[TradePair, TradePair]]:
+        if bounds is None:
+            return pairs
+        return [(t, e) for (t, e) in pairs if is_interior(t.entry_time * 1000, bounds)]
+
+    gating_matched = _split_interior(matched)
+    # The mark pairs are matched trades on both sides of every count: the
+    # gate pools, the gated matches, the coverage numerator and denominator.
+    # Their rows left the lists above, so they are added back as a number —
+    # the same number on each side, interior-trimmed like the pools.
+    gate_marks = _split_interior(mark_pairs)
+    n_gate_marks = len(gate_marks)
+    tv_gate_n = len(tv_gate) + n_gate_marks
+    eng_gate_n = len(eng_gate) + n_gate_marks
+
     net_count_abs_delta = abs(tv_gate_n - eng_gate_n)
     # Each unmatched gated trade counts, even when the two list sizes agree.
     # Count only pairs with both rows in the gated pools.
-    tv_gate_ids = {id(t) for t in tv_entries}
-    eng_gate_ids = {id(e) for e in eng_entries}
-    count_matched_n = sum(
-        id(t) in tv_gate_ids and id(e) in eng_gate_ids for t, e in entry_pairs
+    tv_gate_ids = {id(t) for t in tv_gate}
+    eng_gate_ids = {id(e) for e in eng_gate}
+    count_matched_n = n_gate_marks + sum(
+        id(t) in tv_gate_ids and id(e) in eng_gate_ids for t, e in matched
     )
     unmatched_tv = tv_gate_n - count_matched_n
     unmatched_engine = eng_gate_n - count_matched_n
@@ -1808,12 +1756,15 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
     # closed trade's entry must. The pairs are added back to the gate
     # pools they left, trimmed like them.
     distinct_entry_mismatches = distinct_entry_fill_mismatches(
-        tv_entries, eng_entries, distinct_tv_entry_keys)
+        tv_gate + [t for t, _ in gate_marks],
+        eng_gate + [e for _, e in gate_marks],
+        distinct_tv_entry_keys)
     distinct_entry_identity_ok = distinct_entry_mismatches == 0
     # The entry of a mark pair is a fill on both sides and is gated with the
     # others; appended after the matched pairs so the diagnostic display
     # (zip with ``matched``) keeps its alignment.
-    entry_deltas = [_price_delta(t.entry_price, e.entry_price) for t, e in entry_pairs]
+    entry_deltas = ([_price_delta(t.entry_price, e.entry_price) for t, e in gating_matched]
+                    + [_price_delta(t.entry_price, e.entry_price) for t, e in gate_marks])
     # A TV Open row with no engine mark to pair with (the engine never
     # opened the lot, or closed it for real before the range's end) is an
     # ordinary row from here on: matched by entry, it carries its exit and
@@ -1869,7 +1820,7 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
 
     entry_p90 = percentile(entry_deltas, grade_percentile)
     exit_p90  = percentile(exit_deltas,  grade_percentile)
-    pnl_p90   = percentile(pnl_deltas,   grade_percentile)
+    pnl_p90   = percentile(pnl_deltas,   grade_percentile) if pnl_deltas else 0.0
 
     # Fragmented FIFO grids can have exact entry and position-level close
     # events while entry-grouped consolidation smears exit prices across
@@ -1904,7 +1855,8 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
     # qty is a fill's and is compared; its pnl_pct / MFE / MAE are the mark's
     # and stay out, like its P&L, which is reported at TradingView's precision
     # below: the engine's exact P&L rounded to cents against TV's cents.
-    qty_deltas = [relative_max(t.qty, e.qty) for t, e in entry_pairs]
+    qty_deltas    = ([relative_max(t.qty, e.qty) for t, e in gating_matched]
+                     + [relative_max(t.qty, e.qty) for t, e in gate_marks])
     # A pair whose percent is missing on either side (None: the export does
     # not carry it) is not observed, so it is skipped rather than compared.
     pnlpct_deltas = [abs(t.pnl_pct - e.pnl_pct)  # pct-points
@@ -1921,8 +1873,8 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
     pnl_p100    = max(pnl_deltas)    if pnl_deltas    else 0.0
     qty_p100    = max(qty_deltas)    if qty_deltas    else 0.0
     pnlpct_p100 = max(pnlpct_deltas) if pnlpct_deltas else 0.0
-    mfe_p90     = percentile(mfe_deltas, grade_percentile)
-    mae_p90     = percentile(mae_deltas, grade_percentile)
+    mfe_p90     = percentile(mfe_deltas, 0.90) if mfe_deltas else 0.0
+    mae_p90     = percentile(mae_deltas, 0.90) if mae_deltas else 0.0
     unmatched_in_window = max(tv_gate_n, eng_gate_n) - count_matched_n
 
     entry_ok = entry_p90  < thresh["entry"]
@@ -1940,8 +1892,8 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
     #     report) absorbs TV's sub-bar broker-emulator drift for trail_* exits;
     #   - the mechanistic exit-coupled PnL forgiveness (pnl_deltas loop above)
     #     stops double-counting a tolerated exit drift as a PnL failure;
-    #   - a reference anomaly needs an explicit expected tier and evidence
-    #     explaining why the exported result cannot be reproduced.
+    #   - TV-side impossibilities go through the documented anomaly pipeline
+    #     (inputs.json expected_tier + ANOMALY.md proof), never hidden gates.
     # A failing gate therefore names a distinct bug class:
     #   count    -> missing/extra trades (signal logic, order lifecycle)
     #   entry    -> entry fill semantics
@@ -1951,17 +1903,44 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
     exit_ok  = exit_p90 < thresh["exit"]
     pnl_ok   = pnl_p90 < thresh["pnl"]
 
-    cov_matched = count_matched_n
+    # Coverage: matched fraction of ALL closed TV trades (interior-trimmed when
+    # declared), NOT of the self-selected common match window — the
+    # anti-window-collapse gate. A recorded served range is not self-selected:
+    # the window covers that whole range, so coverage reads the windowed list
+    # the matcher paired, and a pair on the range's last bar is in both counts.
+    # VARIANT: drop STILL-OPEN TV trades from the coverage denominator ONLY
+    # when they are UNMATCHED (no engine trade opened at that entry). A matched
+    # open row (engine opened AND closed the position for real past window) is
+    # a legitimate matched trade and is kept. This never touches the matcher,
+    # the count gate, or entry/exit/pnl -- only the coverage denominator.
+    _matched_tv_ids = {id(t) for t, _ in matched}
+    def _is_dropped_open(t):
+        return t.open_mark and id(t) not in _matched_tv_ids
+    tv_cov_pool = tv if served_range is None else tv_cmp
+    if bounds is not None:
+        tv_cov_denom = [t for t in tv_cov_pool
+                        if is_interior(t.entry_time * 1000, bounds) and not _is_dropped_open(t)]
+        cov_matched = count_matched_n
+        cov_denom_n = len(tv_cov_denom) + n_gate_marks
+    else:
+        tv_cov_denom = [t for t in tv_cov_pool if not _is_dropped_open(t)]
+        cov_matched = len(matched) + len(mark_pairs)
+        cov_denom_n = len(tv_cov_denom) + len(mark_pairs)
     unmatched_total = max(cov_denom_n - cov_matched, 0)
-    coverage = _coverage_fraction(cov_matched, cov_denom_n)
+    coverage = (cov_matched / cov_denom_n) if cov_denom_n else 1.0
     cov_excellent = coverage >= COVERAGE_EXCELLENT
+    cov_strong    = coverage >= COVERAGE_STRONG
+    cov_moderate  = coverage >= COVERAGE_MODERATE
 
     # Quantities are compared only in same-bar groups with as many entries on
     # each side; the gated pools and the mark pairs make up those groups.
     qty_mismatches = _find_qty_mismatches(
-        entry_pairs,
+        gating_matched + gate_marks,
         qty_step=_declared_qty_step(meta),
-        unequal_groups=_unequal_entry_groups(tv_entries, eng_entries),
+        unequal_groups=_unequal_entry_groups(
+            tv_gate + [t for t, _ in gate_marks],
+            eng_gate + [e for _, e in gate_marks],
+        ),
     )
     qty_mismatch_count = len(qty_mismatches)
     qty_ok = qty_mismatch_count == 0
@@ -1969,7 +1948,7 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
     tier_count_delta = tier_unmatched_count / max(tv_gate_n, eng_gate_n, 1)
     tier_matched_n = max(count_matched_n - qty_mismatch_count, 0)
     tier_cov_matched = max(cov_matched - qty_mismatch_count, 0)
-    tier_coverage = _coverage_fraction(tier_cov_matched, cov_denom_n)
+    tier_coverage = (tier_cov_matched / cov_denom_n) if cov_denom_n else 1.0
     tier_cov_excellent = tier_coverage >= COVERAGE_EXCELLENT
     tier_cov_strong    = tier_coverage >= COVERAGE_STRONG
     tier_cov_moderate  = tier_coverage >= COVERAGE_MODERATE
@@ -2037,8 +2016,7 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
         rel=rel,
         label=label,
         profile=profile,
-        notes=with_range_notes(notes),
-        cut_by_list_end_count=end_count,
+        notes=notes,
         tv_path=tv_path,
         eng_path=eng_path,
         tv_count=len(tv_cmp) + len(mark_pairs),
@@ -2094,11 +2072,6 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
     )
 
 
-def _coverage_fraction(matched: int, total: int) -> float:
-    """Reported and size-adjusted coverage share the empty-pool convention."""
-    return matched / total if total else 1.0
-
-
 def _print_verification(result: VerificationResult, *, show_diffs: int = 0) -> None:
     if result.label in {"NOT COMPARED", "FAIL"}:
         print(f"{result.rel} {result.label}: {result.notes}")
@@ -2115,8 +2088,6 @@ def _print_verification(result: VerificationResult, *, show_diffs: int = 0) -> N
         f"({check(result.count_ok)}; abs={result.count_abs_delta}; "
         f"net={result.net_count_abs_delta})\n"
     )
-    if result.notes:
-        count_line += f"  Notes: {result.notes}\n"
     if result.no_aligned_trades:
         print(
             f"{result.rel}: TV={result.tv_raw_count} engine={result.eng_raw_count} "
