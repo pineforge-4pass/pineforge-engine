@@ -10,29 +10,42 @@ Pine maps calls to events. No pattern of Pine calls shapes the machine.
 ## States
 
 There are **6 states**, two each for an order, a lot's exit and a standing instruction.
+Each one is here because a machine without it gets a known case wrong. Nothing else is a state.
 
-| State | Why it exists |
-|---|---|
-| Order working | An identical order called again on a later bar must keep its place ahead of a rival. |
-| Stop-limit armed | After the price leaves the stop, a return to the limit can fill without touching the stop again. |
-| Exit working | Each lot can have a different claim and a stop and limit with independent places and reductions. |
-| Exit asleep | A projected close must silence the orders without losing the plan that can trade after a cut. |
-| Instruction covering lots | A later matching lot can inherit an exit while the instruction still covers the position. |
-| Instruction waiting | An exit sent after a pending entry can fill as its lot opens, even though the position was flat at the call. |
+| State | Why it exists | Rule |
+|---|---|---|
+| Order working | An identical order called again on a later bar keeps its place ahead of a rival and only takes the new comment. | 5 |
+| Stop-limit armed | After the price leaves the stop, a return to the limit can fill without touching the stop again: a reached stop-limit stays a limit. | 5, 13 |
+| Exit working | Each lot can have a different claim, and a stop and limit with independent places and reductions. | 10, 11 |
+| Exit asleep | A close silences the exits of its lots, also when it then does nothing, without losing the plan that can trade after a cut. An exit that wakes gets a new order at the back of the queue. | 7, 10, 11 |
+| Instruction covering lots | An exit covers the open lots of its entry and every lot of that id that opens later, until the position is flat or turns. | 9 |
+| Instruction waiting | An exit sent while no lot of its entry is open waits for that entry, and can fill as the lot opens, though the position was flat at the call. | 9 |
 
 ## Marks
 
 There are **7 marks** across the book, the run and the account.
+A mark is a fact the machine remembers inside a state. Each one is here because a known decision depends on it.
 
-| Mark | Why it exists |
-|---|---|
-| Trail started (`best`) | The same return price can hit a stop after activation but has no trailing stop to hit before it. |
-| Start visited (`halt`) | A younger trail inheriting a spent pause must not give the orders another turn at that start. |
-| Limit passage (`first_leg`) | A new limit can take the jump's destination while a resting limit at the same trigger books its own price, so an order and each working exit leg remember their first passage. |
-| Exit id spent on a lot | After a partial fill another call with that id cannot spend that lot again. |
-| Margin call waiting | A sale due at the next opening still trades in queue order even if the account has recovered. |
-| Fill since calculation | A fill along the way can cause a calculation at the next halt, while one after the closing calculation cannot carry into the next bar. |
-| Trading stopped | A risk limit blocks new calls while orders already waiting can still fill. |
+| Mark | Why it exists | Rule |
+|---|---|---|
+| Trail started (`best`) | A trail has no stop before it first looks at a price at its start or beyond; from then on it keeps the best price it has seen. The same return price can hit a stop after activation but not before. | 12 |
+| Start visited (`halt`) | Each trail start makes one pause of its own, the first time the price is there. A younger trail inheriting a spent pause must not give the orders another turn at that start. | 2 |
+| Limit passage (`first_leg`) | A limit fills at the first print at or beyond it since its placement. A new limit can take the jump's destination while a resting limit at the same trigger books its own price, so an order and each working exit leg remember their first passage. A stop-limit's limit starts its passage at the point where its stop is reached, so the jump that reached the stop is not its own. | 13 |
+| Exit id spent on a lot | After an exit has filled on part of a lot, another call with that id does not trade on that lot again. A later lot of the same entry still takes the exit when that lot fills, sized on that lot. | 10 |
+| Margin call waiting | A sale due at the next opening still trades in queue order even if the account has recovered. | 3a, 21 |
+| Fill since calculation | A fill along the way can cause a calculation at the next pause, while one after the closing calculation cannot carry into the next bar. | 2, 3 |
+| Trading stopped | A risk limit that is reached blocks new calls, while orders already waiting can still fill. | 22 |
+
+### Not states
+
+These are values that a rule reads. They change what happens, but they need no state and no mark:
+- an exit leg with a distance but no price: the leg is there and has no level (rule 12);
+- a trail offset below one tick: it is no distance, so the stop stands at the best price and the next round at that price fills it (rule 12);
+- an order price of 0, or below 0, at sizing: no fill, or an error at the call (rule 18);
+- a size given in the call, a cash amount or a percent of equity: each is a way to give the size (rule 18);
+- the id of a close: a name made from the call's place in the script, the same on every bar (rule 5);
+- a symbol fact that the data leave out: one fixed rule fills it the same way for every symbol;
+- market, strategy and run settings: values, as the section below says.
 
 ## What the machine keeps between prices
 
