@@ -119,6 +119,7 @@ int OrderLink::standing_orders(const std::function<bool(const StandingOrder&)>& 
         const auto& note = run.notes[run.machine.sender(item).ref];
         Row row;
         row.family = labels[note.kind].family;
+        if (note.kind == Note::Order) row.wish = &note.request;
         row.prefix = labels[note.kind].prefix;
         row.id = note.id;
         row.comment = note.comment;

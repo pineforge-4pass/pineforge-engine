@@ -184,10 +184,14 @@ void OrderLink::Run::require_live_id(const std::string& id) const {
 
 std::size_t OrderLink::Run::note(Note::Kind kind, const std::string& id,
                                  const std::string& comment, pf_fill_qty_partition_t partition,
-                                 RiskReason reason) {
-    const auto [it, added] = note_numbers.try_emplace({kind, id, comment, partition, reason},
+                                 RiskReason reason, double requested) {
+    const auto [it, added] = note_numbers.try_emplace({kind, id, comment, partition, reason, requested},
                                                        notes.size());
-    if (added) notes.push_back({kind, id, comment, partition, reason});
+    if (added) {
+        notes.push_back({kind, id, comment, partition, reason});
+        if (kind == Note::Order && partition == PF_FILL_QTY_PARTITION_EXPLICIT)
+            notes.back().request = QuantityIntent::units(requested);
+    }
     return it->second;
 }
 
@@ -233,7 +237,8 @@ void OrderLink::order(const std::string& id, bool is_long, double limit, double 
     const pine::orders::OrderCall call{
         id, side, qty, limit, stop, pine::orders::oca_group(group, group_kind),
         run.text(comment), run.note(Run::Note::Order, id, comment,
-                                    sizing_source(qty, run.settings.size_kind))};
+                                    sizing_source(qty, run.settings.size_kind),
+                                    Run::RiskReason::None, finite_amount(qty, 0.0))};
     submit_order(pine::orders::order, run.machine, run.settings, run.moment(), run.terms, call,
                  "strategy.order");
 }

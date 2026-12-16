@@ -51,8 +51,9 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
 
     PineStrategyHost& host;
 
-    // The run's fixed terms, read once from the strategy's declaration
-    // and the symbol.
+    // Refresh call settings without changing the market or the account.
+    pine::orders::Settings call_settings(const PineStrategyConfig& config) const noexcept;
+    void configure_calls(const PineStrategyConfig& config) noexcept;
     order_machine::Market market;
     pine::orders::Settings settings;
     order_machine::Terms terms;
@@ -94,14 +95,15 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
         std::string comment; // for Limit the text of the limit
         pf_fill_qty_partition_t partition = PF_FILL_QTY_PARTITION_FROZEN_PLACEMENT;
         RiskReason reason = RiskReason::None;
+        QuantityIntent request = QuantityIntent::all();
     };
     std::vector<Note> notes;
     using NoteKey = std::tuple<Note::Kind, std::string, std::string, pf_fill_qty_partition_t,
-                               RiskReason>;
+                               RiskReason, double>;
     std::map<NoteKey, std::size_t> note_numbers;
     std::size_t note(Note::Kind kind, const std::string& id, const std::string& comment,
                      pf_fill_qty_partition_t partition = PF_FILL_QTY_PARTITION_FROZEN_PLACEMENT,
-                     RiskReason reason = RiskReason::None);
+                     RiskReason reason = RiskReason::None, double requested = 0);
     // The comments themselves. Two calls differ in their text exactly when
     // these numbers differ. A collected leg retains its winning text
     // through settlement. Number 0 is the empty text.

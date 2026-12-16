@@ -5,6 +5,7 @@
 #include <orders/sizes.hpp>
 #include <pineforge/pending_order_mirror.hpp>
 #include <pineforge/quantity_intent.hpp>
+#include "order_link_run.hpp"
 #include "pine_cohort_exposure.hpp"
 #include <pineforge/native_calendar.hpp>
 #include <pineforge/timeframe.hpp>
@@ -853,6 +854,7 @@ void PineExecutionAdapter::set_configuration(const PineStrategyConfig& config) n
         if (consumer.running()) consumer.request_core().set_close_order(lot_close_order(normalized));
     }
     config_ = normalized;
+    if (auto* pine = pine_view_of(host_)) pine->link_.run_->configure_calls(config_);
 }
 void PineExecutionAdapter::set_staged_configuration(const StagedConfiguration& staged) {
     staged_ = staged;
@@ -1323,7 +1325,8 @@ double PineExecutionAdapter::default_sizing_quotient(
 double PineExecutionAdapter::default_sizing_units(const PineSizingSnapshot& sizing) const {
     const auto* host = pine_view_of(&require_host());
     if (!host) return 0.0;
-    const auto& settings = host->link_.sizing_settings();
+    // A quote may precede the first command after a declaration change.
+    const auto settings = host->link_.run_->call_settings(host->config_);
     const double quantity = settings.size_kind == ::pine::orders::SizeKind::Units
         ? settings.size : default_sizing_quotient(sizing, settings);
     return ::pine::orders::cut_units(quantity, settings.step);
@@ -2279,7 +2282,7 @@ int PendingIntentView::copy_v1(int index, pf_pending_order_v1_t* out) const noex
         switch (row.wish->kind()) {
         case Kind::All:
             out->quantity_intent_kind = 1;
-            out->full_percent_exit_request = 1;
+            out->full_percent_exit_request = row.family != PineOrderFamily::Order;
             break;
         case Kind::Units:
             out->quantity_intent_kind = 2;
@@ -2440,8 +2443,8 @@ double PineStrategyHost::default_entry_qty(double fill_price) const {
     // applying the declared sizing mode: fixed sizing ignores it, while
     // money sizing returns zero for NaN/zero and a signed grid quantity for
     // a negative price. Observation only: no order or driver state changes.
-    if (adapter_.config_.default_qty_type == static_cast<int>(QtyType::FIXED)) {
-        return ::pine::orders::cut_units(adapter_.config_.default_qty_value, link_.sizing_settings().step);
+    if (config_.default_qty_type == static_cast<int>(QtyType::FIXED)) {
+        return ::pine::orders::cut_units(config_.default_qty_value, link_.sizing_settings().step);
     }
     PineSizingSnapshot sizing;
     sizing.placement_evaluation = adapter_.history_evaluation_;

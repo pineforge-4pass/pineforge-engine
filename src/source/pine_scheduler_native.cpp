@@ -742,6 +742,7 @@ void PineScheduler::publish_calculation(const Bar& bar, PineStrategyHost& host) 
     internal::AmbientEmaSeedingScope ema_scope(ambient, host.chart_ema_na_warmup_);
     internal::AmbientBarContextScope bar_scope(ambient, host.pine_bar_index(), bar_index_offset());
     host.on_source_bar(bar);
+    host.adapter_.set_configuration(host.config_);
     if (capturing) host.selected_finish_evaluation();
 }
 

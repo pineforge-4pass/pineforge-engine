@@ -15,6 +15,7 @@
 #include <pineforge/bar.hpp>
 #include <pineforge/engine.hpp>
 #include <pineforge/pending_order_mirror.hpp>
+#include <pineforge/run_failure.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include "oracle_fixture_config_shim.hpp"
@@ -57,16 +58,17 @@ double decimal_value(Decimal value) {
 // The expected quantity: scale the request and the step to one integer
 // denominator, divide the integers, and rebuild the largest multiple of the
 // step not above the request.
-double decimal_floor(Decimal quotient, Decimal step) {
+std::int64_t decimal_lots(Decimal quotient, Decimal step) {
     const int places = std::max(quotient.places, step.places);
     const std::int64_t quotient_scaled =
         quotient.mantissa * power10(places - quotient.places);
     const std::int64_t step_scaled =
         step.mantissa * power10(places - step.places);
-    const std::int64_t lots = quotient_scaled / step_scaled;
-    const std::int64_t result_scaled = lots * step_scaled;
-    return static_cast<double>(result_scaled)
-        / static_cast<double>(power10(places));
+    return quotient_scaled / step_scaled;
+}
+
+double decimal_floor(Decimal quotient, Decimal step) {
+    return decimal_value({decimal_lots(quotient, step) * step.mantissa, step.places});
 }
 
 double machine_floor(double quantity) {
@@ -254,6 +256,7 @@ private:
             pf_pending_order_v1_t row{};
             if (pending_intent_view().copy_v1(i, &row) == 0
                 && std::strcmp(row.id, id) == 0) {
+                CHECK(row.quantity_intent_kind == 2U);
                 units = row.quantity_intent_units;
                 return true;
             }
@@ -266,6 +269,17 @@ private:
     int oca_type_;
     double opposite_units_;
 };
+
+// expectation corrected: trade 2.5 -> RE10024 and no fills, because a plain order rejects a negative size.
+void check_negative_order(const ExplicitOrderProbe& probe) {
+    const auto failure = run_failure_value_of(probe);
+    CHECK(failure.code == RunFailureCode::pine_invalid_argument);
+    CHECK(failure.args && *failure.args ==
+          "{\"argument\":\"RE10024\",\"function\":\"strategy.order\",\"rule\":\"must_be_positive\"}");
+    CHECK(probe.last_error().find("RE10024") != std::string::npos);
+    CHECK(probe.trade_count() == 0);
+    CHECK(probe.live_position_size() == 0.0);
+}
 
 void test_explicit_order_decimal_boundary(const char* cancel_control_row = nullptr) {
     struct Row {
@@ -300,6 +314,10 @@ void test_explicit_order_decimal_boundary(const char* cancel_control_row = nullp
                 ? decimal_floor(row.magnitude, row.step) : machine_floor(row.request);
             ExplicitOrderProbe probe(row.request, step, is_long);
             probe.run(bars.data(), static_cast<int>(bars.size()));
+            if (row.request < 0) {
+                check_negative_order(probe);
+                continue;
+            }
             CHECK(probe.last_error().empty());
             CHECK(bits(probe.source_quantity) == bits(row.request));
             CHECK(bits(probe.position_before_close) == bits(is_long ? expected : -expected));
@@ -324,19 +342,26 @@ void test_explicit_order_decimal_boundary(const char* cancel_control_row = nullp
             std::printf("  strategy.order oca.cancel %s %s\n",
                         is_long ? "long" : "short", row.name);
             const double step = row.has_grid ? decimal_value(row.step) : 0.0;
-            const double expected = row.has_grid
-                ? decimal_floor(row.magnitude, row.step) : machine_floor(row.request);
+            const Decimal grid = row.has_grid ? row.step : Decimal{1, 8};
+            const auto primary = decimal_lots(row.magnitude, grid);
+            const auto h = grid.mantissa * power10(8 - grid.places);
             // A selected cancellation-only control also runs on the earlier
             // unfloored tree. Its quantities must equal either the independent
             // decimal floor or the raw input magnitude. The default matrix
             // always requires the exact floor, including the above-grid row.
-            const auto matches_units = [&](double actual, double sibling = 0.0) {
-                return bits(actual) == bits(expected + sibling)
+            const auto matches_units = [&](double actual, bool sibling = false) {
+                // expectation corrected: 4.3900000000000006 -> 4.3899999999999997, because rule 18 converts the total count once.
+                const auto total = primary + (sibling ? 100000000 / h : 0);
+                return bits(actual) == bits((total * h) * 1e-8)
                     || (cancel_control_row
                         && bits(actual) == bits(std::abs(row.request) + sibling));
             };
             ExplicitOrderProbe probe(row.request, step, is_long, 1);
             probe.run(cancel_bars.data(), static_cast<int>(cancel_bars.size()));
+            if (row.request < 0) {
+                check_negative_order(probe);
+                continue;
+            }
             CHECK(probe.last_error().empty());
             CHECK(bits(probe.source_quantity) == bits(row.request));
             CHECK(bits(probe.sibling_at_placement) == bits(1.0));
@@ -347,7 +372,7 @@ void test_explicit_order_decimal_boundary(const char* cancel_control_row = nullp
             CHECK(matches_units(is_long ? probe.position_after_primary
                                         : -probe.position_after_primary));
             CHECK(matches_units(is_long ? probe.position_before_close
-                                        : -probe.position_before_close, 1.0));
+                                        : -probe.position_before_close, true));
             CHECK(probe.trade_count() == 2);
             CHECK(probe.live_position_size() == 0.0);
             if (probe.trade_count() != 2) continue;

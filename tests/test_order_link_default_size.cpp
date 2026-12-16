@@ -186,6 +186,48 @@ bool check(const Case& r) {
     return false;
 }
 
+struct LiveSize final : Player {
+    using Player::Player;
+    bool buy = true;
+    double cash_quote = omitted, fixed_quote = omitted, after_cash = omitted;
+
+    void calculation(std::size_t i, const Bar& bar) override {
+        auto& declaration = fixture_configuration();
+        if (i == 0) {
+            declaration.default_qty_type = static_cast<int>(QtyType::CASH);
+            declaration.default_qty_value = 9;
+            cash_quote = default_entry_qty(bar.close);
+            strategy_entry("cash", buy);
+        } else if (i == 1) {
+            after_cash = live_position_size();
+            declaration.default_qty_type = static_cast<int>(QtyType::FIXED);
+            declaration.default_qty_value = 3;
+            fixed_quote = default_entry_qty(bar.close);
+            strategy_entry("fixed", buy);
+        }
+    }
+};
+
+bool live_size(bool buy) {
+    Program p;
+    p.config.default_qty_type = static_cast<int>(QtyType::FIXED);
+    p.config.default_qty_value = 2;
+    p.price_tick = p.quantity_step = 1;
+    constexpr std::int64_t start = 1'735'689'600'000LL;
+    p.bars = {point(10, start), point(10, start + interval), point(10, start + 2 * interval)};
+    p.script.resize(p.bars.size());
+    LiveSize host(p);
+    host.buy = buy;
+    host.play();
+    // Nine in cash cannot buy a whole unit at ten. Three fixed units can fill.
+    if (host.cash_quote == 0 && host.after_cash == 0 && host.fixed_quote == 3 &&
+        host.live_position_size() == (buy ? 3 : -3)) return true;
+    std::cerr << "FAIL live size " << (buy ? "buy" : "sell") << ": quotes "
+              << host.cash_quote << ", " << host.fixed_quote << "; positions "
+              << host.after_cash << ", " << host.live_position_size() << '\n';
+    return false;
+}
+
 // Each invented example sends an unsized entry at the quoted price.
 // Compare both answers with an independent whole-step count.
 struct QuotedEntry final : FillPlayer {
@@ -245,6 +287,7 @@ bool converted_size(const char* name, double money, double price, double point,
 int main() {
     std::cerr << std::setprecision(17);
     bool ok = rounded_cash_order();
+    for (bool buy : {true, false}) ok &= live_size(buy);
     for (const auto& r : cases) ok &= check(r);
     // 60.00000004 / r(10.000000006 * 5 * 1.2) = 60.00000004 / 60.00000004 = 1.
     // Cutting the price first gives 10.00000001 * 5 * 1.2 = 60.00000006;

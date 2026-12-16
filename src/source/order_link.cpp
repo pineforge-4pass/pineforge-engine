@@ -79,6 +79,25 @@ const pine::orders::Settings& OrderLink::sizing_settings() const {
     return run_->settings;
 }
 
+pine::orders::Settings OrderLink::Run::call_settings(const PineStrategyConfig& config) const noexcept {
+    // A live percentage requests a reserve at the run's percentage rate.
+    // Cash charges instead enter the sizing calculation at their live value.
+    auto live = config;
+    if (fee_kind(live.commission_type) == order_machine::Terms::Percent && live.commission_value > 0)
+        live.commission_value = terms.fee_kind == order_machine::Terms::Percent ? terms.fee : 0;
+    auto next = order_settings(live, market, settings.point_value);
+    next.longs = settings.longs;
+    next.shorts = settings.shorts;
+    next.most_units = settings.most_units;
+    return next;
+}
+
+void OrderLink::Run::configure_calls(const PineStrategyConfig& config) noexcept {
+    settings = call_settings(config);
+    terms.long_margin = config.margin_long / 100;
+    terms.short_margin = config.margin_short / 100;
+}
+
 OrderLink::Run::Run(PineStrategyHost& owner, const PineStrategyConfig& config)
     : Run(owner, config, [&] {
         const auto grid = owner.symbol_grid(owner.syminfo_.mintick, owner.qty_step_);
@@ -508,6 +527,7 @@ std::size_t OrderLink::hash_state_and_count_text_writes(BrokerStateHashSink& f) 
     const auto notes = run.note_hash.apply(f, run.notes,
         [](BrokerStateHashSink& hash, const Run::Note& note) {
             hash.i(note.kind); hash.s(note.id); hash.s(note.comment); hash.i(note.partition);
+            if (note.request.kind() == QuantityIntent::Kind::Units) hash.d(note.request.units());
         });
     const auto texts = run.text_hash.apply(f, run.texts,
         [](BrokerStateHashSink& hash, const std::string& text) { hash.s(text); });
