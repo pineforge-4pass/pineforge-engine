@@ -108,18 +108,20 @@ bool waived_margin(const char* name, double fraction) {
 
 bool quote_margin(bool at_placement) {
     Session s;
-    s.spec.initial_capital = 0.3;
+    // derived from rules 18c and 19c: two ticks cost exactly the cash available.
+    s.spec.price_tick = 0.25;
+    s.spec.initial_capital = 0.5;
     s.spec.optional_mask = PF_NATIVE_SPEC_OPTIONAL_INITIAL_MARGIN_FRACTION;
     s.spec.initial_margin_fraction = 1;
     auto request = order(PF_NATIVE_INTENT_TRANSACT, 1);
     if (at_placement) {
-        request = order(PF_NATIVE_INTENT_SIZED, 0.3);
+        request = order(PF_NATIVE_INTENT_SIZED, 0.5);
         request.side = PF_NATIVE_SIDE_LONG;
         request.size_basis = PF_NATIVE_SIZE_BASIS_CASH;
         request.size_time = PF_NATIVE_SIZE_AT_ACCEPTANCE;
     }
     s.orders[0].push_back(request);
-    return s.run(at_placement ? "placement quote" : "match quote", 0.3, 1, 1);
+    return s.run(at_placement ? "placement quote" : "match quote", 0.5, 1, 1);
 }
 
 bool reversal_at_cap() {

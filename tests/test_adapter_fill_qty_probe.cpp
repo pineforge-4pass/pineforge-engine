@@ -1056,6 +1056,7 @@ struct ReportCase {
     // Fixture preconditions on the target event (magnitudes), not report answers.
     double closed, opened;
     double grid = 0.0;
+    double before_close_opened = kNaN; // Magnitude; default to the actual fill.
 };
 
 struct CloseKey { std::uint64_t incarnation; std::string command; };
@@ -1193,7 +1194,7 @@ protected:
     }
 };
 
-// Each read names the same live incarnation. The reported quantity is what opens.
+// Each read names the same live incarnation and forecasts what would open now.
 void compare_report(const ReportCase& row, bool buy, const ReportSample& s,
                     const AppliedSample& f, const char* phase) {
     const double opened = std::abs(f.opened); // sell openings are negative
@@ -1223,11 +1224,14 @@ void compare_report(const ReportCase& row, bool buy, const ReportSample& s,
         : std::isnan(row.own) ? PF_FILL_QTY_PARTITION_AT_FILL : PF_FILL_QTY_PARTITION_EXPLICIT;
     field("partition", s.partition, partition);
     field("side", s.buy, f.after > f.before);
-    field("qty", s.qty, opened);
-    field("close_only", s.close_only, opened == 0.0);
+    const double forecast = std::strcmp(phase, "before-close") == 0
+        ? row.before_close_opened : kNaN;
+    const double expected_opened = std::isnan(forecast) ? f.opened : (buy ? forecast : -forecast);
+    field("qty", s.qty, std::abs(expected_opened));
+    field("close_only", s.close_only, expected_opened == 0.0);
     if (row.command == Command::CancelGroup) {
         field("closed", row.closed, f.closed);
-        field("opened", s.buy ? s.qty : -s.qty, f.opened);
+        field("opened", s.buy ? s.qty : -s.qty, expected_opened);
     }
 }
 
@@ -1322,7 +1326,9 @@ void pending_reports_match_later_applied_events() {
         {"named-half-varied", C::CancelGroup, 4, 1, N::Percent, 50, 5, 1, 3, 2},
         {"named-units", C::CancelGroup, 2, 3, N::Units, 0.5, 5, 1, 4.5, 0.5},
         {"named-all", C::CancelGroup, 2, 3, N::Full, kNaN, 5, 1, 3, 2},
-        {"named-half-rest", C::CancelGroup, 2, 3, N::HalfThenRest, kNaN, 5, 1, 3, 2},
+        // derived: the forecast reads the book (rule 6); a close made anew plays again (rules 7 and 10)
+        // expectation corrected: 2 -> 3, because three plays leave 2 opposite units before the closes fill.
+        {"named-half-rest", C::CancelGroup, 2, 3, N::HalfThenRest, kNaN, 5, 1, 3, 2, 0.0, 3},
         // Derived, not measured: the default size is five, so closing
         // the two held units leaves three to open.
         {"default-capped", C::Order, 2, 0, N::None, kNaN, kNaN, 5, 2, 3},

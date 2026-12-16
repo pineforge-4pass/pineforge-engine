@@ -1668,7 +1668,8 @@ void cap_at_close(int d) {
     s.link.end();
 }
 
-// An ordinary close marks the loss before the limit is lowered.
+// derived from rule 22; no Pine script can change the limit during a run
+// An ordinary close marks the loss before the host lowers the limit.
 // The repeated open has no breaking fill to wait for.
 void loss_after_ordinary_mark(int d) {
     Strategy s;

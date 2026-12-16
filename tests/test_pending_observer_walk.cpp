@@ -757,6 +757,10 @@ void cost_row(const pf_pending_order_v1_t& raw, pf_pending_order_v1_t& row) {
         row.quantity_intent_kind = 3;
         row.quantity_intent_numerator = raw.qty_percent;
         row.quantity_intent_denominator = 100.0;
+    } else if (raw.type == 3 && std::isfinite(raw.qty)) {
+        // derived: a plain order shows the request of its call
+        row.quantity_intent_kind = 2;
+        row.quantity_intent_units = raw.qty;
     }
     // Named exits reduce. An entry or plain order with no group kind
     // has no group, even if the call supplied a name.

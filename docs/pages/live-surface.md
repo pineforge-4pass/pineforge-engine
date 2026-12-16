@@ -40,7 +40,7 @@ these recomputation controls.
 | `strategy_pending_orders_len` | Count of pending rows. Each exit on a lot has one row, even with two working prices. `0` if `s` is `NULL`. | N/A — read-only. | No |
 | `strategy_pending_order_get` | Copy the *i*-th row into a `pf_pending_order_v1_t` snapshot (see [The pending-order mirror](#live_surface_pending_mirror)). | N/A — read-only. | No |
 | `strategy_pending_order_layout` | The field table (`pf_field_desc_t[]`: name, type, offset, size) of `pf_pending_order_v1_t` as this runtime compiled it. Static storage, no handle needed. | N/A — static. | No |
-| `strategy_pending_order_fill_qty` | The contracts the *i*-th resting order would open if filled at a given price, the sizing rule (`EXPLICIT` 0, `FROZEN_PLACEMENT` 1, or `AT_FILL` 3), and a `close_only` flag. A pure stop entry placed flat with percent-of-equity default sizing and no explicit quantity reports partition 1 when its frozen quantity and the fill price are finite and positive. `DEFAULT_STOP_PLACEMENT` (2) is reserved for ABI compatibility; the native engine never writes it. Returns `0` on success; `1` — with `qty` NaN, `close_only` 0, `partition` -1 — when the order is an EXIT (its fill qty is decided against the live position at the fill); `-1` with nothing written when `s` is `NULL`, `index` is out of range, or any out-pointer is `NULL`. | N/A — read-only. | No |
+| `strategy_pending_order_fill_qty` | `qty` is the number of contracts the book shows the *i*-th resting order would open at the time of the read, after the market calls already made on this bar; a later fill can differ. The call also returns the sizing rule (`EXPLICIT` 0, `FROZEN_PLACEMENT` 1, or `AT_FILL` 3) and a `close_only` flag. A pure stop entry placed flat with percent-of-equity default sizing and no explicit quantity reports partition 1 when its frozen quantity and the fill price are finite and positive. `DEFAULT_STOP_PLACEMENT` (2) is reserved for ABI compatibility; the native engine never writes it. Returns `0` on success; `1` — with `qty` NaN, `close_only` 0, `partition` -1 — when the order is an EXIT (its fill qty is decided against the live position at the fill); `-1` with nothing written when `s` is `NULL`, `index` is out of range, or any out-pointer is `NULL`. | N/A — read-only. | No |
 | `strategy_pending_order_level_resolved` | `1` when the *i*-th order's `from_entry`-relative offsets resolve now (entries/plain orders/empty-`from_entry` exits: always; a bound exit: only once that entry has filled in the current cycle). `-1` if `s` is `NULL` or `index` is out of range. | N/A — read-only. | No |
 | `strategy_pending_order_effective_levels` | The *i*-th order's resolved `stop`/`limit`/`trail_activation` price levels, as the fill path resolves them. `NaN` for an unset/unresolvable leg. Returns `0`; `-1` with nothing written under the same three conditions as `strategy_pending_order_fill_qty` (`s` `NULL`, `index` out of range, or any out-pointer `NULL`). | N/A — read-only. | No |
 | `strategy_trail_best_price` | The running trail extreme (`trail_best_price_`) the exit trail legs ride: high-since-fill for a long, low-since-fill for a short. `NaN` if `s` is `NULL` or no position has filled. | N/A — read-only. | No |
@@ -360,9 +360,9 @@ self-described by `strategy_pending_order_layout`, so an FFI consumer
 builds its struct from that table instead of a hand-typed copy —
 the mirror can grow (append-only) without breaking it.
 
-`strategy_pending_order_fill_qty` reports before the fill: its quantity and its
-`close_only` flag describe what the fill of the resting order would book if the
-book stayed as it is now. The report is made before the fill and does not
+`strategy_pending_order_fill_qty` reports the opening quantity the book shows
+at the time of the read, after the market calls already made on this bar;
+a later fill can differ. The report is made before the fill and does not
 account for checks the fill makes at fill time against equity, price and margin
 (for example, an entry the account cannot afford in whole units). In those
 cases the fill can differ from the report. The report also does not model a
@@ -372,18 +372,12 @@ outside the market closes described below. An entry that names its own
 quantity, or a row whose request cannot be read (a row held in the source's
 shadow queue), is reported by the prior-cycle rule alone.
 
-A `strategy.order` facing an opposite position reports the quantity it would
-transact. The report first deducts working market closes placed before the
-order on the same bar and ahead of it in the book. With `close_entries_rule = "ANY"`,
-a partial or full named close draws from that entry's remaining units.
-A plain order with an explicit size transacts its remaining units, opening any
-excess. An OCA cancel order or a default-sized order can only close what is
-left of the opposite position, but opens its size if the close left it flat.
+For a `strategy.order` facing an opposite position, including an order in an
+OCA cancel group, `qty` is what remains to open after covering that position
+in the book. With `close_entries_rule = "ANY"`, the book applies a named close
+to its own lot first, then to other lots if needed.
 `close_only` is 1 when the planned fill has no opening leg. A remainder within
-the fill's quantity tolerance counts as flat. If a fill recalculation queues a
-market close for the next open before placing a limit order, the plan deducts
-that close when the rest of the bar misses the limit and the next open, if it is
-known, misses it too.
+the fill's quantity tolerance counts as flat.
 The plan does not predict other races with staged or conditional closes.
 
 ## Evidence {#live_surface_evidence}

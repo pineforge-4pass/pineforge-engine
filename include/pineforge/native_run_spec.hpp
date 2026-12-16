@@ -713,15 +713,15 @@ struct NativeRunSpec {
     /// What native_events() can still return; see NativeEventRetention.
     /// Folded into the spec digest only when it is not Window.
     NativeEventRetention event_retention = NativeEventRetention::Window;
-    /// Opt-in limit fill penetration, in price ticks. Zero (the default) keeps
-    /// touch fills on the limit level itself. When positive (with price_tick > 0),
-    /// a resting limit on a plain bar path (unless marked
-    /// `Limit::ignore_penetration`) becomes fillable
-    /// intrabar only once the path reaches at least this many ticks beyond its
-    /// plain limit level (buy: price <= level - N * price_tick; sell:
-    /// price >= level + N * price_tick), while a crossing still books at the
-    /// limit price and an opening print already at or past the limit keeps
-    /// open-point execution. Folded into the continuation digest only when nonzero.
+    /// With a positive price tick, a buy limit needs a price at least this
+    /// many ticks below its level, a sell limit that many ticks above.
+    /// The distance applies in every round, including at the open and after
+    /// a stop-limit activates. Zero (the default) lets a touch qualify.
+    /// `Limit::ignore_penetration` sets the distance to zero for that limit.
+    /// A crossing books the limit price. An opening print that reaches the
+    /// required distance books the opening price, even at the exact threshold.
+    /// `Limit::fill_through` affects slippage, not the required distance.
+    /// Folded into the continuation digest only when nonzero.
     std::uint32_t limit_fill_penetration_ticks = 0;
     /// Opt-in quantity tolerance, in units (finite, positive): two quantities
     /// within it of each other are one quantity to the settlement. A close

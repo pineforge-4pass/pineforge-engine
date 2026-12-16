@@ -302,17 +302,16 @@ void check_activated_stop_limit_rests_as_limit(Input mode, bool is_long) {
 
     if (mode == Input::Ticks) {
         // A second print at the stop cannot fill the resting limit.
-        // Only the later, better print on bar 1 reaches it.
+        // The next leg crosses the limit on its way to the better print.
         input[1].open = 100;
         input[1].high = std::max(100.0, better_open);
         input[1].low = std::min(100.0, better_open);
         Probe reached(Entry::BelowLimit, is_long);
         run(reached, input, mode);
         require(reached.trade_count() == 1, "repeated stop print must leave one fill");
-        // Kept at the earlier value: no TradingView reading yet.
-        // PROBE P-LL-later-limit: Does a later print through the limit
-        // fill at the limit or at the better print?
-        check_trade(reached, 0, 1, better_open, 10);
+        // derived from rule 13: a stop-limit's limit reached on a later leg is booked at its own level
+        // expectation corrected: 99.98/100.02 -> 99.99/100.01, because the leg from 100 crosses the limit first.
+        check_trade(reached, 0, 1, touch_price(limit), 10);
         require(reached.get_trade(0).exit_price == exit_price,
                 "later touch must retain the scheduled exit quote");
         require(reached.remaining() == 0, "later touch must leave a flat final book");
