@@ -1092,8 +1092,10 @@ static host_state* run_c(const char* tag, int stream, int magnify, int typed_con
     }
     ext = ext_spec(st);
     if (typed_config_checks) {
-        /* A negative tick leaves the handle unconfigured and usable. */
-        pf_native_run_spec_v1 bad = base_spec(-1.0);
+        /* C1: the typed configuration path on the handle the run then uses. A
+         * grid with no ladder is refused by name and the handle stays
+         * Unconfigured and usable (native_c_api.h:3062-3066, :3088-3099). */
+        pf_native_run_spec_v1 bad = base_spec(0.0);
         uint32_t err = 999, field = 999;
         pf_native_state_v1 s;
         const int rc = strategy_configure_native_ext_result_v1(st->h, &bad, &ext, &err, &field);
@@ -1102,9 +1104,9 @@ static host_state* run_c(const char* tag, int stream, int magnify, int typed_con
         s.version = PF_NATIVE_API_VERSION;
         strategy_native_state_v1(st->h, &s);
         cfield("cfg.refusal", "status:%d;err:%u;field:%u", rc == PF_NATIVE_OK ? 0 : 1, err, field);
-        ccheck("C1", "c-typed-configuration", rc == PF_NATIVE_E_ARGUMENT && err == PF_NATIVE_SPEC_ERROR_NOT_FINITE_POSITIVE
-                   && field == PF_NATIVE_SPEC_FIELD_PRICE_TICK && s.lifecycle == PF_NATIVE_LIFECYCLE_UNCONFIGURED,
-               "a negative tick answers E_ARGUMENT at PRICE_TICK, handle still UNCONFIGURED");
+        ccheck("C1", "c-typed-configuration", rc == PF_NATIVE_E_ARGUMENT && err == PF_NATIVE_SPEC_ERROR_GRID_REQUIRES_PRICE_TICK
+                   && field == PF_NATIVE_SPEC_FIELD_PRICE_GRID && s.lifecycle == PF_NATIVE_LIFECYCLE_UNCONFIGURED,
+               "a refused spec answers E_ARGUMENT, GRID_REQUIRES_PRICE_TICK at PRICE_GRID, handle still UNCONFIGURED");
     }
     ro.setup_err = 999;
     ro.setup_field = 999;

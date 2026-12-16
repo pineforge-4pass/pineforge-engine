@@ -1984,10 +1984,11 @@ void findings(const Run& plain, const Run& mag) {
 
 // ============================================================ typed configuration
 void typed_configuration() {
-    // Zero supplies a grid. A negative tick still fails at configuration.
+    // A quantizing grid with no ladder: GridRequiresPriceTick at PriceGrid
+    // (native-engine.md:339-341). C++ fails the host (native_host.hpp:1156-1161).
     AcidHost bad(Opts{});
     NativeRunSpec spec = make_spec(Opts{});
-    spec.price_tick = -1.0;
+    spec.price_tick = 0.0;
     const auto r = bad.configure_native(spec);
     field("cfg.refusal", fmt("status:%d;err:%d;field:%d", static_cast<int>(r.status),
                              static_cast<int>(r.validation.error), static_cast<int>(r.validation.field)));
@@ -1995,9 +1996,9 @@ void typed_configuration() {
     out(fmt("CPPONLY cfg.cpp_host_after_refusal=kind:%d;failure:%d (the C ext path keeps its handle Unconfigured)",
             static_cast<int>(st.kind), static_cast<int>(st.failure.code)));
     fcheck("F12", "typed-refusal-path",
-           r.status == NativeSetupStatus::Failed && r.validation.error == NativeRunSpecError::NotFinitePositive
-               && r.validation.field == NativeRunSpecField::PriceTick,
-           "configure refusal is typed: NotFinitePositive at PriceTick");
+           r.status == NativeSetupStatus::Failed && r.validation.error == NativeRunSpecError::GridRequiresPriceTick
+               && r.validation.field == NativeRunSpecField::PriceGrid,
+           "configure refusal is typed: GridRequiresPriceTick at PriceGrid");
 }
 
 #ifdef ACID_WITH_C

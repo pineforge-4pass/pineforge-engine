@@ -240,7 +240,8 @@ void OrderLink::finish_bar() {
     auto& run = *run_;
     const double actual = host_.signed_position_size();
     const double expected = order_action::step_units(run.machine.held(), run.market.step);
-    if (actual != expected) {
+    // Rule 18: summing the lots and converting their total can differ by ulps.
+    if (order_action::quantity_count(actual) != order_action::quantity_count(expected)) {
         std::ostringstream message;
         message << std::setprecision(std::numeric_limits<double>::max_digits10)
                 << "position mismatch: host " << actual << ", order machine " << expected;

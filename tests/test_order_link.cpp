@@ -103,6 +103,11 @@ struct Strategy final : source::PineStrategyHost {
     void step(double units) { qty_step_ = units; }
     using PineStrategyHost::signed_position_size;
 
+    void sum_host_lots() {
+        position_qty_ = 0;
+        for (const auto& lot : pyramid_entries_) position_qty_ += lot.qty;
+    }
+
     void begin() {
         // Supply the host's side of the same declaration before each run.
         initial_capital_ = config_.initial_capital;
@@ -1915,6 +1920,42 @@ void extra_trade(int d) {
           error([&] { s.link.end(); }));
 }
 
+void fractional_lot_position(int) {
+    constexpr double unit = 1e-8;
+    constexpr std::int64_t requested = 200'000'000;
+    constexpr std::size_t lots = 20;
+    Strategy s;
+    s.step(0);
+    s.begin();
+    s.play(flat(0, 41), [&](const Piece&, bool) {
+        for (std::size_t i = 0; i < lots; ++i)
+            s.link.order(std::to_string(i), false, none, none, 0.1, {}, {}, 0);
+    });
+    s.play(flat(1, 41), [&](const Piece&, bool) {
+        // The host normally sets its total from steps. Here it adds up its
+        // own lots instead, so the total is not exact. Rule 18: twenty
+        // tenths are 200,000,000 units even though the binary64 sum is just
+        // above two in magnitude.
+        s.sum_host_lots();
+        check("short lot sum differs from the product", true, s.signed_position_size() < -requested * unit);
+        s.link.order("cover", true, none, none, requested * unit, {}, {}, 0);
+    });
+    s.play(flat(2, 41));
+    s.link.end();
+    // Rules 4, 15 and 18: the cover consumes every short lot exactly once.
+    check("closed lots", lots, s.closed_trade_count());
+    std::int64_t closed = 0;
+    for (std::size_t i = 0; i < s.closed_trade_count(); ++i) {
+        const double qty = s.closed_trade(i).qty;
+        const auto count = std::llround(qty / unit);
+        check("whole units per lot", 10'000'000, count);
+        check("booked row size", count * unit, qty);
+        closed += count;
+    }
+    check("closed whole units", requested, closed);
+    check("flat after closing all lots", 0.0, s.signed_position_size());
+}
+
 void foreign_position(int d) {
     Strategy s;
     s.begin();
@@ -2335,6 +2376,7 @@ int main() {
     run("refused plain recall", refused_plain_recall, 1);
     run("refused group member", refused_group_member, 1);
     run("symbol step ends with run", symbol_step_ends_with_run, 1);
+    run("fractional lots at bar end", fractional_lot_position, -1);
     run("default price tick", default_price_tick, 1);
     for (int held : {0, 1, -1}) {
         for (int entry : {0, 1, -1}) {
