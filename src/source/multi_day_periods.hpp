@@ -740,9 +740,9 @@ inline std::shared_ptr<TimeframeAggregator::PeriodSource> make_multi_day_period_
     params->aux = feeds.aux;
     params->n_aux = feeds.n_aux;
     params->tz = feeds.tz;
-    // Use the calendar's full-day decision for both coverage and stamps.
-    // An empty session denotes an uninterrupted day starting at midnight.
-    params->session = params->every_day ? std::string{} : calendar->literal();
+    // Reuse the feed's calendar for continuous sessions. Only explicit
+    // windows that together cover the full day need a midnight clock.
+    params->session = params->every_day && !calendar->all_day() ? std::string{} : feeds.session;
     params->calendar = std::move(*calendar);
     {
         detail::HeldDays held(*params);

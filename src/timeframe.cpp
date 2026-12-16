@@ -430,10 +430,8 @@ struct SessionDaySchedule {
 };
 
 // Membership uses the union of regular hours, independent of the grid.
-bool parse_session_breaks(const std::string& session, SessionDaySchedule& out,
-                          const std::string& tz, int64_t day = 0) {
+bool parse_session_breaks(const native_calendar::SessionCalendar* calendar, SessionDaySchedule& out) {
     out = SessionDaySchedule{};
-    const auto* calendar = schedule_on(session, tz, day);
     if (!calendar || calendar->windows().size() < 2) return false;
     int* opens = out.open;
     int* closes = out.close;
@@ -678,6 +676,14 @@ static std::optional<int64_t> masked_overnight_day_open(int64_t ms, const std::s
     const auto* calendar = native_calendar::window_mask_calendar(session, tz, ms);
     if (!calendar || !native_calendar::extends_past_midnight(native_calendar::schedule_at(*calendar, ms)))
         return std::nullopt;
+    // A regular UTC cycle with both dates enabled has no earlier closed
+    // dates to fold into its trading day. The ordinary stamp is its open.
+    if (!calendar->dated() && is_utc_tz(tz)) {
+        const auto day = session_day_index_nominal(ms, tz, session);
+        const auto weekday = static_cast<unsigned>(((day + 4) % 7 + 7) % 7);
+        const auto days = (1u << (weekday + 1)) | (1u << ((weekday + 1) % 7 + 1));
+        if ((calendar->day_mask() & days) == days) return session_day_stamp_real_ms(day, tz, session);
+    }
     static const auto daily = *native_calendar::parse_timeframe("D");
     auto& memo = native_calendar::window_calendar_memo(*calendar);
     if (const auto interval = native_calendar::interval_containing(*calendar, daily, ms, memo))
@@ -781,7 +787,10 @@ static int64_t session_period_next_first_day(int64_t d, const std::string& sessi
 static int64_t session_day_close_real_ms(int64_t d, const std::string& tz,
                                          const std::string& session) {
     const auto* active = schedule_on(session, tz, d);
-    const int close = active ? active->origin_minutes() + session_grid_policy::regular_end(*active) : 1440;
+    SessionDaySchedule breaks;
+    const int length = parse_session_breaks(active, breaks) ? breaks.closes()[breaks.count - 1]
+        : active ? session_grid_policy::regular_end(*active) : 1440;
+    const int close = (active ? active->origin_minutes() : 0) + length;
     return session_wall_minute_ms(d * 1440 + close, tz);
 }
 
@@ -1177,6 +1186,10 @@ TimeframeAggregator::TimeframeAggregator(const std::string& target_tf,
     : TimeframeAggregator(target_tf, input_tf) {
     anchor_tz_ = tz.empty() ? "UTC" : tz;
     anchor_session_ = session;
+    // Bind the shared window definitions at setup. Per-bar work only
+    // needs the active day's normalized spans.
+    if (session.find_first_of(native_calendar::window_separators) != std::string::npos)
+        native_calendar::kept_calendar(anchor_session_, anchor_tz_);
 }
 
 void TimeframeAggregator::reset_current(const Bar& bar) {
@@ -1255,8 +1268,8 @@ std::optional<AggregatedBar> TimeframeAggregator::next_fixed_completion(
             auto next_open = session_covered_instant_ms(cursor, anchor_tz_, anchor_session_);
             SessionDaySchedule windows;
             const auto ordinal = session_day_index_nominal(cursor, anchor_tz_, anchor_session_);
-            if (next_open == cursor && parse_session_breaks(anchor_session_, windows, anchor_tz_, ordinal)) {
-                const auto* active = schedule_on(anchor_session_, anchor_tz_, ordinal);
+            const auto* active = schedule_on(anchor_session_, anchor_tz_, ordinal);
+            if (next_open == cursor && parse_session_breaks(active, windows)) {
                 const auto origin = (ordinal * 1440 + active->origin_minutes()) * 60000;
                 const auto at = calendar_clock_ms(cursor, anchor_tz_, true) - origin;
                 for (int i = 0; i + 1 < windows.count; ++i) {
@@ -2367,7 +2380,7 @@ std::vector<int64_t> internal::two_leg_trading_day_stamps(const std::string& tz,
         const int64_t day = session_day_index_nominal(ms, tz, session);
         if ((i == 0 || day != prev_day)
             && (!session_grid_policy::night_leg_first(session, tz, ms)
-                || !parse_session_breaks(session, legs, tz, day) || legs.count != 2))
+                || !parse_session_breaks(schedule_on(session, tz, day), legs) || legs.count != 2))
             return {};
         // The night leg runs from the session-day's open to the day leg's open.
         const bool night = calendar_clock_ms(ms, tz, true) - session_day_open_nominal_ms(day, session)

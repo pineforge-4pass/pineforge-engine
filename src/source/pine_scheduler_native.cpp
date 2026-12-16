@@ -6,6 +6,7 @@
 #include "pine_host_reads.hpp"
 #include "multi_day_periods.hpp"
 #include "order_link_run.hpp"
+#include "../runtime_ambient.hpp"
 #include "../session_grid_policy.hpp"
 #include <pineforge/run_failure.hpp>
 #include <pineforge/selected_window.h>
@@ -913,6 +914,13 @@ std::int64_t PineScheduler::chart_time(std::int64_t open_ms, const PineStrategyH
         && internal::tf_to_clock_seconds(retained_.input_tf) == kSecPerDay
         && session_grid_policy::first_window(session, zone, open_ms).runs_overnight()) {
         const auto stamp = session_period_open_ms(open_ms, zone, session, CalendarPeriod::DAY);
+        if (internal::tl_day_roll == internal::kDayRollYes) {
+            // The feed labels a session at the preceding close. A warmup
+            // label in the break covers the session about to open.
+            const auto covered = session_covered_instant_ms(retained_.bars.back().timestamp, zone, session);
+            return std::max(session_period_close_ms(stamp - 1, zone, session, CalendarPeriod::DAY),
+                            session_period_close_ms(covered, zone, session, CalendarPeriod::DAY));
+        }
         // A local day need not be 24 elapsed hours. The close either opens
         // the next session or lies in the break before its first window.
         const auto close = session_period_close_ms(retained_.bars.back().timestamp,
