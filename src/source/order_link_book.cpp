@@ -1,6 +1,7 @@
 #include "order_link_run.hpp"
 #include "../engine_internal.hpp"
 #include "../engine_settlement_stage.hpp"
+#include "../engine_value_invalid.hpp"
 #include "../native_execution_consumer.hpp"
 #include "../native_matching.hpp"
 #include "../report_replay.hpp"
@@ -237,10 +238,16 @@ native_order::ExecutionAppliedEvent OrderLink::Run::execution_event(
     point.open_ms = bar.time_ms;
     event.raw_price = machine.state().here;
     event.resolved_price = fill.price;
-    // All legs of a live calculation share its coordinate and clock.
     if (host.scheduler_.input_is_observed_ticks()) {
         point.effective_time_ms = std::max(point.effective_time_ms,
                                            current->decision.decision_floor_ms);
+        // The closing round keeps the calculation's clock and the last print's price.
+        if (closing && point.provenance == NativePriceProvenance::Calculation
+            && (order_machine::is_account_call(fill.terms)
+                || fill.terms.from == order_machine::From::NextPoint)) {
+            point.provenance = NativePriceProvenance::AfterCalculationClose;
+            point.path_phase = NativePathPhase::Close;
+        }
     } else {
         point.effective_time_ms = bar.time_ms;
         point.source_price_time_ms = source_time_ms;
@@ -414,7 +421,14 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
     }
     stage.survivors.resize(survivors);
     stage.after_qty = step_units(total, market.step);
-    if (fill.opened) entries.add(host.accounting_price(part.price), stage.opening);
+    if (fill.opened) {
+        double opening_fee = order_action::commission_share(stage.ticket, stage.opening);
+#ifdef PINEFORGE_VALUE_INVALID_FIXTURES
+        opening_fee = internal::fixture_execution_value("fee.opening", opening_fee);
+#endif
+        checked_execution_fee(opening_fee);
+        entries.add(host.accounting_price(part.price), stage.opening);
+    }
     stage.after_price = entries.average(stage.after_qty);
 
     if (!std::isfinite(stage.ticket.amount))

@@ -597,8 +597,10 @@ void change_size_with_room(int) {
             || !check("NOT COMPARED: original size", 1, orders.front().steps)) return;
         s.enter("A", 1, 3, 99);
         if (check("resized bid remains", 2u, orders.size())) {
-            check("resized order", "A", orders.back().terms.key);
-            check("full increase fits the room", 3, orders.back().steps);
+            // expectation corrected: back -> front, because A's first call sets its place.
+            check("resized order", "A", orders.front().terms.key);
+            // expectation corrected: back -> front, because A's last call sets its size in that place.
+            check("full increase fits the room", 3, orders.front().steps);
         }
     });
     s.link.end();
@@ -689,7 +691,7 @@ void hash_before_general_exit(int) {
     prepare(narrow);
     prepare(wide);
     BrokerStateHashSink first, second;
-    // P ranks at 0 and A at 1, with or without the close that names P.
+    // At 16 places P ranks at 0 and A at 1. A close-all looks up neither id.
     narrow.play(flat(3, 37), [&](const Piece&, bool) {
         narrow.link.close_all();
         const auto [p, a] = queue(narrow.link, first);
@@ -697,23 +699,23 @@ void hash_before_general_exit(int) {
     });
     wide.play(flat(3, 37), [&](const Piece&, bool) {
         wide.link.close_all();
-        // Only a fill looks up an id. Naming P here leaves 13 ids at 16 places.
+        // P has an open lot, so naming it looks it up with 13 ids already placed.
         wide.link.close("P", {}, none, none, false, 2);
         const auto [p, a] = queue(wide.link, second);
-        // Derived, not measured.
-        check("P still queues first after the named close", true, p < a);
+        // expectation corrected: P -> A, because at 32 places A ranks at 1 and P at 16.
+        check("A queues first after the named close", true, a < p);
     });
     const auto& a = source::OrderLinkTest::machine(narrow.link).state();
     const auto& b = source::OrderLinkTest::machine(wide.link).state();
     check("NOT COMPARED: remembered names", 13u, a.seen.size());
     check("NOT COMPARED: same names in order", true, a.seen == b.seen);
     check("NOT COMPARED: first width", 16u, a.name_places);
-    // Derived, not measured.
-    check("second width", 16u, b.name_places);
+    // expectation corrected: 16 -> 32, because 13 ids exceed three quarters of 16 at lookup.
+    check("second width", 32u, b.name_places);
     check("NOT COMPARED: last ticket", a.tail, b.tail);
     check("NOT COMPARED: price", a.here, b.here);
-    // Derived, not measured.
-    check("same hash before the stop", true, first.h == second.h);
+    // expectation corrected: true -> false, because the name table width is part of the state.
+    check("same hash before the stop", false, first.h == second.h);
     narrow.link.end();
     wide.link.end();
 }

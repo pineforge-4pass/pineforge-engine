@@ -207,11 +207,6 @@ Due Account::booked(const Booked& lot, Steps waiting, const ObserveEquity& obser
     auto& lots = state_.lots;
     if (lot.opened) {
         const double size = step_units(std::abs(lot.steps), market_.step);
-        double opening_fee = order_action::commission_share(ticket, size);
-#ifdef PINEFORGE_VALUE_INVALID_FIXTURES
-        opening_fee = internal::fixture_execution_value("fee.opening", opening_fee);
-#endif
-        checked_execution_fee(opening_fee);
         lots.push_back({lot.lot, lot.steps, price, {}});
         const Due due = assess(lots, market_, terms_, rate_, price, waiting, closed_equity(), 0, observe);
         lots.back().fee = ticket.portion(size);

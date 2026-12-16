@@ -296,7 +296,7 @@ A held lot does not prevent this. An entry reverses by rule 4. A plain order tra
 
 *Recorded on TradingView 2026-12-13 and 2026-12-14.*
 
-Rule 5d applies whether the call comes in the same calculation or a later one.
+Rule 5d has one exception inside a calculation: the first call of an id sets the order's place and the last call sets its size. Once the order has rested, a change of units or price sends it to the back, and changing them back does not bring it forward. The comment follows the last call.
 Changing sides under a pending id stopped the run with `RE10028` for both `strategy.entry` and `strategy.order`.
 This covered a market order still waiting in its own calculation, a plain stop, a limit and both armed and unarmed stop-limits.
 TradingView also refused the change for a waiting limit, stop or stop-limit in the recalculation after a fill at the open.
@@ -408,10 +408,10 @@ Use `(h xor (h >> 16))` modulo the table size. Lowest place first. A new id goes
 Start with 16 places. Each time a fill looks up an entry id, even one already placed, it first doubles the table if the ids already placed number more than three quarters of the places.
 A fill looks up its entry id when it opens a lot and when it closes a lot whole, even if another lot of that id remains.
 Both paths use the same comparison: with n ids placed at P places, double when n > 3P/4.
-A named exit or close looks up its entry id only through its fill, when that fill closes a lot whole. The call itself looks nothing up, and neither does a partial close.
+A strategy.exit that names an entry id looks it up when the call is accepted, even if its order waits for a fill. A strategy.close looks up its id at the call when that id has an open lot. A partial close looks nothing up.
 A partial cut, waiting order, cancellation, close-all call or passing bar does not.
 A call that takes several lots takes them in the table's order as it stands when the call is issued; the growth its own whole closes cause changes only later look-ups.
-An id enters with its first lot. No id leaves during the run.
+An id enters with its first lot, or earlier with the first accepted strategy.exit that names it. No id leaves during the run.
 
 Eight names at one place double the table at once below 64 places. At 64 or more, make that place a search tree.
 Keep its root first. A new name follows its parent. Do not walk the names in sorted order.

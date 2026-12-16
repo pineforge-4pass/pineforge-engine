@@ -175,7 +175,8 @@ struct Want {
     double pnl;
     double favorable;
     double adverse;
-    double tol;          // for the pnl and the two excursion columns
+    double tol;          // for pnl and drawdown
+    double runup_tol = tol;
 };
 
 void run_row(const char* tag, LongLot& book, const std::vector<Bar>& bars, double entry_price,
@@ -208,7 +209,7 @@ void run_row(const char* tag, LongLot& book, const std::vector<Bar>& bars, doubl
         // rest of the lot's are the whole bar's. A column that must be zero
         // is held to 1e-9 at most.
         const double zero_tol = std::min(want.tol, 1e-9);
-        CHECK(near(row.max_runup, want.favorable, want.favorable == 0.0 ? zero_tol : want.tol));
+        CHECK(near(row.max_runup, want.favorable, want.favorable == 0.0 ? zero_tol : want.runup_tol));
         CHECK(near(row.max_drawdown, want.adverse, want.adverse == 0.0 ? zero_tol : want.tol));
     }
 }
@@ -299,8 +300,9 @@ int main() {
              (3.0 - 0.1) * owed, 0.0, 1e-12},
             {"low sale", true, 2, owed, 1e-10, 0.9, (0.9 - 0.1) * owed,
              (3.0 - 0.1) * owed, 0.0, 1e-12},
+            // derived from rule 17 as recorded: a trade's run-up is cut to r(x) once, at the end.
             {"rest", false, 3, rest, 1e-9, 1.0, (1.0 - 0.1) * rest,
-             (3.0 - 0.1) * rest, 0.0, 1e-6}});
+             289997.1, 0.0, 1e-6, 0.0}});
     }
 
     std::printf("test_margin_call_long_tick_excursion: %d passed, %d failed\n", passed, failed);
