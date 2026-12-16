@@ -216,6 +216,7 @@ class LoadRequests(unittest.TestCase):
             self.assertEqual(facts["SYN:DXY"]["type"], "index")
             self.assertEqual(facts["SYN:DXY"]["mintick"], "0.001")
             self.assertEqual(facts["SYN:DXY"]["valid"], "true")
+            self.assertNotIn("trading_hours", facts["SYN:DXY"])
             self.assertEqual(facts["SYN:GONE"], {"valid": "false"})
             provenance = probe_requests_provenance(requests)
             self.assertEqual(provenance["feeds"][0]["sha256"], _sha(FEED_CSV))
@@ -256,6 +257,17 @@ class LoadRequests(unittest.TestCase):
                 root = Path(tmp)
                 _materialize(root, doc)
                 self._refused(root, pattern)
+
+    def test_trading_hours_must_be_text_and_do_not_replace_session(self) -> None:
+        doc = _manifest()
+        facts = doc["symbols"]["SYN:DXY"]["facts"]
+        facts["tradingHours"] = 1700
+        with self.assertRaisesRegex(RequestsManifestError, r"facts\.tradingHours must be a string"):
+            validate_probe_requests(doc)
+        facts["tradingHours"] = "1700-1600"
+        del facts["session"]
+        with self.assertRaisesRegex(RequestsManifestError, r"facts must carry exactly"):
+            validate_probe_requests(doc)
 
     def test_files_are_verified(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -349,6 +361,20 @@ class LoadRequests(unittest.TestCase):
 
 
 class InstallRequests(unittest.TestCase):
+    def test_trading_hours_reach_only_the_request_that_declares_them(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            doc = _manifest()
+            doc["symbols"]["SYN:DXY"]["facts"]["tradingHours"] = "1700-1600"
+            _materialize(root, doc)
+            requests = load_probe_requests(Path("/b") / SLUG, environ={REQUESTS_ROOT_ENV: str(root)})
+            fake = _FakeLibrary()
+            _strategy(fake).run(_chart(root), probe_requests=requests)
+            facts = [e[1:] for e in fake.events if e[0] == "facts"]
+            self.assertIn(("SYN:DXY", "session", "regular"), facts)
+            self.assertEqual([f for f in facts if f[1] == "trading_hours"],
+                             [("SYN:DXY", "trading_hours", "1700-1600")])
+
     def test_missing_path_setter_keeps_the_default(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             fake = _FakeLibrary()

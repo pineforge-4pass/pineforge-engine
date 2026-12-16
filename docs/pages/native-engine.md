@@ -2976,8 +2976,13 @@ begin-time hook, after its same-symbol sites, which keep their own route. The
 kernel merges; the adapter runs the site's payload on every bar handed over, in
 the requested context: history offsets and TA state over the context's own
 bars, `bar_index` the context's, `time_close` the bar's own close, `syminfo.*`
-the symbol's facts (`syminfo.tickerid` is the string the script passed). On a
-D, W or M chart the adapter judges TradingView's merge against the chart bar's
+the symbol's facts (`syminfo.tickerid` is the string the script passed).
+The `session` fact gives `syminfo.session` its kind. The optional
+`trading_hours` fact gives the clock its local schedule, for example
+`1700-1600` or `24x7`. Without it the clock uses `session` as before;
+when that holds only `regular` or `extended`, the day starts at local midnight.
+
+On a D, W or M chart the adapter judges TradingView's merge against the chart bar's
 own period: after the input's deliveries it runs the bars closed by the chart
 bar's `time_close` (lookahead off), or opened by its `time` (lookahead on, an
 intraday requested timeframe), that the kernel has not handed over yet, and a

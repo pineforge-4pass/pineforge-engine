@@ -743,11 +743,11 @@ struct NativeRunSpec {
     std::string country;
     SessionCorrections session_corrections;
     SessionHolidays session_holidays;
+    std::string session_kind = "regular";
 };
 
-/// Which field a validation refused, in deterministic first-error order. It is
-/// what lets a host report "which field" instead of "invalid"; every enumerator
-/// names a NativeRunSpec member or one of its nested blocks.
+/// Validation reports the first field it refused, in deterministic order.
+/// Each name refers to a NativeRunSpec member or one of its nested blocks.
 enum class NativeRunSpecField : std::uint8_t {
     None,
     SessionKey, RunNumber, InputTimeframe, ScriptTimeframe,

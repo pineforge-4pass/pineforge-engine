@@ -30,6 +30,7 @@
 #include <pineforge/na.hpp>
 #include <pineforge/native_host.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
+#include <pineforge/ta.hpp>
 
 #include <cmath>
 #include <cstdint>
@@ -42,6 +43,9 @@
 #if !defined(PINEFORGE_HAS_SYMBOL_FEED_V1) || !defined(PINEFORGE_HAS_SYMBOL_FEED_COLUMN_V1) \
     || !defined(PINEFORGE_HAS_SYMBOL_FACTS_V1) || !defined(PINEFORGE_HAS_RECORDED_SERIES_V1)
 #error "the symbol-data C ABI probes are missing"
+#endif
+#if PINEFORGE_HAS_SESSION_KIND_V1 != 1
+#error "the session kind and trading hours probe is missing"
 #endif
 #ifndef PINEFORGE_HAS_SYMBOL_SECURITY_EVAL_V1
 #error "the symbol key overload of register_security_eval is missing"
@@ -117,6 +121,7 @@ public:
     double close_ = na<double>(), column_ = na<double>();
     double requested_tick_ = na<double>();
     std::string type_;
+    std::uint64_t data_digest() const { return symbol_data_digest_; }
     void configure_security_evaluators() override {
         security_eval_states_.clear();
         if (foreign) register_security_eval(0, "SYN:US10Y", "D", input_tf_, false, false, false);
@@ -154,6 +159,7 @@ void supplied_symbol_metadata() {
     };
     Reader empty;
     run(empty);
+    CHECK(empty.chart_info.session_kind == "regular");
     CHECK(empty.chart_info.country.empty());
     CHECK(empty.chart_info.session_corrections.empty());
     CHECK(empty.chart_info.session_holidays.empty());
@@ -303,6 +309,8 @@ void setters_install_a_foreign_site() {
     CHECK(reader.close.size() == chart.size());
     CHECK(reader.chart_info.country == "XX");
     CHECK(reader.requested_info.country == "YY");
+    CHECK(reader.requested_info.session.empty());
+    CHECK(reader.requested_info.session_kind.empty());
     CHECK(reader.chart_info.session_corrections.size() == 1
           && reader.chart_info.session_corrections.front().first == 20300102);
     CHECK(reader.requested_info.session_corrections.size() == 1
@@ -346,6 +354,135 @@ void setters_install_a_foreign_site() {
         CHECK(std::isnan(barren.close[j]));
         CHECK(std::isnan(barren.column[j]));
     }
+}
+
+void session_fact_hashes() {
+    scenario = "optional session facts and run identity";
+    const auto chart = daily_chart(2);
+    const auto hash = [&](const char* kind, const char* hours) {
+        Reader reader;
+        prime(reader);
+        reader.read_series = false;
+        const auto s = handle(reader);
+        if (kind) CHECK(strategy_set_syminfo_string(s, "session_kind", kind) == 0);
+        CHECK(strategy_set_symbol_facts(s, "SYN:A", "session", "regular") == 0);
+        if (hours) CHECK(strategy_set_symbol_facts(s, "SYN:A", "trading_hours", hours) == 0);
+        reader.run(chart.data(), static_cast<int>(chart.size()), "D", "D", false, 4,
+                   MagnifierDistribution::ENDPOINTS);
+        CHECK(reader.last_error().empty());
+        if (!hours) {
+            // The original request digest for one session fact, no feeds or recordings.
+            BrokerStateHashSink legacy;
+            legacy.u(0); legacy.u(1);
+            legacy.s("SYN:A"); legacy.s(""); legacy.b(false);
+            legacy.s(""); legacy.s(""); legacy.s("regular"); legacy.s("");
+            legacy.d(na<double>()); legacy.u(0);
+            CHECK(reader.data_digest() == legacy.h);
+        }
+        return reader.broker_state_hash();
+    };
+    const auto original = hash(nullptr, nullptr);
+    CHECK(original == hash("regular", nullptr));
+    CHECK(original != hash("extended", nullptr));
+    const auto evening = hash(nullptr, "1700-1600");
+    CHECK(original != evening);
+    CHECK(evening != hash(nullptr, "24x7"));
+}
+
+struct SessionReader final : source::PineStrategyHost {
+    std::string chart_hours;
+    std::string requested_hours;
+    std::string requested_kind;
+    ta::VWAP vwap;
+    std::vector<double> values;
+    int own_bars = 0;
+    int chart_bars = 0;
+
+    void configure_security_evaluators() override {
+        security_eval_states_.clear();
+        register_security_eval(0, "60", input_tf_, false);
+        register_security_eval(1, "SYN:A", "60", input_tf_, false, false, false);
+    }
+    void check_chart() const {
+        CHECK(syminfo_.session == chart_hours);
+        CHECK(syminfo_.session_kind == "extended");
+    }
+    void evaluate_security(int id, const Bar& bar, bool complete) override {
+        if (!complete) return;
+        if (id == 0) {
+            check_chart();
+            ++own_bars;
+            return;
+        }
+        CHECK(syminfo_.session == requested_hours);
+        CHECK(syminfo_.session_kind == requested_kind);
+        values.push_back(vwap.compute(bar.close, bar.volume, bar.timestamp,
+                                      syminfo_.timezone, syminfo_.session));
+    }
+    void on_source_bar(const Bar&) override {
+        check_chart();
+        ++chart_bars;
+    }
+};
+
+void requested_trading_hours() {
+    const auto check = [](const char* chart_hours, const char* zone, const char* kind, const char* hours,
+                          const std::vector<std::int64_t>& opens, const std::vector<double>& want) {
+        SessionReader reader;
+        const auto s = handle(reader);
+        reader.chart_hours = chart_hours;
+        reader.requested_kind = kind ? kind : "";
+        reader.requested_hours = hours ? hours : reader.requested_kind;
+        strategy_set_syminfo_session(s, chart_hours);
+        CHECK(strategy_set_syminfo_string(s, "session_kind", "extended") == 0);
+        CHECK(strategy_set_syminfo_string(s, "session_kind", "overnight") == -1);
+        if (zone) CHECK(strategy_set_symbol_facts(s, "SYN:A", "timezone", zone) == 0);
+        if (kind) CHECK(strategy_set_symbol_facts(s, "SYN:A", "session", kind) == 0);
+        if (hours) {
+            CHECK(strategy_set_symbol_facts(s, "SYN:A", "trading_hours", hours) == 0);
+            CHECK(strategy_set_symbol_facts(s, "SYN:A", "trading_hours", "2500-1600") == -1);
+            CHECK(std::string(strategy_get_last_error(s)) ==
+                  "strategy_set_symbol_facts: invalid trading_hours '2500-1600'");
+            CHECK(std::string(strategy_get_last_error_code(s)) == "symbol_metadata_rejected");
+        }
+
+        std::vector<pf_bar_t> bars;
+        std::vector<std::int64_t> closes;
+        for (const auto t : opens) {
+            const double price = 2.0 + 4.0 * static_cast<double>(bars.size());
+            bars.push_back({price, price, price, price, 1, t});
+            closes.push_back(t + kHour);
+        }
+        CHECK(strategy_set_symbol_feed(s, "SYN:A", "60", bars.data(), closes.data(),
+                                       static_cast<int>(bars.size())) == 0);
+        std::vector<Bar> chart;
+        for (auto t = opens.front(); t < closes.back() + kHour; t += 15 * kMinute)
+            chart.push_back({1, 1, 1, 1, 1, t});
+        reader.run(chart.data(), static_cast<int>(chart.size()), "15", "15", false, 4,
+                   MagnifierDistribution::ENDPOINTS);
+        CHECK(reader.last_error().empty());
+        CHECK(reader.chart_bars == static_cast<int>(chart.size()));
+        CHECK(reader.own_bars > 0);
+        CHECK(reader.values == want);
+    };
+
+    // On March 8 and 9 the local 17:00 opens are 22:00 and 21:00 UTC.
+    // Local midnight falls seven hours after each open.
+    constexpr std::int64_t first = 1741471200000LL;  // 2025-03-08 22:00 UTC
+    constexpr std::int64_t second = first + 23 * kHour;
+    const std::vector<std::int64_t> opens{
+        first - 2 * kHour, first, first + 7 * kHour, first + 10 * kHour,
+        second - 2 * kHour, second, second + 7 * kHour};
+    scenario = "evening open across daylight saving time";
+    check("24x7", "America/New_York", "regular", "1700-1600", opens, {2, 6, 8, 10, 12, 22, 24});
+    scenario = "kind alone keeps the local midnight restart";
+    check("24x7", "America/New_York", "regular", nullptr, opens, {2, 4, 10, 12, 14, 16, 26});
+
+    scenario = "all-day request on a daytime chart";
+    const auto midnight = kFirstOpen + 30 * kMinute;  // 14:00 UTC
+    check("0900-1600", "UTC+10", nullptr, "24x7", {midnight - kHour, midnight}, {2, 6});
+    scenario = "unreported hours and kind stay empty";
+    check("24x7", nullptr, nullptr, nullptr, {first + kHour, first + 2 * kHour}, {2, 6});
 }
 
 struct PointValueReader final : source::PineStrategyHost {
@@ -591,6 +728,8 @@ int main() {
     supplied_symbol_metadata();
     recorded_series_exact_on_event_bars();
     setters_install_a_foreign_site();
+    session_fact_hashes();
+    requested_trading_hours();
     requested_point_values();
     argument_refusals();
     bare_host_answers_minus_one();

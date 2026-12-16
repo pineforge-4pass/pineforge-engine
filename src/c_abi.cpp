@@ -1083,8 +1083,8 @@ PF_API void strategy_set_syminfo_type(pf_strategy_t s, const char* type) {
 }
 
 /* Generic string-member injection (ticker / tickerid / currency /
- * basecurrency / description / country / volumetype / type). Returns 0 when set, -1
- * for a NULL handle, unknown key or empty value. */
+ * basecurrency / description / country / volumetype / type / session_kind).
+ * Returns 0 when set, -1 for a NULL handle, unknown key or invalid value. */
 PF_API int strategy_set_syminfo_string(pf_strategy_t s, const char* key,
                                        const char* value) {
     return pf_cabi_int(s, [&] {

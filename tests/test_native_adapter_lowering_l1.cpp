@@ -328,6 +328,7 @@ public:
             configured.volumetype = args.syminfo->volumetype;
             configured.timezone = args.syminfo->timezone;
             configured.session = args.syminfo->session;
+            configured.session_kind = args.syminfo->session_kind;
             configured.point_value = args.syminfo->pointvalue;
             configured.price_tick = args.syminfo->mintick;
         }
@@ -918,6 +919,7 @@ void rich_syminfo_begin_witness() {
     info.type = "forex";
     info.timezone = "UTC";
     info.session = "24x7";
+    info.session_kind = "extended";
     info.volumetype = "base";
     info.description = "rich native fixture";
     info.mintick = 0.0001;
@@ -936,6 +938,7 @@ void rich_syminfo_begin_witness() {
         CHECK(rich.native_state().spec->tickerid == "RICH:SYMINF0");
         CHECK(rich.native_state().spec->ticker == "RICH");
         CHECK(rich.native_state().spec->currency == "EUR");
+        CHECK(rich.native_state().spec->session_kind == "extended");
         near(rich.native_state().spec->price_tick, 0.0001);
         near(rich.native_state().spec->point_value, 10.0);
     }

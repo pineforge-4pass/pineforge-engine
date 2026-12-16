@@ -275,10 +275,9 @@ bool calc_timing_on(const NativeRunSpec& spec) noexcept {
         || spec.open_bar_view != NativeOpenBarView::Complete;
 }
 
-// `cached`, when given, carries the three bar-array digests this fold takes,
-// already taken of this same spec (NativeExecutionConsumer::spec_bar_digests).
-// The three local digests below answer them instead of re-walking the arrays,
-// so the fold itself is written, and folds, exactly as without a cache.
+// When available, use the bar-array digests already computed for this spec
+// by NativeExecutionConsumer::spec_bar_digests. The cache changes neither
+// the order of the fields nor their contribution to the hash.
 template <class F>
 void hash_spec(F& f, const NativeRunSpec& spec,
                const NativeExecutionConsumer::SpecBarDigests* cached = nullptr) noexcept {
@@ -309,6 +308,7 @@ void hash_spec(F& f, const NativeRunSpec& spec,
     f.s(spec.currency); f.s(spec.basecurrency); f.s(spec.description); f.s(spec.volumetype);
     hash_symbol_metadata(f, spec);
     f.s(spec.timezone); f.s(spec.session); f.s(spec.chart_timezone);
+    if (spec.session_kind != "regular") f.s(spec.session_kind);
     f.d(spec.initial_capital); f.d(spec.point_value); f.d(spec.account_fx); f.d(spec.price_tick);
     f.u(spec.slippage_ticks); f.u(static_cast<uint64_t>(spec.fee_kind)); f.d(spec.fee_value);
     f.b(spec.quantity_grid.has_value()); if (spec.quantity_grid) f.d(*spec.quantity_grid);
@@ -3126,6 +3126,7 @@ bool NativeExecutionConsumer::apply_spec(BacktestEngine& engine, const NativeRun
     engine.syminfo_.volumetype = spec.volumetype;
     engine.syminfo_.timezone = spec.timezone;
     engine.syminfo_.session = spec.session;
+    engine.syminfo_.session_kind = spec.session_kind;
     engine.chart_timezone_ = spec.chart_timezone;
     engine.slippage_ = 0;
     auto parsed_session = native_calendar::parse_session(spec.session, spec.timezone);
@@ -3172,10 +3173,8 @@ inline Word load_word(const char* p) noexcept {
     return word;
 }
 
-// std::string's own equality -- the same length and the same bytes -- with
-// every byte inside one of a few word loads, the last overlapping the word
-// before it: no byte loop and no library call. projection_ok runs it over
-// short strings at every input and callback boundary.
+// At each input and callback boundary, compare the length and every byte
+// of the projected text. The last word may overlap the previous one.
 inline bool same_text(const std::string& a, const std::string& b) noexcept {
     const std::size_t n = a.size();
     if (n != b.size()) return false;
@@ -3233,6 +3232,7 @@ bool NativeExecutionConsumer::projection_ok(const BacktestEngine& engine) const 
         {&SymInfo::volumetype, &NativeRunSpec::volumetype},
         {&SymInfo::timezone, &NativeRunSpec::timezone},
         {&SymInfo::session, &NativeRunSpec::session},
+        {&SymInfo::session_kind, &NativeRunSpec::session_kind},
     };
     for (const Text& text : kSymbolTexts) {
         if (!same_text(engine.syminfo_.*text.first, spec->*text.second)) return false;

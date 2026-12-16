@@ -154,8 +154,7 @@ inline constexpr char kSourceSecurityDomain[] = "pineforge-source-security/v8";
 // before.
 inline constexpr char kSourceSymbolDataDomain[] = "pineforge-source-symbol-data/v2";
 
-// A request's syminfo.* reads only the facts supplied for its symbol.
-// Empty strings and NaN numbers denote missing facts.
+// A request reads missing text as empty and missing numbers as NaN.
 struct SymbolFacts {
     std::string canonical;
     std::optional<bool> valid;
@@ -165,6 +164,7 @@ struct SymbolFacts {
     SessionHolidays session_holidays;
     std::string timezone;
     std::string session;
+    std::optional<std::string> trading_hours;  // Empty means all day; omission uses session.
     std::string currency;
     double mintick = std::numeric_limits<double>::quiet_NaN();
     double pointvalue = std::numeric_limits<double>::quiet_NaN();

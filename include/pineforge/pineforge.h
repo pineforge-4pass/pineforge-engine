@@ -1752,6 +1752,9 @@ PF_API void strategy_set_syminfo_type(pf_strategy_t s, const char* type);
  *  name: "ticker", "tickerid", "currency", "basecurrency", "description",
  *  "country", "volumetype" (and "type"). Returns 0 when set, -1 for an unknown key,
  *  empty value or NULL. Call before #run_backtest / #run_backtest_full.
+ *  "session_kind" sets the chart's syminfo.session to "regular" (default)
+ *  or "extended". Other values return -1. Set the trading hours separately
+ *  with #strategy_set_syminfo_session.
  *  When chart bars do not identify a break, "session_legs" retains the
  *  range ("leg") or trading day ("day", default) setting; other values
  *  return -1. In the session string, a comma starts a risk day; `U` continues it. */
@@ -1905,6 +1908,8 @@ PF_API int strategy_set_native_security_feed(pf_strategy_t s,
 #define PINEFORGE_HAS_SYMBOL_FEED_COLUMN_V1 1
 /** Feature probe for #strategy_set_symbol_facts. */
 #define PINEFORGE_HAS_SYMBOL_FACTS_V1 1
+/** Separate chart session kind and requested trading hours. */
+#define PINEFORGE_HAS_SESSION_KIND_V1 1
 /** Feature probe for #strategy_set_recorded_series. */
 #define PINEFORGE_HAS_RECORDED_SERIES_V1 1
 
@@ -1951,6 +1956,10 @@ PF_API int strategy_set_symbol_feed_column(pf_strategy_t s, const char* key,
  *  one of @c "canonical", @c "valid" (@c "true" / @c "false"), @c "type",
  *  @c "timezone", @c "session", @c "currency", @c "country", @c "mintick" or @c "pointvalue".
  *  The last two take positive finite decimals and read na when omitted.
+ *  @c "trading_hours" takes local hours such as "1700-1600" or "24x7".
+ *  @c "session" supplies the kind for syminfo.session. Without trading hours
+ *  the clock still reads "session": a kind alone means local midnight.
+ *  An unreadable schedule returns -1 and leaves the earlier facts in place.
  *  @c "session_corrections" appends a yyyymmdd=session row; @c "session_holidays" a yyyymmdd.
  *  The site's @c syminfo.* reads these facts; @c syminfo.tickerid reads
  *  @p key itself. A symbol whose @c valid is

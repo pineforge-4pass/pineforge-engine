@@ -93,7 +93,8 @@ module inventory; the grouped table below is a guide, not the count:
 | `strategy_stream_fill_report`            | Snapshot cumulative warmup + realtime state                       |
 | `strategy_set_chart_timezone`            | Chart display TZ (intraday-day rollover gates)                    |
 | `strategy_set_syminfo_timezone`          | Exchange TZ (`syminfo.timezone`)                                  |
-| `strategy_set_syminfo_session`           | Trading session string (`syminfo.session`)                        |
+| `strategy_set_syminfo_session`           | Chart trading hours in local time                                |
+| `strategy_set_syminfo_string`            | `session_kind` sets `syminfo.session` (`regular` or `extended`)   |
 | `strategy_set_syminfo_mintick`           | Instrument tick size (`syminfo.mintick`)                          |
 | `strategy_set_syminfo_pointvalue`        | Futures $-per-point multiplier (`syminfo.pointvalue`)             |
 | `strategy_set_syminfo_metadata`          | Inject fundamental / exchange metadata by Pine member name        |
@@ -342,7 +343,7 @@ Aggregate strategy state methods are also defined on the engine:
 and individual scalar accessors (`_bar_year()`, `_bar_hour()`, …) are
 exposed for the consumer to read. A `Bar` stores a single `int64_t`
 timestamp; the Pine host's `time_close()` answers the chart bar's close
-from the session calendar (`pine_time_close` on `syminfo.session` and
+from the session calendar (`pine_time_close` on the chart's trading hours and
 `syminfo.timezone`), and inside another symbol's request payload the feed's
 own close.
 
@@ -672,8 +673,11 @@ when `lookahead_on` or `gaps_on` is set — emulation is
 `register_security_eval(sec_id, symbol, requested_tf, input_tf, lookahead_on,
 gaps_on, ignore_invalid_symbol)` (`PINEFORGE_HAS_SYMBOL_SECURITY_EVAL_V1`) and
 reads that symbol's own bars, installed before the run through
-`strategy_set_symbol_feed` / `_feed_column` / `strategy_set_symbol_facts`. The
-kernel hands the site every bar of that feed that has closed by the chart
+`strategy_set_symbol_feed` / `_feed_column` / `strategy_set_symbol_facts`.
+The optional `trading_hours` fact sets the local schedule (`1700-1600` or
+`24x7`, for example), leaving `session` for the kind. Without hours the clock
+uses `session`; a kind alone starts the day at local midnight.
+The kernel hands the site every bar of that feed that has closed by the chart
 bar's close (`lookahead_off`) or opened by its open (`lookahead_on`), in
 order, each with the close the feed gives it
 (`NativeRunSpec::instrument_feeds`); the source host runs the payload on each
@@ -832,7 +836,7 @@ from a session day's first window open to its last close, a W or M bar
 from the first session day of its week or month to the next one's, and an
 intraday bar opens at each window's open
 (the private fixture set `session_period`); the chart's own `time_close` on an
-intraday chart is that grid on `syminfo.session`. A close is the boundary
+intraday chart follows that grid over the chart's trading hours. A close is the boundary
 itself: on an intraday chart a W or M closes where the next one opens, on
 a daily chart at its last traded close (the private fixture set `time_close_function`).
 A 24-hour session's day in a zone with daylight saving runs from one

@@ -525,7 +525,10 @@ instrument's metadata, either a flat object or `{"syminfo": {...}}`; an object
 with extra keys (for example a full instrument record) can be passed as is, keys
 other than those the harness recognizes are ignored. The harness prepares
 the setter arguments before applying them. The flat catalog fields are lot
-metadata, `series_origin_ms`, `mintick`, `pointvalue`, `timezone` and `session`.
+metadata, `series_origin_ms`, `mintick`, `pointvalue`, `timezone`, `session`
+and `session_kind`. On the chart `session` gives the local trading hours.
+`session_kind` sets `syminfo.session` to `regular` (default) or `extended`
+through `strategy_set_syminfo_string`.
 A full instrument record may also contain `type`, `ticker`, `tickerid`, `currency`,
 `basecurrency`, `description` and `volumetype`; these catalog fields are ignored.
 
@@ -588,11 +591,12 @@ for both runners to agree.
   `{"qty_step": <effective_step>, "mincontract": <minimum>}`; the two values
   can differ. The same metadata is recorded in
   `fingerprint.provenance.runtime`: its fingerprint digest differs from the
-  gridless run's. Without a grid, declared series origin or raw metadata the key is absent
+  gridless run's. Without any recorded metadata the key is absent
   and the report, fingerprint included, is what it was before these keys were
   supported, apart from
   `elapsed_seconds` (and, with `--bench`, the timing samples). `mintick`,
-  `pointvalue`, `timezone`, `session`, `type` and the string members are not recorded.
+  `pointvalue`, `timezone`, `session` and `type` are not recorded. A supplied
+  `session_kind` is recorded in `applied_runtime.syminfo`.
   Raw metadata calls are recorded under `applied_runtime.syminfo.syminfo_metadata`
   as `[name, value]` pairs so that the fingerprint retains their order. Nonfinite
   doubles are recorded as `"nan"`, `"inf"` or `"-inf"`.
@@ -736,13 +740,17 @@ docker run --rm \
   never read. A header-only feed installs the symbol without bars: its requests
   read na on every bar (a symbol with no bars in the window).
 - `syminfo` is the symbol's catalog object, flat or `{"syminfo": {...}}`. Its
-  `type`, `country`, `timezone`, `session`, `currency`, `mintick` and `pointvalue` are set as the
+  `type`, `country`, `timezone`, `session`, `trading_hours`, `currency`, `mintick` and `pointvalue` are set as the
   symbol's facts, which `syminfo.*` reads inside the request; `tickerid` is set
   as its `canonical` fact, which no `syminfo.*` reads; other keys are ignored.
   Inside the request `syminfo.tickerid` is always the key and `syminfo.ticker`
   the key after its last `:`. `mintick` and `pointvalue` take positive finite
   numbers. Each reads NaN if omitted, even if the chart has a value.
   Missing string facts read empty.
+- For a requested symbol, use `"session": "regular"` for the kind and
+  `"trading_hours": "1700-1600"` for the local hours. `24x7` means all day.
+  Without `trading_hours`, the clock reads `session` as before. A kind alone
+  starts the day at local midnight. A schedule in `session` still works.
 - Merge rule (TradingView's): with `lookahead` off a chart bar reads the latest
   requested bar whose close is at or before the chart bar's close; with it on,
   the latest that opened at or before the chart bar's open. A missing requested

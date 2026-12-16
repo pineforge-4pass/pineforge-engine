@@ -3491,8 +3491,7 @@ def _parse_variable_tick_size(raw):
 # tag at every release. Keep the lot-grid handling (qty_step/mincontract) identical in
 # both repos, or a sync drops it.
 def apply_syminfo(lib, strat, syminfo_path):
-    """Apply syminfo.json (data-worker schema) via strategy_set_syminfo_*.
-    Tolerant: missing keys skipped. Accepts {"syminfo": {...}} or a flat dict.
+    """Apply a flat or wrapped syminfo.json object, skipping missing keys.
 
     qty_step and mincontract (TradingView's syminfo.mincontract, the instrument's
     lot size) are strict: absent or null applies nothing; anything else must
@@ -3502,12 +3501,9 @@ def apply_syminfo(lib, strat, syminfo_path):
     for syminfo.mincontract reads, preserving its own value when both differ.
     JSON member order does not change precedence.
 
-    Every value is read before any setter runs. A file that cannot be read, is
-    not JSON or holds no syminfo object, and a mintick, pointvalue, timezone or
-    session the setters cannot take, is SyminfoError
-    syminfo_unreadable{reason: io|not_json|not_object|value_type}; a library
-    without the setter a key needs is strategy_library_incompatible{reason:
-    setter_missing, missing}.
+    Read all values before calling any setter. A bad file or field raises
+    syminfo_unreadable{reason: io|not_json|not_object|value_type}; a missing
+    setter raises strategy_library_incompatible{reason: setter_missing, missing}.
     Non-positive or NaN mintick is symbol_feeds_refused{reason:
     syminfo_mintick_invalid}, as for --symbol-feeds. Non-positive or NaN
     pointvalue is symbol_metadata_rejected{field: point_value}.
@@ -3520,13 +3516,11 @@ def apply_syminfo(lib, strat, syminfo_path):
     other setter and recorded as variable_tick_size; a malformed one, and a
     table the engine refuses, is symbol_metadata_rejected{field:
     price_tick_table}.
-    The runner's syminfo_metadata object carries other numeric members in
-    setter order, separate from the flat catalog fields. Only overrides in
-    _pineforge_runner_syminfo use the optional type and string setters. A
-    runner marker acknowledges reader protocol runner-syminfo/v1; missing
-    optional exports warn or refuse under PINEFORGE_STRICT_METADATA.
-    Returns the applied lot/origin and ordered raw metadata for
-    applied_runtime["syminfo"], or {} when none was applied."""
+    The catalog sets country and session_kind through the string setter.
+    The runner sends numeric syminfo_metadata in order and optional overrides
+    in _pineforge_runner_syminfo (runner-syminfo/v1). PINEFORGE_STRICT_METADATA
+    makes missing optional exports errors instead of warnings.
+    Return the applied_runtime["syminfo"] record, or {} if nothing was set."""
     def unreadable(text, reason):
         return SyminfoError(text, "syminfo_unreadable", {"reason": reason})
 
@@ -3604,16 +3598,19 @@ def apply_syminfo(lib, strat, syminfo_path):
             applied[key] = si[key]
     except (TypeError, UnicodeError) as error:
         raise unreadable(str(error), "value_type") from None
-    # Unmarked catalog strings remain descriptive. Only named overrides use setters.
     runner = si.get("_pineforge_runner_syminfo")
     optional_missing = []
     optional_missing_exports = []
-    if si.get("country"):
-        if not isinstance(si["country"], str) or "\0" in si["country"]:
-            raise unreadable("syminfo.country must be text", "value_type")
-        calls.append((setter("strategy_set_syminfo_string", "country"),
-                      b"country", si["country"].encode()))
-        applied["country"] = si["country"]
+    for key in ("country", "session_kind"):
+        value = si.get(key)
+        if value is None or (key == "country" and not value):
+            continue
+        if not isinstance(value, str) or "\0" in value:
+            raise unreadable(f"syminfo.{key} must be text", "value_type")
+        if key == "session_kind" and value not in ("regular", "extended"):
+            raise unreadable("syminfo.session_kind must be regular or extended", "value_type")
+        calls.append((setter("strategy_set_syminfo_string", key), key.encode(), value.encode()))
+        applied[key] = value
     if isinstance(runner, dict):
         sys.stderr.write("pineforge: runner syminfo protocol=1\n")
         sys.stderr.flush()
@@ -3634,7 +3631,7 @@ def apply_syminfo(lib, strat, syminfo_path):
                     with suppress(UnicodeEncodeError):
                         calls.append((lib.strategy_set_syminfo_string,
                                       key.encode(), str(member).encode()))
-                        if key == "country":
+                        if key in ("country", "session_kind"):
                             applied[key] = str(member)
                 else:
                     optional_missing.append(str(key))
@@ -3694,7 +3691,10 @@ def apply_syminfo(lib, strat, syminfo_path):
             f"{names}; the results do not apply them.\n")
         sys.stderr.flush()
     for call in calls:
-        call[0](strat, *call[1:])
+        status = call[0](strat, *call[1:])
+        if status and call[1] == b"session_kind":
+            raise SyminfoError("the engine refused syminfo.session_kind",
+                               "symbol_metadata_rejected", {"field": "session"})
     for key, install, args in date_calls:
         if install(strat, *args):
             raise SyminfoError(f"the engine refused syminfo.{key} date {args[0]}",
@@ -3747,9 +3747,9 @@ _SYMBOL_FEED_RECORD = struct.Struct("<5dqq")
 _SYMBOL_TF_RE = re.compile(r"(?:[1-9][0-9]{0,4}|[1-9][0-9]{0,3}[DWMS])")
 _SYMBOL_KEY_MAX = 256
 _SYMBOL_STAMP_MAX = 2**53 - 1  # unix ms; the record is fingerprinted as a JSON number
-# Catalog syminfo key -> the strategy_set_symbol_facts field it sets.
 _SYMBOL_FACT_KEYS = (("tickerid", "canonical"), ("type", "type"), ("timezone", "timezone"),
                      ("country", "country"), ("session", "session"), ("currency", "currency"),
+                     ("trading_hours", "trading_hours"),
                      ("mintick", "mintick"), ("pointvalue", "pointvalue"))
 _SYMBOL_FEED_SETTERS = ("strategy_set_symbol_facts", "strategy_set_symbol_feed")
 
