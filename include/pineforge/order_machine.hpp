@@ -576,7 +576,7 @@ private:
     Outcome::What make(Lot& lot, Exit& exit, Round& round, double at, Steps wanted, Steps units,
                        Ticket target, const Cover* terms);
     void release_start(Ticket cover, const TrailState& old, Ticket kept = 0);
-    bool advance(Lot& lot, Exit& exit, Round& round, double print, bool again);
+    bool advance(Lot& lot, Exit& exit, Round& round, double print);
     bool trails(Round& round, std::optional<double> start = {});
     void begin_tick(double price);
     std::vector<Fill> move_to(double price, Visit visit);
