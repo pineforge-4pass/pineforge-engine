@@ -876,10 +876,10 @@ def test_clean_case_matches_unjailed_route_and_writer(tmp_path):
     assert any(row[run_strategy.ENGINE_RANGE_END_COLUMN] for row in rows)
 
 
-# Both writers include the served entries before the requested start.
+# The served range opens the gate. The jailed report keeps the entry window.
 @pytest.mark.parametrize("booked", [False, True])
 @pytest.mark.parametrize("record", ["wsProvenance", "rangeProvenance", "range", "dates", None])
-def test_jailed_and_main_write_the_same_served_entries(tmp_path, booked, record):
+def test_jailed_entry_window_with_an_earlier_served_start(tmp_path, booked, record):
     from test_run_strategy_range_end import _run_main, _trade, _utc_ms, _write_tape
 
     case = _case_fixture(tmp_path)
@@ -942,14 +942,16 @@ def test_jailed_and_main_write_the_same_served_entries(tmp_path, booked, record)
         result = _invoke([case], tmp_path / "output", _StandInLauncher(tmp_path, case.case_id))
     _assert_success(result)
     launched.assert_called_once()
-    assert [t["entry_time"] for t in result.trades[case.case_id]] == stamps[:-1]
+    assert [t["entry_time"] for t in result.trades[case.case_id]] == stamps[1:3]
     manifest = result.preparations[case.case_id]["manifest"]
     assert manifest["trade_start_ms"] == start
-    assert manifest["cut_ms"] == (stamps[2] if record is not None else None)
+    assert manifest["report_window"] == (stamps[1], stamps[2])
     hashes = manifest["hashes"]
     assert hashes[str(path.resolve())] == (
         hashlib.sha256(path.read_bytes()).hexdigest() if record is not None else None)
-    assert result.csv_paths[case.case_id].read_bytes() == plain.read_bytes()
+    oracle = tmp_path / "unjailed-oracle.csv"
+    _write_oracle(trades[1:3], oracle)
+    assert result.csv_paths[case.case_id].read_bytes() == oracle.read_bytes()
     with plain.open(newline="", encoding="utf-8") as stream:
         rows = list(csv.DictReader(stream))
     expected = [("5", "12.000000"), ("4", "15.000000"), ("3", "10.000000"),
@@ -960,12 +962,13 @@ def test_jailed_and_main_write_the_same_served_entries(tmp_path, booked, record)
         "open", "", "open", ""] + [""] * (len(rows) - 4)
 
 
-@pytest.mark.parametrize("recorded,early,start,quantity", [
-    (0, 1, 0, 15), (2, 2, 2, 15), (2, 1, 2, 10), (None, 4, 0, 15),
-    (None, 1, 0, 15), (None, None, 0, 10),
+# An entry before the report window starts a fresh run at the signal bar.
+@pytest.mark.parametrize("recorded,early,starts,quantity", [
+    (0, 1, [0, 4], 10), (2, 2, [2, 4], 10), (2, 1, [2], 10), (None, 4, [0], 15),
+    (None, 1, [0, 4], 10), (None, None, [0], 10),
 ])
-def test_listed_trade_keeps_capital_from_the_recorded_run(
-        tmp_path, recorded, early, start, quantity):
+def test_listed_trade_uses_capital_from_the_final_run(
+        tmp_path, recorded, early, starts, quantity):
     from test_run_strategy_range_end import _FakeStrategy, _run_main, _trade, _utc_ms, _write_tape
 
     case = _case_fixture(tmp_path)
@@ -993,38 +996,39 @@ def test_listed_trade_keeps_capital_from_the_recorded_run(
 
     class Account(_FakeStrategy):
         def run(self, chart, **kwargs):
-            origin = kwargs["syminfo_metadata"].get("series_origin_ms", stamps[0])
-            _FakeStrategy.trades = fills(origin)
+            origin = (kwargs["syminfo_metadata"] or {}).get("series_origin_ms", stamps[0])
+            _FakeStrategy.trades = fills(max(origin, kwargs["trade_start_time_ms"]))
             return super().run(chart, **kwargs)
 
     plain = tmp_path / "main.csv"
     printed = _run_main(case.case_dir, case.chart, plain, strategy=Account)
-    assert [c["trade_start_time_ms"] for c in _FakeStrategy.calls] == [stamps[start]]
-    assert "run again from" not in printed
+    expected = [stamps[i] for i in starts]
+    assert [c["trade_start_time_ms"] for c in _FakeStrategy.calls] == expected
+    assert ("run again from" in printed) == (len(expected) == 2)
     observed = []
 
     def launch(prepared, *_args):
         gate = int(prepared.argv[prepared.argv.index("--trade-start-ms") + 1])
         observed.append(gate)
-        assert prepared.stamps == stamps[start:]
+        assert prepared.stamps == stamps
         raw = [dict(t, side="long", entry_id="", exit_id="", exit_comment="", close_cause=1)
-               for t in fills(prepared.stamps[0])]
+               for t in fills(gate)]
         return raw, {
             "applied_runtime": {"input_tf": "1", "script_tf": "1", "chart_tz": "UTC",
                                 "trade_start_ms": gate},
             "applied_inputs": {}, "applied_overrides": {}, "summary": {"total_trades": len(raw)},
-            "input": {"ohlcv": str(prepared.chart), "bars": len(stamps) - start,
-                      "first_ts": stamps[start], "last_ts": stamps[-1]},
+            "input": {"ohlcv": str(prepared.chart), "bars": len(stamps),
+                      "first_ts": stamps[0], "last_ts": stamps[-1]},
         }
 
     with mock.patch.object(_adapter, "_launch", side_effect=launch), \
             mock.patch.object(_adapter, "_finalize", side_effect=lambda raw, *_: raw):
         result = _invoke([case], tmp_path / "output", _StandInLauncher(tmp_path, case.case_id))
     _assert_success(result)
-    assert observed == [stamps[start]]
+    assert observed == expected
     trades = result.trades[case.case_id]
     assert [t["entry_time"] for t in trades] == [
-        t["entry_time"] for t in fills(stamps[start])]
+        t["entry_time"] for t in fills(expected[-1])]
     assert (trades[-1]["entry_time"], trades[-1]["qty"]) == (stamps[5], quantity)
     assert result.csv_paths[case.case_id].read_bytes() == plain.read_bytes()
 
@@ -1131,8 +1135,8 @@ def test_jailed_report_replaces_an_early_open_lot_without_a_record(tmp_path):
     assert trade["entry_time"] == stamps[-2] and not trade["open_at_end"]
 
 
-# Input validation: a selected window cannot silently replace a supplied range.
-def test_selected_window_refuses_an_unused_list_range(tmp_path):
+# A selected window supplies its own report bounds.
+def test_selected_window_takes_precedence_over_the_list_range(tmp_path):
     key = "tv_served_range_ms"
     case = _selected_case_fixture(tmp_path)
     path = case.case_dir / "inputs.json"
@@ -1142,22 +1146,33 @@ def test_selected_window_refuses_an_unused_list_range(tmp_path):
     output = _output_fixture(tmp_path, case.case_id, stale=False)
     launcher = _StandInLauncher(tmp_path, case.case_id)
     result = _invoke([case], output, launcher)
-    _assert_prelaunch_refusal(result, output, {}, launcher, f"unsupported case parameter: {key}")
+    _assert_success(result)
+    manifest = result.preparations[case.case_id]["manifest"]
+    assert manifest["report_window"] == (selected.T, selected.E)
+    assert manifest["trade_start_ms"] is None
+    assert "--trade-start-ms" not in manifest["argv"]
 
 
-def test_bad_range_precedes_staging_for_the_entire_population(tmp_path):
+def test_bad_range_precedes_launch_for_the_entire_population(tmp_path):
+    from test_run_strategy_range_end import _write_tape
+
     first = _case_fixture(tmp_path)
     second = tmp_path / "invalid"
     second.mkdir()
+    for name in ("generated.cpp", "strategy.so", first.chart.name):
+        shutil.copyfile(first.case_dir / name, second / name)
+    _write_tape(second / "tv_trades.csv", [
+        (1, "Entry long", "2010-01-01 00:05", "", "10")])
     (second / "inputs.json").write_text(json.dumps({
+        "ohlcv_csv": first.chart.name, "tv_trades_csv_tz": "utc",
         "tv_served_range_ms": {"from": 120000, "to": 60000},
     }), encoding="ascii")
     output = tmp_path / "new" / "output"
     launcher = _StandInLauncher(tmp_path, first.case_id)
-    with mock.patch.object(_adapter, "_prepare", side_effect=AssertionError("staged a case")):
-        result = _invoke([first, types.SimpleNamespace(case_dir=second)], output, launcher)
+    result = _invoke([first, types.SimpleNamespace(case_dir=second)], output, launcher)
     assert not result.ok and "tv_served_range_ms" in result.failure_text
-    assert not output.parent.exists()
+    assert list(result.preparations) == [first.case_id]
+    assert not output.exists()
     assert not launcher.requests
 
 
@@ -1977,29 +1992,29 @@ def test_installed_adapter_full_case_uses_installed_child_and_finalizer(tmp_path
 
 
 _STAGED_COMMIT = "0123456789abcdef0123456789abcdef01234567"
-_SINGLE_FEED = ("ohlcv_TEST_1h.csv",)
-_ORIGINAL_FEEDS = (
+_STAGED_FILES = (
     "ohlcv_ETH-USDT-USDT_15m.csv",
     "ohlcv_ETH-USDT-USDT_15m_window.csv",
 )
 
 
-def _staged_case_fixture(tmp_path, feeds):
+def _staged_case_fixture(tmp_path):
     case = _case_fixture(tmp_path)
     corpus = Path(tmp_path) / "corpus"
     derived = corpus / "data" / "derived"
     derived.mkdir(parents=True)
     contents = case.chart.read_bytes()
-    for name in feeds:
+    for name in _STAGED_FILES:
         (derived / name).write_bytes(contents)
     (derived / ".derive_corpus_feeds.version").write_bytes(
         b"v2:first-positive-volume-open\n")
-    case.chart = derived / feeds[-1]
+    window = derived / _STAGED_FILES[1]
     (case.case_dir / "inputs.json").write_text(
-        json.dumps({"ohlcv_csv": str(case.chart)}), encoding="ascii")
+        json.dumps({"ohlcv_csv": str(window)}), encoding="ascii")
+    case.chart = window
     hashes = {
         name: hashlib.sha256((derived / name).read_bytes()).hexdigest()
-        for name in feeds
+        for name in _STAGED_FILES
     }
     return case, corpus, derived, hashes
 
@@ -2034,7 +2049,7 @@ def _unstaged_case_fixture(tmp_path, ensure_derived):
         padded.append(",".join(fields))
     source.write_text("\n".join(padded) + "\n", encoding="ascii")
     ensure_derived(corpus_root=corpus, derived_workspace=derived)
-    chart = derived / _ORIGINAL_FEEDS[0]
+    chart = derived / _STAGED_FILES[0]
     (case.case_dir / "inputs.json").write_text(
         json.dumps({"ohlcv_csv": str(chart)}), encoding="ascii")
     case.chart = chart
@@ -2139,8 +2154,7 @@ def test_corpus_read_only_positive_control(tmp_path, monkeypatch, staged):
     installed, restore = _load_staged_adapter(parity, corpus, monkeypatch)
     try:
         if staged:
-            case, corpus, _derived, hashes = _staged_case_fixture(
-                tmp_path, _ORIGINAL_FEEDS)
+            case, corpus, _derived, hashes = _staged_case_fixture(tmp_path)
         else:
             case, corpus, _derived = _unstaged_case_fixture(
                 tmp_path, installed._strategy.ensure_derived)
@@ -2181,10 +2195,10 @@ def test_corpus_read_only_positive_control(tmp_path, monkeypatch, staged):
 
 
 def _staged_refusal(
-        tmp_path, monkeypatch, *, feeds, staged_derived, expected,
+        tmp_path, monkeypatch, *, staged_derived, expected,
         require_read_only_corpus=False, corpus_commit=_STAGED_COMMIT):
     parity, harness, _ = _installed_layout(tmp_path)
-    case, corpus, _derived, _hashes = _staged_case_fixture(tmp_path, feeds)
+    case, corpus, _derived, _hashes = _staged_case_fixture(tmp_path)
     output = _output_fixture(tmp_path, case.case_id, stale=True)
     before = _csv_snapshot(output)
     launcher = _StandInLauncher(tmp_path, case.case_id)
@@ -2209,11 +2223,10 @@ def _staged_refusal(
     return result
 
 
-@pytest.mark.parametrize("feeds", [_SINGLE_FEED, _ORIGINAL_FEEDS])
 def test_staged_derived_matching_hashes_runs_without_ensure_derived(
-        tmp_path, monkeypatch, feeds):
+        tmp_path, monkeypatch):
     parity, harness, _ = _installed_layout(tmp_path)
-    case, corpus, _derived, hashes = _staged_case_fixture(tmp_path, feeds)
+    case, corpus, _derived, hashes = _staged_case_fixture(tmp_path)
     output = _output_fixture(tmp_path, case.case_id, stale=False)
     launcher = _StandInLauncher(tmp_path, case.case_id)
     installed, restore = _load_staged_adapter(parity, corpus, monkeypatch)
@@ -2244,21 +2257,20 @@ def test_staged_derived_matching_hashes_runs_without_ensure_derived(
     assert not (corpus / "data" / "ohlcv_ETH-USDT-USDT_1m.csv").exists()
 
 
-@pytest.mark.parametrize("feeds", [_SINGLE_FEED, _ORIGINAL_FEEDS])
 def test_staged_derived_wrong_hash_refuses_without_publication(
-        tmp_path, monkeypatch, feeds):
+        tmp_path, monkeypatch):
     _staged_refusal(
-        tmp_path, monkeypatch, feeds=feeds,
-        staged_derived={name: "0" * 64 for name in feeds},
-        expected="staged derived feed differs: " + feeds[0],
+        tmp_path, monkeypatch,
+        staged_derived={name: "0" * 64 for name in _STAGED_FILES},
+        expected="staged derived feed differs: " + _STAGED_FILES[0],
     )
 
 
 def test_staged_derived_missing_file_refuses_without_publication(
         tmp_path, monkeypatch):
     parity, harness, _ = _installed_layout(tmp_path)
-    case, corpus, derived, hashes = _staged_case_fixture(tmp_path, _ORIGINAL_FEEDS)
-    (derived / _ORIGINAL_FEEDS[0]).unlink()
+    case, corpus, derived, hashes = _staged_case_fixture(tmp_path)
+    (derived / _STAGED_FILES[0]).unlink()
     output = _output_fixture(tmp_path, case.case_id, stale=True)
     before = _csv_snapshot(output)
     launcher = _StandInLauncher(tmp_path, case.case_id)
@@ -2279,17 +2291,17 @@ def test_staged_derived_missing_file_refuses_without_publication(
         restore()
     _assert_refused(result, output, before)
     assert result.failure_text == (
-        f"missing corpus input: {derived / _ORIGINAL_FEEDS[0]}")
+        f"missing corpus input: {derived / _STAGED_FILES[0]}")
     assert launcher.last is None
 
 
 def test_staged_derived_symlink_refuses_as_missing_input_without_publication(
         tmp_path, monkeypatch):
     parity, harness, _ = _installed_layout(tmp_path)
-    case, corpus, derived, hashes = _staged_case_fixture(tmp_path, _ORIGINAL_FEEDS)
+    case, corpus, derived, hashes = _staged_case_fixture(tmp_path)
     target = case.chart
-    (derived / _ORIGINAL_FEEDS[0]).unlink()
-    (derived / _ORIGINAL_FEEDS[0]).symlink_to(target)
+    (derived / _STAGED_FILES[0]).unlink()
+    (derived / _STAGED_FILES[0]).symlink_to(target)
     output = _output_fixture(tmp_path, case.case_id, stale=True)
     before = _csv_snapshot(output)
     launcher = _StandInLauncher(tmp_path, case.case_id)
@@ -2310,14 +2322,14 @@ def test_staged_derived_symlink_refuses_as_missing_input_without_publication(
         restore()
     _assert_refused(result, output, before)
     assert result.failure_text == (
-        f"missing corpus input: {derived / _ORIGINAL_FEEDS[0]}")
+        f"missing corpus input: {derived / _STAGED_FILES[0]}")
     assert launcher.last is None
 
 
 def test_staged_derived_wrong_stamp_refuses_without_publication(
         tmp_path, monkeypatch):
     parity, harness, _ = _installed_layout(tmp_path)
-    case, corpus, derived, hashes = _staged_case_fixture(tmp_path, _ORIGINAL_FEEDS)
+    case, corpus, derived, hashes = _staged_case_fixture(tmp_path)
     (derived / ".derive_corpus_feeds.version").write_bytes(b"old-rule\n")
     output = _output_fixture(tmp_path, case.case_id, stale=True)
     before = _csv_snapshot(output)
@@ -2342,11 +2354,13 @@ def test_staged_derived_wrong_stamp_refuses_without_publication(
     assert launcher.last is None
 
 
-@pytest.mark.parametrize("staged_derived", [{"../x.csv": "0" * 64}, {}])
+@pytest.mark.parametrize("staged_derived", [
+    {"unexpected.csv": "0" * 64}, {"../x.csv": "0" * 64}, {}, {_STAGED_FILES[0]: "0" * 64},
+])
 def test_staged_derived_bad_key_set_refuses_without_publication(
         tmp_path, monkeypatch, staged_derived):
     _staged_refusal(
-        tmp_path, monkeypatch, feeds=_SINGLE_FEED,
+        tmp_path, monkeypatch,
         staged_derived=staged_derived,
         expected="unsupported case parameter: staged_derived",
     )
@@ -2356,8 +2370,11 @@ def test_staged_derived_writable_corpus_refuses_when_read_only_is_required(
         tmp_path, monkeypatch):
     corpus = Path(tmp_path) / "corpus"
     _staged_refusal(
-        tmp_path, monkeypatch, feeds=_SINGLE_FEED,
-        staged_derived={name: "0" * 64 for name in _SINGLE_FEED},
+        tmp_path, monkeypatch,
+        staged_derived={
+            name: "0" * 64
+            for name in _STAGED_FILES
+        },
         expected=f"corpus is not mounted read-only: {corpus.resolve()}",
         require_read_only_corpus=True,
     )
@@ -2367,8 +2384,11 @@ def test_staged_derived_writable_corpus_refuses_when_read_only_is_required(
 def test_staged_derived_invalid_commit_refuses_without_publication(
         tmp_path, monkeypatch):
     _staged_refusal(
-        tmp_path, monkeypatch, feeds=_SINGLE_FEED,
-        staged_derived={name: "0" * 64 for name in _SINGLE_FEED},
+        tmp_path, monkeypatch,
+        staged_derived={
+            name: "0" * 64
+            for name in _STAGED_FILES
+        },
         expected="unsupported case parameter: corpus_commit",
         corpus_commit="not-a-lowercase-40-hex-commit",
     )
@@ -2377,7 +2397,7 @@ def test_staged_derived_invalid_commit_refuses_without_publication(
 def test_staged_derived_rejects_corpus_root_that_differs_from_import_paths(
         tmp_path, monkeypatch):
     parity, harness, _ = _installed_layout(tmp_path)
-    case, corpus, _derived, hashes = _staged_case_fixture(tmp_path, _SINGLE_FEED)
+    case, corpus, _derived, hashes = _staged_case_fixture(tmp_path)
     wrong_root = Path(tmp_path) / "wrong-corpus"
     output = _output_fixture(tmp_path, case.case_id, stale=True)
     before = _csv_snapshot(output)
@@ -2404,7 +2424,7 @@ def test_staged_derived_rejects_corpus_root_that_differs_from_import_paths(
 
 def test_staged_derived_requires_corpus_root(tmp_path, monkeypatch):
     parity, harness, _ = _installed_layout(tmp_path)
-    case, _corpus, _derived, hashes = _staged_case_fixture(tmp_path, _SINGLE_FEED)
+    case, _corpus, _derived, hashes = _staged_case_fixture(tmp_path)
     output = _output_fixture(tmp_path, case.case_id, stale=True)
     before = _csv_snapshot(output)
     launcher = _StandInLauncher(tmp_path, case.case_id)

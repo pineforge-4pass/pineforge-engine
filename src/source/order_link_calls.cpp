@@ -338,8 +338,8 @@ void OrderLink::most_drawdown(double loss, bool percent) {
 }
 
 void OrderLink::most_fills_per_day(int fills) {
-    auto& run = *run_;
-    run.risk.limits.fills_per_day = fills;
+    pine::orders::RiskLimits& limits = run_->risk.limits;
+    limits.fills_per_day = fills;
 }
 
 int OrderLink::losing_day_count(double days) {
@@ -351,7 +351,8 @@ int OrderLink::losing_day_count(double days) {
 
 void OrderLink::most_losing_days(int days) {
     // Only an undeclared count has the configuration's default of zero.
-    run_->risk.limits.losing_days = days == 0 ? pine::orders::infinity : ta_number(days);
+    pine::orders::RiskLimits& limits = run_->risk.limits;
+    limits.losing_days = days == 0 ? pine::orders::infinity : ta_number(days);
 }
 
 } // namespace pineforge::source

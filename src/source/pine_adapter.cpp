@@ -1247,6 +1247,8 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
     spec.report_policy = NativeReportPolicy::KernelRecordedAtHostMarks;
     // The link supplies the entry limits and allowed direction to the machine.
     spec.allowed_open_directions = NativeOpenDirections::Both;
+    // The order link handles margin calls. Disable native liquidation.
+    spec.margin = std::nullopt;
     // Use the kernel's default journal window.
     spec.event_retention = NativeEventRetention::Window;
     const auto validation = host_ != nullptr

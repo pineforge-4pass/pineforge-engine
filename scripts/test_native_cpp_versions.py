@@ -297,7 +297,7 @@ class NativeVersions(unittest.TestCase):
             ('f.u(static_cast<uint64_t>(value.first_match));', ''),
             ('if (value.scope != native_order::NativeArmScope::OwnerLot) {', 'if (true) {'),
             ('f.u(static_cast<uint64_t>(value.scope));', ''),
-            ('!armed_after_print_here(*live)\n                && ', ''),
+            ('&& !armed_after_print_here(*live);', ';'),
         ):
             with self.subTest(before=before, after=after):
                 self.reject(FILES[10], before, after)
