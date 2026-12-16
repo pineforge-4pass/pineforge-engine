@@ -204,7 +204,7 @@ int main() {
     // doubles net_profit_roundoff_bound_ and net_profit_roundoff_value_ and
     // PineStrategyHost gained one pointer for its StreamCalculationSchedule base.
     pins_hold &= pin("PineStrategyHost::adapter_",
-                     member_offset(host, access(HostAdapter{})), 6584);
+                     member_offset(host, access(HostAdapter{})), 6624);
     return pins_hold ? 0 : 1;
 #else
     std::printf("abi pins skipped: not linux x86_64 libstdc++\n");
