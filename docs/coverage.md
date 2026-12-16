@@ -289,11 +289,11 @@ An overnight session belongs to the next listed trading date, so `U`
 can join Friday evening to Monday morning. Continuous or unset sessions
 roll at midnight in the exchange time zone.
 
-Derived from “a day loses if the equity at its end, open profit included,
-is below that of the day before”: the daily loss limit and the losing-day
-streak use the same risk day, without separate readings on these strings.
-The TradingView reading covered the filled-order limit only and did not
-cover US extended hours or days with changed hours.
+A day loses if the equity at its end, open profit included,
+is below that of the day before. The daily loss limit and the
+losing-day streak use the same risk day.
+The example for the filled-order limit assumes regular hours
+and an unchanged session schedule.
 
 The drawdown and consecutive-loss-day halts are one-way: once either
 latches, no new entries are accepted for the remainder of the run. None of
@@ -1147,10 +1147,10 @@ comments) gets the production profile, with
 the same count and entry limits, exit within 0.02%, and P&L within 1%.
 The entry, exit and P&L gates are graded per strategy at the 90th percentile, not every trade.
 
-For a TradingView trade list, `inputs.json` can record the served chart
+For a trade list from the chart service, `inputs.json` can store the served chart
 range and an explicit cut made by the reference producer.
 
-- `tv_served_range_ms` records the chart range TradingView served. Its
+- `tv_served_range_ms` stores the range the chart service supplied. Its
   `from` and `to` are integer Unix milliseconds, with `from` no later
   than `to`. The run includes the whole bar opening at `to` for an
   inclusive range. A trade can enter and
@@ -1165,20 +1165,20 @@ range and an explicit cut made by the reference producer.
 The requested range comes from `metrics.json` beside the trade list, or
 the file named by `tv_metrics_json`. The runner and verifier read `from`
 and `to` in `rangeProvenance.requestedRange`, `wsProvenance.requestedRange`
-or `range.requested`. A recorded timestamp in milliseconds takes
+or `range.requested`. A stored timestamp in milliseconds takes
 precedence over the corresponding top-level date, read at midnight UTC.
 Without a served range, the run includes the bar opening at the requested
 end. Without either end the run reaches the last loaded bar. An earlier
 `ohlcv_end_ms` limits the run in either case. Both runners use the same
 inclusive `ohlcv_start_ms` and `ohlcv_end_ms` bounds.
 
-With a recorded range, both runners trade once from the first loaded
+With a stored range, both runners trade once from the first loaded
 bar at or after the returned start, or the served start if no returned
-start was recorded. With only a requested range, they use the first
+start was given. With only a requested range, they use the first
 loaded bar. Earlier bars cannot place orders. The same range end
 applies to marked and unmarked rows.
 
-Without a recorded range, the list starts one feed interval before
+Without a stored range, the list starts one feed interval before
 the first reference entry. The signal bar before the fill can be
 earlier across a gap. The runners first allow orders from the start
 of the loaded feed. If a trade enters before the list starts, they

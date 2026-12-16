@@ -1455,7 +1455,7 @@ override. The comparison below records the former adapter's behavior.
 The kernel/adapter differential study compared the two schedules. In
 the private test `test_adapter_margin_schedule_differential`, the same bars and
 orders ran through the adapter and through a bare host whose hooks answered
-with TradingView's money and slice, so that only the kernel's scheduling,
+with the same money and slice, so that only the kernel's scheduling,
 check kinds and opening gate differed. A gap-open breach books the adapter's
 market execution at the open, sized on the open's money; the kernel's mark
 check rests its slice at the remaining path's adverse extreme and
@@ -1830,7 +1830,7 @@ favourable one of the activation and the placement print when that print
 already armed it. The kernel's own crossing is then the price the adapter
 books, which is what the three trail twin suites now assert. A `Stop` and
 a zero-distance `Trail` both fill on a touch of their working tick.
-TradingView books the touch at the open in 16 of 16 taped trades of that
+An opening print on that tick fills an order of either
 shape. Before the change a kernel host reproduced those fills only with both
 legs (the private test `test_zero_trail_sibling_stop`).
 

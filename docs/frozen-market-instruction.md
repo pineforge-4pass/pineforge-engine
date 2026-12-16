@@ -4,7 +4,7 @@ The adapter checks the pyramiding cap against the position once, when
 `strategy.entry` is called, never at fill. An entry without room is refused
 before placement, so no waiting order can be over the cap at placement and
 no transaction can keep one. Both `over_pyramiding_cap_at_placement` and
-`sbmt_kept_over_cap` report 0, derived from the cap rule, not measured.
+`sbmt_kept_over_cap` report 0 by the cap rule.
 
 ## Former source operation and state ownership
 

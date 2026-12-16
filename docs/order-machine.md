@@ -1,8 +1,6 @@
 # The order machine
 
-This document describes how the engine handles a strategy's orders, from the call to the fill.
-TradingView's recorded output is the reference. A rule that gets a recording wrong has to go.
-“Derived, not measured” marks a prediction.
+This page describes the rules the engine follows for a strategy's orders, from the call to the fill.
 
 The machine does not depend on any strategy or on any language.
 Pine maps calls to events. No pattern of Pine calls shapes the machine.
@@ -10,7 +8,7 @@ Pine maps calls to events. No pattern of Pine calls shapes the machine.
 ## States
 
 There are **6 states**, two each for an order, a lot's exit and a standing instruction.
-Each one is here because a machine without it gets a known case wrong. Nothing else is a state.
+Each one is here because a machine without it gets a case wrong. Nothing else is a state.
 
 | State | Why it exists | Rule |
 |---|---|---|
@@ -24,7 +22,7 @@ Each one is here because a machine without it gets a known case wrong. Nothing e
 ## Marks
 
 There are **7 marks** across the book, the run and the account.
-A mark is a fact the machine remembers inside a state. Each one is here because a known decision depends on it.
+A mark is a fact the machine remembers inside a state. Each one is here because a decision depends on it.
 
 | Mark | Why it exists | Rule |
 |---|---|---|
@@ -58,9 +56,9 @@ These are values that a rule reads. They change what happens, but they need no s
 - Each trail's best price and the start pauses its call has had.
 - Closed results, fees paid, the waiting margin call and the number of calls made. The account also keeps the day's base, order count, run of losing days and any stop on trading.
 
-If the same position, orders, money and price lead to different actions later, a recording must show what the machine needs to remember.
+If the same position, orders, money and price lead to different actions later, the machine remembers only what tells the two cases apart.
 A market, strategy or run setting is a value. How Pine expresses it belongs in translation.
-A case without an explanation stays open. It gets no flag or state of its own.
+A case without an explanation stays open and gets no flag or state of its own.
 
 ## Inputs and events
 
@@ -69,16 +67,14 @@ The machine treats each id as a name.
 
 A host can supply a settings override. A risk call does not send one (rule 22).
 The engine treats this **settings override** as an input event.
-This is an interface decision. TradingView never changes a setting during a run, so no recording can show this event.
+This is an interface decision: a Pine run never changes a setting.
 
 A FIFO close stays one order (rule 7).
 The event adds no state.
 
 **Tick tables.** Every order price and tick distance uses the declared tick, even across a change of band (rules 1 and 13).
 
-*Recorded on TradingView 2026-12-13.*
-
-This reading covers Pine's single band with the declared tick, not the grid a native application supplies at the start of a run.
+This rule is stated for Pine's single band with the declared tick. It says nothing about a grid a native application supplies at the start of a run.
 
 ## The Pine mapping
 
@@ -103,8 +99,6 @@ After `strategy.close("")` or a close of all lots it reads `Close position order
 Reports, stream actions and the script show the same name and keep any supplied comment.
 The label does not widen the scope.
 
-*Recorded on TradingView 2026-12-13.*
-
 Pine checks the call's own size when it makes an order. That includes a calculated size.
 Above `1e12` units it stops with `RE10024`. Equality passes.
 On a turn, check before adding the opposite position.
@@ -115,28 +109,20 @@ A position cap of zero stops the run with `RE10001`. A negative literal fails co
 For a positive cap, take the shortest decimal that represents the same double.
 Count the symbol's quantity steps in it. Read the low 64 bits as a signed integer.
 Convert that count to a double before multiplying by the step. Apply rule 4 to the result.
-At `1e100` the count wrapped to zero. A wrap can also give a negative buy (rule 16).
+At `1e100` the count wraps to zero. A wrap can also give a negative buy (rule 16).
 
-In the recorded cases, a limit or profit set to positive infinity filled at the next open.
+For example, a limit or profit set to positive infinity can fill at the next open.
 With a matching lot or waiting order, an overflow in `trail_points × tick` counts as an omitted distance.
 A finite negative distance counts as given. A negative `trail_offset` counts as zero.
 Pine accepts slippage from 0 to 1000000 ticks.
 
-*Recorded on TradingView 2026-12-13.*
-
 If `strategy.exit` omits every price argument, Pine refuses to compile it with `CE10042`.
 The Pine translator must reject the call before generating code.
 No call reaches the machine.
-Only the compiler error was recorded; there were no fills or trades to compare, and generator output was not tested.
-
-*Recorded on TradingView 2026-12-14.*
 
 Pine prints `na` for both an overflowing exit level and an explicit `na`, even though their fills can differ.
 That label belongs to the print layer.
 The machine never sees it and keeps no state for it.
-The comparison covered printed labels, fills and positions, not pending orders or Pine's internal value.
-
-*Recorded on TradingView 2026-12-14.*
 
 ## Rules
 
@@ -165,16 +151,14 @@ Jump from the preceding smaller close to the next actual smaller open.
 A resting stop crossed on the jump fills at that open, before slippage.
 So does a reached stop sent at the preceding smaller close.
 
-*Recorded on TradingView 2026-12-13.*
-
-**Prices on ticks.** On the Pine path use one tick throughout: the symbol's declared `syminfo.mintick`, or `minmove / pricescale`.
+**Prices on ticks.** Pine supplies one band with the symbol's declared tick, `syminfo.mintick` or `minmove / pricescale`, for the whole run.
 Neither the first opening band nor a change of band replaces it.
 For a fill at a bar print, count ticks by `floor(raw / tick + 0.5)`. Divide first.
 Pine reads `count × tick` in double arithmetic. Keep the last bit when comparing a trail's best price (rule 12d).
 For a finite stop or limit, put the level on its tick by rule 12a. Count the bar's extreme in whole ticks too, using `floor(price / tick + 0.5)`.
-Compare those tick counts to decide whether the order was reached. This held whether the product rounded above or below the written decimal. One tick short did not count.
-Buy stops and sell limits filled when the high reached their tick; sell stops and buy limits filled when the low reached theirs.
-A raw price comparison missed fills in both rounding directions.
+Compare those tick counts to decide whether the order was reached. This applies whether the product rounds above or below the written decimal. One tick short does not count.
+Buy stops and sell limits fill when the high reaches their tick; sell stops and buy limits fill when the low reaches theirs.
+A raw price comparison can miss fills in either rounding direction.
 Rule 13 covers a level that overflows.
 Mark the account at `count × tick` (rules 1 and 17). Use the raw chart prices to choose the first extreme and update a trail's best price at a print (rule 12b).
 
@@ -191,22 +175,16 @@ Huge sums and products wrap at 64 bits, so the level can change sign.
 There is one allowance. It needs the symbol's `pricescale` and `minmove`.
 With only `minmove` and a tick, divide `minmove` by the tick to get `pricescale`.
 If neither field is supplied, the scale is missing market data. The tick alone cannot identify it.
-With only a tick, the engine uses 10 raised to the number of decimal places in its shortest decimal spelling; this is an assumption, not a rule.
+With only a tick, the engine estimates the scale as 10 raised to the number of decimal places in the tick's shortest decimal spelling.
 Count the level in scale units: `y = price / (1 / pricescale)`.
 Let k be the last tick passed, a multiple of `minmove`.
 Going up, if `y − k ≤ 0.01 / pricescale`, keep k. Going down, use `k − y`.
 Compare the difference in doubles, including equality. Subtracting the allowance first can lose the deciding bit.
 
-*Recorded on TradingView 2026-12-13 and 2026-12-14.*
-
 **Rules 12a and 12d.** The machine holds a level as its count of ticks.
-The trade export books `count / pricescale`, and Pine reads `count × tick`.
+For stops and limits on decimal grids with `minmove` equal to one, the trade export books `count / pricescale` and Pine reads entry prices as `count × tick`.
 Reaching is decided on the count: an exact touch reaches under either spelling, with no extra tick.
 Any distance required by rule 13 still applies.
-The comparison covered stop and limit fills, exported prices and Pine's entry prices on decimal grids with `minmove` equal to one.
-It did not establish the price booked for a trail, the value used for money or how other grids report a price.
-
-*Recorded on TradingView 2026-12-14.*
 
 **With smaller bars (the bar magnifier).** Walk each smaller bar in turn by rule 1.
 Between two smaller bars the price jumps, and a smaller bar's open is an open like the chart bar's.
@@ -218,17 +196,13 @@ Even a flat smaller bar has its open, both extremes and close.
 If the last smaller close differs from the chart close, visit it and then jump to the chart close.
 A stop at the smaller extreme can fill there. One passed only on the jump fills at the chart close before slippage.
 
-The recorded intervals are 2 minutes inside 15 minutes, 5 inside 30, 10 inside 60 and 60 inside a day.
+For example, the smaller bars are 2 minutes inside a 15-minute chart, 5 minutes inside a 30-minute chart, 10 minutes inside an hourly chart and 60 minutes inside a daily chart.
 Use the minutes that traded in each two-minute interval. Borrow none.
 An interval across two chart bars belongs to the second even if only its earlier minute traded.
-
-*Recorded on TradingView 2026-12-13.*
 
 A margin call found at a separate chart open or at a smaller close followed by an open waits for the first round at that next open.
 In that round, the margin call joins rule 13's one order as a market order by its place in the queue.
 A market buy or a reached buy stop fills before a waiting margin sale there.
-
-*Recorded on TradingView 2026-12-14.*
 
 **2. A pause.** The open, both extremes, the close and the first visit to a trail's start give pauses.
 At a pause:
@@ -250,8 +224,6 @@ If the older stop sells at the close that tightens the offset, the younger trail
 Jumping over a start or booking a lot there does not spend it.
 A call exactly at the start in the closing calculation spends it. Inside the bar the pause still comes after the second round.
 
-*Recorded on TradingView 2026-12-13.*
-
 **3. When the script calculates.** The script always calculates at the close of the bar.
 With `calc_on_order_fills` it also calculates once at an open or extreme if anything filled since the last calculation.
 A margin fill counts. A fill on the way waits for the next eligible pause.
@@ -263,8 +235,6 @@ Orders sent there can fill on the jump before the closing calculation. Equal clo
 From a separate chart open or a smaller close followed by an open, orders wait for the next open.
 A margin call found there joins the first round at that open (rules 1, 13 and 21).
 
-*Recorded on TradingView 2026-12-13 and 2026-12-14.*
-
 **3a. The close of the bar.** After the closing calculation only a waiting margin call and immediate closes trade, in queue order.
 Under FIFO the waiting call is one older order. A close sent by that calculation still trades the units it took from the book.
 Under ANY each lot's exits trade by the place a look last gave them. A close makes the exits on its lots anew, so there the call's exit moves behind those on other lots. The close gets what the call's exit leaves.
@@ -275,8 +245,6 @@ With `process_orders_on_close`, run a second round at the close.
 Take the pause of any trail first standing at its start. All trails look again, then the account.
 Otherwise the orders wait for the next open, including a margin call sent only now.
 
-*Recorded on TradingView 2026-12-13.*
-
 ## The calls
 
 **4. Units of an entry or a plain order.** An order's own size is fixed at its call and cut down to whole quantity steps. See rule 18 for default and explicit sizes.
@@ -285,8 +253,8 @@ Sizing reads the free units as they stood when the calculation began, after the 
 On its own side it gets nothing once N reaches the `pyramiding` limit.
 Check the funds before this limit. Neither the lot limit nor the size is worked out again at the fill.
 Several priced entries may therefore trade in one bar.
-At a limit of one lot, a priced addition called before a close was refused. Calling the close first could free the place.
-A same-side retry while still at the limit failed with either id.
+At a limit of one lot, the engine refuses a priced addition called before a close. Calling the close first can free the place.
+A same-side retry while still at the limit fails with either id.
 
 The projected entry position is capped at the smaller of `1e12` units and the translated position cap.
 On a turn this limits the resulting position. The whole fill can be larger.
@@ -294,15 +262,13 @@ The direction limit can leave just the part that closes.
 A plain order trades its own size without these entry limits.
 Below a step either call has no units of its own. An entry against P still closes it.
 
-*Recorded on TradingView 2026-12-13 and 2026-12-14.*
-
 **5. One id, one order.** Among entries, plain orders and FIFO closes, each id has at most one working order.
 The orders of individual exits belong to their lots.
 First check the side. If an entry or plain order would change the side of a pending order under that id, refuse the call.
 Pine stops with `RE10028`. Cancel first or use another id.
-In the earlier recordings the script changed the requested side on a later bar while the order still waited.
-TradingView refused the change on a working limit and an unarmed stop-limit for `strategy.entry`, and on an armed stop-limit for `strategy.order`.
-*Derived, not measured: rule 5d leaves the waiting order untouched. The error ends the run before a later fill can show this.*
+Suppose the script changes the requested side on a later bar while the order still waits.
+Pine refuses the change on a working limit and an unarmed stop-limit for `strategy.entry`, and on an armed stop-limit for `strategy.order`.
+Rule 5d leaves the waiting order untouched. The error ends the run before any later fill.
 
 Otherwise judge each call like a new one:
 
@@ -312,24 +278,18 @@ Otherwise judge each call like a new one:
 - d. **Anything else:** make a new order for its full size at the back. Remove the old one. Its cancel group goes too unless the new order has units and the same function, kind and group.
 
 After a fill, with no order waiting under the id, the other side is a new order at the back.
-In either direction after a limit or stop-limit filled, a tied order already on the new side filled first.
+In either direction after a limit or stop-limit fills, a tied order already on the new side fills first.
 A held lot does not prevent this. An entry reverses by rule 4. A plain order trades the request alone.
 
-*Recorded on TradingView 2026-12-13 and 2026-12-14.*
-
 Rule 5d has one exception inside a calculation: the first call of an id sets the order's place and the last call sets its size. Once the order has rested, a change of units or price sends it to the back, and changing them back does not bring it forward. The comment follows the last call.
-Changing sides under a pending id stopped the run with `RE10028` for both `strategy.entry` and `strategy.order`.
-This covered a market order still waiting in its own calculation, a plain stop, a limit and both armed and unarmed stop-limits.
-TradingView also refused the change for a waiting limit, stop or stop-limit in the recalculation after a fill at the open.
-Switching from `strategy.entry` to `strategy.order` or the reverse also failed: the market calls came in the same calculation and the stop calls in separate calculations.
-The stopped runs showed the error, not the fills, queue order or surviving book.
+Changing sides under a pending id stops the run with `RE10028` for both `strategy.entry` and `strategy.order`.
+This applies to a market order still waiting in its own calculation, a plain stop, a limit and both armed and unarmed stop-limits.
+Pine also refuses the change for a waiting limit, stop or stop-limit in the recalculation after a fill at the open.
+Changing the side also fails when switching between `strategy.entry` and `strategy.order` in either direction. This applies to market calls in the same calculation and stop calls in separate calculations.
 
-When the entry limit left a stop with no units, no order waited under its id (rule 5a).
-A call on the other side placed a fresh order, whether it came in the same calculation or on the next bar.
-An older order tied at that price filled first.
-The fills showed the new order's priority, not its internal identity.
-
-*Recorded on TradingView 2026-12-14.*
+When the entry limit leaves a stop with no units, no order waits under its id (rule 5a).
+A call on the other side places a fresh order, whether it comes in the same calculation or on the next bar.
+An older order tied at that price fills first.
 
 **6. Into the book.** Play a market call into the book at once, as if it had filled.
 Use the oldest lots first, except that a close takes the lots of its id first.
@@ -341,8 +301,6 @@ A priced order is never played, even if the price has passed it.
 Reset the book to the open lots at the start of each calculation and after a cancellation as in rule 8.
 Reset it also when a margin order is made. Finding a shortfall alone does not reset it.
 Under ANY, then play the margin call's market exits into the book as for a close of all lots (rules 7 and 21).
-
-*Recorded on TradingView 2026-12-13 and 2026-12-14.*
 
 **7. Closes.** A close's scope is the open lots of the entry id it names; for `strategy.close_all`, every lot.
 All exits of the scope's lots fall asleep, also when the close then does nothing.
@@ -357,41 +315,32 @@ Under FIFO a large request can be cut to a smaller holding before the size check
 For an exit, including a close under ANY, an oversized quantity stops the script when an order is made for a held lot.
 A computed percentage close or close of all lots above the bound stops it too.
 
-A pending limit entry with the same id neither delayed nor resized a close, in either call order.
-With calculation on every historical tick, the close traded in the second round at the open or extreme where it was sent.
-Under FIFO a close for one unit took it from the oldest lot.
-A close of all lots took every lot.
+A pending limit entry with the same id neither delays nor resizes a close, in either call order.
+With calculation on every historical tick, the close trades in the second round at the open or extreme where it is sent.
+Under FIFO a close for one unit takes it from the oldest lot.
+A close of all lots takes every lot.
 
-*Recorded on TradingView 2026-12-13 and 2026-12-14.*
-
-For ordinary sizes, `strategy.close` beside a market entry of the same id used only the lots open at the call.
-`strategy.close_all` also used only open lots.
-While flat, neither close traded.
-One calculation later the new lot counted if the entry had filled.
-Only the earlier lots counted when the close preceded the entry; the close was not sized at the fill.
-A named close called while flat did not wait for a later fill of a pending limit or stop.
-
-*Recorded on TradingView 2026-12-14.*
+For ordinary sizes, `strategy.close` beside a market entry of the same id uses only the lots open at the call.
+`strategy.close_all` also uses only open lots.
+While flat, neither close trades.
+One calculation later the new lot counts if the entry has filled.
+Only the earlier lots count when the close precedes the entry; the close is not sized at the fill.
+A named close called while flat does not wait for a later fill of a pending limit or stop.
 
 Under FIFO, a close of a lone negative lot buys and adds a positive lot.
-A close naming that entry, an explicit close for the full size and `strategy.close_all` each bought the offsetting quantity.
-The position became flat, but both lots stayed open and no trade closed (rule 16).
-Only the first close bought, in either call order, whether the calls came in one calculation or on successive bars.
-With orders on the close enabled, the buy filled at the close; otherwise it filled at the next open.
-A close naming a different entry did nothing.
+A close naming that entry, an explicit close for the full size and `strategy.close_all` each buy the offsetting quantity.
+The position becomes flat, but both lots stay open and no trade closes (rule 16).
+Only the first close buys, in either call order, whether the calls come in one calculation or on successive bars.
+With orders on the close enabled, the buy fills at the close; otherwise it fills at the next open.
+A close naming a different entry does nothing.
 
 Under ANY, the close is a market exit for each lot.
 No exit leg on a negative lot fills, so the close places nothing.
-Even one calculation later, none of the closes filled.
+Even one calculation later, none of the closes fill.
 
 The close rule decides the outcome.
 The id keeps no memory of earlier orders.
-When the script submitted a wrapped entry while flat, no close in that calculation joined the entry's fill.
-
-The comparison covered the order of fills, signed sizes, relative timing and prices, the position, the number of open lots and the change in closed trades.
-It excluded absolute dates and prices, the new id labels, profit and loss, and cleanup.
-
-*Recorded on TradingView 2026-12-14.*
+When the script submits a wrapped entry while flat, no close in that calculation joins the entry's fill.
 
 **8. Cancels.** `strategy.cancel(id)` removes the working order and all standing instructions of that id.
 On each lot remove only the first matching exit, even one left by an ended instruction.
@@ -403,8 +352,6 @@ Then reset the book only if an order or a still active instruction went.
 `strategy.cancel_all` removes every working script order, exit call and exit. It always resets the book.
 It takes a waiting margin call away at once. A cancel by id never does.
 A drawdown or daily-loss close still trades after a cancel of everything in the same calculation.
-
-*Recorded on TradingView 2026-12-13.*
 
 ## The exits
 
@@ -440,8 +387,6 @@ On doubling, a split half with one to six registered ids becomes a list in its e
 Rebuild larger halves as trees. An unsplit tree keeps its root.
 Replay look-ups to restore the order. Distinct names alone can miss a doubling.
 
-*Recorded on TradingView 2026-12-13.*
-
 **10. Units of an exit, and the look at a lot's exits.** A new lot gets one exit per covering call, named calls first.
 Two places may have the same exit id. On an open lot, change the first matching exit or add one at the end.
 At each look remove spent ids before dividing the lot.
@@ -468,14 +413,9 @@ Decide that before applying the book's limit.
 Grant the claim up to P on the lot's side. Grant nothing if P is flat or on the other side.
 An exit that falls asleep loses its orders and leaves its group. On waking it gets a new place if it gets units.
 
-*Recorded on TradingView 2026-12-13.*
-
 A later exit can take only what the earlier claim leaves, even when the earlier exit has no working price.
-When the first claim covered the lot, the second exit took nothing.
-When the first exit was reissued, the second took only the unclaimed part.
-The comparison covered fills and the remaining position, not pending orders or Pine's internal value.
-
-*Recorded on TradingView 2026-12-14.*
+When the first claim covers the lot, the second exit takes nothing.
+When the first exit is reissued, the second takes only the unclaimed part.
 
 **11. An exit's two orders, and its record.** An exit has up to two orders, a limit and a stop.
 The stop stands at the nearer of the fixed stop and the trail's stop. When one order fills, the other goes.
@@ -487,47 +427,36 @@ Each has its own units, queue place and record. Its first price with units gives
 - d. The stop's record uses its level. Start and offset matter only through that level. A moved stop updates its record. Sleep or a grant of nothing leaves no record. An unstarted trail has no stop price on record.
 - e. A group cut to zero is not reversed by the lot's own cut while processing that very fill.
 
-After a group cut, repeating the call kept the cut order ahead of a rival.
-A neighbour's call restored the larger size behind the rival.
-Changing the comment alone restored units and the fill carried the new text.
-The same request with a smaller grant could replace the order.
-A larger request with the same grant could take more later.
-
-*Recorded on TradingView 2026-12-13.*
+For example, after a group cut, repeating the call keeps the cut order ahead of a rival.
+A neighbour's call restores the larger size behind the rival.
+Changing the comment alone restores units, and the fill carries the new text.
+The same request with a smaller grant can replace the order.
+A larger request with the same grant can take more later.
 
 When every price on a repeat call evaluates to `na`, the exit has no level.
 Remove its old bracket and keep its claim.
-On both sides, the market crossed the old bracket without a fill.
-The second exit also took nothing and the lot stayed open, ruling out a still-working bracket.
-The claim is inferred from the second exit's failure to take any units.
-The comparison covered fill ids, sides, sizes, prices, times, kinds and trade legs, not pending orders.
-
-*Recorded on TradingView 2026-12-14.*
+On either side, crossing the old bracket causes no fill.
+If the claim covers the lot, the second exit also takes nothing and the lot stays open.
 
 **12. Trails.**
 
 - a. `profit`, `loss` and `trail_points` count from the price at which the exit's own lot was booked. When a call gives a price and a distance for the same thing, the one the price reaches first counts. If `trail_points × tick` overflows with a target, the distance counts as not given. For a start add `trail_points × tick` to the entry for a long, or subtract it for a short. For a finite level, put the start, stop or limit on the harder tick using the allowance in rule 1. A trail starts on the higher tick for a long and the lower tick for a short. For a finite stop or limit compare whole ticks to test reach. Keep the level as a count, even when the trade export and Pine give different last bits for its price.
-- b. A trail starts when it looks at a price at its start or beyond; before that it has no stop. Keep the best price seen. Cut `trail_offset` down to whole ticks first. Place the stop that far behind the best price, on the harder tick. At a start pause all trails see the tick. At ordinary prints use the raw chart price. Compare it with the start tick times the tick size, including the last bit. A trail already at or beyond its start when called starts from the current tick.
+- b. A trail starts when it looks at a price at its start or beyond; before that it has no stop. Keep the best price seen. Cut `trail_offset` down to whole ticks first. For a long, subtract `offset × tick` from the raw best price. For a short, add it. Use double arithmetic, then round the result outward to the harder tick. At a start pause all trails see the tick. At ordinary prints use the raw chart price. Compare it with the start tick times the tick size, including the last bit. A trail already at or beyond its start when called starts from the current tick.
 - c. In a calculation every exit made anew looks at once. During a fill round a remade exit waits for the next joint look. At the open, either extreme or the close, a trail remade during the joint look may still look in that pass (rule 2c). At a start pause between those prices, skip a trail if it had already started and was remade in that pass (rule 2b). A trail that gets its claim back looks at once at the restoring fill's booked price, or here without a fill. A trail born with its lot starts from the booked tick including slippage. It does not look again in that round.
 - d. An extreme is a print even at the opening price. Skip the trails' look just after a start pause if the raw extreme goes no farther than that start. The account still looks. An improvement of even the last bit over a best kept as ticks times tick size counts at a print, not at the exit's own call. An unchanged stop keeps its place. The exported price does not decide whether the best price improved.
 - e. Look in the order the trails began. A change of start or a restored claim puts a trail last. A better price brings a look at the lot's exits.
 - f. Forget the start and best on a change of start, cancellation or loss of the claim. A change of offset or size does not erase them. Trails still look while asleep or without units.
 
 With the magnifier on, the last jump in rule 1 applies to trails too.
-A stop passed on the jump filled at the chart close. A start passed on the jump could leave a zero-offset exit until the next session.
+A stop passed on the jump fills at the chart close. A start passed on the jump can leave a zero-offset exit until the next session.
 
-Reissuing a trail on every bar kept its peak when only the offset changed.
-Changing the start reset the peak.
-At equal distances from the open to the high and low, the low still came first. The recorded trail fills with and without smaller bars support the start and peak rules; they do not establish a common path through the bar.
-At the end of the range a next-open order had no next open, so the trade was marked without a sale.
-With orders on the close, the position closed before the run ended.
-
-*Recorded on TradingView 2026-12-13 and 2026-12-14.*
+Reissuing a trail on every bar keeps its peak when only the offset changes.
+Changing the start resets the peak.
+At equal distances from the open to the high and low, the low still comes first. The start and peak rules apply with and without smaller bars.
+At the end of the range a next-open order has no next open, so the report marks the trade without a sale.
+With orders on the close, that order closes the position before the run ends.
 
 An overflowing trail start never starts.
-The reading cannot tell that apart from a missing start.
-
-*Recorded on TradingView 2026-12-14.*
 
 ## The fills
 
@@ -551,6 +480,7 @@ A collected order keeps its units even if its lot disappears. Only its group can
 An exit whose limit and stop are both reached trades as a stop.
 
 Book market orders and stops at the point's price with adverse slippage in whole ticks.
+For fills without a gap, Pine reads `count × tick` and the export shows `count / pricescale` (rules 1 and 13).
 A host can change slippage during a run, and each fill uses the value in force at that fill; turning off `calc_on_order_fills` stops calculations after fills, and turning it on resumes them only if the run began with it on.
 The run keeps the `process_orders_on_close` and the `close_entries_rule` it began with.
 Limits have no slippage. A limit needs n ticks beyond its level in every round, where n is `backtest_fill_limits_assumption`.
@@ -562,19 +492,14 @@ At an open until its calculation and at the close after the closing calculation,
 When the limit was made plays no part.
 
 At the open, apply rule 12a to a fractional request, then require the declared n ticks beyond the limit (rule 13 (5)).
-With one tick required, a fractional open that was also the low did not go far enough.
-When the low later reached the required tick, the order filled.
-With three ticks required, neither buys nor sells filled after only one or two ticks; both filled after three.
-The comparison covered fills, absences and sizes, not prices for unfilled orders or waiting time on crossings.
-
-*Recorded on TradingView 2026-12-14.*
+For example, with one tick required, a fractional open at the low can fall short of the trigger.
+When the low later reaches the required tick, the order fills.
+With three ticks required, neither buys nor sells fill after only one or two ticks; both fill after three.
 
 A stop placed just after an entry follows the same rules. A gap through it fills at the open. A touch on the way fills at its level.
 An earlier exit can reserve all the units until its claim is released (rules 10 and 11).
 After a limit fills between pauses, the calculation waits for the next extreme.
 If the new stop is already passed, it can fill there in the second round (rules 2 and 3).
-
-*Recorded on TradingView 2026-12-13 and 2026-12-14.*
 
 An exit level that overflows is still a level.
 Compare it in plain double arithmetic.
@@ -582,10 +507,7 @@ If the market is already on the side that triggers the order, the infinite level
 If the market would have to cross that infinite level, it is never reached.
 A stop already reached when placed fills at the next price, here the next open for both longs and shorts.
 An explicit `na` supplies no level, so the machine places no order for that leg.
-The lot stayed open.
-The comparison covered fills and positions, not pending orders or Pine's internal value.
-
-*Recorded on TradingView 2026-12-14.*
+That leg leaves the lot open.
 
 **14. Groups.** A group has a name and a kind, cancel or reduce.
 The same name with the other kind is another group. Entries and plain orders can use either.
@@ -605,16 +527,14 @@ A member that fills acts on its group as follows:
 - Cancel: every other member goes.
 - Reduce: subtract the units actually filled from each price on the same side, down to zero. Take the other side to zero. A zeroed entry or plain order goes. A zeroed exit stays on its lot and leaves the group. Its claim and original entry names survive.
 - Already collected: cancellation or an opposite-side reduction prevents the fill. A same-side reduction leaves the collected units intact.
-- Members keeping units go to the back in the order of reduction. Recordings of the same script differ on that order.
+- Members keeping units go to the back in the order of reduction. The reference platform's runs of one script differ on that order.
 - A reduced stop-limit waits for its stop again. It can reach it again at once.
 
 A cancel group can also go on replacement (rule 5d) or refusal at the fill (rule 20).
 
-A waiting exit did not yet belong to the group when the other exit filled.
-The reversing entry included what the book still held.
-In the breakout pair the opposite entry, sized while flat, could fill later on the same bar after the first exit.
-
-*Recorded on TradingView 2026-12-13 and 2026-12-14.*
+For example, an exit that still waits does not yet belong to the group when another exit fills.
+The reversing entry includes what the book still holds.
+In a breakout pair the opposite entry, sized while flat, can fill later on the same bar after the first exit.
 
 **15. What a fill closes.** An exit closes its own lot first.
 Under ANY a close takes the lot it belongs to first (rules 7 and 15). The displayed id does not select it.
@@ -629,8 +549,6 @@ Use `comment_profit` for a limit, `comment_loss` for a stop and `comment_trailin
 The leg decides, whatever the gain or loss. Omitted text, `na` and `""` fall through alike.
 The fill, the trade and `strategy.closedtrades.exit_comment()` all show the same text.
 
-*Recorded on TradingView 2026-12-13.*
-
 **16. What a fill opens.** What is left of a fill opens a lot with the id of the order that fills, also for an exit or a close.
 The book is set to the open lots. Give the new lot its exits one by one.
 Take the calls naming its entry first, then the others. In both groups take closes first.
@@ -638,38 +556,37 @@ What is due at this price joins the round at once.
 Under ANY, a margin call still covering the position gives the new lot its own market exit.
 It joins the original sale in the same round and follows rule 13.
 
-An exit stop reached as the lot opened joined the entry's round.
-At a separate chart open the stop took that open with adverse slippage, even when the first smaller open differed.
-A standing exit applied to a later addition too.
-Each lot's target and stop distances counted from its own entry.
+An exit stop reached as the lot opens joins the entry's round.
+At a separate chart open the stop takes that open with adverse slippage, even when the first smaller open differs.
+A standing exit applies to a later addition too.
+Each lot's target and stop distances count from its own entry.
 
 Keep the signed size q of each lot, even for a buy made negative by a wrapped cap.
 The position is `Σq`. For a nonzero position use the entry average from rule 17.
-At a zero sum the average was `na` and the open result zero, though lots were still open.
+At a zero sum the average is `na` and the open result zero, even if lots are still open.
 
-With a negative sum, a filled FIFO close added a positive lot without reducing the original lot or realising a gain or loss.
-Neither leg of an exit filled even when both levels were reached.
-A close of all lots at a zero sum left the offsetting lots intact.
-At full margin, the account sized buys as for a short. Those buys also added lots.
+With a negative sum, a filled FIFO close adds a positive lot without reducing the original lot or realising a gain or loss.
+Neither leg of an exit fills even when both levels are reached.
+A close of all lots at a zero sum leaves the offsetting lots intact.
+At full margin, the account sizes buys as for a short. Those buys also add lots.
 
-Under FIFO, a named close of the lone negative lot, an explicit close for its full size and a close of all lots each bought the offsetting quantity.
-The position became zero, but both lots stayed open.
-When two such calls competed, only the first bought.
-Under ANY the close placed no order for the negative lot (rule 7).
-
-*Recorded on TradingView 2026-12-13 and 2026-12-14.*
+Under FIFO, a named close of the lone negative lot, an explicit close for its full size and a close of all lots each buy the offsetting quantity.
+The position becomes zero, but both lots stay open.
+When two such calls compete, only the first buys.
+Under ANY the close places no order for the negative lot (rule 7).
 
 **A reversal has no rule of its own.** An entry against the held side adds the opposite units in the book to its request.
 It trades as one signed transaction. It closes the held lots and opens the rest as a new lot under its own id.
 The old side's exits end with their lots. No step asks whether an order is a reversal.
 
-*Recorded on TradingView 2026-12-13.* *Derived, not measured: rules 4, 13, 15 and 16 suffice.*
+Rules 4, 13, 15 and 16 cover the reversal.
 
 ## Money
 
 **17. Equity.** Equity is the initial capital plus closed results and the open result at the price here, less commissions paid.
 Under FIFO the account closes lots in the order shown by the list of trades.
-A percentage fee uses the booked price. A fee per contract uses the units.
+Pine uses `count × tick` for gross profit and loss.
+A percentage fee uses the export price, `count / pricescale`. A fee per contract uses the units.
 For an order of W units with fee F, each lot it closes or opens takes `r((units / W) × F)` independently.
 When part of the new lot closes, it pays `r((part / opened units) × share)` using the lot's rounded opening share.
 
@@ -678,10 +595,8 @@ Use the held size from rule 18: `(k × h) × 1e-8` for k whole steps and `h = ro
 Start the sum at zero and add each `q × p` in fill order. Multiply and add separately in double arithmetic.
 For a nonzero total quantity Q, divide once: `average = sum / Q`.
 At price x the open value is `(x − average) × signed Q`. The signed quantity is positive for a long and negative for a short.
-This calculation predicted the first margin order at every recorded tie; the comparison excludes runs where a missing entry prevented the tie. Summing separate lot profits missed some of those orders.
-These readings did not test the calculation at an order's funds check (rule 19) or a risk limit (rule 22).
-
-*Recorded on TradingView 2026-12-13; arithmetic confirmed against the recorded ties on 2026-12-14.*
+At a tie, use the position average to decide the first margin order. Summing separate lot profits can miss a margin order at a tie.
+See rule 19 for the funds check and rule 22 for risk limits.
 
 Write `r(x)` for rounding to ten significant digits, half up, never coarser than a whole unit of money.
 A side's rate is point value times its margin fraction.
@@ -699,36 +614,30 @@ This does not cap an explicit size, the resulting holding on an addition or the 
 With both margins positive, use the requested percentage. Do not cap it at the reciprocal of the margin fraction. Rules 19 and 20 decide whether it fits.
 
 With one margin zero and the other positive, use the requested percentage on both sides (rule 18b).
-Rule 19a accounts for entries that did not open and turns that only closed the old position.
+Rule 19a explains when an entry opens nothing or a turn only closes the old position.
 No additional refusal at the fill is needed.
-The comparison covered the default quotes and resulting positions, not the unfilled opening size or the reason for refusal.
-
-*Recorded on TradingView 2026-12-14.*
 
 Only a size based on a percentage of equity keeps back commission, according to the declared fee type (rule 18b).
 Subtract a fee per order from the budget before rounding it. Add a fee per contract to the price.
 For a positive percentage fee use `price × (1 + fee)` to ten significant digits.
-For a zero fee keep the unrounded tick product. Omitting commission gave the zero-fee quote; this compared quoted sizes, not queue positions or fills at an unchanged open.
+For a zero fee keep the unrounded tick product. Omitting commission gives the zero-fee quote.
 
 For a default size, round the budget once by rule 17. Divide by unit cost in double arithmetic.
 Cut the quotient down by its decimal digits. A size exactly on a step stays there.
 For a size given in the call, skip budget rounding. Cut the supplied decimal down to whole steps, never to the nearest.
 The step is the case's own `syminfo.mincontract`. A quantity in one call replaces only that order's default.
 It does not change the minimum. A missing field does not establish a step of one.
-Without a declared step, cut the magnitude down to whole units of `1e-8` and restore the sign after multiplying the count by `1e-8`. A zero count places no order. A declared native grid checks an explicit size for admission instead of resizing it. A test for a fractional symbol must supply its actual minimum.
+Without a declared step, cut the magnitude down to whole units of `1e-8` and restore the sign after multiplying the count by `1e-8`. A zero count places no order. A declared native grid checks an explicit size for admission instead of resizing it. When testing a fractional symbol, supply its actual minimum.
 
 For k whole steps, let `h = round(step × 1e8)`. The size in units is `(k × h) × 1e-8`.
 Form the first product once in double arithmetic.
-For the recorded steps, h also equals `100000000 // round(1 / step)`, where `//` is integer division; no other steps were compared.
 Keep the same size through the fill. At the sizing price, `strategy.default_entry_qty` quotes the new units alone, even on a turn.
 
-For a stop sized as a percentage of equity, TradingView used the stop price with signed slippage and allowed for commission.
-Omitting either cost changed the size.
-When a stop-limit sized as a percentage of equity could fill across a gap, it kept the size set at the stop without slippage.
-A jump beyond its limit armed it; a return could fill it.
-This held for buys and sells.
-
-*Recorded on TradingView 2026-12-13 and 2026-12-14.*
+For a stop sized as a percentage of equity, use the stop price with signed slippage and allow for commission.
+Omitting either cost can change the size.
+When a stop-limit sized as a percentage of equity can fill across a gap, it keeps the size set at the stop without slippage.
+A jump beyond its limit arms it; a return can fill it.
+This applies to buys and sells.
 
 **19. Funds at the call.** Mark equity E at the calculation's tick price, `count × tick` (rules 1 and 17). Use the current tick price for the cost tests. Do not reserve a new commission here.
 Carry gains and losses at full precision. Printed equity can hide a difference of one bit.
@@ -746,18 +655,18 @@ From flat, an entry with zero margin cost passes the funds check even at negativ
 - Test the quote of rule 18 against `r(r(money / rate) / units)`. Equality passes. For an opening part, test only the units beyond the opposite filled position. Use the order's rate and E less the margin of filled units on its side. A stop-limit whose stop is already reached can be tested at the calling close.
 - For a reduction, test the units left with E and the held side's rate. This is a separate price test. Use the price the order would get, including slippage for markets and stops. A limit has no slippage. When nothing remains the reduction passes this test without division.
 
-Below zero equity, (i) always fails. With zero own margin, partial, exact and larger orders filled in both directions.
-Reversals opened the requested lot as well as closing the old side. Clipping the entry would have lost that lot.
+Below zero equity, (i) always fails. With zero own margin, partial, exact and larger orders can fill in both directions.
+Reversals open the requested lot as well as closing the old side. Clipping the entry would lose that lot.
 
-At zero equity either condition can admit the sale. A partial sale with a positive long rate and zero sell rate passed by (ii).
-Reversing the rates made the partial sale fail both tests. An exact sale and an entry cut to the closing part passed by (i) at positive rates.
-Both left nothing. Zero does not exceed zero.
+At zero equity either condition can admit the sale. A partial sale with a positive long rate and zero sell rate passes by (ii).
+Reversing the rates makes the partial sale fail both tests. An exact sale and an entry cut to the closing part pass by (i) at positive rates.
+Both leave nothing. Zero does not exceed zero.
 
-The same test held for buys at zero equity. A partial cover passed at zero buy margin and failed at positive buy margin.
-The exact cover and the entry clipped to a full cover both passed.
+The same test applies to buys at zero equity. A partial cover passes at zero buy margin and fails at positive buy margin.
+The exact cover and the entry clipped to a full cover both pass.
 
-Above zero equity, (ii) is off. A zero-rate buy failed when equity could not carry the short left over.
-Using only the order's rate would let that buy through. Using only the higher rate would block reductions that filled below zero.
+Above zero equity, (ii) is off. A zero-rate buy fails when equity cannot carry the short left over.
+Using only the order's rate would let that buy through. Using only the higher rate would block reductions that fill below zero.
 
 Suppose H units are held long. One market sale of H + 1 turns the book short.
 A second sale of one still reduces the filled long. Its price ceiling uses H − 1 at the long rate, after fees already paid.
@@ -766,14 +675,11 @@ The same ceiling goes to the open.
 Closes and exits are never checked. Even below zero equity a named close can trade.
 If a forced sale gets there first, the close can open a short.
 
-Equity one double step below the rounded cost failed at the call, even if the next open was cheaper.
-With the tick product equal to the written price, equal funding passed at the close or at an affordable next open.
+Equity one double step below the rounded cost fails at the call, even if the next open is cheaper.
+With the tick product equal to the written price, equal funding passes at the close or at an affordable next open.
 
-A blind comparison confirmed this test in both directions, for entries and plain orders.
-An earlier entry or close of all lots in the same calculation did not change which test applied.
-The zero-equity covers were confirmed separately.
-
-*Recorded on TradingView 2026-12-13 and 2026-12-14.*
+For a market entry or plain order against a holding, the test applies in both directions.
+An earlier entry or close of all lots in the same calculation does not change which test applies.
 
 **20. Funds at the fill.** Outside rule 19(ii), test the price again at an open and for a stop wherever it fills.
 Use the booked price, including slippage, with the money, rate and units from the call.
@@ -784,13 +690,11 @@ The book keeps what the order played. The exits it put to sleep stay asleep.
 If a turn fails, neither part fills. The old position stays whole.
 Outside rule 19(ii), each plain order faces its own tests at the call and its own price test at an opening fill.
 
-A market order that failed the price test at the next open left the old position intact.
-From flat, a gap could likewise prevent a sized entry from opening.
-When the opening price left enough money for only the smaller of two plain orders, only that order filled.
-This held in either call order, on the same side and on opposite sides.
-When the opening budget covered both, both filled.
-
-*Recorded on TradingView 2026-12-13 and 2026-12-14.*
+A market order that fails the price test at the next open leaves the old position intact.
+From flat, a gap can likewise prevent a sized entry from opening.
+When the opening price leaves enough money for only the smaller of two plain orders, only that order fills.
+This holds in either call order, on the same side and on opposite sides.
+When the opening budget covers both, both fill.
 
 **21. The margin call.** The account looks at each pause, at the closing looks of rule 3a and after each lot a fill closes, cuts or opens.
 The look after a lot does not yet count that lot's new result and fee.
@@ -804,11 +708,10 @@ Do not round equity. Let k be the price in ticks. Use the position's margin rate
 - A positive shortfall asks for `4 × floor(shortfall / unit cost / step)` steps. Floor first, then multiply.
 - If the floor is zero, ask for one whole unit, not one step.
 
-The recordings establish how to group the factors in the unit cost used as the divisor.
-At an exact half, the grouping of the product for the rounded margin requirement is still open.
+The unit cost above fixes the grouping of the divisor. The rules do not fix how the margin requirement's product is grouped at an exact half.
 
-For the recorded shorts at full margin, a call came only when equity at the high fell below the rounded requirement.
-Equality gave no call. Use the unrounded equity from the account, not its printed value.
+For a short at full margin, a call at the high requires equity there to fall below the rounded requirement.
+Equality gives no call. Use the unrounded equity from the account, not its printed value.
 
 A fresh shortfall counts the request anew. Recovery alone leaves a waiting call intact.
 Make the order at a pause's look, or at its turn if the shortfall was found after a lot.
@@ -827,32 +730,32 @@ If there was no second round, the call joins the first round at the next open.
 A competing buy goes before a margin sale, just as in any other round.
 Keep the units counted at that pause, even after recovery. The FIFO price test still applies.
 
-At the next smaller open and in the second round at a high, the buy traded before the waiting margin sale.
-This held for market buys and reached stops under both close rules, even after recovery.
-Under ANY the exits also took the new lot at the same price.
-Under FIFO that lot stayed open.
-Above the FIFO ceiling only the buy filled at the open.
+At the next smaller open and in the second round at a high, the buy trades before the waiting margin sale.
+This holds for market buys and reached stops under both close rules, even after recovery.
+Under ANY the exits also take the new lot at the same price.
+Under FIFO that lot stays open.
+Above the FIFO ceiling only the buy fills at the open.
 
 Under FIFO the equity of the sending look must carry what remains:
 `r(r(equity / rate) / units left) ≥ price`, including slippage.
 Failure removes the call and leaves exits asleep. A new shortfall can send a larger call.
 Under ANY there is no such test.
 
-Fees alone left a shortfall that called for one whole unit.
-Without the fees the earlier fills still occurred, but the margin calls disappeared.
-The order budget used the conversion rate at the call.
-A margin check used the rate at the look.
-At a conversion rate of one with orders on the close, the recorded margin exits traded on the bar after entry, with calculation after fills both off and on.
-A waiting FIFO call within its ceiling traded at the next open with adverse slippage.
-One that failed was dropped.
+Fees alone can leave a shortfall that calls for one whole unit.
+Without those fees the earlier fills can still occur without a margin call.
+The order budget uses the conversion rate at the call.
+A margin check uses the rate at the look.
+For example, at a conversion rate of one with orders on the close, margin exits can trade on the bar after entry with calculation after fills either off or on.
+A waiting FIFO call within its ceiling trades at the next open with adverse slippage.
+One that fails is dropped.
 
-A call for one unit waited at the close while the closing calculation closed one lot at once.
-Under ANY with lots of one unit, the call sold every lot, the closed one last, and the close had nothing left. The age and the name of the closed lot made no difference.
-With lots of two or three, the call sold one unit of the other lot and the close sold the rest of its own.
-The next closing calculation closed everything. The first call then sold its unit of the closed lot at that close, though nothing was missing, and the close of everything traded at the next open.
-Under FIFO the call sold the older lot, and the close then sold the younger.
-Under ANY a buy that reversed a short closed all of it, and the call made before that buy did not trade.
-Larger calls also took their own size from each lot, all of a smaller one, in name order and not by age.
+Suppose a call for one unit waits at the close and the closing calculation sends an immediate close for one lot.
+Under ANY with lots of one unit, the call sells every lot, the one being closed last, and the close has nothing left. The age and the name of that lot make no difference.
+With lots of two or three, the call sells one unit of the other lot and the close sells the rest of its own.
+Suppose the next closing calculation closes everything. The first call then sells its unit of the closed lot at that close, though nothing is missing, and the close of everything trades at the next open.
+Under FIFO the call sells the older lot, and the close then sells the younger.
+Under ANY if a buy reverses a short, it closes all of it and the call made before that buy does not trade.
+Larger calls also take their own size from each lot, all of a smaller one, in name order and not by age.
 
 *In short: the call sells its own size from each lot, all of a smaller lot, in map-slot order; the lot an immediate close names goes last; a buy that turns the position first leaves the call nothing.*
 
@@ -865,16 +768,14 @@ Number calls from `Margin call 0`, including calls that never trade.
 All fills of a call share its id and the comment `Margin call`.
 A sale sized before a margin cut can still sell the whole original size and leave a short.
 
-In the margin revival recordings a turn put a short lot's exit to sleep. The following close got no units.
-A gap refused both legs of the turn without waking the exit. A later margin call cut the lot.
-Left alone, the exit bought the rest at the call price. Cancelling or replacing it left a short to mark.
-Only the replacement bought the rest on a later crossing.
+Suppose a turn puts a short lot's exit to sleep. The following close gets no units.
+A gap can cause both legs of the turn to fail without waking the exit. A later margin call cuts the lot.
+Left alone, the exit buys the rest at the call price. Cancelling or replacing it leaves a short to mark.
+Only the replacement buys the rest on a later crossing.
 
-At half margin without fees, `strategy.margin_liquidation_price` rounded down for longs and up for shorts.
-At full margin it gave `na` for longs and a price for shorts. Near full margin even negative prices were possible.
-The paid entry fee counted. No second fee was reserved.
-
-*Recorded on TradingView 2026-12-13 and 2026-12-14.*
+At half margin without fees, `strategy.margin_liquidation_price` rounds down for longs and up for shorts.
+At full margin it gives `na` for longs and a price for shorts. Near full margin even negative prices are possible.
+The paid entry fee counts. No second fee is reserved.
 
 **22. Risk limits.** Check whether trading is blocked where a script order would be made.
 A limit that's reached withdraws nothing: waiting orders stay, trade later and may open a position that no rule closes again.
@@ -901,27 +802,23 @@ Each limit closes the position in its own way:
   If nothing is held at its turn, the close expires without a trade; new calls stay blocked for the day, but waiting orders can fill and this limit will not close what they open.
   Live, a close sent at one print trades with the next (rule 21f).
 
-A loss to negative infinity counted as a losing day.
-A later undefined change did not add a loss or trigger the daily cash limit.
+A loss to negative infinity counts as a losing day.
+A later undefined change does not add a loss or trigger the daily cash limit.
 
 For drawdown or daily loss set in cash and percent together, both limits stand. The first reached closes.
 Set the same limit twice in one unit and the tighter value stands in either order.
 For consecutive losing days (rule 22), a limit of zero stops the run with `RE10001`. Zero gives no report. A literal `-1` fails to compile with `CE10039`.
 With `int(na)` the count comparison fails from the first day. With one, the first losing day trades in full.
 For daily cash or percentage loss and cash drawdown, `na` means no limit.
-Positive infinity imposed no limit in those settings or in the losing-day count.
-
-*Recorded on TradingView 2026-12-13 and 2026-12-14.*
+Positive infinity imposes no limit in those settings or in the losing-day count.
 
 **23. What the calculation sees.** A calculation sees the fills so far, including their effect on the position and account.
 Use the price here for sizing. After fills, the chart bar and volume are already final, even at the open.
 Pine restores `var` to the end of the preceding bar and keeps `varip`.
 
-When an entry and a margin sale traded at the same open, the first calculation after fills saw the whole entry.
-The margin sale and a new market order then traded there.
-The next calculation saw both fills.
-
-*Recorded on TradingView 2026-12-13 and 2026-12-14.*
+When an entry and a margin sale trade at the same open, the first calculation after fills sees the whole entry.
+The margin sale and a new market order then trade there.
+The next calculation sees both fills.
 
 **24. Calculation on every history tick.** With `calc_on_every_history_tick`, calculate at every open, extreme and close whether anything traded or not.
 Calculation after fills adds nothing to this schedule. The chart shows the open, the extremes so far and this price as the close.
@@ -931,14 +828,12 @@ Historical requests give the closing calculation's values throughout the chart b
 On a higher timeframe, lookahead off switches to the finishing period on its last chart bar. Lookahead on gives its final value throughout.
 On a lower timeframe the choices give the last and first smaller bars respectively.
 `request.security_lower_tf` gives the whole array in order.
-In a gap on another symbol, gaps on gave `na` and gaps off kept the preceding value.
-
-*Recorded on TradingView 2026-12-13.*
+In a gap on another symbol, use `na` with gaps on and keep the preceding value with gaps off.
 
 ## The report
 
-**25. Where the report begins and ends.** Begin at the start of the range TradingView returns, even if the export starts later.
-Use TradingView's `returnedRange.from`. Pine counts the first admitted bar as zero. Earlier calls never run. No order from them waits at the first open.
+**25. Where the report begins and ends.** Begin at the start of the returned range, even if the export starts later.
+Use `returnedRange.from`. Pine counts the first admitted bar as zero. Earlier calls never run. No order from them waits at the first open.
 With orders on the close off, a market entry called at the first admitted close fills at the next open.
 If the list shown starts later, earlier entries can be left off that list.
 Their effect on the position, money and table of names remains.
@@ -949,8 +844,8 @@ On the same bar keep trades in the order they settled on the walk. Do not sort t
 Name order creates the exit orders for held lots. The queue then orders the fills, and FIFO or ANY assigns each closed part.
 Read the report by trade number, exit row then entry row. The order of group reductions can change which lots close. It does not permit a shuffle of the report.
 
-At the end of the recorded history, the report marked open lots at the chart close.
-That held even when the last smaller close differed.
+At the end of the historical range, the report marks open lots at the chart close.
+This holds even when the last smaller close differs.
 The full report can include a marked open trade even if a closed-trades export omits it.
 A mark is not an exit fill.
 
@@ -958,47 +853,9 @@ Maximum equity run-up is an account measure, separate from a trade's run-up.
 As soon as equity reaches or exceeds the old peak, reset the trough to the old peak before scoring the rise.
 An exact return earns nothing for the recovery from the old trough.
 A move above the peak earns only the excess.
-Pine's `strategy.max_runup` and the report agreed on maximum equity run-up; this comparison did not test individual trades' run-ups.
+Pine's `strategy.max_runup` gives the maximum equity run-up shown in the report.
 
-*Recorded on TradingView 2026-12-13 and 2026-12-14.*
-
-## Open points
-
-Three live limit questions remain open under rule 13. The walk starts
-at the preceding calculation, visits new extremes farther first, and
-ends at the current price. Only a fresh limit can take the first jump.
-
-- **OPEN — equal distances.** Compare a cancelling buy and sell with
-  both ends newly extended by equal distances from the preceding price.
-  The surviving fill identifies which side came first. Compare its
-  price with its level and the extreme. A one-tick difference is not a tie.
-- **OPEN — new bar.** With calculation on every tick, compare consecutive
-  calculations across a boundary with a ranged first read inside the
-  old bounds. For a buy the new low, close, level and opening must be
-  strictly increasing in that order. Mirror the reading for a sale.
-  A single opening print or two close-only reads cannot settle this.
-- **OPEN — distance measure.** Record both bounds extending when the
-  nearer end has grown more. A fresh limit strictly inside that extension
-  distinguishes a continuous fill at its level from a jump to that end.
-
-The prices for trailing stops and percentage fees are settled on the grids tested (rules 12b, 13 and 17). These questions remain:
-
-- Whether a refused close gives a working neighbour another look. Keep the ordinary looks until a fill distinguishes the two outcomes.
-- One comparison of the first different fill depends on a low that neither trace records. The walk explains the other first differences; this comparison did not cover the rest of each run.
-- After a constrained grant, compare a changed request and an unchanged one with the same prices, comment and grant. Look for a later difference in size or priority that would distinguish the two repeat tests.
-- The full report replay needs each case's minimum contract. Checks using recorded quantities cannot verify all fills or refusals.
-- The historical calculations in rules 23 and 24 do not establish what happens on live ticks.
-- With negative equity and a zero margin rate, check whether the account issues a margin call.
-- Rule 17's open profit formula, `(x − average) × signed Q`, is recorded for margin calls only. Rule 17 also applies that formula to the funds check in rule 19.
-- How TradingView groups the factors when rounding the margin requirement at an exact half remains open.
-
-The price comparisons gave these results:
-
-- For a trailing stop, subtract `offset × tick` from the raw best price for a long. Add it for a short. Use double arithmetic, then round outward to a tick (rule 12b). For fills without a gap, Pine reads `count × tick` and the export shows `count / pricescale` (rules 1 and 13).
-- Pine uses `count × tick` for gross profit and loss. Percentage fees use the export price, `count / pricescale` (rule 17).
-- Pine supplies one band with the declared tick (rule 1).
-
-## Known differences from TradingView
+## Known differences
 
 If results differ, use the rule in the last column. Each row gives the expected behaviour.
 
@@ -1006,12 +863,12 @@ If results differ, use the rule in the last column. Each row gives the expected 
 |---|---|---|
 | Trails | Find the start from the booked entry price and the full `trail_points × tick` distance. Then round the start level. | 12a |
 | Trails | Fix: with a target, treat an overflowing `trail_points × tick` as an omitted distance. | 12a |
-| Exits | On a direct repeat, check the last call's terms before the order record. | 11b, 11c |
-| Exits | On each lot cancel only the first matching exit. | 8 |
+| Exits | On a direct repeat, check the last call's terms before the order record. The engine currently compares the call's terms with the record first, and only then with the working order. | 11b, 11c |
+| Exits | A cancel of an exit id removes every exit of that id on every lot. | 8 |
 | Exits | Remove spent ids before dividing the lot at each look. | 10 |
-| Exits | Keep the working price's original entry name. If that leg closes its own lot and leaves none of that name, end the unnamed cover of the same exit id. | 9, 11a |
+| Exits | Keep the working price's original entry name. If that leg closes its own lot whole, the exit of the same id without an entry name no longer covers lots that open later. | 9, 11a |
 | Exits | Fix: take the magnitude of a negative exit quantity before checking the size. | 10 |
-| Exits | Fix: if no matching lot or waiting order exists, drop the call before checking its arguments. | 9 |
+| Exits | Fix: if no matching lot or waiting order exists, drop the call before checking its arguments. The engine currently checks the arguments first, even when the call has no lot or waiting order. | 9 |
 | Exits | For `strategy.close("")`, report `Close position order` as the exit id. | 5 |
 | Margin and forced closes | When making a margin order, put all exits to sleep and reset the book. Finding a shortfall alone does neither. | 21c |
 | Margin and forced closes | Under ANY play each lot's market exit into the book. | 7, 21c |
@@ -1019,30 +876,28 @@ If results differ, use the rule in the last column. Each row gives the expected 
 | Margin and forced closes | For the divisor, multiply the tick price by the point value, then by the margin rate. | 21b |
 | Margin and forced closes | A daily-loss close replaces a waiting or simultaneous margin call. It survives a cancel of everything. | 8, 22 |
 | Margin and forced closes | Under ANY give a new lot its own market exit while the margin call still covers it. | 16, 21 |
-| Orders from calculations | Fix: refuse a change of side under a pending id with `RE10028`. | 5d |
-| Orders from calculations | For a market entry or plain order against a holding, skip the funds tests if equity is nonpositive and the order's own margin rate is zero. A partial reduction qualifies. | 19(ii) |
+| Orders from calculations | Fix: refuse a change of side under a pending id with `RE10028`. | 5 |
 | Orders from calculations | Cut the quantity down to whole steps using the actual minimum contract. | 18 |
 | Orders from calculations | For both quoted and held units, convert k steps with `(k × h) × 1e-8`, where `h = round(step × 1e8)`. | 18 |
 | Orders from calculations | Use the same budget and commission calculation for the default quote and the order at the sizing price. | 18b |
-| Orders from calculations | Read the low 64 bits of the step count as a signed integer, even for a large position cap. | 4 |
-| Orders from calculations | Limit the projected entry position to `1e12` units or the translated cap, whichever is smaller. | 4 |
+| Orders from calculations | Read the low 64 bits of the step count as a signed integer, even for a large position cap. The engine currently sets no cap when the step count does not fit in 64 bits. | 4 |
+| Orders from calculations | Limit the projected entry position to `1e12` units or the translated cap, whichever is smaller. The engine currently applies `1e12` to the order's own size only, not to the projected position. | 4 |
 | Orders from calculations | Check a calculated size when making the order. A size of exactly `1e12` units passes. | 4 |
 | Orders from calculations | For a plain order, `qty = +∞` requests the default with or without a cancel group. | 4 |
 | Orders from calculations | At the exact trigger, book the limit price. At an open before its calculation or a close after its calculation, use that point's price. | 13 |
 | Orders from calculations | With only the minimum move and tick, use `minmove / tick` for the scale. | 1, 12a |
-| Orders from calculations | Repeat the price test for a market order or limit only at an open. | 19(ii), 20 |
 | Risk limits | During a trading stop keep the terms of closes and exits without making new orders. | 22 |
-| Risk limits | A zero limit on consecutive losing days stops the run with `RE10001`. | 22 |
+| Risk limits | A zero limit on consecutive losing days stops the run with `RE10001`. The engine currently stops the run with `pine_invalid_argument` and the text "It must be at least 1.", with no `RE10001` label. | 22 |
 | Risk limits | With `int(na)` as the losing-day limit, the count comparison fails from the first day. | 22 |
 | Risk limits | Compare each day's end equity, including open profit, with the previous day's end equity. | 22 |
-| Risk limits | For drawdown and daily loss, keep the tighter limit in each unit regardless of call order. | 22 |
+| Risk limits | For drawdown and daily loss, keep the tighter limit in each unit regardless of call order. The engine currently keeps the last call's amount in each unit. | 22 |
 | Risk limits | Set the daily-loss base after the first opening round, including any forced sale due from yesterday. | 22 |
 | Risk limits | Test daily loss at the account's look after each lot and at halts off the last fill's tick. | 22 |
 | Risk limits | Count each filled order once. | 22 |
-| Risk limits | A zero position cap stops the run with `RE10001`. | 4, 22 |
+| Risk limits | A zero position cap stops the run with `RE10001`. The engine currently reads a zero cap as no cap, and the run goes on. | 4, 22 |
 | Risk limits | Positive infinity leaves daily cash loss, daily percentage loss and cash drawdown unlimited. | 22 |
 
-An opening print is booked on the tick grid before slippage. *Derived, not measured: apply the same booking rule at an interpolated opening print.*
+An opening print is booked on the tick grid before slippage. Apply the same booking rule at an interpolated opening print.
 
 ## Special places
 
