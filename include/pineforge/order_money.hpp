@@ -109,8 +109,7 @@ public:
     }
     Allowed asked(const Asked& call, Steps available);
     Due booked(const Booked& lot, Steps waiting) override;
-    // At each cut or opening, observe the equity used by the account
-    // before this lot's result and commission are posted.
+    // On opening, observe equity before the new lot's commission posts.
     using ObserveEquity = std::function<void(double)>;
     Due booked(const Booked& lot, Steps waiting, const ObserveEquity& observe);
     Due look(double price, Steps waiting) override;

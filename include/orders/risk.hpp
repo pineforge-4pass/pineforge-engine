@@ -69,8 +69,7 @@ public:
     void count_fill(std::size_t cuts, Reason reason = Reason::None) {
         cuts_since_look_ += cuts;
         ++fills_;
-        // Only the loss close spends the day. Its own cuts can see the
-        // same loss again while the remaining lots are being booked.
+        // The loss close stops the day when it trades.
         if (reason == Reason::LossPerDay) {
             loss_reached_ = true;
             breach_.reset();
@@ -92,13 +91,20 @@ public:
         }
     }
 
-    bool watching_loss() const {
-        return day_equity_ && !loss_reached_ && !breach_ && pending_ != Reason::LossPerDay
-            && limits.loss_per_day.active();
+    bool loss_active() const {
+        return day_equity_ && !loss_reached_ && limits.loss_per_day.active();
     }
 
-    void look_loss(double equity) {
-        if (loss_at_limit(equity)) release_loss();
+    bool watching_loss() const {
+        return loss_active() && !breach_ && pending_ != Reason::LossPerDay;
+    }
+
+    // An earlier breach can delay a close, but cannot hide a fill
+    // that reaches the limit and leaves nothing to close.
+    void look_loss(double equity, bool held = true) {
+        if (!loss_at_limit(equity)) return;
+        release_loss();
+        if (!held) loss_reached_ = true;
     }
 
     // Record the loss including this fill's fee. At the same price the
@@ -158,7 +164,7 @@ public:
 
 private:
     bool loss_at_limit(double equity) const {
-        return watching_loss() && *day_equity_ - equity >= loss_limit();
+        return loss_active() && *day_equity_ - equity >= loss_limit();
     }
 
     void release_loss() {

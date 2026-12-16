@@ -319,19 +319,28 @@ void OrderLink::Run::arrive(double price) {
 
 order_machine::Due OrderLink::Run::booked(const order_machine::Booked& lot,
                                          order_machine::Steps waiting) {
-    // The lot sees earlier results and fees, never its own.
-    return risk.watching_loss()
-        ? account.booked(lot, waiting, [this](double equity) {
-            if (watching_position_loss()) risk.look_loss(equity);
-        })
-        : account.booked(lot, waiting);
+    // Only a pure opening looks before its fee posts.
+    if (lot.opened && std::abs(lot.steps) == lot.whole && risk.watching_loss())
+        return account.booked(lot, waiting, [this](double equity) { risk.look_loss(equity); });
+    return account.booked(lot, waiting);
 }
 
 void OrderLink::Run::traded(const order_machine::Fill& fill) {
-    const auto tick = machine.state().tick;
+    // Take this fill's trades before another fill can add to them.
+    // The host receives the whole round later, in the same order.
+    const auto trades = account.closed();
+    rows.insert(rows.end(), trades.begin(), trades.end());
     risk.count_fill(fill.taken.size(), notes.at(machine.sender(fill).ref).reason);
+    if (!risk.loss_active()) return;
+
+    const double equity = account.equity(fill.price);
+    if (!trades.empty()) {
+        double result = 0;
+        for (const auto& trade : trades) result += trade.profit;
+        risk.look_loss(equity - result, !account.state().lots.empty());
+    }
     if (watching_position_loss())
-        risk.post_loss(account.equity(fill.price), fill.price, tick);
+        risk.post_loss(equity, fill.price, machine.state().tick);
 }
 
 order_machine::Due OrderLink::Run::look(double price, order_machine::Steps waiting) {
@@ -368,9 +377,6 @@ void OrderLink::Run::filled(const order_machine::Fill& fill) {
 }
 
 void OrderLink::Run::deliver(const order_machine::Fill& fill, pine::orders::Sender sender) {
-    // The account has already booked this visit. Even if the next visit
-    // trades at the same price, it will bring its own batch of rows.
-    for (const auto& row : account.closed()) rows.push_back(row);
     const bool child = !fill.refused && !fill.opened && fill.taken.size() == 1
         && fill.general_cover && sender.function == pine::orders::Function::Exit;
     if (!children.empty()) {

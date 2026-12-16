@@ -91,18 +91,17 @@ bool sale(double high, double limit, double units, std::size_t expected_open) {
     return true;
 }
 
-// The same 10 of opening profit leaves the book, but the sale at 99
-// leaves a loss of 11 from the open of 110.
-bool flat_after_cut() {
-    Strategy s;
+bool flat_after_cut(bool carried, double fee, double limit, std::size_t expected_closed) {
+    Strategy s(CommissionType::CASH_PER_ORDER, fee);
     s.link.bar({100, 111, 99, 110, day, 0, 1}, [&](const Piece& point, bool closing) {
         if (point.close == 100) {
-            s.link.most_loss_per_day(9.99, false);
+            s.link.most_loss_per_day(limit, false);
             s.link.entry("carry", true, none, none, 1, {}, {}, 0);
         }
         if (closing) s.link.order("cut", false, none, 99, 1, {}, {}, 0);
     });
-    s.link.bar({110, 111, 96, 108, 2 * day, 1, 2}, [&](const Piece& point, bool) {
+    const auto time = carried ? 2 * day : day + 60'000;
+    s.link.bar({110, 111, 96, 108, time, 1, carried ? 2 : 1}, [&](const Piece& point, bool) {
         if (point.close == 96) s.link.entry("again", true, none, none, 1, {}, {}, 0);
     });
     s.link.end();
@@ -113,9 +112,14 @@ bool flat_after_cut() {
                   << " at " << (s.closed_trade_count() ? s.closed_trade(0).exit_price : none) << '\n';
         return false;
     }
-    // Rule 22: the flat loss admits the next entry. That opening
-    // meets the loss limit before the price recovers.
     const auto open = s.native_open_lots(108);
+    if (expected_closed == 1) {
+        if (s.closed_trade_count() == 1 && open.empty()) return true;
+        std::cerr << "FAIL expected one closed trade and no open lots, got "
+                  << s.closed_trade_count() << " closed and " << open.size() << " open\n";
+        return false;
+    }
+    // The next entry meets the limit before the recovery.
     if (s.closed_trade_count() == 2 && open.empty()) {
         const auto retry = s.closed_trade(1);
         if (retry.entry_id == "again" && retry.entry_price == 96
@@ -127,6 +131,37 @@ bool flat_after_cut() {
     }
     std::cerr << "FAIL expected two closed trades and no open lots, got "
               << s.closed_trade_count() << " closed and " << open.size() << " open\n";
+    return false;
+}
+
+bool one_sale_of_two_lots() {
+    Strategy s(CommissionType::PERCENT, 0, 2);
+    s.link.bar({110, 111, 90, 100, day, 0, 1}, [&](const Piece& point, bool closing) {
+        if (point.close == 110) s.link.entry("first", true, none, none, 1, {}, {}, 0);
+        if (point.close == 90) s.link.entry("second", true, none, none, 1, {}, {}, 0);
+        if (!closing) return;
+        s.link.most_loss_per_day(5, false);
+        s.link.order("both", false, none, none, 2, {}, {}, 0);
+    });
+    // Neither the loss of 10 nor the gain of 10 belongs in this look.
+    s.link.bar({100, 101, 99, 100, day + 60'000, 1, 1}, [&](const Piece& point, bool) {
+        if (point.close == 101) s.link.entry("again", true, none, none, 1, {}, {}, 0);
+    });
+    s.link.end();
+    if (s.closed_trade_count() != 2) {
+        std::cerr << "NOT COMPARED: expected two sold lots, got " << s.closed_trade_count() << '\n';
+        return false;
+    }
+    const auto first = s.closed_trade(0);
+    const auto second = s.closed_trade(1);
+    if (first.exit_id != "both" || second.exit_id != "both" || first.pnl != -10 || second.pnl != 10) {
+        std::cerr << "NOT COMPARED: expected both -10 and both 10, got " << first.exit_id << ' '
+                  << first.pnl << " and " << second.exit_id << ' ' << second.pnl << '\n';
+        return false;
+    }
+    const auto lots = s.native_open_lots(100);
+    if (lots.size() == 1 && lots.front().entry_label == "again") return true;
+    std::cerr << "FAIL expected one open lot named again, got " << lots.size() << " open\n";
     return false;
 }
 
@@ -222,12 +257,19 @@ bool same_tick_buys() {
 int main() {
     bool ok = true;
     for (double high : {115.0, 116.0}) {
-        // Rule 22: leaving the book flat cannot spend the loss allowance.
-        ok &= sale(high, 9.99, 1, 1);
+        // The sale of the last unit takes 10 off the day's opening equity.
+        // Only the limit below 10 stops the later entry.
+        ok &= sale(high, 9.99, 1, 0);
         ok &= sale(high, 10.01, 1, 1);
     }
     ok &= sale(115, 10.01, 2, 1);
-    ok &= flat_after_cut();
+    // The cut removes 10 of opening profit without a fee and 9 with it.
+    ok &= flat_after_cut(true, 0, 9.99, 1);
+    ok &= flat_after_cut(true, 1, 9.99, 2);
+    // Bought today, the unit loses at most 2 while held. The sale fee
+    // takes that to 3.
+    ok &= flat_after_cut(false, 1, 2.5, 2);
+    ok &= one_sale_of_two_lots();
     struct Row { bool entry; double limit, price; };
     constexpr Row rows[] = {
         {true, 212, 90},

@@ -235,8 +235,8 @@ Due Account::booked(const Booked& lot, Steps waiting, const ObserveEquity& obser
         held->steps -= steps;
         if (!held->steps) lots.erase(held);
 
-        // Each look sees earlier trades, but not this trade's own result or closing fee.
-        auto next = assess(lots, market_, terms_, rate_, price, due.steps, closed_equity(), paid, observe);
+        // Margin sees earlier trades and this slice's opening fee.
+        auto next = assess(lots, market_, terms_, rate_, price, due.steps, closed_equity(), paid);
         next.sent |= due.sent;
         due = next;
         if (net > 0) state_.gain += net;
