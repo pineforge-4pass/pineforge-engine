@@ -209,6 +209,18 @@ private:
 
 class L4dPineHost : public PineStrategyHost {
 protected:
+    // Read at placement. The fill handle and call ordinal name this place;
+    // a later reprice may give the order a different one.
+    std::uint64_t standing_place(std::string_view id) const {
+        std::uint64_t place = 0;
+        link_.standing_orders([&](const OrderLink::StandingOrder& row) {
+            if (row.id != id) return true;
+            place = row.place;
+            return false;
+        });
+        return place;
+    }
+
     using PineStrategyHost::fixture_configuration;
     using PineStrategyHost::fixture_default_qty_type_slot;
     using PineStrategyHost::fixture_commission_type_slot;
@@ -236,16 +248,6 @@ protected:
     }
     std::size_t l4d_close_logical_count() const noexcept {
         return adapter_.fixture_close_logical_count();
-    }
-    double l4d_close_pending_debt() const noexcept {
-        return adapter_.fixture_close_pending_debt();
-    }
-    double l4d_close_admitted_total() const noexcept {
-        return adapter_.fixture_close_admitted_total();
-    }
-    std::vector<PineExecutionAdapter::FixtureCloseCallsite>
-    l4d_close_callsites() const {
-        return adapter_.fixture_close_callsites();
     }
 
     std::vector<L4dIntentRow>& l4d_pending_rows() const {

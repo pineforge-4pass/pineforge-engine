@@ -210,7 +210,8 @@ void test_summary_only_ratios_not_silently_pending() {
         CHECK(reference.value.equity_curve[11].equity == 9997.0);
     }
     CHECK(reference.value.total_trades == 1 && reference.value.trades_len == 1);
-    CHECK(reference.value.net_profit == -3.0);
+    // Derived from rule 25 (machine play); no TradingView reading
+    CHECK(reference.value.net_profit == 0.0 && reference.value.metrics.all.net_profit == -3.0);
     require_finite_ratios(reference.value.metrics.equity);
     require_pending_ratios(result.value.metrics.equity);
     CHECK(!candidate.equity_summary_ratios_ready());

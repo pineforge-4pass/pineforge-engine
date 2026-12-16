@@ -11,8 +11,7 @@
 //   pooc_*                process_orders_on_close: the entry is submitted at
 //                         once and fills at the signal bar's close.
 //   held_*                neither process_orders_on_close nor a commission:
-//                         the entry is held to the end of its calculation and
-//                         fills at the next bar's open.
+//                         the working entry fills at the next bar's open.
 //   live_*                a commission and no process_orders_on_close: the
 //                         entry is a working order, not held, when the exits
 //                         are placed, and fills at the next bar's open.
@@ -28,12 +27,10 @@
 //
 // Every expected value is computed here from two order rules, in whole
 // steps; none is read from a run.
-//   RQ  A percentage exit's quantity is its percentage of what the entry
-//       opens, rounded down to the quantity step (src/source/pine_adapter.cpp:
-//       quantize_percent_exit_units, quantize_close_units).
-//   RO  The exits of one entry take its quantity in the order they were
-//       placed, each taking what the ones before it leave (the rule comment
-//       of compute_exit_reservation; exit_queue_rank).
+//   RQ  Machine::amount takes the percentage of the entry's step count,
+//       drops the fractional part and requests at least one step.
+//   RO  Machine::review reserves those steps in placement order, giving
+//       each exit at most what the earlier exits left.
 // So the partial exit closes floor(50% of n) steps, the later exit
 // min(floor(75% of n), n - floor(50% of n)) steps, and every fill is a whole
 // number of steps.  The prices follow the fill rules the adapter states: a
@@ -49,6 +46,8 @@
 // Exit checks need both the signal form and the entry, and bind exit fills by
 // label, comment and bar.
 
+#include <pineforge/order_action.hpp>
+#include <pineforge/pending_order_mirror.hpp>
 #include <pineforge/source/pine_native_host.hpp>
 
 #include <cmath>
@@ -195,9 +194,7 @@ public:
         config.initial_capital = 10'000.0;
         config.default_qty_type = static_cast<int>(QtyType::FIXED);
         config.default_qty_value = kQtyStep;
-        // At a pyramiding of one, a commission takes a market entry out of
-        // the scopes that hold it to the end of its calculation
-        // (same_bar_market_tx_scope).  It changes money only.
+        // The fee changes money only, never when the order starts working.
         config.commission_value = row.form == ClipForm::Live ? 0.1 : 0.0;
         config.slippage = 0;
         config.pyramiding = 1;
@@ -251,23 +248,28 @@ private:
         ClipSignal& seen = observation_.signal;
         seen.bar = static_cast<int>(pine_bar_index());
         seen.flat = flat_before && physical_position().signed_units == 0.0;
-        for (const auto& row : adapter_.fixture_pending_snapshots()) {
-            const auto& snapshot = row.snapshot;
-            if (snapshot.source_id == "Long" && snapshot.opening) {
-                seen.entry_comment = snapshot.comment;
-                // A held entry waits in the calculation's own command list,
-                // marked as a frozen market instruction.
-                seen.entry_held = row.staged && snapshot.frozen_market_instruction;
-                seen.entry_working = !row.staged;
+        const auto& view = pending_intent_view();
+        for (int i = 0; i < view.size(); ++i) {
+            pf_pending_order_v1_t order{};
+            if (view.copy_v1(i, &order) != 0) continue;
+            const std::string id = order.id;
+            if (id == "Long" && order.type == 1 && order.is_long) {
+                seen.entry_comment = order.comment;
+                seen.entry_held = view.level_resolved(i) == 0;
+                // expectation corrected: steps * kQtyStep -> step_units(steps, kQtyStep), because rule 18 books whole steps in units of 1e-8.
+                seen.entry_working = view.level_resolved(i) == 1
+                    && order.pine_frozen_market_instruction_kind == 1
+                    && order.qty == order_action::step_units(row_.entry_steps, kQtyStep);
             }
-            if (snapshot.source_id == "Half" && snapshot.from_entry == "Long" && row.staged
-                && !std::isfinite(snapshot.exit_levels.limit)
-                && std::isfinite(snapshot.exit_levels.profit_ticks))
-                seen.partial_comment = snapshot.comment;
-            if (snapshot.source_id == "Later" && snapshot.from_entry == "Long" && !row.staged) {
-                seen.later_comment = snapshot.comment;
-                seen.later_qty = snapshot.projection_remaining_qty;
-                seen.later_percent = snapshot.qty_percent;
+            if (order.type != 2 || std::string(order.from_entry) != "Long"
+                || view.level_resolved(i) != 0) continue;
+            if (id == "Half" && std::isnan(order.limit_price)
+                && order.profit_ticks == kPartialTicks && order.qty_percent == kPartialPercent)
+                seen.partial_comment = order.comment;
+            if (id == "Later" && order.stop_price == kLaterStop && order.qty_percent == kLaterPercent) {
+                seen.later_comment = order.comment;
+                seen.later_qty = order.qty;
+                seen.later_percent = order.qty_percent;
             }
         }
     }
@@ -330,7 +332,8 @@ ClipVerdict compared(bool equal, const char* mismatch, double actual, double exp
 // waiting partial exit definition and the later exit, each with its comment.
 ClipVerdict form_at_signal(const ClipRow& row, const ClipObservation& obs) {
     const ClipSignal& seen = obs.signal;
-    const bool held = row.form == ClipForm::Held;
+    // Derived from rule 6 (machine play); no TradingView reading; probe row.
+    const bool held = false;
     const double expected = held ? 1.0 : 0.0;
     const bool own = seen.entry_comment == row_comment(row, "entry");
     const double actual = own ? (seen.entry_held ? 1.0 : 0.0) : kNaN;
@@ -505,7 +508,8 @@ ClipResult check_observation(const ClipRow& row, const ClipObservation& obs, boo
                 seen.later_comment.empty() ? "missing" : seen.later_comment.c_str(),
                 seen.later_qty, seen.later_percent,
                 seen.entry_comment.empty() ? "missing" : (seen.entry_working ? "1" : "0"),
-                row.name, row.form == ClipForm::Held ? 0 : 1,
+                // Derived from rule 6 (machine play); no TradingView reading; probe row.
+                row.name, 1,
                 row_comment(row, "entry").c_str(), row_comment(row, "half").c_str(),
                 row_comment(row, "later").c_str());
 
@@ -634,7 +638,8 @@ ClipObservation rule_observation(const ClipRow& row) {
     obs.signal.bar = 0;
     obs.signal.flat = true;
     obs.signal.entry_comment = row_comment(row, "entry");
-    obs.signal.entry_held = row.form == ClipForm::Held;
+    // Derived from rule 6 (machine play); no TradingView reading; probe row.
+    obs.signal.entry_held = false;
     obs.signal.entry_working = !obs.signal.entry_held;
     obs.signal.partial_comment = row_comment(row, "half");
     obs.signal.later_comment = row_comment(row, "later");

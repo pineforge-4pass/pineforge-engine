@@ -553,40 +553,6 @@ void harvest() {
 
 }  // namespace
 
-// The pending-* tapes need the exit-binding rule (test_exit_binding_tapes):
-// with its part off, each departs from TradingView again.
-void pending_tapes_need_the_binding() {
-    using source::detail::ExitBindingRuleSwitches;
-    auto& switches = source::detail::exit_binding_rule_switches();
-    const struct {
-        bool ExitBindingRuleSwitches::*part;
-        std::vector<const char*> tapes;
-    } needs[] = {
-        {&ExitBindingRuleSwitches::pending_bound_exit_survives_flat,
-         {"pending-22", "pending-24", "pending-25", "pending-26", "pending-27", "pending-28",
-          "pending-54", "pending-55", "pending-56"}},
-        {&ExitBindingRuleSwitches::global_exit_binds_working_entries, {"pending-89"}},
-    };
-    for (const auto& need : needs) {
-        switches = ExitBindingRuleSwitches{};
-        switches.*need.part = false;
-        for (const char* name : need.tapes) {
-            const Tape* tape = tape_named(name);
-            CHECK(tape != nullptr);
-            if (!tape) continue;
-            const std::vector<Row> want = tape_rows(tape->name);
-            const std::vector<Trade> got = run(*tape);
-            bool same = got.size() == want.size();
-            for (std::size_t i = 0; same && i < want.size(); ++i)
-                same = same_row(want[i], got[i], tape->tick);
-            std::printf("-- %s without its exit-binding part: %s\n", name,
-                        same ? "reproduces TradingView" : "departs");
-            CHECK(!same);
-        }
-    }
-    switches = ExitBindingRuleSwitches{};
-}
-
 int main() {
 #if defined(PINEFORGE_GLOBAL_EXIT_CHILDREN_HARVEST)
     harvest();
@@ -594,7 +560,6 @@ int main() {
 #else
     for (const Tape& tape : kTapes) replay(tape);
     unreached_keeps_its_rows();
-    pending_tapes_need_the_binding();
     std::printf("\n%d known divergences reported (%d now match TradingView)\n", known_reported,
                 known_now_matching);
     std::printf("%d passed, %d failed\n", tests_passed, tests_failed);

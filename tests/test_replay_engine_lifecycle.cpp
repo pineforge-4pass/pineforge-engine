@@ -86,6 +86,34 @@ public:
     report::ReportReplay* replay() const { return report_replay_state(); }
 };
 
+void zero_fee_recut() {
+    const auto path = sink_path("zero-fee-recut");
+    report::ReportReplay replay(path, "zero-fee-recut");
+    replay.begin(scratch_directory(), 1000, 1, false, 0, 0);
+    for (std::size_t i = 0; i != 2; ++i) {
+        replay.close(i);
+        auto row = replay.trade(i);
+        row.marked = true;
+        row.fifo = i == 0;
+        if (row.fifo) row.exit_fees = report::ReplayTrade::ExitFees{0.0, 0.0};
+        row.slices = 1;
+        row.transaction_qty = row.whole_qty = 1;
+        replay.replace(i, row);
+        replay.write_r(i, false);
+    }
+    replay.finish(0, {});
+    const auto bytes = read_sink(path);
+    const auto zero = report_sink::f64(0.0);
+    // Derived from the general path (no special case); no TradingView reading; internal: no visible output
+    const auto first = bytes.find("[\"R\",1,");
+    const auto second = bytes.find("[\"R\",2,");
+    require(first < second && second != std::string::npos, "missing replay trade");
+    require(bytes.find("," + zero + "," + zero + "]", first) < second,
+            "a zero fee on a recut is a number");
+    require(bytes.find(",null,null]", second) != std::string::npos,
+            "an unsplit trade has no recut fees");
+}
+
 void configuration_lifetime() {
     const auto companion = sink_path("reconfigured-replay");
     ReplayHost host;
@@ -206,6 +234,7 @@ int main() {
     return test_main("test_replay_engine_lifecycle", [] {
         public_streamed_without_replay(false);
         public_streamed_without_replay(true);
+        zero_fee_recut();
         configuration_lifetime();
         failed_run_has_no_companion_trailer();
     });

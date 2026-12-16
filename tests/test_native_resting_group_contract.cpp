@@ -227,8 +227,54 @@ void g1_partial_cancel_until_terminal(double sign) {
     finish(h);
 }
 
-// G1: clipped TargetExhausted terminal Cancel still emits.
-void g1_target_exhausted_cancel_emits(double sign) {
+// A group deduction and then a point budget spend the same order in pieces.
+// Its last piece still opens the fractional lot specified at submission.
+void compensated_group_remainder(double sign) {
+    Host h;
+    start(h, "group-remainder");
+    put(h, tx(-sign * 2.0, "old"));
+    h.tick(0, 100);
+    auto target = tx(sign, "turn");
+    target.intent = no::Transact::sum(sign * 2.0, sign * 0.1);
+    target.trigger = no::Limit{far_open(sign)};
+    target.capacity = no::PointBudget{0.5};
+    target.group = no::Member{3, 2, no::GroupEffect::Reduce};
+    const auto handle = put(h, target);
+    auto debit = tx(sign, "debit");
+    debit.group = no::Member{3, 1, no::GroupEffect::Reduce};
+    put(h, debit);
+    h.tick(1, 100);
+    const auto reductions = events<no::ReservationReducedEvent>(h, handle);
+    REQUIRE(reductions.size() == 1);
+    CHECK(reductions.front().actual_deduction == 1.0);
+    for (int i = 2; i <= 4; ++i) h.tick(i, far_open(sign));
+    const auto applied = fills(h, handle);
+    REQUIRE(applied.size() == 3);
+    CHECK(applied[0].closed_units == 0.5 && applied[0].opened_units == 0.0);
+    CHECK(applied[1].closed_units == 0.5 && applied[1].opened_units == 0.0);
+    CHECK(applied[2].closed_units == 0.0 && applied[2].opened_units == sign * 0.1);
+    CHECK(applied[2].terminal && h.physical_position().signed_units == sign * 0.1);
+    finish(h);
+}
+
+void fill_priority_uses_queue_sequence() {
+    Host h;
+    start(h, "fill-priority");
+    auto request = tx(1.0);
+    request.fill_priority = {3, 3};
+    const auto first = put(h, request);
+    const auto second = put(h, request);
+    request.fill_priority = {1, 1};
+    const auto ahead = put(h, request);
+    h.tick(0, 100);
+    const auto applied = events<no::ExecutionAppliedEvent>(h);
+    REQUIRE(applied.size() == 3);
+    CHECK(applied[0].handle() == ahead && applied[1].handle() == first && applied[2].handle() == second);
+    finish(h);
+}
+
+// A clipped cancel order leaves the other group's resting order live.
+void clipped_cancel_leaves_reduce(double sign) {
     Host h;
     start(h, sign > 0 ? "G1-exhausted-L" : "G1-exhausted-S", 1, 2);
     put(h, tx(sign, "seed"));
@@ -251,19 +297,16 @@ void g1_target_exhausted_cancel_emits(double sign) {
     CHECK(unused->q == 4);
     CHECK(ff[0].current_ticket == 2);
     CHECK(h.trade_count() == trades_before + 1);
-    const auto ce = cancellations(h, other);
-    REQUIRE(ce.size() == 1);
-    CHECK(ce[0].reason == no::CancelReason::Group);
-    REQUIRE(ce[0].cause);
-    CHECK(ce[0].cause->ordinal == ff[0].ordinal);
+    CHECK(cancellations(h, other).empty());
+    CHECK(events<no::ReservationReducedEvent>(h).empty());
     CHECK(fills(h, other).empty());
-    CHECK(h.cancel(other).status == no::CancelStatus::NotWorking);
+    CHECK(h.cancel(other).status == no::CancelStatus::Cancelled);
     near(h.physical_position().signed_units, 0);
     finish(h);
 }
 
-// G3: parent's own Reduce adjusts the unbound child before quantity binding.
-void g3_parent_reduce_unbinds_child(double sign) {
+// The parent supplies the child's quantity without a group deduction.
+void parent_binds_full_child_quantity(double sign) {
     Host h;
     start(h, sign > 0 ? "G3-L" : "G3-S", 1, 2);
     auto parent_req = tx(sign * 2, "parent");
@@ -280,37 +323,22 @@ void g3_parent_reduce_unbinds_child(double sign) {
     CHECK(pf[0].filled_working == 2);
     CHECK(fills(h, child).empty());
     CHECK(events<no::ReservationReducedEvent>(h).empty());
-    CHECK(events<no::ArmedEvent>(h, child).empty());
-    const auto deferred = events<no::DeferredGroupAdjustmentEvent>(h);
-    REQUIRE(deferred.size() == 1);
-    CHECK(deferred[0].recipient == child);
-    CHECK(deferred[0].cause.ordinal == pf[0].ordinal);
-    CHECK(deferred[0].cause.run == parent.run);
-    CHECK(deferred[0].effect == no::GroupEffect::Reduce);
-    CHECK(deferred[0].deferred_delta == 2);
-    CHECK(std::holds_alternative<no::PendingNone>(deferred[0].pending_before));
-    CHECK(deferred[0].pending_after.total == 2 && deferred[0].pending_after.count == 1);
+    CHECK(events<no::DeferredGroupAdjustmentEvent>(h).empty());
     const auto bound = events<no::QuantityBoundEvent>(h, child);
     REQUIRE(bound.size() == 1);
     CHECK(bound[0].source.ordinal == pf[0].ordinal);
     CHECK(bound[0].source_units == 2);
-    CHECK(bound[0].pending_total == 2 && bound[0].effective_deduction == 2);
-    REQUIRE(bound[0].prior_adjustment_ids.size() == 1);
-    CHECK(bound[0].prior_adjustment_ids[0].ordinal == deferred[0].ordinal);
+    CHECK(bound[0].pending_total == 0 && bound[0].effective_deduction == 0);
+    CHECK(bound[0].prior_adjustment_ids.empty());
     const auto* remaining = std::get_if<no::RemainingProjectionUnits>(&bound[0].remaining);
     REQUIRE(remaining);
-    CHECK(remaining->q == 0);
-    const auto ce = cancellations(h, child);
-    REQUIRE(ce.size() == 1);
-    CHECK(ce[0].reason == no::CancelReason::Group);
-    REQUIRE(ce[0].cause);
-    CHECK(ce[0].cause->ordinal == pf[0].ordinal);
-    CHECK(ce[0].ordinal == bound[0].ordinal + 1);
-    CHECK(std::holds_alternative<no::RemainingProjectionUnbound>(ce[0].unexecuted));
-    const auto* pending = std::get_if<no::PendingDeferred>(&ce[0].pending);
-    REQUIRE(pending);
-    CHECK(pending->total == 2 && pending->count == 1);
-    CHECK(deferred[0].ordinal < bound[0].ordinal && bound[0].ordinal < ce[0].ordinal);
+    CHECK(remaining->q == 2);
+    const auto armed = events<no::ArmedEvent>(h, child);
+    REQUIRE(armed.size() == 1);
+    REQUIRE(armed[0].quantity_resolution);
+    CHECK(armed[0].quantity_resolution->ordinal == bound[0].ordinal);
+    CHECK(armed[0].ordinal == bound[0].ordinal + 1);
+    CHECK(cancellations(h, child).empty());
     CHECK(h.trade_count() == 0);
     CHECK(fills(h, child).empty());
     near(h.physical_position().signed_units, sign * 2);
@@ -318,8 +346,8 @@ void g3_parent_reduce_unbinds_child(double sign) {
     finish(h);
 }
 
-// G4: delta 5 against Units 2 stages ReservationReduced actual 2 then Cancelled.
-void g4_delta_clips_units_and_cancels(double sign) {
+// A larger fill in a reduce group cannot consume a cancel group's units.
+void larger_reduce_leaves_cancel(double sign) {
     Host h;
     start(h, sign > 0 ? "G4-L" : "G4-S", 1, 2);
     auto waiting = tx(sign * 2, "units2");
@@ -335,30 +363,26 @@ void g4_delta_clips_units_and_cancels(double sign) {
     CHECK(ff[0].filled_working == 5 && ff[0].opened_units == sign * 5);
     CHECK(ff[0].current_ticket == 2);
     CHECK(fills(h, recipient).empty());
-    const auto reduced = events<no::ReservationReducedEvent>(h);
-    REQUIRE(reduced.size() == 1);
-    CHECK(reduced[0].cause.ordinal == ff[0].ordinal);
-    CHECK(reduced[0].recipient == recipient);
-    CHECK(reduced[0].effect == no::GroupEffect::Reduce);
-    CHECK(reduced[0].requested_delta == 5 && reduced[0].actual_deduction == 2);
-    CHECK(reduced[0].before.q == 2);
-    const auto* after = std::get_if<no::RemainingProjectionUnits>(&reduced[0].after);
-    REQUIRE(after);
-    CHECK(after->q == 0);
+    CHECK(events<no::ReservationReducedEvent>(h).empty());
+    CHECK(cancellations(h, recipient).empty());
+    const auto cancel = h.cancel(recipient);
+    CHECK(cancel.status == no::CancelStatus::Cancelled);
     const auto ce = cancellations(h, recipient);
     REQUIRE(ce.size() == 1);
-    CHECK(ce[0].reason == no::CancelReason::Group);
+    CHECK(ce[0].reason == no::CancelReason::User);
+    // derived from rule 14: the other kind's fill did not cancel this order.
+    // Rule 8 leaves cancellation to the user. The native receipt names
+    // that command as its own cause.
     REQUIRE(ce[0].cause);
-    CHECK(ce[0].cause->ordinal == ff[0].ordinal);
-    CHECK(ce[0].ordinal == reduced[0].ordinal + 1);
+    CHECK(ce[0].cause->run == recipient.run);
+    CHECK(ce[0].cause->ordinal == cancel.event_ordinal);
     const auto* unexecuted = std::get_if<no::RemainingProjectionUnits>(&ce[0].unexecuted);
     REQUIRE(unexecuted);
     CHECK(unexecuted->q == 2);
     CHECK(h.trade_count() == 0);
-    CHECK(h.cancel(recipient).status == no::CancelStatus::NotWorking);
     h.tick(1, far_open(sign));
     CHECK(fills(h, recipient).empty());
-    CHECK(events<no::ReservationReducedEvent>(h).size() == 1);
+    CHECK(events<no::ReservationReducedEvent>(h).empty());
     CHECK(cancellations(h, recipient).size() == 1);
     near(h.physical_position().signed_units, sign * 5);
     near(h.native_marked_equity(100), 9998);
@@ -800,19 +824,22 @@ void run_case(const char* name, const std::function<void()>& body) {
 }  // namespace
 
 int main() {
+    run_case("common fill priority and queue sequence", fill_priority_uses_queue_sequence);
     for (double sign : {1.0, -1.0}) {
+        run_case("group deduction and partial fill preserve the final fraction",
+                 [&] { compensated_group_remainder(sign); });
         run_case(sign > 0 ? "G1 long partial Cancel silent until terminal"
                           : "G1 short partial Cancel silent until terminal",
                  [&] { g1_partial_cancel_until_terminal(sign); });
-        run_case(sign > 0 ? "G1 long TargetExhausted Cancel still emits"
-                          : "G1 short TargetExhausted Cancel still emits",
-                 [&] { g1_target_exhausted_cancel_emits(sign); });
-        run_case(sign > 0 ? "G3 long parent Reduce binds unbound child"
-                          : "G3 short parent Reduce binds unbound child",
-                 [&] { g3_parent_reduce_unbinds_child(sign); });
-        run_case(sign > 0 ? "G4 long delta5 clips Units2"
-                          : "G4 short delta5 clips Units2",
-                 [&] { g4_delta_clips_units_and_cancels(sign); });
+        run_case(sign > 0 ? "long clipped cancel leaves reduce working"
+                          : "short clipped cancel leaves reduce working",
+                 [&] { clipped_cancel_leaves_reduce(sign); });
+        run_case(sign > 0 ? "long parent binds full child quantity"
+                          : "short parent binds full child quantity",
+                 [&] { parent_binds_full_child_quantity(sign); });
+        run_case(sign > 0 ? "long larger reduce leaves cancel working"
+                          : "short larger reduce leaves cancel working",
+                 [&] { larger_reduce_leaves_cancel(sign); });
         run_case(sign > 0 ? "G7 long two recipients and later successor"
                           : "G7 short two recipients and later successor",
                  [&] { g7_two_recipients_and_later_successor(sign); });

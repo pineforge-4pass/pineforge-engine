@@ -224,9 +224,8 @@ void test_other_calls_are_the_fixed_length_class() {
     }
 }
 
-// The adapter's own bar when a sum is na or the lower sum is zero. These
-// rows carry ta::MFI's conventions over to that bar; they are not TradingView
-// observations.
+// The adapter's own bar when a sum is na or the lower sum is zero.
+// The missing-input rows are not TradingView observations.
 void test_first_value_edges() {
     const double missing = na<double>();
     PineMfi no_source(2);
@@ -248,6 +247,7 @@ void test_first_value_edges() {
 
     PineMfi zero_then_flat(2);
     zero_then_flat.compute(2.0, 0.0);
+    // Recorded on TradingView (TA reading).
     check_value(zero_then_flat.compute(2.0, 1.0), 100.0, "two zero sums answer 100", 1);
 }
 

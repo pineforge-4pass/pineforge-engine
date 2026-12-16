@@ -1,12 +1,12 @@
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <exception>
 #include <iostream>
 #include <limits>
 #include <string>
-#include <variant>
 #include <vector>
 
 namespace {
@@ -27,8 +27,10 @@ struct Row {
     }
     bool split() const { return calls == Calls::Sum; }
     bool check_drop() const {
-        return magnified && (calls == Calls::Between || calls == Calls::Before
-                             || calls == Calls::Sum);
+        // Reusing the ID also leaves no old units for a second close,
+        // so check that the working orders stay in place.
+        return calls == Calls::Between || calls == Calls::Before
+            || calls == Calls::Sum || calls == Calls::Reopen;
     }
 };
 
@@ -58,31 +60,34 @@ public:
         set_syminfo_session("24x7");
         set_syminfo_timezone("UTC");
         set_syminfo_mintick(0.01);
-        fixture_retain_all_events();
     }
 
     std::vector<std::int64_t> callbacks;
     double seed = omitted;
-    bool saw_first_close = false;
-    int before_rows = -1, after_rows = -1;
-    std::uint64_t events_during_close = 0, finish_ordinal = 0;
+    std::vector<std::string> before, after, finish;
 
 private:
     Row row;
 
-    void second_close() {
-        const auto events = native_events(0);
-        for (const auto& e : events) {
-            if (!e.command) continue;
-            const auto* a = std::get_if<native_order::AcceptedEvent>(&*e.command);
-            if (a && a->request().label == std::string("__close__") + row.held()
-                && a->request().comment == "first") saw_first_close = true;
+    std::vector<std::string> waiting() const {
+        std::vector<std::string> orders;
+        for (int i = 0; i < pending_order_count(); ++i) {
+            pf_pending_order_v1_t order{};
+            // main's value: the entry has one working unit from its declaration.
+            // expectation corrected: 1 -> NaN for the entry, because the call omits qty.
+            if (pending_intent_view().copy_v1(i, &order) != 0
+                || order.pine_frozen_market_instruction_transaction_units != 1
+                || (std::string(order.id) == row.next() ? !std::isnan(order.qty) : order.qty != 1))
+                return {"invalid order"};
+            orders.push_back(std::string(order.id) + ":" + order.comment);
         }
-        const auto cursor = events.empty() ? 0 : events.back().ordinal;
-        before_rows = static_cast<int>(adapter_.fixture_pending_snapshots().size());
+        return orders;
+    }
+
+    void second_close() {
+        before = waiting();
         strategy_close(row.held(), "second", omitted, omitted, false, 2);
-        after_rows = static_cast<int>(adapter_.fixture_pending_snapshots().size());
-        events_during_close = native_events(cursor).size();
+        after = waiting();
     }
 
     void on_source_bar(const Bar& b) override {
@@ -119,9 +124,7 @@ private:
             if (row.calls == Calls::TwoIds || row.calls == Calls::Reopen || row.calls == Calls::Reopened)
                 break;
             strategy_close(row.next(), "finish", omitted, omitted, false, 3);
-            for (const auto& p : adapter_.fixture_pending_snapshots())
-                if (p.snapshot.family == source::PineOrderFamily::Close && p.snapshot.comment == "finish")
-                    finish_ordinal = p.snapshot.command_ordinal;
+            finish = waiting();
             break;
         }
     }
@@ -146,7 +149,10 @@ std::vector<Leg> trades(Row r) {
     }
     if (r.split())
         legs.push_back({r.held(), r.held_long, 1, 3, 1, first});
-    const int exit = r.calls == Calls::Reopen ? 3 : r.calls == Calls::Reopened ? 4 : 5;
+    // After the reversal the reused ID has no units left on the old side.
+    // The second close closes nothing, leaving one closed trade.
+    if (r.calls == Calls::Reopen) return legs;
+    const int exit = r.calls == Calls::Reopened ? 4 : 5;
     legs.push_back({r.next(), !r.held_long, 3, exit, 1, std::string("__close__") + r.next()});
     return legs;
 }
@@ -171,11 +177,10 @@ int check(Row row) {
     std::vector<std::int64_t> hours;
     for (int i = 0; i < charts; ++i) hours.push_back(start + i * hour);
     const double units = row.calls == Calls::TwoIds ? 3 : row.split() ? 2 : 1;
-    if (!path || host.callbacks != hours || host.seed != (row.held_long ? units : -units)
-        || (row.check_drop() && !host.saw_first_close)) {
-        std::cerr << "NOT COMPARED " << row.name << ": path=" << path << " callbacks="
-                  << host.callbacks.size() << " seed=" << host.seed
-                  << " first close in journal=" << host.saw_first_close << '\n';
+    if (!path || host.callbacks != hours || host.seed != (row.held_long ? units : -units)) {
+        std::cerr << "NOT COMPARED " << row.name << ": path=" << path << "/1 callbacks="
+                  << host.callbacks.size() << '/' << hours.size() << " seed=" << host.seed
+                  << '/' << (row.held_long ? units : -units) << '\n';
         return 2;
     }
     bool ok = true;
@@ -203,15 +208,24 @@ int check(Row row) {
         equal(n + "exit ID", t.exit_id, w.exit_id);
         equal(n + "open at end", t.open_at_end, false);
     }
-    equal("final position", host.live_position_size(), 0.0);
+    // expectation corrected: 0 -> 1 for Reopen, because the new long stays open.
+    // Derived, not measured: the first close takes the only short,
+    // so the second cannot close the new long just because it shares the ID.
+    equal("final position", host.live_position_size(), row.calls == Calls::Reopen ? 1.0 : 0.0);
     if (row.check_drop()) {
-        // The dropped statement leaves the preceding orders alone at the call,
-        // emits no command event and takes no ordinal from the next real order.
-        const int preceding = row.calls == Calls::Before ? 1 : 2;
-        equal("rows before second close", host.before_rows, preceding);
-        equal("rows after second close", host.after_rows, preceding);
-        equal("events during second close", host.events_during_close, 0U);
-        equal("finish ordinal", host.finish_ordinal, row.calls == Calls::Sum ? 5U : 4U);
+        const auto close = std::string("__close__") + row.held();
+        std::vector<std::string> preceding{close + ":first"};
+        if (row.split()) preceding.push_back(close + ":other unit");
+        if (row.calls == Calls::Between || row.calls == Calls::Reopen)
+            preceding.push_back(std::string(row.next()) + ":");
+        equal("orders before second close", host.before == preceding, true);
+        equal("orders after second close", host.after == preceding, true);
+        if (row.calls != Calls::Reopen) {
+            const std::vector<std::string> last{std::string("__close__") + row.next() + ":finish"};
+            equal("finish order", host.finish == last, true);
+            if (count == static_cast<int>(wanted.size()))
+                equal("finish fill", host.get_trade(count - 1).exit_comment, std::string("finish"));
+        }
     }
     if (ok) std::cout << "PASS " << row.name << '\n';
     return ok ? 0 : 1;

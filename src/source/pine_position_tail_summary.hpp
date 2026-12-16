@@ -146,6 +146,12 @@ static_assert(sizeof(PositionTailExact) == 16, "compact dyadic certificate");
 static_assert(std::numeric_limits<double>::is_iec559
               && std::numeric_limits<double>::digits == 53, "binary64 proof");
 
+// Keep a single time boundary for the summary and both row sources.
+// An exit precedes the position only if its time is strictly before the opening.
+inline bool before_position(std::int64_t exit_time, std::int64_t opening) noexcept {
+    return exit_time < opening;
+}
+
 class PositionTailSummary {
     struct Origin {
         PositionTailExact completed;
@@ -199,7 +205,7 @@ public:
                 ++work.host_rows;
                 ++work.begin_rows;
             }
-            if (row.exit_time < barrier) break; // strict barrier, equality survives
+            if (before_position(row.exit_time, barrier)) break;
             if (have_time_ && row.exit_time > newer_time) {
                 invalidate(PositionTailGuard::NonmonotoneTime, diagnostics);
                 break;
@@ -229,10 +235,11 @@ public:
                 ++work.host_rows;
                 ++work.closed_updates;
             }
-            if (row.exit_time < barrier_ || (have_time_ && row.exit_time < last_time_)) {
+            const bool before = before_position(row.exit_time, barrier_);
+            if (before || (have_time_ && row.exit_time < last_time_)) {
                 if constexpr (Diagnostics::enabled)
-                    unsafe_reason_ = row.exit_time < barrier_ ? PositionTailGuard::BeforeBarrier
-                                                             : PositionTailGuard::NonmonotoneTime;
+                    unsafe_reason_ = before ? PositionTailGuard::BeforeBarrier
+                                            : PositionTailGuard::NonmonotoneTime;
                 invalidate(PositionTailGuard::Invalidated, diagnostics);
                 return;
             }
@@ -402,7 +409,7 @@ private:
             if constexpr (Diagnostics::enabled)
                 origin->second.completed.reason = rejection.reason;
         }
-        if (trade.exit_id != kMarginCallLabel) return;
+        if (trade.close_cause != execution::CloseCause::Liquidation) return;
         const auto side = trade.is_long ? 1 : 0;
         PositionTailRejection<Diagnostics> all_rejection, named_rejection;
         if constexpr (Diagnostics::enabled)
@@ -433,8 +440,7 @@ private:
     PositionTailGuard unsafe_reason_ = PositionTailGuard::Inactive;
 };
 
-// The fallback is deliberately the old ordered fold over the row source.
-// The predicate and the additions have the same evaluation/order as L18:
+// The fallback preserves the order of the fold over the row source:
 // resident newest-to-oldest, then external newest-to-oldest, first strict
 // timestamp barrier terminates the entire walk. It remains O(history).
 template<class Read, class Include, class Diagnostics = PositionTailNoDiagnostics>
@@ -443,26 +449,29 @@ double replay_position_tail(std::size_t end, std::size_t base, Read&& read,
                             Include&& include, const std::string& from_entry,
                             PineExecutionAdapter::PositionTailWork& work, Diagnostics = {}) {
     double result = 0.0;
+    const auto take = [&](const auto& trade, bool margin_call, const auto& matches) {
+        ++work.replay_rows;
+        if (before_position(trade.exit_time, barrier)) return false;
+        if (include(trade.is_long, trade.entry_incarnation, margin_call, matches))
+            result += trade.qty;
+        return true;
+    };
     for (std::size_t index = end; index > base;) {
         const Trade& trade = read(--index);
-        ++work.replay_rows;
         if constexpr (Diagnostics::enabled) {
             ++work.host_rows;
             ++work.replay_host_rows;
         }
-        if (trade.exit_time < barrier) return result;
-        if (include(trade.is_long, trade.entry_incarnation, trade.exit_id == kMarginCallLabel,
-                    [&] { return trade.entry_id == from_entry; })) result += trade.qty;
+        if (!take(trade, trade.close_cause == execution::CloseCause::Liquidation,
+                  [&] { return trade.entry_id == from_entry; })) return result;
     }
     if (spill) {
         auto cursor = spill->size_bytes();
         PositionTailSpill::Row trade;
         while (spill->previous(cursor, trade)) {
-            ++work.replay_rows;
             if constexpr (Diagnostics::enabled) ++work.spill_rows;
-            if (trade.exit_time < barrier) break;
-            if (include(trade.is_long, trade.entry_incarnation, trade.margin_call,
-                        [&] { return spill->entry_id_equals(trade, from_entry); })) result += trade.qty;
+            if (!take(trade, trade.margin_call,
+                      [&] { return spill->entry_id_equals(trade, from_entry); })) return result;
         }
     }
     return result;

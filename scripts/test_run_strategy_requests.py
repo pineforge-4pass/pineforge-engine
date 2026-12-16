@@ -349,6 +349,12 @@ class LoadRequests(unittest.TestCase):
 
 
 class InstallRequests(unittest.TestCase):
+    def test_missing_path_setter_keeps_the_default(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = _FakeLibrary()
+            _strategy(fake).run(_chart(Path(tmp)), path_order="low")
+            self.assertEqual(fake.events[-1][0], "run")
+
     def test_installs_before_the_run_and_reports_provenance(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

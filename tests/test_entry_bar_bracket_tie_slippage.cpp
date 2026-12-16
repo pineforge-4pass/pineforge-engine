@@ -279,11 +279,10 @@ public:
 }  // namespace
 
 // E4. A working priced entry: R1's levels and bars, with the entry a buy limit
-// at P = 1400 instead of a market order. No TradingView side: scope guard;
-// passes with and without the #1376 change. Bar 1 opens at the limit, so the
+// at P = 1400 instead of a market order. Bar 1 opens at the limit, so the
 // entry fills at the open, 1400, never slipped. Its exit legs wait for that
-// fill and are then placed in call order, limit first; both are reached at
-// 1400, the older limit leg fills, at 1400.
+// fill; both are reached at 1400. Derived, not measured: the stop leg fills
+// first, as it does behind a market entry, two ticks lower at 1398.
 static void test_entry_bar_priced_entry_keeps_order() {
     std::printf("test_entry_bar_priced_entry_keeps_order\n");
     PricedEntryBracketHost host(1.0, 2, /*level=*/1400.0);
@@ -298,7 +297,8 @@ static void test_entry_bar_priced_entry_keeps_order() {
     CHECK(host.get_trade(0).entry_bar_index == 1);
     CHECK(near(host.get_trade(0).entry_price, 1400.0));
     CHECK(host.get_trade(0).exit_bar_index == 1);
-    CHECK(near(host.get_trade(0).exit_price, 1400.0));
+    // Derived, not measured: a stop ranks before a limit at one print.
+    CHECK(near(host.get_trade(0).exit_price, 1398.0));
 }
 
 namespace {

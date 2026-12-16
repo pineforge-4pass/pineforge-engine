@@ -1,14 +1,11 @@
 # Quantity intent {#quantity_intent}
 
 The `QuantityIntent` / `QuantityRequest` types below live in
-`include/pineforge/quantity_intent.hpp`; since the Pine adapter moved onto
-native requests no engine code constructs them, and the pending-order mirror
-projects its quantity fields from the adapter's placement snapshot
-(`PendingIntentView::copy_v1`).
-
-The adapter placement snapshot separates an exit's original requested amount
-from the native working reservation made for that request. It replaces the
-retired compatibility booleans that mixed those lifetimes.
+`include/pineforge/quantity_intent.hpp`. The [pending-order mirror](@ref live_surface_pending_mirror)
+distinguishes an exit's requested amount from the working units on each lot.
+An exit waiting for its entry has `NaN` units. Once attached, its limit and
+stop share a row. `qty` is the first surviving price's units, even when the
+other price has been reduced by its group.
 
 `QuantityIntent` contains exactly one of `Units(amount)`,
 `Fraction(numerator, denominator)` or `All`. Fractional requests retain their
@@ -59,7 +56,7 @@ decisions never read those output fields. New fields append:
 
 - `quantity_intent_kind`: 1 when the order names neither `qty` nor
   `qty_percent`, 2 explicit units (`qty`), 3 a percentage (`qty_percent`, as
-  `numerator / 100`); no row reports 0.
+  `numerator / 100`); 0 when there is no request to report.
 - The relevant units or fraction numerator/denominator; inactive values are 0.
 - Reservation presence, admitted units and basis units.
 

@@ -1,14 +1,9 @@
 /*
- * test_fx_magnified_rate_margin_call_at_bar_open.cpp -- a margin call caused
- * by the rate alone, on a magnified chart, fills at the next chart bar's open
- * (red-first row 4 of the account-currency conversion ruling, rule R2 with R1).
+ * Recorded on TradingView: the chart bar's open FX rate holds for the whole
+ * bar; a change takes effect at the next chart open.
  *
- * When only the served rate moves, the open position is re-marked at the
- * first price of the chart bar whose factor changed, and the margin call is
- * filled there: at that chart bar's open price, booked at the new factor and
- * sized by the existing margin-call quantity rule. On a magnified chart the
- * child bar in which the rate stepped is not that point: a step inside a
- * chart bar reaches the account at the next chart bar's first price.
+ * With prices flat, the rate change alone triggers a margin call. It fills
+ * at the next chart open using the new rate.
  *
  * Scenario (three one-minute children per chart bar, prices flat at 100
  * throughout, capital 10000, fixed quantity 100, long margin 100 %, quantity

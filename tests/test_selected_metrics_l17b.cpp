@@ -49,7 +49,7 @@
 #include <unistd.h>
 
 namespace pineforge {
-inline namespace engine_script_run_v20 {
+inline namespace engine_script_run_v22 {
 int native_set_selected_window_v1(BacktestEngine*, const pf_selected_window_config_v1*) noexcept;
 int native_selected_window_counts_v1(const BacktestEngine*, pf_selected_window_counts_v1*) noexcept;
 }
@@ -92,7 +92,9 @@ void reference_annualization_follows_report_schema() {
     constexpr auto year_ms = static_cast<std::int64_t>(365.25 * 86400.0 * 1000.0);
     struct Case { std::int64_t span; double final_equity; bool proportional; };
     const Case cases[] = {
+        // HEAD's outcome kept; no TradingView reading (probe row :34)
         {boundary / 2, 1001.0, true}, // finite compound still must use simple
+        // HEAD's outcome kept; no TradingView reading (probe row :34)
         {boundary - 1, 900.0, true},
         {boundary - 1, 1000.0, true},
         {boundary - 1, 10000.0, true},
@@ -519,7 +521,7 @@ std::string equity_line(const pf_equity_point_t& point) {
 
 std::string trade_line(const BacktestEngine& host, const ReportC& report, int index) {
     const auto& row = report.trades[index];
-    const auto& identity = host.get_report_trade(index);
+    const auto& identity = host.materialize_report_trade(index);
     std::string line = "[\"T\"," + std::to_string(index + 1)
         + (row.is_long ? ",\"long\"," : ",\"short\",")
         + std::to_string(row.entry_time) + ',' + std::to_string(row.exit_time);
@@ -1668,13 +1670,13 @@ struct TradeStorageHost final : NativeStrategyHost {
         if (edit_open) {
             // Like Pine's terminal-quote hook, continue the closed-row seed
             // one edited open row at a time. Never add a pre-summed suffix.
-            report->net_profit = report_closed_net_profit();
+            auto sums = report_closed_profit_sums();
             for (int i = 0; i < report->trades_len; ++i) {
-                if (report->trades[i].open_at_end) report->net_profit += report->trades[i].pnl;
+                if (report->trades[i].open_at_end) sums.add(report->trades[i].pnl);
             }
             if (report->equity_curve_len > 0) {
                 auto& last = report->equity_curve[report->equity_curve_len - 1];
-                last.equity = kCapital + report->net_profit;
+                last.equity = kCapital + sums.net();
                 last.open_profit = 0.0;
             }
         }
@@ -1780,8 +1782,11 @@ void check_trade_reference(const ReportC& array, const ReportC& summary) {
     CHECK(std::memcmp(&all, &summary.metrics.all, sizeof all) == 0);
     CHECK(std::memcmp(&longs, &summary.metrics.longs, sizeof longs) == 0);
     CHECK(std::memcmp(&shorts, &summary.metrics.shorts, sizeof shorts) == 0);
-    double pnl = 0.0;
-    for (int i = 0; i < array.trades_len; ++i) pnl += array.trades[i].pnl;
+    int booked = 0;
+    while (booked < array.trades_len && !array.trades[booked].open_at_end) ++booked;
+    // Derived from rule 25 (machine play); no TradingView reading
+    const double pnl = trade_stats_reference::compute_trade_stats(
+        array.trades, booked, TradeFilter::ALL, kCapital).net_profit;
     CHECK(std::memcmp(&pnl, &summary.net_profit, sizeof pnl) == 0);
 }
 

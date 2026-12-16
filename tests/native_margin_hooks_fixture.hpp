@@ -1,10 +1,8 @@
 #pragma once
 // Shared fixture of the R5 L4b margin-hook witnesses: the kernel liquidation
-// label, the tape helpers and the lane run spec. It is source-free so that
-// tests/test_native_margin_hooks.cpp (the native half) runs under
-// PINEFORGE_BUILD_SOURCE_LAYER=OFF, while tests/test_native_margin_hooks_twin.cpp
-// (the adapter twin) binds pineforge/source and is registered only when the
-// source layer is built.
+// label, the tape helpers and the lane run spec. It is source-free;
+// tests/test_native_margin_hooks_twin.cpp (the adapter twin) binds
+// pineforge/source and is registered only when the source layer is built.
 #include "native_current_fixture.hpp"
 
 #include <cstdint>

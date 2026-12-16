@@ -1,6 +1,5 @@
-// A-1 red-first: a real nonzero sealed base followed by High then Open
-// bracket fills on one magnified chart bar. The unfixed host moves trades
-// while reading/skipping phase slots with their global rather than local index.
+// After a prefix is sealed, the report must keep the High fill before
+// the next smaller bar's Open fill, even with one chart timestamp.
 #include "sealed_exit_phase_fixture.hpp"
 
 int main() {

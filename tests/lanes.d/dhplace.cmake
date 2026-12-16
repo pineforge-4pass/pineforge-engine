@@ -1,0 +1,8 @@
+if(PINEFORGE_BUILD_SOURCE_LAYER)
+    list(APPEND TEST_SOURCES test_selected_calendar_completion)
+    pineforge_add_unit_test(test_selected_calendar_completion)
+    list(APPEND TEST_SOURCES test_request_chart_completion)
+    pineforge_add_unit_test(test_request_chart_completion)
+    list(APPEND TEST_SOURCES test_report_closing_book)
+    pineforge_add_unit_test(test_report_closing_book)
+endif()

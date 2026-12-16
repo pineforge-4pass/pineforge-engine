@@ -55,8 +55,8 @@ PROBES = {
         {"schema": "pineforge-symbol-calendar/v1", "sessions": []},
     ),
     "test_run_strategy_mincontract.py": (
-        "tests/fixtures/syminfo_mincontract/aapl-15/meta.json",
-        {"symbol": "NASDAQ:AAPL", "interval": "15"},
+        "tests/fixtures/syminfo_mincontract/mincontract_case_a-15/meta.json",
+        {"symbol": "mincontract_case_a", "interval": "15"},
     ),
     "test_run_strategy_magnifier.py": (
         "tests/fixtures/magnifier_intrabars/mi-ltf-f-1D/meta.json",

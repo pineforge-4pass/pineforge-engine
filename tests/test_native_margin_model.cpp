@@ -16,6 +16,7 @@
  */
 #include "native_current_fixture.hpp"
 
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <string>
@@ -313,24 +314,60 @@ void per_side_initial_margin() {
             near(host.physical_position().signed_units, 10.0);
         } else {
             CHECK(fills.empty());
-            CHECK(!rejects.empty());
-            if (!rejects.empty()) {
-                CHECK(rejects[0].reason == no::MatchRejectReason::InitialMargin);
-            }
+            REQUIRE(rejects.size() == 1);
+            CHECK(rejects.front().reason == no::MatchRejectReason::InitialMargin);
             near(host.physical_position().signed_units, 0.0);
         }
     }
 }
 
 // ------------------------------------------------------------------- 3
+// "A later look that finds nothing missing leaves a waiting call as it is; one that finds something missing counts it anew."
+void a_rounded_requirement_is_covered() {
+    auto s = margin_spec("covered-to-ten-digits");
+    s.margin = model(.5, .5, std::nextafter(.5, 1.));
+    s.margin->check = NativeLiquidationCheck::PathAdverseExtremeMark;
+    MarginHost host;
+    host.open_units = 20;
+    drive(host, s, {ohlc(0, 100, 100, 100, 100), ohlc(1, 100, 100, 100, 100)});
+    CHECK(host.sizer_views.empty());
+    CHECK(host.margin_calls.empty());
+    CHECK(host.physical_position().signed_units == 20);
+}
+
+void count_steps_before_multiplying() {
+    // A restore of 1.6 gives four steps. Below a step the call is
+    // one whole unit, expressed in the book's steps.
+    // derived from rule 18c: every size is cut down to whole units (1e-8 without a declared step), never rounded up.
+    // On the .3 grid, convert the 20 - 3 remaining steps to units once (rule 18).
+    struct Row { double capital, step, expected, remaining; };
+    for (const Row row : {Row{220, 1, 4, 2}, Row{275, 1, 1, 5}, Row{295, 1, 1, 5},
+                          Row{295, .3, .9, (17 * 30'000'000.0) * 1e-8}}) {
+        auto s = margin_spec("shortage-in-steps");
+        s.quantity_grid = row.step;
+        s.initial_capital = row.capital;
+        s.margin = model(.25, .25, .5, NativeLiquidationSizing::ShortfallMultiple, 4);
+        s.margin->check = NativeLiquidationCheck::CalculationOnly;
+        MarginHost host;
+        host.open_units = 6;
+        drive(host, s, {ohlc(0, 100, 100, 100, 100), ohlc(1, 100, 100, 100, 100)});
+        const auto fills = liquidations(host);
+        REQUIRE(fills.size() == 1);
+        CHECK(fills.front().closed_units == row.expected);
+        CHECK(host.physical_position().signed_units == row.remaining);
+    }
+}
+
 void maintenance_breach_sizes_by_policy() {
     // 20 @ 100, capital 1000, maintenance 0.5.
     //   L        = (1000 - 20*100) / (20 * (0.5 - 1))            = 100
     //   mark     = adverse extreme of {101, 95, 96}              = 95
     //   equity   = 1000 + 20 * (95 - 100)                        = 900
     //   required = 20 * 95 * 0.5                                 = 950
-    //   restore  = (950 - 900) / (95 * 0.5)                      = 1.0526315789473684
-    const double restore = 50.0 / 47.5;
+    //   restore  = (950 - 900) / (95 * 0.5)                      = 20/19
+    // derived from rule 18c: every size is cut down to whole units (1e-8 without a declared step), never rounded up.
+    const double restore = 1.05263157;
+    const double fourfold = 4.21052631;  // No declared grid: cut 4 * 20/19 once.
     struct Case {
         const char* key;
         NativeLiquidationSizing sizing;
@@ -340,7 +377,7 @@ void maintenance_breach_sizes_by_policy() {
     const Case cases[] = {
         {"l4-restore", NativeLiquidationSizing::RestoreMinimum, 1.0, restore},
         {"l4-mult1", NativeLiquidationSizing::ShortfallMultiple, 1.0, restore},
-        {"l4-mult4", NativeLiquidationSizing::ShortfallMultiple, 4.0, 4.0 * restore},
+        {"l4-mult4", NativeLiquidationSizing::ShortfallMultiple, 4.0, fourfold},
         {"l4-flatten", NativeLiquidationSizing::Flatten, 1.0, 20.0},
     };
     for (const auto& row : cases) {
@@ -383,16 +420,46 @@ void liquidation_price_accessor() {
         REQUIRE(host.level_at_bar_open[1].has_value());
         near(*host.level_at_bar_open[1], 100.0);
     }
-    // After the restore-minimum slice the book is 18.947368421052634 @ 100:
-    //   L = (1000 - 18.947368421052634 * 100)
-    //       / (18.947368421052634 * (0.5 - 1)) = 94.44444444444444
-    const double left = 20.0 - 50.0 / 47.5;
+    // derived from rule 18c: every size is cut down to whole units (1e-8 without a declared step), never rounded up.
+    const double left = 18.94736843;  // 20 - 1.05263157, still at 100
     CHECK(host.level_at_calculation.size() == 2);
     if (host.level_at_calculation.size() == 2) {
         REQUIRE(host.level_at_calculation[1].has_value());
         near(*host.level_at_calculation[1], (1000.0 - left * 100.0) / (left * -0.5));
         CHECK(*host.level_at_calculation[1] < 100.0);
     }
+}
+
+void nearly_parallel_slopes() {
+    auto s = margin_spec("near-full-maintenance");
+    s.initial_capital = 101.0;
+    s.margin = model(0.5, 0.5, std::nextafter(1.0, 2.0));
+    MarginHost host;
+    host.open_units = 1.0;
+    drive(host, s, {ohlc(0, 100.0, 100.0, 100.0, 100.0)});
+    REQUIRE(host.physical_position().signed_units == 1.0);
+    // Equity exceeds the entry cost by 1; the slopes differ by 2^-52.
+    CHECK(!host.native_liquidation_price());
+
+    // The same entry cost, now at 100 per point. Scaling before
+    // subtracting would put the first share just outside the cutoff.
+    s.point_value = 100.0;
+    const auto bar = ohlc(0, 1, 1, 1, 1);
+    s.margin->maintenance_long = 0.999999999999;
+    MarginHost inside;
+    inside.open_units = 1.0;
+    drive(inside, s, {bar});
+    REQUIRE(inside.physical_position().signed_units == 1.0);
+    CHECK(!inside.native_liquidation_price());
+
+    // Just outside, the distance from one scales exactly.
+    const double share = 0.9999999999989981;
+    s.margin->maintenance_long = share;
+    MarginHost outside;
+    outside.open_units = 1.0;
+    drive(outside, s, {bar});
+    REQUIRE(outside.physical_position().signed_units == 1.0);
+    CHECK(outside.native_liquidation_price() == (101.0 - 100.0) / (100.0 * (share - 1.0)));
 }
 
 // ------------------------------------------------------------------- 5
@@ -435,11 +502,12 @@ void repriced_under_superseded() {
     CHECK(peak_live == 1);
     // The surviving request is the re-priced one: 19 @ 100 breaches at 90 by
     // 19*90*0.5 - (1000 - 190) = 855 - 810 = 45, restoring 45/(90*0.5) = 1.0
-    // unit at L = (1000 - 1900) / (19 * -0.5) = 94.73684210526316.
+    // unit. The sell stop starts from L = (1000 - 1900) / (19 * -0.5).
     const auto rows = liquidations(host);
     CHECK(rows.size() == 1);
     if (rows.size() == 1) {
-        near(rows[0].resolved_price, (1000.0 - 1900.0) / (19.0 * -0.5));
+        // expectation corrected: 94.73684210526316 -> 94.73, because rule 12a puts a sell stop on the harder, lower tick.
+        near(rows[0].resolved_price, 9473 * s.price_tick);
         near(rows[0].closed_units, 1.0);
     }
 }
@@ -463,6 +531,54 @@ void host_override_wins() {
     if (rows.size() == 1) near(rows[0].closed_units, 7.0);
     near(host.physical_position().signed_units, 13.0);
     CHECK(!host.sizer_views.empty());
+}
+
+void liquidation_remainder() {
+    const double step = 0x1p-36;
+    const double below = std::nextafter(20.0, 0.0);
+    const auto check = [](std::optional<double> grid, double units, double left) {
+        auto s = margin_spec("liquidation-remainder");
+        s.margin = model(0.5, 0.5, 0.5);
+        s.quantity_grid = grid;
+        MarginHost host;
+        host.open_units = 20.0;
+        host.sizer = [units](MarginHost&, const NativeMarginCallView&) { return units; };
+        drive(host, s, twin_tape());
+        const auto rows = liquidations(host);
+        REQUIRE(rows.size() == 1);
+        CHECK(std::holds_alternative<no::Flatten>(rows[0].request().intent) == (left == 0.0));
+        CHECK(host.physical_position().signed_units == left);
+    };
+    check(step, 20.0 - step, 0.0);
+    check(step, below, 0.0); // same step count as the holding
+    check(std::nullopt, below, 0.0);
+}
+
+// The ninth crossing at 48 shares the first eight fills' ordinal.
+void successive_levels_on_one_leg() {
+    auto s = margin_spec("successive-levels");
+    s.initial_capital = 816;
+    s.margin = model(0.5, 0.5, 0.5);
+    MarginHost host;
+    host.open_units = 17;
+    host.sizer = [](MarginHost&, const NativeMarginCallView&) { return 1.0; };
+    drive(host, s, {ohlc(0, 96, 96, 96, 96), ohlc(1, 98, 99, 45, 98)});
+    REQUIRE(!host.margin_calls.empty());
+    const auto ordinal = host.margin_calls.front().cursor.point.ordinal;
+    std::size_t calls = 0;
+    for (const auto& call : host.margin_calls)
+        if (call.cursor.point.ordinal == ordinal) ++calls;
+    CHECK(calls == 8);
+    REQUIRE(host.sizer_views.size() > calls);
+    // The look after the eighth fill still asks for a size. It is
+    // the only look on this path that cannot submit its order.
+    const auto& withdrawn = host.sizer_views[calls];
+    CHECK(withdrawn.cursor.point.ordinal == ordinal);
+    CHECK(withdrawn.position.signed_units == 9);
+    std::size_t submitted = 0;
+    for (const auto& order : events<no::AcceptedEvent>(host))
+        if (order.definition->origin == no::RequestOrigin::KernelLiquidation) ++submitted;
+    CHECK(submitted + 1 == host.sizer_views.size());
 }
 
 // ------------------------------------------------------------------- 7
@@ -489,6 +605,22 @@ void margin_call_follows_applied() {
     CHECK(host.margin_calls[0].applied.ordinal == rows[0].ordinal);
 }
 
+// Derived from rule 21 (machine play); no TradingView reading
+// 20 * 100 * 0.50000000001 rounds to the available 1000.
+// A raw comparison would send a sale to the sizing hook.
+void rounded_requirement_at_equity() {
+    auto s = margin_spec("rounded-requirement");
+    s.margin = model(0.5, 0.5, 0.50000000001, NativeLiquidationSizing::Flatten);
+    s.margin->check = NativeLiquidationCheck::CalculationOnly;
+    MarginHost host;
+    host.open_units = 20;
+    const auto flat = ohlc(0, 100, 100, 100, 100);
+    drive(host, s, {flat, ohlc(1, 100, 100, 100, 100)});
+    REQUIRE(host.bars == 2);
+    CHECK(host.sizer_views.empty());
+    CHECK(host.physical_position().signed_units == 20);
+}
+
 // ------------------------------------------------------------------- 8
 void calculation_only_never_fills_mid_path() {
     auto s = margin_spec("l4-calc-only");
@@ -504,10 +636,12 @@ void calculation_only_never_fills_mid_path() {
         // The calculation mark is bar 1's close, not the level and not the
         // path's adverse extreme:
         //   equity(96) = 920, required = 20*96*0.5 = 960,
-        //   restore    = 40 / (96 * 0.5) = 0.8333333333333334
+        //   restore    = 40 / (96 * 0.5) = 5/6
+        // derived from rule 18c: every size is cut down to whole units (1e-8 without a declared step), never rounded up.
         near(rows[0].resolved_price, 96.0);
-        near(rows[0].closed_units, 40.0 / 48.0);
-        CHECK(rows[0].cursor.point.provenance == NativePriceProvenance::CurrentExecution);
+        near(rows[0].closed_units, 0.83333333);
+        // "With orders on the close a second round follows at this price;"
+        CHECK(rows[0].cursor.point.provenance == NativePriceProvenance::AfterCalculationClose);
     }
     // Nothing rested: no kernel request was ever cancelled or left working.
     for (const auto& row : host.native_events(0)) {
@@ -520,6 +654,23 @@ void calculation_only_never_fills_mid_path() {
 }
 
 // ------------------------------------------------------------------- 9
+// "Otherwise the orders wait for the next open, also a margin call that the account sends only now."
+void late_shortage_waits_for_open() {
+    auto s = margin_spec("late-shortage");
+    s.close_execution = NativeCloseExecution::NextEligiblePoint;
+    s.margin = model(.5, .5, .5, NativeLiquidationSizing::Flatten);
+    s.margin->check = NativeLiquidationCheck::CalculationOnly;
+    MarginHost host;
+    host.open_units = 20;
+    drive(host, s, {ohlc(0, 100, 100, 100, 100), ohlc(1, 100, 101, 95, 96),
+                    ohlc(2, 98, 98, 98, 98)});
+    const auto fills = liquidations(host);
+    REQUIRE(fills.size() == 1);
+    CHECK(fills[0].cursor.point.path_phase == NativePathPhase::Open);
+    CHECK(fills[0].cursor.point.interval_index == 2);
+    CHECK(fills[0].resolved_price == 98);
+}
+
 void mutually_exclusive_configuration() {
     auto s = margin_spec("l4-conflict");
     s.initial_margin_fraction = 0.5;
@@ -713,15 +864,10 @@ void maintenance_only_model() {
 // tests/test_margin_call_l4a.cpp::test_leveraged_long_adverse_low drives the
 // SAME tape through the Pine adapter with margin_long = 50 %: 20 units opened
 // at 100 on a process-orders-on-close bar, then O100 H101 L95 C96. The adapter
-// books 4.2105263157894735 units of "Margin call" at 95.
+// books 4 * 1.05263157 units of "Margin call" at 95.
 //
-// The native model with initial = maintenance = 0.5 and ShortfallMultiple 4.0
-// liquidates on the SAME bar, on the same side, for the SAME units. The only
-// difference is the booked price, and it is a named TV quirk (MG15, fill
-// pricing pine_adapter.cpp:11768-11777): the adapter pins its slice to the
-// bar's adverse extreme it sized against, while the generic kernel rests the
-// reduction at the liquidation level and books it where the account actually
-// runs out of margin.
+// On the same bar and side the native model without a declared grid
+// multiplies before the cut and books the reduction at the liquidation level.
 void twin_of_adapter_margin_call() {
     auto s = margin_spec("l4-twin");
     s.margin = model(0.5, 0.5, 0.5, NativeLiquidationSizing::ShortfallMultiple, 4.0);
@@ -732,9 +878,10 @@ void twin_of_adapter_margin_call() {
     REQUIRE(rows.size() == 1);
     // Same bar as the adapter's row (entry bar + 1).
     CHECK(rows[0].cursor.point.interval_index == 1);
-    // Same units, to the adapter's own 1e-6 tolerance and beyond.
-    near(rows[0].closed_units, 4.2105263157894735);
-    near(host.physical_position().signed_units, 15.789473684210526);
+    // derived from rule 18c: every size is cut down to whole units (1e-8 without a declared step), never rounded up.
+    const double closed = 4.21052631;  // 4 * (950 - 900) / (95 * 0.5)
+    near(rows[0].closed_units, closed);
+    near(host.physical_position().signed_units, 20.0 - closed);
     // Itemized difference: adapter 95.0 (adverse-extreme fill pricing, MG15),
     // kernel 100.0 (the liquidation level). L4b adds the period-mark check
     // that books the adapter's price instead, and it is opt-in: this default
@@ -745,17 +892,62 @@ void twin_of_adapter_margin_call() {
     CHECK(s.margin->check == NativeLiquidationCheck::PathAdverseExtreme);
 }
 
+void full_cut_at_fractional_rate() {
+    auto s = margin_spec("full-cut-at-fractional-rate");
+    s.initial_capital = 3.075;
+    s.quantity_grid = 1;
+    s.margin = model(.25, .25, .5125, NativeLiquidationSizing::ShortfallMultiple, 4);
+    s.margin->check = NativeLiquidationCheck::CalculationOnly;
+    MarginHost host;
+    host.open_units = 8;
+    drive(host, s, {ohlc(0, 1, 1, 1, 1), ohlc(1, 1, 1, 1, 1),
+                    ohlc(2, .46, .46, .46, .46)});
+    // The rounded shortage of 1.025 buys two steps at .5125 each.
+    const auto fills = liquidations(host);
+    REQUIRE(fills.size() == 1);
+    CHECK(fills[0].interval_index() == 1);
+    CHECK(std::holds_alternative<no::Flatten>(fills[0].request().intent));
+    CHECK(fills[0].closed_units == 8);
+    CHECK(host.physical_position().signed_units == 0);
+
+    // Four units remain after the first cut. At 24 the shortage
+    // is two, less than a quarter of the twelve needed per unit.
+    s.initial_capital = 350;
+    s.margin->maintenance_long = .5;
+    MarginHost partial;
+    partial.open_units = 8;
+    drive(partial, s, {ohlc(0, 100, 100, 100, 100), ohlc(1, 100, 100, 100, 100),
+                       ohlc(2, 24, 24, 24, 24)});
+    const auto cuts = liquidations(partial);
+    REQUIRE(cuts.size() == 2);
+    CHECK(cuts[0].interval_index() == 1);
+    CHECK(cuts[0].resolved_price == 100);
+    CHECK(cuts[0].closed_units == 4);
+    CHECK(cuts[1].interval_index() == 2);
+    CHECK(cuts[1].resolved_price == 24);
+    CHECK(cuts[1].closed_units == 1);
+    CHECK(partial.physical_position().signed_units == 3);
+}
+
 }  // namespace
 
 int main() {
+    test("full cut at a fractional rate", full_cut_at_fractional_rate);
+    test("count steps before multiplying", count_steps_before_multiplying);
+    test("rounded requirement", a_rounded_requirement_is_covered);
+    test("late shortage", late_shortage_waits_for_open);
     test("neutral-without-margin", neutral_without_margin);
     test("neutral-rich-population", neutral_rich_population);
     test("per-side-initial-margin", per_side_initial_margin);
     test("maintenance-breach-sizing", maintenance_breach_sizes_by_policy);
     test("liquidation-price", liquidation_price_accessor);
+    test("near-full-maintenance", nearly_parallel_slopes);
     test("repriced-superseded", repriced_under_superseded);
     test("host-override", host_override_wins);
+    test("liquidation-remainder", liquidation_remainder);
+    test("successive-levels", successive_levels_on_one_leg);
     test("margin-call-order", margin_call_follows_applied);
+    test("rounded-requirement", rounded_requirement_at_equity);
     test("calculation-only", calculation_only_never_fills_mid_path);
     test("configuration-conflict", mutually_exclusive_configuration);
     test("maintenance-only-model", maintenance_only_model);

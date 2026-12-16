@@ -140,7 +140,7 @@ void scoped_cost_and_terminal_enrollment(double sign) {
     // A3/cost6 -> reduce A1 -> A2/cost4. Then B3/cost6, behind A.
     const auto a = put(h, tx(sign * 3, "A")); h.tick(0, 100);
     put(h, reduce(1, "prepare-A2")); h.tick(1, 100);
-    near(physical_lot(h, a).qty, 2); near(physical_lot(h, a).entry_commission_account, 4);
+    near(physical_lot(h, a).qty, 2); near(physical_lot(h, a).entry_fee(3), 6);
     const auto b = put(h, tx(sign * 3, "B")); h.tick(2, 100 + sign * 10);
     const auto cycle = opening_cycle(h, b);
     CHECK(cycle == opening_cycle(h, a));
@@ -165,7 +165,7 @@ void scoped_cost_and_terminal_enrollment(double sign) {
     CHECK(row.entry_incarnation == b.incarnation && row.is_long == (sign > 0));
     near(row.entry_price, 100 + sign * 10); near(row.exit_price, 100 + sign * 20);
     near(row.qty, 1); near(row.commission, 8); near(row.pnl, 2);
-    near(physical_lot(h, b).qty, 2); near(physical_lot(h, b).entry_commission_account, 4);
+    near(physical_lot(h, b).qty, 2); near(physical_lot(h, b).entry_fee(3), 6);
     const auto& a_after = physical_lot(h, a);
     CHECK(a_after.entry_incarnation == a_before.entry_incarnation);
     CHECK(a_after.entry_id == a_before.entry_id && a_after.time == a_before.time);
@@ -278,18 +278,38 @@ void flat_incarnation_order(double sign, bool transaction_first) {
     const auto opened = fills(h, opening), closed = fills(h, closing);
     REQUIRE(opened.size() == 1);
     const auto no_effect = events<no::NoEffectEvent>(h);
+    // The first transaction supplies the lot that the next turn closes.
     if (transaction_first) {
-        REQUIRE(closed.size() == 1); CHECK(no_effect.empty());
+        REQUIRE(closed.size() == 1);
+        CHECK(no_effect.empty());
         CHECK(opened[0].ordinal < closed[0].ordinal);
         CHECK(opened[0].cursor.point.ordinal == closed[0].cursor.point.ordinal);
         CHECK(closed[0].closed_units == 1 && closed[0].terminal);
-        CHECK(h.trade_count() == 1); near(h.physical_position().signed_units,0);
-    } else {
-        CHECK(closed.empty()); REQUIRE(no_effect.size() == 1);
-        REQUIRE(no_effect[0].definition); CHECK(no_effect[0].definition->handle == closing);
-        CHECK(no_effect[0].ordinal < opened[0].ordinal);
-        CHECK(h.trade_count() == 0); near(h.physical_position().signed_units,sign);
+        CHECK(h.trade_count() == 1); near(h.physical_position().signed_units, 0);
+        return;
     }
+    CHECK(closed.empty()); REQUIRE(no_effect.size() == 1);
+    REQUIRE(no_effect[0].definition); CHECK(no_effect[0].definition->handle == closing);
+    CHECK(no_effect[0].ordinal < opened[0].ordinal);
+    CHECK(no_effect[0].cursor.point.ordinal == opened[0].cursor.point.ordinal);
+    CHECK(h.trade_count() == 0); near(h.physical_position().signed_units,sign);
+}
+
+// The main line sizes a market close on its turn in the queue.
+void flatten_after_add() {
+    Host h;
+    start(h, "flatten-after-add");
+    put(h, tx(1));
+    h.tick(1, 100);
+    const auto add = put(h, tx(2));
+    const auto close = put(h, no::Request{no::Flatten{}, "flat", ""});
+    h.tick(2, 101);
+    finish(h);
+    const auto added = fills(h, add), closed = fills(h, close);
+    REQUIRE(added.size() == 1 && closed.size() == 1);
+    CHECK(added[0].ordinal < closed[0].ordinal);
+    CHECK(closed[0].closed_units == 3); // 1 held + 2 added = 3 to close.
+    CHECK(h.physical_position().signed_units == 0);
 }
 
 void failed_is_permanent(Host& h, int64_t next_offset, double price) {
@@ -361,13 +381,9 @@ void check_group_failure(Host& h, const no::RequestHandle& filler,
     CHECK(account_seen);
 }
 
-// A one-unit fill cannot move a 2^60-unit sibling's remaining units
-// (fl(2^60 - 1) is 2^60). Since R5 lane K-ULP5 that deduction is absorbed: a
-// ReservationReducedEvent that requests the fill and deducts 0, before and after
-// both 2^60, and the run goes on. The request core answered
-// UnrepresentableReservation after the fill was booked, and the run failed with
-// SettlementFailure / discriminator 7, before.
-void group_subtraction_absorbed(double sign) {
+// Distinct group kinds produce no receipt, even for a deduction too
+// small to change the recipient's remaining units.
+void distinct_group_kinds(double sign) {
     Host h; start(h,sign > 0 ? "G5-subtract-long" : "G5-subtract-short",1,2);
     auto waiting = tx(sign * 0x1p60,"large-recipient");
     waiting.trigger = no::Limit{sign > 0 ? 1.0 : 200.0};
@@ -379,12 +395,7 @@ void group_subtraction_absorbed(double sign) {
     REQUIRE(fills(h,filler).size() == 1);
     CHECK(fills(h,filler)[0].terminal);
     CHECK(fills(h,filler)[0].filled_working == 1 && fills(h,filler)[0].current_ticket == 2);
-    const auto reduced = events<no::ReservationReducedEvent>(h); REQUIRE(reduced.size() == 1);
-    CHECK(reduced[0].recipient == recipient);
-    CHECK(reduced[0].cause.ordinal == fills(h,filler)[0].ordinal);
-    CHECK(reduced[0].requested_delta == 1 && reduced[0].actual_deduction == 0);
-    CHECK(reduced[0].before.q == 0x1p60);
-    CHECK(std::get<no::RemainingProjectionUnits>(reduced[0].after).q == 0x1p60);
+    CHECK(events<no::ReservationReducedEvent>(h).empty());
     CHECK(events<no::CancelledEvent>(h).empty());
     CHECK(fills(h,recipient).empty());
     bool kept = false;   // the recipient keeps its units
@@ -479,6 +490,7 @@ void run_case(const char* name, const std::function<void()>& body) {
 } // namespace
 
 int main() {
+    run_case("flatten after add", flatten_after_add);
     for (double sign : {1.0,-1.0}) {
         run_case(sign>0?"S1/O6 long scoped costs":"S1/O6 short scoped costs",[&]{scoped_cost_and_terminal_enrollment(sign);});
         run_case(sign>0?"V2 long full run identity":"V2 short full run identity",[&]{foreign_run_bind(sign);});
@@ -488,7 +500,7 @@ int main() {
         run_case(sign>0?"C9 long transaction first":"C9 short transaction first",[&]{flat_incarnation_order(sign,true);});
         run_case(sign>0?"C9 long close first":"C9 short close first",[&]{flat_incarnation_order(sign,false);});
         run_case(sign>0?"C8 long precommit arithmetic refusal":"C8 short precommit arithmetic refusal",[&]{capacity_progress_failure(sign);});
-        run_case(sign>0?"G5 long postcommit subtraction absorbed":"G5 short postcommit subtraction absorbed",[&]{group_subtraction_absorbed(sign);});
+        run_case(sign>0?"long distinct group kinds":"short distinct group kinds",[&]{distinct_group_kinds(sign);});
     }
     run_case("G5 pending 2^60 plus 1 absorbed",[]{pending_addition(false);});
     run_case("G5 pending DBL_MAX plus DBL_MAX overflow",[]{pending_addition(true);});

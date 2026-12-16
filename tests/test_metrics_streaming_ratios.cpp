@@ -1145,9 +1145,9 @@ public:
     void complete_script(const std::vector<Bar>& bars) {
         reconcile();
         if (!coof_ && !script.final.empty()) {
-            // Independently reconstruct the final gross append-time mark:
-            // 100 units at 100, 100 at 102, terminal close 105. Net M05
-            // equity is 100758.8; R's equity is 100800.
+            // Reconstruct the gross append before amending it to the account mark.
+            // expectation corrected: 100779.80 -> 100800, because only the
+            // amendment deducts the 20.20 paid on the two entries.
             auto final = script.final;
             script = {};
             for (std::size_t i = 0; i < final.size(); ++i) {
@@ -1155,6 +1155,7 @@ public:
                 if (i + 1 == final.size()) {
                     p.open_profit = (bars.back().close - bars[0].close) * 100.
                         + (bars.back().close - bars[2].close) * 100.;
+                    // main's value; no TradingView reading
                     p.equity = 100000. + p.open_profit;
                 }
                 script.append(p);
@@ -1196,9 +1197,11 @@ void amended_pine_rows() {
         STREAM_CHECK(host.last_error().empty());
         const auto report = mt::capture(host);
         STREAM_CHECK(report.curve.size() == bars.size());
-        const double net = (105. - 100.) * 100. - (100. + 105.) * 100. * .1 / 100.
-                         + (105. - 102.) * 100. - (102. + 105.) * 100. * .1 / 100.;
-        STREAM_CHECK(mt::same(report.curve.back().equity, 100000. + net));
+        // Derived from rule 17 and rule 25 (machine play); no TradingView reading
+        const double gross = (105. - 101.) * 200.;
+        const double paid = (100. + 102.) * 100. * .1 / 100.;
+        STREAM_CHECK(mt::same(report.curve.back().open_profit, gross));
+        STREAM_CHECK(mt::same(report.curve.back().equity, 100000. + (gross - paid)));
         if (coof) STREAM_CHECK(host.terminal_amendments >= 2);
     }
 }
@@ -1482,8 +1485,12 @@ public:
     }
     void on_source_bar(const Bar&) override {
         if (pine_bar_index() == 0) strategy_entry("coof", true);
-        if (pine_bar_index() == 1) throw std::runtime_error("streaming-ratio mid-recalculation error");
+        if (pine_bar_index() == 1 && adapter_.fixture_coof_recalc_active()) {
+            ++fill_replies;
+            throw std::runtime_error("streaming-ratio mid-recalculation error");
+        }
     }
+    int fill_replies = 0;
 };
 void failure_and_monthly_rows() {
     if (row("COOF-mid-recalculation-error")) {
@@ -1493,7 +1500,7 @@ void failure_and_monthly_rows() {
         old.run(bars.data(), static_cast<int>(bars.size()), "1", "1");
         next.run(bars.data(), static_cast<int>(bars.size()), "1", "1");
         const auto control = mt::capture(old), got = mt::capture(next);
-        STREAM_CHECK(old.native_recalculation_count() > 0);
+        STREAM_CHECK(old.fill_replies > 0 && next.fill_replies == old.fill_replies);
         STREAM_CHECK(control.message.find("streaming-ratio mid-recalculation error") != std::string::npos);
         STREAM_CHECK(mt::same_run(control, got));
         active->original_code = control.code; active->original_args = control.args;

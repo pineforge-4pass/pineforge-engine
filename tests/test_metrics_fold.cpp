@@ -108,8 +108,7 @@ void compare(std::vector<pf_equity_point_t> points, const std::string& zone,
     const EquityMetricInputs inputs{capital, 101.0, 97.25, -31.5};
 
     // R13: the production array producers in this run are the oracle.
-    // Nonfinite inputs have explicit typed-failure expectations; the frozen
-    // pre-change NaN propagation and compounded sub-day CAGR are superseded.
+    // Nonfinite inputs have explicit typed-failure expectations.
     const pf_equity_point_t* array_points = points.empty() ? nullptr : points.data();
     pf_metrics_t array{};
     pf_metrics_t streamed{};
@@ -242,6 +241,23 @@ void compare(std::vector<pf_equity_point_t> points, const std::string& zone,
     }
 }
 
+void runup_percent_after_revisiting_peak() {
+    constexpr std::int64_t day = 86'400'000;
+    const pf_equity_point_t points[] = {
+        {0, 100, 0}, {day, 90, 0}, {2 * day, 100, 0},
+        {3 * day, 96, 0}, {4 * day, 99, 0},
+    };
+    EquityMetricsFold fold;
+    for (const auto& point : points) fold.fold(point, equity_month_key(point.time_ms, "UTC"));
+    const auto folded = fold.first_pass();
+    const auto array = compute_equity_stats(points, 5, 100, "UTC", 1, 1, 0, -1);
+    // The largest rise in the original walk is from 90 back to 100.
+    CHECK(array.max_equity_runup == 10.0);
+    CHECK(array.max_equity_runup_pct == 10.0 / 90.0 * 100.0);
+    CHECK(folded.max_runup == 10.0);
+    CHECK(folded.max_runup_pct == 10.0 / 90.0 * 100.0);
+}
+
 void finalize_annualization_span_rule() {
     constexpr std::int64_t time = 1704067200000LL;
     constexpr std::int64_t day = 86'400'000LL; // Report schema's strict boundary.
@@ -255,7 +271,9 @@ void finalize_annualization_span_rule() {
     };
     const Case cases[] = {
         {"seven_minutes_pow_overflow", 7 * 60'000, 10800.0, false, true},
+        // HEAD's outcome kept; no TradingView reading (probe row :34)
         {"six_hours_finite_pow", 6 * 60 * 60'000, 10050.0, true, true},
+        // HEAD's outcome kept; no TradingView reading (probe row :34)
         {"one_ms_under_day", day - 1, 10050.0, true, true},
         {"exactly_one_day", day, 10050.0, true, false},
         {"one_ms_over_day", day + 1, 10050.0, true, false},
@@ -276,9 +294,7 @@ void finalize_annualization_span_rule() {
         CHECK(first.last.time_ms - first.first.time_ms == test.span);
         CHECK(first.nonfinite_field == nullptr);
 
-        // Independent C9 transcription of report-schema.md:554-559, not the
-        // live array producer. Explicit row expectations also pin the rule
-        // without sharing the reference's annualization boundary constant.
+        // Check the independent walk and the fold against the two formulas.
         const auto want = equity_stats_reference::compute_equity_stats(
             curve, 3, capital, "UTC", 1.0, 1.0, 0, inputs.net_profit);
         // Document arithmetic: 31,557,600,000 ms/year, percent = 100 * return.
@@ -501,6 +517,7 @@ static void released_held_return_row() {
 }
 
 int main() {
+    runup_percent_after_revisiting_peak();
     finalize_annualization_span_rule();
     cases();
     failure_order();

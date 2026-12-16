@@ -5,8 +5,14 @@
  * Pinned against TradingView behaviour (recorded tapes are kept outside this
  * repository). Queued calls execute before stops when the call still covers
  * the new open's shortfall. With sufficient capital, the gapped stop takes
- * the entire position instead. A partial stop gets priority only if its
- * remainder is margined: a 50 % stop does, a 2 % stop does not.
+ * the entire position instead. With no call waiting from the close, a
+ * partial stop the gap crosses fills first, whatever its size; the margin
+ * check after that fill then calls what is still short, at the same open.
+ * The order is recorded on TradingView, 2026-12-13, with 2 % stops at gapped
+ * opens; the amounts apply that rule to our own prices: derived, not measured.
+ * With a 2 % stop on a 1000-unit short the stop's 20 fill first, then a call
+ * of 136 at the same open, 840 left. A stop that alone covers the shortage
+ * leaves nothing to call (the 50 % row).
  *
  * Every row checks side, quantity, entry and exit prices and times, and the
  * exit id. Both partial-stop scenarios also compare batch and forward runs.
@@ -197,21 +203,22 @@ int main() {
     // Equity 100000 / signal 100 = 1000 whole units. At 100.1:
     // q_restore = 1000 - 99900/100.1 = 1.998... -> floor 1 * 4 = 4.
     // At gap 103 the 996 survivors have equity
-    // 100000 - 4*0.1 - 996*3 = 97011.6; q_restore =
-    // 996 - 97011.6/103 = 54.1398... -> floor 54 * 4 = 216.
-    // A 2 % stop reserves floor(1000*0.02)=20, leaving 976 if first:
-    // 976*103 > 97011.6, so the call precedes it; 996-216-20=760 remain.
-    // A 50 % stop reserves 500, leaving 496*103=51088 < 97011.6:
-    // it fills first with no gap call, and 996-500=496 remain.
+    // 100000 - 4*0.1 - 996*3 = 97011.6.
+    // No call waits over the gap, so the crossed stop fills first.
+    // A 2 % stop closes floor(1000*0.02)=20 at 103, leaving 976:
+    // 976*103 - 97011.6 = 3516.4 short; 3516.4/103 = 34.1... ->
+    // floor 34 * 4 = 136 called at the same open; 976-136=840 remain.
+    // A 50 % stop closes 500, leaving 496*103=51088 < 97011.6:
+    // nothing is short after it, and 996-500=496 remain.
     // The sub-tick stop is crossed by the gap; prices/0.01 give tick rows.
-    const Scenario partial_short_remainder{"2 % stop: the remainder is short, the call comes first",
+    const Scenario partial_short_remainder{"2 % stop: the stop fills first, then the call for the rest",
         "partial-call", 0.01, 1.0, 100000.0, true, 0.0, 0.0, 0, false,
         at(0), 100.505, 2.0, at(4)};
     expect(partial_short_remainder, {{4.0, at(1), at(2), 10000, 10010, "__margin_call__"},
-                                     {216.0, at(1), at(3), 10000, 10300, "__margin_call__"},
                                      {20.0, at(1), at(3), 10000, 10300, "SE"},
-                                     {760.0, at(1), at(5), 10000, 10400, "__close__"}}, true);
-    const Scenario partial_margined_remainder{"50 % stop: the remainder is margined, the stop fills first",
+                                     {136.0, at(1), at(3), 10000, 10300, "__margin_call__"},
+                                     {840.0, at(1), at(5), 10000, 10400, "__close__"}}, true);
+    const Scenario partial_margined_remainder{"50 % stop: the stop fills first and covers the shortage",
         "partial-call", 0.01, 1.0, 100000.0, true, 0.0, 0.0, 0, false,
         at(0), 100.505, 50.0, at(4)};
     expect(partial_margined_remainder, {{4.0, at(1), at(2), 10000, 10010, "__margin_call__"},

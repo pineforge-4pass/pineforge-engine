@@ -17,6 +17,7 @@
 
 namespace {
 using pineforge::Trade;
+using pineforge::execution::CloseCause;
 using pineforge::source::detail::PositionTailSpill;
 
 void require(bool value, const char* message) {
@@ -44,6 +45,7 @@ std::vector<Trade> rows() {
         row.entry_incarnation = i * 7919 + 1;
         row.is_long = i % 3 != 0;
         row.exit_id = i % 2 ? pineforge::source::kMarginCallLabel : "ordinary";
+        row.close_cause = i % 2 ? CloseCause::Liquidation : CloseCause::Unspecified;
         result.push_back(std::move(row));
     }
     return result;
@@ -55,7 +57,7 @@ void check_row(const PositionTailSpill& spill, const PositionTailSpill::Row& act
                 && std::memcmp(&actual.qty, &expected.qty, sizeof(double)) == 0
                 && actual.entry_incarnation == expected.entry_incarnation
                 && actual.is_long == expected.is_long
-                && actual.margin_call == (expected.exit_id == pineforge::source::kMarginCallLabel)
+                && actual.margin_call == (expected.close_cause == CloseCause::Liquidation)
                 && actual.entry_id_size == expected.entry_id.size()
                 && spill.entry_id_equals(actual, expected.entry_id),
             "every tail field and complete id survives window eviction");

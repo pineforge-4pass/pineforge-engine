@@ -48,7 +48,9 @@ struct Host : NativeStrategyHost {
     double net() const { return net_profit_sum_; }
     double balance() const { return initial_capital_+net_profit_sum_; }
     // Protected test-only poison/setup, following the existing R3 fixtures.
-    void poison_net(double value) { net_profit_sum_=value; }
+    void poison_net(double value) {
+        set_closed_profit_sums(internal::ProfitSums::from_result(value));
+    }
     void poison_gross(double value) { gross_profit_sum_=value; }
     void poison_loss(double value) { gross_loss_sum_=value; }
     void poison_counter() { win_trades_count_=std::numeric_limits<int>::max(); }
@@ -85,6 +87,30 @@ inline no::Request reduce(double q,const char* label="close") { return {no::Redu
 inline no::Request flat(const char* label="close") { return {no::Flatten{},label,""}; }
 inline no::RequestHandle put(Host& h,const no::Request& request) {
     const auto out=h.submit(request);REQUIRE(out.status==no::SubmitStatus::Accepted && out.handle);return *out.handle;
+}
+inline void expect_placement_refusal(Host& h, const no::Request& request) {
+    const auto result = h.submit(request);
+    REQUIRE(result.status == no::SubmitStatus::Rejected && !result.handle);
+    CHECK(result.reason == no::RequestRejectReason::PlacementAdmission);
+    REQUIRE(result.event_ordinal > 0);
+    const auto rows = h.native_events(result.event_ordinal - 1);
+    REQUIRE(rows.size() == 1 && rows.front().command);
+    const auto* refusal = std::get_if<no::RejectedEvent>(&*rows.front().command);
+    REQUIRE(refusal && refusal->ordinal == result.event_ordinal);
+    CHECK(refusal->reason == result.reason && refusal->request.label == request.label);
+}
+inline no::RequestHandle expect_acceptance(Host& h, const no::Request& request) {
+    const auto result = h.submit(request);
+    REQUIRE(result.status == no::SubmitStatus::Accepted && result.handle);
+    REQUIRE(result.event_ordinal > 0);
+    const auto rows = h.native_events(result.event_ordinal - 1);
+    REQUIRE(rows.size() == 1 && rows.front().command);
+    CHECK(rows.front().ordinal == result.event_ordinal);
+    const auto* accepted = std::get_if<no::AcceptedEvent>(&*rows.front().command);
+    REQUIRE(accepted && accepted->ordinal == result.event_ordinal);
+    CHECK(accepted->request().label == request.label);
+    CHECK(accepted->handle() == *result.handle);
+    return *result.handle;
 }
 inline NativeCurrentExecution command(const no::RequestHandle& h,NativeCurrentPriceRule rule=NativeCurrentPriceRule::AsPresented) { return {h,rule}; }
 inline no::ExecutionAppliedEvent apply(Host& h,const no::RequestHandle& target,NativeCurrentPriceRule rule=NativeCurrentPriceRule::AsPresented) {

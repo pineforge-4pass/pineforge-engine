@@ -8,11 +8,9 @@
 //     calculation arrives in on_native_recalculate with reason OrderFill and
 //     the applied event as its cause. This host's entry is a resting limit
 //     that fills mid-bar, on the leg from the open down to the low; the
-//     recalculation at that fill reads the bar so far and scales into the
-//     position right there. The scale-in follows the ordinary birth rule --
-//     matched from the next eligible point on, the next bar's open -- one
-//     full bar earlier than a close-only host, which could submit it only at
-//     this bar's close.
+//     recalculation at that fill reads the bar so far and submits a scale-in.
+//     A close-only host could submit only at this bar's close. Both market
+//     requests would first be eligible at the next bar's open on this path.
 //   * open_bar_view = OpenOnly: on_native_bar_open receives H = L = C = open
 //     and volume 0, so a host deciding at the open cannot read the bar's
 //     high and low ahead of time. current_partial_bar() is the lookahead-free

@@ -182,6 +182,16 @@ class Cpp:
         start, end = self.block("struct", name)
         result = []
         for declaration in self.parts(start, end, separator=";", angles=True):
+            # In `struct Type { ... } member{};`, only the declarator
+            # after the nested definition is a field of the outer type.
+            if (len(declaration) >= 3 and declaration[0] in {"struct", "class", "union"}
+                    and declaration[2] == "{"):
+                depth = 1
+                for i in range(3, len(declaration)):
+                    depth += (declaration[i] == "{") - (declaration[i] == "}")
+                    if depth == 0:
+                        declaration = declaration[i + 1:]
+                        break
             # Initializers cannot turn a new public field into an old one.
             boundary = next((i for i, t in enumerate(declaration) if t in {"=", "{"}), len(declaration))
             head = declaration[:boundary]
@@ -635,32 +645,33 @@ def check_producer_bindings(cpp_files, constants, root, findings):
 
 
 def check_admission_routes(doc, cpp_files, findings):
+    host = "src/source/pine_strategy_host.cpp"
+    expected = unique_rows(doc["admission_routes"], "id", "duplicate-admission-route", findings)
     actual = {}
-    for file in ("src/source/pine_strategy_commands.cpp", "src/source/pine_strategy_host.cpp",
-                 "src/source/pine_value_admit_risk.hpp"):
+
+    for file in ("src/source/pine_strategy_commands.cpp", host, "src/source/pine_value_admit_risk.hpp"):
         cpp = cpp_files[file]
         for definition in cpp.definitions():
             name = definition["name"]
             if not (name.startswith(("strategy_", "set_pine_risk_")) or name in {
-                    "configure_pine_strategy", "set_strategy_override", "replay_intent",
-                    "selected_replay_at_open", "assert_admitted_pine_replay_risk_config"}):
+                    "configure_pine_strategy", "set_strategy_override", "on_native_run_begin",
+                    "apply_link_risk", "assert_admitted_pine_replay_risk_config"}):
                 continue
-            anchor = f"{name}/{len(definition['args'])}"
-            if name == "replay_intent":
-                types = [t for arg in definition["args"] for t in arg if t.startswith("Intent")]
-                if len(types) != 1:
-                    findings.add("admission-route", "replay_intent: unresolved retained row type")
-                    continue
-                anchor = "replay_intent/" + types[0]
-            calls = [callee for callee, _, _, _ in cpp.calls(start=definition["start"], end=definition["end"])
-                     if callee.startswith(("admit_strategy_", "admit_pine_risk_")) or callee in {
-                         "assert_admitted_pine_replay_risk_config", "replay_intent"}]
-            actual[f"{file}:{anchor}"] = calls
-    expected = unique_rows(doc["admission_routes"], "id", "duplicate-admission-route", findings)
+            route = f"{file}:{name}/{len(definition['args'])}"
+            if route in actual:
+                findings.add("duplicate-admission-route", route)
+                continue
+            calls = []
+            for callee, index, _, _ in cpp.calls(start=definition["start"], end=definition["end"]):
+                if callee.startswith(("admit_strategy_", "admit_pine_risk_")) or callee in {
+                        "apply_link_risk", "assert_admitted_pine_replay_risk_config"}:
+                    calls.append(callee)
+                elif file == host and cpp.tokens[index - 2:index] in (["link", "."], ["link_", "."]):
+                    calls.append("link." + callee)
+            actual[route] = calls
+            if route in expected and calls != expected[route]["calls"]:
+                findings.add("admission-route", f"{route}: helper calls differ from manifest")
     findings.compare_set("admission-route-set", expected, actual)
-    for name, row in expected.items():
-        if name in actual and row["calls"] != actual[name]:
-            findings.add("admission-route", f"{name}: helper calls differ from manifest")
 
 
 def check_kept_branches(doc, cpp_files, findings):

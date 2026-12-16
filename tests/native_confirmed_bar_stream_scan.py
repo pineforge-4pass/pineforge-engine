@@ -38,7 +38,7 @@ from types import SimpleNamespace
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from run_strategy import (
-    BarC, ReportC, Strategy, DEFAULT_OHLCV, inputs_run_kwargs,
+    BarC, ReportC, Strategy, DEFAULT_OHLCV, inputs_run_kwargs, _SinkReport,
     _apply_range_end_regime, _feed_timestamps, _infer_bar_interval_ms,
     _load_bars, _load_tv_entry_span, _tf_seconds, _tv_entry_emit_window,
     _tv_first_bar, ensure_derived,
@@ -244,7 +244,9 @@ def run_mode(strategy, observer, directory, params, kwargs, destination, split=N
     if split is not None:
         library.run_backtest_full = stream_run
     try:
-        strategy.run(directory / "unused.csv", params=params, on_report=capture, **kwargs)
+        report = strategy.run(directory / "unused.csv", params=params, on_report=capture, **kwargs)
+        if isinstance(report, _SinkReport):
+            report.close()
         write_json(destination / "state.json", snapshot)
         return {"actions": read_rows(destination / "actions.jsonl"), "state": snapshot}
     finally:

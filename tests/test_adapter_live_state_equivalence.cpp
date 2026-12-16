@@ -1,14 +1,6 @@
-// R5 lane V19-E witness (b): erasing retired placement rows changes nothing a
-// Pine run shows.
-//
-// The adapter used to keep a placement row for every request a run ever
-// placed. V19-E erases the row of a request that is no longer working once
-// nothing can read it again, keeping in compact records exactly what later
-// logic consults (per-id sequence minima, the consumed-leg and opened-side
-// facts, the chain origin, ...). This row is the evidence that the erasure is
-// unobservable. Randomized Pine command scripts -- market, limit and stop
-// entries re-priced every bar (replace chains), raw orders, entries and raw
-// orders in OCA groups of both effects, strategy.exit brackets from an id or
+// Replay randomized Pine command scripts and compare the public results:
+// market, limit and stop entries re-priced every bar (replace chains), raw
+// orders, OCA groups of both effects, strategy.exit brackets from an id or
 // from every entry (dynamic, percent and explicit per-origin quantity legs,
 // profit/loss tick legs anchored to the parent's fill, trailing legs,
 // re-issued at moving levels, some issued while the parent is flat),
@@ -26,8 +18,7 @@
 // (native_working_requests: its definition, remaining units and trigger
 // state), the position, its average price, the equity and the counts; at the
 // end every closed trade (every field), the equity curve and the
-// market-admission journal. Hash values are deliberately NOT part of the
-// transcript: v19-E folds live adapter state, so they move once.
+// market-admission journal. Broker state hashes are not part of the transcript.
 //
 //   1. Each configuration's transcript digest is pinned: harvested on the
 //      lane's base be372243 (engine_script_run_v19, pineforge-source-adapter/v3,
@@ -35,25 +26,12 @@
 //      which prints the observed digests as the initializers of
 //      test_adapter_live_state_equivalence_data.hpp instead of checking them.
 //      Rebuild them the same way; never edit one by hand to make a run pass.
-//   2. Each configuration also runs with the erasure switched off
-//      (source::detail::set_retain_retired_rows, src/source/
-//      pine_placement_retention.hpp): the two transcripts must be equal bar
-//      for bar.
-//   3. The erasure is not vacuous: across the battery rows were erased, and
-//      what a run retains when it ends stays within a live bound.
-//
-// Fail-before, this TU without the harvest switch compiled against the base
-// tree be372243 (a git archive): the erasure and its switch do not exist --
-//   test_adapter_live_state_equivalence.cpp:54:10: fatal error:
-//   '../src/source/pine_placement_retention.hpp' file not found
+//   2. A second run must reproduce the transcript bar for bar.
+//   3. The battery must produce enough trades to exercise the comparison.
 #include <pineforge/native_c_api.h>
 #include <pineforge/pineforge.h>
 #include <pineforge/source/pine_strategy_host.hpp>
-
-#ifndef PINEFORGE_V19E_HARVEST
-#include "../src/source/pine_placement_retention.hpp"
-#include "../src/source/pine_reissue_binding.hpp"
-#endif
+#include "order_link_replay.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -61,26 +39,16 @@
 #include <cstdio>
 #include <cstring>
 #include <iterator>
+#include <tuple>
 #include <type_traits>
+#include <utility>
 #include <variant>
 #include <limits>
 #include <string>
 #include <vector>
-#include "retirement_cursor_fragments.hpp"
 
 namespace {
 using namespace pineforge;
-
-template<class Tag, typename Tag::type Member>
-struct PrivateAccess {
-    friend typename Tag::type access(Tag) { return Member; }
-};
-
-struct PlacementTag {
-    using type = source::PlacementTable source::PineExecutionAdapter::*;
-    friend type access(PlacementTag);
-};
-template struct PrivateAccess<PlacementTag, &source::PineExecutionAdapter::placement_>;
 
 int failures = 0;
 int checks = 0;
@@ -94,108 +62,6 @@ int checks = 0;
 
 constexpr double kNa = std::numeric_limits<double>::quiet_NaN();
 constexpr std::int64_t T0 = 1736121600000LL;
-
-struct CountedOrigins {
-    const std::vector<std::uint64_t>& values;
-    mutable std::size_t reads = 0;
-    mutable std::size_t advances = 0;
-    struct Cursor {
-        const CountedOrigins* owner;
-        std::size_t offset;
-        bool operator!=(const Cursor& other) const { return offset != other.offset; }
-        std::uint64_t operator*() const {
-            ++owner->reads;
-            return owner->values.at(offset);
-        }
-        Cursor& operator++() {
-            ++owner->advances;
-            ++offset;
-            return *this;
-        }
-    };
-    Cursor begin() const { return {this, 0}; }
-    Cursor end() const { return {this, values.size()}; }
-};
-
-void retirement_cursor_checks(const source::PlacementTable& table) {
-    std::vector<std::uint64_t> visited;
-    table.visit_rows([&](std::uint64_t incarnation, const auto&) {
-        CHECK(visited.empty() || visited.back() < incarnation);
-        visited.push_back(incarnation);
-        return false;
-    });
-    for (const auto& origins : std::vector<std::vector<std::uint64_t>>{
-            {}, {1}, {17, 65, 128}, {2, 18, 66, 90, 129},
-            {1, 2, 16, 17, 18, 64, 65, 66, 88, 89, 90, 127, 128, 129}}) {
-        for (std::size_t skip = 0; skip <= 4; ++skip) {
-            CountedOrigins prepass{origins}, candidates{origins}, roots{origins};
-            auto prepass_cursor = prepass.begin();
-            auto candidate_cursor = candidates.begin();
-            auto root_cursor = roots.begin();
-            std::size_t queried = 0;
-            for (const auto incarnation : visited) {
-                if (skip != 0 && incarnation % skip == 0) continue;
-                const bool expected = std::binary_search(origins.begin(), origins.end(), incarnation);
-                CHECK(prepass_membership(prepass_cursor, prepass, incarnation) == !expected);
-                CHECK(candidate_membership(candidate_cursor, candidates, incarnation) == expected);
-                CHECK(root_membership(root_cursor, roots, incarnation) == !expected);
-                ++queried;
-            }
-            for (const auto* counted : {&prepass, &candidates, &roots}) {
-                CHECK(counted->advances <= origins.size());
-                CHECK(counted->reads <= 2 * queried + origins.size());
-            }
-        }
-    }
-}
-
-void placement_visit_checks() {
-    source::PlacementTable table;
-    const auto compare = [&] {
-        std::vector<std::pair<std::uint64_t, const source::PlacementSnapshot*>> expected;
-        const source::PlacementTable& rows = table;
-        for (const auto& row : rows) expected.emplace_back(row.first, &row.second);
-        std::vector<std::pair<std::uint64_t, const source::PlacementSnapshot*>> visited;
-        rows.visit_rows([&](std::uint64_t incarnation, const auto& snapshot) {
-            static_assert(std::is_const_v<std::remove_reference_t<decltype(snapshot)>>);
-            CHECK(snapshot.command_sequence == incarnation);
-            CHECK(visited.empty() || visited.back().first < incarnation);
-            visited.emplace_back(incarnation, &snapshot);
-            return false;
-        });
-        CHECK(visited == expected);
-        retirement_cursor_checks(rows);
-        for (std::size_t limit = 1; limit <= expected.size(); ++limit) {
-            visited.clear();
-            rows.visit_rows([&](std::uint64_t incarnation, const auto& snapshot) {
-                visited.emplace_back(incarnation, &snapshot);
-                return visited.size() == limit;
-            });
-            CHECK(visited.size() == limit);
-            CHECK(std::equal(visited.begin(), visited.end(), expected.begin()));
-        }
-    };
-    compare();
-    for (std::uint64_t incarnation = 1; incarnation <= 128; ++incarnation) {
-        source::PlacementSnapshot snapshot;
-        snapshot.command_sequence = incarnation;
-        table.try_emplace(incarnation, std::move(snapshot));
-    }
-    compare();
-    for (std::uint64_t incarnation = 1; incarnation <= 128; ++incarnation) {
-        if (incarnation != 1 && incarnation != 17 && incarnation != 65
-            && incarnation != 89 && incarnation != 128) table.erase(incarnation);
-    }
-    compare();
-    table.compact();
-    compare();
-    table.erase(17);
-    table.erase(65);
-    table.compact();
-    compare();
-    table.clear();
-    compare();
-}
 
 struct Rng {
     std::uint64_t state;
@@ -354,9 +220,6 @@ struct Fold {
 class ScriptHost final : public source::PineStrategyHost {
 public:
     explicit ScriptHost(const Config& config) : config_(config), rng_(config.seed) {
-        // This placement-retirement witness compares every historical admission
-        // reflection leaf to its original literals, so opt into that projection.
-        market_admission_journal().retain_full_observation_history();
         set_syminfo_timezone("UTC");
         set_syminfo_session("24x7");
         if (config.family == Family::Revival) {
@@ -391,26 +254,19 @@ public:
     }
 
     std::vector<std::uint64_t> transcript;
-    // R5 lane V19-D: the same transcript with every CloseBoundEvent left out
-    // (a carried binding spares them, keeping every ordinal), and how many
-    // of them the run recorded.
-    std::vector<std::uint64_t> spared;
-    long close_bound = 0;
+    bool inspect_reissues = false;
+    long repriced = 0, kept = 0;
     long commands = 0;
-    // R5 lane V19-D (Family::Revival): margin calls seen, and per bar the
-    // exit legs the table holds -- (incarnation, placement bar, stop,
-    // dormant, restored by a margin revival) -- read after the callback.
-    struct Leg {
-        std::uint64_t incarnation = 0;
-        std::int32_t bar = 0;
-        double stop = 0.0;
-        bool dormant = false;
-        bool restored = false;
-        bool candidate = false;
-    };
-    long margin_calls = 0;
-    std::vector<long> margin_calls_by_bar;
-    std::vector<std::vector<Leg>> legs_by_bar;
+    using Stops = std::vector<std::pair<double, double>>; // price and working units
+    using Liquidations = std::vector<std::tuple<int, double, double>>; // bar, price, units
+    std::vector<Stops> stops_by_bar;
+    Liquidations liquidations;
+
+    void on_native_applied_event(const native_order::ExecutionAppliedEvent& fill,
+                                 const NativeDecisionContext&) override {
+        if (fill.definition->origin == native_order::RequestOrigin::KernelLiquidation)
+            liquidations.emplace_back(fill.interval_index(), fill.resolved_price, fill.closed_units);
+    }
 
     void on_source_bar(const Bar& bar) override {
         switch (config_.family) {
@@ -420,43 +276,28 @@ public:
         case Family::Revival: revival(bar); break;
         }
         transcript.push_back(observe());
-        spared.push_back(last_spared_);
         if (config_.family == Family::Revival) {
-            margin_calls_by_bar.push_back(margin_calls);
-            std::vector<Leg> legs;
-            for (const auto& row : adapter_.*access(PlacementTag{})) {
-                const auto& value = row.second;
-                if (value.family != source::PineOrderFamily::ExitStop) continue;
-                Leg leg;
-                leg.incarnation = row.first;
-                leg.bar = value.projection_created_bar;
-                leg.stop = value.exit_levels.stop;
-                leg.dormant = value.legs.dormant();
-                leg.restored = value.restored_after_margin;
-                leg.candidate = value.legs.target().incarnation != 0;
-                legs.push_back(leg);
+            auto& stops = stops_by_bar.emplace_back();
+            const auto& view = pending_intent_view();
+            for (int i = 0; i < view.size(); ++i) {
+                pf_pending_order_v1_t order{};
+                CHECK(view.copy_v1(i, &order) == 0);
+                if (std::strcmp(order.id, "X") == 0)
+                    stops.emplace_back(order.stop_price, order.qty);
             }
-            legs_by_bar.push_back(std::move(legs));
         }
     }
 
     // The run's final observable state: the last bar's readbacks, every
-    // closed trade, the equity curve and the market-admission journal.
+    // closed trade and the equity curve.
     std::uint64_t finish() {
         Fold f;
-        Fold g;
         f.u(observe_final());
-        g.u(last_spared_);
         f.u(transcript.size());
         for (const auto value : transcript) f.u(value);
-        g.u(spared.size());
-        for (const auto value : spared) g.u(value);
-        finish_tail(g);
-        spared_digest = g.h;
         finish_tail(f);
         return f.h;
     }
-    std::uint64_t spared_digest = 0;
 
 private:
     template <class F>
@@ -475,14 +316,6 @@ private:
         }
         f.u(equity_curve_.size());
         for (const auto& point : equity_curve_) f.bytes(&point, sizeof point);
-        for (const auto& field : market_admission_fields()) {
-            f.s(field.path);
-            f.u(field.value.index());
-            if (const auto* u = std::get_if<std::uint64_t>(&field.value)) f.u(*u);
-            else if (const auto* i = std::get_if<std::int64_t>(&field.value)) f.i(*i);
-            else if (const auto* d = std::get_if<double>(&field.value)) f.d(*d);
-            else f.s(std::get<std::string>(field.value));
-        }
     }
 
 public:
@@ -493,9 +326,6 @@ public:
         return observe();
     }
 
-    std::size_t retained_rows() const { return (adapter_.*access(PlacementTag{})).size(); }
-    std::uint64_t placed_rows() const { return (adapter_.*access(PlacementTag{})).high_water(); }
-
 private:
     pf_strategy_t c_handle() {
         return static_cast<pf_strategy_t>(static_cast<BacktestEngine*>(this));
@@ -504,7 +334,6 @@ private:
     // Everything the run shows at this bar's source callback.
     std::uint64_t observe() {
         Fold f;
-        Fold g;
         // Every command event the kernel recorded since the last callback.
         // Only commands: driver and account rows are a retention choice of
         // the run, not a decision of the adapter.
@@ -512,16 +341,8 @@ private:
             if (row.ordinal > event_cursor_) event_cursor_ = row.ordinal;
             if (!row.command) continue;
             fold_command(f, *row.command);
-            if (std::holds_alternative<native_order::MarginCallEvent>(*row.command)) ++margin_calls;
-            if (std::holds_alternative<native_order::CloseBoundEvent>(*row.command)) {
-                ++close_bound;
-            } else {
-                fold_command(g, *row.command);
-            }
         }
         observe_tail(f);
-        observe_tail(g);
-        last_spared_ = g.h;
         return f.h;
     }
 
@@ -536,15 +357,12 @@ private:
             f.i(strategy_pending_order_get(c_handle(), index, &row, sizeof row));
             f.bytes(&row, sizeof row);
         }
-        const auto working = native_working_requests();
-        f.u(working.size());
-        for (const auto& row : working) {
-            fold_definition(f, row.definition);
-            f.u(row.remaining.index());
-            if (const auto* units = std::get_if<native_order::RemainingProjectionUnits>(&row.remaining))
-                f.d(units->q);
-            f.u(row.trigger_state.index());
-        }
+        link_.standing_orders([&](const auto& row) {
+            f.u(row.place);
+            f.u(static_cast<std::uint64_t>(row.family));
+            f.d(row.units); f.d(row.limit); f.d(row.stop); f.u(row.armed);
+            return true;
+        });
         f.d(live_position_size());
         f.d(position_avg_price());
         f.d(live_current_equity());
@@ -721,6 +539,44 @@ private:
     // levels (the oca-multi-bracket shape), a percent bracket, legs issued
     // while the parent is flat, pyramiding adds, bracket cancels, closes and
     // an occasional reversal.
+    void bracket(const char* id, const char* from, double limit, double stop, const char* group) {
+        const auto& machine = source::OrderLinkTest::active(link_).machine;
+        const auto before = machine.state().tail;
+        std::vector<order_machine::Lot> lots;
+        if (inspect_reissues) lots = machine.lots();
+        strategy_exit(id, from, limit, stop, kNa, kNa, kNa, 100.0, {}, 1.0, group);
+        if (!inspect_reissues) return;
+        for (const auto& lot : lots) {
+            if (lot.id != from) continue;
+            for (const auto& old : lot.exits) {
+                if (old.terms.key != id || old.asleep) continue;
+                const auto& now = machine.lots();
+                const auto owner = std::find_if(now.begin(), now.end(),
+                    [&](const auto& l) { return l.number == lot.number; });
+                CHECK(owner != now.end());
+                if (owner == now.end()) continue;
+                const auto& exits = owner->exits;
+                const auto next = std::find_if(exits.begin(), exits.end(),
+                    [&](const auto& x) { return x.number == old.number; });
+                CHECK(next != exits.end());
+                if (next == exits.end()) continue;
+                CHECK(next->terms.key == id && next->work.size() == 2);
+                for (const auto& prev : old.work) {
+                    for (const auto& leg : next->work) {
+                        if (prev.kind != leg.kind || !prev.steps || !leg.steps) continue;
+                        if (prev.level == leg.level && prev.steps == leg.steps) {
+                            CHECK(leg.place == prev.place);
+                            ++kept;
+                        } else {
+                            CHECK(leg.place > before);
+                            ++repriced;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     void brackets(const Bar& bar) {
         const double position = live_position_size();
         if (position == 0.0 && rng_.percent(15)) {
@@ -746,13 +602,11 @@ private:
             const double wide = ticks(rng_.between(12, 24));
             if (rng_.percent(85)) {
                 ++commands;
-                strategy_exit("X_A", from, entry + sign * tight, entry - sign * tight, kNa, kNa,
-                              kNa, 100.0, {}, 1.0, "GRP_A");
+                bracket("X_A", from, entry + sign * tight, entry - sign * tight, "GRP_A");
             }
             if (rng_.percent(85)) {
                 ++commands;
-                strategy_exit("X_B", from, entry + sign * wide, entry - sign * wide, kNa, kNa,
-                              kNa, 100.0, {}, 1.0, "GRP_B");
+                bracket("X_B", from, entry + sign * wide, entry - sign * wide, "GRP_B");
             }
             if (rng_.percent(20)) {
                 ++commands;
@@ -823,19 +677,9 @@ private:
         if (rng_.percent(3)) { ++commands; strategy_exit_cancel_bracket("rel", "CL"); }
     }
 
-    // R5 lane V19-D: a short whose stop exit a declined reversal pair holds
-    // dormant, a margin call on a later rally, and the exit cancelled and
-    // re-placed in between -- tests/test_dropped_reversal_mc_first_l4c.cpp's
-    // pair (an all-in long and strategy.close of the short, dropped at a gap
-    // open) and margin call, with the exit's history in front of the revival.
-    //   1 the exit placed with the entry (re-bound at the fill, no origin),
-    //     cancelled, re-placed on four later bars at other stops;
-    //   2 as 1, never re-placed: the revival restores the cancelled leg;
-    //   3 a quantity exit placed after the fill (bound to its origin, which
-    //     stays opened), cancelled, re-placed on four later bars at other
-    //     stops (each re-placement replacing the last);
-    //   4 as 3, never re-placed.
-    // 0 plays the same moves at seeded bars and levels, both sides.
+    // A turn refused at the gap leaves the short's stop asleep. Before
+    // the rally the script replaces it, cancels it or leaves it alone.
+    // Try both a waiting exit and one placed after the short opens.
     void revival(const Bar& bar) {
         const int i = pine_bar_index();
         const double position = live_position_size();
@@ -905,31 +749,25 @@ private:
     Config config_;
     Rng rng_;
     std::uint64_t event_cursor_ = 0;
-    std::uint64_t last_spared_ = 0;
 };
 
 struct Outcome {
     std::vector<std::uint64_t> transcript;
     std::uint64_t digest = 0;
-    std::vector<std::uint64_t> spared;
-    std::uint64_t spared_digest = 0;
-    long close_bound = 0;
+    long repriced = 0, kept = 0;
     long commands = 0;
     int trades = 0;
-    std::size_t retained = 0;
-    std::uint64_t placed = 0;
-    std::uint64_t erased = 0;
+    int pending = 0;
     std::string error;
-    long margin_calls = 0;
-    std::vector<long> margin_calls_by_bar;
-    std::vector<std::vector<ScriptHost::Leg>> legs_by_bar;
+    ScriptHost::Liquidations liquidations;
+    std::vector<ScriptHost::Stops> stops_by_bar;
+    std::vector<Trade> closed;
+    double position = 0.0;
 };
 
-Outcome run_script(const Config& config) {
-#ifndef PINEFORGE_V19E_HARVEST
-    const std::uint64_t erased_before = source::detail::retired_rows_erased();
-#endif
+Outcome run_script(const Config& config, bool inspect_reissues = false) {
     ScriptHost host(config);
+    host.inspect_reissues = inspect_reissues;
     const std::vector<Bar> bars = make_tape(config);
     if (config.magnifier) {
         host.run(bars.data(), static_cast<int>(bars.size()), "", "", true, 4,
@@ -940,20 +778,17 @@ Outcome run_script(const Config& config) {
     Outcome out;
     out.digest = host.finish();
     out.transcript = host.transcript;
-    out.spared = host.spared;
-    out.spared_digest = host.spared_digest;
-    out.close_bound = host.close_bound;
+    out.repriced = host.repriced;
+    out.kept = host.kept;
     out.commands = host.commands;
     out.trades = host.trade_count();
-    out.retained = host.retained_rows();
-    out.placed = host.placed_rows();
-#ifndef PINEFORGE_V19E_HARVEST
-    out.erased = source::detail::retired_rows_erased() - erased_before;
-#endif
+    out.pending = host.pending_order_count();
     out.error = host.last_error();
-    out.margin_calls = host.margin_calls;
-    out.margin_calls_by_bar = host.margin_calls_by_bar;
-    out.legs_by_bar = host.legs_by_bar;
+    out.liquidations = std::move(host.liquidations);
+    out.stops_by_bar = std::move(host.stops_by_bar);
+    out.position = host.live_position_size();
+    if (config.family == Family::Revival)
+        for (int i = 0; i < out.trades; ++i) out.closed.push_back(host.get_trade(i));
     return out;
 }
 
@@ -985,136 +820,43 @@ std::vector<Config> configurations() {
 } // namespace
 
 #ifndef PINEFORGE_V19E_HARVEST
-// R5 lane V19-D: the adapter re-issues with a carried binding
-// (ReplaceOptions::keep_binding). Every configuration runs carrying and with
-// every re-issue a plain replace, as before the lane: the transcripts with
-// the CloseBoundEvents left out must match bar for bar -- every other command
-// event with its ordinal, every pending-order row byte for byte, every working
-// request, the position, equity and counts, and at the end every trade, the
-// equity curve and the admission journal -- as must the rows the adapter
-// placed, erased and retained. Carrying must spare CloseBoundEvents.
+// Rule 11b: a reissued leg stays on its lot; only changed terms lose priority.
 int reissue_binding_main() {
     const auto battery = configurations();
     long commands = 0;
     long trades = 0;
-    long bound_plain = 0;
-    long bound_carried = 0;
-    int spared_configurations = 0;
+    long repriced = 0, kept = 0;
+    int carrying_configurations = 0;
     for (const Config& config : battery) {
-        const Outcome carried = run_script(config);
-        source::detail::set_carry_reissue_bindings(false);
-        const Outcome plain = run_script(config);
-        source::detail::set_carry_reissue_bindings(true);
-        std::size_t first_difference = carried.spared.size();
-        for (std::size_t bar = 0; bar < carried.spared.size() && bar < plain.spared.size();
-             ++bar) {
-            if (carried.spared[bar] != plain.spared[bar]) {
-                first_difference = bar;
-                break;
-            }
-        }
-        const bool same = carried.spared == plain.spared
-            && carried.spared_digest == plain.spared_digest && carried.error == plain.error
-            && carried.trades == plain.trades && carried.placed == plain.placed
-            && carried.erased == plain.erased && carried.retained == plain.retained;
-        if (!same) {
-            std::fprintf(stderr, "%s seed=%llu magnifier=%d margin=%d pyramiding=%d pooc=%d "
-                         "coof=%d: carried != plain, first differing bar=%zu, rows placed "
-                         "%llu/%llu erased %llu/%llu retained %zu/%zu\n",
-                         family_name(config.family),
-                         static_cast<unsigned long long>(config.seed), config.magnifier ? 1 : 0,
-                         config.margin ? 1 : 0, config.pyramiding,
-                         config.process_on_close ? 1 : 0, config.calc_on_fills ? 1 : 0,
-                         first_difference, static_cast<unsigned long long>(carried.placed),
-                         static_cast<unsigned long long>(plain.placed),
-                         static_cast<unsigned long long>(carried.erased),
-                         static_cast<unsigned long long>(plain.erased), carried.retained,
-                         plain.retained);
-        }
-        CHECK(same);
-        CHECK(carried.close_bound <= plain.close_bound);
-        if (carried.close_bound < plain.close_bound) ++spared_configurations;
+        const Outcome carried = run_script(config, true);
+        if (carried.repriced) ++carrying_configurations;
         commands += carried.commands;
         trades += carried.trades;
-        bound_plain += plain.close_bound;
-        bound_carried += carried.close_bound;
+        repriced += carried.repriced;
+        kept += carried.kept;
     }
-    // Not vacuous: carried bindings spared CloseBoundEvents across the battery.
-    CHECK(bound_carried < bound_plain);
-    CHECK(spared_configurations > 10);
+    CHECK(carrying_configurations > 10);
+    CHECK(kept > 0 && trades > 0);
     std::printf("test_adapter_reissue_binding: %zu configurations, %ld commands, %ld trades; "
-                "CloseBoundEvents %ld with plain re-issues, %ld carrying (%d configurations "
-                "spared some); %d checks, %d failures\n",
-                battery.size(), commands, trades, bound_plain, bound_carried,
-                spared_configurations, checks, failures);
+                "%ld places kept, %ld replaced in %d configurations; %d checks, %d failures\n",
+                battery.size(), commands, trades, kept, repriced, carrying_configurations,
+                checks, failures);
     return failures == 0 ? 0 : 1;
 }
 #endif
 
 #ifndef PINEFORGE_V19E_HARVEST
-// R5 lane V19-D witness: a margin revival reads the same legs whatever the
-// sweep erased (INT21's evidence gap for V19-E's K3 pin, and V19-D's K1
-// release).
-//
-// revive_brackets_after_margin restores the dormant exit legs of the current
-// position cycle unless a row of the cycle supersedes one (names it as its
-// predecessor, or re-places it at a later bar at another stop). K3 keeps the
-// first such re-placement of a candidate and lets the later ones go; K1 now
-// releases a candidate bound to no askable origin once one supersedes it.
-// Each Family::Revival run is played with the erasure on and with every row
-// retained: the transcripts (every command event, pending-order row, working
-// request, position, equity, trade, the equity curve and the admission
-// journal) must be equal. The directed variants hold what the revival saw:
-//   1 the reference revival skips the dormant leg for its re-placements; the
-//     erasing run released the leg itself (K1) and every re-placement but
-//     the live one before the margin call;
-//   2 and 4 nothing supersedes the leg, but the script cancelled it on bar
-//     4: neither run restores it, and the margin call's is the one trade
-//     (expectation corrected: restored, 2 trades -> not restored, 1 trade,
-//     because TradingView never revives an exit strategy.cancel withdrew --
-//     lab tv tapes badapter-v19dp1-control / -cancel, R5 lane B-ADAPTER's
-//     V19D-P1, tests/test_adapter_margin_revival_cancel.cpp);
-//   5 and 6 are 2 and 4 with the exit left standing: both runs restore it,
-//     and it closes the rest of the short at the margin-call price;
-//   3 the gap INT21 named: the erasing run holds the dormant leg (K1: its
-//     origin is opened) and its first re-placement (K3) while the second
-//     and third are erased, and the revival skips the leg as the reference
-//     does.
-// R5 lane V19-FIX: a leg the script withdrew (strategy.cancel, live or
-// dormant: every leg retired) is no revival candidate, and K1 holds it only
-// while its origin is live or opened. So variant 2's erasing run no longer
-// holds the cancelled dynamic leg (it has no origin; expectation corrected:
-// held dormant -> erased), while variant 4's, bound to the opened short, is
-// held as before; and variant 3's cancel on bar 4 withdraws the dormant leg,
-// so K3 keeps no re-placement for it and the first one goes with the others
-// (expectation corrected: held -> erased). Every run still equals its
-// retaining twin, and no trade moves.
-// The seeded runs play the same moves on random tapes, both sides; across
-// them margin calls land, revivals restore legs, and dormant candidates the
-// reference still holds are gone from the erasing run.
-//
-// Fail-before, this mode against the lane's base 6c081f5d (spark aarch64,
-// GCC 13, Release; the TU's V19-D carry switch shimmed to a no-op): 2 of 115
-// checks fail, variant 1's leg_erased == nullptr and find(at_erased, 4,
-// 129.0) == nullptr -- V19-E's K1 held the superseded leg and K3 its first
-// re-placement. Every run matched its retaining twin there too: the K3 part
-// of the evidence holds on the base, as INT21 argued, and is now witnessed.
+// Compare the full transcripts across two runs. A liquidation
+// is an applied fill. Its trade must precede any stop it brings back.
 int margin_revival_main() {
-    const auto find = [](const std::vector<ScriptHost::Leg>& legs, std::int32_t bar,
-                         double stop) -> const ScriptHost::Leg* {
-        for (const auto& leg : legs)
-            if (leg.bar == bar && leg.stop == stop) return &leg;
-        return nullptr;
-    };
     const auto both = [](const Config& config, Outcome& erased, Outcome& kept) {
         erased = run_script(config);
-        source::detail::set_retain_retired_rows(true);
         kept = run_script(config);
-        source::detail::set_retain_retired_rows(false);
         const bool same = erased.transcript == kept.transcript && erased.digest == kept.digest
-            && erased.error == kept.error && erased.trades == kept.trades;
+            && erased.error == kept.error && erased.trades == kept.trades
+            && erased.position == kept.position && erased.liquidations == kept.liquidations;
         if (!same) {
-            std::fprintf(stderr, "revival variant=%d seed=%llu: erasing run != retaining run\n",
+            std::fprintf(stderr, "revival variant=%d seed=%llu: replay differs\n",
                          config.variant, static_cast<unsigned long long>(config.seed));
         }
         return same;
@@ -1128,76 +870,52 @@ int margin_revival_main() {
         Outcome kept;
         CHECK(both(config, erased, kept));
         CHECK(erased.error.empty());
-        // One margin call, on the rally bar.
-        CHECK(erased.margin_calls == 1);
-        CHECK(erased.margin_calls_by_bar.size() > kMarginBar);
-        if (erased.margin_calls_by_bar.size() <= kMarginBar) continue;
-        CHECK(erased.margin_calls_by_bar[kMarginBar - 1] == 0);
-        CHECK(erased.margin_calls_by_bar[kMarginBar] == 1);
-        const auto& at_erased = erased.legs_by_bar[kMarginBar];
-        const auto& at_kept = kept.legs_by_bar[kMarginBar];
-        // The leg the pair held dormant: placed on bar 2 at 105.
-        const ScriptHost::Leg* leg_kept = find(at_kept, 2, 105.0);
-        const ScriptHost::Leg* leg_erased = find(at_erased, 2, 105.0);
-        CHECK(leg_kept != nullptr);
-        if (!leg_kept) continue;
-        CHECK(leg_kept->candidate);
-        // Before the margin call both runs held it dormant.
-        const ScriptHost::Leg* before = find(kept.legs_by_bar[kMarginBar - 1], 2, 105.0);
-        CHECK(before && before->dormant);
-        if (variant == 1 || variant == 3) {
-            // Skipped: still dormant, never restored, and one trade (the
-            // margin call's).
-            CHECK(leg_kept->dormant && !leg_kept->restored);
-            CHECK(erased.trades == 1);
-            // The reference holds every re-placement.
-            for (int bar = 4; bar <= 7; ++bar) CHECK(find(at_kept, bar, 125.0 + bar) != nullptr);
-            // The erasing run: the second and third re-placements are gone,
-            // the live one is held.
-            CHECK(find(at_erased, 5, 130.0) == nullptr);
-            CHECK(find(at_erased, 6, 131.0) == nullptr);
-            CHECK(find(at_erased, 7, 132.0) != nullptr);
-        }
-        if (variant == 1) {
-            // K1 released the leg (no origin), and with it K3's pin.
-            CHECK(leg_erased == nullptr);
-            CHECK(find(at_erased, 4, 129.0) == nullptr);
-        }
-        if (variant == 3) {
-            // K1 keeps the leg (its origin is opened); the cancel withdrew it,
-            // so K3 keeps no re-placement for it (R5 lane V19-FIX: the
-            // first re-placement was held before).
-            CHECK(leg_erased && leg_erased->dormant && !leg_erased->restored);
-            CHECK(find(at_erased, 4, 129.0) == nullptr);
-        }
-        if (variant == 2 || variant == 4) {
-            // Cancelled: still dormant, never restored, and the margin call's
-            // is the one trade (expectation corrected: restored, 2 trades ->
-            // not restored, 1 trade -- see the note above).
-            CHECK(leg_kept->dormant && !leg_kept->restored);
-            CHECK(erased.trades == 1);
-        }
-        if (variant == 2) {
-            // Withdrawn and bound to no origin: K1 released it (R5 lane
-            // V19-FIX; it was held dormant before).
-            CHECK(leg_erased == nullptr);
-        }
-        if (variant == 4) {
-            // Withdrawn, but bound to the opened short: K1 holds it.
-            CHECK(leg_erased && leg_erased->dormant && !leg_erased->restored);
-        }
-        if (variant == 5 || variant == 6) {
-            // Left standing: restored in both runs, and it closed the rest of
-            // the short.
-            CHECK(leg_kept->restored);
-            CHECK(leg_erased && leg_erased->restored);
-            CHECK(erased.trades == 2);
+        const bool replaced = variant == 1 || variant == 3;
+        const bool standing = variant == 5 || variant == 6;
+        const int expected = standing ? 2 : 1;
+        // The shortfall divided by the mark buys 482,758,620 whole units.
+        constexpr auto cut = 4LL * 482'758'620;
+        constexpr double called = cut * order_action::quantity_unit;
+        constexpr double remaining = (8'000'000'000LL - cut) * order_action::quantity_unit;
+        const ScriptHost::Liquidations expected_call{{kMarginBar, 116.0, called}};
+        for (const auto* run : {&erased, &kept}) {
+            CHECK(run->liquidations == expected_call);
+            CHECK(run->trades == expected);
+            CHECK(run->stops_by_bar.size() == 11);
+            if (run->trades != expected || run->stops_by_bar.size() != 11) {
+                std::fprintf(stderr, "NOT COMPARED: trades %d/%d, bars %zu/11\n",
+                             run->trades, expected, run->stops_by_bar.size());
+                continue;
+            }
+            const auto& stops = run->stops_by_bar;
+            CHECK(stops[2].empty() && stops[3].empty());
+            for (std::size_t bar = 4; bar < kMarginBar; ++bar) {
+                const ScriptHost::Stops want = replaced
+                    ? ScriptHost::Stops{{125.0 + bar, 80.0}} : ScriptHost::Stops{};
+                CHECK(stops[bar] == want);
+            }
+            const ScriptHost::Stops after = replaced
+                ? ScriptHost::Stops{{132.0, remaining}} : ScriptHost::Stops{};
+            for (std::size_t bar = kMarginBar; bar < stops.size(); ++bar)
+                CHECK(stops[bar] == after);
+
+            const Trade& call = run->closed.front();
+            CHECK(!call.is_long && call.entry_id == "S" && call.entry_bar_index == 2);
+            CHECK(call.entry_price == 100.0 && call.exit_bar_index == kMarginBar);
+            CHECK(call.close_cause == execution::CloseCause::Liquidation);
+            CHECK(call.exit_comment == "Margin call" && call.exit_price == 116.0 && call.qty == called);
+            CHECK(run->position == (standing ? 0.0 : -remaining));
+            if (standing) {
+                const Trade& stop = run->closed.back();
+                CHECK(!stop.is_long && stop.entry_id == "S" && stop.exit_id == "X");
+                CHECK(stop.exit_from_bracket && stop.exit_bar_index == kMarginBar);
+                CHECK(stop.exit_price == call.exit_price && stop.qty == remaining);
+            }
         }
     }
     constexpr int kRevivalSeeds = 48;
     long margin_calls = 0;
-    long restored = 0;
-    long released = 0;
+    bool stop_after_call = false;
     long trades = 0;
     for (int seed = 1; seed <= kRevivalSeeds; ++seed) {
         Config config;
@@ -1208,42 +926,36 @@ int margin_revival_main() {
         Outcome erased;
         Outcome kept;
         CHECK(both(config, erased, kept));
-        margin_calls += kept.margin_calls;
+        CHECK(kept.error.empty());
+        CHECK(kept.transcript.size() == static_cast<std::size_t>(config.bars));
+        margin_calls += static_cast<long>(kept.liquidations.size());
         trades += kept.trades;
-        std::vector<std::uint64_t> revived;
-        for (std::size_t bar = 0; bar < kept.legs_by_bar.size(); ++bar) {
-            for (const auto& leg : kept.legs_by_bar[bar]) {
-                if (leg.restored) revived.push_back(leg.incarnation);
-                if (!leg.candidate || !leg.dormant) continue;
-                const auto& held = erased.legs_by_bar[bar];
-                if (std::none_of(held.begin(), held.end(), [&](const ScriptHost::Leg& other) {
-                        return other.incarnation == leg.incarnation;
-                    })) {
-                    ++released;
-                }
-            }
+        // The script holds one lot at a time. Match each notification
+        // to the trade it closed, including their order within a bar.
+        ScriptHost::Liquidations booked;
+        const Trade* previous = nullptr;
+        for (const auto& trade : kept.closed) {
+            if (trade.close_cause == execution::CloseCause::Liquidation)
+                booked.emplace_back(trade.exit_bar_index, trade.exit_price, trade.qty);
+            if (previous && previous->close_cause == execution::CloseCause::Liquidation
+                && previous->entry_incarnation == trade.entry_incarnation
+                && trade.exit_from_bracket && trade.exit_id == "X")
+                stop_after_call = true;
+            previous = &trade;
         }
-        std::sort(revived.begin(), revived.end());
-        restored += std::unique(revived.begin(), revived.end()) - revived.begin();
+        CHECK(booked == kept.liquidations);
     }
     CHECK(margin_calls > kRevivalSeeds);
-    CHECK(restored > 0);
-    CHECK(released > 0);
+    CHECK(stop_after_call);
     std::printf("test_adapter_margin_revival_erasure: 6 directed runs, %d seeded (%ld trades, "
-                "%ld margin calls, %ld legs restored, %ld dormant-candidate bar-rows erased); "
-                "%d checks, %d failures\n",
-                kRevivalSeeds, trades, margin_calls, restored, released, checks, failures);
+                "%ld margin calls); %d checks, %d failures\n",
+                kRevivalSeeds, trades, margin_calls, checks, failures);
     return failures == 0 ? 0 : 1;
 }
 #endif
 
 int main(int argc, char** argv) {
 #ifndef PINEFORGE_V19E_HARVEST
-    if (argc > 1 && std::string(argv[1]) == "--retirement-cursors") {
-        placement_visit_checks();
-        std::printf("retirement cursors: %d checks, %d failures\n", checks, failures);
-        return failures == 0 ? 0 : 1;
-    }
     if (argc > 1 && std::string(argv[1]) == "--reissue-binding") return reissue_binding_main();
     if (argc > 1 && std::string(argv[1]) == "--margin-revival") return margin_revival_main();
 #else
@@ -1255,47 +967,36 @@ int main(int argc, char** argv) {
     std::printf("constexpr std::uint64_t kTranscriptDigests[] = {\n");
     for (const auto& config : battery) {
         const Outcome base = run_script(config);
-        std::printf("    %lluull,  // %s seed %llu, %d trades, %ld commands, %llu rows placed%s%s\n",
+        std::printf("    %lluull,  // %s seed %llu, %d trades, %ld commands%s%s\n",
                     static_cast<unsigned long long>(base.digest), family_name(config.family),
                     static_cast<unsigned long long>(config.seed), base.trades, base.commands,
-                    static_cast<unsigned long long>(base.placed),
                     base.error.empty() ? "" : ", error: ", base.error.c_str());
     }
     std::printf("};\n");
     return 0;
 #else
-    placement_visit_checks();
     CHECK(std::size(kTranscriptDigests) == battery.size());
     long commands = 0;
     long trades = 0;
-    std::uint64_t placed = 0;
-    std::size_t retained = 0;
-    std::size_t most_retained = 0;
-    std::uint64_t erased_total = 0;
     for (std::size_t index = 0; index < battery.size(); ++index) {
         const Config& config = battery[index];
-        const Outcome erased = run_script(config);
-        source::detail::set_retain_retired_rows(true);
-        const std::uint64_t erased_before_retained = source::detail::retired_rows_erased();
-        const Outcome retained_run = run_script(config);
-        const std::uint64_t erased_while_retained
-            = source::detail::retired_rows_erased() - erased_before_retained;
-        source::detail::set_retain_retired_rows(false);
+        const Outcome first = run_script(config);
+        const Outcome replay = run_script(config);
         const bool pinned = index < std::size(kTranscriptDigests)
-            && erased.digest == kTranscriptDigests[index];
-        std::size_t first_difference = erased.transcript.size();
+            && first.digest == kTranscriptDigests[index];
+        std::size_t first_difference = first.transcript.size();
         for (std::size_t bar = 0;
-             bar < erased.transcript.size() && bar < retained_run.transcript.size(); ++bar) {
-            if (erased.transcript[bar] != retained_run.transcript[bar]) {
+             bar < first.transcript.size() && bar < replay.transcript.size(); ++bar) {
+            if (first.transcript[bar] != replay.transcript[bar]) {
                 first_difference = bar;
                 break;
             }
         }
-        const bool same = erased.transcript == retained_run.transcript
-            && erased.digest == retained_run.digest && erased.error == retained_run.error;
+        const bool same = first.transcript == replay.transcript
+            && first.digest == replay.digest && first.error == replay.error;
         if (!pinned || !same) {
             std::fprintf(stderr, "%s seed=%llu magnifier=%d margin=%d pyramiding=%d pooc=%d "
-                         "coof=%d: pinned=%d same_as_retained=%d first differing bar=%zu\n",
+                         "coof=%d: pinned=%d same_on_replay=%d first differing bar=%zu\n",
                          family_name(config.family),
                          static_cast<unsigned long long>(config.seed), config.magnifier ? 1 : 0,
                          config.margin ? 1 : 0, config.pyramiding,
@@ -1304,28 +1005,14 @@ int main(int argc, char** argv) {
         }
         CHECK(pinned);
         CHECK(same);
-        erased_total += erased.erased;
-        commands += erased.commands;
-        trades += erased.trades;
-        placed += erased.placed;
-        retained += erased.retained;
-        if (erased.retained > most_retained) most_retained = erased.retained;
-        // The switched-off run kept every row it placed, as v3 did.
-        CHECK(erased_while_retained == 0);
+        CHECK(first.pending >= 0 && first.pending <= 64);
+        commands += first.commands;
+        trades += first.trades;
     }
-    const std::uint64_t erased_rows = erased_total;
-    // The scripts are not trivial, and the erasure ran: most of what the
-    // battery placed was erased, and no run ended holding more than its live
-    // bound.
     CHECK(trades > static_cast<long>(battery.size()) * 10);
-    CHECK(erased_rows > placed / 2);
-    CHECK(most_retained <= 64);
     std::printf("test_adapter_live_state_equivalence: %zu configurations, %ld commands, "
-                "%ld trades, %llu rows placed, %llu erased, %zu retained at the end "
-                "(most %zu); %d checks, %d failures\n",
-                battery.size(), commands, trades, static_cast<unsigned long long>(placed),
-                static_cast<unsigned long long>(erased_rows), retained, most_retained,
-                checks, failures);
+                "%ld trades; %d checks, %d failures\n",
+                battery.size(), commands, trades, checks, failures);
     return failures == 0 ? 0 : 1;
 #endif
 }

@@ -16,7 +16,7 @@
  * all filling at the next open P, TV emits: (1) the old short S exits via
  * order 'Long'; (2) a zero-PnL dur-0 LONG round trip qty L (the frozen
  * default qty), 'Long' -> 'Short'; (3) a second zero-PnL dur-0 LONG round
- * trip qty min(S, L), '__close__Short' -> 'Short'; (4) the end-of-bar
+ * trip qty min(S, L), 'Close entry(s) order Short' -> 'Short'; (4) the end-of-bar
  * position is SHORT max(0, L - S) under id 'Short' (flat when L <= S), and
  * the real opposite entry is NOT queued — the strategy resumes ordinary
  * signal processing from that position.
@@ -49,6 +49,7 @@ static int g_fail = 0;
 namespace {
 
 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
+constexpr double kQuantityStep = 0.0001;
 
 Bar make_bar(double open, double high, double low, double close,
              int64_t timestamp) {
@@ -63,6 +64,7 @@ Bar make_bar(double open, double high, double low, double close,
 class PercentRemnantProbe final : public pineforge::source::PineStrategyHost {
 public:
     PercentRemnantProbe() {
+        set_syminfo_metadata("qty_step", kQuantityStep);
         initial_capital_ = 1'000'000.0;
         default_qty_type_ = QtyType::PERCENT_OF_EQUITY;
         default_qty_value_ = 10.0;
@@ -118,7 +120,8 @@ void run_percent_remnant_case() {
     // L at bar1 close: equity = 1e6 + 1000*(100-90) = 1'010'000,
     // L = (1'010'000 * 10%) / 90.
     const double kSeedQty = 1'000.0;
-    const double kL = (1'010'000.0 * (10.0 / 100.0)) / 90.0;
+    // expectation corrected: 101000 / 90 -> 1122.2222, because rule 18c cuts sizes to whole 0.0001 steps.
+    const double kL = 11222222 * 0.0001;
     const double kResidual = kL - kSeedQty;
     CHECK(kL > kSeedQty);  // test-shape sanity
 
@@ -160,9 +163,10 @@ void run_percent_remnant_case() {
         CHECK(std::fabs(zero1.pnl) < 1e-9);
 
         // (3) Second zero-PnL dur-0 LONG round trip qty min(S, L),
-        //     '__close__Short' -> 'Short'.
+        //     'Close entry(s) order Short' -> 'Short'.
         CHECK(zero2.is_long);
-        CHECK(zero2.entry_id == "__close__Short");
+        // derived: the shown name of a close-opened lot
+        CHECK(zero2.entry_id == "Close entry(s) order Short");
         CHECK(zero2.exit_id == "Short");
         CHECK(zero2.entry_time == 1'800'000);
         CHECK(zero2.exit_time == 1'800'000);
@@ -197,6 +201,7 @@ void run_percent_remnant_case() {
 class PercentFlatProbe final : public pineforge::source::PineStrategyHost {
 public:
     PercentFlatProbe() {
+        set_syminfo_metadata("qty_step", kQuantityStep);
         initial_capital_ = 1'000'000.0;
         default_qty_type_ = QtyType::PERCENT_OF_EQUITY;
         default_qty_value_ = 10.0;
@@ -259,7 +264,8 @@ void run_percent_flat_case() {
         CHECK(std::fabs(zero1.qty - kL) < 1e-6);
         CHECK(std::fabs(zero1.pnl) < 1e-9);
         CHECK(zero2.is_long);
-        CHECK(zero2.entry_id == "__close__Short");
+        // derived: the shown name of a close-opened lot
+        CHECK(zero2.entry_id == "Close entry(s) order Short");
         CHECK(zero2.exit_id == "Short");
         // min(S, L) == L in the flat regime.
         CHECK(std::fabs(zero2.qty - kL) < 1e-6);
@@ -271,6 +277,7 @@ void run_percent_flat_case() {
 class CashRemnantProbe final : public pineforge::source::PineStrategyHost {
 public:
     CashRemnantProbe() {
+        set_syminfo_metadata("qty_step", kQuantityStep);
         initial_capital_ = 1'000'000.0;
         default_qty_type_ = QtyType::CASH;
         default_qty_value_ = 100'000.0;
@@ -306,7 +313,8 @@ void run_cash_remnant_case() {
 
     // S = 100'000/100 = 1000; L = 100'000/90; residual = L - S.
     const double kSeedQty = 1'000.0;
-    const double kL = 100'000.0 / 90.0;
+    // expectation corrected: 100000 / 90 -> 1111.1111, because rule 18c cuts sizes to whole 0.0001 steps.
+    const double kL = 11111111 * 0.0001;
     CHECK(probe.final_side() == PositionSide::SHORT);
     CHECK(std::fabs(probe.final_qty() + (kL - kSeedQty)) < 1e-6);
     CHECK(probe.trade_count() == 3);
@@ -316,7 +324,8 @@ void run_cash_remnant_case() {
         CHECK(std::fabs(probe.get_trade(1).qty - kL) < 1e-6);
         CHECK(std::fabs(probe.get_trade(1).pnl) < 1e-9);
         CHECK(probe.get_trade(2).is_long);
-        CHECK(probe.get_trade(2).entry_id == "__close__Short");
+        // derived: the shown name of a close-opened lot
+        CHECK(probe.get_trade(2).entry_id == "Close entry(s) order Short");
         CHECK(std::fabs(probe.get_trade(2).qty - kSeedQty) < 1e-6);
         CHECK(std::fabs(probe.get_trade(2).pnl) < 1e-9);
     }
@@ -330,13 +339,17 @@ void run_cash_remnant_case() {
 class PercentGapDeclineControl final : public pineforge::source::PineStrategyHost {
 public:
     PercentGapDeclineControl() {
+        set_syminfo_metadata("qty_step", kQuantityStep);
         initial_capital_ = 1'000'000.0;
         default_qty_type_ = QtyType::PERCENT_OF_EQUITY;
         default_qty_value_ = 100.0;
         pyramiding_ = 1;
         commission_value_ = 0.0;
         slippage_ = 0;
-        margin_call_enabled_ = false;
+        // At 101 the seed needs 989800 of 990000. Two shorts at 100
+        // need 1960000, and the long still faces the full gap price.
+        margin_short_ = 98.0;
+        margin_long_ = 100.0;
     }
 
     void on_source_bar(const Bar&) override {
@@ -357,7 +370,8 @@ public:
     double final_qty() const { return signed_position_size(); }
     bool has_materialized_close_trade() const {
         for (int i = 0; i < trade_count(); ++i) {
-            if (get_trade(i).entry_id == "__close__Short") return true;
+            // derived: the shown name of a close-opened lot
+            if (get_trade(i).entry_id == "Close entry(s) order Short") return true;
         }
         return false;
     }
@@ -381,13 +395,13 @@ void run_percent_gap_decline_control() {
     CHECK(!probe.has_materialized_close_trade());
 }
 
-// Non-trigger control: a PARTIAL close(held) breaks the exact three-object
-// book under percent sizing exactly as it does for the FIXED cohort — the
-// stale close is removed and the engine keeps its ordinary two-reversal
-// outcome with a full-size short.
+// All three orders fill. The long entry covers S short units and opens L.
+// The half close buys S/2 as a separate long lot. The last entry sells
+// twice the long entry's size, leaving a short of L - S/2.
 class PercentPartialCloseControl final : public pineforge::source::PineStrategyHost {
 public:
     PercentPartialCloseControl() {
+        set_syminfo_metadata("qty_step", kQuantityStep);
         initial_capital_ = 1'000'000.0;
         default_qty_type_ = QtyType::PERCENT_OF_EQUITY;
         default_qty_value_ = 10.0;
@@ -411,7 +425,8 @@ public:
     double final_qty() const { return signed_position_size(); }
     bool has_materialized_close_trade() const {
         for (int i = 0; i < trade_count(); ++i) {
-            if (get_trade(i).entry_id == "__close__Short") return true;
+            // derived: the shown name of a close-opened lot
+            if (get_trade(i).entry_id == "Close entry(s) order Short") return true;
         }
         return false;
     }
@@ -427,11 +442,81 @@ void run_percent_partial_close_control() {
     };
     probe.run(bars, 4);
 
-    const double kL = (1'010'000.0 * (10.0 / 100.0)) / 90.0;
+    // expectation corrected: 101000 / 90 -> 1122.2222, because rule 18c cuts sizes to whole 0.0001 steps.
+    const double kL = 11222222 * 0.0001;
+    const double kS = (1'000'000.0 * (10.0 / 100.0)) / 100.0;
     CHECK(probe.final_side() == PositionSide::SHORT);
-    CHECK(std::fabs(probe.final_qty() + kL) < 1e-6);
-    CHECK(probe.trade_count() == 2);
-    CHECK(!probe.has_materialized_close_trade());
+    // Measured on TradingView (2026-12-12): the buys leave L + S/2 before the sale of 2L.
+    CHECK(std::fabs(probe.final_qty() - (-kL + kS / 2.0)) < 1e-6);
+    // Measured on TradingView (2026-12-12): the seed, the long and the half close each end a trade.
+    CHECK(probe.trade_count() == 3);
+    // Measured on TradingView (2026-12-12): the half close buys after the long has taken the seed.
+    CHECK(probe.has_materialized_close_trade());
+}
+
+// The same calls from a held long. The half close is sold last, out of
+// the units the long entry has just bought, so it opens nothing.
+class PercentPartialCloseHeldLong final : public pineforge::source::PineStrategyHost {
+public:
+    PercentPartialCloseHeldLong() {
+        set_syminfo_metadata("qty_step", kQuantityStep);
+        initial_capital_ = 1'000'000.0;
+        default_qty_type_ = QtyType::PERCENT_OF_EQUITY;
+        default_qty_value_ = 10.0;
+        pyramiding_ = 1;
+        commission_value_ = 0.0;
+        slippage_ = 0;
+    }
+
+    void on_source_bar(const Bar&) override {
+        if (bar_index_ == 0) {
+            strategy_entry("Long", true);
+        } else if (bar_index_ == 1) {
+            held_ = signed_position_size();
+            strategy_entry("Short", false);
+            strategy_entry("Long", true);
+            strategy_close("Short");
+            strategy_close("Long", "", kNaN, 50.0);
+        }
+    }
+
+    double held_ = kNaN;
+    PositionSide final_side() const { return position_side_; }
+    double final_qty() const { return signed_position_size(); }
+};
+
+void run_percent_partial_close_held_long() {
+    PercentPartialCloseHeldLong probe;
+    Bar bars[] = {
+        make_bar(100.0, 100.0, 100.0, 100.0, 600'000),
+        make_bar(100.0, 100.5, 89.5, 90.0, 1'200'000),
+        make_bar(90.0, 90.5, 89.5, 90.0, 1'800'000),
+        make_bar(90.0, 90.0, 90.0, 90.0, 2'400'000),
+    };
+    probe.run(bars, 4);
+
+    // S = 1000; equity at the second close = 1e6 - 1000 * 10 = 990'000.
+    const double kS = 1'000.0;
+    const double kL = (990'000.0 * (10.0 / 100.0)) / 90.0;
+    CHECK(std::fabs(probe.held_ - kS) < 1e-6);
+    CHECK(kL > kS / 2.0);  // test-shape sanity
+    CHECK(probe.final_side() == PositionSide::LONG);
+    // Measured on TradingView (2026-12-12): the half close sells half the seed out of the new long.
+    CHECK(std::fabs(probe.final_qty() - (kL - kS / 2.0)) < 1e-6);
+    int half_closes = 0;
+    for (int i = 0; i < probe.trade_count(); ++i) {
+        const Trade& trade = probe.get_trade(i);
+        // Measured on TradingView (2026-12-12): the half close opens nothing.
+        CHECK(trade.entry_id != "__close__Long");
+        if (trade.exit_id != "__close__Long") continue;
+        ++half_closes;
+        CHECK(trade.is_long);
+        CHECK(trade.entry_id == "Long");
+        CHECK(trade.entry_time == 1'800'000);
+        CHECK(trade.exit_time == 1'800'000);
+        CHECK(std::fabs(trade.qty - kS / 2.0) < 1e-6);
+    }
+    CHECK(half_closes == 1);
 }
 
 }  // namespace
@@ -442,6 +527,7 @@ int main() {
     run_cash_remnant_case();
     run_percent_gap_decline_control();
     run_percent_partial_close_control();
+    run_percent_partial_close_held_long();
     std::printf("%d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

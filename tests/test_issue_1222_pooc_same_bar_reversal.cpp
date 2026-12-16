@@ -152,7 +152,7 @@ int run_row(const Row& row) {
             && got.exit_time == got.entry_time;
         // A slice is part of its entry, regardless of how this price path
         // differs from the longer TradingView run.
-        if (got.exit_id != source::kMarginCallLabel)
+        if (got.close_cause != execution::CloseCause::Liquidation)
             signal_trades.push_back(got);
     }
 

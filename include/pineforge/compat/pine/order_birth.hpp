@@ -10,13 +10,6 @@ namespace pineforge::compat::pine {
 // facts.  It is neither an additional native trigger state nor a second book.
 enum class HistoricalBirthReach : std::int32_t { Standard, ExtremeWaypoints };
 
-inline bool first_open_fill_evaluation(const OrderBirth& birth) noexcept {
-    return birth.from_fill() && birth.evaluation_ordinal() == 1
-        && birth.cursor().first_point();
-}
-
-HistoricalBirthReach select_historical_birth_reach(const OrderBirth& birth,
-                                                    bool requested_trailing_exit) noexcept;
 inline bool historical_cascade_reach(HistoricalBirthReach reach) noexcept {
     return reach == HistoricalBirthReach::ExtremeWaypoints;
 }

@@ -35,7 +35,8 @@
  * GREEN-C headroom (qty at 50% equity) + big adverse gap    -> ADMITS.
  * GREEN-D commissioned all-in favorable-slip                -> ADMITS (fill happens).
  * GREEN-E margin>100 characterization + margin==0 inertness.
- * GREEN-F priced (stop=) entry adverse gap + RAW strategy.order -> unaffected.
+ * GREEN-F1 priced (stop=) entry refused at the adverse open.
+ * GREEN-F2 all-in strategy.order refused at the adverse open.
  * GREEN-G POOC=true with slippage>0                         -> no spurious decline.
  * H       same-bar close-then-explicit-reentry (after-close), adverse gap ->
  *         DECLINED (re-pinned 2026-09-03 under design-market-entry-
@@ -105,7 +106,7 @@ namespace {
 class Probe : public pineforge::source::PineStrategyHost {
 public:
     Probe(double capital, double comm_pct, int slippage, double margin,
-          bool pooc, bool enable_mc) {
+          bool pooc) {
         initial_capital_ = capital;
         default_qty_type_ = QtyType::FIXED;   // irrelevant: entries pass explicit qty
         default_qty_value_ = 1.0;
@@ -118,7 +119,6 @@ public:
         qty_step_ = 0.0;                        // float guard only (zero slack)
         pyramiding_ = 10;                        // allow the H reentry as a fresh open
         process_orders_on_close_ = pooc;
-        margin_call_enabled_ = enable_mc;
     }
     std::string script;
     double entry_qty_ = 100.0;
@@ -158,7 +158,7 @@ public:
 void test_red1_flat_all_in_adverse_gap_declined() {
     std::printf("-- RED-1: flat all-in +1mintick adverse gap declined --\n");
     Probe eng(/*capital=*/10000.0, /*comm=*/0.0, /*slip=*/0, /*margin=*/100.0,
-              /*pooc=*/false, /*enable_mc=*/false);
+              /*pooc=*/false);
     eng.entry_qty_ = 100.0;
     eng.script = "L..";
     std::vector<Bar> bars = {
@@ -178,7 +178,7 @@ void test_red1_flat_all_in_adverse_gap_declined() {
 void test_red2_commissioned_adverse_gap_still_declined() {
     std::printf("-- RED-2: commissioned adverse gap still declined --\n");
     Probe eng(/*capital=*/10000.0, /*comm=*/0.1, /*slip=*/0, /*margin=*/100.0,
-              /*pooc=*/false, /*enable_mc=*/false);
+              /*pooc=*/false);
     eng.entry_qty_ = 100.0;
     eng.script = "L..";
     std::vector<Bar> bars = {
@@ -198,7 +198,7 @@ void test_red2_commissioned_adverse_gap_still_declined() {
 void test_greenA_favorable_slip_admits() {
     std::printf("-- GREEN-A: favorable-slip zero-headroom admits --\n");
     Probe eng(/*capital=*/10000.0, /*comm=*/0.0, /*slip=*/0, /*margin=*/100.0,
-              /*pooc=*/false, /*enable_mc=*/false);
+              /*pooc=*/false);
     eng.entry_qty_ = 100.0;
     eng.script = "L..";
     std::vector<Bar> bars = {
@@ -217,7 +217,7 @@ void test_greenA_favorable_slip_admits() {
 void test_greenB_exact_tie_admits() {
     std::printf("-- GREEN-B: exact-tie admits --\n");
     Probe eng(/*capital=*/10000.0, /*comm=*/0.0, /*slip=*/0, /*margin=*/100.0,
-              /*pooc=*/false, /*enable_mc=*/false);
+              /*pooc=*/false);
     eng.entry_qty_ = 100.0;
     eng.script = "L..";
     std::vector<Bar> bars = {
@@ -236,7 +236,7 @@ void test_greenB_exact_tie_admits() {
 void test_greenC_headroom_big_gap_admits() {
     std::printf("-- GREEN-C: headroom + big adverse gap admits --\n");
     Probe eng(/*capital=*/10000.0, /*comm=*/0.0, /*slip=*/0, /*margin=*/100.0,
-              /*pooc=*/false, /*enable_mc=*/false);
+              /*pooc=*/false);
     eng.entry_qty_ = 50.0;
     eng.script = "L..";
     std::vector<Bar> bars = {
@@ -249,15 +249,12 @@ void test_greenC_headroom_big_gap_admits() {
     CHECK_NEAR(eng.position_size(), 50.0, 1e-9);
 }
 
-// GREEN-D. Commissioned all-in favorable-slip: fill below close (open 99.99),
-// commission 0.1% is NOT in the predicate so notional 9999 <= 10000 -> the
-// admission itself passes and the position OPENS. Margin call disabled here so
-// the entry-bar trim does not perturb the assertion under test
-// (the trim machinery is exercised by test_margin_call / the frozen-gap tests).
+// GREEN-D. The full 100 units fill below the signal close despite the 0.1% fee.
 void test_greenD_commissioned_favorable_admits() {
     std::printf("-- GREEN-D: commissioned all-in favorable-slip admits --\n");
-    Probe eng(/*capital=*/10000.0, /*comm=*/0.1, /*slip=*/0, /*margin=*/100.0,
-              /*pooc=*/false, /*enable_mc=*/false);
+    // margin 0 (rule 21): the call switch is gone; the pins are the rule's values with no margin requirement
+    Probe eng(/*capital=*/10000.0, /*comm=*/0.1, /*slip=*/0, /*margin=*/0.0,
+              /*pooc=*/false);
     eng.entry_qty_ = 100.0;
     eng.script = "L..";
     std::vector<Bar> bars = {
@@ -281,7 +278,7 @@ void test_greenE_margin_variants() {
     std::printf("-- GREEN-E1: margin=200 favorable/tie admits (char.) --\n");
     {
         Probe eng(/*capital=*/10000.0, /*comm=*/0.0, /*slip=*/0, /*margin=*/200.0,
-                  /*pooc=*/false, /*enable_mc=*/false);
+                  /*pooc=*/false);
         eng.entry_qty_ = 50.0;
         eng.script = "L..";
         std::vector<Bar> bars = {
@@ -296,7 +293,7 @@ void test_greenE_margin_variants() {
     std::printf("-- GREEN-E2: margin=0 gate inert (admits wild gap) --\n");
     {
         Probe eng(/*capital=*/10000.0, /*comm=*/0.0, /*slip=*/0, /*margin=*/0.0,
-                  /*pooc=*/false, /*enable_mc=*/false);
+                  /*pooc=*/false);
         eng.entry_qty_ = 100.0;
         eng.script = "L..";
         std::vector<Bar> bars = {
@@ -310,19 +307,17 @@ void test_greenE_margin_variants() {
     }
 }
 
-// GREEN-F. The EXPLICIT-QTY MARKET admission gate this file pins is stop-agnostic
-// and RAW-agnostic. F1 is now dominated by the separate stage-3 margin gate;
-// F2 (RAW) remains unaffected.
+// GREEN-F. Both orders are refused at the adverse open.
 //   F1: an explicit-qty all-in LONG STOP entry (stop 100) gapping through on an
 //       adverse open is DECLINED by the stage-3 margin fill-time gate
 //       (required at the fill-bar open > equity) — NOT by this file's MARKET gate.
-//   F2: a RAW strategy.order all-in adverse gap never sets the candidate flag
-//       -> fills.
-void test_greenF_priced_and_raw_unaffected() {
+//   F2: Recorded: a plain market buy that spends the whole equity at the
+//       close is refused when the next open is one tick higher.
+void test_greenF_priced_and_raw_refused_at_adverse_open() {
     std::printf("-- GREEN-F1: priced (stop) entry adverse gap -> margin decline --\n");
     {
         Probe eng(/*capital=*/10000.0, /*comm=*/0.0, /*slip=*/0, /*margin=*/100.0,
-                  /*pooc=*/false, /*enable_mc=*/false);
+                  /*pooc=*/false);
         eng.entry_qty_ = 100.0;
         eng.stop_ = 100.0;                              // stop trigger at 100
         eng.script = "P..";
@@ -341,20 +336,21 @@ void test_greenF_priced_and_raw_unaffected() {
         CHECK(eng.position_side_ == PositionSide::FLAT);   // stage-3 decline (was LONG 100)
         CHECK_NEAR(eng.position_size(), 0.0, 1e-9);
     }
-    std::printf("-- GREEN-F2: RAW strategy.order adverse gap unaffected --\n");
+    std::printf("-- GREEN-F2: all-in strategy.order refused at the adverse open --\n");
     {
         Probe eng(/*capital=*/10000.0, /*comm=*/0.0, /*slip=*/0, /*margin=*/100.0,
-                  /*pooc=*/false, /*enable_mc=*/false);
+                  /*pooc=*/false);
         eng.entry_qty_ = 100.0;
         eng.script = "R..";
         std::vector<Bar> bars = {
             mk_bar(1000, 100,    100,    100,    100),
-            mk_bar(2000, 100.01, 100.02, 100.00, 100.01),  // adverse: RAW unaffected
+            mk_bar(2000, 100.01, 100.02, 100.00, 100.01),  // one tick over budget
             mk_bar(3000, 100.01, 100.01, 100.01, 100.01),
         };
         eng.run(bars.data(), (int)bars.size());
-        CHECK(eng.position_side_ == PositionSide::LONG);
-        CHECK_NEAR(eng.position_size(), 100.0, 1e-9);
+        // expectation corrected: LONG 100 -> FLAT 0, because the buy no longer fits.
+        CHECK(eng.position_side_ == PositionSide::FLAT);
+        CHECK_NEAR(eng.position_size(), 0.0, 1e-9);
     }
 }
 
@@ -371,7 +367,7 @@ void test_greenG_pooc_slippage_no_op() {
     // quantity at its signal close moved by the slippage ticks, so at 10000
     // it drops the entry (below).
     Probe eng(/*capital=*/10001.0, /*comm=*/0.0, /*slip=*/1, /*margin=*/100.0,
-              /*pooc=*/true, /*enable_mc=*/false);
+              /*pooc=*/true);
     eng.entry_qty_ = 100.0;
     eng.script = "L..";
     std::vector<Bar> bars = {
@@ -388,7 +384,7 @@ void test_greenG_pooc_slippage_no_op() {
     // at 27.359999 drop at 13.66 + 2 ticks; admit/admit-eth-s3-m07u,
     // the per-unit boundary at 3 ticks of slippage).
     Probe dropped(/*capital=*/10000.0, /*comm=*/0.0, /*slip=*/1, /*margin=*/100.0,
-                  /*pooc=*/true, /*enable_mc=*/false);
+                  /*pooc=*/true);
     dropped.entry_qty_ = 100.0;
     dropped.script = "L..";
     dropped.run(bars.data(), (int)bars.size());
@@ -410,7 +406,7 @@ void test_greenG_pooc_slippage_no_op() {
 void test_H_close_reentry_declined() {
     std::printf("-- H: same-bar close-then-reentry declined on adverse gap --\n");
     Probe eng(/*capital=*/10000.0, /*comm=*/0.0, /*slip=*/0, /*margin=*/100.0,
-              /*pooc=*/false, /*enable_mc=*/false);
+              /*pooc=*/false);
     eng.entry_qty_ = 1.0;          // bar0 'L' small long
     eng.reentry_qty_ = 100.0;      // bar1 'H' all-in reentry
     eng.script = "LH.";
@@ -434,7 +430,7 @@ void test_H_close_reentry_declined() {
 void test_greenI_dangling_exit_inert() {
     std::printf("-- GREEN-I: exit bracket on a declined entry is inert --\n");
     Probe eng(/*capital=*/10000.0, /*comm=*/0.0, /*slip=*/0, /*margin=*/100.0,
-              /*pooc=*/false, /*enable_mc=*/false);
+              /*pooc=*/false);
     eng.entry_qty_ = 100.0;
     eng.exit_stop_ = 80.0;
     eng.script = "B..";
@@ -460,7 +456,7 @@ int main() {
     test_greenC_headroom_big_gap_admits();
     test_greenD_commissioned_favorable_admits();
     test_greenE_margin_variants();
-    test_greenF_priced_and_raw_unaffected();
+    test_greenF_priced_and_raw_refused_at_adverse_open();
     test_greenG_pooc_slippage_no_op();
     test_H_close_reentry_declined();
     test_greenI_dangling_exit_inert();

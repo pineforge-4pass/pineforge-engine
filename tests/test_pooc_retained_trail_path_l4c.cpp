@@ -45,6 +45,7 @@ Bar mk(double open, double high, double low, double close) {
 enum class Action { None, Restart, NewCycle };
 
 struct Probe final : pineforge::source::PineStrategyHost {
+    using pineforge::source::PineStrategyHost::closed_trade_exit_id;
     bool is_long = true;
     double points = 150;
     double offset = 100;
@@ -210,13 +211,14 @@ void test_same_bar_close_reentry_starts_new_position_cycle() {
     CHECK(p.trade_count() == 2);
     // Old cycle closes at 301.70 - 0.02; new entry fills at 301.70 + 0.02.
     expect_trade(p, 0, true, 0, 300.02, 2, 301.68, "__close__");
+    // The journal keeps the order key; the closed-trade reader shows its public name.
+    CHECK(p.closed_trade_exit_id(0) == "Close position order");
     // New cycle's own best 301.80 gives exit = 301.80 - 0.10 - 0.02.
     expect_trade(p, 1, true, 2, 301.72, 3, 301.68, "X2");
 }
 
-// Realtime processing sees a sequence of observed price points, not two
-// replays of one inferred historical bar. A best reached by an earlier tick
-// on the SAME bar must remain active on a later adverse tick.
+// A close-only calculation sees both prints. The opening best on the
+// SAME bar must still protect the position on the adverse return.
 void test_realtime_ticks_keep_previously_observed_best() {
     for (bool is_long : {true, false}) {
         Probe p;
@@ -226,10 +228,12 @@ void test_realtime_ticks_keep_previously_observed_best() {
         CHECK(p.stream_push_tick(TradeTick{60001, 1, is_long ? 101.0 : 99.0, 1}));
         CHECK(p.trade_count() == 0);
         CHECK(p.stream_push_tick(TradeTick{60002, 2, is_long ? 100.94 : 99.06, 1}));
+        // expectation corrected: 0 -> 1, because a resting order trades at the state of the chart that reaches it
+        CHECK(p.trade_count() == 1);
+        CHECK(p.stream_end(true));
         CHECK(p.trade_count() == 1);
         expect_trade(p, 0, is_long, 0, is_long ? 100.02 : 99.98,
                      1, is_long ? 100.92 : 99.08);
-        CHECK(p.stream_end(false));
     }
 }
 

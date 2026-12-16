@@ -1,3 +1,4 @@
+#include "../src/source/order_link_run.hpp"
 #include "l4c_native_route_guard.hpp"
 #define PineStrategyHost PineNativeHost
 #define signed_position_size live_position_size
@@ -26,6 +27,12 @@
 #include <vector>
 
 using namespace pineforge;
+
+namespace pineforge::source {
+struct OrderLinkTest {
+    static const auto& run(const OrderLink& link) { return *link.run_; }
+};
+} // namespace pineforge::source
 
 namespace {
 
@@ -97,9 +104,17 @@ public:
                 || config_.later_bar_sibling_exit
                 || config_.defer_exit_until_bar4)
             && position_side_ == PositionSide::LONG) {
-            for (const auto& order : pending_orders_) {
-                if (order.type == OrderType::EXIT && order.id == "EXIT") {
-                    post_fill_exit_qty_ = order.qty;
+            // The exit now has a grant on each covered lot. Count the
+            // initial population separately from any add called later.
+            post_fill_exit_qty_ = 0;
+            const auto& run = source::OrderLinkTest::run(link_);
+            for (const auto& lot : run.machine.lots()) {
+                for (const auto& exit : lot.exits) {
+                    if (exit.terms.key != "EXIT" || exit.asleep) continue;
+                    CHECK(exit.work.size() == 1 && exit.work.front().steps == lot.size,
+                          "each covered lot has a full working limit");
+                    if (lot.id == "BASE" || lot.number < exit_instruction_)
+                        post_fill_exit_qty_ += exit.made * run.market.step;
                 }
             }
             if (config_.later_bar_same_direction_entry) {
@@ -115,13 +130,9 @@ public:
                               /*qty_percent=*/100.0,
                               "later sibling");
             }
-            for (const auto& order : pending_orders_) {
-                if (order.type == OrderType::EXIT && order.id == "EXIT") {
-                    later_bar_exit_dynamic_qty_ =
-                        order.reservation_expansion.population_open();
-                    post_fill_exit_qty_ = order.qty;
-                }
-                if (order.type == OrderType::EXIT
+            later_bar_full_cover_ = full_cover();
+            for (const auto& order : source_pending_view()) {
+                if (order.type == FixtureIntentKind::EXIT
                     && order.id == "LATER_SIBLING") {
                     later_bar_sibling_captured_ = true;
                 }
@@ -173,21 +184,29 @@ public:
                         config_.entry_shapes.size() + i);
         }
 
-        for (const auto& order : pending_orders_) {
-            if (order.type != OrderType::EXIT) continue;
-            ++exit_order_count_;
-            if (order.id == "EXIT2") {
-                second_exit_captured_ = true;
-            }
-            if (order.id == "EXIT") {
+        const auto& run = source::OrderLinkTest::run(link_);
+        for (const auto& cover : run.machine.cover()) {
+            if (cover.terms.key != "EXIT") continue;
+            exit_instruction_ = cover.number;
+            if (cover.wish.kind() == QuantityIntent::Kind::Fraction)
+                exit_qty_percent_ = cover.wish.numerator();
+        }
+        for (const auto& lot : run.machine.lots()) {
+            for (const auto& exit : lot.exits) {
+                // A later turn can put the grant to sleep. Rule 10
+                // retains its plan but issues no price with zero units.
+                if (!exit.made) continue;
+                ++exit_order_count_;
+                if (exit.terms.key == "EXIT2") second_exit_captured_ = true;
+                if (exit.terms.key != "EXIT") continue;
+                CHECK(lot.id == "BASE" && exit.cover == exit_instruction_,
+                      "initial reservation belongs to BASE");
                 captured_ = true;
-                exit_qty_is_nan_ = std::isnan(order.qty);
-                exit_qty_ = order.qty;
-                exit_qty_percent_ = order.qty_percent;
-                exit_dynamic_qty_ =
-                    order.reservation_expansion.population_open();
+                exit_qty_ = exit.made * run.market.step;
+                exit_qty_is_nan_ = std::isnan(exit_qty_);
             }
         }
+        full_cover_ = full_cover();
     }
 
     bool captured() const { return captured_; }
@@ -197,16 +216,31 @@ public:
     double position_size() const { return signed_position_size(); }
     int exit_order_count() const { return exit_order_count_; }
     bool second_exit_captured() const { return second_exit_captured_; }
-    bool exit_dynamic_qty() const { return exit_dynamic_qty_; }
-    bool later_bar_exit_dynamic_qty() const {
-        return later_bar_exit_dynamic_qty_;
-    }
+    bool covers_full_lots() const { return full_cover_; }
+    bool still_covers_full_lots() const { return later_bar_full_cover_; }
     double post_fill_exit_qty() const { return post_fill_exit_qty_; }
     bool later_bar_sibling_captured() const {
         return later_bar_sibling_captured_;
     }
 
 private:
+    bool full_cover() const {
+        const auto& book = source::OrderLinkTest::run(link_).machine;
+        for (const auto& cover : book.cover()) {
+            if (cover.terms.key != "EXIT" || cover.number != exit_instruction_
+                || cover.waiting || !cover.scope.id.empty()
+                || cover.wish.kind() != QuantityIntent::Kind::Fraction
+                || cover.wish.numerator() != 100 || cover.wish.denominator() != 100) continue;
+            for (const auto& lot : book.lots()) {
+                bool funded = false;
+                for (const auto& exit : lot.exits)
+                    if (exit.cover == cover.number && exit.made == lot.size) funded = true;
+                if (!funded) return false;
+            }
+            return !book.lots().empty();
+        }
+        return false;
+    }
     void queue_carried_entry(QueuedEntryShape shape, std::size_t ordinal) {
         const std::string suffix = "_" + std::to_string(ordinal);
         switch (shape) {
@@ -258,8 +292,9 @@ private:
     double exit_qty_percent_ = kNaN;
     int exit_order_count_ = 0;
     bool second_exit_captured_ = false;
-    bool exit_dynamic_qty_ = false;
-    bool later_bar_exit_dynamic_qty_ = false;
+    order_machine::Ticket exit_instruction_ = 0;
+    bool full_cover_ = false;
+    bool later_bar_full_cover_ = false;
     double post_fill_exit_qty_ = kNaN;
     bool later_bar_sibling_captured_ = false;
 };
@@ -290,8 +325,7 @@ void test_positive_global_full_exit_defers_and_flattens_add() {
           "eligible global full exit keeps finite sibling reservation");
     CHECK(near(probe.exit_qty(), 1.0),
           "eligible exit retains the pre-add finite fallback");
-    CHECK(probe.exit_dynamic_qty(),
-          "eligible exit is marked for full-live fill sizing");
+    CHECK(probe.covers_full_lots(), "standing exit grants the full lot");
     CHECK(near(probe.exit_qty_percent(), 100.0),
           "eligible exit remains a full-percent request");
     CHECK(probe.trade_count() == 2,
@@ -307,8 +341,10 @@ void test_explicit_exit_qty_keeps_literal_reservation() {
     run_case(probe);
     CHECK(!probe.exit_qty_is_nan(), "explicit exit qty is never deferred");
     CHECK(near(probe.exit_qty(), 1.0), "explicit exit qty remains literal");
-    CHECK(near(probe.position_size(), 1.0),
-          "explicit one-lot exit leaves the add slice open");
+    // recorded (probe s19c: a global exit's quantity is taken from each lot)
+    // expectation corrected: 1 -> 0, because rule 10 grants one unit on each lot.
+    CHECK(near(probe.position_size(), 0.0),
+          "explicit global exit closes the base and the add");
 }
 
 void test_partial_percent_keeps_frozen_reservation() {
@@ -355,7 +391,6 @@ void test_overcap_market_entry_keeps_frozen_reservation() {
 
 void test_only_high_level_same_direction_market_qualifies() {
     for (QueuedEntryShape shape : {
-            QueuedEntryShape::OppositeMarket,
             QueuedEntryShape::RawMarket,
             QueuedEntryShape::PricedEntry,
             QueuedEntryShape::CoofRecalcMarket}) {
@@ -368,6 +403,20 @@ void test_only_high_level_same_direction_market_qualifies() {
         CHECK(near(probe.exit_qty(), 1.0),
               "non-qualifying queued entry preserves live reservation");
     }
+}
+
+// A market entry that turns the long to short leaves an exit called after it
+// no units: the exit gets no order and never trades, and the turn alone
+// closes the long at that close. Recorded on TradingView, 2026-12-13.
+void test_exit_after_turn_gets_no_order() {
+    CaseConfig config;
+    config.entry_shapes = {QueuedEntryShape::OppositeMarket};
+    ReservationProbe probe(config);
+    probe.run(bars, static_cast<int>(sizeof(bars) / sizeof(bars[0])));
+    CHECK(probe.last_error().empty(), "turn case run succeeds");
+    CHECK(!probe.captured(), "an exit after the turn gets no order");
+    CHECK(probe.trade_count() == 1, "only the turn closes the long");
+    CHECK(near(probe.position_size(), -1.0), "the turn's short stays open");
 }
 
 void test_opposite_before_qualifying_add_vetoes_deferred_reservation() {
@@ -416,8 +465,8 @@ void test_nonqualifying_order_after_exit_vetoes_deferred_reservation() {
               "later nonqualifying order restores frozen reservation");
         CHECK(near(probe.exit_qty(), 1.0),
               "later mixed queue reserves only the pre-add live position");
-        CHECK(!probe.exit_dynamic_qty(),
-              "any later admitted entry-like order clears dynamic sizing");
+        CHECK(probe.covers_full_lots(),
+              "a later order leaves the standing full-lot instruction in place");
     }
 }
 
@@ -433,8 +482,8 @@ void test_prior_bar_carried_entry_vetoes_deferred_reservation() {
               "carried priced/RAW entry keeps frozen reservation");
         CHECK(near(probe.exit_qty(), 1.0),
               "carried entry coexistence reserves the live position");
-        CHECK(!probe.exit_dynamic_qty(),
-              "prior-bar carried entry never enables dynamic sizing");
+        CHECK(probe.covers_full_lots(),
+              "a carried entry does not take the base lot's grant");
     }
 }
 
@@ -447,8 +496,7 @@ void test_sibling_global_exit_preserves_first_reservation() {
           "full first exit consumes sibling reservation capacity");
     CHECK(!probe.second_exit_captured(),
           "second global exit is not admitted without capacity");
-    CHECK(probe.exit_dynamic_qty(),
-          "first fully reserved exit keeps the bounded dynamic marker");
+    CHECK(probe.covers_full_lots(), "first exit retains its full grant");
 }
 
 void test_prior_partial_sibling_blocks_dynamic_full_reservation() {
@@ -462,8 +510,7 @@ void test_prior_partial_sibling_blocks_dynamic_full_reservation() {
           "remaining-capacity global exit keeps finite reservation");
     CHECK(near(probe.exit_qty(), 0.5),
           "global exit reserves only capacity left by partial sibling");
-    CHECK(!probe.exit_dynamic_qty(),
-          "partial sibling prevents full-live dynamic sizing");
+    CHECK(!probe.covers_full_lots(), "partial sibling prevents a full grant");
 }
 
 void test_same_id_add_replacement_after_exit_clears_dynamic_sizing() {
@@ -471,8 +518,7 @@ void test_same_id_add_replacement_after_exit_clears_dynamic_sizing() {
     config.replace_first_add_after_exit = true;
     ReservationProbe probe(config);
     run_case(probe);
-    CHECK(!probe.exit_dynamic_qty(),
-          "post-exit same-id replacement clears dynamic sizing");
+    CHECK(probe.covers_full_lots(), "replacement preserves the standing exit");
     CHECK(!probe.exit_qty_is_nan() && near(probe.exit_qty(), 1.0),
           "same-id replacement retains the finite pre-add fallback");
     // expectation corrected (R5 lane W4-ENG-POOC-SAMEPASS): 1 trade with the
@@ -489,10 +535,8 @@ void test_later_bar_entry_clears_resting_dynamic_sizing() {
     config.later_bar_same_direction_entry = true;
     ReservationProbe probe(config);
     run_case(probe);
-    CHECK(probe.exit_dynamic_qty(),
-          "pre-exit add initially enables dynamic sizing");
-    CHECK(!probe.later_bar_exit_dynamic_qty(),
-          "later-bar admitted entry clears resting dynamic sizing");
+    CHECK(probe.covers_full_lots(), "base has a full grant before the add fills");
+    CHECK(probe.still_covers_full_lots(), "later call leaves full grants on both lots");
     CHECK(near(probe.post_fill_exit_qty(), 2.0),
           "filled pre-exit add grows finite reservation before invalidation");
     // expectation corrected (R5 lane W4-ENG-POOC-SAMEPASS): 2 trades with the
@@ -513,8 +557,8 @@ void test_samebar_later_add_does_not_erase_preexit_add_coverage() {
     config.defer_exit_until_bar4 = true;
     ReservationProbe probe(config);
     run_case(probe);
-    CHECK(!probe.exit_dynamic_qty(),
-          "post-exit same-bar add clears dynamic sizing before fills");
+    CHECK(probe.covers_full_lots(), "the later add preserves the standing exit");
+    CHECK(probe.still_covers_full_lots(), "all three lots receive full grants");
     CHECK(near(probe.post_fill_exit_qty(), 2.0),
           "pre-exit bound add still grows finite reservation at fill");
     // expectation corrected (R5 lane W4-ENG-POOC-SAMEPASS): 2 trades with the
@@ -572,8 +616,7 @@ void test_multiple_qualifying_adds_remain_covered() {
           "multiple qualifying adds keep finite sibling reservation");
     CHECK(near(probe.exit_qty(), 1.0),
           "multiple-add exit retains the one-lot fallback");
-    CHECK(probe.exit_dynamic_qty(),
-          "multiple pre-exit qualifying adds enable dynamic sizing");
+    CHECK(probe.covers_full_lots(), "standing full exit covers multiple adds");
     CHECK(near(probe.post_fill_exit_qty(), 3.0),
           "each successful pre-exit add grows finite reservation exactly");
     CHECK(probe.trade_count() == 3,
@@ -592,6 +635,7 @@ int main() {
     test_non_pooc_keeps_frozen_reservation();
     test_overcap_market_entry_keeps_frozen_reservation();
     test_only_high_level_same_direction_market_qualifies();
+    test_exit_after_turn_gets_no_order();
     test_opposite_before_qualifying_add_vetoes_deferred_reservation();
     test_priced_or_raw_coexistence_vetoes_deferred_reservation();
     test_nonqualifying_order_after_exit_vetoes_deferred_reservation();

@@ -1,10 +1,9 @@
 // R5 lane L7b: the kernel's anchored bracket legs (native_order::FromOwnerFill)
 // as first-class, hostable bracket children.
 //
-// Four generic, opt-in additions, each with a default that reproduces the
-// pre-lane tree bit for bit:
-//   1. the materialized level snaps onto the run's price tick ladder with a
-//      per-anchor NativeAnchorRounding (Raw keeps fill + offset exactly);
+// Four properties of the bracket:
+//   1. the request keeps the sum and the working level uses the declared
+//      tick for every NativeAnchorRounding spelling;
 //   2. a host hook, resolve_anchored_level, consulted once at the
 //      materialization and free to restate the installed level;
 //   3. an opt-in book visibility on the owner relation that arms,
@@ -61,7 +60,7 @@ Bar ohlc(int index, double o, double h, double l, double c) {
     return {o, h, l, c, 1.0, kT + static_cast<std::int64_t>(index) * 60000};
 }
 
-// The R4 bracket staircase (tests/test_adapter_brackets_relower.cpp, feed()):
+// The bracket staircase:
 // a rise past the bracket levels, a retrace deep enough to take a stop, a
 // flat tail and a second-cycle entry ground. Every price sits on the 0.01
 // grid and every level is a binary-exact multiple of it.
@@ -296,7 +295,17 @@ void defaults_are_byte_identical() {
     CHECK(stated.native_continuation_hash() == run.continuation);
 }
 
-// ── 1. Rounding snaps the materialized level onto the tick ladder ───────
+struct HookHost : Host {
+    std::function<std::optional<double>(const NativeAnchoredLevelView&)> policy;
+    mutable std::vector<NativeAnchoredLevelView> seen;
+    no::RequestHandle parent;
+    std::optional<double> resolve_anchored_level(const NativeAnchoredLevelView& view) const override {
+        seen.push_back(view);
+        return policy ? policy(view) : std::nullopt;
+    }
+};
+
+// ── 1. Only the working level goes on the tick ladder ──────────────────
 // One flat entry at 100, a leg per rounding and trigger kind on a
 // non-power-of-ten tick (0.03125 = 2^-5, so every ladder point is a
 // binary-exact double and every expectation below is hand-computed).
@@ -306,12 +315,13 @@ struct LegProbe {
     double offset;
     bool ticks;
     no::NativeAnchorRounding rounding;
-    double expected;
+    double stored;
+    double working;
 };
 
 void probe_rounding(bool long_side, const std::vector<LegProbe>& probes,
                               double tick, const char* key) {
-    Host host;
+    HookHost host;
     std::vector<no::RequestHandle> legs;
     host.beginning = [&](Host& base) {
         const auto parent = put(base, tx(long_side ? 1.0 : -1.0, "entry"));
@@ -325,7 +335,7 @@ void probe_rounding(bool long_side, const std::vector<LegProbe>& probes,
     };
     REQUIRE(host.configure_native(bracket_spec(key, tick)).status == NativeSetupStatus::Applied);
     // Flat bars: the parent fills at 100 and no leg can reach its level, so
-    // every leg is still working with its materialized level.
+    // every leg is still working with its fill-relative sum.
     const std::vector<Bar> bars = {ohlc(0, 100.0, 100.0, 100.0, 100.0),
                                    ohlc(1, 100.0, 100.0, 100.0, 100.0),
                                    ohlc(2, 100.0, 100.0, 100.0, 100.0)};
@@ -333,23 +343,25 @@ void probe_rounding(bool long_side, const std::vector<LegProbe>& probes,
     completed(host);
     const auto armed = events<no::ArmedEvent>(host);
     REQUIRE(armed.size() == probes.size());
+    REQUIRE(host.seen.size() == probes.size());
     for (std::size_t i = 0; i < probes.size(); ++i) {
+        const auto view = std::find_if(host.seen.begin(), host.seen.end(),
+                [&](const auto& v) { return v.leg == legs[i]; });
+        REQUIRE(view != host.seen.end());
+        CHECK(same_bits(view->kernel_level, probes[i].working));
         const auto* row = armed_for(armed, legs[i]);
         REQUIRE(row != nullptr);
         const auto level = installed_level(row->definition->request);
         REQUIRE(level.has_value());
-        std::printf("    %s: ", probes[i].label);
-        const bool ok = same_bits(*level, probes[i].expected);
-        if (ok) std::printf("%.17g\n", *level);
-        CHECK(ok);
+        CHECK(same_bits(*level, probes[i].stored));
         CHECK(std::holds_alternative<no::Absolute>(row->definition->request.anchor));
-        // The live book reads the same absolute level.
+        // The live book reads the same sum.
         bool seen = false;
         for (const auto& working : host.native_working_requests()) {
             if (working.definition->handle != legs[i]) continue;
             seen = true;
             const auto live_level = installed_level(working.definition->request);
-            CHECK(live_level && same_bits(*live_level, probes[i].expected));
+            CHECK(live_level && same_bits(*live_level, probes[i].stored));
         }
         CHECK(seen);
     }
@@ -358,47 +370,113 @@ void probe_rounding(bool long_side, const std::vector<LegProbe>& probes,
 void rounding_snaps_the_level() {
     using R = no::NativeAnchorRounding;
     // Long entry at 100: the legs sell. 100 / 0.03125 = 3200 exactly.
-    //   +0.1 -> 100.1  = 3203.2 ticks: HalfUp 3203 (100.09375), sell limit /
-    //   trail arm up 3204 (100.125), Raw untouched.
-    //   -0.1 -> 99.9   = 3196.8 ticks: HalfUp 3197 (99.90625), sell stop down
-    //   3196 (99.875).
-    //   +3.5 ticks     = 3203.5: HalfUp ties away from zero -> 3204 (100.125).
-    //   -3 ticks       = 3197 exactly (99.90625): every rounding keeps an
-    //   on-ladder level, the directional nanotick guard included.
+    // derived from the declared-tick rule: +0.1 goes up to tick 3204
+    // for a sell limit or start; -0.1 goes down to 3196 for a sell stop.
     probe_rounding(true, {
-        {"limit-raw", no::Limit{0.0}, 0.1, false, R::Raw, 100.1},
-        {"limit-half-up", no::Limit{0.0}, 0.1, false, R::HalfUp, 100.09375},
-        {"limit-directional", no::Limit{0.0}, 0.1, false, R::Directional, 100.125},
-        {"stop-raw", no::Stop{0.0}, -0.1, false, R::Raw, 99.9},
-        {"stop-half-up", no::Stop{0.0}, -0.1, false, R::HalfUp, 99.90625},
-        {"stop-directional", no::Stop{0.0}, -0.1, false, R::Directional, 99.875},
-        {"trail-half-up", no::Trail{0.0625, 0.0}, 0.1, false, R::HalfUp, 100.09375},
-        {"trail-directional", no::Trail{0.0625, 0.0}, 0.1, false, R::Directional, 100.125},
-        {"limit-ticks-tie", no::Limit{0.0}, 3.5, true, R::HalfUp, 100.125},
-        {"stop-ticks-on-grid", no::Stop{0.0}, -3.0, true, R::Directional, 99.90625},
-        {"limit-ticks-on-grid", no::Limit{0.0}, 3.0, true, R::Directional, 100.09375},
+        // expectation corrected: 100.125 -> 100.1, because an anchored leg stores the plain sum
+        {"limit-raw", no::Limit{0.0}, 0.1, false, R::Raw, 100.0 + 0.1, 100.125},
+        // expectation corrected: 100.125 -> 100.1, because an anchored leg stores the plain sum
+        {"limit-half-up", no::Limit{0.0}, 0.1, false, R::HalfUp, 100.0 + 0.1, 100.125},
+        // expectation corrected: 100.125 -> 100.1, because an anchored leg stores the plain sum
+        {"limit-directional", no::Limit{0.0}, 0.1, false, R::Directional, 100.0 + 0.1, 100.125},
+        // expectation corrected: 99.875 -> 99.9, because an anchored leg stores the plain sum
+        {"stop-raw", no::Stop{0.0}, -0.1, false, R::Raw, 100.0 - 0.1, 99.875},
+        // expectation corrected: 99.875 -> 99.9, because an anchored leg stores the plain sum
+        {"stop-half-up", no::Stop{0.0}, -0.1, false, R::HalfUp, 100.0 - 0.1, 99.875},
+        // expectation corrected: 99.875 -> 99.9, because an anchored leg stores the plain sum
+        {"stop-directional", no::Stop{0.0}, -0.1, false, R::Directional, 100.0 - 0.1, 99.875},
+        // expectation corrected: 100.125 -> 100.1, because an anchored leg stores the plain sum
+        {"trail-half-up", no::Trail{0.0625, 0.0}, 0.1, false, R::HalfUp, 100.0 + 0.1, 100.125},
+        // expectation corrected: 100.125 -> 100.1, because an anchored leg stores the plain sum
+        {"trail-directional", no::Trail{0.0625, 0.0}, 0.1, false, R::Directional, 100.0 + 0.1, 100.125},
+        // expectation corrected: 100.125 -> 100.109375, because an anchored leg stores the plain sum
+        {"limit-ticks-tie", no::Limit{0.0}, 3.5, true, R::HalfUp, 100.109375, 100.125},
+        {"stop-ticks-on-grid", no::Stop{0.0}, -3.0, true, R::Directional, 99.90625, 99.90625},
+        {"limit-ticks-on-grid", no::Limit{0.0}, 3.0, true, R::Directional, 100.09375, 100.09375},
     }, 0.03125, "l7b-rounding-long");
-    // Short entry at 100: the legs buy, so Directional flips side: a buy
-    // limit rounds down and a buy stop up.
+    // derived from the declared-tick rule: a buy limit goes down to tick 3196.
     probe_rounding(false, {
-        {"buy-limit-directional", no::Limit{0.0}, -0.1, false, R::Directional, 99.875},
-        {"buy-limit-half-up", no::Limit{0.0}, -0.1, false, R::HalfUp, 99.90625},
-        {"buy-stop-directional", no::Stop{0.0}, 0.1, false, R::Directional, 100.125},
-        {"buy-trail-directional", no::Trail{0.0625, 0.0}, -0.1, false, R::Directional, 99.875},
+        // expectation corrected: 99.875 -> 99.9, because an anchored leg stores the plain sum
+        {"buy-limit-directional", no::Limit{0.0}, -0.1, false, R::Directional, 100.0 - 0.1, 99.875},
+        // expectation corrected: 99.875 -> 99.9, because an anchored leg stores the plain sum
+        {"buy-limit-half-up", no::Limit{0.0}, -0.1, false, R::HalfUp, 100.0 - 0.1, 99.875},
+        // expectation corrected: 100.125 -> 100.1, because an anchored leg stores the plain sum
+        {"buy-stop-directional", no::Stop{0.0}, 0.1, false, R::Directional, 100.0 + 0.1, 100.125},
+        // expectation corrected: 99.875 -> 99.9, because an anchored leg stores the plain sum
+        {"buy-trail-directional", no::Trail{0.0625, 0.0}, -0.1, false, R::Directional, 100.0 - 0.1, 99.875},
     }, 0.03125, "l7b-rounding-short");
     // A decimal tick with a tick-spelled offset: -10 ticks of 0.01 is the
     // product 100 + (-10 * 0.01) raw, and the ladder point 9990 * 0.01 once
     // snapped (HalfUp and the sell-stop Directional agree on an on-grid
     // level).
     probe_rounding(true, {
-        {"cent-raw", no::Stop{0.0}, -10.0, true, R::Raw, 100.0 + (-10.0 * 0.01)},
-        {"cent-half-up", no::Stop{0.0}, -10.0, true, R::HalfUp, 9990.0 * 0.01},
-        {"cent-directional", no::Stop{0.0}, -10.0, true, R::Directional, 9990.0 * 0.01},
+        {"cent-raw", no::Stop{0.0}, -10.0, true, R::Raw, 100.0 - 10.0 * 0.01, 9990.0 * 0.01},
+        {"cent-half-up", no::Stop{0.0}, -10.0, true, R::HalfUp, 100.0 - 10.0 * 0.01, 9990.0 * 0.01},
+        {"cent-directional", no::Stop{0.0}, -10.0, true, R::Directional, 100.0 - 10.0 * 0.01, 9990.0 * 0.01},
     }, 0.01, "l7b-rounding-cent");
 }
 
-// A rounding needs a positive tick at acceptance, exactly like a tick
-// spelling; an unknown rounding is refused rather than read as Raw.
+// A long's sell stop and a short's buy limit both count down. At 2^62 the
+// tick quotient is 2^64, so the first count is (2^63 - 1) * 25 modulo
+// 2^64 = 2^63 - 25. As a double divided by 100 that is 92233720368547760.
+// Counting that price gives 2^63 + 192 units, wrapping to -2^63 + 192.
+// A third count would flip the sign back and fill at the entry print.
+void counted_anchored_exits() {
+    struct ExitHost final : HookHost {
+        no::RequestHandle exit;
+        mutable std::optional<double> working;
+        no::ExecutionTerms resolve_execution_terms(const NativeExecutionTermsFacts& facts) const override {
+            if (facts.target == exit) working = facts.trigger_level;
+            return Host::resolve_execution_terms(facts);
+        }
+    };
+    constexpr double entry = 1024.0;
+    constexpr double sum = 0x1p62;
+    constexpr double level = -92233720368547760.0;
+    constexpr double gap = -0x1p57;
+    for (const bool long_side : {true, false}) {
+        for (const bool anchored : {false, true}) {
+            ExitHost host;
+            host.set_syminfo_metadata("pricescale", 100);
+            host.set_syminfo_metadata("minmove", 25);
+            host.beginning = [&](Host& base) {
+                const auto parent = put(base, tx(long_side ? 1.0 : -1.0, "entry"));
+                auto leg = reduce(1.0);
+                leg.owner = no::WaitForApplied{parent};
+                const double price = anchored ? 0.0 : sum;
+                if (long_side) leg.trigger = no::Stop{price};
+                else leg.trigger = no::Limit{price};
+                if (anchored) leg.anchor = no::FromOwnerFill{sum - entry};
+                host.exit = put(base, leg);
+            };
+            auto setup = bracket_spec("counted-exit", 0.25);
+            // Allow a negative batch open beyond the working level. Both
+            // exits wait through the positive print and book the gap open.
+            setup.legacy_tolerance = NativeFeedTolerance::BatchStructuralBars;
+            setup.initial_capital = 0x1p60;
+            run(host, setup, {entry, gap});
+            completed(host);
+            const auto armed = events<no::ArmedEvent>(host);
+            const auto* row = armed_for(armed, host.exit);
+            REQUIRE(row);
+            CHECK(installed_level(row->definition->request) == sum);
+            REQUIRE(host.working);
+            CHECK(same_bits(*host.working, level));
+            if (anchored) {
+                REQUIRE(host.seen.size() == 1);
+                CHECK(same_bits(host.seen.front().kernel_level, *host.working));
+            }
+            const auto fills = events<no::ExecutionAppliedEvent>(host);
+            REQUIRE(fills.size() == 2);
+            CHECK(fills.front().resolved_price == entry);
+            CHECK(fills.back().handle() == host.exit);
+            CHECK(fills.back().interval_index() == 1);
+            CHECK(fills.back().resolved_price == gap);
+        }
+    }
+}
+
+// Rounding at the anchor requires a positive tick and a known rounding.
 void rounding_is_validated_at_acceptance() {
     Host host;
     no::SubmitResult half_up, unknown, raw;
@@ -414,7 +492,6 @@ void rounding_is_validated_at_acceptance() {
         leg.anchor = no::FromOwnerFill{-0.1, false, no::NativeAnchorRounding::Raw};
         raw = base.submit(leg);
     };
-    // price_tick == 0 is the explicit unquantized run.
     run(host, bracket_spec("l7b-rounding-no-tick", 0.0), {100.0, 100.0});
     CHECK(half_up.status == no::SubmitStatus::Rejected);
     REQUIRE(half_up.reason.has_value());
@@ -471,18 +548,8 @@ void rounding_folds_only_when_set() {
 
 // ── 2. The arm hook restates the level, once, before the ArmedEvent ─────
 // A host that answers resolve_anchored_level owns the installed level; a
-// host that answers nullopt keeps the kernel level; a non-representable
+// host that answers nullopt keeps the plain sum; a non-representable
 // answer fails the run through the existing PreparationError path.
-struct HookHost final : Host {
-    std::function<std::optional<double>(const NativeAnchoredLevelView&)> policy;
-    std::vector<NativeAnchoredLevelView> seen;
-    no::RequestHandle parent;
-    std::optional<double> resolve_anchored_level(const NativeAnchoredLevelView& view) const override {
-        const_cast<HookHost*>(this)->seen.push_back(view);
-        return policy ? policy(view) : std::nullopt;
-    }
-};
-
 struct HookRun {
     std::vector<no::ArmedEvent> armed;
     std::vector<no::ExecutionAppliedEvent> applied;
@@ -523,7 +590,8 @@ void hook_restates_the_level() {
     // The kernel would arm the profit leg at 102.5 and the stop at 97.5. The
     // host moves the profit leg a tick lower (102.49) and leaves the stop.
     const auto restated = hook_run("l7b-hook", [](const NativeAnchoredLevelView& view) {
-        if (view.trigger == NativeAnchoredTrigger::Limit) return std::optional<double>{102.49};
+        if (view.trigger == NativeAnchoredTrigger::Limit)
+            return std::optional<double>{10249 * view.price_tick};
         return std::optional<double>{};
     });
     CHECK(restated.error.empty());
@@ -558,16 +626,18 @@ void hook_restates_the_level() {
     const auto profit_level = installed_level(profit->definition->request);
     const auto stop_level = installed_level(stop->definition->request);
     REQUIRE(profit_level && stop_level);
-    CHECK(same_bits(*profit_level, 102.49));
+    // expectation corrected: 102.49 -> 10249 * 0.01, because the hook now returns that product and the request stores it as supplied.
+    CHECK(same_bits(*profit_level, 10249 * 0.01));
     CHECK(same_bits(*stop_level, 97.5));
     CHECK(std::holds_alternative<no::Absolute>(profit->definition->request.anchor));
-    // The restated level is what matches: the profit leg fills at 102.49.
+    // The restated level is what matches.
     REQUIRE(restated.applied.size() == 2);
     CHECK(restated.applied[1].handle() == restated.take_profit);
-    CHECK(same_bits(restated.applied[1].resolved_price, 102.49));
+    // expectation corrected: 102.49 -> 10249 * 0.01, because rule 13 books the limit's own tick at the crossing.
+    CHECK(same_bits(restated.applied[1].resolved_price, 10249 * 0.01));
     CHECK(restated.applied[1].cursor.point.interval_index == 4);
 
-    // nullopt keeps the kernel level: the same run as a host with no hook.
+    // nullopt keeps the sum: the same run as a host with no hook.
     const auto kept = hook_run("l7b-hook-null", [](const NativeAnchoredLevelView&) {
         return std::optional<double>{};
     });
@@ -1060,11 +1130,9 @@ void facts_resolve_at_the_arm() {
 // A native host places a Market parent with two anchored legs through
 // submit_bracket on the 0.01 grid, rounding Directional, and implements the
 // adapter's trigger projection inside the arm hook and its fill booking
-// inside resolve_execution_terms. The expected rows are the R4 harness's
-// R4_PINNED_DATA (tests/test_adapter_brackets_relower.cpp on branch
-// r5/R4-adapter-brackets, harvested from the unchanged adapter on engine main
-// 04330d4 with -DPINEFORGE_R4_HARVEST), re-harvested identically on this
-// tree's parent 3f6fd57 before this lane. Times are compared by bar index.
+// inside resolve_execution_terms. The expected rows were harvested from the
+// unchanged adapter on engine main 04330d4 and re-harvested identically on
+// this tree's parent 3f6fd57 before this lane. Times are compared by bar index.
 //
 // Adapter policy copied verbatim as TEST policy (never kernel options):
 //   directional_tick          src/source/pine_adapter.cpp:297-301
@@ -1168,7 +1236,7 @@ struct TwinExpected {
     std::vector<TwinRow> rows;
     double final_equity;
     double max_drawdown;
-    double max_runup;
+    std::optional<double> max_runup;
     double position_units;
 };
 
@@ -1182,8 +1250,12 @@ const std::vector<TwinExpected>& twin_expected() {
          {{1, 6, 100.0, 102.0, 2.0, 4.0, 1, 0}}, 10004.0, 3.5, 0.0, 0.0},
         {"trail-zero-offset", TwinShape::TrailZeroOffset,
          {{1, 6, 100.0, 103.75, 2.0, 7.5, 1, 0}}, 10007.5, 0.0, 0.0, 0.0},
+        // expectation corrected: bar 6 at 108 -> bar 3 at 111, because the reversal fills at the open.
+        // native API spec, 1.16.0 released behaviour (not a TradingView behaviour)
         {"parent-rejection", TwinShape::ParentRejection,
-         {{1, 6, 100.0, 108.0, 100.0, 800.0, 1, 0}}, 10800.0, 300.0, 0.0, 0.0},
+         {{1, 3, 100.0, 111.0, 100.0, 1100.0, 1, 0}}, 12100.0, 0.0,
+         std::nullopt,  // run-up: no pin until a TradingView reading
+         -100.0},
         {"cycle-revival", TwinShape::CycleRevival,
          {{1, 4, 100.0, 103.0, 2.0, 6.0, 1, 0}, {12, 12, 99.25, 99.0, 2.0, -0.5, 1, 0}},
          10005.5, 0.5, 0.0, 0.0},
@@ -1200,10 +1272,10 @@ std::vector<Bar> rejection_tape() {
     push(100.0, 100.0, 100.0, 100.0);
     push(100.0, 100.0, 100.0, 100.0);   // L fills @100
     push(100.0, 112.0,  99.0, 110.0);   // X + S queued
-    push(111.0, 112.0, 104.0, 111.0);   // S declined; 105 touched
+    push(111.0, 112.0, 104.0, 111.0);   // S reverses at the open before 105 is touched
     push(111.0, 111.0, 111.0, 111.0);
-    push(111.0, 111.0, 104.0, 111.0);   // re-issue arms 108
-    push(109.0, 109.0, 100.0, 101.0);   // the fresh 108 stop settles
+    push(111.0, 111.0, 104.0, 111.0);   // attempt to re-issue at 108
+    push(109.0, 109.0, 100.0, 101.0);   // crosses 108
     push(101.0, 101.0, 101.0, 101.0);
     return bars;
 }
@@ -1358,8 +1430,8 @@ private:
             }
             break;
         case TwinShape::ParentRejection:
-            // 100 % of equity long; at bar 2 a priced stop at 105 and a
-            // reversal that the account cannot afford at the +1 gap open.
+            // 100 % of equity long; at bar 2 queue a stop at 105 and a
+            // reversal for the next open.
             if (bar == 0) {
                 no::Request sized{no::Sized{no::Side::Long, no::EquityFraction{1.0}}, "L", ""};
                 const auto placed = submit(sized);
@@ -1468,7 +1540,7 @@ std::vector<std::string> twin_diff(const TwinExpected& want, const TwinObserved&
     }
     row_diff("final_equity", 0, got.final_equity, want.final_equity);
     row_diff("max_drawdown", 0, got.max_drawdown, want.max_drawdown);
-    row_diff("max_runup", 0, got.max_runup, want.max_runup);
+    if (want.max_runup) row_diff("max_runup", 0, got.max_runup, *want.max_runup);
     row_diff("position_units", 0, got.position_units, want.position_units);
     return out;
 }
@@ -1489,6 +1561,7 @@ void twin_of_the_r4_bracket_scenarios() {
         const bool expected_to_match = want.shape == TwinShape::FromEntryBracket
             || want.shape == TwinShape::FromEntryStopout
             || want.shape == TwinShape::TrailZeroOffset
+            || want.shape == TwinShape::ParentRejection
             || want.shape == TwinShape::CycleRevival;
         if (expected_to_match) CHECK(diff.empty());
     }
@@ -1505,6 +1578,7 @@ int main() {
 #else
     test("defaults are byte-identical", defaults_are_byte_identical);
     test("rounding snaps the level", rounding_snaps_the_level);
+    test("derived from rule 12a: an exit's limit and stop are counted exactly twice", counted_anchored_exits);
     test("rounding is validated at acceptance", rounding_is_validated_at_acceptance);
     test("rounding folds only when set", rounding_folds_only_when_set);
     test("hook restates the level", hook_restates_the_level);

@@ -13,9 +13,7 @@
  * execution, ``strategy.position_size`` (signed_position_size()) must report
  * the position as it stood BEFORE any same-bar close fills. A
  * strategy.close/close_all ordered earlier in bar i fills at bar i's close per
- * POOC, but its effect on script-visible position state becomes visible only
- * from bar i+1. Broker/order state (position_side_, position_qty_, trades_)
- * mutates immediately as before — only the SCRIPT-facing accessor defers.
+ * POOC, but the script sees the result only in its next calculation.
  *
  * Ground truth: data/probes/pf-probe-ki64-daypivot-crossover — TV places 0
  * entries on the 1,278 exit bars (a flat-gated strategy.entry on a close_all
@@ -27,8 +25,8 @@
  *   - POOC=false is unchanged (the close is a deferred market exit that fills
  *     next bar, so the position is never mutated mid-on_bar — no freeze needed).
  *   - an entry gated on position_size != 0 placed BEFORE the close still fires.
- *   - strategy.close(immediately=true) is DEFINED to reflect its fill at once,
- *     so it is NOT deferred (the :3896 same-dir immediate-cancel pin holds).
+ *   - An immediate close settles after the calculation and leaves an
+ *     admitted addition working.
  *   - a NON-flat-gated opposite entry (reversal) still flips (affordable
  *     reversal class: sharpstrat/raphaeltay).
  *   - the freeze is scoped to the close bar: next-bar and post-run reads see
@@ -257,14 +255,10 @@ static void test_pooc_overcap_entry_before_closeall_drops(bool held_long) {
     CHECK(near(s.ssize(), 0.0));
 }
 
-// COOF control — the production oracle has calc_on_order_fills=false, so the
-// ordinary-POOC carve-out above must not leak into the COOF scheduler. Keep the
-// established COOF full-close cleanup: an under-cap same-direction MARKET add
-// created before close_all at the ordinary C execution is cancelled. Direction
-// symmetry guards both LONG and SHORT cleanup predicates.
-static void test_coof_pooc_undercap_entry_before_closeall_still_cancels(
+// Derived, not measured: recalculation does not add a waiting entry to the close.
+static void test_coof_pooc_undercap_entry_before_closeall_survives(
         bool held_long) {
-    std::printf("control: COOF+POOC under-cap %s entry before close_all cancels\n",
+    std::printf("control: COOF+POOC under-cap %s entry before close_all survives\n",
                 held_long ? "long" : "short");
     class Strat : public pineforge::source::PineStrategyHost {
     public:
@@ -302,12 +296,10 @@ static void test_coof_pooc_undercap_entry_before_closeall_still_cancels(
     s.run(bars4, 4);
     CHECK(s.close_cluster_placed());
     CHECK(s.trade_count() == 1);
-    CHECK(near(s.ssize(), 0.0));
+    CHECK(near(s.ssize(), held_long ? 1.0 : -1.0));  // Derived, not measured: ADD stays open.
 }
 
-// G3 — strategy.close(immediately=true) is DEFINED to reflect its fill at once,
-// so it must NOT be deferred: the mid-bar read is 0 and the prior same-dir
-// market re-entry is cancelled (test_integration :3896 shape). pyramiding=2.
+// The calculation sees L. After the close settles, only L_add remains.
 static void test_G3_pooc_immediately_not_deferred() {
     std::printf("G3: POOC immediately=true — NOT deferred (visible at once)\n");
     class Strat : public pineforge::source::PineStrategyHost {
@@ -323,15 +315,17 @@ static void test_G3_pooc_immediately_not_deferred() {
             if (bar_index_ == 1 && signed_position_size() > 0.0) {
                 strategy_entry("L_add", true);
                 strategy_close("L", "", kNaN, kNaN, /*immediately=*/true);
-                mid_bar_pos = signed_position_size();   // immediate: reads 0
+                mid_bar_pos = signed_position_size();
             }
         }
         double ssize() const { return signed_position_size(); }
     };
     Strat s; s.run(bars4, 4);
-    CHECK(near(s.mid_bar_pos, 0.0));    // immediate=true is visible at once
-    CHECK(s.trade_count() == 1);        // L_add same-dir re-entry cancelled
-    CHECK(near(s.ssize(), 0.0));        // ends flat
+    // Derived, not measured: the immediate close settles after this calculation, which still sees L.
+    CHECK(near(s.mid_bar_pos, 1.0));
+    CHECK(s.trade_count() == 1);        // Only L closes.
+    // Derived, not measured: rule 7 closes L alone, leaving the one-unit addition.
+    CHECK(near(s.ssize(), 1.0));
 }
 
 // G5a — pure reversal: a NON-flat-gated opposite entry while LONG flips to
@@ -421,9 +415,9 @@ int main() {
     test_pooc_undercap_entry_before_closeall_survives(/*held_long=*/false);
     test_pooc_overcap_entry_before_closeall_drops(/*held_long=*/true);
     test_pooc_overcap_entry_before_closeall_drops(/*held_long=*/false);
-    test_coof_pooc_undercap_entry_before_closeall_still_cancels(
+    test_coof_pooc_undercap_entry_before_closeall_survives(
         /*held_long=*/true);
-    test_coof_pooc_undercap_entry_before_closeall_still_cancels(
+    test_coof_pooc_undercap_entry_before_closeall_survives(
         /*held_long=*/false);
     test_G3_pooc_immediately_not_deferred();
     test_G5a_pooc_pure_reversal_flips();

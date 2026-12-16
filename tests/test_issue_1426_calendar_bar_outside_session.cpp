@@ -121,8 +121,8 @@ void outside_session(const std::string& shape, const char* session,
         const std::string run = shape + ": execution " + std::to_string(i);
         expect(read.index == static_cast<int>(i / 4), run + " belongs to bar " + std::to_string(i / 4));
         expect(read.quote == points[i % 4], run + " runs at the bar's open, high, low and close in turn");
-        expect(read.first == (i % 4 == 0) && read.last == (i % 4 == 3),
-               run + " marks the bar's first and last execution");
+        // Derived from rule 24; the old value had no TradingView reading
+        expect(read.first && read.last, run + " is new and confirmed");
     }
 }
 

@@ -178,7 +178,7 @@ struct Wire {
     VALUE(no::EventId, x.run, x.ordinal)
     VALUE(no::Birth, x.acceptance_ordinal, x.decision_time_lower_bound)
     VALUE(no::CohortHandle, x.value)
-    VALUE(no::Transact, x.signed_units)
+    VALUE(no::Transact, x.signed_units, x.roundoff)
     VALUE(no::ReverseTo, x.signed_units)
     VALUE(no::HostSized, x.kind, x.side)
     VALUE(no::CashValue, x.cash)
@@ -200,14 +200,14 @@ struct Wire {
     VALUE(no::BindCohort, x.cohort)
     VALUE(no::Member, x.group, x.cohort, x.effect)
     VALUE(no::Request, x.intent, x.label, x.comment, x.trigger, x.capacity,
-          x.owner, x.group, x.anchor)
+          x.owner, x.group, x.anchor, x.fill_priority.open, x.fill_priority.path)
     VALUE(pineforge::NativeCoordinate, x.ordinal, x.interval_index, x.input_interval_index,
           x.open_ms, x.eligible_open_ms, x.last_traded_close_ms, x.next_period_open_ms,
           x.next_input_open_ms, x.effective_time_ms, x.source_price_time_ms,
           x.provenance, x.path_phase, x.completion)
     VALUE(no::MatchCursor, x.point, x.t)
-    VALUE(no::RemainingUnits, x.q)
-    VALUE(no::RemainingProjectionUnits, x.q)
+    VALUE(no::RemainingUnits, x.q, x.roundoff)
+    VALUE(no::RemainingProjectionUnits, x.q, x.roundoff)
     VALUE(no::Wait, x.parent)
     VALUE(no::ArmedTransaction, x.parent, x.cause, x.cause_cursor)
     VALUE(no::BookClose, x.cycle, x.side, x.binding_event, x.binding_cursor)
@@ -637,21 +637,23 @@ struct StoreValue final : pd::ScratchByteSource {
         return store.read(handle, pd::ScratchField::value, offset, out);
     }
 };
-// An arbitrarily long, independently spelled rejected attempt. Only its 48-byte
-// prefix and 72-byte suffix exist in memory. The comment is a byte formula,
+// An arbitrarily long, independently spelled rejected attempt. Only its 56-byte
+// prefix and 88-byte suffix exist in memory. The comment is a byte formula,
 // so neither the producer nor its oracle owns a maximum-record-sized string.
 // expectation corrected (#1186): the record carries decision_bar_index and decision_time_ms.
+// The amount carries its roundoff word, and the request ends with its open and
+// path fill-point priorities after the anchor.
 class LongNativeAttempt final : public pd::ScratchByteSource {
 public:
     LongNativeAttempt(std::uint64_t ordinal, std::uint64_t length) : length_(length) {
-        require(length <= std::numeric_limits<std::uint64_t>::max() - 120,
+        require(length <= std::numeric_limits<std::uint64_t>::max() - 144,
                 "procedural input length is representable");
-        const std::array<std::uint64_t, 6> words{{1, ordinal, 2, bits(-0.0), 0, length}};
+        const std::array<std::uint64_t, 7> words{{1, ordinal, 2, bits(-0.0), 0, 0, length}};
         for (std::size_t j = 0; j != words.size(); ++j)
             for (unsigned i = 0; i != 8; ++i)
                 prefix_[8 * j + i] = static_cast<std::byte>((words[j] >> (8 * i)) & 255);
     }
-    std::uint64_t size() const noexcept override { return 120 + length_; }
+    std::uint64_t size() const noexcept override { return 144 + length_; }
     ScratchStatus read(std::uint64_t offset, ScratchBuffer out) const noexcept override {
         if (offset > size() || out.size > size() - offset || (out.size && !out.data))
             return ScratchStatus::programming_error;
@@ -665,7 +667,7 @@ public:
         return ScratchStatus::ok;
     }
 private:
-    std::array<std::byte, 48> prefix_{};
+    std::array<std::byte, 56> prefix_{};
     std::uint64_t length_;
 };
 void equals_bytes(const pd::ScratchByteSource& source, const Bytes& model) {

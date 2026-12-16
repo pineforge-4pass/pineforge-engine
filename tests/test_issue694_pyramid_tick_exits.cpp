@@ -8,10 +8,9 @@
  *
  * A profit or loss given in ticks is a distance from an entry's own fill
  * price, so each fill of "L" has its own bracket: 500.00 away from its own
- * price, for its own quantity. A bracket that fills closes the oldest open
- * trade (first in, first out), and fills once. An entry whose order the
- * script places after the exit's last call has no bracket until the exit is
- * called again.
+ * price, for its own quantity. FIFO reports the oldest open trade first.
+ * While a named exit covers the position, a later entry with that id
+ * gets its own bracket at the fill.
  *
  * Every row drives the real source host over real bars and reads the trades
  * the engine closed. The expected exits are computed here from the row's own
@@ -35,6 +34,7 @@
 #include <cstdio>
 #include <functional>
 #include <limits>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -151,17 +151,12 @@ struct Row {
     bool is_long = true;
     int entry_bar = -1;
     int exit_bar = -1;
+    bool open_at_end = false;
 };
 
-Row expect(double entry, double exit, double quantity, bool is_long, int entry_bar, int exit_bar) {
-    Row row;
-    row.entry = entry;
-    row.exit = exit;
-    row.quantity = quantity;
-    row.is_long = is_long;
-    row.entry_bar = entry_bar;
-    row.exit_bar = exit_bar;
-    return row;
+Row expect(double entry, double exit, double quantity, bool is_long, int entry_bar, int exit_bar,
+           bool open_at_end = false) {
+    return {entry, exit, quantity, is_long, entry_bar, exit_bar, open_at_end};
 }
 
 bool near(double left, double right) {
@@ -170,33 +165,31 @@ bool near(double left, double right) {
 
 const char* side_name(bool is_long) { return is_long ? "long" : "short"; }
 
-// The closed trades of the run in the order the engine closed them, against
-// `want` in the same order.
+// The report lists closed trades in fill order, followed by the open lot
+// if one remains. Its mark at the final close is not a fill.
 void check_trades(const char* row, const char* kind, const Script& script,
-                  const std::vector<Bar>& bars, const std::vector<Row>& want) {
+                  const std::vector<Bar>& bars, std::vector<Row> want,
+                  std::optional<Row> want_open = std::nullopt) {
     PyramidHost host(script);
     host.run(bars.data(), static_cast<int>(bars.size()), "1", "1");
     const std::string error = host.last_error();
+    if (want_open) want.push_back(*want_open);
     std::vector<Row> got;
-    int open_rows = 0;
+    bool open_matches = true;
     for (int index = 0; index < host.report_trade_count(); ++index) {
         const Trade trade = host.get_report_trade(index);
         if (trade.open_at_end) {
-            ++open_rows;
-            continue;
+            open_matches = want_open && trade.entry_bar_index == want_open->entry_bar
+                && trade.entry_price == want_open->entry && trade.qty == want_open->quantity
+                && trade.is_long == want_open->is_long;
         }
-        Row seen;
-        seen.entry = trade.entry_price;
-        seen.exit = trade.exit_price;
-        seen.quantity = trade.qty;
-        seen.is_long = trade.is_long;
-        seen.entry_bar = trade.entry_bar_index;
-        seen.exit_bar = trade.exit_bar_index;
-        got.push_back(seen);
+        got.push_back({trade.entry_price, trade.exit_price, trade.qty, trade.is_long,
+                       trade.entry_bar_index, trade.exit_bar_index, trade.open_at_end});
     }
-    bool pass = error.empty() && open_rows == 0 && got.size() == want.size();
+    bool pass = error.empty() && open_matches && got.size() == want.size();
     for (std::size_t index = 0; pass && index < want.size(); ++index) {
         pass = got[index].is_long == want[index].is_long
+            && got[index].open_at_end == want[index].open_at_end
             && near(got[index].entry, want[index].entry)
             && near(got[index].exit, want[index].exit)
             && near(got[index].quantity, want[index].quantity)
@@ -205,22 +198,21 @@ void check_trades(const char* row, const char* kind, const Script& script,
     }
     ++rows_run;
     if (!pass) ++rows_failed;
-    std::printf("ROW %s RUN kind=%s closed=%zu expected_closed=%zu open_rows=%d "
-                "error=\"%s\"\n",
-                row, kind, got.size(), want.size(), open_rows, error.c_str());
+    std::printf("ROW %s RUN kind=%s trades=%zu expected_trades=%zu error=\"%s\"\n",
+                row, kind, got.size(), want.size(), error.c_str());
     for (std::size_t index = 0; index < got.size(); ++index) {
         std::printf("ROW %s OBSERVED trade=%zu side=%s entry=%.8f exit=%.8f qty=%.8f "
-                    "entry_bar=%d exit_bar=%d\n",
+                    "entry_bar=%d exit_bar=%d open=%d\n",
                     row, index, side_name(got[index].is_long), got[index].entry,
                     got[index].exit, got[index].quantity, got[index].entry_bar,
-                    got[index].exit_bar);
+                    got[index].exit_bar, got[index].open_at_end);
     }
     for (std::size_t index = 0; index < want.size(); ++index) {
         std::printf("ROW %s EXPECTED trade=%zu side=%s entry=%.8f exit=%.8f qty=%.8f "
-                    "entry_bar=%d exit_bar=%d\n",
+                    "entry_bar=%d exit_bar=%d open=%d\n",
                     row, index, side_name(want[index].is_long), want[index].entry,
                     want[index].exit, want[index].quantity, want[index].entry_bar,
-                    want[index].exit_bar);
+                    want[index].exit_bar, want[index].open_at_end);
     }
     std::printf("ROW %s %s\n", row, pass ? "PASS" : "FAIL");
 }
@@ -467,7 +459,7 @@ void check_crossover(const std::vector<Bar>& bars, int pyramiding) {
                 pyramid ? 700.0 : 600.0, pyramid ? 600.0 : kNaN, bars.size());
     const bool pass = host.last_error().empty() && host.first_possible_entry.size() == bars.size()
         && host.trade_count() == want_closed && invalid == 0 && other_level == expected_other
-        && (!pyramid || (first_stop == 1 && second_stop == 1));
+        && (pyramid ? (first_stop == 1 && second_stop == 1) : near(first_exit, 600.0));
     std::printf("ROW %s RUN kind=%s\n", row, pyramid ? "red-on-base" : "control");
     std::printf("ROW %s %s\n", row, pass ? "PASS" : "FAIL");
     ++rows_run;
@@ -479,11 +471,18 @@ void check_crossover(const std::vector<Bar>& bars, int pyramiding) {
     CrossoverHost control(pyramiding);
     control.run(control_bars.data(), static_cast<int>(control_bars.size()), "60", "60");
     const int changed = control.trade_count();
-    const bool control_pass = control.last_error().empty() && changed != host.trade_count();
-    std::printf("ROW %s CONTROL observed_closed=%d baseline_closed=%d "
-                "expected_different=1 error=\"%s\"\n", row, changed, host.trade_count(),
-                control.last_error().c_str());
-    std::printf("ROW %s CONTROL %s\n", row, control_pass ? "PASS" : "FAIL");
+    const int expected = pyramid ? 1 : 0;
+    const bool ready = host.last_error().empty() && control.last_error().empty();
+    const bool control_pass = ready && host.trade_count() == want_closed && changed == expected;
+    if (!ready) {
+        std::printf("ROW %s CONTROL NOT COMPARED: baseline error=\"%s\" changed error=\"%s\" "
+                    "expected both empty\n", row, host.last_error().c_str(),
+                    control.last_error().c_str());
+    }
+    std::printf("ROW %s CONTROL %s baseline_closed=%d/%d changed_closed=%d/%d "
+                "baseline_error=\"%s\" changed_error=\"%s\" expected_empty\n",
+                row, control_pass ? "PASS" : "FAIL", host.trade_count(), want_closed,
+                changed, expected, host.last_error().c_str(), control.last_error().c_str());
     if (!control_pass) ++rows_failed;
 }
 
@@ -587,19 +586,18 @@ int main() {
         script.after_orders = [](PyramidHost& host, int bar) {
             if (bar == 3) host.strategy_close("L", "", 1);
         };
+        // Derived from rule 7, not measured
+        // expectation corrected: 3 closes -> 2 closes and 1 open lot, because
+        // the close puts both exits to sleep. Only the first lot loses units
+        // at the fill, so only its target wakes up (rules 10 and 15).
         check_trades("long.profit-on-remaining-units", "red-on-base", script, bars,
                      {expect(first, bars[4].open, 1.0, true, 1, 4),
-                      expect(first, first + 1000.0 * kTick, 1.0, true, 1, 5),
-                      expect(second, second + 1000.0 * kTick, 1.0, true, 3, 5)});
+                      expect(first, first + 1000.0 * kTick, 1.0, true, 1, 5)},
+                     expect(second, bars.back().close, 1.0, true, 3, 6, true));
     }
 
-    // ---- The call that precedes the entry does not cover it -----------------
-    // Each bar calls strategy.exit first and strategy.entry second, so the
-    // second entry's order is younger than the exit's last call when it fills
-    // on bar 3: it has no bracket on that bar, whose low (93) is below its own
-    // 94. The call at bar 3's close gives it one. Bar 4 opens below 94: that
-    // stop fills at the open and closes the older trade; the older entry's
-    // own stop at 90 then closes the newer trade.
+    // The standing exit covers the second entry as soon as it fills.
+    // FIFO lists the older trade at the new stop and the newer one at 90.
     {
         const std::vector<Bar> bars = cutoff_bars();
         const double older = bars[1].open;
@@ -608,7 +606,8 @@ int main() {
                      script_of(true, true, {{0, 1.0}, {2, 1.0}},
                                [](int) { return ticks(kNaN, 1000.0); }),
                      bars,
-                     {expect(older, bars[4].open, 1.0, true, 1, 4),
+                     // Derived, not measured: rules 9 and 12a give the new lot a 104 - 10 stop before bar 3 reaches 93.
+                     {expect(older, newer - 1000.0 * kTick, 1.0, true, 1, 3),
                       expect(newer, older - 1000.0 * kTick, 1.0, true, 3, 4)});
         check_trades("long.pending-add-gets-stop-at-fill", "red-on-base",
                      script_of(true, false, {{0, 1.0}, {2, 1.0}},

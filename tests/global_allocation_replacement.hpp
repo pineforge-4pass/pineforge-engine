@@ -12,7 +12,7 @@
 // it back through the SIZED operator delete, so a test that had replaced the
 // plain new and the sized delete but not the nothrow new freed ASan's
 // operator-new block with free(), and ASan aborted it on alloc-dealloc-mismatch
-// (test_native_command_history_read and test_adapter_receipts_in_place on the
+// (test_native_command_history_read on the
 // sanitizers lane, INT17b). Here every form -- plain, array, nothrow, sized,
 // aligned and aligned nothrow, for new and for delete -- goes to one
 // allocator: std::malloc (posix_memalign past the fundamental alignment),

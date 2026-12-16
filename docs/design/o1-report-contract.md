@@ -25,11 +25,11 @@ establish provider availability.
 The envelope contains `metadata` followed by `report`, the unchanged
 `ReportC` / `pf_report_t` payload introduced in ABI 4. Do not append fields to
 either legacy struct: old callers allocate that exact size.
-`PF_ABI_VERSION` is now 7 for the 1.16.0 module rebuild; envelope version 1 is an
+`PF_ABI_VERSION` is now 8; envelope version 1 is an
 independent, opt-in contract. No existing function can be
 passed the address of an envelope in place of a report.
-<!-- expectation corrected: 6 -> 7, because the public source-adapter placement
-struct gains the exit's requested percentage. -->
+<!-- expectation corrected: 7 -> 8, because the old host-sized intent is
+rejected. -->
 
 Native clients select a mode before execution, check that the setter returns
 `PF_REPORT_MODE_ACCEPTED`, run normally, then read the envelope. They initialize
@@ -592,10 +592,10 @@ See the [JSON field types and presence table](../pages/report-schema.md#report_s
 Native C++ mode selection and envelope reads implement the runtime admission,
 capture metadata and completion checks described above. The envelope adds
 **zero** new `PF_API` declarations/definitions.
-`include/pineforge/pineforge.h` has 121 public declarations.
-`scripts/check_c_abi_runtime.py` pins 132 declarations across its four
-`RUNTIME_HEADERS` and 112 runtime implementations; `scripts/test_ci_verify.py`
-and `scripts/test_emit_abi_export_list.py` pin the same 132/112.
+`include/pineforge/pineforge.h` has 123 public declarations.
+`scripts/check_c_abi_runtime.py` pins 134 declarations across its four
+`RUNTIME_HEADERS` and 114 runtime implementations; `scripts/test_ci_verify.py`
+and `scripts/test_emit_abi_export_list.py` pin the same 134/114.
 The additive `pf_report_cache_stats` query reads command-cache and ledger
 resident bytes and optional-allocation bypasses without changing any envelope
 or existing C struct.

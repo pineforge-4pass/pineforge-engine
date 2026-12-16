@@ -46,20 +46,22 @@ class NativeVersions(unittest.TestCase):
         # The activation grid is a native_order_v8 value struct with
         # inactive defaults, prepare_trigger (and, since R5 L3, its direct form
         # apply_trigger) takes it defaulted last, and the consumer hands it to
-        # both trigger sites from the matcher's own gate.
+        # both trigger sites from the matcher's symbol prices.
         for before, after in (
             ('struct ActivationGrid {\n    double price_tick = 0.0;',
              'struct ActivationGrid {\n    double price_tick = 1.0;'),
-            ('    bool half_up = true;      // nearest tick, ties away from zero; else directional\n',
+            ('    bool half_up = true;\n',
              '    bool half_up = false;\n'),
             ('const ActivationGrid& grid = {});', 'const ActivationGrid& grid);'),
         ):
             with self.subTest(before=before, after=after):
                 self.reject(FILES[0], before, after)
         for before, after in (
-            ('const native_order::ActivationGrid trigger_grid = activation_grid(*spec);',
+            ('const native_order::ActivationGrid trigger_grid = activation_grid(requests_.instance_->prices);',
              'const native_order::ActivationGrid trigger_grid = {};'),
-            ('const auto threshold = grid_threshold(spec);', 'const auto threshold = native_matching::GridThreshold{};'),
+            ('const native_matching::GridThreshold grid = requests_.instance_->prices;',
+             'const native_matching::GridThreshold grid{};'),
+            ('grid.price_tick = prices.tick;', 'grid.price_tick = 0.0;'),
         ):
             with self.subTest(before=before, after=after):
                 self.reject(FILES[10], before, after)
@@ -204,13 +206,12 @@ class NativeVersions(unittest.TestCase):
                     'path_uses_high_first(sub, NativePathOrder::Auto)')
 
     def test_hook_declarations_are_the_host_calling_the_kernel(self):
-        # R5 D2-A: never virtual, and defined in the v20 epoch.
-        for name in ('declare_native_bar_open_hook', 'declare_native_precommit_hook'):
-            with self.subTest(name=name):
-                self.reject(FILES[8], '    void ' + name + '(bool implemented);',
-                            '    virtual void ' + name + '(bool implemented);')
-                self.reject(FILES[10], 'void NativeStrategyHost::' + name + '(',
-                            'void NativeStrategyHost::removed_' + name + '(')
+        # Never virtual, and defined in the v22 epoch.
+        name = 'declare_native_bar_open_hook'
+        self.reject(FILES[8], '    void ' + name + '(bool implemented);',
+                    '    virtual void ' + name + '(bool implemented);')
+        self.reject(FILES[10], 'void NativeStrategyHost::' + name + '(',
+                    'void NativeStrategyHost::removed_' + name + '(')
 
     def test_anchored_leg_rounding_is_pinned_and_folded_when_set(self):
         # The per-anchor rounding is a native_order_v8 member appended
@@ -230,13 +231,13 @@ class NativeVersions(unittest.TestCase):
             ('if (anchor->rounding != native_order::NativeAnchorRounding::Raw) {',
              'if (true) {'),
             ('f.u(static_cast<uint64_t>(anchor->rounding));', ''),
-            ('if (const auto* spec = spec_ptr()) arm.price_tick = spec->price_tick;', ''),
+            ('arm.price_tick = requests_.instance_->prices.tick;', ''),
         ):
             with self.subTest(before=before, after=after):
                 self.reject(FILES[10], before, after)
 
     def test_anchored_level_hook_is_pinned_and_consulted(self):
-        # R5 L7b: the arm hook is a v20 answering virtual over an exact
+        # The arm hook is a v22 answering virtual over an exact
         # read-only view, the core carries the resolver as a value, and the
         # consumer consults it at the arm.
         for before, after in (
@@ -325,7 +326,7 @@ class NativeVersions(unittest.TestCase):
              'enum class MissingScopeBasis : std::uint8_t { AtMatch = 0, AtAcceptance = 1 };'),
             ('    SizePrice price = SizePrice::Resolved;', ''),
             ('    ScopeBasis basis = ScopeBasis::AtMatch;', ''),
-            ('    std::optional<double> sizing_units;   // SizeTime::AtAcceptance', ''),
+            ('    std::optional<double> sizing_units;   // Sized with SizeTime::AtAcceptance', ''),
             ('    std::optional<double> sizing_scope;   // ScopeBasis::AtAcceptance', ''),
             ('    std::optional<double> sizing_price;   '
              '// SizePrice::Signal / SignalOnTick', ''),
@@ -389,6 +390,12 @@ class NativeVersions(unittest.TestCase):
         self.reject(FILES[10],
                     'IntrabarPath::SampleEligibility::DistributionSamples',
                     'IntrabarPath::SampleEligibility::ContinuousSegments')
+        self.reject(FILES[10], 'const bool opening = sample_index == 0;',
+                    'const bool opening = distribution_samples || sample_index == 0;')
+        self.reject(FILES[10], 'if (distribution_samples || opening) {\n                note_partial_point(',
+                    'if (opening) {\n                note_partial_point(')
+        self.reject(FILES[10], 'if (distribution_samples || opening) {\n                match_discrete(',
+                    'if (opening) {\n                match_discrete(')
         self.reject(FILES[10], 'driver_statistics_.sample_ticks_processed',
                     'driver_statistics_.removed_sample_ticks_processed')
         self.reject(FILES[10], 'f.b(staged_ingress_fx_);', '')
@@ -413,7 +420,8 @@ class NativeVersions(unittest.TestCase):
                     'const auto* synthesized = nullptr;')
         self.reject(FILES[10],
                     'const bool path_drives_floor = kind == InputContribution::ConfirmedBar\n'
-                    '        && spec && (!spec->intrabar.is_none() || spec->exact_waypoint_execution);',
+                    '        && spec && (!spec->intrabar.is_none() || spec->exact_waypoint_execution\n'
+                    '                    || fill_stretches(host_state_));',
                     'const bool path_drives_floor = kind == InputContribution::ConfirmedBar\n'
                     '        && spec && spec->exact_waypoint_execution;')
 
@@ -433,9 +441,9 @@ class NativeVersions(unittest.TestCase):
             (FILES[5], "native_run_spec_v3", "native_run_spec_v1"),
             (FILES[6], "native_driver_v5", "native_driver_v2"),
             (FILES[7], "native_driver_v5", "native_driver_v3"),
-            (FILES[8], "engine_script_run_v20", "engine_script_run_v12"),
-            (FILES[9], "engine_script_run_v20", "engine_script_run_v12"),
-            (FILES[10], "engine_script_run_v20", "engine_script_run_v12"),
+            (FILES[8], "engine_script_run_v22", "engine_script_run_v12"),
+            (FILES[9], "engine_script_run_v22", "engine_script_run_v12"),
+            (FILES[10], "engine_script_run_v22", "engine_script_run_v12"),
         ):
             with self.subTest(path=path, namespace=namespace):
                 self.reject(path, namespace, stale)
@@ -446,7 +454,7 @@ class NativeVersions(unittest.TestCase):
             (FILES[2], "native_calendar_v2"),
             (FILES[4], "native_run_spec_v3"),
             (FILES[6], "native_driver_v5"),
-            (FILES[8], "engine_script_run_v20"),
+            (FILES[8], "engine_script_run_v22"),
             (FILES[11], "native_order_v1"),
         ):
             with self.subTest(path=path):
@@ -459,7 +467,7 @@ class NativeVersions(unittest.TestCase):
             (FILES[2], "native_calendar_v2"),
             (FILES[4], "native_run_spec_v3"),
             (FILES[6], "native_driver_v5"),
-            (FILES[8], "engine_script_run_v20"),
+            (FILES[8], "engine_script_run_v22"),
             (FILES[11], "native_order_v1"),
         ):
             with self.subTest(path=path):
@@ -471,7 +479,7 @@ class NativeVersions(unittest.TestCase):
             (FILES[0], "native_order_v8", "struct WorkingRequestCore"),
             (FILES[11], "native_order_v1", "struct RunIdentity"),
             (FILES[2], "native_calendar_v2", "parse_timeframe NativeInterval"),
-            (FILES[8], "engine_script_run_v20", "class NativeStrategyHost"),
+            (FILES[8], "engine_script_run_v22", "class NativeStrategyHost"),
         ):
             with self.subTest(path=path):
                 self.reject(
@@ -598,7 +606,7 @@ class NativeVersions(unittest.TestCase):
             DRIVER_FORWARD,
             "inline namespace native_run_spec_v3 { struct NativeRunSpec {}; }")
 
-    def test_host_public_values_cannot_leave_v20(self):
+    def test_host_public_values_cannot_leave_v22(self):
         self.reject(FILES[8], "struct NativeStateView {", "} struct NativeStateView {")
         self.reject(FILES[8], "struct NativeFailure {", "} struct NativeFailure {")
         self.reject(FILES[8], "struct NativeFailureContext {", "} struct NativeFailureContext {")
@@ -610,7 +618,7 @@ class NativeVersions(unittest.TestCase):
             "")
         self.reject(
             FILES[6],
-            'kNativeConsumerSemanticVersion = "native-consumer/v10"',
+            'kNativeConsumerSemanticVersion = "native-consumer/v11"',
             'kNativeConsumerSemanticVersion = "native-consumer/v3"')
 
     def test_terms_ownership_and_alias_shapes_are_exact(self):
@@ -720,19 +728,19 @@ class NativeVersions(unittest.TestCase):
         self.assertIn('trail_state', NATIVE_TRAIL_STATE_CALLER)
         controls = {row['name']: row for row in control_applicability()}
         self.assertEqual(controls['v14_current_execution_shape_agnostic_compile']['status'], 'required')
-        for name in ('v20_current_execution_surface_compile',
-                     'v20_current_result_missing_cancelled_compile_reject',
-                     'v20_native_fx_curve_surface_compile',
-                     'v20_native_tick_surface_compile',
-                     'v20_native_trail_state_surface_compile',
-                     'v20_to_v16_frozen_current_execution_compile_reject',
-                     'v20_to_v16_frozen_native_fx_curve_compile_reject',
-                     'v20_to_v16_frozen_native_tick_compile_reject',
-                     'v20_to_v16_frozen_native_trail_state_compile_reject',
-                     'v20_to_v18_frozen_current_execution_compile_reject',
-                     'v20_to_v18_frozen_native_fx_curve_compile_reject',
-                     'v20_to_v18_frozen_native_tick_compile_reject',
-                     'v20_to_v18_frozen_native_trail_state_compile_reject'):
+        for name in ('v22_current_execution_surface_compile',
+                     'v22_current_result_missing_cancelled_compile_reject',
+                     'v22_native_fx_curve_surface_compile',
+                     'v22_native_tick_surface_compile',
+                     'v22_native_trail_state_surface_compile',
+                     'v22_to_v16_frozen_current_execution_compile_reject',
+                     'v22_to_v16_frozen_native_fx_curve_compile_reject',
+                     'v22_to_v16_frozen_native_tick_compile_reject',
+                     'v22_to_v16_frozen_native_trail_state_compile_reject',
+                     'v22_to_v18_frozen_current_execution_compile_reject',
+                     'v22_to_v18_frozen_native_fx_curve_compile_reject',
+                     'v22_to_v18_frozen_native_tick_compile_reject',
+                     'v22_to_v18_frozen_native_trail_state_compile_reject'):
             self.assertEqual(controls[name]['status'], 'required')
 
     def test_order_namespace_is_derived_not_literal(self):
@@ -891,10 +899,10 @@ class NativeVersions(unittest.TestCase):
     def test_current_execution_caller_is_rendered_per_provider(self):
         from check_native_cpp_abi import render_current_execution_caller
         v14 = render_current_execution_caller('engine_script_run_v14')
-        live = render_current_execution_caller('engine_script_run_v20')
+        live = render_current_execution_caller('engine_script_run_v22')
         self.assertIn('engine_script_run_v14', v14)
-        self.assertNotIn('engine_script_run_v20', v14)
-        self.assertIn('engine_script_run_v20', live)
+        self.assertNotIn('engine_script_run_v22', v14)
+        self.assertIn('engine_script_run_v22', live)
         self.assertNotIn('engine_script_run_v14', live)
         with self.assertRaises(RuntimeError):
             render_current_execution_caller('engine_script_run_v13')

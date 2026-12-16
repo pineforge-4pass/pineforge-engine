@@ -1,7 +1,7 @@
-// Public runs populate the pending book. A separate raw walk is the oracle;
-// the only instrumentation counts actual raw projection calls, not time.
-// Bounds are layout estimates from source, not measured.
+// Compare the standing book with the requests made by the script.
+// Count rows delivered by a bulk read, without timing the walk.
 #include <pineforge/pending_order_mirror.hpp>
+#include <pineforge/pineforge.h>
 #include <pineforge/source/pine_strategy_host.hpp>
 #include "global_allocation_replacement.hpp"
 
@@ -9,8 +9,9 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
-#include <cstring>
 #include <limits>
+#include <new>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -18,9 +19,7 @@
 
 namespace {
 using namespace pineforge;
-using Adapter = source::PineExecutionAdapter;
-using Snapshot = source::PlacementSnapshot;
-using Family = source::PineOrderFamily;
+using Standing = source::OrderLink::StandingOrder;
 constexpr double nan = std::numeric_limits<double>::quiet_NaN();
 int failures = 0;
 
@@ -28,94 +27,25 @@ int failures = 0;
     std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #condition); \
 } } while (false)
 
-// Existing explicit-instantiation access pattern: no class rewrite or
-// mutation hook. The book is populated only by public strategy commands.
-template<class Tag, auto Member> struct Access {
-    friend auto access(Tag) { return Member; }
-};
-struct Placements { friend auto access(Placements); };
-struct Live { friend auto access(Live); };
-struct SameBar { friend auto access(SameBar); };
-struct Entries { friend auto access(Entries); };
-struct Brackets { friend auto access(Brackets); };
-struct Coof { friend auto access(Coof); };
-struct Shadows { friend auto access(Shadows); };
-struct RawReads { friend auto access(RawReads); };
-template struct Access<Placements, &Adapter::placement_>;
-template struct Access<Live, &Adapter::live_handles_>;
-template struct Access<SameBar, &Adapter::pending_same_bar_commands_>;
-template struct Access<Entries, &Adapter::pending_entries_>;
-template struct Access<Brackets, &Adapter::pending_bracket_legs_>;
-template struct Access<Coof, &Adapter::pending_coof_requests_>;
-template struct Access<Shadows, &Adapter::source_shadow_pending_>;
-template struct Access<RawReads, &Adapter::projected_raw_pending_calls_>;
-
-struct RawRow {
-    Snapshot snapshot;
-    std::uint64_t incarnation;
-};
-
-std::vector<RawRow> raw_rows(const Adapter& adapter) {
-    std::vector<RawRow> rows;
-    const auto& placements = adapter.*access(Placements{});
-    for (const auto& handle : adapter.*access(Live{})) {
-        const auto found = placements.find(handle.incarnation);
-        if (found != placements.end()) rows.push_back({found->second, handle.incarnation});
-    }
-    const auto append = [&](const auto& queued) {
-        for (const auto& row : queued) rows.push_back({row.snapshot, 0});
-    };
-    append(adapter.*access(SameBar{}));
-    append(adapter.*access(Entries{}));
-    append(adapter.*access(Brackets{}));
-    append(adapter.*access(Coof{}));
-    append(adapter.*access(Shadows{}));
-    return rows;
-}
-
-bool exit_family(Family family) {
-    return family == Family::ExitLimit || family == Family::ExitStop
-        || family == Family::ExitTrail;
-}
-
-bool same_exit(const Snapshot& a, const Snapshot& b) {
-    // Compare the complete origin independently of the product equality.
-    return exit_family(a.family) && exit_family(b.family)
-        && a.source_id == b.source_id && a.from_entry == b.from_entry
-        && a.bracket_origin.incarnation == b.bracket_origin.incarnation
-        && a.bracket_origin.run.run_number == b.bracket_origin.run.run_number
-        && a.bracket_origin.run.session_key == b.bracket_origin.run.session_key;
-}
-
 struct Expected {
-    RawRow first;
-    source::PineExitLevels levels;
+    std::string id, from_entry, comment;
+    double units, limit, stop;
 };
 
-std::vector<Expected> oracle(const Adapter& adapter) {
-    const auto raw = raw_rows(adapter);
+// Only the raw standing_orders walk splits a bracket into working prices (rule 11).
+std::vector<Expected> working_legs(const std::vector<Expected>& requests) {
     std::vector<Expected> rows;
-    for (std::size_t i = 0; i < raw.size(); ++i) {
-        bool duplicate = false;
-        for (std::size_t j = 0; j < i; ++j)
-            if (same_exit(raw[i].snapshot, raw[j].snapshot)) duplicate = true;
-        if (duplicate) continue;
-        Expected row{raw[i], raw[i].snapshot.exit_levels};
-        for (std::size_t j = i + 1; j < raw.size(); ++j) {
-            if (!same_exit(raw[i].snapshot, raw[j].snapshot)) continue;
-            const auto& levels = raw[j].snapshot.exit_levels;
-            const auto take = [](double value, double& out) {
-                if (!std::isnan(value)) out = value;
-            };
-            take(levels.limit, row.levels.limit);
-            take(levels.stop, row.levels.stop);
-            take(levels.trail_points, row.levels.trail_points);
-            take(levels.trail_price, row.levels.trail_price);
-            take(levels.trail_offset, row.levels.trail_offset);
-            take(levels.profit_ticks, row.levels.profit_ticks);
-            take(levels.loss_ticks, row.levels.loss_ticks);
+    rows.reserve(2 * requests.size());
+    for (const auto& r : requests) {
+        if (r.from_entry.empty() || std::isnan(r.units)) {
+            rows.push_back(r);
+            continue;
         }
-        rows.push_back(std::move(row));
+        const auto& text = r.comment.empty() ? r.id : r.comment;
+        if (!std::isnan(r.limit))
+            rows.push_back({r.id, r.from_entry, text, r.units, r.limit, nan});
+        if (!std::isnan(r.stop))
+            rows.push_back({r.id, r.from_entry, text, r.units, nan, r.stop});
     }
     return rows;
 }
@@ -125,26 +55,22 @@ bool same_double(double a, double b) {
 }
 
 void check_row(const pf_pending_order_v1_t& got, const Expected& want) {
-    const auto& first = want.first.snapshot;
-    const std::string id = first.family == Family::Close
-        ? "__close__" + first.source_id : first.source_id;
-    CHECK(std::strcmp(got.id, id.c_str()) == 0);
-    CHECK(std::strcmp(got.from_entry, first.from_entry.c_str()) == 0);
-    CHECK(std::strcmp(got.comment, first.comment.c_str()) == 0);
-    CHECK(got.incarnation == want.first.incarnation);
-    CHECK(got.created_seq == static_cast<std::int64_t>(first.source_sequence));
-    CHECK(same_double(got.limit_price, want.levels.limit));
-    CHECK(same_double(got.stop_price, want.levels.stop));
-    CHECK(same_double(got.trail_points, want.levels.trail_points));
-    CHECK(same_double(got.trail_price, want.levels.trail_price));
-    CHECK(same_double(got.trail_offset, want.levels.trail_offset));
-    CHECK(same_double(got.profit_ticks, want.levels.profit_ticks));
-    CHECK(same_double(got.loss_ticks, want.levels.loss_ticks));
+    CHECK(got.id == want.id);
+    CHECK(got.from_entry == want.from_entry);
+    CHECK(got.comment == want.comment);
+    // derived from the rule; the old value had no TradingView reading
+    // 5, 11b. A retained place cannot identify a new call or its birth.
+    CHECK(got.incarnation == 0 && got.created_seq == 0);
+    CHECK(same_double(got.qty, want.units));
+    CHECK(same_double(got.limit_price, want.limit));
+    CHECK(same_double(got.stop_price, want.stop));
+    CHECK(std::isnan(got.trail_points) && std::isnan(got.trail_price));
+    CHECK(std::isnan(got.trail_offset));
+    CHECK(std::isnan(got.profit_ticks) && std::isnan(got.loss_ticks));
 }
 
-std::uint64_t enumerate(source::PineStrategyHost& host, Adapter& adapter,
-                        const std::vector<Expected>& expected, bool reverse = false) {
-    const auto before = adapter.*access(RawReads{});
+void enumerate(source::PineStrategyHost& host, const std::vector<Expected>& expected,
+               bool reverse = false) {
     std::size_t copied = 0;
     // Exercise the client facade and its usual repeated size() condition.
     for (int i = 0; i < host.observe_pending_count_v1(); ++i) {
@@ -157,26 +83,57 @@ std::uint64_t enumerate(source::PineStrategyHost& host, Adapter& adapter,
         ++copied;
     }
     CHECK(copied == expected.size());
-    return adapter.*access(RawReads{}) - before;
 }
 
-std::uint64_t enumerate_levels(source::PineStrategyHost& host, Adapter& adapter,
-                               const std::vector<Expected>& expected) {
-    const auto before = adapter.*access(RawReads{});
+void enumerate_levels(source::PineStrategyHost& host, const std::vector<Expected>& expected) {
     std::size_t copied = 0;
     for (int i = 0; i < host.observe_pending_count_v1(); ++i) {
         double stop = nan, limit = nan, trail = nan;
         CHECK(host.observe_pending_effective_levels(i, &stop, &limit, &trail) == 0);
         if (static_cast<std::size_t>(i) < expected.size()) {
-            const auto& want = expected[static_cast<std::size_t>(i)].levels;
+            const auto& want = expected[static_cast<std::size_t>(i)];
             CHECK(same_double(stop, want.stop));
             CHECK(same_double(limit, want.limit));
-            CHECK(same_double(trail, want.trail_price));
+            CHECK(std::isnan(trail));
         } else CHECK(false);
         ++copied;
     }
     CHECK(copied == expected.size());
-    return adapter.*access(RawReads{}) - before;
+}
+
+// The link lends the strings until the next change to the book. Read
+// each row once per pass, even when comparing from the end.
+enum class Pass { Forward, Reverse, Levels };
+std::uint64_t walk(const source::OrderLink& link, const std::vector<Expected>& expected,
+                   Pass pass) {
+    std::vector<Standing> seen;
+    seen.reserve(expected.size());
+    const int visits = link.standing_orders([&](const Standing& row) {
+        seen.push_back(row);
+        return true;
+    });
+    CHECK(visits == static_cast<int>(seen.size()));
+    if (seen.size() != expected.size()) {
+        std::fprintf(stderr, "NOT COMPARED standing orders: got %zu, expected %zu\n",
+                     seen.size(), expected.size());
+        ++failures;
+        return seen.size();
+    }
+    for (std::size_t i = 0; i < seen.size(); ++i) {
+        const auto index = pass == Pass::Reverse ? seen.size() - 1 - i : i;
+        const auto& got = seen[index];
+        const auto& want = expected[index];
+        CHECK(same_double(got.limit, want.limit));
+        CHECK(same_double(got.stop, want.stop));
+        CHECK(std::isnan(got.activation));
+        if (pass == Pass::Levels) continue;
+        CHECK(got.id == want.id && got.from_entry == want.from_entry);
+        CHECK(got.comment == want.comment && same_double(got.units, want.units));
+        CHECK(std::isnan(got.trail_points) && std::isnan(got.trail_price));
+        CHECK(std::isnan(got.trail_offset));
+        CHECK(std::isnan(got.profit_ticks) && std::isnan(got.loss_ticks));
+    }
+    return seen.size();
 }
 
 class ScalingHost final : public source::PineStrategyHost {
@@ -202,20 +159,29 @@ public:
             strategy_exit("exit-" + std::to_string(i), "held",
                           200.0 + i, 50.0 - i / 1000.0, nan, nan, nan, nan,
                           "pending bracket", 1.0);
-        const auto expected = oracle(adapter_);
-        CHECK(expected.size() == static_cast<std::size_t>(count_));
-        CHECK(raw_rows(adapter_).size() == 2 * expected.size());
-        calls = enumerate(*this, adapter_, expected);
-        std::printf("projected pending rows=%d raw_calls=%llu bound=%llu\n",
+        std::vector<Expected> requests;
+        requests.reserve(count_);
+        for (int i = 0; i < count_; ++i) {
+            // derived from the rule; the old value had no TradingView reading
+            // 1, 12a. Round a sell stop down, counting tenths of a cent.
+            const int cents = 5000 - (i + 9) / 10;
+            requests.push_back({"exit-" + std::to_string(i), "held", "pending bracket",
+                                1.0, 200.0 + i, cents * 0.01});
+        }
+        const auto expected = working_legs(requests);
+        // expectation corrected: 2 * count_ -> count_, because each exit has one host row.
+        CHECK(observe_pending_count_v1() == count_);
+        calls = walk(link_, expected, Pass::Forward);
+        std::printf("projected pending brackets=%d visits=%llu bound=%llu\n",
                     count_, static_cast<unsigned long long>(calls),
                     static_cast<unsigned long long>(4ULL * count_));
         CHECK(calls > 0);
         if (calls > 4ULL * static_cast<std::uint64_t>(count_))
-            std::fputs("FAIL projected pending raw projection calls exceeded linear bound\n", stderr);
+            std::fputs("FAIL projected pending visits exceeded linear bound\n", stderr);
         CHECK(calls <= 4ULL * static_cast<std::uint64_t>(count_));
         if (failures != 0) return;
-        CHECK(enumerate(*this, adapter_, expected, true) <= 4ULL * count_);
-        CHECK(enumerate_levels(*this, adapter_, expected) <= 4ULL * count_);
+        CHECK(walk(link_, expected, Pass::Reverse) <= 4ULL * count_);
+        CHECK(walk(link_, expected, Pass::Levels) <= 4ULL * count_);
         observed = true;
     }
     std::uint64_t calls = 0;
@@ -226,43 +192,73 @@ private:
 
 class MutationHost final : public source::PineStrategyHost {
 public:
-    void check() {
-        const auto expected = oracle(adapter_);
-        enumerate(*this, adapter_, expected);
-        enumerate(*this, adapter_, expected, true);
-        enumerate_levels(*this, adapter_, expected);
+    MutationHost() {
+        // Cancelling pending orders does not close the filled parent.
+        source::PineStrategyConfig config;
+        config.pyramiding = 2;
+        configure_pine_strategy(config);
+    }
+    void check(const std::vector<Expected>& expected) {
+        enumerate(*this, expected);
+        enumerate(*this, expected, true);
+        enumerate_levels(*this, expected);
         pf_pending_order_v1_t invalid{};
         CHECK(observe_pending_copy_v1(-1, &invalid) == -1);
         CHECK(observe_pending_copy_v1(static_cast<int>(expected.size()), &invalid) == -1);
         const auto hash = broker_state_hash_projection();
-        enumerate(*this, adapter_, expected);
+        enumerate(*this, expected);
         CHECK(broker_state_hash_projection() == hash);
         ++observations;
+    }
+    std::vector<Expected> orders, children;
+    void check_book() {
+        auto requests = orders;
+        requests.insert(requests.end(), children.begin(), children.end());
+        check(requests);
     }
     void on_source_bar(const Bar&) override {
         if (pine_bar_index() == 0) {
             strategy_entry("parent", true, 50.0, nan, 16.0);
-            for (int i = 0; i < 8; ++i)
+            orders = {{"parent", "", "", 16, 50, nan}};
+            children.clear();
+            for (int i = 0; i < 8; ++i) {
                 strategy_exit("child-" + std::to_string(i), "parent",
                               200.0 + i, 10.0 + i, nan, nan, nan, nan, "", 1.0);
-            check();
+                children.push_back({"child-" + std::to_string(i), "parent", "", nan,
+                                    200.0 + i, 10.0 + i});
+            }
+            check_book();
             strategy_exit("child-3", "parent", nan, 25.0, nan, nan, nan, nan, "", 1.0);
-            check(); // reissue changes family and raw membership
+            children[3].limit = nan;
+            children[3].stop = 25;
+            check_book();
             strategy_cancel("child-1");
-            check();
-            for (int i = 0; i < 80; ++i)
+            children.erase(children.begin() + 1);
+            check_book();
+            for (int i = 0; i < 80; ++i) {
                 strategy_order("order-" + std::to_string(i), true, 1.0, 5.0);
-            check(); // insertions move vector storage
+                orders.push_back({"order-" + std::to_string(i), "", "", 1, 5, nan});
+            }
+            check_book(); // insertions move vector storage
         } else if (pine_bar_index() == 1) {
-            check(); // the pending parent filled; its brackets materialized
+            orders.erase(orders.begin());
+            // expectation corrected: 2 -> 1, because each attached child keeps both prices on one row.
+            for (auto& child : children) {
+                child.units = 1;
+                child.comment = child.id;
+            }
+            check_book(); // the pending parent filled; its brackets materialized
             strategy_exit("child-3", "parent", 250.0, 20.0, nan, nan, nan, nan, "", 1.0);
-            check();
+            children[2].limit = 250;
+            children[2].stop = 20;
+            check_book();
             strategy_cancel_all();
-            check();
+            check({});
             CHECK(observe_pending_count_v1() == 0);
             strategy_entry("new-parent", true, 5.0, nan, 1.0);
             strategy_exit("new-child", "new-parent", 300.0, 1.0);
-            check(); // repopulation after clear must not reuse old indexes
+            check({{"new-parent", "", "", 1, 5, nan},
+                   {"new-child", "new-parent", "", nan, 300, 1}});
         }
     }
     int observations = 0;
@@ -293,14 +289,29 @@ public:
             strategy_exit("exit-" + std::to_string(i), "held",
                           200.0 + i, 50.0 - i, nan, nan, nan, nan, "", 1.0);
         strategy_order("resting", true, 2.0, 1.0);
-        const auto expected = oracle(adapter_);
-        CHECK(expected.size() == 4);
-        if (expected.size() != 4) return;
-        int opening = -1;
-        for (std::size_t i = 0; i < expected.size(); ++i)
-            if (expected[i].first.snapshot.opening) opening = static_cast<int>(i);
-        CHECK(opening >= 0);
-        if (opening < 0) return;
+        // expectation corrected: 7 -> 4, because the host shows one bid and three complete exits.
+        const std::vector<Expected> expected{{"resting", "", "", 2, 1, nan},
+                                             {"exit-0", "held", "exit-0", 1, 200, 50},
+                                             {"exit-1", "held", "exit-1", 1, 201, 49},
+                                             {"exit-2", "held", "exit-2", 1, 202, 48}};
+        const auto working = working_legs(expected);
+        std::set<std::string_view> requests;
+        int opening = -1, index = 0;
+        link_.standing_orders([&](const Standing& order) {
+            requests.insert(order.id);
+            if (order.id == "resting") {
+                CHECK(order.buy && order.limit == 1.0 && order.units == 2.0);
+                opening = index;
+            }
+            ++index;
+            return true;
+        });
+        if (requests.size() != 4 || index != static_cast<int>(working.size()) || opening != 0) {
+            std::fprintf(stderr, "NOT COMPARED pending allocation: requests %zu/4 rows %d/%zu "
+                         "opening %d/0\n", requests.size(), index, working.size(), opening);
+            ++failures;
+            return;
+        }
         const auto hash = broker_state_hash_projection();
         const auto before = global_allocation::allocations;
         const auto refused = global_allocation::refused;
@@ -310,6 +321,15 @@ public:
         std::fprintf(stderr, "pending allocation observer=%d fault=%zu\n",
                      static_cast<int>(observer_), fault_);
         global_allocation::fail_after = fault_;
+        // Only the buffered view allocates. Interrupt its construction,
+        // then read the same book directly with allocations disabled.
+        try {
+            CHECK(source_pending_view().size() == expected.size());
+        } catch (const std::bad_alloc&) {
+            CHECK(fault_ != std::numeric_limits<std::size_t>::max());
+        }
+        global_allocation::fail_after = std::numeric_limits<std::size_t>::max();
+        global_allocation::refusing = true;
         switch (observer_) {
         case Observer::Count: result = observe_pending_count_v1(); break;
         case Observer::Copy: result = observe_pending_copy_v1(1, &copied); break;
@@ -319,7 +339,7 @@ public:
             result = observe_probe_fill_qty(opening, 100.0, &qty, &close_only, &partition); break;
         case Observer::Resolved: result = observe_pending_level_resolved(1); break;
         }
-        global_allocation::fail_after = std::numeric_limits<std::size_t>::max();
+        global_allocation::refusing = false;
         allocations = global_allocation::allocations - before;
         const auto refusals = global_allocation::refused - refused;
         if (fault_ == std::numeric_limits<std::size_t>::max()) {
@@ -327,8 +347,7 @@ public:
             CHECK(allocations > 0);
         } else {
             CHECK(refusals == 1);
-            // Only the allocations preceding the fault succeeded. An exact
-            // scan must not allocate, including the sibling-level merge.
+            // Only the allocations preceding the fault succeeded.
             CHECK(allocations == fault_);
         }
         switch (observer_) {
@@ -336,20 +355,24 @@ public:
         case Observer::Copy: CHECK(result == 0); check_row(copied, expected[1]); break;
         case Observer::Levels:
             CHECK(result == 0);
-            CHECK(same_double(stop, expected[1].levels.stop));
-            CHECK(same_double(limit, expected[1].levels.limit));
-            CHECK(same_double(trail, expected[1].levels.trail_price));
+            CHECK(same_double(stop, expected[1].stop));
+            CHECK(same_double(limit, expected[1].limit));
+            CHECK(std::isnan(trail));
             break;
         case Observer::Probe:
-            CHECK(result == 0 && qty == 2.0 && close_only == 0 && partition == 0); break;
+            CHECK(result == 0 && qty == 2.0 && close_only == 0);
+            // Follows the interface: a supplied quantity or amount is partition 0; the old value had no TradingView reading.
+            CHECK(partition == PF_FILL_QTY_PARTITION_EXPLICIT);
+            break;
         case Observer::Resolved: CHECK(result == 1); break;
         }
         const auto retry = global_allocation::allocations;
         CHECK(observe_pending_count_v1() == static_cast<int>(expected.size()));
+        CHECK(source_pending_view().size() == expected.size());
         if (refusals) CHECK(global_allocation::allocations > retry);
         CHECK(broker_state_hash_projection() == hash);
-        enumerate(*this, adapter_, expected);
-        enumerate_levels(*this, adapter_, expected);
+        enumerate(*this, expected);
+        enumerate_levels(*this, expected);
         observed = true;
     }
     std::size_t allocations = 0;

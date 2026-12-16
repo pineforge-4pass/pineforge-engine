@@ -100,6 +100,29 @@ void test_req_equals_script_rejected() {
     std::cout << "test_req_equals_script_rejected passed.\n";
 }
 
+// The session's last minute shares the preceding hour's bucket.
+// Keep the complete hour and leave the extra minute out of its close.
+void test_complete_hour_before_short_remainder() {
+    InputPassthroughHarness strat("60");
+    strat.set_syminfo_timezone("UTC");
+    strat.set_syminfo_session("1725-0500,0845-1346:23456");
+    constexpr int64_t start = 1704153600000LL + (12 * 60 + 45) * 60000LL;
+    auto minutes = make_minute_bars(61);
+    for (auto& bar : minutes) bar.timestamp += start;
+    const Bar chart{1, 61, 1, 61, 610, start};
+    const bool installed = strat.set_aux_security_feed(minutes.data(), 61, "1");
+    if (!installed)
+        std::cerr << "NOT COMPARED: minute feed installed " << installed
+                  << "/1: " << strat.last_error() << '\n';
+    assert(installed);
+    strat.run(&chart, 1, "120", "120");
+    if (!strat.last_error().empty() || strat.per_bar_arrays.size() != 1)
+        std::cerr << "NOT COMPARED: error '" << strat.last_error()
+                  << "'/empty, chart bars " << strat.per_bar_arrays.size() << "/1\n";
+    assert(strat.last_error().empty() && strat.per_bar_arrays.size() == 1);
+    assert(strat.per_bar_arrays.front() == std::vector<double>{60.0});
+}
+
 void test_req_below_input_uses_synthesis() {
     InputPassthroughHarness strat("1");
     std::vector<Bar> bars;
@@ -133,6 +156,7 @@ int main() {
     test_req_equals_input_raw_passthrough();
     test_req_between_input_and_script_aggregated();
     test_req_equals_script_rejected();
+    test_complete_hour_before_short_remainder();
     test_req_below_input_uses_synthesis();
     test_req_non_divisor_of_script_rejected();
     std::cout << "All test_security_lower_tf_input_passthrough tests passed.\n";

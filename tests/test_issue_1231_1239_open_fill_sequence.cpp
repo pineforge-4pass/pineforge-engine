@@ -7,10 +7,11 @@
 namespace {
 using namespace pineforge;
 using ChartScript = std::remove_pointer_t<decltype(source::PineRuntimeSecurityScope::current_owner())>;
+using Phase = NativePathPhase;
 // S: Long only, fill recalculation on; closing execution, every-tick calculation
 // and bar magnification off. Both exits have a stop and a limit. The earlier
 // limit sells at the open. Its recalculation buys at the open. That buy places
-// a limit already below the open; it sells at the open. Its recalculation
+// a limit already below the open; it books the open price. Its recalculation
 // buys at the high. All four fills belong to the same bar.
 // measured on TradingView with owned scripts (2026-12-03)
 class OpenSequence final : public ChartScript {
@@ -47,14 +48,13 @@ public:
         const bool buy = fill.opened_units > 0 && fill.closed_units == 0;
         const bool sell = fill.opened_units == 0 && fill.closed_units > 0
             && fill.closed_trade_count == 1 && get_trade(static_cast<int>(fill.first_trade_index)).is_long;
-        const auto phase = fill.cursor.point.path_phase;
-        const bool at_open = phase == NativePathPhase::Open
-            || (phase == NativePathPhase::Low && fill.cursor.t == 0.0);
         fills.push_back({fill.request().label, buy ? "buy" : sell ? "sell" : "other",
-                         fill.raw_price, fill.resolved_price, at_open, phase == NativePathPhase::High});
+                         fill.raw_price, fill.resolved_price, fill.cursor.point.path_phase,
+                         fill.cursor.t});
     }
 
-    bool check(const char* id, std::size_t position, const char* side, double price) const {
+    bool check(const char* id, std::size_t position, const char* side, double price,
+               Phase phase, double print) const {
         std::size_t count = 0, at = 0;
         for (std::size_t i = 0; i < fills.size(); ++i) {
             if (fills[i].id == id) { ++count; at = i; }
@@ -64,17 +64,19 @@ public:
             return false;
         }
         const auto& fill = fills[at];
-        const bool at_point = position == 4 ? fill.at_high : fill.at_open;
-        if (at + 1 == position && fill.side == side && at_point && fill.print == price && fill.price == price)
+        // At t = 0 the engine records the start of the phase, whose
+        // raw price can differ from the price booked for the trade.
+        if (at + 1 == position && fill.side == side && fill.phase == phase && fill.t == 0.0
+            && fill.print == print && fill.price == price)
             return true;
-        std::fprintf(stderr, "%s FAIL: expected fill %zu %s at %s %.17g; got %zu %s, "
-                     "open=%d high=%d print %.17g price %.17g\n", id, position, side,
-                     position == 4 ? "high" : "open", price, at + 1, fill.side.c_str(),
-                     fill.at_open, fill.at_high, fill.print, fill.price);
+        std::fprintf(stderr, "%s FAIL: expected fill %zu %s phase %d t=0 print %.17g price %.17g;"
+                     " got %zu %s phase %d t=%.17g print %.17g price %.17g\n", id, position,
+                     side, static_cast<int>(phase), print, price, at + 1, fill.side.c_str(),
+                     static_cast<int>(fill.phase), fill.t, fill.print, fill.price);
         return false;
     }
 
-    struct Fill { std::string id, side; double print, price; bool at_open, at_high; };
+    struct Fill { std::string id, side; double print, price; Phase phase; double t; };
     std::vector<Fill> fills;
     int calls = 0;
 };
@@ -86,10 +88,17 @@ int main() {
                                    {52, 55, 51.75, 53, 41, 480000}};
     OpenSequence script;
     script.run(bars, 3, "1", "1", false);
-    const bool s1 = script.check("s1", 1, "sell", bars[2].open);
-    const bool s2 = script.check("s2", 2, "buy", bars[2].open);
-    const bool s3 = script.check("s3", 3, "sell", bars[2].open);
-    const bool s4 = script.check("s4", 4, "buy", bars[2].high);
+    // Both the sale and its reply trade at the opening point.
+    const bool s1 = script.check("s1", 1, "sell", bars[2].open, Phase::Open, bars[2].open);
+    // Derived from version 5 rule 1; the earlier phase was not measured.
+    const bool s2 = script.check("s2", 2, "buy", bars[2].open, Phase::Open, bars[2].open);
+    // Derived, not measured: the low's calculation sends the sale at the raw low.
+    // expectation corrected: open -> low, because the rise starts at the raw low.
+    const double third_print = bars[2].low;
+    // Derived from version 5 rule 1; the earlier phase was not measured.
+    const bool s3 = script.check("s3", 3, "sell", bars[2].open, Phase::Low, third_print);
+    // Derived from version 5 rule 1; the earlier phase was not measured.
+    const bool s4 = script.check("s4", 4, "buy", bars[2].high, Phase::High, bars[2].high);
     if (!script.last_error().empty() || script.fills.size() != 4) {
         std::fprintf(stderr, "S NOT COMPARED: expected four fills and no error; got %zu (%s)\n",
                      script.fills.size(), script.last_error().c_str());

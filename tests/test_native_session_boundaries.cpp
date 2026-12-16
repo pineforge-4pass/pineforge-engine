@@ -13,8 +13,8 @@
 // aggregation of the tape, never against the code under test:
 //
 //   1. the public TimeframeAggregator("60", "15") on the two-window tape
-//      completes 4, 4, 2 (clipped at the 02:30 break), 2 (opened by the 03:30
-//      reopen), 4, 4 -- each on its own last bar -- and the one-window control
+//      completes 4, 4, 2 before the break and 4, 4, 2 after the restart,
+//      each on its own last bar. The one-window control
 //      "0000-0600" keeps its six full buckets;
 //   2. "D" over the same tape completes ONCE, on the day's last bar, with all
 //      twenty inputs, and the day's close is the last window's, 06:00;
@@ -54,6 +54,7 @@
 // kernel-only profile.
 
 #include <pineforge/native_host.hpp>
+#include <pineforge/native_calendar.hpp>
 #include <pineforge/timeframe.hpp>
 
 #include <algorithm>
@@ -61,6 +62,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -111,14 +113,25 @@ struct Group {
     Bar bar{};
 };
 
-// Consecutive bars grouped by the `width`-wide grid anchored at `origin`: the
-// independent oracle every witness compares to.
+// Read only the declared window clocks. Form the sample keys by hand.
 std::vector<Group> hand_groups(const std::vector<Bar>& bars, std::int64_t origin,
-                               std::int64_t width) {
+                               std::int64_t width, const char* session) {
+    const auto calendar = native_calendar::parse_session(session, "UTC");
+    CHECK(calendar.has_value());
+    if (!calendar) return {};
     std::vector<Group> groups;
     for (std::size_t i = 0; i < bars.size(); ++i) {
-        const std::int64_t key =
-            origin + ((bars[i].timestamp - origin) / width) * width;
+        const auto elapsed = bars[i].timestamp - origin;
+        const auto& hours = calendar->on_day(bars[i].timestamp / kDay);
+        const auto day = origin + (elapsed / kDay) * kDay;
+        auto start = day;
+        for (const auto& window : hours.windows()) {
+            const auto offset = (window.start_minutes() - hours.origin_minutes() + 1440) % 1440;
+            const auto open = day + offset * kMinute;
+            if (width < kDay && !window.joins_previous() && open <= bars[i].timestamp)
+                start = std::max(start, open);
+        }
+        const std::int64_t key = start + ((bars[i].timestamp - start) / width) * width;
         if (groups.empty() || groups.back().key_ms != key) {
             Group group;
             group.key_ms = key;
@@ -192,11 +205,9 @@ std::vector<Completion> aggregate(const std::string& target, const std::string& 
     return out;
 }
 
-void check_hourly_completions(const char* session) {
-    const std::vector<Bar> bars =
-        tape_of(std::string(session) == kOneWindow ? one_window_minutes()
-                                                   : two_window_minutes());
-    const std::vector<Group> want = hand_groups(bars, 0, kHour);
+void check_hourly_completions(const char* session, const std::vector<int>& minutes) {
+    const std::vector<Bar> bars = tape_of(minutes);
+    const std::vector<Group> want = hand_groups(bars, 0, kHour, session);
     const std::vector<Completion> got = aggregate("60", session, bars);
     CHECK(want.size() == 6);
     CHECK(got.size() == want.size());
@@ -218,27 +229,26 @@ void check_hourly_completions(const char* session) {
 
 void test_aggregator_hourly_across_a_break() {
     scenario = "aggregator 60 over 15, one window";
-    check_hourly_completions(kOneWindow);
+    check_hourly_completions(kOneWindow, one_window_minutes());
     scenario = "aggregator 60 over 15, two windows";
-    check_hourly_completions(kTwoWindows);
+    check_hourly_completions(kTwoWindows, two_window_minutes());
     // The buckets the break shapes, by volume: 02:00 is clipped at 02:30,
-    // 03:00 opens at the 03:30 reopen.
+    // 03:30 restarts the grid and the 05:30 bar ends at 06:00.
     const std::vector<Completion> got = aggregate("60", kTwoWindows, tape_of(two_window_minutes()));
     std::vector<double> volumes;
     for (const Completion& c : got) volumes.push_back(c.bucket.volume);
-    CHECK((volumes == std::vector<double>{4, 4, 2, 2, 4, 4}));
+    CHECK((volumes == std::vector<double>{4, 4, 2, 4, 4, 2}));
 }
 
 // ---- 2. the session day, "D" over "15" --------------------------------------
 
 void test_daily_bucket_is_the_whole_day() {
-    for (const char* session : {kOneWindow, kTwoWindows}) {
-        scenario = std::string(session) == kOneWindow ? "aggregator D over 15, one window"
-                                                      : "aggregator D over 15, two windows";
-        const std::vector<Bar> bars =
-            tape_of(std::string(session) == kOneWindow ? one_window_minutes()
-                                                       : two_window_minutes());
-        const std::vector<Group> want = hand_groups(bars, 0, kDay);
+    for (const auto& sample : {std::make_pair(kOneWindow, one_window_minutes()),
+                               std::make_pair(kTwoWindows, two_window_minutes())}) {
+        const auto* session = sample.first;
+        scenario = session;
+        const std::vector<Bar> bars = tape_of(sample.second);
+        const std::vector<Group> want = hand_groups(bars, 0, kDay, session);
         const std::vector<Completion> got = aggregate("D", session, bars);
         CHECK(want.size() == 1);
         CHECK(got.size() == 1);
@@ -363,7 +373,7 @@ std::size_t last_input_of(const Group& group) { return group.first + group.count
 
 void test_subscription_across_a_break() {
     const std::vector<Bar> inputs = tape_of(two_window_minutes());
-    const std::vector<Group> want = hand_groups(inputs, 0, kHour);
+    const std::vector<Group> want = hand_groups(inputs, 0, kHour, kTwoWindows);
     for (const char* script_tf : {"15", "60"}) {
         scenario = std::string(script_tf) == "15" ? "subscription 60, script 15, batch"
                                                   : "subscription 60, script 60, batch";
@@ -477,20 +487,19 @@ void test_acid_tape() {
     CHECK(host.native_state().kind == NativeLifecycleKind::Completed);
 
     // Hourly buckets on the 09:00 origin: per whole day 09:00 (4), 10:00 (4),
-    // 11:00 (2, clipped by the lunch break), 12:00 (2, opened by the 12:30
-    // reopen), 13:00 (4), 14:00 (4); Wednesday's three morning buckets.
-    const std::vector<Group> hours = hand_groups(tape.inputs, kAcidOrigin, kHour);
+    // 11:00 (2), 12:30 (4), 13:30 (4), 14:30 (2); Wednesday's three morning buckets.
+    const std::vector<Group> hours = hand_groups(tape.inputs, kAcidOrigin, kHour, kAcidSession);
     CHECK(hours.size() == 15);
     scenario = "acid tape, series 0 (\"60\" of the input)";
     check_series(host.deliveries, 0, hours, tape.inputs, kJstMidnight, last_input_of);
     // Ten-minute buckets of two feed bars each, riding on the input whose
     // period holds the second (three feed bars per input).
-    const std::vector<Group> tens = hand_groups(tape.feed, kAcidOrigin, 10 * kMinute);
+    const std::vector<Group> tens = hand_groups(tape.feed, kAcidOrigin, 10 * kMinute, kAcidSession);
     CHECK(tens.size() == 75);
     scenario = "acid tape, series 1 (\"10\" of the feed)";
     check_series(host.deliveries, 1, tens, tape.inputs, kJstMidnight,
                  [](const Group& group) { return last_input_of(group) / 3; });
-    const std::vector<Group> feed_hours = hand_groups(tape.feed, kAcidOrigin, kHour);
+    const std::vector<Group> feed_hours = hand_groups(tape.feed, kAcidOrigin, kHour, kAcidSession);
     scenario = "acid tape, series 2 (\"60\" of the feed)";
     check_series(host.deliveries, 2, feed_hours, tape.inputs, kJstMidnight,
                  [](const Group& group) { return last_input_of(group) / 3; });

@@ -508,6 +508,8 @@ void constant_length_corpus_comparison() {
         hours - 1, variable_mean, changed_variable_mean, fixed_mean, changed_fixed_mean,
         variable_change, fixed_change, expected_change));
     assert(variable_change == expected_change && fixed_change == expected_change);
+    expect(changed_variable_mean, 111.5);
+    expect(changed_fixed_mean, 111.5);
 }
 
 }  // namespace

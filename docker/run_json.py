@@ -85,7 +85,7 @@ applied_runtime also holds "symbol_feeds" when --symbol-feeds installed other
 symbols' bars for request.security (see load_symbol_feeds):
     {"canonicalization": "pf-symbol-feed-barc-close-le-v1",
      "symbols": {"<symbol string>": {
-         "facts": {"canonical": str, "type": str, ..., "mintick": float},
+         "facts": {"canonical": str, "type": str, ..., "mintick": float, "pointvalue": float},
          "feeds": {"<timeframe>": {"bars": int, "first_ts": int, "last_ts": int,
                                    "source_values_sha256": "<hex>"}}}}}
 Without --symbol-feeds (or with an index naming no symbol) the key is absent.
@@ -2613,7 +2613,7 @@ def engine_version(lib: ctypes.CDLL) -> dict:
 # v4 added the live accessors and broker_state_hash after equity_curve_len.
 # v5 requires rebuilt 1.8.0 modules. v6 appends limit_fill_penetration_ticks
 # to pf_native_run_spec_v1 in 1.15.0. Neither grows the C report/trade layouts.
-EXPECTED_PF_ABI = 7  # expectation corrected: 6 -> 7, because PlacementSnapshot gains the exit's requested percentage.
+EXPECTED_PF_ABI = 9  # The native run spec includes symbol metadata.
 
 
 def check_abi(lib: ctypes.CDLL) -> None:
@@ -3058,6 +3058,13 @@ def load_strategy(so_path: Path) -> ctypes.CDLL:
         lib.strategy_set_syminfo_string.argtypes = [
             ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p]
         lib.strategy_set_syminfo_string.restype = ctypes.c_int
+    if hasattr(lib, "strategy_add_syminfo_session_correction"):
+        lib.strategy_add_syminfo_session_correction.argtypes = [
+            ctypes.c_void_p, ctypes.c_int32, ctypes.c_char_p]
+        lib.strategy_add_syminfo_session_correction.restype = ctypes.c_int
+    if hasattr(lib, "strategy_add_syminfo_session_holiday"):
+        lib.strategy_add_syminfo_session_holiday.argtypes = [ctypes.c_void_p, ctypes.c_int32]
+        lib.strategy_add_syminfo_session_holiday.restype = ctypes.c_int
     if hasattr(lib, "strategy_set_syminfo_metadata"):
         lib.strategy_set_syminfo_metadata.argtypes = [
             ctypes.c_void_p, ctypes.c_char_p, ctypes.c_double]
@@ -3583,10 +3590,29 @@ def apply_syminfo(lib, strat, syminfo_path):
     if si.get("variable_tick_size") is not None:
         tick_table = _parse_variable_tick_size(si["variable_tick_size"]) + (
             setter("strategy_set_syminfo_tick_table", "variable_tick_size"),)
+    date_calls = []
+    try:
+        for key, date, session in _session_rows(si):
+            if session is None:
+                install = setter("strategy_add_syminfo_session_holiday", key)
+                args = (date,)
+            else:
+                install = setter("strategy_add_syminfo_session_correction", key)
+                args = (date, session.encode())
+            date_calls.append((key, install, args))
+            applied[key] = si[key]
+    except (TypeError, UnicodeError) as error:
+        raise unreadable(str(error), "value_type") from None
     # Unmarked catalog strings remain descriptive. Only named overrides use setters.
     runner = si.get("_pineforge_runner_syminfo")
     optional_missing = []
     optional_missing_exports = []
+    if si.get("country"):
+        if not isinstance(si["country"], str) or "\0" in si["country"]:
+            raise unreadable("syminfo.country must be text", "value_type")
+        calls.append((setter("strategy_set_syminfo_string", "country"),
+                      b"country", si["country"].encode()))
+        applied["country"] = si["country"]
     if isinstance(runner, dict):
         sys.stderr.write("pineforge: runner syminfo protocol=1\n")
         sys.stderr.flush()
@@ -3607,6 +3633,8 @@ def apply_syminfo(lib, strat, syminfo_path):
                     with suppress(UnicodeEncodeError):
                         calls.append((lib.strategy_set_syminfo_string,
                                       key.encode(), str(member).encode()))
+                        if key == "country":
+                            applied[key] = str(member)
                 else:
                     optional_missing.append(str(key))
                     optional_missing_exports.append("strategy_set_syminfo_string")
@@ -3666,6 +3694,10 @@ def apply_syminfo(lib, strat, syminfo_path):
         sys.stderr.flush()
     for call in calls:
         call[0](strat, *call[1:])
+    for key, install, args in date_calls:
+        if install(strat, *args):
+            raise SyminfoError(f"the engine refused syminfo.{key} date {args[0]}",
+                               "symbol_metadata_rejected", {"field": key})
     if tick_table is not None:
         thresholds, ticks, shown, install = tick_table
         count = len(thresholds)
@@ -3716,7 +3748,8 @@ _SYMBOL_KEY_MAX = 256
 _SYMBOL_STAMP_MAX = 2**53 - 1  # unix ms; the record is fingerprinted as a JSON number
 # Catalog syminfo key -> the strategy_set_symbol_facts field it sets.
 _SYMBOL_FACT_KEYS = (("tickerid", "canonical"), ("type", "type"), ("timezone", "timezone"),
-                     ("session", "session"), ("currency", "currency"), ("mintick", "mintick"))
+                     ("country", "country"), ("session", "session"), ("currency", "currency"),
+                     ("mintick", "mintick"), ("pointvalue", "pointvalue"))
 _SYMBOL_FEED_SETTERS = ("strategy_set_symbol_facts", "strategy_set_symbol_feed")
 
 
@@ -3866,10 +3899,27 @@ def _load_symbol_feed(path: Path, symbol: str, tf: str) -> dict:
     return {"timeframe": tf, "bars": bars, "close_ms": closes, "n": n, "record": record}
 
 
+def _session_rows(si):
+    for key in ("session_corrections", "session_holidays"):
+        rows = si.get(key, [])
+        if not isinstance(rows, list):
+            raise TypeError(f"syminfo.{key} must be an array")
+        for row in rows:
+            if key == "session_corrections":
+                if (not isinstance(row, list) or len(row) != 2
+                        or not isinstance(row[1], str) or "\0" in row[1]):
+                    raise TypeError("expected [yyyymmdd, session]")
+                date, session = row
+            else:
+                date, session = row, None
+            if type(date) is not int or not 10000101 <= date <= 99991231:
+                raise TypeError(f"invalid syminfo.{key} date")
+            yield key, date, session
+
+
 def _symbol_facts(doc, symbol: str) -> list:
-    """The strategy_set_symbol_facts (field, value) pairs of a catalog syminfo
-    object: tickerid (as canonical), type, timezone, session, currency, mintick.
-    Absent, null or empty keys set nothing; other keys are ignored."""
+    """Catalog facts and local session rows to pass to strategy_set_symbol_facts.
+    Absent, null or empty values set nothing; unknown keys are ignored."""
     if doc is None:
         return []
     si = doc.get("syminfo", doc) if isinstance(doc, dict) else None
@@ -3881,19 +3931,26 @@ def _symbol_facts(doc, symbol: str) -> list:
         value = si.get(key)
         if value is None or value == "":
             continue
-        if field == "mintick":
+        if field in ("mintick", "pointvalue"):
             try:
                 ok = (isinstance(value, (int, float)) and not isinstance(value, bool)
                       and math.isfinite(float(value)) and value > 0)
             except OverflowError:  # an int beyond binary64
                 ok = False
             if not ok:
-                raise SymbolFeedsError(
-                    f"--symbol-feeds: {symbol}: syminfo.mintick must be a positive "
-                    f"finite number, got {_shown(value)}", "syminfo_mintick_invalid")
+                message = (f"--symbol-feeds: {symbol}: syminfo.{key} must be a positive "
+                           f"finite number, got {_shown(value)}")
+                if field == "mintick":
+                    raise SymbolFeedsError(message, "syminfo_mintick_invalid")
+                raise SyminfoError(message, "symbol_metadata_rejected", {"field": "point_value"})
             facts.append((field, float(value)))
         else:
             facts.append((field, _symbol_text(value, f"{symbol}: syminfo.{key}")))
+    try:
+        for field, date, session in _session_rows(si):
+            facts.append((field, str(date) if session is None else f"{date}={session}"))
+    except TypeError as error:
+        raise SymbolFeedsError(f"--symbol-feeds: {symbol}: {error}", "session_date_invalid") from None
     return facts
 
 
@@ -4100,9 +4157,18 @@ def install_symbol_feeds(lib, strat, symbols) -> None:
 def symbol_feeds_record(symbols) -> dict:
     """applied_runtime["symbol_feeds"]: what was installed, so a run with other
     symbols' bars has its own fingerprint digest."""
+    def fact_record(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in ("session_corrections", "session_holidays"):
+                result.setdefault(key, []).append(value)
+            else:
+                result[key] = value
+        return result
+
     return {"canonicalization": SYMBOL_FEED_CANONICALIZATION,
             "symbols": {sym["symbol"]: {
-                "facts": dict(sym["facts"]),
+                "facts": fact_record(sym["facts"]),
                 "feeds": {feed["timeframe"]: feed["record"] for feed in sym["feeds"]},
             } for sym in symbols}}
 

@@ -19,16 +19,23 @@
  */
 
 #include <pineforge/engine.hpp>
+#include <pineforge/order_action.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
 namespace pineforge {
 namespace internal {
+
+// Trading date of the period boundary used by crosses_boundary (Monday for weeks).
+int64_t session_period_key(int64_t ms, const std::string& tz, const std::string& session,
+                           CalendarPeriod period);
 
 // Build the chart partition from ordered calendar days, given as open and
 // exclusive close. The caller supplies a nonempty calendar.
@@ -37,31 +44,33 @@ void build_calendar_day_partition(
     const std::vector<std::pair<int64_t, int64_t>>& days,
     std::size_t projection_cache_bytes, const std::string& scratch_directory);
 
-// Shared quantity-comparison epsilons. Both values are unchanged from the
-// bare literals they replaced — they exist purely to name the magic numbers
-// the order/fill mechanics use when deciding whether a residual quantity is
-// effectively zero.
-//
-//   kQtyEpsilon    — general partial-exit / position-quantity slack (1e-10).
-//   kOcaQtyEpsilon — tighter slack used by OCA residual-qty bookkeeping
-//                    (reduce_oca_group / OCA fully-filled check) (1e-12).
-inline constexpr double kQtyEpsilon = 1e-10;
-inline constexpr double kOcaQtyEpsilon = 1e-12;
+// A transaction spends the booked close first. Whole steps already
+// account for the entire order. In continuous units the low part of the
+// sum belongs to the opening after the opposite book has been consumed.
+inline double transaction_opening(order_action::Transact flow, double closed,
+                                  double step) noexcept {
+    const double units = std::abs(flow.signed_units);
+    const double rest = order_action::StepBalance::uncharged(units, closed);
+    return closed == 0.0 || order_action::on_quantity_grid(units, step)
+        ? rest : flow.opening_magnitude(rest);
+}
 
-// Additional named comparison thresholds. Values are byte-identical to the
-// bare literals they replace — naming them prevents accidental "harmonizing".
-//
-//   kFullPercentEps  — qty_percent >= 100 - eps means "full (100%) exit".
-//   kFullQtyEps      — qty-domain "is this a full exit" slack: qty within
-//                      1e-9 of the open position counts as full. Same value
-//                      as kFullPercentEps by coincidence, conceptually
-//                      distinct — do not merge.
-//   kSegmentDenomEps — degenerate path-segment denominator guard.
-//   kPathTimeEps     — magnifier t-value dedupe tolerance.
-inline constexpr double kFullPercentEps  = 1e-9;
-inline constexpr double kFullQtyEps      = 1e-9;
-inline constexpr double kSegmentDenomEps = 1e-15;
-inline constexpr double kPathTimeEps     = 1e-12;
+struct QuantityBalance {
+    double deducted;
+    double left;
+};
+
+// A plan can take at most what earlier plans left. The same
+// capped subtraction applies to a grant, a working order and a group cut.
+inline std::optional<QuantityBalance> balance_after(double before, double requested,
+                                                    double step) noexcept {
+    if (!std::isfinite(before) || before < 0.0 || !std::isfinite(requested) || requested < 0.0)
+        return std::nullopt;
+    const double amount = std::min(before, requested);
+    const double left = order_action::StepBalance::difference(before, amount, step);
+    if (!(left >= 0.0 && left <= before)) return std::nullopt;
+    return QuantityBalance{left == before ? 0.0 : amount, left};
+}
 
 // Among flat pending opposite ENTRY stop-only orders, which stop price is touched
 // first on the synthesized OHLC path (exactly one long + one short, both touched).
@@ -203,6 +212,23 @@ SettlementPathCounts settlement_path_counts() noexcept;
 // Numeric values shared by settlement close rows and range-end mark rows
 // (defined beside the row builder in engine_orders.cpp).
 bool closed_row_all_finite(const Trade& trade) noexcept;
+
+// READ-running-1215: a closed row shows the account's result at its
+// close. Add its profit to the signed sum, then deduct the entry fees
+// still held, including the share left after a partial close.
+template<class Fold>
+void set_close_total(Trade& row, Fold& prefix, double outstanding) {
+    prefix.add(row.pnl, row.pnl_pct);
+    row.cumulative_pnl = prefix.pnl_sum - outstanding;
+}
+
+// Only the detached report row gets the caller's display text.
+inline void set_report_text(Trade& row, const std::string& entry_comment,
+                            std::string exit_id, std::string exit_comment) {
+    row.entry_comment = entry_comment;
+    row.exit_id = std::move(exit_id);
+    row.exit_comment = std::move(exit_comment);
+}
 
 // ── Report metrics (defined in engine_report.cpp) ──
 // Project one resident ledger row at a time on the sink path. Sink OFF keeps

@@ -205,8 +205,8 @@ int main() {
                  bar(4, 101.00, 101.25, 100.75, 101.00)},
                 50, 0.25, kProbeBar);
 
-    // Each open selects the quarter tick band. The lows below the limit
-    // are valid prices in the band with a finer step.
+    // Two quarter ticks are required even below the boundary. The first low
+    // rounds back to the limit; the second reaches the required price.
     constexpr double minimum_tick = 0.25;
     constexpr double thresholds[] = {kLimit};
     constexpr double ticks[] = {0.0625, minimum_tick};

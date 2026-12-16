@@ -700,7 +700,7 @@ public:
         set_trade_history_streamable(false);
         set_syminfo_timezone("UTC");
         set_syminfo_session("24x7");
-        syminfo_mintick_ = 0.25;
+        set_syminfo_mintick(0.25);
     }
     void prepare_script_run(const Bar*, int, bool) override {
         trades_.set_scratch_directory(".");
@@ -724,9 +724,15 @@ public:
             ++pending_observations;
         if (signal.entry)
             strategy_entry(kEntryId, signal.is_long, kNaN, kNaN, 1.0, "X257 entry");
-        if (signal.bracket)
-            strategy_exit(kExitId, kEntryId, signal.limit, signal.stop,
+        if (signal.bracket) {
+            // The link takes prices directly. Stage the two legs together
+            // in the host's exit store, and drive the trade from its reads.
+            sd::ExitScratchRows<double> levels(adapter_);
+            levels.push_back(signal.limit);
+            levels.push_back(signal.stop);
+            strategy_exit(kExitId, kEntryId, levels[0], levels[1],
                           kNaN, kNaN, kNaN, 100.0, "X257 exit");
+        }
     }
     void on_native_applied_event(const native_order::ExecutionAppliedEvent& event,
                                  const NativeDecisionContext&) override {

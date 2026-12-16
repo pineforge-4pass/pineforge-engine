@@ -3,8 +3,6 @@
 #include "l4d_native_route_guard.hpp"
 #include "oracle_fixture_config_shim.hpp"
 #define PineStrategyHost L4dPineHost
-#define PendingOrder L4dPendingOrder
-#define pending_orders_ l4d_pending_rows()
 #define OrderType L4dOrderType
 #define ShortSeedCollisionRole L4dShortSeedRole
 #define is_first_tick_ is_first_tick()
@@ -37,7 +35,6 @@
 
 using namespace pineforge;
 using pineforge::source::tv_money_round;
-using pineforge::source::PendingOrder;
 
 static int passed = 0;
 static int failed = 0;
@@ -81,18 +78,17 @@ public:
     double signal_price = kNaN;
     int margin_rows = 0;
 
-    void on_source_bar(const Bar&) override {
+    void on_source_bar(const Bar& bar) override {
         if (bar_index_ == 0) {
             strategy_entry("Seed", seed_long_, kNaN, kNaN, 870000.0);
         } else if (bar_index_ == 1) {
             if (ordering_ == Ordering::CloseFirst) strategy_close("Seed");
+            // Rule 18 sizes once at the call. Use the same tick price for
+            // the equity mark and the quote, even if the next open gaps.
+            signal_price = round_to_mintick(bar.close);
+            signal_equity = native_marked_equity(signal_price);
+            frozen_qty = default_entry_qty(signal_price);
             strategy_entry("Next", !seed_long_);
-            for (const PendingOrder& order : pending_orders_) {
-                if (order.id != "Next") continue;
-                frozen_qty = order.frozen_default_qty;
-                signal_equity = order.sizing_equity;
-                signal_price = order.sizing_price;
-            }
             if (ordering_ == Ordering::EntryFirst) strategy_close("Seed");
         } else if (bar_index_ == 2) {
             fill_position = signed_position_size();
@@ -192,6 +188,4 @@ int main() {
 #undef is_first_tick_
 #undef ShortSeedCollisionRole
 #undef OrderType
-#undef pending_orders_
-#undef PendingOrder
 #undef PineStrategyHost

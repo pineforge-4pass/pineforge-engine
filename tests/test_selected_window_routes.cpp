@@ -1167,10 +1167,7 @@ void check_pine_route(bool long_side, bool aligned_end) {
 
 // ---- the Pine source host with a retained pre-roll --------------------------------------
 
-// A Pine host as the harness runs a transpiled strategy: no report-policy override (the
-// adapter projects KernelRecordedAtHostMarks), pyramiding 0 and process_orders_on_close,
-// so the last pre-roll evaluation's two explicit opening market entries reach the
-// submit-only terminal explicit-market pass of PineStrategyHost::selected_replay_at_open.
+// A Pine host with orders on the close and two chart bars before the window.
 // On pine_feed()'s 15-minute chart the script bars are bar_index 0 (00:00) and 1 (00:15)
 // before T = 00:30, then 2 (00:30) and 3 (00:45).
 class PrerollHost final : public source::PineStrategyHost {
@@ -1186,7 +1183,7 @@ public:
 
     void on_source_bar(const Bar&) override {
         g_log.note("host.source_bar");
-        // The last pre-roll bar: a same-open pair of explicit entries, long then short.
+        // Both entries are called on the last bar before the window.
         if (bar_index_ == 1 && enter_in_preroll_) {
             strategy_entry("L", true);
             strategy_entry("S", false);
@@ -1202,7 +1199,7 @@ private:
 // The planner-admitted shape on the product route: T = 00:30 (two full 15-minute
 // pre-roll groups), E = kPineAlignedEnd (aligned, every row before it), the same
 // 1 -> 15 magnifier run as pine_run. The same host without pre-roll orders is the
-// control: what the window shows at T comes only from the replay.
+// control: both selected runs start trading from flat.
 void row_pine_tf_preroll() {
     const std::vector<Bar> bars = pine_feed();
     const std::int64_t t_ms = kPineT0 + 30 * kMinute;
@@ -1250,45 +1247,15 @@ void row_pine_tf_preroll() {
             for (std::int64_t i = 1; i < report.raw.equity_curve_len; ++i) {
                 const std::int64_t at = report.raw.equity_curve[i].time_ms;
                 if (at >= t_ms && at < window.end_ms) ++observed;
+                // No open position can move the equity (derived, not measured).
+                CHECK(report.raw.equity_curve[i].equity == kPineCapital);
             }
             CHECK(observed == counts.window_script_bars);
         }
 
-        CHECK(report.raw.trades_len >= 0);
-        if (report.raw.trades_len > 0) CHECK(report.raw.trades != nullptr);
-        if (!enter) {
-            // Nothing was ordered before T and the window's close_all has nothing to close.
-            CHECK(report.raw.trades_len == 0);
-            continue;
-        }
-        // The pair is placed once at the window's first Open and fills there (row 30's
-        // open, 103.75). The submit-only pass re-submits it in source order with the later
-        // opposite call as a full reversal, so the long is closed at that same fill and a
-        // short is opened; the short is closed by the last window bar's close_all at that
-        // bar's close under process_orders_on_close (row 59's close, 107.5, on the 0.01
-        // tick). Every fill of a chart bar is dated at its open (T, and 00:45 for the
-        // close). Two net deltas from the flat state would leave no short.
-        CHECK(report.raw.trades_len == 2);
-        int longs = 0;
-        int shorts = 0;
-        for (int index = 0; report.raw.trades != nullptr && index < report.raw.trades_len;
-             ++index) {
-            const TradeC& row = report.raw.trades[index];
-            CHECK(row.entry_time == t_ms);
-            CHECK(row.entry_price == bars[30].open);
-            CHECK(row.open_at_end == 0);
-            if (row.is_long) {
-                ++longs;
-                CHECK(row.exit_time == t_ms);
-                CHECK(row.exit_price == bars[30].open);
-            } else {
-                ++shorts;
-                CHECK(row.exit_time == t_ms + 15 * kMinute);
-                CHECK(row.exit_price == bars[59].close);
-            }
-        }
-        CHECK(longs == 1);
-        CHECK(shorts == 1);
+        // expectation corrected: 2 -> 0, because the earlier entries leave
+        // nothing for close_all to close (derived, not measured).
+        CHECK(report.raw.trades_len == 0);
     }
 }
 

@@ -19,6 +19,7 @@
 #include <memory>
 #include <mutex>
 #include <new>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -89,40 +90,26 @@ inline constexpr bool is_pine_map_snapshot_value_v =
      MapReferenceValue<PineMapBare<T>>::value);
 
 template <typename Key, bool = std::is_floating_point_v<PineMapBare<Key>>>
-struct PineMapKeyEqual {
-    bool operator()(const Key& lhs, const Key& rhs) const
-        noexcept(noexcept(lhs == rhs)) {
-        return lhs == rhs;
-    }
+struct MapKeyIdentityAndStorage {
+    using Identity = Key;
+    static const Key& identity(const Key& key) noexcept { return key; }
+    static const Key& stored(const Key& key) noexcept { return key; }
 };
 
+// Pine has one missing float key. NaN does not equal itself, so use an empty
+// optional for its hash and equality, and one quiet NaN in the stored keys.
 template <typename Key>
-struct PineMapKeyEqual<Key, true> {
-    bool operator()(Key lhs, Key rhs) const noexcept {
-        return (std::isnan(lhs) && std::isnan(rhs)) || lhs == rhs;
-    }
-};
+struct MapKeyIdentityAndStorage<Key, true> {
+    using Float = PineMapBare<Key>;
+    using Identity = std::optional<Float>;
 
-template <typename Key, bool = std::is_floating_point_v<PineMapBare<Key>>>
-struct PineMapKeyHash {
-    std::size_t operator()(const Key& key) const
-        noexcept(noexcept(std::hash<Key>{}(key))) {
-        return std::hash<Key>{}(key);
+    static Identity identity(Float key) noexcept {
+        if (std::isnan(key)) return std::nullopt;
+        return key;
     }
-};
 
-template <typename Key>
-struct PineMapKeyHash<Key, true> {
-    std::size_t operator()(Key key) const noexcept {
-        if (std::isnan(key)) {
-            // All Pine na float keys compare as one key, irrespective of the
-            // NaN payload supplied by a consumer.
-            return static_cast<std::size_t>(UINT64_C(0x9e3779b97f4a7c15));
-        }
-        // KeyEqual considers -0.0 and +0.0 equal.  Hash the canonical form so
-        // the unordered-map equality/hash contract remains explicit.
-        if (key == static_cast<Key>(0)) key = static_cast<Key>(0);
-        return std::hash<Key>{}(key);
+    static Float stored(Float key) noexcept {
+        return identity(key).value_or(std::numeric_limits<Float>::quiet_NaN());
     }
 };
 
@@ -637,6 +624,7 @@ public:
 
 private:
     using StoreId = detail::o1::Id;
+    using KeyPolicy = detail::MapKeyIdentityAndStorage<Key>;
     using KeyRep = detail::MapRepOf<Key>;
     using ValueRep = detail::MapRepOf<Value>;
     static_assert(std::is_trivially_copyable_v<KeyRep> &&
@@ -1288,7 +1276,8 @@ private:
     }
 
     static std::uint64_t hash_key(const Key& key) {
-        return static_cast<std::uint64_t>(detail::PineMapKeyHash<Key>{}(key));
+        return static_cast<std::uint64_t>(
+            std::hash<typename KeyPolicy::Identity>{}(KeyPolicy::identity(key)));
     }
 
     static std::uint64_t bucket_of(std::uint64_t hash, std::uint32_t bits) noexcept {
@@ -1302,7 +1291,7 @@ private:
             return detail::map_decode<Key>(store, rep) == key;
         } else {
             (void)store;
-            return detail::PineMapKeyEqual<Key>{}(rep, key);
+            return KeyPolicy::identity(rep) == KeyPolicy::identity(key);
         }
     }
 
@@ -1430,7 +1419,7 @@ private:
 
         // Encode payloads inside the caller's transaction before linking the
         // new slot. An allocation or I/O error rolls these objects back too.
-        const KeyRep key_rep = detail::map_encode<Key>(storage.store(), key);
+        const KeyRep key_rep = detail::map_encode<Key>(storage.store(), KeyPolicy::stored(key));
         const ValueRep value_rep = detail::map_encode<Value>(storage.store(), value);
         detail::MapHeader after = before;
         std::uint64_t slot = 0;

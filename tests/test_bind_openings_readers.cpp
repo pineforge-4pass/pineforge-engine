@@ -27,18 +27,8 @@ template<class Tag, auto Member> struct Access {
 };
 struct Core { friend auto access(Core); };
 struct Queue { friend auto access(Queue); };
-struct Placements { friend auto access(Placements); };
-struct Cohorts { friend auto access(Cohorts); };
-struct Gate { friend auto access(Gate); };
-struct Sweep { friend auto access(Sweep); };
-struct Prefix { friend auto access(Prefix); };
 template struct Access<Core, &pineforge::NativeExecutionConsumer::requests_>;
 template struct Access<Queue, &Adapter::pending_bracket_legs_>;
-template struct Access<Placements, &Adapter::placement_>;
-template struct Access<Cohorts, &Adapter::cohorts_by_id_>;
-template struct Access<Gate, &Adapter::retirement_gate_>;
-template struct Access<Sweep, &Adapter::erase_retired_rows>;
-template struct Access<Prefix, &Adapter::retire_origin_prefixes>;
 
 struct PineHost final : source::PineStrategyHost {
     void on_source_bar(const pineforge::Bar&) override {}
@@ -76,47 +66,11 @@ void source_readers(Checks& c, const no::Request& close, const no::RunIdentity& 
     Adapter adapter(host);
     auto& source_core = pineforge::NativeExecutionConsumer::bound(host).*access(Core{});
     source_core.reset(run);
-    adapter.fixture_use_memory_auxiliary_tables();
     auto& queue = adapter.*access(Queue{});
     queue.emplace_back().request = close;
     const auto population = adapter.retirement_population();
     c.require("queued requests", population.pending, 1);
     c.check("retirement owners", population.owners, 2);
-
-    // The three old rows have no pin except the queued request.
-    auto& placements = adapter.*access(Placements{});
-    source::PlacementSnapshot old;
-    old.family = source::PineOrderFamily::Close;
-    for (const auto id : {17u, 29u, 41u})
-        c.require("fresh placement", placements.try_emplace(id, old).second, true);
-    (adapter.*access(Sweep{}))(pineforge::NativeDecisionContext{});
-    const auto& roots = (adapter.*access(Gate{})).current.roots;
-    c.check("captured roots", roots.size(), 2);
-    c.check("exact captured roots", roots == std::vector<std::uint64_t>{17, 41}, true);
-    c.check("placement 17 retained", placements.contains(17), true);
-    c.check("placement 41 retained", placements.contains(41), true);
-    c.check("unrelated placement 29 retained", placements.contains(29), false);
-
-    // Without placements, only the queued owner can keep either origin.
-    for (const auto id : {17u, 41u})
-        if (placements.contains(id)) placements.erase(id);
-    c.require("remaining placements before prefix retirement", placements.size(), 0);
-    auto& cohorts = adapter.*access(Cohorts{});
-    auto origin = [&](const char* key, std::uint64_t id) {
-        auto row = cohorts.emplace(key, {source_core.cohort_open()});
-        c.require("fresh origin roster", row.second, true);
-        row.first->second.cycle = 7;
-        row.first->second.origins.push_back({run, id});
-        c.require("initial origin count", row.first->second.origins.members().size(), 1);
-        return row.first;
-    };
-    const auto first = origin("first", 17);
-    const auto other = origin("unrelated", 29);
-    const auto last = origin("last", 41);
-    (adapter.*access(Prefix{}))();
-    c.check("origin 17 retained", first->second.origins.members().size(), 1);
-    c.check("origin 41 retained", last->second.origins.members().size(), 1);
-    c.check("unrelated origin 29 retained", other->second.origins.members().size(), 0);
 }
 
 bool compare(bool external) {
@@ -212,7 +166,7 @@ int main() {
         const bool external_ok = compare(true);
         if (!inline_ok || !external_ok) return 1;
         std::cout << "PASS inline and external: C owner_n=2 owner_handle=17 cycle=7; "
-                     "retirement counted and kept 17,41 and released 29\n";
+                     "queued request has two owners\n";
         return 0;
     } catch (const NotCompared&) {
         return 2;

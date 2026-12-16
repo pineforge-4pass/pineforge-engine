@@ -257,9 +257,9 @@ void anchored_stop_arms_at_the_owner_fill() {
 struct TrailHost final : Host {
     no::Trail trail{};
     no::RequestHandle entry, exit;
-    void arm() {
-        beginning = [this](Host& base) {
-            entry = put(base, tx(1.0, "entry"));
+    void arm(double units = 1.0) {
+        beginning = [this, units](Host& base) {
+            entry = put(base, tx(units, "entry"));
             no::Request request{no::Reduce{no::ExplicitUnits{1.0}}, "trail", ""};
             request.trigger = trail;
             exit = put(base, request);
@@ -308,8 +308,55 @@ void tick_offset_matches_the_price_offset() {
     completed(ticked);
 }
 
-// 5. A zero offset rides the best and exits on the first adverse move.
-void zero_offset_trail_rides_the_best() {
+// The entry bar is flat, two ticks short of the 100 arm on either side.
+void check_trail_print(double units, double ticks, double open, double high, double low,
+                       double price, NativePathPhase phase, double t) {
+    TrailHost host;
+    host.trail = no::Trail{0.0, 100.0, no::TrailTicks{ticks}};
+    host.arm(units);
+    auto setup = spec("trail-print");
+    setup.price_tick = 1.0;
+    REQUIRE(host.configure_native(setup).status == NativeSetupStatus::Applied);
+    auto bars = flat_bars({100 - 2 * units, open});
+    bars.back().high = high;
+    bars.back().low = low;
+    host.run(bars.data(), int(bars.size()));
+    completed(host);
+
+    const auto applied = events<no::ExecutionAppliedEvent>(host);
+    REQUIRE(applied.size() == 2);
+    const auto* exit = applied_for(applied, host.exit);
+    REQUIRE(exit != nullptr);
+    CHECK(exit->resolved_price == price);
+    CHECK(exit->cursor.point.interval_index == 1);
+    CHECK(exit->cursor.point.path_phase == phase);
+    CHECK(exit->cursor.t == t);
+    CHECK(host.physical_position().signed_units == 0.0);
+}
+
+void zero_offset_fills_on_the_start_print() {
+    // Both trails first see 100 at the open. With zero ticks the stop is
+    // 100 too, before the long can see 101 or the short can see 99.
+    check_trail_print(1, 0, 100, 101, 98, 100, NativePathPhase::Open, 0);
+    check_trail_print(-1, 0, 100, 102, 99, 100, NativePathPhase::Open, 0);
+}
+
+void zero_offset_rides_one_tick_beyond_the_stop() {
+    // The sell stop rounds 100.75 down to 100; the buy stop rounds 99.25
+    // up to 100. The prints round to 101 and 99. The first return legs
+    // 101 -> 99 and 99 -> 101 each reach 100 halfway through.
+    check_trail_print(1, 0, 100.75, 100.75, 99, 100, NativePathPhase::Low, 0.5);
+    check_trail_print(-1, 0, 99.25, 101, 99.25, 100, NativePathPhase::High, 0.5);
+}
+
+void one_tick_offset_waits_for_the_stop() {
+    // One tick from 100 is 99 for the sell and 101 for the buy, halfway
+    // down to 98 or up to 102. Neither stop is reached at the open.
+    check_trail_print(1, 1, 100, 100, 98, 99, NativePathPhase::Low, 0.5);
+    check_trail_print(-1, 1, 100, 102, 100, 101, NativePathPhase::High, 0.5);
+}
+
+void zero_offset_trail_fills_on_the_gap_open() {
     TrailHost host;
     host.trail = no::Trail{0.0, 100.5};
     host.arm();
@@ -321,10 +368,12 @@ void zero_offset_trail_rides_the_best() {
     REQUIRE(applied.size() == 2);
     const auto* exit = applied_for(applied, host.exit);
     REQUIRE(exit != nullptr);
-    // Not at the arm bar and not at the improving bar: the first adverse
-    // print past the running best is the exit.
-    near(exit->resolved_price, 101.99);
-    CHECK(exit->cursor.point.interval_index == 3);
+    // derived from rule 12: an offset below one tick is no distance, and the round at the stop's price fills it.
+    // expectation corrected: 101.99 on bar 3 -> 101 on bar 1, because the
+    // open jumps past 100.50 and sets both the best and the stop to 101.
+    CHECK(exit->resolved_price == 101.0);
+    CHECK(exit->cursor.point.interval_index == 1);
+    CHECK(exit->cursor.point.path_phase == NativePathPhase::Open);
     CHECK(host.physical_position().signed_units == 0.0);
     completed(host);
 
@@ -465,7 +514,10 @@ int main() {
     test("label cancellation is exact", label_cancellation_is_exact);
     test("anchored stop arms at the owner fill", anchored_stop_arms_at_the_owner_fill);
     test("tick offset matches the price offset", tick_offset_matches_the_price_offset);
-    test("zero offset trail rides the best", zero_offset_trail_rides_the_best);
+    test("zero offset fills on the start print", zero_offset_fills_on_the_start_print);
+    test("zero offset rides one tick beyond the stop", zero_offset_rides_one_tick_beyond_the_stop);
+    test("one tick offset waits for the stop", one_tick_offset_waits_for_the_stop);
+    test("zero offset trail fills on the gap open", zero_offset_trail_fills_on_the_gap_open);
     test("replace retains trigger state on request", replace_retains_trigger_state_on_request);
     test("submit_bracket twins the hand written legs",
          submit_bracket_twins_the_hand_written_legs);

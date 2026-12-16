@@ -18,6 +18,7 @@
 
 namespace {
 using namespace pineforge;
+using execution::CloseCause;
 using source::detail::PositionTailSummary;
 using source::detail::PositionTailSpill;
 using source::detail::PositionTailBinding;
@@ -39,7 +40,7 @@ struct Query {
 bool included(const Trade& row, const Live& live, const Query& query) {
     if (row.is_long != query.is_long) return false;
     if (!query.ancestry)
-        return row.exit_id == source::kMarginCallLabel
+        return row.close_cause == CloseCause::Liquidation
             && (!query.fifo || row.entry_id == query.name);
     for (const auto& cohort : live)
         if ((!query.fifo || cohort.first == query.name)
@@ -66,6 +67,7 @@ Trade row(std::uint64_t origin, double qty, std::int64_t time,
     result.is_long = is_long;
     result.entry_id = std::move(name);
     result.exit_id = margin ? source::kMarginCallLabel : "partial";
+    result.close_cause = margin ? CloseCause::Liquidation : CloseCause::Unspecified;
     return result;
 }
 
@@ -171,6 +173,29 @@ struct Fixture {
                         query({ancestry, fifo, is_long, name}, fast);
     }
 };
+
+// Recorded on TradingView (exit label reading).
+// Recorded on TradingView (exit label reading).
+void user_exit_with_margin_label() {
+    Fixture f;
+    f.add_origin(1);
+    auto partial = row(1, 4, 10);
+    partial.exit_id = source::kMarginCallLabel;
+    f.append(partial);
+    const Query completed{true}, margin{false};
+    assert(f.query(completed, true) == 4);
+    f.append(row(1, 6, 11));
+    assert(f.query(completed, true) == 10);
+    double cuts = 0;
+    assert(f.summary.margin(true, nullptr, cuts) && cuts == 0);
+    assert(f.query(margin, true) == 0);
+
+    f.summary.invalidate();
+    assert(f.query(margin) == 0);
+    f.seal(1); // Replay the same user exit from the spill, with the rest still resident.
+    assert(f.query(margin) == 0);
+    assert(f.query(completed) == 10);
+}
 
 void exact_and_current_membership() {
     Fixture f;
@@ -475,6 +500,7 @@ void historical_margin_id_bound() {
 } // namespace
 
 int main() {
+    user_exit_with_margin_label();
     exact_and_current_membership();
     certified_splits_and_nested_visibility();
     barriers_reversals_and_amendments();

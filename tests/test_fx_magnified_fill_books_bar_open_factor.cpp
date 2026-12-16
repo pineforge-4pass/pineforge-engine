@@ -1,13 +1,8 @@
 /*
- * test_fx_magnified_fill_books_bar_open_factor.cpp -- one conversion factor
- * per chart bar on a magnified chart (red-first row 1 of the account-currency
- * conversion ruling, rule R1).
+ * Recorded on TradingView: the chart bar's open FX rate holds for the whole
+ * bar; a change takes effect at the next chart open.
  *
- * A chart bar has one account-currency factor: the rate in force at the chart
- * bar's open. A fill inside a magnified chart bar books at that factor,
- * whichever child bar it falls in, even when the served rate steps between
- * the chart bar's open and the fill; the step applies from the next chart
- * bar's first price.
+ * The limit exit fills after the rate changes in an earlier child bar.
  *
  * Scenario (three one-minute children per chart bar, no commission, point
  * value 1, margin off):

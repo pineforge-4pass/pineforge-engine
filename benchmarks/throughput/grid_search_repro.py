@@ -143,7 +143,7 @@ class pf_report_t(ctypes.Structure):
 # without growing the C report/trade layouts; neither does v6's native run spec field.
 # expectation corrected: 6 -> 7, because the public source adapter's
 # placement struct gains the exit's requested percentage.
-EXPECTED_PF_ABI = 7
+EXPECTED_PF_ABI = 9  # The native run spec includes symbol metadata.
 
 def check_abi(lib):
     try:

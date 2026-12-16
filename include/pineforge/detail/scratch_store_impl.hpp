@@ -18,6 +18,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <initializer_list>
 #include <new>
 #include <optional>
 
@@ -952,6 +953,37 @@ public:
             Status st = index_count(search_leaf_, count);
             if (st != Status::ok) return st;
             if (count == 0 || count > leaf_cap_) return Status::corrupt;
+            // Alternating range starts and appends need just the two outer
+            // keys. Looking up the intervening separators first would evict
+            // their radix routes. Only an open end proves the position with
+            // one comparison; an interior gap still needs both neighbours.
+            const bool at_left = path.lower[path.depth] == 0 && search_pos_ == 0;
+            const bool at_right = path.upper[path.depth] == 0 && search_pos_ >= count - 1;
+            if ((at_left || at_right) && left_search_.leaf && right_search_.leaf
+                && left_search_.leaf != right_search_.leaf) {
+                for (bool right : {at_right, !at_right}) {
+                    const auto& edge = right ? right_search_ : left_search_;
+                    std::uint32_t n = count;
+                    if (edge.leaf != search_leaf_) {
+                        st = index_count(edge.leaf, n);
+                        if (st != Status::ok) return st;
+                        if (n == 0 || n > leaf_cap_) return Status::corrupt;
+                    }
+                    std::uint64_t handle = 0;
+                    st = leaf_entry(edge.leaf, right ? n - 1 : 0, handle);
+                    if (st != Status::ok) return st;
+                    int order = 0;
+                    st = compare_with(probe, handle, order);
+                    if (st != Status::ok) return st;
+                    if (right ? order < 0 : order > 0) continue;
+                    path = edge.path;
+                    leaf = edge.leaf;
+                    equal = order == 0;
+                    pos = right ? (equal ? n - 1 : n) : 0;
+                    remember_search(path, leaf, pos);
+                    return Status::ok;
+                }
+            }
             bool found = false;
             st = near_position(probe, search_leaf_, search_pos_, count, found, equal, pos);
             if (st != Status::ok) return st;
@@ -1205,6 +1237,8 @@ public:
                 if (st == Status::ok) path.slot[level] = c + (target_right ? 1 : 0);
                 return st;
             }
+            // An internal split can change the fences of the first path.
+            left_search_.leaf = 0;
             const std::uint32_t total = count + 1;
             const std::uint32_t mid = total / 2;
             // pair(i) of the conceptual node with the new pair inserted at c
@@ -1280,9 +1314,11 @@ public:
             st32(w0_ + 4, count + 1);
             return wr_page(leaf, w0_);
         }
-        // A split can shift ancestor slots on either saved end route. Rebuild
-        // the unused end lazily; the insertion's own route is repaired below.
-        left_search_.leaf = right_search_.leaf = recent_search_.leaf = 0;
+        // A separator inserted after a different leaf cannot move any
+        // child-zero slot or fence on the leftmost path. Keep that path
+        // unless its leaf splits here or an ancestor splits in insert_up.
+        if (left_search_.leaf == leaf) left_search_.leaf = 0;
+        right_search_.leaf = recent_search_.leaf = 0;
         const std::uint32_t total = count + 1;
         const std::uint32_t mid = (total + 1) / 2;
         auto at = [&](std::uint32_t i) -> std::uint64_t {

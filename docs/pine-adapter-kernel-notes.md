@@ -297,9 +297,7 @@ unslipped quote outside the scope (a commission, pyramiding above 1, another
 order resting, a risk rule); inside it the fill check replaces that check.
 The tests these narrowings keep green name the regime they pin:
 `test_tv_money_precision_l4b` and `test_l10ac_full_equity_single_lot`
-(continuous quantity), `test_taro_price_gap_admission_l4d` (calc_on_order_fills
-and magnifier scope controls), `test_m_admission_36_l4d` (a stop that
-reverses), `test_stop_entry_placement_open_qty_l4b` (a default stop with
+(continuous quantity), `test_stop_entry_placement_open_qty_l4b` (a default stop with
 slippage), `test_default_flat_market_gross_admission_l4d`,
 `test_same_open_reversal_tapes` and `test_same_point_entries_tapes` (same-open
 pairs), `test_integer_opening_budget_l4d` (another order resting).
@@ -363,10 +361,11 @@ with no tolerance:
   the next bar's open.
 - *Fee or slippage.* The generic quantum applies at `p ∓ slip`:
   `4 × floor(sig10(deficit) / p / m / step) × step`, falling back to one unit.
-- *calc_on_order_fills.* A call at an extreme of a bar whose script placed
-  `strategy.close_all` recalculates the script there, and the close fills at
-  the bar's next price point (the other extreme, or the close) with the
-  close's slippage.
+- *calc_on_order_fills.* Without the magnifier, each stretch that trades
+  gives one decision at its end. The last stretch has the closing
+  calculation. A call trades from the point where it became due, like
+  other market orders. The script reads the complete bar; the broker
+  sizes and checks a new market entry at the decision quote.
 - *process_orders_on_close.* The close point's call runs beside the bar's own
   `close_all`, which was sized before the call: the `close_all` sells the
   pre-call quantity and so reverses the called units into a short, which the
@@ -384,7 +383,7 @@ commission and no intraday cap or risk rule.
 Not implemented: the residual call on the G + L cash after a trade history
 whose net profit carries tracked roundoff (it moved TradingView-pinned
 residual and opening-budget tests), the slipped long's call at the low or the
-close (it contradicts `tests/test_pooc_open_money_event_l4b.cpp`), the generic quantum
+close, the generic quantum
 and the close-point check for a long with a fee or slippage, the close-point
 reversal when the unslipped scope's opening call falls on the `close_all` bar
 under calc_on_order_fills, and margin checks on the reversed position.
@@ -409,7 +408,6 @@ The gated code is in `src/source/pine_adapter.cpp`.
 | Switch | Pin name | Default | Gates | Where |
 |---|---|---|---|---|
 | `decimal_sizing` | SIZING_DEC | on | the decimal lot floor (§1.2) | `default_sizing_lot_floor` |
-| `slipped_signal_admission` | ADMIT_V2, placement | on | the money check at `c′` and the price check at `c′ ± slip` (§1.3) | placement in `entry` |
 | `unified_placement` | ADMIT_V2, placement | on | rules 2 and 5 at the signal close for default orders and reversals (§1.3) | the placement in `entry`, the signal half in `resolve_terms` |
 | `fill_price_recheck` | ADMIT_V2, fill | on | the fill's price-scale check and its whole-drop (§1.3) | `unified_fill_admits` in `resolve_terms` and `validate_precommit` |
 | `close_first_admission` | ADMIT_V2, close-first | on | a close-first entry takes rule 2 alone and fills with its quantity (§1.3) | `record_close_first`, `entry`, `resolve_terms`, `validate_precommit` |
@@ -423,7 +421,7 @@ The gated code is in `src/source/pine_adapter.cpp`.
 | `pooc_fee_sizing` | POOC_FEE_SIZING | on | the process_orders_on_close fee-grossed sizing unit (§1.2) | `pooc_fee_units` |
 | `long_open_close_checks` | LONG_OPEN | on | the residual call's trigger and schedule (§1.5) | `submit_tv_money_long_margin_call`, `slipped_long_margin_scope` |
 | `negative_free_cash_call` | LONG_OPEN | on | the slipped long's unit on negative free cash | `slipped_long_margin_units` |
-| `coof_next_point_close` | COOF_CLOSE | on | the calc_on_order_fills close at the next point | `close_all_at_next_point` |
+| `coof_next_point_close` | COOF_CLOSE | superseded | a close submitted after fills trades from the reached point | `deliver_confirmed_script` |
 | `close_point_reversal` | CLOSE_POINT | on | the `close_all` sized before the close point's call | `submit_tv_money_long_margin_call`, `fill_pooc_close_exits` |
 
 Comments in the adapter that say "margin rule 1" to "margin rule 5" mean the
@@ -1107,24 +1105,28 @@ byte-identical exports each) and the ten `pending-*` tapes of
 the private fixture set `global_exit_children` pin it; the private fixture set `exit_binding`
 holds the controls and states the rule.
 
-`ExitBindingRuleSwitches` (`include/pineforge/source/pine_adapter.hpp`, read
-through `exit_binding_rule_switches()`) holds one switch per part, all on;
-only tests change one. `test_exit_binding_tapes` turns each off and requires
-exactly its tapes to depart, and replays every control as a backtest and as a
-stream.
+`PlacementSnapshot::pending_bound_exit` records that an exit is waiting
+for an id's first lot. The fill clears that mark. When the book is flat,
+`flush_pending_bracket_legs` keeps a global exit waiting for the limit and
+stop entries working at the call. These bindings apply to whole exits at
+absolute levels with margin requirements off (`margins_disabled`).
+
+When there is a position, a global exit takes its side and price basis
+from that position, whatever the margin setting. A working entry on either
+side cannot make the exit wait or supply its levels.
+
+`test_exit_binding_tapes` replays every control as a backtest and as a
+stream. It also disables each remaining `ExitBindingRuleSwitches` member
+in turn and checks which tapes depart.
 
 | Switch | Gates | Where |
 |---|---|---|
-| `pending_bound_exit_survives_flat` | an exit called in position for an id with no lot but a limit or stop order working is bound to the id (`PlacementSnapshot::pending_bound_exit`, cleared by the id's fill); a close or the flat leaves it; a cancel of the id's order keeps its call for the id's next order | `exit`, `retire_in_position_exits_at_flat`, `cancel_exit_orders_for_full_close`, `stash_id_bound_exits`, `rearm_id_bound_exits` |
-| `global_exit_binds_working_entries` | a global exit called flat waits for the fill of the limit and stop entry orders working | `flush_pending_bracket_legs` |
 | `resting_stop_entry_survives_close` | under `process_orders_on_close`, an earlier bar's stop entry of the side a close flattens survives it, as a limit does | the stale-entry cancel in `on_applied` |
 | `priced_add_at_cap_not_placed` | under `process_orders_on_close`, a priced add of an id holding no lot, still at the pyramiding cap once its bar's closes are done, leaves the book at the next opening, judged at that opening only | `withdraw_unplaced_cap_adds` in `on_bar_open` |
-| `global_exit_binds_held_position` | a global exit called while a position is held takes that position as its parent: an entry order of either side working beside it (resting, placed earlier in the calculation, or queued by a fill recalculation) lends it neither its side nor its price basis, nor a wait for its fill, so its limit and stop rest on the held side and a profit, loss or trail leg resolves against the held position | `observe_staged_parent` in `exit` |
 | `global_exit_per_entry_levels` | such a held global exit with relative legs covers the position entry by entry once it holds two entries: each entry's bracket at levels from its own fill, a later entry's placed at its fill, each filling once and closing the oldest trade, the brackets left ending on a flat book; at one point stop and market orders fill before limits, buys before sells | `per_entry_exit_call` in `exit`, `per_entry_exits_at_entry_fill` and `per_entry_exits_after_fill` in `on_applied`, `order_per_entry_point_ties` in `on_bar_close`, the units in `resolve_source_terms` |
 
-The first four parts' tapes run with margin requirements off (`margin_long =
-margin_short = 0`) and without `calc_on_order_fills`, and those parts act only
-there (`margins_disabled`). `global_exit_binds_held_position` is pinned by the
+The resting stop and priced add controls run with margin requirements off
+and without `calc_on_order_fills`. The held position rule is pinned by the
 15 synthetic tapes of the private fixture set `cross_side_exit`
 (`test_cross_side_exit_tapes`), NYSE:F 15m, with and without
 `calc_on_order_fills`: TradingView books each script that rests an opposite
@@ -1238,25 +1240,13 @@ ends. `PineStrategyHost::hold_script_average_price` writes it, and
 `release_script_average_price` restores the flat book's 0 right after
 `on_source_bar`, before the orders the pass placed settle.
 
-`PoocCloseFillViewSwitches` (`include/pineforge/source/pine_adapter.hpp`, read
-through `pooc_close_fill_view_switches()`) holds one switch per part, all on;
-only tests change one.
-
-| Switch | Gates | Where |
-|---|---|---|
-| `current_exit_keeps_position_view` | the re-issued exit filled at its call freezes the script's position view before it executes | the current-close block of `exit` |
-| `current_exit_keeps_average_price` | while that frozen view holds over the flat book, a generated `strategy.position_avg_price` read returns the pre-fill average | `hold_script_average_price`, `release_script_average_price` |
-
 The rule is pinned by the synthetic tapes of
 the private fixture set `pooc_close_fill_view` (`test_pooc_close_fill_view_tapes`),
 BINANCE:ETHUSDT.P 15m. They cover re-issued and first-issue exits,
 `strategy.close`, `strategy.close_all` and a long mirror, which all keep the
 pre-fill size. The re-issued exit, on its stop and on its limit leg, also
-keeps the pre-fill average. TradingView gave 0 counterexamples. The test
-clears each part, and exactly the re-issued short tapes depart. It also
-replays every tape as a stream with both parts on and off, and requires the
-per-bar broker-state hashes with the average part on and off to be equal
-wherever the trades are, so a held average that outlived its pass fails it.
+keeps the pre-fill average. The test compares each tape's stream trades
+with the backtest and checks that the broker recorded the exit bar's hash.
 The reference `job-2947` probe on BINANCE:ETHUSDT.P 15 lost its 2026-01-08
 23:30 UTC short and every later trade: a late exit observer behind a
 cooldown fired one bar early.

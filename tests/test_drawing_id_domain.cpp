@@ -86,6 +86,7 @@ int main() {
 
     DrawingArena<LineRec> arena(drawing_bound(1, 0));
     constexpr std::int32_t end = std::numeric_limits<std::int32_t>::max();
+    static_assert(detail::kDrawingIdExclusive == std::numeric_limits<decltype(Line::id)>::max());
     detail::DrawingArenaTestAccess::issued_empty_domain(arena,
                                                       static_cast<std::int64_t>(end) - 2);
     const auto penultimate = drawing_test::line(arena, 10, 2010.0);
@@ -106,4 +107,23 @@ int main() {
     arena = checkpoint;
     const auto replayed = drawing_test::line(arena, 14, 2014.0);
     assert(replayed.id == end - 1);
+
+    // Releasing the final slot cannot extend the logical ID domain.
+    pf_line_delete(arena, replayed);
+    const auto vacant = arena.try_alloc(LineRec{});
+    assert(!vacant.id && vacant.diagnostic.status == exhausted.diagnostic.status);
+    bool typed_error = false;
+    try {
+        (void)pf_line_new(arena, 15, 1, 16, 2);
+    } catch (const pine_drawing_id_exhausted& error) {
+        typed_error = reported(error).code == RunFailureCode::pine_runtime_limit;
+    }
+    assert(typed_error);
+
+    DrawingArena<LineRec> resident(1);
+    const auto first = pf_line_new(resident, 0, 1, 1, 2);
+    pf_line_delete(resident, first);
+    const auto next_id = resident.size();
+    const auto next = pf_line_new(resident, 1, 2, 2, 3);
+    assert(next.id == next_id && next.id != first.id);
 }

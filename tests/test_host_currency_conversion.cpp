@@ -312,8 +312,8 @@ void scalar_multiply_divide() {
     CHECK(reported.strategy_convert_to_symbol(900.0, "EUR", t) == 900.0 / 0.9);
 }
 
-// request.currency_rate answers the symbol -> account rate and its reciprocal,
-// and nothing else: no other pair, no triangulation, no similar code.
+// Between different currencies, request.currency_rate answers only the
+// symbol -> account rate and its reciprocal.
 void forward_reverse_pair() {
     const std::int64_t t = kStartMs;
     ConversionHost host;
@@ -327,6 +327,11 @@ void forward_reverse_pair() {
     CHECK(host.strategy_convert_to_account(1000.0, "EUR", t) == 1000.0 * forward);
     CHECK(host.strategy_convert_to_symbol(1000.0, "EUR", t) == 1000.0 / forward);
 
+    // derived from the rule; the old value had no TradingView reading
+    CHECK(host.request_currency_rate("USDT", "USDT", "EUR", t) == 1.0);
+    // derived from the rule; the old value had no TradingView reading
+    CHECK(host.request_currency_rate("EUR", "EUR", "EUR", t) == 1.0);
+
     const struct {
         const char* from;
         const char* to;
@@ -335,8 +340,6 @@ void forward_reverse_pair() {
         {"USDT", "GBP"},   // the symbol's into another
         {"GBP", "JPY"},    // neither side
         {"USD", "EUR"},    // USDT is not USD
-        {"USDT", "USDT"},  // not the account == symbol identity
-        {"EUR", "EUR"},
     };
     for (const auto& pair : other_pairs) {
         expect_refusal(outcome_of([&] {
@@ -385,6 +388,64 @@ void same_currency_without_input_identity() {
                    kToAccountBadCode, "NONE", "NONE", "NONE", "NONE", t);
     expect_refusal(outcome_of([&] { return host.strategy_convert_to_account(1.0, "US D", t); }),
                    kToAccountBadCode, "USD", "US D", "US D", "USD", t);
+}
+
+void same_currency_request_identity() {
+    for (const bool with_rate : {false, true}) {
+        ConversionHost host;
+        symbol_currency(host, "USDT");
+        if (with_rate) CHECK(set_scalar(host, 2.5) == 0);
+        host.body = [with_rate](ConversionHost& self, const Bar& bar) {
+            CHECK(self.has_account_currency_fx_at(bar.timestamp) == with_rate);
+            const auto strict_rate = [&](const char* code) {
+                return outcome_of([&] {
+                    return self.request_currency_rate(code, code, "EUR", bar.timestamp);
+                });
+            };
+            for (const char* code : {"USDT", "EUR", "QXZ", "usd"}) {
+                const Outcome answer = strict_rate(code);
+                CHECK(!answer.refused && answer.value == 1.0);
+                CHECK(self.request_currency_rate(code, code, "EUR", bar.timestamp, true) == 1.0);
+            }
+            const Expected bad_code{"currency_rate", "request.currency_rate", "invalid_currency",
+                                    kBadCode};
+            for (const char* code : {"", "NONE", "US D"}) {
+                expect_refusal(strict_rate(code), bad_code, code, code, "EUR", "USDT",
+                               bar.timestamp);
+            }
+        };
+        run(host, tape(1));
+        CHECK(host.last_run_status() == 0);
+        CHECK(host.calculations == 1);
+        CHECK(warnings(host) == "[]");
+    }
+}
+
+void overlong_currency_request() {
+    const std::string long_code(33, 'A');
+    const Expected invalid{"currency_rate", "request.currency_rate", "invalid_currency", kBadCode};
+    const auto bars = tape(1);
+    for (const bool with_rate : {false, true}) {
+        ConversionHost host;
+        symbol_currency(host, "USDT");
+        if (with_rate) CHECK(set_scalar(host, 2.5) == 0);
+        // HEAD's outcome kept; no TradingView reading (wfx-probes.tsv:3)
+        expect_refusal(outcome_of([&] {
+            return host.request_currency_rate(long_code, long_code, "EUR", bars[0].timestamp);
+        }), invalid, long_code, long_code, "EUR", "USDT", bars[0].timestamp);
+
+        // HEAD's outcome kept; no TradingView reading (wfx-probes.tsv:3)
+        host.body = [&](ConversionHost& self, const Bar& bar) {
+            CHECK(std::isnan(self.request_currency_rate(long_code, long_code, "EUR",
+                                                        bar.timestamp, true)));
+        };
+        run(host, bars);
+        CHECK(host.last_run_status() == 0);
+        CHECK(host.calculations == 1);
+        CHECK(warnings(host) == warning_array(refusal_args(
+            "currency_rate", "invalid_currency", long_code, long_code, "EUR", "USDT",
+            bars[0].timestamp)));
+    }
 }
 
 // A curve point is in effect from its own timestamp on. Before the first
@@ -980,6 +1041,8 @@ int main() {
         {"scalar_multiply_divide", scalar_multiply_divide},
         {"forward_reverse_pair", forward_reverse_pair},
         {"same_currency_without_input_identity", same_currency_without_input_identity},
+        {"same_currency_request_identity", same_currency_request_identity},
+        {"overlong_currency_request", overlong_currency_request},
         {"curve_effective_boundary_and_future_only_absence",
          curve_effective_boundary_and_future_only_absence},
         {"clear_curve_preserves_explicit_scalar", clear_curve_preserves_explicit_scalar},

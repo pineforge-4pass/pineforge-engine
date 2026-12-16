@@ -280,9 +280,11 @@ Script script_of(bool is_long, const std::string& from_entry, std::vector<ExitCa
     return script;
 }
 
+enum class CrossoverExit { TickTarget, PricedTarget, AfterFill };
+
 class CrossoverExitHost final : public source::PineStrategyHost {
 public:
-    explicit CrossoverExitHost(bool priced_target) : priced_target_(priced_target) {
+    explicit CrossoverExitHost(CrossoverExit exit) : exit_(exit) {
         attach_pine_execution_adapter();
         source::PineStrategyConfig config{};
         config.initial_capital = 10000.0;
@@ -297,16 +299,25 @@ public:
     }
 
     void on_source_bar(const Bar& bar) override {
-        if (cross_.compute(fast_.compute(bar.close), slow_.compute(bar.close))) {
+        const bool crossed = cross_.compute(fast_.compute(bar.close), slow_.compute(bar.close));
+        if (exit_ == CrossoverExit::AfterFill) {
+            if (crossed && signed_position_size() == 0)
+                strategy_entry("Long", true, kNaN, kNaN, 1);
+            if (signed_position_size() > 0) {
+                const double fill = position_avg_price();
+                strategy_exit("Long exit", "Long", fill + 4, fill - 2, kNaN, kNaN, kNaN, 100, "", 1);
+            }
+        } else if (crossed) {
+            const bool priced_target = exit_ == CrossoverExit::PricedTarget;
             strategy_entry("Long", true);
-            strategy_exit("Long exit", "Long", priced_target_ ? bar.close * 1.012 : kNaN,
+            strategy_exit("Long exit", "Long", priced_target ? bar.close * 1.012 : kNaN,
                           bar.close * 0.99, kNaN, kNaN, kNaN, 100.0, "", kNaN, "",
-                          priced_target_ ? kNaN : 50000.0, kNaN);
+                          priced_target ? kNaN : 50000.0, kNaN);
         }
     }
 
 private:
-    bool priced_target_;
+    CrossoverExit exit_;
     ta::EMA fast_{9};
     ta::EMA slow_{21};
     ta::Crossover cross_;
@@ -337,7 +348,7 @@ void check_crossover_exit(const std::vector<Bar>& bars, bool priced_target) {
         Trade witness{};
     };
     const auto run = [&](const std::vector<Bar>& input) {
-        CrossoverExitHost host(priced_target);
+        CrossoverExitHost host(priced_target ? CrossoverExit::PricedTarget : CrossoverExit::TickTarget);
         host.run(input.data(), static_cast<int>(input.size()), "60", "60");
         Result result;
         result.error = host.last_error();
@@ -355,7 +366,6 @@ void check_crossover_exit(const std::vector<Bar>& bars, bool priced_target) {
                 || !near(trade.entry_price, input[entry].open)) {
                 continue;
             }
-            // Passed stops are the B1 rows' check: this row's trade opens and exits on bar 22.
             if (entry == 22) {
                 result.witness = trade;
                 ++result.witness_count;
@@ -389,12 +399,56 @@ void check_crossover_exit(const std::vector<Bar>& bars, bool priced_target) {
     changed[22].high = 1100.0;
     changed[22].close = 1100.0;
     const Result control = run(changed);
-    const bool control_pass = control.error.empty() && control.closed != baseline.closed;
-    std::printf("ROW %s CONTROL observed_closed=%d baseline_closed=%d "
-                "expected_different=1 error=\"%s\"\n", row, control.closed, baseline.closed,
+    // Derived, not measured: the last bar stays at the entry price,
+    // so neither target is reached and the one reported trade stays open.
+    const bool control_pass = control.error.empty() && control.reports == 1 && control.closed == 0;
+    std::printf("ROW %s CONTROL reports=%d expected=1 closed=%d expected=0 error=\"%s\"\n",
+                row, control.reports, control.closed,
                 control.error.c_str());
     std::printf("ROW %s CONTROL %s\n", row, control_pass ? "PASS" : "FAIL");
     if (!control_pass) ++rows_failed;
+}
+
+// #1483 follow-up: the crossover's stop and limit start after the entry bar and fill at
+// the first level reached, or at a better limit open or worse stop open.
+// measured on TradingView with owned scripts (2026-12-10); the bars are invented.
+void check_crossover_after_fill(const std::vector<Bar>& hours) {
+    const auto hour = hours[1].timestamp - hours[0].timestamp;
+    const auto bar = [&](int index, double open, double high, double low, double close) {
+        return Bar{open, high, low, close, 1000, hours[0].timestamp + index * hour};
+    };
+    const Bar quiet = bar(22, 1130, 1131, 1129, 1130);
+    const auto check = [&](const char* name, Bar fill, Bar next, Bar last, int exit_bar, double price) {
+        auto bars = hours;
+        bars[22] = fill;
+        bars.push_back(next);
+        bars.push_back(last);
+        CrossoverExitHost host(CrossoverExit::AfterFill);
+        host.run(bars.data(), static_cast<int>(bars.size()), "60", "60");
+        ++rows_run;
+        if (!host.last_error().empty() || host.trade_count() != 1 || host.report_trade_count() != 1) {
+            std::printf("ROW %s NOT COMPARED: error '%s' expected ''; closed %d reports %d expected 1 each\n",
+                        name, host.last_error().c_str(), host.trade_count(), host.report_trade_count());
+            ++rows_failed;
+            return;
+        }
+        const Trade t = host.get_trade(0);
+        const bool pass = t.is_long && t.entry_id == "Long" && t.exit_id == "Long exit"
+            && t.qty == 1 && t.entry_bar_index == 22 && t.entry_price == fill.open
+            && t.exit_bar_index == exit_bar && t.exit_price == price;
+        std::printf("ROW %s %s: %s/%s %.2f from %d@%.2f to %d@%.2f; expected Long/Long exit "
+                    "1 from 22@%.2f to %d@%.2f\n", name, pass ? "PASS" : "FAIL",
+                    t.entry_id.c_str(), t.exit_id.c_str(), t.qty, static_cast<int>(t.entry_bar_index),
+                    t.entry_price, static_cast<int>(t.exit_bar_index), t.exit_price, fill.open, exit_bar, price);
+        if (!pass) ++rows_failed;
+    };
+    const auto wait = bar(23, 1130, 1132, 1129, 1130);
+    check("fill bar reaches unarmed stop", bar(22, 1130, 1131, 1126, 1127),
+          bar(23, 1125, 1126, 1124, 1125), bar(24, 1125, 1125, 1125, 1125), 23, 1125);
+    check("later stop touch", quiet, wait, bar(24, 1130, 1131, 1127, 1129), 24, 1128);
+    check("later limit touch", quiet, wait, bar(24, 1130, 1135, 1129, 1133), 24, 1134);
+    check("later open below stop", quiet, wait, bar(24, 1125, 1127, 1123, 1126), 24, 1125);
+    check("later open above limit", quiet, wait, bar(24, 1136, 1138, 1135, 1137), 24, 1136);
 }
 
 // Both legs belong to the same reservation. On the path 94 -> 111 -> 85,
@@ -451,6 +505,7 @@ int main() {
     const auto hours = hourly_bars();
     check_crossover_exit(hours, false);
     check_crossover_exit(hours, true);
+    check_crossover_after_fill(hours);
     check_reserved_pair();
     const std::vector<Bar> falling = falling_then_rising();
     const std::vector<Bar> rising = rising_then_falling();
@@ -536,8 +591,7 @@ int main() {
     check_exit("prearm-rearm.long.nearer-tick-limit", "red-on-base",
                script_of(true, "E", {exit_call(110.0, kNaN, 200.0, kNaN)}), rising,
                std::min(110.0, fill_price(rising) + 200.0 * kTick), 2);
-    // Same-bar staged limit parent: engine main keeps the given stop (94)
-    // beside loss = 200 instead of moving it to the nearer tick level (97).
+    // The limit fills at 99 on bar 1. Bar 2 reaches the nearer stop.
     const std::vector<Bar> staged_limit_bars = {
         bar_at(0, 100.0, 100.5, 99.5, 100.0),
         bar_at(1,  99.0,  99.5, 98.5,  99.0),
@@ -547,7 +601,8 @@ int main() {
     };
     check_exit("prearm-rearm.staged-limit-parent.priced-stop-kept", "control",
                script_of(true, "E", {exit_call(kNaN, 94.0, kNaN, 200.0)}, {}, 99.0),
-               staged_limit_bars, 94.0, 3);
+               // Derived, not measured: rule 12a takes 99 - 200 × 0.01 = 97 before 94 on bar 2.
+               staged_limit_bars, 97.0, 2);
 
     // ---- Resting limit-entry parent: exit placed on a later bar -----------
     // Bar 0 places a resting limit entry; bar 1 stays away from it so the

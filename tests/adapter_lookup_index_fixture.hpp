@@ -14,22 +14,13 @@
 // number of quarter ticks and every choice comes from one xorshift stream,
 // so a configuration replays bit for bit wherever it runs.
 //
-// A run is summarized as values: the native continuation read at every bar (it
-// folds the kernel's command history, working book and account), the
-// broker-state hash read every eighth bar (it folds the adapter's whole
-// retained source state -- every placement row, cohort, bracket family and live
-// handle), the final broker scalar and continuation, every trade and the error.
-// The two differential rows (test_adapter_purge_index,
-// test_adapter_exit_leg_index) run each configuration twice on fresh hosts --
-// with the consumer's lookup indexes (the default) and with its reference
-// switches off, which restores every scan the indexes replace -- and hold the
-// two summaries equal bit for bit. The reversal family drives the cohort-side
-// index (the applied-reversal purge, bracket_belongs_to_reversal) and the
-// closed-row walk; the bracket family drives the consumed-leg index exit()
-// reads.
+// Compare the continuation at each bar, broker hashes every eighth bar,
+// final hashes, trades and errors between fresh hosts with the cache on
+// and off. Bracket streams also record each working price on its lot.
 #pragma once
 
 #include "../src/native_execution_consumer.hpp"
+#include "order_link_replay.hpp"
 
 #include <pineforge/source/pine_strategy_host.hpp>
 
@@ -122,6 +113,7 @@ struct Outcome {
     int trades = 0;
     std::string error;
     std::uint64_t answered = 0;
+    std::vector<std::uint64_t> selected_legs;
     long commands = 0;
 };
 
@@ -171,10 +163,35 @@ public:
 
     long commands = 0;
     std::vector<std::uint64_t> trace;
+    std::vector<std::uint64_t> selected_legs;
 
     void on_source_bar(const Bar& bar) override {
         if (config_.family == Family::Reversals) reversals(bar);
-        else brackets(bar);
+        else {
+            brackets(bar);
+            const auto& machine = source::OrderLinkTest::active(link_).machine;
+            for (const auto& lot : machine.lots()) {
+                for (const auto& exit : lot.exits) {
+                    if (exit.asleep) continue;
+                    for (const auto& leg : exit.work) {
+                        if (!leg.steps) continue;
+                        // X_C can cover the lot twice (general and named).
+                        // X_A and X_B each have just one named claim.
+                        const auto& done = machine.done(lot);
+                        if ((exit.terms.key == "X_A" || exit.terms.key == "X_B")
+                            && std::find(done.begin(), done.end(), exit.terms.key) != done.end())
+                            throw std::runtime_error("completed exit working again on its lot");
+                        auto h = fnv_str(1469598103934665603ull, exit.terms.key);
+                        h = fnv_u64(h, trace.size());
+                        h = fnv_u64(h, lot.number);
+                        h = fnv_u64(h, leg.place);
+                        h = fnv_u64(h, static_cast<std::uint64_t>(leg.kind));
+                        h = fnv_u64(h, leg.steps);
+                        selected_legs.push_back(fnv_f64(h, leg.level.value()));
+                    }
+                }
+            }
+        }
         trace.push_back(native_continuation_hash());
         if (pine_bar_index() % 8 == 7) trace.push_back(broker_state_hash());
     }
@@ -183,6 +200,7 @@ public:
         Outcome out;
         out.error = last_error();
         out.trace = trace;
+        out.selected_legs = std::move(selected_legs);
         out.broker = broker_state_hash();
         out.continuation = native_continuation_hash();
         out.trades = trade_count();
@@ -284,7 +302,8 @@ private:
             ++commands;
             const bool is_long = rng_.percent(50);
             const double limit = rng_.percent(50) ? near(bar, 1, 6) : kNa;
-            strategy_order("o", is_long, 1.0, limit);
+            // Rule 5: a previous limit can still be working when the side changes.
+            strategy_order(is_long ? "o-buy" : "o-sell", is_long, 1.0, limit);
         }
         if (rng_.percent(3)) { ++commands; strategy_exit_cancel_bracket("xl", "L"); }
     }

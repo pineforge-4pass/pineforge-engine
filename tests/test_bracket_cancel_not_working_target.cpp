@@ -4,14 +4,12 @@
 // on BASE; its sentinel mutation changes the never-issued-target constant.
 #include <pineforge/source/pine_strategy_host.hpp>
 
-#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <limits>
 #include <stdexcept>
 #include <string>
-#include <unordered_map>
 #include <variant>
 #include <vector>
 
@@ -22,34 +20,6 @@ namespace no = native_order;
 
 constexpr double missing = std::numeric_limits<double>::quiet_NaN();
 constexpr std::int64_t start_ms = INT64_C(1736121600000);
-
-template<class Tag, typename Tag::type Member>
-struct Access {
-    friend typename Tag::type member(Tag) { return Member; }
-};
-struct Families {
-    using type = std::unordered_map<std::uint64_t, ps::BracketRoster>
-        ps::PineExecutionAdapter::*;
-    friend type member(Families);
-};
-template struct Access<Families, &ps::PineExecutionAdapter::bracket_families_>;
-struct Archive {
-    using type = std::unordered_map<std::uint64_t, ps::BracketRoster::Settled>
-        ps::PineExecutionAdapter::*;
-    friend type member(Archive);
-};
-template struct Access<Archive, &ps::PineExecutionAdapter::settled_bracket_families_>;
-struct Key {
-    using type = std::uint64_t (ps::PineExecutionAdapter::*)(const ps::SourceId&,
-                                                          const ps::SourceId&) const noexcept;
-    friend type member(Key);
-};
-template struct Access<Key, &ps::PineExecutionAdapter::key_for>;
-struct LiveHandles {
-    using type = std::vector<no::RequestHandle> ps::PineExecutionAdapter::*;
-    friend type member(LiveHandles);
-};
-template struct Access<LiveHandles, &ps::PineExecutionAdapter::live_handles_>;
 
 enum class Storage { NonWorkingTail, SettledArchive, MixedTail };
 
@@ -83,15 +53,11 @@ public:
         if (index == 0) strategy_entry("E", true, missing, missing, 8.0);
         if (index == 1) {
             if (storage_ == Storage::NonWorkingTail) {
-                // Close four of eight units: a full close purges the family.
-                // The bar-2 limit fill and OCA cancellation leave both members
-                // in the unsealed roster at this bar's source callback.
+                // The bar-2 fill closes four of eight units and cancels the stop.
                 strategy_exit("X", "E", 100.5, 50.0,
                               missing, missing, missing, 50.0);
             } else {
-                // A named limit-only partial exit has no revival protection.
-                // O1W later archives it; MixedTail cancels on the fill bar,
-                // before that retirement pass, after adding a live stop.
+                // MixedTail adds a working stop on the limit fill bar.
                 strategy_exit("X", "E", 100.5, missing,
                               missing, missing, missing, 50.0);
             }
@@ -99,15 +65,10 @@ public:
         const int cancel_bar = storage_ == Storage::SettledArchive ? 6 : 2;
         if (index != cancel_bar) return;
         if (storage_ == Storage::MixedTail) {
-            // The four-unit limit filled earlier on this bar. A new stop
-            // appends to the same (X, E) roster while four entry units remain;
-            // it was not present for the fill's OCA/sibling cancellation.
+            // Only the remaining four units can still have a working stop.
             strategy_exit("X", "E", missing, 50.0);
         }
 
-        const auto key = (adapter_.*member(Key{}))("X", "E");
-        const auto& active = adapter_.*member(Families{});
-        const auto& archived = adapter_.*member(Archive{});
         const std::size_t expected_count = storage_ == Storage::SettledArchive ? 1 : 2;
         require(trade_count() == 1, "fixture did not fill its bracket exit");
         const auto trade = get_trade(0);
@@ -119,21 +80,6 @@ public:
                     + " exit_bar=" + std::to_string(trade.exit_bar_index)
                     + " qty=" + std::to_string(trade.qty)
                     + " entry_id=" + trade.entry_id + " exit_id=" + trade.exit_id);
-        if (storage_ != Storage::SettledArchive) {
-            const auto found = active.find(key);
-            require(found != active.end() && found->second.settled_count() == 0
-                    && found->second.members().size() == 2,
-                    "fixture did not retain both unsealed tail members");
-            require(archived.find(key) == archived.end(),
-                    "unsealed family also appeared in the settled archive");
-        } else {
-            const auto found = archived.find(key);
-            require(found != archived.end() && found->second.count == 1,
-                    "fixture did not reach a genuinely settled archived member");
-            require(active.find(key) == active.end(),
-                    "archived family also remained active");
-        }
-
         const auto events = native_events(0);
         std::vector<no::AcceptedEvent> accepted;
         std::uint64_t cursor = 0;
@@ -154,9 +100,8 @@ public:
         if (storage_ != Storage::SettledArchive) {
             require(std::holds_alternative<no::Stop>(accepted[1].request().trigger),
                     "second accepted bracket member is not a stop");
-            const auto members = active.at(key).members();
-            require(members[0] == accepted[0].handle() && members[1] == accepted[1].handle(),
-                    "unsealed roster does not hold the accepted limit and stop in order");
+            require(accepted[0].handle().incarnation < accepted[1].handle().incarnation,
+                    "accepted limit must precede the stop");
         }
 
         std::size_t limit_fills = 0;
@@ -199,9 +144,7 @@ public:
             if (storage_ == Storage::MixedTail && member_index == 1) {
                 require(working.size() == 1 && working[0].definition->handle == handle,
                         "mixed roster does not have exactly its live stop working");
-                const auto& live = adapter_.*member(LiveHandles{});
-                require(std::find(live.begin(), live.end(), handle) != live.end(),
-                        "mixed roster's working stop is absent from source live handles");
+                require(pending_order_count() == 1, "missing pending stop before cancel");
             } else {
                 for (const auto& request : working)
                     require(request.definition->handle != handle,
@@ -251,14 +194,10 @@ public:
         if (storage_ == Storage::MixedTail) {
             require(native_working_requests().empty(),
                     "cancelled live stop remains working in the kernel");
-            const auto& live = adapter_.*member(LiveHandles{});
-            require(std::find(live.begin(), live.end(), accepted[1].handle()) == live.end(),
-                    "cancelled live stop was not retired from source live handles");
+            require(pending_order_count() == 0, "cancelled stop still appears in the pending view");
             require(trade_count() == 1 && live_position_size() == 4.0,
                     "cancelling the mixed roster changed its trades or remaining position");
         }
-        require(active.find(key) == active.end() && archived.find(key) == archived.end(),
-                "cancelled bracket family remains active or archived");
         checked = true;
     }
 
@@ -267,25 +206,11 @@ private:
     std::string cancel_fixture_;
 
     std::string fixture_state() const {
-        const auto key = (adapter_.*member(Key{}))("X", "E");
-        const auto& active = adapter_.*member(Families{});
-        const auto& archived = adapter_.*member(Archive{});
-        const auto found = active.find(key);
-        const auto settled = archived.find(key);
         return " [storage=" + std::string(storage_ == Storage::NonWorkingTail
                                              ? "NonWorkingTail"
                                              : storage_ == Storage::SettledArchive
                                                  ? "SettledArchive" : "MixedTail")
             + " bar=" + std::to_string(pine_bar_index())
-            + " settled_count="
-            + (found == active.end() ? std::string{"absent"}
-                                    : std::to_string(found->second.settled_count()))
-            + " members.size="
-            + (found == active.end() ? std::string{"absent"}
-                                    : std::to_string(found->second.members().size()))
-            + " archived_count="
-            + (settled == archived.end() ? std::string{"absent"}
-                                        : std::to_string(settled->second.count))
             + " trade_count=" + std::to_string(trade_count())
             + " position_size=" + std::to_string(live_position_size()) + "]";
     }

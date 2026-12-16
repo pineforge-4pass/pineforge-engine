@@ -22,17 +22,14 @@ is another rule's (each with its reason and first departing row, the same in
 the opp tape and its control); for those the test requires exactly that first
 departure.
 
-The rule has a switch (ExitBindingRuleSwitches::global_exit_binds_held_position).
-With it off, exactly the opp tapes rule_off_departures.json records must move,
-each departing from TradingView, and no control may move. The calc_on_order_fills
-opp tape must be refused by a forward stream; every other opp tape is replayed
+The calc_on_order_fills opp tape must be refused by a forward stream;
+every other opp tape is replayed
 as a stream too (strategy_stream_begin over 1 and 30 bars, then
 strategy_stream_push_bar per bar, up to the feed's first weekend, which a stream
-refuses because the lane's session names no days) and must book the trades of a backtest over the same bars, with
-the rule on and with it off: the rule has no stream-only branch.
+refuses because the session names no days) and must book the trades of a
+backtest over the same bars.
 
-usage: test_cross_side_exit_tapes.py <fixtures dir> <module> <scripts dir> [--record]
-  --record rewrites rule_off_departures.json from this run instead of checking it.
+usage: test_cross_side_exit_tapes.py <fixtures dir> <module> <scripts dir>
 """
 import csv
 import ctypes
@@ -191,22 +188,15 @@ def stream_departures(fixtures, names, lib, batch_class, stream_class, inputs_ru
     for name in names:
         conf = json.loads((fixtures / name / "configuration.json").read_text())
         end = gap_free_end_ms(fixtures / conf["bars"])
-        for on in (1, 0):
-            assert lib.cross_side_exit_tapes_set_rule(on) == on
-            try:
-                batch = run_tape(fixtures, name, lib, batch_class, inputs_run_kwargs,
-                                 ohlcv_end_ms=end)
-                for warm in STREAM_WARMUPS:
-                    streamed = run_tape(fixtures, name, lib, stream_class, inputs_run_kwargs, warm,
-                                        ohlcv_end_ms=end)
-                    if full_trades(streamed) != full_trades(batch):
-                        failures.append(f"{name} stream ({warm} warm-up bars, rule "
-                                        f"{'on' if on else 'off'}) books other trades than the backtest")
-            finally:
-                assert lib.cross_side_exit_tapes_set_rule(1) == 1
+        batch = run_tape(fixtures, name, lib, batch_class, inputs_run_kwargs, ohlcv_end_ms=end)
+        for warm in STREAM_WARMUPS:
+            streamed = run_tape(fixtures, name, lib, stream_class, inputs_run_kwargs, warm,
+                                ohlcv_end_ms=end)
+            if full_trades(streamed) != full_trades(batch):
+                failures.append(f"{name} stream ({warm} warm-up bars) books other trades than the backtest")
         if not batch["trades"]:
             failures.append(f"{name}: no trade before the first weekend to stream")
-        print(f"  {name}: stream == backtest with the rule on and off "
+        print(f"  {name}: stream and backtest "
               f"({', '.join(str(w) for w in STREAM_WARMUPS)} warm-up bars, {len(batch['trades'])} "
               f"trades up to the first weekend)")
     return failures
@@ -240,7 +230,6 @@ def main():
     if not _pf_private_marker.exists():
         print("SKIP private fixtures not present: tests/fixtures/cross_side_exit/README.md")
         raise SystemExit(77)
-    record = "--record" in sys.argv[4:]
     sys.path.insert(0, str(scripts))
     from run_strategy import Strategy, _check_abi, _load_bars, inputs_run_kwargs  # noqa: E402
 
@@ -257,8 +246,6 @@ def main():
             self._setup_signatures()
 
     lib = ctypes.CDLL(str(module))
-    lib.cross_side_exit_tapes_set_rule.argtypes = [ctypes.c_int]
-    lib.cross_side_exit_tapes_set_rule.restype = ctypes.c_int
     lib.strategy_stream_push_bar.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
     lib.strategy_stream_push_bar.restype = ctypes.c_int
     lib.strategy_stream_order_actions_clear.argtypes = [ctypes.c_void_p]
@@ -273,7 +260,6 @@ def main():
         assert control in names, f"{name}: its control {control} is a tape"
     failures = []
 
-    assert lib.cross_side_exit_tapes_set_rule(1) == 1
     on = run_tapes(fixtures, names, lib, TapeStrategy, inputs_run_kwargs)
     equal = 0
     for name in names:
@@ -293,25 +279,6 @@ def main():
                                  TapeStrategy, _load_bars)
     failures += stream_departures(fixtures, [n for n in opp if not is_coof(fixtures, n)], lib,
                                   TapeStrategy, StreamStrategy, inputs_run_kwargs)
-
-    recorded_path = fixtures / "rule_off_departures.json"
-    assert lib.cross_side_exit_tapes_set_rule(0) == 0
-    try:
-        off = run_tapes(fixtures, names, lib, TapeStrategy, inputs_run_kwargs)
-    finally:
-        assert lib.cross_side_exit_tapes_set_rule(1) == 1
-    moved = {name: off[name] for name in names if off[name] != on[name]}
-    print(f"  global_exit_binds_held_position off: {len(moved)} tapes move ({', '.join(sorted(moved))})")
-    if set(moved) != set(opp):
-        failures.append(f"rule off moves {sorted(moved)}, expected every opp tape {sorted(opp)}")
-    for name, departure in moved.items():
-        if departure is None:
-            failures.append(f"{name}: equals TradingView with the rule off")
-    if record:
-        recorded_path.write_text(json.dumps(moved, indent=1, sort_keys=True) + "\n")
-        print(f"recorded {recorded_path}")
-    elif moved != json.loads(recorded_path.read_text()):
-        failures.append(f"rule off: recorded {json.loads(recorded_path.read_text())}, now {moved}")
 
     for failure in failures:
         print("FAIL", failure)

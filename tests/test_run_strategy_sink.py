@@ -18,6 +18,7 @@ from pathlib import Path
 import re
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -81,6 +82,9 @@ class HarnessLibrary(SinkLibrary):
         self.engine_view, self.sizes = [], []
         super().__init__(pnls=tuple(trade["pnl"] for trade in trades),
                          fault=fault, bad_field=bad_field)
+        if trades and "cumulative_pnl" in trades[0]:
+            self.strategy_set_trade_totals_fd_v1 = self.export(
+                "strategy_set_trade_totals_fd_v1", self.install_totals)
         for name in ("strategy_set_trace_enabled",
                      "strategy_set_broker_state_hash_recording",
                      "strategy_set_trade_start_time"):
@@ -111,6 +115,10 @@ class HarnessLibrary(SinkLibrary):
             self.sizes.append(os.path.getsize(self.path))
         super().free(state)
 
+    def install_totals(self, state, fd):
+        self.totals_fd = fd
+        return 0
+
     def receipt(self, state, pointer):
         result = super().receipt(state, pointer)
         # Independent engine-side expectation from the fixture feed, not a
@@ -125,6 +133,9 @@ class HarnessLibrary(SinkLibrary):
         native_trades = (rs.TradeC * len(self.trades))()
         rows = []
         for index, trade in enumerate(self.trades):
+            if hasattr(self, "totals_fd"):
+                os.write(self.totals_fd, struct.pack(
+                    "=dQ", trade["cumulative_pnl"], trade["closes_before_entry"]))
             for field, _ctype in rs.TradeC._fields_:
                 setattr(native_trades[index], field, trade[field])
             sink_trade = dict(trade, n=index + 1,
@@ -266,6 +277,27 @@ def test_fixture_sink_csv_equals_array_bytes(tmp_path, monkeypatch, empty, windo
                     array, (bars.T0 + 420000, 1.), "15"))
     assert report.sink.closed and not Path(report.sink.path).exists()
     assert library.calls.index("report_free") < library.calls.index("strategy_free")
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+def test_csv_keeps_the_last_dollar_after_cancellation(tmp_path, monkeypatch, streamed):
+    monkeypatch.setenv(rs.REPORT_SINK_ENV, str(int(streamed)))
+    trades = trade_fixture()[:3]
+    gain = float(2**53)
+    for i, (pnl, total) in enumerate(((gain, gain), (-gain, 0.0), (1.0, 1.0))):
+        trades[i].update(pnl=pnl, cumulative_pnl=total, closes_before_entry=i)
+    source = bars.csv_file(tmp_path, count=8)
+    report = strategy(HarnessLibrary(trades)).run(source)
+    try:
+        path = tmp_path / "trades.csv"
+        rs.write_engine_trades_csv(report["trades"], path)
+        with path.open(newline="") as stream:
+            rows = list(csv.DictReader(stream))
+        assert [r["Cumulative PnL"] for r in rows if r["Trade #"] == "3"] == [
+            "1.000000", "1.000000"]
+    finally:
+        if streamed:
+            report.close()
 
 
 def test_sink_csv_is_forward_only_and_keeps_the_legacy_cells(tmp_path, monkeypatch):

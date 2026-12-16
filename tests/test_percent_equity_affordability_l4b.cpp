@@ -1,26 +1,7 @@
-/*
- * test_percent_equity_affordability.cpp — round 6: default percent_of_equity
- * sizing ABOVE 100% takes the unified design-market-entry-affordability gate
- * (placement half in strategy_entry, fill half in apply_filled_order_to_state)
- * exactly like default CASH / FIXED sizing:
- *
- *   admit iff lot_floored(resulting_position_qty)
- *               * max(tick(close(S)), tick(fill)) * pv * fx * margin/100
- *             <= placement_equity + max(1e-9, |placement_equity| * 1e-12)
- *
- * checked at placement against mark-to-market equity and again at the fill
- * against the same snapshot; a declined reversal keeps its CLOSING leg only.
- *
- * Pinned against TradingView behaviour (recorded tapes are kept outside this
- * repository). Whole-lot cent-tick fixtures use invented prices and timestamps:
- * 200% sizing on capital 10,000 requests notional 20,000. Margin 100 rejects
- * it; margin 50 admits it, including a favorable next-open gap.
- *
- * At or below 100% nothing changes: those entries never receive an
- * affordability snapshot and keep the pinned margin-admission / gap-reject /
- * gross-admission family (test_frozen_flat_gap_reject,
- * test_default_flat_market_gross_admission, test_affordability_fx).
- */
+// Derived from rule 19 and rule 20 (machine play); no TradingView reading
+// An admitted entry keeps its highest fill price.
+// At 200% of 10,000, full margin refuses the entry. Half margin lets
+// the order stand, subject to that price at the next open.
 
 #include <cmath>
 #include <cstdio>
@@ -31,11 +12,10 @@
 #include <pineforge/bar.hpp>
 #include <pineforge/engine.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
+#include "order_link_replay.hpp"
 #include "oracle_fixture_config_shim.hpp"
-#include "l4b_pending_projection_shim.hpp"
 
 using namespace pineforge;
-using pineforge::source::PendingOrder;
 
 static int tests_passed = 0;
 static int tests_failed = 0;
@@ -100,9 +80,7 @@ public:
     }
     std::string script;
     double entry_qty_ = 1.0;
-    // Placement-time observations of the LAST default-sized entry call:
-    // did it survive placement (a PendingOrder exists), and did it carry an
-    // affordability snapshot (the unified gate's scope discriminator)?
+    // Count only the working entry for the call just made.
     int default_entries_placed = 0;
     int default_entries_pending_after_call = 0;
     int default_entries_with_snapshot = 0;
@@ -133,12 +111,18 @@ private:
     void default_entry(const std::string& id, bool is_long) {
         ++default_entries_placed;
         strategy_entry(id, is_long);
-        for (const auto& o : pending_orders_) {
-            if (o.id != id || o.type != OrderType::MARKET) continue;
+        const auto& run = source::OrderLinkTest::active(link_);
+        const auto at = run.moment();
+        for (const auto& o : run.machine.orders()) {
+            if (o.terms.key != id || o.price.kind != order_machine::Price::Market) continue;
             ++default_entries_pending_after_call;
-            if (std::isfinite(o.affordability_placement_equity)) {
+            // Count a leveraged snapshot when the saved ceiling funds
+            // an order worth more than the equity at the call. A fully
+            // funded entry also has a ceiling, but needs no leverage.
+            const double value = o.steps * run.market.step * at.price * run.terms.point_value * at.rate;
+            if (value > at.equity && o.terms.highest && std::isfinite(*o.terms.highest)
+                && *o.terms.highest >= at.price)
                 ++default_entries_with_snapshot;
-            }
         }
     }
 };
@@ -180,7 +164,7 @@ void test_case_200pct_margin50_fills() {
     };
     eng.run(bars.data(), (int)bars.size());
     CHECK(eng.default_entries_pending_after_call == 1);
-    CHECK(eng.default_entries_with_snapshot == 1);       // in scope: pct > 100
+    CHECK(eng.default_entries_with_snapshot == 1);
     CHECK(eng.position_side_ == PositionSide::FLAT);
     CHECK(eng.trade_count() == 1);
     if (eng.trade_count() == 1) {
@@ -191,11 +175,9 @@ void test_case_200pct_margin50_fills() {
     }
 }
 
-// Exactly 100% is byte-identical: no affordability snapshot is attached (the
-// order stays on the margin-admission / gap-reject family) and the all-in entry fills as
-// before: floor(10,000 / 125.50) = 79 lots at the favorable 125.00 open.
+// At 100%, floor(10,000 / 125.50) = 79 lots at the favorable 125.00 open.
 void test_case_100pct_control_unchanged() {
-    std::printf("-- synthetic 100%% control: no snapshot, fills 79 --\n");
+    std::printf("-- synthetic 100%% control: fills 79 --\n");
     Probe eng(10000.0, 100.0, 100.0, false);
     eng.script = "L...";
     std::vector<Bar> bars = {
@@ -206,7 +188,7 @@ void test_case_100pct_control_unchanged() {
     };
     eng.run(bars.data(), (int)bars.size());
     CHECK(eng.default_entries_pending_after_call == 1);
-    CHECK(eng.default_entries_with_snapshot == 0);       // out of scope
+    CHECK(eng.default_entries_with_snapshot == 0);
     CHECK(eng.position_side_ == PositionSide::LONG);
     CHECK_NEAR(eng.position_size(), 79.0, 1e-9); // floor(10,000 / 125.50)
     CHECK(eng.trade_count() == 0);
@@ -260,17 +242,41 @@ void test_case_200pct_margin50_gap_up_declined_at_fill() {
         CHECK_NEAR(eng.position_size(), 200.0, 1e-9); // floor(20,000 / 100)
     }
     {
-        Probe eng(10000.0, 200.0, 50.0, false);
-        eng.set_process_orders_on_close(true);
-        eng.script = "L..";
         std::vector<Bar> bars = {
             flat_bar(1000, 100.00),
             mk_bar(2000, 100.25, 101.00, 99.50, 100.00),
             flat_bar(3000, 100.00),
         };
+        // Rule 20: the close fills at the ceiling (10,000 / 0.5) / 200 = 100.
+        Probe uncut(10000.0, 200.0, 50.0, false);
+        uncut.set_process_orders_on_close(true);
+        uncut.script = "L..";
+        uncut.run(bars.data(), (int)bars.size());
+        CHECK(uncut.position_side_ == PositionSide::LONG);
+        // expectation corrected: 196 -> 200, because disabled margin calls leave the entire long open.
+        CHECK(uncut.position_size() == 200.0);
+        // expectation corrected: 1 -> 0, because the disabled call cannot close a trade.
+        CHECK(uncut.trade_count() == 0);
+
+        // Rule 21: at 99.50, equity = 10,000 - 200 * 0.50 = 9,900.
+        // Required = 200 * 49.75 = 9,950. Sell 4 * floor(50 / 49.75) = 4.
+        // The 196 left require 9,751, within the sending equity.
+        Probe eng(10000.0, 200.0, 50.0, true);
+        eng.set_process_orders_on_close(true);
+        eng.script = uncut.script;
         eng.run(bars.data(), (int)bars.size());
         CHECK(eng.position_side_ == PositionSide::LONG);
-        CHECK_NEAR(eng.position_size(), 200.0, 1e-9); // floor(20,000 / 100)
+        CHECK(eng.trade_count() == 1);
+        if (eng.trade_count() != 1) {
+            std::fprintf(stderr, "NOT COMPARED close fill: expected one cut, got %d\n",
+                         eng.trade_count());
+            return;
+        }
+        const auto& cut = eng.get_trade(0);
+        CHECK(cut.entry_id == "L" && cut.entry_bar_index == 0 && cut.entry_price == 100.0);
+        CHECK(cut.exit_comment == "Margin call" && cut.exit_bar_index == 1 && cut.exit_price == 99.5);
+        CHECK(cut.qty == 4.0);
+        CHECK(eng.position_size() + cut.qty == 200.0);
     }
 }
 
@@ -323,14 +329,15 @@ void test_case_200pct_reversal_declined_at_fill_closes_only() {
         flat_bar(6000, 102.00),
     };
     eng.run(bars.data(), (int)bars.size());
-    CHECK(eng.position_side_ == PositionSide::FLAT);
-    CHECK(eng.trade_count() == 1);
-    if (eng.trade_count() == 1) {
-        CHECK(eng.get_trade(0).is_long);
-        CHECK(eng.get_trade(0).exit_id == "S");
-        CHECK_NEAR(eng.get_trade(0).qty, 50.0, 1e-9);
-        CHECK_NEAR(eng.get_trade(0).exit_price, 102.00, 1e-9);
-    }
+    // Derived, not measured: this case's numbers were not recorded. It
+    // follows the funds check at the fill as recorded on TradingView at a
+    // margin rate of 50 with no commission: a reversal that does not fit
+    // at its fill price fills nothing and keeps the held lot whole.
+    // Reversal expectation corrected: flat, one trade -> long 50, no trades,
+    // because 102 exceeds the budget of 100 at the fill. Neither leg fills.
+    CHECK(eng.position_side_ == PositionSide::LONG);
+    CHECK_NEAR(eng.position_size(), 50.0, 1e-9);
+    CHECK(eng.trade_count() == 0);
     CHECK(eng.trades_with_entry_id("S") == 0);
 }
 

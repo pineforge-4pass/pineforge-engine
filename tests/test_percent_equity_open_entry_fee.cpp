@@ -118,7 +118,7 @@ private:
         pyramid_entries_.clear();
         id_unclosed_qty_.clear();
         pyramid_entries_.push_back({100.0, 1000, 10.0, "S", 0});
-        pyramid_entries_.back().entry_commission_account = 10.0;
+        pyramid_entries_.back().entry_commission_account = 10.0 / position_qty_;
         pyramid_entries_.back().entry_incarnation = 1;
         id_unclosed_qty_["S"] = 10.0;
     }

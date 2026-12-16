@@ -4,6 +4,7 @@
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include "../src/native_execution_consumer.hpp"
+#include "order_link_replay.hpp"
 
 #include <sys/resource.h>
 
@@ -139,7 +140,7 @@ constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 
 struct RunWork {
     double wall_ms = kNaN;
-    std::uint64_t cohort_rows = 0;
+    std::uint64_t standing = 0;
     std::size_t preads = 0;
     std::size_t read_bytes = 0;
 };
@@ -179,34 +180,62 @@ public:
     }
 
     void on_source_bar(const Bar&) override {
+        const auto& orders = source::OrderLinkTest::active(link_).machine.orders();
+        require(orders.size() == static_cast<std::size_t>(pine_bar_index()),
+                "expected every preceding limit to survive the open");
         strategy_order("standing-" + std::to_string(pine_bar_index()),
                        true, 1.0, 1.0);
     }
 
+    std::size_t verify_queue() const {
+        const auto& run = source::OrderLinkTest::active(link_);
+        const auto& s = run.machine.state();
+        require(s.lots.empty() && s.book.empty() && s.cover.empty() && s.seen.empty(),
+                "unfilled limits created lot state");
+        for (std::size_t i = 0; i < s.orders.size(); ++i) {
+            const auto& order = s.orders[i];
+            require(order.terms.key == "standing-" + std::to_string(i)
+                    && order.side == order_machine::Side::Buy && order.steps * run.market.step == 1.0
+                    && order.price.kind == order_machine::Price::Limit && order.price.level == 1.0
+                    && (i == 0 || order.place > s.orders[i - 1].place),
+                    "wrong standing limit or queue priority");
+        }
+        return s.orders.size();
+    }
+};
+
+// The kernel request book still spills. Measure it separately, with one
+// resting limit per bar, so the syscall budgets retain a real denominator.
+class SpillHost final : public NativeStrategyHost {
+public:
+    SpillHost() {
+        NativeRunSpec spec;
+        spec.identity = {"standing-orders", 1};
+        spec.input_tf = spec.script_tf = "1";
+        spec.tickerid = "TEST:STANDING";
+        spec.timezone = "UTC";
+        spec.session = "24x7";
+        spec.slot_label_policy = NativeSlotLabelPolicy::FeedTolerant;
+        spec.initial_capital = 1.0e9;
+        spec.point_value = spec.account_fx = 1;
+        spec.price_tick = 0.25;
+        require(configure_native(spec).status == NativeSetupStatus::Applied, "native book setup");
+    }
+
+    void on_native_bar(const Bar&, const NativeDecisionContext& context) override {
+        native_order::Request request{native_order::Transact{1.0},
+            "standing-" + std::to_string(context.coordinate.interval_index), ""};
+        request.trigger = native_order::Limit{1.0};
+        require(submit(request).handle.has_value(), "native standing limit refused");
+    }
+
     void print_mechanism() const {
-        const auto& work = adapter_.cohort_table_work();
-        std::printf("standing-orders mech cohort_spill_rows=%llu cohort_capacity_rows=%llu "
-                    "cohort_iterated_rows=%llu cohort_resident_visits=%llu "
-                    "cohort_held_visits=%llu cohort_find_probes=%llu "
-                    "cohort_spilled=%llu cohort_restored=%llu\n",
-                    static_cast<unsigned long long>(work.rows_visited_by_spill),
-                    static_cast<unsigned long long>(work.rows_visited_by_capacity),
-                    static_cast<unsigned long long>(work.iterated_rows),
-                    static_cast<unsigned long long>(work.resident_rows_visited),
-                    static_cast<unsigned long long>(work.held_rows_visited),
-                    static_cast<unsigned long long>(work.find_resident_probes),
-                    static_cast<unsigned long long>(work.rows_spilled),
-                    static_cast<unsigned long long>(work.rows_restored));
         const auto& consumer = as_native_consumer(execution_consumer());
         const auto lookups = consumer.request_core().book_lookup_reads();
         std::printf("standing-orders mech book_lookup_rows=%llu book_lookup_steps=%llu\n",
                     static_cast<unsigned long long>(lookups.rows),
                     static_cast<unsigned long long>(lookups.steps));
         print_dormant(consumer, 0);
-    }
-
-    std::uint64_t cohort_rows() const {
-        return adapter_.cohort_table_work().iterated_rows;
     }
 
     std::uint64_t scanned_rows() const {
@@ -226,6 +255,10 @@ std::vector<Bar> tape(int count) {
 RunWork run(int n) {
     Host host;
     const auto bars = tape(n);
+    const auto begin = std::chrono::steady_clock::now();
+    host.run(bars.data(), static_cast<int>(bars.size()), "1", "1");
+    const auto end = std::chrono::steady_clock::now();
+    SpillHost spill;
 #if defined(__linux__)
     const auto reads_before = dormant_io::preads;
     const auto small_before = dormant_io::small_preads;
@@ -234,11 +267,7 @@ RunWork run(int n) {
     dormant_io::incomplete = false;
     dormant_io::measuring = true;
 #endif
-    const auto begin = std::chrono::steady_clock::now();
-    // Same public PineStrategyHost entry as generated Pine: prepare_native_begin
-    // provisions the adapter, native consumer, run arena and scratch tables.
-    host.run(bars.data(), static_cast<int>(bars.size()), "1", "1");
-    const auto end = std::chrono::steady_clock::now();
+    spill.run(bars.data(), n);
 #if defined(__linux__)
     dormant_io::measuring = false;
     const auto reads = dormant_io::preads - reads_before;
@@ -290,19 +319,20 @@ RunWork run(int n) {
             && file_reads == reads && file_small == small_reads && file_bytes == read_bytes,
             "per-file observer accounts for every measured read and byte");
 #endif
-    host.print_mechanism();
+    require(spill.native_state().kind == NativeLifecycleKind::Completed, spill.last_error());
+    spill.print_mechanism();
     std::fflush(stdout);
     require(orders == n, "standing-orders pending orders expected " + std::to_string(n)
                         + ", observed " + std::to_string(orders));
     require(closed == 0, "standing-orders closed trades expected 0, observed " + std::to_string(closed));
     // The first request is born at the first close; each subsequent open
     // admits exactly the previous close's one new request to the dormant book.
-    const auto scanned = host.scanned_rows();
+    const auto scanned = spill.scanned_rows();
     require(scanned == static_cast<std::uint64_t>(n - 1),
             "standing-orders scanned_rows expected N-1, observed " + std::to_string(scanned));
     RunWork work;
     work.wall_ms = wall_ms;
-    work.cohort_rows = host.cohort_rows();
+    work.standing = host.verify_queue();
 #if defined(__linux__)
     work.preads = reads;
     work.read_bytes = read_bytes;
@@ -334,23 +364,11 @@ std::vector<int> parse_grid(const char* value) {
 
 void require_linear_work(const std::vector<int>& grid,
                          const std::vector<RunWork>& work) {
-    // Hand operation budget: Accepted-only bars cannot release an origin or
-    // retire a retained prefix. Appending its origin costs one keyed visit;
-    // a full cohort walk costs two iterator operations per row (read + next).
-    // Eight operations per cohort allow the append plus three full walks
-    // and one extra visit, without fitting a bound to observed wall times.
-    // A per-bar roster walk violates this even below the spill knee.
+    // One machine order per distinct id. Bound the stored population,
+    // independently of the native request book's physical reads below.
     for (std::size_t i = 0; i < grid.size(); ++i)
-        require(work[i].cohort_rows <= 8ULL * static_cast<std::uint64_t>(grid[i]),
-                "standing-orders cohort_iterated_rows exceeds 8*N at N=" + std::to_string(grid[i])
-                + ": observed " + std::to_string(work[i].cohort_rows));
-    // The default 3:1 population increase permits 4:1 cohort work (4/3
-    // slack). Cross multiplication also admits the legitimate all-zero case.
-    for (std::size_t i = 1; i < grid.size(); ++i)
-        require(static_cast<long double>(work[i].cohort_rows) * grid[0]
-                    <= static_cast<long double>(work[0].cohort_rows) * grid[i] * 4.0L / 3.0L,
-                "standing-orders cohort_iterated_rows growth exceeds linear budget at N="
-                + std::to_string(grid[i]));
+        require(work[i].standing == static_cast<std::uint64_t>(grid[i]),
+                "standing-orders machine population differs at N=" + std::to_string(grid[i]));
 #if defined(__linux__)
     // Subtract adjacent runs to remove the fixed resident-book warmup cost.
     // With constant work per appended spilled order, these marginal rates

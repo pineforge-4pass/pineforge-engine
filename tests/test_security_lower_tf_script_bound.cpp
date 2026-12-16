@@ -1,19 +1,4 @@
-// Tests for the LTF script_tf upper bound enforced by
-// validate_security_timeframes: request.security_lower_tf must reject
-// requested timeframes that are >= script_tf or that don't evenly
-// divide script_tf, even when the requested TF is a valid integer
-// multiple of input_tf (input-passthrough path added in PR #4).
-//
-// Matrix exhaustively exercises the four boundary cases enumerated
-// in the fix description for "fix(security): reject LTF when req >=
-// script_tf or script not divisible by req":
-//   1. input=1, script=15, req=30 -> reject ("must be finer than script timeframe '15'")
-//   2. input=1, script=15, req=15 -> reject (req == script also fails the strict-finer rule)
-//   3. input=1, script=15, req=7  -> reject ("must evenly divide script timeframe '15'")
-//   4. input=1, script=15, req=5  -> accept (5<15, 15%5==0, 5%1==0)
-//   5. input=1, script=15, req=1  -> accept (input passthrough; req==input)
-//
-// Style: cassert + plain int main() to match the rest of tests/.
+// The chart is the upper bound for an intrabar request.
 #include <cassert>
 #include <iostream>
 #include <string>
@@ -30,8 +15,15 @@ namespace {
 // in BacktestEngine) so each case wires exactly one LTF security with
 // the timeframe combo under test.
 struct LtfBoundHarness : public pineforge::source::PineStrategyHost {
-    void on_source_bar(const Bar&) override {}
-    void evaluate_security(int, const Bar&, bool) override {}
+    std::vector<int> counts;
+    int children = 0;
+    void on_source_bar(const Bar&) override {
+        counts.push_back(children);
+        children = 0;
+    }
+    void evaluate_security(int, const Bar&, bool publish) override {
+        if (publish) ++children;
+    }
 
     explicit LtfBoundHarness(const std::string& requested_tf) {
         // Pass empty input_tf at register time; validate_security_timeframes
@@ -79,14 +71,18 @@ void test_req_above_script_rejected() {
     std::cout << "test_req_above_script_rejected passed.\n";
 }
 
-// 2. req=15 == script=15 -> reject (must be STRICTLY finer)
-void test_req_equals_script_rejected() {
-    LtfBoundHarness strat("15");
-    auto err = run_with(strat, "1", "15");
-    assert(!err.empty());
-    expect_contains(err, "must be finer than script timeframe '15'",
-                    "test_req_equals_script_rejected");
-    std::cout << "test_req_equals_script_rejected passed.\n";
+// Recorded on TradingView: a five-minute chart gives one five-minute
+// child and refuses a ten-minute request.
+// The chart timeframe is an inclusive limit, so a matching request yields one child per bar.
+void test_chart_duration_is_inclusive() {
+    LtfBoundHarness equal("5");
+    const auto err = run_with(equal, "5", "5");
+    assert(err.empty());
+    assert((equal.counts == std::vector<int>{1, 1}));
+    LtfBoundHarness above("10");
+    const auto coarser = run_with(above, "5", "5");
+    expect_contains(coarser, "must be finer than script timeframe '5'",
+                    "test_chart_duration_is_inclusive");
 }
 
 // 3. req=7 < script=15 but 15%7!=0 -> reject (must evenly divide)
@@ -119,7 +115,7 @@ void test_req_equals_input_passthrough_accept() {
 
 int main() {
     test_req_above_script_rejected();
-    test_req_equals_script_rejected();
+    test_chart_duration_is_inclusive();
     test_req_non_divisor_of_script_rejected();
     test_req_divisor_of_script_accept();
     test_req_equals_input_passthrough_accept();

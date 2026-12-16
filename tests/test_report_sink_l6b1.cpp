@@ -337,13 +337,22 @@ void equal_run(const Api& api, const std::string& path, bool selected, bool obse
     std::size_t cursor = 0;
     for (int64_t i = 0; i < before.equity_curve_len; ++i) assert(rows[cursor++] == equity(before.equity_curve[i]));
     bool has_closed = false, has_open = false, has_short = false;
+    double realized = 0.0;
+    double entry_fee = 0.0;
     for (int i = 0; i < before.trades_len; ++i) {
         assert(rows[cursor++] == trade(api, baseline, i, before.trades[i]));
+        if (!before.trades[i].open_at_end) realized += before.trades[i].pnl;
+        else entry_fee = before.trades[i].entry_price * before.trades[i].qty * (0.125 / 100.0);
         has_closed |= !before.trades[i].open_at_end;
         has_open |= before.trades[i].open_at_end != 0;
         has_short |= !before.trades[i].is_long;
     }
-    assert(empty ? before.trades_len == 0 : (has_closed && has_open && has_short));
+    const bool short_in_window = window_from <= 2;
+    assert(empty ? before.trades_len == 0
+                 : (has_open && has_closed == short_in_window && has_short == short_in_window));
+    // Derived from the basis of the recorded reading of an open position at the end of the list; synthetic values.
+    // The sole remaining unit paid 0.125% on entry. The empty run paid nothing.
+    assert(after.net_profit == realized - entry_fee);
     const auto got = receipt(api, streamed);
     assert(got.complete == 1 && got.trades_retained == 1);
     assert(got.count_e == before.equity_curve_len && got.count_t == before.trades_len);

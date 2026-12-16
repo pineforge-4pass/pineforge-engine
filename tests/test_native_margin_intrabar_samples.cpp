@@ -6,10 +6,7 @@
 // a breach inside a magnified bar that recovered by the next open was never
 // booked (lane H-MEASURE's acid finding A). NativeMarginCheckKind::
 // IntrabarSample is that per-sample check: every delivered sample after the
-// bar's first is offered to the host, measured at its own price, immediately
-// before it is matched. TradingView's magnified broker checks the same way
-// (tests/fixtures/intrabar_margin; the adapter half is
-// test_adapter_margin_schedule_differential's "intrabar margin on tapes").
+// bar's first is offered to the host after matching the incoming leg.
 //
 // One short on a maintenance-only side, the run fed as 15m bars and, for the
 // intrabar runs, the same bars as three 5m sub-bars each. Bar 2 first crosses
@@ -168,6 +165,34 @@ void print(const char* label, const Probe& h) {
 }
 
 // 1. The points.
+// "A round of fills with everything this price has reached (rule 13)."
+// A sale reached on the rise is in the book when the high is marked.
+void fill_precedes_the_sample_look() {
+    struct AtHigh final : NativeStrategyHost {
+        mutable std::vector<double> seen;
+        void on_native_run_begin() override {
+            CHECK(submit({no::Transact{-1}, "rise", "", no::Limit{104}}).handle.has_value());
+        }
+        void on_native_bar(const Bar&, const NativeDecisionContext&) override {}
+        bool margin_check_allowed(const NativeMarginCheckPoint& p) const override {
+            if (p.kind == NativeMarginCheckKind::IntrabarSample && p.mark == 106)
+                seen.push_back(p.position.signed_units);
+            return true;
+        }
+    } host;
+    const auto setup = host.configure_native(spec(Path::LowerTf, NativeLiquidationCheck::PathAdverseExtremeMark));
+    const auto bars = input();
+    if (setup.status != NativeSetupStatus::Applied) {
+        std::fprintf(stderr, "sample NOT COMPARED: setup %d/%d\n", int(setup.status),
+                     int(NativeSetupStatus::Applied));
+        ++failures;
+        return;
+    }
+    host.run(bars.data(), static_cast<int>(bars.size()));
+    CHECK(host.native_state().kind == NativeLifecycleKind::Completed);
+    CHECK(host.seen == std::vector<double>{-1});
+}
+
 void offered_points() {
     Probe lower;
     run(lower, Path::LowerTf, NativeLiquidationCheck::PathAdverseExtremeMark);
@@ -257,6 +282,7 @@ void synthesized_samples() {
 }  // namespace
 
 int main() {
+    fill_precedes_the_sample_look();
     offered_points();
     call_at_the_crossing_sample();
     refused_samples();

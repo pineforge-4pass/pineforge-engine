@@ -43,8 +43,7 @@
  * still open at the range end -- must be the engine's report row at the same
  * index: side, quantity in lots, entry and exit price in ticks, entry and
  * exit time. kKnownDivergences names the tapes the engine does not reproduce
- * yet; each must still differ. Then every rule this fixture pins is turned
- * off alone (MarginRuleSwitches) and must cost at least one tape.
+ * yet; each must still differ.
  */
 
 #include <pineforge/bar.hpp>
@@ -93,7 +92,6 @@ constexpr std::size_t kSources = 111;
 constexpr std::size_t kTvRows = 216;
 constexpr std::size_t kForwardSampled = 94;
 
-using pineforge::source::detail::MarginRuleSwitches;
 
 // Tapes the engine does not reproduce yet: fixture path and a one-line reason.
 const std::vector<std::pair<std::string, std::string>> kKnownDivergences = {
@@ -469,24 +467,12 @@ std::string forward_difference(const Case& c, const std::vector<Bar>& bars) {
     return {};
 }
 
-std::set<std::string> matching(const std::vector<Case>& cases,
-                               std::map<std::string, std::vector<Bar>>& feeds) {
-    std::set<std::string> matched;
-    for (const Case& c : cases) {
-        if (first_difference(tape_rows(c), replay(c, feeds.at(c.bars))).empty())
-            matched.insert(c.path);
-    }
-    return matched;
-}
-
 }  // namespace
 
 int main() {
     std::printf("=== admission_rules: TradingView tapes of the admission's fill half, the point order and the book rules ===\n");
     const std::vector<Case> cases = load_cases();
     CHECK(cases.size() == kSources);
-    auto& switches = pineforge::source::detail::margin_rule_switches();
-    const MarginRuleSwitches tree_defaults = switches;
 
     std::map<std::string, std::string> known;
     for (const auto& [path, reason] : kKnownDivergences) {
@@ -554,47 +540,6 @@ int main() {
     CHECK(forward_sampled == kForwardSampled);
     std::printf("forward == batch: %zu/%zu NYSE:F tapes\n", forward_identical, forward_sampled);
 
-#ifndef PINEFORGE_ADMISSION_RULES_NO_ABLATION
-    // Every rule this fixture pins, off alone, costs at least one tape. The
-    // fill re-check is pinned on margin_call_rules and margin_ledger_rules:
-    // here the engine's earlier reversal decline already drops cf3, cf3b and
-    // cf4 at their fill without it, so it only must not gain a tape.
-    using S = MarginRuleSwitches;
-    struct Pinned {
-        const char* name;
-        bool S::*flag;
-        bool load_bearing;
-    };
-    const Pinned pinned[] = {
-        {"unified_placement", &S::unified_placement, true},
-        {"fill_price_recheck", &S::fill_price_recheck, false},
-        {"close_first_admission", &S::close_first_admission, true},
-        {"point_fills_before_margin", &S::point_fills_before_margin, true},
-        {"point_order_trailing_exits", &S::point_order_trailing_exits, true},
-        {"pyramiding_ledger_records", &S::pyramiding_ledger_records, true},
-        {"exit_child_tombstones", &S::exit_child_tombstones, true},
-        {"tie_reversal_beside_exits", &S::tie_reversal_beside_exits, true},
-    };
-    const std::set<std::string> on = matching(cases, feeds);
-    for (const auto& [name, flag, load_bearing] : pinned) {
-        switches = tree_defaults;
-        switches.*flag = false;
-        const std::set<std::string> off = matching(cases, feeds);
-        std::size_t lost = 0;
-        for (const std::string& path : on) {
-            if (off.count(path) == 0) {
-                ++lost;
-                std::printf("  ablation %s off loses %s\n", name, path.c_str());
-            }
-        }
-        for (const std::string& path : off)
-            if (on.count(path) == 0) std::printf("  ablation %s off gains %s\n", name, path.c_str());
-        std::printf("ablation %s off: %zu/%zu tapes match\n", name, off.size(), cases.size());
-        if (load_bearing) CHECK(lost > 0);
-        else CHECK(off.size() <= on.size());
-    }
-#endif
-    switches = tree_defaults;
     std::printf("\n%d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed ? 1 : 0;
 }

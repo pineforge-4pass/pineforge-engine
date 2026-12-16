@@ -377,7 +377,7 @@ void check_scratch_equity_extremes(const metrics::ScratchCurveRegion& prefix,
     ScratchCurveWindow curve(prefix);
     double actual[] = {initial_capital, initial_capital, 0.0, 0.0};
     const auto fold = [&](double equity) {
-        if (equity > actual[0]) {
+        if (equity >= actual[0]) {
             actual[0] = equity;
             actual[1] = equity;
         }

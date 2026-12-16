@@ -6,474 +6,528 @@
     "pending_order_members": 65,
     "prefix_members": 98
   },
-  "purpose": "Appendix C proposal for allocation-free pf_pending_order_v1_t projection after the all-or-nothing lowering switch.",
+  "purpose": "Map the captured members and the public pending row to the order link's standing orders.",
   "conventions": {
-    "allocation": "Every view read is allocation-free: request definitions/live state are borrowed and PlacementSnapshot/receipt facts are looked up by RequestHandle.",
-    "no_write": "Observer reads never mutate a request, PlacementSnapshot, receipt, cohort, or native live state.",
-    "no_constant": "A compatibility field is never populated by a synthetic constant. Missing optional numeric facts use the named NaN convention; missing handles use 0 only where the legacy ABI already specifies it.",
-    "nan": "Absent price/quantity/optional floating facts are IEEE quiet NaN. A present NaN payload is preserved, not normalized.",
-    "minus_one": "Invalid index and no applicable integer fact return -1 and do not write output pointers.",
-    "booleans": "Boolean C fields are 0/1 derived from the named fact only.",
+    "allocation": "The reader borrows names and wishes from the link while copying a row.",
+    "no_write": "Reading a pending row never changes the standing orders.",
+    "no_constant": "Each fixed field names its value and reason. A derived field uses constant_rule to name the rule that fixes its value. Other fixed fields are debt.",
+    "nan": "Absent prices and quantities use quiet NaN. An absent receipt has zeroed fields unless a different sentinel is specified.",
+    "minus_one": "Invalid indices return -1 without writing output. Missing bar indices and the quantity type use -1 in a valid row.",
+    "booleans": "Boolean fields are 0 or 1.",
     "strings": "id/from_entry/oca_name/comment use the existing 63-byte NUL copy plus full-string FNV-1a hash convention."
   },
-  "request_handle_order": "PendingIntentView enumerates current live request handles in native WorkingRequestCore roster order; no source retired request row container is rebuilt.",
+  "request_handle_order": "OrderLink::standing_orders visits orders by queue place, working exit prices by lot, then waiting exit requests.",
   "source_pending_order_inventory": [
     {
       "member": "id",
       "cpp_type": "std::string",
-      "kind": "request-core definition",
-      "source": "native_order::RequestDefinition::request.label",
+      "kind": "derived",
+      "source": "source::OrderLink::StandingOrder::prefix and id",
+      "derivation": "prepend the public prefix to the order name",
       "no_write": true
     },
     {
       "member": "from_entry",
       "cpp_type": "std::string",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::from_entry",
+      "kind": "live state",
+      "source": "source::OrderLink::StandingOrder::from_entry",
       "no_write": true
     },
     {
       "member": "type",
       "cpp_type": "OrderType",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::family",
+      "kind": "derived",
+      "source": "source::OrderLink::StandingOrder::family",
+      "derivation": "mirror_order_type maps the family to the public order type",
       "no_write": true
     },
     {
       "member": "is_long",
       "cpp_type": "bool",
-      "kind": "derived",
-      "source": "native_order::RequestDefinition::request.intent",
-      "no_write": true,
-      "derivation": "Read the named immutable definition/receipt; do not synthesize a source-order object."
+      "kind": "live state",
+      "source": "source::OrderLink::StandingOrder::buy",
+      "no_write": true
     },
     {
       "member": "legs",
       "cpp_type": "ExitLegLifecycle",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::exit_levels",
+      "kind": "derived",
+      "source": "source::OrderLink::StandingOrder and PendingIntentView::copy_v1",
+      "derivation": "read working prices and distances directly; the link holds no leg history, so receipt fields are zero, absent prices NaN and empty leg indices UINT32_MAX",
       "no_write": true
     },
     {
       "member": "qty",
       "cpp_type": "double",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::requested_qty",
+      "kind": "live state",
+      "source": "source::OrderLink::StandingOrder::units",
       "no_write": true
     },
     {
       "member": "qty_type",
       "cpp_type": "int",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::qty_type",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always -1: the order link does not hold the original quantity type",
       "no_write": true
     },
     {
       "member": "qty_percent",
       "cpp_type": "double",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::qty_percent",
+      "kind": "live state",
+      "source": "source::OrderLink::StandingOrder::percent",
       "no_write": true
     },
     {
       "member": "oca_name",
       "cpp_type": "std::string",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::oca_name",
+      "kind": "live state",
+      "source": "source::OrderLink::StandingOrder::group",
       "no_write": true
     },
     {
       "member": "oca_type",
       "cpp_type": "int",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::oca_type",
+      "kind": "live state",
+      "source": "source::OrderLink::StandingOrder::group_kind",
       "no_write": true
     },
     {
       "member": "created_bar",
       "cpp_type": "int",
-      "kind": "request-core definition",
-      "source": "OrderBirth::bar via native_order::RequestDefinition::birth",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always -1: the order link does not hold the creation bar",
       "no_write": true
     },
     {
       "member": "created_seq",
       "cpp_type": "int64_t",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::source_sequence",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0: a queue place is not a source sequence",
       "no_write": true
     },
     {
       "member": "incarnation",
       "cpp_type": "uint64_t",
-      "kind": "request-core definition",
-      "source": "native_order::RequestDefinition::handle.value",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0: the order link does not hold a request incarnation",
       "no_write": true
     },
     {
       "member": "replaced_order_incarnation",
       "cpp_type": "uint64_t",
       "kind": "derived",
-      "source": "native_order::RequestDefinition::predecessor",
-      "no_write": true,
-      "derivation": "Read the named immutable definition/receipt; do not synthesize a source-order object."
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0: the order link does not hold predecessor handles",
+      "no_write": true
     },
     {
       "member": "replaced_default_market_incarnation",
       "cpp_type": "uint64_t",
       "kind": "derived",
-      "source": "native_order::RequestDefinition::predecessor plus PlacementSnapshot::family",
-      "no_write": true,
-      "derivation": "Read the named immutable definition/receipt; do not synthesize a source-order object."
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0: the order link does not hold the previous market order handle",
+      "no_write": true
     },
     {
       "member": "cancellation",
       "cpp_type": "OrderCancellationReceipt",
-      "kind": "receipt fact",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::cancellation plus native_order::CancelledEvent",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0 except for NaN claim quantities: the order link does not hold a cancellation receipt",
       "no_write": true
     },
     {
       "member": "recreated_after_named_cancelled_entry_incarnation",
       "cpp_type": "uint64_t",
-      "kind": "receipt fact",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::recreated_after_named_cancelled_entry_incarnation",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0: the order link does not hold a cancelled entry handle",
       "no_write": true
     },
     {
       "member": "named_cancel_surviving_exit_incarnation",
       "cpp_type": "uint64_t",
-      "kind": "receipt fact",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::named_cancel_surviving_exit_incarnation",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0: the order link does not hold a surviving exit handle",
       "no_write": true
     },
     {
       "member": "stop_limit_activated",
       "cpp_type": "bool",
       "kind": "live state",
-      "source": "native_order::LiveRequest::trigger_state",
+      "source": "source::OrderLink::StandingOrder::armed",
       "no_write": true
     },
     {
       "member": "leg_activation",
       "cpp_type": "ExitLegActivation",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::exit_activation",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0: the order link does not hold first eligible bars for legs",
       "no_write": true
     },
     {
       "member": "pine_exit_activation",
       "cpp_type": "PineExitActivationPolicy",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::pine_exit_activation",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0: the order link does not hold an activation receipt",
       "no_write": true
     },
     {
       "member": "birth",
       "cpp_type": "OrderBirth",
-      "kind": "request-core definition",
-      "source": "native_order::RequestDefinition::birth",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0 except for bar and cursor index -1 and cursor price NaN: the order link does not hold a birth receipt",
       "no_write": true
     },
     {
       "member": "pine_birth_reach",
       "cpp_type": "PineHistoricalBirthReach",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::historical_birth_reach",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0: the order link does not hold the path reached at birth",
       "no_write": true
     },
     {
       "member": "coof_cascade_seg_i",
       "cpp_type": "int8_t",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::coof_cascade_seg_i",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always -1: the order link does not hold a recalculation segment index",
       "no_write": true
     },
     {
       "member": "coof_cascade_inflight_fires",
       "cpp_type": "bool",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::coof_cascade_inflight_fires",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0: the order link does not hold a recalculation firing flag",
       "no_write": true
     },
     {
       "member": "created_position_side",
       "cpp_type": "PositionSide",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::projection_position_side",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0: the order link does not hold the position side at creation",
       "no_write": true
     },
     {
       "member": "created_position_cycle_seq",
       "cpp_type": "int64_t",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::placement_cycle",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0: the order link does not hold the position cycle at creation",
       "no_write": true
     },
     {
       "member": "same_id_stop_deferred_close_all_bar",
       "cpp_type": "int",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::same_id_stop_deferred_close_all_bar",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always -1: the order link does not hold a deferred close bar",
       "no_write": true
     },
     {
       "member": "same_id_stop_deferred_close_all_incarnation",
       "cpp_type": "uint64_t",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::cancellation.target_incarnation",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0: the order link does not hold a deferred close handle",
       "no_write": true
     },
     {
       "member": "market_admission",
       "cpp_type": "MarketAdmissionDraft",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::market_admission",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0: the order link does not hold a market admission journal",
       "no_write": true
     },
     {
       "member": "paired_flat_market_own_qty",
       "cpp_type": "double",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::paired_flat_market.own_qty",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always NaN: the order link does not hold the paired order's own quantity",
       "no_write": true
     },
     {
       "member": "paired_flat_market_signal_close",
       "cpp_type": "double",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::paired_flat_market.signal_close",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always NaN: the order link does not hold the pair's signal close",
       "no_write": true
     },
     {
       "member": "paired_flat_market_signal_equity",
       "cpp_type": "double",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::paired_flat_market.signal_equity",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always NaN: the order link does not hold equity at the pair's signal",
       "no_write": true
     },
     {
       "member": "paired_flat_market_signal_margin_pct",
       "cpp_type": "double",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::paired_flat_market.signal_margin_pct",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always NaN: the order link does not hold the margin rate at the pair's signal",
       "no_write": true
     },
     {
       "member": "paired_flat_market_signal_pointvalue",
       "cpp_type": "double",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::paired_flat_market.signal_pointvalue",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always NaN: the order link does not hold the point value at the pair's signal",
       "no_write": true
     },
     {
       "member": "paired_flat_market_signal_fx",
       "cpp_type": "double",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::paired_flat_market.signal_fx",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always NaN: the order link does not hold the conversion rate at the pair's signal",
       "no_write": true
     },
     {
       "member": "paired_flat_market_peer_seq",
       "cpp_type": "int64_t",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::paired_flat_market_peer_seq",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0: the order link does not hold a paired order sequence",
       "no_write": true
     },
     {
       "member": "paired_flat_market_transaction_qty",
       "cpp_type": "double",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::paired_flat_market.transaction_qty",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always NaN: the order link does not hold a separate paired transaction quantity",
       "no_write": true
     },
     {
       "member": "tv_carry_qty",
       "cpp_type": "double",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::tv_carry_qty",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always NaN: the order link does not hold a carried quantity",
       "no_write": true
     },
     {
       "member": "frozen_default_qty",
       "cpp_type": "double",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::frozen_default_qty",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always NaN: the order link does not hold the original default quantity",
       "no_write": true
     },
     {
       "member": "default_stop_placement_qty",
       "cpp_type": "double",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::default_stop.qty",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always NaN: the order link does not hold the default stop quantity at placement",
       "no_write": true
     },
     {
       "member": "default_stop_placement_equity",
       "cpp_type": "double",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::default_stop.equity",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always NaN: the order link does not hold equity at default stop placement",
       "no_write": true
     },
     {
       "member": "default_stop_placement_signal_close",
       "cpp_type": "double",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::default_stop.signal_close",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always NaN: the order link does not hold the signal close at default stop placement",
       "no_write": true
     },
     {
       "member": "default_stop_sizing_price",
       "cpp_type": "double",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::default_stop.sizing_price",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always NaN: the order link does not hold the price used to size a default stop",
       "no_write": true
     },
     {
       "member": "sizing_equity",
       "cpp_type": "double",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::sizing.equity",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always NaN: the order link does not hold the equity used for sizing",
       "no_write": true
     },
     {
       "member": "sizing_price",
       "cpp_type": "double",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::sizing.price",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always NaN: the order link does not hold the price used for sizing",
       "no_write": true
     },
     {
       "member": "sizing_fx",
       "cpp_type": "double",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::sizing.fx",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always NaN: the order link does not hold the conversion rate used for sizing",
       "no_write": true
     },
     {
       "member": "sizing_mark",
       "cpp_type": "double",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::sizing.mark",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always NaN: the order link does not hold the mark used for sizing",
       "no_write": true
     },
     {
       "member": "explicit_placement_equity",
       "cpp_type": "double",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::projection_explicit_equity",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always NaN: the order link does not hold equity at explicit placement",
       "no_write": true
     },
     {
       "member": "explicit_slipped_signal_close",
       "cpp_type": "double",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::projection_explicit_signal_close",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always NaN: the order link does not hold the signal close after slippage",
       "no_write": true
     },
     {
       "member": "affordability_placement_equity",
       "cpp_type": "double",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::affordability.equity",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always NaN: the order link does not hold equity at the funds check",
       "no_write": true
     },
     {
       "member": "affordability_signal_price",
       "cpp_type": "double",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::affordability.signal_price",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always NaN: the order link does not hold the signal price at the funds check",
       "no_write": true
     },
     {
       "member": "affordability_held_qty",
       "cpp_type": "double",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::affordability.held_qty",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always NaN: the order link does not hold the position at the funds check",
       "no_write": true
     },
     {
       "member": "affordability_close_only",
       "cpp_type": "bool",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::affordability.close_only",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0: the order link does not hold a close-only funds decision",
       "no_write": true
     },
     {
       "member": "rounded_signal_cost_close_only",
       "cpp_type": "bool",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::rounded_signal_cost.close_only",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0: the order link does not hold a rounded cost decision",
       "no_write": true
     },
     {
       "member": "signal_close_mc_bar",
       "cpp_type": "int",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::signal_close_mc_bar",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always -1: the order link does not hold the margin call signal bar",
       "no_write": true
     },
     {
       "member": "signal_close_mc_entry_incarnation",
       "cpp_type": "uint64_t",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::signal_close_mc_entry_incarnation",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0: the order link does not hold a margin call entry handle",
       "no_write": true
     },
     {
       "member": "signal_close_mc_fill_seq",
       "cpp_type": "uint64_t",
-      "kind": "receipt fact",
-      "source": "native_order::ExecutionAppliedEvent::ordinal",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0: the order link does not hold a margin call fill sequence",
       "no_write": true
     },
     {
       "member": "signal_close_mc_remaining_qty",
       "cpp_type": "double",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::signal_close_mc_remaining_qty",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always NaN: the order link does not hold the balance after a margin call",
       "no_write": true
     },
     {
       "member": "comment",
       "cpp_type": "std::string",
-      "kind": "request-core definition",
-      "source": "native_order::RequestDefinition::request.comment",
+      "kind": "live state",
+      "source": "source::OrderLink::StandingOrder::comment",
       "no_write": true
     },
     {
       "member": "quantity_request",
       "cpp_type": "QuantityRequest",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::requested_qty plus qty_percent",
+      "kind": "derived",
+      "source": "source::OrderLink::StandingOrder::wish",
+      "derivation": "copy the identified request kind and its units or fraction; the link holds no separate reservation receipt",
       "no_write": true
     },
     {
       "member": "reservation_expansion",
       "cpp_type": "ReservationExpansion",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::reservation_expansion",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0: the order link does not hold a reservation expansion receipt",
       "no_write": true
     },
     {
       "member": "reservation_growth_source",
       "cpp_type": "ReservationGrowthSource",
-      "kind": "receipt fact",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::reservation_growth_source",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0: the order link does not hold a reservation growth owner",
       "no_write": true
     },
     {
       "member": "pine_frozen_market_instruction",
       "cpp_type": "PineFrozenMarketInstruction",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::frozen_market_instruction",
+      "kind": "derived",
+      "source": "source::OrderLink::StandingOrder::market_units and from_entry",
+      "derivation": "copy transaction units and the named close target; own units are always NaN because the link does not retain the original size before a turn",
       "no_write": true
     },
     {
       "member": "short_seed_collision_role",
       "cpp_type": "int32_t",
-      "kind": "receipt fact",
-      "source": "source::PineExecutionAdapter::ShortSeedPlan",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0: the order link does not hold a short seed role",
       "no_write": true
     }
   ],
@@ -481,61 +535,62 @@
     {
       "field": "id",
       "cpp_type": "std::string",
-      "kind": "request-core definition",
-      "source": "native_order::RequestDefinition::request.label",
+      "kind": "derived",
+      "source": "source::OrderLink::StandingOrder::prefix and id",
+      "derivation": "prepend the public prefix to the order name",
       "no_write": true
     },
     {
       "field": "from_entry",
       "cpp_type": "std::string",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::from_entry",
+      "kind": "live state",
+      "source": "source::OrderLink::StandingOrder::from_entry",
       "no_write": true
     },
     {
       "field": "type",
       "cpp_type": "OrderType",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::family",
+      "kind": "derived",
+      "source": "source::OrderLink::StandingOrder::family",
+      "derivation": "mirror_order_type maps the family to the public order type",
       "no_write": true
     },
     {
       "field": "is_long",
       "cpp_type": "bool",
-      "kind": "derived",
-      "source": "native_order::RequestDefinition::request.intent",
-      "no_write": true,
-      "derivation": "Use the source-member mapping above; no compatibility constant."
+      "kind": "live state",
+      "source": "source::OrderLink::StandingOrder::buy",
+      "no_write": true
     },
     {
       "field": "limit_price",
       "cpp_type": "double",
       "kind": "derived",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::exit_levels",
-      "derivation": "requested limit, or NaN when absent",
+      "source": "source::OrderLink::StandingOrder::limit",
+      "derivation": "standing limit, or NaN when absent",
       "no_write": true
     },
     {
       "field": "stop_price",
       "cpp_type": "double",
       "kind": "derived",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::exit_levels",
-      "derivation": "requested stop, or NaN when absent",
+      "source": "source::OrderLink::StandingOrder::stop",
+      "derivation": "standing stop, or NaN when absent",
       "no_write": true
     },
     {
       "field": "trail_points",
       "cpp_type": "double",
       "kind": "derived",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::exit_levels",
-      "derivation": "requested trail_points, or NaN when absent",
+      "source": "source::OrderLink::StandingOrder::trail_points",
+      "derivation": "trail start distance in ticks, or NaN when absent",
       "no_write": true
     },
     {
       "field": "trail_price",
       "cpp_type": "double",
       "kind": "derived",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::exit_levels",
+      "source": "source::OrderLink::StandingOrder::trail_price",
       "derivation": "requested trail arm price, or NaN when absent",
       "no_write": true
     },
@@ -543,15 +598,15 @@
       "field": "trail_offset",
       "cpp_type": "double",
       "kind": "derived",
-      "source": "native_order::RequestDefinition::request.trigger",
-      "derivation": "Trail::offset when trigger is Trail; otherwise NaN",
+      "source": "source::OrderLink::StandingOrder::trail_offset",
+      "derivation": "trail offset in ticks, or NaN when absent",
       "no_write": true
     },
     {
       "field": "profit_ticks",
       "cpp_type": "double",
       "kind": "derived",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::exit_levels",
+      "source": "source::OrderLink::StandingOrder::profit_ticks",
       "derivation": "relative profit ticks, or NaN",
       "no_write": true
     },
@@ -559,552 +614,595 @@
       "field": "loss_ticks",
       "cpp_type": "double",
       "kind": "derived",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::exit_levels",
+      "source": "source::OrderLink::StandingOrder::loss_ticks",
       "derivation": "relative loss ticks, or NaN",
       "no_write": true
     },
     {
       "field": "qty",
       "cpp_type": "double",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::requested_qty",
+      "kind": "live state",
+      "source": "source::OrderLink::StandingOrder::units",
       "no_write": true
     },
     {
       "field": "qty_type",
       "cpp_type": "int",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::qty_type",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always -1: the order link does not hold the original quantity type",
       "no_write": true
     },
     {
       "field": "qty_percent",
       "cpp_type": "double",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::qty_percent",
+      "kind": "live state",
+      "source": "source::OrderLink::StandingOrder::percent",
       "no_write": true
     },
     {
       "field": "oca_name",
       "cpp_type": "std::string",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::oca_name",
+      "kind": "live state",
+      "source": "source::OrderLink::StandingOrder::group",
       "no_write": true
     },
     {
       "field": "oca_type",
       "cpp_type": "int",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::oca_type",
+      "kind": "live state",
+      "source": "source::OrderLink::StandingOrder::group_kind",
       "no_write": true
     },
     {
       "field": "created_bar",
       "cpp_type": "int",
-      "kind": "request-core definition",
-      "source": "OrderBirth::bar via native_order::RequestDefinition::birth",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always -1: the order link does not hold the creation bar",
       "no_write": true
     },
     {
       "field": "created_seq",
       "cpp_type": "int64_t",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::source_sequence",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0: a queue place is not a source sequence",
       "no_write": true
     },
     {
       "field": "incarnation",
       "cpp_type": "uint64_t",
-      "kind": "request-core definition",
-      "source": "native_order::RequestDefinition::handle.value",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0: the order link does not hold a request incarnation",
       "no_write": true
     },
     {
       "field": "created_by_same_id_replacement",
       "cpp_type": "bool",
       "kind": "derived",
-      "source": "native_order::RequestDefinition::predecessor",
-      "derivation": "true iff a non-RAW source-family snapshot has a predecessor",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0: the order link does not hold replacement history",
       "no_write": true
     },
     {
       "field": "replaced_default_market_incarnation",
       "cpp_type": "uint64_t",
       "kind": "derived",
-      "source": "native_order::RequestDefinition::predecessor plus PlacementSnapshot::family",
-      "no_write": true,
-      "derivation": "Use the source-member mapping above; no compatibility constant."
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0: the order link does not hold the previous market order handle",
+      "no_write": true
     },
     {
       "field": "declined_by_replaced_short_market",
       "cpp_type": "bool",
       "kind": "derived",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::cancellation.cause",
-      "derivation": "true iff the adapter-selected cancellation cause is replacement",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0: the order link does not hold a replacement cancellation cause",
       "no_write": true
     },
     {
       "field": "replaced_exit_order_incarnation",
       "cpp_type": "uint64_t",
       "kind": "derived",
-      "source": "native_order::RequestDefinition::predecessor",
-      "derivation": "predecessor handle only for an exit-family PlacementSnapshot; 0 otherwise",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0: the order link does not hold the previous exit handle",
       "no_write": true
     },
     {
       "field": "recreated_after_named_cancelled_entry_incarnation",
       "cpp_type": "uint64_t",
-      "kind": "receipt fact",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::recreated_after_named_cancelled_entry_incarnation",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0: the order link does not hold a cancelled entry handle",
       "no_write": true
     },
     {
       "field": "named_cancel_surviving_exit_incarnation",
       "cpp_type": "uint64_t",
-      "kind": "receipt fact",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::named_cancel_surviving_exit_incarnation",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0: the order link does not hold a surviving exit handle",
       "no_write": true
     },
     {
       "field": "stop_limit_activated",
       "cpp_type": "bool",
       "kind": "live state",
-      "source": "native_order::LiveRequest::trigger_state",
+      "source": "source::OrderLink::StandingOrder::armed",
       "no_write": true
     },
     {
       "field": "coof_suppress_stop_on_entry_bar",
       "cpp_type": "bool",
       "kind": "derived",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::pine_exit_activation",
-      "derivation": "holds_stop predicate",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0: the order link does not hold an entry bar stop restriction",
       "no_write": true
     },
     {
       "field": "coof_suppress_limit_on_entry_bar",
       "cpp_type": "bool",
       "kind": "derived",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::pine_exit_activation",
-      "derivation": "holds_limit predicate",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0: the order link does not hold an entry bar limit restriction",
       "no_write": true
     },
     {
       "field": "created_during_coof_recalc",
       "cpp_type": "bool",
       "kind": "derived",
-      "source": "native_order::RequestDefinition::birth",
-      "derivation": "OrderBirth::from_fill",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0: the order link does not hold the calculation that placed the order",
       "no_write": true
     },
     {
       "field": "coof_born_at_close_recalc",
       "cpp_type": "bool",
       "kind": "derived",
-      "source": "native_order::RequestDefinition::birth",
-      "derivation": "OrderBirth::at_terminal_fill",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0: the order link does not hold a closing fill receipt at creation",
       "no_write": true
     },
     {
       "field": "coof_born_mid_bar",
       "cpp_type": "bool",
       "kind": "derived",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::historical_birth_reach",
-      "derivation": "historical cascade reach",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0: the order link does not hold the path reached at birth",
       "no_write": true
     },
     {
       "field": "coof_cascade_seg_i",
       "cpp_type": "int8_t",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::coof_cascade_seg_i",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always -1: the order link does not hold a recalculation segment index",
       "no_write": true
     },
     {
       "field": "coof_cascade_inflight_fires",
       "cpp_type": "bool",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::coof_cascade_inflight_fires",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0: the order link does not hold a recalculation firing flag",
       "no_write": true
     },
     {
       "field": "created_position_side",
       "cpp_type": "PositionSide",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::projection_position_side",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0: the order link does not hold the position side at creation",
       "no_write": true
     },
     {
       "field": "created_position_cycle_seq",
       "cpp_type": "int64_t",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::placement_cycle",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0: the order link does not hold the position cycle at creation",
       "no_write": true
     },
     {
       "field": "created_after_position_close_in_bar",
       "cpp_type": "bool",
       "kind": "derived",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::projection_after_close",
-      "derivation": "prior-close receipt on this source evaluation",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0: the order link does not hold a previous close receipt",
       "no_write": true
     },
     {
       "field": "over_pyramiding_cap_at_placement",
       "cpp_type": "bool",
       "kind": "derived",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::projection_over_pyramiding",
-      "derivation": "entry-capacity predicate at placement",
+      "source": "order_machine::Machine::quote",
+      "constant_rule": "pyramiding cap at the entry call",
+      "derivation": "always 0, derived from the cap rule (an entry without room under the cap is refused at its call and never placed), not measured",
       "no_write": true
     },
     {
       "field": "same_id_stop_deferred_close_all_bar",
       "cpp_type": "int",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::same_id_stop_deferred_close_all_bar",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always -1: the order link does not hold a deferred close bar",
       "no_write": true
     },
     {
       "field": "same_id_stop_deferred_close_all_incarnation",
       "cpp_type": "uint64_t",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::cancellation.target_incarnation",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0: the order link does not hold a deferred close handle",
       "no_write": true
     },
     {
       "field": "reverses_same_bar_market_from_flat",
       "cpp_type": "bool",
       "kind": "derived",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::market_admission",
-      "derivation": "opposite-market-predecessor journal query",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0: the order link does not hold a previous market order journal",
       "no_write": true
     },
     {
       "field": "paired_flat_market_candidate",
       "cpp_type": "bool",
       "kind": "derived",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::market_admission",
-      "derivation": "awaits_pair_review",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0: the order link does not hold a pair review request",
       "no_write": true
     },
     {
       "field": "paired_flat_market_own_qty",
       "cpp_type": "double",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::paired_flat_market.own_qty",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always NaN: the order link does not hold the paired order's own quantity",
       "no_write": true
     },
     {
       "field": "paired_flat_market_signal_close",
       "cpp_type": "double",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::paired_flat_market.signal_close",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always NaN: the order link does not hold the pair's signal close",
       "no_write": true
     },
     {
       "field": "paired_flat_market_signal_equity",
       "cpp_type": "double",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::paired_flat_market.signal_equity",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always NaN: the order link does not hold equity at the pair's signal",
       "no_write": true
     },
     {
       "field": "paired_flat_market_signal_margin_pct",
       "cpp_type": "double",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::paired_flat_market.signal_margin_pct",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always NaN: the order link does not hold the margin rate at the pair's signal",
       "no_write": true
     },
     {
       "field": "paired_flat_market_signal_pointvalue",
       "cpp_type": "double",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::paired_flat_market.signal_pointvalue",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always NaN: the order link does not hold the point value at the pair's signal",
       "no_write": true
     },
     {
       "field": "paired_flat_market_signal_fx",
       "cpp_type": "double",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::paired_flat_market.signal_fx",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always NaN: the order link does not hold the conversion rate at the pair's signal",
       "no_write": true
     },
     {
       "field": "paired_flat_market_peer_seq",
       "cpp_type": "int64_t",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::paired_flat_market_peer_seq",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0: the order link does not hold a paired order sequence",
       "no_write": true
     },
     {
       "field": "paired_flat_market_transaction_qty",
       "cpp_type": "double",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::paired_flat_market.transaction_qty",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always NaN: the order link does not hold a separate paired transaction quantity",
       "no_write": true
     },
     {
       "field": "default_flat_market_gross_candidate",
       "cpp_type": "bool",
       "kind": "derived",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::market_admission",
-      "derivation": "awaits_default_review",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0: the order link does not hold a default size review request",
       "no_write": true
     },
     {
       "field": "tv_carry_qty",
       "cpp_type": "double",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::tv_carry_qty",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always NaN: the order link does not hold a carried quantity",
       "no_write": true
     },
     {
       "field": "frozen_default_qty",
       "cpp_type": "double",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::frozen_default_qty",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always NaN: the order link does not hold the original default quantity",
       "no_write": true
     },
     {
       "field": "default_stop_placement_qty",
       "cpp_type": "double",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::default_stop.qty",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always NaN: the order link does not hold the default stop quantity at placement",
       "no_write": true
     },
     {
       "field": "default_stop_placement_equity",
       "cpp_type": "double",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::default_stop.equity",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always NaN: the order link does not hold equity at default stop placement",
       "no_write": true
     },
     {
       "field": "default_stop_placement_signal_close",
       "cpp_type": "double",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::default_stop.signal_close",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always NaN: the order link does not hold the signal close at default stop placement",
       "no_write": true
     },
     {
       "field": "default_stop_sizing_price",
       "cpp_type": "double",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::default_stop.sizing_price",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always NaN: the order link does not hold the price used to size a default stop",
       "no_write": true
     },
     {
       "field": "sizing_equity",
       "cpp_type": "double",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::sizing.equity",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always NaN: the order link does not hold the equity used for sizing",
       "no_write": true
     },
     {
       "field": "sizing_price",
       "cpp_type": "double",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::sizing.price",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always NaN: the order link does not hold the price used for sizing",
       "no_write": true
     },
     {
       "field": "sizing_fx",
       "cpp_type": "double",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::sizing.fx",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always NaN: the order link does not hold the conversion rate used for sizing",
       "no_write": true
     },
     {
       "field": "sizing_mark",
       "cpp_type": "double",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::sizing.mark",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always NaN: the order link does not hold the mark used for sizing",
       "no_write": true
     },
     {
       "field": "opening_affordability_exemption_candidate",
       "cpp_type": "bool",
       "kind": "derived",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::market_admission",
-      "derivation": "opening qualification",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0: the order link does not hold a funds exemption marker",
       "no_write": true
     },
     {
       "field": "explicit_flat_admission_candidate",
       "cpp_type": "bool",
       "kind": "derived",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::market_admission",
-      "derivation": "explicit qualification",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0: the order link does not hold a flat entry admission marker",
       "no_write": true
     },
     {
       "field": "explicit_placement_equity",
       "cpp_type": "double",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::projection_explicit_equity",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always NaN: the order link does not hold equity at explicit placement",
       "no_write": true
     },
     {
       "field": "explicit_slipped_signal_close",
       "cpp_type": "double",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::projection_explicit_signal_close",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always NaN: the order link does not hold the signal close after slippage",
       "no_write": true
     },
     {
       "field": "affordability_placement_equity",
       "cpp_type": "double",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::affordability.equity",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always NaN: the order link does not hold equity at the funds check",
       "no_write": true
     },
     {
       "field": "affordability_signal_price",
       "cpp_type": "double",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::affordability.signal_price",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always NaN: the order link does not hold the signal price at the funds check",
       "no_write": true
     },
     {
       "field": "affordability_held_qty",
       "cpp_type": "double",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::affordability.held_qty",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always NaN: the order link does not hold the position at the funds check",
       "no_write": true
     },
     {
       "field": "affordability_close_only",
       "cpp_type": "bool",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::affordability.close_only",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0: the order link does not hold a close-only funds decision",
       "no_write": true
     },
     {
       "field": "rounded_signal_cost_close_only",
       "cpp_type": "bool",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::rounded_signal_cost.close_only",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0: the order link does not hold a rounded cost decision",
       "no_write": true
     },
     {
       "field": "signal_close_mc_bar",
       "cpp_type": "int",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::signal_close_mc_bar",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always -1: the order link does not hold the margin call signal bar",
       "no_write": true
     },
     {
       "field": "signal_close_mc_entry_incarnation",
       "cpp_type": "uint64_t",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::signal_close_mc_entry_incarnation",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0: the order link does not hold a margin call entry handle",
       "no_write": true
     },
     {
       "field": "signal_close_mc_fill_seq",
       "cpp_type": "uint64_t",
-      "kind": "receipt fact",
-      "source": "native_order::ExecutionAppliedEvent::ordinal",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0: the order link does not hold a margin call fill sequence",
       "no_write": true
     },
     {
       "field": "signal_close_mc_remaining_qty",
       "cpp_type": "double",
-      "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::signal_close_mc_remaining_qty",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always NaN: the order link does not hold the balance after a margin call",
       "no_write": true
     },
     {
       "field": "comment",
       "cpp_type": "std::string",
-      "kind": "request-core definition",
-      "source": "native_order::RequestDefinition::request.comment",
+      "kind": "live state",
+      "source": "source::OrderLink::StandingOrder::comment",
       "no_write": true
     },
     {
       "field": "requested_partial",
       "cpp_type": "bool",
       "kind": "derived",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::requested_qty plus qty_percent",
-      "derivation": "partial predicate over request/reservation",
+      "source": "source::OrderLink::StandingOrder::plan, basis and percent",
+      "derivation": "the plan is smaller than the lot basis, or the requested percent is below 100 when no basis is known",
       "no_write": true
     },
     {
       "field": "full_percent_exit_request",
       "cpp_type": "bool",
       "kind": "derived",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::requested_qty plus qty_percent",
-      "derivation": "requests_all predicate",
+      "source": "source::OrderLink::StandingOrder::wish",
+      "derivation": "the request is for all units or a fraction with equal numerator and denominator",
       "no_write": true
     },
     {
       "field": "pooc_global_full_exit_dynamic_qty",
       "cpp_type": "bool",
       "kind": "derived",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::reservation_expansion",
-      "derivation": "population_open",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0: the order link does not hold a dynamic exit sizing flag",
       "no_write": true
     },
     {
       "field": "pooc_global_full_exit_tracks_bound_adds",
       "cpp_type": "bool",
       "kind": "derived",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::reservation_expansion",
-      "derivation": "capture present",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0: the order link does not hold a reservation expansion receipt",
       "no_write": true
     },
     {
       "field": "pooc_global_full_exit_bound_add",
       "cpp_type": "bool",
       "kind": "derived",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::reservation_growth_source",
-      "derivation": "reservation_owner present",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0: the order link does not hold a reservation growth owner",
       "no_write": true
     },
     {
       "field": "created_while_in_position",
       "cpp_type": "bool",
       "kind": "derived",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::projection_position_side",
-      "derivation": "exit family and non-flat side",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0: the order link does not hold the position at creation",
       "no_write": true
     },
     {
       "field": "sbmt_member",
       "cpp_type": "bool",
       "kind": "derived",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::frozen_market_instruction",
-      "derivation": "instruction active",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0: the order link does not hold batch membership",
       "no_write": true
     },
     {
       "field": "sbmt_own_qty",
       "cpp_type": "double",
       "kind": "derived",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::frozen_market_instruction",
-      "derivation": "transaction own_units, NaN if absent",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always NaN: the order link does not hold the original size before a turn",
       "no_write": true
     },
     {
       "field": "sbmt_tx_qty",
       "cpp_type": "double",
       "kind": "derived",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::frozen_market_instruction",
-      "derivation": "transaction transaction_units, NaN if absent",
+      "source": "source::OrderLink::StandingOrder::market_units",
+      "derivation": "working market transaction units, or NaN when absent",
       "no_write": true
     },
     {
       "field": "sbmt_kept_over_cap",
       "cpp_type": "bool",
       "kind": "derived",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::frozen_market_instruction",
-      "derivation": "transaction active and placement_at_entry_capacity",
+      "source": "order_machine::Machine::quote",
+      "constant_rule": "pyramiding cap at the entry call",
+      "derivation": "always 0, derived from the cap rule (an entry without room under the cap is refused at its call and never placed), not measured",
       "no_write": true
     },
     {
       "field": "sbmt_close_qty",
       "cpp_type": "double",
       "kind": "derived",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::frozen_market_instruction",
+      "source": "source::OrderLink::StandingOrder::family and units",
       "derivation": "targeted close quantity, NaN if absent",
       "no_write": true
     },
@@ -1112,103 +1210,104 @@
       "field": "sbmt_close_buy",
       "cpp_type": "bool",
       "kind": "derived",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::frozen_market_instruction",
-      "derivation": "targeted close and placement side short",
+      "source": "source::OrderLink::StandingOrder::family and buy",
+      "derivation": "a targeted close on the buy side",
       "no_write": true
     },
     {
       "field": "suppress_as_declined_reversal_close",
       "cpp_type": "bool",
       "kind": "derived",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::cancellation.cause",
-      "derivation": "true iff dependency cancellation",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0: the order link does not hold a dependency cancellation receipt",
       "no_write": true
     },
     {
       "field": "dormant_bracket",
       "cpp_type": "bool",
       "kind": "derived",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::exit_lifecycle",
-      "derivation": "dormant predicate",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0: sleeping exits do not appear as standing orders",
       "no_write": true
     },
     {
       "field": "dormant_reissue_pending",
       "cpp_type": "bool",
       "kind": "derived",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::exit_lifecycle",
-      "derivation": "pending replacement predicate",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0: the order link does not hold a pending bracket replacement",
       "no_write": true
     },
     {
       "field": "dormant_original_stop_price",
       "cpp_type": "double",
       "kind": "derived",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::exit_lifecycle",
-      "derivation": "original_stop, NaN if absent",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always NaN: the order link does not hold a dormant bracket's original stop",
       "no_write": true
     },
     {
       "field": "dormant_hold_bar",
       "cpp_type": "int",
       "kind": "derived",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::exit_lifecycle",
-      "derivation": "hold_bar, -1 if absent",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always -1: the order link does not hold a bracket suspension bar",
       "no_write": true
     },
     {
       "field": "dormant_reversal_kill_bar",
       "cpp_type": "int",
       "kind": "derived",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::exit_lifecycle",
-      "derivation": "excluded_bar, -1 if absent",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always -1: the order link does not hold a reversal exclusion bar",
       "no_write": true
     },
     {
       "field": "dormant_trail_best",
       "cpp_type": "double",
       "kind": "derived",
-      "source": "native_order::LiveRequest::trigger_state",
-      "derivation": "TrailTrack/TrailActive best, NaN if not tracking",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always NaN: the order link reports working trails only, not a dormant trail extreme",
       "no_write": true
     },
     {
       "field": "dormant_trail_best_start",
       "cpp_type": "double",
       "kind": "derived",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::exit_lifecycle",
-      "derivation": "trail_prefix, NaN if absent",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always NaN: the order link does not hold the extreme at suspension",
       "no_write": true
     },
     {
       "field": "dormant_trail_leg_dead",
       "cpp_type": "bool",
       "kind": "derived",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::exit_lifecycle",
-      "derivation": "trail leg retired",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0: the order link does not hold a trail retirement receipt",
       "no_write": true
     },
     {
       "field": "suppressed_close_consumed_ledger_qty",
       "cpp_type": "double",
       "kind": "derived",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::cancellation",
-      "derivation": "close_claim_consumed",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always NaN: the order link does not hold a consumed close claim",
       "no_write": true
     },
     {
       "field": "suppressed_close_retired_ledger_qty",
       "cpp_type": "double",
       "kind": "derived",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::cancellation",
-      "derivation": "close_claim_retired",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always NaN: the order link does not hold a retired close claim",
       "no_write": true
     },
     {
       "field": "short_seed_collision_role",
       "cpp_type": "int32_t",
-      "kind": "receipt fact",
-      "source": "source::PineExecutionAdapter::ShortSeedPlan",
+      "kind": "derived",
+      "source": "source::PendingIntentView::copy_v1",
+      "derivation": "always 0: the order link does not hold a short seed role",
       "no_write": true
     }
   ],
@@ -1216,36 +1315,36 @@
     {
       "name": "probe_fill_qty",
       "kind": "derived",
-      "source": "native_order::RequestDefinition::request + native_order::LiveRequest + source::PineExecutionAdapter::PlacementSnapshot + NativeStateView",
-      "derivation": "PineExecutionAdapter::project_probe_fill_qty(handle, fill_price) repeats the legacy partition order from immutable placement facts and live candidate facts. EXIT returns the legacy no-opening-size partition. No request/live-state mutation.",
+      "source": "source::OrderLink::StandingOrder::opening",
+      "derivation": "Report the opening units at the current position. Zero means close only. A known quantity gives partition 1 and status 0; NaN gives partition -1 and status 1.",
       "failure": "invalid index or null qty/close_only/partition => -1 with no output writes."
     },
     {
       "name": "pending_order_level_resolved",
       "kind": "derived",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::from_entry + cohort receipts/live openings",
-      "derivation": "Return 1 for non-exit/no from_entry; for a bound exit return whether its source-id cohort has a filled/live opening in the current cycle. The query does not bind or reissue the request.",
+      "source": "source::OrderLink::StandingOrder::units",
+      "derivation": "Return 1 for finite units and 0 for an exit still waiting for its lot.",
       "failure": "invalid index => -1."
     },
     {
       "name": "pending_order_effective_levels",
       "kind": "derived",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::exit_levels + NativeStateView::position_entry_price + NativeStateView::mintick",
-      "derivation": "Preserve explicit levels; derive relative profit/loss/trail activation only when the level-resolved query is 1, with the legacy directional tick snap. Unresolved relative values are quiet NaN.",
+      "source": "source::OrderLink::StandingOrder::stop, limit and activation",
+      "derivation": "Copy the standing stop, limit and trail start. A distance without a resolved price gives NaN.",
       "failure": "invalid index or null stop/limit/trail_activation => -1 with no output writes."
     },
     {
       "name": "last_bar_dual_entry_path",
-      "kind": "receipt fact",
-      "source": "source::PineExecutionAdapter::last_bar_dual_entry_path_",
-      "derivation": "The adapter records the final two-entry path decision once at the native applied boundary for the script bar and exposes its enum value; no request field is fabricated.",
-      "failure": "no decision for the completed bar => legacy zero enum value from the initialized receipt, not a projected order constant."
+      "kind": "derived",
+      "source": "source::PendingIntentView::last_bar_dual_entry_path",
+      "derivation": "always 0: the order link does not hold a dual entry path receipt",
+      "failure": "no decision => 0."
     },
     {
       "name": "trail_best_price",
       "kind": "live state",
-      "source": "BacktestEngine::trail_best_price_ / NativeStateView::trail_best_price",
-      "derivation": "Read the retained generic trailing extreme; return quiet NaN when the position is flat or no trail is active.",
+      "source": "source::OrderLink::StandingOrder::best",
+      "derivation": "Return the common best price among working trails with an extreme, or NaN when none report one or they disagree.",
       "failure": "null strategy => quiet NaN."
     }
   ],

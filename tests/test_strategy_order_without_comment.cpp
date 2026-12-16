@@ -259,21 +259,32 @@ void test_the_open_trade_has_no_comment() {
     CHECK(probe.trade_count() == 0);
     CHECK(bits(probe.live_position_size()) == bits(1.0));
     CHECK(probe.open_trade_entry_id(0) == "held");
-    CHECK(probe.open_trade_entry_comment(0).empty());
+    // A blank entry comment displays the order id: an open trade whose comment
+    // was omitted or left blank shows its own id. Here the id is held.
+    CHECK(probe.open_trade_entry_comment(0) == "held");
 }
 
 // What a paused selected run keeps for the replay, digested: an order placed on
 // the last bar before the window, without a comment. The digest is what this
 // call produced before the comment existed; an order with an empty comment has
 // to keep adding the same bytes. The digest covers the whole broker state of the
-// paused run, as the pinned per-bar digests of test_adapter_receipts_in_place.cpp
-// do: any change of the hashed state moves it, and the host's UTC zoneinfo file
+// paused run: any change of the hashed state moves it, and the host's UTC zoneinfo file
 // is part of it. It folds values in host byte order; both target machines are
 // little-endian.
 constexpr std::int64_t kWindowT0 = 1704067200000LL;
 constexpr std::int64_t kWindowMinute = 60000LL;
 // expectation corrected (#1223): 0x94cbaa8d4d309929 -> 0x87c7cf5f6972a27b, because the consumer identity stepped to native-consumer/v10; every fill and comment check did not move.
-constexpr std::uint64_t kRetainedStateHash = 0x1527469fe23e2fdbULL;
+// expectation corrected: 0x1527469fe23e2fdb -> 0xe4325fa53fcb4269.
+// No order has traded here and no amount moves; the state holds fewer words.
+// The net at the day's open replaces the day's result and the last applied
+// ordinal (0x4bb11761d24e681b until then). Two lists that are always empty
+// here are gone with their lengths, the sell stops held back for the opening
+// and the reopenings to place again, and so is the count of openings in an
+// interval. Derived, not measured: TradingView shows none of these words.
+// expectation corrected: 0xe4325fa53fcb4269 -> 0xb50e2f4f592fc7b8, because
+// the state folds the order machine's working order and no longer the empty
+// adapter tables; no order has traded here and no amount moves.
+constexpr std::uint64_t kRetainedStateHash = 0xb50e2f4f592fc7b8ULL;
 
 std::vector<Bar> flat_bars(int count) {
     std::vector<Bar> bars;

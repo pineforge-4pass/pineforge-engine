@@ -56,17 +56,17 @@ public:
 
 class ShortPathHost final : public MarginHost {
 public:
-    explicit ShortPathHost(bool margin_enabled = true, double qty_step = 0.0) {
+    explicit ShortPathHost(double margin = 100.0, double qty_step = 0.0) {
         initial_capital_ = 1000.0;
         default_qty_type_ = QtyType::PERCENT_OF_EQUITY;
         default_qty_value_ = 100.0;
         commission_type_ = CommissionType::PERCENT;
         commission_value_ = 0.0;
-        margin_short_ = 100.0;
+        // The control uses the same bars with a zero requirement on both sides.
+        margin_long_ = margin_short_ = margin;
         process_orders_on_close_ = true;
         qty_step_ = qty_step;
         syminfo_mintick_ = 0.01;
-        set_margin_call_enabled(margin_enabled);
     }
 
     void on_source_bar(const Bar&) override {
@@ -94,15 +94,16 @@ public:
 
 class StreamShortHost final : public MarginHost {
 public:
+    static constexpr double kQtyStep = 0.0001;
     StreamShortHost() {
         initial_capital_ = 1000.0;
         default_qty_type_ = QtyType::FIXED;
         default_qty_value_ = 10.0;
         margin_short_ = 100.0;
         process_orders_on_close_ = true;
+        syminfo_.qty_step = qty_step_ = kQtyStep;
         syminfo_mintick_ = 0.01;
     }
-
     void on_source_bar(const Bar&) override {
         if (pine_bar_index() == 0) strategy_entry("S", false, kNaN, kNaN, 10.0);
     }
@@ -117,9 +118,7 @@ int margin_rows(const MarginHost& host) {
 }
 
 void test_short_adverse_path() {
-    // The unchanged principal tape: a 100%-equity short fills at 100, then
-    // the next source bar reaches high 105.  The source policy must issue the
-    // 4x deficit slice at that adverse extreme through execute_current.
+    // A short fills at 100. At the high of 105 the account lacks 100.
     const std::vector<Bar> tape = {
         bar(1000, 100.0, 100.0, 99.0, 100.0),
         bar(2000, 100.0, 105.0, 99.5, 104.0),
@@ -131,12 +130,19 @@ void test_short_adverse_path() {
 
     CHECK(host.last_error().empty());
     CHECK(host.trade_count() >= 1);
+    if (host.trade_count() < 1) {
+        std::fprintf(stderr, "NOT COMPARED short: expected at least one trade, got %d\n",
+                     host.trade_count());
+        return;
+    }
     CHECK(margin_rows(host) >= 1);
     CHECK(host.row(0).exit_id == "__margin_call__");
     CHECK(host.row(0).exit_comment == "Margin call");
     CHECK(near(host.row(0).entry_price, 100.0));
     CHECK(near(host.row(0).exit_price, 105.0));
-    CHECK(near(host.trade_size(0), 3.80952381, 1e-4));
+    // derived from rules 18 and 21: no declared step, so the cut counts in 1e-8 units
+    // expectation corrected: 3.8092 -> 3.8095238, because 100 / 105 covers 95238095 units.
+    CHECK(host.trade_size(0) == 4 * 95238095 * 0.00000001);
     CHECK(host.row(0).entry_time == 1000);
     CHECK(host.row(0).exit_time == 2000);
     CHECK(host.position() < 0.0);
@@ -161,13 +167,13 @@ void test_liquidation_price_and_no_adverse_call() {
     CHECK(std::isfinite(host.liquidation_price()));
 }
 
-void test_margin_switch_is_observable() {
+void test_zero_margin_keeps_the_short() {
     const std::vector<Bar> tape = {
         bar(1000, 100.0, 100.0, 99.0, 100.0),
         bar(2000, 100.0, 105.0, 99.5, 104.0),
         bar(3000, 104.0, 200.0, 103.0, 199.0),
     };
-    ShortPathHost host(/*margin_enabled=*/false);
+    ShortPathHost host(/*margin=*/0.0);
     host.run(tape.data(), static_cast<int>(tape.size()));
 
     CHECK(host.last_error().empty());
@@ -175,11 +181,7 @@ void test_margin_switch_is_observable() {
     CHECK(margin_rows(host) == 0);
     CHECK(near(host.position(), -10.0));
     CHECK(near(host.average(), 100.0));
-    // expectation corrected (R5 lane H-THIN, X15 a): the value is the kernel's
-    // native_liquidation_price() in TradingView's tick spelling, and a run whose
-    // margin calls are switched off declares no margin model, so it has no
-    // liquidation level: na, where the deleted Pine solve answered the level of
-    // a liquidation this run never performs (was std::isfinite).
+    // A position with zero required margin has no liquidation price.
     CHECK(std::isnan(host.liquidation_price()));
 }
 
@@ -189,11 +191,16 @@ void test_grid_floor_before_four_x() {
         bar(2000, 100.0, 105.0, 99.5, 104.0),
         bar(3000, 104.0, 130.0, 103.0, 128.0),
     };
-    ShortPathHost host(/*margin_enabled=*/true, /*qty_step=*/0.5);
+    ShortPathHost host(/*margin=*/100.0, /*qty_step=*/0.5);
     host.run(tape.data(), static_cast<int>(tape.size()));
 
     CHECK(host.last_error().empty());
     CHECK(host.trade_count() >= 2);
+    if (host.trade_count() < 2) {
+        std::fprintf(stderr, "NOT COMPARED grid: expected at least two trades, got %d\n",
+                     host.trade_count());
+        return;
+    }
     CHECK(host.row(0).exit_comment == "Margin call");
     CHECK(near(host.trade_size(0), 2.0));
     CHECK(near(host.row(0).exit_price, 105.0));
@@ -213,20 +220,25 @@ void test_leveraged_long_adverse_low() {
 
     CHECK(host.last_error().empty());
     CHECK(host.trade_count() == 1);
+    if (host.trade_count() != 1) {
+        std::fprintf(stderr, "NOT COMPARED long: expected one trade, got %d\n", host.trade_count());
+        return;
+    }
     CHECK(host.row(0).exit_id == "__margin_call__");
     CHECK(host.row(0).exit_comment == "Margin call");
     CHECK(near(host.row(0).entry_price, 100.0));
     CHECK(near(host.row(0).exit_price, 95.0));
-    CHECK(near(host.trade_size(0), 4.2105263157894735, 1e-6));
-    CHECK(near(host.position(), 15.789473684210526, 1e-6));
+    // derived from rules 18 and 21: no declared step, so the cut counts in 1e-8 units
+    // expectation corrected: 4.2104/15.7896 -> 4.21052628/15.78947372,
+    // because 50 / 47.5 covers 105263157 units before the fourfold cut.
+    CHECK(host.trade_size(0) == 4 * 105263157 * 0.00000001);
+    CHECK(host.position() == (2000000000 - 4 * 105263157) * 0.00000001);
     CHECK(host.liquidation_price() < 100.0);
 }
 
 void test_stream_tick_margin_checkpoint() {
-    // A28(3): the native tick callback precedes matching.  After a public
-    // source-command short has filled from the warmup tape, the adverse print
-    // itself must be sufficient to produce the margin slice; no synthetic
-    // source bar or retired pending-loop drive is used.
+    // The first print of the next minute opens the bar. Read the account
+    // before another print or the close can move the walk forward.
     const Bar warmup[] = {
         bar(0, 100.0, 100.0, 100.0, 100.0),
         bar(60000, 100.0, 100.0, 100.0, 100.0),
@@ -236,12 +248,24 @@ void test_stream_tick_margin_checkpoint() {
     CHECK(near(host.position(), -10.0));
     const TradeTick adverse{120000, 1, 105.0, 1.0};
     CHECK(host.stream_push_tick(adverse));
+    // Recorded on TradingView (2026-12-15): without a calculation the
+    // next print trades the units counted at the shortfall.
+    CHECK(host.trade_count() == 0);
+    CHECK(host.position() == -10.0);
+    CHECK(host.stream_push_tick({120001, 2, 104.0, 1.0}));
     CHECK(host.trade_count() == 1);
-    CHECK(host.row(0).exit_id == "__margin_call__");
-    CHECK(host.row(0).exit_comment == "Margin call");
-    CHECK(near(host.row(0).exit_price, 105.0));
-    CHECK(near(host.trade_size(0), 3.80952381, 1e-4));
-    CHECK(host.position() < 0.0);
+    if (host.trade_count() == 1) {
+        CHECK(host.row(0).exit_id == "__margin_call__");
+        CHECK(host.row(0).exit_comment == "Margin call");
+        CHECK(host.row(0).exit_price == 104.0);
+        // "If something is missing, the call is for `4 × floor(missing / (price × rate) / step)` steps; if that is zero, for one whole unit."
+        // At 105 the deficit is 1050 - 950 = 100.
+        CHECK(host.trade_size(0) == 4 * 9523 * StreamShortHost::kQtyStep);
+    } else {
+        std::fprintf(stderr, "NOT COMPARED adverse print: expected one trade, got %d\n",
+                     host.trade_count());
+    }
+    CHECK(host.position() == -(100000 - 4 * 9523) * StreamShortHost::kQtyStep);
     CHECK(host.stream_end(false));
 }
 
@@ -250,7 +274,7 @@ void test_stream_tick_margin_checkpoint() {
 int main() {
     test_short_adverse_path();
     test_liquidation_price_and_no_adverse_call();
-    test_margin_switch_is_observable();
+    test_zero_margin_keeps_the_short();
     test_grid_floor_before_four_x();
     test_leveraged_long_adverse_low();
     test_stream_tick_margin_checkpoint();

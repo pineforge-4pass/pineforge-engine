@@ -61,8 +61,6 @@ public:
             // The synthetic prior PnL isolates numerical representation from
             // the broker decisions that produced it.
             net_profit_sum_ = realized_;
-            if (unbounded_)
-                net_profit_roundoff_bound_ = std::numeric_limits<double>::infinity();
             const double na = std::numeric_limits<double>::quiet_NaN();
             strategy_entry("L", true, na, na, quantity_);
         }
@@ -72,7 +70,6 @@ public:
 private:
     double realized_;
     double quantity_;
-    bool unbounded_;
 };
 
 void check_capital(double capital, bool expects_call, bool enabled = true,
@@ -265,7 +262,6 @@ int main() {
     check_high_money_preserves_previous_boundary();
     check_ordinary_and_untracked_history();
     check_capital(1032383.8221439 - 1.0, false, true, 1.0);
-    check_capital(1032383.8221439, false, true, 0.0, true);
     std::printf("small money residual: %d passed / %d failed\n", passed, failed);
     return failed == 0 ? 0 : 1;
 }

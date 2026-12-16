@@ -9,15 +9,15 @@ paths, and they have different rules:
 | Surface | Pine call | Direction | Bars source |
 | --- | --- | --- | --- |
 | **Upward (HTF)** | `request.security(sym, "60", expr)` | target TF **coarser** than input | aggregated from input bars |
-| **Downward (LTF)** | `request.security_lower_tf(sym, "1", expr)` | target TF **finer** than the chart | the input's (or an auxiliary feed's) real bars when the target is not finer than them, else **synthesized** from each bar's OHLC path |
+| **Downward (LTF)** | `request.security_lower_tf(sym, "1", expr)` | target TF **finer** than the chart | chart symbol: input or auxiliary feed bars, **synthesized** from each bar's OHLC path when the target is finer than the source; another symbol: its **installed feed bars** inside each chart bar, in order (empty array if none) |
 | **Another symbol** | `request.security("TVC:DXY", "15", expr)` | any TF | **the other symbol's own bars**, installed before the run |
 
-The downward path is where PineForge can diverge from TradingView. TV
-reads real bars of the requested lower timeframe; PF reads real ones only
-when the host supplies them — an input finer than the chart
-(`input_tf < script_tf`) or an auxiliary feed
-(`strategy_set_aux_security_feed`). A target finer than every bar the run
-was given is synthesized on demand by walking the input bar's OHLC path. See @ref magnifier for the same idea applied to fill
+For the chart symbol, the array uses input or auxiliary bars when their
+timeframe is fine enough. For a supported finer target, it uses bars
+synthesized from the source bar's OHLC path. For another symbol, the host
+installs that symbol's bars at the requested timeframe. A bar belongs to
+the chart interval where it opens, even if it closes later.
+See @ref magnifier for the OHLC path used for fill
 resolution.
 
 **Limit.** A run attaches at most two auxiliary request feeds: the one set through
@@ -147,8 +147,8 @@ below.
 
 ## request.security_lower_tf — the codegen contract
 
-The lower-TF builtin returns an array of one value per synthesized
-sub-bar. The codegen pattern in `generated.cpp` is:
+The array holds one expression value per bar in the chart interval, in feed order.
+For a named feed, earlier bars advance expression history without adding elements. Here is the chart-symbol pattern:
 
 ```cpp
 class GeneratedStrategy : public pineforge::source::PineStrategyHost {
@@ -191,15 +191,15 @@ per `sec_id` beside it.
 
 ### Validation rules
 
-When the run begins, the source host validates each registered lower-TF
-site against the run's evaluator input timeframe
-(`validate_security_timeframes`):
+The requested timeframe must be **strictly finer** than the chart for
+both chart-symbol and named-symbol arrays. The chart timeframe sets this
+bound even when the chart is built from finer input bars.
 
-- The target TF must be **strictly finer** than the script TF.
-- Finer than the input TF, it must divide the input TF evenly (sub-bars are
-  synthesized); otherwise it must be an integer multiple of the input TF and
-  divide the script TF (input bars are gathered) — non-clean ratios are
-  rejected.
+- For the chart symbol, synthesis needs a supported target that evenly
+  divides the evaluator input. To gather real bars, the target must be
+  a whole multiple of that input and divide the chart timeframe.
+- A named request reads its installed timeframe directly. The chart
+  input's grouping and synthesis rules do not apply to that feed.
 - `lookahead` and `gaps` must be off (TV does not expose them on this
   builtin and PF refuses to fake them).
 
@@ -212,14 +212,14 @@ timeframe '15'. Lower-TF API requires a strictly finer timeframe.
 
 ### Sub-bar synthesis
 
-For each input bar, the engine generates `input_tf / target_tf`
-synthetic sub-bars by walking the input bar's OHLC endpoints (the
-same path-sampling primitive the bar magnifier uses, see
-`src/engine_lower_tf.cpp`). Each synthetic sub-bar gets `1/ratio` of
-the input bar's volume.
+When the chart symbol uses synthesis, the engine walks the source bar's
+OHLC path and emits one bar per target interval. It splits the source
+volume across them, with the final bar taking the remainder.
+A named array uses the installed prices and volumes instead. Its length
+can vary from one chart bar to the next, including zero.
 
-Per-run sub-bar counts surface in the report's `security_feeds_total`
-field. With a 15m chart and a `"1"` lower-TF target, expect:
+For example, with one chart request, 15-minute input, a 15-minute chart
+and a 1-minute target served by synthesis, the report counts:
 
 ```
 security_feeds_total == 15 * input_bars_processed

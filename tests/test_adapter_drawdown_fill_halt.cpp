@@ -381,50 +381,78 @@ void run_adapter(const char* name, const Tape& tape, const Input& input,
                  const std::vector<std::pair<int, double>>& positions = {}) {
     Host host(input);
     host.run(tape.bars.data(), static_cast<int>(tape.bars.size()), "60", "60", false);
-    bool ok = host.last_error().empty() && near(host.position(), 0.0)
-        && host.report_trade_count() == static_cast<int>(expected.size());
+    const int count = host.report_trade_count();
+    const bool aligned = host.last_error().empty() && count == static_cast<int>(expected.size());
+    bool ok = aligned;
+    double expected_position = 0.0;
     std::string wanted;
     for (std::size_t i = 0; i < expected.size(); ++i) {
         const auto& e = expected[i];
+        if (e.trade.open_at_end)
+            expected_position += e.trade.is_long ? e.trade.qty : -e.trade.qty;
         wanted += row_text(e.trade, static_cast<int>(e.cause)) + " | ";
-        if (i >= static_cast<std::size_t>(host.report_trade_count())) continue;
+        if (!aligned) continue;
         const auto a = host.get_report_trade(static_cast<int>(i));
         ok = ok && a.entry_id == e.trade.entry_id && a.is_long == e.trade.is_long
             && near(a.qty, e.trade.qty) && a.entry_time == e.trade.entry_time
             && a.exit_time == e.trade.exit_time && near(a.entry_price, e.trade.entry_price)
             && near(a.exit_price, e.trade.exit_price) && near(a.pnl, e.trade.pnl)
             && a.exit_id == e.trade.exit_id && a.exit_comment == e.trade.exit_comment
-            && !a.open_at_end && near(a.commission, 0.0)
+            && a.open_at_end == e.trade.open_at_end && near(a.commission, 0.0)
             && host.closed_trade_close_cause(static_cast<int>(i)) == static_cast<int>(e.cause);
     }
+    ok = ok && near(host.position(), expected_position);
     for (const auto& checkpoint : positions) {
         const auto i = static_cast<std::size_t>(checkpoint.first);
         ok = ok && i < host.positions.size() && near(host.positions[i], checkpoint.second);
     }
     if (!ok) {
         ++failures;
-        std::printf("FAIL %s\n  observed %s\n  expected %spos=0\n  error %s\n",
-                    name, host.outcome().c_str(), wanted.c_str(), host.last_error().c_str());
+        if (!aligned)
+            std::printf("NOT COMPARED %s: expected %zu report rows and no error, got %d and '%s'\n",
+                        name, expected.size(), count, host.last_error().c_str());
+        std::printf("FAIL %s\n  observed %s\n  expected %spos=%.17g\n  error %s\n",
+                    name, host.outcome().c_str(), wanted.c_str(), expected_position,
+                    host.last_error().c_str());
         for (const auto& checkpoint : positions) {
             const auto i = static_cast<std::size_t>(checkpoint.first);
             if (i < host.positions.size())
                 std::printf("  bar %d position %.17g expected %.17g\n",
                             checkpoint.first, host.positions[i], checkpoint.second);
+            else
+                std::printf("  NOT COMPARED: expected position %.17g on bar %d, got %zu bars\n",
+                            checkpoint.second, checkpoint.first, host.positions.size());
         }
     }
 }
 
 void closing_loss_halts() {
+    // Recorded on TradingView 2026-12-13: waiting orders stay working at the halt; what is held closes right behind the breaking fill at its price; later calls do not trade.
     // TradingView tape sha256:ee278ee1d5069aae226c93ae9287f1b1129a9e6ddb1d8e528f378e9b98260009
     const PairInputs s{30.0, 10.0, 100.0, 98.0};
     Tape tape(s.later_order + 4, s.opening);
-    tape.from(s.close_order, s.closing).at(s.later_order + 2, s.opening - 20.0);
+    const int limit_bar = s.later_order + 2;
+    tape.from(s.close_order, s.closing).at(limit_bar, s.opening - 20.0);
     const auto script = expected_row(tape, "A", true, s.a, s.entry_order,
                                     s.close_order, "__close__A", "");
     const auto rule = expected_row(tape, "B", true, s.b, s.entry_order,
                                   s.close_order, "", kDrawdownText,
                                   execution::CloseCause::RiskLimit);
-    run_adapter<CloseA>("R1 closing loss halts", tape, s, {script, rule});
+    // P stays working at the halt, fills later and remains open at the end.
+    Trade waiting{};
+    waiting.entry_id = "P";
+    waiting.is_long = true;
+    waiting.qty = 1.0;
+    const auto& fill = tape.bars[static_cast<std::size_t>(limit_bar)];
+    waiting.entry_time = fill.timestamp;
+    waiting.entry_price = fill.open;
+    waiting.open_at_end = true;
+    waiting.exit_time = tape.bars.back().timestamp;
+    waiting.exit_price = tape.bars.back().close;
+    waiting.pnl = waiting.qty * (waiting.exit_price - waiting.entry_price);
+    run_adapter<CloseA>("R1 closing loss halts", tape, s,
+        {script, rule, {waiting, execution::CloseCause::RangeEnd}},
+        {{s.close_order + 1, 0.0}, {s.later_order + 1, 0.0}, {limit_bar, 1.0}});
 }
 
 void marked_book_halts() {
@@ -592,6 +620,164 @@ void closing_fill_peak_counts_open_profit() {
                      s.b_close_order, "", kDrawdownText, execution::CloseCause::RiskLimit)});
 }
 
+void refused_entry_withdraws_only_its_waiting_order() {
+    // A TradingView reading shows how rule 22 handles a refused entry; this tape is synthetic.
+    struct RepeatAfterHalt final : Probe {
+        RepeatAfterHalt() { process_orders_on_close_ = false; }
+        void on_source_bar(const Bar&) override {
+            const int i = step();
+            if (i == 0) buy("A", 30.0);
+            if (i == 1) {
+                strategy_entry("X", true, 90.0, kNaN, 1.0);
+                strategy_order("Y", true, 2.0, 95.0);
+            }
+            if (i == 2) strategy_close("A");
+            if (i == 4) {
+                strategy_entry("X", true, 92.0, kNaN, 1.0);
+                strategy_order("Y", true, 2.0, 96.0);
+            }
+        }
+    } host;
+
+    Tape tape(6, 100.0);
+    tape.from(3, 98.0); // A loses 60 at the open, past the drawdown limit of 50.
+    tape.bars[5].low = 88.0; // Cross both old and both new limits without a gap.
+    host.run(tape.bars.data(), static_cast<int>(tape.bars.size()), "60", "60", false);
+
+    const auto closed = host.trade_count() ? host.get_trade(0) : Trade{};
+    if (host.last_run_status() != 0 || !host.last_error().empty() || closed.entry_id != "A"
+        || closed.exit_time != 3 * kHour || !near(closed.pnl, -60.0)) {
+        ++failures;
+        std::printf("NOT COMPARED R12 expected A to lose 60 on bar 3, observed %s, status %d error %s\n",
+                    host.outcome().c_str(), host.last_run_status(), host.last_error().c_str());
+        return;
+    }
+    const auto open = host.report_trade_count() > 1 ? host.get_report_trade(1) : Trade{};
+    if (host.report_trade_count() != 2 || !open.open_at_end || open.entry_id != "Y"
+        || !near(open.entry_price, 95.0) || !near(host.position(), 2.0)) {
+        ++failures;
+        std::printf("FAIL R12 expected only Y to fill after the halt, 2 at 95, observed %s\n",
+                    host.outcome().c_str());
+    }
+}
+
+struct DrawdownPair : Probe {
+    const bool long_side;
+
+    DrawdownPair(bool side, bool on_close) : long_side(side) {
+        set_syminfo_string("tickerid", "AAA:XXX");
+        process_orders_on_close_ = on_close;
+    }
+
+    void open_pair() {
+        strategy_entry("A", long_side, kNaN, kNaN, 30.0);
+        strategy_entry("B", long_side, kNaN, kNaN, 5.0);
+    }
+};
+
+ExpectedRow fill_row(const char* id, bool side, double qty, int entry_bar, double entry_price,
+                     int exit_bar, double exit_price, const char* script_exit = nullptr) {
+    Trade row{};
+    row.entry_id = id;
+    row.is_long = side;
+    row.qty = qty;
+    row.entry_time = entry_bar * kHour;
+    row.entry_price = entry_price;
+    row.exit_time = exit_bar * kHour;
+    row.exit_price = exit_price;
+    row.pnl = qty * (side ? exit_price - entry_price : entry_price - exit_price);
+    if (script_exit) {
+        row.exit_id = script_exit;
+        return {std::move(row), execution::CloseCause::Script};
+    }
+    row.exit_comment = kDrawdownText;
+    return {std::move(row), execution::CloseCause::RiskLimit};
+}
+
+void drawdown_after_opening_round() {
+    // A TradingView reading shows rule 22 after the opening round; this tape is synthetic.
+    struct AtOpen final : DrawdownPair {
+        explicit AtOpen(bool side) : DrawdownPair(side, false) {}
+        void on_source_bar(const Bar&) override {
+            const int i = step();
+            if (i == 0) open_pair();
+            if (i == 1) {
+                strategy_close("A");
+                strategy_order("M", long_side, 2.0);
+                strategy_order("L", long_side, 3.0, long_side ? 99.0 : 101.0);
+            }
+        }
+    };
+    for (bool side : {true, false}) {
+        const double open = side ? 98.0 : 102.0;
+        Tape tape(4, 100.0);
+        tape.at(2, open);
+        run_adapter<AtOpen>(side ? "R13 long open" : "R13 short open", tape, side, {
+            fill_row("A", side, 30, 1, 100, 2, open, "__close__A"),
+            fill_row("B", side, 5, 1, 100, 2, open),
+            fill_row("M", side, 2, 2, open, 2, open),
+            fill_row("L", side, 3, 2, open, 2, open)}, {{2, 0.0}});
+    }
+}
+
+void drawdown_after_order_on_close() {
+    // A TradingView reading shows rule 22 after a fill at the close; this tape is synthetic.
+    struct AtClose final : DrawdownPair {
+        explicit AtClose(bool side) : DrawdownPair(side, true) {}
+        void on_source_bar(const Bar&) override {
+            const int i = step();
+            if (i == 0) open_pair();
+            if (i == 1) {
+                strategy_close("A");
+                strategy_order("L", long_side, 3.0, long_side ? 97.0 : 103.0);
+            }
+        }
+    };
+    for (bool side : {true, false}) {
+        const double close = side ? 98.0 : 102.0;
+        const double open = side ? 96.0 : 104.0;
+        Tape tape(4, 100.0);
+        tape.at(1, close).at(2, open);
+        run_adapter<AtClose>(side ? "R14 long close" : "R14 short close", tape, side, {
+            fill_row("A", side, 30, 0, 100, 1, close, "__close__A"),
+            fill_row("B", side, 5, 0, 100, 2, open),
+            fill_row("L", side, 3, 2, open, 2, open)}, {{2, 0.0}});
+    }
+}
+
+void drawdown_after_stop_on_the_way() {
+    // A TradingView reading shows rule 22 after a stop fills between halts; this tape is synthetic.
+    struct OnTheWay final : DrawdownPair {
+        const double stop;
+        explicit OnTheWay(double price) : DrawdownPair(price < 100.0, false), stop(price) {}
+        void on_source_bar(const Bar&) override {
+            const int i = step();
+            if (i == 0) open_pair();
+            if (i == 1) {
+                strategy_order("S", !long_side, 30.0, kNaN, stop);
+                strategy_order("L", long_side, 3.0, long_side ? 97.0 : 103.0);
+            }
+        }
+    };
+    for (bool side : {true, false}) {
+        const double limit = side ? 97.0 : 103.0;
+        const double extreme = side ? 96.0 : 104.0;
+        Tape tape(4, 100.0);
+        tape.bars[2].low = side ? extreme : 95.0;
+        tape.bars[2].high = side ? 105.0 : extreme;
+        for (double distance : {2.0, 1.0}) {
+            const double stop = side ? 100.0 - distance : 100.0 + distance;
+            const char* name = distance == 2.0
+                ? (side ? "R15 long stop" : "R15 short stop")
+                : (side ? "R15 long extreme loss" : "R15 short extreme loss");
+            run_adapter<OnTheWay>(name, tape, stop, {
+                fill_row("A", side, 30, 1, 100, 2, stop, "S"),
+                fill_row("B", side, 5, 1, 100, 2, extreme),
+                fill_row("L", side, 3, 2, limit, 2, extreme)}, {{2, 0.0}});
+        }
+    }
+}
+
 } // namespace
 
 int main() {
@@ -606,6 +792,10 @@ int main() {
     later_same_side_entry_fills();
     closing_fill_raises_peak();
     closing_fill_peak_counts_open_profit();
+    refused_entry_withdraws_only_its_waiting_order();
+    drawdown_after_opening_round();
+    drawdown_after_order_on_close();
+    drawdown_after_stop_on_the_way();
     std::printf("drawdown fill scenarios: failures=%d\n", failures);
     return failures == 0 ? 0 : 1;
 }

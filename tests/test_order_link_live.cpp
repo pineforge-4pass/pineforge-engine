@@ -1,0 +1,1992 @@
+#include <pineforge/pineforge.h>
+#include <pineforge/checked_settings.hpp>
+#include <pineforge/source/pine_strategy_host.hpp>
+#include "../src/strategy_module_symbol.hpp"
+#include "native_calc_timing_fixture.hpp"
+
+#include <cstdint>
+#include <exception>
+#include <iostream>
+#include <limits>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <vector>
+
+// Replay the same trades on a runtime predating the optional marker.
+// The assertions below require its effects, even when it is absent.
+extern "C" int strategy_stream_push_calculation(pf_strategy_t, double, int64_t)
+    PF_WEAK_STRATEGY_EXPORT;
+
+namespace {
+using namespace pineforge;
+
+constexpr double none = std::numeric_limits<double>::quiet_NaN();
+constexpr std::int64_t minute(int index) { return 86'400'000LL + index * 60'000LL; }
+
+void expect(bool ok, const char* what) {
+    if (!ok) throw std::runtime_error(what);
+}
+
+struct Strategy : source::PineStrategyHost {
+    struct Calculation {
+        Bar bar;
+        double position;
+    };
+    std::vector<Calculation> calls;
+    using Orders = void (*)(Strategy&, int);
+    Orders orders;
+    std::uint64_t sequence = 0;
+
+    explicit Strategy(Orders script = nullptr) : orders(script) {
+        source::PineStrategyConfig config;
+        config.pyramiding = 2;
+        configure_pine_strategy(config);
+        set_syminfo_string("tickerid", "XEX:ABC1!");
+        set_syminfo_timezone("UTC");
+        set_syminfo_session("24x7");
+        set_syminfo_mintick(1);
+    }
+
+    using PineStrategyHost::strategy_entry;
+    using PineStrategyHost::strategy_exit;
+    using PineStrategyHost::strategy_order;
+    using PineStrategyHost::open_trade_max_drawdown;
+
+    void on_source_bar(const Bar& bar) override {
+        calls.push_back({bar, signed_position_size()});
+        if (orders) orders(*this, static_cast<int>(calls.size()) - 1);
+    }
+
+    pf_strategy_t handle() { return static_cast<BacktestEngine*>(this); }
+
+    void check(int result, const char* operation) {
+        if (result != 0) throw std::runtime_error(std::string(operation) + ": " + last_error());
+    }
+
+    void begin() {
+        const pf_bar_t warm[] = {{51, 53, 50, 52, 4, minute(0)},
+                                 {52, 54, 51, 53, 4, minute(1)}};
+        check(strategy_stream_begin(handle(), warm, 2, "1", "1"), "begin");
+        expect(calls.size() == 2, "expected two warm-up calculations");
+    }
+
+    std::int64_t trade(int index, double price) {
+        ++sequence;
+        const pf_trade_tick_t tick{minute(index) + static_cast<std::int64_t>(sequence),
+                                   sequence, price, 1};
+        check(strategy_stream_push_tick(handle(), &tick), "trade");
+        return tick.timestamp;
+    }
+
+    void seal(int index) {
+        check(strategy_stream_advance_time(handle(), minute(index + 1)), "advance");
+    }
+
+    void read(double price, std::int64_t stamp) {
+        if (strategy_stream_push_calculation)
+            check(strategy_stream_push_calculation(handle(), price, stamp), "read");
+    }
+
+    void finish(bool finalize = false) {
+        check(strategy_stream_end(handle(), finalize), "end");
+    }
+
+    int actions() { return strategy_stream_order_actions_len(handle()); }
+
+    pf_stream_order_action_t fill_at(int offset) {
+        pf_stream_order_action_t fill{};
+        check(strategy_stream_order_action_get(handle(), offset, &fill), "read fill");
+        return fill;
+    }
+
+    void named(const char* id, bool buy, double price, std::int64_t time) {
+        for (int i = 0; i < actions(); ++i) {
+            const auto fill = fill_at(i);
+            if (fill.order_id && std::string_view(fill.order_id) == id) {
+                action(i, 3, time, true, buy, id, price);
+                return;
+            }
+        }
+        throw std::runtime_error(std::string("missing fill: ") + id);
+    }
+
+    void action(int offset, int index, std::int64_t time, bool entry, bool is_long,
+                const char* id, double price, double quantity = 1) {
+        pf_stream_order_action_t fill{};
+        check(strategy_stream_order_action_get(handle(), offset, &fill), "read fill");
+        expect(fill.sequence == static_cast<std::uint64_t>(offset + 1), "wrong fill sequence");
+        expect(fill.bar_index == index && fill.timestamp_ms == time, "wrong fill stamp");
+        expect(fill.is_entry == entry && fill.is_long == is_long, "wrong fill side");
+        expect(fill.order_id && std::string_view(fill.order_id) == id, "wrong order name");
+        expect(fill.quantity == quantity && fill.price == price, "wrong units or price");
+    }
+};
+
+struct EveryTick : Strategy {
+    using Strategy::Strategy;
+};
+
+template<bool Buy>
+void four_orders(Strategy& host, int i) {
+    if (i != 2) return;
+    const auto send = [&](const char* id, double stop, double limit) {
+        host.strategy_entry(id, Buy, Buy ? 200 - limit : limit, Buy ? 200 - stop : stop, 1);
+    };
+    send("A", 100, 101);
+    send("B", 100, 125);
+    send("C", 95, 96);
+    send("D", 40, 65);
+}
+
+void send_four(Strategy& s, double close) {
+    source::PineStrategyConfig config;
+    config.pyramiding = 4;
+    s.configure_pine_strategy(config);
+    s.begin();
+    s.trade(2, close);
+    s.seal(2);
+}
+
+void check_sales(Strategy& s, std::int64_t time) {
+    s.named("A", false, 101, time);
+    s.named("B", false, 125, time);
+    s.named("C", false, 96, time);
+    s.named("D", false, 65, time);
+}
+
+// 100 arms A/B and 39 arms C/D. The state at 126 passes all four resting limits.
+void four_sells() {
+    Strategy s(four_orders<false>);
+    send_four(s, 101);
+    s.trade(3, 100);
+    s.trade(3, 39);
+    expect(s.actions() == 0, "arming traded a sale");
+    const auto time = s.trade(3, 126);
+    expect(s.actions() == 4 && s.calls.size() == 3, "expected four sales without a read");
+    check_sales(s, time);
+    s.seal(3);
+    expect(s.actions() == 4 && s.calls.back().position == -4, "seal changed the sales");
+    s.finish();
+}
+
+// 102 reaches only 101, 96 and 65. The 125 sale waits for 126.
+void split_sells() {
+    Strategy s(four_orders<false>);
+    send_four(s, 101);
+    s.trade(3, 100);
+    s.trade(3, 39);
+    const auto first = s.trade(3, 102);
+    expect(s.actions() == 3, "wrong sales at 102");
+    s.named("A", false, 101, first);
+    s.named("C", false, 96, first);
+    s.named("D", false, 65, first);
+    const auto last = s.trade(3, 126);
+    expect(s.actions() == 4, "missing sale at 126");
+    s.named("B", false, 125, last);
+    s.finish();
+}
+
+// Reflect about 100: 100 and 161 arm the buys; 74 reaches 75, 99, 104, 135.
+void four_buys() {
+    Strategy s(four_orders<true>);
+    send_four(s, 99);
+    s.trade(3, 100);
+    s.trade(3, 161);
+    expect(s.actions() == 0, "arming traded a buy");
+    const auto time = s.trade(3, 74);
+    expect(s.actions() == 4, "expected four buys at 74");
+    s.named("A", true, 99, time);
+    s.named("B", true, 75, time);
+    s.named("C", true, 104, time);
+    s.named("D", true, 135, time);
+    s.finish();
+}
+
+// At 60 the buy stop pays 60 + 2 before the resting exit sells at its own 56.
+void stop_and_limit_at_print() {
+    Strategy s([](Strategy& host, int i) {
+        if (i != 1) return;
+        host.strategy_entry("held", true, none, none, 1);
+        host.strategy_exit("offer", "held", 56, none);
+        host.strategy_entry("rise", true, none, 55, 1);
+    });
+    source::PineStrategyConfig config;
+    config.pyramiding = 2;
+    config.slippage = 2;
+    s.configure_pine_strategy(config);
+    s.begin();
+    s.trade(2, 52);
+    const auto time = s.trade(2, 60);
+    expect(s.actions() == 3, "missing stop or resting exit");
+    s.action(1, 2, time, true, true, "rise", 62);
+    s.action(2, 2, time, false, true, "offer", 56);
+    s.finish();
+}
+
+void guarded_entry(Strategy& host, int i) {
+    if (i != 1) return;
+    host.strategy_entry("in", true, none, 55, 1);
+    host.strategy_exit("out", "in", none, 49);
+}
+
+// 57 reaches 55 and creates the stop at 49; 46 sells the lot before the close.
+void guarded_round_trip() {
+    Strategy s(guarded_entry);
+    s.begin();
+    s.trade(2, 53);
+    const auto entry = s.trade(2, 57);
+    expect(s.actions() == 1 && s.physical_position().signed_units == 1, "missing lot at 57");
+    const auto exit = s.trade(2, 46);
+    expect(s.actions() == 2 && s.closed_trade_count() == 1 && s.calls.size() == 2,
+           "missing exit or extra calculation");
+    s.action(0, 2, entry, true, true, "in", 57);
+    s.action(1, 2, exit, false, true, "out", 46);
+    s.seal(2);
+    expect(s.calls.size() == 3 && s.calls.back().position == 0 && s.actions() == 2,
+           "seal replayed the round trip");
+    s.finish();
+}
+
+// 46 precedes the 57 entry, so ending without a close cannot hit its 49 stop.
+void unfinished_entry() {
+    Strategy s(guarded_entry);
+    s.begin();
+    s.trade(2, 53);
+    s.trade(2, 46);
+    const auto time = s.trade(2, 57);
+    expect(s.actions() == 1, "entry deferred until end");
+    s.finish();
+    expect(s.actions() == 1 && s.calls.size() == 2 && s.physical_position().signed_units == 1,
+           "end lost the entry or replayed the low");
+    s.action(0, 2, time, true, true, "in", 57);
+}
+
+// Running reads walk 39 to 126 through the same four resting limits.
+void four_sells_with_reads() {
+    EveryTick s(four_orders<false>);
+    send_four(s, 101);
+    s.read(100, s.trade(3, 100));
+    s.read(39, s.trade(3, 39));
+    const auto time = s.trade(3, 126);
+    expect(s.actions() == 0, "sale before the running read");
+    s.read(126, time);
+    expect(s.actions() == 4 && s.calls.size() == 6, "missing sales at the running read");
+    check_sales(s, time);
+    s.finish();
+}
+
+template<class Check>
+void same_states(Strategy::Orders orders, double close, const std::vector<double>& tape, Check check,
+                 void (*at_state)(Strategy&, double) = nullptr) {
+    Strategy plain(orders);
+    EveryTick running(orders);
+    const pf_bar_t warm[] = {{51, 53, 50, 52, 4, minute(0)}, {52, 54, 51, 53, 4, minute(1)},
+                             {close, close, close, close, 1, minute(2)}};
+    for (Strategy* s : std::vector<Strategy*>{&plain, &running}) {
+        source::PineStrategyConfig config;
+        config.pyramiding = 4;
+        s->configure_pine_strategy(config);
+        s->check(strategy_stream_begin(s->handle(), warm, 3, "1", "1"), "three warm bars");
+    }
+    const auto compare = [&] {
+        expect(plain.actions() == running.actions(), "state fill counts differ");
+        for (int i = 0; i < plain.actions(); ++i) {
+            const auto a = plain.fill_at(i), b = running.fill_at(i);
+            expect(a.order_id && b.order_id && std::string_view(a.order_id) == b.order_id
+                   && a.is_entry == b.is_entry && a.is_long == b.is_long && a.price == b.price
+                   && a.timestamp_ms == b.timestamp_ms && a.quantity == b.quantity
+                   && a.sequence == b.sequence, "different fills at the same state");
+        }
+    };
+    for (double price : tape) {
+        plain.trade(3, price);
+        running.read(price, running.trade(3, price));
+        compare();
+        if (at_state) at_state(plain, price);
+    }
+    expect(plain.calls.size() == 3 && running.calls.size() == 3 + tape.size(), "wrong read counts");
+    check(plain);
+    plain.seal(3);
+    running.seal(3);
+    compare();
+    check(plain);
+    plain.finish();
+    running.finish();
+}
+
+void same_limit_states() {
+    // The return from 39 or 161 passes all four limits in either schedule.
+    const auto four = [](Strategy& s) { expect(s.actions() == 4, "missing armed limits"); };
+    same_states(four_orders<false>, 101, {100, 39, 126}, four);
+    same_states(four_orders<true>, 99, {100, 161, 74}, four);
+}
+
+void same_activation_state() {
+    // derived from rule 13: 100 -> 105 arms the 102 stop above the 103 bid.
+    // expectation corrected: 102 -> 103, because the return to 102 crosses the waiting bid.
+    same_states([](Strategy& s, int i) {
+        if (i == 2) s.strategy_order("arm", true, 1, 103, 102);
+    }, 100, {100, 105, 102}, [](Strategy& s) {
+        expect(s.actions() == 1, "missing return fill");
+        s.named("arm", true, 103, minute(3) + 3);
+    }, [](Strategy& s, double price) {
+        if (price == 105) expect(s.actions() == 0, "105 is above the 103 bid");
+    });
+}
+
+void same_guarded_states() {
+    // The move to 57 opens the lot; only the next state at 46 reaches its stop.
+    same_states([](Strategy& s, int i) {
+        if (i == 2) guarded_entry(s, 1);
+    }, 53, {53, 57, 46}, [](Strategy& s) {
+        expect(s.actions() == 2 && s.closed_trade_count() == 1, "missing protected round trip");
+    });
+}
+
+void same_trail_states() {
+    const auto trail = [](Strategy& s, int i) {
+        if (i != 2) return;
+        s.strategy_entry("lot", true, none, none, 1);
+        s.strategy_exit("trail", "lot", none, none, none, 2, 105);
+    };
+    // 106 starts the trail and sets 104; 103 crosses it and pays 103.
+    same_states(trail, 100, {100, 106, 103}, [](Strategy& s) {
+        expect(s.actions() == 2, "missing trail on return");
+        s.action(0, 3, minute(3) + 1, true, true, "lot", 100);
+        s.action(1, 3, minute(3) + 3, false, true, "trail", 103);
+    });
+    // 97 preceded activation. After 106 the return to 105 stays above 104.
+    same_states(trail, 100, {100, 97, 106, 105}, [](Strategy& s) {
+        expect(s.actions() == 1 && s.closed_trade_count() == 0, "replayed an earlier low");
+    });
+}
+
+void send_stop(Strategy& s, int i) {
+    if (i == 1) s.strategy_entry("stop", true, none, 55, 1);
+}
+
+void marked_high() {
+    // The mark at 56 sees the new high 57; the unmarked trades cannot take 55 alone.
+    Strategy plain(send_stop);
+    EveryTick running(send_stop);
+    for (Strategy* s : std::vector<Strategy*>{&plain, &running}) {
+        s->begin();
+        const auto count = s->native_recalculation_count();
+        s->read(53, s->trade(2, 53));
+        s->trade(2, 57);
+        const auto mark = s->trade(2, 56) + 1;
+        expect(s->actions() == 0, "unmarked high matched the stop");
+        s->read(56, mark);
+        s->action(0, 2, mark, true, true, "stop", 57);
+        const unsigned reads = s == &plain ? 0 : 2;
+        expect(s->actions() == 1 && s->calls.size() == 2 + reads
+               && s->native_recalculation_count() == count + reads, "mark changed cadence");
+        s->seal(2);
+        expect(s->actions() == 1 && s->calls.back().position == 1, "seal repeated the high");
+        s->finish();
+    }
+}
+
+void mark_before_open() {
+    // No matching price yet: the 57 high waits for the close, which takes the 55 stop.
+    Strategy s(send_stop);
+    s.begin();
+    const auto unmarked = s.stream_state_hash();
+    s.read(53, minute(2));
+    expect(unmarked != s.stream_state_hash(), "mark missing from continuation");
+    s.trade(2, 53);
+    s.trade(2, 57);
+    s.trade(2, 56);
+    expect(s.actions() == 0 && s.calls.size() == 2, "early mark failed to select the feed");
+    s.seal(2);
+    s.action(0, 2, minute(3), true, true, "stop", 57);
+    s.finish();
+    s.calls.clear();
+    s.begin();
+    s.trade(2, 53);
+    const auto high = s.trade(2, 57);
+    s.action(0, 2, high, true, true, "stop", 57);
+    s.finish();
+}
+
+void waiting_at_seal() {
+    // At 90 the shortage is 900 - 815 = 85. The call is for 4 * floor(85 / 45) = 4.
+    Strategy s([](Strategy& host, int i) {
+        if (i == 1) host.strategy_entry("held", true, none, none, 20);
+    });
+    source::PineStrategyConfig config;
+    config.initial_capital = 1015;
+    config.margin_long = 50;
+    s.configure_pine_strategy(config);
+    s.set_syminfo_metadata("qty_step", 1);
+    s.begin();
+    s.trade(2, 100);
+    s.trade(2, 90);
+    expect(s.actions() == 1, "the state traded its own call");
+    s.seal(2);
+    const auto cut = s.fill_at(1);
+    // A call that waits when the bar closes trades at the closing price, at the close.
+    expect(s.actions() == 2 && !cut.is_entry && cut.quantity == 4 && cut.price == 90
+           && cut.timestamp_ms == minute(3) && s.physical_position().signed_units == 16,
+           "the seal lost or repeated the waiting call");
+    s.finish();
+}
+
+// "Limits have no slippage."
+// "Everything counts in ticks, `floor(price / tick + 0.5)`, the fills too."
+void candidate_prices() {
+    Strategy s;
+    source::PineStrategyConfig config;
+    config.slippage = 2;
+    s.configure_pine_strategy(config);
+    NativeExecutionTermsFacts facts{};
+    facts.is_buy = true;
+    facts.trigger_state = native_order::LimitReady{};
+    facts.raw_price = 96;
+    facts.default_resolved_price = 98;
+    expect(s.resolve_execution_terms(facts).resolved_price == 96, "slipped an opening limit");
+    facts.trigger_state = native_order::StopLimitLive{};
+    expect(s.resolve_execution_terms(facts).resolved_price == 96, "slipped an armed limit");
+    facts.raw_price = 101.25;
+    facts.default_resolved_price = 103.25;
+    facts.trigger_state = native_order::StopActive{};
+    expect(s.resolve_execution_terms(facts).resolved_price == 103, "wrong tick for a slipped stop");
+}
+
+void close_only() {
+    Strategy s;
+    s.begin();
+    // "A calculation always comes at the close of the bar."
+    for (int i = 2; i < 5; ++i) {
+        const double open = 50 + i;
+        s.trade(i, open);
+        s.trade(i, open + 4);
+        s.trade(i, open - 2);
+        s.trade(i, open + 1);
+        expect(static_cast<int>(s.calls.size()) == i, "calculated before seal");
+        s.seal(i);
+        expect(static_cast<int>(s.calls.size()) == i + 1, "expected one calculation at seal");
+        const auto& b = s.calls.back().bar;
+        expect(b.timestamp == minute(i) && b.open == open && b.high == open + 4
+               && b.low == open - 2 && b.close == open + 1 && b.volume == 4, "sealed bar");
+    }
+    s.finish();
+    expect(s.calls.size() == 5 && s.actions() == 0, "extra calculation or fill");
+}
+
+void resting_limit() {
+    EveryTick s([](Strategy& host, int i) {
+        if (i == 1) host.strategy_entry("bid", true, 46, none, 1);
+    });
+    s.begin();
+    s.read(51, s.trade(2, 51));
+    expect(s.actions() == 0 && s.calls.size() == 3 && s.calls.back().position == 0,
+           "the limit must rest through the read at 51");
+    s.trade(2, 44);
+    // "So the prints between two calculations do not decide the booking."
+    expect(s.actions() == 0 && s.calls.size() == 3, "published before the closing calculation");
+    s.seal(2);
+    s.action(0, 2, minute(3), true, true, "bid", 46);
+    expect(s.calls.size() == 4 && s.calls.back().position == 1, "limit missing at seal");
+    s.finish();
+    expect(s.actions() == 1, "limit replayed at seal");
+}
+
+void limit_after_calculation() {
+    Strategy s([](Strategy& host, int i) {
+        if (i == 1) host.strategy_entry("ask", false, 102, none, 1);
+    });
+    s.begin();
+    s.trade(2, 100);
+    s.seal(2);
+    expect(s.calls.size() == 3 && s.calls.back().position == 0,
+           "the limit must rest through a calculation");
+    s.trade(3, 100);
+    s.trade(3, 105);
+    s.seal(3);
+    // "For a limit that has rested through an earlier calculation every leg is continuous: it is booked at its own level, on the first calculation whose path runs through it."
+    expect(s.calls.size() == 4 && s.calls.back().position == -1
+           && s.physical_position().average_price == 102,
+           "a resting limit crossed from 100 to 105 must sell at 102");
+    s.finish();
+}
+
+void protect(Strategy& host, int i) {
+    if (i == 0) host.strategy_entry("held", true, none, none, 1);
+    if (i == 1) host.strategy_exit("guard", "held", none, 48);
+}
+
+void resting_exit() {
+    Strategy s(protect);
+    s.begin();
+    // "Otherwise the orders wait for the next open, also a margin call that the account sends only now."
+    expect(s.calls.back().position == 1 && s.actions() == 0, "warm-up entry");
+    s.trade(2, 51);
+    expect(s.actions() == 0, "stop filled at open");
+    const auto print = s.trade(2, 45);
+    // expectation corrected: 0 -> 1, because a resting order trades at the state of the chart that reaches it
+    expect(s.actions() == 1 && s.calls.size() == 2, "stop must trade without a calculation");
+    s.finish(true);
+    expect(s.actions() == 1 && s.closed_trade_count() == 1, "expected one stopped lot");
+    s.action(0, 2, print, false, true, "guard", 45);
+    const auto row = s.closed_trade(0);
+    expect(row.entry_id == "held" && row.entry_bar_index == 1 && row.entry_price == 52
+           && row.exit_id == "guard" && row.exit_bar_index == 2 && row.exit_price == 45,
+           "wrong lot or exit");
+    expect(s.calls.size() == 3 && s.calls.back().position == 0, "stop missing at final seal");
+}
+
+void next_open() {
+    Strategy s([](Strategy& host, int i) {
+        if (i == 2) host.strategy_entry("sell", false, none, none, 1);
+    });
+    s.begin();
+    s.trade(2, 54);
+    s.seal(2);
+    // "Otherwise the orders wait for the next open, also a margin call that the account sends only now."
+    expect(s.actions() == 0, "market entry filled on its own close");
+    const auto print = s.trade(3, 57);
+    expect(s.actions() == 1 && s.calls.size() == 3, "expected entry on first trade");
+    s.action(0, 3, print, true, false, "sell", 57);
+    s.finish();
+    expect(s.calls.size() == 3 && s.actions() == 1, "unrequested seal");
+}
+
+void confirmed_bar() {
+    Strategy s([](Strategy& host, int i) {
+        if (i == 1) host.strategy_entry("break", false, none, 49, 1);
+    });
+    s.begin();
+    const pf_bar_t bar{53, 55, 47, 52, 6, minute(2)};
+    s.check(strategy_stream_push_bar(s.handle(), &bar), "confirmed bar");
+    // "The next one is looked up again after each."
+    expect(s.calls.size() == 3 && s.calls.back().position == -1, "confirmed stop");
+    expect(s.actions() == 1, "expected one fill inside confirmed bar");
+    s.action(0, 2, minute(2), true, false, "break", 49);
+    s.finish();
+}
+
+void refused_match_receipts() {
+    namespace no = native_order;
+    Strategy s([](Strategy& host, int i) {
+        if (i == 1) host.strategy_entry("break", true, none, 55, 3);
+    });
+    source::PineStrategyConfig config;
+    config.initial_capital = 168;
+    config.margin_long = 100;
+    config.slippage = 1;
+    s.configure_pine_strategy(config);
+    s.set_syminfo_metadata("qty_step", 0.5);
+    s.fixture_retain_all_events();
+    s.begin();
+    // Six half steps fit at 55 plus one tick. A gap to 60 costs 61 per unit.
+    const pf_bar_t bar{60, 60, 60, 60, 1, minute(2)};
+    s.check(strategy_stream_push_bar(s.handle(), &bar), "gap above funded stop");
+    const auto events = s.native_events(0);
+    const no::TermsResolvedEvent* terms = nullptr;
+    const no::MatchRejectedEvent* rejection = nullptr;
+    for (const auto& row : events) {
+        if (!row.command) continue;
+        expect(!std::holds_alternative<no::ExecutionAppliedEvent>(*row.command),
+               "refused match published an execution");
+        if (const auto* resolved = std::get_if<no::TermsResolvedEvent>(&*row.command)) {
+            expect(!terms && !rejection, "expected one resolution before rejection");
+            terms = resolved;
+        }
+        if (const auto* denied = std::get_if<no::MatchRejectedEvent>(&*row.command)) {
+            expect(terms && !rejection, "rejection did not follow the terms");
+            rejection = denied;
+        }
+    }
+    expect(terms && rejection, "missing resolved terms or rejection");
+    expect(terms->handle() == rejection->handle() && terms->request().label == "break"
+           && terms->ordinal + 1 == rejection->ordinal
+           && terms->cursor.point.ordinal == rejection->cursor.point.ordinal
+           && rejection->reason == no::MatchRejectReason::HostPrecommit,
+           "wrong refusal identity, order or reason");
+    const auto* left = std::get_if<no::RemainingProjectionUnits>(&rejection->remaining);
+    expect(left && left->q == 3 && terms->input.raw_price == 60
+           && terms->input.terms.resolved_price == 61 && terms->input.terms.units == 3
+           && rejection->attempted_terms && rejection->attempted_terms->units == 3
+           && rejection->attempted_terms->resolved_price == 61,
+           "refusal lost the attempted size or slipped quote");
+    expect(s.actions() == 0 && s.closed_trade_count() == 0 && s.physical_position().lot_count == 0,
+           "refusal booked a trade");
+    s.finish();
+}
+
+void grouped_close_receipts() {
+    namespace no = native_order;
+    Strategy s([](Strategy& host, int i) {
+        if (i != 0) return;
+        host.strategy_entry("first", true, none, none, 1);
+        host.strategy_entry("second", true, none, none, 1);
+        host.strategy_exit("both", "", 56, none);
+    });
+    s.fixture_retain_all_events();
+    s.begin();
+    expect(s.physical_position().lot_count == 2, "expected two protected openings");
+    const pf_bar_t bar{53, 56, 53, 56, 4, minute(2)};
+    s.check(strategy_stream_push_bar(s.handle(), &bar), "grouped exit");
+    std::vector<std::uint64_t> owners;
+    no::DefinitionRef accepted;
+    std::size_t exits = 0;
+    for (const auto& row : s.native_events(0)) {
+        if (!row.command) continue;
+        if (const auto* order = std::get_if<no::AcceptedEvent>(&*row.command))
+            accepted = order->definition;
+        if (const auto* arm = std::get_if<no::ArmedEvent>(&*row.command)) {
+            expect(arm->definition->request.label == "both" && exits == 0,
+                   "unexpected arm during grouped close");
+            expect(accepted && accepted->handle == arm->definition->handle
+                   && accepted->birth == arm->definition->birth
+                   && accepted->birth.acceptance_ordinal < arm->ordinal,
+                   "child lost its acceptance at the opening");
+            owners.push_back(std::get<no::Wait>(arm->before).parent.incarnation);
+        }
+        const auto* fill = std::get_if<no::ExecutionAppliedEvent>(&*row.command);
+        if (!fill || fill->request().label != "both") continue;
+        const auto* scope = std::get_if<no::SelectedExposure>(&fill->scope);
+        expect(owners.size() == 2 && owners[0] != owners[1] && scope && scope->incarnations.size() == 1,
+               "grouped close lost a child or its opening");
+        const auto owner = scope->incarnations.front();
+        expect(owner && (owner == owners[0] || owner == owners[1]), "child repeated an opening");
+        owners[owner == owners[0] ? 0 : 1] = 0;
+        expect(fill->opened_units == 0 && fill->closed_units == 1 && fill->resolved_price == 56
+               && fill->first_trade_index == exits && fill->closed_trade_count == 1
+               && std::holds_alternative<no::Independent>(fill->request().owner),
+               "grouped child lost its working order or trade row");
+        ++exits;
+    }
+    expect(exits == 2 && s.actions() == 2 && s.closed_trade_count() == 2
+           && s.physical_position().lot_count == 0, "incomplete grouped close");
+    s.finish();
+}
+
+void activation_receipts(native_order::ActivationKind kind) {
+    namespace no = native_order;
+    struct Script final : Strategy {
+        bool trail, buy;
+        double start, limit, offset;
+        Script(bool trailing, bool long_side, bool immediate)
+            : trail(trailing), buy(long_side), start(buy ? 56 : 50),
+              limit(immediate ? (buy ? 58 : 48) : (buy ? 55 : 51)), offset(immediate ? 0 : 2) {}
+        void on_source_bar(const Bar& bar) override {
+            Strategy::on_source_bar(bar);
+            if (calls.size() != 2) return;
+            if (trail) {
+                strategy_entry("held", buy, none, none, 2);
+                strategy_exit("watch", "held", none, none, none, offset, start);
+            } else {
+                strategy_order("watch", buy, 2, limit, start);
+            }
+        }
+    };
+    const auto exercise = [&](bool buy, bool immediate) {
+        Script s(kind == no::ActivationKind::TrailArm, buy, immediate);
+        s.fixture_retain_all_events();
+        s.begin();
+        // Cross the start halfway to the extreme. A trail follows for three more ticks.
+        pf_bar_t outward = buy ? pf_bar_t{53, 59, 53, 59, 4, minute(2)}
+                               : pf_bar_t{53, 53, 47, 47, 4, minute(2)};
+        // A gap can instead start and fill the order at the same open.
+        const double reached = immediate ? (buy ? 57 : 49) : s.start;
+        if (immediate) outward = {reached, reached, reached, reached, 4, minute(2)};
+        s.check(strategy_stream_push_bar(s.handle(), &outward), "cross start");
+        const auto check_trigger = [&](const no::Trigger& trigger) {
+            if (s.trail) {
+                const auto* trail = std::get_if<no::Trail>(&trigger);
+                expect(trail && trail->arm_price == s.start && trail->offset == s.offset,
+                       "lost the trail start or offset");
+            } else {
+                const auto* pair = std::get_if<no::StopLimit>(&trigger);
+                expect(pair && pair->stop == s.start && pair->limit == s.limit,
+                       "lost the stop or limit");
+            }
+        };
+        std::uint64_t accepted = 0, activated = 0;
+        for (const auto& row : s.native_events(0)) {
+            if (!row.command) continue;
+            if (const auto* order = std::get_if<no::AcceptedEvent>(&*row.command)) {
+                if (order->definition->request.label != "watch") continue;
+                check_trigger(order->definition->request.trigger);
+                accepted = order->ordinal;
+            }
+            if (const auto* fill = std::get_if<no::ExecutionAppliedEvent>(&*row.command))
+                expect(fill->request().label != "watch" || (immediate && activated), "premature fill");
+            if (const auto* arm = std::get_if<no::ActivatedEvent>(&*row.command)) {
+                expect(accepted && accepted < arm->ordinal && !activated && arm->kind == kind
+                       && arm->definition->request.label == "watch", "wrong activation or order");
+                check_trigger(arm->definition->request.trigger);
+                const auto phase = immediate ? NativePathPhase::Open
+                                             : (buy ? NativePathPhase::High : NativePathPhase::Low);
+                expect(arm->reached_price == reached && arm->cursor.point.interval_index == 2
+                       && arm->cursor.point.path_phase == phase && arm->cursor.t == (immediate ? 0 : 0.5),
+                       "activation missed the crossing");
+                if (s.trail) {
+                    const auto* track = std::get_if<no::TrailTrack>(&arm->after);
+                    expect(std::holds_alternative<no::TrailWaitArm>(arm->before) && track
+                           && track->best == reached && track->activation_ordinal == arm->ordinal,
+                           "wrong initial trail state");
+                } else {
+                    expect(std::holds_alternative<no::StopLimitPending>(arm->before)
+                           && std::holds_alternative<no::StopLimitLive>(arm->after), "limit not armed");
+                }
+                activated = arm->ordinal;
+            }
+        }
+        expect(activated != 0, "missing activation before the return bar");
+        const pf_bar_t back = buy ? pf_bar_t{59, 59, 55, 55, 4, minute(3)}
+                                  : pf_bar_t{47, 51, 47, 51, 4, minute(3)};
+        if (!immediate) s.check(strategy_stream_push_bar(s.handle(), &back), "return to working price");
+        bool filled = false;
+        for (const auto& row : s.native_events(activated)) {
+            if (!row.command) continue;
+            expect(!std::holds_alternative<no::ActivatedEvent>(*row.command), "activated twice");
+            const auto* fill = std::get_if<no::ExecutionAppliedEvent>(&*row.command);
+            if (!fill || fill->request().label != "watch") continue;
+            check_trigger(fill->request().trigger);
+            const double price = immediate ? reached : (s.trail ? (buy ? 57 : 49) : s.limit);
+            expect(!filled && activated < fill->ordinal && fill->interval_index() == (immediate ? 2 : 3)
+                   && fill->resolved_price == price && fill->filled_working == 2
+                   && (s.trail ? fill->closed_units == 2 : fill->opened_units == (buy ? 2 : -2)),
+                   "wrong fill, price or size");
+            filled = true;
+        }
+        expect(filled, "missing fill");
+        s.finish();
+    };
+    for (bool buy : {true, false}) {
+        exercise(buy, false);
+        exercise(buy, true);
+    }
+}
+
+void quiet_interval() {
+    Strategy s([](Strategy& host, int i) {
+        if (i == 2) host.strategy_entry("away", true, 47, none, 1);
+    });
+    s.begin();
+    s.trade(2, 55);
+    s.seal(2);
+    s.seal(3);
+    // "Quiet in-session intervals become zero-volume carry-forward bars."
+    expect(s.calls.size() == 4, "expected one quiet calculation");
+    const auto& b = s.calls.back().bar;
+    expect(b.timestamp == minute(3) && b.open == 55 && b.high == 55 && b.low == 55
+           && b.close == 55 && b.volume == 0, "carry bar");
+    expect(s.calls.back().position == 0 && s.actions() == 0, "untouched limit filled");
+    s.finish();
+}
+
+void ordered_actions() {
+    Strategy s([](Strategy& host, int i) {
+        protect(host, i);
+        if (i == 1) host.strategy_entry("bid", true, 46, none, 1);
+        if (i == 2) host.strategy_entry("add", true, none, none, 1);
+    });
+    s.begin();
+    expect(s.actions() == 0, "warm-up fill entered the queue");
+    const pf_trade_tick_t ticks[] = {{minute(2) + 1, 1, 51, 1},
+                                     {minute(2) + 2, 2, 44, 1},
+                                     {minute(3) + 1, 3, 56, 1}};
+    s.check(strategy_stream_push_ticks(s.handle(), ticks, 3), "trades across a boundary");
+    expect(s.actions() == 3, "expected an exit and two entries");
+    // expectation corrected: 44, 44 at seal -> 44, 46 at tick 2, because a resting order trades at the state of the chart that reaches it
+    s.action(0, 2, ticks[1].timestamp, false, true, "guard", 44);
+    s.action(1, 2, ticks[1].timestamp, true, true, "bid", 46);
+    s.action(2, 3, ticks[2].timestamp, true, true, "add", 56);
+    s.finish(true);
+    expect(s.actions() == 3 && s.calls.size() == 4 && s.calls.back().position == 2,
+           "extra fill or wrong final position");
+}
+
+// Recorded on TradingView (2026-12-15): the live reads and close share one chart index.
+void running_calculations() {
+    struct Script final : EveryTick {
+        std::vector<int> slots;
+        std::vector<std::int64_t> times;
+        std::vector<bool> first, last;
+
+        Script() {
+            source::PineStrategyConfig config;
+            config.src_series_active = true;
+            configure_pine_strategy(config);
+        }
+
+        void on_source_bar(const Bar& bar) override {
+            EveryTick::on_source_bar(bar);
+            slots.push_back(pine_bar_index());
+            times.push_back(native_decision_floor());
+            first.push_back(is_first_tick());
+            last.push_back(is_last_tick());
+            if (pine_bar_index() == 2) {
+                expect(source_series("close").size() == 3
+                       && source_series("close")[0] == bar.close
+                       && prev_chart_close() == 53, "running series must share one slot");
+            }
+            if (calls.size() == 3) strategy_entry("one", true, 50, none, 1);
+        }
+    } s;
+    s.begin();
+    const auto t = s.trade(2, 55);
+    s.read(55, t + 1);
+    expect(s.calls.size() == 3 && s.calls.back().position == 0 && s.actions() == 0,
+           "the first read must precede its order");
+    s.trade(2, 48);
+    const auto later = s.trade(2, 52);
+    s.read(52, later);
+    expect(s.calls.size() == 4 && s.calls.back().position == 1 && s.actions() == 1,
+           "the next read must see the intervening fill");
+    s.seal(2);
+    expect(s.calls.size() == 5, "expected one closing calculation");
+    expect(s.slots == std::vector<int>({0, 1, 2, 2, 2}), "the running bar used more than one slot");
+    expect(s.times[2] == t + 1 && s.times[3] == later, "wrong calculation time");
+    // Recorded on TradingView (2026-12-15): only the first read is new and only the close is confirmed.
+    expect(s.first[2] && !s.first[3] && !s.first[4] && !s.last[2] && !s.last[3] && s.last[4],
+           "first and closing reads");
+    // "A marked calculation reads the bar as it stands"
+    expect(s.calls[2].bar.close == 55 && s.calls[2].bar.volume == 1, "first running price");
+    for (int i : {3, 4}) {
+        const auto& bar = s.calls[i].bar;
+        expect(bar.timestamp == minute(2) && bar.open == 55 && bar.high == 55
+               && bar.low == 48 && bar.close == 52 && bar.volume == 3, "running bar lost trades");
+    }
+    expect(s.calls.back().position == 1 && s.actions() == 1, "the close replayed a fill");
+    s.finish();
+}
+
+// "A second round, at the same price:"
+void reply_at_last_print() {
+    EveryTick s([](Strategy& host, int i) {
+        if (i == 2) host.strategy_entry("one", true, none, none, 1);
+    });
+    s.begin();
+    const auto stamp = s.trade(2, 55);
+    s.read(55, stamp + 1);
+    const auto position = s.physical_position();
+    expect(s.calls.size() == 3 && s.actions() == 1 && position.signed_units == 1
+           && position.average_price == 55, "missing reply before seal");
+    s.seal(2);
+    expect(s.actions() == 1 && s.calls.back().position == 1, "seal lost or repeated the reply");
+    s.action(0, 2, stamp + 1, true, true, "one", 55);
+    s.finish();
+}
+
+// "A second round, at the same price:"
+void stationary_calculation() {
+    EveryTick s([](Strategy& host, int i) {
+        if (i == 2) host.strategy_entry("at", true, 54, none, 1);
+    });
+    s.begin();
+    const auto stamp = s.trade(2, 54);
+    s.read(54, stamp);
+    expect(s.calls.back().position == 0 && s.actions() == 1, "wrong order around calculation");
+    s.read(54, minute(2) + 2);
+    expect(s.calls.size() == 4 && s.calls.back().bar.volume == 1 && s.calls.back().position == 1,
+           "a read must not add volume or miss the reply");
+    const pf_trade_tick_t again{minute(2) + 2, 2, 54, 0};
+    s.check(strategy_stream_push_tick(s.handle(), &again), "stationary observation");
+    s.read(54, again.timestamp);
+    expect(s.calls.size() == 5 && s.calls.back().position == 1 && s.calls.back().bar.volume == 1,
+           "a stationary trade must not change the reply or add volume");
+    s.seal(2);
+    expect(s.calls.size() == 6 && s.actions() == 1, "the close replayed a fill");
+    s.finish();
+}
+
+// "A stop is booked at the end of the leg that first reaches it:"
+// "the order side's new extreme beyond it;"
+void stop_before_first_calculation() {
+    EveryTick batch(protect), single(protect);
+    batch.begin();
+    single.begin();
+    const pf_trade_tick_t ticks[] = {{minute(2) + 1, 1, 51, 1}, {minute(2) + 2, 2, 47, 1},
+                                     {minute(2) + 3, 3, 44, 1}, {minute(2) + 4, 4, 50, 2}};
+    batch.check(strategy_stream_push_ticks(batch.handle(), ticks, 4), "batch");
+    for (double price : {51., 44., 50.}) single.trade(2, price);
+    for (auto* s : {&batch, &single}) {
+        expect(s->calls.size() == 2 && s->actions() == 0, "a print preempted the calculation");
+        s->seal(2);
+        expect(s->calls.size() == 3 && s->calls.back().position == 0 && s->actions() == 1,
+               "expected one stopped lot at the closing read");
+        expect(s->closed_trade(0).exit_price == 44, "the first crossing print replaced the low");
+        s->action(0, 2, minute(3), false, true, "guard", 44);
+        s->finish();
+    }
+    expect(batch.calls.back().bar.volume == 5, "batch volume at the closing read");
+}
+
+// "A limit reached on the jump is booked at the jump's end; a limit that a continuous leg runs through is booked at its own level."
+void limit_before_first_calculation() {
+    EveryTick s([](Strategy& host, int i) {
+        if (i == 1) host.strategy_entry("bid", true, 46, none, 1);
+    });
+    s.begin();
+    s.trade(2, 51);
+    s.trade(2, 45);
+    s.trade(2, 44);
+    const auto stamp = s.trade(2, 50);
+    expect(s.actions() == 0, "a print collected the limit before the read");
+    s.read(50, stamp);
+    expect(s.calls.size() == 3 && s.calls.back().position == 1 && s.actions() == 1,
+           "the running read missed the low");
+    s.action(0, 2, stamp, true, true, "bid", 44);
+    s.seal(2);
+    expect(s.actions() == 1, "the seal repeated the low");
+    s.finish();
+}
+
+// Recorded on TradingView (2026-12-15): the declared cadence adds running calculations before the close.
+void declared_cadence() {
+    const auto send = [](Strategy& host, int) {
+        if (host.calls.back().bar.close == 55)
+            host.strategy_entry("in", true, none, none, 1);
+    };
+    Strategy plain(send), control(send);
+    EveryTick running(send);
+    for (Strategy* host : std::vector<Strategy*>{&plain, &control, &running}) {
+        host->begin();
+        for (const double price : {55., 52.}) {
+            const auto stamp = host->trade(2, price);
+            if (host != &control) {
+                host->read(45, stamp);
+                host->read(price, stamp);
+            }
+        }
+        host->seal(2);
+    }
+    expect(plain.calls.size() == control.calls.size() && plain.calls.size() == 3,
+           "an undeclared calculation reached the script");
+    for (std::size_t i = 0; i < control.calls.size(); ++i) {
+        const auto& a = plain.calls[i];
+        const auto& b = control.calls[i];
+        expect(a.bar.timestamp == b.bar.timestamp && a.bar.open == b.bar.open
+               && a.bar.high == b.bar.high && a.bar.low == b.bar.low
+               && a.bar.close == b.bar.close && a.bar.volume == b.bar.volume
+               && a.position == b.position, "the two closing reads differ");
+    }
+    expect(plain.actions() == control.actions() && plain.actions() == 0,
+           "an undeclared calculation sent an order");
+    expect(running.calls.size() == 5 && running.actions() == 1
+           && running.calls.back().position == 1 && running.calls.back().bar.low == 52,
+           "wrong calls or position on the observed trades");
+    expect(running.physical_position().average_price == 55, "order missed its reply price");
+    plain.finish();
+    control.finish();
+    running.finish();
+}
+
+// "Between two of these four prices the way goes past every price of a working order and every start of a trail, in the order in which the price meets them."
+void check_unfinished_crossing(Strategy& s) {
+    s.begin();
+    s.trade(2, 51);
+    const auto stamp = s.trade(2, 47);
+    expect(s.actions() == 0, "a print preempted the next calculation");
+    s.finish();
+    expect(s.calls.size() == 2 && s.actions() == 1, "discarded a trade or invented a close");
+    s.action(0, 2, stamp, false, true, "guard", 47);
+}
+
+void unfinished_interval() {
+    EveryTick s(protect);
+    check_unfinished_crossing(s);
+}
+
+void unfinished_crossing() {
+    Strategy s(protect);
+    s.begin();
+    s.trade(2, 51);
+    const auto stamp = s.trade(2, 47);
+    // expectation corrected: 0 -> 1, because a resting order trades at the state of the chart that reaches it
+    expect(s.actions() == 1, "stop waited for stream end");
+    s.finish();
+    expect(s.calls.size() == 2 && s.actions() == 1, "discarded a trade or invented a close");
+    s.action(0, 2, stamp, false, true, "guard", 47);
+}
+
+void resting_and_fresh() {
+    EveryTick s([](Strategy& host, int i) {
+        if (i == 2 || i == 3) host.strategy_order("rest", true, 1, 100);
+        if (i == 3) host.strategy_order("fresh", true, 1, 101);
+    });
+    s.begin();
+    s.trade(2, 110);
+    s.trade(2, 90);
+    s.read(104, s.trade(2, 104));
+    s.read(103, s.trade(2, 103));
+    const auto stamp = s.trade(2, 97);
+    s.read(97, stamp);
+    expect(s.actions() == 2, "expected both limits on the same calculation");
+    // derived from rule 13: the harder bid rested at 100; fresh 101 takes the jump to 97.
+    // expectation corrected: fresh, rest -> rest, fresh, because 100 is below 101.
+    s.action(0, 2, stamp, true, true, "rest", 100);
+    s.action(1, 2, stamp, true, true, "fresh", 97);
+    s.seal(2);
+    s.finish();
+}
+
+// "A stop is booked at the end of the leg that first reaches it:"
+// "cancel: all other members are gone."
+void competing_stops() {
+    EveryTick s([](Strategy& host, int i) {
+        if (i != 1) return;
+        host.strategy_order("near", true, 1, none, 101, "pair", 1);
+        host.strategy_order("far", true, 1, none, 103, "pair", 1);
+    });
+    s.begin();
+    s.trade(2, 100);
+    s.trade(2, 105);
+    s.seal(2);
+    expect(s.actions() == 1, "expected a single winner");
+    // derived from rule 13: 103 is harder than 101; both stops reach the round at 105.
+    // expectation corrected: near -> far, because the first fill cancels the other stop.
+    s.action(0, 2, minute(3), true, true, "far", 105);
+    s.finish();
+}
+
+// "The next one is looked up again after each."
+// "A stop is booked at the end of the leg that first reaches it:"
+void farther_stop_first() {
+    EveryTick s([](Strategy& host, int i) {
+        if (i != 1) return;
+        host.strategy_order("below", false, 1, none, 98, "pair", 1);
+        host.strategy_order("above", true, 1, none, 102, "pair", 1);
+    });
+    s.begin();
+    s.trade(2, 100);
+    s.trade(2, 95);
+    s.trade(2, 110);
+    s.trade(2, 100);
+    s.seal(2);
+    expect(s.actions() == 1, "expected the first stop alone");
+    s.action(0, 2, minute(3), true, true, "above", 110);
+    s.finish();
+}
+
+// derived from rule 13: 100 -> 105 arms the 102 stop at 105, too high for 103.
+// expectation corrected: 102 -> 103, because the bid first trades on the return to 102.
+void activation_on_a_move() {
+    EveryTick s([](Strategy& host, int i) {
+        if (i == 2) host.strategy_order("arm", true, 1, 103, 102);
+    });
+    s.begin();
+    s.read(100, s.trade(2, 100));
+    const auto stamp = s.trade(2, 105);
+    expect(s.actions() == 0, "the move was published before the calculation");
+    s.read(105, stamp);
+    expect(s.actions() == 0, "105 is above the 103 bid");
+    const auto back = s.trade(2, 102) + 1;
+    s.read(102, back);
+    expect(s.actions() == 1, "expected one fill on the return");
+    s.action(0, 2, back, true, true, "arm", 103);
+    s.finish();
+}
+
+// derived from rule 13: 105 reaches 102 and is below 110; 95 reaches
+// 98 and is above 90. Both new limits pay the price where they start.
+template<bool Buy>
+void marketable_at_activation() {
+    EveryTick s([](Strategy& host, int i) {
+        if (i == 2) host.strategy_order("arm", Buy, 1, Buy ? 110 : 90, Buy ? 102 : 98);
+    });
+    s.begin();
+    s.read(100, s.trade(2, 100));
+    const double end = Buy ? 105 : 95;
+    const auto stamp = s.trade(2, end);
+    s.read(end, stamp);
+    expect(s.actions() == 1, "expected one fill at activation");
+    s.action(0, 2, stamp, true, Buy, "arm", end);
+    s.finish();
+}
+
+// derived from rule 13: 95 arms the 98 stop below the 97 offer.
+// The move back to 98 crosses that offer at 97.
+void sell_after_activation() {
+    EveryTick s([](Strategy& host, int i) {
+        if (i == 2) host.strategy_order("offer", false, 1, 97, 98);
+    });
+    s.begin();
+    s.read(100, s.trade(2, 100));
+    s.read(95, s.trade(2, 95));
+    expect(s.actions() == 0, "95 is below the 97 offer");
+    const auto back = s.trade(2, 98);
+    s.read(98, back);
+    expect(s.actions() == 1, "expected one sale on the return");
+    s.action(0, 2, back, true, false, "offer", 97);
+    s.finish();
+}
+
+// derived from rule 13: 94 sells at 90. Rested bids 95 then 97 go
+// before the offer that arms at 90, where 90 exceeds its limit of 80.
+void activation_beside_bids() {
+    EveryTick s([](Strategy& host, int i) {
+        if (i != 2) return;
+        host.strategy_order("stop", false, 1, none, 94);
+        host.strategy_order("bid95", true, 1, 95);
+        host.strategy_order("bid97", true, 1, 97);
+        host.strategy_order("offer", false, 1, 80, 96);
+    });
+    s.begin();
+    s.read(100, s.trade(2, 100));
+    s.read(100, s.trade(2, 100));
+    const auto stamp = s.trade(2, 90);
+    s.read(90, stamp);
+    expect(s.actions() == 4 && s.calls.back().position == 0, "expected two round trips");
+    s.action(0, 2, stamp, true, false, "stop", 90);
+    s.action(1, 2, stamp, false, false, "bid95", 95);
+    s.action(2, 2, stamp, true, true, "bid97", 97);
+    s.action(3, 2, stamp, false, true, "offer", 90);
+    s.finish();
+}
+
+// derived from rule 13: both 102 stops arm at 105. The harder bid
+// of 108 goes before 110 and both pay 105.
+void two_activations() {
+    EveryTick s([](Strategy& host, int i) {
+        if (i != 2) return;
+        host.strategy_order("higher", true, 1, 110, 102);
+        host.strategy_order("lower", true, 1, 108, 102);
+    });
+    s.begin();
+    s.read(100, s.trade(2, 100));
+    const auto stamp = s.trade(2, 105);
+    s.read(105, stamp);
+    expect(s.actions() == 2, "expected two bids at activation");
+    s.action(0, 2, stamp, true, true, "lower", 105);
+    s.action(1, 2, stamp, true, true, "higher", 105);
+    s.finish();
+}
+
+// derived from rule 13: the rested bid pays 98, but its exit starts at 95.
+// The 94 offer and stops at 99 and 96 sell at 95. Only the 97 offer waits.
+template<int Level, bool Stop>
+void exit_after_rested_bid() {
+    EveryTick s([](Strategy& host, int i) {
+        if (i != 2) return;
+        host.strategy_entry("bid", true, 98, none, 1);
+        host.strategy_exit("exit", "bid", Stop ? none : Level, Stop ? Level : none);
+    });
+    s.begin();
+    s.read(100, s.trade(2, 100));
+    s.read(100, s.trade(2, 100));
+    auto stamp = s.trade(2, 95);
+    s.read(95, stamp);
+    s.action(0, 2, stamp, true, true, "bid", 98);
+    if (Level == 97) {
+        expect(s.actions() == 1 && s.calls.back().position == 1, "97 offer must wait at 95");
+        stamp = s.trade(2, 97);
+        s.read(97, stamp);
+    }
+    expect(s.actions() == 2 && s.calls.back().position == 0, "expected one exit");
+    s.action(1, 2, stamp, false, true, "exit", Level == 97 ? 97 : 95);
+    s.finish();
+}
+
+// "What of them is due at this price joins the round at once."
+void offer_at_birth() {
+    EveryTick s([](Strategy& host, int i) {
+        if (i != 2) return;
+        host.strategy_entry("bid", true, 98, none, 1);
+        host.strategy_exit("offer", "bid", 97, none);
+    });
+    s.begin();
+    s.read(100, s.trade(2, 100));
+    const auto stamp = s.trade(2, 95);
+    s.read(95, stamp);
+    // derived from rule 13: the fresh 98 bid pays 95. Its offer needs 97 after birth.
+    // expectation corrected: 2 fills, flat -> 1 fill, long 1, because 95 is below 97.
+    expect(s.actions() == 1 && s.calls.back().position == 1, "offer traded before birth");
+    s.action(0, 2, stamp, true, true, "bid", 95);
+    s.finish();
+}
+
+// "A limit reached on the jump is booked at the jump's end"
+void jump_to_depth() {
+    EveryTick s([](Strategy& host, int i) {
+        if (i == 2) host.strategy_entry("bid", true, 100, none, 1);
+    });
+    source::PineStrategyConfig config;
+    config.backtest_fill_limits_assumption = 2;
+    s.configure_pine_strategy(config);
+    s.begin();
+    s.read(100, s.trade(2, 100));
+    const auto stamp = s.trade(2, 98);
+    s.read(98, stamp);
+    s.action(0, 2, stamp, true, true, "bid", 98);
+    s.finish();
+}
+
+// derived from rule 13: 100 -> 105 arms the bid exactly at 107 - 2 = 105.
+// It pays 107 even when a plain stop at 103 trades first at 105.
+template<bool WithStop>
+void activation_at_depth() {
+    EveryTick s([](Strategy& host, int i) {
+        if (i != 2) return;
+        host.strategy_order("bid", true, 1, 107, 105);
+        if (WithStop) host.strategy_order("stop", true, 1, none, 103);
+    });
+    source::PineStrategyConfig config;
+    config.backtest_fill_limits_assumption = 2;
+    s.configure_pine_strategy(config);
+    s.begin();
+    s.read(100, s.trade(2, 100));
+    const auto stamp = s.trade(2, 105);
+    s.read(105, stamp);
+    expect(s.actions() == (WithStop ? 2 : 1), "expected one fill per order at 105");
+    if (WithStop) s.action(0, 2, stamp, true, true, "stop", 105);
+    s.action(WithStop ? 1 : 0, 2, stamp, true, true, "bid", 107);
+    s.finish();
+}
+
+// derived from rule 13: after a second read at 100 the bid rests.
+// The leg to 95 crosses 98, so the bid pays 98 before the return to 97.
+void rested_bid_at_new_low() {
+    EveryTick s([](Strategy& host, int i) {
+        if (i == 2) host.strategy_order("bid", true, 1, 98);
+    });
+    s.begin();
+    s.read(100, s.trade(2, 100));
+    s.read(100, s.trade(2, 100));
+    s.trade(2, 95);
+    const auto stamp = s.trade(2, 97);
+    s.read(97, stamp);
+    expect(s.actions() == 1, "expected one bid on the leg to 95");
+    s.action(0, 2, stamp, true, true, "bid", 98);
+    s.finish();
+}
+
+// derived from rule 13: 106 - 100 > 100 - 96, so the jump ends at 106.
+// The continuous leg to 96 crosses the fresh bid at 98 before the return to 99.
+void fresh_bid_at_second_extreme() {
+    EveryTick s([](Strategy& host, int i) {
+        if (i == 2) host.strategy_order("bid", true, 1, 98);
+    });
+    s.begin();
+    s.read(100, s.trade(2, 100));
+    s.trade(2, 106);
+    s.trade(2, 96);
+    const auto stamp = s.trade(2, 99);
+    s.read(99, stamp);
+    expect(s.actions() == 1, "expected one bid on the leg to 96");
+    s.action(0, 2, stamp, true, true, "bid", 98);
+    s.finish();
+}
+
+// "Before that it has no stop."
+void trail_on_last_leg() {
+    EveryTick s([](Strategy& host, int i) {
+        if (i == 0) host.strategy_entry("held", true, none, none, 1);
+        if (i == 2) host.strategy_exit("trail", "held", none, none, none, 1, 102);
+    });
+    s.begin();
+    s.read(100, s.trade(2, 100));
+    s.trade(2, 90);
+    s.trade(2, 105);
+    const auto stamp = s.trade(2, 103);
+    s.read(103, stamp);
+    s.action(0, 2, stamp, false, true, "trail", 103);
+    s.finish();
+}
+
+// "A stop-limit whose stop is reached becomes a limit at the back of the queue, each time the round collects."
+// "So the prints between two calculations do not decide the booking."
+void limit_after_arm() {
+    for (double retreat : {95., 98., 100.}) {
+        EveryTick s([](Strategy& host, int i) {
+            if (i == 2) host.strategy_order("arm", true, 1, 99, 102);
+        });
+        s.begin();
+        s.read(100, s.trade(2, 100));
+        s.trade(2, 90);
+        s.trade(2, 105);
+        s.trade(2, retreat);
+        s.read(100, s.trade(2, 100));
+        expect(s.actions() == 0, "a low before activation filled the limit");
+        const auto stamp = s.trade(2, retreat);
+        s.read(retreat, stamp);
+        if (retreat < 99) s.action(0, 2, stamp, true, true, "arm", 99);
+        else expect(s.actions() == 0, "the return did not reach the bid");
+        s.seal(2);
+        s.finish();
+    }
+}
+
+// "Then this price is a halt of its own, whatever follows."
+// "A second round, at the same price:"
+void start_before_target() {
+    EveryTick s([](Strategy& host, int i) {
+        if (i == 0) host.strategy_entry("held", true, none, none, 1);
+        if (i == 1) host.strategy_exit("exit", "held", 103, none, none, 0, 102);
+    });
+    s.begin();
+    s.trade(2, 100);
+    s.trade(2, 105);
+    expect(s.actions() == 0, "the start was published before the calculation");
+    s.seal(2);
+    s.action(0, 2, minute(3), false, true, "exit", 105);
+    s.finish();
+}
+
+// Derived from the general path (no special case); no TradingView reading
+void crossing_order() {
+    EveryTick s([](Strategy& host, int i) {
+        if (i != 2) return;
+        host.strategy_order("bid", true, 1, 98, none, "pair", 1);
+        host.strategy_order("offer", false, 1, 102, none, "pair", 1);
+    });
+    s.begin();
+    s.read(100, s.trade(2, 100));
+    s.trade(2, 105);
+    s.trade(2, 95);
+    s.trade(2, 100);
+    s.seal(2);
+    expect(s.actions() == 1, "both sides of the group traded");
+    s.action(0, 2, minute(3), true, false, "offer", 105);
+    s.finish();
+}
+
+// Derived from the general path (no special case); no TradingView reading
+void equal_tick_distances() {
+    EveryTick s([](Strategy& host, int i) {
+        if (i != 2) return;
+        host.strategy_order("bid", true, 1, .28, none, "pair", 1);
+        host.strategy_order("offer", false, 1, .32, none, "pair", 1);
+    });
+    s.set_syminfo_mintick(.01);
+    s.begin();
+    s.read(.30, s.trade(2, .30));
+    s.trade(2, .50);
+    s.trade(2, .10);
+    s.trade(2, .30);
+    s.seal(2);
+    expect(s.actions() == 1, "expected the first crossing alone");
+    s.action(0, 2, minute(3), true, false, "offer", .50);
+    s.finish();
+}
+
+// derived from rule 13: sell 125, 111, 105, 101; reflect about 100 to buy
+// 75, 89, 95, 99. Without the second read all four pay 130 or 70.
+template<bool Buy, bool Rest>
+void four_limits() {
+    EveryTick s([](Strategy& host, int i) {
+        if (i != 2) return;
+        host.strategy_order("A", Buy, 1, Buy ? 89 : 111);
+        host.strategy_order("B", Buy, 1, Buy ? 75 : 125);
+        host.strategy_order("C", Buy, 1, Buy ? 99 : 101);
+        host.strategy_order("D", Buy, 1, Buy ? 95 : 105);
+    });
+    s.begin();
+    s.read(100, s.trade(2, 100));
+    if (Rest) s.read(100, s.trade(2, 100));
+    const double end = Buy ? 70 : 130;
+    const auto stamp = s.trade(2, end) + 1;
+    s.read(end, stamp);
+    expect(s.actions() == 4, "expected all four limits");
+    s.action(0, 2, stamp, true, Buy, "B", Rest ? (Buy ? 75 : 125) : end);
+    s.action(1, 2, stamp, true, Buy, "A", Rest ? (Buy ? 89 : 111) : end);
+    s.action(2, 2, stamp, true, Buy, "D", Rest ? (Buy ? 95 : 105) : end);
+    s.action(3, 2, stamp, true, Buy, "C", Rest ? (Buy ? 99 : 101) : end);
+    s.finish();
+}
+
+// derived from rule 13: 109 > 103 > 101, all three stops pay 110.
+void three_stops() {
+    EveryTick s([](Strategy& host, int i) {
+        if (i != 2) return;
+        host.strategy_order("A", true, 1, none, 103);
+        host.strategy_order("B", true, 1, none, 109);
+        host.strategy_order("C", true, 1, none, 101);
+    });
+    s.begin();
+    s.read(100, s.trade(2, 100));
+    const auto stamp = s.trade(2, 110);
+    s.read(110, stamp);
+    expect(s.actions() == 3, "expected all three stops");
+    s.action(0, 2, stamp, true, true, "B", 110);
+    s.action(1, 2, stamp, true, true, "A", 110);
+    s.action(2, 2, stamp, true, true, "C", 110);
+    s.finish();
+}
+
+// derived from rule 13: 101 is passed first, but the 103 stop cancels it at 105.
+void stop_cancels_offer() {
+    EveryTick s([](Strategy& host, int i) {
+        if (i != 2) return;
+        host.strategy_order("offer", false, 1, 101, none, "pair", 1);
+        host.strategy_order("stop", true, 1, none, 103, "pair", 1);
+    });
+    s.begin();
+    s.read(100, s.trade(2, 100));
+    const auto stamp = s.trade(2, 105);
+    s.read(105, stamp);
+    expect(s.actions() == 1, "expected only the stop");
+    s.action(0, 2, stamp, true, true, "stop", 105);
+    s.finish();
+}
+
+// derived from rule 13: +6 precedes -5. The 102 offer jumps to 106;
+// only the next leg crosses the 98 bid, which covers at its own level.
+void separate_legs() {
+    EveryTick s([](Strategy& host, int i) {
+        if (i != 2) return;
+        host.strategy_order("bid", true, 1, 98);
+        host.strategy_order("offer", false, 1, 102);
+    });
+    s.begin();
+    s.read(100, s.trade(2, 100));
+    s.trade(2, 106);
+    const auto stamp = s.trade(2, 95);
+    s.read(95, stamp);
+    expect(s.actions() == 2, "expected two legs");
+    s.action(0, 2, stamp, true, false, "offer", 106);
+    s.action(1, 2, stamp, false, false, "bid", 98);
+    s.finish();
+}
+
+// derived from rule 13: 106 is farther than 95. The return through 100
+// to 95 is continuous and meets the waiting bid at 99.
+void waiting_bid() {
+    EveryTick s([](Strategy& host, int i) {
+        if (i == 2) host.strategy_order("bid", true, 1, 99);
+    });
+    s.begin();
+    s.read(100, s.trade(2, 100));
+    s.trade(2, 106);
+    const auto stamp = s.trade(2, 95);
+    s.read(95, stamp);
+    expect(s.actions() == 1, "missing waiting bid");
+    s.action(0, 2, stamp, true, true, "bid", 99);
+    s.finish();
+}
+
+// derived from rule 13: the 97 stop opens at 95. Its new 99 bid
+// cannot claim the earlier crossing, so it pays the available 95.
+void bid_at_birth() {
+    EveryTick s([](Strategy& host, int i) {
+        if (i != 2) return;
+        host.strategy_entry("short", false, none, 97, 1);
+        host.strategy_exit("cover", "short", 99, none);
+    });
+    s.begin();
+    s.read(100, s.trade(2, 100));
+    s.trade(2, 106);
+    const auto stamp = s.trade(2, 95);
+    s.read(95, stamp);
+    expect(s.actions() == 2 && s.calls.back().position == 0, "missing cover at birth");
+    s.action(0, 2, stamp, true, false, "short", 95);
+    s.action(1, 2, stamp, false, false, "cover", 95);
+    s.finish();
+}
+
+// derived from rule 13: 97 goes before 99. Rule 14 requeues 3 - 1 = 2
+// units at 99; the reduction does not move their crossing to 95.
+void reduced_bid() {
+    EveryTick s([](Strategy& host, int i) {
+        if (i != 2) return;
+        host.strategy_order("near", true, 3, 99, none, "pair", 2);
+        host.strategy_order("far", true, 1, 97, none, "pair", 2);
+    });
+    s.begin();
+    s.read(100, s.trade(2, 100));
+    s.read(100, s.trade(2, 100));
+    const auto stamp = s.trade(2, 95);
+    s.read(95, stamp);
+    expect(s.actions() == 2, "missing reduced bid");
+    s.action(0, 2, stamp, true, true, "far", 97);
+    s.action(1, 2, stamp, true, true, "near", 99, 2);
+    s.finish();
+}
+
+// derived from rule 13: sell stops 92, 94, 96 all pay 90. Then the
+// rested bids close the three shorts at 97, 98, 99 in that order.
+void stops_before_bids() {
+    EveryTick s([](Strategy& host, int i) {
+        if (i != 2) return;
+        host.strategy_order("s96", false, 1, none, 96);
+        host.strategy_order("s92", false, 1, none, 92);
+        host.strategy_order("s94", false, 1, none, 94);
+        host.strategy_order("b99", true, 1, 99);
+        host.strategy_order("b97", true, 1, 97);
+        host.strategy_order("b98", true, 1, 98);
+    });
+    s.begin();
+    s.read(100, s.trade(2, 100));
+    s.read(100, s.trade(2, 100));
+    const auto stamp = s.trade(2, 90);
+    s.read(90, stamp);
+    expect(s.actions() == 6 && s.calls.back().position == 0, "expected three round trips");
+    s.action(0, 2, stamp, true, false, "s92", 90);
+    s.action(1, 2, stamp, true, false, "s94", 90);
+    s.action(2, 2, stamp, true, false, "s96", 90);
+    s.action(3, 2, stamp, false, false, "b97", 97);
+    s.action(4, 2, stamp, false, false, "b98", 98);
+    s.action(5, 2, stamp, false, false, "b99", 99);
+    s.finish();
+}
+
+// "The price goes from the previous calculation's price to the new extreme farther from that price, then to the other new extreme, then to the calculation's price."
+void opposite_rankings() {
+    EveryTick s([](Strategy& host, int i) {
+        if (i == 2) host.strategy_order("bid", true, 1, 98);
+    });
+    s.begin();
+    s.trade(2, 101);
+    s.trade(2, 91);
+    s.read(100, s.trade(2, 100));
+    s.trade(2, 90);
+    s.trade(2, 105);
+    const auto stamp = s.trade(2, 97);
+    s.read(97, stamp);
+    s.action(0, 2, stamp, true, true, "bid", 90);
+    s.seal(2);
+    s.finish();
+}
+
+// Recorded on TradingView (2026-12-15): without a calculation the next
+// print trades the units counted at the preceding look.
+void first_shortage() {
+    struct Script final : EveryTick {
+        Script() {
+            source::PineStrategyConfig config;
+            config.initial_capital = 1015;
+            config.margin_long = 50;
+            configure_pine_strategy(config);
+            set_syminfo_metadata("qty_step", 1);
+        }
+        void on_source_bar(const Bar& bar) override {
+            Strategy::on_source_bar(bar);
+            if (pine_bar_index() == 1) strategy_entry("held", true, none, none, 20);
+        }
+    } s;
+    s.begin();
+    s.trade(2, 100);
+    s.trade(2, 90);
+    expect(s.actions() == 1, "the look traded its own order");
+    s.trade(2, 80);
+    // "If something is missing, the call is for `4 × floor(missing / (price × rate) / step)` steps; if that is zero, for one whole unit."
+    // At 90 the shortage is 900 - 815 = 85. Four units trade at 80.
+    pf_stream_order_action_t cut{};
+    s.check(strategy_stream_order_action_get(s.handle(), 1, &cut), "read reduction");
+    expect(!cut.is_entry && cut.quantity == 4 && cut.price == 80, "lost the first shortage");
+    // Recorded on TradingView (2026-12-15): a calculation gives a
+    // waiting call its second round without another print.
+    s.read(80, minute(2) + 3);
+    expect(s.calls.back().position == 16 && s.actions() == 3, "missing second round");
+    s.check(strategy_stream_order_action_get(s.handle(), 2, &cut), "read second reduction");
+    expect(!cut.is_entry && cut.quantity == 1 && cut.price == 80, "wrong second shortage");
+    s.seal(2);
+    s.finish();
+}
+
+// "The price goes from the previous calculation's price to the new extreme farther from that price, then to the other new extreme, then to the calculation's price."
+void farthest_opening_leg() {
+    EveryTick s([](Strategy& host, int i) {
+        if (i == 2) host.strategy_entry("out", false, 103, none, 1);
+    });
+    s.begin();
+    const auto first = s.trade(2, 100);
+    s.read(100, first);
+    s.trade(2, 99);
+    s.trade(2, 105);
+    s.trade(2, 155);
+    const auto next = s.trade(2, 154);
+    s.read(154, next);
+    pf_stream_order_action_t fill{};
+    s.check(strategy_stream_order_action_get(s.handle(), 0, &fill), "read entry");
+    expect(s.actions() == 1 && fill.price == 155, "the jump must end at the farther high");
+    s.seal(2);
+    s.finish();
+}
+
+// "A stop is booked at the end of the leg that first reaches it:"
+// "the order side's new extreme beyond it;"
+void buy_stop(double next, double last, int crossing) {
+    EveryTick s([](Strategy& host, int i) {
+        if (i == 1) host.strategy_entry("B", true, none, 103, 1);
+    });
+    s.begin();
+    s.trade(2, 100);
+    const auto stamp = s.trade(2, next);
+    if (crossing == 2) s.read(next, stamp);
+    s.trade(2, last);
+    s.seal(2);
+    expect(s.actions() == 1, "expected one buy stop");
+    s.action(0, 2, crossing == 2 ? stamp : minute(3), true, true, "B", 105);
+    s.finish();
+}
+
+// "Before that it has no stop."
+// "or, when there is no such extreme, the calculation's price."
+// "Market orders and stops are booked at the point's price plus the slippage, against the order."
+void retreat(double next, double last, int crossing) {
+    struct Script final : EveryTick {
+        void on_source_bar(const Bar& bar) override {
+            EveryTick::on_source_bar(bar);
+            if (calls.size() != 2) return;
+            strategy_entry("E", true, none, none, 8);
+            strategy_exit("X", "E", none, none, none, 2, 103);
+        }
+    } s;
+    source::PineStrategyConfig config;
+    config.slippage = 2;
+    s.configure_pine_strategy(config);
+    s.begin();
+    s.read(100, s.trade(2, 100));
+    s.read(110, s.trade(2, 110));
+    const pf_trade_tick_t prints[] = {{minute(2) + 3, 3, next, 1},
+                                      {minute(2) + 4, 4, last, 1}};
+    const int count = crossing - 2;
+    s.check(strategy_stream_push_ticks(s.handle(), prints, count), "retracement quotes");
+    s.read(prints[count - 1].price, prints[count - 1].timestamp);
+    if (count < 2) s.check(strategy_stream_push_tick(s.handle(), prints + count), "later low");
+    s.seal(2);
+    expect(s.actions() == 2 && s.closed_trade_count() == 1, "expected one trailed lot");
+    const auto row = s.closed_trade(0);
+    expect(row.entry_id == "E" && row.entry_price == 102 && row.qty == 8,
+           "wrong opening for the trail");
+    expect(row.exit_id == "X" && row.exit_time == minute(2) + crossing
+           && row.exit_price == 103,
+           "trail must slip from the observed retracement");
+    s.finish();
+}
+
+// "Before that it has no stop."
+// "An extreme is new when it moved since the previous calculation."
+// "or, when there is no such extreme, the calculation's price."
+void moved_price_on_return() {
+    EveryTick s([](Strategy& host, int i) {
+        if (i == 0) host.strategy_entry("held", true, none, none, 1);
+        if (i == 2) host.strategy_exit("exit", "held", none, none, none, 1, 102);
+    });
+    s.begin();
+    s.trade(2, 110);
+    s.trade(2, 80);
+    s.read(100, s.trade(2, 100));
+    s.trade(2, 105);
+    s.trade(2, 95);
+    s.trade(2, 100);
+    s.seal(2);
+    expect(s.actions() == 0 && s.calls.back().position == 1,
+           "an interior print started a trail on a flat path");
+    s.finish();
+}
+
+// derived from rule 13: 103 then 101, both at 105 with their collected 2 + 1 units.
+// The loss stop starts at 105 - 1 = 104, reached on the return.
+void observed_crossings() {
+    EveryTick s([](Strategy& host, int i) {
+        if (i != 1) return;
+        host.strategy_order("near", true, 1, none, 101, "reduce", 2);
+        host.strategy_order("far", true, 2, none, 103, "reduce", 2);
+        host.strategy_exit("loss", "near", none, none, none, none, none, 100, {}, none, {}, none, 1);
+    });
+    s.begin();
+    s.read(100, s.trade(2, 100));
+    const auto up = s.trade(2, 105);
+    s.read(105, up);
+    // expectation corrected: near, loss, far -> far, near, loss, because near opens at the end.
+    expect(s.actions() == 2 && s.calls.back().position == 3, "wrong collected stops at 105");
+    s.action(0, 2, up, true, true, "far", 105, 2);
+    s.action(1, 2, up, true, true, "near", 105);
+    const auto down = s.trade(2, 104);
+    s.read(104, down);
+    expect(s.actions() == 3 && s.calls.back().position == 2, "expected one unit off at 104");
+    s.action(2, 2, down, false, true, "loss", 104);
+    s.finish();
+}
+
+void interval_endpoints() {
+    Strategy single(protect), batch(protect);
+    single.begin();
+    batch.begin();
+    for (double price : {51., 47., 44., 50.}) single.trade(2, price);
+    const pf_trade_tick_t tape[] = {{minute(2) + 1, 1, 51, 1}, {minute(2) + 2, 2, 46, 1},
+                                    {minute(2) + 3, 3, 44, 1}, {minute(2) + 4, 4, 50, 1}};
+    batch.check(strategy_stream_push_ticks(batch.handle(), tape, 4), "return");
+    for (auto* s : {&single, &batch}) {
+        // expectation corrected: 0 -> 1, because a resting order trades at the state of the chart that reaches it
+        expect(s->actions() == 1, "stop waited for seal");
+        // expectation corrected: 44 at seal -> 47 or 46 at tick 2, because a resting order trades at the state of the chart that reaches it
+        s->action(0, 2, minute(2) + 2, false, true, "guard", s == &single ? 47 : 46);
+        s->seal(2);
+        expect(s->calls.back().position == 0 && s->actions() == 1, "missed the return");
+        s->finish();
+    }
+    for (double last : {102., 105.}) {
+        Strategy s([](Strategy& host, int i) {
+            if (i == 1) host.strategy_entry("rise", true, none, 100, 1);
+        });
+        s.begin();
+        s.trade(2, 97);
+        const auto time = s.trade(2, 103);
+        s.trade(2, 101);
+        s.trade(2, 105);
+        s.trade(2, last);
+        s.seal(2);
+        // expectation corrected: 105 at seal -> 103 at tick 2, because a resting order trades at the state of the chart that reaches it
+        s.action(0, 2, time, true, true, "rise", 103);
+        s.finish();
+    }
+}
+
+void intervening_turns() {
+    Strategy start([](Strategy& host, int i) {
+        if (i == 0) host.strategy_entry("A", true, none, none, 1);
+        if (i != 1) return;
+        host.strategy_exit("trail", "A", none, none, none, 10, 103);
+        host.strategy_order("B", true, 1, none, 101);
+    });
+    start.begin();
+    start.trade(2, 100);
+    const auto up = start.trade(2, 105);
+    // expectation corrected: 0 until seal -> 1 at tick 2, because a resting order trades at the state of the chart that reaches it
+    expect(start.actions() == 1, "missing entry at 105");
+    start.action(0, 2, up, true, true, "B", 105);
+    start.seal(2);
+    // derived from rule 13: B opens at 105, after the trail starts at 103.
+    // expectation corrected: 2 -> 0, because 105 - 105 = 0 at the end of the leg.
+    // What a lot's drawdown counts on the leg that opens it is not settled yet; this value may move.
+    expect(start.calls.back().position == 2 && start.open_trade_max_drawdown(1) == 0,
+           "B inherited a mark before its entry");
+    start.finish();
+
+    Strategy sale([](Strategy& host, int i) {
+        if (i != 1) return;
+        host.strategy_order("B", true, 1, none, 101);
+        host.strategy_order("sale", false, 1, 103);
+    });
+    sale.begin();
+    sale.trade(2, 100);
+    const auto sold = sale.trade(2, 105);
+    // expectation corrected: 105, 105 at seal -> 105, 103 at tick 2, because a resting order trades at the state of the chart that reaches it
+    sale.action(0, 2, sold, true, true, "B", 105);
+    sale.action(1, 2, sold, false, true, "sale", 103);
+    sale.seal(2);
+    // expectation corrected: 0 -> -2, because a resting order trades at the state of the chart that reaches it
+    expect(sale.closed_trade_count() == 1 && sale.closed_trade(0).pnl == -2,
+           "the stop buys at 105 before the limit sells at 103");
+    sale.finish();
+
+    // "A limit reached on the jump is booked at the jump's end; a limit that a continuous leg runs through is booked at its own level."
+    EveryTick bid([](Strategy& host, int i) {
+        if (i != 2) return;
+        host.strategy_order("bid", true, 1, 101);
+        host.strategy_order("stop", false, 1, none, 100);
+    });
+    bid.begin();
+    bid.read(103, bid.trade(2, 103));
+    const auto stamp = bid.trade(2, 97);
+    bid.read(97, stamp);
+    // derived from rule 13: the 100 stop and fresh 101 bid both pay the jump end, 97.
+    // expectation corrected: bid, stop -> stop, bid, because the stop precedes the limit.
+    expect(bid.actions() == 2 && bid.calls.back().position == 0, "expected a short round trip");
+    bid.action(0, 2, stamp, true, false, "stop", 97);
+    bid.action(1, 2, stamp, false, false, "bid", 97);
+    bid.seal(2);
+    bid.finish();
+}
+
+// "The new lot gets its exits one after the other: the calls that name its id first, then the others, in both groups the closes first."
+// "a member on the same side loses n units on each of its prices, down to zero;"
+void birth_membership() {
+    Strategy group([](Strategy& host, int i) {
+        if (i == 0) host.strategy_entry("A", true, none, none, 1);
+        if (i != 1) return;
+        host.strategy_order("B", true, 1, none, 101);
+        host.strategy_exit("a", "A", 103, none, none, none, none, 100, {}, 1, "pair");
+        host.strategy_exit("b", "B", 107, none, none, none, none, 100, {}, 1, "pair");
+    });
+    group.begin();
+    group.trade(2, 100);
+    group.trade(2, 105);
+    // expectation corrected: 0 -> 2, because a resting order trades at the state of the chart that reaches it
+    expect(group.actions() == 2, "the entry and reducing exit must trade at 105");
+    group.trade(2, 107);
+    group.seal(2);
+    expect(group.actions() == 2 && group.calls.back().position == 1,
+           "the younger lot missed the group reduction");
+    group.finish();
+
+    // "A call that names an entry ends as soon as ANY order has closed a lot of that id whole; its exits on other lots stay."
+    Strategy named([](Strategy& host, int i) {
+        if (i == 0) host.strategy_entry("A", true, none, none, 1);
+        if (i != 1) return;
+        host.strategy_entry("A", true, none, 101, 1);
+        host.strategy_exit("X", "A", none, 90);
+        host.strategy_order("sale", false, 1, 103);
+    });
+    named.begin();
+    named.trade(2, 100);
+    named.trade(2, 105);
+    const auto down = named.trade(2, 90);
+    named.seal(2);
+    expect(named.actions() == 3 && named.calls.back().position == 0, "lost the named cover");
+    // expectation corrected: seal -> tick 3, because a resting order trades at the state of the chart that reaches it
+    named.action(2, 2, down, false, true, "X", 90);
+    named.finish();
+}
+
+// derived from rule 13: 100 +/- 3 beats 100 +/- 1 at the jump end 105 or 95.
+// Rule 14 leaves the collected stop its 1; a waiting limit has max(1 - 2, 0) = 0.
+void reduced_crossing() {
+    struct Pair final : EveryTick {
+        bool buy, stop;
+        int direction;
+        Pair(bool long_side, bool stops)
+            : buy(long_side), stop(stops), direction(buy == stop ? 1 : -1) {}
+        void on_source_bar(const Bar& bar) override {
+            Strategy::on_source_bar(bar);
+            if (calls.size() != 3) return;
+            const double near = 100 + direction, far = 100 + 3 * direction;
+            strategy_order("near", buy, 1, stop ? none : near, stop ? near : none, "pair", 2);
+            strategy_order("far", buy, 2, stop ? none : far, stop ? far : none, "pair", 2);
+        }
+    };
+    for (bool buy : {true, false}) {
+        for (bool stop : {true, false}) {
+            Pair s(buy, stop);
+            s.begin();
+            s.read(100, s.trade(2, 100));
+            const double end = 100 + 5 * s.direction;
+            const auto stamp = s.trade(2, end);
+            s.read(end, stamp);
+            // expectation corrected: near 1, far 1 -> far 2, then near 1 only for stops,
+            // because limits are collected one at a time.
+            expect(s.actions() == (stop ? 2 : 1), "wrong number of reduced fills");
+            s.action(0, 2, stamp, true, buy, "far", end, 2);
+            if (stop) s.action(1, 2, stamp, true, buy, "near", end);
+            s.finish();
+        }
+    }
+}
+
+// "reason Tick: one recalculation at a modeled path point or an observed print, with a null cause."
+void native_cadence() {
+    struct Host final : NativeStrategyHost {
+        void on_native_bar(const Bar&, const NativeDecisionContext&) override {}
+    } host;
+    auto spec = l5_fixture::base_spec("native cadence");
+    spec.calculation = NativeCalculationTrigger::EveryModeledPoint;
+    expect(host.configure_native(spec).status == NativeSetupStatus::Applied, "native setup");
+    const Bar warm{10, 10, 10, 10, 1, minute(0)};
+    expect(host.stream_begin(&warm, 1, "1", "1"), "native stream");
+    expect(host.stream_push_tick({minute(1), 1, 11, 1}), "native trade");
+    const auto count = host.native_recalculation_count();
+    expect(strategy_stream_push_calculation &&
+           strategy_stream_push_calculation(static_cast<BacktestEngine*>(&host), 11, minute(1)) == 0,
+           "native host rejected the marker");
+    expect(host.native_recalculation_count() == count, "marker changed native cadence");
+    expect(host.stream_end(false), "native end");
+}
+} // namespace
+
+extern "C" uint32_t strategy_capabilities_api_version() { return PF_CAPABILITIES_API_VERSION; }
+extern "C" int strategy_capabilities_receipt(pf_strategy_t s, char* json, size_t capacity,
+                                             size_t* required, char* error, size_t error_size) {
+    return pineforge::checked_settings::boundary(error, error_size, [&] {
+        const auto* declaration = dynamic_cast<EveryTick*>(static_cast<pineforge::BacktestEngine*>(s));
+        const std::string value = declaration ? "true" : "false";
+        pineforge::checked_settings::receipt(
+            "{\"version\":1,\"declarations\":{\"calc_on_every_tick\":" + value +
+            ",\"currency\":\"currency.NONE\"},\"unresolved\":[]}", json, capacity, required);
+    });
+}
+
+int main() {
+    int failures = 0;
+    const auto run = [&](const char* name, void (*test)()) {
+        try {
+            test();
+        } catch (const std::exception& e) {
+            std::cerr << "FAIL " << name << ": " << e.what() << '\n';
+            ++failures;
+        }
+    };
+    run("close only", close_only);
+    run("four sells at one print", four_sells);
+    run("sales split across prints", split_sells);
+    run("four buys at one print", four_buys);
+    run("stop and resting limit at one print", stop_and_limit_at_print);
+    run("guarded round trip", guarded_round_trip);
+    run("unfinished entry", unfinished_entry);
+    run("four sells with reads", four_sells_with_reads);
+    run("same limit states", same_limit_states);
+    run("same activation state", same_activation_state);
+    run("same guarded states", same_guarded_states);
+    run("same trail states", same_trail_states);
+    run("marked high", marked_high);
+    run("mark before open", mark_before_open);
+    run("waiting at seal", waiting_at_seal);
+    run("candidate prices", candidate_prices);
+    run("resting limit", resting_limit);
+    run("limit after a calculation", limit_after_calculation);
+    run("resting exit", resting_exit);
+    run("next open", next_open);
+    run("confirmed bar", confirmed_bar);
+    run("refused match receipts", refused_match_receipts);
+    run("grouped close receipts", grouped_close_receipts);
+    run("trail receipts", [] { activation_receipts(native_order::ActivationKind::TrailArm); });
+    run("stop-limit receipts", [] { activation_receipts(native_order::ActivationKind::StopLimit); });
+    run("quiet interval", quiet_interval);
+    run("ordered actions", ordered_actions);
+    run("running calculations", running_calculations);
+    run("reply at last print", reply_at_last_print);
+    run("stationary calculation", stationary_calculation);
+    run("stop before first calculation", stop_before_first_calculation);
+    run("limit before first calculation", limit_before_first_calculation);
+    run("declared cadence", declared_cadence);
+    run("unfinished interval", unfinished_interval);
+    run("resting and fresh", resting_and_fresh);
+    run("competing stops", competing_stops);
+    run("farther stop first", farther_stop_first);
+    run("activation on a move", activation_on_a_move);
+    run("bid good at activation", marketable_at_activation<true>);
+    run("offer good at activation", marketable_at_activation<false>);
+    run("sell after activation", sell_after_activation);
+    run("activation beside bids", activation_beside_bids);
+    run("two activations", two_activations);
+    run("rested bid with 97 offer", exit_after_rested_bid<97, false>);
+    run("rested bid with 94 offer", exit_after_rested_bid<94, false>);
+    run("rested bid with 99 stop", exit_after_rested_bid<99, true>);
+    run("rested bid with 96 stop", exit_after_rested_bid<96, true>);
+    run("offer at birth", offer_at_birth);
+    run("jump to depth", jump_to_depth);
+    run("activation at depth alone", activation_at_depth<false>);
+    run("activation at depth after a stop", activation_at_depth<true>);
+    run("rested bid at new low", rested_bid_at_new_low);
+    run("fresh bid at second extreme", fresh_bid_at_second_extreme);
+    run("trail on last leg", trail_on_last_leg);
+    run("limit after arm", limit_after_arm);
+    run("start before target", start_before_target);
+    run("crossing order", crossing_order);
+    run("equal tick distances", equal_tick_distances);
+    run("rested offers", four_limits<false, true>);
+    run("fresh offers", four_limits<false, false>);
+    run("rested bids", four_limits<true, true>);
+    run("fresh bids", four_limits<true, false>);
+    run("three stops", three_stops);
+    run("stop cancels offer", stop_cancels_offer);
+    run("separate legs", separate_legs);
+    run("waiting bid", waiting_bid);
+    run("bid at birth", bid_at_birth);
+    run("reduced bid", reduced_bid);
+    run("stops before bids", stops_before_bids);
+    run("opposite rankings", opposite_rankings);
+    run("first shortage", first_shortage);
+    run("farthest opening leg", farthest_opening_leg);
+    run("buy stop at read", [] { buy_stop(105, 106, 2); });
+    run("buy stop at seal", [] { buy_stop(102, 105, 3); });
+    run("trail before later low", [] { retreat(105, 99, 3); });
+    run("trail after shallow retreat", [] { retreat(109, 105, 4); });
+    run("moved price on return", moved_price_on_return);
+    run("observed crossings", observed_crossings);
+    run("interval endpoints", interval_endpoints);
+    run("unfinished crossing", unfinished_crossing);
+    run("intervening turns", intervening_turns);
+    run("birth membership", birth_membership);
+    run("reduced crossing", reduced_crossing);
+    run("native cadence", native_cadence);
+    return failures ? 1 : 0;
+}

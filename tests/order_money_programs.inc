@@ -1,0 +1,165 @@
+// Derived, not measured
+// The long loses as much equity as the margin requirement falls.
+{"capital=1000;long=1;short=1;slippage=0;fee=percent 0;step=0.01;tick=0.01;point=1",
+ "1", "no", "-", "-",
+ "10000,10000,10000,10000 10000,10100,9900,10000 "
+ "10000,10000,10000,10000 10000,10000,10000,10000 "
+ "10000,10000,10000,10000 10000,10000,10000,10000 "
+ "10000,10000,10000,10000 10000,10000,10000,10000 "
+ "10000,10000,10000,10000 10000,10000,10000,10000",
+ "0.1 U=entry:A:buy:10:mkt",
+ "1:U:+10@10000:mkt",
+ "0,10,10,10,10,10,10,10,10,10"},
+// At 101 the short is 20 short of margin. Four lots of 19 steps buy back 0.76.
+{"capital=1000;long=1;short=1;slippage=0;fee=percent 0;step=0.01;tick=0.01;point=1",
+ "1", "no", "-", "-",
+ "10000,10000,10000,10000 10000,10100,9900,10000 "
+ "10000,10000,10000,10000 10000,10000,10000,10000 "
+ "10000,10000,10000,10000 10000,10000,10000,10000 "
+ "10000,10000,10000,10000 10000,10000,10000,10000 "
+ "10000,10000,10000,10000 10000,10000,10000,10000 10000",
+ "0.1 U=entry:A:sell:10:mkt",
+ "1:U:-10@10000:mkt 1:Margin:+0.76@10100:mkt",
+ "0,-9.24,-9.24,-9.24,-9.24,-9.24,-9.24,-9.24,-9.24,-9.24"},
+// Derived, not measured. A call in the entry's own bar leaves the entry's exit working.
+{"capital=10000;long=0.5;short=0.5;slippage=0;fee=order 0;step=1;tick=0.01;point=1",
+ "1", "no", "-", "-",
+ "10000,10000,10000,10000 10000,10001,9800,9820 "
+ "9820,9820,9820,9820 9820,9820,9820,9820 "
+ "9820,9820,9820,9820 9820,9820,9820,9820 "
+ "9820,9820,9820,9820 9820,9820,9820,9820 "
+ "9820,9820,9820,9820 9820,9820,9820,9820 "
+ "9820",
+ "0.1 S=entry:S:sell:200:mkt X=exit:X:S:all:buy:lim9850",
+ "1:S:-200@10000:mkt 1:Margin:+1@10001:mkt 1:X:+199@9850:lim",
+ "0,0,0,0,0,0,0,0,0,0"},
+// Derived, not measured. An exit first called at that bar's close fills in
+// the next one, at its level.
+{"capital=10000;long=0.5;short=0.5;slippage=0;fee=order 0;step=1;tick=0.01;point=1",
+ "1", "no", "-", "-",
+ "10000,10000,10000,10000 10000,10001,9800,9900 "
+ "9900,10020,9890,10010 10010,10010,10010,10010 "
+ "10010,10010,10010,10010 10010,10010,10010,10010 "
+ "10010,10010,10010,10010 10010,10010,10010,10010 "
+ "10010,10010,10010,10010 10010,10010,10010,10010 "
+ "10010",
+ "0.1 S=entry:S:sell:200:mkt | 1.1 X=exit:X:S:all:buy:stp10001",
+ "1:S:-200@10000:mkt 1:Margin:+1@10001:mkt 2:X:+199@10001:stp",
+ "0,-199,0,0,0,0,0,0,0,0"},
+// Derived, not measured. After a call the exit works for what is left, in the rest of the bar.
+{"capital=10000;long=0.5;short=0.5;slippage=0;fee=order 2;step=1;tick=0.01;point=1",
+ "1", "no", "-", "-",
+ "10000,10000,10000,10000 10000,10050,9950,10000 "
+ "10000,10400,9500,9550 9550,9550,9550,9550 "
+ "9550,9550,9550,9550 9550,9550,9550,9550 "
+ "9550,9550,9550,9550 9550,9550,9550,9550 "
+ "9550,9550,9550,9550 9550,9550,9550,9550 "
+ "9550",
+ "0.1 S=entry:S:sell:180:mkt X=exit:X:S:all:buy:lim9600",
+ "1:S:-180@10000:mkt 2:Margin:+4@10400:mkt 2:X:+176@9600:lim",
+ "0,-180,0,0,0,0,0,0,0,0"},
+// Derived, not measured. A refused turn leaves the stop asleep beyond its
+// level. The call wakes it, and it fills at the call's price.
+{"capital=10000;long=0.5;short=0.5;slippage=0;fee=order 2;step=1;tick=0.01;point=1",
+ "1", "no", "-", "-",
+ "10000,10000,10000,10000 10000,10010,9950,9980 "
+ "10080,10100,10060,10070 10020,10020,10020,10020 "
+ "10020,10020,10020,10020 10020,10020,10020,10020 "
+ "10020,10020,10020,10020 10020,10020,10020,10020 "
+ "10020,10020,10020,10020 10020,10020,10020,10020 "
+ "10020",
+ "0.1 S=entry:S:sell:199:mkt X=exit:X:S:all:buy:stp10050 | 1.1 L=entry:L:buy:201:mkt "
+ "Y=exit:X:S:all:buy:stp10050",
+ "1:S:-199@10000:mkt 2:Margin:+12@10080:mkt 2:Y:+187@10080:stp",
+ "0,-199,0,0,0,0,0,0,0,0"},
+// Derived, not measured. With money enough there is no call, and the stop sleeps on.
+{"capital=20000;long=0.5;short=0.5;slippage=0;fee=order 2;step=1;tick=0.01;point=1",
+ "1", "no", "-", "-",
+ "10000,10000,10000,10000 10000,10010,9950,9980 "
+ "10080,10100,10060,10070 10020,10020,10020,10020 "
+ "10020,10020,10020,10020 10020,10020,10020,10020 "
+ "10020,10020,10020,10020 10020,10020,10020,10020 "
+ "10020,10020,10020,10020 10020,10020,10020,10020 "
+ "10020",
+ "0.1 S=entry:S:sell:199:mkt X=exit:X:S:all:buy:stp10050 | 1.1 L=entry:L:buy:401:mkt "
+ "Y=exit:X:S:all:buy:stp10050",
+ "1:S:-199@10000:mkt",
+ "0,-199,-199,-199,-199,-199,-199,-199,-199,-199"},
+// Derived, not measured. An exit that a call has brought back follows the script's later price.
+{"capital=10000;long=0.5;short=0.5;slippage=0;fee=order 2;step=1;tick=0.01;point=1",
+ "1", "no", "-", "-",
+ "10000,10000,10000,10000 10000,10010,9960,9980 "
+ "10000,10100,9880,9950 9950,9960,9550,9580 "
+ "9580,9600,9480,9520 9520,9520,9520,9520 "
+ "9520,9520,9520,9520 9520,9520,9520,9520 "
+ "9520,9520,9520,9520 9520,9520,9520,9520 "
+ "9520",
+ "0.1 S=entry:S:sell:199:mkt X=exit:X:S:all:buy:lim9700 | 1.1 Y=exit:X:S:all:buy:lim9600 | "
+ "2.1 Z=exit:X:S:all:buy:lim9500 | 3.1 W=exit:X:S:all:buy:lim9500",
+ "1:S:-199@10000:mkt 2:Margin:+16@10100:mkt 4:W:+183@9500:lim",
+ "0,-199,-183,-183,0,0,0,0,0,0"},
+// Derived, not measured. Slippage moves the call's price past the stop,
+// but not the market: the stop waits for its level.
+{"capital=10000;long=0.5;short=0.5;slippage=2;fee=order 2;step=1;tick=0.01;point=1",
+ "1", "no", "-", "-",
+ "10000,10000,10000,10000 10000,10010,9960,9980 "
+ "10000,10050,9940,9970 9970,10060,9960,10040 "
+ "10040,10040,10040,10040 10040,10040,10040,10040 "
+ "10040,10040,10040,10040 10040,10040,10040,10040 "
+ "10040,10040,10040,10040 10040,10040,10040,10040 "
+ "10040",
+ "0.1 S=entry:S:sell:199:mkt X=exit:X:S:all:buy:stp10051",
+ "1:S:-199@9998:mkt 2:Margin:+8@10052:mkt 3:X:+191@10053:stp",
+ "0,-199,-191,0,0,0,0,0,0,0"},
+// Derived, not measured. Two exits share what a call leaves in the order
+// of their calls, and fill in the order of their prices.
+{"capital=10000;long=0.5;short=0.5;slippage=0;fee=order 0;step=1;tick=0.01;point=1",
+ "1", "no", "-", "-",
+ "10000,10000,10000,10000 10000,10001,9500,9550 "
+ "9550,9550,9550,9550 9550,9550,9550,9550 "
+ "9550,9550,9550,9550 9550,9550,9550,9550 "
+ "9550,9550,9550,9550 9550,9550,9550,9550 "
+ "9550,9550,9550,9550 9550,9550,9550,9550 "
+ "9550",
+ "0.1 S=entry:S:sell:200:mkt X=exit:X:S:100:buy:lim9600 Y=exit:Y:S:100:buy:lim9800",
+ "1:S:-200@10000:mkt 1:Margin:+1@10001:mkt 1:Y:+99@9800:lim 1:X:+100@9600:lim",
+ "0,0,0,0,0,0,0,0,0,0"},
+// Derived, not measured. A call brings all three exits back; the third
+// gets what the first two leave.
+{"capital=10000;long=0.5;short=0.5;slippage=0;fee=order 2;step=1;tick=0.01;point=1",
+ "1", "no", "-", "-",
+ "10000,10000,10000,10000 10000,10050,9950,10000 "
+ "10000,10400,9500,9550 9550,9550,9550,9550 "
+ "9550,9550,9550,9550 9550,9550,9550,9550 "
+ "9550,9550,9550,9550 9550,9550,9550,9550 "
+ "9550,9550,9550,9550 9550,9550,9550,9550 "
+ "9550",
+ "0.1 S=entry:S:sell:180:mkt X=exit:X:S:60:buy:lim9700 Y=exit:Y:S:60:buy:lim9600 "
+ "Z=exit:Z:S:all:buy:stp10600",
+ "1:S:-180@10000:mkt 2:Margin:+4@10400:mkt 2:X:+60@9700:lim 2:Y:+60@9600:lim",
+ "0,-180,-56,-56,-56,-56,-56,-56,-56,-56"},
+// Made-up. A long with money enough for its whole margin, closed by id at
+// the open after the call.
+{"capital=7000;long=1;short=1;slippage=0;fee=percent 0;step=1;tick=0.01;point=1",
+ "1", "no", "-", "-",
+ "20000,20000,20000,20000 20010,20060,19980,20040 "
+ "20040,20090,20020,20070 20070,20080,20030,20050 "
+ "20050,20050,20050,20050 20050,20050,20050,20050 "
+ "20050,20050,20050,20050 20050,20050,20050,20050 "
+ "20050,20050,20050,20050 20050,20050,20050,20050",
+ "0.1 A=entry:E:buy:17:mkt | 3.1 B=close:E:all:line1",
+ "1:A:+17@20010:mkt 4:B:-17@20050:mkt",
+ "0,17,17,17,0,0,0,0,0,0"},
+// Made-up. A short with money enough for its margin; its exit, called at
+// the entry bar's close, goes up first to miss the stop and fills at the
+// limit on the way down.
+{"capital=9000;long=1;short=1;slippage=0;fee=percent 0;step=1;tick=0.01;point=1",
+ "1", "no", "-", "-",
+ "20000,20000,20000,20000 20020,20070,19990,20030 "
+ "20030,20060,19880,19920 19920,19920,19920,19920 "
+ "19920,19920,19920,19920 19920,19920,19920,19920 "
+ "19920,19920,19920,19920 19920,19920,19920,19920 "
+ "19920,19920,19920,19920 19920,19920,19920,19920",
+ "0.1 S=entry:S:sell:23:mkt | 1.1 X=exit:X:S:all:buy:lim19900+stp20150",
+ "1:S:-23@20020:mkt 2:X:+23@19900:lim",
+ "0,-23,0,0,0,0,0,0,0,0"},

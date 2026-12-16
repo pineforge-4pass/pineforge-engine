@@ -59,7 +59,7 @@
 #include <vector>
 
 namespace pineforge {
-inline namespace engine_script_run_v20 {
+inline namespace engine_script_run_v22 {
 
 struct NativeExecutionConsumerProbe {
     static std::uint64_t interval_resolutions(const BacktestEngine& host) {
@@ -71,7 +71,7 @@ struct NativeExecutionConsumerProbe {
     }
 };
 
-}  // inline namespace engine_script_run_v20
+}  // inline namespace engine_script_run_v22
 }  // namespace pineforge
 
 using namespace pineforge;
@@ -185,7 +185,7 @@ struct Session {
 const Session kSessions[] = {
     {"24x7", "24x7"},
     {"0930-1600", "plain"},
-    {"0900-1130,1230-1500", "break"},
+    {"0900-1130U1230-1500", "break"},
     {"1700-1600", "overnight"},
     {"0930-1600:23456", "weekdays"},
     {"2330-2300", "late-origin"},
@@ -522,7 +522,7 @@ void test_other_delivery_paths() {
 // label is out of session, so it takes the interval path inside the shortcut.
 void test_break_label_reads_its_reopening() {
     std::printf("test_break_label_reads_its_reopening\n");
-    const Session session{"0900-1130,1230-1500", "break"};
+    const Session session{"0900-1130U1230-1500", "break"};
     const Pairing pairing{"30", "60", 30 * kMinute};
     const auto calendar = nc::parse_session(session.text, "UTC");
     CHECK(calendar.has_value());

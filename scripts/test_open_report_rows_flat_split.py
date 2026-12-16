@@ -221,7 +221,9 @@ class OpenReportSlicesCover(unittest.TestCase):
         self.assertIn(
             'expected_net += summary.reference_row(static_cast<std::size_t>(i)).pnl;',
             code)
-        self.assertIn('CHECK(same_bits(envelope.report.net_profit, expected_net));', code)
+        # Rule 25: a terminal mark contributes to the row summary, not closed profit.
+        self.assertIn('CHECK(same_bits(envelope.report.net_profit, 0.0));', code)
+        self.assertIn('CHECK(same_bits(envelope.report.metrics.all.net_profit, expected_net));', code)
         self.assertIn('CHECK(peak.bytes <= kPeakReportBytes);', code)
         self.assertIn('constexpr std::size_t kPeakReportBytes = 256u * 1024u;', code)
         self.assertRegex(

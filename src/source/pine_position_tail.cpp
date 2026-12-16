@@ -4,7 +4,6 @@
 
 #include <pineforge/engine.hpp>
 #include <pineforge/run_failure.hpp>
-#include <pineforge/source/pine_adapter.hpp>
 
 #include <algorithm>
 #include <array>
@@ -102,7 +101,7 @@ void PositionTailSpill::append(const Trade& trade) {
     std::memcpy(footer.data() + 8, &trade.qty, 8);
     std::memcpy(footer.data() + 16, &trade.entry_incarnation, 8);
     footer[24] = trade.is_long ? 1 : 0;
-    footer[25] = trade.exit_id == kMarginCallLabel ? 1 : 0;
+    footer[25] = trade.close_cause == execution::CloseCause::Liquidation ? 1 : 0;
     std::memcpy(footer.data() + 26, &id_size, 4);
     state_->cache.invalidate();
     state_->write(state_->end, trade.entry_id.data(), length);

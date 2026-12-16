@@ -436,32 +436,34 @@ struct Pinned {
 //   k24-reissue-canonical: continuation 5551559802372503035ull -> 4870038076554221985ull, broker 8520370268542286847ull -> 17457839840812343495ull
 //   k24-bracket-canonical: continuation 8530355310871831166ull -> 11505912716051820270ull, broker 15387242329923191668ull -> 13843835811978902733ull
 //   k24-bracket-stream: continuation 2837811687237632977ull -> 13264366486563430543ull, broker 14310862830168009855ull -> 753261945325961708ull
+// expectation corrected, derived from rule 1: on the two synthesized paths the fills count in ticks, so their trades have a new digest
+// the state hashes follow version 11 of the native state hash (own record of the layout)
 const Pinned kPinned[] = {
     {"k24-idle-raw", {Mode::Idle, true, Path::None, false, false, false}, 3000,
-     {0, 0x14650fb0739d0383ull, 12000ull, 0ull, 1332843249647859230ull, 15199019601302734284ull}},
+     {0, 0x14650fb0739d0383ull, 12000ull, 0ull, 1542357681548569363ull, 12706278894226191712ull}},
     {"k24-market-raw", {Mode::Market, true, Path::None, false, false, false}, 3000,
-     {149, 0xffd16e3a42465223ull, 12000ull, 748ull, 6521142270326079564ull, 5183820008982591150ull}},
+     {149, 0xffd16e3a42465223ull, 12000ull, 748ull, 15344594042135471285ull, 9690523969307622722ull}},
     {"k24-reissue-raw", {Mode::Reissue, true, Path::None, false, false, false}, 3000,
-     {0, 0x14650fb0739d0383ull, 12000ull, 11996ull, 1289839554824707364ull, 17485006965732822276ull}},
+     {0, 0x14650fb0739d0383ull, 12000ull, 11996ull, 8183418967193387378ull, 4568560506736510579ull}},
     {"k24-bracket-raw", {Mode::Bracket, true, Path::None, false, false, false}, 3000,
-     {499, 0x48a8aa3386174115ull, 12000ull, 4494ull, 14870703725605458316ull, 13947143469721991384ull}},
+     {499, 0x48a8aa3386174115ull, 12000ull, 4494ull, 17684298610987073285ull, 3427395909497229020ull}},
     {"k24-burst-raw", {Mode::Burst, true, Path::None, false, false, false}, 3000,
-     {0, 0x14650fb0739d0383ull, 12000ull, 200ull, 4285413121603068541ull, 9065673423538790231ull}},
+     {0, 0x14650fb0739d0383ull, 12000ull, 200ull, 14911624910919187407ull, 2414594789130904549ull}},
     {"k24-bracket-synth", {Mode::Bracket, true, Path::Synthesized, false, false, false}, 3000,
-     {499, 0xab07e4f5c19135baull, 15000ull, 4494ull, 1449640603699642931ull, 7121992269047623429ull}},
+     {499, 0x89d08d31c72b366bull, 15000ull, 4494ull, 16129109650464275025ull, 12441110568438047166ull}},
     {"k24-bracket-synth-volume",
      {Mode::Bracket, true, Path::SynthesizedVolume, false, false, false}, 3000,
-     {499, 0xab07e4f5c19135baull, 15000ull, 4494ull, 18064372459156095600ull, 8699616423748598076ull}},
+     {499, 0x89d08d31c72b366bull, 15000ull, 4494ull, 15066774650504609106ull, 10575753938148133150ull}},
     {"k24-market-after-calc", {Mode::Market, true, Path::None, true, false, false}, 3000,
-     {150, 0xe4072fd20cf282f3ull, 15000ull, 750ull, 14331508991499708368ull, 13039059785212673762ull}},
+     {150, 0xe4072fd20cf282f3ull, 15000ull, 750ull, 8041070103033892775ull, 7523802577416503562ull}},
     {"k24-bracket-aggregated", {Mode::Bracket, true, Path::None, false, true, false}, 3000,
-     {99, 0x4967ca06278a2d63ull, 2400ull, 845ull, 3127638393823400965ull, 16988306099258757794ull}},
+     {99, 0x4967ca06278a2d63ull, 2400ull, 845ull, 5230109397079418423ull, 6011549971915196560ull}},
     {"k24-reissue-canonical", {Mode::Reissue, false, Path::None, false, false, false}, 240,
-     {0, 0x14650fb0739d0383ull, 960ull, 956ull, 4870038076554221985ull, 17457839840812343495ull}},
+     {0, 0x14650fb0739d0383ull, 960ull, 956ull, 17350326890799099507ull, 15765263126766479019ull}},
     {"k24-bracket-canonical", {Mode::Bracket, false, Path::None, false, false, false}, 240,
-     {39, 0x5a55f2e6071c7686ull, 960ull, 354ull, 11505912716051820270ull, 13843835811978902733ull}},
+     {39, 0x5a55f2e6071c7686ull, 960ull, 354ull, 2243970250715752375ull, 3963587900150079904ull}},
     {"k24-bracket-stream", {Mode::Bracket, false, Path::None, false, false, true}, 240,
-     {39, 0x5a55f2e6071c7686ull, 960ull, 354ull, 13264366486563430543ull, 753261945325961708ull}},
+     {39, 0x5a55f2e6071c7686ull, 960ull, 354ull, 4475817190082214820ull, 363806248202808909ull}},
 };
 
 void the_pump_feeds_the_same_run() {

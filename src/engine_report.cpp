@@ -8,6 +8,7 @@
 #include "selected_report_view.hpp"
 #include <pineforge/metrics_stream.hpp>
 #include "report_scratch.hpp"
+#include "report_sink_writer.hpp"
 #include "report_replay.hpp"
 #include "strategy_history_policy.hpp"
 #include <pineforge/metrics.hpp>
@@ -22,6 +23,7 @@
 #include <limits>
 #include <stdexcept>
 #include <sys/stat.h>
+#include <unistd.h>
 #include <unordered_set>
 
 namespace pineforge {
@@ -432,7 +434,8 @@ void BacktestEngine::fill_report(ReportC* out) const try {
 // Copy ``trades_`` — followed by ``range_end_trades_``, the report-only rows
 // of a position still open after the final bar
 // (NativeExecutionConsumer::append_open_position_report_rows) — into a
-// freshly heap-allocated TradeC[] on ``out`` and accumulate ``net_profit``.
+// freshly heap-allocated TradeC[] on ``out``. Only booked closes contribute
+// to net profit. Marks are displayed and counted with the other rows.
 // A FULL sink allocates only the range-end view. The SUMMARY_ONLY and STREAMED
 // routes allocate no TradeC array at all: they keep the logical total and fold
 // the same rows one at a time. free_report owns the FULL arrays.
@@ -447,112 +450,51 @@ void BacktestEngine::fill_trades_section(ReportC* out) const {
     if (!sink_generation && trades_.base() != 0)
         throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
             "array report requires the sealed trade rows in the report sink");
-    const int n_closed = (int)trades_.size();
-    const int n = n_closed + (int)range_end_trades_.size();
     out->total_trades = 0;
     out->trades_len = 0;
     out->net_profit = 0.0;
-    if (report_mode_ != ReportMode::FULL) {
-        // O1 R13: summary and streamed capture keep the logical total and the
-        // exact left fold and materialize no TradeC row array. Every row
-        // enters once, in report order: the closed rows first, then one
-        // rebuilt range-end row per open lot. A streamed run's closed rows
-        // are already at the sink cursor, so only their fold prefix is read.
-        out->trades = nullptr;
-        double net = 0.0;
-        if (sink_generation) {
-            net = report_closed_net_profit();
-            out->net_profit = net;
-            out->total_trades = n_closed;
-        } else {
-            for (std::size_t index = trades_.base(); index < trades_.size(); ++index) {
-                const Trade trade = trades_.numeric_at(index);
-                report::validate_trade(trade);
-                ++out->total_trades;
-                net = report::finite_value(net + trade.pnl, "summary.net_pnl");
-                out->net_profit = net;
-            }
-        }
-        for (const auto& row : range_end_trades_) {
-            report::validate_trade(row);
-            ++out->total_trades;
-            net = report::finite_value(net + row.pnl, "summary.net_pnl");
-            out->net_profit = net;
-        }
-        return;
-    }
+    const auto resident = sink_generation ? open : closed + open;
+    out->trades = report_mode_ == ReportMode::FULL && resident ? new TradeC[resident] : nullptr;
+    const auto append = [&](const Trade& row) {
+        report::validate_trade(row);
+        if (out->trades) out->trades[out->trades_len++] = report_trade_row(row);
+        ++out->total_trades;
+    };
     if (sink_generation) {
-        // The hook can re-mark open lots, but closed history is immutable.
-        // Never materialize that history merely to discard it at finalization.
-        const int open_count = (int)range_end_trades_.size();
-        out->net_profit = report_closed_net_profit();
-        out->total_trades = n_closed;
-        out->trades = open_count > 0 ? new TradeC[open_count] : nullptr;
-        for (int i = 0; i < open_count; ++i) {
-            const Trade row = range_end_trades_.row((std::size_t)i);
-            report::validate_trade(row);
-            out->trades[i] = report_trade_row(row);
-            out->trades_len = i + 1;
-            out->total_trades = n_closed + i + 1;
-            out->net_profit = report::finite_value(
-                out->net_profit + out->trades[i].pnl, "summary.net_pnl");
-        }
-        return;
-    }
-
-    if (n > 0) {
-        out->trades = new TradeC[n];
-        double net_profit = 0.0;
-
-        for (int i = 0; i < n; i++) {
-            // Closed and terminal rows are detached values. Only the FULL
-            // route's owning output array retains per-row report storage.
-            const Trade t = (i < n_closed)
-                ? trades_.numeric_at(static_cast<std::size_t>(i))
-                : range_end_trades_.row(static_cast<std::size_t>(i - n_closed));
-            report::validate_trade(t);
-            out->trades[i].entry_time = t.entry_time;
-            out->trades[i].exit_time = t.exit_time;
-            out->trades[i].entry_price = t.entry_price;
-            out->trades[i].exit_price = t.exit_price;
-            out->trades[i].pnl = t.pnl;
-            out->trades[i].pnl_pct = t.pnl_pct;
-            out->trades[i].is_long = t.is_long ? 1 : 0;
-            out->trades[i].max_runup = t.max_runup;
-            out->trades[i].max_drawdown = t.max_drawdown;
-            out->trades[i].qty = t.qty;
-            out->trades[i].commission = t.commission;
-            out->trades[i].entry_bar_index = t.entry_bar_index;
-            out->trades[i].exit_bar_index = t.exit_bar_index;
-            out->trades[i].open_at_end = t.open_at_end ? 1 : 0;
-            // A partial report keeps each fully initialized row, including
-            // this one if only the following aggregate overflows.
-            out->trades_len = out->total_trades = i + 1;
-            net_profit = report::finite_value(net_profit + t.pnl, "summary.net_pnl");
-            out->net_profit = net_profit;
-        }
+        out->net_profit = report_closed_profit_sums().net();
+        out->total_trades = static_cast<int>(closed);
     } else {
-        out->trades = nullptr;
+        internal::ProfitSums sums;
+        for (std::size_t i = 0; i < closed; ++i) {
+            const Trade trade = trades_.numeric_at(i);
+            // Retain the initialized row even if the following sum overflows.
+            append(trade);
+            out->net_profit = report::add_profit(sums, trade.pnl);
+            if (report_sink_state_.trade_totals_fd >= 0 && out->trades)
+                write_trade_total(i, trade, trade.pnl);
+        }
     }
+    for (const auto& row : range_end_trades_) append(row);
 }
 
-double BacktestEngine::report_closed_net_profit() const {
-    double sum = 0.0;
+internal::ProfitSums BacktestEngine::report_closed_profit_sums() const {
+    internal::ProfitSums sums;
     if (trades_.base() != 0) {
         const auto* consumer = static_cast<const NativeExecutionConsumer*>(
             execution_consumer_slot_.ptr.get());
         if (!consumer || consumer->closed_trade_prefix().base != trades_.base())
             throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
                 "report trade fold is missing its sealed prefix");
-        sum = report::finite_value(consumer->closed_trade_prefix().pnl, "summary.net_pnl");
+        const auto& prefix = consumer->closed_trade_prefix();
+        sums = {prefix.source_gains, prefix.source_losses};
+        report::finite_value(sums.net(), "summary.net_pnl");
     }
-    // Continue the original left fold; the decision counters use other seeds.
     for (std::size_t index = trades_.base(); index < trades_.size(); ++index) {
         const Trade trade = trades_.numeric_at(index);
         report::validate_trade(trade);
-        sum = report::finite_value(sum + trade.pnl, "summary.net_pnl");
+        (void)report::add_profit(sums, trade.pnl);
     }
-    return sum;
+    return sums;
 }
 
 void BacktestEngine::compute_report_sink_trade_metrics(
@@ -620,7 +562,7 @@ void compute_report_metrics(pf_metrics_t& result,
     result.equity = metrics::compute_equity_stats(
         equity_curve, equity_len, initial_capital, chart_timezone,
         first_bar_open, last_close, bars_in_market,
-        net_profit,    // includes the range-end rows, like the trades
+        net_profit,
         observation_count);
 }
 
@@ -1315,6 +1257,7 @@ BacktestEngine::ReportSinkState::ReportSinkState() { report::initialize_replay_r
 BacktestEngine::ReportSinkState::~ReportSinkState() { report::erase_replay(this); }
 BacktestEngine::ReportSinkState::ReportSinkState(const ReportSinkState& other)
     : enabled(other.enabled), trade_history_streamable(other.trade_history_streamable),
+      trade_totals_fd(other.trade_totals_fd),
       path(other.path), run_id(other.run_id), scratch_dir(other.scratch_dir), fd(other.fd),
       fd_device(other.fd_device), fd_inode(other.fd_inode),
       fd_identity_valid(other.fd_identity_valid) {
@@ -1354,6 +1297,40 @@ void BacktestEngine::release_report_scratch() noexcept {
     if (auto* replay = find_report_replay()) replay->release();
 }
 
+int BacktestEngine::set_trade_totals_fd_v1(int fd) {
+    const int status = report_sink_setter_status();
+    if (status != 0) return status;
+    struct stat info{};
+    if (fd != -1 && (::fstat(fd, &info) != 0 || !S_ISREG(info.st_mode) || info.st_size != 0))
+        return -1;
+    report_sink_state_.trade_totals_fd = fd;
+    return 0;
+}
+
+void BacktestEngine::write_trade_total(
+        std::size_t index, const Trade& trade, double presented_pnl) const {
+    const int fd = report_sink_state_.trade_totals_fd;
+    if (fd < 0) return;
+    // READ-running-1215: add each open row's profit to closed profits less
+    // all entry fees still held at the end, including this row's own fee.
+    // Replacing the terminal price changes only the presented profit.
+    const double total = trade.open_at_end ? total_at_mark(presented_pnl) : trade.cumulative_pnl;
+    struct Row { double total; std::uint64_t closes_before_entry; };
+    static_assert(sizeof(Row) == 16);
+    const Row row{report::finite_value(total, "trades.cumulative_pnl"), trade.closes_before_entry};
+    const auto* bytes = reinterpret_cast<const char*>(&row);
+    std::size_t done = 0;
+    while (done < sizeof row) {
+        const auto n = ::pwrite(fd, bytes + done, sizeof row - done,
+                                static_cast<off_t>(index) * 16 + static_cast<off_t>(done));
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0)
+            throw report_sink::WriterError(report_sink::WriterFailure::io,
+                "could not write trade totals", n < 0 ? errno : EIO);
+        done += static_cast<std::size_t>(n);
+    }
+}
+
 int BacktestEngine::set_report_sink_v1(const pf_report_sink_v1* descriptor) {
     if (descriptor && (descriptor->struct_size != sizeof(*descriptor)
         || descriptor->version != 1 || !descriptor->path || !*descriptor->path)) return -1;
@@ -1377,6 +1354,7 @@ int BacktestEngine::set_report_sink_v1(const pf_report_sink_v1* descriptor) {
     // an installed sink, its receipt or its copied strings.
     ReportSinkState next;
     next.trade_history_streamable = report_sink_state_.trade_history_streamable;
+    next.trade_totals_fd = report_sink_state_.trade_totals_fd;
     if (descriptor) {
         next.enabled = true;
         next.path = descriptor->path;
@@ -1415,6 +1393,7 @@ int BacktestEngine::set_report_sink_fd_v1(const pf_report_sink_fd_v1* descriptor
     if (!descriptor && (report_sink_state_.equity_scratch || trades_.base() > 0)) return -3;
     ReportSinkState next;
     next.trade_history_streamable = report_sink_state_.trade_history_streamable;
+    next.trade_totals_fd = report_sink_state_.trade_totals_fd;
     if (descriptor) {
         next.enabled = true;
         next.fd = descriptor->fd;
@@ -1607,7 +1586,13 @@ pf_report_sink_summary_v1 NativeExecutionConsumer::finish_report_sink_summary(
 
 void BacktestEngine::finish_report_sink(ReportC* out) const {
     auto& sink = report_sink_state_;
-    if (!sink.enabled && !sink.receipt.complete) return;
+    if (!sink.enabled && !sink.receipt.complete) {
+        if (sink.trade_totals_fd >= 0 && out->trades) {
+            for (auto i = trades_.size(); i < static_cast<std::size_t>(out->trades_len); ++i)
+                write_trade_total(i, range_end_trades_.row(i - trades_.size()), out->trades[i].pnl);
+        }
+        return;
+    }
     try {
         // Partial reports still answer as summaries, but never finish a sink.
         // The row/capture gates in fill_report already reject another attempt's
@@ -1738,7 +1723,7 @@ void BacktestEngine::write_report_sink_trades(const TradeC* open_rows, int count
         const Trade* identity = nullptr;
         TradeC row{};
         if (i < closed_count) {
-            closed = trades_[static_cast<std::size_t>(i)];
+            closed = presented_closed_trade(static_cast<std::size_t>(i));
             identity = &closed;
             row = report_trade_row(closed);
         } else if (lazy_open_rows) {
@@ -1770,6 +1755,7 @@ void BacktestEngine::write_report_sink_trades(const TradeC* open_rows, int count
         sink.writer->write_t(i + INT64_C(1), wire, identity->entry_incarnation,
             classify_report_close_cause(*identity), identity->entry_id,
             identity->exit_id, identity->exit_comment);
+        write_trade_total(static_cast<std::size_t>(i), *identity, row.pnl);
         if (report_replay_state())
             write_report_replay_trade(static_cast<std::size_t>(i), i >= closed_count);
         ++sink.receipt.count_t;
@@ -2237,6 +2223,7 @@ void OpenReportRowSource::clear() noexcept {
     mark_time_ms_ = 0;
     interval_index_ = 0;
     account_fx_ = 1.0;
+    entry_fees_ = 0.0;
     count_ = 0;
     pnl_ = 0.0;
     excursions_.reset();
@@ -2250,6 +2237,7 @@ void OpenReportRowSource::release() noexcept {
     // Keep the report count even for synthetic rows, without retaining
     // their contents. The engine's report row accessors now refuse.
     count_ = size();
+    pnl_ = pnl();
     present_ = true;
     synthetic_.clear();
 }
@@ -2257,30 +2245,37 @@ void OpenReportRowSource::release() noexcept {
 void OpenReportRowSource::begin(
         double mark_price, std::int64_t mark_time_ms, int interval_index,
         double account_fx, bool was_long, std::size_t count) {
+    auto previous = std::move(excursions_);
     clear();
     was_long_ = was_long;
     mark_price_ = mark_price;
     mark_time_ms_ = mark_time_ms;
     interval_index_ = interval_index;
     account_fx_ = account_fx;
+    // Freeze the fee sum once for every reader of this mark.
+    if (count != 0 && owner_ != nullptr)
+        entry_fees_ = owner_->open_entry_fees(owner_->pyramid_entries_);
     std::shared_ptr<OwnedExcursions> excursions;
     if (count != 0 && owner_ != nullptr && owner_->lot_excursion_hook_) {
-        excursions = std::make_shared<OwnedExcursions>();
+        excursions = previous.use_count() == 1
+            ? std::const_pointer_cast<OwnedExcursions>(previous)
+            : std::make_shared<OwnedExcursions>();
+        excursions->values.clear();
         excursions->values.set_directory(owner_->trades_.scratch_directory());
     }
-    double marked = 0.0;
+    internal::ProfitSums marked;
     for (std::size_t index = 0; index < count; ++index) {
         const Trade built = build_row(index, true);
         if (!internal::closed_row_all_finite(built))
             throw std::logic_error("non-finite open-position report row");
         if (excursions)
             excursions->values.push_back({built.max_runup, built.max_drawdown});
-        marked += built.pnl;
+        marked.add(built.pnl);
     }
     // Publish only the complete, validated generation. A callback, row guard
     // or scratch failure leaves no terminal row addressable and no row PnL.
     excursions_ = std::move(excursions);
-    pnl_ = marked;
+    pnl_ = marked.net();
     count_ = count;
     present_ = count != 0;
 }
@@ -2330,6 +2325,7 @@ Trade OpenReportRowSource::build_row(
         engine.calc_commission_at(mark_price_, lot.qty, account_fx_), context,
         excursions_ ? &retained : nullptr, consult_excursion_hook);
     built.open_at_end = true;
+    built.cumulative_pnl = engine.total_at_mark(built.pnl);
     return built;
 }
 
@@ -2347,7 +2343,14 @@ const Trade& OpenReportRowSource::materialize(std::size_t index) const {
     if (owner_ == nullptr || index >= count_)
         throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
             "range-end report row index is outside the terminal mark");
-    while (materialized_.size() <= index) materialized_.push_back(row(materialized_.size()));
+    while (materialized_.size() <= index) {
+        const auto next = materialized_.size();
+        auto trade = row(next);
+        auto comment = std::move(trade.entry_comment);
+        owner_->source_stream_entry_comment(owner_->pyramid_entries_[next], comment);
+        trade.entry_comment = std::move(comment);
+        materialized_.push_back(std::move(trade));
+    }
     return materialized_[index];
 }
 

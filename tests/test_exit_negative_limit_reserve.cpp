@@ -297,21 +297,12 @@ int main() {
     scenario.first_limit = FirstLimit::Control;
     check_partial("8/long-mirror", scenario, run(scenario), first_reserved);
 
-    const struct {
-        FirstLimit limit;
-        const char* label;
-    } absent_levels[] = {
-        {FirstLimit::NoLevel, "9/NaN"},
-    };
-    for (const auto& row : absent_levels) {
-        scenario = Scenario{};
-        scenario.first_limit = FirstLimit::Omitted;
-        const Result omitted = run(scenario);
-        scenario.first_limit = row.limit;
-        const Result actual = run(scenario);
-        check_equal(row.label, actual, omitted);
-        check_partial(std::string(row.label) + "/unreserved", scenario, actual, 0.0);
-    }
+    // Recorded: an exit whose prices are all na is a call like any other. It
+    // takes its claim and never trades, also as a first call, so TP2 gets
+    // only what TP1 leaves, as with a limit that is never reached.
+    scenario = Scenario{};
+    scenario.first_limit = FirstLimit::NoLevel;
+    check_against_control("9/NaN", scenario, true);
 
     scenario = Scenario{};
     scenario.first_limit = FirstLimit::Zero;

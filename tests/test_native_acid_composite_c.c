@@ -57,8 +57,8 @@ static void ccheck(const char* id, const char* name, int ok, const char* what) {
 static pf_bar_t g_b15[ACID_BARS];
 static pf_bar_t g_b5[ACID_FEED];
 
-static double ceil_tick(double p) { return ceil(p / ACID_TICK) * ACID_TICK; }
-static double buy_fill(double open) { return ceil_tick(open) + ACID_TICK; }
+// expectation corrected: 200.50 -> 200.25, because rules 1 and 13 round 200.10 to 200 before buy slippage.
+static double buy_fill(double open) { return (floor(open / ACID_TICK + 0.5) + 1) * ACID_TICK; }
 
 /* ── Records ────────────────────────────────────────────────────────── */
 enum { MAX_FILLS = 32, MAX_TFS = 128, MAX_RECALC = 32, MAX_CHECKS = 4096, MAX_REQS = 1024,

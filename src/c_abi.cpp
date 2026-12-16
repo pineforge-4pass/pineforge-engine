@@ -13,7 +13,8 @@
  *     strategy_get_run_warnings, the
  *     security-feed and symbol-data setters (including the borrowed feed
  *     export), the strategy_stream_*
- *     lifecycle, the strategy_outputs_* readers, native stream bar
+ *     lifecycle including strategy_stream_push_calculation,
+ *     the strategy_outputs_* readers, native stream bar
  *     input/action polling/fingerprint/API-version exports, strategy_stream_engine_layout_version, the live-runtime
  *     surface (strategy_request_abort, strategy_last_run_status,
  *     strategy_set_realtime_tail, strategy_set_probe_suppress_tail_logic,
@@ -32,6 +33,7 @@
  *     strategy_position_size, strategy_current_equity,
  *     strategy_initial_capital, strategy_net_profit_sum,
  *     strategy_report_pointvalue, strategy_set_report_replay_v1,
+ *     strategy_set_trade_totals_fd_v1,
  *     strategy_script_bars_processed), pf_output_series_limit_set_checked/pf_output_series_limit_failure,
  *     pf_map_pairs_limit_set_checked, pf_ta_lookback_limit_set_checked,
  *     strategy_set_account_currency_fx_scalar, pf_version_get/pf_version_string,
@@ -86,10 +88,11 @@
 #include "run_results_errors.hpp"
 namespace pineforge {
 void clear_native_c_host_refusal_error(BacktestEngine* engine) noexcept;
+bool copy_native_symbol_metadata(const pf_native_run_spec_v1& in, NativeRunSpec& out);
 bool native_c_host_in_postrun_hook_frame(BacktestEngine* engine) noexcept;
-inline namespace engine_script_run_v20 { void native_stream_snapshot_report(BacktestEngine* engine, ReportC* out); }
-inline namespace engine_script_run_v20 { bool native_selected_query_closed(const BacktestEngine* engine) noexcept; }
-inline namespace engine_script_run_v20 {
+inline namespace engine_script_run_v22 { void native_stream_snapshot_report(BacktestEngine* engine, ReportC* out); }
+inline namespace engine_script_run_v22 { bool native_selected_query_closed(const BacktestEngine* engine) noexcept; }
+inline namespace engine_script_run_v22 {
 const char* native_run_warnings(const BacktestEngine*) noexcept;
 // The private bridges behind the execution observer and selected-window
 // exports at the end of this file. The native consumer defines them and owns
@@ -575,6 +578,15 @@ PF_API double strategy_report_pointvalue(pf_strategy_t s) {
     return static_cast<const pineforge::BacktestEngine*>(s)->report_pointvalue();
 }
 
+PF_API int strategy_set_trade_totals_fd_v1(pf_strategy_t s, int fd) {
+    if (!s) return -1;
+    try {
+        return static_cast<pineforge::BacktestEngine*>(s)->set_trade_totals_fd_v1(fd);
+    } catch (...) {
+        return -1;
+    }
+}
+
 PF_API int strategy_set_report_replay_v1(pf_strategy_t s, const char* path, const char* run_id) {
     try {
         if (!s) return -1;
@@ -983,6 +995,14 @@ PF_API int strategy_stream_push_tick(pf_strategy_t s,
     });
 }
 
+PF_API int strategy_stream_push_calculation(pf_strategy_t s, double price, int64_t timestamp_ms) {
+    return pf_cabi_int(s, [&] {
+        if (!s) return -1;
+        return static_cast<pineforge::BacktestEngine*>(s)
+            ->stream_push_calculation(price, timestamp_ms) ? 0 : -1;
+    });
+}
+
 PF_API int strategy_stream_push_ticks(pf_strategy_t s,
                                       const pf_trade_tick_t* ticks,
                                       int n) {
@@ -1061,7 +1081,7 @@ PF_API void strategy_set_syminfo_type(pf_strategy_t s, const char* type) {
 }
 
 /* Generic string-member injection (ticker / tickerid / currency /
- * basecurrency / description / volumetype / type). Returns 0 when set, -1
+ * basecurrency / description / country / volumetype / type). Returns 0 when set, -1
  * for a NULL handle, unknown key or empty value. */
 PF_API int strategy_set_syminfo_string(pf_strategy_t s, const char* key,
                                        const char* value) {
@@ -1069,6 +1089,21 @@ PF_API int strategy_set_syminfo_string(pf_strategy_t s, const char* key,
         if (!s || !key || !value) return -1;
         return static_cast<pineforge::BacktestEngine*>(s)->set_syminfo_string(
                    std::string(key), std::string(value)) ? 0 : -1;
+    });
+}
+
+PF_API int strategy_add_syminfo_session_correction(pf_strategy_t s, int32_t yyyymmdd, const char* session) {
+    return pf_cabi_int(s, [&] {
+        if (!s || !session) return -1;
+        return static_cast<pineforge::BacktestEngine*>(s)->add_session_correction(
+                   yyyymmdd, session) ? 0 : -1;
+    });
+}
+
+PF_API int strategy_add_syminfo_session_holiday(pf_strategy_t s, int32_t yyyymmdd) {
+    return pf_cabi_int(s, [&] {
+        if (!s) return -1;
+        return static_cast<pineforge::BacktestEngine*>(s)->add_session_holiday(yyyymmdd) ? 0 : -1;
     });
 }
 
@@ -1242,7 +1277,8 @@ PF_API int strategy_configure_native_v1(pf_strategy_t s, const pf_native_run_spe
             static_cast<uint32_t>(offsetof(pf_native_run_spec_v1, limit_fill_penetration_ticks));
         constexpr uint32_t kV1CurrentSize =
             static_cast<uint32_t>(sizeof(pf_native_run_spec_v1));
-        if (spec->struct_size != kV1LegacySize && spec->struct_size != kV1CurrentSize) return -1;
+        if (spec->struct_size != kV1LegacySize && spec->struct_size != kV1CurrentSize
+            && spec->struct_size != offsetof(pf_native_run_spec_v1, country)) return -1;
         if (pineforge::native_c_host_in_postrun_hook_frame(engine)) return -1;
         /* A reentrant configure must be refused at the C layer. The C++
          * configure contract would latch a Running host Failed, changing the
@@ -1275,6 +1311,7 @@ PF_API int strategy_configure_native_v1(pf_strategy_t s, const pf_native_run_spe
         cpp.currency = require(spec->currency);
         cpp.basecurrency = require(spec->basecurrency);
         cpp.description = require(spec->description);
+        if (!pineforge::copy_native_symbol_metadata(*spec, cpp)) return -1;
         cpp.volumetype = require(spec->volumetype);
         cpp.timezone = require(spec->timezone);
         cpp.session = require(spec->session);
@@ -1293,7 +1330,7 @@ PF_API int strategy_configure_native_v1(pf_strategy_t s, const pf_native_run_spe
         if (spec->optional_mask & 2u) cpp.max_abs_units = spec->max_abs_units;
         if (spec->optional_mask & 4u) cpp.initial_margin_fraction = spec->initial_margin_fraction;
         if (spec->optional_mask & 8u) cpp.max_open_lots = spec->max_open_lots;
-        if (spec->struct_size >= kV1CurrentSize) {
+        if (spec->struct_size != kV1LegacySize) {
             cpp.limit_fill_penetration_ticks = spec->limit_fill_penetration_ticks;
         }
         // V19-B: the v1 base specification predates the retention word, so its

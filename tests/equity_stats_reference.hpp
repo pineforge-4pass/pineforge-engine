@@ -99,6 +99,7 @@ inline pf_equity_stats_t compute_equity_stats(const pf_equity_point_t* curve, in
     double peak = curve[0].equity, trough = curve[0].equity;
     for (int64_t i = 0; i < n; ++i) {
         const double eq = curve[i].equity;
+        // main's peak comparison; no TradingView reading
         if (eq > peak) { peak = eq; trough = eq; }
         if (eq < trough) trough = eq;
         const double dd = peak - eq;

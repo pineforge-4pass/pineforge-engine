@@ -103,8 +103,10 @@ Positive limit activates quota enforcement. Existing shortcut guards that
 required exactly zero still distinguish a negative disabled limit from zero.
 Changing a limit does not renew quota; placement/admission on a new active
 risk day does. The filled-order cap, intraday loss cap and consecutive-loss
-streak share that day. Timed sessions use the unmerged exchange session
-boundary; continuous or unset sessions roll at midnight in the exchange time zone.
+streak share that day. It begins on the first bar of the first window and
+of each window after a comma in `session`. Windows joined by `U` share
+the count, even across midnight. Continuous or unset sessions roll at
+midnight in the exchange time zone.
 
 ## Engine intervention and lifetime
 
@@ -147,7 +149,7 @@ TradingView parity evidence; parity is measured separately
 
 Relative to base `38dc73e`, the new policy/obligation members change the
 `BacktestEngine` layout, and this lane moved its inline namespace to <!-- verified HEAD -->
-`engine_script_run_v4` (since advanced to `engine_script_run_v20`); base-header <!-- verified HEAD -->
+`engine_script_run_v4` (since advanced to `engine_script_run_v21`); base-header <!-- verified HEAD -->
 v2 native/generated objects had to fail to link against that runtime.
 The exact source-pairing test compiles frozen base headers and checks explicit
 undefined v2 symbols, alongside matched v4 positive controls. Its isolated v2
@@ -155,7 +157,7 @@ symbol stub is a reverse-link control, not a build of the entire old runtime.
 No mismatch test program is executed.
 
 Broker hashes moved to `pineforge-broker-state/v4` here (since advanced to <!-- verified HEAD -->
-`pineforge-broker-state/v19`), and stream fingerprints began with version 4 then.
+`pineforge-broker-state/v20`), and stream fingerprints began with version 4 then.
 Each Pine component's own schema remained 1. Public C ABI version 4, stream API
 version 1, POD layouts, exports and `PINEFORGE_HAS_SCRIPT_RUN_PREPARE_V1` were
 unchanged by that historical version correction, which changed linking and serialized hash bytes,

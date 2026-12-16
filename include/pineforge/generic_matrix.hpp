@@ -1,4 +1,5 @@
 #pragma once
+#include <pineforge/na.hpp>
 #include <pineforge/run_failure.hpp>
 #include <vector>
 #include <string>
@@ -50,14 +51,67 @@ template <class Base>
 // std::vector<char>) so both share a single implementation for every
 // method that doesn't care about the element type at the boundary.
 
+// A rectangular matrix has two dimensions even when it has no elements.
+// Keep both in the shared value copied by snapshots and by copy().
+// Store the width separately so it survives even when there are no rows.
+template <typename Row>
+struct MatrixRows {
+    std::vector<Row> data;
+    size_t width;
+
+    MatrixRows(std::vector<Row> rows, size_t cols)
+        : data(std::move(rows)), width(cols) {}
+
+    // Only a matrix with neither rows nor columns takes its shape from insertion.
+    bool has_shape() const noexcept { return !data.empty() || width != 0; }
+
+    template <typename T>
+    void add_row(int idx, const std::vector<T>& values) {
+        if (idx < 0 || static_cast<size_t>(idx) > data.size())
+            matrix_call_error<std::out_of_range>(
+                "matrix.add_row", "row_index_out_of_range",
+                "matrix.add_row: row index out of range");
+        // Once the matrix has a shape, each new row must match its width.
+        if (has_shape() && values.size() != width)
+            matrix_call_error<std::runtime_error>(
+                "matrix.add_row", "values_size_mismatch",
+                "matrix.add_row: values size must equal columns()");
+        Row row(values.begin(), values.end());
+        data.insert(data.begin() + idx, std::move(row));
+        width = data.front().size();
+    }
+
+    template <typename T>
+    void add_col(int idx, const std::vector<T>& values) {
+        if (idx < 0 || static_cast<size_t>(idx) > width)
+            matrix_call_error<std::out_of_range>(
+                "matrix.add_col", "column_index_out_of_range",
+                "matrix.add_col: column index out of range");
+        if (has_shape() && values.size() != data.size())
+            matrix_call_error<std::runtime_error>(
+                "matrix.add_col", "values_size_mismatch",
+                "matrix.add_col: values size must equal rows()");
+        // The first column supplies the height. Commit only after every
+        // insertion succeeds, including conversions into byte-backed rows.
+        // Even a column with no rows increases the width by one.
+        auto next = data;
+        next.resize(values.size());
+        for (size_t r = 0; r < next.size(); ++r)
+            next[r].insert(next[r].begin() + idx, values[r]);
+        data.swap(next);
+        ++width;
+    }
+};
+
 template <typename Row>
 inline void erase_row(std::vector<Row>& data, int idx) {
     data.erase(data.begin() + idx);
 }
 
 template <typename Row>
-inline void erase_col(std::vector<Row>& data, int idx) {
+inline void erase_col(MatrixRows<Row>& matrix, int idx) {
     // Strong guarantee: build a new buffer, swap on success.
+    auto& data = matrix.data;
     std::vector<Row> next;
     next.reserve(data.size());
     for (const auto& r : data) {
@@ -66,6 +120,7 @@ inline void erase_col(std::vector<Row>& data, int idx) {
         next.push_back(std::move(row));
     }
     data.swap(next);
+    --matrix.width;
 }
 
 template <typename Row>
@@ -107,30 +162,36 @@ inline std::vector<Row> transpose_impl(const std::vector<Row>& data,
 }
 
 template <typename Row>
-inline void concat_impl(std::vector<Row>& m, const std::vector<Row>& other,
+inline void concat_impl(MatrixRows<Row>& m, const MatrixRows<Row>& other,
                         bool horizontal) {
     if (horizontal) {
-        for (size_t r = 0; r < m.size(); ++r)
-            m[r].insert(m[r].end(), other[r].begin(), other[r].end());
+        for (size_t r = 0; r < m.data.size(); ++r)
+            m.data[r].insert(m.data[r].end(), other.data[r].begin(), other.data[r].end());
+        m.width += other.width;
     } else {
-        for (const auto& row : other) m.push_back(row);
+        for (const auto& row : other.data) m.data.push_back(row);
     }
 }
 
 template <typename Row>
-inline void reshape_impl(std::vector<Row>& data, int new_rows, int new_cols,
+inline void reshape_impl(MatrixRows<Row>& matrix, int new_rows, int new_cols,
                          const typename Row::value_type& zero) {
+    auto& data = matrix.data;
     if (new_rows < 0 || new_cols < 0)
         matrix_call_error<std::runtime_error>(
             "matrix.reshape", "negative_dimensions",
             "GenericMatrix::reshape: negative dimension");
-    int64_t total = static_cast<int64_t>(new_rows) * static_cast<int64_t>(new_cols);
+    const int64_t total = static_cast<int64_t>(new_rows) * static_cast<int64_t>(new_cols);
     if (total > static_cast<int64_t>(std::numeric_limits<int>::max()))
         matrix_limit_error<std::runtime_error>("matrix.reshape: dimension overflow");
+    // Reshaping must preserve the total number of elements.
+    if (static_cast<size_t>(total) != data.size() * matrix.width)
+        matrix_call_error<std::runtime_error>(
+            "matrix.reshape", "element_count_mismatch",
+            "reshape: total element count must match");
     std::vector<typename Row::value_type> flat;
     flat.reserve(static_cast<size_t>(total));
     for (const auto& r : data) for (const auto& v : r) flat.push_back(v);
-    flat.resize(static_cast<size_t>(total), zero);
     std::vector<Row> next(static_cast<size_t>(new_rows),
                           Row(static_cast<size_t>(new_cols), zero));
     size_t k = 0;
@@ -138,6 +199,7 @@ inline void reshape_impl(std::vector<Row>& data, int new_rows, int new_cols,
         for (int c = 0; c < new_cols; ++c)
             next[r][c] = flat[k++];
     data.swap(next);
+    matrix.width = static_cast<size_t>(new_cols);
 }
 
 template <typename Row>
@@ -163,13 +225,7 @@ inline void sort_impl(std::vector<Row>& data, int column, bool ascending) {
 template <typename T>
 class GenericMatrix {
     using Data = std::vector<std::vector<T>>;
-
-    struct Storage {
-        Data data;
-
-        Storage() = default;
-        explicit Storage(Data value) : data(std::move(value)) {}
-    };
+    using Storage = detail::MatrixRows<std::vector<T>>;
 
     static constexpr const char* kNaIdError =
         "matrix operation on na ID";
@@ -178,8 +234,8 @@ class GenericMatrix {
 
     std::shared_ptr<Storage> storage_;
 
-    explicit GenericMatrix(Data data)
-        : storage_(std::make_shared<Storage>(std::move(data))) {}
+    GenericMatrix(Data data, size_t width)
+        : storage_(std::make_shared<Storage>(std::move(data), width)) {}
 
     Storage& require_storage() {
         if (!storage_) detail::matrix_na_error(kNaIdError);
@@ -215,9 +271,9 @@ public:
     // shallow aliases so generated checkpoints can recurse through them.
     class Snapshot {
         std::shared_ptr<Storage> identity_;
-        Data state_;
+        Storage state_;
 
-        Snapshot(std::shared_ptr<Storage> identity, const Data& state)
+        Snapshot(std::shared_ptr<Storage> identity, const Storage& state)
             : identity_(std::move(identity)), state_(state) {}
 
         friend class GenericMatrix;
@@ -238,19 +294,14 @@ public:
                 "matrix.new: negative dimensions");
         Data data(static_cast<size_t>(rows),
                   std::vector<T>(static_cast<size_t>(cols), init));
-        return GenericMatrix(std::move(data));
+        return GenericMatrix(std::move(data), static_cast<size_t>(cols));
     }
 
     [[nodiscard]] static GenericMatrix new_(int rows, int cols) {
         static_assert(std::is_default_constructible_v<T>,
                       "matrix.new: no-init overload requires default-constructible T");
-        if (rows < 0 || cols < 0)
-            detail::matrix_call_error<std::invalid_argument>(
-                "matrix.new", "negative_dimensions",
-                "matrix.new: negative dimensions");
-        Data data(static_cast<size_t>(rows),
-                  std::vector<T>(static_cast<size_t>(cols), T{}));
-        return GenericMatrix(std::move(data));
+        // Without an initializer, fill every cell with na<T>().
+        return new_(rows, cols, na<T>());
     }
 
     T get(int row, int col) const {
@@ -287,8 +338,7 @@ public:
         return static_cast<int>(data().size());
     }
     int columns() const {
-        const Data& values = data();
-        return values.empty() ? 0 : static_cast<int>(values[0].size());
+        return static_cast<int>(require_storage().width);
     }
 
     std::vector<T> row(int idx) const {
@@ -324,42 +374,11 @@ public:
     }
 
     void add_row(int idx, const std::vector<T>& values) {
-        Data& matrix_data = data();
-        if (idx < 0 || idx > rows())
-            detail::matrix_call_error<std::out_of_range>(
-                "matrix.add_row", "row_index_out_of_range",
-                "matrix.add_row: row index out of range");
-        if (!matrix_data.empty() && values.size() != static_cast<size_t>(columns()))
-            detail::matrix_call_error<std::runtime_error>(
-                "matrix.add_row", "values_size_mismatch",
-                "matrix.add_row: values size must equal columns()");
-        matrix_data.reserve(matrix_data.size() + 1);
-        matrix_data.insert(matrix_data.begin() + idx, values);
+        require_storage().add_row(idx, values);
     }
 
     void add_col(int idx, const std::vector<T>& values) {
-        Data& matrix_data = data();
-        if (matrix_data.empty())
-            detail::matrix_call_error<std::logic_error>(
-                "matrix.add_col", "empty_matrix",
-                "matrix.add_col on empty matrix: use add_row first");
-        if (idx < 0 || idx > columns())
-            detail::matrix_call_error<std::out_of_range>(
-                "matrix.add_col", "column_index_out_of_range",
-                "matrix.add_col: column index out of range");
-        if (values.size() != matrix_data.size())
-            detail::matrix_call_error<std::runtime_error>(
-                "matrix.add_col", "values_size_mismatch",
-                "matrix.add_col: values size must equal rows()");
-        // Strong guarantee: build a new buffer, swap on success.
-        Data next;
-        next.reserve(matrix_data.size());
-        for (size_t r = 0; r < matrix_data.size(); ++r) {
-            std::vector<T> row = matrix_data[r];
-            row.insert(row.begin() + idx, values[r]);
-            next.push_back(std::move(row));
-        }
-        matrix_data.swap(next);
+        require_storage().add_col(idx, values);
     }
 
     void remove_row(int idx) {
@@ -377,7 +396,7 @@ public:
             detail::matrix_call_error<std::out_of_range>(
                 "matrix.remove_col", "column_index_out_of_range",
                 "matrix.remove_col: column index out of range");
-        detail::erase_col(data(), idx);
+        detail::erase_col(require_storage(), idx);
     }
 
     void swap_rows(int i, int j) {
@@ -399,7 +418,7 @@ public:
     }
 
     [[nodiscard]] GenericMatrix copy() const {
-        return GenericMatrix(data());
+        return GenericMatrix(data(), require_storage().width);
     }
 
     [[nodiscard]] GenericMatrix submatrix(int from_row, int to_row,
@@ -423,14 +442,14 @@ public:
                 "matrix.submatrix: from_col must be <= to_col");
         return GenericMatrix(
             detail::copy_submatrix(data(), from_row, to_row,
-                                   from_col, to_col));
+                                   from_col, to_col), static_cast<size_t>(to_col - from_col));
     }
 
     [[nodiscard]] GenericMatrix transpose() const {
         static_assert(std::is_default_constructible_v<T>,
                       "matrix.transpose: requires default-constructible element type");
         return GenericMatrix(
-            detail::transpose_impl(data(), rows(), columns(), T{}));
+            detail::transpose_impl(data(), rows(), columns(), T{}), data().size());
     }
 
     [[nodiscard]] GenericMatrix concat(const GenericMatrix& other, bool horizontal) const {
@@ -448,14 +467,14 @@ public:
                     "matrix.concat: column count mismatch");
         }
         GenericMatrix m = copy();
-        detail::concat_impl(m.data(), other.data(), horizontal);
+        detail::concat_impl(m.require_storage(), other.require_storage(), horizontal);
         return m;
     }
 
     void reshape(int new_rows, int new_cols) {
         static_assert(std::is_default_constructible_v<T>,
                       "matrix.reshape: requires default-constructible element type");
-        detail::reshape_impl(data(), new_rows, new_cols, T{});
+        detail::reshape_impl(require_storage(), new_rows, new_cols, T{});
     }
 
     void reverse() {
@@ -478,16 +497,15 @@ public:
     [[nodiscard]] bool is_na() const noexcept { return !storage_; }
 
     [[nodiscard]] Snapshot snapshot() const {
-        const Storage& storage = require_storage();
-        return Snapshot(storage_, storage.data);
+        return Snapshot(storage_, require_storage());
     }
 
     void restore(const Snapshot& snapshot) {
         if (!snapshot.identity_) {
             detail::matrix_snapshot_error(kInvalidSnapshotError);
         }
-        Data replacement(snapshot.state_);
-        snapshot.identity_->data.swap(replacement);
+        Storage replacement(snapshot.state_);
+        *snapshot.identity_ = std::move(replacement);
         storage_ = snapshot.identity_;
     }
 };
@@ -500,13 +518,7 @@ public:
 template <>
 class GenericMatrix<bool> {
     using Data = std::vector<std::vector<char>>;
-
-    struct Storage {
-        Data data;
-
-        Storage() = default;
-        explicit Storage(Data value) : data(std::move(value)) {}
-    };
+    using Storage = detail::MatrixRows<std::vector<char>>;
 
     static constexpr const char* kNaIdError =
         "matrix operation on na ID";
@@ -515,8 +527,8 @@ class GenericMatrix<bool> {
 
     std::shared_ptr<Storage> storage_;
 
-    explicit GenericMatrix(Data data)
-        : storage_(std::make_shared<Storage>(std::move(data))) {}
+    GenericMatrix(Data data, size_t width)
+        : storage_(std::make_shared<Storage>(std::move(data), width)) {}
 
     Storage& require_storage() {
         if (!storage_) detail::matrix_na_error(kNaIdError);
@@ -545,9 +557,9 @@ public:
 
     class Snapshot {
         std::shared_ptr<Storage> identity_;
-        Data state_;
+        Storage state_;
 
-        Snapshot(std::shared_ptr<Storage> identity, const Data& state)
+        Snapshot(std::shared_ptr<Storage> identity, const Storage& state)
             : identity_(std::move(identity)), state_(state) {}
 
         friend class GenericMatrix;
@@ -566,10 +578,11 @@ public:
                 "matrix.new: negative dimensions");
         Data data(static_cast<size_t>(rows),
                   std::vector<char>(static_cast<size_t>(cols), init ? 1 : 0));
-        return GenericMatrix(std::move(data));
+        return GenericMatrix(std::move(data), static_cast<size_t>(cols));
     }
 
     [[nodiscard]] static GenericMatrix new_(int rows, int cols) {
+        // Boolean cells default to false.
         return new_(rows, cols, false);
     }
 
@@ -608,8 +621,7 @@ public:
         return static_cast<int>(data().size());
     }
     int columns() const {
-        const Data& values = data();
-        return values.empty() ? 0 : static_cast<int>(values[0].size());
+        return static_cast<int>(require_storage().width);
     }
 
     std::vector<bool> row(int idx) const {
@@ -641,44 +653,11 @@ public:
     // returning const std::vector<bool>&.
 
     void add_row(int idx, const std::vector<bool>& values) {
-        Data& matrix_data = data();
-        if (idx < 0 || idx > rows())
-            detail::matrix_call_error<std::out_of_range>(
-                "matrix.add_row", "row_index_out_of_range",
-                "matrix.add_row: row index out of range");
-        if (!matrix_data.empty() && values.size() != static_cast<size_t>(columns()))
-            detail::matrix_call_error<std::runtime_error>(
-                "matrix.add_row", "values_size_mismatch",
-                "matrix.add_row: values size must equal columns()");
-        std::vector<char> row;
-        row.reserve(values.size());
-        for (bool v : values) row.push_back(v ? 1 : 0);
-        matrix_data.reserve(matrix_data.size() + 1);
-        matrix_data.insert(matrix_data.begin() + idx, std::move(row));
+        require_storage().add_row(idx, values);
     }
 
     void add_col(int idx, const std::vector<bool>& values) {
-        Data& matrix_data = data();
-        if (matrix_data.empty())
-            detail::matrix_call_error<std::logic_error>(
-                "matrix.add_col", "empty_matrix",
-                "matrix.add_col on empty matrix: use add_row first");
-        if (idx < 0 || idx > columns())
-            detail::matrix_call_error<std::out_of_range>(
-                "matrix.add_col", "column_index_out_of_range",
-                "matrix.add_col: column index out of range");
-        if (values.size() != matrix_data.size())
-            detail::matrix_call_error<std::runtime_error>(
-                "matrix.add_col", "values_size_mismatch",
-                "matrix.add_col: values size must equal rows()");
-        Data next;
-        next.reserve(matrix_data.size());
-        for (size_t r = 0; r < matrix_data.size(); ++r) {
-            std::vector<char> row = matrix_data[r];
-            row.insert(row.begin() + idx, values[r] ? 1 : 0);
-            next.push_back(std::move(row));
-        }
-        matrix_data.swap(next);
+        require_storage().add_col(idx, values);
     }
 
     void remove_row(int idx) {
@@ -696,7 +675,7 @@ public:
             detail::matrix_call_error<std::out_of_range>(
                 "matrix.remove_col", "column_index_out_of_range",
                 "matrix.remove_col: column index out of range");
-        detail::erase_col(data(), idx);
+        detail::erase_col(require_storage(), idx);
     }
 
     void swap_rows(int i, int j) {
@@ -718,7 +697,7 @@ public:
     }
 
     [[nodiscard]] GenericMatrix copy() const {
-        return GenericMatrix(data());
+        return GenericMatrix(data(), require_storage().width);
     }
 
     [[nodiscard]] GenericMatrix submatrix(int from_row, int to_row,
@@ -742,11 +721,11 @@ public:
                 "matrix.submatrix: from_col must be <= to_col");
         return GenericMatrix(
             detail::copy_submatrix(data(), from_row, to_row,
-                                   from_col, to_col));
+                                   from_col, to_col), static_cast<size_t>(to_col - from_col));
     }
 
     void reshape(int new_rows, int new_cols) {
-        detail::reshape_impl(data(), new_rows, new_cols, static_cast<char>(0));
+        detail::reshape_impl(require_storage(), new_rows, new_cols, static_cast<char>(0));
     }
 
     void reverse() {
@@ -757,7 +736,7 @@ public:
     [[nodiscard]] GenericMatrix transpose() const {
         return GenericMatrix(
             detail::transpose_impl(data(), rows(), columns(),
-                                   static_cast<char>(0)));
+                                   static_cast<char>(0)), data().size());
     }
 
     [[nodiscard]] GenericMatrix concat(const GenericMatrix& other, bool horizontal) const {
@@ -775,7 +754,7 @@ public:
                     "matrix.concat: column count mismatch");
         }
         GenericMatrix m = copy();
-        detail::concat_impl(m.data(), other.data(), horizontal);
+        detail::concat_impl(m.require_storage(), other.require_storage(), horizontal);
         return m;
     }
 
@@ -793,16 +772,15 @@ public:
     [[nodiscard]] bool is_na() const noexcept { return !storage_; }
 
     [[nodiscard]] Snapshot snapshot() const {
-        const Storage& storage = require_storage();
-        return Snapshot(storage_, storage.data);
+        return Snapshot(storage_, require_storage());
     }
 
     void restore(const Snapshot& snapshot) {
         if (!snapshot.identity_) {
             detail::matrix_snapshot_error(kInvalidSnapshotError);
         }
-        Data replacement(snapshot.state_);
-        snapshot.identity_->data.swap(replacement);
+        Storage replacement(snapshot.state_);
+        *snapshot.identity_ = std::move(replacement);
         storage_ = snapshot.identity_;
     }
 };

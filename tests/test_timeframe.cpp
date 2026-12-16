@@ -49,8 +49,6 @@ static void test_tf_to_seconds() {
     CHECK(tf_to_seconds("W")   == 604800);
     CHECK(tf_to_seconds("1W")  == 604800);
     CHECK(tf_to_seconds("1S")  == 1);
-    // expectation corrected: -1 -> kNominalSecondsPerMonth, because the
-    // conversion reports a nominal duration for a month.
     const double one_month = tf_to_seconds("1M");
     CHECK(std::isfinite(one_month) && one_month > 0 && one_month == kNominalSecondsPerMonth);
     CHECK(tf_to_seconds("M")   == kNominalSecondsPerMonth);
@@ -81,6 +79,18 @@ static void test_tf_ratio() {
     // monthly is calendar-based
     CHECK(tf_ratio("1", "M") == -1);
     CHECK(tf_ratio("D", "M") == -1);
+}
+
+static void test_detect_timeframe_sample() {
+    Bar ticks[2]{};
+    ticks[1].timestamp = 500;
+    CHECK(detect_timeframe(ticks, 2) == detect_timeframe(ticks, 1));
+
+    Bar bars[4]{};
+    bars[1].timestamp = 60'000;
+    bars[2].timestamp = 60'000;
+    bars[3].timestamp = 0;
+    CHECK(detect_timeframe(bars, 4) == detect_timeframe(bars, 2));
 }
 
 static void test_detect_timeframe_extreme_timestamp_gaps() {
@@ -202,6 +212,15 @@ static void test_ratio_aggregation() {
     CHECK(!r4.is_complete);
     CHECK(r4.sub_bar_count == 1);
     CHECK(r4.bar.open == 106.0);
+}
+
+static void test_count_only_cycle() {
+    TimeframeAggregator counted(0);
+    const Bar first = make_bar(1, 1, 1, 1, 1, 1000);
+    const Bar second = make_bar(2, 2, 2, 2, 1, 2000);
+    const auto a = counted.feed(first);
+    const auto b = counted.feed(second);
+    CHECK(a.is_complete && b.is_complete && b.sub_bar_count == 1 && b.bar.open == second.open);
 }
 
 // ─── Passthrough (default constructor) ────────────────────────────────────────
@@ -351,9 +370,11 @@ int main() {
 
     test_tf_to_seconds();
     test_tf_ratio();
+    test_detect_timeframe_sample();
     test_detect_timeframe_extreme_timestamp_gaps();
     test_tf_to_seconds_int_overflow();
     test_ratio_aggregation();
+    test_count_only_cycle();
     test_passthrough();
     test_calendar_daily_aggregation();
     test_calendar_weekly_aggregation();

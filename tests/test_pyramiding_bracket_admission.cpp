@@ -44,7 +44,7 @@ public:
         set_syminfo_timezone("Etc/UTC");
         set_syminfo_session("24x7");
         set_syminfo_mintick(tick);
-        if (step > 0.0) set_syminfo_metadata("qty_step", step);
+        set_syminfo_metadata("qty_step", step);
     }
 
     void replay(const std::vector<Bar>& bars) {
@@ -75,6 +75,7 @@ constexpr Book newer_first{42807.04, 42915.32, 42738.70, 0.23252, 0.23199, 0.232
 // Half the first entry is exactly one unit.
 constexpr Book partial{100.0, 104.0, 103.0, 2.0, 1.0, 1.0};
 constexpr double slice = 0.00000123456789;
+constexpr double fine_step = 1e-14;
 
 enum class Exit { Ticks, Neither, NamedStop, PartialClose, Percent };
 
@@ -220,7 +221,7 @@ std::vector<Bar> hourly_bars() {
 
 class ReportHost final : public Host {
 public:
-    explicit ReportHost(int cap) : Host(cap, false, 0.0, 10000.0) {
+    explicit ReportHost(int cap) : Host(cap, false, 0.0001, 10000.0) {
         set_syminfo_metadata("chart_ema_na_warmup", 1.0);
     }
 
@@ -351,8 +352,8 @@ void row(const std::string& name, Check check) {
 }
 
 int main() {
-    for (double step : {0.0, 0.00001}) {
-        const std::string grid = step == 0.0 ? ", no quantity step" : ", declared quantity step";
+    for (double step : {fine_step, 0.00001}) {
+        const std::string grid = step == fine_step ? ", fine quantity step" : ", five-decimal step";
         for (bool is_long : {true, false}) {
             const std::string side = is_long ? "long" : "short";
             row(side + ", older stop first" + grid, [&] {
@@ -380,7 +381,7 @@ int main() {
     });
     // These closes all debit one record and cut the older of two surviving FIFO lots.
     row("newer stop then 256 unrounded partial closes", [] {
-        check_slot(newer_first, Exit::Ticks, true, false, 0.0, 256);
+        check_slot(newer_first, Exit::Ticks, true, false, fine_step, 256);
     });
     row("hourly bars, pyramiding 2", [] { check_report(2); });
     row("hourly bars, pyramiding 1", [] { check_report(1); });

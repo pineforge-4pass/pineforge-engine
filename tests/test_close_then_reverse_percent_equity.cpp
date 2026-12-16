@@ -116,13 +116,13 @@ int compare(bool process_on_close) {
 
 class CloseThenEnter final : public source::PineStrategyHost {
 public:
-    explicit CloseThenEnter(bool round_trip) : round_trip_(round_trip) {
+    CloseThenEnter(bool round_trip, double margin) : round_trip_(round_trip) {
         source::PineStrategyConfig config;
         config.initial_capital = 120.0;
         if (!round_trip) config.pyramiding = 1;
         config.default_qty_type = static_cast<int>(QtyType::PERCENT_OF_EQUITY);
         config.default_qty_value = 100.0;
-        config.margin_long = config.margin_short = 0.0;
+        config.margin_long = config.margin_short = margin;
         config.process_orders_on_close = false;
         config.calc_on_order_fills = false;
         config.slippage = 0;
@@ -177,8 +177,8 @@ struct ExpectedTrade {
 
 template <std::size_t N>
 int check_closed_trades(bool round_trip, const char* row,
-                        const std::array<ExpectedTrade, N>& expected) {
-    CloseThenEnter strategy(round_trip);
+                        const std::array<ExpectedTrade, N>& expected, double margin = 0.0) {
+    CloseThenEnter strategy(round_trip, margin);
     strategy.run(bars.data(), static_cast<int>(bars.size()), "1", "1", false);
     if (strategy.last_run_status() != 0 || !strategy.last_error().empty()
         || strategy.before_close != -1.0) {
@@ -196,7 +196,7 @@ int check_closed_trades(bool round_trip, const char* row,
                     row, count, N);
         return 2;
     }
-    const double expected_after_entry = 1.0;
+    const double expected_after_entry = expected[N - 1].is_long ? 1.0 : -1.0;
     bool same = strategy.after_entry == expected_after_entry
         && strategy.live_position_size() == 0.0;
     for (std::size_t i = 0; i < N; ++i) {
@@ -222,15 +222,24 @@ int check_closed_trades(bool round_trip, const char* row,
 int main() {
     const int next_open = compare(false);
     const int on_close = compare(true);
-    // Expected: engine main's shape before this change at qty_step 0.25
-    // (SHORT bars 1-3, LONG bars 3-5, one unit each). TradingView agrees with
-    // main on the four-call reversal probe; this fixture itself has no
-    // TradingView reading.
+    // Both buys fill first: one closes the short, one opens the long. The
+    // last entry closes that long and opens the new short. The close of LONG
+    // has nothing open to close. Recorded on TradingView, 2026-12-13.
     const int round_trip = check_closed_trades(true, "round-trip",
+        std::array<ExpectedTrade, 3>{{
+            {"SHORT", nullptr, false, 1, 3},
+            {"LONG", nullptr, true, 3, 3},
+            {"SHORT", nullptr, false, 3, 5},
+        }});
+    // The same four calls at margin 100: only the first turn happens. The
+    // second entry of SHORT does not fill and the long stays to the end.
+    // Recorded on TradingView, 2026-12-02 and 2026-12-13; the prices here are
+    // our own.
+    const int round_trip_margin = check_closed_trades(true, "round-trip margin 100",
         std::array<ExpectedTrade, 2>{{
             {"SHORT", nullptr, false, 1, 3},
             {"LONG", nullptr, true, 3, 5},
-        }});
+        }}, 100.0);
     const int one_lot = check_closed_trades(false, "one-lot-after-close",
         std::array<ExpectedTrade, 2>{{
             {"SHORT", "__close__SHORT", false, 1, 3},
@@ -238,6 +247,7 @@ int main() {
         }});
     int status = next_open > on_close ? next_open : on_close;
     if (round_trip > status) status = round_trip;
+    if (round_trip_margin > status) status = round_trip_margin;
     if (one_lot > status) status = one_lot;
     return status;
 }

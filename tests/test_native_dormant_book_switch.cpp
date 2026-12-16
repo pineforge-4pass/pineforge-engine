@@ -129,11 +129,12 @@ public:
         trace.add(170, native_continuation_hash());
         trace.add(171, broker_state_hash());
         saw_signal = true;
-        // Observe first, then cancel every entry, including the signal's
-        // remaining unit, so this row needs only the one partial gap fill.
-        for (std::size_t i = 0; i < entries_.size(); ++i)
-            require(cancel(entries_[i]).status == no::CancelStatus::Cancelled,
-                    "spilled-close entry cancellation refused");
+        // Derived from the rule: the reference platform calculates only
+        // after the whole point. The signal's remainder and every limit
+        // still waiting its turn are working, so all can be cancelled.
+        for (const auto& entry : entries_)
+            require(cancel(entry).status == no::CancelStatus::Cancelled,
+                    "spilled-close cancellation answer differs");
     }
 
 private:

@@ -69,8 +69,8 @@ public:
     bool operator!=(const std::string& other) const noexcept { return *ptr_ != other; }
     bool operator<(const std::string& other) const noexcept { return *ptr_ < other; }
 
-    bool operator==(std::string_view other) const noexcept { return *ptr_ == other; }
-    bool operator!=(std::string_view other) const noexcept { return *ptr_ != other; }
+    bool operator==(std::string_view other) const noexcept { return std::string_view(*ptr_) == other; }
+    bool operator!=(std::string_view other) const noexcept { return std::string_view(*ptr_) != other; }
 
     bool operator==(const char* other) const noexcept {
         return other ? *ptr_ == other : ptr_->empty();

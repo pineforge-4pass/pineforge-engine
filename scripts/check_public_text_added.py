@@ -46,7 +46,7 @@ FROZEN_BLOBS = {
     'tests/oracle/test_oracle_coof.cpp':
         'e006f06456b5020f51034a24b3dd99732df53028c8105a32220ad48790f0a903',
     'tests/oracle/test_oracle_fx.cpp':
-        '9716a1aa15dac317e8cd820fb1232e33cdb303c6745913cf304401d68d51fa90',
+        '05715d8900efbf9a02a6d17b00a3d25e14a831f0208ff63197a0b56e5e90e9cc',
     'tests/ownership/probes/report/buy_hold_return_overflow/NOTES.md':
         'cd3f14bdab8ccc2e1cb1ed35688bfe1f4c4bd8d7fe81e136999fc36089a50bef',
     'tests/test_adapter_quiet_bar_pinned.inc':

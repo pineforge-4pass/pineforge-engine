@@ -5,6 +5,7 @@
 #include <pineforge/native_calendar.hpp>
 #include <pineforge/native_host.hpp>
 #include <pineforge/session_time.hpp>
+#include <pineforge/source/order_link.hpp>
 #include <pineforge/source/pine_adapter.hpp>
 #include <pineforge/source/pine_scheduler.hpp>
 
@@ -16,6 +17,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 
 // Generated strategies require this switched source-host surface. There is
@@ -36,6 +38,7 @@ class AuxFinerFeed;
 namespace pineforge::source {
 
 class PineStrategyHost;
+struct MultiDayFeeds;
 
 // The source adapter's by-value request facts. Generated code copies these
 // records during a callback/read and never retains a callback-scope pointer.
@@ -149,19 +152,22 @@ inline constexpr char kSourceSecurityDomain[] = "pineforge-source-security/v8";
 // that read another symbol's feed, and the facts and recorded series the run
 // was handed. Folded only when one is present, so every other run hashes as
 // before.
-inline constexpr char kSourceSymbolDataDomain[] = "pineforge-source-symbol-data/v1";
+inline constexpr char kSourceSymbolDataDomain[] = "pineforge-source-symbol-data/v2";
 
-// One symbol's facts as a request site's expression reads them through
-// syminfo.* (strategy_set_symbol_facts). Empty strings and a NaN mintick are
-// facts nobody supplied.
+// A request's syminfo.* reads only the facts supplied for its symbol.
+// Empty strings and NaN numbers denote missing facts.
 struct SymbolFacts {
     std::string canonical;
     std::optional<bool> valid;
     std::string type;
+    std::string country;
+    SessionCorrections session_corrections;
+    SessionHolidays session_holidays;
     std::string timezone;
     std::string session;
     std::string currency;
     double mintick = std::numeric_limits<double>::quiet_NaN();
+    double pointvalue = std::numeric_limits<double>::quiet_NaN();
 };
 
 // A recorded request series (strategy_set_recorded_series): exact values in
@@ -214,10 +220,8 @@ struct DeferredAuxBar {
 // dispatch primitives (src/source/pine_security_eval.cpp).
 struct PineSecurityEvalState {
     // barmerge.lookahead_on: the site reads the in-progress requested bucket.
-    // Every input peeks the running aggregate (a partial evaluation), a
-    // completion rewrites the slot its first peek opened instead of opening a
-    // second one, and generated TA sites take their recompute path on every
-    // sub-bar after a bucket's first (security_series_slot_is_new).
+    // A peek opens the requested slot. Later deliveries for that slot
+    // recompute it, even when the completing bucket held only one input.
     bool lookahead_on = false;
     // barmerge.gaps_on: the site reads na on every input that completes no
     // requested bucket (clear_security on the generated series).
@@ -226,7 +230,7 @@ struct PineSecurityEvalState {
     bool historical_lookahead_projection = false;
     // Publish the projection separately while the evaluator keeps its real input clock.
     bool separate_chart_publication = false;
-    // A timeframe chosen per bar has its own history from the first available bar.
+    // A timeframe chosen per bar seeds its EMA from the first admitted value.
     bool series_selected_timeframe = false;
     // Native fixed-period publication clears once per observable chart,
     // independently of how many finer evaluator inputs that chart contains.
@@ -330,49 +334,31 @@ struct PineSecurityEvalState {
     double ha_prev_open = 0.0;
     double ha_prev_close = 0.0;
     bool ha_seeded = false;
+    void apply_heikin_ashi(Bar& bar, bool complete);
     // One entry per retained HTF bucket when the run or the site requests projection.
-    // A forming last child at a site that opted in gets its own partial update.
+    // A forming last child gets its own partial update.
     // Stream warmup and continuation never use these entries.
     std::vector<HistoricalSecurityProjection> historical_projections;
     std::size_t historical_projection_cursor = 0;
     // Dispatch only on the first input named by each entry.
     bool historical_projection_dispatched = false;
-    // request.security_lower_tf emulation: a requested TF finer than the
-    // evaluator input is synthesized from each input bar's OHLC path
-    // (``lower_tf_emulation``: ``lower_tf_ratio`` sub-bars of
-    // ``lower_tf_seconds``); ``lower_tf_requested`` marks a site on either
-    // lower-timeframe path.
+    // The evaluator's input geometry. Subdivision is only needed when
+    // the run supplies coarser candles than the requested clock.
     bool lower_tf_requested = false;
     bool lower_tf_emulation = false;
     int lower_tf_ratio = 0;
     int lower_tf_seconds = 0;
-    // ``request.security_lower_tf`` returns one element per
-    // synthesised sub-bar of the current chart bar, so the codegen
-    // needs to know which sub-bar inside the current chart bar is
-    // currently being processed by the per-sec_id evaluator method.
-    // ``lower_tf_array_requested`` is set by
-    // ``register_security_lower_tf_eval`` and forces an extra
-    // lower-TF-emulation validity check in
-    // ``validate_security_timeframes``. ``lower_tf_sub_bar_index``
-    // is reset to 0 at the start of every
-    // ``pine_feed_security_eval_state`` invocation in lower-TF
-    // emulation mode and incremented after each per-sub-bar
-    // dispatch so the codegen can clear its accumulator on index
-    // 0 and then push for every subsequent sub-bar.
+    // The index advances once per published bar, starting at zero in
+    // each chart interval.
     bool lower_tf_array_requested = false;
     int lower_tf_sub_bar_index = 0;
-    // ``lower_tf_use_input`` selects the input-passthrough LTF path:
-    // when the requested TF is >= input_tf and < script_tf we hand
-    // the per-script-bar window of real input bars to the codegen
-    // (optionally roll-up aggregated when req > input). Mutually
-    // exclusive with ``lower_tf_emulation`` (synthesis) — only one
-    // is set per state. ``lower_tf_input_aggregation_ratio`` is
-    // ``req_seconds / input_seconds`` (>=1; 1 means raw passthrough,
-    // N means N raw input bars roll up into one returned LTF bar).
-    // ``lower_tf_input_buffer`` accumulates raw input bars within
-    // the current script-TF chunk and is flushed at chunk
-    // completion (or at end of feed for trailing partial chunks).
+    // Buffer the supplied rows for this chart bar. The aggregation ratio
+    // counts inputs per complete requested bar, not elements per array.
     bool lower_tf_use_input = false;
+    // A scalar taking its own rows needs neither grouping nor subdivision.
+    bool uses_native_intrabar_feed() const noexcept {
+        return lower_tf_use_input && !lower_tf_array_requested;
+    }
     int lower_tf_input_aggregation_ratio = 1;
     std::vector<Bar> lower_tf_input_buffer;
     // Plain ``request.security`` with a requested TF strictly finer than
@@ -428,7 +414,8 @@ struct PineSecurityEvalState {
     PineRequestDelivery selected_request_delivery{};
 };
 
-class PineStrategyHost : public NativeStrategyHost, public BrokerStateHashProvider {
+class PineStrategyHost : public NativeStrategyHost, public BrokerStateHashProvider,
+                         public StreamCalculationSchedule {
 public:
     explicit PineStrategyHost(
         compat::pine::CapAttachment cap = compat::pine::CapAttachment::None);
@@ -439,49 +426,31 @@ public:
     void on_native_run_begin() final;
     void on_native_input(const Bar&, const NativeInputContext&) final;
     void on_native_tick(const Bar&, const NativeTickContext&) final;
+    bool accepts_running_calculation() final;
+    void finish_stream_prices(const Bar&) final;
     void on_native_bar_open(const Bar&, const NativeDecisionContext&) final;
     void on_native_bar(const Bar&, const NativeDecisionContext&) final;
-    // A magnified run's intrabar is done: its open-point fills are spent
-    // (PineScheduler::sub_bar_complete).
-    void on_native_sub_bar(const Bar&, const NativeDecisionContext&) final;
-    // R6: every calculation of the run arrives here. BarClose forwards to
-    // on_native_bar exactly as the kernel's default does; OrderFill is
-    // calc_on_order_fills, which the consumer now schedules (spec
-    // NativeCalculationTrigger::BarCloseAndFills) and the source layer only
-    // executes — language-state rollback, publication, first-open chain.
+    // The driver supplies chart bars and history ticks. The link runs
+    // the script's fill calculations while playing a chart bar.
     void on_native_recalculate(const Bar&, const NativeDecisionContext&,
                                NativeCalculationReason,
                                const native_order::ExecutionAppliedEvent*) final;
     void on_native_applied(const native_order::ExecutionAppliedEvent&,
                            const NativeDecisionContext&) final;
+    native_order::ExecutionTerms resolve_execution_terms(const NativeExecutionTermsFacts&) const override;
+    // The order machine's account keeps every open trade's run-up and
+    // drawdown. The kernel doesn't sample them a second time.
+    bool owns_lot_excursions() const noexcept override { return true; }
+    ClosedLotExcursion closed_lot_excursion(const ClosedLotExcursionFacts&) const override;
     // Lane XSYM-D: a bar of another symbol's feed, handed to a foreign site's
     // series; the site's payload runs on it in the requested context. A
     // same-symbol series the kernel steps needs nothing here.
     void on_native_timeframe_bar(const Bar&, const NativeTimeframeBarContext&) final;
-    native_order::ExecutionTerms resolve_execution_terms(
-        const NativeExecutionTermsFacts&) const final;
-    NativePrecommitVerdict validate_execution_precommit(
-        const NativePrecommitView&) const final;
-    // R5: the kernel owns the margin mechanism; these three answer with the
-    // TradingView policy the adapter holds.
-    bool margin_check_allowed(const NativeMarginCheckPoint&) const final;
-    std::optional<NativeMarginDecision> resolve_margin_requirement(
-        const NativeMarginRequirementView&) const final;
-    std::optional<double> resolve_margin_call_units(
-        const NativeMarginCallView&) const final;
-    // The anchored-leg integration: the kernel arms a relative strategy.exit leg at its
-    // parent's fill; TradingView's projection of that level is the adapter's.
-    std::optional<double> resolve_anchored_level(
-        const NativeAnchoredLevelView&) const final;
-    // The R5 R2 sizing classification of the adapter, for tests and for hosts
-    // that need to know whether the core or the source owns a default
-    // quantity at this point.
-    bool adapter_core_sizes_default_opening(bool is_long) const;
 
     virtual void on_source_bar(const Bar&) = 0;
     void configure_pine_strategy(const PineStrategyConfig&);
     // Run-owner provisioned, exclusive scratch; use trade_scratch_order().
-    // Borrowed through the run, empty outside a recut or same-bar sort.
+    // Borrowed through the run, empty outside a same-bar sort.
     void set_trade_scratch(detail::CommandScratchStore&);
     static detail::ScratchKeyOrder trade_scratch_order() noexcept;
     void set_strategy_override(const StrategyOverrides&);
@@ -493,6 +462,11 @@ public:
     void set_syminfo_session(const std::string&);
     void set_pine_risk_direction(int);
     void set_pine_risk_max_cons_loss_days(int);
+    // An unbounded count must reach the adapter before conversion to int.
+    template<class Number, std::enable_if_t<std::is_floating_point_v<Number>, int> = 0>
+    void set_pine_risk_max_cons_loss_days(Number days) {
+        set_pine_risk_max_cons_loss_days(OrderLink::losing_day_count(days));
+    }
     void set_pine_risk_max_drawdown(double, bool);
     void set_pine_risk_max_intraday_loss(double, bool);
     void set_pine_risk_max_intraday_filled_orders(int);
@@ -505,6 +479,9 @@ public:
                         const std::string& comment = {},
                         const std::string& oca_name = {}, int oca_type = 0,
                         int qty_type = -1);
+    // callsite_token counts written closes from one in script order.
+    // For a single written close, zero or the short form selects number zero
+    // even when the entry id changes. Give each of several closes its place.
     void strategy_close(const std::string& id, const std::string& comment = {},
                         double qty = std::numeric_limits<double>::quiet_NaN(),
                         double qty_percent = std::numeric_limits<double>::quiet_NaN(),
@@ -512,13 +489,14 @@ public:
     void strategy_close(const std::string& id, const std::string& comment,
                         double qty, double qty_percent, bool immediately,
                         std::uint64_t callsite_token);
-    void strategy_close_all();
+    void strategy_close_all(const std::string& comment = {});
     void strategy_exit(const std::string& id, const std::string& from_entry,
                        double limit_price, double stop_price,
                        double trail_points = std::numeric_limits<double>::quiet_NaN(),
                        double trail_offset = std::numeric_limits<double>::quiet_NaN(),
                        double trail_price = std::numeric_limits<double>::quiet_NaN(),
-                       double qty_percent = 100.0, const std::string& comment = {},
+                       double qty_percent = std::numeric_limits<double>::quiet_NaN(),
+                       const std::string& comment = {},
                        double qty = std::numeric_limits<double>::quiet_NaN(),
                        const std::string& oca_name = {},
                        double profit_ticks = std::numeric_limits<double>::quiet_NaN(),
@@ -528,7 +506,8 @@ public:
         double trail_points = std::numeric_limits<double>::quiet_NaN(),
         double trail_offset = std::numeric_limits<double>::quiet_NaN(),
         double trail_price = std::numeric_limits<double>::quiet_NaN(),
-        double qty_percent = 100.0, const std::string& comment = {},
+        double qty_percent = std::numeric_limits<double>::quiet_NaN(),
+        const std::string& comment = {},
         double qty = std::numeric_limits<double>::quiet_NaN(), const std::string& oca_name = {},
         double profit_ticks = std::numeric_limits<double>::quiet_NaN(),
         double loss_ticks = std::numeric_limits<double>::quiet_NaN(),
@@ -576,20 +555,17 @@ public:
     std::string runtime_security_timeframe(const std::string& selected) const;
     int last_bar_dual_entry_path() const;
     double live_position_size() const override;
+    NativePhysicalPosition physical_position() const;
     int pending_order_count() const;
-    MarketAdmissionJournal& market_admission_journal();
-    const MarketAdmissionJournal& market_admission_journal() const;
-    std::vector<admission::Field> market_admission_fields() const;
     int probe_fill_qty(int index, double fill_price, double* qty,
                        int* close_only, int* partition) const;
     int pending_order_level_resolved(int index) const;
     int pending_order_effective_levels(int index, double* stop, double* limit,
                                        double* trail_activation) const;
     const PendingIntentView& pending_intent_view() const noexcept;
-    int short_seed_collision_role_v1(native_order::RequestHandle) const noexcept;
     void enable_pine_intraday_cap();
     void attach_pine_execution_adapter();
-    // The report-only terminal quote (docs/report-terminal-quote.md) has three
+    // The report-only terminal quote has three
     // writers, and none stores once a selected-window run has sealed
     // (selected_window.h; the fence of query_refusal.hpp): set_syminfo_metadata,
     // for the two reserved keys report_terminal_quote_time_ms and
@@ -698,25 +674,18 @@ public:
     };
 
 public:
-    // Toggle TradingView's forced-liquidation (margin call) emulation.
-    // Defaults ON to match TV; set false for the hold-the-position behaviour.
-    // TV runs the broker margin-call emulator by default.  It is a no-op for
-    // the validation corpus (long-only positions at the default 100% margin
-    // can never be liquidated — the formula denominator ``margin/100 -
-    // direction`` is 0 — and no corpus short is sized at full equity).
-    //
-    // The kernel/source boundary extraction (2.ii k): this used to be BacktestEngine state.  The kernel
-    // toggle is the presence of `spec.margin` since L4/L4b, so the TV emulator
-    // switch belongs to the adapter that implements that emulator.  The value
-    // reaches `PineExecutionAdapter::source_margin_call_enabled_` at the
-    // native begin boundary, exactly as before.
+    // The adapter records this setting at run begin. The order machine
+    // reads the strategy's margin rates directly.
     void set_margin_call_enabled(bool enabled) {
         guard_native_mutation("set_margin_call_enabled");
         margin_call_enabled_ = enabled;
     }
     bool margin_call_enabled() const { return margin_call_enabled_; }
 
-    // Live-runtime tail (spec §3.1, ABI v4; default off): treat the final bar
+    // Raw level from the account that decides this run's margin calls.
+    std::optional<double> native_liquidation_price() const;
+
+    // When the live tail is enabled, treat the final bar
     // as still forming and skip the range-end row until the flag is cleared.
     // In a chart callback barstate.islast tests bar_index == last_bar_index.
     // Pine adds bar_index_offset to horizon_bars - 1 for a positive horizon,
@@ -740,24 +709,9 @@ public:
     }
     bool realtime_tail() const { return realtime_tail_; }
 
-    // Live probe tail suppression (spec §3.2, ABI v4): when `on`, the LAST
-    // script bar skips its ordinary calculation. The kernel still matches
-    // resting orders. PineScheduler::bar publishes the bar's history;
-    // scheduler_publish_suppressed_tail advances bar_index, settles matched
-    // receipts and marks the report point. This step writes no range-end row.
-    // At the chart timeframe the run can still write one unless realtime_tail
-    // is on; aggregation skips it. After the scheduler, on_native_bar calls
-    // adapter_.on_bar_close, so the risk update and TradingView margin-call
-    // checkpoint see the forming bar. A margin call due there is booked on
-    // that bar. This is persistent configuration, like
-    // set_realtime_tail, and independent of it — do not couple the two
-    // flags. Honoured on every batch path (single-TF, timeframe-aware,
-    // magnifier; under aggregation, the last completed script bar). Under
-    // calc_on_order_fills an eligible fill on the bar still triggers the fill
-    // recalculation, which runs the script there; COOF and the magnifier
-    // stay gated in live v1. A stream begin refuses the flag
-    // (prepare_native_begin); see pineforge.h. Default off (@p on == 0):
-    // every historical run stays byte-identical to before this flag existed.
+    // Skip the last bar's close calculation. The link still plays the bar
+    // and the scheduler publishes its history, fill calculations and report
+    // point. This setting is independent of set_realtime_tail.
     bool set_probe_suppress_tail_logic(bool on) override {
         guard_native_mutation("set_probe_suppress_tail_logic");
         probe_suppress_tail_logic_ = on;
@@ -765,11 +719,8 @@ public:
     }
     bool probe_suppress_tail_logic() const { return probe_suppress_tail_logic_; }
 
-    // Keep every event of the following runs readable after they end
-    // (NativeEventRetention::Full as a readback, the bounded event journal). The adapter
-    // declares Window and acknowledges what it reads, so a fixture that reads
-    // a whole run's native_events() asks for this before the run. The spec,
-    // its digest and every decision stay the adapter's.
+    // A fixture that reads the whole native event journal asks for full
+    // retention before the run.
     void fixture_retain_all_events();
     const std::vector<HistoryTickCoverage>& history_tick_coverage() const noexcept {
         return adapter_.history_tick_coverage();
@@ -778,11 +729,8 @@ public:
 protected:
     // The observer seam: on_native_applied is final, so a host that has to
     // observe an applied event after the host itself has settled its rows
-    // overrides THIS instead. Called exactly once per applied event, at the
-    // end of on_native_applied and after finish_applied_admission -- never
-    // per bar. Empty by default, so a host that does not override it behaves
-    // byte for byte as before and folds the same hash. It observes; it does
-    // not admit, price or seal anything.
+    // overrides THIS instead. Called once per execution after its trade
+    // rows are complete. It observes; it does not admit, price or seal anything.
     virtual void on_native_applied_event(const native_order::ExecutionAppliedEvent&,
                                          const NativeDecisionContext&) {}
     // Narrow test-facade configuration slots keep the frozen L0 oracle bodies
@@ -902,56 +850,61 @@ protected:
     double current_equity() const {
         return BacktestEngine::current_equity() - open_entry_fees_paid();
     }
+    // Issue 1189: the script and its report use the declared tick at every
+    // price. Keep the bands available for metadata queries and the state hash.
+    double price_tick_at(double) const { return syminfo_.mintick; }
+    double round_to_mintick(double price) const {
+        return order_action::nearest_tick(price, price_tick_at(price), 0).mark;
+    }
+    double bar_fill_price(double price) const { return round_to_mintick(price); }
+    double tick_grid_price(double price) const {
+        return internal::nearest_grid_price(price, price_tick_at(price));
+    }
     // strategy.openprofit and the open part of strategy.equity, as generated
     // code reads them (open_profit(current_bar_.close)). TradingView marks the
     // open position at the tick-built close floor(close / mintick + 0.5) *
     // mintick, not at an off-grid close: NYSE:F 15m closes on half cents
     // (synthetic 35.035 marks 35.03, 25.005 marks 25.01;
     // tests/fixtures/explicit_qty_floor). An on-grid close is read as it is.
-    // The kernel's own marks (equity extremes, reports, sizing) keep
-    // BacktestEngine::open_profit. The tick is syminfo_mintick_: a host that
-    // sets no mintick marks on the engine's 0.01 default, the tick its fills
-    // already round to, and a close within 1e-9 of a tick (relative to the
-    // tick count) counts as on the grid.
+    // A close within 1e-9 of a tick (relative to the tick count) counts as
+    // on the grid. The grid uses the symbol's declared tick.
     double open_profit(double current_price) const {
         return BacktestEngine::open_profit(script_mark_price(current_price));
     }
     // The price open_profit marks the position at: `price` itself, or its
-    // tick when it lies off the mintick grid (ScriptRuleSwitches).
+    // tick when it lies off the mintick grid.
     double script_mark_price(double price) const;
-    // The price-banded tick table (BacktestEngine::set_price_tick_table,
-    // issue #1189) as this host reads it. A script's syminfo.mintick and every
-    // tick-denominated offset (profit, loss, trail_points, trail_offset) take
-    // the tick of the band of ONE reference price per chart bar, and
-    // tick_band_reference_price is the only place that names it: the chart
-    // bar's open. stage_tick_band writes that band's tick where the one tick
-    // lives (syminfo_.mintick, syminfo_mintick_ and the adapter's staged copy)
-    // before the bar's first adapter callback. With no table both do nothing
-    // and the run is the run it was.
-    static double tick_band_reference_price(const Bar& bar) noexcept;
-    void stage_tick_band(const Bar& bar);
     // Initial capital plus the closed trades' net profit: current_equity()
     // before the open lots' paid entry fees are charged.
     double closed_trade_equity() const { return BacktestEngine::current_equity(); }
+    double max_runup_percent() const;
+    double avg_trade() const;
+    double avg_winning_trade() const;
+    double avg_losing_trade() const;
+    double avg_trade_percent() const;
+    double avg_winning_trade_percent() const;
+    double avg_losing_trade_percent() const;
     // The broker keeps its feed indices; scripts read indices from the chart origin.
     int open_trade_entry_bar_index(int idx) const;
     int closed_trade_entry_bar_index(int idx) const;
     int closed_trade_exit_bar_index(int idx) const;
+    // Scripts read the fill bar's open. Report rows keep the execution time.
+    std::int64_t open_trade_entry_time(int idx) const;
+    std::int64_t closed_trade_entry_time(int idx) const;
+    std::int64_t closed_trade_exit_time(int idx) const;
+    std::string open_trade_entry_id(int idx) const;
+    std::string open_trade_entry_comment(int idx) const;
+    std::string closed_trade_entry_id(int idx) const;
+    std::string closed_trade_entry_comment(int idx) const;
+    std::string closed_trade_exit_comment(int idx) const;
+    bool closed_trade_entry_id_equals(int idx, std::string_view rhs) const;
+    bool closed_trade_entry_comment_equals(int idx, std::string_view rhs) const;
+    bool closed_trade_exit_comment_equals(int idx, std::string_view rhs) const;
     // Scripts read the display text for a targeted close. The ledger keeps its raw id.
     std::string closed_trade_exit_id(int idx) const;
     bool closed_trade_exit_id_equals(int idx, std::string_view rhs) const;
     double open_entry_fees_paid() const;
     double signed_position_size() const;
-    void freeze_script_position_view();
-    void clear_script_position_view();
-    // After a fill at the call flattened the book under a frozen position
-    // view (the current-close exit, PoocCloseFillViewSwitches), the generated
-    // strategy.position_avg_price read -- position_entry_price_ behind a
-    // non-zero signed_position_size() -- keeps the pre-fill `average` until
-    // the pass ends; release_script_average_price() then restores the flat
-    // book's 0. Transient: never held across a pass boundary.
-    void hold_script_average_price(double average);
-    void release_script_average_price() noexcept;
     const Series<double>& source_series(const std::string&) const;
     const Series<double>& source_input_series(const std::string& key,
                                               const Series<double>& fallback) const;
@@ -960,18 +913,12 @@ protected:
                                            const Series<double>& fallback) const {
         return source_input_series(key, fallback);
     }
-    // Generated strategy.margin_liquidation_price reads this: the kernel's
-    // native_liquidation_price() in TradingView's tick spelling.
+    // Generated strategy.margin_liquidation_price reads the level on the tick grid.
     double margin_liquidation_price() const;
     void fixture_publish_source_series(const Bar& bar, bool new_history_slot) {
         scheduler_.fixture_publish_source_series(bar, new_history_slot);
     }
-    int64_t time_close() const {
-        // Inside a foreign site's payload the requested context's bar closes
-        // when its feed says it does: no calendar is guessed for the symbol.
-        if (foreign_context_ != nullptr) return foreign_context_->close_ms;
-        return chart_time_close();
-    }
+    int64_t time_close() const;
     int64_t chart_time_close() const;  // the chart bar's own (pine_strategy_host.cpp)
     // The close of the chart bar stamped `stamp`, as chart_time_close reads it.
     int64_t chart_bar_close_ms(int64_t stamp) const;
@@ -1037,7 +984,7 @@ protected:
     // request.security of ANOTHER symbol (lane XSYM-D): `symbol` is the
     // run-time string the script passes. The site reads the feed installed
     // for (symbol, requested_tf) through a kernel InstrumentFeed series: its
-    // expression runs on every bar of that feed, in order -- history offsets
+    // expression runs on each admitted feed bar, in order -- history offsets
     // and TA state over the context's own bars, bar_index the context's,
     // time_close the bar's own close, syminfo.* the symbol's facts -- and the
     // chart bar reads the last bar the kernel's merge rule makes visible
@@ -1069,27 +1016,30 @@ protected:
     // the tape has no row. A key nobody installed fails the read closed,
     // naming it.
     double recorded_series_value(const std::string& key) const;
-    // ``request.security_lower_tf`` registers the same per-sec_id eval
-    // state but with the additional contract that the requested TF must
-    // resolve to a finer-than-input TF emulation. This wrapper sets the
-    // ``lower_tf_array_requested`` flag so ``validate_security_timeframes``
-    // can throw a precise error if the chart's input TF turns out to be
-    // <= the requested TF (mirroring TradingView's "lower timeframe
-    // required" error for ``request.security_lower_tf``).
+    // An explicit request can read the chart's own input bar as one child.
     void register_security_lower_tf_eval(int sec_id, const std::string& requested_tf,
                                          const std::string& input_tf);
+    // A named feed supplies its own bars inside each chart bar. An empty
+    // interval calls clear_security(sec_id) without evaluating a bar.
+    void register_security_lower_tf_eval(int sec_id, const std::string& symbol,
+                                         const std::string& requested_tf,
+                                         const std::string& input_tf);
     // Sub-bar index (0-based) of the current ``request.security_lower_tf``
-    // synthesis within the current chart bar. Returns 0 outside the
-    // synthesis loop. Used by codegen to clear its per-call vector at
+    // evaluation within the current chart bar. Used to clear the vector at
     // sub-bar 0 and push one element per sub-bar after.
     int security_lower_tf_sub_bar_index(int sec_id) const;
     // TradingView's request.security / request.security_lower_tf timeframe
     // rules for the registered sites against the run's evaluator input
-    // timeframe: the diagnostics a script author reads, the lower-timeframe
-    // emulation each array site selects, and the publication gates a
+    // timeframe: the diagnostics a script author reads, the input feed
+    // each array site selects, and the publication gates a
     // finer-than-chart site runs under.
     void validate_security_timeframes(const std::string& input_tf);
     void source_stream_entry_comment(const PyramidEntry&, std::string&) const override;
+    Trade presented_closed_trade(std::size_t index) const override;
+    // Issue precedes any cancellation or price refusal.
+    virtual std::string margin_call_id(std::uint64_t number) const {
+        return "Margin call " + std::to_string(number);
+    }
     // The adapter's durable state rides the kernel's generic host seam.
     void hash_host_extension(BrokerStateHashSink&) const override;
     // Deprecated spelling, kept forwarding so a caller written against it
@@ -1102,10 +1052,16 @@ protected:
 private:
     friend class PineScheduler;
     friend class PineExecutionAdapter;
+    std::optional<Bar> recorded_chart_bar(std::int64_t stamp) const;
+    friend class PendingIntentView;
+    friend class OrderLink;
     friend class PineRequestCallerScope;
     friend class PineRequestDeliveryScope;
     friend struct PineRuntimeSecurityCursor;
+    friend void PineSecurityEvalState::apply_heikin_ashi(Bar&, bool);
     friend struct ReportSinkEquityTestAccess;
+
+    enum class SlotWrite : std::uint8_t { Append, Rewrite };
 
     struct RequestDeliveryFrame {
         int sec_id = -1;
@@ -1118,6 +1074,9 @@ private:
         // The live index of the site already resolved by the synthesis loop.
         // Borrowed only for that batch's delivery scope.
         const int* synthesized_index = nullptr;
+        // Static evaluator callbacks can open a slot after several inputs
+        // or finish a slot that only ever saw one.
+        SlotWrite slot_write = SlotWrite::Append;
     };
     struct RequestCallerKey {
         std::uint8_t kind = 0;
@@ -1245,6 +1204,8 @@ private:
     void set_request_caller_scope(std::uint64_t caller,
                                   std::uint64_t chart_caller) noexcept;
     void reset_request_delivery_state() noexcept;
+    static bool same_requested_bucket(const SecurityEvalState&, const Bar&);
+    void dispatch_requested_slot(SecurityEvalState&, const PineSecurityEvalState&, const Bar&);
     void dispatch_pine_request(SecurityEvalState&, const Bar&, bool publication,
                                std::int64_t requested_slot, bool actual_complete,
                                const Bar* chart_bar = nullptr);
@@ -1271,13 +1232,16 @@ private:
         return request_active_chart_caller_;
     }
     // One request.security site of ANOTHER symbol (register_security_eval with a
-    // symbol key). Its payload runs in the requested context: on every bar of the
+    // symbol key). Its payload runs in the requested context: on every admitted bar of the
     // symbol's feed, in order, as the kernel hands the bars over through the
     // site's NativeSeriesSource::InstrumentFeed series -- or, on a calendar
     // chart, as soon as TradingView's merge rule makes a bar visible
     // (read_ahead_foreign_security_sites). The registration fields are the
     // site's; the rest is per run.
     struct ForeignSecuritySite {
+        // A scalar subscribes to the merged series; an array reads a chart interval.
+        enum class Kind : std::uint8_t { Scalar, IntrabarArray };
+        Kind kind = Kind::Scalar;
         std::string symbol;         // the run-time key, exactly as the script passes it
         std::string requested_tf;   // the literal as registered ("" = the chart's)
         bool lookahead = false;       // barmerge.lookahead_on
@@ -1287,8 +1251,8 @@ private:
         // Per run: the feed key's timeframe (canonical spelling), whether the
         // symbol is invalid (the site then reads na throughout), the kernel
         // series the site reads (-1 when none), the feed the kernel serves it
-        // from (an index into the installed feeds), the context bars the
-        // payload has run on so far (the next one's bar_index and feed index),
+        // from (an index into the installed feeds), the feed position just
+        // past the last consumed row (including excluded rows),
         // and the close of the bar it ran on last. `eval` carries the
         // requested-context bar index into the payload's TA members; `syminfo`
         // is the context's SymInfo.
@@ -1297,37 +1261,25 @@ private:
         std::int64_t subscription = -1;
         std::size_t feed = 0;
         std::int64_t delivered = 0;
+        std::int64_t column_row = -1;  // Last admitted row in the physical feed.
         std::int64_t close_ms = 0;
         // The input the payload last ran on (-1: none yet): a gaps_on site
         // that received nothing on the current input reads na.
         std::int64_t last_input = -1;
-        // The bars the kernel's series has handed over so far, the next one's
-        // feed index. A bar the payload already ran on, because the merge
-        // rule made it visible on an earlier chart bar, is handed over below
-        // `delivered` and is not run again.
+        // Next feed position for the native series or the chart interval.
+        // A bar made visible early by the scalar merge is later handed over
+        // below `delivered` and is not run again. An array skips bars before
+        // its chart interval without publishing them.
         std::int64_t handed = 0;
         SecurityEvalState eval{};
         SymInfo syminfo{};
     };
 
     StagedConfiguration staged_configuration() const;
-    // A magnified run over lower-timeframe bars converts each chart bar at
-    // the rate in force at its open: the series it runs with has every step
-    // that falls inside a chart bar moved to the next chart bar's open, and
-    // the next begin puts the caller's series back (pine_strategy_host.cpp).
-    void stage_chart_bar_fx_series();
-    void restore_caller_fx_series() noexcept;
-    // Each bar's excursion of an open lot converts at that bar's factor: when
-    // a bar opens at another factor, the open lots' carried extremes are
-    // re-expressed in its units, after each lot's never re-expressed copy is
-    // taken (pine_strategy_host.cpp).
-    void carry_lot_excursions_to_bar_factor(const NativeDecisionContext& context);
     bool historical_tail_enabled() const noexcept { return realtime_tail_ || probe_suppress_tail_logic_; }
     static PineStrategyConfig apply_overrides(PineStrategyConfig,
                                               const StrategyOverrides&);
-    std::uint64_t adapter_broker_fill_event_sequence() const noexcept {
-        return broker_fill_event_seq_;
-    }
+    void count_broker_fill();
     void scheduler_prepare_script_run(PineScheduler::InputView,
                                       bool static_eligible, int expected_script_bars,
                                       bool script_bar_geometry);
@@ -1343,8 +1295,9 @@ private:
     // False, keeping this host's own drive, when the run or any site needs a
     // Pine-only rule the kernel step does not have: a stream (the kernel
     // takes confirmed bars only), the bar magnifier or an aggregated chart
-    // (the calling-bar deferrals), the auxiliary feed, the range-start
-    // cut and its OTC-daily pins, the historical lookahead projection,
+    // (the calling-bar deferrals), the auxiliary feed, an input whose
+    // requested period lies outside the run's data window,
+    // the historical lookahead projection,
     // barmerge.lookahead_on, ticker.heikinashi, request.security_lower_tf,
     // sec_ids that are not the registration order, or a declaration the
     // kernel refuses.
@@ -1353,11 +1306,19 @@ private:
     // one Input series per site, when every same-symbol site can be stepped
     // by the kernel; false (and `declared` untouched) otherwise.
     bool same_symbol_sites_routable(std::vector<NativeTimeframeSubscription>& declared);
-    // Lane XSYM-D: the foreign sites' per-run resolution. Each site's feed and
-    // facts are looked up, an InstrumentFeed series is appended to `declared`
-    // for every site that reads one, and a site that can read nothing fails
-    // the run closed (thrown, naming the symbol and timeframe).
+    // Resolve every foreign site's feed and facts. Scalar requests subscribe
+    // to the merged InstrumentFeed series; array requests read a chart
+    // interval of the resolved feed. A missing feed fails the run with the
+    // requested symbol and timeframe.
     void prepare_foreign_security_sites(std::vector<NativeTimeframeSubscription>& declared);
+    // Recorded on TradingView: the chart's own five-minute input gives
+    // one five-minute child. A ten-minute request is refused.
+    static bool lower_tf_fits(int requested, int chart, std::optional<int> chart_input) noexcept {
+        return requested < chart || (requested == chart && chart_input == chart);
+    }
+    void validate_lower_tf_literal(const std::string& requested_tf,
+                                   const std::string& input_tf) const;
+    void read_foreign_intrabar_arrays(const Bar& chart_bar);
     // The site's payload on the next bar of its feed, in the requested
     // context: `bar` and `close_ms` are that bar's own.
     void run_foreign_site_bar(int sec_id, ForeignSecuritySite& site,
@@ -1393,13 +1354,23 @@ private:
     void init_security_eval_states_for_run(const std::string& effective_input_tf);
     void prepare_historical_security_lookahead_projections(
         const Bar* input_bars, int n_input, const std::string& effective_input_tf);
+    bool feed_historical_request(PineRuntimeSecurityCursor&, const RuntimeContextEvent&,
+                                 std::int64_t previous_input,
+                                 const PineRuntimeSecurityCursor::Delivery&);
     void clear_historical_security_lookahead_projections();
     bool scheduler_feed_security_input(const Bar&, std::int64_t next_input_ms,
                                        bool calling_bar_complete,
-                                       bool defer_boundary_gate);
+                                       bool defer_boundary_input);
     void scheduler_publish_security_boundary();
-    void scheduler_feed_deferred_security_input(const Bar&, std::int64_t next_input_ms);
-    void scheduler_feed_aux_security(int chart_index, bool evaluates_chart);
+    void scheduler_feed_chart_security(int chart_index, bool evaluates_chart);
+    void publish_native_intrabar_requests(const Bar& chart);
+    void feed_native_request_rows(SecurityEvalState&, PineSecurityEvalState&,
+                                  const std::vector<Bar>&, int64_t boundary, bool inclusive);
+    void publish_lower_tf_arrays();
+    // Return the number of consumed inputs. History can end a batch
+    // with the beginning of a group that the next batch will finish.
+    std::size_t publish_lower_tf_rows(SecurityEvalState&, PineSecurityEvalState&,
+                                      const std::vector<Bar>& rows, bool publish = true);
     void scheduler_feed_deferred_aux_security(int chart_index);
     void scheduler_finish_security_sequence();
     // Pine's evaluator step for one request.security site and one evaluator
@@ -1408,6 +1379,7 @@ private:
     // (src/source/pine_security_eval.cpp).
     void pine_feed_security_eval_state(SecurityEvalState& state, const Bar& input_bar,
                                        bool calling_bar_complete = false);
+    void dispatch_partial_request(SecurityEvalState&, Bar, bool publish, const Bar* chart_bar);
     bool pine_native_fixed_security_clock(const SecurityEvalState&) const;
     void pine_begin_native_fixed_chart(SecurityEvalState&, std::int64_t chart_open);
     void pine_drain_native_fixed_security(SecurityEvalState&, std::int64_t horizon_ms,
@@ -1427,49 +1399,37 @@ private:
     void prune_pine_security_states();
     // True if a native request feed with bars has the daily period.
     bool has_native_daily_feed() const;
-    // True if an installed request feed has prices before the chart start.
-    // Used at the first requested bucket and when choosing the native route.
-    bool request_feed_precedes_chart() const;
-    // Range-start gate for one evaluator: true when the input bar at
-    // `input_ts` belongs to an HTF bucket that opened before the cut --
-    // security_range_start_ms_ under the flag, else the run's first chart
-    // bar for a coarser-than-chart / chart-timeframe evaluator
-    // (security_first_chart_bar_ms_, split-feed runs with the auxiliary feed
-    // proving prior trading, or chart-only forex/cfd D and fixed intraday
-    // lookahead-off requests keyed to the actual trading open; false for lower TFs). The
-    // progressive feed and the historical lookahead projection builder must
-    // agree on this predicate so projected child indexes line up with the
-    // per-state feed cursor.
-    // On a chart that takes the chart-start rules, all split-feed inputs also obey the chart
-    // start; both paths share the measured first-bucket cut.
-    // kernel_routing: same_symbol_sites_routable asks on the aggregator's clock.
-    bool security_input_precedes_range_start(const SecurityEvalState& state, int64_t input_ts,
-                                             bool kernel_routing = false) const;
-    // Whether this chart takes the two chart-start rules of request.security:
-    // no request input from before the first chart bar, and a fixed request's
-    // ta.ema warming up from na. False on a daily or coarser chart.
-    bool chart_takes_pre_chart_rules() const;
-    // The chart-start rule for a requested ta.ema's seed.
+    std::shared_ptr<TimeframeAggregator::PeriodSource> counted_date_source(
+        MultiDayFeeds& feeds, const std::string& timeframe) const;
+    void install_trading_periods(TimeframeAggregator&, const std::string& timeframe) const;
+    void set_request_data_start(std::int64_t origin);
+    static int request_clock_seconds(const std::string& timeframe) noexcept;
+    static bool request_needs_session_close(const std::string& timeframe);
+    static void apply_heikin_ashi(Bar& bar, bool complete, bool& seeded,
+                                  double& previous_open, double& previous_close);
+    // Compare requested opens, never the closes or the timestamps of later
+    // children.
+    bool outside_request_data(int64_t open) const noexcept {
+        return open < security_data_start_ms_;
+    }
+    int64_t requested_open_ms(const std::string& timeframe, int64_t input_ms,
+                              const TimeframeAggregator* aggregator) const;
+    bool request_input_excluded(const std::string& timeframe, int64_t input_ms,
+                                const TimeframeAggregator* aggregator, bool begun) const;
+    bool request_input_excluded(const SecurityEvalState&, int64_t input_ms) const;
     static bool security_ema_na_warmup(bool series_selected_timeframe) noexcept;
-    // Seeding of a requested ta.ema: the rule above on a chart that takes the
-    // chart-start rules, the earlier feed-layout rule on any other chart.
     bool security_ema_na_warmup(const SecurityEvalState& state) const;
     // The kernel's own step asks this for each completed bar of a site it
     // steps itself (a kernel-routed same-symbol site). The answer is the rule
     // of this host's own drives (security_ema_na_warmup), so a requested
     // ta.ema seeds the same way whoever steps its site.
     SecurityEvalAmbient security_eval_ambient(const SecurityEvalState& state) const override;
-#ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
-    // True when the auxiliary request.security feed holds a bar in
-    // [from_ms, to_ms): the evidence that an HTF bucket whose nominal open
-    // precedes the run's first chart bar was in progress at the range start.
-    bool aux_security_traded_between(int64_t from_ms, int64_t to_ms) const;
-#endif
     // The calling chart bar's publication boundary for a gated site
     // (publish_gate_tf_seconds): re-publish the completed caller's final
     // requested value before the retained boundary input is fed.
     void publish_security_eval_state_at_calling_boundary(SecurityEvalState& state);
     void scheduler_record_range_end(const Bar&);
+    void record_applied_range_end();
     void present_report(ReportC*) const override;
     // Pine presentation re-marks owning trade/equity arrays, including an
     // unbound host's future terminal quote. No bounded-state adapter exists.
@@ -1488,12 +1448,7 @@ private:
     // chart's day by the pre- and post-market bars an extended chart holds.
     void scheduler_update_session_state();
     void update_extended_session_day(const NativeDecisionContext& facts);
-    void adapter_label_bracket_trades(
-        const native_order::ExecutionAppliedEvent&, bool from_bracket);
-    bool adapter_has_open_entry_id(const std::string&) const;
-    void scheduler_publish_source_bar(const Bar&, bool first_tick,
-                                      bool advance_source_index = true);
-    void scheduler_publish_suppressed_tail(const Bar&);
+    void scheduler_seal_closed_rows(std::int64_t script_bar_ts, std::int64_t position_open);
     // The selected window's pre-roll capture hooks (src/source/pine_intent_state.hpp):
     // nonvirtual, and no member of this class; the state is the consumer's host
     // state. Begin resets the buffer to the evaluation labelled `label_ms` and
@@ -1504,38 +1459,31 @@ private:
     bool selected_begin_evaluation(std::int64_t label_ms);
     void selected_finish_evaluation() noexcept;
     void selected_clear_suppressed_evaluation(std::int64_t label_ms);
-    // The selected window's replay of that buffer, nonvirtual like the hooks above.
-    // At the first Open labelled inside the window, ahead of adapter_.on_bar_open,
-    // the last pre-roll evaluation's rows go to the adapter's own doors once, in
-    // their original order, each under its own configuration and retained point,
-    // inside the consumer's open activation scope; then the same drains a source
-    // evaluation ends with and the terminal explicit-market policy, submit-only.
-    // It does nothing, and allocates nothing, for a run that is not selected and
-    // for a label before the window. A broken precondition or a native failure
-    // throws engine_invariant: the replay is never skipped quietly.
-    void selected_replay_at_open(const Bar&, const NativeDecisionContext&);
-    // The drains that close a source evaluation once its body has run: pending
-    // closes, pending entries, bracket legs, relative exits and the same-point
-    // entry order. The one list scheduler_publish_source_bar and the replay share.
-    void finish_adapter_evaluation();
-    void project_short_seed_report_rows(const native_order::ExecutionAppliedEvent&);
-    void order_global_exit_children(const native_order::ExecutionAppliedEvent&);
+    auto& orders() noexcept { return link_; }
+    void send_entry(const std::string& id, bool is_long, double limit_price, double stop_price,
+                    double qty, const std::string& comment, const std::string& oca_name,
+                    int oca_type, int qty_type);
+    void send_order(const std::string& id, bool is_long, double qty, double limit_price,
+                    double stop_price, const std::string& oca_name, int oca_type,
+                    const std::string& comment);
+    void send_exit(const std::string& id, const std::string& from_entry, double limit_price,
+                   double stop_price, double trail_points, double trail_offset, double trail_price,
+                   double qty_percent, const std::string& comment, double qty,
+                   const std::string& oca_name, double profit_ticks, double loss_ticks,
+                   const std::optional<std::string>& comment_profit,
+                   const std::optional<std::string>& comment_loss,
+                   const std::optional<std::string>& comment_trailing);
+    void withdraw_exit(const std::string& exit_id, const std::string& from_entry,
+                       const std::string& comment);
     detail::CommandScratchStore* trade_scratch_ = nullptr;
-    detail::CommandScratchStore& trade_scratch();
-    std::optional<std::size_t> sort_same_bar_exit_trades(
-        TradeLedger&, PineExecutionAdapter&);
     bool scheduler_coof_enabled() const noexcept {
         return config_.calc_on_order_fills && !config_.calc_on_every_history_tick;
     }
-    // The range-end row an applied execution may complete. It stays ordered
-    // after the fill's calc_on_order_fills recalculation, which can advance
-    // the source bar counter, so it runs in whichever of the two callbacks is
-    // last for that event.
-    void record_applied_range_end();
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
     void clear_aux_security_chart_ranges();
     void prepare_aux_security_chart_ranges(const Bar*, int, const std::string&);
     std::int64_t aux_security_calling_close_ms() const;
+    void feed_aux_history(const std::vector<Bar>& bars, int64_t first_chart_open);
     void feed_aux_security_for_chart_bar(int);
     void feed_deferred_aux_security_for_chart_bar(int);
 #endif
@@ -1543,6 +1491,7 @@ private:
 protected:
     // @source-state begin
     PineExecutionAdapter adapter_;
+    OrderLink link_{*this};
     class SourceCloseObligationView {
     public:
         explicit SourceCloseObligationView(const PineExecutionAdapter& adapter) noexcept
@@ -1560,6 +1509,9 @@ protected:
     PineStrategyConfig config_{};
     StrategyOverrides override_{};
     PineScheduler scheduler_{};
+    // Generated strategies use this spelling. The noncopyable host binds
+    // it to the symbol itself, including while a requested symbol is active.
+    double& syminfo_mintick_ = syminfo_.mintick;
     // Generated strategies still use this source-series spelling directly.
     // The state remains scheduler-owned and is hashed by PineScheduler.
     bool& _src_series_active_;
@@ -1572,16 +1524,18 @@ protected:
     Series<double>& _src_hlc3_;
     Series<double>& _src_ohlc4_;
     Series<double>& _src_hlcc4_;
-    const bool& is_last_tick_;
+    // Scripts that read the field directly see the same barstate.isconfirmed.
+    struct BarConfirmation {
+        const PineStrategyHost& host;
+        operator bool() const noexcept { return host.is_last_tick(); }
+    };
+    const BarConfirmation is_last_tick_{*this};
     int source_bar_index_ = -1;
     int source_last_bar_index_ = -1;
     std::uint64_t source_callback_count_ = 0;
-    // Keep the declared timing for the next run when this run uses the fallback.
+    // The declaration owns calculation timing across runs.
     struct SourceConfiguration {
         bool configured : 1;
-        bool history_tick_fallback : 1;
-        bool declared_close_processing : 1;
-        bool declared_fill_recalculation : 1;
     };
     static_assert(sizeof(SourceConfiguration) == sizeof(bool) && alignof(SourceConfiguration) == alignof(bool));
     SourceConfiguration source_configuration_{};
@@ -1591,7 +1545,7 @@ protected:
     std::string aux_security_input_tf_;
     std::vector<std::size_t> aux_security_chart_begin_;
     std::vector<std::size_t> aux_security_chart_end_;
-    // The retired-row compaction: the four above as the v4 extension folds them, digested
+    // The retired-row compaction: the four above as the extension folds them, digested
     // whenever they are set (never during a run): the fold reads one word
     // instead of every auxiliary bar.
     std::uint64_t aux_security_digest_ = 1469598103934665603ULL;
@@ -1664,23 +1618,18 @@ protected:
     // fold like the other configuration slots.
     bool margin_call_enabled_ = true;
 
-    // The caller's timestamped account-currency series while a magnified run
-    // converts with its chart-bar copy, and that copy as it was staged
-    // (stage_chart_bar_fx_series): the next begin puts the caller's series
-    // back unless the caller has set another one since. Provider
-    // configuration, not book state; the run's own series is folded where
-    // the engine folds it.
+    // Retain the host layout. The kernel now samples the original series
+    // at chart opens, so the former magnifier scratch stays empty.
     std::vector<std::int64_t> caller_fx_timestamps_;
     std::vector<double> caller_fx_rates_;
     std::vector<std::int64_t> chart_bar_fx_timestamps_;
     std::vector<double> chart_bar_fx_rates_;
-    bool chart_bar_fx_staged_ = false;
-    // The account factor the open lots' carried extremes are expressed in:
-    // the rate in force at the last bar open, kept by
-    // carry_lot_excursions_to_bar_factor; NaN until the run's first bar opens.
+    [[maybe_unused]] bool chart_bar_fx_staged_ = false;
+    // The order machine's account tracks open trades' run-up and drawdown.
+    // The host resets this unused rate to NaN at the start of a run.
     double lot_excursion_fx_ = std::numeric_limits<double>::quiet_NaN();
 
-    // Live-runtime tail overrides (spec §3.1 / §3.2), provider configuration
+    // Live tail overrides, provider configuration
     // like margin_call_enabled_ above: consumed at begin and by the
     // scheduler's publication of the last script bar, never by broker
     // settlement. See set_realtime_tail / set_probe_suppress_tail_logic.
@@ -1723,7 +1672,7 @@ protected:
     long long symbol_calendar_days_ = -1;
     void install_symbol_calendar_metadata();
 
-    // Live-runtime tail (spec §3.1): set last_bar_index_ and last_bar_time_
+    // For a live tail, set last_bar_index_ and last_bar_time_
     // to the horizon. pine_last_bar_index() adds the configured
     // bar_index_offset when it reads that index. No-op unless
     // realtime_tail_ is on and realtime_tail_horizon_bars_ > 0.
@@ -1737,59 +1686,24 @@ protected:
     //            else extrapolated from the array's actual final bar.
     //   false -- `bars` is the *input* array under aggregation
     //            (needs_aggregation, input_tf < script_tf): indexing it by
-    //            a script-bar horizon would land on the wrong input bar
-    //            (final-rereview.md N1), so instead extrapolate from the
+    //            a script-bar horizon would land on the wrong input bar.
+    //            Instead extrapolate from the
     //            first input bar's timestamp, one script-TF step per
     //            horizon bar (the pre-fix formula, restored for this path
     //            only).
     void apply_realtime_tail_horizon(const Bar* bars, int n, bool script_bar_geometry);
 
-    // series_origin_ms sets both warmup contexts below; later raw keys win.
+    // series_origin_ms also enables chart warmup; a later chart setting wins.
     // Chart warmup parity (see set_syminfo_metadata, "chart_ema_na_warmup").
     // While it is on, chart-timeframe ta.ema instances first used by on_bar,
     // or by the preparation of a batch run, na-warm per TV built-in semantics.
     // Scoped independently from request.security, so neither context leaks its
     // warmup mode into the other. Default ON; the key's value 0 switches it off.
     bool chart_ema_na_warmup_ = true;
-    // Opt-in HTF warmup parity with an explicit epoch. When enabled, a
-    // fixed-timeframe request aggregates from security_range_start_ms_ and
-    // its embedded ta.ema na-warms per TV built-in semantics. The cut is
-    // taken per evaluator on HTF-BUCKET opens, not on input timestamps: an
-    // input bar is left out when the D/W/M (or intraday grid) bucket it
-    // belongs to opened before the range start, so the first HTF bar is a
-    // whole bucket (security_input_precedes_range_start). Default OFF, which
-    // is not the feed start and a first-value EMA everywhere: where a request
-    // feed holds a bar before the first chart bar, a chart-timeframe or coarser
-    // series takes the default cut below and security_ema_na_warmup's warm-up.
-    // On a chart that takes the chart-start rules, a fixed request also warms up
-    // without that cut, wherever its feed starts.
-    bool security_range_start_na_warmup_ = false;
-    bool security_chart_only_range_ = false;  // the run declares a chart-only range window
+    // The last legacy origin setter wins. An explicit request start takes
+    // precedence. It neither clips a chart candle nor changes trade dates.
     int64_t security_range_start_ms_ = 0;
-    // The run's first chart bar (0 outside a run). Without the flag above
-    // this is the default cut for every coarser-than-chart and chart-
-    // timeframe request.security aggregation: TradingView's deep-backtest
-    // series of a timeframe hold the bars of that timeframe whose OPEN lies
-    // at or after the range start, and the bucket in progress at the range
-    // start is absent -- on every chart (a third-party strategy and
-    // diagnostic probes cover the different session and timeframe shapes).
-    // For example, let a synthetic range start at UTC midnight: "D"
-    // on CME_MINI:ES1! 15m omits the daily bucket already in progress.
-    // Its first complete daily bucket becomes bucket 0; "240" likewise
-    // drops the bucket that opened before the range. "W" drops the
-    // partial week on both 15m and 1D charts, without shifting its calendar.
-    // By contrast, "60" on an hourly boundary and "D" on the
-    // NYSE / NSE charts (the chart's first bar IS the session open) keep
-    // their first bucket). Whether the bucket was in progress is read from
-    // the auxiliary 1m feed (did it trade between the bucket's nominal open
-    // and the first chart bar? the NSE week whose Monday was a holiday opens
-    // on Tuesday and is kept). Chart-only forex/cfd D requests and coarser
-    // fixed intraday lookahead-off requests also omit their partial first bar,
-    // using its actual trading open. Other single-feed series keep their feed-start
-    // behavior; native feeds retain their own rules. Lower-TF evaluators are
-    // untouched (their slices begin at the first chart bar anyway). The flag
-    // above keeps its explicit epoch; security_ema_na_warmup follows this cut.
-    int64_t security_first_chart_bar_ms_ = 0;
+    int64_t security_data_start_ms_ = std::numeric_limits<int64_t>::min();
 
     // Nominal close (TradingView's time_close) of the CALLING chart bar the
     // input bar being fed belongs to; 0 = the input bar is the chart bar
@@ -1810,25 +1724,14 @@ protected:
     bool historical_security_lookahead_projection_active_ = false;
 
     // Boundary-fallback publication replays the completed caller's already
-    // evaluated final requested value. Force generated TA sites down their
-    // recompute path so the replay advances merged history only, never the
-    // requested-context TA cadence. True only inside
+    // evaluated final requested value. Reusing its slot advances merged
+    // history only, never the requested-context TA cadence. True only inside
     // publish_security_eval_state_at_calling_boundary's own scope.
     bool security_history_publication_replay_ = false;
 
     // Read-only test projection cache; no future execution can observe it.
     mutable std::vector<FixtureIntentRow> source_pending_view_cache_;
 
-    // Held units the applied request's precommit saw (the owner's pre-fill
-    // position_qty_); cleared after the applied notification.
-    mutable double precommit_held_units_ =
-        std::numeric_limits<double>::quiet_NaN();
-
-    // hold_script_average_price() wrote position_entry_price_ on the flat
-    // book this pass; release_script_average_price() clears it.
-    bool script_average_held_ = false;
-    void finish_applied_admission(const native_order::ExecutionAppliedEvent&,
-                                  const NativeDecisionContext&);
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
     void release_aux_security_chart_ranges();
 #endif
@@ -1841,9 +1744,9 @@ protected:
     // An N-day timeframe ("2D", "3D", ...) is compared here by the period of
     // TradingView's N-day partition holding each bar (N trading dates counted
     // from the year's first, src/source/multi_day_periods.hpp), the partition
-    // an N-day request.security reads. Every other timeframe, another
-    // symbol's requested context, and an N-day timeframe whose partition this
-    // run cannot build keep the namespace-level answer (pine_strategy_host.cpp).
+    // an N-day request.security reads. N-week boundaries use the requested
+    // session's trading dates, including for another symbol. Other timeframes
+    // and unavailable N-day partitions keep the namespace-level answer.
     // The run's partitions are no member of this class, whose layout is the
     // generated script's ABI: they are parked with the consumer that serves
     // the run (TimeframeChangeState, src/source/pine_host_reads.hpp).
@@ -1869,10 +1772,10 @@ public:
     // rate the embedding host supplied and from nothing else. A is
     // `account_currency`, the script's resolved account currency, which the
     // generated code passes on every call. Q is the currency of the symbol
-    // being evaluated (syminfo.currency). r(t) is the supplied rate in effect at
-    // `at_ms`, in account-currency units per one unit of the chart symbol's
-    // currency (set_account_currency_fx_scalar, set_account_currency_fx_series);
-    // `at_ms` is the evaluation's own Pine time and is never shifted.
+    // being evaluated (syminfo.currency). r(t) is the supplied rate at the
+    // chart bar's open, in account-currency units per unit of chart currency.
+    // The evaluation's Pine time, at_ms, still identifies diagnostics and
+    // dates a direct query when there is no chart bar.
     //
     //   A == Q: both conversions return `value` and the request Q -> A returns
     //     1. The currency codes decide it, never a rate equal to 1, and no rate
@@ -1880,10 +1783,10 @@ public:
     //   A != Q and r(t) supplied: convert_to_account returns value * r(t),
     //     convert_to_symbol value / r(t), the request Q -> A r(t) and the
     //     request A -> Q 1 / r(t). A NaN `value` stays NaN.
-    //   Anything else is refused: a missing or invalid currency code, no
-    //     supplied rate in effect at `at_ms`, or a pair other than the symbol's
-    //     and the account's. No rate is guessed, triangulated, fetched or taken
-    //     from another code (USDT is not USD).
+    //   A missing or invalid code is refused. With valid codes, a request for
+    //     a currency's rate to itself returns 1 and needs no supplied rate.
+    //     Different currencies must be the symbol and account pair with a rate
+    //     in effect at `at_ms`; otherwise the request is refused.
     //
     // A refusal throws the coded run failure currency_conversion_rate_unavailable,
     // whose arguments name the function, the currencies and `at_ms`; it stops
@@ -1915,28 +1818,45 @@ public:
                                              int call_site,
                                              const std::string& account_currency,
                                              std::int64_t at_ms);
-    // time_tradingday through the symbol calendar (set_symbol_calendar): where a calendar day
-    // holds `bar_ms` (symbol_calendar_day), 00:00 UTC of the exchange-local date (syminfo
-    // timezone) of that day's last instant, so a night session that opens before exchange
-    // holidays names the next open day; with no calendar, or outside its days,
-    // pine_time_tradingday(bar_ms, syminfo session, syminfo timezone), unchanged.
+    // UTC midnight of the trading date. A served daily feed dates the bars it
+    // covers. Other bars take the date of their listed day's local close, or
+    // their session date if the symbol calendar has no day holding them.
     std::int64_t pine_time_tradingday_calendar(std::int64_t bar_ms) const;
 
+    double position_avg_price() const {
+        return position_side_ == PositionSide::FLAT ? na<double>() : BacktestEngine::position_avg_price();
+    }
+
 protected:
-    // strategy.opentrades.max_runup_percent / max_drawdown_percent and
-    // strategy.closedtrades.max_runup_percent / max_drawdown_percent: the
-    // kernel's ratio of a lot's extreme to its entry cost, taken on the
-    // kernel's never re-expressed copy of the extremes (PyramidEntry and
-    // Trade sampled_max_runup / sampled_max_drawdown) where a factor change
-    // re-expressed the carried pair (carry_lot_excursions_to_bar_factor). A
-    // lot or row without a copy reads exactly the kernel's value. Protected,
-    // like the kernel reads they stand in for.
+    double open_trade_profit(int idx) const;
+    double open_trade_profit_percent(int idx) const;
+    double closed_trade_profit(int idx) const;
+    double closed_trade_profit_percent(int idx) const;
+    double open_trade_commission(int idx) const;
+    double closed_trade_commission(int idx) const;
+    double open_trade_entry_price(int idx) const;
+    double closed_trade_entry_price(int idx) const;
+    double closed_trade_exit_price(int idx) const;
+    double open_trade_size(int idx) const;
+    double closed_trade_size(int idx) const;
+    double open_trade_max_runup(int idx) const;
+    double open_trade_max_drawdown(int idx) const;
+    double closed_trade_max_runup(int idx) const;
+    double closed_trade_max_drawdown(int idx) const;
+    // Open lots can carry separate price samples. Closed percentages use
+    // the account amounts stored on each settled slice.
     double open_trade_max_runup_percent(int idx) const;
     double open_trade_max_drawdown_percent(int idx) const;
     double closed_trade_max_runup_percent(int idx) const;
     double closed_trade_max_drawdown_percent(int idx) const;
 
 private:
+    // Resolve an index before choosing any field. Closed reads must still
+    // observe the ledger's release and history-retirement rules.
+    const PyramidEntry* open_sample(int idx) const;
+    std::optional<std::size_t> closed_sample(int idx) const;
+    ClosedLotExcursion open_excursion_percent(int idx) const;
+    ClosedLotExcursion closed_excursion_percent(int idx) const;
     // One conversion decided under the rule above: the supplied rate it reads,
     // or the refusal it ends in (pine_strategy_host.cpp).
     struct CurrencyConversion;
@@ -1944,6 +1864,7 @@ private:
                                            const std::string& from, const std::string& to,
                                            const std::string& account_currency,
                                            std::int64_t at_ms) const;
+    internal::TradingCalendarScope scoped_trading_days() const;
 };
 
 class PineRequestCallerScope {

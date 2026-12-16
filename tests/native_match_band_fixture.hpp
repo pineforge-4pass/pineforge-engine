@@ -58,6 +58,7 @@ public:
 
     void on_native_run_begin() override {
         rng_ = Rng(config_.seed ^ 0xB5AD4ECEDA1CE2A9ull);
+        expected_ = {};
         handles_.clear();
         entries_.clear();
         cohort_.reset();
@@ -163,14 +164,7 @@ public:
 private:
     void observe_book() {
         const auto working = native_working_requests();
-        std::uint64_t previous = 0;
-        for (const auto& row : working) {
-            if (row.definition->handle.incarnation <= previous) {
-                ++outcome.unordered;
-                break;
-            }
-            previous = row.definition->handle.incarnation;
-        }
+        if (!expected_.matches(*this, working)) ++outcome.unordered;
         handles_.clear();
         for (const auto& row : working) handles_.push_back(row.definition->handle);
     }
@@ -365,6 +359,7 @@ private:
     BookConfig config_;
     const Tape& tape_;
     mutable Rng rng_;
+    k3_book::ExpectedQueue expected_;
     std::vector<no::RequestHandle> handles_;
     std::vector<no::RequestHandle> entries_;
     std::optional<no::CohortHandle> cohort_;

@@ -5,17 +5,17 @@
 // on a long (5x leverage) and a 15 % maintenance requirement. From there the
 // kernel
 //   * gates every opening on the initial requirement: 45 units at 100.00 need
-//     900 of the 1000 account and are admitted; a further 100 units would need
-//     2900 and are refused at every matching candidate
-//     (MatchRejectReason::InitialMargin), never reaching the book;
+//     900 of the 1000 account and are admitted; at the next open of 100.75,
+//     another 100 units would require 145 * 100.75 * 0.20 = 2921.75 against
+//     equity of 1000 + 45 * 0.75 = 1033.75 (MatchRejectReason::InitialMargin);
 //   * solves the live position's liquidation price on request,
 //     native_liquidation_price(): 1000 + 45 (P - 100) = 0.15 * 45 P, so
 //     P = 3500 / 38.25 = 91.5033;
 //   * tests the maintenance requirement at its own check points and, on the
-//     adverse path that breaches it, rests and fills its own liquidation
-//     request at that level -- sized here by NativeLiquidationSizing::Flatten
-//     -- and reports it as a MarginCallEvent whose closed row carries the
-//     model's liquidation_label.
+//     adverse path that breaches it, rests its own liquidation stop at that
+//     level. The sell stop works at 91.50 on the 0.25 ladder and closes all
+//     45 units (NativeLiquidationSizing::Flatten). The kernel reports a
+//     MarginCallEvent and the closed row carries the model's liquidation_label.
 // The L4b hooks are the policy seams around that mechanism:
 //   * margin_check_allowed sees every check point before it runs; a broker
 //     that does not check there answers false (this host admits all of them
@@ -68,7 +68,7 @@ private:
             // Admitted: 45 * 100.00 * 20 % = 900 <= 1000 of equity.
             entry = submit({no::Transact{45.0}, "entry", "margin"}).handle;
         } else if (bars_ == 2) {
-            // Refused by the kernel's opening gate at every candidate: the
+            // Refused by the kernel's opening gate at the next open: the
             // resulting book would need 145 * P * 20 % of initial margin.
             over_leveraged = submit({no::Transact{100.0}, "over-leveraged", "margin"}).handle;
         }
@@ -235,8 +235,10 @@ int main() {
                 "surviving book: equity %.4f, required %.4f, level %.4f\n",
                 call.units, call.mark, call.position_before, call.position_after,
                 call.request().label.c_str(), call.equity, call.required, call.liquidation_price);
-    if (std::fabs(call.mark - 3500.0 / 38.25) > 1e-6) {
-        std::cerr << "expected the liquidation to book at the solved level\n";
+    // expectation corrected: 3500 / 38.25 -> 91.50, because the sell stop
+    // works at floor((3500 / 38.25) / 0.25) = 366 ticks on the fall to 88.
+    if (call.mark != 91.50) {
+        std::cerr << "expected the liquidation to book at the working stop tick\n";
         return 1;
     }
     if (call.position_after != 0.0 || call.request().label != "liquidation") {

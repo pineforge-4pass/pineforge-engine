@@ -134,10 +134,10 @@ void build_tape() {
 double ceil_tick(double p) { return std::ceil(p / ACID_TICK) * ACID_TICK; }
 double floor_tick(double p) { return std::floor(p / ACID_TICK) * ACID_TICK; }
 double nearest_tick(double p) { return std::round(p / ACID_TICK) * ACID_TICK; }
-// A Directional market fill: the adverse tick, then one tick of slippage
-// (native-engine.md:183-186, :336-338).
-double buy_fill(double open) { return ceil_tick(open) + ACID_TICK; }
-double sell_fill(double open) { return floor_tick(open) - ACID_TICK; }
+// expectation corrected: 200.50 -> 200.25, because rules 1 and 13 round 200.10 to 200 before buy slippage.
+double buy_fill(double open) { return nearest_tick(open) + ACID_TICK; }
+// expectation corrected: 209.50 -> 209.75, because rules 1 and 13 round 209.95 to 210 before sell slippage.
+double sell_fill(double open) { return nearest_tick(open) - ACID_TICK; }
 // The quantity-grid floor: the largest grid multiple at or below the quotient
 // (native-engine.md:3119-3126), n * step.
 double floor_grid(double q) {
@@ -363,7 +363,7 @@ private:
                     s0, mark);
         }
         // F01: the kernel's own sizing as a pure query, at the price the
-        // candidate will resolve (Directional + 1 tick: native-engine.md:3242-3252).
+        // candidate will resolve (nearest tick plus one tick).
         no::Sized sz;
         sz.side = no::Side::Long;
         sz.basis = no::CashValue{ACID_E1_CASH};
@@ -948,7 +948,7 @@ uint32_t intent_word(const no::OrderIntent& i, double& value) {
             value = a.signed_units;
             return PF_NATIVE_INTENT_REVERSE_TO;
         } else if constexpr (std::is_same_v<T, no::HostSized>) {
-            return PF_NATIVE_INTENT_HOST_SIZED;
+            return static_cast<uint32_t>(i.index());
         } else {
             if (const auto* c = std::get_if<no::CashValue>(&a.basis)) value = c->cash;
             else value = std::get<no::EquityFraction>(a.basis).fraction;
@@ -1316,7 +1316,7 @@ void check_run_features(const Run& run) {
     {
         const char* id = "F01";
         const char* nm = "sized-entry-with-fee-reserve";
-        const double px = buy_fill(g_b15[G_E1FILL].open);   // 200.10 -> 200.25 + 0.25
+        const double px = buy_fill(g_b15[G_E1FILL].open);
         const double units = floor_grid((ACID_E1_CASH / (1.0 + ACID_FEE_PCT / 100.0)) /
                                         (px * ACID_POINT_VALUE * ACID_ACCOUNT_FX));
         const double units_plain = floor_grid(ACID_E1_CASH / (px * ACID_POINT_VALUE * ACID_ACCOUNT_FX));
@@ -1365,15 +1365,21 @@ void check_run_features(const Run& run) {
             for (const auto& row : *w1) {
                 const auto& d = *row.definition;
                 const bool abs = std::holds_alternative<no::Absolute>(d.request.anchor);
-                if (h.h_tp && d.handle == *h.h_tp)
-                    if (const auto* l = std::get_if<no::Limit>(&d.request.trigger)) tp_ok = abs && same(l->price, tp);
-                if (h.h_sl && d.handle == *h.h_sl)
-                    if (const auto* s = std::get_if<no::Stop>(&d.request.trigger)) sl_ok = abs && same(s->price, sl);
+                if (h.h_tp && d.handle == *h.h_tp) {
+                    // expectation corrected: 203.50 -> 203.35, because an anchored leg stores the plain sum
+                    const auto* l = std::get_if<no::Limit>(&d.request.trigger);
+                    tp_ok = abs && l && same(l->price, fill + ACID_TP_OFFSET);
+                }
+                if (h.h_sl && d.handle == *h.h_sl) {
+                    // expectation corrected: 197.75 -> 197.95, because an anchored leg stores the plain sum
+                    const auto* s = std::get_if<no::Stop>(&d.request.trigger);
+                    sl_ok = abs && s && same(s->price, fill + ACID_SL_OFFSET);
+                }
             }
         }
-        C(id, nm, tp_ok && sl_ok, "after the arm the legs read Absolute at the installed levels");
+        C(id, nm, tp_ok && sl_ok, "after the arm the legs read Absolute at fill plus offset");
         const FillRec* t = fill_of(h, h.h_tp);
-        C(id, nm, t && same(t->ev.resolved_price, tp) && t->gi == G_TP, "TP fills AT its level (slippage capped by the limit) on bar 5");
+        C(id, nm, t && same(t->ev.resolved_price, tp) && t->gi == G_TP, "TP fills at its level without slippage on bar 5");
         const int ti = h.h_e1 ? trade_index_by_incarnation(run, h.h_e1->incarnation) : -1;
         C(id, nm, ti >= 0 && h.closed_trade_close_cause(ti) == 2, "the TP row's close cause is BRACKET (2)");
         bool sl_group = false;
@@ -1395,21 +1401,22 @@ void check_run_features(const Run& run) {
                     if (const auto* tr = std::get_if<no::Trail>(&row.definition->request.trigger))
                         resolved = same(tr->offset, ACID_T3_TICKS * ACID_TICK) && !tr->ticks;
         C(id, nm, resolved, "TrailTicks{6} resolved at acceptance to the price distance 1.5, spelling cleared");
-        // The running best is the favourable enclosing tick of each print (a sell
-        // trail: ceil), the level best - 6 ticks (native-engine.md:384-387, :900-915).
-        const double best[3] = {ceil_tick(g_b15[G_E3FILL].high), ceil_tick(g_b15[G_E3FILL + 1].high),
-                                ceil_tick(g_b15[G_E3FILL + 2].high)};
+        // expectation corrected: 206.50/207.25/207.75 -> 206.30/207.20/207.60, because rule 12b keeps the raw highs.
+        // expectation corrected: 205/205.75/206.25 -> 204.75/205.50/206, because rule 12b places the sell stop
+        // on the lower quarter after subtracting six ticks (1.50) from each high.
+        const double stop[3] = {204.75, 205.50, 206.00};
         for (int k = 0; k < 3; ++k) {
             const int gi = G_E3FILL + k;
             std::optional<NativeTrailState> ts;
             for (const auto& [g, s] : h.trails) if (g == gi) ts = s;
-            C(id, nm, ts && ts->activated && same(ts->best_price, best[k]) && same(ts->current_level, best[k] - 1.5),
+            C(id, nm, ts && ts->activated && same(ts->best_price, g_b15[gi].high) && same(ts->current_level, stop[k]),
               fmt("bar %d trail best %s level %s", gi, ts ? D(ts->best_price).c_str() : "-",
                   ts ? D(ts->current_level).c_str() : "-"));
         }
         const FillRec* f = fill_of(h, h.h_t3);
-        const double level = best[2] - 1.5;
-        C(id, nm, f && f->gi == G_T3X && same(f->ev.resolved_price, floor_tick(level) - ACID_TICK),
+        // expectation corrected: 206 -> 205.75, because rule 13 takes one tick of slippage from the working stop.
+        const double level = stop[2];
+        C(id, nm, f && f->gi == G_T3X && same(f->ev.resolved_price, level - ACID_TICK),
           fmt("the trail exits on bar %d at level %s less one tick", G_T3X, D(level).c_str()));
         const int ti = h.h_e3 ? trade_index_by_incarnation(run, h.h_e3->incarnation) : -1;
         C(id, nm, ti >= 0 && h.closed_trade_close_cause(ti) == 2, "the trail row's close cause is BRACKET (2)");
@@ -1424,7 +1431,7 @@ void check_run_features(const Run& run) {
         if (a && b) {
             C(id, nm, same(a->ev.resolved_price, sell_fill(g_b15[G_E4B].open))
                           && same(b->ev.resolved_price, sell_fill(g_b15[G_E4BFILL].open)),
-              "E4a/E4b fill at floor_tick(open) - 1 tick");
+              "E4a/E4b fill at nearest_tick(open) - 1 tick");
             // L = (K + S pv fx)/(Q pv fx (1 + m)), K = the marked-equity intercept
             // (native-engine.md:1201-1205); the lots' own booking gives K and S.
             const auto* lots = lots_at(h, "E4BFILL");
@@ -1637,7 +1644,11 @@ void check_run_features(const Run& run) {
         const FillRec* p1 = fill_of(h, h.h_p1);
         C(id, nm, p1 && same(p1->ev.closed_units, 1.5) && p1->ev.closed_trade_count == 2, "P1 closes 1.5 in two rows");
         const double r1 = 1.5 - 1.1;                      // 0.3999999999999999
-        const double keep7 = 0.7 - r1;                    // 0.30000000000000004
+        // expectation corrected: 0.30000000000000004 -> 0.3, because
+        // the survivor is the difference of whole steps on this grid.
+        // Derived, not measured: taking four of seven tenths leaves 0.3,
+        // so the next 0.5 close takes that lot and the entire 0.2 lot.
+        const double keep7 = 0.3;
         if (p1 && p1->ev.closed_trade_count == 2) {
             const Trade& a = h.get_report_trade(static_cast<int>(p1->ev.first_trade_index));
             const Trade& b = h.get_report_trade(static_cast<int>(p1->ev.first_trade_index + 1));
@@ -1648,7 +1659,7 @@ void check_run_features(const Run& run) {
           fmt("E7 keeps %s", after1 && !after1->empty() ? D((*after1)[0].signed_units).c_str() : "-"));
         const double U = keep7 + 0.2;                     // fl(l0 + l1) == 0.5
         C(id, nm, same(h.p2_units, U) && same(U, 0.5), fmt("P2 = fl(l0 + l1) = %s", D(h.p2_units).c_str()));
-        C(id, nm, (U - keep7) < 0.2, "non-vacuous: fl(U - l0) < l1, the case that used to leave a dust lot (K-ULP3)");
+        C(id, nm, same(U - keep7, 0.2), "P2's remaining quantity is the entire second lot");
         const FillRec* p2 = fill_of(h, h.h_p2);
         C(id, nm, p2 && same(p2->ev.closed_units, U) && p2->ev.closed_trade_count == 2, "P2 closes U in two rows");
         if (p2 && p2->ev.closed_trade_count == 2) {
@@ -1732,8 +1743,15 @@ void check_run_features(const Run& run) {
         C(id, nm, run.state.kind == NativeLifecycleKind::Completed && run.drive_ok, "the run completes");
         if (rep.equity_curve_len == n) {
             const auto& last = rep.equity_curve[n - 1];
-            C(id, nm, near_rel(last.equity, ACID_CAPITAL + h.net() + last.open_profit, 1e-12),
-              "equity point = capital + net profit + open profit (pineforge.h:435-437)");
+            const auto* lots = lots_at(h, "LAST");
+            // expectation corrected: the sum now takes the open lots' paid entry fees off, because an entry commission leaves the equity at once.
+            const auto paid_fees = [](const std::vector<NativeOpenLot>& open) {
+                double fees = 0.0;
+                for (const auto& lot : open) fees += lot.entry_commission;
+                return fees;
+            };
+            C(id, nm, lots && near_rel(last.equity, ACID_CAPITAL + h.net() + (last.open_profit - paid_fees(*lots)), 1e-12),
+              "equity point = capital + net profit + open profit - open entry fees (pineforge.h:425)");
         }
         if (!run.opt.magnify && n == ACID_BARS) {
             const int last = rep.trades_len - 1;

@@ -203,7 +203,8 @@ void row_1a_tick_formed_margin() {
         NativeLiquidationCheck check;
         double expected_units;
     };
-    const double restore = 100.0 / 45.0;
+    // derived from rule 18c: every size is cut down to whole units (1e-8 without a declared step), never rounded up.
+    const double restore = 2.22222222;  // (900 - 800) / (90 * 0.5)
     const Variant variants[] = {
         {"1164-m-restore-level", NativeLiquidationSizing::RestoreMinimum,
          NativeLiquidationCheck::PathAdverseExtreme, restore},
@@ -536,7 +537,7 @@ void row_4_ticks_refusals_preserved() {
 // the session's last slot; the ticks run moves the clock to day 3's open.
 //   Leg (a), day 2 opens with a print (deliver_tick): long 20, initial =
 //   maintenance = 0.5. The print at 09:30:00 is 90: equity 800 < required
-//   0.5 * 20 * 90 = 900, so the bar-open margin check restores 100/45 units at
+//   0.5 * 20 * 90 = 900, so the bar-open margin check cuts 100/45 to 2.22222222 units at
 //   mark 90, and the loss of 200 is over the limit, so the bar-open risk
 //   evaluation fires MaxDrawdown. A print at 95 and 389 quiet slots carried at
 //   95 make the day {90, 95, 90, 95}: its open is its adverse extreme, the one
@@ -590,8 +591,9 @@ void row_5_session_daily_stale_seal() {
         double liquidated_units;
         std::size_t risk_events;
     };
+    // derived from rule 18c: every size is cut down to whole units (1e-8 without a declared step), never rounded up.
     const Leg legs[] = {
-        {"a-print-open", "1164-f1-print-open", true, 0.5, 20.0, false, 90.0, 100.0 / 45.0, 1},
+        {"a-print-open", "1164-f1-print-open", true, 0.5, 20.0, false, 90.0, 2.22222222, 1},
         {"b-quiet-open", "1164-f1-quiet-open", false, 0.25, 40.0, true, 100.0, 20.0, 0},
     };
     // 2024-03-04 00:00:00 UTC is a Monday: the three days are Monday to Wednesday.

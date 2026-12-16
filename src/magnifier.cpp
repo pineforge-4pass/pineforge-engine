@@ -7,8 +7,6 @@
 
 namespace pineforge {
 
-using internal::kPathTimeEps;
-
 namespace {
 // The direct four-sample path's test switch and probe
 // (internal::set_direct_endpoints, internal::count_endpoint_paths; the
@@ -140,8 +138,7 @@ void fill_endpoints_t_values(std::vector<double>& t_values, int N,
     double mandatory[4] = {0.0, b0, b1, 1.0};
     // Remove duplicates (e.g. if a segment has zero length)
     std::sort(mandatory, mandatory + 4);
-    const int kept = static_cast<int>(std::unique(mandatory, mandatory + 4,
-        [](double a, double b) { return std::fabs(a - b) < kPathTimeEps; }) - mandatory);
+    const int kept = static_cast<int>(std::unique(mandatory, mandatory + 4) - mandatory);
 
     if (N == kept) {
         // Exact match: use all mandatory points
@@ -165,11 +162,8 @@ void fill_endpoints_t_values(std::vector<double>& t_values, int N,
     for (int i = 1; i <= remaining; ++i) {
         double t = static_cast<double>(i) / (remaining + 1);
         // Avoid duplicating mandatory points
-        bool dup = false;
-        for (int m = 0; m < kept; ++m) {
-            if (std::fabs(t - mandatory[m]) < kPathTimeEps) { dup = true; break; }
-        }
-        if (!dup) t_values[filled++] = t;
+        if (std::find(mandatory, mandatory + kept, t) == mandatory + kept)
+            t_values[filled++] = t;
     }
     // If we still need more (because some uniform pts coincided
     // with mandatory), fill with finer uniform
@@ -191,16 +185,11 @@ bool internal::sample_endpoints4(const Bar& bar, bool high_first, double out[4])
     if (!(legs.total > 0.0) || !std::isfinite(legs.total)) return false;
     // Its mandatory times {0, b0, b1, 1} are already ascending on a finite
     // positive path -- 0 <= len0 <= len0 + len1 <= total, and rounding keeps
-    // that order -- so its sort leaves them in place, and its dedup removes
-    // one exactly when a neighbouring pair is closer than kPathTimeEps; then
-    // four samples are not the mandatory set, and the general routine
-    // serves the bar.
+    // that order. Only equal times leave a slot for the general sampler
+    // to fill with an interior point.
     const double b0 = legs.len0 / legs.total;
     const double b1 = (legs.len0 + legs.len1) / legs.total;
-    if (std::fabs(0.0 - b0) < kPathTimeEps || std::fabs(b0 - b1) < kPathTimeEps
-        || std::fabs(b1 - 1.0) < kPathTimeEps) {
-        return false;
-    }
+    if (b0 == 0.0 || b0 == b1 || b1 == 1.0) return false;
     // The four t-values mapped exactly as the general routine maps them, its
     // two endpoints written as it overwrites them.
     out[0] = legs.p0;

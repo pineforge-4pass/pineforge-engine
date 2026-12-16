@@ -2,8 +2,49 @@
 #include <cstdint>
 #include <ctime>
 #include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
 
 namespace pineforge {
+
+// Local civil dates in the instrument's own time zone, in supplied order.
+using SessionCorrections = std::vector<std::pair<std::int32_t, std::string>>;
+using SessionHolidays = std::vector<std::int32_t>;
+
+inline bool valid_session_date(std::int32_t date) noexcept {
+    if (date < 10000101 || date > 99991231) return false;
+    const int year = date / 10000, month = date / 100 % 100, day = date % 100;
+    if (month < 1 || month > 12 || day < 1) return false;
+    constexpr int days[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    const bool leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    return day <= days[month - 1] + (month == 2 && leap);
+}
+
+inline std::int32_t parse_session_date(std::string_view text) noexcept {
+    if (text.size() != 8) return 0;
+    std::int32_t date = 0;
+    for (char c : text) {
+        if (c < '0' || c > '9') return 0;
+        date = date * 10 + (c - '0');
+    }
+    return valid_session_date(date) ? date : 0;
+}
+
+template<class Sink, class Symbol>
+inline void hash_symbol_metadata(Sink& f, const Symbol& symbol) {
+    if (symbol.country.empty() && symbol.session_corrections.empty()
+        && symbol.session_holidays.empty()) return;
+    f.s("symbol-local-dates/v1");
+    f.s(symbol.country);
+    f.u(symbol.session_corrections.size());
+    for (const auto& row : symbol.session_corrections) {
+        f.u(row.first);
+        f.s(row.second);
+    }
+    f.u(symbol.session_holidays.size());
+    for (const auto date : symbol.session_holidays) f.u(date);
+}
 
 // TradingView accepts fixed-offset names like "GMT+1" / "UTC-5" with the
 // human-readable sign convention. POSIX TZ strings use the opposite sign, so
@@ -163,15 +204,15 @@ int64_t session_trading_day_open_ms(int64_t bar_ms,
 // syminfo.session is the regular session: session.isfirstbar_regular /
 // islastbar_regular mark its day, and session.isfirstbar / islastbar the
 // chart's, which on an extended-hours chart takes in the pre- and post-market
-// bars the chart holds (PineStrategyHost's session flags, tests/
-// test_session_extended_day_tape.cpp). A chart without extended hours holds
-// none, so there each pair is one bar.
+// bars the chart holds (PineStrategyHost's session flags). A chart
+// without extended hours holds none, so there each pair is one
+// bar.
 //
 // Pre/post-market predicates assume standard US ETH windows around the day:
 //   premarket : 04:00 – its first open, postmarket: its last close – 20:00,
 // over every window in any order; a break between windows is neither, and an
-// overnight or 24-hour session has neither (TradingView's TSE, HKEX, CBOT, CME
-// and OANDA tapes, tests/test_session_prepost_windows_tape.cpp).
+// overnight or 24-hour session has
+// neither.
 // ---------------------------------------------------------------------------
 
 bool session_in_market(const std::string& session,
@@ -302,16 +343,8 @@ inline bool pine_session_ispostmarket(const std::string& session, const std::str
 // (session_argument_intraday_bar in src/session_time.cpp). The tapes pin a
 // script's own session argument in New York and London; other zones follow
 // the same form untaped.
-// `transition_wall_clock` = false restores the plain wall-clock windows the
-// engine read before. Process-wide and on by default; no script, input or
-// public API reaches it: only tests change it.
 // ---------------------------------------------------------------------------
 namespace detail {
-struct SessionClockSwitches {
-    bool transition_wall_clock = true;
-};
-SessionClockSwitches& session_clock_switches() noexcept;
-
 // The close of the intraday `tf` bar holding `bar_ms` on the SYMBOL's own
 // session `session` in `tz`: the chart's time_close as the Pine host reads it
 // on an intraday chart (timeframe_time_close's six-argument reading, no

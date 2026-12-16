@@ -35,12 +35,7 @@ bool source::PineStrategyHost::set_aux_security_feed(const Bar* bars, int n,
             RunFailureCode::security_feed_refused, {{"reason", "aux_feed_shape"}});
         return false;
     }
-    int seconds = 0;
-    try {
-        seconds = internal::tf_to_clock_seconds(input_tf);
-    } catch (...) {
-        seconds = 0;
-    }
+    const int seconds = request_clock_seconds(input_tf);
     if (seconds <= 0) {
         note_run_failure(*this, "auxiliary request.security feed requires a fixed positive input_tf",
                          RunFailureCode::security_feed_refused,
@@ -109,15 +104,8 @@ void source::PineStrategyHost::prepare_aux_security_chart_ranges(
             "auxiliary request.security feed requires at least one native chart bar");
     }
 
-    int chart_seconds = 0;
-    int aux_seconds = 0;
-    try {
-        chart_seconds = internal::tf_to_clock_seconds(chart_tf);
-        aux_seconds = internal::tf_to_clock_seconds(aux_security_input_tf_);
-    } catch (...) {
-        chart_seconds = 0;
-        aux_seconds = 0;
-    }
+    const int chart_seconds = request_clock_seconds(chart_tf);
+    const int aux_seconds = request_clock_seconds(aux_security_input_tf_);
     if (chart_seconds <= 0 || aux_seconds <= 0
         || aux_seconds >= chart_seconds) {
         throw coded<std::runtime_error>(
@@ -194,11 +182,6 @@ void source::PineStrategyHost::prepare_aux_security_chart_ranges(
     };
     if (calendar_chart) {
         const int64_t first_chart_timestamp = chart_bars[0].timestamp;
-        const bool daily_range = security_range_start_na_warmup_
-            && chart_period == CalendarPeriod::DAY && chart_seconds == 86400;
-        const int64_t first_request_timestamp = daily_range
-            ? session_period_open_ms(first_chart_timestamp, "UTC", "24x7", CalendarPeriod::DAY)
-            : first_chart_timestamp;
         for (std::size_t aux_index = 0;
              aux_index < aux_security_bars_.size(); ++aux_index) {
             const int64_t aux_timestamp =
@@ -206,10 +189,9 @@ void source::PineStrategyHost::prepare_aux_security_chart_ranges(
             const int64_t period_key = session_period_open_ms(
                 aux_timestamp, syminfo_.timezone, syminfo_.session,
                 chart_period);
-            // The earlier part of this UTC date can belong to the previous
-            // session. It is history for finer requests on chart bar zero.
-            if (aux_timestamp < first_request_timestamp || period_key > last_chart_key
-                || (aux_timestamp >= first_chart_timestamp && period_key < first_chart_key)) {
+            // History before the first chart open is fed independently.
+            if (aux_timestamp < first_chart_timestamp || period_key < first_chart_key
+                || period_key > last_chart_key) {
                 continue;
             }
             while (chart_index + 1 < static_cast<std::size_t>(n_chart)
@@ -253,15 +235,41 @@ int64_t source::PineStrategyHost::aux_security_calling_close_ms() const {
                                        syminfo_.timezone, syminfo_.session),
             syminfo_.timezone, syminfo_.session, chart_period);
     }
-    int chart_seconds = 0;
-    try {
-        chart_seconds = internal::tf_to_clock_seconds(input_tf_);
-    } catch (...) {
-        chart_seconds = 0;
-    }
+    const int chart_seconds = request_clock_seconds(input_tf_);
     return chart_seconds > 0
         ? current_bar_.timestamp + static_cast<int64_t>(chart_seconds) * 1000
         : 0;
+}
+
+void source::PineStrategyHost::feed_aux_history(
+        const std::vector<Bar>& bars, int64_t first_chart_open) {
+    auto it = std::lower_bound(bars.begin(), bars.end(), security_data_start_ms_,
+        [](const Bar& bar, int64_t time) { return bar.timestamp < time; });
+    if (it == bars.end() || it->timestamp >= first_chart_open) return;
+
+    // Earlier closes advance history before the first merge latch opens.
+    // An array's expression consumes them without adding chart elements.
+    const auto next = security_next_input_ms_;
+    for (; it != bars.end() && it->timestamp < first_chart_open; ++it) {
+        security_next_input_ms_ = it + 1 == bars.end() ? 0 : (it + 1)->timestamp;
+        for (auto& state : security_eval_states_) {
+            auto& pine = pine_security_state(state.sec_id);
+            if (pine.finer_feed_served != aux_security_finer_feeding_) continue;
+            pine_feed_security_eval_state(state, *it, false);
+            if (!pine.lower_tf_array_requested) continue;
+            auto& rows = pine.lower_tf_input_buffer;
+            if (rows.size() >= static_cast<std::size_t>(pine.lower_tf_input_aggregation_ratio)) {
+                const auto consumed = publish_lower_tf_rows(state, pine, rows, false);
+                rows.erase(rows.begin(), rows.begin() + static_cast<std::ptrdiff_t>(consumed));
+            }
+        }
+    }
+    for (auto& state : security_eval_states_) {
+        auto& pine = pine_security_state(state.sec_id);
+        if (pine.finer_feed_served == aux_security_finer_feeding_ && pine.lower_tf_array_requested)
+            pine.lower_tf_input_buffer.clear();
+    }
+    security_next_input_ms_ = next;
 }
 
 void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) {
@@ -293,35 +301,12 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
             && same_calendar_timeframe(*requested_timeframe, *chart_timeframe)
             && !pine.heikinashi && !pine.lower_tf_array_requested);
     }
-    // Earlier inputs belong to each selected timeframe's history. Feed them
-    // in time order before publishing even the first native chart value.
-    // On a chart that takes the chart-start rules, this interval starts at the
-    // first chart input.
-    const bool chart_start = chart_takes_pre_chart_rules();
-    if (idx == 0 && (!chart_start || security_first_chart_bar_ms_ < calling_bar->timestamp)
-        && std::any_of(pine_security_states_.begin(), pine_security_states_.end(),
-            [](const auto& entry) { return entry.second.series_selected_timeframe; })) {
-        const auto next = security_next_input_ms_;
-        auto it = !chart_start ? aux_security_bars_.begin()
-            : std::lower_bound(aux_security_bars_.begin(), aux_security_bars_.end(),
-                security_first_chart_bar_ms_, [](const Bar& b, int64_t t) { return b.timestamp < t; });
-        for (; it != aux_security_bars_.end() && it->timestamp < calling_bar->timestamp; ++it) {
-            security_next_input_ms_ = it + 1 == aux_security_bars_.end() ? 0 : (it + 1)->timestamp;
-            for (auto& state : security_eval_states_)
-                if (pine_security_state(state.sec_id).series_selected_timeframe)
-                    pine_feed_security_eval_state(state, *it, false);
-        }
-        security_next_input_ms_ = next;
-    }
+    if (idx == 0) feed_aux_history(aux_security_bars_, calling_bar->timestamp);
     const std::size_t missing = std::numeric_limits<std::size_t>::max();
     const bool empty_slice = begin == missing || end == missing;
-    // The chart supplies its own intraday candle even inside a finer-feed gap. Longer
-    // fixed periods, and a coarser request's bucket, take it only before the feed starts.
-    const bool use_chart_for_empty_slice = empty_slice && script_tf_seconds_ > 0
-        && calendar_period_for(script_tf_) == CalendarPeriod::NONE
-        && !aux_security_bars_.empty()
-        && (script_tf_seconds_ < kSecPerDay
-            || calling_bar->timestamp < aux_security_bars_.front().timestamp);
+    // The chart supplies its own candle in a feed gap. A larger request
+    // can also use the chart before its input feed starts.
+    const bool use_chart_for_empty_slice = empty_slice && !aux_security_bars_.empty();
     const bool before_feed = use_chart_for_empty_slice
         && calling_bar->timestamp < aux_security_bars_.front().timestamp;
     for (std::size_t state_index = 0; state_index < security_eval_states_.size();
@@ -333,12 +318,7 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
             const auto& site = pine_security_state(state.sec_id);
             if (!state.tf.empty() && !site.heikinashi
                 && !site.lower_tf_array_requested) {
-                int requested_seconds = 0;
-                try {
-                    requested_seconds = internal::tf_to_clock_seconds(state.tf);
-                } catch (...) {
-                    requested_seconds = 0;
-                }
+                const int requested_seconds = request_clock_seconds(state.tf);
                 chart_series = requested_seconds == script_tf_seconds_
                     && calendar_period_for(state.tf) == CalendarPeriod::NONE;
                 if (before_feed && requested_seconds > script_tf_seconds_ && !site.lookahead_on) {
@@ -349,11 +329,11 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
             }
         }
         if ((!chart_series && !chart_bucket_input)
-            || security_input_precedes_range_start(state, calling_bar->timestamp)) {
+            || request_input_excluded(state, calling_bar->timestamp)) {
             continue;
         }
         auto& pine = pine_security_state(state.sec_id);
-        if (pine.no_loaded_bars
+        if (pine.no_loaded_bars || pine.uses_native_intrabar_feed()
             || (state.eval_complete_count > 0
                 && state.current_bar.timestamp == calling_bar->timestamp)) {
             continue;
@@ -370,8 +350,7 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
             security_calling_close_ms_ = close;
             continue;
         }
-        state.current_bar = *calling_bar;
-        state.current_sub_bar_count = 1;
+        state.current_sub_bar_count = 1;  // The calling bar itself is the only input.
         ++state.feed_count;
         ++state.eval_complete_count;
         pine.last_published_label = calling_bar->timestamp;
@@ -381,30 +360,15 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
         dispatch_pine_request(state, *calling_bar, true,
                               state.eval_complete_count - 1, true);
     }
-    if (empty_slice) return;
+    if (empty_slice) {
+        publish_lower_tf_arrays();
+        return;
+    }
 
     security_calling_close_ms_ = aux_security_calling_close_ms();
     // The calling chart bar's time, where TradingView merges a finer
     // lookahead_on request (calling_open_latches_first).
     const int64_t calling_open_ms = calling_bar->timestamp;
-    std::size_t chart_begin = begin;
-    // Preserve the original session slice for chart and coarser requests.
-    if (idx == 0 && security_range_start_na_warmup_ && script_tf_seconds_ == 86400
-        && calendar_period_for(script_tf_) == CalendarPeriod::DAY
-        && aux_security_bars_[begin].timestamp < security_first_chart_bar_ms_) {
-        const auto& tz = syminfo_.timezone;
-        const auto& session = syminfo_.session;
-        const auto first_key = session_period_open_ms(
-            session_covered_instant_ms(security_first_chart_bar_ms_, tz, session),
-            tz, session, CalendarPeriod::DAY);
-        while (chart_begin < end) {
-            const auto stamp = aux_security_bars_[chart_begin].timestamp;
-            if (stamp >= security_first_chart_bar_ms_
-                && session_period_open_ms(stamp, tz, session, CalendarPeriod::DAY) >= first_key)
-                break;
-            ++chart_begin;
-        }
-    }
 
     // A first-bucket-latched evaluator (calling_open_latches_first) starts
     // every chart bar's slice live and is deferred once its first bucket of
@@ -413,15 +377,10 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
         PineSecurityEvalState& pine = pine_security_state(state.sec_id);
         pine.first_bucket_published = false;
         pine.deferred_aux.clear();
-        pine.slice_open_label = chart_begin < end
-            ? state.aggregator.bucket_open_ms(aux_security_bars_[chart_begin].timestamp)
-            : 0;
+        pine.slice_open_label = state.aggregator.bucket_open_ms(aux_security_bars_[begin].timestamp);
     }
 
-    // Lower-TF arrays belong to the native chart slice, not a raw UTC bucket.
-    // Accumulate the entire symbol-clock-aligned slice here and publish it only
-    // after its final auxiliary bar. This keeps an overnight 17:00-17:00 daily
-    // bar as one array even though its raw timestamps cross UTC midnight.
+    // Keep the native chart slice intact across session and date boundaries.
     for (std::size_t i = begin; i < end; ++i) {
         const Bar& aux_bar = aux_security_bars_[i];
         const bool calling_bar_complete = (i + 1 == end);
@@ -435,18 +394,6 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
             auto& state = security_eval_states_[state_index];
             if (uses_native_chart[state_index]) continue;
             PineSecurityEvalState& pine = pine_security_state(state.sec_id);
-            if (i < chart_begin) {
-                if (chart_start && aux_bar.timestamp < security_first_chart_bar_ms_) continue;
-                // A marked request has already consumed these earlier inputs.
-                if (pine.series_selected_timeframe) continue;
-                const int seconds = state.tf.empty() ? 0 : internal::tf_to_clock_seconds(state.tf);
-                if (seconds <= 0 || seconds >= script_tf_seconds_) continue;
-                // History warms a finer series before lookahead chooses the
-                // first bucket of the chart session.
-                if (!pine.lower_tf_array_requested)
-                    pine_feed_security_eval_state(state, aux_bar, calling_bar_complete);
-                continue;
-            }
             if (!pine.lower_tf_array_requested) {
                 // TradingView merges the requested bar opening at or before
                 // the calling bar's time. When none does -- OANDA stamps its
@@ -459,18 +406,16 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
                 // singleton) is that bar too (lab tv w8c-ltfon-3m-xau1d, the
                 // Black Friday bar): finalize and publish it first; lookahead_on
                 // evaluated it on its sub-bars, so it rewrites that slot.
-                // Heikin-Ashi sites keep the path below.
-                if (pine.calling_open_latches_first && !pine.heikinashi
+                if (pine.calling_open_latches_first
                     && !pine.first_bucket_published
                     && state.aggregator.bucket_open_ms(aux_bar.timestamp)
                            > calling_open_ms) {
                     if (state.aggregator.has_pending_partial()) {
                         AggregatedBar tail = state.aggregator.complete_pending_partial();
                         if (tail.is_complete) {
-                            state.current_sub_bar_count =
-                                std::max(tail.sub_bar_count, 2);
+                            state.current_sub_bar_count = tail.sub_bar_count;
                             substitute_native_security_bar(state, tail.bar);
-                            state.current_bar = tail.bar;
+                            pine.apply_heikin_ashi(tail.bar, true);
                             state.eval_complete_count++;
                             pine.last_published_label = tail.bar.timestamp;
                             internal::AmbientEmaSeedingScope tail_warmup_scope(
@@ -520,81 +465,13 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
                 }
                 continue;
             }
-            if (security_input_precedes_range_start(state, aux_bar.timestamp)) {
-                continue;
-            }
-            if (pine.lower_tf_use_input) {
-                pine.lower_tf_input_buffer.push_back(aux_bar);
-            } else if (pine.lower_tf_emulation) {
-                std::vector<Bar> synthetic = internal::synthesize_lower_tf_bars(
-                    aux_bar, pine.lower_tf_ratio, pine.lower_tf_seconds);
-                if (synthetic.empty()) {
-                    throw coded<std::runtime_error>(
-                        RunFailureCode::engine_invariant, {},
-                        "request.security_lower_tf could not synthesize auxiliary sub-bars");
-                }
-                pine.lower_tf_input_buffer.insert(
-                    pine.lower_tf_input_buffer.end(),
-                    synthetic.begin(), synthetic.end());
-            } else {
-                throw coded<std::runtime_error>(
-                    RunFailureCode::engine_invariant, {},
-                    "request.security_lower_tf auxiliary routing is not initialized");
-            }
+            // Array elements belong to the chart slice only.
+            pine_feed_security_eval_state(state, aux_bar, calling_bar_complete);
         }
     }
 
     security_calling_close_ms_ = 0;
-
-    // On the pump's runtime block when it has one (the per-pump state cache).
-    for (auto& state : security_eval_states_) {
-        PineSecurityEvalState& pine = pine_security_state(state.sec_id);
-        if (!pine.lower_tf_array_requested) continue;
-        internal::AmbientEmaSeedingScope warmup_scope(
-            NativeExecutionConsumer::bound(*this).pump_ambient(),
-            chart_start ? security_ema_na_warmup(pine.series_selected_timeframe)
-                : security_range_start_na_warmup_);
-        int aggregate_ratio = pine.lower_tf_emulation
-            ? 1 : pine.lower_tf_input_aggregation_ratio;
-        if (aggregate_ratio < 1) aggregate_ratio = 1;
-        const int count = static_cast<int>(pine.lower_tf_input_buffer.size());
-        std::vector<Bar> requested_bars;
-        requested_bars.reserve(
-            static_cast<std::size_t>(count / aggregate_ratio + 1));
-        if (aggregate_ratio == 1) {
-            requested_bars.assign(pine.lower_tf_input_buffer.begin(),
-                                  pine.lower_tf_input_buffer.end());
-        } else {
-            for (int i = 0; i + aggregate_ratio <= count;
-                 i += aggregate_ratio) {
-                Bar aggregate = pine.lower_tf_input_buffer[
-                    static_cast<std::size_t>(i)];
-                double volume = aggregate.volume;
-                for (int j = 1; j < aggregate_ratio; ++j) {
-                    const Bar& next = pine.lower_tf_input_buffer[
-                        static_cast<std::size_t>(i + j)];
-                    aggregate.high = std::max(aggregate.high, next.high);
-                    aggregate.low = std::min(aggregate.low, next.low);
-                    aggregate.close = next.close;
-                    volume += next.volume;
-                }
-                aggregate.volume = volume;
-                requested_bars.push_back(aggregate);
-            }
-        }
-
-        pine.lower_tf_sub_bar_index = 0;
-        for (const Bar& bar : requested_bars) {
-            state.feed_count++;
-            state.current_bar = bar;
-            state.current_sub_bar_count = 1;
-            state.eval_complete_count++;
-            dispatch_pine_request(state, bar, true,
-                                  state.eval_complete_count - 1, true);
-            pine.lower_tf_sub_bar_index++;
-        }
-        pine.lower_tf_input_buffer.clear();
-    }
+    publish_lower_tf_arrays();
 }
 
 void source::PineStrategyHost::feed_deferred_aux_security_for_chart_bar(int chart_index) {

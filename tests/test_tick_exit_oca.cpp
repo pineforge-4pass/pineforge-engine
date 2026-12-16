@@ -207,15 +207,15 @@ bool control(const std::vector<Bar>& bars) {
               << changed.last_error() << "', expected both empty\n";
     if (!ready) return false;
 
-    const bool differs = baseline.units_after_touch != changed.units_after_touch;
-    std::cerr << (differs ? "  " : "  NOT COMPARED: ")
+    const bool match = baseline.units_after_touch == 1 && changed.units_after_touch == 2;
+    std::cerr << (match ? "  " : "  NOT COMPARED: ")
               << "baseline units after bar " << first_touch << ' '
               << baseline.units_after_touch << "/1, changed "
-              << changed.units_after_touch << "/2, result differs " << differs << "/1\n";
+              << changed.units_after_touch << "/2\n";
     std::printf("%s control baseline-after=%.2f changed-after=%.2f\n",
-                differs ? "PASS" : "FAIL", baseline.units_after_touch,
+                match ? "PASS" : "FAIL", baseline.units_after_touch,
                 changed.units_after_touch);
-    return baseline.units_after_touch == 1 && changed.units_after_touch == 2 && differs;
+    return match;
 }
 } // namespace
 

@@ -56,9 +56,8 @@ if (code != NULL && code[0] != '\0') {
   and `<pineforge/run_failure.hpp>`) is the compile-time probe. At run time a
   harness looks the two symbols up (`dlsym`, Python's `hasattr`): a strategy
   library built against an earlier runtime lacks them. The getters are
-  additive exports and move no layout; the current `PF_ABI_VERSION` is 7.
-  <!-- expectation corrected: 6 -> 7, because the public source-adapter
-  placement struct gains the exit's requested percentage. -->
+  additive exports and move no layout; the current `PF_ABI_VERSION` is 8.
+  <!-- expectation corrected: 7 -> 8, because the old host-sized intent is rejected. -->
 
 A failed run is read from the code, never from the text alone.
 `docker/run_json.py` fails a run when the code is non-empty, the text is
@@ -122,9 +121,10 @@ rate to read. `strategy.convert_to_account`, `strategy.convert_to_symbol` and
 `request.currency_rate` answer only from the rate the embedding host supplied
 (#strategy_set_account_currency_fx_scalar, the `account_currency_fx` metadata
 key or #strategy_set_account_currency_fx_series); the same currency on both
-sides needs none. Its `reason` is `rate_unavailable` when no supplied rate is
-in effect at the evaluated time, `unsupported_pair` for a pair other than the
-symbol's currency and the account's, and `invalid_currency` for a missing or
+sides needs none. For a chart calculation, the evaluation time for the
+rate is the chart bar's open. Its `reason` is `rate_unavailable` when no
+supplied rate is in effect then, `unsupported_pair` for a pair other than
+the symbol's currency and the account's, and `invalid_currency` for a missing or
 invalid currency code. Its `function` is the call without its namespace
 (`convert_to_account`, `convert_to_symbol`, `currency_rate`), `from` and `to`
 are the currencies the call converts between, `symbol_currency` and
@@ -318,8 +318,8 @@ other `strategy_create_failed` lines omit it.
 | `strategy_settings_rejected` | `strategy` | no | `field` (vocab, 33 values) | A strategy() declaration setting (or its override) is not a value the engine accepts. |
 | `strategy_value_invalid` | `strategy` | no | `field` (string), `reason` (vocab, 3 values) | The strategy supplied an invalid actionable value (a non-finite number, invalid text or an overflowing finite value) to a declaration, setting or command that needs a valid one. |
 | `stream_input_rejected` | `input` | no | none | A streaming input (bar, tick or auxiliary bar) was refused. |
-| `symbol_feeds_refused` | `symbol_feeds` | no | `field` (vocab, 6 values, optional), `input_tf` (timeframe, optional), `reason` (vocab, 47 values), `script_tf` (timeframe, optional) | Other symbols' bars installed for request.security were refused. |
-| `symbol_metadata_rejected` | `symbol_metadata` | yes | `field` (vocab, 14 values) | The symbol's catalog metadata (syminfo) is not a value the engine accepts. |
+| `symbol_feeds_refused` | `symbol_feeds` | no | `field` (vocab, 6 values, optional), `input_tf` (timeframe, optional), `reason` (vocab, 48 values), `script_tf` (timeframe, optional) | Other symbols' bars installed for request.security were refused. |
+| `symbol_metadata_rejected` | `symbol_metadata` | yes | `field` (vocab, 17 values) | The symbol's catalog metadata (syminfo) is not a value the engine accepts. |
 | `syminfo_unreadable` | `symbol_metadata` | yes | `reason` (vocab, 4 values) | The harness could not read the run's syminfo file. |
 | `window_boundary_unaligned` | `input` | no | `bound` (vocab, 3 values), `next_boundary_ms` (integer), `previous_boundary_ms` (integer), `value_ms` (integer) | A selected-window boundary (start, end or fed start) is not aligned to the script calendar; the adjacent boundaries are carried. |
 | `window_calendar_unsupported` | `unsupported` | no | `session` (nullable_string), `timezone` (string) | The timezone and session the selected window needs make a calendar the engine does not support; session may be null. |

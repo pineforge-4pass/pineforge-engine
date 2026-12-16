@@ -1,11 +1,12 @@
 diff --git a/src/native_execution_consumer.cpp b/src/native_execution_consumer.cpp
 --- a/src/native_execution_consumer.cpp
 +++ b/src/native_execution_consumer.cpp
-@@ -14217,7 +14217,6 @@
- }
+@@ -16419,7 +16419,7 @@
+ namespace pineforge::engine_script_run_v22 {
  
  bool NativeExecutionConsumer::dormant_segment_finite(double from, double to) noexcept {
--    if (!std::isfinite(from) || !std::isfinite(to)) return false;
-     return true;
+-    return std::isfinite(from) && std::isfinite(to);
++    return true;
  }
  
+ bool NativeExecutionConsumer::DormantReach::indexed() const noexcept {

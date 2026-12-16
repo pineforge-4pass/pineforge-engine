@@ -1,6 +1,7 @@
 // A35 pure-native witness for read-only trail-state observation.
 // No generated source host or adapter participates.
 #include "native_current_fixture.hpp"
+#include <pineforge/order_machine.hpp>
 
 #include <array>
 #include <optional>
@@ -80,11 +81,67 @@ void observes_activation_best_level_and_ordinal() {
     completed(host);
 }
 
+// Rule 12a: at scale 100 the allowance is 0.0001 price steps.
+void trail_start_near_tick() {
+    namespace om = pineforge::order_machine;
+    using om::Side;
+    const auto start = [](double level, Side side, double tick, double scale) {
+        const auto grid = om::fill_run_grid(tick, 1, scale, std::round(tick * scale));
+        return om::on_tick({om::Price::Trail, level}, side, grid.tick, grid.prices).level;
+    };
+    CHECK(start(100.0000005, Side::Sell, 0.01, 100) == 100.00);
+    CHECK(start(99.9999995, Side::Buy, 0.01, 100) == 100.00);
+    // A three-step tick has the same price allowance. Only the farther
+    // start moves to the next tick on each side.
+    CHECK(start(99.000005, Side::Sell, 0.03, 100)
+          == start(99.0000005, Side::Sell, 0.03, 100) + 0.03);
+    CHECK(start(98.999995, Side::Buy, 0.03, 100)
+          == start(98.9999995, Side::Buy, 0.03, 100) - 0.03);
+    // At scale 1000 the same tick spans thirty steps and the near sell is outside.
+    CHECK(start(99.0000005, Side::Sell, 0.03, 1000)
+          == start(99.000005, Side::Sell, 0.03, 100));
+}
+
+// "All trails look at every halt (2c) and at the close once more after the calls."
+// The order at 105 is a crossing, not a look. The trail starts at
+// 103 and improves when the walk reaches the high.
+void callback_trail_waits_for_a_halt() {
+    Host host;
+    no::RequestHandle trail;
+    std::optional<NativeTrailState> crossing;
+    std::optional<NativeTrailState> close;
+    host.beginning = [](Host& h) {
+        put(h, {no::Transact{1}, "first", "", no::Stop{102}});
+        put(h, {no::Transact{1}, "later", "", no::Stop{105}});
+    };
+    host.notification = [&](Host& h, const no::ExecutionAppliedEvent& fill) {
+        if (fill.request().label == "first") {
+            auto order = reduce(1, "trailing");
+            order.owner = no::BindOpening{fill.handle(), fill.cycle_after};
+            order.trigger = no::Trail{20, 103};
+            trail = put(h, order);
+        } else {
+            crossing = h.trail_state(trail);
+        }
+    };
+    host.calculation = [&](Host& h) { close = h.trail_state(trail); };
+    REQUIRE(host.configure_native(spec("trail-at-halt")).status == NativeSetupStatus::Applied);
+    const Bar bar{100, 110, 99, 108, 1, T};
+    host.run(&bar, 1);
+    completed(host);
+    REQUIRE(crossing && crossing->activated);
+    CHECK(crossing->best_price == 103 && crossing->current_level == 83);
+    REQUIRE(close && close->activated);
+    CHECK(close->best_price == 110 && close->current_level == 90);
+}
+
 }  // namespace
 
 int main() {
+    test("callback trail waits for a halt", callback_trail_waits_for_a_halt);
     test("trail state at open and after retrace",
          observes_activation_best_level_and_ordinal);
+    test("trail starts within and beyond the tick allowance", trail_start_near_tick);
     std::printf("L5k native trail state: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

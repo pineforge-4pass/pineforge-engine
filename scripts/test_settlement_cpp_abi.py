@@ -68,7 +68,7 @@ class SettlementAbi(unittest.TestCase):
 
     @requires_private_fixtures
     def test_capability_macros_of_earlier_epochs_are_refused(self):
-        live = "#define PINEFORGE_HAS_NATIVE_STRATEGY_HOST_V20 1"
+        live = "#define PINEFORGE_HAS_NATIVE_STRATEGY_HOST_V22 1"
         for earlier in ("PINEFORGE_HAS_NATIVE_STRATEGY_HOST_V18",
                         "PINEFORGE_HAS_NATIVE_STRATEGY_HOST_V19"):
             with self.subTest(earlier=earlier), tempfile.TemporaryDirectory() as directory:
@@ -83,7 +83,7 @@ class SettlementAbi(unittest.TestCase):
 
     @requires_private_fixtures
     def test_missing_live_capability_macro_is_refused(self):
-        live = "#define PINEFORGE_HAS_NATIVE_STRATEGY_HOST_V20 1"
+        live = "#define PINEFORGE_HAS_NATIVE_STRATEGY_HOST_V22 1"
         with tempfile.TemporaryDirectory() as directory:
             include = Path(directory) / "include"
             shutil.copytree(ROOT / "include", include)
@@ -93,7 +93,7 @@ class SettlementAbi(unittest.TestCase):
             path.write_text(text.replace(live, "#define PINEFORGE_HAS_NATIVE_STRATEGY_HOST_V19 1", 1))
             with self.assertRaisesRegex(
                     RuntimeError,
-                    "omits its PINEFORGE_HAS_NATIVE_STRATEGY_HOST_V20 capability macro"):
+                    "omits its PINEFORGE_HAS_NATIVE_STRATEGY_HOST_V22 capability macro"):
                 checker.verify(include)
 
     def test_current_order_epoch(self):
@@ -163,8 +163,8 @@ class SettlementAbi(unittest.TestCase):
 
     @requires_private_fixtures
     def test_missing_host_hash_extension_is_refused(self):
-        # N5: the generic hash extension and the deprecated spelling it
-        # forwards to are both v19 BacktestEngine virtuals.
+        # The generic hash extension and the deprecated spelling it
+        # forwards to are both v18 BacktestEngine virtuals.
         for name in ("hash_host_extension", "hash_source_extension"):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)

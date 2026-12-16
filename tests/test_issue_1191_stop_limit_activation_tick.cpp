@@ -1,3 +1,4 @@
+#include <pineforge/pineforge.h>
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include <cmath>
@@ -84,6 +85,12 @@ public:
 
     double remaining() const { return live_position_size(); }
 
+    void replay(const std::vector<Bar>& input) {
+        run(input.data(), static_cast<int>(input.size()), "60", "60", false);
+        require(last_error().empty(), "run error: " + last_error());
+        require(last_run_status() == 0, "run status must be successful");
+    }
+
 private:
     bool is_long_;
     double stop_level_;
@@ -95,9 +102,7 @@ Trade run_single_trade(bool is_long, double stop_level, double limit_level,
                        int slippage, const std::vector<Bar>& input,
                        int expected_exit_bar, double protective_stop = kNa) {
     StopLimitProbe probe(is_long, stop_level, limit_level, slippage, protective_stop);
-    probe.run(input.data(), static_cast<int>(input.size()), "60", "60", false);
-    require(probe.last_error().empty(), "run error: " + probe.last_error());
-    require(probe.last_run_status() == 0, "run status must be successful");
+    probe.replay(input);
     require(probe.trade_count() == 1, "expected exactly one closed trade");
     require(probe.remaining() == 0.0, "expected a flat final book");
     const Trade trade = probe.get_trade(0);
@@ -106,6 +111,35 @@ Trade run_single_trade(bool is_long, double stop_level, double limit_level,
     require(trade.exit_bar_index == expected_exit_bar, "unexpected exit bar");
     require(trade.qty == 1.0, "expected fixed unit quantity");
     return trade;
+}
+
+// The stop and the limit round in opposite directions. Neither path
+// returns to the limit after it arms, so the order must still be live.
+void check_waiting_limit(bool is_long, double stop, double limit, const std::vector<Bar>& bars) {
+    for (int slippage : {0, 2}) {
+        StopLimitProbe probe(is_long, stop, limit, slippage);
+        probe.replay(bars);
+        require(probe.report_trade_count() == 0, "expected no closed or open trade");
+        require(probe.trade_count() == 0 && probe.remaining() == 0.0,
+                "activation alone must not open or close a trade");
+        pf_pending_order_v1_t order{};
+        require(probe.pending_order_count() == 1
+                    && probe.pending_intent_view().copy_v1(0, &order) == 0,
+                "expected one working limit after activation");
+        // main's value: activation keeps the original fixed default.
+        // expectation corrected: 1 -> NaN, because neither price writes a quantity.
+        require(order.stop_limit_activated && std::isnan(order.stop_price)
+                    && order.is_long == is_long && std::isnan(order.qty),
+                "the armed limit must still have no written quantity");
+        double units = kNa;
+        int close_only = -1, partition = -1;
+        require(probe.probe_fill_qty(0, limit, &units, &close_only, &partition) == 0
+                    && units == 1.0 && !close_only && partition == PF_FILL_QTY_PARTITION_AT_FILL,
+                "the original unit must be waiting as an armed limit");
+        require_exact_tick(order.limit_price, 10000, "working limit");
+        require(is_long ? order.limit_price <= limit : order.limit_price >= limit,
+                "working price exceeds the requested limit");
+    }
 }
 
 std::vector<Bar> long_crossing_bars() {
@@ -202,16 +236,10 @@ void row3_short_off_grid_rounds_down() {
 
 void row4_long_stop_and_limit_inside_one_tick_interval() {
     std::printf("row4_long_stop_and_limit_inside_one_tick_interval\n");
-    // S = 100.003, L = 100.006 sit inside (100.00, 100.01): up-rounded S (100.01)
-    // lies past L, so the fill never books above L and keeps 100.00 (10000 ticks).
-    constexpr double kLimit = 100.006;
-    const auto bars = long_crossing_bars();
-    for (int slippage : {0, 2}) {
-        const Trade trade = run_single_trade(true, 100.003, kLimit, slippage, bars, 2);
-        require(trade.entry_price <= kLimit, "row4: fill price must never exceed limit L");
-        require_exact_tick(trade.entry_price, 10000,
-            slippage == 0 ? "row4 slip=0 entry" : "row4 slip=2 entry");
-    }
+    // Derived from rule 13, not measured. The low comes before activation.
+    // expectation corrected: buy at 100.00 -> no fill, because the stop
+    // activates at 100.01 and price never returns to the 100.00 buy limit.
+    check_waiting_limit(true, 100.003, 100.006, long_crossing_bars());
 }
 
 void row5_long_on_grid_stop_control() {
@@ -244,25 +272,10 @@ void row6_short_on_grid_stop_control() {
 
 void row7_short_stop_and_limit_inside_one_tick_interval() {
     std::printf("row7_short_stop_and_limit_inside_one_tick_interval\n");
-    // Evidence: a TradingView run of a stop-limit strategy, tick 0.01, limit 1.0
-    // beyond the stop, no slippage (sell stops: 1798.118 -> 1798.11,
-    // 1792.972 -> 1792.97). A sell stop-limit rounds down to the tick, and
-    // never fills below its limit.
-    // Hand derivation (tick 0.01):
-    // - S = 99.997, L = 99.994 both sit inside (99.99, 100.00) with S >= L.
-    // - Rounding S down gives floor(99.997 / 0.01) * 0.01 = 9999 * 0.01 = 99.99,
-    //   which falls below L (99.99 < 99.994).
-    // - Because a sell fill never books below L, the guard falls back to
-    //   ceil(99.997 / 0.01) = 10000 ticks = 100.00 (>= 99.994).
-    // Both slippage 0 and 2 book 10000 ticks (100.00).
-    constexpr double kLimit = 99.994;
-    const auto bars = short_crossing_bars();
-    for (int slippage : {0, 2}) {
-        const Trade trade = run_single_trade(false, 99.997, kLimit, slippage, bars, 2);
-        require(trade.entry_price >= kLimit, "row7: fill price must never fall below limit L");
-        require_exact_tick(trade.entry_price, 10000,
-            slippage == 0 ? "row7 slip=0 short entry" : "row7 slip=2 short entry");
-    }
+    // Derived from rule 13, not measured. The high comes before activation.
+    // expectation corrected: sell at 100.00 -> no fill, because the stop
+    // activates at 99.99 and price never returns to the 100.00 sell limit.
+    check_waiting_limit(false, 99.997, 99.994, short_crossing_bars());
 }
 } // namespace
 

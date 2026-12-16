@@ -21,11 +21,6 @@ yet, each with its reason and the first row where the engine departs. For
 those the test requires exactly that first departure, so a change that moves
 one, for better or worse, fails here until the file is updated.
 
-Each rule has a switch (src/compat/pine/callback_lifecycle_rules.hpp). The test then
-clears each switch in turn and requires exactly the departures
-rule_off_departures.json records for it: the tapes that rule decides, and
-nothing else. That pins the rule-to-tape map and keeps every OFF branch run.
-
 The tapes the resting limit rule decides (rule_off_departures.json) are also
 replayed forward: strategy_stream_begin over their first bar, as a live run
 starts. Each is a calc_on_order_fills script, and a stream calculates on bar
@@ -36,19 +31,15 @@ STREAMED tapes are also replayed bar by bar, as a forward run would see
 them: strategy_stream_begin with a few bars of history, then
 strategy_stream_push_bar for each later bar, then strategy_stream_fill_report.
 The stream must book the backtest's trades field for field and TradingView's
-rows, with each warm-up in STREAM_WARMUPS; with the tape's own rule switched
-off, both must depart from TradingView the same way.
+rows, with each warm-up in STREAM_WARMUPS.
 
-pair-hold-reissue (no quantity grid, so the engine takes the entry/close
-pair-hold path) also has its book read after the pair's calculation: the
-long's stop, re-issued after strategy.close in that calculation, must still
-be held behind the pair's barrier. A re-issue that revived it would leave
-the trades unchanged here (the gapped stop is deferred behind the admitted
-reversal at the open either way), so the book is where the barrier shows.
+pair-hold-reissue also checks the book after the short entry, strategy.close
+and the reissued long stop: it must hold the short entry's sell alone, with
+the units TradingView fills for it at the next open, and no long stop with
+units. That open gaps through the stop, and TradingView fills nothing else
+there.
 
-usage: test_callback_lifecycle_tapes.py <fixtures dir> <module> <scripts dir> [--record]
-  --record rewrites rule_off_departures.json from this run instead of
-  checking it (the all-on run is still checked).
+usage: test_callback_lifecycle_tapes.py <fixtures dir> <module> <scripts dir>
 """
 import csv
 import ctypes
@@ -58,17 +49,8 @@ import re
 import sys
 from pathlib import Path
 
-RULES = (  # PineCallbackLifecycleRule values
-    ("trail_points_mintick_tolerance", 0),
-    ("declined_reversal_reissue_revives", 1),
-    ("callback_limit_tick_reach", 2),
-    ("resting_limit_tick_reach", 3),
-    ("carried_trail_tick_reach", 4),
-)
-
-# Tapes replayed as a bar-by-bar stream too, each with the rule that decides
-# it (a RULES name), and the bars of history the stream begins with.
-STREAMED = (("carried-trail-14", "carried_trail_tick_reach"),)
+# Tapes replayed as a bar-by-bar stream and the bars of history it begins with.
+STREAMED = ("carried-trail-14",)
 STREAM_WARMUPS = (1, 30)
 
 
@@ -176,40 +158,31 @@ def full_trades(result):
              t["exit_price"], t["pnl"]) for t in result["trades"]]
 
 
-def stream_departures(fixtures, lib, batch_class, stream_class, inputs_run_kwargs, rule_index):
-    """Backtest against stream on every STREAMED tape with its rule on, then off."""
+def stream_departures(fixtures, lib, batch_class, stream_class, inputs_run_kwargs):
+    """Compare each stream with the backtest and TradingView."""
     failures = []
-    for name, rule in STREAMED:
+    for name in STREAMED:
         tape = fixtures / name
         conf = json.loads((tape / "configuration.json").read_text())
         prefix = "callback_lifecycle_" + re.sub(r"[^A-Za-z0-9_]", "_", name) + "__"
         tv = tv_trades(tape / "tv_trades.csv")
-        for on in (True, False):
-            assert lib.callback_lifecycle_tapes_set_rule(rule_index[rule], 1 if on else 0) == (1 if on else 0)
-            try:
-                bars, kwargs = inputs_run_kwargs(conf, tape, tape / "bars.csv")
-                batch = batch_class(lib, prefix).run(bars, params=conf, **kwargs)
-                batch_rows = engine_trades(batch)
-                for warm in STREAM_WARMUPS:
-                    bars, kwargs = inputs_run_kwargs(conf, tape, tape / "bars.csv")
-                    streamed = stream_class(lib, prefix, warm).run(bars, params=conf, **kwargs)
-                    if streamed.get("error"):
-                        failures.append(f"{name} stream ({warm} warm-up bars): run error {streamed['error']}")
-                        continue
-                    if full_trades(streamed) != full_trades(batch):
-                        failures.append(f"{name} stream ({warm} warm-up bars, {rule} "
-                                        f"{'on' if on else 'off'}) books other trades than the backtest")
-                    elif on and first_departure(tv, engine_trades(streamed)) is not None:
-                        failures.append(f"{name} stream ({warm} warm-up bars) departs from TradingView "
-                                        f"at {first_departure(tv, engine_trades(streamed))}")
-                    elif not on and first_departure(tv, engine_trades(streamed)) is None:
-                        failures.append(f"{name} stream ({warm} warm-up bars) equals TradingView with "
-                                        f"{rule} off: the stream does not reach the rule")
-                print(f"  {name} stream == backtest with {rule} {'on' if on else 'off'} "
-                      f"({', '.join(str(w) for w in STREAM_WARMUPS)} warm-up bars): "
-                      f"{'equal to' if first_departure(tv, batch_rows) is None else 'departs from'} TradingView")
-            finally:
-                assert lib.callback_lifecycle_tapes_set_rule(rule_index[rule], 1) == 1
+        bars, kwargs = inputs_run_kwargs(conf, tape, tape / "bars.csv")
+        batch = batch_class(lib, prefix).run(bars, params=conf, **kwargs)
+        batch_rows = engine_trades(batch)
+        for warm in STREAM_WARMUPS:
+            bars, kwargs = inputs_run_kwargs(conf, tape, tape / "bars.csv")
+            streamed = stream_class(lib, prefix, warm).run(bars, params=conf, **kwargs)
+            if streamed.get("error"):
+                failures.append(f"{name} stream ({warm} warm-up bars): run error {streamed['error']}")
+                continue
+            if full_trades(streamed) != full_trades(batch):
+                failures.append(f"{name} stream ({warm} warm-up bars) books other trades than the backtest")
+            elif first_departure(tv, engine_trades(streamed)) is not None:
+                failures.append(f"{name} stream ({warm} warm-up bars) departs from TradingView "
+                                f"at {first_departure(tv, engine_trades(streamed))}")
+        print(f"  {name} stream vs backtest trades including PnL; backtest trades excluding PnL "
+              f"({', '.join(str(w) for w in STREAM_WARMUPS)} warm-up bars): "
+              f"{'equal to' if first_departure(tv, batch_rows) is None else 'departs from'} TradingView")
     return failures
 
 
@@ -229,31 +202,53 @@ def run_tapes(fixtures, names, lib, strategy_class, inputs_run_kwargs):
     return outcomes
 
 
-# The pair-hold barrier: tape, the pair's bar (UTC), the held exit's entry
-# id and stop level (tests/fixtures/callback_lifecycle/pair-hold-reissue).
+# Case name, reversal bar (UTC), the short entry's id, and the id the stop exits.
 PAIR_HOLD = ("pair-hold-reissue", datetime.datetime(2025, 5, 14, 19, 45,
-                                                    tzinfo=datetime.timezone.utc), "L", 10.62)
+                                                    tzinfo=datetime.timezone.utc), "S", "L")
+
+
+def tv_order_units(path, order_id):
+    """Units TradingView fills for an entry at its entry's time: its own
+    entry row and every row it closes there (the Signal is the order's id)."""
+    with path.open(encoding="utf-8-sig") as f:
+        rows = [row for row in csv.DictReader(f) if row["Signal"] == order_id]
+    opened = next(row["Date and time"] for row in rows if row["Type"].startswith("Entry"))
+    return sum(float(row["Size (qty)"]) for row in rows if row["Date and time"] == opened)
 
 
 def pair_hold_barrier(fixtures, lib, strategy_class, inputs_run_kwargs):
-    name, bar, from_entry, stop = PAIR_HOLD
+    name, bar, short_id, from_entry = PAIR_HOLD
     tape = fixtures / name
     conf = json.loads((tape / "configuration.json").read_text())
-    assert "qty_step" not in conf["runtime_overrides"], "the pair-hold path needs no grid"
+    assert "qty_step" not in conf["runtime_overrides"], (
+        f"{name}: NOT COMPARED: expected no qty_step, got {conf['runtime_overrides']['qty_step']}")
+    units = tv_order_units(tape / "tv_trades.csv", short_id)
     bars, kwargs = inputs_run_kwargs(conf, tape, tape / "bars.csv")
     prefix = "callback_lifecycle_" + re.sub(r"[^A-Za-z0-9_]", "_", name) + "__"
     result = strategy_class(lib, prefix).run(
         bars, params=conf, dump_book=True,
         ohlcv_end_ms=int(bar.timestamp() * 1000), **kwargs)
-    rows = [o for o in result.get("pending_orders", [])
-            if o.get("from_entry") == from_entry and o.get("stop_price") == stop]
-    if len(rows) != 1:
-        return f"{name}: expected one {from_entry} stop at {stop} after the pair, got {len(rows)}"
-    row = rows[0]
-    if not (row.get("dormant_bracket") == 1 and row.get("legs_suspension_hold_present") == 1):
-        return (f"{name}: the stop re-issued in the pair's calculation left the barrier "
-                f"(dormant_bracket {row.get('dormant_bracket')}, hold "
-                f"{row.get('legs_suspension_hold_present')})")
+    book = result.get("pending_orders", [])
+    # Derived from TradingView's fills and the order machine's rules; the old
+    # value (one active long stop, both flags clear) had no TradingView reading.
+    # At the next open, which gaps through the stop, TradingView fills the
+    # short entry for the long's units and its own and nothing else. An order
+    # collected at a point trades the units it was collected with (rule 13), so
+    # the book after this calculation holds that sell alone. The entry's play
+    # into the book has turned it short, so the reissued exit gets no units
+    # (rules 6 and 10) and strategy.close places nothing (rule 7).
+    held = [(o.get("id"), o.get("qty"), o.get("stop_price"))
+            for o in book if o.get("from_entry") == from_entry]
+    if held:
+        return f"{name}: expected no {from_entry} order with units after the reversal, got {held}"
+    # No qty was written. The market transaction includes the long it closes.
+    rows = [(o.get("id"), o.get("is_long"), o.get("pine_frozen_market_instruction_transaction_units"))
+            for o in book]
+    qty = rows[0][2] if len(rows) == 1 else None
+    if (qty is None or rows[0][:2] != (short_id, 0)
+            or round(float(qty), 8) != round(units, 8)):
+        return (f"{name}: expected the book to hold only {short_id} selling {units} "
+                f"(TradingView's fills at the next open), got {rows}")
     return None
 
 
@@ -292,7 +287,6 @@ def main():
     if not _pf_private_marker.exists():
         print("SKIP private fixtures not present: tests/fixtures/callback_lifecycle/carried-static-stop/bars.csv")
         raise SystemExit(77)
-    record = "--record" in sys.argv[4:]
     sys.path.insert(0, str(scripts))
     from run_strategy import Strategy, _check_abi, _load_bars, inputs_run_kwargs  # noqa: E402
 
@@ -309,12 +303,9 @@ def main():
             self._setup_signatures()
 
     lib = ctypes.CDLL(str(module))
-    lib.callback_lifecycle_tapes_set_rule.argtypes = [ctypes.c_int, ctypes.c_int]
-    lib.callback_lifecycle_tapes_set_rule.restype = ctypes.c_int
     lib.strategy_stream_push_bar.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
     lib.strategy_stream_push_bar.restype = ctypes.c_int
     lib.strategy_stream_order_actions_clear.argtypes = [ctypes.c_void_p]
-    assert lib.callback_lifecycle_tapes_rule_count() == len(RULES), "the module and the test name the same rules"
 
     names = (fixtures / "tapes.txt").read_text().split()
     known = json.loads((fixtures / "known_divergences.json").read_text())
@@ -322,32 +313,30 @@ def main():
     assert set(known) <= set(names), "known divergences name only tapes"
     failures = []
 
-    for _, index in RULES:
-        assert lib.callback_lifecycle_tapes_set_rule(index, 1) == 1
-    on = run_tapes(fixtures, names, lib, TapeStrategy, inputs_run_kwargs)
+    departures = run_tapes(fixtures, names, lib, TapeStrategy, inputs_run_kwargs)
     equal = 0
     for name in names:
         expected = known.get(name)
         if expected is None:
-            if on[name] is None:
+            if departures[name] is None:
                 equal += 1
             else:
-                failures.append(f"{name}: engine departs from TradingView at {on[name]}")
-        elif on[name] != {k: expected[k] for k in ("trade", "tv", "engine")}:
+                failures.append(f"{name}: engine departs from TradingView at {departures[name]}")
+        elif departures[name] != {k: expected[k] for k in ("trade", "tv", "engine")}:
             failures.append(f"{name}: known divergence moved, recorded "
-                            f"{ {k: expected[k] for k in ('trade', 'tv', 'engine')} }, now {on[name]}")
+                            f"{ {k: expected[k] for k in ('trade', 'tv', 'engine')} }, now {departures[name]}")
     print(f"callback lifecycle tapes: {equal} equal to TradingView row for row, "
           f"{len(known)} known divergences, {len(names)} tapes")
     barrier = pair_hold_barrier(fixtures, lib, TapeStrategy, inputs_run_kwargs)
     if barrier:
         failures.append(barrier)
     else:
-        print("  pair-hold-reissue: the re-issued stop stays behind the pair's barrier")
-    failures.extend(stream_departures(fixtures, lib, TapeStrategy, StreamStrategy, inputs_run_kwargs,
-                                      dict(RULES)))
+        print("  pair-hold-reissue: the book holds the reversal's sell alone; the reissued stop has no units")
+    failures.extend(stream_departures(fixtures, lib, TapeStrategy, StreamStrategy, inputs_run_kwargs))
 
-    forward = sorted(json.loads((fixtures / "rule_off_departures.json").read_text())
-                     .get(FORWARD_RULE, {}))
+    recorded_path = fixtures / "rule_off_departures.json"
+    recorded = json.loads(recorded_path.read_text())
+    forward = sorted(recorded.get(FORWARD_RULE, {}))
     refused = forward_refusals(fixtures, forward, lib, TapeStrategy, _load_bars)
     failures += refused
     if forward and not refused:
@@ -355,26 +344,6 @@ def main():
               f"stream ({FORWARD_REFUSAL})")
     elif not forward:
         failures.append(f"{FORWARD_RULE}: no tape to replay forward")
-
-    recorded_path = fixtures / "rule_off_departures.json"
-    recorded = {} if record else json.loads(recorded_path.read_text())
-    observed = {}
-    for rule, index in RULES:
-        assert lib.callback_lifecycle_tapes_set_rule(index, 0) == 0
-        try:
-            off = run_tapes(fixtures, names, lib, TapeStrategy, inputs_run_kwargs)
-        finally:
-            assert lib.callback_lifecycle_tapes_set_rule(index, 1) == 1
-        moved = {name: off[name] for name in names if off[name] != on[name]}
-        observed[rule] = moved
-        print(f"  {rule} off: {len(moved)} tapes move ({', '.join(sorted(moved))})")
-        if not moved:
-            failures.append(f"{rule} off moves no tape")
-        if not record and moved != recorded.get(rule):
-            failures.append(f"{rule} off: recorded {recorded.get(rule)}, now {moved}")
-    if record:
-        recorded_path.write_text(json.dumps(observed, indent=1, sort_keys=True) + "\n")
-        print(f"recorded {recorded_path}")
 
     for failure in failures:
         print("FAIL", failure)

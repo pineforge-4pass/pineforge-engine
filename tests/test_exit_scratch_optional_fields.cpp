@@ -4,6 +4,7 @@
 // Engine guard only: a codec round-trip of the scratch record, with no TradingView side.
 #include <pineforge/pending_order_mirror.hpp>
 #include <pineforge/source/pine_adapter.hpp>
+#include <pineforge/source/pine_strategy_host.hpp>
 #include "../src/source/exit_scratch_versions_production.hpp"
 
 #include <cmath>
@@ -11,6 +12,7 @@
 #include <cstdint>
 #include <exception>
 #include <iostream>
+#include <limits>
 #include <optional>
 #include <string>
 #include <vector>
@@ -52,8 +54,8 @@ struct Checks {
 };
 
 // The bit of each optional field in the record's flags word.
-constexpr unsigned history = 1, coplaced_stop = 2, closing_loss = 4, requested_percent = 8;
-constexpr unsigned later_fields = coplaced_stop | closing_loss | requested_percent;
+constexpr unsigned history = 1, coplaced_stop = 2, requested_percent = 8;
+constexpr unsigned later_fields = coplaced_stop | requested_percent;
 
 // The same test builds with the previous header: no member is a different
 // result from a decoded member containing NaN.
@@ -72,7 +74,6 @@ std::string fields_name(unsigned fields) {
     };
     add(history, "history");
     add(coplaced_stop, "coplaced-stop");
-    add(closing_loss, "closing-loss");
     add(requested_percent, "requested-percent");
     return name;
 }
@@ -89,7 +90,6 @@ source::PlacementSnapshot placement_with(unsigned fields) {
         p.history_whole_lot_close = true;
     }
     if (fields & coplaced_stop) p.coplaced_stop_over_pyramiding = true;
-    if (fields & closing_loss) p.closing_loss_reentry = true;
     if (auto* percent = request_field(p, 0); percent && (fields & requested_percent))
         *percent = 150.0;
     return p;
@@ -157,8 +157,6 @@ void round_trip(unsigned fields, Checks& check) {
                 written.history_whole_lot_close);
     check.equal(row + " co-placed stop mark", restored.coplaced_stop_over_pyramiding,
                 written.coplaced_stop_over_pyramiding);
-    check.equal(row + " closing-loss re-entry mark", restored.closing_loss_reentry,
-                written.closing_loss_reentry);
     if (fields & requested_percent) {
         const auto* percent = request_field(restored, 0);
         check.equal(row + " requested percent", percent && *percent == 150.0, true);
@@ -170,18 +168,41 @@ void round_trip(unsigned fields, Checks& check) {
     check.equal(row + " rewritten record bytes", second.bytes == first.bytes, true);
 }
 
-// Give the real mirror a decoded row without placing a new order.
-struct Shadows { friend auto shadow_queue(Shadows); };
-template<auto Member> struct ShadowAccess {
-    friend auto shadow_queue(Shadows) { return Member; }
+// The mirror reads standing orders. Give the decoded exit a held lot
+// so it is the only working order when the second bar is evaluated.
+class RestoredExit final : public source::PineStrategyHost {
+public:
+    explicit RestoredExit(const source::PlacementSnapshot& restored) : exit_(restored) {
+        configure_pine_strategy(source::PineStrategyConfig{});
+        set_syminfo_mintick(0.01);
+    }
+
+    void on_source_bar(const Bar&) override {
+        if (pine_bar_index() == 0) {
+            strategy_entry("held", true, missing, missing, 4.0);
+            return;
+        }
+        const auto& levels = exit_.exit_levels;
+        strategy_exit("restored", exit_.from_entry, levels.limit, levels.stop,
+                      levels.trail_points, levels.trail_offset, levels.trail_price,
+                      exit_.qty_percent, exit_.comment, exit_.requested_qty);
+        status = pending_intent_view().copy_v1(0, &row);
+    }
+
+    pf_pending_order_v1_t row{};
+    int status = -1;
+
+private:
+    const source::PlacementSnapshot& exit_;
+    static constexpr double missing = std::numeric_limits<double>::quiet_NaN();
 };
-template struct ShadowAccess<&source::PineExecutionAdapter::source_shadow_pending_>;
 
 int decode_without_requested_percent_flag() {
     Checks check;
     for (double stored_percent : {75.0, 100.0}) {
         source::PlacementSnapshot written;
         written.family = source::PineOrderFamily::ExitLimit;
+        written.exit_levels.limit = 120.0;
         written.qty_percent = stored_percent;
         const auto label = "previous format at " + std::to_string(stored_percent);
         const auto stored = store_and_restore(label, written, check);
@@ -192,10 +213,12 @@ int decode_without_requested_percent_flag() {
         if (!stored.restored) continue;
         const auto* requested = request_field(*stored.restored, 0);
         check.equal(label + " decoded requested percent is NaN", requested && std::isnan(*requested), true);
-        source::PineExecutionAdapter adapter;
-        (adapter.*shadow_queue(Shadows{})).push_back({*stored.restored, {}});
-        pf_pending_order_v1_t row{};
-        same(label + " copy restored exit", adapter.pending_intent_view().copy_v1(0, &row), 0);
+        RestoredExit host(*stored.restored);
+        const Bar bars[] = {{100, 100, 100, 100, 1, 60'000},
+                            {100, 100, 100, 100, 1, 120'000}};
+        host.run(bars, 2, "1", "1");
+        same(label + " copy restored exit", host.last_error().empty() ? host.status : -1, 0);
+        const auto& row = host.row;
         check.equal(label + " stored percent", row.qty_percent, stored_percent);
         check.equal(label + " percent kind", row.quantity_intent_kind, 3U);
         check.equal(label + " numerator", row.quantity_intent_numerator, stored_percent);
@@ -206,9 +229,14 @@ int decode_without_requested_percent_flag() {
 
 int run() {
     Checks check;
-    // expectation corrected: 8 -> 16 combinations, because requested percent adds one optional field.
-    constexpr unsigned mixes = (history | later_fields) + 1;
-    for (unsigned fields = 0; fields < mixes; ++fields) round_trip(fields, check);
+    // expectation corrected: 16 -> 8 combinations, because one of the four optional fields is gone.
+    constexpr unsigned known = history | later_fields;
+    unsigned mixes = 0;
+    for (unsigned fields = 0; fields <= known; ++fields) {
+        if (fields & ~known) continue;
+        round_trip(fields, check);
+        ++mixes;
+    }
     if (check.failures) {
         std::cerr << "FAIL optional placement fields: " << check.failures << " of " << check.compared
                   << " comparisons differ\n";

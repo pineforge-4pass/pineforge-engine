@@ -372,8 +372,9 @@ def render_registry(catalog: dict) -> str:
             first_value = len(values)
             for value in arg.get("values", []):
                 values.append(value)
+            kind = "source_text" if arg["kind"] == "pine_source" else arg["kind"]
             args_rows.append(
-                f"    {{{cpp_string(arg_name)}, RunFailureArgKind::{arg['kind']}, "
+                f"    {{{cpp_string(arg_name)}, RunFailureArgKind::{kind}, "
                 f"{'true' if arg.get('optional') else 'false'}, {first_value}, "
                 f"{len(values) - first_value}}},")
         arg_ranges[name] = first_arg, len(args_rows) - first_arg

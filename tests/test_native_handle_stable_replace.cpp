@@ -1034,8 +1034,11 @@ void directed() {
             options.keep_handle = true;
             const auto result = host.reprice("x", limit_exit("x", 111.0, 0), options);
             CHECK(result.successor && result.successor->incarnation == 2);
-            const auto& live = *host.core().find_live(*result.successor);
-            CHECK(live.priority() == 3);
+            if (!result.successor) return;
+            const auto* live = host.core().find_live(*result.successor);
+            CHECK(live);
+            if (!live) return;
+            CHECK(live->priority() == 3);
             const no::RequestHandle taken{host.handles.at("x").run, 3};
             CHECK(host.cancel(taken).status == no::CancelStatus::NotWorking);
             const auto cohort = host.cohort_open();

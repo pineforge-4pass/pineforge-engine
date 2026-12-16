@@ -555,7 +555,20 @@ class CorpusInputBinding(unittest.TestCase):
             "1700000000000,10,12,9,11,1\n1700000060000,11,13,10,12,1\n")
         (directory / "inputs.json").write_text(json.dumps({
             "notes": "raw request", "_comment": "annotation"}))
-        (directory / "generated.cpp").write_text("// ordinary provenance fixture\n")
+        (directory / "generated.cpp").write_text(
+            "GeneratedStrategy() {\n"
+            "    pineforge::source::PineStrategyConfig cfg{};\n"
+            "    cfg.initial_capital = 1000000.0;\n"
+            "    cfg.process_orders_on_close = false;\n"
+            "    cfg.default_qty_type = static_cast<int>(QtyType::FIXED);\n"
+            "    cfg.default_qty_value = 1.0;\n"
+            "    cfg.pyramiding = 1;\n"
+            "    cfg.commission_type = static_cast<int>(CommissionType::PERCENT);\n"
+            "    cfg.commission_value = 0.0;\n"
+            "    cfg.slippage = 0;\n"
+            "    cfg.close_entries_rule_any = false;\n"
+            "    configure_pine_strategy(cfg);\n"
+            "}\n")
         report = {
             "trades": [], "net_profit": 0.0, "input_bars_processed": 2,
             "source_feed_sha256": "c" * 64,

@@ -235,8 +235,7 @@ C_V1_EXCLUSIONS: dict[str, tuple[str, str, tuple[tuple[str, str], ...]]] = {
         ("@declarations", r"\bstrategy_(?!net_profit_sum\b)\w*(?:max_contracts_held|capital_held|open_profit"
                           r"|gross_profit|gross_loss|net_profit|runup|drawdown)\w*"),)),
     "hook_views": ("native_host.hpp", "struct NativeExecutionTermsFacts", (
-        ("pf_native_terms_view_v1", r"\b\w*(?:definition|allowance)\w*"),
-        ("pf_native_precommit_view_v1", r"\b\w*(?:definition|readiness)\w*"))),
+        ("pf_native_terms_view_v1", r"\b\w*(?:definition|allowance)\w*"),)),
     "event_payloads": ("native_order.hpp", "enum class CommandSurface", (
         ("pf_native_event_v1", r"\b\w*(?:surface|authority|definition|attempted|requested_delta"
                                r"|kept_handle|allowance|projection)\w*"),)),

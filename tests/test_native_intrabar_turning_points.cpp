@@ -24,9 +24,8 @@
 //      point found the book solvent again and withdrew it, and the bar ended
 //      with no call;
 //   3. a bar with four distinct turning times keeps its direct samples;
-//   4. a bar that traded nothing at one price is one print, walked once:
-//      bar 3's first sub-bar (90, volume 0) gives one mark where it gave
-//      four, and a one-price sub-bar that traded keeps its four.
+//   4. bar 3's first and last sub-bars give four marks each at 90,
+//      with and without volume.
 //
 // Source-free: runs in the kernel-only profile too.
 #include <pineforge/native_host.hpp>
@@ -88,7 +87,7 @@ std::vector<Bar> finer() {
             out.push_back({60.0, 90.0, 60.0, 85.0, 4, b.timestamp + M5});   // opens at its low
             out.push_back({85.0, 92.0, 84.0, 90.0, 3, b.timestamp + 2 * M5});
         } else if (b.open == 90.0) {
-            out.push_back({90.0, 90.0, 90.0, 90.0, 0, b.timestamp});        // one print
+            out.push_back({90.0, 90.0, 90.0, 90.0, 0, b.timestamp});
             out.push_back({90.0, 91.0, 89.0, 90.0, 3, b.timestamp + M5});
             out.push_back({90.0, 90.0, 90.0, 90.0, 4, b.timestamp + 2 * M5});   // one price, traded
         } else {
@@ -204,23 +203,23 @@ void direct_samples_unchanged() {
     }
 }
 
-// 4. A one-price bar that traded nothing is one point.
-void one_print_is_one_point() {
+// 4. Both flat sub-bars offer a margin check at every corner.
+void flat_sub_bar_marks() {
     Probe h;
     run(h);
     const auto marks = bar_marks(h, 3);
     std::printf("bar 3 marks:");
     for (double m : marks) std::printf(" %.2f", m);
     std::printf("\n");
-    // 90 | 90 89 91 90 (open equidistant from both: low first) | 90 90 90 90.
-    CHECK(marks.size() == 9);
-    if (marks.size() == 9) {
-        CHECK(marks[0] == 90.0);
-        CHECK(marks[1] == 90.0);
-        CHECK(near(marks[2], 89.0));
-        CHECK(near(marks[3], 91.0));
+    // Each smaller bar gives four halts, a flat zero-volume one too: bar 3 has 4 + 4 + 4 marks.
+    CHECK(marks.size() == 12);
+    if (marks.size() == 12) {
+        for (std::size_t k = 0; k < 4; ++k) CHECK(marks[k] == 90.0);
         CHECK(marks[4] == 90.0);
-        for (std::size_t k = 5; k < 9; ++k) CHECK(marks[k] == 90.0);
+        CHECK(near(marks[5], 89.0));
+        CHECK(near(marks[6], 91.0));
+        CHECK(marks[7] == 90.0);
+        for (std::size_t k = 8; k < 12; ++k) CHECK(marks[k] == 90.0);
     }
 }
 
@@ -230,7 +229,7 @@ int main() {
     degenerate_leg_samples();
     call_at_the_low_open();
     direct_samples_unchanged();
-    one_print_is_one_point();
+    flat_sub_bar_marks();
     std::printf("test_native_intrabar_turning_points: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

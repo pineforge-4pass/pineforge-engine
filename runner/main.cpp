@@ -428,11 +428,14 @@ Config args(int argc, char **argv) {
     if (!c.allow_http && (c.webhook.rfind("http://", 0) == 0 ||
                           c.feed_url.rfind("http://", 0) == 0 || c.feed_url.rfind("ws://", 0) == 0))
         throw std::runtime_error("HTTP/WS requires --allow-insecure-http; use TLS otherwise");
-    for (const auto &list : {c.inputs, c.overrides, c.syminfo}) {
+    for (const auto* list : {&c.inputs, &c.overrides, &c.syminfo}) {
         std::set<std::string> keys;
-        for (const auto &[k, v] : list)
+        for (const auto &[k, v] : *list) {
+            if (list == &c.syminfo && (k == "session_corrections" || k == "session_holidays"))
+                continue;
             if (!keys.insert(k).second)
                 throw std::runtime_error("duplicate strategy setting: " + k);
+        }
     }
     // These semantics are not supplied by the existing native stream engine.
     for (const auto &[k, v] : c.overrides) {
@@ -746,6 +749,14 @@ class Strategy {
             spec.currency = c.native.currency.c_str();
             spec.basecurrency = c.native.basecurrency.c_str();
             spec.description = c.native.description.c_str();
+            spec.country = c.native.country.c_str();
+            std::vector<pf_session_correction_v1> corrections;
+            for (const auto& [date, session] : c.native.session_corrections)
+                corrections.push_back({date, session.c_str()});
+            spec.session_corrections = corrections.data();
+            spec.session_correction_count = corrections.size();
+            spec.session_holidays = c.native.session_holidays.data();
+            spec.session_holiday_count = c.native.session_holidays.size();
             spec.volumetype = c.native.volumetype.c_str();
             spec.timezone = c.native.timezone.c_str();
             spec.session = c.native.session.c_str();
@@ -827,9 +838,20 @@ class Strategy {
             throw std::runtime_error("strategy rejected ticker");
         for (const auto &[key, value] : c.syminfo) {
             if (key == "type" || key == "currency" || key == "basecurrency" ||
-                key == "description" || key == "volumetype") {
+                key == "description" || key == "country" || key == "volumetype") {
                 if (set_string(state, key.c_str(), value.c_str()) != 0)
                     throw std::runtime_error("strategy rejected string metadata");
+            } else if (key == "session_corrections") {
+                auto add = symbol<decltype(&strategy_add_syminfo_session_correction)>(
+                    "strategy_add_syminfo_session_correction");
+                const auto date = pineforge::parse_session_date(std::string_view(value).substr(0, 8));
+                if (!date || value.size() < 9 || value[8] != '=' || add(state, date, value.c_str() + 9))
+                    throw std::runtime_error("session_corrections requires yyyymmdd=session");
+            } else if (key == "session_holidays") {
+                auto add = symbol<decltype(&strategy_add_syminfo_session_holiday)>(
+                    "strategy_add_syminfo_session_holiday");
+                if (add(state, pineforge::parse_session_date(value)))
+                    throw std::runtime_error("session_holidays requires yyyymmdd");
             } else {
                 double v = parse_json(value).real();
                 if (key == "mintick" || key == "pointvalue" || key == "qty_step" ||

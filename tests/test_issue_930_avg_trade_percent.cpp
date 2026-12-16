@@ -1,5 +1,6 @@
 #include <pineforge/source/pine_strategy_host.hpp>
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -68,12 +69,19 @@ public:
 
         const int wins = (closed + 1) / 2;
         const int losses = closed / 2;
-        const double expected = closed ? (wins * win_percent + losses * loss_percent) / closed : 0.0;
-        if (all != expected || winning != (wins ? win_percent : 0.0)
-                            || losing != (losses ? loss_percent : 0.0)) {
+        // Each mean is na until a trade in that group closes (TradingView t2m1 and t2m7).
+        // TradingView reading: t2m1 showed na for the mean return before any trade closed.
+        const double expected = closed ? (wins * win_percent + losses * loss_percent) / closed : na<double>();
+        // TradingView reading: t2m1 showed na for the mean winning return with no winning trades.
+        const double expected_win = wins ? win_percent : na<double>();
+        // TradingView reading: t2m7 showed na for the mean losing return on all four reads with no losing trades.
+        const double expected_loss = losses ? loss_percent : na<double>();
+        const auto matches = [](double actual, double wanted) {
+            return std::isnan(wanted) ? std::isnan(actual) : actual == wanted;
+        };
+        if (!matches(all, expected) || !matches(winning, expected_win) || !matches(losing, expected_loss)) {
             std::fprintf(stderr, "FAIL bar %d: averages %.17g, %.17g, %.17g; expected %.17g, %.17g, %.17g\n",
-                         bar, all, winning, losing, expected,
-                         wins ? win_percent : 0.0, losses ? loss_percent : 0.0);
+                         bar, all, winning, losing, expected, expected_win, expected_loss);
             values_ok = false;
         }
     }
