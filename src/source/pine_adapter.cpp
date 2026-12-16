@@ -838,8 +838,8 @@ void PineExecutionAdapter::set_configuration(const PineStrategyConfig& config) n
     history_declared_pooc_ = config.calc_on_every_history_tick && config.process_orders_on_close;
     history_declared_coof_ = config.calc_on_every_history_tick && config.calc_on_order_fills;
     if (config.calc_on_every_history_tick) {
-        // Only the adapter normalizes these switches. The order walk uses
-        // the declared on-close switch, just as it does at the start of a run.
+        // Only the adapter normalizes these switches. The order walk gets
+        // the declared values, just as it does at the start of a run.
         normalized.process_orders_on_close = false;
         normalized.calc_on_order_fills = false;
     }

@@ -219,7 +219,9 @@ int main() {
         b.entry("test", true, 98);
     }, {{1, NativePathPhase::Open, 98}});
 
-    // Each write takes effect at once: buy at close 100 + 0 * 0.25, sell at open 104 - 0 * 0.25.
+    // expectation corrected: bar 0's close at 100 -> bar 1's open at 98, because the run keeps the on-close switch it began with
+    // Host contract, the run keeps the on-close switch it began with:
+    // off through both writes, buy at open 98 + 0 * 0.25 = 98, sell at open 104 - 0 * 0.25 = 104.
     ok &= check_live("turn orders on close on then off", 0, false, [](Host& b, auto& config) {
         if (b.last_bar == 0) {
             config.process_orders_on_close = true;
@@ -229,15 +231,47 @@ int main() {
             config.process_orders_on_close = false;
             b.strategy_close("test");
         }
-    }, {{0, NativePathPhase::Close, 100}, {2, NativePathPhase::Open, 104}});
+    }, {{1, NativePathPhase::Open, 98}, {2, NativePathPhase::Open, 104}});
+
+    // Host contract, the run keeps the on-close switch it began with:
+    // off, buy at open 98 + 0 * 0.25 = 98, close by id at open 104 - 0 * 0.25 = 104.
+    ok &= check_live("turn orders on close on before entry and close", 0, false, [](Host& b, auto& config) {
+        if (b.last_bar == 0) {
+            config.process_orders_on_close = true;
+            b.entry("test", true);
+        }
+        if (b.last_bar == 1) b.strategy_close("test");
+    }, {{1, NativePathPhase::Open, 98}, {2, NativePathPhase::Open, 104}});
+
+    // Host contract, the run keeps the on-close switch it began with:
+    // off, buy at open 98 + 0 * 0.25 = 98, close all at open 104 - 0 * 0.25 = 104.
+    ok &= check_live("turn orders on close on before entry and close all", 0, false, [](Host& b, auto& config) {
+        if (b.last_bar == 0) {
+            config.process_orders_on_close = true;
+            b.entry("test", true);
+        }
+        if (b.last_bar == 1) b.strategy_close_all();
+    }, {{1, NativePathPhase::Open, 98}, {2, NativePathPhase::Open, 104}});
+
+    // Host contract, the run keeps the on-close switch it began with:
+    // on, buy at close 100 + 0 * 0.25 = 100, sell at close 101 - 0 * 0.25 = 101.
+    ok &= check_live("turn orders on close off before entry and close", 0, true, [](Host& b, auto& config) {
+        if (b.last_bar == 0) {
+            config.process_orders_on_close = false;
+            b.entry("test", true);
+        }
+        if (b.last_bar == 1) b.strategy_close("test");
+    }, {{0, NativePathPhase::Close, 100}, {1, NativePathPhase::Close, 101}});
 
     const ExpectedFill declared{0, NativePathPhase::Close, 100.75};
-    // Rule 13: the declared ticks apply at bar 0's close, 100 + 3 * 0.25 = 100.75.
+    // Host contract, the run keeps the on-close switch it began with:
+    // on with history ticks, buy at bar 0's close 100 + 3 * 0.25 = 100.75.
     ok &= check_live("history ticks with declared orders on close", 3, true, [](Host& b, auto&) {
         if (b.last_bar == 0) b.entry("test", true);
     }, {declared}, Schedule::History);
 
-    // Rule 13: rewriting the same settings still buys at the close, 100 + 3 * 0.25 = 100.75.
+    // Host contract, the run keeps the on-close switch it began with:
+    // on after rewriting the same settings, buy at bar 0's close 100 + 3 * 0.25 = 100.75.
     ok &= check_live("rewrite the declared values", 3, true, [](Host& b, auto& config) {
         if (b.last_bar != 0) return;
         config.slippage = 3;

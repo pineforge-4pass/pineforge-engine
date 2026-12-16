@@ -547,6 +547,7 @@ An exit whose limit and stop are both reached trades as a stop.
 
 Book market orders and stops at the point's price with adverse slippage in whole ticks.
 A host can change slippage during a run, and each fill uses the value in force at that fill; turning off `calc_on_order_fills` stops calculations after fills, and turning it on resumes them only if the run began with it on.
+The run keeps the `process_orders_on_close` it began with.
 Limits have no slippage. A limit needs n ticks beyond its level in every round, where n is `backtest_fill_limits_assumption`.
 Compare the extreme with a finite trigger in whole ticks before choosing the booking price (rule 12a).
 A touch that is not enough leaves no trace.
