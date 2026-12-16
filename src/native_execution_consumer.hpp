@@ -1607,9 +1607,11 @@ private:
                 point = {true, cycle.ordinal};
                 return true;
             }
+            // A shifted grid can reach a later span only if the reopening
+            // is less than one bucket away. The right edge is exclusive.
+            if (ms < span.first && span.first - ms < cycle.bucket_ms && calendar_.has_grid_marks())
+                return false;
         }
-        // A cell can start in a break and trade after the reopen.
-        if (calendar_.has_grid_marks()) return false;
         if (certified_interval_meets_span(cycle, ms)) return false;
         point = {false, cycle.ordinal};
         return true;
