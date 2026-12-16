@@ -200,8 +200,11 @@ int main() {
                      member_offset(adapter.*access(RetiredScratch{}), &Scratch::adopted_reissues), 424);
     // #1533 adds an engine member ahead of adapter_: +24 B, measured on the Linux x86_64 libstdc++ build.
     // The base symbol's string and two vectors put the adapter at byte 6592.
+    // expectation corrected: 6592 -> 6584, because BacktestEngine lost the two
+    // doubles net_profit_roundoff_bound_ and net_profit_roundoff_value_ and
+    // PineStrategyHost gained one pointer for its StreamCalculationSchedule base.
     pins_hold &= pin("PineStrategyHost::adapter_",
-                     member_offset(host, access(HostAdapter{})), 6592);
+                     member_offset(host, access(HostAdapter{})), 6584);
     return pins_hold ? 0 : 1;
 #else
     std::printf("abi pins skipped: not linux x86_64 libstdc++\n");

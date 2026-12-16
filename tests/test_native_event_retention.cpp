@@ -149,10 +149,14 @@ constexpr int kBooks = 3;
 // 219 of 1112 account values move, by at most 0.00000036 on an account of
 // 1000000000; no event, price or booked balance does.
 // Derived, not measured.
+// expectation corrected: old event counts and digests -> new event counts and
+// digests, because native fills land on the declared tick, so later orders differ
+// and with them the number of events. These rows are this test's own record of
+// three random native books.
 const event_rows::Record kFullRecord[kBooks] = {
-    {889u, 564u, 240u, 85u, 0xa7025aec706aa2e5ull},
-    {7928u, 6910u, 160u, 858u, 0x297ef81c823c4be3ull},
-    {1162u, 833u, 160u, 169u, 0x6cd4c2b7b76bf5a2ull},
+    {975u, 618u, 240u, 117u, 0x76d0d53b5ebef7b4ull},
+    {7827u, 6786u, 160u, 881u, 0xe685a166624666a0ull},
+    {1359u, 997u, 160u, 202u, 0x5517c95a90ccb8b3ull},
 };
 
 enum class Reader { None, Poll };

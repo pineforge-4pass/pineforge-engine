@@ -281,7 +281,10 @@ constexpr std::int64_t kWindowMinute = 60000LL;
 // here are gone with their lengths, the sell stops held back for the opening
 // and the reopenings to place again, and so is the count of openings in an
 // interval. Derived, not measured: TradingView shows none of these words.
-constexpr std::uint64_t kRetainedStateHash = 0xe4325fa53fcb4269ULL;
+// expectation corrected: 0xe4325fa53fcb4269 -> 0xb50e2f4f592fc7b8, because
+// the state folds the order machine's working order and no longer the empty
+// adapter tables; no order has traded here and no amount moves.
+constexpr std::uint64_t kRetainedStateHash = 0xb50e2f4f592fc7b8ULL;
 
 std::vector<Bar> flat_bars(int count) {
     std::vector<Bar> bars;

@@ -232,7 +232,9 @@ int main() {
         // in two named parts: Request::fill_priority adds two std::uint64_t (16 bytes),
         // and the request's optional destination adds 24 bytes, even when it is empty.
         // Internal storage only; a smaller layout is left to later memory work.
-        CHECK(definition_allocation_bytes == 496);
+        // expectation corrected: 496 -> 504, because Request::call_ordinal
+        // adds eight bytes to the request stored in RequestDefinition.
+        CHECK(definition_allocation_bytes == 504);
 #endif
         exercise(false, live_allocation_bytes);
         exercise(true, live_allocation_bytes);

@@ -30,9 +30,15 @@ struct SourceGolden {
 // expectation corrected: digests 0x46ba61212093b28e -> 0xef502c8c4e11847b,
 // final_digest 0x6d1319e8d4f64595 -> 0xa53b37409cffd2cb, because the state
 // fold now includes the fixed order quantities and their placement state.
+// expectation corrected: digests 0xef502c8c4e11847b -> 0xd9e1c41b551f4973,
+// final_digest 0xa53b37409cffd2cb -> 0x6526ec6d0bd423bf, because the state
+// digests fold the order machine's state.
+// Trades 0xfaef911c850b9799 -> 0x7c4f830b2147c634, equity 0x23ee94bd5e8fd03a ->
+// 0x6ff1f597dabfe49a and closed rows 36 -> 48 are derived from rule 9: a second
+// call of one exit id takes nothing from its lot, leaving both halves for close_all.
 inline constexpr std::optional<SourceGolden> kFrozenBasePartialFillGolden = SourceGolden{
-    0xfaef911c850b9799ULL, 0x23ee94bd5e8fd03aULL, 0xef502c8c4e11847bULL, 0xa53b37409cffd2cbULL,
-    36, 128, 128};
+    0x7c4f830b2147c634ULL, 0x6ff1f597dabfe49aULL, 0xd9e1c41b551f4973ULL, 0x6526ec6d0bd423bfULL,
+    48, 128, 128};
 
 template<class Tag, auto Member> struct Access { friend auto access(Tag) { return Member; } };
 struct Curve { friend auto access(Curve); };

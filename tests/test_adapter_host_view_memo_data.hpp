@@ -214,37 +214,42 @@
 // includes the requested exit percentage when it hashes placement records.
 // The trade counts, trade fingerprints, net profit and errors did not move.
 // expectation corrected: old hashes -> new hashes, because PyramidEntry samples are hashed.
+// expectation corrected: old trade digests, net profits and state hashes ->
+// new ones, because a share of the equity is money rounded to ten digits and
+// its size is cut to whole units of 0.00000001 (rule 18 of docs/order-machine.md);
+// every trade keeps its times and prices. The hash folds the order machine's
+// state and no longer the empty adapter tables.
 constexpr Pinned kPinned[] = {
     {"batch/A",
-     "trades=23 fnv=e337022ac3d8b681 net=71.786509342348978 "
-     "hash=1527522993355702669 error=''"},
+     "trades=23 fnv=138aaa3a9846d335 net=71.786509275066919 "
+     "hash=8122345246063699393 error=''"},
     {"batch/B",
-     "trades=35 fnv=9fbd9e232cb9843a net=-268.32270548365625 "
-     "hash=18157902021519050650 error=''"},
+     "trades=35 fnv=3a2eacf2c1b72b12 net=-268.32270530725282 "
+     "hash=18049933724318616683 error=''"},
     {"stream/A",
-     "trades=23 fnv=a0e7b82126f9e8de net=17.321792890020646 hash=10357425523100471695 error=''"},
+     "trades=23 fnv=e9908b9ec62cea4d net=17.321792844797073 hash=8629173305214320374 error=''"},
     {"stream/B",
-     "trades=35 fnv=3eaaaacd90998d64 net=-306.89379320283734 hash=17644657620128376373 error=''"},
+     "trades=35 fnv=391aece56b3275a7 net=-306.89379294719811 hash=17233478567324322980 error=''"},
     {"interleaved/A",
-     "trades=23 fnv=a0e7b82126f9e8de net=17.321792890020646 hash=10357425523100471695 error=''"},
+     "trades=23 fnv=e9908b9ec62cea4d net=17.321792844797073 hash=8629173305214320374 error=''"},
     {"interleaved/B",
-     "trades=35 fnv=3eaaaacd90998d64 net=-306.89379320283734 hash=17644657620128376373 error=''"},
+     "trades=35 fnv=391aece56b3275a7 net=-306.89379294719811 hash=17233478567324322980 error=''"},
     {"round_robin/A1",
-     "trades=23 fnv=a0e7b82126f9e8de net=17.321792890020646 hash=10357425523100471695 error=''"},
+     "trades=23 fnv=e9908b9ec62cea4d net=17.321792844797073 hash=8629173305214320374 error=''"},
     {"round_robin/B",
-     "trades=35 fnv=3eaaaacd90998d64 net=-306.89379320283734 hash=17644657620128376373 error=''"},
+     "trades=35 fnv=391aece56b3275a7 net=-306.89379294719811 hash=17233478567324322980 error=''"},
     {"round_robin/A2",
-     "trades=23 fnv=a0e7b82126f9e8de net=17.321792890020646 hash=10357425523100471695 error=''"},
+     "trades=23 fnv=e9908b9ec62cea4d net=17.321792844797073 hash=8629173305214320374 error=''"},
     {"rebuilt/0",
-     "trades=23 fnv=e337022ac3d8b681 net=71.786509342348978 "
-     "hash=1527522993355702669 error=''"},
+     "trades=23 fnv=138aaa3a9846d335 net=71.786509275066919 "
+     "hash=8122345246063699393 error=''"},
     {"rebuilt/1",
-     "trades=35 fnv=9fbd9e232cb9843a net=-268.32270548365625 "
-     "hash=18157902021519050650 error=''"},
+     "trades=35 fnv=3a2eacf2c1b72b12 net=-268.32270530725282 "
+     "hash=18049933724318616683 error=''"},
     {"rebuilt/2",
-     "trades=23 fnv=e337022ac3d8b681 net=71.786509342348978 "
-     "hash=1527522993355702669 error=''"},
+     "trades=23 fnv=138aaa3a9846d335 net=71.786509275066919 "
+     "hash=8122345246063699393 error=''"},
     {"rebuilt/3",
-     "trades=35 fnv=9fbd9e232cb9843a net=-268.32270548365625 "
-     "hash=18157902021519050650 error=''"},
+     "trades=35 fnv=3a2eacf2c1b72b12 net=-268.32270530725282 "
+     "hash=18049933724318616683 error=''"},
 };
