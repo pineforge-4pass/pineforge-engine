@@ -213,7 +213,9 @@ bool check(const Scenario& s, Amount a, Budget b, bool control_ok = true) {
     // Recorded on TradingView 2026-12-13 (order machine version 5, rule 5a)
     // The repeat call ends the old limit even if no new order can stand.
     const bool sent = funded || turn_closes;
-    const double position = funded ? s.position_steps * 0.0001 : (sell ? 1 : 0);
+    // expectation corrected: k * 0.0001 -> (k * 10000) * 1e-8, because rule 18 counts the step in hundred-millionths.
+    const auto units = [](int k) { return (k * 10000.0) * 1e-8; };
+    const double position = funded ? units(s.position_steps) : (sell ? 1 : 0);
     const auto* fill = p.only_fill("budget");
     const std::size_t expected_fills = (close || rearm || sell ? 1U : 0U)
         + (s.route == Route::CloseFirst || rearm) + sent;
@@ -234,7 +236,7 @@ bool check(const Scenario& s, Amount a, Budget b, bool control_ok = true) {
             + (sell || turn_closes ? 10000 : 0);
         // Compare the parts in steps: adding one to 5.6666 can round
         // differently from converting all 66666 steps at once.
-        ok &= std::isnan(p.at_call.qty) && p.at_call.units == steps * 0.0001
+        ok &= std::isnan(p.at_call.qty) && p.at_call.units == units(steps)
             && fill && fill->incarnation == p.at_call.place
             && steps == std::round(fill->closed / 0.0001) + std::round(std::abs(fill->opened) / 0.0001)
             && fill->bar == s.fill_bar && fill->price == s.price

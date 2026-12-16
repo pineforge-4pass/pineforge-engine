@@ -131,12 +131,15 @@ void exact_reversal_state_is_observed() {
     CHECK(percent.trade_count() == 2);
     if (percent.trade_count() == 2) {
         // Derived, not measured: the reversal spreads the fee of 6 over
-        // 4 + 4.94 units, so the first unit pays 6 / 8.94.
+        // 4 + 4.94 units, so the first unit pays r(6 / 8.94).
+        // expectation corrected: 6 / 8.94 -> 0.6711409396, because rule 17 rounds each lot's share.
         CHECK(std::abs((percent.get_trade(0).commission - 6.0)
-                       - 6.0 / 8.94) < 1e-12);
+                       - 0.6711409396) < 1e-12);
+        CHECK(percent.get_trade(1).commission == 6.0 + 2.013422819);
     }
-    // Opening fees and the gain leave 1040; four closed units pay four shares.
-    CHECK(std::abs(percent.realized_balance() - (1040.0 - 24.0 / 8.94)) < 1e-12);
+    // Opening fees and the gain leave 1040. The two lots closed one and three units.
+    // expectation corrected: 24 / 8.94 -> 0.6711409396 + 2.013422819, because each lot pays its own rounded share.
+    CHECK(std::abs(percent.realized_balance() - (1040.0 - 0.6711409396 - 2.013422819)) < 1e-12);
 }
 
 // Half of the equity, from flat, as an add or as a turn. The size is the

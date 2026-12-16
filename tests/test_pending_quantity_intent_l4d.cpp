@@ -18,9 +18,9 @@ public:
     void on_source_bar(const Bar&) override {
         if (pine_bar_index() != 0) return;
         strategy_exit("X", "E", missing, 95.0, missing, missing, missing, 50.0);
-        // Kept at the earlier value: no TradingView reading yet.
-        // PROBE P-LL-X-alone: show whether X is pending before E exists or has a working entry.
-        CHECK(!pending_rows(this).empty());
+        // expectation corrected: pending X -> no X, because rule 9 requires a lot or working entry.
+        // Calling X before E cannot leave a claim for the later entry.
+        CHECK(pending_rows(this).empty());
         strategy_entry("E", true, 99.0, missing, 4.0);
         // Derived from rule 4 (machine play); no TradingView reading
         CHECK(strategy_pending_orders_len(this) == 1);
@@ -136,9 +136,10 @@ void minimum_slot_keeps_the_whole_lot() {
     // Derived from the general path (no special case); no TradingView reading; probe P-LL-half-lot filed
     CHECK(o && o->quantity_reservation_present == 0U);
     CHECK(b.first_rows.size() == 2); // Derived from the general path (no special case); no TradingView reading; probe P-LL-half-lot filed
-    // Kept at the earlier value: no TradingView reading yet.
-    // PROBE P-LL-half-count: show the working order count and ids after both 50% calls on one unit.
-    CHECK(b.rows.size() == 1);
+    // expectation corrected: 1 -> 2, because rule 10 grants the only step to the first bracket.
+    // Its limit and stop both keep their places. The second bracket gets neither.
+    CHECK(b.rows.size() == 2);
+    CHECK(find(b.rows, "half") != nullptr);
     CHECK(find(b.rows, "blocked") == nullptr);
 }
 

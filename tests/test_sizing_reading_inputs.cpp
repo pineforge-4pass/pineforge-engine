@@ -94,5 +94,6 @@ int main() {
     compare("no placement quotient", tiny.placement, unread);
     // Derived from rule 18c; no TradingView reading of these numbers
     require(funded.quotient == 10 && fraction.quotient > 0, "lost a representable quotient");
-    compare("less than one step", fraction.quote, std::optional<double>{0.0});
+    // expectation corrected: +0 -> -0, because rule 18 restores the negative quote's sign after cutting.
+    compare("less than one step", fraction.quote, std::optional<double>{-0.0});
 }

@@ -156,17 +156,21 @@ void continued_provenance() {
     size_t count=0;for(const auto& e:events<no::ExecutionAppliedEvent>(h))count+=e.handle()==close;CHECK(count==5);
     REQUIRE(h.stream_end(false));completed(h);
 }
-// Binary64 literals distinguish pinned whole-ticket allocation from independently
-// recomputing a per-row fee. At price 100, 0.7 cash/unit and 0.7 percent coincide.
+// At price 100, 0.7 cash/unit and 0.7 percent coincide. Rule 17 prices
+// the opening tickets at .07 and .14 and divides the .21 exit in thirds.
 void pinned_decimal_allocation(NativeFeeKind kind) {
     Host h;auto s=spec("pinned-decimal",.7);s.fee_kind=kind;
     h.calculation=[](Host& b){
         auto a=put(b,tx(.1));apply(b,a);auto c=put(b,tx(.2));apply(b,c);
         const auto target=put(b,selected({c,a},b.cycle()));
         const auto p=b.inspect_current_execution(command(target));REQUIRE(p.closed_row_pnl.size()==2);
-        CHECK(p.closed_row_pnl[0]==-0x1.1eb851eb851eap-3);
-        CHECK(p.closed_row_pnl[1]==-0x1.1eb851eb851ebp-2);
+        CHECK(p.account.current_ticket==0.21);
+        // expectation corrected: -0x1.1eb851eb851eap-3 -> -0.14, because both fees round to .07.
+        // expectation corrected: -0x1.1eb851eb851ebp-2 -> -0.28, because both fees round to .14.
+        CHECK(p.closed_row_pnl[0]==-0.14);
+        CHECK(p.closed_row_pnl[1]==-0.28);
         const auto e=apply(b,target);REQUIRE(e.closed_trade_count==2);
+        CHECK(e.current_ticket==p.account.current_ticket);
         CHECK(b.rows()[e.first_trade_index].pnl==p.closed_row_pnl[0]);
         CHECK(b.rows()[e.first_trade_index+1].pnl==p.closed_row_pnl[1]);
     };

@@ -59,20 +59,22 @@ void report_net_profit_basis() {
     require(open.last_net == 12 && result.net_profit == open.last_net,
             "report omitted the open lot's paid entry fee");
     // The mark at cost includes both legs: -4 - 4 = -8. List net = 16 - 8.
-    // The first lot falls from 100 to 92. The last mark also costs 8.
-    // Equity ends at 10000 + 8 and recovery is 12 / 8 = 1.5.
+    // expectation corrected: 10008 -> 10012, because a mark is not a sale (rules 17 and 25).
+    // expectation corrected: 8 -> 10, because the first dip to 92 includes the paid entry fee of 2.
+    // expectation corrected: 1.5 -> 1.2, because recovery divides the report net of 12 by 10.
+    constexpr double recovery = 12.0 / 10.0;
     require(result.trades[1].pnl == -8 && result.metrics.all.net_profit == 8
-                && result.equity_curve_len == 6 && result.equity_curve[5].equity == 10008
-                && result.metrics.equity.max_equity_drawdown == 8
-                && result.metrics.equity.recovery_factor == 1.5,
-            "expected recovery on report net and equity on marked profit");
+                && result.equity_curve_len == 6 && result.equity_curve[5].equity == 10012
+                && result.metrics.equity.max_equity_drawdown == 10
+                && result.metrics.equity.recovery_factor == recovery,
+            "expected recovery on report net and equity after paid fees");
 
     FeeHost sink;
     install_sink(sink, sink_path("entry-fee"));
     Report streamed;
     batch(sink, 6, streamed);
     require(receipt(sink).complete && streamed.value.net_profit == result.net_profit
-                && streamed.value.metrics.equity.recovery_factor == 1.5,
+                && streamed.value.metrics.equity.recovery_factor == recovery,
             "sink lost the open entry fee");
 
     FeeHost live;
@@ -82,7 +84,7 @@ void report_net_profit_basis() {
     require(live.stream_push_bar(bars[4]) && live.stream_push_bar(bars[5]), "stream input failed");
     const auto patch = reader.update(live, 2, true);
     require(reader.work().fallback_report_reads == 0 && patch.scalars.net_profit == result.net_profit
-                && patch.scalars.metrics.equity.recovery_factor == 1.5,
+                && patch.scalars.metrics.equity.recovery_factor == recovery,
             "live update lost the open entry fee");
     require(live.stream_end(false), "stream end failed");
 

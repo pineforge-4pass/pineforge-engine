@@ -356,9 +356,11 @@ inline double held_step_count(double units, double step) noexcept {
     return std::round(std::abs(units) / step);
 }
 
-// Count whole steps before multiplying.
+inline double asked_step_count(double units, double step) noexcept;
+
+// Cut the decimal restore just like a requested size, before multiplying.
 inline double shortfall_steps(double restore, double step, double multiple) noexcept {
-    return multiple * std::floor(restore / step);
+    return multiple * asked_step_count(restore, step);
 }
 
 // A shortfall smaller than a step calls for one whole unit.
@@ -390,7 +392,8 @@ inline double step_units(double count, double step) noexcept {
     // A whole step must survive booking even when it is finer than the
     // fee unit. Keep the divisor positive for an empty, uncounted balance.
     const double unit = std::clamp(step, std::numeric_limits<double>::denorm_min(), quantity_unit);
-    return std::round(count * step / unit) * unit;
+    const double per_step = std::max(1.0, std::round(step * 1e8));
+    return (count * per_step) * unit;
 }
 
 // A book has a step count only if every lot has one. This local sum is
@@ -617,7 +620,8 @@ struct MaintenanceTerms {
         const double shortfall = margin_shortfall(required, equity);
         if (!(shortfall > 0.0)) return 0.0;
         const double restore = shortfall / unit_margin;
-        if (!quantity_step) return multiple * restore;
+        // An overflowing restore stays unbounded until capped by the book.
+        if (!quantity_step || !finite(restore)) return multiple * restore;
         const double steps = margin_steps(restore, *quantity_step, multiple);
         return step_units(steps, *quantity_step);
     }

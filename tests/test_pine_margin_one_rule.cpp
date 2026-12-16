@@ -98,16 +98,15 @@ bool check(const char* name, double capital, double step, double first_high, dou
 
 int main() {
     // Derived, not measured (K7 fifth edition §2). Need 1040, equity 1024.4.
-    // After rounding the shortage, (15.6 / 52) / .1 is just below three.
-    // Cut before multiplying: the call buys eight steps.
-    const bool stepped = check("step boundary", 1104.4, .1, 104, 100, {{2, 104, 8 * .1}});
+    // expectation corrected: 8 -> 12 steps, because 15.6 / 52 is exactly three decimal tenths.
+    // Rules 18 and 21 cut the decimal quotient before multiplying by four.
+    const bool stepped = check("step boundary", 1104.4, .1, 104, 100, {{2, 104, 120000000 * 1e-8}});
 
-    // Derived from rule 21b, not measured. The adapter uses .0001 when
-    // the symbol omits its step. The first cut leaves 17.624 short, so
-    // the next shortage is 925.26 - 909.504 = 15.756.
-    // expectation corrected: continuous cuts -> 5940 and 3001 steps
-    // times four, because the floor precedes the multiplier.
+    // Derived from rule 21b, not measured. At 101, (1010 - 980) / 50.5
+    // buys 59405940 steps. Covering four times that leaves 17.6237624 short.
+    // At 105, (925.247526 - 909.5049504) / 52.5 buys 29985858 steps.
+    // expectation corrected: 2.376/1.2004 -> 2.37623760/1.19943432, because rule 18 defaults to 1e-8.
     const bool fallback = check("second look without a declared step", 1000, 0, 101, 105,
-                                {{2, 101, 23760 * .0001}, {3, 105, 12004 * .0001}});
+                                {{2, 101, 237623760 * 1e-8}, {3, 105, 119943432 * 1e-8}});
     return stepped && fallback ? 0 : 1;
 }

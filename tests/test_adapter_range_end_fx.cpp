@@ -161,9 +161,14 @@ void the_range_end_rows_convert_at_the_mark() {
         const double fill = row.exit_price;
         const double pv = 1.0;
         const double entry_fee = lot.entry_fee(lot.qty);
-        const double exit_fee = fill * lot.qty * pv * fx * (0.1 / 100.0);
+        // Here the fee is between .1 and 1 per unit and between 1 and 10
+        // per fill. Ten significant digits give the two scales below.
+        const double unit_fee = std::round(fill * pv * fx * 0.001 * 1e10) / 1e10;
+        const double exit_fee = std::round(unit_fee * lot.qty * 1e9) / 1e9;
         double pnl = (fill - lot.price) * lot.qty * pv * fx;
-        pnl -= entry_fee + exit_fee;
+        // expectation corrected: 25.584375000000001 -> 25.584374999999998, because rule 17 charges entry then exit.
+        pnl -= entry_fee;
+        pnl -= exit_fee;
         const double entry_cost = lot.price * lot.qty * pv * fx;
         const double pnl_pct = (pnl / entry_cost) * 100.0;
         // The owner's range-end branch: the carried extremes against the mark.

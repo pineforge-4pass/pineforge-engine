@@ -94,11 +94,13 @@ Due assess(const std::vector<Account::Lot>& lots, const Market& market, const Te
     if (missing > 0.0) {
         const double fraction = margin_share(terms, position);
         const double unit_margin = order_action::margin_per_unit(price, terms.point_value, fx, fraction);
-        const double cut = order_action::margin_steps(missing / unit_margin, market.step, restore_multiple);
+        const double restore = missing / unit_margin;
+        const double cut = order_action::margin_steps(restore, market.step, restore_multiple);
         // Cap the order at issue. Only bound the conversion to
         // the largest count the book can represent here.
         constexpr Steps maximum = std::numeric_limits<Steps>::max();
-        waiting = cut >= static_cast<double>(maximum) ? maximum : static_cast<Steps>(cut);
+        waiting = !std::isfinite(restore) || cut >= static_cast<double>(maximum)
+            ? maximum : static_cast<Steps>(cut);
         return {waiting, ceiling(equity), true};
     }
     return {waiting, ceiling(equity)};
