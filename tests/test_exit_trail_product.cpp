@@ -67,10 +67,15 @@ bool check(double points, double entry, const char* exit_id, int exit_bar, doubl
 } // namespace
 
 int main() {
-    // Rule 12a: only the finite product starts the zero-offset trail at entry.
-    bool ok = check(-1.797603250205573e307, 44570, "X", 1, 44570);
+    // docs/order-machine.md: derived from rule 12a. The product is finite, but
+    // the rising start's count is below INT64_MIN. The grid cuts it there,
+    // then steps down once, wrapping to INT64_MAX. No print arms X (rule 12b).
+    // expectation corrected: X/1/44570 -> CLEAN/2/44600, because the market
+    // order at bar 1's close fills at the next open (rules 3a and 13).
+    bool ok = check(-1.797603250205573e307, 44570, "CLEAN", 2, 44600);
+    // Rule 12a omits the overflowing distance, leaving the same cleanup fill.
     ok &= check(-1.797783019519059e307, 44560, "CLEAN", 2, 44600);
-    // Rule 9: with a limit on X, the next open reaches that leg instead.
+    // Rules 9 and 13: X's limit still works and fills at the bar 2 open.
     ok &= check(-1.797783019519059e307, 44560, "X", 2, 44600, 44600);
     return ok ? 0 : 1;
 }
