@@ -386,6 +386,9 @@ void OrderLink::Run::filled(const order_machine::Fill& fill) {
 }
 
 void OrderLink::Run::deliver(const order_machine::Fill& fill, pine::orders::Sender sender) {
+    // "FIFO reports the oldest lots closed first. ANY lists the lots
+    // actually closed, in fill order."
+    for (const auto& row : account.closed()) rows.push_back(row);
     const bool child = !fill.refused && !fill.opened && fill.taken.size() == 1
         && fill.general_cover && sender.function == pine::orders::Function::Exit;
     if (!children.empty()) {
