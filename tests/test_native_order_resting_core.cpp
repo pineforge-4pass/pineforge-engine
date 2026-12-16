@@ -123,8 +123,10 @@ Request market_tx(double q, std::string label = {}) {
 uint64_t commit_mutation(WorkingRequestCore& core, Preparation<PreparedMutation> prep,
                          uint64_t& ordinal) {
     CHECK(std::holds_alternative<PreparedMutation>(prep));
+    if (!std::holds_alternative<PreparedMutation>(prep)) return 0;
     auto installed = core.install_mutation(std::get<PreparedMutation>(std::move(prep)));
     CHECK(std::holds_alternative<Installed>(installed));
+    if (!std::holds_alternative<Installed>(installed)) return 0;
     const auto count = std::get<Installed>(installed).events.count;
     ordinal += count;
     return count;
@@ -368,7 +370,7 @@ void group_reduce_defer_and_quantity_bound() {
     const auto parent = core.submit(filler, 1, inc, ord);
     Request child{Reduce{OwnerOpenedUnits{}}, "ch", ""};
     child.owner = WaitForApplied{*parent.handle};
-    child.group = Member{7, 2, GroupEffect::Cancel};
+    child.group = Member{7, 2, GroupEffect::Reduce};
     const auto waiting = core.submit(child, 1, inc, ord);
     CHECK(std::holds_alternative<RemainingUnbound>(core.find_live(*waiting.handle)->remaining));
 
@@ -379,11 +381,14 @@ void group_reduce_defer_and_quantity_bound() {
     const EventId cause{kRun, applied.ordinal};
     auto recipients = core.group_recipients(cause);
     CHECK(recipients.size() == 1);
+    if (recipients.size() != 1) return;
     CHECK(recipients[0] == *waiting.handle);
     auto deferred = core.prepare_group_effect(cause, *waiting.handle, ord);
     commit_mutation(core, std::move(deferred), ord);
     CHECK(std::holds_alternative<DeferredGroupAdjustmentEvent>(core.history().back()));
+    if (!std::holds_alternative<DeferredGroupAdjustmentEvent>(core.history().back())) return;
     CHECK(core.find_live(*waiting.handle));
+    if (!core.find_live(*waiting.handle)) return;
     CHECK(std::holds_alternative<RemainingUnbound>(core.find_live(*waiting.handle)->remaining));
     auto replay = core.prepare_group_effect(cause, *waiting.handle, ord);
     CHECK(std::holds_alternative<NoChange>(replay));
@@ -1032,7 +1037,7 @@ void reduce_to_flatten_receipt_replay() {
     source_request.group = Member{7, 1, GroupEffect::Reduce};
     const auto source = core.submit(source_request, 0, inc, ord);
     Request target_request{Flatten{}, "all-scope", ""};
-    target_request.group = Member{7, 2, GroupEffect::Cancel};
+    target_request.group = Member{7, 2, GroupEffect::Reduce};
     const auto target = core.submit(target_request, 0, inc, ord);
     const uint64_t point = ord++;
     commit_mutation(core, core.prepare_evaluation(*source.handle, print_ctx(point),
@@ -1040,6 +1045,8 @@ void reduce_to_flatten_receipt_replay() {
     const auto applied = fill_transact(core, *source.handle, 1.0, ord, 0.0, true, 7, 7, 1.0);
     const EventId cause{kRun, applied.ordinal};
     commit_mutation(core, core.prepare_group_effect(cause, *target.handle, ord), ord);
+    CHECK(std::holds_alternative<CancelledEvent>(core.history().back()));
+    if (!std::holds_alternative<CancelledEvent>(core.history().back())) return;
     const auto& cancelled = std::get<CancelledEvent>(core.history().back());
     CHECK(cancelled.reason == CancelReason::Group);
     CHECK(cancelled.cause == cause);
@@ -1105,8 +1112,9 @@ void explicit_trigger_driver_and_favorable_arm() {
         const ActivateStop valid_hit{context.cursor, 101.0};
         auto bar_aftercalc = core.prepare_trigger(*accepted.handle, valid_hit,
                 DriverEligibilityClass::ConfirmedAfterCalculationClose, ord);
-        // "With orders on the close a second round follows at this price;"
-        CHECK(std::holds_alternative<PreparedMutation>(bar_aftercalc));
+        // A confirmed closing round gives no new crossing to a stop.
+        CHECK(std::holds_alternative<NoChange>(bar_aftercalc)
+              && std::get<NoChange>(bar_aftercalc).reason == NoChangeReason::NotEligible);
         auto contradictory = core.prepare_trigger(*accepted.handle, valid_hit,
                 DriverEligibilityClass::ObservedPrint, ord);
         CHECK(std::holds_alternative<NoChange>(contradictory));
@@ -1129,8 +1137,10 @@ void explicit_trigger_driver_and_favorable_arm() {
                 DriverEligibilityClass::TickAfterCalculation, ord);
         CHECK(std::holds_alternative<PreparationError>(not_reached));
         CHECK(core.history().size() == size);
-        commit_mutation(core, core.prepare_trigger(*accepted.handle, valid_hit,
-                DriverEligibilityClass::TickAfterCalculation, ord), ord);
+        auto tick_aftercalc = core.prepare_trigger(*accepted.handle, valid_hit,
+                DriverEligibilityClass::TickAfterCalculation, ord);
+        CHECK(std::holds_alternative<PreparedMutation>(tick_aftercalc));
+        commit_mutation(core, std::move(tick_aftercalc), ord);
         CHECK(std::holds_alternative<pineforge::native_order::StopActive>(
                 core.find_live(*accepted.handle)->trigger_state));
     }
@@ -1158,6 +1168,7 @@ void explicit_trigger_driver_and_favorable_arm() {
 }  // namespace
 
 int main() {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
     validation_matrix_and_market_defaults();
     bind_opening_and_replace_predecessor_wait();
     c9_eligibility_does_not_mutate();

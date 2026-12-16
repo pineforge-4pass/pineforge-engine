@@ -8265,10 +8265,11 @@ void NativeExecutionConsumer::match_path(
                         != native_matching::double_bits(*row.trigger_level);
                 }
             }
-            // Bind closes to the lots already open. A market close also
-            // takes its turn before an entry can add to that book.
+            // Market closes and closes still needing a size go first.
+            // A priced close with known units binds in queue order.
             if ((closes_only(live->request().intent)
-                 && (row.kind == Kind::Evaluate
+                 && ((row.kind == Kind::Evaluate
+                      && !std::holds_alternative<native_order::RemainingUnits>(live->remaining))
                      || std::holds_alternative<native_order::MarketReady>(live->trigger_state)))
                 || row.kind == Kind::ActivateStopLimit
                 || (row.kind != Kind::Evaluate && due_at_origin(*live)
