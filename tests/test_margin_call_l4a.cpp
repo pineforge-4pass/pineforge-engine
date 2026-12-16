@@ -118,8 +118,7 @@ int margin_rows(const MarginHost& host) {
 }
 
 void test_short_adverse_path() {
-    // A short fills at 100. At the high the account lacks 100.
-    // Recorded on TradingView (margin call reading).
+    // A short fills at 100. At the high of 105 the account lacks 100.
     const std::vector<Bar> tape = {
         bar(1000, 100.0, 100.0, 99.0, 100.0),
         bar(2000, 100.0, 105.0, 99.5, 104.0),
@@ -141,7 +140,9 @@ void test_short_adverse_path() {
     CHECK(host.row(0).exit_comment == "Margin call");
     CHECK(near(host.row(0).entry_price, 100.0));
     CHECK(near(host.row(0).exit_price, 105.0));
-    CHECK(host.trade_size(0) == 4 * 9523 * 0.0001);
+    // derived from rules 18 and 21: no declared step, so the cut counts in 1e-8 units
+    // expectation corrected: 3.8092 -> 3.8095238, because 100 / 105 covers 95238095 units.
+    CHECK(host.trade_size(0) == 4 * 95238095 * 0.00000001);
     CHECK(host.row(0).entry_time == 1000);
     CHECK(host.row(0).exit_time == 2000);
     CHECK(host.position() < 0.0);
@@ -227,10 +228,11 @@ void test_leveraged_long_adverse_low() {
     CHECK(host.row(0).exit_comment == "Margin call");
     CHECK(near(host.row(0).entry_price, 100.0));
     CHECK(near(host.row(0).exit_price, 95.0));
-    // The rule is recorded on TradingView.
-    // 50 / 47.5 covers 10526 steps before the fourfold cut.
-    CHECK(host.trade_size(0) == 4 * 10526 * 0.0001);
-    CHECK(host.position() == (200000 - 4 * 10526) * 0.0001);
+    // derived from rules 18 and 21: no declared step, so the cut counts in 1e-8 units
+    // expectation corrected: 4.2104/15.7896 -> 4.21052628/15.78947372,
+    // because 50 / 47.5 covers 105263157 units before the fourfold cut.
+    CHECK(host.trade_size(0) == 4 * 105263157 * 0.00000001);
+    CHECK(host.position() == (2000000000 - 4 * 105263157) * 0.00000001);
     CHECK(host.liquidation_price() < 100.0);
 }
 

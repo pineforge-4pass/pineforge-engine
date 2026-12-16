@@ -1,14 +1,9 @@
 // A margin call of a full-margin long reports the lot's excursion as of the
 // path point it is booked at.
 //
-// The long-tick margin walk (PineExecutionAdapter::
-// submit_tv_money_long_margin_call; tests/test_margin_call_long_tick_mark.cpp)
-// takes the checks inside a bar from that bar's calculation, after the kernel
-// has walked the bar's whole path, and books each call at its own waypoint's
-// print. The kernel samples a lot's favorable and adverse extremes at every
-// point of the path it walks (NativeExecutionConsumer::apply_excursion), so at
-// the calculation the lot has also seen the prices printed after the call's
-// waypoint, and a row closed from it then would report them.
+// The account checks margin at each pause and after each lot is booked
+// (docs/order-machine.md, rules 2 and 21). Rule 1 orders the prints and
+// gives their tick marks. Only the remaining units see the later prints.
 //
 // TradingView folds no extreme after a closing fill (class B of
 // tests/test_e19_excursion_tape.cpp), and it counts a bar's open print ahead of
@@ -72,14 +67,10 @@
 //      Both slices therefore report 1 favorable and 0 adverse per unit.
 //   5. as above, with an entry bar that dips to .75. That too marks at
 //      1, so the lot carries no adverse move into the next bar.
-//   6. the open's call, booked from the calculation: bar 1 runs from 1 to 4,
-//      and its script sets a risk rule (a consecutive-loss-days limit no run
-//      of these bars reaches), which the script of bar 2 lifts. While a rule
-//      is set the book is outside the walk's scope, so bar 2, which opens at
-//      2, takes no check at its open or inside it; once the rule is lifted
-//      the walk resumes at that bar's calculation, from the open. The unit
-//      is sold at the open's mark 2, and the 8 printed afterwards is not its
-//      excursion: 3, what the lot carried as the bar opened.
+//   6. bar 1 runs from 1 to 4 and sets a losing-day limit the tape never
+//      reaches. The call trades at bar 2's open of 2, before the script
+//      lifts the limit at the close (rules 2, 3, 21 and 22). The called
+//      unit keeps the 3 it carried into the bar and misses the later 8.
 // In rows 1, 2, 3 and 6 the rest of the lot saw the 8 and reports 7 a unit.
 //
 //   7. three sales in one bar, each after the first from a lot the one
@@ -157,9 +148,10 @@ public:
 
     void on_source_bar(const Bar&) override {
         if (pine_bar_index() == 0) strategy_entry("L", true, kNaN, kNaN, units_);
-        // strategy.risk.max_cons_loss_days: set on one bar, lifted on the next.
+        // Infinity is the host's no-limit value; a count below one is refused.
         if (rule_bar >= 0 && pine_bar_index() == rule_bar) set_pine_risk_max_cons_loss_days(1000);
-        if (rule_bar >= 0 && pine_bar_index() == rule_bar + 1) set_pine_risk_max_cons_loss_days(0);
+        if (rule_bar >= 0 && pine_bar_index() == rule_bar + 1)
+            set_pine_risk_max_cons_loss_days(std::numeric_limits<double>::infinity());
         if (pine_bar_index() == close_bar) strategy_close_all();
     }
 
@@ -278,9 +270,8 @@ int main() {
         bar(3, 1.0, 1.0, 1.0, 1.0),
         bar(4, 1.0, 1.0, 1.0, 1.0)}, -1, 1.0, 0.0, 1.0, 1.0, 0.0);
 
-    // 6. The open's call, booked from the calculation: the rule set on bar 1
-    //    is lifted on bar 2, whose open is the call.
-    run_unit_call("open-from-calculation", {
+    // 6. The call at the open precedes the calculation that lifts the limit.
+    run_unit_call("open-before-calculation", {
         bar(0, 1.0, 1.0, 1.0, 1.0),
         bar(1, 1.0, 4.0, 1.0, 4.0),
         bar(2, 2.0, 8.0, 2.0, 4.0),
