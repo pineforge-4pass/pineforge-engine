@@ -889,11 +889,12 @@ Bar break_session_bar(double value, int hour, int minute) {
 // Two inputs inside the break, both before their slot's first traded instant (13:00). The input
 // after 12:31 arrives before that instant, so 12:31 neither starts the clock nor is observed. The
 // input after 12:45 is 13:30, so 12:45 is seated at 13:00, starts the clock there and is observed
-// into [12:00, 13:15): the site publishes that row first, then the rows the control publishes.
+// into [12:00, 13:15): the site publishes that bucket first, then the rows the control publishes.
+// The feed starts at 13:15. Rows from earlier that day would be history in both runs.
 void test_native_fixed_period_two_inputs_inside_a_break() {
     const auto at = break_session_at;
     std::vector<Bar> rows;
-    for (const int minute : {570, 645, 720, 795, 870, 945}) rows.push_back(break_session_row(minute));
+    for (const int minute : {795, 870, 945}) rows.push_back(break_session_row(minute));
     const std::vector<Bar> control = {break_session_bar(130.5, 13, 30), break_session_bar(140.5, 14, 30),
                                       break_session_bar(150.5, 15, 30)};
     std::vector<Bar> tape = {break_session_bar(120.5, 12, 31), break_session_bar(125.5, 12, 45)};

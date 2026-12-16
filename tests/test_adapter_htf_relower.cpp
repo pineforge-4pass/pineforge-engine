@@ -586,7 +586,9 @@ void test_range_start_warmup() {
                               static_cast<double>(bars.front().timestamp));
     run_batch(host, bars, "15", "15");
     expect(host, want(kRangeStartWarmup));
-    expect_route(host, false, 1);
+    // Derived, not measured. expectation corrected: false -> true,
+    // because the stated date excludes no hourly bucket.
+    expect_route(host, true, 1);
 }
 
 // The stream drive: warmup through the input path, then a realtime tick that

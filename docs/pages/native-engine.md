@@ -2655,9 +2655,9 @@ registration, and the kernel registers the same sites `sec_id` by index and
 steps them with its pump; the adapter's own pump feeds nothing for that run
 (`PineStrategyHost::declare_security_sites_to_kernel`). The route is taken only
 where the kernel step *is* the Pine step: a batch run with `input_tf ==
-script_tf`, no auxiliary feed, no range-start warmup flag, no historical
-lookahead projection, no forex/cfd intraday daily request (the OTC pins), and
-every site `lookahead_off`, not Heikin-Ashi and not lower-timeframe. Every
+script_tf`, no auxiliary feed, no requested openings to filter and no historical
+lookahead projection. Each site uses `lookahead_off` and needs neither Heikin-Ashi
+nor lower-timeframe processing. Every
 other shape — streams (the kernel takes confirmed bars only), the bar
 magnifier and aggregated charts (the calling-bar deferrals), `lookahead_on`
 (per-input peeks and the merge latch), `ticker.heikinashi`, both
@@ -2669,8 +2669,8 @@ condition of the predicate is pinned, with what it changes where it can be
 tripped alone, by `tests/test_adapter_security_route_conditions.cpp`: on the
 feeds measured the magnifier and an aggregated chart change no delivered
 value (conservative exclusions, not calling-bar deferrals the kernel lacks),
-while the range-start cut, the projection's incomplete tail, `lookahead_on`
-and the OTC pins do; a registry whose `sec_id`s are not dense from 0 and a
+while the data window, the projection's incomplete tail and `lookahead_on`
+can change the result. A registry whose `sec_id`s are not dense from 0 and a
 pairing the kernel refuses at `declare_timeframe_subscriptions` keep the
 evaluator too.
 
@@ -2847,8 +2847,8 @@ known — applies to the feed's own successor exactly as it does to the input's.
 answers `false`, exactly as before, and the generic door is
 `NativeRunSpec::auxiliary_feed`. TradingView's
 chart-slice mapping (chart bars re-keyed by the session they cover, calendar
-charts routed by their actual stamps, pre-range coverage left inert, the
-range-start cut), the calling-bar completions and the deferred first-bucket
+charts routed by their actual stamps, history from the data start), the
+calling-bar completions and the deferred first-bucket
 publication are state and code of `source::PineStrategyHost`
 (`src/source/pine_aux_security.cpp`) and are not reachable from a native host.
 
@@ -2871,16 +2871,13 @@ stays excluded, on three measurements:
    an auxiliary feed (`git -C corpus grep -l aux_security` is empty at the
    pinned corpus), so whole-corpus byte-identity says
    nothing about a re-lowered auxiliary path either way.
-2. **The slice is not the generic one.** TradingView leaves feed coverage
-   before the first chart bar inert and cuts the bucket in progress at the
-   range start; the kernel routes by time and folds that history on the first
-   input. Over one feed with an hour of history the adapter publishes two
-   hourly buckets and a bare host three
-   (`tests/test_native_auxiliary_feed_twin.cpp`, row B) — and every
-   split feed the adapter serves carries such history. Under an auxiliary
-   feed every site finer than the chart additionally carries a Pine-only
-   completion rule (`calling_close_completes_partial` /
-   `calling_open_latches_first`), set unconditionally at validation.
+2. **The slice is not the generic one.** An opening before the UTC data
+   date contributes nothing to a request. Eligible auxiliary bars before the
+   first chart open advance history without entering the first chart array.
+   The kernel instead folds available history on the first input
+   (`tests/test_native_auxiliary_feed_twin.cpp`, row B). Finer requests also
+   use the adapter's close or first-bucket merge rules
+   (`calling_close_completes_partial` / `calling_open_latches_first`).
 3. **The evaluation point differs on every shape**, the congruent one
    included. The adapter publishes a chart bar's slice at that bar's
    *calculation*, after the bar's own matching pass; the kernel delivers a
@@ -2908,9 +2905,8 @@ are the consumer's delivery rules, applied around it.
 
 TradingView's `request.security` semantics are **not** in the kernel. The
 `barmerge.lookahead_on` merge latch, `barmerge.gaps_on` and the
-calling-bar publication gates, `ticker.heikinashi` substitution, the KI-55
-range-start cut, omission of a requested bucket that opens before the first
-chart bar, the historical lookahead projection,
+calling-bar publication gates, `ticker.heikinashi` substitution, the requested
+data window, the historical lookahead projection,
 `request.security_lower_tf` emulation, the deferred auxiliary chart slice and
 the `validate_security_timeframes` diagnostics are state and code of the Pine
 source host (`source::PineStrategyHost`, `src/source/pine_security_eval.cpp`):

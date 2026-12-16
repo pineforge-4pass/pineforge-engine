@@ -171,13 +171,12 @@ BAR_VIEW_READS = {
         'if (!invoke_timeframe_callback(engine, feed.bars.data[at], context)) return false;',
     ),
     'src/source/pine_security_eval.cpp': (
-        # request_feed_precedes_chart: asks only whether a requested feed's first
-        # bar opens before the chart's first bar (the one warm-up rule for
-        # requested series, #1380 / #1390); it reads one timestamp and no close.
-        'return !feed.bars.empty() && feed.bars.front().timestamp < security_first_chart_bar_ms_;',
         # publish_native_intrabar_requests reads the requested timeframe's
         # own bars after checking the feed index and binding.
         'const auto& rows = native_security_feeds_[index].bars;',
+        # pine_feed_security_eval_state: a requested timeframe's own rows from
+        # before the first input's period are the request's history.
+        'feed_native_request_rows(state, pine, native_security_feeds_[native].bars,',
         # pine_feed_security_eval_state, fixed-period lookahead route: each period
         # reads its feed through the routing index prepare_native_security_feeds
         # set (src/engine_aux_security.cpp:298), at least 0 on this route
@@ -238,6 +237,10 @@ BAR_VIEW_READS = {
         'return {current->second.caller, current->first, current->second.close_ms,',
         'return {entry.second.caller, entry.first, entry.second.close_ms,',
         ': bar.timestamp >= parent.open_ms && bar.timestamp < parent.close_ms);',
+        # same_symbol_sites_routable compares a feed's first open with the data
+        # window and with the first requested open; it reads no price or close.
+        'if (!feed.bars.empty() && outside_request_data(feed.bars.front().timestamp)) return false;',
+        'if (!feed.bars.empty() && feed.bars.front().timestamp < open',
         # PineStrategyHost::time_close reads the foreign bar's close (src/source/pine_strategy_host.cpp:4751).
         'if (foreign_context_) return foreign_context_->close_ms;',
         'descriptors[i] = {{slot.bars, slot.size}, slot.close_ms};',

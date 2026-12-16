@@ -1798,7 +1798,11 @@ PF_API void strategy_set_syminfo_pointvalue(pf_strategy_t s, double pointvalue);
 /** Set Pine metadata before #run_backtest or #run_backtest_full (unset fundamental reads return na).
  *  `qty_step`, or finite positive `mincontract` when `qty_step` is unset, sets the quantity grid.
  *  `series_origin_ms` starts the chart script at the first bar opening at or after that epoch ms.
- *  It also enables request.security warmup from the first whole bucket opening at or after it.
+ *  For requested series, `security_range_start_ms` names the start date. Otherwise
+ *  the last of `series_origin_ms` and `security_range_start_na_warmup` supplies it,
+ *  defaulting to the first loaded chart bar. Requested bars opening at or after
+ *  00:00 UTC on that date contribute in full, including bars before the chart
+ *  script begins.
  *  `bar_index_offset` shifts the public bar indices. For a Pine symbol calendar,
  *  set `symbol_calendar_days` to N. A nonfinite offset or a count outside the
  *  range declared in #PF_INSTRUMENT_METADATA_DOMAINS records `setting_rejected`
@@ -1911,7 +1915,7 @@ PF_API int strategy_set_native_security_feed(pf_strategy_t s,
  *  the kernel as a NativeRunSpec instrument feed: on each chart bar, a site
  *  with lookahead off reads the last bar that has closed by the chart bar's
  *  close, one with lookahead on the last bar that opened by its open, and the
- *  site's expression runs over every bar of the feed, in order. Installing a
+ *  site's expression runs over eligible feed bars in order. Installing a
  *  feed drops the columns of the feed it replaces; @p n == 0 installs a feed
  *  without bars, whose sites read na. Historical runs only: stream_begin()
  *  fails closed while a symbol feed is installed.

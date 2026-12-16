@@ -35,18 +35,16 @@ struct Feed {
     std::vector<Bar> hourly, daily;
     std::map<std::int64_t, std::size_t> last;
 
-    bool build() {
-        for (auto d = date(2, 26); d <= date(4, 3); ++d) {
+    bool build(std::int64_t from) {
+        for (auto d = from; d <= date(4, 3); ++d) {
             if ((d + 3) % 7 >= 5 || d == date(3, 29)) continue;
             const auto evening = nc::native_civil_date(d - 1);
-            const auto open = nc::resolve_civil(zone, 2024, evening.month, evening.day, 18, 0);
+            const auto open = nc::resolve_civil(zone, evening.year, evening.month, evening.day, 18, 0);
             if (!open) {
                 std::cerr << "NOT COMPARED: trading day " << d
                           << " expected one session open, got none\n";
                 return false;
             }
-            // Both feeds start at the first print. No earlier daily stamp
-            // puts the partial first month outside the requested history.
             daily.push_back({10, 10, 10, 10, 23, open->epoch_ms});
             for (int i = 0; i < 23; ++i)
                 hourly.push_back({10, 10, 10, 10, 1, open->epoch_ms + i * hour});
@@ -69,16 +67,18 @@ std::ostream& operator<<(std::ostream& out, Stamps s) {
 
 struct Request {
     Series<std::int64_t> times{2}, closes{2};
+    std::vector<std::int64_t> opens;
     Stamps value;
 
     void complete(const Bar& bar, const char* tf) {
-        // The first period starts before the chart. Its [1] slot (January
-        // for M) comes from the symbol calendar, not another chart bar.
+        // The slot before the first period comes from the symbol calendar,
+        // not another chart bar.
         if (times.size() == 0) {
             const auto prior = pine_time(bar.timestamp - 1, tf, "", "", tf, zone, session);
             times.push(prior);
             closes.push(pine_time_close(prior, tf, "", "", tf, zone, session));
         }
+        opens.push_back(bar.timestamp);
         times.push(bar.timestamp);
         closes.push(pine_time_close(bar.timestamp, tf, "", "", tf, zone, session));
         value = {times[1], closes[1]};
@@ -89,6 +89,7 @@ struct Reading {
     std::int64_t time;
     std::array<Stamps, 2> request, chart;
     std::array<bool, 2> native{}, interval{};
+    std::array<std::size_t, 2> delivered{};
 };
 
 struct Host final : source::PineStrategyHost {
@@ -116,6 +117,7 @@ struct Host final : source::PineStrategyHost {
         r.time = bar.timestamp;
         for (std::size_t i : {W, M}) {
             r.request[i] = requests[i].value;
+            r.delivered[i] = requests[i].opens.size();
             r.chart[i] = {pine_time(r.time, frames[i], "", "", script_tf_, zone, session),
                           session_period_last_traded_close_ms(r.time, zone, session, periods[i])};
             if (security_eval_states_.size() != 2) continue;
@@ -134,10 +136,11 @@ struct Host final : source::PineStrategyHost {
     }
 };
 
-bool ready(const Host& host, const Feed& feed) {
+bool ready(const Host& host, const Feed& feed, std::size_t days) {
     if (!host.last_error().empty() || host.reads.size() != feed.hourly.size()
-        || feed.daily.size() != 27 || feed.hourly.size() != 27 * 23) {
-        std::cerr << "NOT COMPARED: expected 27 daily, 621 hourly and one read per hour, no error;"
+        || feed.daily.size() != days || feed.hourly.size() != days * 23) {
+        std::cerr << "NOT COMPARED: expected " << days << " daily, " << days * 23
+                  << " hourly and one read per hour, no error;"
                   << " got " << feed.daily.size() << ", " << feed.hourly.size() << ", "
                   << host.reads.size() << " error='" << host.last_error() << "'\n";
         return false;
@@ -148,6 +151,20 @@ bool ready(const Host& host, const Feed& feed) {
                   << " got " << host.reads[i].time << '\n';
         return false;
     }
+    return true;
+}
+
+bool run_feed(Host& host, const Feed& feed, std::size_t days) {
+    if (!host.set_native_security_feed("D", feed.daily.data(), static_cast<int>(feed.daily.size()))) {
+        std::cerr << "NOT COMPARED: expected daily feed accepted, got refusal: "
+                  << host.last_error() << '\n';
+        return false;
+    }
+    host.run(feed.hourly.data(), static_cast<int>(feed.hourly.size()), "60", "60");
+    return ready(host, feed, days);
+}
+
+bool native_periods(const Host& host, const Feed& feed) {
     for (const auto d : {date(2, 29), date(3, 22), date(3, 28)}) {
         const auto& r = host.reads[feed.last.at(d)];
         for (std::size_t i : {W, M}) {
@@ -182,19 +199,41 @@ bool check(const std::vector<Reading>& reads, const char* row, std::size_t site,
     else std::cout << first->time << '\n';
     return ok;
 }
+
+// Measured on TradingView (2026-12-16): when the data begins inside February,
+// that month is never shown. The bars here are invented.
+// February 26 is a Monday: its week opens with the feed and is delivered.
+// February opened earlier and is left out, so March is the first month.
+bool starts_inside_month() {
+    Feed feed;
+    Host host;
+    if (!feed.build(date(2, 26)) || !run_feed(host, feed, 27)) return false;
+    const auto& reads = host.reads;
+    const auto holiday = feed.last.at(date(3, 28));
+    const auto& weeks = host.requests[W].opens;
+    const auto& months = host.requests[M].opens;
+    const auto week = reads.front().chart[W].open;
+    const auto march = reads[holiday].chart[M].open;
+    const bool ok = weeks.size() == 5 && weeks.front() == week
+        && months.size() == 1 && months.front() == march
+        && reads[holiday].delivered[M] == 0 && reads[holiday + 1].delivered[M] == 1;
+    std::cout << "start inside a month" << (ok ? " PASS" : " FAIL")
+              << " weeks=" << weeks.size() << " expected 5, first="
+              << (weeks.empty() ? 0 : weeks.front()) << " expected " << week
+              << "; months=" << months.size() << " expected 1, first="
+              << (months.empty() ? 0 : months.front()) << " expected " << march
+              << "; months at L=" << reads[holiday].delivered[M] << " expected 0, at N="
+              << reads[holiday + 1].delivered[M] << " expected 1\n";
+    return ok;
+}
 } // namespace
 
 int main() {
+    // January 1 is a Monday: the first week and the first month
+    // open with the feed, so the requests hold both from the start.
     Feed feed;
-    if (!feed.build()) return 1;
     Host host;
-    if (!host.set_native_security_feed("D", feed.daily.data(), static_cast<int>(feed.daily.size()))) {
-        std::cerr << "NOT COMPARED: expected daily feed accepted, got refusal: "
-                  << host.last_error() << '\n';
-        return 1;
-    }
-    host.run(feed.hourly.data(), static_cast<int>(feed.hourly.size()), "60", "60");
-    if (!ready(host, feed)) return 1;
+    if (!feed.build(date(1, 1)) || !run_feed(host, feed, 67) || !native_periods(host, feed)) return 1;
 
     const auto& reads = host.reads;
     const auto holiday = feed.last.at(date(3, 28));
@@ -202,13 +241,12 @@ int main() {
     const auto feb_end = feed.last.at(date(2, 29));
     const auto week11 = reads[feed.last.at(date(3, 11))].chart[W];
     const auto week18 = reads[feed.last.at(date(3, 18))].chart[W];
-    const auto january = date(1, 15) * 24 * hour;
-    const Stamps jan{session_period_open_ms(january, zone, session, CalendarPeriod::MONTH),
-                     session_period_last_traded_close_ms(january, zone, session, CalendarPeriod::MONTH)};
+    const auto jan = reads[feed.last.at(date(1, 31))].chart[M];
     const auto feb = reads[feb_end].chart[M];
     bool ok = check(reads, "(a)", W, holiday, week11, week18);
     ok &= check(reads, "(b)", M, holiday, jan, feb);
     ok &= check(reads, "(c)", W, friday, week11, week11);
     ok &= check(reads, "(d)", M, feb_end, jan, jan);
+    ok &= starts_inside_month();
     return ok ? 0 : 1;
 }

@@ -118,7 +118,7 @@ bool PineStrategyHost::feed_historical_request(PineRuntimeSecurityCursor& cursor
                 const auto it = std::lower_bound(feed.bars.begin(), feed.bars.end(), bar.timestamp,
                     [](const Bar& row, std::int64_t stamp) { return row.timestamp < stamp; });
                 if (it != feed.bars.end() && it->timestamp == bar.timestamp
-                    && (!chart_takes_pre_chart_rules() || it->timestamp >= security_first_chart_bar_ms_))
+                    && !outside_request_data(it->timestamp))
                     bar = *it;
                 break;
             }
@@ -241,10 +241,7 @@ void PineStrategyHost::prepare_historical_security_lookahead_projections(
                 const std::size_t index = static_cast<std::size_t>(child);
                 if (index < aux_security_chart_begin_.size()
                     && aux_security_chart_begin_[index] < aux_security_bars_.size()) {
-                    const std::int64_t begin_ms =
-                        aux_security_bars_[aux_security_chart_begin_[index]].timestamp;
-                    return chart_takes_pre_chart_rules()
-                        ? std::max(security_first_chart_bar_ms_, begin_ms) : begin_ms;
+                    return aux_security_bars_[aux_security_chart_begin_[index]].timestamp;
                 }
             }
 #endif
@@ -252,8 +249,7 @@ void PineStrategyHost::prepare_historical_security_lookahead_projections(
         };
         int projection_begin = 0;
         while (projection_begin < n_input
-               && security_input_precedes_range_start(
-                   state, child_instant_ms(projection_begin))) {
+               && request_input_excluded(state, child_instant_ms(projection_begin))) {
             ++projection_begin;
         }
         if (projection_begin >= n_input) continue;
@@ -305,7 +301,8 @@ void PineStrategyHost::prepare_historical_security_lookahead_projections(
                 tail = aggregate;
             }
         }
-        if (forming_tail) publish_group(n_input - 1, tail, false);
+        if (forming_tail && !request_input_excluded(state, child_instant_ms(n_input - 1)))
+            publish_group(n_input - 1, tail, false);
     }
 }
 

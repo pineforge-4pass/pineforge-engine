@@ -4,12 +4,14 @@
 #include <pineforge/order_action.hpp>
 #include <pineforge/order_machine.hpp>
 #include <pineforge/query_refusal.hpp>
+#include <pineforge/session_time.hpp>
 #include <pineforge/source/exit_scratch.hpp>
 #include <pineforge/ta.hpp>
 #include <pineforge/timeframe.hpp>
 #include <orders/closes.hpp>
 #include "multi_day_periods.hpp"
 #include "../engine_internal.hpp"
+#include "../native_feed_period.hpp"
 #include "../report_replay.hpp"
 #include "../session_grid_policy.hpp"
 #include "../timezone.hpp"
@@ -855,6 +857,9 @@ void source::PineStrategyHost::capture_script_continuation_hash() {
 void source::PineStrategyHost::on_native_input(
         const Bar& bar, const NativeInputContext& context) {
     if (source_prepare_failed_) return;
+    // An initially empty stream first supplies its data date here.
+    if (security_data_start_ms_ == std::numeric_limits<int64_t>::min())
+        set_request_data_start(bar.timestamp);
     if (detail::run_phase(*this) == NativeRunPhase::Realtime)
         stream_warmup_mode_ = false;
     const std::uint64_t input_caller = request_input_caller(context);
@@ -1126,7 +1131,7 @@ void source::PineStrategyHost::set_pine_risk_max_position_size(double value) {
 
 int source::PineStrategyHost::pine_bar_index() const {
     // Inside a foreign site's payload, bar_index is the requested context's.
-    if (foreign_context_ != nullptr) return static_cast<int>(foreign_context_->delivered - 1);
+    if (foreign_context_ != nullptr) return static_cast<int>(foreign_context_->eval.ta_bar_index);
     return source_bar_index_ + scheduler_.bar_index_offset();
 }
 
@@ -1694,19 +1699,13 @@ void source::PineStrategyHost::set_syminfo_metadata(
     if (key == "bar_index_offset") {
         scheduler_.set_bar_index_offset(static_cast<int>(std::llround(value)));
     }
-    // The scheduler reads the origin from metadata when a run starts.
-    // Its declaration also enables both warmup contexts until a raw key overrides one.
-    if (key == "series_origin_ms") {
-        chart_ema_na_warmup_ = true;
-    }
-    if (key == "series_origin_ms" || key == "security_range_start_na_warmup") {
-        security_range_start_na_warmup_ = std::isfinite(value) && value > 0.0;
-        security_range_start_ms_ = security_range_start_na_warmup_ ? std::llround(value) : 0;
-    }
+    // Chart execution still uses the precise series origin. For requests
+    // the last legacy setter supplies the date unless explicitly overridden.
+    if (key == "series_origin_ms") chart_ema_na_warmup_ = true;
+    if (key == "series_origin_ms" || key == "security_range_start_na_warmup")
+        security_range_start_ms_ = value > 0 && value < 0x1p63 ? std::llround(value) : 0;
     if (key == "chart_ema_na_warmup")
         chart_ema_na_warmup_ = std::isfinite(value) && value > 0.0;
-    if (key == "security_chart_only_range")
-        security_chart_only_range_ = std::isfinite(value) && value > 0.0;
     if (key == "historical_security_lookahead_projection") {
         if (std::isfinite(value)) {
             historical_security_lookahead_projection_ = value > 0.0;
@@ -2480,6 +2479,7 @@ source::PineRuntimeSecurityCursor source::PineStrategyHost::make_runtime_securit
     if (!cursor.subdivision && (input_seconds <= 0 || requested_seconds != input_seconds))
         cursor.aggregator = TimeframeAggregator(timeframe, input_tf_, cursor.timezone, cursor.session);
     apply_request_calendar(cursor.aggregator, timeframe);
+    install_trading_periods(cursor.aggregator, timeframe);
     cursor.request_selection_enabled = lookahead && !gaps && !lower_array
         && !heikinashi && !cursor.no_loaded_bars && !cursor.subdivision;
     // The generated evaluator invokes feed before opening its callback's TLS
@@ -2503,13 +2503,6 @@ void source::PineRuntimeSecurityCursor::feed(
         const std::function<void()>& begin_chart) {
     PineStrategyHost* const owner = request_owner_
         && request_owner_->request_cursor_is_current(*this) ? request_owner_ : nullptr;
-    // A cursor with no host keeps the chart-start rules.
-    const bool chart_start = request_owner_ == nullptr
-        || request_owner_->chart_takes_pre_chart_rules();
-    if (owner && chart_start && event.bar.timestamp < owner->security_first_chart_bar_ms_) return;
-    const auto range_warmup = [&] {
-        return owner && owner->security_range_start_na_warmup_ && !series_selected_timeframe;
-    };
     // The enclosing body may change while the cursor survives. In particular,
     // nested requested slots and COOF re-entry are not construction metadata.
     const auto parent = owner ? owner->request_runtime_parent(*this)
@@ -2528,10 +2521,6 @@ void source::PineRuntimeSecurityCursor::feed(
     };
     const auto deliver_one = [&](const Bar& bar, bool complete) {
         if (owner == nullptr) {
-            if (!chart_start) {
-                deliver(bar, complete);
-                return;
-            }
             const auto warmup = internal::AmbientEmaSeedingScope::raise(
                 nullptr, PineStrategyHost::security_ema_na_warmup(series_selected_timeframe));
             deliver(bar, complete);
@@ -2576,8 +2565,7 @@ void source::PineRuntimeSecurityCursor::feed(
             PineRequestDeliveryScope delivery_scope(*owner, *this, facts, bar.timestamp);
             internal::AmbientEmaSeedingScope warmup(
                 NativeExecutionConsumer::bound(*owner).pump_ambient(),
-                chart_start ? PineStrategyHost::security_ema_na_warmup(series_selected_timeframe)
-                    : range_warmup());
+                PineStrategyHost::security_ema_na_warmup(series_selected_timeframe));
             deliver(bar, complete);
         } catch (...) {
             selected_request_available = previous_selected;
@@ -2595,13 +2583,9 @@ void source::PineRuntimeSecurityCursor::feed(
     }
     prior_input = event.bar.timestamp;
     if (no_loaded_bars) return;
-    if (range_warmup()
-        && aggregator.bucket_open_ms(event.bar.timestamp)
-            < owner->requested_range_start_ms(owner->script_tf_, owner->script_tf_seconds_,
-                  timeframe, owner->security_first_chart_bar_ms_, owner->security_range_start_ms_))
-        return;
     if (subdivision) {
         for (const auto& sub_bar : runtime_subdivide(event.bar, *subdivision)) {
+            if (owner && owner->outside_request_data(sub_bar.timestamp)) continue;
             slot_new = true;
             ++requested_index;
             ta::BarContextScope context(requested_index, 0);
@@ -2610,6 +2594,8 @@ void source::PineRuntimeSecurityCursor::feed(
         }
         return;
     }
+    if (owner && owner->request_input_excluded(timeframe, event.bar.timestamp,
+                                               &aggregator, requested_index >= 0)) return;
     const auto publish = [&](Bar bar, bool complete) {
         if (!complete && (lower_array || !lookahead_on)) return;
         slot_new = bar.timestamp != slot_open;
@@ -2778,6 +2764,34 @@ std::shared_ptr<TimeframeAggregator::PeriodSource> source::PineStrategyHost::cou
     return multi_day_detail::make_owned<CountedDates>(*this, *tf, std::move(fallback));
 }
 
+// Both registered sites and runtime cursors borrow the same trading dates.
+// The count starts on the first trading date of each year.
+void source::PineStrategyHost::install_trading_periods(
+        TimeframeAggregator& aggregator, const std::string& timeframe) const {
+    const int days = multi_day_count(timeframe);
+    if (!days || aggregator.calendar_period() != CalendarPeriod::DAY
+        || aggregator.has_native_periods() || foreign_context_) return;
+    const auto bars = scheduler_.retained_input();
+    MultiDayFeeds feeds;
+    feeds.days = days;
+    feeds.chart = bars.data();
+    feeds.n_chart = static_cast<int>(bars.size());
+    feeds.daily_chart = internal::tf_to_clock_seconds(input_tf_) == 86400;
+#ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
+    feeds.aux = aux_security_bars_.data();
+    feeds.n_aux = aux_security_bars_.size();
+#endif
+    feeds.tz = syminfo_.timezone;
+    feeds.session = syminfo_.session;
+    feeds.exchange_calendar = feed_defines_sessions(symbol_calendar_);
+    if (auto partition = counted_date_source(feeds, timeframe))
+        aggregator.set_native_period_source(std::move(partition));
+}
+
+void source::PineStrategyHost::set_request_data_start(std::int64_t origin) {
+    security_data_start_ms_ = calendar_day_open_local_ms(origin, "UTC");
+}
+
 void source::PineStrategyHost::scheduler_prepare_security_sequence(
         PineScheduler::InputView bars) {
     security_input_tf_ = input_tf_;
@@ -2787,7 +2801,15 @@ void source::PineStrategyHost::scheduler_prepare_security_sequence(
     validate_security_timeframes(security_input_tf_);
     capture_security_timeframe_warnings(
         *this, security_input_tf_, security_eval_states_, pine_security_states_);
-    security_first_chart_bar_ms_ = bars.empty() ? 0 : bars.front().timestamp;
+    // Resolve the start before routing, from the full input rather than
+    // the suffix on which the chart is allowed to trade.
+    std::optional<int64_t> start;
+    const double stated = get_syminfo_metadata("security_range_start_ms");
+    if (stated >= -0x1p63 && stated < 0x1p63) start = std::llround(stated);
+    if (!start && security_range_start_ms_ > 0) start = security_range_start_ms_;
+    if (!start && !bars.empty()) start = bars.front().timestamp;
+    if (start) set_request_data_start(*start);
+    else security_data_start_ms_ = std::numeric_limits<int64_t>::min();
     // The installed calendar, if any, goes to the kernel on every run: it dates
     // the trading day of a "D" feed's final stamp, whatever the session (#1533).
     daily_stamp_calendar_ = symbol_calendar_;
@@ -2817,36 +2839,9 @@ void source::PineStrategyHost::scheduler_prepare_security_sequence(
     reset_request_delivery_state();
     prepare_native_security_feeds(
         bars.empty() ? nullptr : bars.data(), static_cast<int>(bars.size()),
-        chart_takes_pre_chart_rules() ? std::optional<int64_t>(security_first_chart_bar_ms_)
-                                      : std::nullopt);
-    // An N-day request counts the calendar's trading dates. Without dates,
-    // a listed feed gives the sessions and a quote stream counts weekdays.
-    // The generator borrows the chart and auxiliary bars until the next
-    // prepare rebuilds this aggregator.
-    for (auto& state : security_eval_states_) {
-        const int days = multi_day_count(state.tf);
-        if (days == 0 || state.aggregator.calendar_period() != CalendarPeriod::DAY
-            || state.aggregator.has_native_periods()) {
-            continue;
-        }
-        MultiDayFeeds feeds;
-        feeds.days = days;
-        feeds.chart = bars.data();
-        feeds.n_chart = static_cast<int>(bars.size());
-        // Recorded on TradingView (clock reading).
-        feeds.daily_chart = internal::tf_to_clock_seconds(input_tf_) == 86400;
-#ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
-        if (aux_security_feed_enabled()) {
-            feeds.aux = aux_security_bars_.data();
-            feeds.n_aux = aux_security_bars_.size();
-        }
-#endif
-        feeds.tz = syminfo_.timezone;
-        feeds.session = syminfo_.session;
-        feeds.exchange_calendar = feed_defines_sessions(symbol_calendar_);
-        if (auto partition = counted_date_source(feeds, state.tf))
-            state.aggregator.set_native_period_source(std::move(partition));
-    }
+        security_data_start_ms_);
+    for (auto& state : security_eval_states_)
+        install_trading_periods(state.aggregator, state.tf);
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
     if (aux_security_feed_enabled()) {
         prepare_aux_security_feed_ranges(
@@ -2923,24 +2918,18 @@ bool source::PineStrategyHost::same_symbol_sites_routable(
     // sites from realtime prints (the kernel takes confirmed bars only); an
     // aggregated chart or the bar magnifier can hold an input back until the
     // calling bar's callback has run (PineScheduler::input's deferrals); the
-    // auxiliary slice is fed per chart bar. The range-start cut, a requested
-    // bucket opening before the first chart bar, and explicit or active
-    // default historical lookahead projections can skip or reshape inputs.
+    // auxiliary slice is fed per chart bar. The request window and
+    // historical lookahead projections can skip or reshape inputs.
     // An unset default projection does not veto runs with no eligible site
     // (lookahead_on sites are also kept on the adapter by the per-site check below).
     if (stream_warmup_mode_ || scheduler_.bar_magnifier_enabled()) return false;
-    // A declared chart-only range window seeds its requested ta.ema in the adapter's own step.
-    if (security_range_start_na_warmup_
-        || (historical_security_lookahead_projection_explicit_
+    if ((historical_security_lookahead_projection_explicit_
             && historical_security_lookahead_projection_)
-        || historical_security_lookahead_projection_active_
-        || (security_chart_only_range_ && !has_native_daily_feed()))
-        return false;
+        || historical_security_lookahead_projection_active_) return false;
     // A run with a chart day partition keeps its sites on this host's own
     // drive: the partition is in force while a site of the chart's own symbol
     // runs (dispatch_pine_request), and the kernel's step opens no such scope.
-    if (!chart_day_partition_.empty()
-        || (chart_takes_pre_chart_rules() && request_feed_precedes_chart())) return false;
+    if (!chart_day_partition_.empty()) return false;
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
     if (aux_security_feed_enabled()) return false;
 #endif
@@ -2951,16 +2940,14 @@ bool source::PineStrategyHost::same_symbol_sites_routable(
         || view.spec->input_tf != input_tf_) {
         return false;
     }
+    const auto inputs = scheduler_.retained_input();
+    if (!inputs.empty() && outside_request_data(inputs.back().timestamp)) return false;
+    for (const auto& feed : native_security_feeds_)
+        if (!feed.bars.empty() && outside_request_data(feed.bars.front().timestamp)) return false;
     std::vector<NativeTimeframeSubscription> declared;
     declared.reserve(security_eval_states_.size());
     for (std::size_t i = 0; i < security_eval_states_.size(); ++i) {
         const SecurityEvalState& state = security_eval_states_[i];
-        const bool minute_day = calendar_period_for(state.tf) == CalendarPeriod::NONE
-            && internal::tf_to_clock_seconds(state.tf) == 86400;
-        if (minute_day && !pine_security_state(state.sec_id).lookahead_on
-            && script_tf_seconds_ > 0 && script_tf_seconds_ < 86400) {
-            return false;
-        }
         // The kernel registers sec_id = index, which is what generated code
         // dispatches on.
         if (state.sec_id != static_cast<int>(i) || state.tf.empty()) return false;
@@ -2969,15 +2956,23 @@ bool source::PineStrategyHost::same_symbol_sites_routable(
         // (and the publication gate they arm), ticker.heikinashi, both
         // lower-timeframe paths, the auxiliary-slice completions.
         if (pine.lookahead_on || pine.heikinashi || pine.lower_tf_requested
+            || request_needs_session_close(state.tf)
             || pine.lower_tf_emulation || pine.lower_tf_use_input
             || pine.lower_tf_array_requested || pine.publish_gate_tf_seconds > 0
             || pine.calling_close_completes_partial || pine.calling_open_latches_first) {
             return false;
         }
-        // The host applies the range cut and counts trading dates.
-        if (security_input_precedes_range_start(state, security_first_chart_bar_ms_, true))
-            return false;
         if (multi_day_count(state.tf) != 0) return false;
+        if (!inputs.empty()) {
+            // The aggregator still belongs to the previous run. The kernel
+            // substitutes prices but cannot deliver earlier requested periods.
+            const auto open = requested_open_ms(state.tf, inputs.front().timestamp, nullptr);
+            if (outside_request_data(open)) return false;
+            for (const auto& feed : native_security_feeds_)
+                if (!feed.bars.empty() && feed.bars.front().timestamp < open
+                    && internal::native_feed_period(feed.tf) == internal::native_feed_period(state.tf))
+                    return false;
+        }
         NativeTimeframeSubscription subscription;
         subscription.tf = state.tf;
         subscription.gaps = pine.gaps_on;

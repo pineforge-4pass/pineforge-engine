@@ -326,16 +326,16 @@ void test_run_shape_conditions() {
     condition("magnifier: 120 on RTH 15 -> 60", rth_bars(5), Site{"120"}, rth_magnified, false,
               true, {});
 
-    // Range-start cut (:1546): a range start at bar 6 (01:30Z) cuts the
-    // hour in progress; the kernel, which has no cut, reads it from bar 3.
+    // Both stated starts resolve to the midnight open of the first hour.
+    // Derived, not measured. expectation corrected: adapter -> kernel,
+    // differing bars 3..10 -> none, because no inputs precede that date.
     const std::vector<Bar> hourly = grid_bars(64);
     Shape range_start;
     range_start.range_start_ms = static_cast<double>(hourly[6].timestamp);
-        condition("Range start at bar 6", hourly, Site{"60"}, range_start, false, true, {{3, 10}});
-    // ... and a cut at the first bar cuts nothing, route included.
+    condition("Range start at bar 6", hourly, Site{"60"}, range_start, true, true, {});
     Shape range_start_first;
     range_start_first.range_start_ms = static_cast<double>(hourly[0].timestamp);
-        condition("Range start at bar 0", hourly, Site{"60"}, range_start_first, false, true, {});
+    condition("Range start at bar 0", hourly, Site{"60"}, range_start_first, true, true, {});
 
     // historical lookahead projection (:1546): a lookahead_off site is the
     // kernel's plain series; a lookahead_on site is the kernel's lookahead
@@ -362,12 +362,15 @@ void test_site_conditions() {
     condition("heikinashi", grid_bars(64), Site{"60", false, false, true}, Shape{}, false, false, {});
     condition("security_lower_tf", grid_bars(64), Site{"1", false, false, false, true}, Shape{},
               false, false, {});
-    // A forex intraday run that starts mid-day has no partial first D bar. Only
-    // the bare kernel delivers it at bar 71 and holds it through bar 166.
-    // From midnight the first day is whole and can route.
+    // Derived, not measured. expectation corrected: adapter -> kernel,
+    // differing bars 71..166 -> none, because the day opened at midnight.
     Shape forex;
     forex.type = "forex";
-    condition("forex D from 06:00Z", grid_bars(480, 24), Site{"D"}, forex, false, true, {{71, 166}});
+    condition("forex D from 06:00Z", grid_bars(480, 24), Site{"D"}, forex, true, true, {});
+    Shape overnight = forex;
+    overnight.session = "2200-2200:23456";
+    condition("D opened the evening before", grid_bars(472), Site{"D"}, overnight,
+              false, true, {{87, 182}});
     // derived from the rule; the old value had no TradingView reading
     condition("forex D from 00:00Z", grid_bars(480), Site{"D"}, forex, true, true, {});
     // A sec_id that is not the site's index (:1567): structural only.

@@ -1,13 +1,6 @@
-// test_security_range_start_bucket_gating — pins the range-start cut on
-// HTF-BUCKET opens (finding 452, rank 2).
-//
-// TradingView's deep-backtest request.security series are built from the HTF
-// bars whose OPEN lies inside the loaded chart range. A bucket that opened
-// before the range start is absent — it is not a partial first bar. The engine
-// flag ``security_range_start_na_warmup`` therefore drops, per evaluator, every
-// input bar whose D/W/M (or intraday-grid) bucket opened before the range
-// start, so the first HTF bar every series sees is a whole bucket that opened
-// at/after the range start. On OANDA:EURUSD (America/New_York, 1700-1700) with
+// Requested periods are admitted by their first session's open.
+// Both declared and default starts use midnight UTC on the starting
+// date. On a 17:00 New York session
 // the lab's pad epoch 2025-03-31 00:00 UTC that means:
 //   D  first bar = the session opening Mon 2025-03-31 17:00 EDT (trading date
 //      Apr 1), not the remainder of the Sunday session;
@@ -18,28 +11,8 @@
 // The weekly EMA probe's EMA26 re-simulation reproduces TV 29/29
 // only under exactly that weekly series (SMA-seeded from the Apr-6 week).
 //
-// With a range start on the bucket grid — 24x7 UTC midnight for intraday TFs
-// and D, Monday for W, the 1st for M — the cut is the plain timestamp cut, so
-// the existing corpus pins (test_security_range_start_na_warmup) hold.
-//
-// Since round 8 (family P) the bucket-open cut is also the engine's DEFAULT on
-// split-feed runs, keyed on the run's first chart bar and on whether the
-// auxiliary 1m feed traded between the bucket's nominal open and that bar
-// (TradingView dates a bar by its first traded bar: an NSE week whose Monday
-// was a holiday opens on Tuesday and is kept; lab tv famp-sense-*,
-// 2026-09-05). Without earlier prints, a mid-session start drops the partial bucket.
-// At a later day's opening, keep it unless the dated calendar shows earlier trading.
-//
-// Since round 8 (family P) the same bucket-open cut is the engine's DEFAULT
-// for every coarser-than-chart and chart-timeframe evaluator, keyed on the
-// run's first chart bar (security_first_chart_bar_ms_): TradingView applies
-// it on every lane, exchange or OTC, 15m or 1D (lab tv famp-sense-*,
-// 2026-09-05). The flag keeps its explicit epoch and the EMA na-warmup.
-//
-//
-// It FAILS without the fix: the timestamp cut keeps the straddling remainder
-// as HTF bar 1, so every "first completed bucket" assertion below reports the
-// pre-range bucket's open instead.
+// When Monday is a holiday, Tuesday's first session opens the week.
+// A late print in an already open session does not move that boundary.
 
 #include <pineforge/engine.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
@@ -311,8 +284,10 @@ static void test_utc_straddling_buckets_are_dropped() {
     CHECK(h.last_error().empty(), "utc straddle run succeeds");
     CHECK(!h.completed[0].empty(), "240 completed");
     if (!h.completed[0].empty()) {
-        CHECK_EQ_MS(h.completed[0].front(), utc_ms(2025, 3, 26, 4, 0),
-                    "240: the straddling 00:00 bucket is dropped, first bar opens 04:00");
+        // Derived, not measured. expectation corrected: 04:00 -> 00:00,
+        // because a 02:00 start includes the whole UTC date.
+        CHECK_EQ_MS(h.completed[0].front(), utc_ms(2025, 3, 26),
+                    "240: the first bucket opens at midnight");
     }
     CHECK(!h.completed[1].empty(), "W completed");
     if (!h.completed[1].empty()) {
@@ -328,10 +303,8 @@ static void test_utc_straddling_buckets_are_dropped() {
                 (failures > before) ? "FAIL" : "ok");
 }
 
-// Mirrors test_security_range_start_na_warmup's hour feed with the range
-// start moved INSIDE hour 1: hour 1 is now dropped whole (its open precedes
-// the range start), so the first completed HTF close is hour 2's.
-static void test_intraday_mid_bucket_range_start_drops_whole_bucket() {
+// A start stated inside an hour admits all loaded hours of that date.
+static void test_intraday_start_includes_midnight() {
     int before = failures;
     BucketGateHarness h("15", "60", "60", "60");
     const double hour_close[8] = {999.0, 10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0};
@@ -347,13 +320,13 @@ static void test_intraday_mid_bucket_range_start_drops_whole_bucket() {
     h.set_syminfo_metadata("security_range_start_na_warmup", 3'600'000.0 + 900'000.0);
     h.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
     CHECK(h.last_error().empty(), "mid-bucket run succeeds");
-    CHECK(h.completed_close[0].size() == 6,
-          "mid-bucket: hours 2..7 complete (hour 1 dropped whole, not kept partial)");
+    // Derived, not measured. expectation corrected: 6 -> 8, 20 -> 999,
+    // because the midnight and 01:00 hours both qualify.
+    CHECK(h.completed_close[0].size() == 8, "all eight hours complete");
     if (!h.completed_close[0].empty()) {
-        CHECK(h.completed_close[0].front() == 20.0,
-              "mid-bucket: first completed HTF close is hour 2's");
+        CHECK(h.completed_close[0].front() == 999.0, "first close belongs to midnight");
     }
-    std::printf("test_intraday_mid_bucket_range_start_drops_whole_bucket: %s\n",
+    std::printf("test_intraday_start_includes_midnight: %s\n",
                 (failures > before) ? "FAIL" : "ok");
 }
 
@@ -497,10 +470,8 @@ static void test_default_cut_cme_15m_range_start() {
 // The cut reads the clock the aggregator keys on, also on a clock-change date. A New York 24x7
 // symbol, 60-minute chart from Sun 2025-03-09 04:00Z (23:00 EST, three hours before the spring
 // change) with the 1m feed from Sat 03-08 00:00Z. The aggregator keys "240" on one zone offset per
-// UTC date, so on 03-09 its buckets open 00:00Z / 04:00Z / 08:00Z: the 04:00Z bucket opens on the
-// first chart bar and is kept whole, all 240 one-minute inputs of 04:00Z-07:59Z. The civil grid
-// reads the same instant in the bucket that opened at 01:00Z; a cut keyed on it drops the
-// 04:00Z-04:59Z inputs as a bucket in progress, and the first "240" bar holds 180 inputs.
+// UTC date, so on 03-09 its buckets open at 00:00Z, 04:00Z and 08:00Z.
+// The first two each contain 240 inputs, including the pre-chart hours.
 static void test_default_cut_reads_the_aggregator_clock_on_a_clock_change_date() {
     int before = failures;
     const auto every_minute = [](int, int) { return true; };
@@ -515,10 +486,14 @@ static void test_default_cut_reads_the_aggregator_clock_on_a_clock_change_date()
                 first_chart_bar, "240: the aggregator's bucket of the first chart bar opens on it");
     CHECK(!h.completed[0].empty(), "240 completed across the clock change");
     if (!h.completed[0].empty()) {
-        CHECK_EQ_MS(h.completed[0].front(), first_chart_bar,
-                    "240: the bucket that opens on the first chart bar is bar 0");
+        // expectation corrected: 04:00 -> 00:00, because the auxiliary
+        // series includes the four hours before the chart.
+        CHECK_EQ_MS(h.completed[0].front(), utc_ms(2025, 3, 9),
+                    "240: the first bucket opens at midnight");
         CHECK_EQ_MS(static_cast<int64_t>(h.volumes[0].front()), 240,
-                    "240: bar 0 holds every one-minute input from 04:00Z; none is cut as pre-range");
+                    "240: the midnight bucket holds 240 one-minute inputs");
+        CHECK(h.completed[0].size() > 1 && h.completed[0][1] == first_chart_bar
+              && h.volumes[0][1] == 240, "240: the 04:00 bucket is also whole");
     }
     std::printf("test_default_cut_reads_the_aggregator_clock_on_a_clock_change_date: %s\n",
                 (failures > before) ? "FAIL" : "ok");
@@ -709,8 +684,9 @@ static void test_single_feed_cfd_actual_open_is_not_partial() {
     CHECK(!whole.empty() && !partial.empty(), "both feeds complete a day");
     if (!whole.empty() && !partial.empty()) {
         CHECK_EQ_MS(whole.front(), begin, "keep the whole day starting at the first window");
-        CHECK(whole.size() == partial.size() + 1, "only the first day is partial");
-        CHECK(whole.size() > 1 && whole[1] == partial.front(), "resume on the same next day");
+        // Derived, not measured. expectation corrected: one fewer day ->
+        // identical opens, because both feeds start on the opening date.
+        CHECK(whole == partial, "missing the first quarter does not change day opens");
     }
     std::printf("test_single_feed_cfd_actual_open_is_not_partial: %s\n",
                 failures > before ? "FAIL" : "ok");
@@ -928,15 +904,13 @@ static void test_month_history_at_session_open() {
             return;
         }
         const auto& at_open = h.reads[6];
-        // expectation corrected: chart-only second previous close na -> 11,
-        // because both runs keep the first month in the requested history.
-        // The last June bar still reads May's close; the reopen completes June.
-        // derived from the rule; the old value had no TradingView reading
+        // Derived, not measured. expectation corrected: 11 -> na,
+        // because April opened the preceding evening.
         if (h.reads[5].close != 21 || at_open.close != 31 || at_open.previous != 21
-            || at_open.previous_two != 11) {
+            || !is_na(at_open.previous_two)) {
             ++failures;
             std::printf("FAIL %s: before %.0f, at reopen (%.0f, %.0f, %.0f); "
-                        "expected 21 then (31, 21, 11)\n",
+                        "expected 21 then (31, 21, na)\n",
                         split ? "split feed" : "chart feed", h.reads[5].close, at_open.close,
                         at_open.previous, at_open.previous_two);
         }
@@ -958,7 +932,7 @@ int main() {
     test_forex_flag_off_unchanged();
     test_utc_grid_aligned_range_start_is_timestamp_cut();
     test_utc_straddling_buckets_are_dropped();
-    test_intraday_mid_bucket_range_start_drops_whole_bucket();
+    test_intraday_start_includes_midnight();
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
     test_default_cut_cme_15m_range_start();
     test_default_cut_reads_the_aggregator_clock_on_a_clock_change_date();

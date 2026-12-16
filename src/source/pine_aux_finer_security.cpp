@@ -127,9 +127,6 @@ void source::PineStrategyHost::feed_aux_security_finer_for_chart_bar(int chart_i
     if (!aux_security_finer_feed_enabled() || chart_index < 0) return;
     std::size_t begin = 0;
     std::size_t end = 0;
-    if (!aux_security_finer_feed_->slice(static_cast<std::size_t>(chart_index), begin, end)) {
-        return;
-    }
     struct Restore {
         PineStrategyHost& host;
         std::int64_t next_input_ms;
@@ -141,8 +138,10 @@ void source::PineStrategyHost::feed_aux_security_finer_for_chart_bar(int chart_i
         }
     } restore{*this, security_next_input_ms_, security_calling_close_ms_};
     aux_security_finer_feeding_ = true;
-    security_calling_close_ms_ = aux_security_calling_close_ms();
     const std::vector<Bar>& bars = aux_security_finer_feed_->bars();
+    if (chart_index == 0) feed_aux_history(bars, scheduler_.current_script_bar()->timestamp);
+    if (!aux_security_finer_feed_->slice(static_cast<std::size_t>(chart_index), begin, end)) return;
+    security_calling_close_ms_ = aux_security_calling_close_ms();
     for (std::size_t i = begin; i < end; ++i) {
         security_next_input_ms_ = i + 1 < bars.size() ? bars[i + 1].timestamp : 0;
         for (auto& state : security_eval_states_) {

@@ -250,7 +250,12 @@ void run_tape(const Tape& tape) {
         return;
     }
     const std::vector<Expected> weeks = expected_periods(tape, week_of);
-    const std::vector<Expected> months = expected_periods(tape, month_of);
+    auto months = expected_periods(tape, month_of);
+    // Derived, not measured. expectation corrected: 17,17,14 -> 16,16,13,
+    // because the tapes start on October 7, after the month opened.
+    CHECK(!months.empty());
+    if (months.empty()) return;
+    months.erase(months.begin());
 
     RequestHost host;
     host.set_syminfo_timezone(tape.timezone);

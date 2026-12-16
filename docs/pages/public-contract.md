@@ -212,6 +212,28 @@ Collection failure returns `run_warnings_unavailable` with empty arguments.
 Warnings change no values, trades, run acceptance, failure accessors or hashes;
 the additive function changes no existing struct or symbol and keeps ABI 5.
 
+### Data for Pine requests
+
+For `request.security` and `request.security_lower_tf`, set `security_range_start_ms`
+with #strategy_set_syminfo_metadata before the run.
+The start defaults to the last setting of `series_origin_ms` or
+`security_range_start_na_warmup`, then to the first loaded chart bar. The engine
+takes the UTC date of that timestamp and starts requested history at midnight.
+`series_origin_ms` still starts chart calculations at the stated time.
+
+For example, a Monday 22:00 UTC start includes the hours since Monday 00:00.
+It excludes a daily session that opened Sunday at 22:00 and includes the one
+opening Monday at 22:00. A label in a break represents the session it covers.
+Weeks and months start at the first session that trades, so a week can start
+on Tuesday after a Monday holiday. Groups of N days count trading dates from
+the beginning of each year.
+
+Only bars opening at or after that midnight contribute to either lookahead mode
+or to history offsets. The same start applies to another symbol's feed. Earlier
+eligible bars warm the expression without adding elements to the first chart
+array. Fixed requests need a full lookback for EMA and SMA. When the timeframe
+is chosen per bar, the EMA seeds from its first value.
+
 ## Selected windows and walk-forward use {#selected_windows_walk_forward}
 
 The selected-window path is **PUBLIC for walk-forward use** through the

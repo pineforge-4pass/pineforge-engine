@@ -548,8 +548,10 @@ void counted_calendar(const char* tf, const char* name, std::initializer_list<in
     Host host({{Mode::chart}, {Mode::six}}, tf);
     host.run(daily.data(), static_cast<int>(daily.size()), "D", "D");
     const auto& s = host.samples[0];
-    row(name, host.last_error(), same(s.chart_close, finals) && same(closes(s), real)
-        && same(s.commits, {finals.front()}) && s.publications.size() == days.size()
+    // Derived, not measured. expectation corrected: all steps -> last
+    // step only, one commit -> none, because the opening group is absent.
+    row(name, host.last_error(), same(s.chart_close, finals) && same(closes(s), {real.back()})
+        && s.commits.empty() && s.publications.size() == 1
         && same(host.samples[1].chart_close, finals));
 }
 
@@ -564,10 +566,11 @@ int main() {
         persistent_initializer();
         controls();
         sparse_periods();
-        // The fortnight starting Mon 1969-12-29 ends before Jan 12; Q1
-        // ends before Apr 1. Crossing the intervening week/month is a rewrite.
-        counted_calendar("2W", "two-week-chart", {3, 4, 10, 11}, {3, 3, 3, 4});
-        counted_calendar("3M", "quarter-chart", {30, 31, 58, 89, 90}, {4, 4, 4, 4, 5});
+        // expectation corrected: 3,3,3 and 4,4,4,4 -> na, because the
+        // first fortnight and quarter began before the data start.
+        counted_calendar("2W", "two-week-chart", {3, 4, 10, 11}, {missing, missing, missing, 4});
+        counted_calendar("3M", "quarter-chart", {30, 31, 58, 89, 90},
+                         {missing, missing, missing, missing, 5});
     } catch (const std::exception& e) {
         std::printf("NOT COMPARED: %s\n", e.what());
         return 1;

@@ -1499,17 +1499,24 @@ void compare_date_order_host(const Scenario& sc) {
         CHECK_CTX(probe.last_error().empty(), ctx + " host run succeeds");
         CHECK_CTX(probe.rows.size() == sc.chart.size(), ctx + " one result per input bar");
         if (probe.rows.size() != sc.chart.size()) continue;
-        std::int64_t completions = 0;
+        const auto start = sc.chart.front().timestamp / kDay * kDay;
+        std::int64_t feeds = 0, completions = 0;
         for (std::size_t i = 0; i < sc.chart.size(); ++i) {
             const auto ms = sc.chart[i].timestamp;
             const auto next = i + 1 < sc.chart.size() ? sc.chart[i + 1].timestamp : 0;
-            const AggregatedBar expected = ref.feed(sc.chart[i], next, 0);
+            // Derived, not measured. expectation corrected: all inputs ->
+            // eligible inputs, because a pair opening before midnight is absent.
+            AggregatedBar expected{};
+            if (ref.bucket_open_ms(ms) >= start) {
+                expected = ref.feed(sc.chart[i], next, 0);
+                ++feeds;
+            }
             if (expected.is_complete) ++completions;
             const auto& row = probe.rows[i];
             const std::string at = ctx + " bar " + std::to_string(i);
             CHECK_CTX(row.installed, at + " host must install the repaired source");
             CHECK_CTX(row.time == ms, at + " input time");
-            CHECK_CTX(row.feeds == static_cast<std::int64_t>(i + 1), at + " fed exactly once");
+            CHECK_CTX(row.feeds == feeds, at + " each eligible input fed exactly once");
             CHECK_CTX(same_bar(row.fed, expected.bar), at + " feed timestamp and OHLCV");
             CHECK_CTX(row.sub_bars == expected.sub_bar_count, at + " exact sub-bar count");
             CHECK_CTX(row.completions == completions, at + " exact completion count");

@@ -152,7 +152,7 @@ inline constexpr char kSourceSecurityDomain[] = "pineforge-source-security/v8";
 // that read another symbol's feed, and the facts and recorded series the run
 // was handed. Folded only when one is present, so every other run hashes as
 // before.
-inline constexpr char kSourceSymbolDataDomain[] = "pineforge-source-symbol-data/v1";
+inline constexpr char kSourceSymbolDataDomain[] = "pineforge-source-symbol-data/v2";
 
 // A request's syminfo.* reads only the facts supplied for its symbol.
 // Empty strings and NaN numbers denote missing facts.
@@ -230,7 +230,7 @@ struct PineSecurityEvalState {
     bool historical_lookahead_projection = false;
     // Publish the projection separately while the evaluator keeps its real input clock.
     bool separate_chart_publication = false;
-    // A timeframe chosen per bar has its own history from the first available bar.
+    // A timeframe chosen per bar seeds its EMA from the first admitted value.
     bool series_selected_timeframe = false;
     // Native fixed-period publication clears once per observable chart,
     // independently of how many finer evaluator inputs that chart contains.
@@ -984,7 +984,7 @@ protected:
     // request.security of ANOTHER symbol (lane XSYM-D): `symbol` is the
     // run-time string the script passes. The site reads the feed installed
     // for (symbol, requested_tf) through a kernel InstrumentFeed series: its
-    // expression runs on every bar of that feed, in order -- history offsets
+    // expression runs on each admitted feed bar, in order -- history offsets
     // and TA state over the context's own bars, bar_index the context's,
     // time_close the bar's own close, syminfo.* the symbol's facts -- and the
     // chart bar reads the last bar the kernel's merge rule makes visible
@@ -1232,7 +1232,7 @@ private:
         return request_active_chart_caller_;
     }
     // One request.security site of ANOTHER symbol (register_security_eval with a
-    // symbol key). Its payload runs in the requested context: on every bar of the
+    // symbol key). Its payload runs in the requested context: on every admitted bar of the
     // symbol's feed, in order, as the kernel hands the bars over through the
     // site's NativeSeriesSource::InstrumentFeed series -- or, on a calendar
     // chart, as soon as TradingView's merge rule makes a bar visible
@@ -1252,7 +1252,7 @@ private:
         // symbol is invalid (the site then reads na throughout), the kernel
         // series the site reads (-1 when none), the feed the kernel serves it
         // from (an index into the installed feeds), the feed position just
-        // past the last evaluated bar (its bar_index and feed index plus one),
+        // past the last consumed row (including excluded rows),
         // and the close of the bar it ran on last. `eval` carries the
         // requested-context bar index into the payload's TA members; `syminfo`
         // is the context's SymInfo.
@@ -1261,6 +1261,7 @@ private:
         std::int64_t subscription = -1;
         std::size_t feed = 0;
         std::int64_t delivered = 0;
+        std::int64_t column_row = -1;  // Last admitted row in the physical feed.
         std::int64_t close_ms = 0;
         // The input the payload last ran on (-1: none yet): a gaps_on site
         // that received nothing on the current input reads na.
@@ -1300,8 +1301,8 @@ private:
     // False, keeping this host's own drive, when the run or any site needs a
     // Pine-only rule the kernel step does not have: a stream (the kernel
     // takes confirmed bars only), the bar magnifier or an aggregated chart
-    // (the calling-bar deferrals), the auxiliary feed, the range-start
-    // cut, a requested bucket that opens before the first chart bar,
+    // (the calling-bar deferrals), the auxiliary feed, an input whose
+    // requested period lies outside the run's data window,
     // the historical lookahead projection,
     // barmerge.lookahead_on, ticker.heikinashi, request.security_lower_tf,
     // sec_ids that are not the registration order, or a declaration the
@@ -1369,9 +1370,13 @@ private:
     void scheduler_publish_security_boundary();
     void scheduler_feed_chart_security(int chart_index, bool evaluates_chart);
     void publish_native_intrabar_requests(const Bar& chart);
+    void feed_native_request_rows(SecurityEvalState&, PineSecurityEvalState&,
+                                  const std::vector<Bar>&, int64_t boundary, bool inclusive);
     void publish_lower_tf_arrays();
-    void publish_lower_tf_rows(SecurityEvalState&, PineSecurityEvalState&,
-                               const std::vector<Bar>& rows);
+    // Return the number of consumed inputs. History can end a batch
+    // with the beginning of a group that the next batch will finish.
+    std::size_t publish_lower_tf_rows(SecurityEvalState&, PineSecurityEvalState&,
+                                      const std::vector<Bar>& rows, bool publish = true);
     void scheduler_feed_deferred_aux_security(int chart_index);
     void scheduler_finish_security_sequence();
     // Pine's evaluator step for one request.security site and one evaluator
@@ -1402,50 +1407,29 @@ private:
     bool has_native_daily_feed() const;
     std::shared_ptr<TimeframeAggregator::PeriodSource> counted_date_source(
         MultiDayFeeds& feeds, const std::string& timeframe) const;
-    // True if an installed request feed has prices before the chart start.
-    // Used at the first requested bucket and when choosing the native route.
-    bool request_feed_precedes_chart() const;
+    void install_trading_periods(TimeframeAggregator&, const std::string& timeframe) const;
+    void set_request_data_start(std::int64_t origin);
     static int request_clock_seconds(const std::string& timeframe) noexcept;
-    static std::int64_t requested_range_start_ms(
-        const std::string& chart_tf, int chart_seconds, const std::string& requested_tf,
-        std::int64_t first_chart_ms, std::int64_t declared_ms);
+    static bool request_needs_session_close(const std::string& timeframe);
     static void apply_heikin_ashi(Bar& bar, bool complete, bool& seeded,
                                   double& previous_open, double& previous_close);
-    // Range-start gate for one evaluator: true when the input bar at
-    // `input_ts` belongs to an HTF bucket that opened before the cut --
-    // security_range_start_ms_ under the flag, else the run's first chart
-    // bar for a coarser-than-chart / chart-timeframe evaluator
-    // (security_first_chart_bar_ms_, split-feed runs with the auxiliary feed
-    // proving prior trading, or chart-only forex/cfd D and fixed intraday
-    // lookahead-off requests keyed to the actual trading open; false for lower TFs). The
-    // progressive feed and the historical lookahead projection builder must
-    // agree on this predicate so projected child indexes line up with the
-    // per-state feed cursor.
-    // On a chart that takes the chart-start rules, all split-feed inputs also obey the chart
-    // start; both paths share the measured first-bucket cut.
-    // kernel_routing: same_symbol_sites_routable asks on the aggregator's clock.
-    bool security_input_precedes_range_start(const SecurityEvalState& state, int64_t input_ts,
-                                             bool kernel_routing = false) const;
-    // Whether this chart takes the two chart-start rules of request.security:
-    // no request input from before the first chart bar, and a fixed request's
-    // ta.ema warming up from na. False on a daily or coarser chart.
-    bool chart_takes_pre_chart_rules() const;
-    // The chart-start rule for a requested ta.ema's seed.
+    // Compare requested opens, never the closes or the timestamps of later
+    // children.
+    bool outside_request_data(int64_t open) const noexcept {
+        return open < security_data_start_ms_;
+    }
+    int64_t requested_open_ms(const std::string& timeframe, int64_t input_ms,
+                              const TimeframeAggregator* aggregator) const;
+    bool request_input_excluded(const std::string& timeframe, int64_t input_ms,
+                                const TimeframeAggregator* aggregator, bool begun) const;
+    bool request_input_excluded(const SecurityEvalState&, int64_t input_ms) const;
     static bool security_ema_na_warmup(bool series_selected_timeframe) noexcept;
-    // Seeding of a requested ta.ema: the rule above on a chart that takes the
-    // chart-start rules, the earlier feed-layout rule on any other chart.
     bool security_ema_na_warmup(const SecurityEvalState& state) const;
     // The kernel's own step asks this for each completed bar of a site it
     // steps itself (a kernel-routed same-symbol site). The answer is the rule
     // of this host's own drives (security_ema_na_warmup), so a requested
     // ta.ema seeds the same way whoever steps its site.
     SecurityEvalAmbient security_eval_ambient(const SecurityEvalState& state) const override;
-#ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
-    // True when the auxiliary request.security feed holds a bar in
-    // [from_ms, to_ms): the evidence that an HTF bucket whose nominal open
-    // precedes the run's first chart bar was in progress at the range start.
-    bool aux_security_traded_between(int64_t from_ms, int64_t to_ms) const;
-#endif
     // The calling chart bar's publication boundary for a gated site
     // (publish_gate_tf_seconds): re-publish the completed caller's final
     // requested value before the retained boundary input is fed.
@@ -1505,6 +1489,7 @@ private:
     void clear_aux_security_chart_ranges();
     void prepare_aux_security_chart_ranges(const Bar*, int, const std::string&);
     std::int64_t aux_security_calling_close_ms() const;
+    void feed_aux_history(const std::vector<Bar>& bars, int64_t first_chart_open);
     void feed_aux_security_for_chart_bar(int);
     void feed_deferred_aux_security_for_chart_bar(int);
 #endif
@@ -1718,52 +1703,17 @@ protected:
     //            only).
     void apply_realtime_tail_horizon(const Bar* bars, int n, bool script_bar_geometry);
 
-    // series_origin_ms sets both warmup contexts below; later raw keys win.
+    // series_origin_ms also enables chart warmup; a later chart setting wins.
     // Chart warmup parity (see set_syminfo_metadata, "chart_ema_na_warmup").
     // While it is on, chart-timeframe ta.ema instances first used by on_bar,
     // or by the preparation of a batch run, na-warm per TV built-in semantics.
     // Scoped independently from request.security, so neither context leaks its
     // warmup mode into the other. Default ON; the key's value 0 switches it off.
     bool chart_ema_na_warmup_ = true;
-    // Opt-in HTF warmup parity with an explicit epoch. When enabled, a
-    // fixed-timeframe request aggregates from security_range_start_ms_ and
-    // its embedded ta.ema na-warms per TV built-in semantics. The cut is
-    // taken per evaluator on HTF-BUCKET opens, not on input timestamps: an
-    // input bar is left out when the D/W/M (or intraday grid) bucket it
-    // belongs to opened before the range start, so the first HTF bar is a
-    // whole bucket (security_input_precedes_range_start). Default OFF, which
-    // is not the feed start and a first-value EMA everywhere: where a request
-    // feed holds a bar before the first chart bar, a chart-timeframe or coarser
-    // series takes the default cut below and security_ema_na_warmup's warm-up.
-    // On a chart that takes the chart-start rules, a fixed request also warms up
-    // without that cut, wherever its feed starts.
-    bool security_range_start_na_warmup_ = false;
-    bool security_chart_only_range_ = false;  // the run declares a chart-only range window
+    // The last legacy origin setter wins. An explicit request start takes
+    // precedence. It neither clips a chart candle nor changes trade dates.
     int64_t security_range_start_ms_ = 0;
-    // The run's first chart bar (0 outside a run). Without the flag above
-    // this is the default cut for every coarser-than-chart and chart-
-    // timeframe request.security aggregation: TradingView's deep-backtest
-    // series of a timeframe hold the bars of that timeframe whose OPEN lies
-    // at or after the range start, and the bucket in progress at the range
-    // start is absent -- on every chart (a third-party strategy and
-    // diagnostic probes cover the different session and timeframe shapes).
-    // For example, let a synthetic range start at UTC midnight: "D"
-    // on CME_MINI:ES1! 15m omits the daily bucket already in progress.
-    // Its first complete daily bucket becomes bucket 0; "240" likewise
-    // drops the bucket that opened before the range. "W" drops the
-    // partial week on both 15m and 1D charts, without shifting its calendar.
-    // By contrast, "60" on an hourly boundary and "D" on the
-    // NYSE / NSE charts (the chart's first bar IS the session open) keep
-    // their first bucket). Whether the bucket was in progress is read from
-    // the auxiliary 1m feed (did it trade between the bucket's nominal open
-    // and the first chart bar? the NSE week whose Monday was a holiday opens
-    // on Tuesday and is kept). Chart-only forex/cfd D requests and coarser
-    // fixed intraday lookahead-off requests also omit their partial first bar,
-    // using its actual trading open. Other single-feed series keep their feed-start
-    // behavior; native feeds retain their own rules. Lower-TF evaluators are
-    // untouched (their slices begin at the first chart bar anyway). The flag
-    // above keeps its explicit epoch; security_ema_na_warmup follows this cut.
-    int64_t security_first_chart_bar_ms_ = 0;
+    int64_t security_data_start_ms_ = std::numeric_limits<int64_t>::min();
 
     // Nominal close (TradingView's time_close) of the CALLING chart bar the
     // input bar being fed belongs to; 0 = the input bar is the chart bar

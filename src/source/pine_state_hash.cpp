@@ -1269,6 +1269,11 @@ void source::PineStrategyHost::hash_host_extension(BrokerStateHashSink& f) const
         f.s("historical-lookahead-projection-explicit/v1");
         f.b(historical_security_lookahead_projection_explicit_);
     }
+    if (!pine_security_states_.empty() || !foreign_security_sites_.empty()
+        || request_next_runtime_instance_ != 1) {
+        f.s("request-data-window/v1");
+        f.i(security_data_start_ms_);
+    }
     // Per-site request.security semantics, in sec_id order. Folded under
     // their own domain and only when a site is registered, so a run without
     // request.security keeps the hash it had.
@@ -1412,6 +1417,8 @@ void source::PineStrategyHost::hash_host_extension(BrokerStateHashSink& f) const
             f.i(site.subscription);
             f.u(site.feed);
             f.i(site.delivered);
+            f.i(site.column_row);
+            f.i(site.eval.feed_count);
             f.i(site.close_ms);
             f.i(site.last_input);
             f.i(site.handed);

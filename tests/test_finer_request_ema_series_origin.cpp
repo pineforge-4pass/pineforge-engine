@@ -4,9 +4,8 @@
 //
 // Target (one): the seeding of a requested ta.ema when the request is finer
 // than an intraday chart and the run's first chart bar is its declared
-// series_origin_ms. Such a requested series starts at the first chart bar (no
-// earlier request-feed bar is routed to it), the bar TradingView computes every
-// series from, so its ta.ema is na for length - 1 requested bars, then the
+// series_origin_ms. This chart starts at midnight UTC, so no earlier
+// request-feed bar reaches it. The EMA is na for length - 1 requested bars, then the
 // simple average of the first length values, then the recursion. A seed from
 // the first requested value instead gives the entry condition a value from the
 // first requested bar and moves the first entry one chart bar earlier.
@@ -52,8 +51,7 @@
 // chart bar 4 at 112, as in the declared rows.
 // TradingView's warm-up of a requested ta.ema from the first bar of its series:
 // test_requested_ema_chart_only_range (R3, test_hourly_request_warms_up),
-// test_security_range_start_na_warmup, and the measured weekly EMA in the
-// comment of security_input_precedes_range_start (src/source/pine_security_eval.cpp).
+// and test_security_range_start_na_warmup.
 
 #include <pineforge/engine.hpp>
 #include <pineforge/na.hpp>

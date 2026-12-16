@@ -312,8 +312,11 @@ void setters_install_a_foreign_site() {
     CHECK(reader.requested_info.session_holidays == std::vector<std::int32_t>{20300105});
     for (std::size_t j = 0; j < reader.close.size(); ++j) {
         CHECK(reader.chart_ticks[j] == 0.25);
-        if (j == 0) {
+        // Derived, not measured. expectation corrected: one -> two blank
+        // reads, because the first row opens before midnight UTC.
+        if (j < 2) {
             CHECK(std::isnan(reader.close[j]));
+            CHECK(std::isnan(reader.column[j]));
             continue;
         }
         CHECK(reader.close[j] == bars[j - 1].close);
@@ -351,6 +354,7 @@ struct PointValueReader final : source::PineStrategyHost {
         const char* timeframe;
         double expected;
         double value = 0.0;  // Neither a valid fact nor na: a missed read must fail.
+        bool read = false;
     };
     std::vector<Site> sites;
     std::size_t chart_bars = 0;
@@ -363,11 +367,18 @@ struct PointValueReader final : source::PineStrategyHost {
     }
     void evaluate_security(int sec_id, const Bar&, bool) override {
         sites.at(sec_id).value = syminfo_.pointvalue;
+        sites.at(sec_id).read = true;
     }
     void on_source_bar(const Bar&) override {
         ++chart_bars;
         CHECK(syminfo_.pointvalue == 64.0);
         for (const auto& site : sites) {
+            // Derived, not measured: the day and the week that were already open
+            // are left out. The next day has closed by the second chart bar,
+            // the next week by the sixth.
+            const std::size_t first = std::string(site.timeframe) == "1D" ? 2 : 6;
+            CHECK(site.read == (chart_bars >= first));
+            if (!site.read) continue;
             if (std::isnan(site.expected)) CHECK(std::isnan(site.value));
             else CHECK(site.value == site.expected);
         }
@@ -380,7 +391,7 @@ void requested_point_values() {
     prime(reader);
     const pf_strategy_t s = handle(reader);
     strategy_set_syminfo_pointvalue(s, 64.0);
-    const auto chart = daily_chart(6);
+    const auto chart = daily_chart(8);
     const std::pair<const char*, double> symbols[] = {
         {"SYN:A", 2.5}, {"SYN:B", 8.0}, {"SYN:C", 0.125}, {"SYN:D", na<double>()}};
     for (const auto& [key, value] : symbols) {
@@ -388,7 +399,8 @@ void requested_point_values() {
         if (!std::isnan(value))
             CHECK(strategy_set_symbol_facts(s, key, "pointvalue", std::to_string(value).c_str()) == 0);
     }
-    // Both feeds have a closed bar at the first chart open, then roll independently.
+    // Both feeds have a closed bar at the first chart open. It opened before the
+    // start date, so each site begins with the next bar of its own feed.
     const std::pair<const char*, std::int64_t> frames[] = {{"1D", kDay}, {"1W", 7 * kDay}};
     for (const auto& [tf, span] : frames) {
         std::vector<pf_bar_t> bars;
@@ -407,6 +419,7 @@ void requested_point_values() {
                MagnifierDistribution::ENDPOINTS);
     CHECK(reader.last_error().empty());
     CHECK(reader.chart_bars == chart.size());
+    for (const auto& site : reader.sites) CHECK(site.read);
 }
 
 // ---- 3. argument refusals ------------------------------------------------
