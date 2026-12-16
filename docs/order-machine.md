@@ -215,7 +215,7 @@ At a pause:
 - a. Fill the orders reached here (rule 13).
 - b. Check whether a remaining trail stands at its start tick for the first time.
 - c. All trails look. Their stops can move. Nothing trades in this step.
-- d. The account looks. Making a margin order puts every exit to sleep.
+- d. The account looks. Making a margin order puts every exit to sleep. Under ANY they are made anew at once, behind the call's own.
 - e. The script calculates if due.
 - f. Run a second round here, even if the script sent nothing. Include waiting margin orders, new orders and moved stops. Skip this round at a separate chart open and at a smaller close followed by a jump. Rule 3a decides at the chart close.
 
@@ -245,7 +245,9 @@ A margin call found there joins the first round at that open (rules 1, 13 and 21
 *Recorded on TradingView 2026-12-13 and 2026-12-14.*
 
 **3a. The close of the bar.** After the closing calculation only a waiting margin call and immediate closes trade, in queue order.
-Under FIFO the margin call is older. Under ANY its exits are made anew, so a close can come first.
+Under FIFO the waiting call is one older order. A close sent by that calculation still trades the units it took from the book.
+Under ANY each lot's exits trade by the place a look last gave them. A close makes the exits on its lots anew, so there the call's exit moves behind those on other lots. The close gets what the call's exit leaves.
+If that is anything, its play puts the call's exit there to sleep. A later call that makes the lot's exits anew wakes it, and after a closing calculation it trades at that same close.
 Then the account looks, then all trails look.
 
 With `process_orders_on_close`, run a second round at the close.
@@ -258,6 +260,7 @@ Otherwise the orders wait for the next open, including a margin call sent only n
 
 **4. Units of an entry or a plain order.** An order's own size is fixed at its call and cut down to whole quantity steps. See rule 18 for default and explicit sizes.
 `strategy.entry` trades its own size q plus |P| when P is on the other side.
+Sizing reads the free units as they stood when the calculation began, after the plays of the orders already made in that calculation. Units an already-issued call holds while it waits are not subtracted.
 On its own side it gets nothing once N reaches the `pyramiding` limit.
 Check the funds before this limit. Neither the lot limit nor the size is worked out again at the fill.
 Several priced entries may therefore trade in one bar.
@@ -315,8 +318,8 @@ What an older order played stays in the book when that order goes.
 A priced order is never played, even if the price has passed it.
 
 Reset the book to the open lots at the start of each calculation and after a cancellation as in rule 8.
-Under FIFO reset it when a margin order is made. Finding a shortfall alone does not reset it.
-Under ANY, play the margin call's market exits into the book as for a close of all lots (rules 7 and 21).
+Reset it also when a margin order is made. Finding a shortfall alone does not reset it.
+Under ANY, then play the margin call's market exits into the book as for a close of all lots (rules 7 and 21).
 
 *Recorded on TradingView 2026-12-13 and 2026-12-14.*
 
@@ -402,11 +405,13 @@ Walk the lots in name order, oldest first within an id.
 For each character update `h = 31 × h + character code` over 32 bits, starting at zero.
 Use `(h xor (h >> 16))` modulo the table size. Lowest place first. A new id goes to the front of a list.
 
-Start with 16 places. Once more than three quarters full, double at the next look-up, even of an existing id.
-A lot opening or closing whole looks up its entry id, even if another lot of that id remains.
-So does a valid exit naming the entry or a named close with open lots.
+Start with 16 places. Each time a fill looks up an entry id, even one already placed, it first doubles the table if the ids already placed number more than three quarters of the places.
+A fill looks up its entry id when it opens a lot and when it closes a lot whole, even if another lot of that id remains.
+Both paths use the same comparison: with n ids placed at P places, double when n > 3P/4.
+A named exit or close looks up its entry id only through its fill, when that fill closes a lot whole. The call itself looks nothing up, and neither does a partial close.
 A partial cut, waiting order, cancellation, close-all call or passing bar does not.
-An id enters with its first lot or an earlier valid exit naming it. No id leaves during the run.
+A call that takes several lots takes them in the table's order as it stands when the call is issued; the growth its own whole closes cause changes only later look-ups.
+An id enters with its first lot. No id leaves during the run.
 
 Eight names at one place double the table at once below 64 places. At 64 or more, make that place a search tree.
 Keep its root first. A new name follows its parent. Do not walk the names in sorted order.
@@ -779,8 +784,14 @@ Equality gave no call. Use the unrounded equity from the account, not its printe
 A fresh shortfall counts the request anew. Recovery alone leaves a waiting call intact.
 Make the order at a pause's look, or at its turn if the shortfall was found after a lot.
 Only then limit it to what is held, give it a number and put all exits to sleep.
-FIFO resets the book. Under ANY make one market exit per lot in name order and keep the instruction on the existing cover list.
-A new lot then receives its own exit (rule 16). The cover ends at the sale or when the position goes flat or turns.
+Making it resets the book. Under FIFO the call is one order.
+Under ANY it is a close of its size on every lot, sent by the account, and works like any other close:
+
+- Each lot gets a market exit for the call's own size, or for all it holds. They are made in name order. Each claims its units ahead of the priced exits, which are made anew with the rest.
+- The exits wait for the call's turn. A market order that takes a lot's units in the book puts the exit there to sleep, so it misses that turn.
+- A later call on the lot, or a cancel by id, makes the exit anew. It goes behind the orders already queued but keeps its claim ahead of a younger close.
+- Once the turn has come, an exit that is awake trades in the next round, like an immediate close. It keeps the name of its call.
+- The instruction stays on the cover list, so a new lot gets its own exit (rule 16). It ends when the position goes flat or turns.
 
 Trade in queue order in the next second round. At the chart close use rule 3a.
 If there was no second round, the call joins the first round at the next open.
@@ -806,8 +817,18 @@ At a conversion rate of one with orders on the close, the recorded margin exits 
 A waiting FIFO call within its ceiling traded at the next open with adverse slippage.
 One that failed was dropped.
 
+A call for one unit waited at the close while the closing calculation closed one lot at once.
+Under ANY with lots of one unit, the call sold every lot, the closed one last, and the close had nothing left. The age and the name of the closed lot made no difference.
+With lots of two or three, the call sold one unit of the other lot and the close sold the rest of its own.
+The next closing calculation closed everything. The first call then sold its unit of the closed lot at that close, though nothing was missing, and the close of everything traded at the next open.
+Under FIFO the call sold the older lot, and the close then sold the younger.
+Under ANY a buy that reversed a short closed all of it, and the call made before that buy did not trade.
+Larger calls also took their own size from each lot, all of a smaller one, in name order and not by age.
+
+*In short: the call sells its own size from each lot, all of a smaller lot, in map-slot order; the lot an immediate close names goes last; a buy that turns the position first leaves the call nothing.*
+
 Once collected, the call keeps its side and units. Excess can open the other side.
-Exits on lots it cuts are made anew and can trade in that round. Others wait for a look.
+Under FIFO, exits on lots it cuts are made anew and can trade in that round. Others wait for a look.
 A cancel by id leaves the call. A cancel of everything removes it at once.
 A later shortfall gives a new place behind intervening orders.
 
@@ -968,7 +989,7 @@ If results differ, use the rule in the last column. Each row gives the expected 
 | Exits | Fix: take the magnitude of a negative exit quantity before checking the size. | 10 |
 | Exits | Fix: if no matching lot or waiting order exists, drop the call before checking its arguments. | 9 |
 | Exits | For `strategy.close("")`, report `Close position order` as the exit id. | 5 |
-| Margin and forced closes | When making a margin order, put all exits to sleep. Under FIFO reset the book then. Finding a shortfall alone does neither. | 21c |
+| Margin and forced closes | When making a margin order, put all exits to sleep and reset the book. Finding a shortfall alone does neither. | 21c |
 | Margin and forced closes | Under ANY play each lot's market exit into the book. | 7, 21c |
 | Margin and forced closes | Test the FIFO price against the ceiling from the sending look, even in an extra round at a trail start. | 2b, 21e |
 | Margin and forced closes | For the divisor, multiply the tick price by the point value, then by the margin rate. | 21b |

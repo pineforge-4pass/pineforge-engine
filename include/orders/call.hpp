@@ -301,11 +301,12 @@ inline Desk::Results Desk::cancel(const std::string& key) {
     std::set<Ticket> tickets;
     for (const auto& order : orders())
         if (!order.margin && order.terms.key == key) tickets.insert(order.place);
+    // A cancel by id leaves the account's own call.
     for (const auto& c : cover())
-        if (c.terms.key == key && !queued(c)) tickets.insert(c.number);
+        if (!om::is_account_call(c.terms) && c.terms.key == key) tickets.insert(c.number);
     for (const auto& lot : lots())
         for (const auto& x : lot.exits)
-            if (x.terms.key == key) tickets.insert(x.number);
+            if (!om::is_account_call(x.terms) && x.terms.key == key) tickets.insert(x.number);
     withdrawals_.clear();
     auto result = om::Machine::cancel(tickets);
     if (result.empty()) result.push_back({What::Nothing, key, 0, 0, Why::None, state().here});

@@ -165,7 +165,7 @@ void OrderLink::Run::require_live_id(const std::string& id) const {
     for (const auto& lot : machine.lots()) {
         live.insert(lot.id);
         collect(lot.exits, [](const auto& exit) {
-            return !exit.asleep && std::any_of(exit.work.begin(), exit.work.end(),
+            return !order_machine::is_account_call(exit.terms) && !exit.asleep && std::any_of(exit.work.begin(), exit.work.end(),
                 [](const auto& leg) { return leg.steps > 0; });
         });
     }

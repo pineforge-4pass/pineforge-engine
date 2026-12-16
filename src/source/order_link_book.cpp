@@ -125,7 +125,9 @@ native_order::ExecutionAppliedEvent OrderLink::Run::execution_event(
         point.effective_time_ms = bar.time_ms;
         point.source_price_time_ms = source_time_ms;
         point.path_phase = phase;
-        if (closing && fill.terms.from == order_machine::From::ThisPoint) {
+        // A margin call there comes from the account, not from a script's close.
+        if (closing && !order_machine::is_account_call(fill.terms)
+            && fill.terms.from == order_machine::From::ThisPoint) {
             point.path_phase = NativePathPhase::None;
             point.provenance = NativePriceProvenance::CurrentExecution;
         } else if (closing) {

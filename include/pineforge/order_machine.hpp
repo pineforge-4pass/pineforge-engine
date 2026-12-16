@@ -122,6 +122,10 @@ struct Instruction {
     std::optional<double> highest = {}; // maximum fill price on either side
 };
 
+// The account's own margin call is the one instruction without a key.
+// Every script call reaches the machine with an id.
+inline bool is_account_call(const Instruction& terms) { return terms.key.empty(); }
+
 // Whose lots an order takes first. An empty id means all.
 struct Scope {
     std::string id;
@@ -147,7 +151,7 @@ struct Cover {
     // Waiting survives a flat position so a pending opening gets its exit.
     // Covering ends there or the next holding would inherit an old exit.
     bool waiting = false;
-    Ticket number = 0; // shared by all lots; a queued close lends its place until it trades
+    Ticket number = 0; // shared by all lots; a margin call's cover has the place of its order
 };
 
 struct TrailState {
@@ -249,7 +253,6 @@ struct Order {
     bool armed = false;
     bool margin = false;  // a waiting call keeps its terms; close takes the whole balance
     Ticket team = 0; // collected orders keep the group they joined
-    Ticket owner = 0; // a queued exit keeps its lot until its turn
     // The first calculation consumes the jump, even if nothing filled.
     Passage first_leg = Passage::Jump;
 
@@ -265,16 +268,30 @@ struct State {
     std::vector<Order> orders;
     std::vector<BookLot> book;
     std::vector<Cover> cover;
-    std::vector<std::string> seen; // first lot or first accepted exit naming it, whichever came first
+    std::vector<std::string> seen; // in the order the ids first filled
     std::unordered_map<std::string, std::size_t> seen_at; // position of each id in seen
     Ticket tail = 0; // last ticket given
     double here = 0; // chart price, before conversion to ticks
     // A name can be free while a previous group still has working members.
     std::map<std::pair<Group::Kind, std::string>, Ticket> groups;
     Ticket margin_calls = 0; // calls made, including those that never trade
-    // The same names can still be waiting for the lookup that splits their places.
     static constexpr std::size_t first_places = 16; // initial places for new names
+    static constexpr std::size_t load_divisor = 4;  // leave one quarter free
     std::size_t name_places = first_places;
+    // The table's places once this many ids have theirs. Each time a fill
+    // looks up an entry id, it first doubles the table if the ids already
+    // placed number more than three quarters of the places: n placed ids
+    // at P places double when n > 3P/4, that is when P < places_for(n + 1).
+    // A fill looks up its entry id when it opens a lot and when it closes
+    // a lot whole, with this one comparison on both paths. A named exit or
+    // close looks nothing up at its call. A call that takes several lots
+    // takes them in the table's order as it stands when the call is issued;
+    // the growth its own whole closes cause changes only later look-ups.
+    static constexpr std::size_t places_for(std::size_t ids) {
+        std::size_t places = first_places;
+        while (ids > places - places / load_divisor + 1) places *= 2;
+        return places;
+    }
     Ticket tick = 0; // one visit, including all rounds at that point
 };
 
@@ -330,11 +347,15 @@ inline double trail_stop(double best, double offset, Side side, double tick,
     return grid.exit_level(above ? best + distance : best - distance, above);
 }
 
-// count is the number of distinct ids seen. younger is how many came
-// after this id, or count if the id has not been seen.
-// The initial place times count plus the rank within that place.
-// The machine splits these places as more names arrive. A tree supplies
-// its own order within the place, without changing the ages sent to Rank.
+// count is the number of distinct ids filled. younger is how many came
+// after this id, or count if the id has not filled.
+// The place among State::places_for(count) times count, plus the rank
+// within that place. A fill looks up its entry id when it opens a lot and
+// when it closes a lot whole, and either look-up can double the table.
+// The machine takes the high bits of the place from its own table, which
+// a whole close can leave wider than State::places_for(count). A tree
+// supplies its own order within the place, without changing the ages
+// sent to Rank.
 using Rank = std::function<std::size_t(const std::string& id, std::size_t count,
                                        std::size_t younger)>;
 
@@ -491,7 +512,8 @@ protected:
     virtual void closing_order(Ticket) {}
     virtual void withdrawn(const Cover&, std::vector<Outcome>&);
     virtual void withdrawn(const Exit&, std::vector<Outcome>&);
-    bool queued(const Cover& cover) const;
+    bool queued(const Cover& cover) const { return queued(cover.number); }
+    bool queued(Ticket cover) const;
 
 private:
     friend class Run;
@@ -543,7 +565,10 @@ private:
     State state_;
     Names names_;
 
-    Steps reducible() const {
+    // A risk limit stops the script's calls, not the account's own call
+    // (main gates only the script's entries after a limit).
+    Steps reducible(const Instruction& terms) const {
+        if (is_account_call(terms)) return projected();
         const Steps available = call_steps();
         return std::clamp(projected(), -available, available);
     }
@@ -555,7 +580,7 @@ private:
     void update(Due due, Steps direction);
     void issue_waiting_call();
     void booked(const Booked& lot);
-    void take_call(std::vector<Turn>& turns);
+    void take_call(Round& round);
     void keep_cover(Cover next, std::vector<Cover>::iterator old);
     void end_cover(Ticket place);
     void play(const Order& order, Steps change, Ticket owner = 0, const Round* round = nullptr);

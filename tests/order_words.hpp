@@ -840,7 +840,7 @@ inline void remember(Machine& machine, const std::string& id, double step) {
 inline std::size_t lot_rank(const std::string& id, std::size_t count, std::size_t younger) {
     std::uint32_t hash = 0;
     for (unsigned char c : id) hash = 31U * hash + c;
-    const auto slot = (hash ^ (hash >> 16)) & (count <= 12 ? 15U : 31U);
+    const auto slot = (hash ^ (hash >> 16)) & (pineforge::order_machine::State::places_for(count) - 1);
     return slot * count + younger;
 }
 
