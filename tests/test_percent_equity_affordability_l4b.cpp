@@ -242,18 +242,30 @@ void test_case_200pct_margin50_gap_up_declined_at_fill() {
         CHECK_NEAR(eng.position_size(), 200.0, 1e-9); // floor(20,000 / 100)
     }
     {
-        Probe eng(10000.0, 200.0, 50.0, false);
-        eng.set_process_orders_on_close(true);
-        eng.script = "L..";
         std::vector<Bar> bars = {
             flat_bar(1000, 100.00),
             mk_bar(2000, 100.25, 101.00, 99.50, 100.00),
             flat_bar(3000, 100.00),
         };
+        // Rule 20: the close fills at the ceiling (10,000 / 0.5) / 200 = 100.
+        Probe uncut(10000.0, 200.0, 50.0, false);
+        uncut.set_process_orders_on_close(true);
+        uncut.script = "L..";
+        uncut.run(bars.data(), (int)bars.size());
+        CHECK(uncut.position_side_ == PositionSide::LONG);
+        // expectation corrected: 196 -> 200, because disabled margin calls leave the entire long open.
+        CHECK(uncut.position_size() == 200.0);
+        // expectation corrected: 1 -> 0, because the disabled call cannot close a trade.
+        CHECK(uncut.trade_count() == 0);
+
+        // Rule 21: at 99.50, equity = 10,000 - 200 * 0.50 = 9,900.
+        // Required = 200 * 49.75 = 9,950. Sell 4 * floor(50 / 49.75) = 4.
+        // The 196 left require 9,751, within the sending equity.
+        Probe eng(10000.0, 200.0, 50.0, true);
+        eng.set_process_orders_on_close(true);
+        eng.script = uncut.script;
         eng.run(bars.data(), (int)bars.size());
         CHECK(eng.position_side_ == PositionSide::LONG);
-        // Rule 20 admits all 200 at the close. At 99.50 the account
-        // needs 9,950 and has 9,900. Rule 21b takes four whole units.
         CHECK(eng.trade_count() == 1);
         if (eng.trade_count() != 1) {
             std::fprintf(stderr, "NOT COMPARED close fill: expected one cut, got %d\n",

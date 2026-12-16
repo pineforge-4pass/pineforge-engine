@@ -38,11 +38,10 @@ class ProjectionCoverage(unittest.TestCase):
         result, diagnostic = self.check()
         self.assertIsNotNone(result, diagnostic)
         self.assertEqual(result["mirror"], 406)
-        # expectation corrected: 85 -> 94 and 319 -> 310, because the standing
-        # order supplies all ten cancellation fields. The checker already
-        # counted the consumed amount as dynamic at the head of a chained write.
-        self.assertEqual(result["dynamic"], 94)
-        self.assertEqual(result["debt"], 310)
+        # expectation corrected: 94 -> 95, because requested quantity now follows the order's live qty.
+        self.assertEqual(result["dynamic"], 95)
+        # expectation corrected: 310 -> 309, because that quantity is no longer a constant.
+        self.assertEqual(result["debt"], 309)
         self.assertEqual(result["rule_constants"], 2)
 
     def test_arbitrary_field_cannot_be_folded_to_zero(self):

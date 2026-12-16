@@ -354,6 +354,23 @@ std::vector<Scenario> fixtures() {
             }));
     }
 
+    // One entry slot: buy 200 at 100, then two opening gaps (rule 21).
+    // At 98: equity = 10,000 - 200 * 2 = 9,600, required = 200 * 49 = 9,800.
+    // Sell 4 * floor(200 / 49) = 16; 184 * 49 = 9,016 fits. Realized loss = 32.
+    // At 90: equity = 10,000 - 32 - 184 * 10 = 8,128, required = 184 * 45 = 8,280.
+    // Sell 4 * floor(152 / 45) = 12; 172 * 45 = 7,740 fits.
+    {
+        Setup setup{base_config()};
+        setup.margin_calls = true;
+        setup.qty_step = 1.0;
+        setup.config.default_qty_value = 200.0;
+        setup.config.margin_long = 50.0;
+        out.push_back(scenario("TwoMarginGaps", setup,
+            {mk(0, 100, 100, 100, 100), mk(1, 100, 100, 100, 100),
+             mk(2, 98, 98, 98, 98), mk(3, 90, 90, 90, 90)},
+            [](QuietHost& h, int, const Bar&) { h.strategy_entry("L", true); }));
+    }
+
     // A bracket resting under a held long for many bars, re-issued every
     // bar, until a leg fills; then a second one that rests to the end.
     out.push_back(scenario("Bracket", Setup{base_config()}, wave(48),

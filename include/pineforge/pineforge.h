@@ -1432,12 +1432,12 @@ typedef enum pf_fill_qty_partition_e {
 } pf_fill_qty_partition_t;
 
 /** Engine-computed fill quantity of the @p index-th resting order (ABI v4
- *  live-runtime surface, task 8, spec 3.6): the contracts the entry kernel
- *  would OPEN if that order filled at @p fill_price, sized by the engine's
- *  own rules so a live runtime never re-implements them. @p fill_price is
- *  slipped the way the kernel slips it (`native_matching::apply_slippage`
- *  then the directional grid snap; an entry with a
- *  limit leg takes the unslipped limit-or-better route). @p partition
+ *  live-runtime surface, task 8, spec 3.6): the standing order's units left
+ *  to open after covering the opposite balance. The query ignores
+ *  @p fill_price; a quote cannot resize the order. At execution, a market
+ *  or stop fill adds slippage to the matched price for a buy or subtracts
+ *  it for a sell, then rounds to the nearest tick (ties up). An entry with
+ *  a limit leg fills at its limit or better without slippage. @p partition
  *  receives which sizing rule produced the value, a #pf_fill_qty_partition_t:
  *    - `0` EXPLICIT -- a script-supplied qty: for `strategy.entry` the
  *      fixed quantity cut down to whole steps, or the
@@ -1471,7 +1471,7 @@ typedef enum pf_fill_qty_partition_e {
  *      frozen at the signal close at any @p fill_price.
  *    - `2` DEFAULT_STOP_PLACEMENT -- reserved for ABI compatibility;
  *      no current route in the native engine writes it.
- *    - `3` AT_FILL -- default sizing at the slipped fill.
+ *    - `3` AT_FILL -- a fixed default size, not resized at the fill.
  *  @p close_only receives 1 when the kernel's close-only predicate fires -- the
  *  fill closes against the live opposite position and that predicate opens no
  *  leg of its own: the order's `affordability_close_only` (entry leg declined

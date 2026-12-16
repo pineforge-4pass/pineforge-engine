@@ -112,8 +112,8 @@ class TapeTimeTests(unittest.TestCase):
         self.assertEqual(runner._parse_trade_dt("1970-01-01 08:00", zone), 0)
 
     def test_omitted_zone_uses_the_export_clock(self):
-        with patch("verify_corpus.TV_CSV_TZ_OFFSET_HOURS", 2):
-            self.assertEqual(runner._parse_trade_dt("1970-01-01 02:00", runner._tv_tzinfo({})), 0)
+        # expectation corrected: 02:00 -> 08:00, because an omitted export zone uses UTC+8.
+        self.assertEqual(runner._parse_trade_dt("1970-01-01 08:00", runner._tv_tzinfo({})), 0)
 
 
 class TradeCsvTests(unittest.TestCase):
