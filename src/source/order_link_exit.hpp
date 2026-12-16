@@ -16,6 +16,7 @@ inline double counted_exit_level(double tick, order_machine::PriceSteps steps,
                                  order_machine::Price price, order_machine::Side side) {
     const auto grid = steps.grid(tick);
     const bool rising = price.reached_above(side);
+    // Rule 12a(6): "In strategy.exit it counts like a huge one." "What doesn't fit is held at the largest or the smallest whole number."
     // An infinite price counts like a huge one, and only once: its count stops
     // at the end of the 64-bit range, and a rising level wraps past that end.
     // With one price step per tick, positive infinity is then reached at once

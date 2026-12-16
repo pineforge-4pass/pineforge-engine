@@ -64,6 +64,23 @@ inline bool unfunded(const Settings& settings, const Moment& moment, double qty)
         && moment.equity <= 0;
 }
 
+// Below zero equity a share of equity is a negative size. A side that needs
+// margin buys none of it. Without margin the size stops the script; a negative
+// unit price fails before the share is considered.
+template<class UnitPrice>
+inline bool negative_share(const Settings& settings, const Moment& moment, double qty,
+                           double margin, const char* function, UnitPrice unit_price) {
+    if (std::isfinite(qty) || settings.size_kind != SizeKind::PercentOfEquity || !(moment.equity < 0))
+        return false;
+    if (margin > 0) return true;
+    pineforge::order_action::sizing_unit_value(unit_price(), settings.point_value, moment.rate);
+    throw pineforge::coded<std::runtime_error>(
+        pineforge::RunFailureCode::pine_invalid_argument,
+        {{"function", function}, {"argument", "RE10141"}, {"rule", "must_be_positive"}},
+        "Cannot create an order with negative quantity. "
+        "Current qty_type is percent_of_equity and equity is less than 0.");
+}
+
 template<class Convert>
 inline double money_quotient(const Settings& settings, double price, double equity,
                              double rate, Convert convert) {
@@ -88,18 +105,13 @@ inline om::OrderSize order_size(const Settings& settings, const Moment& moment,
                                 om::Side side, const om::Price& price, double qty,
                                 const char* function, const om::PriceSteps* grid = nullptr,
                                 double margin = 0) {
+    // The requested side's margin decides a share of negative equity.
+    if (negative_share(settings, moment, qty, margin, function,
+                       [&] { return size_price(settings, moment, side, price, grid); }))
+        return {0, 0};
+    // Any other size below zero equity buys nothing on a side that needs margin.
     if (margin > 0 && moment.equity < 0) return {0, 0};
 
-    if (!std::isfinite(qty) && settings.size_kind == SizeKind::PercentOfEquity && moment.equity < 0) {
-        // A negative quote fails before the percentage budget is considered.
-        pineforge::order_action::sizing_unit_value(size_price(settings, moment, side, price, grid),
-                                                   settings.point_value, moment.rate);
-        throw pineforge::coded<std::runtime_error>(
-            pineforge::RunFailureCode::pine_invalid_argument,
-            {{"function", function}, {"argument", "RE10141"}, {"rule", "must_be_positive"}},
-            "Cannot create an order with negative quantity. "
-            "Current qty_type is percent_of_equity and equity is less than 0.");
-    }
     const auto purchase = [&settings](double cash, pineforge::order_action::UnitCost cost) {
         if (std::isfinite(settings.digits)) cost.total = detail::checked_grossed_unit(cost.total);
         return cost.units(cash);

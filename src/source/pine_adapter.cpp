@@ -1291,11 +1291,18 @@ double PineExecutionAdapter::default_sizing_quotient(
                                              EngineValueReason::nonfinite);
         return 0.0;
     }
-    if (settings.size_kind == ::pine::orders::SizeKind::PercentOfEquity && !finite_positive(sizing.equity)) {
-        if (!std::isfinite(sizing.equity)) engine_command_value_invalid_or_count(
-            "sizing.basis", EngineValueStage::sizing, EngineValueReason::nonfinite);
-        return 0.0; // A share of zero or negative equity buys nothing.
+    if (settings.size_kind == ::pine::orders::SizeKind::PercentOfEquity && !std::isfinite(sizing.equity)) {
+        engine_command_value_invalid_or_count("sizing.basis", EngineValueStage::sizing,
+                                             EngineValueReason::nonfinite);
+        return 0.0;
     }
+    // A share of negative equity is a sale, so the short side's margin decides
+    // it by the orders' own rule: no units with margin, a stop without it.
+    const double price = std::abs(sizing.price);
+    if (::pine::orders::negative_share(settings, {price, sizing.equity, sizing.fx, false},
+                                       ::pine::orders::none, config_.margin_short / 100,
+                                       "strategy.default_entry_qty", [price] { return price; }))
+        return 0.0;
     const auto from_cash = [](double cash, order_action::UnitCost cost) {
         if (!std::isfinite(cash) || !std::isfinite(cost.total)) {
             engine_command_value_invalid_or_count("sizing.quantity", EngineValueStage::sizing,
@@ -1312,7 +1319,7 @@ double PineExecutionAdapter::default_sizing_quotient(
     };
     // A hypothetical quote asks for a signed quantity without placing an order.
     return ::pine::orders::sign(sizing.price) * ::pine::orders::money_quotient(
-        settings, std::abs(sizing.price), sizing.equity, sizing.fx, from_cash);
+        settings, price, sizing.equity, sizing.fx, from_cash);
 }
 
 double PineExecutionAdapter::default_sizing_units(const PineSizingSnapshot& sizing) const {
