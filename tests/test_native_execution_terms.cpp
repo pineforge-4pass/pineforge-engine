@@ -1132,7 +1132,8 @@ void a_t11b_queued_notification_uses_final_terms_price() {
         REQUIRE(std::holds_alternative<no::ExecutionAppliedEvent>(result));
         const auto& applied = std::get<no::ExecutionAppliedEvent>(result);
         CHECK(applied.raw_price == 101.0);
-        CHECK(applied.resolved_price == 101.1);
+        // expectation corrected: 101.1 -> 1011 * 0.1, because rules 1 and 13 add one tick to 1010 before multiplying.
+        CHECK(applied.resolved_price == 1011 * 0.1);
         observed = true;
     };
     run(host, configuration, {100});
@@ -1149,7 +1150,8 @@ void a_t11_identity_infinity_and_nan_attempts() {
         configuration.slippage_ticks = 2;
         host.beginning = [sign](Host& base) {
             auto request = tx(sign, sign > 0 ? "inf-buy" : "inf-sell");
-            request.trigger = no::Limit{100.0};
+            // Apply the two ticks that overflow even on an identity terms answer.
+            request.trigger = no::Limit{100.0, true};
             put(static_cast<TermsHost&>(base), request);
         };
         run(host, configuration, {100});
@@ -1701,7 +1703,8 @@ void rounded_crossing_collision_keeps_request_origin() {
     REQUIRE(receipts.size() == 2);
     const auto& younger = receipts.back();
     CHECK(younger.input.price_kind == no::NativeCandidatePriceKind::TriggerLevel);
-    CHECK(younger.input.shared_cursor_collision);
+    // expectation corrected: true -> false, because rule 12a puts both sell limits on tick 200.
+    CHECK(!younger.input.shared_cursor_collision);
     CHECK(bits(younger.input.raw_price) == bits(2.0));
     CHECK(bits(younger.input.terms.resolved_price) == bits(2.0));
     const auto younger_facts = std::find_if(first.resolved_facts.begin(), first.resolved_facts.end(),
@@ -1710,9 +1713,11 @@ void rounded_crossing_collision_keeps_request_origin() {
         });
     REQUIRE(younger_facts != first.resolved_facts.end());
     CHECK(younger_facts->price_kind == no::NativeCandidatePriceKind::TriggerLevel);
-    CHECK(younger_facts->shared_cursor_collision);
+    // expectation corrected: true -> false, because rule 12a gives the quote and the receipt the same level.
+    CHECK(!younger_facts->shared_cursor_collision);
     REQUIRE(younger_facts->trigger_level);
-    CHECK(bits(*younger_facts->trigger_level) == bits(1.9999999999999998));
+    // expectation corrected: 1.9999999999999998 -> 2.0, because rule 12a places a sell limit on the higher tick.
+    CHECK(bits(*younger_facts->trigger_level) == bits(2.0));
     CHECK(bits(younger_facts->raw_price) == bits(2.0));
     CHECK(first.native_continuation_hash() != 0);
     CHECK(first.native_continuation_hash() == second.native_continuation_hash());

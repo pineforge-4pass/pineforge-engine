@@ -1272,7 +1272,6 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
     if (host_) {
         const auto& core = NativeExecutionConsumer::bound(*host_).request_core();
         core.stage_close_order(lot_close_order(config));
-        core.stage_whole_tick_fills();
         if (spec.limit_fill_penetration_ticks != 0u && finite_positive(spec.price_tick))
             native_order::stage_limit_penetration_policy(core, {true, nullptr,
                 [](const void*, const native_order::RequestHandle&) noexcept { return true; }});

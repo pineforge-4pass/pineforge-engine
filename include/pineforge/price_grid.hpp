@@ -45,42 +45,47 @@ struct PriceGrid {
         return std::numeric_limits<double>::quiet_NaN();
     }
 
-    // Drop fractional ticks of distance without dropping a whole tick whose
-    // price divides back to just below its count.
-    double whole_distance(double distance) const noexcept {
-        if (!active()) return distance;
-        const double exact = exact_index(distance);
-        return (std::isnan(exact) ? std::trunc(distance / tick) : exact) * tick;
-    }
-
-    bool has_distance(double distance) const noexcept {
-        return distance > 0 && (!active() || distance >= tick);
-    }
-
     // A print at the working tick reaches the level from either direction.
     static bool reached(double price, double level, bool above) noexcept {
         return above ? price >= level : price <= level;
     }
 
-    // At an exact touch the print and the working tick can have different
-    // spellings. Book the print when it already names the fill tick.
-    double fill_at_print(double print, double level, double fill) const noexcept {
-        if (fill == level && print != fill && exact_index(print) == exact_index(level))
-            return print;
-        return fill;
+    // Count in price steps, orienting both directions toward increasing y.
+    // Compare the difference itself: subtracting the allowance from y first
+    // can round a value just outside the band back onto the tick.
+    double level_index(double price, bool above) const noexcept {
+        if (!active() || !std::isfinite(price)) return price;
+        const double direction = above ? 1.0 : -1.0;
+        const double scale = pricescale();
+        const double move = minmove();
+        // Keep the book's signed endpoints and wrap the price-step product
+        // once. The outermost finite price also represents an unbounded level.
+        const double quotient = price / tick;
+        if ((quotient >= 0x1p63 || quotient < -0x1p63)
+            && (std::isfinite(quotient) || std::abs(price) == std::numeric_limits<double>::max())) {
+            auto index = static_cast<std::uint64_t>(cut(quotient));
+            if (above) index += price < 0 ? -1 : 1;
+            return static_cast<double>(signed_count(index * static_cast<std::uint64_t>(cut(move)))) / move;
+        }
+        const double y = direction * price * scale;
+        const double passed = std::floor(y / move);
+        const double distance = y - passed * move;
+        return direction * (passed + (distance > band_points / scale));
     }
 
-    // A level goes to the farther tick unless the difference in price
-    // steps is at most 0.01 / pricescale.
     double directional(double price, bool above) const noexcept {
         if (!active() || !std::isfinite(price)) return price;
-        return (static_cast<double>(count(price, above)) / minmove()) * tick;
+        return level_index(price, above) * tick;
     }
 
-    // An exit's working price is counted a second time from count / pricescale.
-    double exit_level(double price, bool above) const noexcept {
-        if (!active() || !std::isfinite(price)) return price;
-        return directional(static_cast<double>(count(price, above)) / pricescale(), above);
+    // Drop fractional ticks without losing a whole tick whose price
+    // divides back to just below its count. Keep the chart best intact.
+    double trail_stop(double best, double offset, bool buy) const noexcept {
+        const double exact = exact_index(offset);
+        const double distance = active()
+            ? (std::isnan(exact) ? std::trunc(offset / tick) : exact) * tick
+            : offset;
+        return directional(buy ? best + distance : best - distance, buy);
     }
 
     // Recognize an existing grid point without moving a price outside the band.
@@ -104,28 +109,6 @@ private:
         if (bits <= std::uint64_t(std::numeric_limits<std::int64_t>::max()))
             return static_cast<std::int64_t>(bits);
         return -1 - static_cast<std::int64_t>(~bits);
-    }
-
-    std::int64_t count(double price, bool above) const noexcept {
-        const double move = minmove();
-        const double exact = exact_index(price);
-        const double quotient = price / tick;
-        const auto ticks = cut(std::isnan(exact) ? quotient : exact);
-        auto index = static_cast<std::uint64_t>(ticks);
-        if (quotient >= 0x1p63 || quotient < -0x1p63) {
-            if (above) index += price < 0 ? -1 : 1;
-        } else if (std::isnan(exact)) {
-            const double y = price / step();
-            const int direction = above ? 1 : -1;
-            double k = static_cast<double>(ticks) * move;
-            // From the falling side the last tick passed is the upper one.
-            if (direction * (y - k) < 0) {
-                k -= direction * move;
-                index -= direction;
-            }
-            if (direction * (y - k) > band_points / pricescale()) index += direction;
-        }
-        return signed_count(index * static_cast<std::uint64_t>(cut(move)));
     }
 
     template<class Projection>

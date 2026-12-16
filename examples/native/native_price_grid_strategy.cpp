@@ -6,6 +6,7 @@
 // each answer:
 //   * None (the default): price_tick is only the slippage multiplier, every
 //     booked price is the raw modeled one;
+//   * QuantizeFills rounds fills and tests triggers on raw prints.
 //   * QuantizeFillsAndTriggers + HalfUp: fills and triggers use the nearest
 //     tick (ties toward the higher price);
 //   * QuantizeFillsAndTriggers + Directional: a market fill and a stop use
@@ -214,6 +215,12 @@ int main() {
         {"None", NativePriceGrid::None, NativeGridRounding::HalfUp,
          {{"entry", 100.10, 100.10}, {"target", 100.75, 100.75}, {"protect", 99.40, 99.40}},
          (100.75 - 100.10) + (99.40 - 100.10)},
+        {"QuantizeFills/HalfUp", NativePriceGrid::QuantizeFills, NativeGridRounding::HalfUp,
+         {{"entry", 100.10, 100.00}, {"target", 100.75, 100.75}, {"protect", 99.40, 99.50}},
+         0.75 - 0.50},
+        {"QuantizeFills/Directional", NativePriceGrid::QuantizeFills, NativeGridRounding::Directional,
+         {{"entry", 100.10, 100.25}, {"target", 100.75, 100.75}, {"protect", 99.40, 99.25}},
+         0.50 - 1.00},
         {"QuantizeFillsAndTriggers/HalfUp", NativePriceGrid::QuantizeFillsAndTriggers,
          NativeGridRounding::HalfUp,
          {{"entry", 100.10, 100.00}, {"target", 100.75, 100.75}, {"protect", 99.40, 99.50},
@@ -240,8 +247,10 @@ int main() {
                     refused ? "refused as expected" : "unexpected configure result");
         return refused;
     };
-    bool ok = grid_is_refused(static_cast<NativePriceGrid>(1), kTick,
+    bool ok = grid_is_refused(static_cast<NativePriceGrid>(3), kTick,
                               pineforge::NativeRunSpecError::UnknownPriceGrid);
+    if (!grid_is_refused(NativePriceGrid::QuantizeFills, 0.0,
+                         pineforge::NativeRunSpecError::GridRequiresPriceTick)) ok = false;
     if (!grid_is_refused(NativePriceGrid::QuantizeFillsAndTriggers, 0.0,
                          pineforge::NativeRunSpecError::GridRequiresPriceTick)) ok = false;
 

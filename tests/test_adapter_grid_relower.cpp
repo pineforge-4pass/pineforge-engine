@@ -131,7 +131,7 @@ double census_index(double p, double tick) { return std::floor(p / tick + 0.5); 
 // The kernel's verdict for "the quantized print p reaches the level": the
 // matcher's region entry with include_current on a one-point segment.
 bool kernel_reaches(double p, double level, double tick, bool le) {
-    const nm::GridThreshold grid{tick, true};
+    const nm::GridThreshold grid{tick};
     const nm::GeometricHit start{0.0, p, false};
     return nm::first_region_entry(p, p, start, level, le, /*include_current=*/true, grid)
         .has_value();
@@ -140,6 +140,10 @@ bool kernel_reaches(double p, double level, double tick, bool le) {
 // --- 1. the HalfUp threshold is the binary64 boundary of the rounding ------
 void kernel_half_up_boundary_matches_its_rounding() {
     scenario = "G1 half-up boundary";
+    // derived from the declared-tick rule: a negative tie also goes up.
+    CHECK(nm::grid_round_half_up(-1.5, 1.0) == -1.0);
+    CHECK(!kernel_reaches(-1.5, -2.0, 1.0, true));
+    CHECK(kernel_reaches(-1.5, -1.0, 1.0, false));
     struct Sweep { double tick; double lo, hi; int decimals; };
     // decimals: the tick's decimal places; a binary tick (0.25, 2^-5) has an
     // exact half tick, so both spellings coincide and the tie itself is the
@@ -202,7 +206,7 @@ void kernel_half_up_boundary_matches_its_rounding() {
     // Threshold form, stated directly on the binary tick of the L8 witness: the
     // ge side keeps its exact half tick (401.5 rounds to 402, inside), the le
     // side ends one ULP below it (the tie rounds away, outside).
-    const nm::GridThreshold half{0.25, true};
+    const nm::GridThreshold half{0.25};
     CHECK(same_bits(nm::grid_region_threshold(100.50, false, half), 100.375));
     CHECK(same_bits(nm::grid_region_threshold(100.50, true, half),
                     std::nextafter(100.625, -kInf)));
@@ -227,13 +231,17 @@ void kernel_index_is_exact_on_the_ladder() {
             const double product = static_cast<double>(k) * l.tick;
             const double quotient = static_cast<double>(k) / inverse;
             for (double level : {product, quotient}) {
-                if (nm::grid_index_up(level, l.tick) != static_cast<double>(k)) ++bad;
-                if (nm::grid_index_down(level, l.tick) != static_cast<double>(k)) ++bad;
-                // and the directional rounding is a fixed point on the ladder
+                // derived from the declared-tick rule: at large counts one
+                // ULP of the product can exceed the allowance around k.
+                const double error = level * inverse - k;
+                const double up = k + (error > 0.01 / inverse);
+                const double down = k - (-error > 0.01 / inverse);
+                if (nm::grid_index_up(level, l.tick) != up) ++bad;
+                if (nm::grid_index_down(level, l.tick) != down) ++bad;
                 if (nm::double_bits(nm::grid_round_directional(level, l.tick, true))
-                    != nm::double_bits(level)) ++bad;
+                    != nm::double_bits(up * l.tick)) ++bad;
                 if (nm::double_bits(nm::grid_round_directional(level, l.tick, false))
-                    != nm::double_bits(level)) ++bad;
+                    != nm::double_bits(down * l.tick)) ++bad;
             }
         }
         CHECK(bad == 0);
@@ -247,27 +255,38 @@ void kernel_index_is_exact_on_the_ladder() {
     CHECK(nm::grid_index_up(100.003, 0.01) == 10001.0);
     CHECK(nm::grid_index_down(100.003, 0.01) == 10000.0);
     // Derived from rule 12a (machine play); no TradingView reading
-    // expectation corrected: 10000 -> 10001, because the level is above the native tick.
-    CHECK(nm::grid_index_up(100.00 + 1e-11, 0.01) == 10001.0);
+    // The directional guard includes prices within a billionth of a tick.
+    CHECK(nm::grid_index_up(100.00 + 1e-11, 0.01) == 10000.0);
+    // derived from the declared-tick rule: a near-reciprocal is not a cent.
+    const double tick = 0.010000005;
+    CHECK(std::isnan(nm::grid_exact_index(11.44, tick)));
+    CHECK(nm::grid_ladder_price(1144, tick) == 1144 * tick);
+    CHECK(std::isnan(nm::grid_exact_index(11.44, 0.01000002)));
     CHECK(same_bits(nm::grid_round_directional(2409.493, 0.01, false), 240949 * 0.01));
 }
 
 void directional_edges() {
     scenario = "directional tick edges";
-    const nm::GridThreshold grid{0.25, false};
+    const nm::GridThreshold grid{0.25};
     for (const bool buy : {false, true}) {
         const double direction = buy ? -1 : 1;
         const double inside = std::nextafter(100.0, 100.0 + direction);
         const double next = 100 + direction * grid.tick;
-        // Derived from rule 12a and rule 13 (machine play); no TradingView reading
-        CHECK(nm::grid_round_directional(inside, grid.tick, !buy) == next);
-        CHECK(nm::grid_region_threshold(next, buy, grid) == inside);
+        // derived from the declared-tick rule: both prices are inside the
+        // allowance. A tie belongs to the higher chart tick.
+        const double near = 100 + direction * 2e-9 * grid.tick;
+        CHECK(nm::grid_round_directional(inside, grid.tick, !buy) == 100);
+        CHECK(nm::grid_round_directional(near, grid.tick, !buy) == 100);
+        CHECK(nm::grid_region_threshold(next, buy, grid) ==
+              (buy ? std::nextafter(99.875, -kInf) : 100.125));
         const auto reached = [&](double print) {
             return nm::first_limit_entry(print, print, {0, print}, 100, buy, true,
-                                         grid, 1, grid.tick).has_value();
+                                         grid, 1).has_value();
         };
         CHECK(!reached(100));
-        CHECK(reached(inside));
+        CHECK(!reached(inside));
+        CHECK(!reached(near));
+        CHECK(reached(next));
     }
 }
 
@@ -275,9 +294,9 @@ void exact_depth_at_cursor() {
     scenario = "limit depth at the current point";
     for (const bool buy : {false, true}) {
         const double direction = buy ? -1 : 1;
-        const auto cursor = [&](double price, bool opening, nm::GridThreshold grid = {}) {
+        const auto cursor = [&](double price, bool opening) {
             return nm::first_limit_entry(price, price, {0, price}, 100, buy, true,
-                                         grid, 2, 1, opening);
+                                         {1}, 2, opening);
         };
         // "A touch that isn't enough leaves no trace."
         // "at its own price, if the price stands exactly n ticks beyond it;"
@@ -291,11 +310,9 @@ void exact_depth_at_cursor() {
         CHECK(deeper && deeper->price == 100 + 3 * direction);
         CHECK(open && open->price == 100 + 2 * direction);
         const double between = 100 + 1.75 * direction;
-        CHECK(!cursor(between, false));
-        for (const bool nearest : {true, false}) {
-            const auto hit = cursor(between, false, {1, nearest});
-            CHECK(hit && hit->at_level && hit->price == 100);
-        }
+        // derived from the declared-tick rule: 1.75 ticks reaches depth two.
+        const auto hit = cursor(between, false);
+        CHECK(hit && hit->at_level && hit->price == 100);
     }
 }
 
@@ -355,14 +372,15 @@ void kernel_books_the_ladder_level_it_reached() {
     buy.trigger = no::Limit{level, false};
     no::Request sell{no::Transact{-1.0}, "sell", ""};
     sell.trigger = no::Limit{2409.61, false};
-    for (auto grid : {NativePriceGrid::None, NativePriceGrid::QuantizeFillsAndTriggers}) {
+    for (auto grid : {NativePriceGrid::QuantizeFills, NativePriceGrid::QuantizeFillsAndTriggers}) {
         for (auto rounding : {NativeGridRounding::HalfUp, NativeGridRounding::Directional}) {
             const auto got = execute(grid_spec("ladder-buy", grid, rounding), buy, bar);
             CHECK(got.error.empty());
             CHECK(got.fills.size() == 1);
             if (got.fills.size() == 1) {
-                CHECK(same_bits(got.fills[0].raw, level));
-                CHECK(same_bits(got.fills[0].resolved, level));
+                // derived from the declared-tick rule: the crossing pays tick 240949.
+                CHECK(same_bits(got.fills[0].raw, 240949 * 0.01));
+                CHECK(same_bits(got.fills[0].resolved, 240949 * 0.01));
             }
             // A sell limit keeps limit-or-better the other way: it books its
             // own ladder point, never under the level.
@@ -380,15 +398,19 @@ void kernel_books_the_ladder_level_it_reached() {
     // the tick on its own side, and the directional fill basis agrees.
     no::Request off{no::Transact{1.0}, "off", ""};
     off.trigger = no::Limit{2409.493, false};
-    const auto rounded = execute(grid_spec("ladder-off", NativePriceGrid::QuantizeFillsAndTriggers), off, bar);
+    const auto rounded = execute(grid_spec("ladder-off", NativePriceGrid::QuantizeFills), off, bar);
     CHECK(rounded.error.empty());
     CHECK(rounded.fills.size() == 1);
-    if (rounded.fills.size() == 1) CHECK(same_bits(rounded.fills[0].resolved, 240949 * 0.01));
-    // None is untouched: the raw level is booked as presented.
+    if (rounded.fills.size() == 1) {
+        // derived from the declared-tick rule: the working price is already placed.
+        CHECK(same_bits(rounded.fills[0].raw, 240949 * 0.01));
+        CHECK(same_bits(rounded.fills[0].resolved, 240949 * 0.01));
+    }
+    // derived from the declared-tick rule: None also uses the declared cent.
     const auto raw = execute(grid_spec("ladder-none", NativePriceGrid::None), off, bar);
     CHECK(raw.error.empty());
     CHECK(raw.fills.size() == 1);
-    if (raw.fills.size() == 1) CHECK(same_bits(raw.fills[0].resolved, 2409.493));
+    if (raw.fills.size() == 1) CHECK(same_bits(raw.fills[0].resolved, 240949 * 0.01));
 }
 
 // --- 4. the adapter's TradingView rule, pinned as data ---------------------
@@ -670,6 +692,30 @@ void compare(const Expected& pinned) {
 // simply did not name the ladder point it stands for. With the run's declared
 // tick handed to the same geometry, the raw path reaches the stop on the same
 // bar the grid does, and the two readings agree here.
+void trail_reach_at_the_best() {
+    scenario = "trailing stop at the best";
+    for (const bool buy : {true, false}) {
+        const double sign = buy ? 1 : -1;
+        const double best = 100.125;
+        const nm::GeometricHit at_best{0, best, false};
+        double stop = 0;
+        CHECK(nm::checked_trail_stop(best, 0, buy, &stop, 0.25));
+        // derived from the declared-tick rule: the offset is zero but the
+        // best is halfway between two ticks. Without a tick it stays raw.
+        CHECK(stop == (buy ? 100.25 : 100));
+        CHECK(!nm::trail_stop_hit(best, best, at_best, best, 0, buy));
+        const auto raw = nm::trail_stop_hit(best, best + sign * 0.01, at_best, best, 0, buy);
+        CHECK(raw && raw->price == best && raw->t == 0);
+
+        // expectation corrected: hit -> no hit at 0.10, because rule 1 counts the extreme in whole ticks.
+        const nm::GridThreshold grid{0.25};
+        const nm::GeometricHit start{0, 100, false};
+        CHECK(!nm::trail_stop_hit(100, 100 + sign * 0.10, start, 100, 0, buy, grid));
+        const auto hit = nm::trail_stop_hit(100, 100 + sign * 0.25, start, 100, 0, buy, grid);
+        CHECK(hit && !hit->at_level && hit->price == 100 && hit->t == 0);
+    }
+}
+
 void grid_fires_the_trail_stop_one_tick_early() {
     scenario = "trail-ulp kernel twin";
     // TrailUlp, bar 3, the H -> L leg: best 1500.07, offset TrailTicks{15}
@@ -686,22 +732,20 @@ void grid_fires_the_trail_stop_one_tick_early() {
     // -> the run's own tick names it, because a stop a whole number of ticks
     // from a best on the ladder IS that ladder point (lane E16).
     double stop = 0.0;
-    CHECK(nm::checked_trail_stop(best, offset, /*buy=*/false, &stop, /*ladder_tick=*/0.01));
+    CHECK(nm::checked_trail_stop(best, offset, /*buy=*/false, &stop, /*grid=*/0.01));
     CHECK(same_bits(stop, 1499.92));
     const nm::GeometricHit start{0.0, 1500.06, false};
-    // The adapter's None path, which is what the pinned row above runs: the
-    // 1499.92 low reaches the stop on bar 3.
+    // The 1499.92 low reaches the stop on bar 3.
     const auto reached = nm::trail_stop_hit(1500.06, 1499.92, start, best, offset, false,
-                                            {}, /*ladder_tick=*/0.01);
+                                            0.01);
     CHECK(reached.has_value());
     if (reached) CHECK(same_bits(reached->price, stop));
     // Without the ladder the same segment still holds through the touch.
     CHECK(!nm::trail_stop_hit(1500.06, 1499.92, start, best, offset, false).has_value());
-    // The grid reached it all along, through its nanotick guard, and now books
-    // the same level on the same bar.
-    const nm::GridThreshold half{0.01, true};
-    const auto early = nm::trail_stop_hit(1500.06, 1499.92, start, best, offset, false, half,
-                                          /*ladder_tick=*/0.01);
+    // derived from the declared-tick rule: 1499.924 reaches 1499.92 with
+    // a cent tick, while an undeclared tick keeps the raw comparison.
+    CHECK(!nm::trail_stop_hit(1500.06, 1499.924, start, best, offset, false));
+    const auto early = nm::trail_stop_hit(1500.06, 1499.924, start, best, offset, false, 0.01);
     CHECK(early.has_value());
     if (early) CHECK(same_bits(early->price, stop));
     // The same grid AGREES with the adapter on every resting stop / limit of
@@ -785,6 +829,7 @@ int main() {
     kernel_books_the_ladder_level_it_reached();
     for (const auto& pinned : kScenarios) compare(pinned);
     grid_fires_the_trail_stop_one_tick_early();
+    trail_reach_at_the_best();
     grid_trigger_mode_fills_on_a_subtick_cursor_print();
     std::printf("%s adapter grid re-lowering witness: %d checks, %d failures\n",
                 failures ? "FAIL" : "PASS", checks, failures);

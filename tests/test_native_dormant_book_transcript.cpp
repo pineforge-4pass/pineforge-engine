@@ -433,12 +433,8 @@ inline Trace run_fast(std::uint64_t seed, bool prepared, bool enabled = true,
     require(h.crossed_up && h.ring_before && h.ring_after && h.callback_commands > 0,
             "spill watermark run: spill, both callbacks or callback commands missing");
     if (!fail_callback) require(h.crossed_down, "resident boundary: cancellation did not shrink below resident capacity");
-    if (enabled && !grid) h.assert_fast_witness();
-#ifdef PINEFORGE_TEST_DORMANT_BOOK_PATCHED
-    if (enabled && grid)
-        require(h.consumer().grid_points() > 0 && h.consumer().eager_points() > 0,
-                "quantized spill: expected both grid and eager matching points");
-#endif
+    // derived from the declared-tick rule: the index uses the same tick on both runs.
+    if (enabled) h.assert_fast_witness();
     finish(h, h.trace);
     return std::move(h.trace);
 }
@@ -512,8 +508,8 @@ inline Trace run_mixed(std::uint64_t seed, bool grid, bool prepared, bool enable
     require(result.completed, result.error.c_str());
     require(result.accepted > 0 && result.applied > 0, "mixed orders: expected accepted and applied requests");
 #ifdef PINEFORGE_TEST_DORMANT_BOOK_PATCHED
-    require(grid ? h.consumer().grid_points() > 0 : h.consumer().grid_points() == 0,
-            "mixed orders: grid counter disagrees with the requested price policy");
+    // derived from the declared-tick rule: the legacy word cannot force a grid scan.
+    require(h.consumer().grid_points() == 0, "mixed orders: unexpected grid scan");
 #endif
     finish(h, h.trace);
     return std::move(h.trace);

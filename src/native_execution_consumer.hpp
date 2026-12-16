@@ -981,8 +981,7 @@ public:
         BacktestEngine& engine, const native_order::RequestHandle& target);
 private:
     NativeCoordinate current_execution_coordinate(uint64_t ordinal) const;
-    double current_price(const BacktestEngine& engine, const native_order::LiveRequest& live,
-                         NativeCurrentPriceRule rule) const;
+    double current_price(const BacktestEngine& engine, const native_order::LiveRequest& live) const;
     static execution::Action narrow_action(const native_order::ExecutionPlan& plan);
     // The candidate's plan and its inspection at the account-currency rate
     // `fx` the execution converts at.
@@ -1038,9 +1037,8 @@ private:
     // measures the exposure a ScopeBasis::AtAcceptance fraction freezes; and
     // admit_placement_units runs the run's opening admission against an
     // acceptance-resolved quantity before the request exists.
-    double sizing_point_price(const BacktestEngine& engine, const NativeRunSpec& spec,
-                              const native_order::Sized& sized, const native_order::Trigger& trigger,
-                              double decision_price) const noexcept;
+    double sizing_point_price(const NativeRunSpec& spec, const native_order::Sized& sized,
+                              const native_order::Trigger& trigger, double decision_price) const noexcept;
     std::optional<double> placement_scope_units(
         const BacktestEngine& engine, const native_order::Request& request) const;
     bool admit_placement_units(const BacktestEngine& engine, double signed_units,
@@ -1361,9 +1359,6 @@ private:
         return running_spec_ ? running_spec_ : lifecycle_spec();
     }
     const NativeRunSpec* lifecycle_spec() const;
-    // The run's declared price tick: the ladder a trailing stop spelled a
-    // whole number of ticks away names (the integer-tick trailing stop). Zero with no spec.
-    double ladder_tick() const;
     bool commands_allowed() const;
     int latest_script_index() const noexcept {
         return script_.has_data ? script_.script_index : std::max(0, next_script_index_ - 1);
@@ -1765,9 +1760,6 @@ private:
     void retarget_cohort_target_cache(const native_order::RequestHandle& predecessor,
                                       const native_order::RequestHandle& successor) noexcept;
     class CommandOpeningObservations;
-    double declared_scale(const BacktestEngine&, double tick) const;
-    double working_level(const BacktestEngine&, double level, bool above) const;
-    void place_levels(const BacktestEngine&, native_order::Request&) const;
     native_order::CommandContext make_command_context(
             const BacktestEngine&, const native_order::Request&, native_order::CommandSurface,
             CommandOpeningObservations&) const;
@@ -1915,8 +1907,7 @@ private:
     // activation grid (R5 L8b), in the mutation mode above: the path matcher's
     // trigger step and the current stop-limit activation both take it, so the
     // core judges the reached price on the matcher's ladder at either one.
-    // `spec` is the caller's running spec, never null.
-    CoreStep trigger_step(const NativeRunSpec* spec, const native_order::RequestHandle& target,
+    CoreStep trigger_step(const native_order::RequestHandle& target,
                           const native_order::TriggerTransition& transition,
                           const native_order::EvaluationContext& context, bool open_grant,
                           std::optional<double> working_level = {});
@@ -2546,7 +2537,6 @@ private:
     // declare_precommit_hook): both, until it declares otherwise.
     bool bar_open_hook_ = true;
     bool precommit_hook_ = true;
-    bool whole_tick_fills_ = false;
     // pump_ambient's block, the block it covers while it is installed, and
     // the switch and count (the per-pump state cache). Library state held for one pump,
     // never run state, folded into nothing.

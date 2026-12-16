@@ -66,7 +66,7 @@ struct Price {
     bool reached_above(Side side) const {
         return (side == Side::Buy) == (kind == Stop || kind == StopLimit);
     }
-    bool reached(Side side, double price) const;
+    bool reached(Side side, double price, double tick) const;
 };
 
 // Keep the whole counts when the symbol supplies them.
@@ -93,7 +93,7 @@ inline RunGrid fill_run_grid(double tick, double step, double scale = 0, double 
     if (whole_price_count(scale) && whole_price_count(move))
         return {move / scale, step, {1.0 / scale, move, scale}};
     if (tick == 0.0) return {tick, step, {}};
-    if (tick < 0 || !std::isfinite(tick)) tick = order_action::quantity_unit;
+    if (tick < 0 || !std::isfinite(tick)) tick = 0.01;
     // Taking the reciprocal twice can move the tick by one bit.
     return {tick, step, {tick, 1, 1.0 / tick}};
 }
@@ -369,10 +369,7 @@ struct Market {
 // A trail counts only whole ticks of offset. It drops the fraction, so less than one tick gives no distance.
 inline double trail_stop(double best, double offset, Side side, double tick,
                          PriceSteps steps = {}) noexcept {
-    const auto grid = steps.grid(tick);
-    const double distance = grid.whole_distance(offset);
-    const bool above = side == Side::Buy;
-    return grid.exit_level(above ? best + distance : best - distance, above);
+    return steps.grid(tick).trail_stop(best, offset, side == Side::Buy);
 }
 
 // count is the number of distinct ids filled. younger is how many came
@@ -639,7 +636,7 @@ private:
                        Ticket target, const Cover* terms);
     void release_start(Ticket cover, const TrailState& old, Ticket kept = 0);
     bool advance(Lot& lot, Exit& exit, Round& round, double print);
-    bool trails(Round& round, std::optional<double> start = {});
+    bool trails(Round& round);
     void begin_tick(double price);
     std::vector<Fill> move_to(double price, Visit visit);
     bool start_at(double tick) const;

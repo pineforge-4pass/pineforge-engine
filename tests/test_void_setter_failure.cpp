@@ -965,14 +965,14 @@ void replacement_numeric_refusal_sequence() {
         "{\"input\":\"path_order\",\"reason\":\"invalid_enum_option\"}");
     expect_no_sequence_report(row, host, first);
 
-    strategy_set_syminfo_mintick(strategy, -1.0);
+    strategy_set_syminfo_mintick(strategy, 0.0);
     expect_sequence_refusal(row, host, "symbol_metadata_rejected",
-        "Error before the first bar: price tick must be positive, got -1.000000",
+        "Error before the first bar: price tick must be positive, got 0.000000",
         "{\"field\":\"price_tick\"}");
     Report second;
     run(host, second);
     expect_sequence_refusal(row, host, "symbol_metadata_rejected",
-        "Error before the first bar: price tick must be positive, got -1.000000",
+        "Error before the first bar: price tick must be positive, got 0.000000",
         "{\"field\":\"price_tick\"}");
     expect_no_sequence_report(row, host, second);
     CHECK_SEQUENCE(row, host, host.callbacks == 0);
@@ -1046,7 +1046,7 @@ void first_cause_sequence_controls() {
         const auto strategy = handle(host);
         configure(strategy);
         strategy_set_path_order(strategy, 3);
-        strategy_set_syminfo_mintick(strategy, -1.0);
+        strategy_set_syminfo_mintick(strategy, 0.0);
         expect_sequence_refusal(row, host, "setting_rejected",
             "Error before the first bar: path_order must be 0, 1 or 2, got 3",
             "{\"input\":\"path_order\",\"reason\":\"invalid_enum_option\"}");

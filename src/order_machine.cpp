@@ -141,28 +141,17 @@ Steps reserve(Steps& left, Steps plan) {
     return wanted;
 }
 
-// A chart tick is count * minmove / scale, while
-// the saved tick is count * (minmove / scale). Use the order's own
-// price step. A print between ticks keeps its full value.
-double trail_print(double chart, double price, const Market& market) {
-    if (chart == price) return price;
-    const internal::PriceGrid grid{market.tick, market.unit};
-    const double scale = std::round(1.0 / grid.step());
-    if (!(scale > 0) || 1.0 / scale != grid.step()) return chart;
-    const double count = std::round(price / market.tick);
-    return chart == count * grid.minmove() / scale ? price : chart;
-}
-
 // A better print earns a review even when it saves the same tick.
 std::optional<double> next_best(const Lot& lot, const TrailState& trail, double print,
-                                double price, const Market& market) {
+                                double price, double tick) {
     if (!trail.place) return {};
     const auto side = exit_side(lot);
     if (!trail.best) {
         const Price start{Price::Trail, trail.start};
-        if (!start.reached(side, print)) return {};
+        if (!start.reached(side, price, tick)) return {};
+        return side == Side::Buy ? std::min(trail.start, print) : std::max(trail.start, print);
     } else if (sign(side) * (print - *trail.best) >= 0) return {};
-    return trail_print(print, price, market);
+    return print;
 }
 
 // Only a strictly nearer level replaces the one already supplied.
@@ -177,7 +166,7 @@ std::vector<Working> resolve(const Lot& lot, const std::vector<Leg>& legs, const
         return {{Price::Market, 0, *due}};
     }
     const auto prices = grid.grid(tick);
-    const auto level = [&](Price::Kind kind, auto place) {
+    const auto level = [&](Price::Kind kind) {
         const int d = Price{kind}.reached_above(side) ? 1 : -1;
         Working p{kind, {}, 0};
         for (std::size_t i = 0; i < legs.size(); ++i) {
@@ -198,7 +187,7 @@ std::vector<Working> resolve(const Lot& lot, const std::vector<Leg>& legs, const
                 p = {kind, candidate, i};
         }
         if (!project && p.level && std::isfinite(*p.level)) {
-            const double rounded = (prices.*place)(*p.level, d > 0);
+            const double rounded = prices.directional(*p.level, d > 0);
             if (legs[p.leg].from_opening && !std::isfinite(rounded))
                 engine_command_value_invalid_or_count("relative_price.level",
                     EngineValueStage::relative_price, EngineValueReason::numeric_overflow);
@@ -208,10 +197,10 @@ std::vector<Working> resolve(const Lot& lot, const std::vector<Leg>& legs, const
     };
     std::vector<Working> work;
     work.reserve(2);
-    if (auto limit = level(Price::Limit, &internal::PriceGrid::exit_level); limit.level)
+    if (auto limit = level(Price::Limit); limit.level)
         work.push_back(limit);
-    auto stop = level(Price::Stop, &internal::PriceGrid::exit_level);
-    const auto start = level(Price::Trail, &internal::PriceGrid::directional);
+    auto stop = level(Price::Stop);
+    const auto start = level(Price::Trail);
     if (start.level) {
         next.start = *start.level;
         if (wanted && trail.place && next.price == trail.price && next.distance == trail.distance) {
@@ -219,10 +208,9 @@ std::vector<Working> resolve(const Lot& lot, const std::vector<Leg>& legs, const
             next.best = trail.best;
             next.halt = trail.halt;
         } else if (wanted) next.place = ++tail;
-        // Start at the order price. A running trail sees the chart in this review.
         if (now) {
             const double seen = next.best ? chart : *now;
-            if (const auto best = next_best(lot, next, seen, *now, market)) next.best = *best;
+            if (const auto best = next_best(lot, next, seen, *now, tick)) next.best = *best;
         }
         if (next.best && !std::isnan(next.offset)) {
             const double p = trail_stop(*next.best, next.offset, side, tick, grid);
@@ -479,9 +467,10 @@ void Machine::sleep_exits(Lot& lot, const Round* round) {
     }
 }
 
-bool Price::reached(Side side, double price) const {
+bool Price::reached(Side side, double price, double tick) const {
     if (kind == Market) return true;
-    return internal::PriceGrid::reached(price, level, reached_above(side));
+    return internal::PriceGrid::reached(order_action::tick_index(price, tick),
+        order_action::tick_index(level, tick), reached_above(side));
 }
 
 Machine::Machine(Market market, Rank rank, Money* money, CallSteps call_steps,
@@ -1344,7 +1333,6 @@ Fill Machine::fill(const Turn& due, Round& round) {
     double price = round.booking(order, trigger(working, order.side));
     if (kind != Price::Limit) {
         price = mark(price + sign(order.side) * market_.slippage);
-        price = grid_.grid(market_.tick).fill_at_print(round.chart, working.level, price);
 #ifdef PINEFORGE_VALUE_INVALID_FIXTURES
         price = internal::fixture_execution_value("slippage.fill", price);
 #endif
@@ -1467,7 +1455,8 @@ std::optional<double> Machine::next(double from, double to) const {
     const auto consider = [&](Price price, Side side) {
         const auto due = trigger(price, side);
         // Shorten the move to the nearest crossing found so far.
-        if (!due.reached(side, from) && due.reached(side, first.value_or(to)))
+        if (!due.reached(side, from, market_.tick)
+            && due.reached(side, first.value_or(to), market_.tick))
             first = due.level;
     };
     for (const auto& order : orders()) consider(order.working_price(), order.side);
@@ -1543,7 +1532,7 @@ std::vector<Fill> Machine::margin_call(double price) {
 }
 
 bool Machine::advance(Lot& lot, Exit& x, Round& round, double print) {
-    const auto best = next_best(lot, x.trail, print, round.price, market_);
+    const auto best = next_best(lot, x.trail, print, round.price, market_.tick);
     if (!best) return false;
     if (money_ && !x.trail.best)
         money_->activated(x.terms, x.trail.place, x.trail.trigger(), *best, exit_side(lot), x.made, lot.number);
@@ -1552,13 +1541,13 @@ bool Machine::advance(Lot& lot, Exit& x, Round& round, double print) {
     return true;
 }
 
-bool Machine::trails(Round& round, std::optional<double> start) {
+bool Machine::trails(Round& round) {
     round.made.clear();
-    const double print = start.value_or(round.chart);
+    const double print = round.chart;
     // Only a moving trail needs the original queue order preserved.
     const auto moves = [&](const Lot& lot) {
         return std::any_of(lot.exits.begin(), lot.exits.end(), [&](const Exit& exit) {
-            return next_best(lot, exit.trail, print, round.price, market_).has_value();
+            return next_best(lot, exit.trail, print, round.price, market_.tick).has_value();
         });
     };
     if (std::none_of(lots().begin(), lots().end(), moves)) return false;
@@ -1615,7 +1604,7 @@ std::vector<Fill> Machine::trade(Round round) {
     if (round.visit == Visit::OnTheWay && !start) return fills;
     if (round.from == From::ThisPoint && std::none_of(fills.begin(), fills.end(),
         [](const Fill& fill) { return !fill.refused; })) return fills;
-    if (trails(round, start))
+    if (trails(round))
         for (auto& fill : rounds(round)) fills.push_back(std::move(fill));
     return fills;
 }
@@ -1635,7 +1624,7 @@ bool Machine::steps(Round& round, std::vector<Fill>& fills) {
     mark_arrival(round);
     drain(round, fills);
     const auto start = stands(round.price);
-    trails(round, start);
+    trails(round);
     look(round.price);
     return start.has_value();
 }
@@ -1703,7 +1692,7 @@ void Machine::collect(const Lot& lot, const Exit& x, Round& round, bool limits) 
         if (!p.steps || !p.level || p.place <= round.after || (p.kind == Price::Limit) != limits)
             continue;
         const Price price{p.kind, *p.level};
-        if (!trigger(price, side).reached(side, round.price)) continue;
+        if (!trigger(price, side).reached(side, round.price, market_.tick)) continue;
         // An exit of a waiting call trades at the call's turn.
         if (queued(x.cover)) return;
         Order order{x.terms, side, p.steps, price, x.scope, p.place, false};
@@ -1719,7 +1708,7 @@ void Machine::collect(const Lot& lot, const Exit& x, Round& round, bool limits) 
 
 std::vector<Fill> Machine::rounds(Round& round) {
     const auto reached_at_point = [&](const Order& order) {
-        return trigger(order.working_price(), order.side).reached(order.side, round.price);
+        return trigger(order.working_price(), order.side).reached(order.side, round.price, market_.tick);
     };
     const auto ready = [&](const Order& order) {
         return !order.margin && order.place > round.after && round.eligible(order.terms);

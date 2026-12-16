@@ -104,7 +104,7 @@ std::vector<no::ExecutionAppliedEvent> fills_for(
     return result;
 }
 
-std::uint64_t run_case(double tick, double expected_fill) {
+std::uint64_t run_case(double tick, double expected_fill, double open = 100.0) {
     Host host;
     const auto setup = host.configure_native(specification(tick));
     CHECK(setup.status == NativeSetupStatus::Applied);
@@ -113,7 +113,7 @@ std::uint64_t run_case(double tick, double expected_fill) {
 
     const auto configured_hash = host.native_continuation_hash();
 
-    const Bar tape{100.0, 100.125, 99.625, 99.75, 1.0, kTime};
+    const Bar tape{open, 100.125, 99.625, 99.75, 1.0, kTime};
     host.run(&tape, 1);
     CHECK(host.native_state().kind == NativeLifecycleKind::Completed);
     if (tick == 0.0) {
@@ -125,15 +125,17 @@ std::uint64_t run_case(double tick, double expected_fill) {
         const auto opening = fills_for(host, host.opening);
         CHECK(opening.size() == 1);
         // Guard: same result before and after this change.
-        CHECK(host.nearest(tape.open) == 100.0);
-        if (opening.size() == 1) CHECK(opening[0].resolved_price == 100.0);
+        // A zero price tick keeps even an opening between quantity units raw.
+        CHECK(host.nearest(tape.open) == open);
+        if (opening.size() == 1) CHECK(opening[0].resolved_price == open);
     }
     CHECK(host.nearest(kRawStop) == (tick == 0.0 ? kRawStop : 100.0));
     CHECK(host.level(kRawStop) == kRawStop);
     const auto fills = fills_for(host, host.stop);
     CHECK(fills.size() == 1);
     if (fills.size() == 1) {
-        CHECK(fills[0].raw_price == kRawStop);
+        // derived from the declared-tick rule: the crossing is at the working stop.
+        CHECK(fills[0].raw_price == expected_fill);
         CHECK(fills[0].resolved_price == expected_fill);
     }
     CHECK(host.trade_count() == 1);
@@ -145,6 +147,7 @@ std::uint64_t run_case(double tick, double expected_fill) {
 
 int main() {
     const auto raw_hash = run_case(0.0, kRawStop);
+    run_case(0.0, kRawStop, 100.0 + 1.75 * order_action::quantity_unit);
     const auto snapped_hash = run_case(0.25, 99.75);
     CHECK(raw_hash != snapped_hash);
 

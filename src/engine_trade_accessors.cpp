@@ -19,7 +19,7 @@ namespace pineforge {
 double BacktestEngine::calculation_mark(double chart_price) const {
     // A fill reply publishes its own point while the chart retains its close.
     const double price = NativeExecutionConsumer::bound(*this).calculation_price(chart_price);
-    return order_action::nearest_tick(price, syminfo_.mintick, 0).mark;
+    return position_mark(price);
 }
 
 double BacktestEngine::open_trade_profit(int idx) const {

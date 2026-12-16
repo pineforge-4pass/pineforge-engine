@@ -140,6 +140,10 @@ struct mode {
 static const struct mode kModes[] = {
     {"None", PF_NATIVE_PRICE_GRID_NONE, PF_NATIVE_GRID_ROUNDING_HALF_UP, 3,
      {100.10, 100.75, 99.40}, {100.10, 100.75, 99.40}, 2},
+    {"QuantizeFills/HalfUp", PF_NATIVE_PRICE_GRID_QUANTIZE_FILLS, PF_NATIVE_GRID_ROUNDING_HALF_UP, 3,
+     {100.10, 100.75, 99.40}, {100.00, 100.75, 99.50}, 2},
+    {"QuantizeFills/Directional", PF_NATIVE_PRICE_GRID_QUANTIZE_FILLS, PF_NATIVE_GRID_ROUNDING_DIRECTIONAL, 3,
+     {100.10, 100.75, 99.40}, {100.25, 100.75, 99.25}, 2},
     {"QuantizeFillsAndTriggers/HalfUp", PF_NATIVE_PRICE_GRID_QUANTIZE_FILLS_AND_TRIGGERS,
      PF_NATIVE_GRID_ROUNDING_HALF_UP, 5,
      {100.10, 100.75, 99.40, 99.75, 99.60}, {100.00, 100.75, 99.50, 99.75, 99.50}, 3},
@@ -245,7 +249,9 @@ static int grid_is_refused(pf_native_price_grid_t grid, double tick, int expecte
 int main(void) {
     int closed = 0;
     int i;
-    int ok = grid_is_refused((pf_native_price_grid_t)1, 0.25, PF_NATIVE_E_TAG);
+    int ok = grid_is_refused((pf_native_price_grid_t)3, 0.25, PF_NATIVE_E_TAG);
+    if (!grid_is_refused(PF_NATIVE_PRICE_GRID_QUANTIZE_FILLS,
+                         0.0, PF_NATIVE_E_ARGUMENT)) ok = 0;
     if (!grid_is_refused(PF_NATIVE_PRICE_GRID_QUANTIZE_FILLS_AND_TRIGGERS,
                          0.0, PF_NATIVE_E_ARGUMENT)) ok = 0;
 

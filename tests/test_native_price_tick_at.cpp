@@ -95,8 +95,10 @@ bool fill_and_mark(bool rich) {
     const auto row = host.get_report_trade(0);
     const bool below = host.check(98.625, 0.5, 98.5);
     const bool above = host.check(102.75, 5, 105);
-    if (!row.open_at_end || row.entry_price != 105 || row.exit_price != 98.5) {
-        std::cerr << "FAIL native " << path << ": expected open row, fill 105, mark 98.5; got "
+    // derived from the declared-tick rule: both entries and the closing mark
+    // use the unit tick. The bands above are metadata queries only.
+    if (!row.open_at_end || row.entry_price != 103 || row.exit_price != 99) {
+        std::cerr << "FAIL native " << path << ": expected open row, fill 103, mark 99; got "
                   << row.open_at_end << ' ' << row.entry_price << ' ' << row.exit_price << '\n';
         return false;
     }

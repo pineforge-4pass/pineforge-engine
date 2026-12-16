@@ -271,10 +271,10 @@ int prints(int side) {
                     {{10, p(1), {1, 0}}});
     failed += !held("several bars", 11.25, 9, 11.25, 9);
 
-    // Derived, not measured: a native price tick alone does not round.
+    // derived from the declared-tick rule: both half ticks round up.
     const auto raw = NativePriceGrid::None;
     const auto corners = through(bar(2, 10, 11.125, 8.875, 10));
-    failed += !native("raw corners", side, raw, corners, {{10, 10, from_prices(11.125, 8.875)}});
+    failed += !native("declared corners", side, raw, corners, {{10, 10, from_prices(11.25, 9)}});
     failed += !native("raw open", side, raw, through(gap), {{10, p(-1), {2, 1}}}, true);
     failed += !native("native grid", side, NativePriceGrid::QuantizeFillsAndTriggers, corners,
                       {{10, 10, from_prices(11.25, 9)}});
@@ -334,11 +334,11 @@ int fills(int side) {
                          {entry, 500 + side * (4 - cost), {4 - 2 * cost, loss}}});
     }
 
-    // Derived, not measured: a native reduction keeps the raw print
-    // between ticks and adds slippage to that price.
-    failed += !native("raw reduction", side, NativePriceGrid::None,
+    // derived from the declared-tick rule: the opening moves one point
+    // against the position, then the sale or purchase costs two more ticks.
+    failed += !native("declared reduction", side, NativePriceGrid::None,
                       {flat(0, 10), flat(1, 10), flat(2, p(-1.0625)), flat(3, p(2))},
-                      {{p(0.5), p(-1.5625), {0, 2.0625}}, {p(0.5), p(1.5), {1, 2.0625}}},
+                      {{p(0.5), p(-1.5), {0, 2}}, {p(0.5), p(1.5), {1, 2}}},
                       false, 2);
     return failed;
 }

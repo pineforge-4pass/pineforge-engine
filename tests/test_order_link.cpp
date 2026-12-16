@@ -1232,6 +1232,12 @@ void default_price_tick(int) {
     const Bar bars[] = {{1, 1, 1, 1, 1, 60000}, {print, print, print, print, 1, 120000}};
     host.run(bars, 2, "1", "1");
     if (!check("NOT COMPARED: run", std::string{}, host.last_error())) return;
+    const auto* spec = host.native_state().spec;
+    if (!check("NOT COMPARED: installed run specification", true, spec != nullptr)) return;
+    check("price tick", 0.01, spec->price_tick);
+    // derived from the declared-tick rule: the cent tick requires no grid selection.
+    check("default grid word", true, spec->price_grid == NativePriceGrid::None);
+    check("nearest tick", true, spec->grid_rounding == NativeGridRounding::HalfUp);
     const auto lots = host.native_open_lots(print);
     if (!check("NOT COMPARED: open lot", 1u, lots.size())) return;
     check("opening price", 1.0, lots.front().entry_price);

@@ -380,7 +380,8 @@ void test_generic_kernel_option() {
         {"bare-buy-n3-k3",        true,  2357.29, 3u, 3, false, false, true},
         {"bare-sell-n3-k2",       false, 2393.25, 3u, 2, false, false, false},
         {"bare-sell-n3-k3",       false, 2393.25, 3u, 3, false, false, true},
-        {"bare-mit-n3-k0",        true,  2357.29, 3u, 0, true,  false, true},
+        // expectation corrected: true -> false, because rule 13 requires three ticks beyond the limit, even for a fill-through.
+        {"bare-mit-n3-k0",        true,  2357.29, 3u, 0, true,  false, false},
         {"bare-ignore-pen-n3-k0", true,  2357.29, 3u, 0, false, true,  true},
     };
     for (const auto& c : cases) {
@@ -1213,14 +1214,8 @@ public:
 void test_d1_non_entry_limit_keeps_price_protection() {
     std::printf("test_d1_non_entry_limit_keeps_price_protection (D1)\n");
     // Short market entry on bar 0 fills at bar 1 open (100.00 - 2 ticks = 99.98).
-    // Bar 1 close submits omitted-offset trail_points = 10 -> activation 99.88,
-    // slipped level L = 99.90, resting kernel Limit at source_trigger_threshold(99.90)
-    // (~99.905 - 1 ULP) with fill_through = false.
-    // Bar 2 opens at 99.89 (1 tick inside L = 99.90). With slippage = 2, the raw
-    // slipped open is 99.91 (> L). Keeping fill_through = false (using
-    // ignore_penetration instead) preserves both protect_limit and InvalidTerms
-    // at N = 1, matching N = 0 (main); setting fill_through = true skips both
-    // and fills at 99.91.
+    // Bar 1 close submits omitted-offset trail_points = 10 -> activation 99.88.
+    // The exit keeps its price protection for both penetration settings.
     const std::vector<Bar> pine_bars = {
         mk_bar(0, 100.00, 100.05, 99.95, 100.00),
         mk_bar(1, 100.00, 100.05, 99.95, 100.00),
@@ -1237,9 +1232,7 @@ void test_d1_non_entry_limit_keeps_price_protection() {
     CHECK(near(n0.live_position_size(), -1.0));
     CHECK(n1.trade_count() == n0.trade_count());
     CHECK(near(n1.live_position_size(), n0.live_position_size()));
-    // D9: assert the exit's terminal reason directly (not only zero trades):
-    // Bar 2 open 99.89 + slippage 2 -> directional_tick(99.905 - 1 ULP) = 99.91 > limit,
-    // so consume_matched_request terminates "X" with MatchRejectReason::InvalidTerms.
+    // D9: check the rejection of out-of-bound host terms directly.
     CHECK(n0.exit_cancel_reasons_.empty());
     CHECK(n1.exit_cancel_reasons_.empty());
     CHECK(n0.exit_reject_reasons_.size() == 1u);
@@ -1250,8 +1243,7 @@ void test_d1_non_entry_limit_keeps_price_protection() {
 
     // Bare kernel companion: N = 1, slippage = 2, buy limit at L = 99.90 with
     // ignore_penetration = true (fill_through = false), bar 1 opens 1 tick
-    // inside L at 99.89. protect_limit caps 99.89 + 0.02 = 99.91 to L = 99.90;
-    // fill_through = true removes that cap and books 99.91 (L + 1 tick).
+    // inside L at 99.89. Only fill_through adds two ticks to book 99.91.
     const std::vector<Bar> bare_bars = {
         away_bar(0, 101.00),
         mk_bar(1, 99.89, 99.95, 99.85, 99.90),
@@ -1269,7 +1261,9 @@ void test_d1_non_entry_limit_keeps_price_protection() {
         const auto pos = capped.physical_position();
         CHECK(pos.lot_count == 1u);
         CHECK(near(pos.signed_units, 1.0));
-        CHECK(near(pos.average_price, 99.90));
+        // derived from rule 13: limits have no slippage.
+        // expectation corrected: 99.90 -> 99.89, because the open is better than the limit.
+        CHECK(near(pos.average_price, 99.89));
     }
     {
         BareLimitHost uncapped;

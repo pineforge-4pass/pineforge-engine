@@ -461,9 +461,9 @@ struct NativeAuxiliaryAppendResult {
     std::size_t index = 0;
 };
 
-/// Which price a current execution settles at: the active callback's quote as
-/// presented, or that quote on the instrument's nearest tick. Configured
-/// directional slippage applies once either way.
+/// Both words settle the active callback's quote on the instrument's nearest
+/// tick, or as presented if no tick is declared. Configured directional
+/// slippage applies once either way.
 enum class NativeCurrentPriceRule : std::uint8_t { AsPresented = 0, NearestTick = 1 };
 /// Where a price came from: the callback's own market decision point, or the
 /// execution it is anchored to. A current execution inherits its cause's quote, so
@@ -630,8 +630,8 @@ enum class NativeAnchoredTrigger : std::uint8_t {
 /// trades against the lot the fill opened), `trigger` which trigger receives
 /// the level, `offset` the anchor's resolved offset in price units,
 /// `price_tick` the run's tick (0 when the run has none) and `kernel_level`
-/// the level the kernel would install: fill + offset after the anchor's own
-/// rounding. A host that answers with a value owns the installed level; the
+/// the level the kernel would install: fill + offset on the leg's working
+/// tick. A host that answers with a value owns the installed level; the
 /// kernel's representability check still applies.
 struct NativeAnchoredLevelView {
     native_order::RequestHandle owner;
@@ -682,8 +682,9 @@ struct NativeCurrentPointView {
 
 /// Read-only projection of a live generic Trail request. Before its arm is
 /// reached, activated is false and the numeric/ordinal fields are zero. Once
-/// armed, best_price and current_level are the exact raw matcher values and
-/// activation_ordinal identifies the TrailArm event that began tracking.
+/// armed, best_price tracks the best print from the start tick or a better
+/// opening, current_level is the working stop, and activation_ordinal
+/// identifies the TrailArm event that began tracking.
 struct NativeTrailState {
     bool activated = false;
     double best_price = 0.0;
@@ -1018,7 +1019,7 @@ public:
     /// The level an anchored leg (FromOwnerFill) is about to be armed at,
     /// offered to the host exactly once per materialization, before the
     /// ArmedEvent is built. Returning nullopt installs the kernel level
-    /// (fill + offset after the anchor's rounding); a returned value is the
+    /// (fill + offset placed on the declared tick); a returned value is the
     /// level to install, still subject to the kernel's representability
     /// check, whose failure is the existing PreparationError path. The
     /// mechanism (the arm, the once-only materialization, the ArmedEvent,

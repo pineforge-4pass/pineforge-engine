@@ -177,10 +177,10 @@ Always set, with documented defaults in the header:
 - `session`: empty and `"24x7"` are **distinct** all-day literals
 - `chart_timezone`: optional observation metadata; empty stays empty and is
   not the scheduling calendar
-- `slippage_ticks`: `0` .. `INT_MAX`. Buy adds, sell subtracts
-  `ticks * price_tick` **once** to form the kernel default price. The terms
-  resolver receives that default; an accepted override is final and is not
-  slipped a second time. No mintick snap.
+- `slippage_ticks`: `0` .. `INT_MAX`. For markets, stops and `fill_through`
+  limits, start on the nearest tick and apply slippage **once**: add ticks
+  for buys and subtract them for sells. Bounded limits take no slippage.
+  The terms resolver receives that default; an accepted override is final.
 - `fee_kind` / `fee_value`: `Percent`, `CashPerUnit`, `CashPerExecution`;
   `fee_value` finite and ≥ 0. A percent fee is
   `abs(units) × price × point_value × account_fx × fee_value / 100`.
@@ -514,8 +514,9 @@ value types; source-specific Pine lowering remains codegen/adapter work.
 
 A limit is two facts. Its level gates the fill: the modeled path has to reach
 it, and a crossing books the level itself while a point already inside the
-region (a gap open) books that print. Its bound caps the resolved fill at the
-level after slippage. `Limit{price, fill_through}` keeps the gate and drops
+region (a gap open) books that print. A bounded limit, including an armed
+stop-limit, takes no slippage and caps the resolved fill at its level.
+`Limit{price, fill_through}` keeps the gate and drops
 the bound (market-if-touched): slippage, or a host's own
 `resolve_execution_terms` answer, may carry the fill past the level, where a
 bounded limit is capped or — for host terms past the level — refused with
@@ -3474,18 +3475,16 @@ request.intent = no::Sized{no::Side::Long, no::EquityFraction{0.10}};
 submit(request);                                  // 10 % of marked equity
 ```
 
-The kernel sizes a `Sized` request once, when you call `submit` or `replace`.
 `SizeBasis` supplies `CashValue{cash}` in account currency or
-`EquityFraction{f}`, a fraction in `(0, 1]` of equity marked at the call.
-The kernel divides that amount by `price * point_value * fx` using the
-order's expected price and the FX rate in force at the call. It applies the
-quantity grid then and keeps the resulting units even if the price, equity
-or exchange rate changes before execution.
+`EquityFraction{f}`, a fraction in `(0, 1]` of marked equity. The kernel
+divides that amount by `price * point_value * fx` and applies the quantity
+grid when it converts the basis to units.
 
-The kernel checks the opening quantity at placement for every `Sized`
-request. `SizeTime::AtMatch` (the default) and `SizeTime::AtAcceptance`
-are retained in the ABI and recorded with the request. Neither tag changes
-sizing or admission.
+`SizeTime::AtAcceptance` converts and checks the units at submit or replace,
+using the order's expected price, the call's FX rate and equity marked at
+the call's nearest tick. It keeps those units until execution.
+`SizeTime::AtMatch` (the default) converts at the match, using the match's
+FX rate and the current book marked at the sizing price.
 
 `reserve_percent_fee` divides the
 sizing cash by `1 + fee_value / 100` when the run's fee kind is
@@ -3507,10 +3506,11 @@ rebuilding it one ulp away. No proportional epsilon is applied: a floor that
 rounded 2.9999995 up to a full three units on a one-unit grid would book a
 quantity the basis cannot fund.
 
-At the candidate the kernel publishes the units from the call as the facts'
+At the candidate the kernel publishes the resulting units as the facts'
 `RemainingUnits`. A `resolve_execution_terms` override still has the last
 word: return your own units to replace the kernel's, or the default identity
-terms to accept them. A call without a decision point has no sizing quote.
+terms to accept them. Without a decision point at the call, only `AtMatch`
+with `Resolved` can supply a sizing quote.
 Without a host override, a missing quote or a basis that is not
 representable — not finite, not positive, or below one grid step after
 snapping — is `MatchRejectReason::TermsUnresolved` at the candidate. An invalid
@@ -3530,8 +3530,10 @@ than that book is `InvalidTerms`.
 
 #### The sizing price
 
-The sizing price is what the order would take if the market went straight
-from the decision point to the order.
+At the call, the sizing price is what the order would take if the market
+went straight from the decision point to the order (rule 18a). Use the
+nearest declared tick for the current price. As in matching, round buy
+stops and sell limits up, sell stops and buy limits down.
 
 - A market order uses the current price plus slippage for a buy or minus
   slippage for a sale.
@@ -3543,11 +3545,9 @@ from the decision point to the order.
   there without slippage. From 100, a buy with stop 110 and limit 115
   sizes at 110. With a limit of 105 it sizes at 105.
 
-For a market order, `SizePrice::Resolved` (the default) and `Signal` use
-the instrument tick when a price scale is declared. Otherwise they apply
-slippage and then round on the run's price grid if enabled. `SignalOnTick`
-uses the instrument tick before and after slippage even when that grid is
-off. Both signal choices also store the sizing price on the request.
+`SizePrice::Resolved` (the default) uses this price at `AtAcceptance` and
+the match price at `AtMatch`. `Signal` and `SignalOnTick` store the price
+from the call on the request for either timing choice.
 
 #### What a source adapter keeps
 
@@ -3617,7 +3617,7 @@ on the requested side already reach the limit. A close or a request for the
 other side is exempt. This check needs no quantity, so it also applies to
 host-sized openings.
 
-For every `Sized` opening, the kernel also checks the frozen quantity
+For a `Sized` opening with `AtAcceptance`, the kernel also checks the frozen quantity
 against `allowed_open_directions`, `max_abs_units` and initial margin
 using the sizing price and the call's conversion rate. The candidate
 still checks the resulting position at execution. A host that manages

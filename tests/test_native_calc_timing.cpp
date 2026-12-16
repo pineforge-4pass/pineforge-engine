@@ -480,7 +480,7 @@ void test_later_market_destination() {
             auto spec = base_spec("market-destination", lower ? "2" : "1");
             spec.path_order = high_first ? NativePathOrder::HighFirst : NativePathOrder::LowFirst;
             spec.event_retention = NativeEventRetention::Full;
-            spec.price_grid = NativePriceGrid::QuantizeFillsAndTriggers;
+            spec.price_grid = NativePriceGrid::QuantizeFills;
             spec.price_tick = 1;
             spec.slippage_ticks = 1;
             if (lower) {
@@ -617,7 +617,7 @@ void test_marketable_at_birth_fills_at_placement_quote() {
     const std::vector<Bar> bars{{100, 102, 96, 99, 10, 0}, {104, 105, 103, 104, 10, 60000}};
     auto spec = base_spec("marketable-at-birth");
     spec.path_order = NativePathOrder::HighFirst;
-    spec.price_grid = NativePriceGrid::QuantizeFillsAndTriggers;
+    spec.price_grid = NativePriceGrid::QuantizeFills;
     spec.price_tick = 1;
     spec.slippage_ticks = 0;
     spec.limit_fill_penetration_ticks = 0;

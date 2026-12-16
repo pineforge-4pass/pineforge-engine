@@ -89,7 +89,7 @@ Starts starts_for(double from, double to, const GridThreshold& grid) {
                         from, to, {0, from, false}, other, le, true, grid);
                     if (!hit) continue;
                     starts.add(*hit); // Raw threshold crossing's booked level.
-                    starts.add({hit->t, nm::grid_reached_print(hit->price, other, le, grid),
+                    starts.add({hit->t, nm::grid_round_half_up(hit->price, grid.tick),
                                 hit->at_level});
                 }
             }
@@ -187,8 +187,9 @@ int main() {
             double from = center, to = center + width;
             if (trial & 1) std::swap(from, to);
             for (const double tick : {0.0, 0.01, 0.25, scale / 8}) {
-                for (const bool half_up : {false, true}) {
-                    const GridThreshold grid{tick, half_up};
+                // Two independent random levels for each declaration.
+                for (int sample = 0; sample < 2; ++sample) {
+                    const GridThreshold grid{tick};
                     const Starts starts = starts_for(from, to, grid);
                     const double lo = std::min(from, to), hi = std::max(from, to);
                     const double relative = std::ldexp(

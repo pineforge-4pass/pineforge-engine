@@ -400,7 +400,7 @@ typedef enum pf_native_grid_policy_e {
 /** Trigger — the alternative index of `native_order::Trigger`. */
 typedef enum pf_native_trigger_e {
     PF_NATIVE_TRIGGER_MARKET     = 0, /**< p1, p2 ignored. */
-    PF_NATIVE_TRIGGER_LIMIT      = 1, /**< p1 = price; `fill_through` makes it market-if-touched. */
+    PF_NATIVE_TRIGGER_LIMIT      = 1, /**< p1 = price; `fill_through` lets the fill pass the limit. */
     PF_NATIVE_TRIGGER_STOP       = 2, /**< p1 = price. */
     PF_NATIVE_TRIGGER_STOP_LIMIT = 3, /**< p1 = stop, p2 = limit. */
     PF_NATIVE_TRIGGER_TRAIL      = 4  /**< p1 = offset, p2 = arm price when `trail_has_arm_price`;
@@ -413,13 +413,13 @@ typedef enum pf_native_anchor_e {
     PF_NATIVE_ANCHOR_FROM_OWNER_FILL = 1  /**< owner fill + `anchor_offset` (signed). */
 } pf_native_anchor_t;
 
-/** How a materialized anchored level snaps onto the run's price tick ladder —
- *  `native_order::NativeAnchorRounding` (L7b). RAW is the established
- *  behaviour; the other two need `price_tick > 0` at acceptance. */
+/** Anchor rounding — `native_order::NativeAnchorRounding` (L7b). With a
+ *  declared tick all three words place the level like an absolute order.
+ *  RAW permits a zero tick; the other two need `price_tick > 0` at acceptance. */
 typedef enum pf_native_anchor_rounding_e {
-    PF_NATIVE_ANCHOR_ROUNDING_RAW         = 0, /**< fill + offset exactly. */
-    PF_NATIVE_ANCHOR_ROUNDING_HALF_UP     = 1, /**< Nearest tick, ties toward the higher price. */
-    PF_NATIVE_ANCHOR_ROUNDING_DIRECTIONAL = 2  /**< Toward the region the leg needs. */
+    PF_NATIVE_ANCHOR_ROUNDING_RAW         = 0,
+    PF_NATIVE_ANCHOR_ROUNDING_HALF_UP     = 1,
+    PF_NATIVE_ANCHOR_ROUNDING_DIRECTIONAL = 2
 } pf_native_anchor_rounding_t;
 
 /** Whether a WAIT_FOR_APPLIED child is a working order before its arm —
@@ -672,24 +672,21 @@ typedef enum pf_native_report_policy_e {
 } pf_native_report_policy_t;
 
 /** A generic instrument price grid — `NativePriceGrid`, the `price_grid`
- *  word of #pf_native_run_spec_ext_v1. Grid value 1 is invalid.
- *  Value 2 requires `price_tick > 0`. */
+ *  word of #pf_native_run_spec_ext_v1. Both quantizing values require
+ *  `price_tick > 0`. With a declared tick all three values use it for
+ *  fills and resting triggers, including trail arming. */
 typedef enum pf_native_price_grid_e {
-    PF_NATIVE_PRICE_GRID_NONE                        = 0, /**< Request no grid rounding
-                                                           *   (the default). */
-    PF_NATIVE_PRICE_GRID_QUANTIZE_FILLS_AND_TRIGGERS = 2  /**< Enable grid rounding for
-                                                           *   fills and resting triggers. */
+    PF_NATIVE_PRICE_GRID_NONE                        = 0, /**< Default; allows a zero tick. */
+    PF_NATIVE_PRICE_GRID_QUANTIZE_FILLS              = 1,
+    PF_NATIVE_PRICE_GRID_QUANTIZE_FILLS_AND_TRIGGERS = 2
 } pf_native_price_grid_t;
 
-/** How a quantizing grid rounds — `NativeGridRounding`, the `grid_rounding`
- *  word of #pf_native_run_spec_ext_v1, read beside `price_grid`. */
+/** `NativeGridRounding`, the `grid_rounding` word of #pf_native_run_spec_ext_v1,
+ *  read beside `price_grid`. Both words use the nearest tick for chart
+ *  prices, ties up, and place levels toward the region the order needs. */
 typedef enum pf_native_grid_rounding_e {
-    PF_NATIVE_GRID_ROUNDING_HALF_UP     = 0, /**< Nearest tick (the default),
-                                              *   ties toward the higher price. */
-    PF_NATIVE_GRID_ROUNDING_DIRECTIONAL = 1  /**< Toward the region the order needs: a
-                                              *   buy limit down and a sell limit up, a
-                                              *   stop the other way, a market fill to
-                                              *   its adverse side. */
+    PF_NATIVE_GRID_ROUNDING_HALF_UP     = 0,
+    PF_NATIVE_GRID_ROUNDING_DIRECTIONAL = 1
 } pf_native_grid_rounding_t;
 
 /** When the kernel asks the host to calculate — `NativeCalculationTrigger`,
@@ -816,11 +813,12 @@ typedef enum pf_native_gaps_e {
                                *   answers #PF_NATIVE_ABSENT on that input. */
 } pf_native_gaps_t;
 
-/** RESOLVED uses the match price for AT_MATCH and the expected order
- *  price at the call for AT_ACCEPTANCE. Both signal choices freeze the
- *  expected price at the call for either timing choice. A market order
- *  includes signed slippage; SIGNAL_ON_TICK rounds on the instrument
- *  tick before and after market slippage. */
+/** RESOLVED uses the match price for AT_MATCH and the call price for
+ *  AT_ACCEPTANCE. SIGNAL and SIGNAL_ON_TICK keep the call price for either.
+ *  At the call (18a), start on the nearest declared tick. Add signed
+ *  slippage for a market or, for a stop, after taking the farther of
+ *  that tick and the working stop. A limit takes the better price without
+ *  slippage. A stop-limit reaches its stop first, then prices the limit. */
 typedef enum pf_native_size_price_e {
     PF_NATIVE_SIZE_PRICE_RESOLVED       = 0,
     PF_NATIVE_SIZE_PRICE_SIGNAL         = 1,
@@ -2029,7 +2027,7 @@ typedef struct pf_native_precommit_view_v1 {
 /** One anchored leg's materialization, handed to
  *  #pf_native_callbacks_v1::on_anchored_level exactly once, before its armed
  *  event — `NativeAnchoredLevelView`. `kernel_level` is fill + offset after
- *  the anchor's own rounding: what the host answers DEFAULT to. */
+ *  placement on the declared tick: what the host answers DEFAULT to. */
 typedef struct pf_native_anchored_level_view_v1 {
     uint32_t struct_size;             /**< sizeof(pf_native_anchored_level_view_v1). */
     uint32_t version;                 /**< PF_NATIVE_API_VERSION. */
@@ -2149,8 +2147,8 @@ typedef struct pf_native_request_v1 {
     double   p1;                  /**< Limit/stop price, or trail offset. */
     double   p2;                  /**< Stop-limit limit, or trail arm price. */
     double   anchor_offset;       /**< FROM_OWNER_FILL: signed offset. */
-    uint8_t  fill_through;        /**< LIMIT only: market-if-touched. */
-    uint8_t  trail_offset_in_ticks;  /**< TRAIL: p1 is a tick count, not a distance. */
+    uint8_t  fill_through;        /**< LIMIT only: remove the price cap, keep the required penetration. */
+    uint8_t  trail_offset_in_ticks;  /**< TRAIL: p1 is a tick count; only whole ticks count. */
     uint8_t  trail_has_arm_price;    /**< TRAIL: p2 is the arm price. */
     uint8_t  anchor_offset_in_ticks; /**< FROM_OWNER_FILL: the offset is a tick count. */
 

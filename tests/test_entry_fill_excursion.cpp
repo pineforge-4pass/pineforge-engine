@@ -93,6 +93,7 @@ NativeRunSpec setup() {
     // A raw touch at a turn stays at the endpoint rather than the earlier
     // half-tick boundary.
     spec.price_tick = tick;
+    spec.price_grid = NativePriceGrid::QuantizeFills;
     spec.slippage_ticks = 1;
     spec.fee_value = 0;
     return spec;
@@ -102,7 +103,7 @@ constexpr std::int64_t start = 1'728'000'000'000;
 
 bool check(const char* name, int side, Entry entry, Exit exit, const Bar& first,
            const Bar& second, const std::vector<Row>& expected,
-           NativePriceGrid grid = NativePriceGrid::None) {
+           NativePriceGrid grid = NativePriceGrid::QuantizeFills) {
     auto spec = setup();
     spec.price_grid = grid;
     if (entry == Entry::Close) spec.close_execution = NativeCloseExecution::AfterCalculation;
@@ -181,9 +182,9 @@ bool rounded_stop_at_turn() {
         return false;
     }
     const bool at_high = host.phase == NativePathPhase::High;
-    // The buy stop rounds up in src/native_order.cpp:550 before one tick of slippage.
-    // New row, derived: a buy stop at 31.875, reached at a high of 31.75, rounds to 32.00, then 32.50 with 1 tick of slippage.
-    if (at_high && host.t == 1 && host.raw == 32.00 && host.paid == 32.50) return true;
+    // derived from the declared-tick rule: 31.75 reaches the 32 stop at
+    // the high. One tick of slippage takes the fill to 32.50.
+    if (at_high && host.t == 1 && host.raw == 32 && host.paid == 32.50) return true;
     std::cerr << "FAIL rounded stop at high " << at_high << "/1 t " << host.t
               << "/1 stop " << host.raw << "/32 fill " << host.paid << "/32.5\n";
     return false;
@@ -409,6 +410,8 @@ int main() {
         const Bar crossing = bar(-2, 4, -3, 3);
         failed += !check("market at open", side, Entry::Market, Exit::Market,
                          bar(0, 4, 0, 3), hold, {{3, p(2), 4.5, 1.5}});
+        failed += !check("market at open without a grid", side, Entry::Market, Exit::Market,
+                         bar(0, 4, 0, 3), hold, {{3, p(2), 4.5, 1.5}}, NativePriceGrid::None);
         // Guard: same result before and after this change.
         failed += !check("market at open on the grid", side, Entry::Market, Exit::Market,
                          bar(0, 4, 0, 3), hold, {{3, p(2), 4.5, 1.5}},

@@ -348,9 +348,8 @@ PineStrategyConfig source::PineStrategyHost::apply_overrides(
 StagedConfiguration source::PineStrategyHost::staged_configuration() const {
     StagedConfiguration staged;
     staged.syminfo = syminfo_;
-    const auto grid = symbol_grid(syminfo_.mintick, qty_step_);
-    staged.syminfo.mintick = grid.tick;
-    staged.syminfo.qty_step = grid.step;
+    staged.syminfo.mintick = syminfo_mintick_;
+    staged.syminfo.qty_step = symbol_grid(syminfo_mintick_, qty_step_).step;
     if (std::isfinite(qty_step_) && qty_step_ > 0.0) staged.quantity_grid = qty_step_;
     staged.inputs = inputs_;
     staged.chart_timezone = chart_timezone_;

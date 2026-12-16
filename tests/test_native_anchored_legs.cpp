@@ -1,10 +1,9 @@
 // R5 lane L7b: the kernel's anchored bracket legs (native_order::FromOwnerFill)
 // as first-class, hostable bracket children.
 //
-// Four generic, opt-in additions, each with a default that reproduces the
-// pre-lane tree bit for bit:
-//   1. the materialized level snaps onto the run's price tick ladder with a
-//      per-anchor NativeAnchorRounding (Raw keeps fill + offset exactly);
+// Four properties of the bracket:
+//   1. the materialized level uses the declared tick for every
+//      NativeAnchorRounding spelling;
 //   2. a host hook, resolve_anchored_level, consulted once at the
 //      materialization and free to restate the installed level;
 //   3. an opt-in book visibility on the owner relation that arms,
@@ -358,31 +357,25 @@ void probe_rounding(bool long_side, const std::vector<LegProbe>& probes,
 void rounding_snaps_the_level() {
     using R = no::NativeAnchorRounding;
     // Long entry at 100: the legs sell. 100 / 0.03125 = 3200 exactly.
-    //   +0.1 -> 100.1  = 3203.2 ticks: HalfUp 3203 (100.09375), sell limit /
-    //   trail arm up 3204 (100.125), Raw untouched.
-    //   -0.1 -> 99.9   = 3196.8 ticks: HalfUp 3197 (99.90625), sell stop down
-    //   3196 (99.875).
-    //   +3.5 ticks     = 3203.5: HalfUp ties away from zero -> 3204 (100.125).
-    //   -3 ticks       = 3197 exactly (99.90625): every rounding keeps an
-    //   on-ladder level, the directional nanotick guard included.
+    // derived from the declared-tick rule: +0.1 goes up to tick 3204
+    // for a sell limit or start; -0.1 goes down to 3196 for a sell stop.
     probe_rounding(true, {
-        {"limit-raw", no::Limit{0.0}, 0.1, false, R::Raw, 100.1},
-        {"limit-half-up", no::Limit{0.0}, 0.1, false, R::HalfUp, 100.09375},
+        {"limit-raw", no::Limit{0.0}, 0.1, false, R::Raw, 100.125},
+        {"limit-half-up", no::Limit{0.0}, 0.1, false, R::HalfUp, 100.125},
         {"limit-directional", no::Limit{0.0}, 0.1, false, R::Directional, 100.125},
-        {"stop-raw", no::Stop{0.0}, -0.1, false, R::Raw, 99.9},
-        {"stop-half-up", no::Stop{0.0}, -0.1, false, R::HalfUp, 99.90625},
+        {"stop-raw", no::Stop{0.0}, -0.1, false, R::Raw, 99.875},
+        {"stop-half-up", no::Stop{0.0}, -0.1, false, R::HalfUp, 99.875},
         {"stop-directional", no::Stop{0.0}, -0.1, false, R::Directional, 99.875},
-        {"trail-half-up", no::Trail{0.0625, 0.0}, 0.1, false, R::HalfUp, 100.09375},
+        {"trail-half-up", no::Trail{0.0625, 0.0}, 0.1, false, R::HalfUp, 100.125},
         {"trail-directional", no::Trail{0.0625, 0.0}, 0.1, false, R::Directional, 100.125},
         {"limit-ticks-tie", no::Limit{0.0}, 3.5, true, R::HalfUp, 100.125},
         {"stop-ticks-on-grid", no::Stop{0.0}, -3.0, true, R::Directional, 99.90625},
         {"limit-ticks-on-grid", no::Limit{0.0}, 3.0, true, R::Directional, 100.09375},
     }, 0.03125, "l7b-rounding-long");
-    // Short entry at 100: the legs buy, so Directional flips side: a buy
-    // limit rounds down and a buy stop up.
+    // derived from the declared-tick rule: a buy limit goes down to tick 3196.
     probe_rounding(false, {
         {"buy-limit-directional", no::Limit{0.0}, -0.1, false, R::Directional, 99.875},
-        {"buy-limit-half-up", no::Limit{0.0}, -0.1, false, R::HalfUp, 99.90625},
+        {"buy-limit-half-up", no::Limit{0.0}, -0.1, false, R::HalfUp, 99.875},
         {"buy-stop-directional", no::Stop{0.0}, 0.1, false, R::Directional, 100.125},
         {"buy-trail-directional", no::Trail{0.0625, 0.0}, -0.1, false, R::Directional, 99.875},
     }, 0.03125, "l7b-rounding-short");
@@ -397,8 +390,7 @@ void rounding_snaps_the_level() {
     }, 0.01, "l7b-rounding-cent");
 }
 
-// A missing tick supplies a grid for rounding. An unknown rounding
-// is still refused rather than read as Raw.
+// Rounding at the anchor requires a positive tick and a known rounding.
 void rounding_is_validated_at_acceptance() {
     Host host;
     no::SubmitResult half_up, unknown, raw;
@@ -415,8 +407,9 @@ void rounding_is_validated_at_acceptance() {
         raw = base.submit(leg);
     };
     run(host, bracket_spec("l7b-rounding-no-tick", 0.0), {100.0, 100.0});
-    CHECK(half_up.status == no::SubmitStatus::Accepted);
-    CHECK(!half_up.reason.has_value());
+    CHECK(half_up.status == no::SubmitStatus::Rejected);
+    REQUIRE(half_up.reason.has_value());
+    CHECK(*half_up.reason == no::RequestRejectReason::InvalidTrigger);
     CHECK(unknown.status == no::SubmitStatus::Rejected);
     REQUIRE(unknown.reason.has_value());
     CHECK(*unknown.reason == no::RequestRejectReason::InvalidTrigger);

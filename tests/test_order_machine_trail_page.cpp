@@ -145,11 +145,12 @@ void later_print() {
     w.machine.order({"add", "add"}, Side::Buy, 1);
     w.run.open(12.20);
     w.run.move(12.28);
-    require(w.exit().trail.start == 1228 * 0.01 && !w.exit().trail.best,
-            "the tick alone started the trail again");
+    // derived from the declared-tick rule: the chart and the start both count 1228.
+    require(w.exit().trail.start == 1228 * 0.01 && w.exit().trail.best == 1228 * 0.01,
+            "the start tick did not supply the first best");
     w.run.close(12.281);
     require(w.exit().trail.best == 12.281 && w.exit().work.at(0).level == 1226 * 0.01,
-            "the better print did not start the trail");
+            "the better print did not improve the trail");
 }
 
 // Point 6. The older lot's fill spends only a matching start from this round.
@@ -323,8 +324,9 @@ void equal_booking() {
     w.run.open(0.4);
     const auto place = w.exit().work.at(0).place;
     w.run.move(0.3);
-    require(w.exit().trail.best == 3 * 0.1 && w.exit().work.at(0).level == 6 * 0.1,
-            "equal print replaced the slipped booking");
+    // derived from the declared-tick rule: the chart low improves the best by one bit.
+    require(w.exit().trail.best == 0.3 && w.exit().work.at(0).level == 6 * 0.1,
+            "the chart low did not improve the best");
     require(w.exit().work.at(0).place == place, "the last bit moved the stop in the queue");
 }
 

@@ -7,6 +7,7 @@
 #include "native_order_identity.hpp"
 #include "detail/scratch_readback.hpp"
 #include "payload_readback.hpp"
+#include "price_grid.hpp"
 
 #include <algorithm>
 #include <array>
@@ -127,21 +128,12 @@ using SizeBasis = std::variant<CashValue, EquityFraction>;
 /// converts and checks the units at submit or replace, then keeps them.
 enum class SizeTime : std::uint8_t { AtMatch = 0, AtAcceptance = 1 };
 
-/// Resolved uses the match price for AtMatch. Signal and SignalOnTick
-/// keep the sizing price from the call for either timing choice.
-///
-/// At the call, use the price the order would take going straight to
-/// its levels. A market uses the current price plus signed slippage.
-/// A stop uses the farther of the current price and the stop, plus signed
-/// slippage. A limit takes the better price without slippage. A stop-limit
-/// first reaches the stop, then prices the limit from there without slippage.
-///
-/// For market orders, Resolved at acceptance and Signal use the instrument
-/// tick when a scale is declared. Otherwise the run's price grid, if
-/// enabled, rounds the price after slippage.
-///
-/// SignalOnTick counts market slippage on the signal's tick ladder
-/// even when the fill grid is off.
+/// Resolved uses the match price for AtMatch and the call price for
+/// AtAcceptance. Signal and SignalOnTick keep the call price for either.
+/// At the call (18a), start on the nearest declared tick. Add signed
+/// slippage for a market or, for a stop, after taking the farther of
+/// that tick and the working stop. A limit takes the better price without
+/// slippage. A stop-limit reaches its stop first, then prices the limit.
 enum class SizePrice : std::uint8_t { Resolved = 0, Signal = 1, SignalOnTick = 2 };
 
 /// A kernel-sized opening. AtMatch converts cash or a fraction of equity
@@ -223,13 +215,10 @@ using OrderIntent = std::variant<Flatten, Reduce, Transact, ReverseTo, HostSized
 /// Match at the next eligible matching point, with no level to reach. A market
 /// request accepted on bar N cannot fill on that bar's already delivered opening.
 struct Market {};
-/// `fill_through` makes the limit a touch trigger (market-if-touched): the
-/// level still gates when the request becomes executable, but its fill is not
-/// bounded by the level, so slippage may carry it past the level.
+/// `fill_through` lets slippage carry a fill past the limit. The level
+/// and the required penetration still gate execution.
 /// `ignore_penetration` opts this limit out of run-level
-/// `NativeRunSpec::limit_fill_penetration_ticks` so it keeps touch-at-level
-/// matching while preserving limit price protection (`protect_limit` and
-/// limit-bounded terms validation).
+/// `NativeRunSpec::limit_fill_penetration_ticks` without changing its price protection.
 struct Limit {
     double price = 0.0;
     bool fill_through = false;
@@ -278,8 +267,7 @@ struct TrailTicks {
 /// activation rather than from the next print -- and the level is the host's
 /// own number: the kernel neither derives it nor knows what named it. It is
 /// absolute (an anchor moves the arm threshold, never the seed), it must be
-/// finite and positive, and under a price grid it is put on the ladder exactly
-/// like an observed print. It is folded into the request digest only when
+/// finite and positive, and keeps its chart precision. It is folded into the request digest only when
 /// present, so every trail without one keeps the digest it had before the
 /// field existed.
 struct Trail {
@@ -290,17 +278,9 @@ struct Trail {
 };
 using Trigger = std::variant<Market, Limit, Stop, StopLimit, Trail>;
 
-/// How a materialized anchored level is snapped onto the run's price tick
-/// ladder (NativeRunSpec::price_tick). Raw keeps `fill + offset` exactly,
-/// which is the established behaviour. HalfUp uses the nearest tick, with
-/// ties toward the higher price. Directional rounds toward the region the
-/// resting leg needs, relative to the leg's trigger kind and side exactly as
-/// NativeGridRounding documents it: a buy limit down and a sell limit up, a
-/// stop the other way; a trail arm threshold is reached from the favourable
-/// side like a limit and rounds like one. Either rounding needs a positive
-/// price tick, checked at acceptance exactly like a tick-spelled offset. This
-/// is a generic instrument grid: a source language's own trigger projection
-/// is not spelled here (a host restates the level through its arm hook).
+/// HalfUp and Directional require a positive price tick at acceptance.
+/// Raw permits a zero tick. With a tick, all three place the
+/// owner-relative level like an absolute order of the same kind and side.
 enum class NativeAnchorRounding : std::uint8_t {
     Raw = 0,
     HalfUp = 1,
@@ -313,12 +293,11 @@ enum class NativeAnchorRounding : std::uint8_t {
 /// leg can be placed before its parent has a price. offset is signed (adverse
 /// is negative) and is spelled in price ticks when `ticks` is set; acceptance
 /// resolves a tick spelling exactly like TrailTicks, in place, once. The
-/// materialized level is then snapped per `rounding`, which is appended last
-/// so every existing aggregate initializer keeps its meaning.
+/// materialized level is placed on the declared tick.
 struct Absolute {};
 /// Defer a level to the owner's fill: at the arm the level becomes fill + offset,
 /// with `offset` signed (adverse is negative) and spelled in price ticks when
-/// `ticks` is set, then rounded by `rounding`. Legal on Limit and Stop prices and
+/// `ticks` is set, then placed on its working tick. Legal on Limit and Stop prices and
 /// on a Trail arm threshold, and only under a WaitForApplied owner, which is the
 /// one relation that arms. Until then the anchored field is left unwritten (0.0
 /// for a Limit or Stop price, an absent or 0.0 Trail::arm_price), and the ArmedEvent
@@ -1648,11 +1627,7 @@ using AnchoredLevelResolver = std::function<std::optional<double>(
         const LiveRequest& leg, const ExecutionAppliedEvent& owner_fill, Side leg_side,
         double offset, double kernel_level)>;
 
-/// What the consumer hands to prepare_owner_applied for an anchored leg's
-/// materialization, the way acceptance receives CommandContext::price_tick.
-/// price_tick is the ladder a rounded anchor snaps to; an anchor whose
-/// rounding is Raw never reads it. resolve_level is the host's restatement,
-/// carried as a value so the core stays host-free.
+/// The owner fill supplies the origin; the host may restate its level.
 struct ArmContext {
     std::optional<double> price_tick;
     AnchoredLevelResolver resolve_level;
@@ -1681,26 +1656,14 @@ struct ActivateTrail {
 using TriggerTransition = std::variant<BeginTrailTracking, ObserveTrailExtremum, ActivateStop,
                                        ActivateStopLimit, ActivateTrail>;
 
-/// What the consumer hands to prepare_trigger under an opted-in price grid
-/// (NativeRunSpec::price_grid == QuantizeFillsAndTriggers), the way acceptance
-/// receives CommandContext::price_tick: the tick ladder and the rounding the
-/// matcher tested the activation on. The core then re-validates the reached
-/// print with the same grid arithmetic (L8b ruling: under that grid the
-/// tick-quantized print IS the reached price, so a hit the matcher reports is
-/// never refused), records the quantized print as the activation's reached
-/// price, and keeps a trail's running best on the ladder. A default-constructed
-/// value (no ladder) is exactly the raw compare and the raw print every
-/// activation used before. Host-free: values only.
-///
-/// ladder_tick is a different question, appended last so every existing
-/// aggregate initializer keeps its meaning: the run's DECLARED price tick
-/// (NativeRunSpec::price_tick). A trail's stop is placed and reached on
-/// that ladder even when other triggers use raw prints. A run with no
-/// ladder keeps the price distance and compares the prints directly.
+/// The declaration passed to activation checks. The historical rounding
+/// fields remain for source compatibility; only the symbol defines prices.
 struct ActivationGrid {
-    double price_tick = 0.0;  // finite and positive when a ladder is in force
-    bool half_up = true;      // nearest tick, ties toward the higher price; else directional
-    double ladder_tick = 0.0; // the run's own price tick, quantized or not
+    double price_tick = 0.0;
+    bool half_up = true;
+    double ladder_tick = 0.0;
+    double move = 0.0;
+    double scale = 0.0;
 };
 
 struct ExecutionProposal {
@@ -2049,9 +2012,6 @@ public:
     bool cohort_contains(CohortHandle cohort, const RequestHandle& opening) const;
     void stage_close_order(CloseOrder order) const noexcept { instance_->staged_close_order = order; }
     void set_close_order(CloseOrder order) const noexcept { instance_->close_order = order; }
-    // A host may book its own fills on the tick ladder without asking the
-    // matcher to change fill prices or trigger levels.
-    void stage_whole_tick_fills() const noexcept { instance_->staged_whole_tick_fills = true; }
 
     /// R1 producer convenience: prepare then install one command. Bound opening
     /// enrollment requires CommandContext observations via prepare_submit.
@@ -2507,11 +2467,8 @@ private:
     /// The working book's row erase: every erase goes through here so the
     /// chain floor hears of a chain that left with its row.
     void erase_live(std::size_t index) noexcept;
-    /// A best and offset through native_matching::checked_trail_stop: finite,
-    /// strictly past the best for a nonzero whole-tick distance. `ladder_tick` is the run's
-    /// price tick (ActivationGrid::ladder_tick); zero keeps the raw subtraction.
     bool trail_level_ok(double best, double offset, bool is_buy, double* stop,
-                        double ladder_tick = 0.0) const noexcept;
+                        internal::PriceGrid grid) const noexcept;
     /// Whether this run's core accepted a request under `handle`, live or
     /// not: what a cohort command answers UnknownOrigin by.
     bool issued(const RequestHandle& handle) const noexcept;
@@ -2572,13 +2529,11 @@ private:
         // its close order before the run and when its settings change.
         CloseOrder staged_close_order = CloseOrder::OwnFirst;
         CloseOrder close_order = CloseOrder::OwnFirst;
-        bool staged_whole_tick_fills = false;
         std::exception_ptr resident_read_failure;
         LimitPenetrationPolicy staged_limit_penetration{};
         LimitPenetrationPolicy limit_penetration{};
         double quantity_step = 0.0;
-        // Derived from the run's trigger grid, just like the matcher's tick.
-        double trigger_tick = 0.0;
+        internal::PriceGrid prices{};
         // Scratch for this fill's callbacks. No membership survives the drain.
         std::vector<RequestHandle> due;
     };

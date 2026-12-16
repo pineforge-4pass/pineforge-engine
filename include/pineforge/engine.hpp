@@ -1195,6 +1195,10 @@ protected:
     double accounting_price(double price) const {
         return internal::accounting_price(price, syminfo_.mintick);
     }
+    // Mark the open book on the declared tick, independently of price bands.
+    double position_mark(double price) const {
+        return order_action::nearest_tick(price, syminfo_.mintick, 0).mark;
+    }
     double calculation_mark(double chart_price) const;
     double chart_close_mark() const { return calculation_mark(current_bar_.close); }
     double round_to_mintick(double price) const {
@@ -1402,11 +1406,11 @@ protected:
     }
 
     // The average already weights the booked prices. It need not be on
-    // the tick grid. Only the new mark needs the accounting price here.
+    // the tick grid. Only the new mark goes onto the tick.
     double position_profit_at(PositionSide side, double average, double qty,
                               double price, double fx) const {
         if (side == PositionSide::FLAT) return 0.0;
-        return order_machine::position_profit(average, accounting_price(price),
+        return order_machine::position_profit(average, position_mark(price),
             side == PositionSide::SHORT ? -qty : qty, syminfo_.pointvalue, fx);
     }
 

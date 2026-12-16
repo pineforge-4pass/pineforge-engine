@@ -673,7 +673,7 @@ HashRun run_hash_shape(const HashShape& shape, bool record) {
     s.report_policy = NativeReportPolicy::KernelRecorded;
     s.report_open_position_at_end = shape.open_at_end_row;
     if (shape.fills) s.calculation = NativeCalculationTrigger::BarCloseAndFills;
-    if (shape.grid) s.price_grid = NativePriceGrid::QuantizeFillsAndTriggers;
+    if (shape.grid) s.price_grid = NativePriceGrid::QuantizeFills;
     HashRun out;
     CHECK(host.configure_native(s).status == NativeSetupStatus::Applied);
     host.set_broker_state_hash_recording(record);

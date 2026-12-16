@@ -127,14 +127,18 @@ void stop_limit_models() {
   h.begin=[&](Host& x){auto r=tx(1);r.trigger=no::StopLimit{101,102};p=put(x,r);};
   auto s=spec("R2-T3");s.slippage_ticks=200;CHECK(h.configure_native(s).status==NativeSetupStatus::Applied);
   const Bar b{100,103,99,102,1,T};h.run(&b,1);CHECK(h.native_state().kind==NativeLifecycleKind::Completed);
-  auto f=fills(h,p);CHECK(f.size()==1);if(f.size()==1){CHECK(f[0].raw_price==101);CHECK(f[0].resolved_price==102);}
+  // derived from rule 13: limits have no slippage.
+  // expectation corrected: 102 -> 101, because the limit can fill at activation.
+  auto f=fills(h,p);CHECK(f.size()==1);if(f.size()==1){CHECK(f[0].raw_price==101);CHECK(f[0].resolved_price==101);}
   scenario="T4 discrete stop limit gap";Host d;no::RequestHandle q;
   d.begin=[&](Host& x){auto r=tx(1);r.trigger=no::StopLimit{101,102};q=put(x,r);};
   auto ds=spec("R2-T8");ds.slippage_ticks=200;CHECK(d.configure_native(ds).status==NativeSetupStatus::Applied);
   start_stream(d);d.tick(0,100);d.tick(1,103);CHECK(fills(d,q).empty());
   auto activated=events<no::ActivatedEvent>(d);CHECK(activated.size()==1);
   if(activated.size()==1){CHECK(activated[0].kind==no::ActivationKind::StopLimit);CHECK(activated[0].reached_price==103 && activated[0].cursor.t==0);}
-  d.tick(2,100);auto df=fills(d,q);CHECK(df.size()==1);if(df.size()==1){CHECK(df[0].raw_price==100);CHECK(df[0].resolved_price==102);}
+  // derived from rule 13: limits have no slippage.
+  // expectation corrected: 102 -> 100, because the next print improves on the limit.
+  d.tick(2,100);auto df=fills(d,q);CHECK(df.size()==1);if(df.size()==1){CHECK(df[0].raw_price==100);CHECK(df[0].resolved_price==100);}
   finish(d);
 }
 void partial_reversal_child(double sign,bool derived) {
@@ -293,10 +297,11 @@ void market_surface_rejections() {
   CHECK(h.replace_market(handle,bad).status==no::ReplaceStatus::NotWorking);finish(h);
 }
 void nonfinite_slippage() {
-  scenario="limit cannot hide nonfinite slippage";
+  scenario="fill-through cannot hide nonfinite slippage";
   for(double sign:{1.0,-1.0}) {
     Host h;no::RequestHandle handle;
-    h.begin=[&](Host& x){auto r=tx(sign);r.trigger=no::Limit{100};handle=put(x,r);};
+    // Only a fill-through order applies the two ticks that overflow.
+    h.begin=[&](Host& x){auto r=tx(sign);r.trigger=no::Limit{100,true};handle=put(x,r);};
     auto s=spec(sign>0?"R2-slip-overflow-L":"R2-slip-overflow-S");
     s.price_tick=std::numeric_limits<double>::max();s.slippage_ticks=2;
     CHECK(h.configure_native(s).status==NativeSetupStatus::Applied);

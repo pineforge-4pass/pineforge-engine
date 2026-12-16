@@ -112,18 +112,18 @@ enum class NativeOpenBarView : std::uint32_t {
     OpenOnly = 1,
 };
 
-/// None requests no grid rounding. QuantizeFillsAndTriggers enables rounding
-/// for fills and resting triggers and requires a positive price tick.
-/// The former fills-only value 1 is invalid.
+/// None permits raw prices without a tick. With a tick, None, QuantizeFills
+/// and QuantizeFillsAndTriggers use it for fills and resting triggers,
+/// including trail arming. Both grids require a positive price tick.
 enum class NativePriceGrid : std::uint32_t {
     None = 0,
+    QuantizeFills = 1,
     QuantizeFillsAndTriggers = 2,
 };
 
-/// HalfUp is the nearest tick with ties toward the higher price. Directional rounds
-/// toward the price region the resting order needs: a buy limit rounds down
-/// and a sell limit up, a stop the other way, which is also the adverse side
-/// of a market fill.
+/// Both words round chart prices to the nearest declared tick, ties up.
+/// Order levels round toward the price region the resting order needs:
+/// a buy limit rounds down and a sell limit up, a stop the other way.
 enum class NativeGridRounding : std::uint32_t {
     HalfUp = 0,
     Directional = 1,
@@ -715,8 +715,8 @@ struct NativeRunSpec {
     NativeEventRetention event_retention = NativeEventRetention::Window;
     /// Opt-in limit fill penetration, in price ticks. Zero (the default) keeps
     /// touch fills on the limit level itself. When positive (with price_tick > 0),
-    /// a resting bounded limit on a plain bar path (unless marked
-    /// `Limit::fill_through` or `Limit::ignore_penetration`) becomes fillable
+    /// a resting limit on a plain bar path (unless marked
+    /// `Limit::ignore_penetration`) becomes fillable
     /// intrabar only once the path reaches at least this many ticks beyond its
     /// plain limit level (buy: price <= level - N * price_tick; sell:
     /// price >= level + N * price_tick), while a crossing still books at the

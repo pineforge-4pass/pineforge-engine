@@ -166,10 +166,10 @@ Allowed Account::asked(const Asked& call, Steps available) {
     double at = here;
     Price quote = call.price;
     if (quote.kind == Price::StopLimit) {
-        if (!quote.reached(call.side, here)) at = quote.level;
+        if (!quote.reached(call.side, here, market_.tick)) at = quote.level;
         quote = {Price::Limit, call.price.limit};
     }
-    const double level = quote.reached(call.side, at) ? at : quote.level;
+    const double level = quote.reached(call.side, at, market_.tick) ? at : quote.level;
     const double slip = quote.kind == Price::Limit ? 0 : market_.slippage;
     double price = mark(level + direction * slip, market_);
     if (quote.kind != Price::Limit) {

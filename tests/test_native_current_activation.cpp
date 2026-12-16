@@ -255,6 +255,7 @@ void queue_uses_one_clock(bool prepared) {
     const auto fills = events<no::ExecutionAppliedEvent>(host);
     REQUIRE(fills.size() == 1);
     CHECK(fills[0].request().label == "first");
+    // derived from the declared-tick rule: both limits wait for 10, then queue order wins.
     CHECK(fills[0].cursor.point.interval_index == 2);
     CHECK(fills[0].resolved_price == 10);
 }
@@ -314,7 +315,7 @@ void quantized_reachedness(bool prepared, bool buy, NativePriceGrid grid,
     settings.price_grid = grid;
     settings.grid_rounding = rounding;
     const double sign = buy ? 1 : -1;
-    // Only the trigger grid rounds the unscaled path.
+    // The print is six tenths of a tick toward the stop.
     const double quote = 100 + sign*settings.price_tick*0.6;
     const double stop = (100/settings.price_tick + sign)*settings.price_tick;
     host.calculation = [&](Host& base) {
@@ -322,29 +323,55 @@ void quantized_reachedness(bool prepared, bool buy, NativePriceGrid grid,
         auto request = tx(sign);
         request.trigger = no::StopLimit{stop, 100 - sign*settings.price_tick*2};
         const auto target = put(h, request);
-        if (grid == NativePriceGrid::QuantizeFillsAndTriggers) {
-            REQUIRE(!h.consumer().activate_current_stop_limit(h, target));
-            const auto row = h.consumer().request_core().hold_live(target);
-            REQUIRE(row);
-            CHECK(std::holds_alternative<no::StopLimitLive>(row->trigger_state));
-            CHECK(events<no::ActivatedEvent>(h).size() == 1);
-        } else {
-            refused_unchanged(h, target, NativeCurrentRefusal::UnsupportedRequest);
-            const auto row = h.consumer().request_core().hold_live(target);
-            REQUIRE(row);
-            CHECK(std::holds_alternative<no::StopLimitPending>(row->trigger_state));
-            CHECK(events<no::ActivatedEvent>(h).empty());
-        }
+        // derived from the declared-tick rule: every setting reaches the stop tick.
+        REQUIRE(!h.consumer().activate_current_stop_limit(h, target));
+        const auto row = h.consumer().request_core().hold_live(target);
+        REQUIRE(row);
+        CHECK(std::holds_alternative<no::StopLimitLive>(row->trigger_state));
+        CHECK(events<no::ActivatedEvent>(h).size() == 1);
         h.cancel(target);
     };
     run(host, settings, {quote});
     completed(host);
 }
 
-void retired_grid_refuses_activation(NativeGridRounding rounding) {
+void trail_arm_uses_the_run_grid(bool prepared, bool buy, NativePriceGrid grid,
+                                 NativeGridRounding rounding) {
+    ActivationHost host;
+    host.set_syminfo_metadata("pricescale", 4);
+    host.set_syminfo_metadata("minmove", 1);
+    host.consumer().set_direct_mutation(!prepared);
+    auto setup = spec("trail-arm-grid");
+    setup.price_tick = 0.25;
+    setup.price_grid = grid;
+    setup.grid_rounding = rounding;
+    const double side = buy ? -1.0 : 1.0;
+    const double arm = 100 + side * 0.50;
+    std::optional<no::RequestHandle> leg;
+    std::optional<NativeTrailState> state;
+    host.calculation = [&](Host& h) {
+        if (h.calculations == 1) put(h, tx(side));
+        if (h.calculations == 2) {
+            auto request = reduce(1);
+            request.trigger = no::Trail{1, arm};
+            leg = put(h, request);
+        }
+        if (h.calculations == 3 && leg) state = h.trail_state(*leg);
+    };
+    // derived from the declared-tick rule: the last print reaches the start
+    // tick without jumping past it, so the start tick is the first best.
+    run(host, setup, {100, 100, 100 + side * 0.40});
+    completed(host);
+    REQUIRE(state);
+    REQUIRE(state->activated);
+    CHECK(state->best_price == arm);
+    CHECK(state->current_level == arm - side);
+}
+
+void unknown_grid_refuses_activation(NativeGridRounding rounding) {
     ActivationHost host;
     auto settings = spec("current-activation");
-    settings.price_grid = static_cast<NativePriceGrid>(1);
+    settings.price_grid = static_cast<NativePriceGrid>(3);
     settings.grid_rounding = rounding;
     const auto setup = host.configure_native(settings);
     CHECK(setup.status == NativeSetupStatus::Failed);
@@ -374,8 +401,9 @@ void bound_levels(bool prepared, bool buy) {
                          live ? "another trigger" : "no live order");
         REQUIRE(pair);
         // Derived from rule 12a (machine play); no TradingView reading
-        CHECK(pair->stop == (buy ? 100.25 : 100));
-        CHECK(pair->limit == (buy ? 100 : 100.25));
+        // The grid tests the path while the order keeps both submitted levels.
+        CHECK(pair->stop == 100.125);
+        CHECK(pair->limit == 100.125);
         h.cancel(handle);
     };
     run(host, settings, {100});
@@ -388,16 +416,20 @@ int main() {
     test("equal limits keep queue order", equal_limits_keep_queue_order);
     test("signal keeps its tick", signal_keeps_its_tick);
     for (const auto rounding : {NativeGridRounding::HalfUp, NativeGridRounding::Directional})
-        test("retired grid is refused before activation", [&] { retired_grid_refuses_activation(rounding); });
+        test("unknown grid is refused before activation", [&] { unknown_grid_refuses_activation(rounding); });
     for (const bool prepared : {false, true}) {
-        test("equal levels use acceptance order", [&] { queue_uses_one_clock(prepared); });
+        test("ungridded limits keep their levels", [&] { queue_uses_one_clock(prepared); });
         for (const bool buy : {false, true})
-            test("bound close uses its opening's side", [&] { bound_levels(prepared, buy); });
+            test("bound close keeps both trigger levels", [&] { bound_levels(prepared, buy); });
         for (const bool buy : {false, true})
-            for (const auto grid : {NativePriceGrid::None, NativePriceGrid::QuantizeFillsAndTriggers})
+            for (const auto grid : {NativePriceGrid::None, NativePriceGrid::QuantizeFills,
+                                    NativePriceGrid::QuantizeFillsAndTriggers})
                 for (const auto rounding : {NativeGridRounding::HalfUp, NativeGridRounding::Directional}) {
                     test("current stop-limit activation", [&] {
                         current_activation(prepared, buy, grid, rounding);
+                    });
+                    test("trail arm uses the run grid", [&] {
+                        trail_arm_uses_the_run_grid(prepared, buy, grid, rounding);
                     });
                     test("current stop-limit grid reachedness", [&] {
                         quantized_reachedness(prepared, buy, grid, rounding);

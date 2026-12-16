@@ -54,7 +54,7 @@ public:
         link_.standing_orders([&](const auto& order) {
             // Rules 1 and 11: the working level is on a tick. Sell limits
             // and buy stops round up; buy limits and sell stops round down.
-            const double level = prices.exit_level(price, limit != order.buy);
+            const double level = prices.directional(price, limit != order.buy);
             if (order.id == "X" && (limit ? order.limit : order.stop) == level) {
                 check(place == 0, "ambiguous exit price");
                 place = order.place;

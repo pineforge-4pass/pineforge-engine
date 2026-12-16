@@ -351,10 +351,8 @@ void current_and_candidate_prices() {
         CHECK(out.code.empty());
         CHECK(out.trades.size() == 1);
         if (out.trades.size() == 1) {
-            // With no grid the basis is 100.0.
-            // ADD: 100.1 (0x1.9066666666666p+6); DIVIDE: 100.10000000000001
-            // (0x1.9066666666667p+6).
-            const double expected_double = 0x1.9066666666666p+6;
+            // expectation corrected: 100.1 -> 100.10000000000001, because rules 1 and 13 book (1000 + 1) * 0.1.
+            const double expected_double = 0x1.9066666666667p+6;
             const double price = out.trades.front().entry_price;
             CHECK(price == expected_double);
         }
@@ -397,8 +395,10 @@ void finite_fee_slippage_bits() {
             configuration.price_tick = 0.03;
             const double price = 97.13;
             const double quantity = 1.234567;
-            const double entry = price + static_cast<double>(configuration.slippage_ticks) * configuration.price_tick;
-            const double exit = price - static_cast<double>(configuration.slippage_ticks) * configuration.price_tick;
+            // expectation corrected: 97.22 -> 97.23, because rules 1 and 13 add three ticks to the nearest tick, 3238.
+            const double entry = 3241 * 0.03;
+            // expectation corrected: 97.04 -> 97.05, because rules 1 and 13 subtract three ticks from 3238.
+            const double exit = 3235 * 0.03;
             const auto fee = [&](double fill) {
                 if (fee_kind == 0) return std::abs(fill) * quantity * 1.0 * 1.0 * (configuration.fee_value / 100.0);
                 if (fee_kind == PF_NATIVE_FEE_CASH_PER_EXECUTION) return configuration.fee_value;

@@ -142,13 +142,14 @@ void ordinary_anchor() {
     h.calculation=[](Host& b){put(b,tx(2));};
     h.notification=[](Host& b,const no::ExecutionAppliedEvent& e){
         auto frame=b.current_execution_point();REQUIRE(frame);
-        CHECK(frame->quote_kind==NativeCurrentQuoteKind::ExecutionAnchor);near(frame->price,100.24);
-        if(e.opened_units>0)near(apply(b,put(b,reduce(1))).resolved_price,100.04);
-        else if(b.physical_position().signed_units>0)near(apply(b,put(b,flat())).resolved_price,100.04);
+        // derived from the declared-tick rule: 100.04 rounds to 100 before slippage.
+        CHECK(frame->quote_kind==NativeCurrentQuoteKind::ExecutionAnchor);near(frame->price,100.2);
+        if(e.opened_units>0)near(apply(b,put(b,reduce(1))).resolved_price,100);
+        else if(b.physical_position().signed_units>0)near(apply(b,put(b,flat())).resolved_price,100);
     };
     run(h,s,{100.04});completed(h);CHECK(h.notified.size()==3);
 }
-// With a declared scale, fills use floor(price / tick + 0.5) ticks.
+// The ordinary and synchronous buys use the same opening quote.
 void one_tick_basis() {
     for (auto grid : {NativePriceGrid::None, NativePriceGrid::QuantizeFillsAndTriggers}) {
         Host h;
@@ -159,11 +160,13 @@ void one_tick_basis() {
         setup.grid_rounding = NativeGridRounding::Directional;
         setup.slippage_ticks = 1;
         h.beginning = [](Host& b) { put(b, tx(1, "first")); };
-        h.calculation = [](Host& b) {
+        // derived from the declared-tick rule: 10 plus one tick.
+        const double expected = 11;
+        h.calculation = [expected](Host& b) {
             const auto first = events<no::ExecutionAppliedEvent>(b);
             REQUIRE(first.size() == 1);
-            CHECK(first.front().resolved_price == 11);
-            CHECK(apply(b, put(b, tx(1, "second"))).resolved_price == 11);
+            CHECK(first.front().resolved_price == expected);
+            CHECK(apply(b, put(b, tx(1, "second"))).resolved_price == expected);
         };
         run(h, setup, {10.2});
         completed(h);
@@ -301,7 +304,8 @@ void rounded_zero() {
     Host h;auto s=spec();s.price_tick=1;
     h.calculation=[](Host& b){
         // "With a size in the call the order fills at such prices"
-        CHECK(apply(b, put(b, tx(1))).resolved_price == .4);
+        // derived from the declared-tick rule: 0.4 is nearer zero.
+        CHECK(apply(b, put(b, tx(1))).resolved_price == 0);
         const auto target=put(b,flat());
         auto p=b.inspect_current_execution(command(target,NativeCurrentPriceRule::NearestTick));
         CHECK(p.settlement_readiness==ex::Status::Applied);
@@ -448,7 +452,8 @@ int main() {
     test("FIFO and exact callback cutoff",[]{fifo_cutoff_lifetime(false);});
     test("forward FIFO event lifetime",[]{fifo_cutoff_lifetime(true);});
     test("140 explicit executions",unbounded_explicit);
-    test("AsPresented inherited quote",[]{prices(NativeCurrentPriceRule::AsPresented,100.24);});
+    // derived from the declared-tick rule: two ticks above 100.
+    test("AsPresented inherited quote",[]{prices(NativeCurrentPriceRule::AsPresented,100.2);});
     test("one tick basis",one_tick_basis);
     test("opening fee reduces available funds",opening_fee_is_not_a_deposit);
     test("NearestTick inherited quote",[]{prices(NativeCurrentPriceRule::NearestTick,100.2);});
@@ -458,7 +463,9 @@ int main() {
     test("realtime modeled-open current floor and nested anchor",[]{ordinary_anchor_before_floor(false,true);});
     test("realtime OHLC-interior current floor and nested anchor",[]{ordinary_anchor_before_floor(true,true);});
     // "With a size in the call the order fills at such prices"
-    test("zero pure close",[]{nonpositive(1,0);});test("negative pure close",[]{nonpositive(2,-1);});
+    test("zero pure close",[]{nonpositive(1,0);});
+    // derived from the declared-tick rule: 1 rounds up to 2, then the sale loses one tick.
+    test("half-tick pure close",[]{nonpositive(2,0);});
     test("round-to-zero pure close",rounded_zero);
     test("initial margin refuses the turn at execution",[]{initial_margin(199,false);});
     test("initial margin equality",[]{initial_margin(200,true);});

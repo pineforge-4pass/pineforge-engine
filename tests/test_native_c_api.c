@@ -5629,7 +5629,7 @@ static int grid_on_bar(void* user, const pf_bar_t* bar, const pf_native_decision
         grid_submit(state, PF_NATIVE_INTENT_REDUCE, 1.0, PF_NATIVE_TRIGGER_LIMIT, 100.75);
         grid_submit(state, PF_NATIVE_INTENT_REDUCE, 1.0, PF_NATIVE_TRIGGER_STOP, 99.50);
     } else if (state->calculations == 4) {
-        /* a stop at 99.75 only the quantized path reaches: the raw high is 99.65 */
+        /* the 99.65 high reaches the stop at 99.75 on a quarter tick */
         grid_submit(state, PF_NATIVE_INTENT_TRANSACT, 1.0, PF_NATIVE_TRIGGER_STOP, 99.75);
     } else if (state->calculations == 5) {
         if (strategy_native_position_v1(state->host, &units, NULL, NULL) == PF_NATIVE_OK
@@ -5641,19 +5641,20 @@ static int grid_on_bar(void* user, const pf_bar_t* bar, const pf_native_decision
 }
 
 /* A retired grid word must not consume the handle or mask another refusal. */
-static void check_retired_price_grid(void) {
+/* A bad grid word leaves the handle ready for a fills-only grid. */
+static void check_unknown_price_grid(void) {
     pf_native_run_spec_v1 spec = twin_spec();
     pf_native_run_spec_ext_v1 ext = word_ext(PF_NATIVE_SPEC_EXT_PRICE_GRID);
     pf_native_callbacks_v1 table = blank_callbacks(NULL);
     pf_strategy_t host = strategy_native_host_create_v1(&table);
-    CHECK(host != NULL, "retired grid host create failed");
+    CHECK(host != NULL, "grid host create failed");
     if (!host) return;
     spec.price_tick = 0.25;
-    ext.price_grid = PF_NATIVE_PRICE_GRID_QUANTIZE_FILLS_AND_TRIGGERS;
+    ext.price_grid = PF_NATIVE_PRICE_GRID_QUANTIZE_FILLS;
     ext.grid_rounding = PF_NATIVE_GRID_ROUNDING_HALF_UP;
-    CHECK_EQ_INT(configure_past_refusal(host, &spec, &ext, &ext.price_grid, 1u, 0,
-                                         "the retired price grid was accepted"),
-                 PF_NATIVE_OK, "the grid could not be set after refusing the retired word");
+    CHECK_EQ_INT(configure_past_refusal(host, &spec, &ext, &ext.price_grid, 3u, 0,
+                                         "an unknown price grid was accepted"),
+                 PF_NATIVE_OK, "the fills-only grid was refused after the bad word");
     strategy_native_host_free(host);
 }
 
@@ -5720,55 +5721,33 @@ static void check_grid_fills(int fills, const double* raw, const double* booked,
     }
 }
 
+/* derived from the declared-tick rule: the 99.65 high reaches 99.75.
+ * The stop gap and the final market exit both book at 99.50. */
+static const double grid_raw[GRID_FILLS] = {100.10, 100.75, 99.40, 99.75, 99.60};
+static const double grid_booked[GRID_FILLS] = {100.00, 100.75, 99.50, 99.75, 99.50};
+
 static void check_price_grid_word(void) {
-    /* The hand-computed fills of examples/native/native_price_grid_c.c, all
-     * under HALF_UP: the market entry at 100.10, the limit at the ladder
-     * price 100.75 (a fixed point), the stop gapped through at 99.40, then --
-     * on the quantized path only -- the stop at 99.75 and its exit at 99.60. */
     static const pf_native_price_grid_t grids[] = {
-        PF_NATIVE_PRICE_GRID_NONE, PF_NATIVE_PRICE_GRID_QUANTIZE_FILLS_AND_TRIGGERS};
-    static const int want_fills[] = {3, 5};
-    static const double want_raw[2][GRID_FILLS] = {
-        {100.10, 100.75, 99.40}, {100.10, 100.75, 99.40, 99.75, 99.60}};
-    static const double want_booked[2][GRID_FILLS] = {
-        {100.10, 100.75, 99.40}, {100.00, 100.75, 99.50, 99.75, 99.50}};
+        PF_NATIVE_PRICE_GRID_NONE, PF_NATIVE_PRICE_GRID_QUANTIZE_FILLS,
+        PF_NATIVE_PRICE_GRID_QUANTIZE_FILLS_AND_TRIGGERS};
     double raw[GRID_FILLS];
     double booked[GRID_FILLS];
     int fills;
     int k;
 
-    for (k = 0; k < 2; ++k) {
+    for (k = 0; k < 3; ++k) {
         memset(raw, 0, sizeof(raw));
         memset(booked, 0, sizeof(booked));
         fills = run_grid_tape(grids[k], PF_NATIVE_GRID_ROUNDING_HALF_UP, k == 0 ? 1 : 0, raw,
                               booked);
-        check_grid_fills(fills, raw, booked, want_fills[k], want_raw[k], want_booked[k]);
+        check_grid_fills(fills, raw, booked, GRID_FILLS, grid_raw, grid_booked);
     }
 }
 
 static void check_grid_rounding_word(void) {
-    /* On the ladder under both roundings: the market buy at 100.10 books the
-     * nearest tick or the adverse buy tick, the gapped sell stop at 99.40 the
-     * nearest or the adverse sell tick. The ladder limit is a fixed point. */
-    // Both roundings now reach the buy stop and book the following sale.
-    // Derived from the general path (no special case); no TradingView reading; no stop fill -> 99.75 from a high of 99.65.
-    // Derived from the general path (no special case); no TradingView reading; no exit -> 99.50 from an open of 99.60.
+    /* derived from the declared-tick rule: the same five prices for both words. */
     static const pf_native_grid_rounding_t roundings[] = {
         PF_NATIVE_GRID_ROUNDING_HALF_UP, PF_NATIVE_GRID_ROUNDING_DIRECTIONAL};
-    static const double want_raw[GRID_FILLS] = {100.10, 100.75, 99.40, 99.75, 99.60};
-    static const double want_booked[2][GRID_FILLS] = {
-        // Guard: same result before and after this change.
-        {100.00, 100.75, 99.50, 99.75, 99.50},
-        // Guard: same result before and after this change.
-        {
-            // Derived from the general path (no special case); no TradingView reading; 100.25 -> 100.25
-            100.25,
-            // Derived from the general path (no special case); no TradingView reading; 100.75 -> 100.75
-            100.75,
-            // Derived from the general path (no special case); no TradingView reading; 99.25 -> 99.25
-            99.25,
-            99.75,
-            99.50}};
     double raw[GRID_FILLS];
     double booked[GRID_FILLS];
     int fills;
@@ -5777,9 +5756,12 @@ static void check_grid_rounding_word(void) {
     for (k = 0; k < 2; ++k) {
         memset(raw, 0, sizeof(raw));
         memset(booked, 0, sizeof(booked));
-        fills = run_grid_tape(PF_NATIVE_PRICE_GRID_QUANTIZE_FILLS_AND_TRIGGERS, roundings[k],
+        fills = run_grid_tape(PF_NATIVE_PRICE_GRID_QUANTIZE_FILLS, roundings[k],
                               k == 0 ? 2 : 0, raw, booked);
-        check_grid_fills(fills, raw, booked, GRID_FILLS, want_raw, want_booked[k]);
+        check_grid_fills(fills, raw, booked, GRID_FILLS, grid_raw, grid_booked);
+        fills = run_grid_tape(PF_NATIVE_PRICE_GRID_QUANTIZE_FILLS_AND_TRIGGERS, roundings[k],
+                              0, raw, booked);
+        check_grid_fills(fills, raw, booked, GRID_FILLS, grid_raw, grid_booked);
     }
 }
 
@@ -10363,7 +10345,7 @@ int pf_native_c_api_checks(void) {
     check_close_execution_word();
     check_open_directions_word();
     check_report_policy_word();
-    check_retired_price_grid();
+    check_unknown_price_grid();
     check_price_grid_word();
     check_grid_rounding_word();
     check_calc_trigger_word();

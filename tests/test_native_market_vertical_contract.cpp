@@ -1403,7 +1403,7 @@ int main() {
                                 fed_three, kOpen104, before));
     }
 
-    // F5 raw off-tick, slip 0: both sides keep 100.004; close preserves entry time.
+    // F5 derived from the declared-tick rule: raw 100.004 books at 100 on both sides.
     {
         const int before = failures;
         FixtureHost host;
@@ -1417,22 +1417,22 @@ int main() {
         expect_completed(host);
         const auto events = copy_commands(host);
         CHECK(count_applied(events) == 2);
-        expect_modeled_open_fill(applied_at(events, 0), kRawOffTick, kRawOffTick, kT1);
-        expect_modeled_open_fill(applied_at(events, 1), kRawOffTick, kRawOffTick, kT3);
+        expect_modeled_open_fill(applied_at(events, 0), kRawOffTick, kOpen100, kT1);
+        expect_modeled_open_fill(applied_at(events, 1), kRawOffTick, kOpen100, kT3);
         CHECK(host.trade_count() == 1);
-        near(host.get_trade(0).entry_price, kRawOffTick);
-        near(host.get_trade(0).exit_price, kRawOffTick);
+        near(host.get_trade(0).entry_price, kOpen100);
+        near(host.get_trade(0).exit_price, kOpen100);
         CHECK(host.get_trade(0).entry_time == kT1);
         CHECK(host.get_trade(0).exit_time == kT3);
         arts.push_back(make_art("R1-native-contract-F5-raw-off-tick", spec, host,
                                 fed_raw, kRawOffTick, before));
     }
 
-    // F5 slip 2 ticks: buy plus / sell minus once; no mintick snap.
+    // F5 derived from the declared-tick rule: slippage follows opening tick 100.
     {
         const int before = failures;
-        const double buy = kRawOffTick + 2.0 * kTick;
-        const double sell = kRawOffTick - 2.0 * kTick;
+        const double buy = kOpen100 + 2.0 * kTick;
+        const double sell = kOpen100 - 2.0 * kTick;
         FixtureHost host;
         auto spec = spec_for("R1-native-contract-F5-slippage-two-ticks", 1);
         spec.slippage_ticks = 2;

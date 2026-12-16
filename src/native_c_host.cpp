@@ -208,6 +208,8 @@ static_assert(static_cast<int>(pineforge::NativeReportPolicy::HostRecorded)
                          == PF_NATIVE_REPORT_KERNEL_RECORDED,
               "pf_native_report_policy_e drifted from NativeReportPolicy");
 static_assert(static_cast<int>(pineforge::NativePriceGrid::None) == PF_NATIVE_PRICE_GRID_NONE
+                  && static_cast<int>(pineforge::NativePriceGrid::QuantizeFills)
+                         == PF_NATIVE_PRICE_GRID_QUANTIZE_FILLS
                   && static_cast<int>(pineforge::NativePriceGrid::QuantizeFillsAndTriggers)
                          == PF_NATIVE_PRICE_GRID_QUANTIZE_FILLS_AND_TRIGGERS,
               "pf_native_price_grid_e drifted from NativePriceGrid");
@@ -3015,7 +3017,7 @@ static_assert(all_spelled<pineforge::NativeFeeKind>(PF_NATIVE_FEE_PERCENT,
                   && all_spelled<pineforge::NativeReportPolicy>(
                       PF_NATIVE_REPORT_HOST_RECORDED, PF_NATIVE_REPORT_KERNEL_RECORDED)
                   && all_spelled<pineforge::NativePriceGrid>(
-                      PF_NATIVE_PRICE_GRID_NONE,
+                      PF_NATIVE_PRICE_GRID_NONE, PF_NATIVE_PRICE_GRID_QUANTIZE_FILLS,
                       PF_NATIVE_PRICE_GRID_QUANTIZE_FILLS_AND_TRIGGERS)
                   && all_spelled<pineforge::NativeGridRounding>(
                       PF_NATIVE_GRID_ROUNDING_HALF_UP, PF_NATIVE_GRID_ROUNDING_DIRECTIONAL)
@@ -3035,8 +3037,6 @@ static_assert(all_spelled<pineforge::NativeFeeKind>(PF_NATIVE_FEE_PERCENT,
               "a value the C header names is refused by its translation");
 static_assert(!c_spelled(pineforge::NativeReportPolicy::KernelRecordedAtHostMarks),
               "KernelRecordedAtHostMarks has no C name, so its word must stay refused");
-static_assert(!c_spelled(static_cast<pineforge::NativePriceGrid>(1)),
-              "the retired price grid word must stay refused");
 
 /* The v1 base specification, translated exactly as
  * strategy_configure_native_v1 translates it (src/c_abi.cpp). It is

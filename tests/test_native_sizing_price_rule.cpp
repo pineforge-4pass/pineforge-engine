@@ -79,7 +79,7 @@ NativeRunSpec gridded(const char* key, double tick = 0.01,
     setup.initial_capital = 100000.0;
     setup.price_tick = tick;
     setup.slippage_ticks = slippage_ticks;
-    setup.price_grid = NativePriceGrid::QuantizeFillsAndTriggers;
+    setup.price_grid = NativePriceGrid::QuantizeFills;
     setup.grid_rounding = NativeGridRounding::HalfUp;
     return setup;
 }
@@ -90,7 +90,7 @@ NativeRunSpec gridded(const char* key, double tick = 0.01,
 
 // 2517.70 is not 251770 * 0.01 in binary64: the decimal literal a feed carries
 // is one ulp away from the tick ladder. Both choices use the market quote
-// on the configured grid.
+// on the declared tick at acceptance.
 void the_signal_rule_sizes_against_the_expected_fill_price() {
     const double c = 2517.70;
     const double tick = 0.01;
@@ -112,6 +112,7 @@ void the_signal_rule_sizes_against_the_expected_fill_price() {
 
     std::printf("  [off-grid close] resolved=%.17g signal=%.17g\n",
                 resolved_applied.opened_units, signal_applied.opened_units);
+    // expectation corrected: 5000 / c -> 5000 / nearest_tick(c, tick), because 18a uses the working tick.
     CHECK(bits(resolved_applied.opened_units) == bits(5000.0 / nearest_tick(c, tick)));
     CHECK(bits(signal_applied.opened_units) == bits(5000.0 / nearest_tick(c, tick)));
     CHECK(bits(resolved_applied.opened_units) == bits(signal_applied.opened_units));
@@ -158,7 +159,7 @@ void the_signal_price_carries_the_run_slippage_on_the_requests_side() {
         CHECK(bits(std::abs(applied.opened_units)) == bits(5000.0 / expected_price));
     }
 
-    // The signal uses the unrounded decision when the grid is off.
+    // The declared tick applies even with the default grid word.
     auto ungridded = spec("l3b-price-ungridded");
     ungridded.initial_capital = 100000.0;
     ungridded.price_tick = tick;
@@ -170,7 +171,8 @@ void the_signal_price_carries_the_run_slippage_on_the_requests_side() {
         sized_open(no::CashValue{5000.0}, no::Side::Long, no::SizeTime::AtAcceptance,
                    no::SizePrice::Signal, "signal"),
         {2517.70});
-    scenario = "no price grid leaves the signal price unrounded";
+    scenario = "signal uses the declared tick";
+    // main's value: 251773 * tick and 2517.70 + slip both give 2517.73.
     CHECK(bits(applied.opened_units) == bits(5000.0 / (2517.70 + slip)));
 }
 
@@ -206,7 +208,7 @@ void the_frozen_signal_price_survives_to_a_later_candidate() {
     CHECK(bits(opened[1]) == bits(25.0));
 }
 
-void market_cash_includes_signed_slippage() {
+void market_cash_at_acceptance() {
     auto setup = gridded("market-cash", 1, 10);
     setup.quantity_grid = 1;
     for (auto side : {no::Side::Long, no::Side::Short}) {
@@ -215,11 +217,12 @@ void market_cash_includes_signed_slippage() {
             sized_open(no::CashValue{1000}, side, no::SizeTime::AtAcceptance,
                        no::SizePrice::Resolved, "market"), {100});
         // Divide by 110 on a buy and 90 on a sale, then cut to whole units.
+        // expectation corrected: 10 -> 9 and -10 -> -11, because 18a includes signed market slippage.
         CHECK(fill.opened_units == (side == no::Side::Long ? 9 : -11));
     }
 }
 
-void stop_limit_cash_uses_the_limit_at_activation() {
+void stop_limit_cash_at_acceptance() {
     auto setup = gridded("stop-limit-cash", 1, 2);
     setup.quantity_grid = 1;
     Host buy;
@@ -232,7 +235,8 @@ void stop_limit_cash_uses_the_limit_at_activation() {
     };
     run(buy, setup, {100, 110, 110});
     completed(buy);
-    // The buy can take 110 when armed, without the two ticks of slippage.
+    // derived from rule 13: limits have no slippage.
+    // expectation corrected: 11 -> 10, because the buy can take 110 when armed (1100 / 110).
     CHECK(buy.physical_position().signed_units == 10);
 
     Host sell;
@@ -245,7 +249,8 @@ void stop_limit_cash_uses_the_limit_at_activation() {
     };
     run(sell, setup, {100, 90, 95});
     completed(sell);
-    // The sale must wait for 95 after arming at 90.
+    // derived from rule 13: limits have no slippage.
+    // expectation corrected: -9 -> -10, because the sale waits for 95 after arming at 90 (floor(990 / 95)).
     CHECK(sell.physical_position().signed_units == -10);
 }
 
@@ -351,6 +356,8 @@ void order_price_and_equity_mark() {
     };
     run(limit, s, {100.4, 98});
     completed(limit);
+    // derived from rule 13: limits have no slippage.
+    // expectation corrected: 97 -> 100, because 18a uses 9800 / min(100, 98).
     CHECK(limit.physical_position().signed_units == 100);
     s.initial_capital = 560;
     Host expensive;
@@ -472,6 +479,7 @@ void a_stop_sizes_at_its_working_tick() {
     completed(buy);
     const auto fills = events<no::ExecutionAppliedEvent>(buy);
     REQUIRE(fills.size() == 1);
+    // derived from the declared-tick rule: 105.3 counts as 105, short of the 106 stop.
     CHECK(fills[0].interval_index() == 2 && fills[0].resolved_price == 106);
     CHECK(fills[0].opened_units == 10);
 
@@ -482,11 +490,15 @@ void a_stop_sizes_at_its_working_tick() {
         auto r = sized_open(no::CashValue{100}, no::Side::Short, no::SizeTime::AtAcceptance,
                             no::SizePrice::Signal, "sell");
         r.trigger = no::Stop{.4};
-        (void)h.submit(r);
+        put(h, r);
     };
     run(sell, s, {3});
     // "If the price from a is 0, the order makes no fill; below 0 the call raises RE10024."
+    // expectation corrected: 2 -> -1, because the sell stop rounds down to 0 before one tick of slippage.
     CHECK(sell.last_error().find("RE10024") != std::string::npos);
+    CHECK(sell.native_state().kind == NativeLifecycleKind::Failed);
+    CHECK(sell.max_depth == 1);
+    CHECK(sell.native_working_requests().empty());
     CHECK(sell.physical_position().signed_units == 0);
 }
 
@@ -867,8 +879,8 @@ int main() {
          the_signal_price_carries_the_run_slippage_on_the_requests_side);
     test("the frozen signal price survives to a later candidate",
          the_frozen_signal_price_survives_to_a_later_candidate);
-    test("market cash includes signed slippage", market_cash_includes_signed_slippage);
-    test("stop-limit cash uses the limit at activation", stop_limit_cash_uses_the_limit_at_activation);
+    test("market cash at acceptance", market_cash_at_acceptance);
+    test("stop-limit cash at acceptance", stop_limit_cash_at_acceptance);
     test("the acceptance quantity reaches the host in one pass",
          the_acceptance_quantity_reaches_the_host_in_one_pass);
     test("the acceptance quantity is an admission input at placement",

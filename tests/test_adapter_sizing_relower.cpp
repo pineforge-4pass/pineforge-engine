@@ -630,7 +630,7 @@ void a_fifty_percent_exit_with_siblings_is_not_representable() {
 }
 
 // ===========================================================================
-// 6. Why SizePrice::SignalOnTick, and not SizePrice::Signal.
+// 6. Both signal spellings use the declared tick.
 // ===========================================================================
 void the_sizing_price_rule_is_the_tick_ladder_not_the_fill_grid() {
     Account account;
@@ -650,15 +650,13 @@ void the_sizing_price_rule_is_the_tick_ladder_not_the_fill_grid() {
     CHECK(bits(on_tick.quotient)
           == bits(value / (expected_price * account.point_value * 1.0)));
 
-    // SizePrice::Signal on this run (price_grid = None, which is what the Pine
-    // adapter stages) never touches the ladder: it divides by the raw close
-    // plus the slippage.
+    // With three ticks of slippage, both spellings divide by 2517.73.
     const auto signal = core_opened_units(
         account, "r2-price-signal",
         core_sized_open(value, no::Side::Long, false, no::SizePrice::Signal, "signal"),
         nullptr, bars, 2);
     CHECK(bits(signal.quotient)
-          == bits(value / ((close + 3 * account.mintick) * account.point_value * 1.0)));
+          == bits(value / (expected_price * account.point_value * 1.0)));
 
     // Resolved at acceptance quotes the market order here, with the fill grid off.
     const auto resolved = core_opened_units(
@@ -672,10 +670,7 @@ void the_sizing_price_rule_is_the_tick_ladder_not_the_fill_grid() {
     std::printf("  [price rule 3 ticks] on-tick=%.17g signal=%.17g resolved=%.17g\n",
                 on_tick.quotient, signal.quotient, resolved.quotient);
 
-    // Without slippage the two existing rules collapse onto the raw close and
-    // land one ULP away from the ladder price the source divides by: this is
-    // the difference that made a new rule necessary rather than a reuse of
-    // SizePrice::Signal, which on a price_grid = None run is unquantized.
+    // Without slippage the tick product is one ULP above the written close.
     Account still = account;
     still.slippage = 0;
     const double still_price = market_sizing_price(still, close, true);
@@ -689,8 +684,10 @@ void the_sizing_price_rule_is_the_tick_ladder_not_the_fill_grid() {
         nullptr, bars, 2);
     CHECK(bits(still_on_tick.quotient)
           == bits(value / (still_price * still.point_value * 1.0)));
-    CHECK(bits(still_signal.quotient) == bits(value / (close * still.point_value * 1.0)));
-    CHECK(bits(still_signal.quotient) != bits(still_on_tick.quotient));
+    // expectation corrected: 5000 / 2517.70 -> 5000 / (251770 * 0.01), because rule 18 forms the tick product first.
+    CHECK(bits(still_signal.quotient) == bits(value / (still_price * still.point_value * 1.0)));
+    // expectation corrected: different -> equal, because rule 18 uses the same tick count for both signal prices.
+    CHECK(bits(still_signal.quotient) == bits(still_on_tick.quotient));
     std::printf("  [price rule 0 ticks] on-tick=%.17g signal=%.17g differ=%d\n",
                 still_on_tick.quotient, still_signal.quotient,
                 bits(still_signal.quotient) != bits(still_on_tick.quotient) ? 1 : 0);

@@ -44,7 +44,8 @@ void direct(Side side) {
             // The sum can round outwards. Compare the difference from the
             // known tick in price steps to find the last price still on it.
             const double edge = k * tick + d * distance;
-            const double past = d * (edge / grid.unit() - k * grid.move);
+            // derived from the declared-tick rule: multiply by the price scale before subtracting.
+            const double past = d * (edge * grid.scale - k * grid.move);
             const double last = past <= band ? edge : std::nextafter(edge, k * tick);
             const double next = std::nextafter(last, (k + d) * tick);
             const auto chart = std::to_string(grid.scale) + "/" + std::to_string(grid.move);

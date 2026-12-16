@@ -220,6 +220,10 @@ void financial_values_and_options() {
         auto tick_spec = complete_spec();
         tick_spec.price_tick = value;
         expect_refusal(tick_spec, Error::NotFinitePositive, Field::PriceTick);
+        // The book has separate defaults for prices and quantities.
+        const auto grid = order_machine::fill_run_grid(value, 0.0);
+        check(grid.tick == 0.01 && grid.step == order_action::quantity_unit,
+              "the book uses a cent for prices and the quantity unit for sizes");
     }
     for (double value : {std::numeric_limits<double>::denorm_min(),
                          0.125, 1.0, std::numeric_limits<double>::max()}) {
@@ -228,10 +232,13 @@ void financial_values_and_options() {
         expect_acceptance(tick_spec);
     }
     for (auto rounding : {NativeGridRounding::HalfUp, NativeGridRounding::Directional}) {
-        auto retired_grid = complete_spec();
-        retired_grid.price_grid = static_cast<NativePriceGrid>(1);
-        retired_grid.grid_rounding = rounding;
-        expect_refusal(retired_grid, Error::UnknownPriceGrid, Field::PriceGrid);
+        auto grid = complete_spec();
+        grid.price_tick = 0.25;
+        grid.price_grid = NativePriceGrid::QuantizeFills;
+        grid.grid_rounding = rounding;
+        expect_acceptance(grid);
+        grid.price_grid = static_cast<NativePriceGrid>(3);
+        expect_refusal(grid, Error::UnknownPriceGrid, Field::PriceGrid);
     }
     for (double value : {0.0, -0.0}) {
         const auto grid = order_machine::fill_run_grid(value, 0.0);
@@ -251,6 +258,8 @@ void financial_values_and_options() {
 
         auto requested = complete_spec();
         requested.price_tick = value;
+        requested.price_grid = NativePriceGrid::QuantizeFills;
+        expect_refusal(requested, Error::GridRequiresPriceTick, Field::PriceGrid);
         requested.price_grid = NativePriceGrid::QuantizeFillsAndTriggers;
         expect_refusal(requested, Error::GridRequiresPriceTick, Field::PriceGrid);
     }

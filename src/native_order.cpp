@@ -543,18 +543,6 @@ TriggerState trigger_state_from(const Trigger& trigger) {
     return TrailWaitArm{};
 }
 
-// The stop and limit face opposite ways, including on a close.
-void place_trigger(Trigger& trigger, bool buy, double tick) {
-    if (auto* limit = std::get_if<Limit>(&trigger)) {
-        limit->price = native_matching::grid_round_directional(limit->price, tick, !buy);
-    } else if (auto* stop = std::get_if<Stop>(&trigger)) {
-        stop->price = native_matching::grid_round_directional(stop->price, tick, buy);
-    } else if (auto* pair = std::get_if<StopLimit>(&trigger)) {
-        pair->stop = native_matching::grid_round_directional(pair->stop, tick, buy);
-        pair->limit = native_matching::grid_round_directional(pair->limit, tick, !buy);
-    }
-}
-
 bool fillable_state(const TriggerState& state) noexcept {
     return std::holds_alternative<MarketReady>(state) || std::holds_alternative<LimitReady>(state)
         || std::holds_alternative<StopActive>(state) || std::holds_alternative<StopLimitLive>(state)
@@ -665,34 +653,15 @@ bool install_anchored_level(Request& request, double level) noexcept {
     return true;
 }
 
-// The kernel level of an anchored leg at its owner's fill: fill + offset,
-// snapped onto the price tick ladder when the anchor asked for a rounding.
-// Directional rounds toward the region the leg needs, relative to its own
-// trigger kind and side (a limit and a trail arm from the favourable side, a
-// stop from the adverse one), with the same grid arithmetic the run's L8
-// price grid uses. Host-free: the tick is a value the caller passes in.
-// False means the level cannot be computed (nonfinite operands, a rounding
-// without a ladder); representability is the installer's check.
+// Place the owner-relative level using the same declaration as an absolute one.
 bool anchored_kernel_level(const Request& request, double fill_price,
-                           std::optional<double> price_tick, bool leg_is_buy,
+                           internal::PriceGrid prices, bool leg_is_buy,
                            double* level_out) noexcept {
     const auto* anchor = std::get_if<FromOwnerFill>(&request.anchor);
     if (!anchor) return false;
     if (!std::isfinite(fill_price) || !std::isfinite(anchor->offset)) return false;
-    double level = fill_price + anchor->offset;
-    if (anchor->rounding != NativeAnchorRounding::Raw) {
-        const double tick = price_tick ? *price_tick : 0.0;
-        if (!finite_positive(tick)) return false;
-        if (anchor->rounding == NativeAnchorRounding::HalfUp) {
-            level = native_matching::grid_round_half_up(level, tick);
-        } else {
-            const bool favourable_side = std::holds_alternative<Limit>(request.trigger)
-                || std::holds_alternative<Trail>(request.trigger);
-            level = native_matching::grid_round_directional(
-                    level, tick, favourable_side ? !leg_is_buy : leg_is_buy);
-        }
-    }
-    if (level_out) *level_out = level;
+    const bool above = std::holds_alternative<Stop>(request.trigger) == leg_is_buy;
+    if (level_out) *level_out = prices.directional(fill_price + anchor->offset, above);
     return true;
 }
 
@@ -905,11 +874,7 @@ DefinitionRef activated_definition(const LiveRequest& live, uint64_t priority) {
 // an inactive threshold, under which every helper below is the raw compare
 // and the raw print, bit for bit.
 native_matching::GridThreshold matcher_grid(const ActivationGrid& grid) noexcept {
-    native_matching::GridThreshold out;
-    if (!finite_positive(grid.price_tick)) return out;
-    out.tick = grid.price_tick;
-    out.half_up = grid.half_up;
-    return out;
+    return internal::PriceGrid{grid.price_tick, 0, grid.move, grid.scale};
 }
 
 // A buy activation needs the print at or above its level, a sell one at or
@@ -920,6 +885,15 @@ bool stop_price_reached(bool is_buy, double level, double reached,
                         const native_matching::GridThreshold& grid) noexcept {
     if (!std::isfinite(reached) || !finite_non_negative(level)) return false;
     return native_matching::region_reached(reached, level, /*le=*/!is_buy, grid);
+}
+
+// A rounded touch starts on the working tick. A gap can already offer
+// a better chart price, and an existing seed can improve either one.
+double first_trail_best(bool buy, double print, std::optional<double> start,
+                        std::optional<double> seed) noexcept {
+    const double level = start.value_or(print);
+    const double prior = seed.value_or(print);
+    return buy ? std::min({level, print, prior}) : std::max({level, print, prior});
 }
 
 bool same_p_continuation(const LiveRequest& live, const MatchCursor& cursor) noexcept {
@@ -4041,11 +4015,11 @@ std::optional<InstallError> WorkingRequestCore::validate_plan(const MutationPlan
 }
 
 bool WorkingRequestCore::trail_level_ok(double best, double offset, bool is_buy,
-                                        double* stop, double ladder_tick) const noexcept {
+                                        double* stop, internal::PriceGrid grid) const noexcept {
     if (!valid_trail_offset(offset) || !std::isfinite(best)) return false;
     // Revalidate the same working tick the matcher used.
     double level = 0.0;
-    if (!native_matching::checked_trail_stop(best, offset, is_buy, &level, ladder_tick)) {
+    if (!native_matching::checked_trail_stop(best, offset, is_buy, &level, grid)) {
         return false;
     }
     if (stop) *stop = level;
@@ -4665,9 +4639,6 @@ LiveRequest WorkingRequestCore::make_live(const std::shared_ptr<RequestDefinitio
             live.remaining = RemainingFlattenAll{};
         }
     }
-    // Only the host's explicit trigger grid can project an unscaled order.
-    if (const auto buy = working_is_buy_on(request.intent, live.authority))
-        place_trigger(definition->request.trigger, *buy, instance_->trigger_tick);
     return live;
 }
 
@@ -5006,12 +4977,9 @@ PreparedReplace WorkingRequestCore::prepare_replace(const RequestHandle& target,
                 best = active->best_at_trigger;
             }
             const auto* trail = std::get_if<Trail>(&staged.trigger);
-            // Representability only, on both sides, and a command carries no
-            // activation grid: the ladder spelling of a level never changes
-            // this verdict, because a ladder point a whole tick from the best
-            // is finite and strictly past it exactly when the subtraction is.
-            if (best && (!trail || !trail_level_ok(*best, trail->offset, true, nullptr)
-                         || !trail_level_ok(*best, trail->offset, false, nullptr))) {
+            // Check both sides on the same grid that will place the replacement.
+            if (best && (!trail || !trail_level_ok(*best, trail->offset, true, nullptr, instance_->prices)
+                         || !trail_level_ok(*best, trail->offset, false, nullptr, instance_->prices))) {
                 reason = RequestRejectReason::InvalidTrigger;
             }
         }
@@ -5298,8 +5266,8 @@ CommandInstalled<ReplaceResult> WorkingRequestCore::apply_replace_as(
                 best = active->best_at_trigger;
             }
             const auto* trail = std::get_if<Trail>(&staged.trigger);
-            if (best && (!trail || !trail_level_ok(*best, trail->offset, true, nullptr)
-                         || !trail_level_ok(*best, trail->offset, false, nullptr))) {
+            if (best && (!trail || !trail_level_ok(*best, trail->offset, true, nullptr, instance_->prices)
+                         || !trail_level_ok(*best, trail->offset, false, nullptr, instance_->prices))) {
                 reason = RequestRejectReason::InvalidTrigger;
             }
         }
@@ -6007,10 +5975,6 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_matched_trigger(
     }
     const bool is_buy = working_is_buy(updated, cohort_side);
     const native_matching::GridThreshold grid = matcher_grid(activation_grid);
-    // The run's own tick ladder, which is a separate fact from whether prints
-    // are tested on it: a trailing level spelled a whole number of ticks away
-    // names a ladder point under either mode.
-    const double ladder_tick = activation_grid.ladder_tick;
     MutationPlan plan = begin_plan();
 
     auto emit_activated = [&](ActivationKind kind, TriggerState after, const MatchCursor& cursor,
@@ -6056,38 +6020,23 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_matched_trigger(
                                     target};
         }
         const auto* trail = std::get_if<Trail>(&updated.request().trigger);
-        if (!trail || !trail_level_ok(begin->reached_price, trail->offset, is_buy, nullptr,
-                                      ladder_tick)) {
+        if (!trail || !trail_level_ok(begin->reached_price, trail->offset, is_buy, nullptr, grid)) {
             return PreparationError{CoreFailure::NonrepresentableQuantity, EventId{identity_, 0},
                                     target};
         }
         // The arm threshold is reached from the favourable side: a sell trail
         // arms at or above it, a buy trail at or below (le == is_buy).
-        const auto arm = working_level ? working_level : trail->arm_price;
+        const auto arm = trail->arm_price
+            ? std::optional<double>{working_level.value_or(grid.directional(*trail->arm_price, !is_buy))}
+            : std::nullopt;
         if (arm && !stop_price_reached(!is_buy, *arm, begin->reached_price, grid)) {
             return PreparationError{CoreFailure::UnsupportedTransition, EventId{identity_, 0},
                                     target};
         }
-        // The print the arm happened at is the arm's quantized print: the
-        // arm level's ladder point on a crossing, the print's tick otherwise
-        // (the print itself without a grid, already checked above).
-        const double arm_print = arm
-            ? native_matching::grid_reached_print(begin->reached_price, *arm,
-                                                  /*le=*/is_buy, grid)
-            : native_matching::grid_best_print(begin->reached_price, is_buy, grid);
-        // The best the trail starts riding is that print, floored by the
-        // host's seed when it named one: the favourable one of the two, with
-        // the seed put on the ladder exactly like an observed print so the
-        // running best stays on it. The activation still reports the print
-        // it happened at, not the seed.
-        double best = arm_print;
-        if (trail->best_seed) {
-            const double seed =
-                native_matching::grid_best_print(*trail->best_seed, is_buy, grid);
-            best = is_buy ? std::min(best, seed) : std::max(best, seed);
-        }
+        const double arm_print = native_matching::grid_round_half_up(begin->reached_price, grid.tick);
+        const double best = first_trail_best(is_buy, begin->reached_price, arm, trail->best_seed);
         if (best != begin->reached_price
-            && !trail_level_ok(best, trail->offset, is_buy, nullptr, ladder_tick)) {
+            && !trail_level_ok(best, trail->offset, is_buy, nullptr, grid)) {
             return PreparationError{CoreFailure::NonrepresentableQuantity, EventId{identity_, 0},
                                     target};
         }
@@ -6099,17 +6048,12 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_matched_trigger(
             return PreparationError{CoreFailure::UnsupportedTransition, EventId{identity_, 0},
                                     target};
         }
-        // The running best follows the quantized path: the observed print's
-        // tick, nearest under HalfUp and the favourable enclosing tick under
-        // Directional, so a print that reads the same tick as the best is no
-        // improvement (grid_best_print is the identity without a grid).
-        const double print = native_matching::grid_best_print(extremum->reached_price, is_buy, grid);
+        const double print = extremum->reached_price;
         const double next_best = is_buy ? std::min(track->best, print)
                                         : std::max(track->best, print);
         if (next_best == track->best) return NoChange{NoChangeReason::NoTransition};
         const auto* trail = std::get_if<Trail>(&updated.request().trigger);
-        if (!trail || !trail_level_ok(next_best, trail->offset, is_buy, nullptr,
-                                      ladder_tick)) {
+        if (!trail || !trail_level_ok(next_best, trail->offset, is_buy, nullptr, grid)) {
             return PreparationError{CoreFailure::NonrepresentableQuantity, EventId{identity_, 0},
                                     target};
         }
@@ -6128,13 +6072,13 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_matched_trigger(
                                     target};
         }
         const auto* stop_px = std::get_if<Stop>(&updated.request().trigger);
-        if (!stop_px || !stop_price_reached(is_buy, stop_px->price, stop->reached_price, grid)) {
+        if (!stop_px || !stop_price_reached(is_buy, working_level.value_or(
+                grid.directional(stop_px->price, is_buy)), stop->reached_price, grid)) {
             return PreparationError{CoreFailure::UnsupportedTransition, EventId{identity_, 0},
                                     target};
         }
         return emit_activated(ActivationKind::Stop, StopActive{}, stop->cursor,
-                              native_matching::grid_reached_print(
-                                  stop->reached_price, stop_px->price, /*le=*/!is_buy, grid));
+                              native_matching::grid_round_half_up(stop->reached_price, grid.tick));
     }
     if (const auto* stop_limit = std::get_if<ActivateStopLimit>(&transition)) {
         if (!std::holds_alternative<StopLimitPending>(updated.trigger_state)) {
@@ -6146,14 +6090,13 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_matched_trigger(
         }
         const auto* stop_limit_px = std::get_if<StopLimit>(&updated.request().trigger);
         if (!stop_limit_px
-            || !stop_price_reached(is_buy, stop_limit_px->stop, stop_limit->reached_price, grid)) {
+            || !stop_price_reached(is_buy, working_level.value_or(
+                    grid.directional(stop_limit_px->stop, is_buy)), stop_limit->reached_price, grid)) {
             return PreparationError{CoreFailure::UnsupportedTransition, EventId{identity_, 0},
                                     target};
         }
         return emit_activated(ActivationKind::StopLimit, StopLimitLive{}, stop_limit->cursor,
-                              native_matching::grid_reached_print(
-                                  stop_limit->reached_price, stop_limit_px->stop,
-                                  /*le=*/!is_buy, grid));
+                              native_matching::grid_round_half_up(stop_limit->reached_price, grid.tick));
     }
     const auto& trail_hit = std::get<ActivateTrail>(transition);
     const auto* track = std::get_if<TrailTrack>(&updated.trigger_state);
@@ -6165,15 +6108,13 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_matched_trigger(
     }
     const auto* trail = std::get_if<Trail>(&updated.request().trigger);
     double level = 0.0;
-    const auto stop_grid = native_matching::trail_grid(ladder_tick, grid);
-    if (!trail || !trail_level_ok(track->best, trail->offset, is_buy, &level, ladder_tick)
-        || !stop_price_reached(is_buy, level, trail_hit.reached_price, stop_grid)) {
+    if (!trail || !trail_level_ok(track->best, trail->offset, is_buy, &level, grid)
+        || !stop_price_reached(is_buy, level, trail_hit.reached_price, grid)) {
         return PreparationError{CoreFailure::UnsupportedTransition, EventId{identity_, 0}, target};
     }
     return emit_activated(ActivationKind::TrailTrigger,
                           TrailActive{track->best, track->activation_ordinal}, trail_hit.cursor,
-                          native_matching::grid_reached_print(
-                              trail_hit.reached_price, level, /*le=*/!is_buy, stop_grid));
+                          native_matching::grid_round_half_up(trail_hit.reached_price, grid.tick));
 }
 
 Preparation<Installed> WorkingRequestCore::apply_trigger(
@@ -6230,7 +6171,6 @@ Preparation<Installed> WorkingRequestCore::apply_matched_trigger(
     }
     const bool is_buy = working_is_buy(live, cohort_side);
     const native_matching::GridThreshold grid = matcher_grid(activation_grid);
-    const double ladder_tick = activation_grid.ladder_tick;
     begin_direct();
 
     auto emit_activated = [&](ActivationKind kind, TriggerState after, const MatchCursor& at,
@@ -6280,28 +6220,21 @@ Preparation<Installed> WorkingRequestCore::apply_matched_trigger(
                                     target};
         }
         const auto* trail = std::get_if<Trail>(&live.request().trigger);
-        if (!trail || !trail_level_ok(begin->reached_price, trail->offset, is_buy, nullptr,
-                                      ladder_tick)) {
+        if (!trail || !trail_level_ok(begin->reached_price, trail->offset, is_buy, nullptr, grid)) {
             return PreparationError{CoreFailure::NonrepresentableQuantity, EventId{identity_, 0},
                                     target};
         }
-        const auto arm = working_level ? working_level : trail->arm_price;
+        const auto arm = trail->arm_price
+            ? std::optional<double>{working_level.value_or(grid.directional(*trail->arm_price, !is_buy))}
+            : std::nullopt;
         if (arm && !stop_price_reached(!is_buy, *arm, begin->reached_price, grid)) {
             return PreparationError{CoreFailure::UnsupportedTransition, EventId{identity_, 0},
                                     target};
         }
-        const double arm_print = arm
-            ? native_matching::grid_reached_print(begin->reached_price, *arm,
-                                                  /*le=*/is_buy, grid)
-            : native_matching::grid_best_print(begin->reached_price, is_buy, grid);
-        double best = arm_print;
-        if (trail->best_seed) {
-            const double seed =
-                native_matching::grid_best_print(*trail->best_seed, is_buy, grid);
-            best = is_buy ? std::min(best, seed) : std::max(best, seed);
-        }
+        const double arm_print = native_matching::grid_round_half_up(begin->reached_price, grid.tick);
+        const double best = first_trail_best(is_buy, begin->reached_price, arm, trail->best_seed);
         if (best != begin->reached_price
-            && !trail_level_ok(best, trail->offset, is_buy, nullptr, ladder_tick)) {
+            && !trail_level_ok(best, trail->offset, is_buy, nullptr, grid)) {
             return PreparationError{CoreFailure::NonrepresentableQuantity, EventId{identity_, 0},
                                     target};
         }
@@ -6313,13 +6246,12 @@ Preparation<Installed> WorkingRequestCore::apply_matched_trigger(
             return PreparationError{CoreFailure::UnsupportedTransition, EventId{identity_, 0},
                                     target};
         }
-        const double print = native_matching::grid_best_print(extremum->reached_price, is_buy, grid);
+        const double print = extremum->reached_price;
         const double next_best = is_buy ? std::min(track->best, print)
                                         : std::max(track->best, print);
         if (next_best == track->best) return NoChange{NoChangeReason::NoTransition};
         const auto* trail = std::get_if<Trail>(&live.request().trigger);
-        if (!trail || !trail_level_ok(next_best, trail->offset, is_buy, nullptr,
-                                      ladder_tick)) {
+        if (!trail || !trail_level_ok(next_best, trail->offset, is_buy, nullptr, grid)) {
             return PreparationError{CoreFailure::NonrepresentableQuantity, EventId{identity_, 0},
                                     target};
         }
@@ -6337,13 +6269,13 @@ Preparation<Installed> WorkingRequestCore::apply_matched_trigger(
                                     target};
         }
         const auto* stop_px = std::get_if<Stop>(&live.request().trigger);
-        if (!stop_px || !stop_price_reached(is_buy, stop_px->price, stop->reached_price, grid)) {
+        if (!stop_px || !stop_price_reached(is_buy, working_level.value_or(
+                grid.directional(stop_px->price, is_buy)), stop->reached_price, grid)) {
             return PreparationError{CoreFailure::UnsupportedTransition, EventId{identity_, 0},
                                     target};
         }
         return emit_activated(ActivationKind::Stop, StopActive{}, stop->cursor,
-                              native_matching::grid_reached_print(
-                                  stop->reached_price, stop_px->price, /*le=*/!is_buy, grid));
+                              native_matching::grid_round_half_up(stop->reached_price, grid.tick));
     }
     if (const auto* stop_limit = std::get_if<ActivateStopLimit>(&transition)) {
         if (!std::holds_alternative<StopLimitPending>(live.trigger_state)) {
@@ -6355,14 +6287,13 @@ Preparation<Installed> WorkingRequestCore::apply_matched_trigger(
         }
         const auto* stop_limit_px = std::get_if<StopLimit>(&live.request().trigger);
         if (!stop_limit_px
-            || !stop_price_reached(is_buy, stop_limit_px->stop, stop_limit->reached_price, grid)) {
+            || !stop_price_reached(is_buy, working_level.value_or(
+                    grid.directional(stop_limit_px->stop, is_buy)), stop_limit->reached_price, grid)) {
             return PreparationError{CoreFailure::UnsupportedTransition, EventId{identity_, 0},
                                     target};
         }
         return emit_activated(ActivationKind::StopLimit, StopLimitLive{}, stop_limit->cursor,
-                              native_matching::grid_reached_print(
-                                  stop_limit->reached_price, stop_limit_px->stop,
-                                  /*le=*/!is_buy, grid));
+                              native_matching::grid_round_half_up(stop_limit->reached_price, grid.tick));
     }
     const auto& trail_hit = std::get<ActivateTrail>(transition);
     const auto* track = std::get_if<TrailTrack>(&live.trigger_state);
@@ -6374,15 +6305,13 @@ Preparation<Installed> WorkingRequestCore::apply_matched_trigger(
     }
     const auto* trail = std::get_if<Trail>(&live.request().trigger);
     double level = 0.0;
-    const auto stop_grid = native_matching::trail_grid(ladder_tick, grid);
-    if (!trail || !trail_level_ok(track->best, trail->offset, is_buy, &level, ladder_tick)
-        || !stop_price_reached(is_buy, level, trail_hit.reached_price, stop_grid)) {
+    if (!trail || !trail_level_ok(track->best, trail->offset, is_buy, &level, grid)
+        || !stop_price_reached(is_buy, level, trail_hit.reached_price, grid)) {
         return PreparationError{CoreFailure::UnsupportedTransition, EventId{identity_, 0}, target};
     }
     return emit_activated(ActivationKind::TrailTrigger,
                           TrailActive{track->best, track->activation_ordinal}, trail_hit.cursor,
-                          native_matching::grid_reached_print(
-                              trail_hit.reached_price, level, /*le=*/!is_buy, stop_grid));
+                          native_matching::grid_round_half_up(trail_hit.reached_price, grid.tick));
 }
 
 Preparation<PreparedMutation> WorkingRequestCore::prepare_no_effect(
@@ -7711,7 +7640,9 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_owner_applied(
         const bool leg_is_buy = closing ? !(payload->opened_units > 0.0)
                                         : working_is_buy(live);
         double level = 0.0;
-        if (!anchored_kernel_level(materialized.request, payload->resolved_price, arm.price_tick,
+        auto prices = instance_->prices;
+        prices.tick = arm.price_tick.value_or(prices.tick);
+        if (!anchored_kernel_level(materialized.request, payload->resolved_price, prices,
                                    leg_is_buy, &level)) {
             return PreparationError{CoreFailure::NonrepresentableQuantity, applied, child};
         }
@@ -7906,7 +7837,9 @@ Preparation<Installed> WorkingRequestCore::apply_owner_applied(
         const bool leg_is_buy = closing ? !(payload->opened_units > 0.0)
                                         : working_is_buy(live);
         double level = 0.0;
-        if (!anchored_kernel_level(materialized.request, payload->resolved_price, arm.price_tick,
+        auto prices = instance_->prices;
+        prices.tick = arm.price_tick.value_or(prices.tick);
+        if (!anchored_kernel_level(materialized.request, payload->resolved_price, prices,
                                    leg_is_buy, &level)) {
             return PreparationError{CoreFailure::NonrepresentableQuantity, applied, child};
         }
@@ -8804,6 +8737,7 @@ detail::ScratchStatus NativeStrategyHost::visit_native_open_lots(
         double mark, void* context, bool (*visitor)(void*, const NativeOpenLotView&)) const {
     if (!visitor) return detail::ScratchStatus::programming_error;
     if (pyramid_entries_.empty()) return detail::ScratchStatus::ok;
+    mark = position_mark(mark);
     const bool is_long = position_side_ != PositionSide::SHORT;
     const double point_value = syminfo_.pointvalue;
     const double fx = active_account_currency_fx();
@@ -8945,8 +8879,7 @@ bool NativeExecutionConsumer::match_book_join(
     // or for a row the current path can reach.
     if (!row || !Book::dormant_class(requests_, *row, spec)
         || Book::reached(reachable, spec.ge, spec.level,
-                         {requests_.instance_->trigger_tick,
-                          spec_ptr()->grid_rounding == NativeGridRounding::HalfUp})) return false;
+                         requests_.instance_->prices)) return false;
     try {
         auto& book = Book::ensure(requests_);
         book.level_index = match_book_scratch_;
@@ -8978,7 +8911,7 @@ std::uint64_t NativeExecutionConsumer::match_book_wake_by_price(
     MatchBookSpillScope candidate_free(*this, true);
     if (!requests_.book_spill_) return 0;
     return requests_.book_spill_->wake_by_price(requests_, context, reachable,
-        {requests_.instance_->trigger_tick, spec_ptr()->grid_rounding == NativeGridRounding::HalfUp});
+        requests_.instance_->prices);
 }
 
 void NativeExecutionConsumer::match_book_begin(const native_order::EvaluationContext& context) {

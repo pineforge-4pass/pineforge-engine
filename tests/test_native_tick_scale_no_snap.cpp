@@ -65,8 +65,8 @@ bool protected_limits() {
     // Buy: 100 - 0.99999899 / 0.01 and sell: 1.00000101 / 0.01 - 100
     // are both about 0.000101 > 0.01 / 100. Below 1, move down one step
     // to 99; above 1, move up five steps to 105.
-    if (row.entry_price == 0.99 && row.exit_price == 1.05) return true;
-    std::cerr << std::setprecision(17) << "FAIL expected fills 0.99 and 1.05, got "
+    if (row.entry_price == 0.99 && row.exit_price == 1.01) return true; // derived from the declared-tick rule
+    std::cerr << std::setprecision(17) << "FAIL expected fills 0.99 and 1.01, got "
               << row.entry_price << " and " << row.exit_price << '\n';
     return false;
 }
