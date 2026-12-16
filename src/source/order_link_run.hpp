@@ -163,7 +163,9 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
     // Writes one fill: first a row for each trade it closes, then the new lot.
     native_order::ExecutionAppliedEvent settle(const order_machine::Fill& fill,
                                                pine::orders::Sender sender,
-                                               bool whole_child = false);
+                                               bool whole_child = false,
+                                               Trade* close_slices = nullptr,
+                                               std::size_t close_slice_count = 0);
     native_order::ExecutionAppliedEvent execution_event(
         const order_machine::Fill& fill, const execution::Fill& part, Note::Kind kind) const;
     void update_open_excursions();

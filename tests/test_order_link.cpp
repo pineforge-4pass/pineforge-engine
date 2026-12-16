@@ -310,6 +310,39 @@ OrderLink::Exit whole_exit(const char* id, const char* from_entry) {
     return exit;
 }
 
+void trade_call_fields(int) {
+    Strategy s;
+    s.begin();
+    s.play(flat(0, 40), [&](const Piece&, bool) {
+        s.link.entry("first", true, none, none, 1, "opening note", {}, 0);
+    });
+    s.play(flat(1, 40), [&](const Piece&, bool) { s.enter("turn", -1, 3); });
+    s.play(flat(2, 40), [&](const Piece&, bool) {
+        s.link.close("turn", {}, 1, none, false, 1);
+    });
+    s.play(flat(3, 40), [&](const Piece&, bool) {
+        auto exit = whole_exit("take", "turn");
+        exit.qty = 1;
+        exit.limit = 39;
+        s.link.exit(exit);
+    });
+    s.play(flat(4, 39), [&](const Piece&, bool) { s.link.close_all(); });
+    s.play(flat(5, 39));
+    if (check("NOT COMPARED: closed rows", 4u, s.closed_trade_count())) {
+        const auto verify = [&](int i, const char* comment, const char* exit_id, bool bracket) {
+            const auto trade = s.closed_trade(i);
+            check("stored entry comment", comment, trade.entry_comment);
+            check("stored exit id", exit_id, trade.exit_id);
+            check("stored bracket mark", bracket, trade.exit_from_bracket);
+        };
+        verify(0, "opening note", "turn", false);
+        verify(1, "", "__close__turn", false);
+        verify(2, "", "take", true);
+        verify(3, "", "__close__", false);
+    }
+    s.link.end();
+}
+
 template<class Send>
 void closing_magnitude(int d, Send send) {
     for (double qty : {-1.0, -0.5}) {
@@ -1988,6 +2021,7 @@ int main() {
     run("raise a waiting bid by less than the room", [](int) { raise_waiting_bid(2, 2); }, 1);
     run("cut a waiting bid's increase to the room", [](int) { raise_waiting_bid(6, 3); }, 1);
     run("switch order function", switch_order_function, 1);
+    run("trade call fields", trade_call_fields, 1);
     run("hash before a general exit", hash_before_general_exit, 1);
     run("exit leg text admission", [](int) { exit_leg_text_admission(); }, 1);
     run("declared band edge", declared_band_edge, 1);

@@ -984,6 +984,7 @@ void BacktestEngine::finish_native_settlement_stage(
     }
     stage.after_qty = book.units(after_qty);
     stage.after_price = entries.average(stage.after_qty);
+    stage.exit_id = fill.id;
     stage.phase = NativeSettlementStage::Phase::Ready;
     stage.status = Status::Applied;
 }
@@ -1143,14 +1144,22 @@ execution::Result BacktestEngine::commit_native_settlement_stage(
 execution::Result BacktestEngine::settle_source_staged_execution(
         NativeSettlementStage& stage, const execution::Fill& fill,
         const execution::LifecycleEffects& lifecycle,
-        const execution::PhysicalExecutionContext& context,
-        const std::function<void(Trade&)>& identify_close) {
+        const execution::PhysicalExecutionContext& context) {
     NativeSettlementRows rows;
     if (const auto status = prepare_native_settlement_commit(stage, fill, context, rows);
         status != execution::Status::Applied)
         return {status};
-    // The commit publishes actions. Give it the final identity of each row.
-    for (auto& row : rows.closed_trades) identify_close(row);
+    // Each slice has the exit of the whole close it replaces.
+    for (const auto& row : rows.closed_trades) {
+        for (std::size_t i = 0; i < stage.close_slice_count; ++i) {
+            auto& slice = stage.close_slices[i];
+            slice.exit_time = row.exit_time;
+            slice.exit_id = row.exit_id;
+            slice.exit_comment = row.exit_comment;
+            slice.exit_from_bracket = row.exit_from_bracket;
+            slice.exit_intent = row.exit_intent;
+        }
+    }
     if (const auto status = preflight_native_settlement_effects(stage, lifecycle, rows);
         status != execution::Status::Applied)
         return {status};
@@ -1169,8 +1178,10 @@ void BacktestEngine::build_native_settlement_close_rows(
             fill.price, stage.was_long,
             allocated_entry_commission(lot, stage.closing_quantities[i]),
             order_action::commission_share(stage.fee_per_unit, stage.closing_quantities[i]), context);
-        trade.exit_id = fill.id;
+        trade.exit_id = stage.exit_id;
         trade.exit_comment = fill.comment;
+        trade.exit_from_bracket = stage.exit_from_bracket;
+        trade.exit_intent = stage.exit_intent;
         trade.close_cause = fill.close_cause;
         closed_trades.push_back(std::move(trade));
     }

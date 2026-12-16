@@ -157,7 +157,9 @@ native_order::ExecutionAppliedEvent OrderLink::Run::execution_event(
 
 native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::Fill& fill,
                                                            pine::orders::Sender sender,
-                                                           bool whole_child) {
+                                                           bool whole_child,
+                                                           Trade* close_slices,
+                                                           std::size_t close_slice_count) {
     if (fill.refused) return {};
 
     const Note margin{Note::MarginCall, kMarginCallLabel, "Margin call"};
@@ -288,13 +290,12 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
         require_applied(Status::InvalidAccounting, action, part.incarnation);
     stage.phase = PineStrategyHost::NativeSettlementStage::Phase::Ready;
     stage.status = Status::Applied;
-    const auto identify_close = [&](Trade& row) {
-        row.exit_id = close_exit_id.empty() ? note.id : close_exit_id;
-        row.exit_from_bracket = note.kind == Note::Exit;
-        row.exit_intent = intent;
-    };
-    const auto result = host.settle_source_staged_execution(
-        stage, part, {}, context, std::cref(identify_close));
+    stage.exit_id = close_exit_id.empty() ? note.id : close_exit_id;
+    stage.exit_from_bracket = note.kind == Note::Exit;
+    stage.exit_intent = intent;
+    stage.close_slices = close_slices;
+    stage.close_slice_count = close_slice_count;
+    const auto result = host.settle_source_staged_execution(stage, part, {}, context);
     require_applied(result.status, action, part.incarnation);
     if (fill_bar_opens.try_emplace(bar.index, bar.time_ms).second) {
         fill_bar_digest.i(bar.index);
@@ -348,6 +349,7 @@ bool OrderLink::Run::book_children() {
     struct Opening {
         Steps left = 0;
         std::size_t turn = 0;
+        std::size_t slice_end = 0;
         ClosedLotExcursion excursion;
     };
     std::vector<Opening> originals(count);
@@ -456,6 +458,7 @@ bool OrderLink::Run::book_children() {
                                                   "non-finite amended trade row");
                 }
             }
+            originals[lot].slice_end = amended.size();
         }
         host.validate_close_trade_counters(amended.data(), amended.size());
     }
@@ -471,7 +474,8 @@ bool OrderLink::Run::book_children() {
         const auto sums = host.closed_profit_sums();
         const auto wins = host.win_trades_count_, losses = host.loss_trades_count_;
         const auto even = host.eventrades_count_;
-        auto event = settle(child, child.label, true);
+        const auto end = originals[lot].slice_end;
+        auto event = settle(child, child.label, true, amended.data() + next, end - next);
         if (host.closed_trade_count() != start + 1)
             throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
                                           "Global exit expected one row per opening");
@@ -499,13 +503,8 @@ bool OrderLink::Run::book_children() {
             host.eventrades_count_ = even;
             host.trades_.resize(start);
             --closed;
-            while (next < slices.size() && slices[next].child == lot) {
-                auto& row = amended[next];
-                row.exit_time = transaction.exit_time;
-                row.exit_id = transaction.exit_id;
-                row.exit_comment = transaction.exit_comment;
-                row.exit_from_bracket = true;
-                row.exit_intent = transaction.exit_intent;
+            while (next < end) {
+                const auto& row = amended[next];
                 host.add_closed_profit(row.pnl);
                 if (row.pnl > 0) ++host.win_trades_count_;
                 else if (row.pnl < 0) ++host.loss_trades_count_;

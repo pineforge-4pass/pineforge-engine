@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <string_view>
 #include <unordered_set>
 #include <vector>
 
@@ -33,6 +34,13 @@ struct BacktestEngine::NativeSettlementStage {
     bool use_selected = false;
     PositionSide incoming = PositionSide::LONG;
     bool was_long = false;
+    bool exit_from_bracket = false;
+    Trade::ExitIntent exit_intent = Trade::ExitIntent::Unspecified;
+    // The close can name a different target from the fill's opening lot.
+    std::string_view exit_id;
+    // Borrowed for this settlement only. These slices share one close.
+    Trade* close_slices = nullptr;
+    std::size_t close_slice_count = 0;
     double requested = 0.0;
     double selected_held = 0.0;
     double allocation_requested = 0.0;

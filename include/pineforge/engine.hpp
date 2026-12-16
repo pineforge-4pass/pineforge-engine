@@ -2046,8 +2046,7 @@ protected:
     execution::Result settle_source_staged_execution(
         NativeSettlementStage& stage, const execution::Fill& fill,
         const execution::LifecycleEffects& lifecycle,
-        const execution::PhysicalExecutionContext& context,
-        const std::function<void(Trade&)>& identify_close = [](Trade&) {});
+        const execution::PhysicalExecutionContext& context);
     void stage_native_settlement(
         NativeSettlementStage& stage,
         const execution::Action& action,

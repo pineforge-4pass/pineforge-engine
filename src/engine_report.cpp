@@ -2346,7 +2346,9 @@ const Trade& OpenReportRowSource::materialize(std::size_t index) const {
     while (materialized_.size() <= index) {
         const auto next = materialized_.size();
         auto trade = row(next);
-        owner_->source_stream_entry_comment(owner_->pyramid_entries_[next], trade.entry_comment);
+        auto comment = std::move(trade.entry_comment);
+        owner_->source_stream_entry_comment(owner_->pyramid_entries_[next], comment);
+        trade.entry_comment = std::move(comment);
         materialized_.push_back(std::move(trade));
     }
     return materialized_[index];

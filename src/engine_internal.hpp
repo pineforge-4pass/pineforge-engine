@@ -222,6 +222,14 @@ void set_close_total(Trade& row, Fold& prefix, double outstanding) {
     row.cumulative_pnl = prefix.pnl_sum - outstanding;
 }
 
+// Only the detached report row gets the caller's display text.
+inline void set_report_text(Trade& row, const std::string& entry_comment,
+                            std::string exit_id, std::string exit_comment) {
+    row.entry_comment = entry_comment;
+    row.exit_id = std::move(exit_id);
+    row.exit_comment = std::move(exit_comment);
+}
+
 // ── Report metrics (defined in engine_report.cpp) ──
 // Project one resident ledger row at a time on the sink path. Sink OFF keeps
 // its existing array construction, including its original padding behavior.

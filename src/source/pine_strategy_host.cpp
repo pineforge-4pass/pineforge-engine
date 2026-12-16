@@ -1222,9 +1222,9 @@ struct TradeReturn {
 
 Trade source::PineStrategyHost::presented_closed_trade(std::size_t index) const {
     Trade row = trades_.at(index);
-    row.entry_comment = entry_text(row);
-    row.exit_id = ExitText{trades_, index, ExitText::Id}.value();
-    row.exit_comment = ExitText{trades_, index, ExitText::Comment}.value();
+    auto exit_id = ExitText{trades_, index, ExitText::Id}.value();
+    internal::set_report_text(row, entry_text(row), std::move(exit_id),
+        ExitText{trades_, index, ExitText::Comment}.value());
     return row;
 }
 
