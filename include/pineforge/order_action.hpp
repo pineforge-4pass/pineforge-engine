@@ -365,7 +365,10 @@ inline bool on_quantity_grid(double q, double step) noexcept {
 }
 
 inline double step_units(double count, double step) noexcept {
-    return quantity_count(count * step) * quantity_unit;
+    // A whole step must survive booking even when it is finer than the
+    // fee unit. Keep the divisor positive for an empty, uncounted balance.
+    const double unit = std::clamp(step, std::numeric_limits<double>::denorm_min(), quantity_unit);
+    return std::round(count * step / unit) * unit;
 }
 
 // A book has a step count only if every lot has one. This local sum is
