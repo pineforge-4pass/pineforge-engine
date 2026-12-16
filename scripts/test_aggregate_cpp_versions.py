@@ -51,8 +51,8 @@ class AggregateVersions(unittest.TestCase):
         root = self.copied_root()
         path = root / "src/engine_stream.cpp"
         path.write_text(path.read_text().replace(
-            "integer(19); integer(broker_state_hash());",
-            "if (false) { integer(19); integer(broker_state_hash()); }", 1))
+            "integer(20); integer(broker_state_hash());",
+            "if (false) { integer(20); integer(broker_state_hash()); }", 1))
         with self.assertRaises(ValueError):
             checker.check(root)
 

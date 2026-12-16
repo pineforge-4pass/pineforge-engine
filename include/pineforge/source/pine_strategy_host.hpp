@@ -1566,7 +1566,7 @@ protected:
     std::string aux_security_input_tf_;
     std::vector<std::size_t> aux_security_chart_begin_;
     std::vector<std::size_t> aux_security_chart_end_;
-    // The retired-row compaction: the four above as the v4 extension folds them, digested
+    // The retired-row compaction: the four above as the extension folds them, digested
     // whenever they are set (never during a run): the fold reads one word
     // instead of every auxiliary bar.
     std::uint64_t aux_security_digest_ = 1469598103934665603ULL;

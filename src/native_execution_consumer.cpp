@@ -134,7 +134,7 @@ struct Fnv {
     void s(const std::string& v) noexcept { u(v.size()); bytes(v.data(), v.size()); }
 };
 
-// The v19 continuation's fold (native-consumer/v9, the v19 live-state hash change): one
+// The continuation fold (native-consumer/v11) uses one
 // multiply-xorshift per 64-bit word, in fold order, where Fnv above takes one
 // multiply per byte (the word-at-a-time scalar fold). A scalar is one word; a
 // string is its length, then its bytes eight at a time, the last word
@@ -993,7 +993,7 @@ void hash_group_effect_receipt(F& f, const native_order::GroupEffectReceipt& rec
     f.u(receipt.outcome_ordinal);
 }
 
-// The compact record of one committed event (v19): its kind, and the reason a
+// The compact record of one committed event: its kind, and the reason a
 // refusal, a cancel, a rejected match, a terminal fill, an activation or a risk
 // event carries. The live table, the core's counters and the receipts already
 // fold whatever an event changed; this keeps the one difference that leaves no
@@ -2423,7 +2423,7 @@ const NativeExecutionConsumer::SpecBarDigests& NativeExecutionConsumer::spec_bar
 }
 
 uint64_t NativeExecutionConsumer::continuation_hash() const noexcept {
-    // The v19 continuation (native-consumer/v9, the v19 live-state hash change) folds what a
+    // The continuation (native-consumer/v11) folds what a
     // resume continues from -- the consumer's live state -- and nothing that
     // only records how the run got there: the command history, the driver log
     // and the account log are readbacks, never inputs, so a read costs the
@@ -3620,7 +3620,7 @@ bool NativeExecutionConsumer::begin_ready(BacktestEngine& engine, NativeRunPhase
     driver_marks_ = {};
     driver_mark_count_ = 0;
     applied_events_ = 0;
-    // The v19 running digests restart with the request core they cover and
+    // The running digests restart with the request core they cover and
     // with the closed rows reset_run_state cleared above.
     event_records_.reset();
     group_receipts_.reset();
@@ -9494,7 +9494,7 @@ void NativeExecutionConsumer::invoke_applied_callback(
                 host->on_native_margin_call(receipt);
             }
         }
-        // v19: the rows this execution booked are final now that its host has
+        // The rows this execution booked are final now that its host has
         // been notified of it (closed_rows_digest). Debug builds fold them at
         // once, so a later amendment of one is caught at the run's end. There
         // is no digest reader here: leave the pending suffix to its callbacks.
@@ -14067,7 +14067,7 @@ void NativeExecutionConsumer::note_committed_events(
     }
 }
 
-// The v19 broker-state hash's closed rows (pineforge-broker-state/v19): each
+// The broker-state hash's closed rows (pineforge-broker-state/v20): each
 // row's (entry_time, exit_time, entry_price, exit_price, qty, pnl), in the
 // canonical bytes of BrokerStateHashSink, chained over the rows in order.
 // A row is final once the applied notification of the execution that booked

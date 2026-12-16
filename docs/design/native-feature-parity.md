@@ -433,7 +433,7 @@ closure markers and `scripts/check_design_inventory.py`).
 | L9 | `NativeRiskLimits`, `NativeRiskEvent`, `MatchRejectReason::RiskLimit` → A.8 | `risk` unset for the adapter; its ledger (`SourceDayLedger` pine_adapter.hpp:1479) untouched — **retained after measurement, audit lane N12; native-only by ruling, audit lane P6: §3.6.1** | risk probes: same halt bar (F); each limit + the day-boundary basis (O); breach, forced close, cancellation, next-day reset (S) |
 | L10 | `PINEFORGE_EXPORT_NATIVE_STRATEGY(Class)` (§2.v) | build-only | the examples run in ctest; the independence checker compiles the relocated examples |
 | L11 | — (renames / moves, §2.ii a-i) | rename / move only; hashed enumerator values pinned; sweep unchanged | — |
-| L12 | — (§2.ii j-m) | **not neutral**: coordinated sweep, waiver updates, hash-domain plan (the `"pineforge-broker-state/v17"` literal of that wave, since moved to `"pineforge-broker-state/v19"` engine_state_hash.cpp:60 and pinned to one occurrence by check_broker_state_hash_coverage.py:229) | trades identical, hashes re-baselined once | <!-- verified HEAD -->
+| L12 | — (§2.ii j-m) | **not neutral**: coordinated sweep, waiver updates, hash-domain plan (the `"pineforge-broker-state/v17"` literal of that wave, since moved to `"pineforge-broker-state/v20"` engine_state_hash.cpp:60 and pinned to one occurrence by check_broker_state_hash_coverage.py:229) | trades identical, hashes re-baselined once | <!-- verified HEAD -->
 | L13 | `pf_native_*` symbols (§2.iii) | additive symbols; `check_c_abi_runtime.py` exits 0 | a pure-C twin of the market example reproduces the C++ trade rows (O) and the event-history hash (F); C test: submit a market, replace a limit, cancel a child, read the Applied event (S) |
 
 ### 3.4 Input dependency notes against the R5-11 order
@@ -1089,7 +1089,7 @@ row C).
 
 | # | cost | measured on `fd785928` | ruling |
 |---|---|---|---|
-| **A** | the Pine adapter's recording fold: O(retained history) per row | ×3.92 to ×4.02 per doubling — 9.26 s at 800 bars of order-and-cancel, 19.5 s at 2,688 bars of re-issue — against at most 0.015 s with recording off | **open**: blocked on storage and a write barrier outside the notification implementation; no epoch needed; value witness pinned. **Resolved** by the retired-row compaction (`pineforge-source-adapter/v4`): retired rows are erased and the logs fold as running digests, so a row costs what is live; **completed** by the cancelled-origin retirement for the one shape the retired-row compaction still held, an exit cancelled and re-placed every bar at one level |
+| **A** | the Pine adapter's recording fold: O(retained history) per row | ×3.92 to ×4.02 per doubling — 9.26 s at 800 bars of order-and-cancel, 19.5 s at 2,688 bars of re-issue — against at most 0.015 s with recording off | **open**: blocked on storage and a write barrier outside the notification implementation; no epoch needed; value witness pinned. **Resolved** by the retired-row compaction (`pineforge-source-adapter/v4`): retired rows are erased and the logs fold as running digests, so a row costs what is live; **completed** by the cancelled-origin retirement for the one shape the retired-row compaction still held, an exit cancelled and re-placed every bar at one level | <!-- verified HEAD -->
 | **B — historical** | the pre-v19 kernel recorder's closed-row walk: O(closed rows) per row | ×2.61 rising to ×3.64 per doubling with trades (0.80 s at 24,000 bars and 1,200 closed rows) against ×1.94 to ×2.08 without | **historical ruling, superseded** by the v19 value epoch (the v19 live-state hash change): each closed row now folds once, into a running digest |
 | **C** | the terminal continuation capture (the capture profile) | 0.048 to 0.052 s, 23 to 24 % of the 43,008-bar gated replay | **revised** by the deferred continuation capture (supervisor ruling): latched as a view, folded on first read; no value moves. **Eager again** since the v19 live-state hash change: the v19 fold is the live state alone, so a view saves nothing |
 | **D** | the kernel's cohort rosters on a Pine host: O(openings) per row (the v19 live-state hash change's finding) | ×2.45, ×2.80, ×3.06 per doubling from 4,000 to 32,000 bars of a flip recorded per bar on `91d65ad6` (0.206 s to 4.33 s), against ×2.02 with recording off | **resolved** by the cancelled-origin retirement: the adapter takes an origin that can no longer be bound off its kernel roster, so the continuation folds the openings that still work or hold a lot |
@@ -1168,15 +1168,13 @@ and the same home, saves only the 256-entry tables, and moves every Pine
 hash: an epoch decision (`pineforge-source-adapter/v3` to v4), not a neutral <!-- verified HEAD -->
 change.
 
-**Resolved by the retired-row compaction, through the epoch.** the retired-row compaction took neither the
-barrier nor per-row transforms: it made the retained history go away. At each
-bar open, after `observe_terminal_receipts` has consumed every command event
-up to the high water, `PineExecutionAdapter::erase_retired_rows` erases the
-placement row of every request the adapter and the kernel no longer work,
-unless a root still names it (an opened origin, an open lot, a queued
-command's snapshot or request, an anchored leg, a short-seed plan, an event
-above the receipt cursor) or a whole-table scan could still accept it (the
-pins K1 to K8 in that function's comment). What the later scans read of an
+**Resolved by the retired-row compaction, through the epoch.** The retired-row compaction took neither the
+barrier nor per-row transforms: it made the retained history go away. In that
+version, the sweep at each bar open erased the placement row of every
+request the adapter and the kernel no longer worked,
+unless a root still named it (an opened origin, an open lot, a queued
+command's snapshot or request, an anchored leg, a short-seed plan, a command
+event) or a whole-table scan could still accept it. What the later scans read of an
 erased row stays as a compact record: the per-id sequence minima and the first
 non-margin ids in `PlacementTable`, the consumed legs and the settled members
 of a bracket family (`BracketRoster`), the sides of a cohort's erased openings
@@ -1365,7 +1363,7 @@ still needs the storage and the contract, and it moves every broker hash: an
 epoch decision (then `pineforge-broker-state/v18`, since advanced). <!-- verified HEAD -->
 
 **Revised by the v19 value epoch (the v19 live-state hash change).** The epoch took that
-decision: `pineforge-broker-state/v19` folds the closed rows as their count and
+decision: `pineforge-broker-state/v19` folded the closed rows as their count and <!-- verified HEAD -->
 a running digest the heap-owned execution consumer keeps
 (`NativeExecutionConsumer::closed_rows_digest`), so no `BacktestEngine` member
 moved for it. The contract is explicit: a row is final once the applied

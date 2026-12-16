@@ -7,6 +7,7 @@ version number follows semantic versioning over the surfaces the
 
 ## Unreleased (1.16.0)
 
+- Broker and stream hashes advance to v20, the native consumer to v11 and the source adapter to v5; compare hashes only within the same version.
 - 2.0.0: Rebuild every C++ strategy module and native host against the 2.0.0 headers and library. The C++ epoch moves from `engine_script_run_v20` to `engine_script_run_v21` so an object built against earlier headers fails at link time instead of reading a changed layout.
 - Pine risk limits now keep one count across windows joined by `U` in `session`. A comma starts a new risk day.
 - 2.0.0: Native accounts convert at the rate in force at each chart bar's open. Before matching, the opening margin check comes first, then the roll check, both at the same price for the same position.

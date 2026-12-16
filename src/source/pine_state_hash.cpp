@@ -178,7 +178,7 @@ void hash_placement(BrokerStateHashSink& f, const source::PlacementSnapshot& val
     f.d(value.requested_qty); f.d(value.projection_remaining_qty);
     f.d(value.qty_percent); f.d(value.requested_qty_percent); f.b(value.is_long); f.b(value.immediately);
     f.b(value.opening); f.b(value.deferred_cohort);
-    // Conditional v19/v4 retirement fact: an untouched placement retains
+    // Conditional retirement fact: an untouched placement retains
     // its byte spelling. This receipt decides the filled-limit K1 exception.
     if (value.filled_exit) f.u(0x66696c6c6564ULL);
     f.b(value.reservation_deferred_to_pending_entry);
@@ -501,7 +501,7 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     for (const auto& row : cohorts_by_id_.all_sorted()) {
         const auto& key = row.first; const auto& cohort = row.second;
         f.s(key); f.u(cohort.handle.value); f.i(cohort.cycle);
-        // v4: the origin roster is append-only; its members fold once each,
+        // The origin roster is append-only; its members fold once each,
         // when appended (OriginRoster::digest).
         f.u(cohort.origins.size()); f.u(cohort.origins.digest());
         hash_native_handle_vector(f, cohort.opened);
@@ -517,7 +517,7 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     }
     f.u(cohorts_by_id_.size());
     cohorts_by_id_.for_each_id([&](const auto& key) { f.s(key); });
-    // v4: the rows the table still holds, in incarnation order, and what the
+    // The rows the table still holds, in incarnation order, and what the
     // erased ones left: the high water, how many, and a running digest of
     // their identities (PlacementTable::erased_digest).
     // O1W's terminally filled, non-revivable limits use the same erase/fold
@@ -540,7 +540,7 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     for (const auto& pair : bracket_families_) bracket_keys.push_back(pair.first);
     std::sort(bracket_keys.begin(), bracket_keys.end()); f.u(bracket_keys.size());
     for (const auto key : bracket_keys) {
-        // v4: the settled prefix as its count and running digest, the
+        // The settled prefix as its count and running digest, the
         // working tail in full, and consumed-origin facts, including a
         // fact-only family whose members were cancelled.
         const auto& family = bracket_families_.at(key);
@@ -553,7 +553,7 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     // Immutable wholly settled families are still addressable for a later
     // bracket cancel/re-issue. Their keyed digest changes on archive, restore
     // and erase, so reads cost only active families. This versioned extension
-    // is absent when no family is archived; the v4 working-tail fold above
+    // is absent when no family is archived; the working-tail fold above
     // keeps its spelling. Run identity is normalized as for native handles.
     if (!settled_bracket_families_.empty()) {
         f.s("pineforge-settled-bracket-families/v1");
@@ -685,14 +685,14 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     // its historical fingerprint position and bytes without copying the
     // roster at every mutation boundary.
     hash_native_handle_vector(f, live_handles_);
-    // v4: a log no decision reads, folded once per receipt when recorded.
+    // No decision reads this log. Each receipt enters the digest once.
     f.u(dropped_close_count_); f.u(dropped_close_digest_);
     f.u(open_entry_fees_.size());
     for (const auto& fee : open_entry_fees_) {
         hash_native_handle(f, fee.opening); f.s(fee.source_id); f.d(fee.units);
         f.d(fee.nonpercent_fee);
     }
-    // v4: the final prefix folded once, the current bar's tail in full.
+    // Fold the final prefix once and the current bar's tail in full.
     NativeExecutionConsumer::ClosedTradePrefix trade_prefix{};
     std::int64_t last_cycle = 0;
     double held_units = 0.0;
@@ -764,9 +764,7 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     f.u(0); f.u(0); f.u(0); f.u(0);
     // No close batch: no sites, no bar, no queue and no reserved units.
     f.u(0); f.i(-1); f.u(0); f.d(0.0); f.d(0.0);
-    f.u(receipt_cursor_);
     f.u(last_applied_ordinal_);
-    f.u(terminal_receipt_cursor_);
     f.i(entry_attempt_bar_); f.u(entry_attempts_on_bar_);
     f.b(materializing_relative_);
     f.i(last_cycle);
@@ -808,7 +806,7 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     f.d(coof_script_bar_.open); f.d(coof_script_bar_.high); f.d(coof_script_bar_.low);
     f.d(coof_script_bar_.close); f.d(coof_script_bar_.volume); f.i(coof_script_bar_.timestamp);
     f.b(coof_script_bar_valid_);
-    // v4: a log no decision reads, folded once per new script bar.
+    // No decision reads this log. Fold it once per new bar.
     f.u(pooc_close_basis_count_); f.i(pooc_close_basis_last_bar_); f.u(pooc_close_basis_digest_);
     f.d(pooc_open_basis_); f.i(pooc_open_script_bar_); f.i(close_all_pending_script_bar_);
     f.d(last_fx_rate_); f.i(position_open_script_bar_); f.u(position_open_epoch_); f.i(position_open_bar_index_);
@@ -1251,7 +1249,7 @@ void source::PineStrategyHost::hash_host_extension(BrokerStateHashSink& f) const
     f.i(source_bar_index_); f.u(source_callback_count_);
     f.b(source_configuration_.configured); f.b(source_prepare_failed_);
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
-    // v4: the auxiliary feed and its chart ranges never change during a run;
+    // The auxiliary feed and its chart ranges never change during a run;
     // their digest is taken when they are set (refresh_aux_security_digest:
     // aux_security_bars_, aux_security_input_tf_, aux_security_chart_begin_,
     // aux_security_chart_end_).

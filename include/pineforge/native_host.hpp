@@ -1412,7 +1412,7 @@ public:
     /// above stays unchanged.
     uint64_t native_order_fill_digest() const;
     /// The closed rows (the engine's trades_) are part of broker_state_hash(), folded
-    /// once each through a running digest (pineforge-broker-state/v19). A row is final
+    /// once each through a running digest (pineforge-broker-state/v20). A row is final
     /// once the applied notification of the execution that booked it has returned; a
     /// host may amend it until then. A host that amends or reorders a final row names
     /// the first row it changed here, before the next hash read, and the kernel folds

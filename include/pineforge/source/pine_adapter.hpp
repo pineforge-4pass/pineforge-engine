@@ -55,14 +55,14 @@ class PositionTailSummary;
 struct CommandScratchRun;
 }
 
-// The v4 digest folds the adapter's live state -- the placement rows it
+// The v5 digest folds the adapter's live state -- the placement rows it
 // still holds, compact records of the erased ones, the pending queues -- and
 // running digests of its append-only logs, each element folded once, so the
 // extension costs what is live per read, not what the run has done.
 // This retirement representation also covers terminal exit fills, which
 // fold conditionally, and wholly settled bracket families use the explicit
 // pineforge-settled-bracket-families/v1 subdomain (native-feature-parity.md).
-inline constexpr char kSourceAdapterDomain[] = "pineforge-source-adapter/v4";
+inline constexpr char kSourceAdapterDomain[] = "pineforge-source-adapter/v5";
 
 // The adapter's forced-close vocabulary. These strings are TradingView report
 // shape, so they are written and read entirely inside the source layer: the
@@ -778,7 +778,7 @@ public:
         return false;
     }
 
-    // The v4 extension fold's view of the erased rows: how many, and a
+    // The extension fold's view of the erased rows: how many, and a
     // running digest of each one's identity (family, source id, from_entry,
     // command sequence), folded once, when it left.
     std::uint64_t erased_digest() const noexcept { return erased_digest_; }
@@ -906,7 +906,7 @@ public:
     }
     const std::vector<native_order::RequestHandle>& members() const noexcept { return items_; }
     // A running digest of the members' incarnations, each
-    // folded once, when it was appended (the v4 extension fold's view).
+    // folded once, when it was appended.
     std::uint64_t digest() const noexcept { return digest_; }
     static OriginRoster from_retired(std::size_t count, std::uint64_t digest);
     const native_order::RequestHandle& operator[](std::size_t global) const;
@@ -1213,7 +1213,7 @@ public:
     const std::vector<std::pair<std::uint8_t, std::uint64_t>>& consumed_facts() const noexcept {
         return consumed_;
     }
-    // The settled prefix as the v4 extension fold reads it: its count, and
+    // The settled prefix as the extension fold reads it: its count, and
     // its running digest -- with every parked run's place, count and digest
     // folded after it while any is parked.
     std::size_t settled_count() const noexcept { return settled_count_; }
@@ -1754,7 +1754,7 @@ public:
     void permute_exit_phase_rows(std::size_t start, std::size_t count,
                                 const std::function<std::size_t(std::size_t)>& source_at);
     void hash_state(BrokerStateHashSink&) const;
-    // The v4 folds of one dropped-close receipt and one exit phase, onto a
+    // The folds of one dropped-close receipt and one exit phase, onto a
     // running digest (pine_state_hash.cpp).
     static std::uint64_t fold_dropped_close(std::uint64_t digest,
                                             const DroppedCloseReceipt& receipt) noexcept;
@@ -2013,8 +2013,6 @@ private:
     void refresh_pending_view() noexcept;
     using ReceiptHighWaterReader = std::uint64_t (*)(const NativeStrategyHost&) noexcept;
 
-    // The broker-state hash includes the terminal receipt cursor.
-    std::uint64_t terminal_receipt_cursor_ = 0;
     // Retired receipt-reader bindings that PineStrategyHost installed
     // at every begin. They only identified the host as a
     // PineStrategyHost. The readers ask the host's
@@ -2089,7 +2087,7 @@ private:
     std::vector<native_order::RequestHandle> live_handles_;
     std::vector<native_order::RequestHandle> first_open_newborns_;
     // The dropped-close receipts were a log no decision reads;
-    // v4 keeps their count and a running digest, each folded once
+    // The extension keeps their count and a running digest, each folded once
     // (fold_dropped_close, pine_state_hash.cpp).
     std::uint64_t dropped_close_count_ = 0;
     std::uint64_t dropped_close_digest_ = 1469598103934665603ULL;
@@ -2117,7 +2115,6 @@ private:
     alignas(std::map<SourceId, double>) [[maybe_unused]] std::byte reserved_ledger_bytes[
         2 * sizeof(std::map<SourceId, double>) + 3 * sizeof(std::vector<SourceId>)
         + 2 * sizeof(std::unordered_map<SourceId, std::uint64_t>) + 4 * sizeof(std::uint64_t)];
-    std::uint64_t receipt_cursor_ = 0;
     std::uint64_t last_applied_ordinal_ = 0;
     bool materializing_relative_ = false;
     // The parent whose fill the current materialize_relative_exits re-run
@@ -2150,7 +2147,7 @@ private:
     Bar coof_script_bar_{};
     bool coof_script_bar_valid_ = false;
     // The per-script-bar POOC close basis was a log no
-    // decision reads (the first basis each bar); v4 keeps the last bar key,
+    // decision reads (the first basis each bar); the hash keeps the last bar key,
     // the count and a running digest of the first basis of each new bar.
     std::int64_t pooc_close_basis_last_bar_ = std::numeric_limits<std::int64_t>::min();
     std::uint64_t pooc_close_basis_count_ = 0;

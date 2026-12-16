@@ -522,7 +522,7 @@ order type; the source extension hashes adapter and scheduler state instead
 (under `pineforge-source-adapter/v3`, advanced to v4). <!-- verified HEAD -->
 Native request/core/event values are `native_order_v8`, the private
 consumer identity is
-`native-consumer/v10`, driver types are `native_driver_v5`, and run specs are
+`native-consumer/v11`, driver types are `native_driver_v5`, and run specs are
 `native_run_spec_v3` (the higher-timeframe update adds `NativeRunSpec::subscriptions`, folded into
 the continuation hash only when it is non-empty; the margin update adds
 `NativeRunSpec::margin`, folded only when it is set; the calculation update adds `calculation`,
@@ -650,7 +650,7 @@ callers for `PINEFORGE_HAS_NATIVE_STRATEGY_HOST_V22` and stream layout 25.
 | `host-e7cdf05` immutable provider | `engine_script_run_v15` | <!-- verified HEAD -->
 | `host-ab9714b` immutable provider | `engine_script_run_v16` | <!-- verified HEAD -->
 | `host-fc7aad6` immutable provider | `engine_script_run_v18` | <!-- verified HEAD -->
-| Source extension | `pineforge-source-adapter/v4` |
+| Source extension | `pineforge-source-adapter/v5` |
 
 The verifier prepares seven immutable historical archives with the profile's
 compiler/settings and authenticates every receipt against the real archive and
@@ -761,9 +761,9 @@ its creating strategy module. A fully self-contained old module can still use
 its own matching runtime; this check does not turn it into a module of the current epoch.
 
 The current integrated representation uses generic broker fingerprint domain
-`pineforge-broker-state/v19` and stream fingerprint version 19; the source
-extension begins with `pineforge-source-adapter/v4`. Native consumer identity
-is `native-consumer/v10`, driver values own `native_driver_v5`, and run specs own
+`pineforge-broker-state/v20` and stream fingerprint version 20; the source
+extension begins with `pineforge-source-adapter/v5`. Native consumer identity
+is `native-consumer/v11`, driver values own `native_driver_v5`, and run specs own
 `native_run_spec_v3`. The timezone-content identity change bumped the consumer identity v7 -> v8: the
 continuation digest's *recipe* changed, because the timezone identity entered
 it as `TimezoneIdentityDescriptor::resource_digest` — an FNV-1a over the zone
@@ -775,7 +775,7 @@ consumer's live state only, word by word (one multiply-xorshift per 64-bit
 word), and no longer the command history, the driver log or the account log;
 it folds the order core's two counters and running digests of its group-effect
 receipts, its cohort receipts and a compact record (kind and reason) of every
-committed event; and the broker fingerprint `pineforge-broker-state/v19` folds
+committed event; and the former broker fingerprint `pineforge-broker-state/v19` folded <!-- verified HEAD -->
 the closed rows as their count and a running digest, each row once it is final,
 instead of every row at every read. A row is final once the applied
 notification of the execution that booked it has returned; a host that changes
@@ -789,6 +789,15 @@ re-pinned once, each marked "expectation corrected".
 Exact waypoint execution (#1223) bumps the consumer identity v9 -> v10:
 `NativeRunSpec` gains `exact_waypoint_execution`, and the pinned continuation
 and broker-state digests move once more, while no trade moves.
+
+Broker v20 folds the new continuation and host extension and drops two
+net profit roundoff values. Stream 20 folds that broker hash. Consumer v11
+includes fill priority and stretch, quantity remainders, lot fee marks and
+position margin. Adapter v5 includes the order book and its projections,
+claims and reservations, loss limits by unit, session dates and intrabar
+array requests. It drops two receipt counters that were always zero.
+Values from before this change are not comparable with the new hashes.
+
 The journal window originally moved the request values to
 the previous `native_order_v7`: the order core's command journal is a window with <!-- verified HEAD -->
 absolute positions, `RequestDefinition::root` and the core's chain index

@@ -757,9 +757,7 @@ void PineExecutionAdapter::reset_for_run() {
     intraday_loss_relabel_ordinals_.clear();
     consumed_partial_exit_cycles_.clear();
     opening_exit_facts_.clear();
-    receipt_cursor_ = 0;
     last_applied_ordinal_ = 0;
-    terminal_receipt_cursor_ = 0;
     materializing_relative_ = false;
     next_sequential_group_ = 0;
     source_batch_mutated_ = false;
@@ -1365,7 +1363,7 @@ std::uint64_t retired_rows_erased() noexcept { return rows_erased.load(std::memo
 //     first_open_newborns_, the precommit/terms target, a list the same call
 //     built from those): a live row is never erased;
 //   - by a kernel event (on_applied, observe_terminal_receipts, the commands
-//     visited after the receipt cursor): consumed before the sweep;
+//     visited from the start of the journal): consumed before the sweep;
 //   - by a handle another collection holds: the roots below keep the row;
 //   - by a whole-table scan: a row is kept while some scan could still accept
 //     it (the pins below), or the scan reads a compact record instead
@@ -1473,12 +1471,10 @@ void PineExecutionAdapter::sweep_retired_rows(const NativeDecisionContext& conte
     // adapter adopted on its first fill (on_applied) is one that is never a
     // live handle of the adapter's own.
     for (const auto& working : core.live()) root(working.definition->handle.incarnation);
-    // Commands above receipt_cursor_ are unobserved; even cancels issued
-    // during receipt observation name rows still needed at the next read.
-    // V19-B retires only acknowledged events. The adapter acknowledges no
-    // further than its monotone cursor, so the window includes every root.
-    assert(as_native_consumer(*consumer).event_window_start() <= receipt_cursor_ + 1);
-    as_native_consumer(*consumer).visit_commands_after(receipt_cursor_,
+    // Scan from the first command. Even a cancellation can name a row
+    // that must survive the sweep, so the window must include the start.
+    assert(as_native_consumer(*consumer).event_window_start() <= 1);
+    as_native_consumer(*consumer).visit_commands_after(0,
         [&](const native_order::CommandEvent& command) {
             std::visit([&](const auto& event) {
                 using Event = std::decay_t<decltype(event)>;
@@ -3421,8 +3417,8 @@ bool PineExecutionAdapter::capture_retirement_inputs(RetirementInputs& inputs) c
         const auto& native = as_native_consumer(*consumer);
         for (const auto& working : native.request_core().live())
             root(working.definition->handle.incarnation);
-        assert(native.event_window_start() <= receipt_cursor_ + 1);
-        native.visit_commands_after(receipt_cursor_, [&](const native_order::CommandEvent& command) {
+        assert(native.event_window_start() <= 1);
+        native.visit_commands_after(0, [&](const native_order::CommandEvent& command) {
             std::visit([&](const auto& event) {
                 using Event = std::decay_t<decltype(event)>;
                 if constexpr (std::is_same_v<Event, native_order::RejectedEvent>

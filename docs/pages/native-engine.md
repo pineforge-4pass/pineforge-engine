@@ -2026,8 +2026,8 @@ request that is no longer working; a trail's arm ordinal
 (`TrailTrack` `native_order.hpp:807`); the FX-roll margin check reads the
 last two driver points' instants; and a group-effect receipt whose outcome
 event was dropped stands on its own record. A host that wants the whole run
-after it has ended asks for `Full` (or `Commands`); the Pine adapter declares
-`Window` and acknowledges its receipt cursor as it observes the journal.
+after it has ended asks for `Full` (or `Commands`); the Pine host uses
+`Window` and acknowledges each applied event by its ordinal.
 
 A C host spells the retention in `pf_native_run_spec_ext_v1`'s fifth layout
 (below). A C caller that does not send it — `strategy_configure_native_v1`,
@@ -2271,8 +2271,8 @@ struct RegimeHost : pineforge::NativeStrategyHost {
 
 ### What the continuation and the broker-state hash fold
 
-Both digests fold **state**, not history (the v19 value epoch, the v19 live-state hash change:
-`pineforge-broker-state/v19`, stream fingerprint 19).
+Both digests fold **state**, not history. The current domains are
+`native-consumer/v11` and `pineforge-broker-state/v20`.
 
 - `native_continuation_hash()` folds what a resume continues from: the three
   semantic versions; the lifecycle and its phase; the bound session, the
@@ -2322,7 +2322,7 @@ Both digests fold **state**, not history (the v19 value epoch, the v19 live-stat
   the final mark, forgets them. Debug builds re-fold every digested row at each
   run's end and abort on a final row changed without a name. A C host never
   writes a closed row and has nothing to name.
-- `stream_state_hash()` leads with fingerprint version 19 and the
+- `stream_state_hash()` leads with fingerprint version 20 and the
   broker-state hash above.
 - The continuation a run's final `broker_state_hash()` folds is latched at
   the last script point and taken at once (the deferred continuation capture had latched a view
@@ -3701,7 +3701,7 @@ Pine/generated hosts derive from `pineforge::source::PineStrategyHost`, which
 derives from `NativeStrategyHost`; handwritten native hosts also derive from
 `NativeStrategyHost`. The source adapter/scheduler hash domain is
 `kSourceAdapterDomain` `pine_adapter.hpp:65`
-(`"pineforge-source-adapter/v4"`), while the public C ABI remains version 4.
+(`"pineforge-source-adapter/v5"`), while the public C ABI remains version 4.
 
 The ownership switch is complete: the compatibility loop and the source
 pending-order type are gone, and source commands lower into native requests.

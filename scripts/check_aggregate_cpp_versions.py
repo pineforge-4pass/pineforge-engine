@@ -54,9 +54,9 @@ def check(root: Path = ROOT) -> None:
         raise ValueError("source host must remain native-bound")
     if (root / "include/pineforge/source/pine_pending_intent.hpp").exists():
         raise ValueError("retired source PendingOrder header is still installed")
-    # R5 lane V19-E: the source extension folds live adapter state (v4).
-    if 'kSourceAdapterDomain[] = "pineforge-source-adapter/v4"' not in adapter:
-        raise ValueError("source adapter domain must remain v4")
+    # The source extension folds live adapter state.
+    if 'kSourceAdapterDomain[] = "pineforge-source-adapter/v5"' not in adapter:
+        raise ValueError("source adapter domain must remain v5")
     # N5: the fold's host seam is generic. BacktestEngine declares
     # hash_host_extension beside the deprecated hash_source_extension spelling,
     # the projection calls the generic one only, its default forwards to the
@@ -99,8 +99,8 @@ def check(root: Path = ROOT) -> None:
     generic_body = body(generic_hash,
                         r"(?:std::)?uint64_t\s+BacktestEngine::broker_state_hash_from_execution_hash\(\s*(?:std::)?uint64_t\s+execution_hash\)\s+const\s*\{",
                         "broker hash")
-    if not re.match(r"\s*BrokerStateHashSink\s+f;\s*f\.s\(\"pineforge-broker-state/v19\"\);", generic_body):
-        raise ValueError("broker hash requires the v19 domain")
+    if not re.match(r"\s*BrokerStateHashSink\s+f;\s*f\.s\(\"pineforge-broker-state/v20\"\);", generic_body):
+        raise ValueError("broker hash requires the v20 domain")
     if not re.search(r"hash_host_extension\(f\);\s*return\s+f\.h;\s*$", generic_body):
         raise ValueError("broker hash must end with the generic host extension")
     if "hash_source_extension" in generic_body:
@@ -109,10 +109,10 @@ def check(root: Path = ROOT) -> None:
                        r"uint64_t\s+BacktestEngine::stream_state_hash\(\)\s+const\s*\{",
                        "stream hash")
     compact = re.sub(r"\s+", "", stream_body)
-    if compact.count("integer(19);integer(broker_state_hash());") != 1:
-        raise ValueError("stream hash requires one unconditional v19 broker fold")
-    if "if(false){integer(19);integer(broker_state_hash());}" in compact:
-        raise ValueError("stream v19 fold must be unconditional")
+    if compact.count("integer(20);integer(broker_state_hash());") != 1:
+        raise ValueError("stream hash requires one unconditional v20 broker fold")
+    if "if(false){integer(20);integer(broker_state_hash());}" in compact:
+        raise ValueError("stream v20 fold must be unconditional")
 
 
 def parse_args(argv=None, *, parser_class=argparse.ArgumentParser):

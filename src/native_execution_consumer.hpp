@@ -579,7 +579,7 @@ public:
     void declare_bar_open_hook(bool implemented) noexcept { bar_open_hook_ = implemented; }
     void declare_precommit_hook(bool implemented) noexcept { precommit_hook_ = implemented; }
     bool has_bar_open_hook() const noexcept { return bar_open_hook_; }
-    // The v19 broker-state hash's closed-row half (pineforge-broker-state/v19,
+    // The broker-state hash's closed-row half (pineforge-broker-state/v20,
     // BacktestEngine::broker_state_hash_from_execution_hash): a running digest
     // of `rows`' six folded fields, each final row folded once. See the
     // definition for the finality rule. closed_rows_digest_holds re-folds the
@@ -2363,12 +2363,12 @@ private:
     // continuation read at every report point is not linear in the feed.
     mutable std::optional<SpecBarDigests> spec_bar_digests_;
     const SpecBarDigests& spec_bar_digests(const NativeRunSpec& spec) const noexcept;
-    // v19: the spec as the continuation folds it, one word taken once per
+    // The spec as the continuation folds it, one word taken once per
     // applied spec and run generation (spec_digest). The same pure cache
     // discipline as spec_bar_digests_, cleared with it (forget_spec_digests).
     mutable std::optional<uint64_t> spec_digest_;
     mutable uint64_t spec_digest_run_base_ = 0;
-    // v19 running digests of the order core's append-only rows, folded once
+    // Running digests of the order core's append-only rows, folded once
     // each at the commit that adds the row (note_committed_events,
     // note_cohort_receipts) and folded into the continuation as (count, h):
     // every committed event's compact record, the group-effect receipts and
@@ -2376,7 +2376,7 @@ private:
     AppendDigest event_records_{};
     AppendDigest group_receipts_{};
     AppendDigest cohort_receipts_{};
-    // v19 closed rows (closed_rows_digest): the running digest over
+    // Closed rows: the running digest over
     // trades_[0, closed_rows_digested_), and the mark below which rows are
     // final -- every row an execution booked whose applied notification has
     // returned. Derived from the engine's rows; reset with them in begin_ready.

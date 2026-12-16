@@ -75,7 +75,7 @@ uint64_t BacktestEngine::broker_state_hash_projection() const {
 uint64_t BacktestEngine::broker_state_hash_from_execution_hash(
         std::uint64_t execution_hash) const {
     BrokerStateHashSink f;
-    f.s("pineforge-broker-state/v19");
+    f.s("pineforge-broker-state/v20");
     f.u(execution_hash);
 
     // --- Position core ---
@@ -165,7 +165,7 @@ uint64_t BacktestEngine::broker_state_hash_from_execution_hash(
     f.d(max_contracts_held_long_);
     f.d(max_contracts_held_short_);
 
-    // v19: the closed rows fold as their count and the consumer's running
+    // Since v19 the closed rows fold as their count and the consumer's running
     // digest of them, each row folded once, when it is final -- not a walk of
     // every row at every read, which made per-bar recording quadratic
     // (NativeExecutionConsumer::closed_rows_digest has the finality rule).

@@ -475,8 +475,8 @@ and `<pineforge/native_module.hpp>` (@ref native_engine).
   uses of the addition rule are #315 and #316, in 1.1.0. Values from builds
   before 1.0.0 are not comparable. `scripts/check_aggregate_cpp_versions.py`
   and `scripts/check_broker_state_hash_coverage.py` pin the domain tags
-  `pineforge-broker-state/v19` and `pineforge-source-adapter/v4` and the stream
-  fingerprint's version 19; witness rows pin values —
+  `pineforge-broker-state/v20` and `pineforge-source-adapter/v5` and the stream
+  fingerprint's version 20; witness rows pin values —
   `test_native_host_hash_extension`, `test_native_lean_path`,
   `test_native_continuation_view`,
   `test_adapter_quiet_bar`, `test_publication_witness` among them. Two limits:

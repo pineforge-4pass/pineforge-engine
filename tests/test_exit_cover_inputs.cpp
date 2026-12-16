@@ -11,12 +11,10 @@ using Cause = pineforge::source::PineCancellationCause;
 using Handle = pineforge::native_order::RequestHandle;
 
 struct Sweep { friend auto member(Sweep); };
-struct Cursor { friend auto member(Cursor); };
 struct Families { friend auto member(Families); };
 struct Settled { friend auto member(Settled); };
 struct Key { friend auto member(Key); };
 template struct Access<Sweep, &Adapter::sweep_retired_rows>;
-template struct Access<Cursor, &Adapter::receipt_cursor_>;
 template struct Access<Families, &Adapter::bracket_families_>;
 template struct Access<Settled, &Adapter::settled_bracket_families_>;
 template struct Access<Key, &Adapter::key_for>;
@@ -57,7 +55,6 @@ struct CoverHost final : pineforge::source::PineStrategyHost {
         require(cycle > 0, "exit inputs need an open lot");
         // Isolate the sweep's placements from the live host's commands.
         Adapter book(*this);
-        book.*member(Cursor{}) = adapter_.*member(Cursor{});
         book.bind_exit_scratch(pineforge::source::detail::exit_scratch(adapter_));
         auto& rows = book.*member(Placements{});
         rows.fixture_use_memory_auxiliary_tables();
