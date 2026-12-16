@@ -3418,7 +3418,10 @@ static void check_request_sizing_tail(void) {
     CHECK(signal.filled_units > 0.0, "the SIGNAL arm never filled");
     CHECK(resolved.filled_units == signal.filled_units,
           "the two price choices disagree on the buy limit");
-    CHECK(fabs(signal.filled_units - SIZED_CASH / signal.limit_price) < 1e-9,
+    // derived from rule 18c: every size is cut down to whole units (1e-8 without a declared step), never rounded up.
+    // expectation corrected: 5.113636363636363 -> 5.11363636, because 900 / (196 - 20) buys 511363636 units.
+    const double count = floor(SIZED_CASH * 1e8 / signal.limit_price);
+    CHECK(fabs(signal.filled_units - count * 1e-8) < 1e-9,
           "the SIGNAL arm did not size at the limit");
     strategy_native_host_free(resolved.host);
     strategy_native_host_free(signal.host);

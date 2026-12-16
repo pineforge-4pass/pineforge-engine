@@ -159,8 +159,11 @@ void differential_sized_matches_hand_resolved_host_sized() {
             // the charge it reserves against is fee_value/100 of the notional
             // (engine.hpp calc_commission).
             if (reserve) cash /= 1.0 + fee_value / 100.0;
-            double units = hand_units(cash, price, 1.0, facts.active_fx);
-            if (grid) units = hand_floor(units, *grid);
+            // HostSized answers pass through without a cut, so the host must count the steps.
+            // derived from rule 18c: every size is cut down to whole units (1e-8 without a declared step), never rounded up.
+            // expectation corrected: 99.99900000999989 -> 99.99900000, because the reserve leaves just under the next step.
+            const double quotient = hand_units(cash, price, 1.0, facts.active_fx);
+            const double units = hand_floor(quotient, grid.value_or(1e-8));
             return no::ExecutionTerms{price, units, no::OpeningShape::Transact};
         };
         const auto hand_applied = open_once(
@@ -292,7 +295,9 @@ void cash_value_units_are_exact_and_the_sizing_point_matters() {
         const auto applied = open_once(host, spec("l3-cash"),
                                        sized_open(no::CashValue{1000.0}), {price});
         scenario = "cash value exactness";
-        CHECK(bits(applied.opened_units) == bits(1000.0 / price));
+        // derived from rule 18c: every size is cut down to whole units (1e-8 without a declared step), never rounded up.
+        // expectation corrected: 3.3333333333333335 -> 3.33333333, because 1000 at 300 buys 333333333 whole units.
+        CHECK(bits(applied.opened_units) == bits(hand_floor(1000.0 / price, 1e-8)));
         CHECK(bits(applied.resolved_price) == bits(price));
     }
 
@@ -401,8 +406,8 @@ void invalid_bases_are_rejected_and_dust_is_unresolved() {
     CHECK(dust_reached);
 }
 
-// ExplicitUnits keeps the literal quotient. On a gridded run that is admitted
-// only when the quotient already sits on the grid.
+// With a declared grid, ExplicitUnits keeps the literal quotient and admits
+// it only when the quotient already sits on the grid.
 void explicit_units_policy_keeps_the_literal_quotient() {
     auto setup = spec("l3-explicit-grid");
     setup.quantity_grid = 1.0;
@@ -986,7 +991,7 @@ void the_sizing_preview_is_the_acceptance_arithmetic() {
     const auto hash_before = host.native_continuation_hash();
     const auto events_before = host.native_events(0).size();
 
-    // ExplicitUnits publishes the raw quotient: 5000 / 1.001 / 100 = 49.95...
+    // With a declared grid, ExplicitUnits publishes the raw quotient: 5000 / 1.001 / 100 = 49.95...
     const auto raw = host.native_sized_units(cash, 100.0, 10000.0, 1.0);
     REQUIRE(raw.has_value());
     CHECK(bits(*raw) == bits(hand_units(5000.0 / (1.0 + 0.1 / 100.0), 100.0, 1.0, 1.0)));

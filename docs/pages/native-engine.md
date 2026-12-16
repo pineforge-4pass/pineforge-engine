@@ -197,7 +197,7 @@ Always set, with documented defaults in the header:
 
 Optional, absent unless set:
 
-- `quantity_grid`: finite > 0 when declared; checks explicit units without resizing them. Without it, explicit sizes are cut to whole `1e-8` units.
+- `quantity_grid`: finite > 0 when declared; checks explicit units without resizing them. Without it, explicit sizes and sizes calculated from cash or equity are cut down to whole `1e-8` units.
 - `quantity_tolerance`: finite > 0, in units; two quantities within it are one
   quantity to the settlement (a close within it of a FIFO boundary ends there,
   a dust lot a close reaches closes whole). See *What a host gets from a
@@ -672,7 +672,8 @@ Without a declared grid, submit and replace cut the magnitude of a `Transact`,
 before issuing a handle. The stored size is the count times `1e-8`, with the
 original sign. A zero count has the same refusal as a zero input. See
 [order machine rule 18](../order-machine.md). This does not install a grid
-in the run spec or change how a deferred size is resolved.
+in the run spec. The kernel uses the same minimum unit when it converts a
+`Sized` cash or equity basis. It does not cut a host's own terms answer.
 
 A `quantity_grid`, when present, admits Transact/Reduce quantities on the
 exact binary64 grid in `native_order.hpp`, and a `Reduce` whose units are a
@@ -3485,11 +3486,14 @@ sizing cash by `1 + fee_value / 100` when the run's fee kind is
 `NativeFeeKind::Percent`, and is an exact no-op for every other fee kind.
 `NativeRunSpec::fee_value` is a percent, exactly as the charge reads it
 (`calc_commission` bills `fee_value / 100` of the account notional), so a
-0.1 % fee reserves 0.1 % of the sizing cash. `grid_policy` reuses
-`ExecutionGridPolicy`: `SnapToGrid` floors the units onto the run's
-`quantity_grid`; `ExplicitUnits` keeps the literal quotient, which the ordinary
-on-grid terms gate then refuses as `InvalidTerms` when a grid is configured and
-the quotient is off it. The two are identical on an ungridded run.
+0.1 % fee reserves 0.1 % of the sizing cash.
+
+Without a `quantity_grid`, both `ExecutionGridPolicy` choices cut the
+decimal quotient down to whole `1e-8` units. The stored size is the count
+times `1e-8`. For example, 1000 at 300 buys `333333333 × 1e-8` units.
+With a declared grid, `SnapToGrid` floors the units onto it. `ExplicitUnits`
+keeps the literal quotient, which the ordinary terms gate refuses as
+`InvalidTerms` if it is off that grid.
 
 The grid floor is the largest grid multiple at or below the quotient: it never
 lands above it, and a quotient of at least one whole step is never refused for
@@ -3551,7 +3555,7 @@ quantity is frozen at the command) onto `Sized{CashValue, AtAcceptance,
 SignalOnTick, ExplicitUnits}` and keeps exactly three things of its own, all of
 them rounding or admission quirks the kernel deliberately does not model:
 *which* equity a percentage is taken of and its ten-significant-digit money
-rounding, which it hands over as the `CashValue` basis; its two lot floors,
+rounding, which it hands over as the `CashValue` basis; its two lot floors for declared grids,
 which is why it asks for `ExplicitUnits` and floors the kernel's quotient in
 its `resolve_execution_terms` override; and its own placement-time money-band
 and affordability gates, which consume a quantity before any request exists and
@@ -3599,7 +3603,8 @@ reserve when the intent asks for it, then the intent's grid policy — the very
 function the kernel runs at the call. It moves nothing
 and freezes nothing. `nullopt` means the run is not configured or the basis is
 unresolvable at those inputs: a non-positive money or denominator, or a
-below-one-step quotient under `SnapToGrid`. A host that gates a command on its
+quotient below one step under `SnapToGrid` or below `1e-8` under either
+policy when there is no declared grid. A host that gates a command on its
 quantity before it submits — an affordability check, a sibling reservation —
 reads the number here instead of keeping its own copy of the conversion
 (`tests/test_native_sizing_bases.cpp`, "sizing preview").

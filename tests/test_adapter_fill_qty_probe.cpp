@@ -182,8 +182,8 @@ public:
 // tick(close) = 0.9999 with a sizing equity of 9 998.99999996. The source's
 // rule rounds the money to ten significant digits first: sig10(E) = 9 999,
 // P = sig10(9 999 / 10 000) = 0.9999, which is not below the price -- the
-// order stands. The kernel's conversion of the same money at the same price
-// buys 9 999.99999996 lots, fewer than 10 000, and so does plain binary64
+// order stands. The kernel converts the unrounded cash at that tick and
+// buys 9 999.99999995 lots. The raw affordability price also falls short
 // (E / Q = 0.999899999996 < 0.9999): neither can answer the source's decision.
 void the_money_band_price_is_not_the_kernel_conversion() {
     NativeRunSpec spec;
@@ -222,8 +222,8 @@ void the_money_band_price_is_not_the_kernel_conversion() {
                 band_price, price, band_price < price ? "drop" : "admit", *kernel_lots, lots,
                 equity / lots);
     CHECK(!(band_price < price));
-    // expectation corrected: 10000 -> equity / price, because ExplicitUnits uses the unrounded cash (main).
-    CHECK(*kernel_lots == equity / price);
+    // expectation corrected: equity / price -> 9999.99999995, because rule 18c cuts the unrounded cash quotient just below 9999.99999996 to whole 1e-8 units.
+    CHECK(*kernel_lots == 999'999'999'995 * 1e-8);
     CHECK(*kernel_lots < lots);
     CHECK(equity / lots < price);
 }

@@ -1,32 +1,19 @@
 /*
  * test_adapter_sizing_relower.cpp — R5 R2.
  *
- * The differential for the Pine adapter's default-quantity sizing after it is
- * re-lowered onto the core's L3/L3b `native_order::Sized`.  Every case drives
- * BOTH the real Pine adapter (source::PineStrategyHost) and the real core (a
- * bare NativeStrategyHost that emits the kernel value kinds) on the SAME
- * account, instrument and bars.
+ * Compare the Pine order link with a native host that submits native_order::Sized
+ * on the same account, instrument and bars. The market cases pin the working
+ * tick including signed slippage (18a), then cut to whole steps (18c).
+ * With no declared step the core publishes whole 1e-8 units. With a declared
+ * step, ExplicitUnits gives the host the quotient for its own lot floor.
  *
- * What each case proves, in this order:
- *   1. the classification is live — the adapter really does lower these
- *      commands onto native_order::Sized, and really does not lower the ones
- *      the core cannot name;
- *   2. the re-lowering is NEUTRAL — the adapter books exactly the quantity it
- *      booked before R2, restated here from the pre-R2 source and pinned as a
- *      literal;
- *   3. the core plus the source override reproduce that same quantity bit for
- *      bit: the core resolves cash / (signal price * point value * fx) with
- *      the percentage fee reserve, and the override applies only the source
- *      lot floor on top.
- *
- * Provenance of every pinned "previous resolution": it is what
+ * previous_default_units() restates the pre-R2 conversion from
  *   src/source/pine_adapter.cpp@c54855e:1568-1591  default_sizing_units()
  * computed over
  *   src/source/pine_adapter.cpp@c54855e:1551-1566  sizing_snapshot()
  *   src/source/pine_adapter.cpp@c54855e:4628-4633  the slipped, re-snapped
  *                                                  market sizing price
- * restated by previous_default_units() below and cross-checked against the
- * literal quantity the run books.
+ * with the current minimum unit, cross-checked against the booked quantity.
  *
  * The exits are deliberately NOT re-lowered; case 5 is the measurement that
  * rules that out, and tests/test_native_sizing_bases.cpp keeps the matching
@@ -110,7 +97,7 @@ Bar mk_bar(int index, double o, double h, double l, double c) {
 // nearest_tick, floor_quantity_grid, source_money_round and
 // source_money_floor_lot are src/source/pine_adapter.cpp@c54855e:252-255,
 // :386-394, :396-402 and :404-413.  They are restated rather than called
-// because they are file-local to the adapter; every one is a literal copy.
+// because they were file-local to the adapter; the no-step floor uses rule 18c.
 
 double nearest_tick(double value, double tick) {
     if (!std::isfinite(value) || !(tick > 0.0)) return value;
@@ -155,16 +142,14 @@ struct Account {
     int slippage = 0;               // TradingView slippage, in ticks
 };
 
-// The sizing price of a default-sized MARKET entry before R2, and the sizing
-// price SizePrice::SignalOnTick names after it.
+// Both signal modes include the adverse market slippage in the tick count.
 double market_sizing_price(const Account& a, double signal_close, bool is_long) {
-    const double mark = nearest_tick(signal_close, a.mintick);
-    return nearest_tick(mark + (is_long ? 1.0 : -1.0) * a.slippage * a.mintick, a.mintick);
+    const double ticks = std::floor(signal_close / a.mintick + 0.5);
+    return (ticks + (is_long ? a.slippage : -a.slippage)) * a.mintick;
 }
 
-// default_sizing_units() exactly as it stood before R2: the money, the
-// percentage fee reserve, the division and the type-specific lot floor, in
-// that order.
+// Restate the money, percentage fee reserve and division, then apply the
+// declared lot floor or the rule 18c minimum unit.
 double previous_default_units(const Account& a, QtyType type, double value,
                               double signal_close, bool is_long, double equity) {
     const double price = market_sizing_price(a, signal_close, is_long);
@@ -195,7 +180,8 @@ double source_sizing_cash(const Account& a, QtyType type, double value, double e
 }
 
 double source_lot_floor(const Account& a, QtyType type, double units) {
-    if (type == QtyType::PERCENT_OF_EQUITY && a.qty_step > 0.0) {
+    if (!(a.qty_step > 0.0)) return units; // The kernel already counted the 1e-8 units.
+    if (type == QtyType::PERCENT_OF_EQUITY) {
         return source_money_floor_lot(units, a.qty_step);
     }
     return floor_quantity_grid(units, a.qty_step);
@@ -332,9 +318,7 @@ NativeRunSpec core_spec(const Account& account, const char* key) {
     // The adapter stages TradingView's commission straight through
     // (src/source/pine_adapter.cpp:1448-1449): fee_value is a PERCENT.
     spec.fee_value = account.fee_percent;
-    // The Pine run leaves the price grid at None: the source owns every
-    // booked price.  That is exactly why the sizing price needs
-    // SizePrice::SignalOnTick and cannot use SizePrice::Signal.
+    // The fill grid stays at None. Both signal modes still use price_tick.
     if (account.qty_step > 0.0) spec.quantity_grid = account.qty_step;
     return spec;
 }
@@ -432,7 +416,7 @@ void default_budgets_open_their_call_time_units() {
 }
 
 // ===========================================================================
-// 2. A cash entry: neutral, and reproduced by the core plus the floor.
+// 2. A cash entry: the core plus the declared lot floor.
 // ===========================================================================
 //
 // bar0  close(S)  default-sized (cash) long entry
@@ -444,16 +428,16 @@ void a_cash_entry_is_the_core_quotient_under_the_source_floor() {
         double signal_close;
         int slippage;
         double qty_step;
-        double previous;      // the restated quantity after the step cut
+        double previous;      // the restated conversion, including the minimum unit
     };
     // 125.00 is exactly 12500 * 0.01 in binary64; 2517.70 is not — the decimal
     // literal the corpus feeds carry is one ULP below 251770 * 0.01, which is
     // why the sizing price must be rounded onto the tick ladder at all.
     const Row rows[] = {
         {"on-grid close, no slip", 125.0, 0, 0.0, 40.0},
-        // expectation corrected: 1.9859395480001587 -> 1.98593954, because rule 18 cuts 5000 / 2517.70 to 198593954 steps.
+        // expectation corrected: 1.9859395480001587 -> 1.98593954, because rules 18a and 18c cut 5000 / (251770 * 0.01) to 198593954 whole units of 1e-8.
         {"off-grid close, no slip", 2517.70, 0, 0.0, 198'593'954 * 1e-8},
-        // expectation corrected: 1.9859158845467941 -> 1.98591588, because rule 18 cuts 5000 / 2517.73 to 198591588 steps.
+        // expectation corrected: 1.9859158845467941 -> 1.98591588, because rules 18a and 18c cut 5000 / (251773 * 0.01) to 198591588 whole units of 1e-8.
         {"off-grid close, 3 ticks", 2517.70, 3, 0.0, 198'591'588 * 1e-8},
         {"on-grid close, lot grid", 125.0, 0, 1.0, 40.0},
         {"off-grid close, lot grid", 2517.70, 0, 1.0, 1.0},
@@ -466,7 +450,7 @@ void a_cash_entry_is_the_core_quotient_under_the_source_floor() {
         const double value = 5000.0;
         const auto bars = flat_bars(row.signal_close, 4);
 
-        // (a) the pre-R2 resolution, restated and pinned.
+        // (a) The conversion with the current minimum unit, restated and pinned.
         const double previous = previous_default_units(
             account, QtyType::CASH, value, row.signal_close, true, account.capital);
         CHECK(bits(previous) == bits(row.previous));
@@ -479,7 +463,7 @@ void a_cash_entry_is_the_core_quotient_under_the_source_floor() {
         const double adapter_units = pine.rows()[0].qty;
         CHECK(bits(adapter_units) == bits(previous));
 
-        // (c) the core resolves the quotient, the override applies the floor.
+        // (c) Only a declared lot grid needs a floor in the override.
         const auto core = core_opened_units(
             account, "r2-cash",
             core_sized_open(source_sizing_cash(account, QtyType::CASH, value, account.capital),
@@ -490,12 +474,10 @@ void a_cash_entry_is_the_core_quotient_under_the_source_floor() {
         CHECK(bits(core.units) == bits(adapter_units));
         // One terms pass: the quantity is resolved once, at acceptance.
         CHECK(core.terms_passes == 1);
-        // And the published number is the RAW quotient, not a core-floored
-        // one — ExecutionGridPolicy::ExplicitUnits leaves the floor to the
-        // source, which is what keeps the two lot floors out of the core.
-        CHECK(bits(core.quotient)
-              == bits(value / (market_sizing_price(account, row.signal_close, true)
-                               * account.point_value * 1.0)));
+        const double price = market_sizing_price(account, row.signal_close, true);
+        const double quotient = value / (price * account.point_value * 1.0);
+        // expectation corrected: raw quotient -> row.previous without a step, because rule 18c cuts to 1e-8 before publication even for ExplicitUnits.
+        CHECK(bits(core.quotient) == bits(row.qty_step > 0.0 ? quotient : row.previous));
 
         std::printf("  [cash %-24s] previous=%.17g adapter=%.17g core=%.17g match=%d\n",
                     row.name, previous, adapter_units, core.units,
@@ -642,51 +624,54 @@ void the_sizing_price_rule_is_the_tick_ladder_not_the_fill_grid() {
 
     const double expected_price = market_sizing_price(account, close, true);
     CHECK(bits(expected_price) == bits(2517.73));
+    const double slipped_units = floor_quantity_grid(
+        value / (expected_price * account.point_value * 1.0), account.qty_step);
 
     const auto on_tick = core_opened_units(
         account, "r2-price-ontick",
         core_sized_open(value, no::Side::Long, false, no::SizePrice::SignalOnTick, "on-tick"),
         nullptr, bars, 2);
-    CHECK(bits(on_tick.quotient)
-          == bits(value / (expected_price * account.point_value * 1.0)));
+    // expectation corrected: 1.9859158845467941 -> 1.98591588, because rule 18c cuts the SignalOnTick quotient to whole 1e-8 units.
+    CHECK(bits(on_tick.quotient) == bits(slipped_units));
 
     // With three ticks of slippage, both spellings divide by 2517.73.
     const auto signal = core_opened_units(
         account, "r2-price-signal",
         core_sized_open(value, no::Side::Long, false, no::SizePrice::Signal, "signal"),
         nullptr, bars, 2);
-    CHECK(bits(signal.quotient)
-          == bits(value / (expected_price * account.point_value * 1.0)));
+    // expectation corrected: 1.9859158845467941 -> 1.98591588, because rules 18a and 18c cut Signal at the same slipped tick.
+    CHECK(bits(signal.quotient) == bits(slipped_units));
 
-    // Resolved at acceptance quotes the market order here, with the fill grid off.
+    // At acceptance Resolved uses the same slipped market price.
     const auto resolved = core_opened_units(
         account, "r2-price-resolved",
         core_sized_open(value, no::Side::Long, false, no::SizePrice::Resolved, "resolved"),
         nullptr, bars, 2);
-    // expectation corrected: close -> close + 3 ticks, because rule 18 includes adverse market slippage at the call.
-    CHECK(bits(resolved.quotient)
-          == bits(value / ((close + 3 * account.mintick) * account.point_value * 1.0)));
+    // expectation corrected: 1.9859158845467941 -> 1.98591588, because rules 18a and 18c add three buy ticks before cutting the acceptance size.
+    CHECK(bits(resolved.quotient) == bits(slipped_units));
 
     std::printf("  [price rule 3 ticks] on-tick=%.17g signal=%.17g resolved=%.17g\n",
                 on_tick.quotient, signal.quotient, resolved.quotient);
 
-    // Without slippage the tick product is one ULP above the written close.
+    // With zero slip, 5000 buys the same count at either adjacent price.
+    // Use the written close as cash: only a raw-close divisor buys a full unit.
     Account still = account;
     still.slippage = 0;
     const double still_price = market_sizing_price(still, close, true);
+    CHECK(bits(still_price) != bits(close));
     const auto still_on_tick = core_opened_units(
         still, "r2-price-ontick-0",
-        core_sized_open(value, no::Side::Long, false, no::SizePrice::SignalOnTick, "on-tick-0"),
+        core_sized_open(close, no::Side::Long, false, no::SizePrice::SignalOnTick, "on-tick-0"),
         nullptr, bars, 2);
     const auto still_signal = core_opened_units(
         still, "r2-price-signal-0",
-        core_sized_open(value, no::Side::Long, false, no::SizePrice::Signal, "signal-0"),
+        core_sized_open(close, no::Side::Long, false, no::SizePrice::Signal, "signal-0"),
         nullptr, bars, 2);
-    CHECK(bits(still_on_tick.quotient)
-          == bits(value / (still_price * still.point_value * 1.0)));
-    // expectation corrected: 5000 / 2517.70 -> 5000 / (251770 * 0.01), because rule 18 forms the tick product first.
-    CHECK(bits(still_signal.quotient) == bits(value / (still_price * still.point_value * 1.0)));
-    // expectation corrected: different -> equal, because rule 18 uses the same tick count for both signal prices.
+    // expectation corrected: 1.9859395480001587 -> 99'999'999 * 1e-8, because rule 18c cuts close / still_price just below one.
+    CHECK(bits(still_on_tick.quotient) == bits(99'999'999 * 1e-8));
+    // expectation corrected: 1.9859395480001587 -> 99'999'999 * 1e-8, because rule 18a gives Signal the same higher tick before the 18c cut.
+    CHECK(bits(still_signal.quotient) == bits(99'999'999 * 1e-8));
+    // expectation corrected: different -> equal, because rule 18a uses the same tick count for both signal prices.
     CHECK(bits(still_signal.quotient) == bits(still_on_tick.quotient));
     std::printf("  [price rule 0 ticks] on-tick=%.17g signal=%.17g differ=%d\n",
                 still_on_tick.quotient, still_signal.quotient,
@@ -799,11 +784,9 @@ void the_source_layer_names_the_sizing_basis_and_the_core_names_no_source() {
 // 8. The conversion exists once (R5 N11).
 // ===========================================================================
 //
-// The adapter's placement-time frozen quantity -- the number its money band
-// and affordability gates consume before any request exists -- is the
-// kernel's own arithmetic, read through NativeStrategyHost::native_sized_units
-// and floored by the source, and it is bit for bit the quantity the pre-R2
-// adapter computed with a conversion of its own.
+// Compare the placement quantity with NativeStrategyHost::native_sized_units.
+// With a declared grid the host floors the ExplicitUnits quotient. Otherwise
+// the query itself returns the whole 1e-8 units that the adapter books.
 void the_conversion_exists_once() {
     struct Row {
         const char* name;
@@ -813,12 +796,13 @@ void the_conversion_exists_once() {
         int slippage;
         double qty_step;
         double fee_percent;
-        double previous;      // the literal quantity the pre-R2 adapter froze
+        double previous;      // the restated conversion, including the minimum unit
     };
     const Row rows[] = {
         {"cash on-grid close, no slip", QtyType::CASH, 5000.0, 125.0, 0, 0.0, 0.0, 40.0},
+        // expectation corrected: 1.9859158845467941 -> 1.98591588, because rule 18c keeps 198591588 whole units of 1e-8 at the slipped tick.
         {"cash off-grid close, 3 ticks", QtyType::CASH, 5000.0, 2517.70, 3, 0.0, 0.0,
-         1.9859158845467941},
+         198'591'588 * 1e-8},
         {"cash off-grid close, lot grid", QtyType::CASH, 5000.0, 2517.70, 0, 1.0, 0.0, 1.0},
         {"percent fee+grid", QtyType::PERCENT_OF_EQUITY, 50.0, 100.0, 0, 1.0, 0.1, 49.0},
     };
@@ -831,7 +815,7 @@ void the_conversion_exists_once() {
         const auto bars = flat_bars(row.signal_close, 4);
         const double price = market_sizing_price(account, row.signal_close, true);
 
-        // (a) the pre-R2 conversion, restated and pinned.
+        // (a) The conversion with the current minimum unit, restated and pinned.
         const double previous = previous_default_units(
             account, row.type, row.value, row.signal_close, true, account.capital);
         CHECK(bits(previous) == bits(row.previous));
@@ -846,9 +830,7 @@ void the_conversion_exists_once() {
         REQUIRE(pine.trade_count() == 1);
         CHECK(bits(pine.rows()[0].qty) == bits(previous));
 
-        // (c) the kernel's query on the same inputs is the pre-floor quotient,
-        // and the source floor on top of it is the frozen number: the
-        // division and the fee reserve exist in the kernel alone.
+        // (c) Only a declared grid leaves the lot floor to the host.
         CoreProbe core;
         REQUIRE(core.configure_native(core_spec(account, "n11-once")).status
                 == NativeSetupStatus::Applied);
@@ -861,7 +843,9 @@ void the_conversion_exists_once() {
         REQUIRE(quotient.has_value());
         double cash = source_sizing_cash(account, row.type, row.value, account.capital);
         if (sized.reserve_percent_fee) cash /= 1.0 + row.fee_percent / 100.0;
-        CHECK(bits(*quotient) == bits(cash / (price * account.point_value * 1.0)));
+        const double raw = cash / (price * account.point_value * 1.0);
+        // expectation corrected: raw quotient -> row.previous without a step, because rule 18c cuts to 1e-8 in the preview too.
+        CHECK(bits(*quotient) == bits(row.qty_step > 0.0 ? raw : row.previous));
         CHECK(bits(source_lot_floor(account, row.type, *quotient)) == bits(previous));
         std::printf("  [once %-28s] quotient=%.17g frozen=%.17g previous=%.17g booked=%.17g\n",
                     row.name, *quotient, pine.frozen_at_command[0], previous,
@@ -994,15 +978,9 @@ void a_resting_order_sizes_at_its_arming_price() {
 // ===========================================================================
 //
 // strategy.entry(qty=, qty_type=strategy.cash / strategy.percent_of_equity)
-// names money of its own. The source still chooses that money -- the cash
-// itself, a percentage of TradingView's margin equity at the fill for a flat
-// opening, or of the hypothetical Flatten's realized balance for a reversal
-// (ab9714be pine_orders.cpp:96-191) -- and still applies its lot floor; the
-// conversion cash / (price * point value * fx) and the percentage fee reserve
-// are the kernel's (NativeStrategyHost::native_sized_units), exactly as for a
-// default quantity (case 8). Every booked quantity below was harvested from
-// the adapter at fd785928, the tree before this lane touched src/source/,
-// where the two resolve_terms branches still divided on their own.
+// names money of its own. Compare the order link's call-time conversion
+// with NativeStrategyHost::native_sized_units, as for a default (case 8).
+// The original booked quantities came from the adapter at fd785928.
 
 // Scripted typed entries. Bar 0 opens a FIXED `seed` long when `seed` > 0;
 // `bar`'s typed entry fills at the next open; `close_bar` flattens.
@@ -1039,8 +1017,7 @@ public:
     const TradeLedger& rows() const { return trades_; }
 };
 
-// The kernel's conversion of `cash` at `price`, raw (ExplicitUnits), on the
-// run spec the adapter projects for `account`.
+// ExplicitUnits returns the raw quotient only with a declared quantity grid.
 double kernel_quotient(const Account& account, double cash, double price, bool reserve_fee) {
     CoreProbe core;
     if (core.configure_native(core_spec(account, "f7-typed")).status
@@ -1071,16 +1048,13 @@ std::string collapse_whitespace(const std::string& text) {
 }
 
 void a_typed_quantity_is_the_kernel_quotient_under_the_source_floor() {
-    // (a) A typed CASH opening from flat divides the cash by the fill price;
-    //     this branch applies no lot floor of its own. (The placement
-    //     admission at pine_adapter.cpp entry() prices the typed quantity as
-    //     if it were units -- 1000 * 125 > 100000 drops a 1000-cash entry at
-    //     125 -- so both fills stay at or below 100: a separate finding.)
+    // (a) On flat bars the market quote at the call and the next fill coincide.
     {
         struct Row { const char* name; double close; double previous; };
         const Row rows[] = {
             {"on-grid fill", 100.0, 10.0},
-            {"off-grid fill", 99.99, 10.00100010001},
+            // expectation corrected: 10.00100010001 -> 10.00100010, because rule 18c cuts 1000 / (9999 * 0.01) to 1000100010 whole units of 1e-8.
+            {"off-grid fill", 99.99, 1'000'100'010 * 1e-8},
         };
         for (const Row& row : rows) {
             Account account;

@@ -9,11 +9,13 @@
 
 #include <pineforge/run_failure.hpp>
 
+#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <type_traits>
 #include <variant>
 #include <vector>
@@ -33,6 +35,23 @@ namespace {
 double nearest_tick(double value, double tick) {
     if (!std::isfinite(value) || !(tick > 0.0)) return value;
     return std::floor(value / tick + 0.5) * tick;
+}
+
+// Scaling a binary64 quotient can land just below an exact step, so floor would lose one unit.
+double whole_units(double quotient) {
+    char buffer[64];
+    const auto result = std::to_chars(buffer, buffer + sizeof buffer, quotient,
+                                      std::chars_format::fixed);
+    if (result.ec != std::errc{}) throw std::runtime_error("cannot spell sizing quotient");
+    std::string digits(buffer, result.ptr);
+    const auto point = digits.find('.');
+    if (point == std::string::npos) {
+        digits.append(8, '0');
+    } else {
+        digits.erase(point, 1);
+        digits.resize(point + 8, '0');
+    }
+    return static_cast<double>(std::stoull(digits)) * 1e-8;
 }
 
 no::Request sized_open(no::SizeBasis basis, no::Side side, no::SizeTime time,
@@ -95,27 +114,35 @@ void the_signal_rule_sizes_against_the_expected_fill_price() {
     const double c = 2517.70;
     const double tick = 0.01;
     scenario = "off-grid signal close";
-    CHECK(bits(nearest_tick(c, tick)) != bits(c));
+    const double price = nearest_tick(c, tick);
+    CHECK(bits(price) != bits(c));
 
-    TermsHost resolved;
-    const auto resolved_applied = open_once(
-        resolved, gridded("l3b-price-resolved"),
-        sized_open(no::CashValue{5000.0}, no::Side::Long, no::SizeTime::AtAcceptance,
-                   no::SizePrice::Resolved, "resolved"),
-        {c});
-    TermsHost signal;
-    const auto signal_applied = open_once(
-        signal, gridded("l3b-price-signal"),
-        sized_open(no::CashValue{5000.0}, no::Side::Long, no::SizeTime::AtAcceptance,
-                   no::SizePrice::Signal, "signal"),
-        {c});
+    // At 5000 both prices buy the same count. With c as cash, using the
+    // raw close for sizing would buy one full unit even if the fill is correct.
+    for (double cash : {5000.0, c}) {
+        TermsHost resolved;
+        const auto resolved_applied = open_once(
+            resolved, gridded("l3b-price-resolved"),
+            sized_open(no::CashValue{cash}, no::Side::Long, no::SizeTime::AtAcceptance,
+                       no::SizePrice::Resolved, "resolved"),
+            {c});
+        TermsHost signal;
+        const auto signal_applied = open_once(
+            signal, gridded("l3b-price-signal"),
+            sized_open(no::CashValue{cash}, no::Side::Long, no::SizeTime::AtAcceptance,
+                       no::SizePrice::Signal, "signal"),
+            {c});
 
-    std::printf("  [off-grid close] resolved=%.17g signal=%.17g\n",
-                resolved_applied.opened_units, signal_applied.opened_units);
-    // expectation corrected: 5000 / c -> 5000 / nearest_tick(c, tick), because 18a uses the working tick.
-    CHECK(bits(resolved_applied.opened_units) == bits(5000.0 / nearest_tick(c, tick)));
-    CHECK(bits(signal_applied.opened_units) == bits(5000.0 / nearest_tick(c, tick)));
-    CHECK(bits(resolved_applied.opened_units) == bits(signal_applied.opened_units));
+        std::printf("  [off-grid close] cash=%.17g resolved=%.17g signal=%.17g\n",
+                    cash, resolved_applied.opened_units, signal_applied.opened_units);
+        CHECK(bits(resolved_applied.resolved_price) == bits(price));
+        CHECK(bits(signal_applied.resolved_price) == bits(price));
+        // expectation corrected: 1.9859395480001587 -> 1.98593954, because rules 18a and 18c cut 5000 / (251770 * 0.01) to 198593954 whole units of 1e-8.
+        const double expected = whole_units(cash / price);
+        CHECK(bits(resolved_applied.opened_units) == bits(expected));
+        CHECK(bits(signal_applied.opened_units) == bits(expected));
+        CHECK(bits(resolved_applied.opened_units) == bits(signal_applied.opened_units));
+    }
 
     // On a price that is already on the grid the two rules coincide exactly.
     TermsHost on_grid_resolved;
@@ -141,7 +168,6 @@ void the_signal_price_carries_the_run_slippage_on_the_requests_side() {
     const double c = 100.0;
     const double tick = 0.01;
     const std::uint32_t ticks = 3;
-    const double slip = static_cast<double>(ticks) * tick;
 
     struct Row { const char* name; no::Side side; double sign; };
     for (const Row& row : {Row{"long pays up", no::Side::Long, 1.0},
@@ -153,10 +179,12 @@ void the_signal_price_carries_the_run_slippage_on_the_requests_side() {
                        no::SizePrice::Signal, "signal"),
             {c});
         scenario = row.name;
-        const double expected_price = nearest_tick(c + row.sign * slip, tick);
+        const double expected_price = (std::floor(c / tick + 0.5) + row.sign * ticks) * tick;
         std::printf("  [%s] price=%.17g units=%.17g\n", row.name, expected_price,
                     std::abs(applied.opened_units));
-        CHECK(bits(std::abs(applied.opened_units)) == bits(5000.0 / expected_price));
+        // expectation corrected: long 49.985004498650405 -> 49.98500449, because rule 18c cuts the magnitude after 18a adds three ticks.
+        // expectation corrected: short 50.015004501350404 -> 50.01500450, because rule 18c cuts the magnitude after 18a subtracts three ticks.
+        CHECK(bits(std::abs(applied.opened_units)) == bits(whole_units(5000.0 / expected_price)));
     }
 
     // The declared tick applies even with the default grid word.
@@ -165,15 +193,19 @@ void the_signal_price_carries_the_run_slippage_on_the_requests_side() {
     ungridded.price_tick = tick;
     ungridded.slippage_ticks = ticks;
     ungridded.price_grid = NativePriceGrid::None;
-    TermsHost raw;
-    const auto applied = open_once(
-        raw, ungridded,
-        sized_open(no::CashValue{5000.0}, no::Side::Long, no::SizeTime::AtAcceptance,
-                   no::SizePrice::Signal, "signal"),
-        {2517.70});
-    scenario = "signal uses the declared tick";
-    // main's value: 251773 * tick and 2517.70 + slip both give 2517.73.
-    CHECK(bits(applied.opened_units) == bits(5000.0 / (2517.70 + slip)));
+    // A fractional tick distinguishes the working quote from raw close plus slip.
+    for (double close : {2517.70, 2517.704}) {
+        TermsHost host;
+        const auto applied = open_once(
+            host, ungridded,
+            sized_open(no::CashValue{5000.0}, no::Side::Long, no::SizeTime::AtAcceptance,
+                       no::SizePrice::Signal, "signal"),
+            {close});
+        scenario = "signal uses the declared tick";
+        const double price = (251770.0 + ticks) * tick;
+        // expectation corrected: 1.9859158845467941 -> 1.98591588, because rules 18a and 18c cut the size at tick 251773 even with the fill grid off.
+        CHECK(bits(applied.opened_units) == bits(whole_units(5000.0 / price)));
+    }
 }
 
 // The signal price is frozen at acceptance, so it composes with SizeTime.
@@ -281,7 +313,9 @@ void the_acceptance_quantity_reaches_the_host_in_one_pass() {
     // Exactly one terms pass, and it already carried the kernel's number.
     CHECK(passes == 1);
     REQUIRE(published.has_value());
-    CHECK(bits(*published) == bits(5000.0 / nearest_tick(2517.70, 0.01)));
+    // expectation corrected: 1.9859395480001587 -> 1.98593954, because rule 18c freezes 198593954 whole units of 1e-8 at acceptance.
+    const double frozen = whole_units(5000.0 / nearest_tick(2517.70, 0.01));
+    CHECK(bits(*published) == bits(frozen));
     CHECK(bits(applied.opened_units) == bits(*published));
     // The precommit view saw the same quantity, on the same single pass.
     REQUIRE(host.precommit_views.size() == 1);
@@ -307,7 +341,8 @@ void the_acceptance_quantity_reaches_the_host_in_one_pass() {
         {2517.70});
     scenario = "a host override still has the last word";
     REQUIRE(seen.has_value());
-    CHECK(bits(*seen) == bits(5000.0 / nearest_tick(2517.70, 0.01)));
+    // expectation corrected: 1.9859395480001587 -> 1.98593954, because the host sees the rule 18c cut before its own whole-contract floor.
+    CHECK(bits(*seen) == bits(frozen));
     CHECK(bits(overridden.opened_units) == bits(std::floor(*seen)));
     CHECK(bits(overridden.opened_units) != bits(*seen));
 }

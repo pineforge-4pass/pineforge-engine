@@ -1617,8 +1617,9 @@ gates and the margin money keep the restored equity; a per-call `qty_type`
 
 **Corpus.** `order-percent-equity-cash-commission-01` is the corpus's only
 probe with a percent-of-equity default quantity and a cash commission, and the
-only one that moves. The corpus harness gives it no quantity grid, so its
-quantities are the raw quotient; before → after: quantities inside
+only one that moves. The harness declared no quantity grid. These measurements
+used the raw quotient; rule 18c now cuts it down to whole `1e-8` units.
+In that comparison, before → after: quantities inside
 TradingView's 0.0001 cell 0 → 355 of 366 (the other 11 lie 1e-7 to 3e-6 below
 the cell, where the harness's unfloored quantities left the equity a few cents
 under TradingView's), largest |Δ quantity| 0.00106 → 0.0000985, 90th
@@ -1757,7 +1758,7 @@ struct ScopeFraction { double fraction = 1.0; ScopeClaim claim = ScopeClaim::Gro
 using ReductionSize = std::variant<ExplicitUnits, OwnerOpenedUnits, ScopeFraction>;      // F
 ```
 
-- Resolution: `units = cash / (price * point_value * fx)`, `cash` = the value or `fraction * marked_equity(price)`, `price` = the candidate's `default_resolved_price`. It plugs in where `HostSized` units resolve today (native_execution_consumer.cpp:794; terms resolution `resolve_execution_terms` native_execution_consumer.cpp:7076). A host override of `resolve_execution_terms` keeps the last word. Non-representable → `MatchRejectReason::TermsUnresolved` (native_order.hpp:1034); validation reuses `RequestRejectReason::InvalidQuantityBasis` (native_order.hpp:984).
+- Resolution: `quotient = cash / (price * point_value * fx)`, `cash` = the value or `fraction * marked_equity(price)`, `price` = the candidate's `default_resolved_price`. Without a declared quantity step, cut the quotient down to whole `1e-8` units (`sized_basis_units`, `src/native_execution_consumer.cpp:644`). A host override of `resolve_execution_terms` keeps the last word. Non-representable → `MatchRejectReason::TermsUnresolved` (native_order.hpp:1034); validation reuses `RequestRejectReason::InvalidQuantityBasis` (native_order.hpp:984).
 - `NetOfSiblings`: a fraction-sized reduce claims the bound scope minus the units already claimed by live sibling reduces on it; keys are opaque, never source IDs (S).
 - Not adopted: S's spec-level `default_sizing` + virtual `resolve_native_sizing` (duplicates the per-request intent, costs an epoch); S's `PercentFreeMargin` (needs L4's free-margin definition) and `EveryCalculation` timing; O's spec-level `size_net_of_fees` (per-request flag, 2 of 3); O's `PercentOfScope` basis (expressed as `ScopeFraction`); S's `ReplaceByKey` / `Fifo` modes (callsite semantics → adapter, R5-4).
 - TUs: `native_order.{hpp,cpp}`, `native_execution_consumer.cpp`, `native_run_spec.cpp`, the definition hash.
