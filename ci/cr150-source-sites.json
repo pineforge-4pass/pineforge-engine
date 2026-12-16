@@ -3516,6 +3516,17 @@
   },
   {
    "file": "include/pineforge/engine.hpp",
+   "symbol": "session_kind",
+   "scope": [
+    "namespace pineforge #1",
+    "struct SymInfo #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/engine.hpp",
    "symbol": "pyramid_entries_",
    "scope": [
     "namespace pineforge #1",
@@ -4182,6 +4193,20 @@
    ],
    "cls": "assign",
    "spelling": "volumetype = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/engine.hpp",
+   "symbol": "session_kind",
+   "scope": [
+    "namespace pineforge #1",
+    "inline namespace engine_script_run_v22 #2",
+    "class BacktestEngine #1",
+    "bool set_syminfo_string ( const std :: string & key , const std :: string & value ) #1",
+    "switch ( detail :: input_code ( key ) ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "session_kind = . . .",
    "ordinal": 1
   },
   {
@@ -8252,6 +8277,18 @@
    ],
    "cls": "decl",
    "spelling": "SessionHolidays",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/native_run_spec.hpp",
+   "symbol": "session_kind",
+   "scope": [
+    "namespace pineforge #1",
+    "inline namespace native_run_spec_v3 #1",
+    "struct NativeRunSpec #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
    "ordinal": 1
   },
   {
@@ -12498,6 +12535,17 @@
    ],
    "cls": "decl",
    "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/source/pine_strategy_host.hpp",
+   "symbol": "trading_hours",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "struct SymbolFacts #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: optional < std :: string >",
    "ordinal": 1
   },
   {

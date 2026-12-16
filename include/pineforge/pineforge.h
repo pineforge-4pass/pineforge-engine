@@ -2331,8 +2331,8 @@ PF_API int strategy_set_symbol_feed_borrowed_v1(
 
 /** Exact C++ engine layout accepted by the live report accumulator.
  *  Bump whenever that layout changes, independently of #PF_ABI_VERSION. */
-/* Layout 26 stores the session kind in the chart and the run specification. */
-#define PF_STREAM_ENGINE_LAYOUT_VERSION 26u
+/* Layout 25 includes the additional symbol metadata in the engine and native state. */
+#define PF_STREAM_ENGINE_LAYOUT_VERSION 25u
 
 /** Optional module declaration that its strategy handles point directly to
  *  a BacktestEngine with the returned #PF_STREAM_ENGINE_LAYOUT_VERSION.
