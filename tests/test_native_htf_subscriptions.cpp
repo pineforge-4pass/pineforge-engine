@@ -1937,7 +1937,8 @@ void test_fixed_period_gap_input_does_not_confirm() {
     const Bar authoritative{200, 201, 199, 200, 2, utc_ms(2024, 1, 2, 15, 0)};
     NativeRunSpec spec = base_spec("30", "30", "native-fixed-gap-input");
     spec.type = "stock";
-    spec.session = "0930-1600,1800-2000";
+    // derived from the separator rule (U joins): one grid from 09:30.
+    spec.session = "0930-1600U1800-2000";
     NativeTimeframeSubscription series;
     series.tf = "110";
     series.authoritative_bars = {authoritative};
@@ -2013,7 +2014,8 @@ void check_fixed_period_reopen_input(NativeSlotLabelPolicy label_policy,
     const Bar authoritative{200, 201, 199, 200, 2, utc_ms(2024, 1, 2, 17, 0)};
     NativeRunSpec spec = base_spec("60", "60", "native-fixed-reopen-input");
     spec.type = "stock";
-    spec.session = "0930-1600,1700-2000";
+    // derived from the separator rule (U joins): one grid from 09:30.
+    spec.session = "0930-1600U1700-2000";
     spec.slot_label_policy = label_policy;
     NativeTimeframeSubscription series;
     series.tf = "75";
@@ -2058,7 +2060,8 @@ void test_fixed_period_reopen_input() {
     };
     NativeRunSpec spec = base_spec("60", "60", "native-fixed-slot-break");
     spec.type = "stock";
-    spec.session = "0930-1000,1010-1600";
+    // derived from the separator rule (U joins): one grid from 09:30.
+    spec.session = "0930-1000U1010-1600";
     spec.slot_label_policy = NativeSlotLabelPolicy::FeedTolerant;
     NativeTimeframeSubscription series;
     // Use a coarser fixed bucket; its grid open is 09:30, but the fixed
@@ -2086,7 +2089,8 @@ void test_fixed_period_reopen_input() {
 NativeRunSpec clipped_session_subscription_spec() {
     NativeRunSpec spec = base_spec("60", "60", "native-fixed-clipped-input");
     spec.type = "stock";
-    spec.session = "0930-1600,1700-2000";
+    // derived from the separator rule (U joins): one grid from 09:30.
+    spec.session = "0930-1600U1700-2000";
     NativeTimeframeSubscription series;
     series.tf = "75";
     series.authoritative_bars = {

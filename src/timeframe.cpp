@@ -266,7 +266,7 @@ static int day_stamp_lead_minutes(const native_calendar::SessionCalendar* active
 /// runs on the same clock: the day rolls at the stamp, and the nominal session open is added
 /// back per day by session_day_open_nominal_ms.
 static int64_t intraday_clock_ms(int64_t ts, const std::string& tz, const std::string& session) {
-    const auto clock = calendar_clock_ms(ts, tz, has_trading_session(session));
+    const auto clock = calendar_clock_ms(ts, tz);
     const auto* active = schedule_on(session, tz, floor_div_day(clock));
     return calendar_sum(clock, -int64_t{60000} * (active ? active->origin_minutes() - day_stamp_lead_minutes(active) : 0));
 }
@@ -1040,7 +1040,7 @@ static int64_t session_window_close_ms(int64_t ms, const std::string& tz,
     const auto* cal = schedule_on(session, tz, day);
     if (cal && cal->has_grid_marks()) {
         const auto stamp = day * 1440 + cal->origin_minutes();
-        const auto minute = static_cast<int>((calendar_clock_ms(ms, tz, true) - stamp * 60000) / 60000);
+        const auto minute = static_cast<int>((calendar_clock_ms(ms, tz) - stamp * 60000) / 60000);
         const auto group = session_grid_policy::grid_at(*cal, minute, bucket_ms);
         const auto plain = session_wall_minute_ms(stamp + group.close, tz);
         if (group.extended == group.close || bucket_end_ms < plain) return plain;
@@ -1277,7 +1277,7 @@ std::optional<AggregatedBar> TimeframeAggregator::next_fixed_completion(
             const auto* active = schedule_on(anchor_session_, anchor_tz_, ordinal);
             if (next_open == cursor && parse_session_breaks(active, windows)) {
                 const auto origin = (ordinal * 1440 + active->origin_minutes()) * 60000;
-                const auto at = calendar_clock_ms(cursor, anchor_tz_, true) - origin;
+                const auto at = calendar_clock_ms(cursor, anchor_tz_) - origin;
                 for (int i = 0; i + 1 < windows.count; ++i) {
                     if (at >= static_cast<int64_t>(windows.closes()[i]) * 60000
                         && at < static_cast<int64_t>(windows.opens()[i + 1]) * 60000) {
@@ -1814,7 +1814,7 @@ AggregatedBar feed_calendar_mode(const Bar& input_bar, FeedState s,
                 && crosses_boundary(input_bar.timestamp,
                                     input_bar.timestamp + kMsPerDay,
                                     cal_period, atz, asess)) {
-                const int64_t local = calendar_clock_ms(input_bar.timestamp, atz, true);
+                const int64_t local = calendar_clock_ms(input_bar.timestamp, atz);
                 const int64_t pos_ms = local - (local / kMsPerDay) * kMsPerDay
                                      + input_seconds * 1000;
                 if (pos_ms >= static_cast<int64_t>(end_min) * 60000) {
@@ -2389,7 +2389,7 @@ std::vector<int64_t> internal::two_leg_trading_day_stamps(const std::string& tz,
                 || !parse_session_breaks(schedule_on(session, tz, day), legs) || legs.count != 2))
             return {};
         // The night leg runs from the session-day's open to the day leg's open.
-        const bool night = calendar_clock_ms(ms, tz, true) - session_day_open_nominal_ms(day, session)
+        const bool night = calendar_clock_ms(ms, tz) - session_day_open_nominal_ms(day, session)
             < static_cast<int64_t>(legs.opens()[1]) * 60000;
         // A new session-day opens a trading day, except a day leg right after
         // a night leg: that night leg belongs to the day leg's trading day.
