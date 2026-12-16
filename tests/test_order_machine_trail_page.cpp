@@ -516,6 +516,25 @@ void margin_numbers() {
     require(fills.size() == 1 && fills[0].margin && fills[0].terms.lot_id == "Margin call 1",
             "cancelled order did not take its number");
 }
+
+// The older trail stops the descent at its start. The bid fills there,
+// so the low is a better price for the new lot alone.
+void extreme_after_start() {
+    Walk w;
+    w.hold(14);
+    w.trail(12, 5);
+    w.machine.order({"add", "add"}, Side::Buy, 1, {Price::Limit, 12});
+    w.run.open(14);
+    w.run.move(12.25);
+    const auto& lots = w.machine.lots();
+    if (lots.size() != 2)
+        throw std::runtime_error("NOT COMPARED: expected 2 lots, got " + std::to_string(lots.size()));
+    if (lots[1].opened_at != 12)
+        throw std::runtime_error("NOT COMPARED: expected a fill at 12, got "
+                                 + std::to_string(lots[1].opened_at));
+    require(lots[0].exits.at(0).trail.best == 14 && lots[1].exits.at(0).trail.best == 12.25,
+            "the low did not reach each trail after the start");
+}
 } // namespace
 
 int main() {
@@ -542,6 +561,7 @@ int main() {
         {"fill remake short", [] { fill_remake(Side::Sell); }},
         {"immediate close", immediate_close}, {"margin alone", margin_alone},
         {"margin numbers", margin_numbers},
+        {"extreme after start", extreme_after_start},
     };
     int status = 0;
     for (const auto& row : rows) {

@@ -404,7 +404,6 @@ struct Machine::Round {
     From from = From::NextPoint;
     Visit visit = Visit::Point;
     Ticket after = 0;
-    std::optional<double> before_start = {}; // origin of a move that visited its last tick
     std::vector<Turn> turn = {}, later = {};
     std::map<Ticket, bool> collected = {}; // still the order that was collected?
     std::set<Ticket> made = {}; // remade in this pass of the trails
@@ -425,11 +424,6 @@ struct Machine::Round {
         // The walk visits every trigger. A limit already beyond its
         // depth when it starts takes the better price available here.
         return price == due.level ? order.working_price().level : price;
-    }
-
-    void arrive(double previous, double here) {
-        if (visit == Visit::Extreme && here == price && previous != here)
-            before_start = previous;
     }
 
     bool eligible(const Instruction& terms) const {
@@ -1481,7 +1475,6 @@ std::vector<Fill> Machine::extreme(double price) {
 
 std::vector<Fill> Machine::move_to(double price, Visit visit) {
     check_finite("price", price);
-    const double previous = state_.here;
     const double tick = mark(price);
     std::vector<Fill> fills;
     // A continuous move visits intervening starts. A jump does not.
@@ -1490,7 +1483,6 @@ std::vector<Fill> Machine::move_to(double price, Visit visit) {
         for (auto& fill : between(*level)) fills.push_back(std::move(fill));
     }
     Round round{tick, visit == Visit::OnTheWay ? tick : price, From::NextPoint, visit};
-    round.arrive(previous, state_.here);
     begin_tick(price);
     for (auto& fill : trade(std::move(round))) fills.push_back(std::move(fill));
     return fills;
@@ -1551,10 +1543,6 @@ bool Machine::advance(Lot& lot, Exit& x, Round& round, double print, bool again)
 }
 
 bool Machine::trails(Round& round, std::optional<double> start) {
-    // An empty stretch still prints its extreme. After a start at the
-    // last tick, only a print farther along the move gives another look.
-    if (!start && round.before_start && (*round.before_start < round.price
-        ? round.chart <= round.price : round.chart >= round.price)) return false;
     round.made.clear();
     const double print = start.value_or(round.chart);
     // Only a moving trail needs the original queue order preserved.
@@ -1654,7 +1642,6 @@ std::vector<Fill> Machine::halt(double price, Visit visit, const PriceLeg& leg) 
     check_finite("price", price);
     Round round{mark(price), price, From::NextPoint, visit};
     round.leg = &leg;
-    round.arrive(leg.from, state_.here);
     begin_tick(price);
     // A carried call joins the opening round at its place in the queue.
     // A closing jump leaves it available to the calculation.
