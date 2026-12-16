@@ -164,7 +164,9 @@ public:
 
 private:
     bool loss_at_limit(double equity) const {
-        return loss_active() && *day_equity_ - equity >= loss_limit();
+        // A fill can only breach the limit on a positive loss. The account
+        // look still validates the threshold after the fill is delivered.
+        return loss_active() && equity < *day_equity_ && *day_equity_ - equity >= loss_limit();
     }
 
     void release_loss() {
