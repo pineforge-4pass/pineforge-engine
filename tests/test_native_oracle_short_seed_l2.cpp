@@ -62,7 +62,7 @@ int main() {
     CHECK(host.last_error().empty());
     const auto long_entry = latest_label(host, "Long");
     const auto final_short = latest_label(host, "Short");
-    const auto materialize = latest_label(host, "__close__Short");
+    const auto materialize = latest_label(host, "Close entry(s) order strategy.close_0");
     CHECK(long_entry.has_value());
     CHECK(final_short.has_value());
     CHECK(materialize.has_value());

@@ -61,7 +61,7 @@ int main() {
     CHECK(host.last_error().empty());
     const auto long_entry = latest(host, "Long");
     const auto final_short = latest(host, "Short");
-    const auto materialize = latest(host, "__close__Short");
+    const auto materialize = latest(host, "Close entry(s) order strategy.close_0");
     CHECK(long_entry && final_short && materialize);
     // Retired: it tested dead code with no caller in the engine.
     std::printf("Native percent entry and close events: %d checks, %d failures\n", checks, failures);

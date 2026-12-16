@@ -138,6 +138,7 @@ int check_case(const OrderSizes& sizes, bool held_long, Prefix prefix, bool retr
     const bool asleep = any && retries && (all || split);
     const bool cleanup = !all && !split;
     const char* close_id = all ? "__close__" : "__pine_close_all";
+    const char* close_order = "Close position order";
     const double turn_qty = flatten || split ? own : (sizes.base_lots + sizes.turn_lots) * sizes.step;
     const double after = sign * (asleep ? base - own : -own);
     std::size_t index = 0;
@@ -155,14 +156,14 @@ int check_case(const OrderSizes& sizes, bool held_long, Prefix prefix, bool retr
         check.number(label + " fill epoch", f.epoch, bars[bar].timestamp);
     };
     fill("base", 1, base, 0, sign * base);
-    if (!asleep && flatten) fill(close_id, 3, base, base, 0);
+    if (!asleep && flatten) fill(close_order, 3, base, base, 0);
     if (!asleep && split) {
-        fill("__close__base", 3, 2, 2, 0, "first");
-        fill("__close__base", 3, 3, 3, 0, "second");
+        fill("Close entry(s) order strategy.close_0", 3, 2, 2, 0, "first");
+        fill("Close entry(s) order strategy.close_1", 3, 3, 3, 0, "second");
     }
     if (asleep) fill("turn", 3, own, own, 0);
     else fill("turn", 3, turn_qty, flatten || split ? 0 : base, -sign * own);
-    if (cleanup) fill("__close__turn", 4, own, own, 0);
+    if (cleanup) fill("Close entry(s) order strategy.close_2", 4, own, own, 0);
     check.number("all applied fills", host.fills.size(), index);
     const double last = cleanup ? 0 : after;
     const std::array<double, bar_count> want{{0, sign * base, sign * base, after, last, last, last}};
