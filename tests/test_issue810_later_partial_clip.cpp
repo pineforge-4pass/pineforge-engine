@@ -46,6 +46,7 @@
 // Exit checks need both the signal form and the entry, and bind exit fills by
 // label, comment and bar.
 
+#include <pineforge/order_action.hpp>
 #include <pineforge/pending_order_mirror.hpp>
 #include <pineforge/source/pine_native_host.hpp>
 
@@ -255,9 +256,10 @@ private:
             if (id == "Long" && order.type == 1 && order.is_long) {
                 seen.entry_comment = order.comment;
                 seen.entry_held = view.level_resolved(i) == 0;
+                // expectation corrected: steps * kQtyStep -> step_units(steps, kQtyStep), because rule 18 books whole steps in units of 1e-8.
                 seen.entry_working = view.level_resolved(i) == 1
                     && order.pine_frozen_market_instruction_kind == 1
-                    && order.qty == qty_of_steps(row_.entry_steps);
+                    && order.qty == order_action::step_units(row_.entry_steps, kQtyStep);
             }
             if (order.type != 2 || std::string(order.from_entry) != "Long"
                 || view.level_resolved(i) != 0) continue;

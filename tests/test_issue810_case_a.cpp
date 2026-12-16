@@ -21,6 +21,7 @@
 // It fills at the signal close under process_orders_on_close and at the
 // next bar's open in the live-entry rows.
 
+#include <pineforge/order_action.hpp>
 #include <pineforge/source/pine_native_host.hpp>
 
 #include <cmath>
@@ -64,8 +65,8 @@ constexpr double kQtyStep = 0.01;
 // or four in the control; the partial exit is 50% with a tick profit and the
 // full exit a price stop.  Bars after the first open kStepGap higher, and the
 // bar that reaches a level travels kStepOvershoot past it.
-constexpr double kStepOddEntryQty = 0.03;
-constexpr double kStepWholeEntryQty = 0.04;
+constexpr int kOddEntrySteps = 3;
+constexpr int kWholeEntrySteps = 4;
 constexpr double kStepPartialPercent = 50.0;
 constexpr double kStepProfitTicks = 100.0;
 constexpr double kStepBasePrice = 100.0;
@@ -141,12 +142,17 @@ bool is_step_mode(Mode mode) {
     return is_pooc_step_mode(mode) || is_live_step_mode(mode);
 }
 
-double step_entry_qty(Mode mode) {
+int step_entry_count(Mode mode) {
     const bool whole = mode == Mode::PoocWholeStepsLimitFirst
         || mode == Mode::PoocWholeStepsStopFirst
         || mode == Mode::LiveEntryWholeStepsLimitFirst
         || mode == Mode::LiveEntryWholeStepsStopFirst;
-    return whole ? kStepWholeEntryQty : kStepOddEntryQty;
+    return whole ? kWholeEntrySteps : kOddEntrySteps;
+}
+
+double step_entry_qty(Mode mode) {
+    // expectation corrected: 0.03 -> step_units(3, 0.01), because rule 18 books the declared steps in units of 1e-8.
+    return order_action::step_units(step_entry_count(mode), kQtyStep);
 }
 
 bool step_stop_first(Mode mode) {
@@ -371,7 +377,7 @@ private:
     // fill.  Rounding noise far below a step is not a holding.
     void on_step_bar(const Bar& current) {
         if (pine_bar_index() == 0) {
-            strategy_entry("Long", true, kNaN, kNaN, step_entry_qty(mode_),
+            strategy_entry("Long", true, kNaN, kNaN, step_entry_count(mode_) * kQtyStep,
                            "step-entry");
             exit("Half", "Long", kNaN, kNaN, kStepPartialPercent, kNaN,
                  kStepProfitTicks, "step-tick-partial");

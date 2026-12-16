@@ -1,4 +1,5 @@
 #include <orders/call.hpp>
+#include <pineforge/order_money.hpp>
 #include <pineforge/order_run.hpp>
 
 #include <cstddef>
@@ -1270,6 +1271,36 @@ void refusals(Side side) {
                         calc(5, 1, 1), closing(1, 1, 1)});
 }
 
+// derived from the funds test of a stop: the booked price may not pass the highest price the funds allow at the call.
+void sell_stop_on_return() {
+    // Rule 19: at 100 both sizes fit. At full margin the ceilings are
+    // 1100 / 11 = 100 and 1100 / 10 = 110. Rule 20 permits the tie at 110.
+    for (Steps units : {11, 10}) {
+        Account account({1, 1}, {1100, 1, 1, 1});
+        Bar b(Side::Sell, {}, &account);
+        b.script = {[&] { b.machine.order(call("stop"), b.side, units, {Price::Stop, 110}); }};
+        b.open(0);
+        b.close(0);
+        const auto& orders = b.machine.orders();
+        require(orders.size() == 1 && orders.front().steps == units
+                    && orders.front().terms.highest == (units == 11 ? 100 : 110),
+                "sell stop missing its call-time ceiling");
+
+        // Sell offsets: open at 112, cross 110 on the way to 99, close at 100.
+        b.open(-12);
+        b.move(1);
+        b.close(0);
+        if (units == 11) {
+            b.expect(__LINE__, {closing(0, 0, 0), {"refused", -10, 0}, closing(0, 0, 0)});
+            require(b.trades == 0 && b.machine.held() == 0, "unfunded stop traded");
+        } else {
+            b.expect(__LINE__, {closing(0, 0, 0), {"stop", -10, 10}, closing(0, 10, 1)});
+            require(b.trades == 1 && b.machine.held() == -10, "funded stop did not open ten short");
+        }
+        require(b.machine.orders().empty(), "sell stop still working after the crossing");
+    }
+}
+
 // One day per path. Lots carried in start at offset zero. The cost of
 // the fills less the value still held is the booked and open loss.
 struct Day : Bar {
@@ -1560,6 +1591,7 @@ int main() {
         account_close_after_cancel(Side::Sell, 0);
         account_close_after_cancel(Side::Buy, 1);
         margin_sale_at_open_and_close();
+        sell_stop_on_return();
         for (auto side : {Side::Buy, Side::Sell}) {
             closing_only(side);
             for (bool other : {false, true}) omit_exit_prices(side, other);

@@ -444,15 +444,17 @@ void a_cash_entry_is_the_core_quotient_under_the_source_floor() {
         double signal_close;
         int slippage;
         double qty_step;
-        double previous;      // the literal quantity the pre-R2 adapter booked
+        double previous;      // the restated quantity after the step cut
     };
     // 125.00 is exactly 12500 * 0.01 in binary64; 2517.70 is not — the decimal
     // literal the corpus feeds carry is one ULP below 251770 * 0.01, which is
     // why the sizing price must be rounded onto the tick ladder at all.
     const Row rows[] = {
         {"on-grid close, no slip", 125.0, 0, 0.0, 40.0},
-        {"off-grid close, no slip", 2517.70, 0, 0.0, 1.9859395480001587},
-        {"off-grid close, 3 ticks", 2517.70, 3, 0.0, 1.9859158845467941},
+        // expectation corrected: 1.9859395480001587 -> 1.98593954, because rule 18 cuts 5000 / 2517.70 to 198593954 steps.
+        {"off-grid close, no slip", 2517.70, 0, 0.0, 198'593'954 * 1e-8},
+        // expectation corrected: 1.9859158845467941 -> 1.98591588, because rule 18 cuts 5000 / 2517.73 to 198591588 steps.
+        {"off-grid close, 3 ticks", 2517.70, 3, 0.0, 198'591'588 * 1e-8},
         {"on-grid close, lot grid", 125.0, 0, 1.0, 40.0},
         {"off-grid close, lot grid", 2517.70, 0, 1.0, 1.0},
     };
@@ -658,12 +660,14 @@ void the_sizing_price_rule_is_the_tick_ladder_not_the_fill_grid() {
     CHECK(bits(signal.quotient)
           == bits(value / ((close + 3 * account.mintick) * account.point_value * 1.0)));
 
-    // SizePrice::Resolved divides by the acceptance point's own raw price.
+    // Resolved at acceptance quotes the market order here, with the fill grid off.
     const auto resolved = core_opened_units(
         account, "r2-price-resolved",
         core_sized_open(value, no::Side::Long, false, no::SizePrice::Resolved, "resolved"),
         nullptr, bars, 2);
-    CHECK(bits(resolved.quotient) == bits(value / (close * account.point_value * 1.0)));
+    // expectation corrected: close -> close + 3 ticks, because rule 18 includes adverse market slippage at the call.
+    CHECK(bits(resolved.quotient)
+          == bits(value / ((close + 3 * account.mintick) * account.point_value * 1.0)));
 
     std::printf("  [price rule 3 ticks] on-tick=%.17g signal=%.17g resolved=%.17g\n",
                 on_tick.quotient, signal.quotient, resolved.quotient);
@@ -733,17 +737,30 @@ std::string read_file(const char* path) {
 
 void the_source_layer_names_the_sizing_basis_and_the_core_names_no_source() {
 #if defined(PINEFORGE_R2_ADAPTER_FILE) && defined(PINEFORGE_R2_CORE_FILES)
-    const std::string adapter = read_file(PINEFORGE_R2_ADAPTER_FILE);
+    const std::string path = PINEFORGE_R2_ADAPTER_FILE;
+    const std::string dir = path.substr(0, path.find_last_of("/\\") + 1);
+    const std::string adapter = read_file(path.c_str());
+    const std::string kinds = read_file((dir + "order_link_run.hpp").c_str());
+    const std::string link = read_file((dir + "order_link.cpp").c_str());
     REQUIRE(!adapter.empty());
-    for (const char* name : {"Sized", "CashValue", "SizeTime", "SizePrice"}) {
-        const bool found = names_identifier(adapter, name);
-        if (!found) std::printf("  adapter no longer names %s\n", name);
+    REQUIRE(!kinds.empty());
+    REQUIRE(!link.empty());
+    // expectation corrected: Sized/CashValue/SizeTime/SizePrice -> SizeKind, because the order link declares the rule 18 basis.
+    for (const char* name : {"QtyType::CASH", "QtyType::PERCENT_OF_EQUITY",
+                             "SizeKind::Cash", "SizeKind::PercentOfEquity", "SizeKind::Units"}) {
+        const bool found = names_identifier(kinds, name);
+        if (!found) std::printf("  order_link_run.hpp no longer names %s\n", name);
         CHECK(found);
     }
+    CHECK(names_identifier(link, "declare_size"));
+    CHECK(names_identifier(link, "size_kind"));
+    CHECK(names_identifier(link, "default_qty_type"));
     // The reduction basis stays out of the source layer; that is the ruling
     // case 5 measures, and tests/test_native_sizing_bases.cpp is its witness.
-    CHECK(!names_identifier(adapter, "ScopeFraction"));
-    CHECK(!names_identifier(adapter, "ScopeBasis"));
+    for (const auto* file : {&adapter, &kinds, &link}) {
+        CHECK(!names_identifier(*file, "ScopeFraction"));
+        CHECK(!names_identifier(*file, "ScopeBasis"));
+    }
 
     // The core keeps naming no source SYMBOL: the sizing rule the adapter was
     // lowered onto is spelled in the run spec's own vocabulary and never
@@ -751,6 +768,7 @@ void the_source_layer_names_the_sizing_basis_and_the_core_names_no_source() {
     // comments in the core do cite TradingView, which is why the scan is on
     // identifiers the core would have to USE, not on the word.)
     std::string joined = PINEFORGE_R2_CORE_FILES;
+    joined += "|" + dir + "../order_machine.cpp|" + dir + "../order_money.cpp";
     std::size_t start = 0;
     int scanned = 0;
     while (start <= joined.size()) {
@@ -763,7 +781,7 @@ void the_source_layer_names_the_sizing_basis_and_the_core_names_no_source() {
             ++scanned;
             for (const char* name : {"PineExecutionAdapter", "PineStrategyHost",
                                      "PineSizingSnapshot", "PineStrategyConfig",
-                                     "default_qty_type", "commission_value"}) {
+                                     "QtyType", "default_qty_type", "commission_value"}) {
                 const bool found = names_identifier(text, name);
                 if (found) std::printf("  core names %s in %s\n", name, piece.c_str());
                 CHECK(!found);
@@ -772,8 +790,8 @@ void the_source_layer_names_the_sizing_basis_and_the_core_names_no_source() {
         if (at == std::string::npos) break;
         start = at + 1;
     }
-    // A vacuous pass would be worse than a failure.
-    CHECK(scanned >= 2);
+    // expectation corrected: 2 -> 4, because the order machine and account now share the core check with the native pair.
+    CHECK(scanned >= 4);
 #else
     std::printf("  PINEFORGE_R2_ADAPTER_FILE / PINEFORGE_R2_CORE_FILES undefined\n");
     CHECK(false);
