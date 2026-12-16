@@ -496,7 +496,7 @@ def test_final_json_spool_stays_resident(tmp_path):
             assert result.status == 0 and result.stderr == b"", result
             document = json.loads(result.stdout)
             sink_fixture.assert_run_profile(document, "jailed", admitted=True)
-            assert document["summary"]["total_trades"] == 3, document
+            assert document["summary"]["total_trades"] == 2, document
             assert len(document["trades"]) == 3 and len(document["equity_curve"]) == 5
             assert _entered(result, RUN_JSON, "_prepare_report_json"), result.events
             assert {"kind": "prepared", "resident": True} in result.events
@@ -551,7 +551,7 @@ def test_output_columns_use_fd_metadata_without_implicit_recording(tmp_path):
         assert result.status == 0 and result.stderr == b"", result
         document = json.loads(result.stdout)
         sink_fixture.assert_run_profile(document, "jailed", admitted=True)
-        assert document["summary"]["total_trades"] == 3
+        assert document["summary"]["total_trades"] == 2
         assert "trades" not in document and "equity_curve" not in document
         with pf_sink.SinkReader(stream=io.BytesIO(result.sink)) as reader:
             tags = [record.tag for record in reader]

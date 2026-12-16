@@ -59,6 +59,7 @@ def trade_fixture():
             "max_drawdown": -0. if index == 4 else .00000051,
             "qty": qty,
             "commission": .123456789,
+            "entry_commission": .05,
             "entry_bar_index": minute,
             "exit_bar_index": minute + 1,
             "open_at_end": index == 4,

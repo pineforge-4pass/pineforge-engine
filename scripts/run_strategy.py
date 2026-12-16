@@ -1017,6 +1017,7 @@ class TradeC(ctypes.Structure):
         # ABI v3: 1 on the range-end close of a position still open after the
         # final bar (TradingView's deep-backtest accounting; pineforge.h).
         ("open_at_end", ctypes.c_int32),
+        ("entry_commission", ctypes.c_double),
     ]
 
 

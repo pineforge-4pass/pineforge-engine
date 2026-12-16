@@ -35,6 +35,7 @@ inline bool match(const TradeC& t, TradeFilter f) {
 inline pf_trade_stats_t compute_trade_stats(const TradeC* trades, int n,
                                             TradeFilter filter, double initial_capital) {
     pf_trade_stats_t s{};
+    double entry_fees = 0.0;
     double pct_sum = 0.0, win_pct_sum = 0.0, loss_pct_sum = 0.0;
     double bars_sum = 0.0, win_bars_sum = 0.0, loss_bars_sum = 0.0;
     int streak_w = 0, streak_l = 0;
@@ -44,6 +45,10 @@ inline pf_trade_stats_t compute_trade_stats(const TradeC* trades, int n,
     for (int i = 0; i < n; ++i) {
         const TradeC& t = trades[i];
         if (!match(t, filter)) continue;
+        if (t.open_at_end) {
+            entry_fees += t.entry_commission;
+            continue;
+        }
         ++s.num_trades;
         s.commission_paid += t.commission;
         pct_sum += t.pnl_pct;
@@ -82,7 +87,10 @@ inline pf_trade_stats_t compute_trade_stats(const TradeC* trades, int n,
         }
     }
 
-    s.net_profit = s.gross_profit - s.gross_loss;
+    const double closed_loss = s.gross_loss;
+    s.net_profit = s.gross_profit - closed_loss - entry_fees;
+    s.gross_loss += entry_fees;
+    s.commission_paid += entry_fees;
     const bool cap_ok = initial_capital > 0.0;
     s.net_profit_pct   = cap_ok ? s.net_profit   / initial_capital * 100.0 : kNaN;
     s.gross_profit_pct = cap_ok ? s.gross_profit / initial_capital * 100.0 : kNaN;
@@ -94,7 +102,7 @@ inline pf_trade_stats_t compute_trade_stats(const TradeC* trades, int n,
     s.avg_trade_pct = s.num_trades > 0 ? pct_sum / s.num_trades : kNaN;
     s.avg_win       = s.num_wins   > 0 ? s.gross_profit / s.num_wins : kNaN;
     s.avg_win_pct   = s.num_wins   > 0 ? win_pct_sum / s.num_wins : kNaN;
-    s.avg_loss      = s.num_losses > 0 ? s.gross_loss / s.num_losses : kNaN;
+    s.avg_loss      = s.num_losses > 0 ? closed_loss / s.num_losses : kNaN;
     s.avg_loss_pct  = s.num_losses > 0 ? loss_pct_sum / s.num_losses : kNaN;
     s.ratio_avg_win_avg_loss =
         (s.num_wins > 0 && s.num_losses > 0 && s.avg_loss > 0.0)

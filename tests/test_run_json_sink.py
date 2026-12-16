@@ -35,7 +35,7 @@ TRADE_FIELDS = (
     "n", "side", "entry_time", "exit_time", "entry_price", "exit_price", "qty",
     "pnl", "pnl_pct", "max_runup", "max_drawdown", "commission", "entry_bar_index",
     "exit_bar_index", "open_at_end", "entry_incarnation", "close_cause", "entry_id",
-    "exit_id", "exit_comment",
+    "exit_id", "exit_comment", "entry_commission",
 )
 TRADE_FLOATS = ("entry_price", "exit_price", "qty", "pnl", "pnl_pct", "max_runup",
                 "max_drawdown", "commission")
@@ -55,10 +55,10 @@ def header(outputs=False):
                    ["i64", "f64?", "f64?"], ["unix_ms", "account_ccy", "account_ccy"]),
         descriptor("T", list(TRADE_FIELDS),
                    ["i64", "str", "i64", "i64"] + ["f64?"] * 8
-                   + ["i64", "i64", "bool", "u64", "i64", "str", "str", "str"],
+                   + ["i64", "i64", "bool", "u64", "i64", "str", "str", "str", "f64?"],
                    ["", "", "unix_ms", "unix_ms", "quote_ccy", "quote_ccy", "qty",
                     "account_ccy", "percent", "account_ccy", "account_ccy", "account_ccy",
-                    "script_bar", "script_bar", "", "", "", "", "", ""]),
+                    "script_bar", "script_bar", "", "", "", "", "", "", "account_ccy"]),
     ]
     if outputs:
         records += [
@@ -190,11 +190,12 @@ class SinkLibrary(bars.Library):
             trade.entry_price, trade.exit_price, trade.qty = 100., 101., 2.
             trade.pnl, trade.pnl_pct, trade.max_runup, trade.max_drawdown = pnl, 5., 12., -8.
             trade.commission, trade.is_long, trade.open_at_end = .5, int(i % 2 == 0), int(i == 2)
+            trade.entry_commission = .25
             trade.entry_bar_index, trade.exit_bar_index = i, i + 1
             row = ["T", i + 1, "long" if trade.is_long else "short", trade.entry_time, trade.exit_time,
                    trade.entry_price, trade.exit_price, trade.qty, trade.pnl, trade.pnl_pct,
                    trade.max_runup, trade.max_drawdown, trade.commission, i, i + 1,
-                   bool(trade.open_at_end), 0, 0, "L\"\n漢", "", ""]
+                   bool(trade.open_at_end), 0, 0, "L\"\n漢", "", "", trade.entry_commission]
             if self.bad_field and i == len(self.pnls) - 1:
                 row[1 + TRADE_FIELDS.index(self.bad_field)] = None
             rows.append(row)
@@ -208,7 +209,8 @@ class SinkLibrary(bars.Library):
                          ["V", 1, 1, 0, bars.T0, bars.T0 + 60000, 0, 1, 1, None,
                           "0123456789abcdef", "quote\"\n漢"], ["K", 50.]])
         report.total_trades = len(trades)
-        report.net_profit = sum(self.pnls)
+        report.net_profit = sum(-t.entry_commission if t.open_at_end else t.pnl for t in trades)
+        report.metrics.all.num_trades = sum(not t.open_at_end for t in trades)
         report.input_bars_processed = report.script_bars_processed = count
         report.metrics.all.profit_factor = float("nan")
         if self.path is None:
@@ -355,7 +357,7 @@ def test_bench_uses_a_fresh_sink_for_every_state(tmp_path, monkeypatch):
         extra=["--bench", "--warmup", "2", "--repeats", "3"])
     assert status == 0 and stderr == "", text
     assert len(library.installed) == len(library.freed) == 6
-    assert json.loads(text)["summary"]["total_trades"] == 3
+    assert json.loads(text)["summary"]["total_trades"] == 2
 
 
 def test_sink_ctypes_layout_and_runtime_binding(tmp_path, monkeypatch):

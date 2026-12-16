@@ -211,7 +211,8 @@ void test_summary_only_ratios_not_silently_pending() {
     }
     CHECK(reference.value.total_trades == 1 && reference.value.trades_len == 1);
     // Derived from rule 25 (machine play); no TradingView reading
-    CHECK(reference.value.net_profit == 0.0 && reference.value.metrics.all.net_profit == -3.0);
+    // expectation corrected: -3 -> 0, because only the open mark declined.
+    CHECK(reference.value.net_profit == 0.0 && reference.value.metrics.all.net_profit == 0.0);
     require_finite_ratios(reference.value.metrics.equity);
     require_pending_ratios(result.value.metrics.equity);
     CHECK(!candidate.equity_summary_ratios_ready());

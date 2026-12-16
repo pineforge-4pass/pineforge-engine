@@ -14960,10 +14960,12 @@ void NativeExecutionConsumer::capture_presentation(BacktestEngine& engine) {
             engine.compute_report_sink_trade_metrics(
                 &local, open_storage, open_count);
         }
+        engine.account_unmarked_entries(local.metrics);
         // Omitted rows must never publish empty trade metrics. Judge after
         // the sink fold, which supplies trade metrics without resident rows.
         if (engine.report_mode_ != ReportMode::FULL
-            && local.metrics.all.num_trades != local.total_trades)
+            && local.metrics.all.num_trades != local.total_trades
+                - static_cast<int>(engine.range_end_trades_.size()))
             throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
                 "summary trade metrics differ from the logical trade count");
         if (sink_trades) {
@@ -15707,6 +15709,7 @@ Result closed_trade_record(const Row& row) {
     result.entry_bar_index = row.entry_bar_index;
     result.exit_bar_index = row.exit_bar_index;
     result.open_at_end = row.open_at_end ? 1 : 0;
+    result.entry_commission = row.entry_commission;
     return result;
 }
 } // namespace
@@ -15910,8 +15913,9 @@ void NativeExecutionConsumer::ReportTradeSummary::fold(const TradeC& row) noexce
         if (row.pnl < value.worst_trade) value.worst_trade = row.pnl;
     }
     ++value.count_t;
-    if (row.pnl > 0.0) ++value.wins;
-    if (row.pnl < 0.0) ++value.losses;
+    if (row.open_at_end) ++value.open_count;
+    else if (row.pnl > 0.0) ++value.wins;
+    else if (row.pnl < 0.0) ++value.losses;
     // Keep the exact Python left-fold order over ORIGINAL report P&Ls.
     cumulative += row.pnl;
     if (cumulative > peak) peak = cumulative;
@@ -15952,6 +15956,7 @@ void NativeExecutionConsumer::fill_streamed_report(
         local.needs_aggregation = engine.diag_needs_aggregation_ ? 1 : 0;
         local.bar_magnifier_enabled = engine.bar_magnifier_enabled_ ? 1 : 0;
         engine.fill_metrics_section(&local);
+        engine.account_unmarked_entries(local.metrics);
         engine.fill_security_diag_section(&local);
         engine.fill_trace_section(&local);
         // finish_report_sink resumes T at its global cursor, then writes the

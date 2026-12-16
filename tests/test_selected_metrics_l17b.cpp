@@ -534,7 +534,8 @@ std::string trade_line(const BacktestEngine& host, const ReportC& report, int in
         + std::to_string(host.closed_trade_close_cause(index)) + ','
         + report_sink::escaped_string(identity.entry_id) + ','
         + report_sink::escaped_string(identity.exit_id) + ','
-        + report_sink::escaped_string(identity.exit_comment) + ']';
+        + report_sink::escaped_string(identity.exit_comment) + ','
+        + report_sink::f64(row.entry_commission) + ']';
     return line;
 }
 
@@ -545,7 +546,7 @@ void canonical_trade(TradeC& row) {
     std::memset(bytes + offsetof(TradeC, is_long) + sizeof(row.is_long), 0,
                 offsetof(TradeC, max_runup) - offsetof(TradeC, is_long) - sizeof(row.is_long));
     std::memset(bytes + offsetof(TradeC, open_at_end) + sizeof(row.open_at_end), 0,
-                sizeof(row) - offsetof(TradeC, open_at_end) - sizeof(row.open_at_end));
+                offsetof(TradeC, entry_commission) - offsetof(TradeC, open_at_end) - sizeof(row.open_at_end));
 }
 
 void compare_trades(const ReportC& array, const ReportC& restored) {
@@ -1782,12 +1783,7 @@ void check_trade_reference(const ReportC& array, const ReportC& summary) {
     CHECK(std::memcmp(&all, &summary.metrics.all, sizeof all) == 0);
     CHECK(std::memcmp(&longs, &summary.metrics.longs, sizeof longs) == 0);
     CHECK(std::memcmp(&shorts, &summary.metrics.shorts, sizeof shorts) == 0);
-    int booked = 0;
-    while (booked < array.trades_len && !array.trades[booked].open_at_end) ++booked;
-    // Derived from rule 25 (machine play); no TradingView reading
-    const double pnl = trade_stats_reference::compute_trade_stats(
-        array.trades, booked, TradeFilter::ALL, kCapital).net_profit;
-    CHECK(std::memcmp(&pnl, &summary.net_profit, sizeof pnl) == 0);
+    CHECK(std::memcmp(&all.net_profit, &summary.net_profit, sizeof all.net_profit) == 0);
 }
 
 CaptureStorage trade_capture_and_read_storage(

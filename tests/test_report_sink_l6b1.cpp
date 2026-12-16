@@ -245,7 +245,7 @@ std::string trade(const Api& api, pf_strategy_t handle, int i, const pf_trade_t&
     line += std::to_string(api.incarnation(handle, i)) + ',' + std::to_string(api.cause(handle, i));
     for (const auto value : {api.entry(handle, i), api.exit(handle, i), api.comment(handle, i)})
         line += ',' + escaped_string(value ? value : "");
-    return line + ']';
+    return line + ',' + f64(row.entry_commission) + ']';
 }
 int observed(void* context, const pf_execution_boundary_v1* boundary, pf_boundary_receipt_v1* out) {
     ++*static_cast<int*>(context);

@@ -8,6 +8,7 @@ version number follows semantic versioning over the surfaces the
 ## Unreleased (1.16.0)
 
 - The public wording check now reports internal machine names in tracked files under `scripts/` by path and line, without printing the names.
+- 2.0.0, breaking C report change: `net_profit` deducts open entry fees on both hosts, `gross_loss` and `commission_paid` include them, and `num_trades`, wins, losses and the `avg_trade` denominator count closes only. ABI 9 adds `pf_trade_t::entry_commission` and `pf_report_sink_summary_v1::open_count`.
 - `strategy.cancel("Close position order")` now cancels a pending `strategy.close_all()` order.
 - Pine now reads `Close position order` as a margin call's exit ID and `Margin call` as its comment. The C exit ID stays `__margin_call__`.
 - When a `strategy.risk` limit closes a position, Pine now reads the limit's text as the exit ID, the same text as the comment. The C exit ID stays empty.

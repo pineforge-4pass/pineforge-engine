@@ -421,7 +421,8 @@ def _report(result):
     document = json.loads(result.stdout, parse_constant=_reject_nonfinite)
     assert document["engine"] == "pineforge" and "error" not in document, document
     assert isinstance(document["trades"], list) and document["trades"], document
-    assert document["summary"]["total_trades"] == len(document["trades"]), document
+    assert document["summary"]["total_trades"] == sum(
+        not row["open_at_end"] for row in document["trades"]), document
     return document
 
 

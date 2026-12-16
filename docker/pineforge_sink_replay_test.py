@@ -66,7 +66,7 @@ def test_bound_replay_uses_signed_totals_at_every_close(tmp_path):
     trades, replay = [], []
     for i, (pnl, net) in enumerate(((large, large), (-large, 0.0), (1.0, 0.0))):
         trades.append(["T", i + 1, "long", i, i + 1, 1.0, 2.0, 1.0, pnl,
-                       0.0, 0.0, 0.0, 0.0, i, i + 1, False, i + 1, 1, "in", "out", ""])
+                       0.0, 0.0, 0.0, 0.0, i, i + 1, False, i + 1, 1, "in", "out", "", 0.0])
         trades.append(["E", i + 1, 1000.0 + net, 0.0])
         replay.append(["R", i + 1, i] + [None] * 13)
         replay.append(["Q", i, i + 1, i + 1, net, "kernel_open", 0.0])
@@ -88,7 +88,7 @@ def test_bound_replay_uses_final_slices_at_physical_cutoffs(tmp_path):
     for i, (sid, child, transaction) in enumerate(((0, 1, 1.0), (0, 0, 2.0), (1, 0, 2.0))):
         pnl = 1.0 if sid == 0 else -1.0
         rows.append(["T", i + 1, "long", 0, 1, 1.0, 1.0 + pnl, 1.0, pnl, pnl * 100.0,
-                     0.0, 0.0, 0.0, 0, 1, False, sid + 1, 1, "in", "out", ""])
+                     0.0, 0.0, 0.0, 0, 1, False, sid + 1, 1, "in", "out", "", 0.0])
         replay.append(["R", i + 1, sid, "1", i, 3, pf_sink.REPLAY_RECUT_FIELDS, child,
                        transaction, 2.0 if sid == 0 else 1.0, whole if sid == 0 else -1.0,
                        0.0, 0.0, 0.0, None, None])
@@ -118,7 +118,7 @@ def test_reordered_closes_use_list_order_within_the_settlement_cutoff(tmp_path):
     rows, replay = [], []
     for i, (sid, pnl) in enumerate(((2, 1.0), (1, 1.0), (0, large))):
         rows.append(["T", i + 1, "long", 0, 1, 1.0, 1.0 + pnl, 1.0, pnl, pnl * 100.0,
-                     0.0, 0.0, 0.0, 0, 1, False, sid + 1, 1, "in", "out", ""])
+                     0.0, 0.0, 0.0, 0, 1, False, sid + 1, 1, "in", "out", "", 0.0])
         replay.append(["R", i + 1, sid, "1", i, 3, [], sid,
                        1.0, 1.0, pnl, 0.0, 0.0, 0.0, None, None])
     for index, net in enumerate((large, large, large + 2.0)):
@@ -239,18 +239,18 @@ def test_existing_v1_reader_rejects_an_injected_s_record(tmp_path):
                     "exit_price", "qty", "pnl", "pnl_pct", "max_runup",
                     "max_drawdown", "commission", "entry_bar_index",
                     "exit_bar_index", "open_at_end", "entry_incarnation",
-                    "close_cause", "entry_id", "exit_id", "exit_comment",
+                    "close_cause", "entry_id", "exit_id", "exit_comment", "entry_commission",
                 ],
                 "types": [
                     "i64", "str", "i64", "i64", "f64?", "f64?", "f64?",
                     "f64?", "f64?", "f64?", "f64?", "f64?", "i64", "i64",
-                    "bool", "u64", "i64", "str", "str", "str",
+                    "bool", "u64", "i64", "str", "str", "str", "f64?",
                 ],
                 "units": [
                     "", "", "unix_ms", "unix_ms", "quote_ccy", "quote_ccy",
                     "qty", "account_ccy", "percent", "account_ccy",
                     "account_ccy", "account_ccy", "script_bar", "script_bar",
-                    "", "", "", "", "", "",
+                    "", "", "", "", "", "", "account_ccy",
                 ],
             },
         ],

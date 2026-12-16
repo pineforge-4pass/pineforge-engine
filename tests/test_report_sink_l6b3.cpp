@@ -187,7 +187,8 @@ void expected_rows(const BacktestEngine& host, const ReportC& report, const std:
         file << ',' << row.entry_bar_index << ',' << row.exit_bar_index
              << (row.open_at_end ? ",true," : ",false,") << identity.entry_incarnation
              << ',' << host.closed_trade_close_cause(i) << ',' << escaped_string(identity.entry_id)
-             << ',' << escaped_string(identity.exit_id) << ',' << escaped_string(identity.exit_comment) << "]\n";
+             << ',' << escaped_string(identity.exit_id) << ',' << escaped_string(identity.exit_comment)
+             << ',' << f64(row.entry_commission) << "]\n";
     }
     const auto rows = host.output_bars_len();
     std::vector<std::int64_t> opens(static_cast<std::size_t>(rows)), closes(opens.size());

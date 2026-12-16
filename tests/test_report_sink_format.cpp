@@ -62837,7 +62837,7 @@ void test_writer(const std::string& directory) {
     const auto bytes = contents(sample);
     require(bytes.find("[\"E\",1700000000000,10000.0,-0.0]\n") != std::string::npos, "E bytes");
     require(bytes.find("[\"E\",1700000060000,10001.0,1e+16]\n") != std::string::npos, "finite E bytes");
-    require(bytes.find("[\"T\",1,\"long\",1700000000000,1700000060000,2000.0,2010.0,1.0,10.0,0.5,12.0,3.5,0.0,1,10,false,9007199254740991,1,\"L\",\"\",\"\\\"\\\\\\u000a\"]\n")
+    require(bytes.find("[\"T\",1,\"long\",1700000000000,1700000060000,2000.0,2010.0,1.0,10.0,0.5,12.0,3.5,0.0,1,10,false,9007199254740991,1,\"L\",\"\",\"\\\"\\\\\\u000a\",0.0]\n")
             != std::string::npos, "T field order and spellings");
     require(bytes.find(PINEFORGE_VERSION_STRING) != std::string::npos, "engine version comes from build");
     const auto repeated = writer.write_trailer();
@@ -62859,7 +62859,7 @@ void test_writer(const std::string& directory) {
     sink::LineWriter exact(descriptor(boundary));
     exact.write_header({false, false, false, 0, 0});
     const std::string prefix = "[\"T\",1,\"long\",0,0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0,0,false,1,0,\"";
-    const std::string suffix = "\",\"\",\"\"]\n";
+    const std::string suffix = "\",\"\",\"\",0.0]\n";
     pf_trade_t zero{};
     zero.is_long = 1;
     exact.write_t(1, zero, 1, 0, std::string(1024 * 1024 - prefix.size() - suffix.size(), 'x'), "", "");
@@ -62966,11 +62966,11 @@ assert header['records'][1] == {
     'type':'T',
     'fields':['n','side','entry_time','exit_time','entry_price','exit_price','qty','pnl','pnl_pct',
               'max_runup','max_drawdown','commission','entry_bar_index','exit_bar_index','open_at_end',
-              'entry_incarnation','close_cause','entry_id','exit_id','exit_comment'],
+              'entry_incarnation','close_cause','entry_id','exit_id','exit_comment','entry_commission'],
     'types':['i64','str','i64','i64','f64?','f64?','f64?','f64?','f64?','f64?','f64?','f64?',
-             'i64','i64','bool','u64','i64','str','str','str'],
+             'i64','i64','bool','u64','i64','str','str','str','f64?'],
     'units':['','','unix_ms','unix_ms','quote_ccy','quote_ccy','qty','account_ccy','percent',
-             'account_ccy','account_ccy','account_ccy','script_bar','script_bar','','','','','','']}
+             'account_ccy','account_ccy','account_ccy','script_bar','script_bar','','','','','','','account_ccy']}
 for end in range(len(lines)):
     refused(b''.join(lines[:end]))
 refused(sample.read_bytes() + b'\n')
@@ -63039,7 +63039,7 @@ bad = copy.deepcopy(all_header)
 bad['records'].pop(3)
 refused(packed(bad, []))
 every = [['E',0,1.0,None],
-         ['T',1,'long',0,1,1.0,2.0,3.0,4.0,5.0,6.0,7.0,8.0,0,1,False,1,1,'L','X',''],
+         ['T',1,'long',0,1,1.0,2.0,3.0,4.0,5.0,6.0,7.0,8.0,0,1,False,1,1,'L','X','',4.0],
          ['O',0,None,1,1.0,None],
          ['V',9007199254740991,-1,0,None,1,0,1,1,1.0,'0123456789abcdef',None],
          ['K'], ['X',0,0,'trace',None], ['H','fedcba9876543210']]

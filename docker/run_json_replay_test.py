@@ -228,13 +228,13 @@ def test_extension_off_has_no_replay_key_and_preserves_report_values():
     report = _report([
         _trade(entry=100, exit=107, qty=1, pnl=6, commission=1),
         _trade(entry=130, exit=999, qty=1, pnl=900, commission=0, open_at_end=True),
-    ], report_net_profit=906.0)
+    ], report_net_profit=6.0)
 
     document = _array_report(report)
 
     assert "replay" not in document
-    assert document["summary"]["total_trades"] == 2
-    assert document["summary"]["net_pnl"] == 906.0
+    assert document["summary"]["total_trades"] == 1
+    assert document["summary"]["net_pnl"] == 6.0
     assert [row["pnl"] for row in document["trades"]] == [6.0, 900.0]
     assert document["trades"][-1]["open_at_end"] is True
 

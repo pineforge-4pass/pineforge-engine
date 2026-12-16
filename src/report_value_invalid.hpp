@@ -53,6 +53,7 @@ inline void validate_trade(const Trade& trade) {
     PF_FINITE_TRADE(max_runup);
     PF_FINITE_TRADE(max_drawdown);
     PF_FINITE_TRADE(commission);
+    PF_FINITE_TRADE(entry_commission);
 #undef PF_FINITE_TRADE
 }
 

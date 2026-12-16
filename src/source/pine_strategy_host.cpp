@@ -3007,7 +3007,6 @@ bool source::PineStrategyHost::report_terminal_quote_applied(const ReportC& repo
 }
 
 void source::PineStrategyHost::present_report(ReportC* out) const {
-    out->net_profit = net_profit();
     if (out->equity_curve_len == 0 || !native_bound()) return;
     const auto state = as_native_consumer(execution_consumer()).view();
     if (!state.spec

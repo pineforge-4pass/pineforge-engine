@@ -15,12 +15,12 @@ Schema:
       },
       "elapsed_seconds": float,
       "summary": {
-        "total_trades": int,
+        "total_trades": int,         # closed rows; trades also lists open marks
         "wins":         int,
         "losses":       int,
         "win_rate_pct": float,
-        "net_pnl":      float,
-        "avg_trade":    float,
+        "net_pnl":      float,       # closed PnL less open entry fees
+        "avg_trade":    float,       # net_pnl / closed count, or 0
         "best_trade":   float,
         "worst_trade":  float,
         "max_drawdown": float,
@@ -2459,6 +2459,7 @@ class TradeC(ctypes.Structure):
         ("entry_bar_index", ctypes.c_int32),
         ("exit_bar_index",  ctypes.c_int32),
         ("open_at_end",     ctypes.c_int32),   # ABI v3: range-end close row
+        ("entry_commission", ctypes.c_double),
     ]
 
 
@@ -4581,7 +4582,7 @@ def build_report_dict(report: ReportC, ohlcv_path: Path,
 
     n = int(report.trades_len)
     trades = _JSONRecordArray(lambda: (trade_at(i) for i in range(n)), n, trade_at)
-    wins, losses = 0, 0
+    closed, wins, losses = 0, 0, 0
     best, worst = 0.0, 0.0
     cum, peak, max_dd = 0.0, 0.0, 0.0
     for i in range(n):
@@ -4590,8 +4591,10 @@ def build_report_dict(report: ReportC, ohlcv_path: Path,
             raise RunFailure("the report result trades.pnl is not finite",
                              "report_result_invalid",
                              {"field": "trades.pnl", "reason": "nonfinite"})
-        wins += int(p > 0)
-        losses += int(p < 0)
+        if not report.trades[i].open_at_end:
+            closed += 1
+            wins += int(p > 0)
+            losses += int(p < 0)
         # max/min keep their first argument on ties, including signed zero.
         best = max(best, p) if i else p
         worst = min(worst, p) if i else p
@@ -4643,12 +4646,12 @@ def build_report_dict(report: ReportC, ohlcv_path: Path,
         "applied_runtime":   applied_runtime or {},
         "elapsed_seconds":   round(elapsed, 4),
         "summary": {
-            "total_trades":   n,
+            "total_trades":   closed,
             "wins":           wins,
             "losses":         losses,
-            "win_rate_pct":   round((wins / n * 100.0) if n else 0.0, 4),
+            "win_rate_pct":   round((wins / closed * 100.0) if closed else 0.0, 4),
             "net_pnl":        float(report.net_profit),
-            "avg_trade":      (float(report.net_profit) / n) if n else 0.0,
+            "avg_trade":      (float(report.net_profit) / closed) if closed else 0.0,
             "best_trade":     best,
             "worst_trade":    worst,
             "max_drawdown":   max_dd,
@@ -6230,12 +6233,13 @@ class ReportSinkReceiptC(ctypes.Structure):
 
 
 class ReportSinkSummaryC(ctypes.Structure):
-    """Exact 64-byte pf_report_sink_summary_v1, with native alignment."""
+    """Exact 72-byte pf_report_sink_summary_v1, with native alignment."""
     _fields_ = [("struct_size", ctypes.c_uint32), ("version", ctypes.c_uint32),
                 ("count_t", ctypes.c_int64), ("wins", ctypes.c_int64),
                 ("losses", ctypes.c_int64), ("best_trade", ctypes.c_double),
                 ("worst_trade", ctypes.c_double), ("max_drawdown", ctypes.c_double),
-                ("nonfinite_t_field", ctypes.c_int32), ("complete", ctypes.c_uint32)]
+                ("nonfinite_t_field", ctypes.c_int32), ("complete", ctypes.c_uint32),
+                ("open_count", ctypes.c_int64)]
 
 
 class ReportSinkDiagnosticsC(ctypes.Structure):
@@ -6497,9 +6501,10 @@ class _FdReportSink:
         if (any(value < 0 for value in counts.values())
                 or summary.count_t != counts["T"]
                 or int(report.total_trades) != counts["T"]
-                or int(report.metrics.all.num_trades) != counts["T"]
+                or not 0 <= summary.open_count <= counts["T"]
+                or int(report.metrics.all.num_trades) != counts["T"] - summary.open_count
                 or summary.wins < 0 or summary.losses < 0
-                or summary.wins + summary.losses > counts["T"]):
+                or summary.wins + summary.losses > counts["T"] - summary.open_count):
             raise _engine_invariant("the report sink summary differs from its engine receipt")
         diagnostics = ReportSinkDiagnosticsC()
         diagnostics.struct_size, diagnostics.version = ctypes.sizeof(diagnostics), 1
@@ -8345,7 +8350,7 @@ def _sink_trade(record):
 
 
 def _sink_summary(report, sink, *, records=None):
-    n, wins, losses = 0, 0, 0
+    n, open_count, wins, losses = 0, 0, 0, 0
     cum, peak, max_dd = 0.0, 0.0, 0.0
     best, worst = 0.0, 0.0
     fd_mode = getattr(sink, "fd_mode", False)
@@ -8383,6 +8388,7 @@ def _sink_summary(report, sink, *, records=None):
             raise RunFailure(f"the report result {field} is not finite",
                              "report_result_invalid", {"field": field, "reason": "nonfinite"})
         n, wins, losses = int(summary.count_t), int(summary.wins), int(summary.losses)
+        open_count = int(summary.open_count)
         best, worst = float(summary.best_trade), float(summary.worst_trade)
         max_dd = float(summary.max_drawdown)
     for record in () if fd_mode else records:
@@ -8395,8 +8401,11 @@ def _sink_summary(report, sink, *, records=None):
         best = max(best, pnl) if n else pnl
         worst = min(worst, pnl) if n else pnl
         n += 1
-        wins += int(pnl > 0)
-        losses += int(pnl < 0)
+        if trade["open_at_end"]:
+            open_count += 1
+        else:
+            wins += int(pnl > 0)
+            losses += int(pnl < 0)
         cum += pnl
         peak = max(peak, cum)
         drawdown = cum - peak
@@ -8405,13 +8414,14 @@ def _sink_summary(report, sink, *, records=None):
                              "report_result_invalid",
                              {"field": "summary.max_drawdown", "reason": "nonfinite"})
         max_dd = min(max_dd, drawdown)
+    closed = n - open_count
     return {
-        "total_trades": n,
+        "total_trades": closed,
         "wins": wins,
         "losses": losses,
-        "win_rate_pct": round((wins / n * 100.0) if n else 0.0, 4),
+        "win_rate_pct": round((wins / closed * 100.0) if closed else 0.0, 4),
         "net_pnl": float(report.net_profit),
-        "avg_trade": (float(report.net_profit) / n) if n else 0.0,
+        "avg_trade": (float(report.net_profit) / closed) if closed else 0.0,
         "best_trade": best,
         "worst_trade": worst,
         "max_drawdown": max_dd,

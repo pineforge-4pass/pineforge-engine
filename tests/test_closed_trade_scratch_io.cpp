@@ -292,12 +292,12 @@ std::string header_line() {
         "{\"type\":\"T\",\"fields\":[\"n\",\"side\",\"entry_time\",\"exit_time\",\"entry_price\","
         "\"exit_price\",\"qty\",\"pnl\",\"pnl_pct\",\"max_runup\",\"max_drawdown\",\"commission\","
         "\"entry_bar_index\",\"exit_bar_index\",\"open_at_end\",\"entry_incarnation\","
-        "\"close_cause\",\"entry_id\",\"exit_id\",\"exit_comment\"],"
+        "\"close_cause\",\"entry_id\",\"exit_id\",\"exit_comment\",\"entry_commission\"],"
         "\"types\":[\"i64\",\"str\",\"i64\",\"i64\",\"f64?\",\"f64?\",\"f64?\",\"f64?\",\"f64?\","
-        "\"f64?\",\"f64?\",\"f64?\",\"i64\",\"i64\",\"bool\",\"u64\",\"i64\",\"str\",\"str\",\"str\"],"
+        "\"f64?\",\"f64?\",\"f64?\",\"i64\",\"i64\",\"bool\",\"u64\",\"i64\",\"str\",\"str\",\"str\",\"f64?\"],"
         "\"units\":[\"\",\"\",\"unix_ms\",\"unix_ms\",\"quote_ccy\",\"quote_ccy\",\"qty\","
         "\"account_ccy\",\"percent\",\"account_ccy\",\"account_ccy\",\"account_ccy\","
-        "\"script_bar\",\"script_bar\",\"\",\"\",\"\",\"\",\"\",\"\"]}]}\n";
+        "\"script_bar\",\"script_bar\",\"\",\"\",\"\",\"\",\"\",\"\",\"account_ccy\"]}]}\n";
 }
 std::string integer_real(double value) {
     const auto integer = static_cast<std::int64_t>(value);
@@ -352,7 +352,7 @@ Golden recompute(const std::vector<Bar>& bars) {
             + std::to_string(row.exit_bar_index) + ",false,"
             + std::to_string(row.entry_incarnation) + ","
             + std::to_string(static_cast<int>(execution::CloseCause::Script)) + ",\""
-            + row.entry_id + "\",\"" + exit.report + "\",\"" + exit.report + "\"]\n";
+            + row.entry_id + "\",\"" + exit.report + "\",\"" + exit.report + "\",0.0]\n";
     }
     report_sink::Sha256 hash;
     hash.update(result.prefix);

@@ -460,7 +460,7 @@ def test_guard_extension_off_negotiates_no_companion_or_annotated_fields(tmp_pat
         "n", "side", "entry_time", "exit_time", "entry_price", "exit_price", "qty",
         "pnl", "pnl_pct", "max_runup", "max_drawdown", "commission", "entry_bar_index",
         "exit_bar_index", "open_at_end", "entry_incarnation", "close_cause",
-        "entry_id", "exit_id", "exit_comment"]
+        "entry_id", "exit_id", "exit_comment", "entry_commission"]
     plain = rq.invoke(tmp_path / "default", monkeypatch, replay=False)
     rq.successful(plain)
     assert "replay" not in plain.document

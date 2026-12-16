@@ -321,6 +321,7 @@ struct TradeC {
     int32_t entry_bar_index;
     int32_t exit_bar_index;
     int32_t open_at_end;         // ABI v3: 1 on the range-end close row (pineforge.h)
+    double entry_commission;     // ABI 9: paid share, excluding any modeled exit
 };
 
 struct SecurityDiagC {
@@ -2158,9 +2159,13 @@ protected:
 
     // fill_report helpers (defined in engine_report.cpp).
     void fill_trades_section(ReportC* out) const;
+    double report_net_after_entries(double closed) const;
+    void account_unmarked_entries(pf_metrics_t& blocks) const;
+    // The report already includes paid entries before any presenter or
+    // equity fold, including report modes that need no presentation.
     virtual void present_report(ReportC*) const {}
     // Host declaration, not an override detector: true covers the engine's
-    // empty presenter and is inherited by native subclasses. Any host that
+    // default presenter and is inherited by native subclasses. Any host that
     // overrides present_report MUST also override this hook: return false
     // until its exact bounded-state adapter supports non-FULL capture.
     // Eligibility must be known before begin; inheriting true does not prove
@@ -3222,10 +3227,12 @@ protected:
     void fold_trade_percent_prefix(const Trade& trade);
     // The streaming owner clears this prefix with the run's closed rows.
     void reset_trade_percent_prefix();
-    // A sink hook receives only range-end rows. An edited tail continues
-    // both signed totals of the closed rows in report order.
+    // Keep the sealed prefix strictly booked. Deduct the current open
+    // entries once, after resuming both signed totals.
     internal::ProfitSums report_closed_profit_sums() const;
-    double report_closed_net_profit() const { return report_closed_profit_sums().net(); }
+    double report_closed_net_profit() const {
+        return report_net_after_entries(report_closed_profit_sums().net());
+    }
 
     // Set by every change of native_security_feeds_ (an install, a
     // replacement or a removal, through set_native_security_feed or the

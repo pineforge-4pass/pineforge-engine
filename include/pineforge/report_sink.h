@@ -92,12 +92,12 @@ PF_STATIC_ASSERT(offsetof(pf_report_sink_receipt_v1, complete) == 136);
 PF_STATIC_ASSERT(offsetof(pf_report_sink_receipt_v1, trades_retained) == 140);
 
 /** Report-only T-row summary, independent of the 144-byte
- *  trailer receipt above. Size 64, alignment 8, with no implicit padding:
+ *  trailer receipt above. Size 72, alignment 8, with no implicit padding:
  *  struct_size 0, version 4, count_t 8, wins 16, losses 24, best_trade 32,
- *  worst_trade 40, max_drawdown 48, nonfinite_t_field 56, complete 60.
+ *  worst_trade 40, max_drawdown 48, nonfinite_t_field 56, complete 60, open_count 64.
  *
  *  Rows enter in global T order, using the original report doubles. Wins
- *  and losses count strictly positive/negative P&L; either zero counts as
+ *  and losses count strictly positive/negative closed P&L; either zero counts as
  *  neither. Best/worst start with the first P&L and retain the previous
  *  operand on ties (including signed zero). Empty extrema are +0.0.
  *  Drawdown is the nonpositive minimum of cumulative trade P&L minus its
@@ -129,9 +129,10 @@ typedef struct pf_report_sink_summary_v1 {
     double   max_drawdown;
     int32_t  nonfinite_t_field;
     uint32_t complete;
+    int64_t  open_count; /**< T rows still open; count_t - open_count is the closed count. */
 } pf_report_sink_summary_v1;
 
-PF_STATIC_ASSERT(sizeof(pf_report_sink_summary_v1) == 64);
+PF_STATIC_ASSERT(sizeof(pf_report_sink_summary_v1) == 72);
 PF_STATIC_ASSERT(offsetof(pf_report_sink_summary_v1, struct_size) == 0);
 PF_STATIC_ASSERT(offsetof(pf_report_sink_summary_v1, version) == 4);
 PF_STATIC_ASSERT(offsetof(pf_report_sink_summary_v1, count_t) == 8);
@@ -142,6 +143,7 @@ PF_STATIC_ASSERT(offsetof(pf_report_sink_summary_v1, worst_trade) == 40);
 PF_STATIC_ASSERT(offsetof(pf_report_sink_summary_v1, max_drawdown) == 48);
 PF_STATIC_ASSERT(offsetof(pf_report_sink_summary_v1, nonfinite_t_field) == 56);
 PF_STATIC_ASSERT(offsetof(pf_report_sink_summary_v1, complete) == 60);
+PF_STATIC_ASSERT(offsetof(pf_report_sink_summary_v1, open_count) == 64);
 #if defined(__cplusplus)
 PF_STATIC_ASSERT(alignof(pf_report_sink_summary_v1) == 8);
 #elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L

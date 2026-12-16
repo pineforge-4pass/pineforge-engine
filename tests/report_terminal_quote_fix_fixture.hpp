@@ -130,11 +130,9 @@ inline void run_quote(QuoteHost& host, const std::vector<Bar>& bars) {
 inline void require_quote_rows(const QuoteHost& host, const ReportC& report) {
     require(host.report_terminal_quote_applied(report), "L8c terminal quote did not apply");
     int marks = 0;
-    double net = 0.0;
     double closed = 0.0;
     for (int i = 0; i < report.trades_len; ++i) {
         const auto& row = report.trades[i];
-        net += row.pnl;
         if (row.open_at_end) {
             ++marks;
             require(row.exit_price == 112.0, "open row did not receive terminal price");
@@ -145,8 +143,8 @@ inline void require_quote_rows(const QuoteHost& host, const ReportC& report) {
     // One unit closed. The other three still carry their entry fees at either mark.
     require(same_bits(report.net_profit, closed - host.open_entry_fees_paid()),
             "FULL net profit must account for the remaining entry fees");
-    // Derived from rule 25 (machine play); no TradingView reading
-    require(same_bits(report.metrics.all.net_profit, net), "FULL trade statistics lost a mark");
+    require(same_bits(report.metrics.all.net_profit, closed - host.open_entry_fees_paid()),
+            "FULL trade statistics counted a mark");
     require(report.equity_curve_len > 1, "L8c fixture has no equity history");
     // Derived from rule 17 and rule 25 (machine play); no TradingView reading
     const auto position = host.physical_position();

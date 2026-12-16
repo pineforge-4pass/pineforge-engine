@@ -744,11 +744,30 @@ pf_trade_stats_t compute_trade_stats(const TradeC* trades, int n,
     return accumulator.finish();
 }
 
+// Start from booked totals. Entry fees are an account cost, not a losing
+// trade, and are subtracted only after netting the two signed totals.
+static void finish_trade_totals(pf_trade_stats_t& s, double fees, double capital,
+                                const char* prefix) {
+    const auto check = [prefix](double value, const char* field) {
+        return report::finite_value(value, field, prefix);
+    };
+    s.net_profit = check((s.gross_profit - s.gross_loss) - fees, "net_profit");
+    s.gross_loss = check(s.gross_loss + fees, "gross_loss");
+    s.commission_paid = check(s.commission_paid + fees, "commission_paid");
+    const bool cap_ok = capital > 0.0;
+    s.net_profit_pct = cap_ok ? check(s.net_profit / capital * 100.0, "net_profit_pct") : kNaN;
+    s.gross_profit_pct = cap_ok ? check(s.gross_profit / capital * 100.0, "gross_profit_pct") : kNaN;
+    s.gross_loss_pct = cap_ok ? check(s.gross_loss / capital * 100.0, "gross_loss_pct") : kNaN;
+    s.profit_factor = s.gross_loss > 0.0 ? check(s.gross_profit / s.gross_loss, "profit_factor") : kNaN;
+    s.avg_trade = s.num_trades > 0 ? check(s.net_profit / s.num_trades, "avg_trade") : kNaN;
+}
+
 // Report-only state. Each filter keeps its own two totals in row order.
 struct TradeStatsAccumulator::State {
     TradeFilter filter;
     double initial_capital;
     pf_trade_stats_t stats{};
+    double open_fees = 0.0;
     double pct_sum = 0.0, win_pct_sum = 0.0, loss_pct_sum = 0.0;
     double bars_sum = 0.0, win_bars_sum = 0.0, loss_bars_sum = 0.0;
     std::int32_t streak_w = 0, streak_l = 0;
@@ -798,7 +817,13 @@ struct TradeStatsAccumulator::State {
         PF_DEFER_TRADE(max_runup);
         PF_DEFER_TRADE(max_drawdown);
         PF_DEFER_TRADE(commission);
+        PF_DEFER_TRADE(entry_commission);
 #undef PF_DEFER_TRADE
+        if (t.open_at_end) {
+            // A mark includes a hypothetical exit. Only the entry was paid.
+            open_fees = fold_check(open_fees + t.entry_commission, "commission_paid");
+            return;
+        }
         ++s.num_trades;
         // Preserve the first nonfinite diagnostic, including the distinction
         // between overflow of the net and overflow of just one gross total.
@@ -847,19 +872,14 @@ struct TradeStatsAccumulator::State {
         if (nonfinite_field)
             report::finite_value(kNaN, nonfinite_field, nonfinite_prefix);
         pf_trade_stats_t s = stats;
-        s.net_profit = check(s.gross_profit - s.gross_loss, "net_profit");
-        const bool cap_ok = initial_capital > 0.0;
-        s.net_profit_pct   = cap_ok ? check(s.net_profit   / initial_capital * 100.0, "net_profit_pct") : kNaN;
-        s.gross_profit_pct = cap_ok ? check(s.gross_profit / initial_capital * 100.0, "gross_profit_pct") : kNaN;
-        s.gross_loss_pct   = cap_ok ? check(s.gross_loss   / initial_capital * 100.0, "gross_loss_pct") : kNaN;
+        const double closed_loss = s.gross_loss;
+        finish_trade_totals(s, open_fees, initial_capital, prefix());
         s.percent_profitable = s.num_trades > 0
             ? check((double)s.num_wins / (double)s.num_trades * 100.0, "percent_profitable") : kNaN;
-        s.profit_factor = s.gross_loss > 0.0 ? check(s.gross_profit / s.gross_loss, "profit_factor") : kNaN;
-        s.avg_trade     = s.num_trades > 0 ? check(s.net_profit / s.num_trades, "avg_trade") : kNaN;
         s.avg_trade_pct = s.num_trades > 0 ? check(pct_sum / s.num_trades, "avg_trade_pct") : kNaN;
         s.avg_win       = s.num_wins   > 0 ? check(s.gross_profit / s.num_wins, "avg_win") : kNaN;
         s.avg_win_pct   = s.num_wins   > 0 ? check(win_pct_sum / s.num_wins, "avg_win_pct") : kNaN;
-        s.avg_loss      = s.num_losses > 0 ? check(s.gross_loss / s.num_losses, "avg_loss") : kNaN;
+        s.avg_loss      = s.num_losses > 0 ? check(closed_loss / s.num_losses, "avg_loss") : kNaN;
         s.avg_loss_pct  = s.num_losses > 0 ? check(loss_pct_sum / s.num_losses, "avg_loss_pct") : kNaN;
         s.ratio_avg_win_avg_loss =
             (s.num_wins > 0 && s.num_losses > 0 && s.avg_loss > 0.0)
@@ -1160,6 +1180,19 @@ template pf_equity_stats_t compute_equity_stats<SpillCurve>(
     int64_t, double, int64_t);
 
 }  // namespace metrics
+
+void BacktestEngine::account_unmarked_entries(pf_metrics_t& blocks) const {
+    // Terminal rows are optional. If none were generated, the folds saw
+    // only closes. Charge the held side without manufacturing a trade.
+    if (!range_end_trades_.empty() || pyramid_entries_.empty()) return;
+    const double paid = open_entry_fees(pyramid_entries_);
+    if (paid == 0.0) return;
+    metrics::finish_trade_totals(blocks.all, paid, initial_capital_, "metrics.all");
+    if (position_side_ == PositionSide::LONG)
+        metrics::finish_trade_totals(blocks.longs, paid, initial_capital_, "metrics.longs");
+    else
+        metrics::finish_trade_totals(blocks.shorts, paid, initial_capital_, "metrics.shorts");
+}
 
 void BacktestEngine::fold_trade_percent_prefix(const Trade& trade) {
     trade_percent_prefix_.all_sum += trade.pnl_pct;

@@ -95,7 +95,7 @@ public:
     /// Emit T in exactly this field order (3.7:826): n,side,entry_time,
     /// exit_time,entry_price,exit_price,qty,pnl,pnl_pct,max_runup,max_drawdown,
     /// commission,entry_bar_index,exit_bar_index,open_at_end,entry_incarnation,
-    /// close_cause,entry_id,exit_id,exit_comment. n starts at 1; side is
+    /// close_cause,entry_id,exit_id,exit_comment,entry_commission. n starts at 1; side is
     /// "long"/"short" from trade.is_long, open_at_end is a JSON bool.
     /// Numeric trade fields come from pf_trade_t; extra fields are the
     /// existing runtime accessors' values. Strings are consumed by the call.

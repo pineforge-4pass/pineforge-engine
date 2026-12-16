@@ -77,6 +77,7 @@ _T = (
     ("entry_bar_index", "i64", "script_bar"), ("exit_bar_index", "i64", "script_bar"),
     ("open_at_end", "bool", ""), ("entry_incarnation", "u64", ""), ("close_cause", "i64", ""),
     ("entry_id", "str", ""), ("exit_id", "str", ""), ("exit_comment", "str", ""),
+    ("entry_commission", "f64?", "account_ccy"),
 )
 _O = (("row", "i64", ""), ("open_ms", "i64?", "unix_ms"), ("close_ms", "i64?", "unix_ms"))
 _V = (
@@ -200,6 +201,10 @@ def _header(value: Any) -> dict[str, _Descriptor]:
             columns = _O + tuple((f"v{i}", "f64?", "") for i in range(count))
         elif tag == "K":
             columns = tuple((f"c{i}", "f64?", "") for i in range(len(descriptor["fields"])))
+        elif tag == "T" and len(descriptor["fields"]) == len(_T) - 1:
+            # Retained v1 files before ABI 9 lack the entry share. Validate
+            # their exact old descriptor without inventing a missing fee.
+            columns = _T[:-1]
         else:
             columns = _FIXED[tag]
         for index, key in enumerate(("fields", "types", "units")):

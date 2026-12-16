@@ -13,7 +13,7 @@ TradeC canonical_trade(TradeC row) {
     std::memset(bytes + offsetof(TradeC, is_long) + sizeof(row.is_long), 0,
                 offsetof(TradeC, max_runup) - offsetof(TradeC, is_long) - sizeof(row.is_long));
     std::memset(bytes + offsetof(TradeC, open_at_end) + sizeof(row.open_at_end), 0,
-                sizeof(row) - offsetof(TradeC, open_at_end) - sizeof(row.open_at_end));
+                offsetof(TradeC, entry_commission) - offsetof(TradeC, open_at_end) - sizeof(row.open_at_end));
     return row;
 }
 
@@ -137,12 +137,12 @@ void compare(bool long_side, bool stream, bool magnifier = true,
     }
     CHECK(marks == (presented ? 2 : 0));
     CHECK(presented ? change != 0.0 : change == 0.0);
-    double row_net_profit = 0.0;
-    for (int index = 0; index < after.trades_len; ++index) row_net_profit += after.trades[index].pnl;
+    double paid_entries = 0.0;
+    for (const auto& lot : quoted.native_open_lots(112.0)) paid_entries += lot.entry_commission;
     // Derived from rule 25 (machine play); no TradingView reading
     CHECK(after.net_profit == before.net_profit);
     // Derived from rule 25 (machine play); no TradingView reading
-    CHECK(!presented || row_net_profit == after.metrics.all.net_profit);
+    CHECK(!presented || quoted.raw_net_profit_sum() - paid_entries == after.metrics.all.net_profit);
     CHECK(before.equity_curve_len == after.equity_curve_len);
     for (std::int64_t index = 0; index < before.equity_curve_len; ++index) {
         auto normalized = after.equity_curve[index];
@@ -151,10 +151,8 @@ void compare(bool long_side, bool stream, bool magnifier = true,
             // Derived from rule 17 and rule 25 (machine play); no TradingView reading
             const auto position = quoted.physical_position();
             CHECK(normalized.open_profit == (112.0 - position.average_price) * position.signed_units);
-            double paid = 0.0;
-            for (const auto& lot : quoted.native_open_lots(112.0)) paid += lot.entry_commission;
             CHECK(normalized.equity == 10000.0 + (quoted.raw_net_profit_sum()
-                                                  + (normalized.open_profit - paid)));
+                                                  + (normalized.open_profit - paid_entries)));
             normalized.time_ms = before.equity_curve[index].time_ms;
             normalized.equity = before.equity_curve[index].equity;
             normalized.open_profit = before.equity_curve[index].open_profit;

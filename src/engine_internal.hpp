@@ -249,6 +249,7 @@ inline TradeC report_trade_row(const Trade& t) {
     row.entry_bar_index = t.entry_bar_index;
     row.exit_bar_index = t.exit_bar_index;
     row.open_at_end = t.open_at_end ? 1 : 0;
+    row.entry_commission = t.entry_commission;
     return row;
 }
 
