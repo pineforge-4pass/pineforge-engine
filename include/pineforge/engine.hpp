@@ -102,7 +102,7 @@ inline double nearest_grid_price(double price, double tick) noexcept {
 }
 
 inline double return_percent(double amount, double cost, double missing) noexcept {
-    return cost == 0.0 ? missing : amount / cost * 100.0;
+    return cost == 0.0 ? missing : amount / cost * 100.0 + 0.0;
 }
 
 inline double accounting_price(double price, double tick) noexcept {
