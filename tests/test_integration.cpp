@@ -2694,11 +2694,11 @@ public:
         if (bar_index_ == 0) strategy_entry("A", true, na, na, 1.0);
         if (bar_index_ == 1) strategy_entry("B", true, na, na, 2.0);
         if (bar_index_ == 2) {
-            strategy_close("A", "tpA", na, na, false, 1);
-            strategy_close("B", "tpB", na, na, false, 2);
+            strategy_close("A", "tpA");   // first replacement: ledger consumed
+            strategy_close("B", "tpB");   // survivor: fills qty 2 (FIFO drain)
         }
         if (bar_index_ == 3) strategy_entry("B", true, na, na, 2.0);
-        if (bar_index_ == 4) strategy_close("B", "tpB2", na, na, false, 3);
+        if (bar_index_ == 4) strategy_close("B", "tpB2");  // old 2 + new 2, pos-clamped
         if (bar_index_ == 5) final_pos = signed_position_size();
     }
 };
@@ -2780,8 +2780,8 @@ public:
         if (bar_index_ == 1) strategy_entry("B", true, na, na, 3.0);
         if (bar_index_ == 2) strategy_entry("C", true, na, na, 3.0);
         if (bar_index_ == 3) {
-            strategy_close("A", "priorA", na, na, false, 1);
-            strategy_close("B", "priorB", na, na, false, 2);
+            strategy_close("A", "priorA");
+            strategy_close("B", "priorB");
         }
         if (bar_index_ == 4) {
             prior_res_b = reservation("B");
@@ -2789,8 +2789,8 @@ public:
             strategy_entry("B", true, na, na, 3.0);  // ledger B: 3 -> 6
         }
         if (bar_index_ == 5) {
-            strategy_close("B", "currentB", na, na, false, 3);
-            strategy_close("C", "currentC", na, na, false, 4);
+            strategy_close("B", "currentB");
+            strategy_close("C", "currentC");
         }
         if (bar_index_ == 6) {
             carried_ledger_b = ledger("B");
@@ -2798,7 +2798,7 @@ public:
             released_first_b = two_call_first_qty("B");
             strategy_entry("B", true, na, na, 3.0);  // ledger B: 2 -> 5
         }
-        if (bar_index_ == 7) strategy_close("B", "finalB", na, na, false, 5);
+        if (bar_index_ == 7) strategy_close("B", "finalB");
         if (bar_index_ == 8) final_pos = signed_position_size();
     }
 };
@@ -2857,21 +2857,21 @@ public:
         if (bar_index_ == 2) strategy_entry("B", true, na, na, 1.0);
         if (bar_index_ == 3) strategy_entry("C", true, na, na, 1.0);
         if (bar_index_ == 4) {
-            strategy_close("A", "priorA", na, na, false, 1);
-            strategy_close("X", "priorX", na, na, false, 2);
-            strategy_close("B", "priorB", na, na, false, 3);
+            strategy_close("A", "priorA");
+            strategy_close("X", "priorX");
+            strategy_close("B", "priorB");
         }
         if (bar_index_ == 5) {
             prior_res_b = reservation("B");
             prior_first_b = two_call_first_qty("B");
-            strategy_close("B", "currentB", na, na, false, 4);
-            strategy_close("C", "currentC", na, na, false, 5);
+            strategy_close("B", "currentB");
+            strategy_close("C", "currentC");
         }
         if (bar_index_ == 6) {
             ledger_b = ledger("B");
             res_b = reservation("B");
             first_b = two_call_first_qty("B");
-            strategy_close("C", "soleC", na, na, false, 6);
+            strategy_close("C", "soleC");
         }
         if (bar_index_ == 7) {
             res_c_after_sole = reservation("C");
@@ -2934,15 +2934,15 @@ public:
         if (bar_index_ == 2) strategy_entry("C", true, na, na, 1.0);
         if (bar_index_ == 3) strategy_entry("D", true, na, na, 1.0);
         if (bar_index_ == 4) {
-            strategy_close("A", "priorA", na, na, false, 1);
-            strategy_close("B", "priorB", na, na, false, 2);
+            strategy_close("A", "priorA");
+            strategy_close("B", "priorB");
         }
         if (bar_index_ == 5) {
             prior_res_b = reservation("B");
             prior_first_b = two_call_first_qty("B");
-            strategy_close("B", "currentB", na, na, false, 3);
-            strategy_close("C", "currentC", na, na, false, 4);
-            strategy_close("D", "currentD", na, na, false, 5);
+            strategy_close("B", "currentB");
+            strategy_close("C", "currentC");
+            strategy_close("D", "currentD");
         }
         if (bar_index_ == 6) {
             ledger_b = ledger("B");
@@ -3016,8 +3016,8 @@ public:
             id_unclosed_qty_["B"] = 3.0;
             id_unclosed_qty_["R"] = 2.0;
             close_reserved_qty_["R"] = 2.0;
-            strategy_close("A", "first", na, na, false, 1);
-            strategy_close("B", "survivor", na, na, false, 2);
+            strategy_close("A", "first");
+            strategy_close("B", "survivor");
         }
         if (bar_index_ == 2) {
             post_pos = signed_position_size();
@@ -3027,13 +3027,13 @@ public:
             post_total_res = total_reservations();
 
             id_unclosed_qty_["C"] = 1.0;
-            strategy_close("C", "blocked", na, na, false, 3);  // no unreserved physical qty
+            strategy_close("C", "blocked");  // no unreserved physical qty
             blocked_ledger_c = ledger("C");
             strategy_entry("C", true, na, na, 1.0);
         }
         if (bar_index_ == 3) {
             reentry_ledger_c = ledger("C");
-            strategy_close("C", "fresh-cycle", na, na, false, 4);
+            strategy_close("C", "fresh-cycle");
         }
         if (bar_index_ == 4) {
             final_ledger_c = ledger("C");
@@ -3089,8 +3089,8 @@ public:
             id_unclosed_qty_["B"] = 4.0;
             id_unclosed_qty_["R"] = 1.0;
             close_reserved_qty_["R"] = 1.0;
-            strategy_close("A", "first", na, na, false, 1);
-            strategy_close("B", "survivor", na, na, false, 2);
+            strategy_close("A", "first");
+            strategy_close("B", "survivor");
         }
         if (bar_index_ == 2) {
             final_pos = signed_position_size();
@@ -3431,8 +3431,9 @@ public:
             strategy_close("A", "first", na, na, false, 301);
             strategy_close("B", "survivor", na, na, false, 301);
         } else {
-            strategy_close("A", "first", na, na, false, 1);
-            strategy_close("B", "survivor", na, na, false, 2);
+            // Exercise the real five-argument ABI-compatible overload.
+            strategy_close("A", "first", na, na, false);
+            strategy_close("B", "survivor", na, na, false);
         }
         pending_close_after_replacement = pending_close_qty_in_bar_;
         admitted_total_after_replacement =
@@ -3492,9 +3493,13 @@ public:
     double admitted_after_calls = -1.0;
     double final_position = -1.0;
 
-    void close_site(const std::string& id, const std::string& comment, std::uint64_t place) {
+    void close_site(const std::string& id, const std::string& comment) {
         const double na = std::numeric_limits<double>::quiet_NaN();
-        strategy_close(id, comment, na, na, false, tokenized_ ? 715 : place);
+        if (tokenized_) {
+            strategy_close(id, comment, na, na, false, 715);
+        } else {
+            strategy_close(id, comment, na, na, false);
+        }
     }
 
     void on_source_bar(const Bar&) override {
@@ -3524,8 +3529,8 @@ public:
                 close_two_call_first_qty_["L7"] = 0.2133;
                 close_two_call_first_qty_["L15"] = 0.2312;
             }
-            close_site("L3", "FIRST_L3", 1);
-            close_site("L4", "SURVIVOR_L4", 2);
+            close_site("L3", "FIRST_L3");
+            close_site("L4", "SURVIVOR_L4");
             debt_after_calls = pending_close_qty_in_bar_;
             admitted_after_calls = callsite_close_admitted_total_;
         } else if (bar_index_ == 2) {

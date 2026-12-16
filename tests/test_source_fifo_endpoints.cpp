@@ -419,8 +419,8 @@ void historical_fx(double sign) {
     book.open(sign * .7, 100, 11, "prefix", std::nullopt);
     book.open(sign * .1, 100, 12, "prefix", std::nullopt);
     book.open(sign, 100, 13, "sibling", std::nullopt);
-    near(book.lots()[0].entry_fee(.7), 2.8);
-    near(book.lots()[1].entry_fee(.1), .4);
+    near(book.lots()[0].entry_commission_account, 2.8);
+    near(book.lots()[1].entry_commission_account, .4);
     const auto sibling = book.lots()[2];
     book.schedule(CommissionType::PERCENT, 1, 2, 3);
     book.source(.8 - 5e-11);

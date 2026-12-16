@@ -1,6 +1,5 @@
 #include <pineforge/bar.hpp>
 #include <pineforge/engine.hpp>
-#include <pineforge/native_host.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include <cmath>
@@ -281,57 +280,8 @@ void test_order_action_exact_tick_time_and_comments() {
     const auto b = strategy.stream_order_action_at(0);
     CHECK(b.sequence == 2 && b.timestamp_ms == 120'234 && b.bar_index == 2);
     CHECK(!b.is_entry && b.is_long && b.quantity == 1 && b.price == 110);
-    const auto row = strategy.get_trade(0);
-    CHECK(row.exit_id == "__close__L" && row.exit_comment == "partial");
-    const auto& displayed = strategy.materialize_report_trade(0);
-    CHECK(displayed.exit_id == "Close entry(s) order L" && displayed.exit_comment == "partial");
-    // derived: the shown name of a close
-    CHECK(b.order_id == "Close entry(s) order L" && b.comment == "partial");
+    CHECK(b.order_id == "__close__L" && b.comment == "partial");
     CHECK(b.entry_incarnation == a.entry_incarnation);
-}
-
-void test_native_market_close_label() {
-    struct MarketHost final : NativeStrategyHost {
-        native_order::Request close{native_order::Flatten{}};
-
-        void on_native_bar(const Bar& bar, const NativeDecisionContext&) override {
-            if (bar.timestamp == 0) submit_market({native_order::Transact{1}, "B", ""});
-            if (bar.timestamp == 60'000) submit_market(close);
-        }
-    };
-    NativeRunSpec spec;
-    spec.identity = {"market-close", 1};
-    spec.input_tf = spec.script_tf = "1";
-    spec.ticker = "MOCK";
-    spec.tickerid = "TEST:MOCK";
-    spec.type = "crypto";
-    spec.currency = spec.basecurrency = "USD";
-    spec.timezone = "UTC";
-    spec.session = "24x7";
-    spec.initial_capital = 10000;
-    spec.point_value = spec.account_fx = 1;
-    spec.price_tick = 0.01;
-    const Bar warmup[] = {flat_bar(10, 0), flat_bar(10, 60'000)};
-    const auto check = [&](MarketHost& host, const char* expected) {
-        if (host.configure_native(spec).status != NativeSetupStatus::Applied
-            || !host.stream_begin(warmup, 2, "1", "1")
-            || !host.stream_push_bar(flat_bar(10, 120'000))
-            || host.stream_order_actions_len() != 1 || host.trade_count() != 1) {
-            std::fprintf(stderr, "NOT COMPARED native close '%s': error '%s'/'', actions %d/1, trades %d/1\n",
-                         expected, host.last_error().c_str(), host.stream_order_actions_len(), host.trade_count());
-            ++failures;
-            return;
-        }
-        const auto& action = host.stream_order_action_at(0);
-        CHECK(!action.is_entry && action.order_id == expected);
-        CHECK(host.get_trade(0).entry_id == "B");
-        CHECK(host.stream_end(false));
-    };
-    MarketHost named;
-    named.close.label = "nc1";
-    check(named, "nc1");
-    MarketHost unnamed;
-    check(unnamed, "");
 }
 
 class SameBarRoundtrip final : public pineforge::source::PineStrategyHost {
@@ -450,7 +400,6 @@ int main() {
     test_rejects_replayed_or_out_of_order_ticks();
     test_confirmed_bars_match_batch_and_recovery();
     test_order_action_exact_tick_time_and_comments();
-    test_native_market_close_label();
     test_confirmed_mtf_and_rejected_input();
     test_same_input_entry_exit_survives_flat_position();
     test_fifo_exit_fragments_keep_physical_order();

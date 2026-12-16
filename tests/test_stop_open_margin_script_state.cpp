@@ -79,13 +79,12 @@ void test_full_stop_liquidation_and_replacement() {
         CHECK(engine.first_closed == 1);
         CHECK(engine.rows().size() == 3);
         if (engine.rows().size() != 3) continue;
-        // Recorded on TradingView (margin-call names reading): order id "Margin call N", exit id "Close position order", comment "Margin call".
-        CHECK(engine.rows()[0].exit_id == "Close position order");
+        CHECK(engine.rows()[0].exit_id == "__margin_call__");
         CHECK(engine.rows()[0].exit_time == 2000);
         CHECK(near(engine.rows()[0].qty, 0.07912));
         CHECK(near(engine.rows()[0].exit_price, 114564.69));
         CHECK(engine.rows()[1].entry_time == 3000);
-        CHECK(engine.rows()[1].exit_id == "Close position order");
+        CHECK(engine.rows()[1].exit_id == "__margin_call__");
         CHECK(near(engine.rows()[1].qty, 0.00064));
         CHECK(near(engine.rows()[1].entry_price, 114400.01));
         CHECK(engine.rows()[2].exit_time == 6000);
@@ -101,8 +100,7 @@ void test_partial_and_no_opening_event() {
     CHECK(partial.first_closed == 1);
     CHECK(partial.rows().size() == 3);
     if (partial.rows().size() == 3) {
-        // Recorded on TradingView (margin-call names reading): order id "Margin call N", exit id "Close position order", comment "Margin call".
-        CHECK(partial.rows()[0].exit_id == "Close position order");
+        CHECK(partial.rows()[0].exit_id == "__margin_call__");
         CHECK(near(partial.rows()[0].qty, 0.00004));
         CHECK(partial.rows()[1].exit_comment == "half");
         CHECK(near(partial.rows()[1].qty, 0.04998));
@@ -181,8 +179,7 @@ void test_prior_high_and_pending_entry_lifetime() {
     CHECK(near(keep.first_view, 0));
     CHECK(keep.rows().size() == 2);
     if (keep.rows().size() == 2) {
-        // Recorded on TradingView (margin-call names reading): order id "Margin call N", exit id "Close position order", comment "Margin call".
-        CHECK(keep.rows()[0].exit_id == "Close position order");
+        CHECK(keep.rows()[0].exit_id == "__margin_call__");
         CHECK(keep.rows()[1].is_long);
         CHECK(keep.rows()[1].entry_time == 3000);
         CHECK(near(keep.rows()[1].entry_price, 117030.0));

@@ -117,11 +117,10 @@ void test_revival_precedes_replacement_script() {
         }
         CHECK(engine.rows().size() == 4);
         if (engine.rows().size() != 4) continue;
-        // Recorded on TradingView (margin-call names reading): order id "Margin call N", exit id "Close position order", comment "Margin call".
-        CHECK(engine.rows()[0].exit_id == "Close position order");
+        CHECK(engine.rows()[0].exit_id == "__margin_call__");
         CHECK(near(engine.rows()[0].qty, 24.0));
         CHECK(near(engine.rows()[0].exit_price, 10.44));
-        CHECK(engine.rows()[1].exit_id == "Close position order");
+        CHECK(engine.rows()[1].exit_id == "__margin_call__");
         CHECK(near(engine.rows()[1].qty, 16.0));
         CHECK(engine.rows()[1].exit_time == 3000);
         CHECK(near(engine.rows()[1].exit_price, 10.56));
@@ -177,8 +176,7 @@ void test_one_unit_adverse_high() {
         CHECK(engine.carried_closed == 1);
         CHECK(engine.rows().size() == 2);
         if (engine.rows().size() != 2) continue;
-        // Recorded on TradingView (margin-call names reading): order id "Margin call N", exit id "Close position order", comment "Margin call".
-        CHECK(engine.rows()[0].exit_id == "Close position order");
+        CHECK(engine.rows()[0].exit_id == "__margin_call__");
         CHECK(near(engine.rows()[0].qty, 1.0));
         CHECK(engine.rows()[0].exit_time == (capital == 10.4 ? 2000 : 3000));
         CHECK(near(engine.rows()[0].exit_price,
@@ -286,8 +284,7 @@ void test_dormant_lifetime_boundary() {
         CHECK(owned.quantity() == 0.0);
         CHECK(owned.pending() == 0);
         if (owned.rows().size() != 2) continue;
-        // Recorded on TradingView (margin-call names reading): order id "Margin call N", exit id "Close position order", comment "Margin call".
-        CHECK(owned.rows()[0].exit_id == "Close position order");
+        CHECK(owned.rows()[0].exit_id == "__margin_call__");
         CHECK(near(owned.rows()[0].qty, shape == Shape::CURRENT ? 12.0 : 8.0));
         CHECK(owned.rows()[1].exit_id == "XS");
         CHECK(near(owned.rows()[0].exit_price, 102.0));

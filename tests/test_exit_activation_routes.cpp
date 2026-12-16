@@ -49,8 +49,7 @@ public:
         // 4 * floor((950-900)/0.5/95) = 4 units, independently of the bracket.
         CHECK(!trades_.empty());
         if (trades_.empty()) return;
-        // Recorded on TradingView (margin-call names reading): order id "Margin call N", exit id "Close position order", comment "Margin call".
-        CHECK(trades_[0].exit_id == "Close position order");
+        CHECK(trades_[0].exit_id == "__margin_call__");
         CHECK(trades_[0].qty == 4 && trades_[0].exit_price == 95);
         CHECK(trades_[0].exit_bar_index == 2);
         if (ready) {

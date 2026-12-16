@@ -233,7 +233,7 @@ static void test_pooc_capped_close_retires_ledger() {
     // bar4: close(L35) -> closes exactly 0.1043 (pre-fix 0.1099).
     p.steps = {
         [](Probe& e) { e.entry("L37", 0.02); e.entry("L36", 0.0256); e.entry("L35", 0.1043); },
-        [](Probe& e) { e.close_at_site("L37", 1); e.close_at_site("L36", 2); },
+        [](Probe& e) { e.close("L37"); e.close("L36"); },
         [](Probe& e) { e.close("L35"); },
         [](Probe& e) { e.entry("L35", 0.1043); e.entry("L38", 0.1); },
         [](Probe& e) { e.close("L35"); },
@@ -266,7 +266,7 @@ static void test_pooc_ledger_absent_right_after_capped_fill() {
     Probe p(/*pooc=*/true);
     p.steps = {
         [](Probe& e) { e.entry("L37", 0.02); e.entry("L36", 0.0256); e.entry("L35", 0.1043); },
-        [](Probe& e) { e.close_at_site("L37", 1); e.close_at_site("L36", 2); },
+        [](Probe& e) { e.close("L37"); e.close("L36"); },
         [](Probe& e) { e.close("L35"); },
         [](Probe& e) {
             // bar 3, before any new entry: what bar 2's flush left behind.

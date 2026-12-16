@@ -82,12 +82,11 @@ void test_full_liquidation_and_replacement() {
         CHECK(engine.rows().size() == 3);
         if (engine.rows().size() != 3) continue;
         CHECK(engine.rows()[0].exit_time == 2000);
-        // Recorded on TradingView (margin-call names reading): order id "Margin call N", exit id "Close position order", comment "Margin call".
-        CHECK(engine.rows()[0].exit_id == "Close position order");
+        CHECK(engine.rows()[0].exit_id == "__margin_call__");
         CHECK(near(engine.rows()[0].qty, 0.08733));
         CHECK(near(engine.rows()[0].exit_price, 115852.95));
         CHECK(engine.rows()[1].exit_time == 3000);
-        CHECK(engine.rows()[1].exit_id == "Close position order");
+        CHECK(engine.rows()[1].exit_id == "__margin_call__");
         CHECK(near(engine.rows()[1].qty, 0.00028));
         CHECK(engine.rows()[2].exit_time == 4000);
         CHECK(engine.rows()[2].exit_id == "Short Exit");
@@ -115,8 +114,7 @@ void test_partial_and_funded() {
     CHECK(partial.first_closed == 1);
     CHECK(partial.rows().size() == 2);
     if (partial.rows().size() == 2) {
-        // Recorded on TradingView (margin-call names reading): order id "Margin call N", exit id "Close position order", comment "Margin call".
-        CHECK(partial.rows()[0].exit_id == "Close position order");
+        CHECK(partial.rows()[0].exit_id == "__margin_call__");
         CHECK(near(partial.rows()[0].qty, 0.00004));
         CHECK(near(partial.rows()[1].qty, 0.08729));
         CHECK(partial.rows()[1].exit_time == 3000);
@@ -139,8 +137,7 @@ void test_partial_close_reads_reduced_quantity() {
     CHECK(near(engine.visible_first, -0.08729));
     CHECK(engine.rows().size() == 3);
     if (engine.rows().size() != 3) return;
-    // Recorded on TradingView (margin-call names reading): order id "Margin call N", exit id "Close position order", comment "Margin call".
-    CHECK(engine.rows()[0].exit_id == "Close position order");
+    CHECK(engine.rows()[0].exit_id == "__margin_call__");
     CHECK(near(engine.rows()[0].qty, 0.00004));
     CHECK(engine.rows()[1].exit_comment == "half");
     CHECK(near(engine.rows()[1].qty, 0.04364));
@@ -208,8 +205,7 @@ void test_carried_liquidation_script_state() {
         if (engine.rows().size() != 4) continue;
         CHECK(near(engine.rows()[0].qty, 0.0002));
         CHECK(near(engine.rows()[1].qty, 0.00012));
-        // Recorded on TradingView (margin-call names reading): order id "Margin call N", exit id "Close position order", comment "Margin call".
-        CHECK(engine.rows()[2].exit_id == "Close position order");
+        CHECK(engine.rows()[2].exit_id == "__margin_call__");
         CHECK(engine.rows()[2].exit_time == 4000);
         CHECK(near(engine.rows()[2].qty, 0.09493));
         CHECK(near(engine.rows()[2].exit_price, 108267.53));

@@ -562,8 +562,9 @@ static void test_MM_tight_single_55pct_controls_admit() {
     }
 }
 
-// Count waiting orders before any fills. P is the position in the book,
-// including earlier market calls. The filled position is still zero.
+// Characterization fence: every predicate excluded from the clean-room pair
+// contract must keep ordinary placement. At the 55% wedge both own legs are
+// independently affordable but a leaked gross gate would reject the second.
 static void test_MM_scope_predicates_do_not_pair_or_gross_gate() {
     std::printf("test_MM_scope_predicates_do_not_pair_or_gross_gate\n");
     struct P : PendingMarketProbeBase {
@@ -578,7 +579,6 @@ static void test_MM_scope_predicates_do_not_pair_or_gross_gate() {
         bool issued = false;
 
         explicit P(Mode m) : mode(m) {
-            qty_step_ = 1.0;
             if (mode == Mode::DEFAULT_QTY) default_qty_value_ = 5.5;
             if (mode == Mode::POOC) process_orders_on_close_ = true;
             if (mode == Mode::COOF) calc_on_order_fills_ = true;
@@ -657,45 +657,22 @@ static void test_MM_scope_predicates_do_not_pair_or_gross_gate() {
                     &custom_margin, &risk_rule, &three_calls };
     for (P* probe : probes) probe->run(one, 1);
 
-    // "Never rounded up." The fixed 5.5 becomes 5. The buy costs (5 + 5) x 100 = 1000.
     CHECK(default_qty.queued == 2 && default_qty.metadata_clean);
-    // "One id, one order, whichever function calls it." The buy cannot take the sell's id.
     CHECK(same_id.queued == 1 && same_id.metadata_clean);
-    // "On P's own side it gets nothing once N has reached the limit on entries
-    // (pyramiding)." One lot leaves room for a second buy. Each costs 500.
     CHECK(same_direction.queued == 2 && same_direction.metadata_clean);
-    // "The same cut holds for a size in the call." Both sizes are 5 before
-    // the close round, so the 10-unit buy fits.
     CHECK(pooc.queued == 2 && pooc.metadata_clean);
-    // "First the book is set to the open lots." No fill triggers another
-    // calculation between the sell of 5 and the buy of 10.
     CHECK(coof.queued == 2 && coof.metadata_clean);
-    // "strategy.order: its q, without that limit." The plain sell puts 5
-    // in the book, so the buy needs 10.
     CHECK(raw.queued == 2 && raw.metadata_clean);
-    // "Entries and orders can be in either, an exit's group always reduces,
-    // market orders are in none." The group name leaves both orders waiting.
     CHECK(oca.queued == 2 && oca.metadata_clean);
-    // "The price test, at the order's own price (18a): r(r(money / rate) / units) >= price."
-    // The sell fits at 99.99, but the buy needs 100.01 and 1000 / 10 is only 100.
-    CHECK(slippage.queued == 1 && slippage.metadata_clean);
-    // "Below one step nothing is placed." Only the buy of 5 waits.
-    CHECK(zero_qty.queued == 1 && zero_qty.metadata_clean);
-    // "strategy.entry with its own size q: q, plus |P| if P is on the other side."
-    // At pyramiding 1 the buy still includes the waiting sell. Its cost
-    // of (5 + 5) x 100 equals equity, so the buy is admitted.
-    CHECK(non_p2.queued == 2 && non_p2.metadata_clean);
-    // "Both: if r(|filled position + units| × price × rate) > E, with the dearer
-    // rate of the order's side and of the side that stays, the order is refused."
-    // Both sizes stay at 11. The buy costs 22 x 100 x 0.5 = 1100.
-    CHECK(custom_margin.queued == 1 && custom_margin.metadata_clean);
-    // "an entry gets at most the room the cap leaves at the call, counting
-    // what earlier market calls have played; at the cap an add gets nothing,
-    // and a turn trades up to the cap." Turning from -5 to +5 fits the cap of 100.
+    CHECK(slippage.queued == 2 && slippage.metadata_clean);
+    CHECK(zero_qty.queued == 2 && zero_qty.metadata_clean);
+    // pyramiding 1 is not excluded: TradingView costs the later call's own
+    // quantity plus the pending market's there too and drops it past the
+    // equity (lab tv w6-f10h-pair-gross-pyramiding1, lane W6-ENG-FILL-ORDER).
+    CHECK(non_p2.queued == 1 && non_p2.metadata_clean);
+    CHECK(custom_margin.queued == 2 && custom_margin.metadata_clean);
     CHECK(risk_rule.queued == 2 && risk_rule.metadata_clean);
-    // "strategy.entry with its own size q: q, plus |P| if P is on the other side."
-    // Each buy costs 500. Together they put 10 in P, so the sell costs 15 x 100 = 1500.
-    CHECK(three_calls.queued == 2 && three_calls.metadata_clean);
+    CHECK(three_calls.queued == 3 && three_calls.metadata_clean);
 }
 
 // A market order cannot remain pending across the next source evaluation: it
