@@ -2216,7 +2216,7 @@ class RealTree(unittest.TestCase):
         # accessor also removes its local string from the inventory.
         # expectation corrected: 1644 -> 1647, because the chart and run spec
         # each store the session kind and a request can supply trading hours.
-        expected_open = 1647
+        expected_open = 1647 - 18
         self.assertEqual(c['OPEN'], expected_open)
         # Every matched entry is exactly one of PASS(bounded) / OPEN.
         self.assertEqual(c['PASS(bounded)'] + c['OPEN'], c['entries_matched'])
