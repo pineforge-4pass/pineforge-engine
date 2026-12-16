@@ -656,7 +656,8 @@ The old side's exits end with their lots. No step asks whether an order is a rev
 **17. Equity.** Equity is the initial capital plus closed results and the open result at the price here, less commissions paid.
 Under FIFO the account closes lots in the order shown by the list of trades.
 A percentage fee uses the booked price. A fee per contract uses the units.
-Divide a fee per order by units among what it closes and opens.
+For an order of W units with fee F, each lot it closes or opens takes `r((units / W) × F)` independently.
+When part of the new lot closes, it pays `r((part / opened units) × share)` using the lot's rounded opening share.
 
 At a margin check, use the following calculation for longs and shorts. Let q be the quantity still held in each lot and p its entry price.
 Use the held size from rule 18: `(k × h) × 1e-8` for k whole steps and `h = round(step × 1e8)`.
@@ -1039,7 +1040,7 @@ An opening print is booked on the tick grid before slippage. *Derived, not measu
 - **Price scale:** the declared move and scale give one tick for the run; when the scale cannot be recovered, the host still estimates it from the tick.
 - **Quantity:** a symbol step belongs to its call, and only the case declares `mincontract`.
 - **Sizing:** a percentage of equity reserves the applicable percentage, order or unit fee.
-- **Ticket shares:** the opening part of a split ticket keeps its allocation until a lot is cut.
+- **Ticket shares:** a lot keeps its rounded opening share and original size as the basis for every cut.
 - **Exit ids:** a spent id belongs to a lot, so another lot can still use it.
 - **Exit sizes:** the adapter takes the magnitude before cutting the request to whole steps.
 - **Close names:** the written position identifies the call, while the target supplies the displayed name.

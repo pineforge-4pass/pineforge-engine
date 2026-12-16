@@ -128,13 +128,13 @@ struct CommissionBasis {
     double amount = 0.0;
     double count = 0.0;
 
-    // An opening can itself be part of a fill. Keep its basis unrounded
-    // so that a later cut rounds only its own share.
+    // Each lot gets a rounded share of the order. For an opening this
+    // share and its original count are the basis for every later cut.
     CommissionBasis portion(double size) const noexcept {
         const double units = scaled_quantity_count(size);
         // A native fill can be smaller than one quantity unit.
         const double whole = std::max(1.0 / quantity_block, count);
-        return {(units / whole) * amount, units};
+        return {rounded_money((units / whole) * amount), units};
     }
 };
 
@@ -143,7 +143,7 @@ inline CommissionBasis commission_basis(double whole, double all) noexcept {
 }
 
 inline double commission_share(CommissionBasis basis, double part) noexcept {
-    return rounded_money(basis.portion(part).amount);
+    return basis.portion(part).amount;
 }
 
 inline double after_fees(double gross, double entry, double exit) noexcept {

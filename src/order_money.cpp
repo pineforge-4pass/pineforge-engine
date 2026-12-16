@@ -216,14 +216,13 @@ Due Account::booked(const Booked& lot, Steps waiting, const ObserveEquity& obser
     }
 
     Due due{waiting};
-    const auto exit = ticket.portion(step_units(std::abs(lot.steps), market_.step));
     const auto close = [&](auto held, Steps units) {
         const Steps steps = lot.steps > 0 ? units : -units;
         const double size = step_units(units, market_.step);
         const double paid = held->entry_fee(size);
         const double profit = position_profit(held->price, price, steps > 0 ? size : -size,
                                               terms_.point_value, rate_);
-        const double exit_fee = order_action::commission_share(exit, size);
+        const double exit_fee = order_action::commission_share(ticket, size);
         const double net = order_action::after_fees(profit, paid, exit_fee);
         const double entry_unit = held->entry_fee(1);
         // The slice ends at this fill. Only its opening fee counts in the

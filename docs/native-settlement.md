@@ -318,16 +318,15 @@ those remain separate compatibility acceptance work.
 
 ## Costs and marked equity
 
-Every opening lot receives its paid entry commission before its entry
-observation is emitted. Partial closes allocate this stored payment in
-proportion to closed quantity for every commission type. The survivor keeps
-the unconsumed cost. Later fee schedule or FX changes do not rewrite a payment
-already made.
+One fee covers the entire execution, including both legs of a reversal.
+Each lot closed or opened takes its proportion by units, rounded independently
+to ten significant digits. No lot receives a rounding remainder.
 
-The current execution is quoted separately. Percent and per-contract charges
-follow each physical quantity. A cash-per-order charge belongs to the entire
-native execution, including both legs of a reversal; it is allocated across
-the close/open effects with the final effect receiving the floating residue.
+The new lot stores its rounded share and original quantity before its entry
+observation. Each later cut and the surviving units take independently rounded
+shares of that stored payment in proportion to the original quantity.
+Later fee schedule or FX changes do not rewrite a payment already made.
+
 An explicit `Fill::commission_account` overrides the modeled total and can
 represent a zero-fee waiver or a negative rebate. A nonfinite quote, or a
 nonzero quote attached to a no-effect quantity, is refused.
@@ -348,7 +347,7 @@ another ticket of 6: total paid across the three executions is 18.
 `marked_equity(price)` is initial capital plus realized PnL and marked open
 PnL, minus remaining paid entry costs of every fee type. At an unchanged mark,
 a native execution decreases this value by its current charge, subject to
-ordinary floating-point rounding. A rebate increases it.
+rounding of the individual shares. A rebate increases it.
 
 ## Selected exposure and account projection
 

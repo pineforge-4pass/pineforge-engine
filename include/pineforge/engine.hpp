@@ -206,7 +206,7 @@ struct PyramidEntry {
     // them. Both default false (nothing declared masks nothing).
     bool skip_entry_bar_high = false;
     bool skip_entry_bar_low = false;
-    // Original unrounded opening charge in account currency.
+    // This lot's rounded share of the opening order's fee in account currency.
     double entry_commission_account = 0.0;
     // Monotonic per-run identity of the request record object whose broker fill
     // created this physical lot. Unlike Pine's user-visible entry_id, an
@@ -228,7 +228,8 @@ struct PyramidEntry {
     // the entire lot's count, which stays fixed as qty falls.
     double entry_commission_count = order_action::scaled_quantity_count(1.0);
 
-    void set_entry_commission(order_action::CommissionBasis basis) {
+    void set_entry_commission(order_action::CommissionBasis ticket) {
+        const auto basis = ticket.portion(qty);
         entry_commission_account = basis.amount;
         entry_commission_count = basis.count;
     }

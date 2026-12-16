@@ -18,6 +18,7 @@
 // Nothing here reaches a source or compat header: this TU builds and runs in
 // the kernel-only profile.
 #include "native_current_fixture.hpp"
+#include <pineforge/order_money.hpp>
 
 #include <cmath>
 #include <cstdio>
@@ -237,6 +238,71 @@ void equal_entry_shares() {
     }
 }
 
+void split_reversal_entry_fee() {
+    // Rule 17: a ticket of 2 closes 2 units and opens 5. The opening owns
+    // r(5/7 * 2) = 1.428571429. Its first unit pays r(1.428571429 / 5)
+    // = r(0.2857142858) = 0.2857142858, not r((5/7 * 2) / 5) = 0.2857142857.
+    // The last four pay r(4/5 * 1.428571429) = 1.142857143 independently.
+    struct Expected { double units, entry, exit; };
+    constexpr Expected rows[] = {{2, 2, 0.5714285714}, {1, 0.2857142858, 2}, {4, 1.142857143, 2}};
+    for (int side : {-1, 1}) {
+        Host h;
+        auto settings = spec("split reversal", 2);
+        settings.report_policy = NativeReportPolicy::KernelRecorded;
+        h.calculation = [side](Host& host) {
+            switch (host.calculations) {
+            case 1: put(host, tx(-2.0 * side)); break;
+            case 2: put(host, tx(7.0 * side, "turn")); break;
+            case 3:
+                REQUIRE(host.lots().size() == 1);
+                CHECK(host.lots()[0].entry_commission_account == 1.428571429);
+                put(host, reduce(1));
+                break;
+            case 4: put(host, flat()); break;
+            }
+        };
+        run(h, settings, {100, 100, 100, 100, 100});
+        completed(h);
+
+        order_machine::Account account({1, 1}, {settings.initial_capital, 1, 0, 0,
+                                                order_machine::Terms::PerOrder, 2});
+        account.booked({1, -2 * side, 100, true, 1, 2, {}}, 0);
+        account.booked({1, -2 * side, 100, false, 2, 7, {{1, 2}}}, 0);
+        account.booked({2, 5 * side, 100, true, 2, 7, {}}, 0);
+        REQUIRE(account.state().lots.size() == 1);
+        CHECK(account.state().lots.front().fee.amount == 1.428571429);
+        account.booked({2, side, 100, false, 3, 1, {{2, 1}}}, 0);
+        account.booked({2, 4 * side, 100, false, 4, 4, {{2, 4}}}, 0);
+        const auto closed = account.closed();
+        REQUIRE(closed.size() == 3);
+        REQUIRE(h.rows().size() == 3);
+        ReportC report{};
+        h.fill_report(&report);
+        CHECK(report.trades_len == 3);
+        double net = 0;
+        for (int i = 0; i < 3; ++i) {
+            const auto& expected = rows[i];
+            const double cost = expected.entry + expected.exit;
+            net -= cost;
+            CHECK(closed[i].entry_fee == expected.entry);
+            CHECK(closed[i].exit_fee == expected.exit);
+            CHECK(h.rows()[i].entry_commission == expected.entry);
+            CHECK(h.rows()[i].exit_commission == expected.exit);
+            if (i < report.trades_len) {
+                const auto& row = report.trades[i];
+                CHECK(row.qty == expected.units);
+                CHECK(row.is_long == (i == 0 ? side < 0 : side > 0));
+                CHECK(row.commission == cost);
+                CHECK(row.pnl == -cost);
+            }
+        }
+        CHECK(report.net_profit == net);
+        CHECK(h.balance() == settings.initial_capital + net);
+        CHECK(account.equity(100) == h.balance());
+        BacktestEngine::free_report(&report);
+    }
+}
+
 void profit_after_both_fees() {
     Host book{};
     book.seed(1, 1, 1, 0.3);
@@ -311,13 +377,13 @@ void grouped_close_keeps_the_fee_until_its_lot_is_cut() {
     grouped.seed(-4, 1.5, 3);
     separate.seed(-1, 1.5, 3);
     REQUIRE(separate.lots().size() == 1);
-    // expectation corrected: paid / 8 -> paid, because the lot stores the whole unrounded ticket.
-    CHECK(separate.lots()[0].entry_commission_account == paid);
+    // expectation corrected: 1.7500000000000002 -> 1.75, because rule 17 rounds the opened lot's share before a part of it is taken.
+    CHECK(separate.lots()[0].entry_commission_account == 1.75);
     separate.seed(-3, 1.5, 4);
     for (auto* h : {&grouped, &separate}) {
         REQUIRE(h->lots().size() == 1);
-        // expectation corrected: paid / 8 -> paid, because a cut keeps that original ticket.
-        CHECK(h->lots()[0].entry_commission_account == paid);
+        // expectation corrected: 1.7500000000000002 -> 1.75, because rule 17 rounds the opened lot's share before a part of it is taken.
+        CHECK(h->lots()[0].entry_commission_account == 1.75);
         h->seed(-5, 1, 5);
         REQUIRE(h->rows().size() == 3);
         CHECK(h->rows()[1].entry_commission == share);
@@ -847,6 +913,7 @@ int main() {
          equal_exit_shares);
     test("Recorded on TradingView (2026-12-15): each close uses the whole opening, derived numbers",
          equal_entry_shares);
+    test("each cut of a reversal uses the rounded opening share", split_reversal_entry_fee);
     test("Recorded on TradingView (2026-12-15): subtract entry then exit from profit, derived numbers",
          profit_after_both_fees);
     test("paid entry costs at each close", balance_at_each_close);

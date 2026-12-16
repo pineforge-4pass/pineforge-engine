@@ -683,7 +683,7 @@ execution::Result BacktestEngine::NativeSettlementStage::OneLot::settle(
                          context.interval_index};
         lot.entry_incarnation = fill.incarnation;
         lot.entry_comment = fill.comment;
-        lot.set_entry_commission(ticket.portion(opening));
+        lot.set_entry_commission(ticket);
         if (engine.position_side_ == PositionSide::FLAT) {
             engine.open_quoted_position(incoming, std::move(lot), after_price);
         } else {
@@ -1178,14 +1178,13 @@ void BacktestEngine::build_native_settlement_close_rows(
         NativeSettlementRows& rows) const {
     auto& closed_trades = rows.closed_trades;
     closed_trades.reserve(stage.closing_indices.size());
-    // A reversal's opening is not part of the quantity these rows closed.
-    const auto exit = stage.ticket.portion(stage.closed);
+    // Each close takes its share directly from the whole order, including any opening.
     for (size_t i = 0; i < stage.closing_indices.size(); ++i) {
         const auto& lot = pyramid_entries_[stage.closing_indices[i]];
         auto trade = build_close_trade_with_costs(lot, stage.closing_quantities[i],
             fill.price, stage.was_long,
             allocated_entry_commission(lot, stage.closing_quantities[i]),
-            order_action::commission_share(exit, stage.closing_quantities[i]), context);
+            order_action::commission_share(stage.ticket, stage.closing_quantities[i]), context);
         trade.exit_id = stage.exit_id;
         trade.exit_comment = fill.comment;
         trade.exit_from_bracket = stage.exit_from_bracket;
@@ -1395,7 +1394,7 @@ execution::Result BacktestEngine::commit_prepared_native_settlement_stage(
                          context.interval_index};
         lot.entry_incarnation = fill.incarnation;
         lot.entry_comment = fill.comment;
-        lot.set_entry_commission(stage.ticket.portion(stage.opening));
+        lot.set_entry_commission(stage.ticket);
         if (position_side_ == PositionSide::FLAT) {
             open_quoted_position(stage.incoming, std::move(lot), stage.after_price);
         } else {

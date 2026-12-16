@@ -50,13 +50,10 @@ qty × pointvalue) × 100`, TradingView-arbitrated).
 | `avg_bars_in_trade` / `_wins` / `_losses` | Mean of `exit_bar − entry_bar + 1` (**inclusive** of the entry bar, TV convention), script bars | empty set |
 
 Native settlement converts each percentage fee at the opening rate of the
-chart bar where it is paid. Entry fees are stored on each lot at its entry fill
-and remain unchanged when a later FX point becomes active. A partial FIFO
-close allocates the paid entry fee in proportion to closed quantity; the
-survivor retains the unconsumed cost. A
-single cash-per-order ticket belongs to the native execution as a whole and is
-allocated proportionally across its physical close/open effects; it is not
-charged once per trade row. The shared native close helper consumes these
+chart bar where it is paid. Each lot closed or opened takes its own rounded
+share of the execution fee by units. The opening lot keeps that share and its
+original quantity even when FX changes. A partial close and the surviving units
+each take a rounded share of that opening fee. The shared native close helper consumes these
 historical paid costs, and generated Pine strategies settle on the native
 kernel too since the legacy loop was retired (#254). A curve change within
 a chart bar first counts at the next chart open, including on magnified
