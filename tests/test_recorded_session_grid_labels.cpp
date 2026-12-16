@@ -21,6 +21,7 @@ struct Row {
     const char* windows;
     int minute;
     int label;
+    int calendar_label = label;
 };
 
 bool check(const Row& row, const char* mask) {
@@ -30,6 +31,7 @@ bool check(const Row& row, const char* mask) {
     const auto input_tf = nc::parse_timeframe("1");
     const auto at = kMonday + row.minute * kMinute;
     const auto want = kMonday + row.label * kMinute;
+    const auto calendar_open = kMonday + row.calendar_label * kMinute;
     if (!calendar || !target || !input_tf || !nc::in_session(*calendar, at)
         || !nc::in_session(*calendar, at + kDay)) {
         std::printf("NOT COMPARED %s at %02d:%02d: expected two traded minutes\n",
@@ -61,9 +63,10 @@ bool check(const Row& row, const char* mask) {
     }
 
     const bool ok = aggregate.bar.timestamp == want && fixed->bar.timestamp == want
-        && plain->open_ms == want && cached->open_ms == want;
-    std::printf("%s %s at %02d:%02d want %02d:%02d\n", ok ? "PASS" : "FAIL",
-                session.c_str(), row.minute / 60, row.minute % 60, row.label / 60, row.label % 60);
+        && plain->open_ms == calendar_open && cached->open_ms == calendar_open;
+    std::printf("%s %s at %02d:%02d want %02d:%02d, calendar %02d:%02d\n", ok ? "PASS" : "FAIL",
+                session.c_str(), row.minute / 60, row.minute % 60, row.label / 60, row.label % 60,
+                row.calendar_label / 60, row.calendar_label % 60);
     if (!ok) {
         std::printf("  ms from midnight: aggregator=%lld fixed=%lld calendar=%lld memo=%lld\n",
                     static_cast<long long>(aggregate.bar.timestamp - kMonday),
@@ -206,7 +209,8 @@ int main() {
     constexpr Row rows[] = {
         {"1800-1700,1720-1740", hm(18, 15), hm(18, 0)},
         {"1800-1700,1720-1740", hm(17, 25), hm(17, 20)},
-        {"1800-1700", hm(18, 15), hm(18, 0)},
+        // Session-grid special of #1407, kept for 2.0.0; a 1800-1700 session's day opens at 18:00 without it; removed in 2.0.1.
+        {"1800-1700", hm(18, 15), hm(17, 0), hm(18, 0)},
         {"0930-1200,1300-1600,1630-1700", hm(13, 45), hm(13, 0)},
         {"0930-1200,1300-1600,1630-1700", hm(16, 45), hm(16, 30)},
         {"0930-1200,1300-1600", hm(13, 45), hm(13, 0)},

@@ -338,9 +338,11 @@ void a_rounded_requirement_is_covered() {
 void count_steps_before_multiplying() {
     // A restore of 1.6 gives four steps. Below a step the call is
     // one whole unit, expressed in the book's steps.
-    struct Row { double capital, step, expected; };
-    for (const Row row : {Row{220, 1, 4}, Row{275, 1, 1}, Row{295, 1, 1},
-                          Row{295, .3, .9}}) {
+    // derived from rule 18c: every size is cut down to whole units (1e-8 without a declared step), never rounded up.
+    // On the .3 grid, convert the 20 - 3 remaining steps to units once (rule 18).
+    struct Row { double capital, step, expected, remaining; };
+    for (const Row row : {Row{220, 1, 4, 2}, Row{275, 1, 1, 5}, Row{295, 1, 1, 5},
+                          Row{295, .3, .9, (17 * 30'000'000.0) * 1e-8}}) {
         auto s = margin_spec("shortage-in-steps");
         s.quantity_grid = row.step;
         s.initial_capital = row.capital;
@@ -352,7 +354,7 @@ void count_steps_before_multiplying() {
         const auto fills = liquidations(host);
         REQUIRE(fills.size() == 1);
         CHECK(fills.front().closed_units == row.expected);
-        CHECK(host.physical_position().signed_units == 6 - row.expected);
+        CHECK(host.physical_position().signed_units == row.remaining);
     }
 }
 
@@ -362,8 +364,10 @@ void maintenance_breach_sizes_by_policy() {
     //   mark     = adverse extreme of {101, 95, 96}              = 95
     //   equity   = 1000 + 20 * (95 - 100)                        = 900
     //   required = 20 * 95 * 0.5                                 = 950
-    //   restore  = (950 - 900) / (95 * 0.5)                      = 1.0526315789473684
-    const double restore = 50.0 / 47.5;
+    //   restore  = (950 - 900) / (95 * 0.5)                      = 20/19
+    // derived from rule 18c: every size is cut down to whole units (1e-8 without a declared step), never rounded up.
+    const double restore = 1.05263157;
+    const double fourfold = 4.21052631;  // No declared grid: cut 4 * 20/19 once.
     struct Case {
         const char* key;
         NativeLiquidationSizing sizing;
@@ -373,7 +377,7 @@ void maintenance_breach_sizes_by_policy() {
     const Case cases[] = {
         {"l4-restore", NativeLiquidationSizing::RestoreMinimum, 1.0, restore},
         {"l4-mult1", NativeLiquidationSizing::ShortfallMultiple, 1.0, restore},
-        {"l4-mult4", NativeLiquidationSizing::ShortfallMultiple, 4.0, 4.0 * restore},
+        {"l4-mult4", NativeLiquidationSizing::ShortfallMultiple, 4.0, fourfold},
         {"l4-flatten", NativeLiquidationSizing::Flatten, 1.0, 20.0},
     };
     for (const auto& row : cases) {
@@ -416,10 +420,8 @@ void liquidation_price_accessor() {
         REQUIRE(host.level_at_bar_open[1].has_value());
         near(*host.level_at_bar_open[1], 100.0);
     }
-    // After the restore-minimum slice the book is 18.947368421052634 @ 100:
-    //   L = (1000 - 18.947368421052634 * 100)
-    //       / (18.947368421052634 * (0.5 - 1)) = 94.44444444444444
-    const double left = 20.0 - 50.0 / 47.5;
+    // derived from rule 18c: every size is cut down to whole units (1e-8 without a declared step), never rounded up.
+    const double left = 18.94736843;  // 20 - 1.05263157, still at 100
     CHECK(host.level_at_calculation.size() == 2);
     if (host.level_at_calculation.size() == 2) {
         REQUIRE(host.level_at_calculation[1].has_value());
@@ -633,9 +635,10 @@ void calculation_only_never_fills_mid_path() {
         // The calculation mark is bar 1's close, not the level and not the
         // path's adverse extreme:
         //   equity(96) = 920, required = 20*96*0.5 = 960,
-        //   restore    = 40 / (96 * 0.5) = 0.8333333333333334
+        //   restore    = 40 / (96 * 0.5) = 5/6
+        // derived from rule 18c: every size is cut down to whole units (1e-8 without a declared step), never rounded up.
         near(rows[0].resolved_price, 96.0);
-        near(rows[0].closed_units, 40.0 / 48.0);
+        near(rows[0].closed_units, 0.83333333);
         // "With orders on the close a second round follows at this price;"
         CHECK(rows[0].cursor.point.provenance == NativePriceProvenance::AfterCalculationClose);
     }
@@ -860,15 +863,10 @@ void maintenance_only_model() {
 // tests/test_margin_call_l4a.cpp::test_leveraged_long_adverse_low drives the
 // SAME tape through the Pine adapter with margin_long = 50 %: 20 units opened
 // at 100 on a process-orders-on-close bar, then O100 H101 L95 C96. The adapter
-// books 4.2105263157894735 units of "Margin call" at 95.
+// books 4 * 1.05263157 units of "Margin call" at 95.
 //
-// The native model with initial = maintenance = 0.5 and ShortfallMultiple 4.0
-// liquidates on the SAME bar, on the same side, for the SAME units. The only
-// difference is the booked price, and it is a named TV quirk (MG15, fill
-// pricing pine_adapter.cpp:11768-11777): the adapter pins its slice to the
-// bar's adverse extreme it sized against, while the generic kernel rests the
-// reduction at the liquidation level and books it where the account actually
-// runs out of margin.
+// On the same bar and side the native model without a declared grid
+// multiplies before the cut and books the reduction at the liquidation level.
 void twin_of_adapter_margin_call() {
     auto s = margin_spec("l4-twin");
     s.margin = model(0.5, 0.5, 0.5, NativeLiquidationSizing::ShortfallMultiple, 4.0);
@@ -879,9 +877,10 @@ void twin_of_adapter_margin_call() {
     REQUIRE(rows.size() == 1);
     // Same bar as the adapter's row (entry bar + 1).
     CHECK(rows[0].cursor.point.interval_index == 1);
-    // Same units, to the adapter's own 1e-6 tolerance and beyond.
-    near(rows[0].closed_units, 4.2105263157894735);
-    near(host.physical_position().signed_units, 15.789473684210526);
+    // derived from rule 18c: every size is cut down to whole units (1e-8 without a declared step), never rounded up.
+    const double closed = 4.21052631;  // 4 * (950 - 900) / (95 * 0.5)
+    near(rows[0].closed_units, closed);
+    near(host.physical_position().signed_units, 20.0 - closed);
     // Itemized difference: adapter 95.0 (adverse-extreme fill pricing, MG15),
     // kernel 100.0 (the liquidation level). L4b adds the period-mark check
     // that books the adapter's price instead, and it is opt-in: this default

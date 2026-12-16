@@ -422,7 +422,7 @@ typedef struct pf_report_s {
      * (see per-field docs). */
     pf_metrics_t        metrics;
     /* Per-script-bar equity curve (bare host: KernelRecorded); time_ms is the script-bar OPEN
-     * timestamp; equity = initial_capital + net_profit + open_profit at
+     * timestamp; equity = initial_capital + net_profit + open_profit less open lots' paid entry fees at
      * bar close. Free via #report_free or #strategy_native_report_free_v1.
      * On a completed KernelRecorded run len == script_bars_processed; a
      * Failed or Aborted run can expose a shorter prefix (check

@@ -664,8 +664,8 @@ void empty_before_any_run() {
 //   equity(75) = 1000 + 20*(75 - 100)                             = 500
 //   required   = 20 * 75 * 0.375                                  = 562.5
 //   restore    = (562.5 - 500) / (75 * 0.375)                     = 20/9
-//   after the restore slice, 160/9 units remain and the level re-solves:
-//   L'         = (1000 - 20*(20/9) - (160/9)*100) / ((160/9)*(0.375 - 1)) = 74
+//   after cutting the slice to 2.22222222, 17.77777778 units remain.
+//   Re-solve the level with the realized loss and the surviving units.
 // The reduction rests at the level and fills there (PathAdverseExtreme), so
 // the lot is seen whole at the bar's open, and gone (Flatten) or shrunk to
 // the survivor (RestoreMinimum) at the bar's calculation.
@@ -791,9 +791,10 @@ void liquidation_seen_through_lots(NativeLiquidationSizing sizing, const char* k
         near(h.marked.at(1), 1000.0 + realized + surviving * (78.0 - 100.0));
         // The level re-solved for what is left, on the event and on the
         // accessor alike, sits under the extreme the breach was sized at.
-        near(call.liquidation_price, 74.0);
+        const double level = (1000.0 + realized - surviving * 100.0) / (surviving * (0.375 - 1.0));
+        near(call.liquidation_price, level);
         REQUIRE(h.native_liquidation_price().has_value());
-        near(*h.native_liquidation_price(), 74.0);
+        near(*h.native_liquidation_price(), level);
         CHECK(*h.native_liquidation_price() < 75.0);
     }
 
@@ -828,8 +829,9 @@ void liquidation_flattens_the_lot() {
 }
 
 void liquidation_shrinks_the_lot() {
+    // derived from rule 18c: every size is cut down to whole units (1e-8 without a declared step), never rounded up.
     liquidation_seen_through_lots(NativeLiquidationSizing::RestoreMinimum, "p5-open-lots-restore",
-                                  20.0 / 9.0, 160.0 / 9.0);
+                                  2.22222222, 17.77777778);
 }
 
 }  // namespace

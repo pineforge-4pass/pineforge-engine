@@ -130,8 +130,8 @@ enum class NativeGridRounding : std::uint32_t {
 };
 
 /// Which units a kernel-issued liquidation reduces (L4).  RestoreMinimum is
-/// the fewest units that restore the marked equity to the maintenance
-/// requirement at the sizing mark; ShortfallMultiple books that same restore
+/// the fewest units that restore the requirement, cut down to whole units.
+/// ShortfallMultiple books the restore at the sizing mark
 /// scaled by `shortfall_multiple` (never 4.0 by default: a broker wanting a
 /// multiple declares it); Flatten closes the whole position. A host whose
 /// slice rule is not one of these answers it through

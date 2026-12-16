@@ -1737,8 +1737,15 @@ void check_run_features(const Run& run) {
         C(id, nm, run.state.kind == NativeLifecycleKind::Completed && run.drive_ok, "the run completes");
         if (rep.equity_curve_len == n) {
             const auto& last = rep.equity_curve[n - 1];
-            C(id, nm, near_rel(last.equity, ACID_CAPITAL + h.net() + last.open_profit, 1e-12),
-              "equity point = capital + net profit + open profit (pineforge.h:435-437)");
+            const auto* lots = lots_at(h, "LAST");
+            // expectation corrected: the sum now takes the open lots' paid entry fees off, because an entry commission leaves the equity at once.
+            const auto paid_fees = [](const std::vector<NativeOpenLot>& open) {
+                double fees = 0.0;
+                for (const auto& lot : open) fees += lot.entry_commission;
+                return fees;
+            };
+            C(id, nm, lots && near_rel(last.equity, ACID_CAPITAL + h.net() + (last.open_profit - paid_fees(*lots)), 1e-12),
+              "equity point = capital + net profit + open profit - open entry fees (pineforge.h:425)");
         }
         if (!run.opt.magnify && n == ACID_BARS) {
             const int last = rep.trades_len - 1;

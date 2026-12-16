@@ -18,7 +18,8 @@ constexpr std::int64_t stamp(int hhmm) {
 
 enum class Sample { traded, gap };
 
-bool check(const char* session, const char* tf, int hhmm, int label, Sample sample = Sample::traded) {
+bool check_labels(const char* session, const char* tf, int hhmm, int label, int calendar_label,
+                  Sample sample = Sample::traded) {
     const auto calendar = nc::parse_session(session, "UTC");
     const auto target = nc::parse_timeframe(tf);
     if (!calendar || !target) {
@@ -61,11 +62,15 @@ bool check(const char* session, const char* tf, int hhmm, int label, Sample samp
         return false;
     }
     const auto expected = stamp(label);
-    const bool ok = open == expected && interval->open_ms == expected;
-    std::printf("%s %s %s at %04d: want %04d (%lld), aggregator %lld, calendar %lld\n",
-                ok ? "PASS" : "FAIL", session, tf, hhmm, label, static_cast<long long>(expected),
+    const bool ok = open == expected && interval->open_ms == stamp(calendar_label);
+    std::printf("%s %s %s at %04d: want %04d/%04d, aggregator %lld, calendar %lld\n",
+                ok ? "PASS" : "FAIL", session, tf, hhmm, label, calendar_label,
                 static_cast<long long>(open), static_cast<long long>(interval->open_ms));
     return ok;
+}
+
+bool check(const char* session, const char* tf, int hhmm, int label, Sample sample = Sample::traded) {
+    return check_labels(session, tf, hhmm, label, label, sample);
 }
 
 bool check_night_and_day(const char* session, int night_label, int day_label) {
@@ -106,9 +111,10 @@ int main() {
     ok &= check_traded_and_gap("0930-1600", 1035, 1030, 1640, 1630);
     // 17:00 + 1h = 18:00. The next day, +23h = 16:00, past the last traded cell at 15:00.
     ok &= check_traded_and_gap("1700-1600", 1820, 1800, 1620, 1600);
-    // Both widths start at the declared evening open.
+    // Both hourly grids have an 18:00 cell.
     ok &= check("1800-1700", "60", 1815, 1800);
-    ok &= check("1800-1700", "240", 1815, 1800);
+    // Session-grid special of #1407, kept for 2.0.0; a 1800-1700 session's day opens at 18:00 without it; removed in 2.0.1.
+    ok &= check_labels("1800-1700", "240", 1815, 1700, 1800);
     // 09:15 + 1h = 10:15. After the close, +7h = 16:15, past the last traded cell at 15:15.
     ok &= check_traded_and_gap("0915-1530", 1025, 1015, 1620, 1615);
 

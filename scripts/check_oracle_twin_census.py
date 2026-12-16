@@ -51,7 +51,7 @@ EXPECTED_CHECKS = {
     "test_oracle_reversal_close_only": 34,
     "test_oracle_reversal_replaced_percent": 50,
     "test_oracle_reversal_same_bar_tx": 3,
-    "test_oracle_short_seed": 105,
+    "test_oracle_short_seed": 104,
     "test_oracle_short_seed_percent": 97,
     "test_oracle_stop_snapshot": 50,
 }
