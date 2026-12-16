@@ -2545,10 +2545,11 @@ public:
     // futures $-per-point multiplier applied to every money path (realized
     // PnL + excursions, open profit / equity, percent/cash sizing, percent
     // commission notionals, margin check — see tests/test_pointvalue.cpp).
-    // Zero clears the declared tick.
+    // Both default to crypto/equity values (0.01 / 1.0) and only matter when the
+    // harness sets a non-default instrument.
     void set_syminfo_mintick(double m) {
         guard_native_mutation("set_syminfo_mintick");
-        if (!(m >= 0.0))
+        if (!(m > 0.0))
             throw coded<std::invalid_argument>(RunFailureCode::symbol_metadata_rejected,
                 {{"field", "price_tick"}},
                 "price tick must be positive, got " + std::to_string(m));
