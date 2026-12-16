@@ -32,6 +32,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <vector>
 
 using namespace pineforge;
@@ -208,6 +209,43 @@ static void test_saturated_plateau_sweep() {
     std::printf("  (plateau sweep: %d crossings over 1200 bars)\n", crossings);
 }
 
+// Derived from invented inputs. Once both windows are flat, K is one
+// double above D. The rise therefore continues an earlier cross.
+static void test_one_bit_plateau_exit() {
+    constexpr double large = 0x1p59, small = 0x1p-49;
+    const std::vector<double> x = {
+        -3 * large + 256, 3 * large, 0, 0, 3 * small, -3 * small,
+        3, 3, 3, 3, 3, 3, 6
+    };
+    ta::SMA k_sma(3), d_sma(3);
+    ta::Crossover over;
+    double x_sum = 0, k_sum = 0, previous_d = na<double>();
+    std::vector<double> k(x.size(), na<double>());
+    for (std::size_t i = 0; i < x.size(); ++i) {
+        if (i >= 3) x_sum -= x[i - 3];
+        x_sum += x[i];
+        if (i >= 2) {
+            k[i] = x_sum / 3;
+            if (i >= 5) k_sum -= k[i - 3];
+            k_sum += k[i];
+        }
+        const double d = i >= 4 ? k_sum / 3 : na<double>();
+        const bool crossed = i >= 5 && k[i - 1] <= previous_d && k[i] > d;
+        previous_d = d;
+        if (i == 11) {
+            CHECK_EXACT(k[i], 3.0, "last flat K");
+            CHECK_EXACT(d, std::nextafter(3.0, 0.0), "last flat D");
+        }
+
+        const double actual_k = k_sma.compute(x[i]);
+        const double actual_d = d_sma.compute(actual_k);
+        const bool actual_cross = over.compute(actual_k, actual_d);
+        CHECK_TRUE(std::memcmp(&actual_k, &k[i], sizeof(double)) == 0, "plateau K bits");
+        CHECK_TRUE(std::memcmp(&actual_d, &d, sizeof(double)) == 0, "plateau D bits");
+        CHECK_TRUE(actual_cross == crossed, "plateau crossover");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 5. Ordinary small-integer windows are unchanged: their sums are exact.
 // ---------------------------------------------------------------------------
@@ -232,6 +270,7 @@ int main() {
     test_zero_window_carries_residue();
     test_chained_sma3_rotation_tie();
     test_saturated_plateau_sweep();
+    test_one_bit_plateau_exit();
     test_plain_sma_values_unchanged();
 
     std::printf("test_ta_sma_exact_order: passed=%d failed=%d\n",
