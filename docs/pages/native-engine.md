@@ -3476,10 +3476,11 @@ divides that amount by `price * point_value * fx` and applies the quantity
 grid when it converts the basis to units.
 
 `SizeTime::AtAcceptance` converts and checks the units at submit or replace,
-using the order's expected price, the call's FX rate and equity marked at
-the call's nearest tick. It keeps those units until execution.
-`SizeTime::AtMatch` (the default) converts at the match, using the match's
-FX rate and the current book marked at the sizing price.
+using the order's expected price, the opening FX rate of the call's chart bar
+and equity marked at the call's nearest tick. It keeps those units until
+execution. `SizeTime::AtMatch` (the default) converts at the match, using the
+opening FX rate of the match's chart bar and the current book marked at the
+sizing price.
 
 `reserve_percent_fee` divides the
 sizing cash by `1 + fee_value / 100` when the run's fee kind is
