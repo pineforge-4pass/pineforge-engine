@@ -798,10 +798,10 @@ id → handle book a host wants to *re-price* from, rather than a predicate, is
 `native_toolkit::OrderBook<Key>`.
 
 A leg can be placed before its owner has a price. `Request::anchor` defaults
-to `Absolute{}` — the level written in the trigger. `FromOwnerFill{offset,
-ticks}` instead defers it: when the owner's fill arms the request, the level
-becomes `fill + offset`, with `offset` signed (adverse is negative) and
-spelled in price ticks when `ticks` is set. The anchor applies to `Limit` and
+to `Absolute{}` — the price written in the trigger. With `FromOwnerFill{offset,
+ticks}`, the request stores the plain sum `fill + offset` when the owner
+fills, unless the host supplies a price. Acceptance converts a signed offset
+in ticks to price units when `ticks` is set. The anchor applies to `Limit` and
 `Stop` prices and to a `Trail` arm threshold. **The rule for the anchored
 field is that you do not write it**: leave it at its own absence — the `0.0`
 `Limit::price` and `Stop::price` already default to, and either an absent
@@ -809,8 +809,10 @@ field is that you do not write it**: leave it at its own absence — the `0.0`
 other level is rejected, because the arm would silently overwrite it.
 `Market`, `StopLimit`, and any owner other
 than `WaitForApplied` are rejected too, because only that relation arms. The
-`ArmedEvent` carries the materialized definition: from then on the request
-reads as the absolute level it now is.
+`ArmedEvent` and the working book show the stored price as `Absolute`.
+Matching places that price on the declared tick exactly as for a direct
+request. For example, with a tick of `0.03125`, a sell limit at `100 + 0.1`
+reads `100.1` in the book and works at `100.125`.
 
 ```cpp
 native_order::Request stop{native_order::Reduce{native_order::OwnerOpenedUnits{}}, "sl", ""};
@@ -821,34 +823,29 @@ stop.anchor = native_order::FromOwnerFill{-10.0, /*ticks=*/true};  // ten ticks 
 
 #### Anchored legs as bracket children
 
-An anchored leg is hostable as a first-class bracket child through three
-opt-in knobs, each defaulting to the behaviour above, and one measured
-fact. The kernel owns the mechanism — the arm, the once-only
-materialization, representability, the `ArmedEvent`, visibility, matching —
-and the host supplies policy through a hook, exactly as
-`resolve_execution_terms` owns the fill price.
+The host can supply a different request price when the leg arms. The kernel
+checks the price, records the `ArmedEvent` and matches the leg.
 
-- **Rounding.** `FromOwnerFill{offset, ticks, rounding}`: `rounding` is a
-  `NativeAnchorRounding` — `Raw` (default: `fill + offset` exactly), `HalfUp`
-  (nearest tick, ties toward the higher price) or `Directional` (toward the region the
-  leg needs, relative to its own trigger kind and side exactly as
-  `NativeGridRounding` documents: a buy limit down, a sell limit up, a stop the
-  other way; a trail arm threshold is reached from the favourable side and
-  rounds like a limit). The ladder is `NativeRunSpec::price_tick` and the
-  arithmetic is the price grid's own. A non-`Raw` rounding needs a positive tick
-  at acceptance (`InvalidTrigger` otherwise, like a tick spelling). It is a
-  generic instrument grid; a source language's trigger projection is not a
-  kernel option.
+- **Rounding.** `FromOwnerFill{offset, ticks, rounding}` accepts `Raw`
+  (default), `HalfUp` and `Directional`. All three keep the same sum and
+  use the same working level. Buy limits and sell stops round down; sell
+  limits and buy stops round up. A trail start rounds like a limit. As for
+  a direct request, the grid counts an exit limit or stop twice and an
+  opening price or trail start once. `HalfUp`, `Directional` and offsets
+  in ticks require a positive tick at acceptance (`InvalidTrigger` otherwise).
+  Without a tick, `Raw` uses the stored price as the working level.
 - **The arm hook.** `resolve_anchored_level(const NativeAnchoredLevelView&)`
   is consulted exactly once per materialization, before the `ArmedEvent` is
   built. The view is read-only: the owner (handle, its fill's ordinal, the lot
   it opened, its resolved price and cursor), the leg (handle, side — a closing
   leg trades against the lot the fill opened — and trigger kind), the
   resolved offset in price units, the run's price tick and `kernel_level`,
-  the level the kernel would install after the rounding. `nullopt` keeps the
-  kernel level; a returned value is installed, still subject to the kernel's
-  representability check, whose failure is the existing `PreparationError`
-  path (`NonrepresentableQuantity`, reported as a settlement failure). A
+  the working level for `fill + offset` on the declared tick. `nullopt`
+  keeps the plain sum in the request. A returned price is stored as supplied.
+  Either price must be finite and nonnegative, and a trail start must be
+  positive (`NonrepresentableQuantity`, reported as a settlement failure).
+  At execution, `NativeExecutionTermsFacts::trigger_level` gives the working
+  level of the matched trigger. For a trail this is the stop after activation. A
   throwing hook latches `CallbackException`. TradingView's half-tick arm and
   its ULP walk are a quirk the Pine adapter applies inside this hook, never a
   kernel option.

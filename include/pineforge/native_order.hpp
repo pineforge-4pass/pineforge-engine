@@ -279,29 +279,25 @@ struct Trail {
 using Trigger = std::variant<Market, Limit, Stop, StopLimit, Trail>;
 
 /// HalfUp and Directional require a positive price tick at acceptance.
-/// Raw permits a zero tick. With a tick, all three place the
-/// owner-relative level like an absolute order of the same kind and side.
+/// Raw permits a zero tick. All three keep fill + offset in the request
+/// and place it on the declared tick like a direct order of the same kind and side.
 enum class NativeAnchorRounding : std::uint8_t {
     Raw = 0,
     HalfUp = 1,
     Directional = 2,
 };
 
-/// Where a request's trigger level comes from. Absolute is the level written
-/// in the trigger itself. FromOwnerFill defers it to the owner's fill: the
-/// level becomes fill + offset when the owner arms the request, so a bracket
-/// leg can be placed before its parent has a price. offset is signed (adverse
-/// is negative) and is spelled in price ticks when `ticks` is set; acceptance
-/// resolves a tick spelling exactly like TrailTicks, in place, once. The
-/// materialized level is placed on the declared tick.
+/// The request supplies the trigger price directly. Matching places that
+/// price on the declared tick to get the working level.
 struct Absolute {};
-/// Defer a level to the owner's fill: at the arm the level becomes fill + offset,
-/// with `offset` signed (adverse is negative) and spelled in price ticks when
-/// `ticks` is set, then placed on its working tick. Legal on Limit and Stop prices and
-/// on a Trail arm threshold, and only under a WaitForApplied owner, which is the
-/// one relation that arms. Until then the anchored field is left unwritten (0.0
-/// for a Limit or Stop price, an absent or 0.0 Trail::arm_price), and the ArmedEvent
-/// carries the materialized definition: from then on the request reads as that level.
+/// Defer the price until the owner fills. Acceptance converts a signed offset
+/// in ticks to price units when `ticks` is set. At the arm, the request keeps
+/// the plain sum fill + offset unless the host supplies a price. ArmedEvent
+/// and the live book show that stored price. Matching places it on the
+/// declared tick just as for Absolute.
+///
+/// Only a WaitForApplied child can use this anchor. Leave the price unwritten:
+/// 0.0 for Limit or Stop, absent or 0.0 for Trail::arm_price.
 struct FromOwnerFill {
     double offset = 0.0;
     bool ticks = false;
@@ -1344,12 +1340,10 @@ struct QuantityBoundEvent {
     RemainingProjection remaining = RemainingProjectionUnits{};
 };
 
-/// An anchored leg was materialized, exactly once: fill + offset, then the
-/// rounding, then resolve_anchored_level, then the representability check, and the
-/// resulting level written into the leg's trigger with its anchor becoming
-/// Absolute. Every later reader — the live book, the C working rows, matching —
-/// sees that level. Under NativeArmScope::Book it also carries the BookClose the
-/// leg acquired.
+/// At the arm an anchored leg becomes Absolute. Its definition carries the
+/// checked request price (fill + offset or the host's answer), just as the
+/// live book and C working rows do. Under NativeArmScope::Book the event
+/// also carries the BookClose the leg acquired.
 struct ArmedEvent {
     uint64_t ordinal = 0;
     DefinitionRef definition;
@@ -1614,15 +1608,11 @@ struct EvaluationContext {
     std::optional<Side> cohort_side;
 };
 
-/// The one policy point of an anchored materialization. The core knows it
-/// only as a callable over its own values: the leg's live row, the owner's
-/// fill, the leg's side, the resolved offset (price units) and the kernel
-/// level after the anchor rounding. It is consulted exactly once per
-/// materialization, before the ArmedEvent is built, so the ArmedEvent and
-/// every later reader see the installed level. A returned value is the level
-/// to install (the kernel's representability check still applies and a
-/// failure is the existing PreparationError path); nullopt keeps the kernel
-/// level. An empty callable is exactly the pre-hook behaviour.
+/// Called once before ArmedEvent. The offset is in price units. `kernel_level`
+/// is the default working level: fill + offset placed on the declared tick
+/// for this kind of request and side. Returning nullopt keeps the plain sum
+/// in the trigger. A returned price is stored as supplied. Both must pass
+/// the same representability check or the arm fails with PreparationError.
 using AnchoredLevelResolver = std::function<std::optional<double>(
         const LiveRequest& leg, const ExecutionAppliedEvent& owner_fill, Side leg_side,
         double offset, double kernel_level)>;
@@ -1630,7 +1620,7 @@ using AnchoredLevelResolver = std::function<std::optional<double>(
 /// The owner fill supplies the origin; the host may restate its level.
 struct ArmContext {
     std::optional<double> price_tick;
-    AnchoredLevelResolver resolve_level;
+    AnchoredLevelResolver resolve_level;  ///< Empty or nullopt keeps fill + offset.
 };
 
 struct BeginTrailTracking {

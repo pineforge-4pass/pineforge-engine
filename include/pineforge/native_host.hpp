@@ -491,7 +491,7 @@ struct NativeExecutionTermsFacts {
     /// request's level. The receipt keeps this distinction durable.
     bool shared_cursor_collision = false;
     double raw_price = 0.0;
-    std::optional<double> trigger_level;
+    std::optional<double> trigger_level;  ///< Working level on the declared tick, when present.
     NativeCurrentQuoteKind quote_kind = NativeCurrentQuoteKind::MarketDecision;
     NativeCurrentPriceRule price_rule = NativeCurrentPriceRule::AsPresented;
     double default_resolved_price = 0.0;
@@ -630,9 +630,9 @@ enum class NativeAnchoredTrigger : std::uint8_t {
 /// trades against the lot the fill opened), `trigger` which trigger receives
 /// the level, `offset` the anchor's resolved offset in price units,
 /// `price_tick` the run's tick (0 when the run has none) and `kernel_level`
-/// the level the kernel would install: fill + offset on the leg's working
-/// tick. A host that answers with a value owns the installed level; the
-/// kernel's representability check still applies.
+/// the default working level: fill + offset placed on the declared tick.
+/// The request keeps the plain sum unless the host supplies a price.
+/// Matching places the stored price on the tick as for a direct request.
 struct NativeAnchoredLevelView {
     native_order::RequestHandle owner;
     std::uint64_t owner_applied_ordinal = 0;
@@ -1016,15 +1016,15 @@ public:
     /// ordinary on_native_applied for the same fill, with the same cursor.
     virtual void on_native_margin_call(const native_order::MarginCallEvent&) {}
 
-    /// The level an anchored leg (FromOwnerFill) is about to be armed at,
-    /// offered to the host exactly once per materialization, before the
-    /// ArmedEvent is built. Returning nullopt installs the kernel level
-    /// (fill + offset placed on the declared tick); a returned value is the
-    /// level to install, still subject to the kernel's representability
-    /// check, whose failure is the existing PreparationError path. The
-    /// mechanism (the arm, the once-only materialization, the ArmedEvent,
-    /// matching) stays the kernel's; only the policy of where the level sits
-    /// is the host's, exactly as resolve_execution_terms owns the fill price.
+    /// Called once per FromOwnerFill leg before the ArmedEvent is built.
+    /// `kernel_level` is the working level if the host returns nullopt.
+    /// For example, a sell limit at 100 + 0.1 on a 0.25 tick works at
+    /// 100.25. The ArmedEvent and working request both show 100.1.
+    /// Returning 100.25 explicitly would store 100.25 instead.
+    ///
+    /// Returning nullopt stores fill + offset. Returning a price stores it
+    /// as supplied. The stored price must be finite and nonnegative, and
+    /// positive for a trail start, or the arm fails with PreparationError.
     virtual std::optional<double> resolve_anchored_level(
             const NativeAnchoredLevelView&) const {
         return std::nullopt;

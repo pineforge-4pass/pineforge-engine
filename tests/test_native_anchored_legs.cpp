@@ -2,8 +2,8 @@
 // as first-class, hostable bracket children.
 //
 // Four properties of the bracket:
-//   1. the materialized level uses the declared tick for every
-//      NativeAnchorRounding spelling;
+//   1. the request keeps the sum and the working level uses the declared
+//      tick for every NativeAnchorRounding spelling;
 //   2. a host hook, resolve_anchored_level, consulted once at the
 //      materialization and free to restate the installed level;
 //   3. an opt-in book visibility on the owner relation that arms,
@@ -295,7 +295,17 @@ void defaults_are_byte_identical() {
     CHECK(stated.native_continuation_hash() == run.continuation);
 }
 
-// ── 1. Rounding snaps the materialized level onto the tick ladder ───────
+struct HookHost : Host {
+    std::function<std::optional<double>(const NativeAnchoredLevelView&)> policy;
+    mutable std::vector<NativeAnchoredLevelView> seen;
+    no::RequestHandle parent;
+    std::optional<double> resolve_anchored_level(const NativeAnchoredLevelView& view) const override {
+        seen.push_back(view);
+        return policy ? policy(view) : std::nullopt;
+    }
+};
+
+// ── 1. Only the working level goes on the tick ladder ──────────────────
 // One flat entry at 100, a leg per rounding and trigger kind on a
 // non-power-of-ten tick (0.03125 = 2^-5, so every ladder point is a
 // binary-exact double and every expectation below is hand-computed).
@@ -305,12 +315,13 @@ struct LegProbe {
     double offset;
     bool ticks;
     no::NativeAnchorRounding rounding;
-    double expected;
+    double stored;
+    double working;
 };
 
 void probe_rounding(bool long_side, const std::vector<LegProbe>& probes,
                               double tick, const char* key) {
-    Host host;
+    HookHost host;
     std::vector<no::RequestHandle> legs;
     host.beginning = [&](Host& base) {
         const auto parent = put(base, tx(long_side ? 1.0 : -1.0, "entry"));
@@ -324,7 +335,7 @@ void probe_rounding(bool long_side, const std::vector<LegProbe>& probes,
     };
     REQUIRE(host.configure_native(bracket_spec(key, tick)).status == NativeSetupStatus::Applied);
     // Flat bars: the parent fills at 100 and no leg can reach its level, so
-    // every leg is still working with its materialized level.
+    // every leg is still working with its fill-relative sum.
     const std::vector<Bar> bars = {ohlc(0, 100.0, 100.0, 100.0, 100.0),
                                    ohlc(1, 100.0, 100.0, 100.0, 100.0),
                                    ohlc(2, 100.0, 100.0, 100.0, 100.0)};
@@ -332,23 +343,25 @@ void probe_rounding(bool long_side, const std::vector<LegProbe>& probes,
     completed(host);
     const auto armed = events<no::ArmedEvent>(host);
     REQUIRE(armed.size() == probes.size());
+    REQUIRE(host.seen.size() == probes.size());
     for (std::size_t i = 0; i < probes.size(); ++i) {
+        const auto view = std::find_if(host.seen.begin(), host.seen.end(),
+                [&](const auto& v) { return v.leg == legs[i]; });
+        REQUIRE(view != host.seen.end());
+        CHECK(same_bits(view->kernel_level, probes[i].working));
         const auto* row = armed_for(armed, legs[i]);
         REQUIRE(row != nullptr);
         const auto level = installed_level(row->definition->request);
         REQUIRE(level.has_value());
-        std::printf("    %s: ", probes[i].label);
-        const bool ok = same_bits(*level, probes[i].expected);
-        if (ok) std::printf("%.17g\n", *level);
-        CHECK(ok);
+        CHECK(same_bits(*level, probes[i].stored));
         CHECK(std::holds_alternative<no::Absolute>(row->definition->request.anchor));
-        // The live book reads the same absolute level.
+        // The live book reads the same sum.
         bool seen = false;
         for (const auto& working : host.native_working_requests()) {
             if (working.definition->handle != legs[i]) continue;
             seen = true;
             const auto live_level = installed_level(working.definition->request);
-            CHECK(live_level && same_bits(*live_level, probes[i].expected));
+            CHECK(live_level && same_bits(*live_level, probes[i].stored));
         }
         CHECK(seen);
     }
@@ -360,34 +373,107 @@ void rounding_snaps_the_level() {
     // derived from the declared-tick rule: +0.1 goes up to tick 3204
     // for a sell limit or start; -0.1 goes down to 3196 for a sell stop.
     probe_rounding(true, {
-        {"limit-raw", no::Limit{0.0}, 0.1, false, R::Raw, 100.125},
-        {"limit-half-up", no::Limit{0.0}, 0.1, false, R::HalfUp, 100.125},
-        {"limit-directional", no::Limit{0.0}, 0.1, false, R::Directional, 100.125},
-        {"stop-raw", no::Stop{0.0}, -0.1, false, R::Raw, 99.875},
-        {"stop-half-up", no::Stop{0.0}, -0.1, false, R::HalfUp, 99.875},
-        {"stop-directional", no::Stop{0.0}, -0.1, false, R::Directional, 99.875},
-        {"trail-half-up", no::Trail{0.0625, 0.0}, 0.1, false, R::HalfUp, 100.125},
-        {"trail-directional", no::Trail{0.0625, 0.0}, 0.1, false, R::Directional, 100.125},
-        {"limit-ticks-tie", no::Limit{0.0}, 3.5, true, R::HalfUp, 100.125},
-        {"stop-ticks-on-grid", no::Stop{0.0}, -3.0, true, R::Directional, 99.90625},
-        {"limit-ticks-on-grid", no::Limit{0.0}, 3.0, true, R::Directional, 100.09375},
+        // expectation corrected: 100.125 -> 100.1, because an anchored leg stores the plain sum
+        {"limit-raw", no::Limit{0.0}, 0.1, false, R::Raw, 100.0 + 0.1, 100.125},
+        // expectation corrected: 100.125 -> 100.1, because an anchored leg stores the plain sum
+        {"limit-half-up", no::Limit{0.0}, 0.1, false, R::HalfUp, 100.0 + 0.1, 100.125},
+        // expectation corrected: 100.125 -> 100.1, because an anchored leg stores the plain sum
+        {"limit-directional", no::Limit{0.0}, 0.1, false, R::Directional, 100.0 + 0.1, 100.125},
+        // expectation corrected: 99.875 -> 99.9, because an anchored leg stores the plain sum
+        {"stop-raw", no::Stop{0.0}, -0.1, false, R::Raw, 100.0 - 0.1, 99.875},
+        // expectation corrected: 99.875 -> 99.9, because an anchored leg stores the plain sum
+        {"stop-half-up", no::Stop{0.0}, -0.1, false, R::HalfUp, 100.0 - 0.1, 99.875},
+        // expectation corrected: 99.875 -> 99.9, because an anchored leg stores the plain sum
+        {"stop-directional", no::Stop{0.0}, -0.1, false, R::Directional, 100.0 - 0.1, 99.875},
+        // expectation corrected: 100.125 -> 100.1, because an anchored leg stores the plain sum
+        {"trail-half-up", no::Trail{0.0625, 0.0}, 0.1, false, R::HalfUp, 100.0 + 0.1, 100.125},
+        // expectation corrected: 100.125 -> 100.1, because an anchored leg stores the plain sum
+        {"trail-directional", no::Trail{0.0625, 0.0}, 0.1, false, R::Directional, 100.0 + 0.1, 100.125},
+        // expectation corrected: 100.125 -> 100.109375, because an anchored leg stores the plain sum
+        {"limit-ticks-tie", no::Limit{0.0}, 3.5, true, R::HalfUp, 100.109375, 100.125},
+        {"stop-ticks-on-grid", no::Stop{0.0}, -3.0, true, R::Directional, 99.90625, 99.90625},
+        {"limit-ticks-on-grid", no::Limit{0.0}, 3.0, true, R::Directional, 100.09375, 100.09375},
     }, 0.03125, "l7b-rounding-long");
     // derived from the declared-tick rule: a buy limit goes down to tick 3196.
     probe_rounding(false, {
-        {"buy-limit-directional", no::Limit{0.0}, -0.1, false, R::Directional, 99.875},
-        {"buy-limit-half-up", no::Limit{0.0}, -0.1, false, R::HalfUp, 99.875},
-        {"buy-stop-directional", no::Stop{0.0}, 0.1, false, R::Directional, 100.125},
-        {"buy-trail-directional", no::Trail{0.0625, 0.0}, -0.1, false, R::Directional, 99.875},
+        // expectation corrected: 99.875 -> 99.9, because an anchored leg stores the plain sum
+        {"buy-limit-directional", no::Limit{0.0}, -0.1, false, R::Directional, 100.0 - 0.1, 99.875},
+        // expectation corrected: 99.875 -> 99.9, because an anchored leg stores the plain sum
+        {"buy-limit-half-up", no::Limit{0.0}, -0.1, false, R::HalfUp, 100.0 - 0.1, 99.875},
+        // expectation corrected: 100.125 -> 100.1, because an anchored leg stores the plain sum
+        {"buy-stop-directional", no::Stop{0.0}, 0.1, false, R::Directional, 100.0 + 0.1, 100.125},
+        // expectation corrected: 99.875 -> 99.9, because an anchored leg stores the plain sum
+        {"buy-trail-directional", no::Trail{0.0625, 0.0}, -0.1, false, R::Directional, 100.0 - 0.1, 99.875},
     }, 0.03125, "l7b-rounding-short");
     // A decimal tick with a tick-spelled offset: -10 ticks of 0.01 is the
     // product 100 + (-10 * 0.01) raw, and the ladder point 9990 * 0.01 once
     // snapped (HalfUp and the sell-stop Directional agree on an on-grid
     // level).
     probe_rounding(true, {
-        {"cent-raw", no::Stop{0.0}, -10.0, true, R::Raw, 100.0 + (-10.0 * 0.01)},
-        {"cent-half-up", no::Stop{0.0}, -10.0, true, R::HalfUp, 9990.0 * 0.01},
-        {"cent-directional", no::Stop{0.0}, -10.0, true, R::Directional, 9990.0 * 0.01},
+        {"cent-raw", no::Stop{0.0}, -10.0, true, R::Raw, 100.0 - 10.0 * 0.01, 9990.0 * 0.01},
+        {"cent-half-up", no::Stop{0.0}, -10.0, true, R::HalfUp, 100.0 - 10.0 * 0.01, 9990.0 * 0.01},
+        {"cent-directional", no::Stop{0.0}, -10.0, true, R::Directional, 100.0 - 10.0 * 0.01, 9990.0 * 0.01},
     }, 0.01, "l7b-rounding-cent");
+}
+
+// A long's sell stop and a short's buy limit both count down. At 2^62 the
+// tick quotient is 2^64, so the first count is (2^63 - 1) * 25 modulo
+// 2^64 = 2^63 - 25. As a double divided by 100 that is 92233720368547760.
+// Counting that price gives 2^63 + 192 units, wrapping to -2^63 + 192.
+// A third count would flip the sign back and fill at the entry print.
+void counted_anchored_exits() {
+    struct ExitHost final : HookHost {
+        no::RequestHandle exit;
+        mutable std::optional<double> working;
+        no::ExecutionTerms resolve_execution_terms(const NativeExecutionTermsFacts& facts) const override {
+            if (facts.target == exit) working = facts.trigger_level;
+            return Host::resolve_execution_terms(facts);
+        }
+    };
+    constexpr double entry = 1024.0;
+    constexpr double sum = 0x1p62;
+    constexpr double level = -92233720368547760.0;
+    constexpr double gap = -0x1p57;
+    for (const bool long_side : {true, false}) {
+        for (const bool anchored : {false, true}) {
+            ExitHost host;
+            host.set_syminfo_metadata("pricescale", 100);
+            host.set_syminfo_metadata("minmove", 25);
+            host.beginning = [&](Host& base) {
+                const auto parent = put(base, tx(long_side ? 1.0 : -1.0, "entry"));
+                auto leg = reduce(1.0);
+                leg.owner = no::WaitForApplied{parent};
+                const double price = anchored ? 0.0 : sum;
+                if (long_side) leg.trigger = no::Stop{price};
+                else leg.trigger = no::Limit{price};
+                if (anchored) leg.anchor = no::FromOwnerFill{sum - entry};
+                host.exit = put(base, leg);
+            };
+            auto setup = bracket_spec("counted-exit", 0.25);
+            // Allow a negative batch open beyond the working level. Both
+            // exits wait through the positive print and book the gap open.
+            setup.legacy_tolerance = NativeFeedTolerance::BatchStructuralBars;
+            setup.initial_capital = 0x1p60;
+            run(host, setup, {entry, gap});
+            completed(host);
+            const auto armed = events<no::ArmedEvent>(host);
+            const auto* row = armed_for(armed, host.exit);
+            REQUIRE(row);
+            CHECK(installed_level(row->definition->request) == sum);
+            REQUIRE(host.working);
+            CHECK(same_bits(*host.working, level));
+            if (anchored) {
+                REQUIRE(host.seen.size() == 1);
+                CHECK(same_bits(host.seen.front().kernel_level, *host.working));
+            }
+            const auto fills = events<no::ExecutionAppliedEvent>(host);
+            REQUIRE(fills.size() == 2);
+            CHECK(fills.front().resolved_price == entry);
+            CHECK(fills.back().handle() == host.exit);
+            CHECK(fills.back().interval_index() == 1);
+            CHECK(fills.back().resolved_price == gap);
+        }
+    }
 }
 
 // Rounding at the anchor requires a positive tick and a known rounding.
@@ -462,18 +548,8 @@ void rounding_folds_only_when_set() {
 
 // ── 2. The arm hook restates the level, once, before the ArmedEvent ─────
 // A host that answers resolve_anchored_level owns the installed level; a
-// host that answers nullopt keeps the kernel level; a non-representable
+// host that answers nullopt keeps the plain sum; a non-representable
 // answer fails the run through the existing PreparationError path.
-struct HookHost final : Host {
-    std::function<std::optional<double>(const NativeAnchoredLevelView&)> policy;
-    std::vector<NativeAnchoredLevelView> seen;
-    no::RequestHandle parent;
-    std::optional<double> resolve_anchored_level(const NativeAnchoredLevelView& view) const override {
-        const_cast<HookHost*>(this)->seen.push_back(view);
-        return policy ? policy(view) : std::nullopt;
-    }
-};
-
 struct HookRun {
     std::vector<no::ArmedEvent> armed;
     std::vector<no::ExecutionAppliedEvent> applied;
@@ -558,7 +634,7 @@ void hook_restates_the_level() {
     CHECK(same_bits(restated.applied[1].resolved_price, 102.49));
     CHECK(restated.applied[1].cursor.point.interval_index == 4);
 
-    // nullopt keeps the kernel level: the same run as a host with no hook.
+    // nullopt keeps the sum: the same run as a host with no hook.
     const auto kept = hook_run("l7b-hook-null", [](const NativeAnchoredLevelView&) {
         return std::optional<double>{};
     });
@@ -1499,6 +1575,7 @@ int main() {
 #else
     test("defaults are byte-identical", defaults_are_byte_identical);
     test("rounding snaps the level", rounding_snaps_the_level);
+    test("derived from rule 12a: an exit's limit and stop are counted exactly twice", counted_anchored_exits);
     test("rounding is validated at acceptance", rounding_is_validated_at_acceptance);
     test("rounding folds only when set", rounding_folds_only_when_set);
     test("hook restates the level", hook_restates_the_level);

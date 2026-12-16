@@ -653,16 +653,35 @@ bool install_anchored_level(Request& request, double level) noexcept {
     return true;
 }
 
-// Place the owner-relative level using the same declaration as an absolute one.
-bool anchored_kernel_level(const Request& request, double fill_price,
-                           internal::PriceGrid prices, bool leg_is_buy,
-                           double* level_out) noexcept {
-    const auto* anchor = std::get_if<FromOwnerFill>(&request.anchor);
-    if (!anchor) return false;
-    if (!std::isfinite(fill_price) || !std::isfinite(anchor->offset)) return false;
-    const bool above = std::holds_alternative<Stop>(request.trigger) == leg_is_buy;
-    if (level_out) *level_out = prices.directional(fill_price + anchor->offset, above);
-    return true;
+// Store the same price as a direct request. Matching places it on the tick.
+std::optional<double> anchored_kernel_level(const FromOwnerFill& anchor, double fill_price) noexcept {
+    if (!std::isfinite(fill_price) || !std::isfinite(anchor.offset)) return std::nullopt;
+    return fill_price + anchor.offset;
+}
+
+DefinitionRef anchored_definition(const LiveRequest& live, const ExecutionAppliedEvent& fill,
+                                  bool leg_is_buy, internal::PriceGrid prices, const ArmContext& arm) {
+    RequestDefinition materialized{live.definition->handle, live.request(),
+                                   live.definition->birth, live.definition->predecessor};
+    // Arming keeps the leg's chain, queue position and binding.
+    materialized.root = live.definition->root;
+    materialized.priority = live.definition->priority;
+    materialized.kept_binding = live.definition->kept_binding;
+    auto& request = materialized.request;
+    const auto& anchor = std::get<FromOwnerFill>(request.anchor);
+    auto price = anchored_kernel_level(anchor, fill.resolved_price);
+    if (!price) return {};
+    if (arm.resolve_level) {
+        // Show the host the default working tick without counting it again at match time.
+        prices.tick = arm.price_tick.value_or(prices.tick);
+        const bool above = std::holds_alternative<Stop>(request.trigger) == leg_is_buy;
+        const double working = native_matching::order_level(prices, request, *price, above);
+        const auto restated = arm.resolve_level(
+                live, fill, leg_is_buy ? Side::Long : Side::Short, anchor.offset, working);
+        if (restated) price = restated;
+    }
+    if (!install_anchored_level(request, *price)) return {};
+    return std::make_shared<RequestDefinition>(std::move(materialized));
 }
 
 bool valid_position(const PositionIdentity& position) noexcept {
@@ -4298,9 +4317,7 @@ std::optional<RequestRejectReason> WorkingRequestCore::validate_request(
                    || (anchor->ticks && !context.price_tick))) {
         return RequestRejectReason::InvalidTrigger;
     }
-    // A rounded anchor snaps onto the run's tick ladder at the arm, so it
-    // needs a positive tick at acceptance, exactly like a tick spelling; an
-    // unknown rounding is refused rather than read as Raw.
+    // The non-Raw spellings require a positive tick at acceptance.
     if (anchor && !valid_anchor_rounding(anchor->rounding)) {
         return RequestRejectReason::InvalidTrigger;
     }
@@ -7625,43 +7642,18 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_owner_applied(
 
     MutationPlan plan = begin_plan();
     LiveRequest updated = live;
-    // An anchored leg receives its level from this fill, once, at the arm
-    // that binds it to the owner. Every later reader sees the absolute level
-    // in the live definition and in the ArmedEvent that installed it.
+    // The live book and ArmedEvent share the same absolute request price.
     DefinitionRef armed_definition = live.definition;
     if (std::holds_alternative<FromOwnerFill>(live.request().anchor)) {
-        RequestDefinition materialized{live.definition->handle, live.request(),
-                                       live.definition->birth, live.definition->predecessor};
-        // The arm installs a level, not a new chain: a leg that replaced
-        // another keeps the root cohorts name it by, and its place in the
-        // queue.
-        materialized.root = live.definition->root;
-        materialized.priority = live.definition->priority;
-        materialized.kept_binding = live.definition->kept_binding;
         // A closing leg trades against the lot this fill opened; a waiting
         // transaction has its own side. working_is_buy cannot answer for a
         // Wait authority, which has no bound scope yet.
         const bool leg_is_buy = closing ? !(payload->opened_units > 0.0)
                                         : working_is_buy(live);
-        double level = 0.0;
-        auto prices = instance_->prices;
-        prices.tick = arm.price_tick.value_or(prices.tick);
-        if (!anchored_kernel_level(materialized.request, payload->resolved_price, prices,
-                                   leg_is_buy, &level)) {
+        armed_definition = anchored_definition(live, *payload, leg_is_buy, instance_->prices, arm);
+        if (!armed_definition) {
             return PreparationError{CoreFailure::NonrepresentableQuantity, applied, child};
         }
-        // The host's one restatement, consulted here and nowhere else: the
-        // installed level below is what the ArmedEvent carries.
-        if (arm.resolve_level) {
-            const auto& anchor = std::get<FromOwnerFill>(materialized.request.anchor);
-            const auto restated = arm.resolve_level(
-                    live, *payload, leg_is_buy ? Side::Long : Side::Short, anchor.offset, level);
-            if (restated) level = *restated;
-        }
-        if (!install_anchored_level(materialized.request, level)) {
-            return PreparationError{CoreFailure::NonrepresentableQuantity, applied, child};
-        }
-        armed_definition = std::make_shared<RequestDefinition>(std::move(materialized));
         updated.definition = armed_definition;
     }
     const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
@@ -7831,30 +7823,12 @@ Preparation<Installed> WorkingRequestCore::apply_owner_applied(
     DefinitionRef armed_definition = live.definition;
     const bool anchored = std::holds_alternative<FromOwnerFill>(live.request().anchor);
     if (anchored) {
-        RequestDefinition materialized{live.definition->handle, live.request(),
-                                       live.definition->birth, live.definition->predecessor};
-        materialized.root = live.definition->root;
-        materialized.priority = live.definition->priority;
-        materialized.kept_binding = live.definition->kept_binding;
         const bool leg_is_buy = closing ? !(payload->opened_units > 0.0)
                                         : working_is_buy(live);
-        double level = 0.0;
-        auto prices = instance_->prices;
-        prices.tick = arm.price_tick.value_or(prices.tick);
-        if (!anchored_kernel_level(materialized.request, payload->resolved_price, prices,
-                                   leg_is_buy, &level)) {
+        armed_definition = anchored_definition(live, *payload, leg_is_buy, instance_->prices, arm);
+        if (!armed_definition) {
             return PreparationError{CoreFailure::NonrepresentableQuantity, applied, child};
         }
-        if (arm.resolve_level) {
-            const auto& anchor = std::get<FromOwnerFill>(materialized.request.anchor);
-            const auto restated = arm.resolve_level(
-                    live, *payload, leg_is_buy ? Side::Long : Side::Short, anchor.offset, level);
-            if (restated) level = *restated;
-        }
-        if (!install_anchored_level(materialized.request, level)) {
-            return PreparationError{CoreFailure::NonrepresentableQuantity, applied, child};
-        }
-        armed_definition = std::make_shared<RequestDefinition>(std::move(materialized));
     }
     const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
     if (!closing) {

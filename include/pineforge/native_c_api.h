@@ -407,14 +407,16 @@ typedef enum pf_native_trigger_e {
                                        *   `trail_best_seed` when `trail_has_best_seed`. */
 } pf_native_trigger_t;
 
-/** Where a trigger level comes from — `native_order::TriggerAnchor` (L7). */
+/** Where a trigger price comes from — `native_order::TriggerAnchor` (L7).
+ *  FROM_OWNER_FILL stores fill + signed offset in the request unless the
+ *  host supplies a price. Matching places the stored price on the declared tick. */
 typedef enum pf_native_anchor_e {
     PF_NATIVE_ANCHOR_ABSOLUTE        = 0, /**< The level written in the trigger. */
     PF_NATIVE_ANCHOR_FROM_OWNER_FILL = 1  /**< owner fill + `anchor_offset` (signed). */
 } pf_native_anchor_t;
 
-/** Anchor rounding — `native_order::NativeAnchorRounding` (L7b). With a
- *  declared tick all three words place the level like an absolute order.
+/** Anchor rounding — `native_order::NativeAnchorRounding` (L7b). All three
+ *  keep the plain sum and use the same working tick as an absolute order.
  *  RAW permits a zero tick; the other two need `price_tick > 0` at acceptance. */
 typedef enum pf_native_anchor_rounding_e {
     PF_NATIVE_ANCHOR_ROUNDING_RAW         = 0,
@@ -1664,8 +1666,10 @@ typedef struct pf_native_event_v1 {
  *  The relation tail is the request's own anchor and owner as the kernel
  *  holds them now: an anchored leg reads FROM_OWNER_FILL, its rounding and
  *  its offset (a tick-spelled one already resolved to price units at
- *  acceptance) until its owner fills, and ABSOLUTE with the installed level
- *  in `p1` / `p2` after; the owner relation names the owner handle, how many
+ *  acceptance) until its owner fills. After the fill it reads ABSOLUTE.
+ *  `p1` for a limit or stop and `p2` for a trail start show the stored
+ *  price: fill + offset or the host's answer, before tick placement.
+ *  The owner relation names the owner handle, how many
  *  there are and the bound cycle, and a WAIT_FOR_APPLIED child's visibility,
  *  first-match rule and scope.
  *
@@ -1691,9 +1695,9 @@ typedef struct pf_native_working_v1 {
     uint32_t origin;          /**< #pf_native_origin_t. */
     uint32_t reserved0;
     double   intent_value;    /**< The intent's own scalar, 0 when it has none. */
-    double   p1;              /**< Trigger level 1 (limit / stop / trail offset). */
-    double   p2;              /**< Trigger level 2 (stop-limit limit / trail arm
-                               *   when `trail_has_arm_price`). */
+    double   p1;              /**< Stored limit / stop price or trail offset. */
+    double   p2;              /**< Stored stop-limit limit or trail arm price
+                               *   when `trail_has_arm_price`. */
     double   capacity_units;  /**< Point budget, 0 for immediate capacity. */
     double   remaining_units; /**< Valid when `remaining_kind` is UNITS. */
     uint64_t group_id;
@@ -2026,8 +2030,9 @@ typedef struct pf_native_precommit_view_v1 {
 
 /** One anchored leg's materialization, handed to
  *  #pf_native_callbacks_v1::on_anchored_level exactly once, before its armed
- *  event — `NativeAnchoredLevelView`. `kernel_level` is fill + offset after
- *  placement on the declared tick: what the host answers DEFAULT to. */
+ *  event — `NativeAnchoredLevelView`. `kernel_level` is the default working
+ *  level: fill + offset placed on the declared tick. Answering DEFAULT
+ *  leaves the plain sum in the request. */
 typedef struct pf_native_anchored_level_view_v1 {
     uint32_t struct_size;             /**< sizeof(pf_native_anchored_level_view_v1). */
     uint32_t version;                 /**< PF_NATIVE_API_VERSION. */
@@ -2040,7 +2045,7 @@ typedef struct pf_native_anchored_level_view_v1 {
     uint32_t trigger;                 /**< #pf_native_anchored_trigger_t. */
     double   offset;                  /**< The anchor's offset, price units. */
     double   price_tick;              /**< The run's tick, 0 when none. */
-    double   kernel_level;            /**< The level the kernel would install. */
+    double   kernel_level;            /**< Working level if the host answers DEFAULT. */
     uint64_t owner_cursor_ordinal;
     int64_t  owner_cursor_effective_time_ms;
     double   owner_cursor_t;
@@ -2596,8 +2601,8 @@ typedef struct pf_native_callbacks_v1 {
                         uint32_t* verdict);
 
     /** Where an anchored leg is armed — `resolve_anchored_level`. ANSWERING
-     *  callback: return #PF_NATIVE_ANSWER_DEFAULT to install the kernel's
-     *  level, any other value to install @p level; the kernel's
+     *  callback: return #PF_NATIVE_ANSWER_DEFAULT to store fill + offset,
+     *  any other value to store @p level as supplied; the kernel's
      *  representability check still applies. */
     int (*on_anchored_level)(void* user, const pf_native_anchored_level_view_v1* view,
                              double* level);

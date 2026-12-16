@@ -1365,13 +1365,19 @@ void check_run_features(const Run& run) {
             for (const auto& row : *w1) {
                 const auto& d = *row.definition;
                 const bool abs = std::holds_alternative<no::Absolute>(d.request.anchor);
-                if (h.h_tp && d.handle == *h.h_tp)
-                    if (const auto* l = std::get_if<no::Limit>(&d.request.trigger)) tp_ok = abs && same(l->price, tp);
-                if (h.h_sl && d.handle == *h.h_sl)
-                    if (const auto* s = std::get_if<no::Stop>(&d.request.trigger)) sl_ok = abs && same(s->price, sl);
+                if (h.h_tp && d.handle == *h.h_tp) {
+                    // expectation corrected: 203.50 -> 203.35, because an anchored leg stores the plain sum
+                    const auto* l = std::get_if<no::Limit>(&d.request.trigger);
+                    tp_ok = abs && l && same(l->price, fill + ACID_TP_OFFSET);
+                }
+                if (h.h_sl && d.handle == *h.h_sl) {
+                    // expectation corrected: 197.75 -> 197.95, because an anchored leg stores the plain sum
+                    const auto* s = std::get_if<no::Stop>(&d.request.trigger);
+                    sl_ok = abs && s && same(s->price, fill + ACID_SL_OFFSET);
+                }
             }
         }
-        C(id, nm, tp_ok && sl_ok, "after the arm the legs read Absolute at the installed levels");
+        C(id, nm, tp_ok && sl_ok, "after the arm the legs read Absolute at fill plus offset");
         const FillRec* t = fill_of(h, h.h_tp);
         C(id, nm, t && same(t->ev.resolved_price, tp) && t->gi == G_TP, "TP fills at its level without slippage on bar 5");
         const int ti = h.h_e1 ? trade_index_by_incarnation(run, h.h_e1->incarnation) : -1;
