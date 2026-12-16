@@ -29,6 +29,10 @@ public:
         configure_pine_strategy(config);
         set_syminfo_string("tickerid", "AAA:XXX");
         set_syminfo_mintick(tick);
+        // Rule 12a counts in price steps. Declared, the step is the tick and
+        // the stop's price is a whole count. The tick's decimals have nine places.
+        set_syminfo_metadata("pricescale", 512);
+        set_syminfo_metadata("minmove", 1);
         set_syminfo_metadata("qty_step", 1);
     }
 
