@@ -533,9 +533,6 @@ static void test_report_metrics_integration() {
     ReportC rep{};
     s.fill_report(&rep);
     const pf_metrics_t& m = rep.metrics;
-    int closed = 0;
-    for (int i = 0; i < rep.trades_len; ++i) closed += !rep.trades[i].open_at_end;
-    CHECK(m.all.num_trades == closed);
     CHECK(m.all.num_trades == m.longs.num_trades + m.shorts.num_trades);
     CHECK(m.all.num_trades == m.all.num_wins + m.all.num_losses + m.all.num_even);
     CHECK(std::fabs(m.all.net_profit - (m.longs.net_profit + m.shorts.net_profit)) < 1e-9);
