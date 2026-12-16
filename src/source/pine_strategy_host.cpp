@@ -3731,13 +3731,13 @@ int64_t source::PineStrategyHost::pine_time_offset(int64_t bar_open_ms, int bars
     // calendar says whether a day went on past its last bar (an early close) or whether a day
     // without bars is one of its days (a holiday): there, on a D, W or M chart, and where no
     // session slot lies between, this is na and the input's next bar stands. A session that never
-    // closes ("24x7" or none) has neither, so its slots are read across the trading-day roll and
+    // closes has neither, so its slots are read across the trading-day roll and
     // at a day's edge too (observed on TradingView with a synthetic script).
     const auto unprinted_slot = [&](std::int64_t after, std::int64_t from,
                                     std::int64_t held) -> std::int64_t {
         if (daily_chart || chart_step_ms <= 0 || is_na(from) || is_na(held) || from <= after
             || from >= held
-            || (!(sym_session.empty() || sym_session == "24x7")
+            || (!continuous_symbol_session(sym_session)
                 && pineforge::internal::session_trading_day_index(after, sym_tz, sym_session)
                     != pineforge::internal::session_trading_day_index(held, sym_tz, sym_session))) {
             return na<std::int64_t>();

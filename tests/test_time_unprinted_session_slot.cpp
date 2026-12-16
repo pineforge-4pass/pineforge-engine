@@ -300,9 +300,8 @@ void test_next_session_day_stands() {
 }
 
 void test_slot_across_the_day_roll() {
-    scenario = "24x7, one minute: the slot across the trading-day roll";
     // No bar at 23:54-23:57, at 23:59 or at the next day's 00:00.
-    const auto seen = read({at(0, 23, 53), at(0, 23, 58), at(1, 0, 1)}, nullptr, "1", kAllDay);
+    const std::vector<std::int64_t> bars{at(0, 23, 53), at(0, 23, 58), at(1, 0, 1)};
     struct Row {
         std::int64_t bar, next_open;
     };
@@ -314,9 +313,20 @@ void test_slot_across_the_day_roll() {
         // The input's last bar: the session clock answers.
         {at(1, 0, 1), at(1, 0, 2)},
     };
-    for (const Row& row : rows) {
-        if (const Reading* r = reading_at(seen, row.bar))
-            expect("time(\"\", -1)", row.bar, r->next_open, row.next_open);
+    for (const char* session : {"", kAllDay, "0000-0000:1234567", "0000-2400:1234567"}) {
+        scenario = session;
+        const auto seen = read(bars, nullptr, "1", session);
+        for (const Row& row : rows) {
+            if (const Reading* r = reading_at(seen, row.bar))
+                expect("time(\"\", -1)", row.bar, r->next_open, row.next_open);
+        }
+    }
+    // A daily break, restricted weekdays or an implicit day list keeps the next print.
+    for (const char* session : {"0001-0000:1234567", "0000-0000:23456", "0000-0000"}) {
+        scenario = session;
+        const auto seen = read(bars, nullptr, "1", session);
+        if (const Reading* r = reading_at(seen, bars[1]))
+            expect("time(\"\", -1)", bars[1], r->next_open, bars[2]);
     }
 }
 

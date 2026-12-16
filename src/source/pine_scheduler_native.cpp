@@ -203,7 +203,7 @@ int selected_executed_source_bars(const PineStrategyHost& host, const NativeRunS
     if (counted.status == SelectedPlanStatus::CalendarUnsupported)
         throw coded<std::invalid_argument>(RunFailureCode::window_calendar_unsupported,
             {{"timezone", request.chart_timezone.empty() ? "UTC" : request.chart_timezone},
-             request.session.empty() || request.session == "24x7"
+             continuous_symbol_session(request.session)
                  ? RunFailureArg{"session", nullptr} : RunFailureArg{"session", request.session}},
             "selected window calendar is unsupported");
     if (counted.status == SelectedPlanStatus::BoundaryUnaligned && counted.bound >= 0 && counted.bound < 3) {

@@ -1979,11 +1979,11 @@ void selected_calendar_refusals() {
         bars.push_back({10.0, 10.0, 10.0, 10.0, 1.0, i * hour});
 
     const auto check = [&](std::int64_t start, const char* chart_timezone,
-                           const char* code, const char* args) {
+                           const char* code, const std::string& args, const char* session) {
         Probe chart(Action::Hold);
         auto handle = static_cast<pf_strategy_t>(&chart);
         strategy_set_syminfo_timezone(handle, "UTC");
-        strategy_set_syminfo_session(handle, "24x7");
+        strategy_set_syminfo_session(handle, session);
         strategy_set_chart_timezone(handle, chart_timezone);
         auto window = selected_window(bars);
         window.start_ms = start;
@@ -2004,9 +2004,13 @@ void selected_calendar_refusals() {
         assert(chart.report_trade_count() == 0);
     };
     check(hour + minute, "UTC", "window_boundary_unaligned",
-          R"({"bound":"start","next_boundary_ms":7200000,"previous_boundary_ms":3600000,"value_ms":3660000})");
-    check(hour, "America/New_York", "window_calendar_unsupported",
-          R"({"session":null,"timezone":"America/New_York"})");
+          R"({"bound":"start","next_boundary_ms":7200000,"previous_boundary_ms":3600000,"value_ms":3660000})", "24x7");
+    for (const char* session : {"", "24x7", "0000-0000:1234567", "0000-2400:1234567"})
+        check(hour, "America/New_York", "window_calendar_unsupported",
+              R"({"session":null,"timezone":"America/New_York"})", session);
+    for (const char* session : {"0001-0000:1234567", "0000-0000:23456", "0000-0000"})
+        check(hour, "America/New_York", "window_calendar_unsupported",
+              std::string(R"({"session":")") + session + R"(","timezone":"America/New_York"})", session);
 }
 } // namespace
 

@@ -55,7 +55,7 @@
 // run it is asked.
 
 #include <pineforge/bar.hpp>
-#include <pineforge/native_calendar.hpp>
+#include "../native_calendar_memo.hpp"
 #include <pineforge/timeframe.hpp>
 
 #include <algorithm>
@@ -694,18 +694,31 @@ inline std::shared_ptr<TimeframeAggregator::PeriodSource> make_rescanned_source(
 
 // With all seven days enabled, the civil schedule repeats daily. Resolve
 // it in UTC so a clock change cannot hide a break between windows.
+inline bool covers_full_week(const native_calendar::SessionCalendar& civil) {
+    if (civil.day_mask() != 0xFE) return false;
+    const auto day = native_calendar::session_day_at(civil, 0);
+    return day && !day->spans.empty() && day->spans.front().first == day->origin_ms
+        && day->spans.front().second == day->next_origin_ms;
+}
+
 inline bool covers_every_day(const native_calendar::SessionCalendar& calendar) {
     return calendar.every_schedule([](const auto& part) {
         if (part.day_mask() != 0xFE || part.origin_minutes() != 0) return false;
         const auto civil = native_calendar::parse_session(part.literal(), "UTC");
-        if (!civil) return false;
-        const auto day = native_calendar::session_day_at(*civil, 0);
-        return day && !day->spans.empty() && day->spans.front().first == day->origin_ms
-            && day->spans.front().second == day->next_origin_ms;
+        return civil && covers_full_week(*civil);
     });
 }
 
 }  // namespace multi_day_detail
+
+// Without declared days, explicit windows use the symbol's weekday default.
+// An uninterrupted session can roll at any hour, unlike a midnight day grid.
+inline bool continuous_symbol_session(const std::string& session) {
+    const auto* calendar = native_calendar::kept_calendar(session, "UTC");
+    return calendar && calendar->every_schedule([](const auto& part) {
+        return part.declared_days() ? multi_day_detail::covers_full_week(part) : part.all_day();
+    });
+}
 
 /// How many partitions this thread was asked to plan: the calls of
 /// make_multi_day_period_source for two or more days. A witness for
