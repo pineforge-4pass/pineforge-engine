@@ -107,4 +107,15 @@ inline bool night_leg_first(std::string_view session, std::string_view timezone,
     return first_window(active).wraps() && has_restart(active);
 }
 
+// A recorded window list may have a day mask, but no additional window.
+inline bool has_windows(std::string_view session, std::string_view windows) {
+    return session.compare(0, windows.size(), windows) == 0 &&
+        (session.size() == windows.size() || session[windows.size()] == ':');
+}
+
+// Allow-list for the stamp lead relative to the first trading open (#1407).
+inline int day_stamp_lead(const native_calendar::SessionCalendar& calendar) {
+    return has_windows(calendar.literal(), "1800-1700") ? 60 : 0;
+}
+
 }  // namespace pineforge::session_grid_policy

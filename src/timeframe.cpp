@@ -256,6 +256,11 @@ static int64_t calendar_clock_ms(int64_t ts, const std::string& tz, bool at_inst
     return calendar_sum(ts, static_cast<int64_t>(local.tm_gmtoff) * 1000);
 }
 
+/// Minutes the daily stamp leads the active schedule's first open, under the declared day roll.
+static int day_stamp_lead_minutes(const native_calendar::SessionCalendar* active) {
+    return active ? internal::declared_stamp_lead(session_grid_policy::day_stamp_lead(*active)) : 0;
+}
+
 /// Session clock: exchange-tz milliseconds since (local-midnight + the symbol's day stamp).
 /// Intraday widths partition each day separately. The session-day ordinal (session_day_index)
 /// runs on the same clock: the day rolls at the stamp, and the nominal session open is added
@@ -263,7 +268,7 @@ static int64_t calendar_clock_ms(int64_t ts, const std::string& tz, bool at_inst
 static int64_t intraday_clock_ms(int64_t ts, const std::string& tz, const std::string& session) {
     const auto clock = calendar_clock_ms(ts, tz, has_trading_session(session));
     const auto* active = schedule_on(session, tz, floor_div_day(clock));
-    return calendar_sum(clock, -int64_t{60000} * (active ? active->origin_minutes() : 0));
+    return calendar_sum(clock, -int64_t{60000} * (active ? active->origin_minutes() - day_stamp_lead_minutes(active) : 0));
 }
 
 namespace {
@@ -325,7 +330,7 @@ IntradayBucket intraday_bucket(int64_t ms, int64_t bucket_sec, const std::string
     const int64_t bucket_ms = bucket_sec * 1000;
     const auto* schedule = native_calendar::kept_calendar(session, tz);
     const auto* cal = schedule ? &native_calendar::schedule_at(*schedule, ms) : nullptr;
-    const int stamp_minutes = cal ? cal->origin_minutes() : 0;
+    const int stamp_minutes = cal ? cal->origin_minutes() - day_stamp_lead_minutes(cal) : 0;
     const bool window_grid = cal && bucket_sec <= kSecPerDay && cal->has_grid_marks();
     // A named session's intraday grid measures elapsed time from its
     // session-day open. Reading one UTC-date offset would insert or remove a
@@ -560,7 +565,8 @@ static int64_t session_day_open_real_ms(int64_t d, const std::string& tz,
 /// A quiet start to trading does not move the daily bar's stamp.
 static int64_t session_day_stamp_real_ms(int64_t d, const std::string& tz,
                                          const std::string& session) {
-    return session_day_open_real_ms(d, tz, session);
+    const auto* active = schedule_on(session, tz, d);
+    return session_wall_minute_ms(d * 1440 + (active ? active->origin_minutes() - day_stamp_lead_minutes(active) : 0), tz);
 }
 
 // ─── Native daily partition (chart-level; see timeframe.hpp) ──────────────────

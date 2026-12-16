@@ -161,6 +161,12 @@ inline signed char day_roll_from_metadata(double value) noexcept {
 // The calling thread's declared day roll; defined in timeframe.cpp.
 extern thread_local signed char tl_day_roll;
 
+// The day stamp's lead under the declared day roll: none where the host
+// declared that the day starts at the first trade.
+inline int declared_stamp_lead(int lead) noexcept {
+    return lead != 0 && tl_day_roll == kDayRollNo ? 0 : lead;
+}
+
 // Holds a declared day roll on the calling thread for its lifetime, then the
 // value held before. The engine opens one around each public call with its
 // handle's value (the metadata value; NaN when none), so everything the call
