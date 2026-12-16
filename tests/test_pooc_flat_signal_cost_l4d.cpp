@@ -54,7 +54,8 @@ public:
             for (const auto& order : pending_orders_) {
                 if (order.id != id) continue;
                 ++pending_entry;
-                if (order.type == OrderType::MARKET) frozen = order.frozen_default_qty;
+                // From flat the entire pending transaction is the entry size.
+                if (order.type == OrderType::MARKET) frozen = order.qty;
             }
             if (children) {
                 strategy_exit("LX", "L", qnan, qnan, 1000.0, 1000.0);

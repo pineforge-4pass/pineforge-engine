@@ -422,13 +422,20 @@ public:
         const auto n = engine.pyramid_entries_.size();
         out.lot_count = n;
         if (n == 0) return out;
+        if (n == 1) {
+            const auto& lot = engine.pyramid_entries_[0];
+            out.signed_units = engine.position_side_ == PositionSide::SHORT ? -lot.qty : lot.qty;
+            // Multiplying and dividing by the same size can change the booked price.
+            out.average_price = lot.qty > 0.0 ? lot.price : 0.0;
+            return out;
+        }
         double qty = 0.0;
         order_machine::EntryValue entries;
         const auto* spec = spec_ptr();
         order_action::BookSteps book{spec ? spec->quantity_grid.value_or(0.0) : 0.0};
         for (const auto& lot : engine.pyramid_entries_) {
             qty += lot.qty;
-            entries.add(engine.accounting_price(lot.price), lot.qty);
+            entries.add(lot.price, lot.qty);
             book.add(lot.qty);
         }
         const double units = book.units(qty);

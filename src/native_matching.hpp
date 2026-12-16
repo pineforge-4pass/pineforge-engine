@@ -362,7 +362,8 @@ inline std::optional<GeometricHit> trail_stop_hit(
         buy ? std::fmax(start.price, to) : std::fmin(start.price, to), best, !buy, grid);
     if (!checked_trail_stop(best, offset, buy, &stop, ladder_tick)
         || (buy ? adverse <= best : adverse >= best)) return std::nullopt;
-    return first_region_entry(from, to, start, stop, !buy, true, trail_grid(ladder_tick, grid));
+    // The ladder sets the stop price. The path grid sets when it is reached.
+    return first_region_entry(from, to, start, stop, !buy, true, grid);
 }
 
 }  // namespace native_matching

@@ -119,7 +119,9 @@ inline double commission_basis(double whole, double all) noexcept {
 
 // Round each part on the same quantity grid as the whole fill.
 inline double commission_share(double per_unit, double part) noexcept {
-    return rounded_money(per_unit * (quantity_count(part) * quantity_unit));
+    // A zero ticket stays zero even when a finite size overflows its step count.
+    return per_unit == 0.0 ? per_unit
+                           : rounded_money(per_unit * (quantity_count(part) * quantity_unit));
 }
 
 inline double after_fees(double gross, double entry, double exit) noexcept {

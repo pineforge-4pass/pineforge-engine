@@ -6593,7 +6593,9 @@ std::optional<double> NativeExecutionConsumer::unclaimed_units(
     }
     std::sort(plans.begin(), plans.end());
     for (const auto& plan : plans) {
-        const auto balance = internal::balance_after(basis, plan.second, step);
+        // Subtract the booked claim before sizing the next fraction. Only
+        // the resulting order, not its basis, is cut to whole steps.
+        const auto balance = internal::balance_after(basis, plan.second, 0.0);
         if (!balance) return std::nullopt;
         basis = balance->left;
     }
