@@ -1372,7 +1372,8 @@ Fill Machine::fill(const Turn& due, Round& round) {
     }
     // The order is gone. A refusal leaves its play in the book and
     // spends nothing, even when part of the order could have closed a lot.
-    if ((round.at_print() || order.margin) && order.terms.highest && price > *order.terms.highest) {
+    if ((order.margin || round.at_print() || kind == Price::Stop)
+        && order.terms.highest && price > *order.terms.highest) {
         result.left = order.steps;
         result.steps = 0;
         result.refused = true;
