@@ -1764,10 +1764,8 @@ void source::PineStrategyHost::prepare_foreign_security_sites(
             missing_security_feed(site.symbol, site.tf, missing);
         }
         site.feed = static_cast<std::size_t>(feed);
-        // The requested context's syminfo: the symbol's own facts, and nothing
-        // of the chart's. TradingView's syminfo.tickerid inside the request is
-        // the string the script passed (a bare ticker stays bare). A fact the
-        // host did not supply reads empty (NaN for a number).
+        // Keep the exact requested ticker ID. No chart default belongs in
+        // the request: missing text reads empty and missing numbers read NaN.
         SymInfo info;
         info.ticker = symbol_ticker(site.symbol);
         info.tickerid = site.symbol;
@@ -1776,6 +1774,7 @@ void source::PineStrategyHost::prepare_foreign_security_sites(
         info.type.clear();
         info.timezone.clear();
         info.session.clear();
+        info.session_kind.clear();
         info.volumetype.clear();
         info.description.clear();
         info.country.clear();
@@ -1790,7 +1789,8 @@ void source::PineStrategyHost::prepare_foreign_security_sites(
             info.session_corrections = known->session_corrections;
             info.session_holidays = known->session_holidays;
             info.timezone = known->timezone;
-            info.session = known->session;
+            info.session = known->trading_hours ? *known->trading_hours : known->session;
+            info.session_kind = known->session;
             info.currency = known->currency;
             info.mintick = known->mintick;
         }
@@ -2173,6 +2173,13 @@ bool source::PineStrategyHost::set_symbol_facts(const std::string& key,
         candidate.timezone = value;
     } else if (field == "session") {
         candidate.session = value;
+    } else if (field == "trading_hours") {
+        if (!native_calendar::parse_session(value, candidate.timezone)) {
+            note_run_failure(*this, "strategy_set_symbol_facts: invalid trading_hours '" + value + "'",
+                             RunFailureCode::symbol_metadata_rejected, {{"field", "session"}});
+            return false;
+        }
+        candidate.trading_hours = value;
     } else if (field == "currency") {
         candidate.currency = value;
     } else if (field == "mintick" || field == "pointvalue") {
@@ -2324,6 +2331,7 @@ std::uint64_t source::PineStrategyHost::calculate_symbol_data_digest(
         hash_symbol_metadata(f, facts);
         f.s(facts.timezone);
         f.s(facts.session);
+        if (facts.trading_hours) f.s(*facts.trading_hours);
         f.s(facts.currency);
         f.d(facts.mintick);
         if (!std::isnan(facts.pointvalue)) f.d(facts.pointvalue);

@@ -43,6 +43,28 @@ strategy_set_symbol_feed(s, "TVC:DXY", "15", bars, close_ms, n);   /* PINEFORGE_
 strategy_set_symbol_facts(s, "TVC:DXY", "type", "index");           /* PINEFORGE_HAS_SYMBOL_FACTS_V1 */
 ```
 
+Pass the requested symbol's local schedule separately from its session kind:
+
+```c
+strategy_set_symbol_facts(s, key, "timezone", "America/New_York");
+strategy_set_symbol_facts(s, key, "session", "regular");
+strategy_set_symbol_facts(s, key, "trading_hours", "1700-1600");
+```
+
+Here `syminfo.session` reads `regular`, while the daily VWAP restarts at
+17:00 local time, including across daylight saving changes. `trading_hours`
+accepts the same schedule as the chart, for example `0930-1600:23456` or
+`24x7`. If omitted, the clock still uses `session`. A kind alone starts the
+day at local midnight; an existing schedule in `session` still works. A
+missing kind reads empty. Neither value comes from the chart.
+
+On the chart, set hours with `strategy_set_syminfo_session` and the kind
+with `strategy_set_syminfo_string(s, "session_kind", "extended")`. The
+default is `regular`. `PINEFORGE_HAS_SESSION_KIND_V1` covers both setters'
+new keys. In a requests manifest, add optional `tradingHours` text to
+`symbols[key].facts` alongside `type`, `timezone`, `session`, `currency`
+and `mintick`.
+
 On each chart bar the site sees the **last bar of the other symbol that has
 closed by the chart bar's close** (`lookahead_off`) or **that opened by the
 chart bar's open** (`lookahead_on`); no calendar is guessed for the other

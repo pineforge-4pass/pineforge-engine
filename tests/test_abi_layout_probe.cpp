@@ -76,8 +76,9 @@ using Scratch = std::remove_reference_t<
 // expectation corrected: 22 -> 23, because the engine no longer stores a second tick.
 // Stamp 24: lots and trades keep the number of closes before the entry, trades
 // keep the closed balance, and the report sink keeps the totals descriptor.
-static_assert(PF_STREAM_ENGINE_LAYOUT_VERSION == 25u,
-              "the symbol metadata requires layout stamp 25");
+// expectation corrected: 25 -> 26, because the chart and run spec each store the session kind.
+static_assert(PF_STREAM_ENGINE_LAYOUT_VERSION == 26u,
+              "the session kind requires layout stamp 26");
 static_assert(!HasRosterRoots<Scratch>::value,
               "RetiredRowScratch::roster_roots must be absent");
 #endif
@@ -203,8 +204,9 @@ int main() {
     // expectation corrected: 6592 -> 6584, because BacktestEngine lost the two
     // doubles net_profit_roundoff_bound_ and net_profit_roundoff_value_ and
     // PineStrategyHost gained one pointer for its StreamCalculationSchedule base.
+    // expectation corrected: 6584 -> 6616, because the chart adds one 32-byte string.
     pins_hold &= pin("PineStrategyHost::adapter_",
-                     member_offset(host, access(HostAdapter{})), 6584);
+                     member_offset(host, access(HostAdapter{})), 6616);
     return pins_hold ? 0 : 1;
 #else
     std::printf("abi pins skipped: not linux x86_64 libstdc++\n");

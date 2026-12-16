@@ -637,6 +637,7 @@ Result validate_values(const NativeRunSpec& spec, const NativeBarViews& views) n
         {spec.volumetype, Field::VolumeType, false},
         {spec.timezone, Field::Timezone, true},
         {spec.session, Field::Session, false},
+        {spec.session_kind, Field::Session, false},
         {spec.chart_timezone, Field::ChartTimezone, false},
     };
     for (const auto& value : strings) {

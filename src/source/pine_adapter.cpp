@@ -950,8 +950,7 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
     }
     const std::string timezone = staged.syminfo.timezone.empty() ? "UTC" : staged.syminfo.timezone;
     const std::string session = staged.syminfo.session.empty() ? "24x7" : staged.syminfo.session;
-    // Bind a stable identity only to staged session/timezone facts; labels and
-    // source ids never cross this generic identity boundary.
+    // Only trading hours and time zone identify the clock. The kind is a label.
     spec.identity = {session + "@" + timezone, ++run_counter_};
 
     // Preserve explicit labels even on a single bar. An unlabelled batch
@@ -978,6 +977,7 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
     spec.volumetype = staged.syminfo.volumetype;
     spec.timezone = timezone;
     spec.session = session;
+    spec.session_kind = staged.syminfo.session_kind;
     spec.chart_timezone = staged.chart_timezone;
     spec.initial_capital = config.initial_capital;
     spec.point_value = staged.syminfo.pointvalue;

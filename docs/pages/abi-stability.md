@@ -647,8 +647,10 @@ slots hold a `SessionDay`, changes with it. The stamp rises for these
 declarations although no measured size or offset moves: the pins for 18
 differ from those for 17 only in their stamp row.
 
-The symbol metadata extends the engine and native host layout. Rebuild C++
-callers for `PINEFORGE_HAS_NATIVE_STRATEGY_HOST_V22` and stream layout 25.
+Stream layout 26 adds `session_kind` to `SymInfo` and `NativeRunSpec`.
+Rebuild C++ callers and the live runner with matching headers for
+`PINEFORGE_HAS_NATIVE_STRATEGY_HOST_V22` and layout 26. The C structures
+and setter signatures are unchanged.
 
 In 2.0.0 `native_order::ActivationGrid` gains `move`, `scale` and `unit` at
 its end. Its namespace stays `native_order_v8`: the move to

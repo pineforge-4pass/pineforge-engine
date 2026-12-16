@@ -592,8 +592,8 @@ struct PriceTickTable {
     }
 };
 
-// Pine user enum → str.tostring (field payloads). Transpiler enforces enum decl before
-// input.enum; this clamps the index so bad values never read past the table.
+// The chart clock reads local trading hours from session. The session kind
+// describes which hours the host selected without changing the clock.
 struct SymInfo {
     std::string ticker = "UNKNOWN";
     std::string tickerid = "UNKNOWN";
@@ -612,8 +612,8 @@ struct SymInfo {
     // A declared quantity step takes precedence over a minimum contract.
     // Zero leaves the run to use the machine unit.
     double qty_step = 0.0;
-    // Optional bands for rounding prices without changing the declared tick.
-    PriceTickTable tick_table;
+    PriceTickTable tick_table;  // Optional rounding bands leave the declared tick unchanged.
+    std::string session_kind = "regular";
     double finest_tick() const noexcept {
         return tick_table.empty() ? mintick : tick_table.finest_tick();
     }
@@ -2528,11 +2528,7 @@ public:
         guard_native_mutation("set_syminfo_type");
         if (!t.empty()) syminfo_.type = t;
     }
-    // Generic string-field injection for the remaining OHLCV-less syminfo
-    // members (ticker / tickerid / currency / basecurrency / description /
-    // country / volumetype / type). Unknown keys and empty values are ignored; returns
-    // true when a field was set.
-    // The session mode supplies a fallback when a break cannot be resolved.
+    // Unknown keys, empty values and invalid session settings leave the previous value in place.
     bool set_syminfo_string(const std::string& key, const std::string& value) {
         guard_native_mutation("set_syminfo_string");
         if (value.empty()) return false;
@@ -2546,7 +2542,11 @@ public:
         case Code::summary: syminfo_.description = value; return true;
         case Code::country: syminfo_.country = value; return true;
         case Code::quantity_kind: syminfo_.volumetype = value; return true;
-        case Code::session_mode: {
+        case Code::session_kind:
+            if (value != "regular" && value != "extended") return false;
+            syminfo_.session_kind = value;
+            return true;
+        case Code::session_mode: {  // Fallback when a break cannot be resolved.
             const auto mode = detail::input_code(value);
             if (mode != Code::per_range && mode != Code::per_date) return false;
             set_syminfo_metadata(key, mode == Code::per_range ? 1.0 : 0.0);
