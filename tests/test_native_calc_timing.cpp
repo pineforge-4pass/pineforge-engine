@@ -503,9 +503,8 @@ void test_later_market_destination() {
             std::vector<NativeDriverPoint> drivers;
             for (const auto& row : host.native_events(0))
                 if (row.driver) drivers.push_back(*row.driver);
-            // The positive-volume flat bar has four distinct destinations
-            // including O; the flat zero-volume lower bar has just its open.
-            const std::size_t count = lower ? 13 : 16;
+            // Each smaller bar gives four halts, a flat zero-volume one too: four bars, 16 driver points.
+            const std::size_t count = 16;
             CHECK(drivers.size() == count);
             CHECK(host.ticks.size() == count);
             CHECK(host.fills.size() == 8);

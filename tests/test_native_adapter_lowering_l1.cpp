@@ -657,6 +657,26 @@ void intrabar_path_witness() {
     CHECK((opens == std::vector<std::int64_t>{kT, kT + 60000, kT + 120000, kT + 180000}));
 }
 
+void flat_lower_rows_walk_four_samples() {
+    struct FlatRows final : TermsHost {
+        std::vector<int> samples;
+        void on_native_sub_bar(const Bar&, const NativeDecisionContext& context) override {
+            samples.push_back(context.driver_statistics.samples_per_sub_bar);
+        }
+    } host;
+    auto spec = spec_for("flat-lower-rows", 1, "2", "2");
+    IntrabarPath::lower_tf lower;
+    lower.tf = "1";
+    lower.bars = {bar(kT), bar(kT + 60000)};
+    lower.bars.front().volume = 0.0;
+    spec.intrabar.value = std::move(lower);
+    CHECK(host.configure_native(spec).status == NativeSetupStatus::Applied);
+    const Bar chart = bar(kT);
+    host.run(&chart, 1);
+    CHECK(host.native_state().kind == NativeLifecycleKind::Completed);
+    CHECK((host.samples == std::vector<int>{4, 4}));
+}
+
 bool coarse_stop_fills_with(
         IntrabarPath::SampleEligibility eligibility, MagnifierDistribution distribution,
         NativeDecisionContext* final_context) {
@@ -1080,6 +1100,7 @@ int main() {
     membership_permutation_witness();
     pre_open_witness();
     intrabar_path_witness();
+    flat_lower_rows_walk_four_samples();
     distribution_samples_witness();
     synthesized_distribution_samples_witness();
     intrabar_decision_floor_witness();

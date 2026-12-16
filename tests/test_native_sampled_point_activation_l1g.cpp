@@ -356,8 +356,8 @@ void distinct_open_before_flat_child() {
     const Bar bar{50, 58, 50, 57, 1, 120'000};
     host.run(&bar, 1);
     CHECK(host.native_state().kind == NativeLifecycleKind::Completed);
-    // The retained feed gives one print at 58 between the chart quotes.
-    CHECK(host.quotes == (std::vector<double>{50, 58, 57}));
+    // Each smaller bar gives four halts, a flat zero-volume one too: 58 four times between the chart quotes.
+    CHECK(host.quotes == (std::vector<double>{50, 58, 58, 58, 58, 57}));
 }
 
 // "the closing calculation, the only one here"

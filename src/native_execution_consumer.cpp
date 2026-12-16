@@ -10390,11 +10390,7 @@ void NativeExecutionConsumer::deliver_intrabar_script(
         margin_path_high_first_ = high_first;
         if (synthesized) sample(*synthesized, sub, high_first);
         else if (distribution_samples) sample(*lower, sub, high_first);
-        else if (sub.volume == 0.0 && sub.high == sub.open && sub.low == sub.open
-                 && sub.close == sub.open) {
-            // An empty flat feed row supplies one discrete print.
-            samples.assign(1, sub.open);
-        } else {
+        else {
             samples.resize(4);
             internal::fill_bar_path_points_ordered(sub, high_first, samples.data());
         }
