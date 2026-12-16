@@ -14,7 +14,6 @@
 
 #include <pineforge/native_host.hpp>
 
-#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -558,7 +557,8 @@ void compare_pyramid(const pf_twin_result& c, const pf_twin_result& cpp) {
               && A.lots[1].entry_incarnation < A.lots[2].entry_incarnation, "A: incarnations grow");
         check(std::strcmp(B.lots[0].entry_label, "L2") == 0 && same(B.lots[0].signed_units, 1.5),
               "B: L2's remainder");
-        check(same(B.lots[0].entry_commission, PF_TWIN_PYRAMID_FEE * 0.75), "B: fee share follows units");
+        // Rule 17: L2 keeps 1.5 of 2 units, so its share is 2 * 1.5 / 2 = 1.5 exactly.
+        check(same(B.lots[0].entry_commission, 1.5), "B: fee share follows units");
         check(B.lots[0].entry_incarnation == A.lots[1].entry_incarnation, "B: L2 keeps its incarnation");
         check(B.lots[1].entry_incarnation == A.lots[2].entry_incarnation, "B: L3 keeps its incarnation");
         check(B.lots[0].cycle == A.lots[0].cycle, "B: same cycle");
@@ -568,11 +568,9 @@ void compare_pyramid(const pf_twin_result& c, const pf_twin_result& cpp) {
               && std::strcmp(C.lots[0].entry_comment, "flip") == 0, "C: the reversal's identity");
         check(C.lots[0].cycle == A.lots[0].cycle + 1, "C: a new cycle");
         check(C.lots[0].entry_incarnation > B.lots[1].entry_incarnation, "C: a later incarnation");
-        // The reversal (2.5 closed + 1 opened = 3.5 units) split its one ticket
-        // by units: the short lot carries 1 / 3.5 of it.
-        check(same(C.lots[0].entry_commission, PF_TWIN_PYRAMID_FEE * (1.0 / 3.5))
-              || std::abs(C.lots[0].entry_commission - PF_TWIN_PYRAMID_FEE * (1.0 / 3.5)) < 1e-12,
-              "C: the reversal's ticket share");
+        // expectation corrected: 2 * 1 / (2.5 + 1) -> 0.5714285714, because rule 17
+        // rounds the new short's share of the reversal ticket to ten significant digits.
+        check(same(C.lots[0].entry_commission, 0.5714285714), "C: the reversal's ticket share");
         check(same(C.lots[0].unrealized_pnl,
                    (C.lots[0].entry_price - C.lots[0].mark) * 1.0 - C.lots[0].entry_commission),
               "C: fee-net short pnl at the mark");
