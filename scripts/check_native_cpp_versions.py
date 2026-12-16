@@ -288,6 +288,7 @@ BAR_VIEW_READS = {
         'clock.timestamp = first_input >= 0 && static_cast<std::size_t>(first_input) < retained_.bars.size()',
         '? retained_.bars[static_cast<std::size_t>(first_input)].timestamp : input_ms;',
         '&& !retained_.bars.empty() && calendar_period_for(retained_.script_tf) == CalendarPeriod::DAY',
+        'const auto covered = session_covered_instant_ms(retained_.bars.back().timestamp, zone, session);',
         'const auto close = session_period_close_ms(retained_.bars.back().timestamp,',
     ),
     'src/source/magnifier_intrabars.cpp': (

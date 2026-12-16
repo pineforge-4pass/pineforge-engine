@@ -338,8 +338,8 @@ void accepted_input_interval_respects_frontier() {
     constexpr Shape hourly{"60", "60", 60 * kMinute};
     constexpr auto midnight = kZones[0].t0;
     const Zone sessions[] = {
-        {"UTC", "0930-1130,1300-1600", midnight + (9 * 60 + 30) * kMinute},
-        {"UTC", "0900-1130,1220-1530", midnight + 9 * 60 * kMinute},
+        {"UTC", "0930-1130U1300-1600", midnight + (9 * 60 + 30) * kMinute},
+        {"UTC", "0900-1130U1220-1530", midnight + 9 * 60 * kMinute},
     };
     const auto tf = nc::parse_timeframe(hourly.input_tf);
     CHECK(tf.has_value());

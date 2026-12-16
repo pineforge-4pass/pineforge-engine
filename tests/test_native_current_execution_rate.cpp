@@ -179,13 +179,13 @@ void the_execution_converts_at_its_cursor_and_presents_nothing() {
                 host.equity_before, host.equity_after);
     CHECK(host.clock_before == kT0 + 2 * kMinute);
     CHECK(host.executed_at == kT0 + 3 * kMinute);
-    // The chart bar's opening rate applies to every fill in the bar,
-    // even when the decision floor puts the fill at the next boundary.
+    // The execution's own hook: the frame's clock, the execution's rate.
     CHECK(host.hook_calls >= 1);
     CHECK(host.hook_clock == kT0 + 2 * kMinute);
-    // "A commission turns once, at the rate of the bar it is paid in."
-    CHECK(host.hook_fx == 1.0);
-    CHECK(host.hook_fx_instant == kT0 + 2 * kMinute);
+    CHECK(host.hook_fx == 2.5);
+    CHECK(host.hook_fx_instant == kT0 + 3 * kMinute);
+    // After the call: the frame's clock, rate and marked equity, less the new
+    // unit's fee -- 0.1 % of 110 at the stepped rate, 0.11 x 2.5.
     CHECK(host.clock_after == host.clock_before);
     CHECK(host.fx_after == 1.0);
     CHECK(std::abs(host.equity_before - 1148.5) < 1e-9);
@@ -194,7 +194,7 @@ void the_execution_converts_at_its_cursor_and_presents_nothing() {
         if (lot.entry_label != "mkt") continue;
         found = true;
         CHECK(lot.entry_time_ms == kT0 + 3 * kMinute);
-        CHECK(std::abs(lot.entry_commission - 0.11) < 1e-12);
+        CHECK(std::abs(lot.entry_commission - 0.275) < 1e-12);
         CHECK(std::abs(host.equity_after - (host.equity_before - lot.entry_commission)) < 1e-9);
     }
     CHECK(found);
@@ -233,10 +233,11 @@ void a_current_close_books_its_row_at_the_execution_rate() {
     CHECK(host.trades_.size() == 1);
     if (host.trades_.size() != 1) return;
     const Trade& row = host.trades_[0];
-    // "A commission turns once, at the rate of the bar it is paid in."
-    // "The run-up is net of the entry commission and never below zero; the drawdown includes the entry commission."
-    const double exit_fee = 110.0 * 15.0 * (0.1 / 100.0);
-    const double pnl = (110.0 - 100.0) * 15.0 - (1.5 + exit_fee);
+    // 15 bought at 100 (fee 1.5 at 1.0), sold at 110 at +3 min at 2.5:
+    // P&L (110 - 100) x 15 x 2.5 = 375, less 1.5 and the exit fee
+    // 110 x 15 x 2.5 x 0.1 % = 4.125.
+    const double exit_fee = 110.0 * 15.0 * 1.0 * 2.5 * (0.1 / 100.0);
+    const double pnl = (110.0 - 100.0) * 15.0 * 1.0 * 2.5 - (1.5 + exit_fee);
     std::printf("  current close: exit at %+lld min @%.2f, pnl %.9f (want %.9f), commission"
                 " %.9f (want %.9f), runup %.9f\n",
                 static_cast<long long>((row.exit_time - kT0) / kMinute), row.exit_price, row.pnl,
@@ -245,8 +246,10 @@ void a_current_close_books_its_row_at_the_execution_rate() {
     CHECK(row.exit_price == 110.0);
     CHECK(std::abs(row.pnl - pnl) < 1e-9);
     CHECK(std::abs(row.commission - (1.5 + exit_fee)) < 1e-12);
-    CHECK(std::abs(row.pnl_pct - pnl / (100.0 * 15.0) * 100.0) < 1e-9);
-    CHECK(std::abs(row.max_runup - (150.0 - 1.5)) < 1e-9);
+    CHECK(std::abs(row.pnl_pct - pnl / (100.0 * 15.0 * 2.5) * 100.0) < 1e-9);
+    // The favorable excursion is the move to the fill, at the row's rate, less
+    // the entry fee: 150 x 2.5 - 1.5.
+    CHECK(std::abs(row.max_runup - (150.0 * 2.5 - 1.5)) < 1e-9);
     CHECK(host.clock_after == host.clock_before);
 }
 
