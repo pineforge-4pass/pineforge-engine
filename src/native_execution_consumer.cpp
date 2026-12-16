@@ -3284,8 +3284,8 @@ NativeSetupResult NativeExecutionConsumer::configure_spec(BacktestEngine& engine
     }
     std::optional<NativeRunSpec> copied;
     NativeRunSpec& candidate = owned != nullptr ? *owned : copied.emplace(*borrowed);
-    quantity_grid_declared_ = candidate.quantity_grid.has_value();
-    const auto validation = result.validation = native_bar_views_v1::normalize_native_run_spec(candidate, views);
+    const auto validation = native_bar_views_v1::normalize_native_run_spec(candidate, views);
+    result.validation = validation;
     if (!validation) {
         fail(engine, NativeFailure{NativeFailureCode::InvalidSpecification,
                                    NativeFailureOperation::Configure});
@@ -4385,7 +4385,7 @@ native_order::CommandContext NativeExecutionConsumer::make_command_context(
             ctx.decision_time_ms = time;
     }
     if (const auto* spec = spec_ptr()) {
-        if (quantity_grid_declared_) ctx.quantity_grid = spec->quantity_grid;
+        ctx.quantity_grid = spec->quantity_grid;
         // A Reduce whose units are a FIFO boundary of its scope is on the grid
         // as it stands (CommandContext::units_are_scope_boundary; the
         // representable-quantity refusal change) -- one that closes in one fill, so the candidate can hold
@@ -6725,7 +6725,7 @@ bool NativeExecutionConsumer::grid_boundary_holds(const BacktestEngine& engine,
                                                   const native_order::LiveRequest& live,
                                                   const native_order::MatchCursor& cursor) const {
     const auto* spec = spec_ptr();
-    if (!spec || !quantity_grid_declared_) return true;
+    if (!spec || !spec->quantity_grid) return true;
     const auto* reduce = std::get_if<native_order::Reduce>(&live.request().intent);
     const auto* units = reduce ? std::get_if<native_order::ExplicitUnits>(&reduce->size) : nullptr;
     if (!units || native_order::quantity_on_grid(units->units, *spec->quantity_grid)) return true;

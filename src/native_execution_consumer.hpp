@@ -2544,9 +2544,6 @@ private:
     bool bar_open_hook_ = true;
     bool precommit_hook_ = true;
     bool whole_tick_fills_ = false;
-    // Whether the run spec named a quantity step, noted before a missing one is
-    // filled in with the machine unit. Only a named step tests a request's size.
-    bool quantity_grid_declared_ = false;
     // pump_ambient's block, the block it covers while it is installed, and
     // the switch and count (the per-pump state cache). Library state held for one pump,
     // never run state, folded into nothing.
