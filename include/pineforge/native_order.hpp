@@ -1620,7 +1620,8 @@ using AnchoredLevelResolver = std::function<std::optional<double>(
 /// The owner fill supplies the origin; the host may restate its level.
 struct ArmContext {
     std::optional<double> price_tick;
-    AnchoredLevelResolver resolve_level;  ///< Empty or nullopt keeps fill + offset.
+    /// Empty or nullopt keeps fill + offset.
+    AnchoredLevelResolver resolve_level;
 };
 
 struct BeginTrailTracking {
