@@ -1381,7 +1381,7 @@ double source::PineStrategyHost::closed_trade_max_drawdown_percent(int idx) cons
 }
 
 std::string source::PineStrategyHost::open_trade_entry_id(int idx) const {
-    return trade_text(open_sample(idx), [](const PyramidEntry& lot) { return lot.entry_id; });
+    return BacktestEngine::open_trade_entry_id(sample_index(idx));
 }
 
 std::string source::PineStrategyHost::open_trade_entry_comment(int idx) const {
@@ -1408,18 +1408,15 @@ std::string source::PineStrategyHost::closed_trade_exit_comment(int idx) const {
 }
 
 bool source::PineStrategyHost::closed_trade_entry_id_equals(int idx, std::string_view rhs) const {
-    return read_sample(closed_sample(idx), false, [&](auto i) { return trades_.entry_id_equals(i, rhs); });
+    return BacktestEngine::closed_trade_entry_id_equals(sample_index(idx), rhs);
 }
 
 bool source::PineStrategyHost::closed_trade_entry_comment_equals(int idx, std::string_view rhs) const {
-    return read_sample(closed_sample(idx), false, [&](auto i) {
-        return trades_.entry_comment_equals(i, {}) ? trades_.entry_id_equals(i, rhs)
-                                                   : trades_.entry_comment_equals(i, rhs);
-    });
+    return BacktestEngine::closed_trade_entry_comment_equals(sample_index(idx), rhs);
 }
 
 bool source::PineStrategyHost::closed_trade_exit_comment_equals(int idx, std::string_view rhs) const {
-    return read_sample(closed_sample(idx), false, [&](auto i) {
+    return read_sample(closed_sample(idx), rhs.empty(), [&](auto i) {
         return ExitText{trades_, i, ExitText::Comment}.equals(rhs);
     });
 }
@@ -1521,7 +1518,7 @@ std::string source::PineStrategyHost::closed_trade_exit_id(int idx) const {
 }
 
 bool source::PineStrategyHost::closed_trade_exit_id_equals(int idx, std::string_view rhs) const {
-    return read_sample(closed_sample(idx), false, [&](auto i) {
+    return read_sample(closed_sample(idx), rhs.empty(), [&](auto i) {
         return ExitText{trades_, i, ExitText::Id}.equals(rhs);
     });
 }
