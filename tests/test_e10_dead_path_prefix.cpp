@@ -18,9 +18,8 @@
 //      surviving sibling is asserted to be unchanged, so the deletion cannot
 //      have taken the wrong field.
 //
-// The priced close sees a flat book before the pending entry fills.
-// The surviving lot records the whole path, including both extremes,
-// whether the entry fills at the preceding close or at the open.
+// The priced close binds after the entry fills. The trade sees only
+// the part of the path up to the exit.
 #include <pineforge/native_host.hpp>
 
 #include <cmath>
@@ -116,32 +115,38 @@ std::vector<Bar> tape() {
 }
 
 void run_case(const char* tag, no::Trigger trigger,
-              NativeCloseExecution close_execution, int want_entry_bar) {
+              NativeCloseExecution close_execution, int want_entry_bar,
+              double want_exit, double want_favorable, double want_adverse) {
     PricedExitHost host;
     host.exit_trigger = trigger;
     CHECK(host.configure_native(spec(tag, close_execution)).status
           == NativeSetupStatus::Applied);
     host.run(tape().data(), 4);
     CHECK(host.last_error().empty());
-    CHECK(host.trade_count() == 0);
-    const auto lots = host.native_open_lots(95.0);
-    CHECK(lots.size() == 1);
-    if (lots.size() != 1) return;
-    const auto& lot = lots.front();
-    CHECK(lot.signed_units == kQty);
-    CHECK(lot.entry_bar_index == want_entry_bar);
-    CHECK(near(lot.entry_price, 100.0));
-    CHECK(near(lot.favorable_excursion, 16.0));
-    CHECK(near(lot.adverse_excursion, 20.0));
+    CHECK(host.trade_count() == 1);
+    CHECK(host.native_open_lots(95.0).empty());
+    if (host.trade_count() != 1) return;
+    const auto& trade = host.get_trade(0);
+    CHECK(trade.is_long && trade.qty == kQty);
+    CHECK(trade.entry_bar_index == want_entry_bar);
+    CHECK(near(trade.entry_price, 100.0));
+    CHECK(near(trade.exit_price, want_exit));
+    CHECK(near(trade.max_runup, want_favorable));
+    CHECK(near(trade.max_drawdown, want_adverse));
 }
 
 }  // namespace
 
 int main() {
-    run_case("later-bar-stop", no::Stop{98.0}, NativeCloseExecution::AfterCalculation, 1);
-    run_case("same-bar-stop", no::Stop{98.0}, NativeCloseExecution::NextEligiblePoint, 2);
+    // Both lots see the high before the stop: 2 * 8 = 16 up, 2 * 2 = 4 down.
+    run_case("later-bar-stop", no::Stop{98.0}, NativeCloseExecution::AfterCalculation,
+             1, 98.0, 16.0, 4.0);
+    run_case("same-bar-stop", no::Stop{98.0}, NativeCloseExecution::NextEligiblePoint,
+             2, 98.0, 16.0, 4.0);
+
+    // The main line follows the high until the reversal: 2 * (108 - 100) = 16.
     run_case("trail-exit", no::Trail{0.0, std::nullopt, std::nullopt},
-             NativeCloseExecution::AfterCalculation, 1);
+             NativeCloseExecution::AfterCalculation, 1, 108.0, 16.0, 0.0);
 
     std::printf("test_e10_dead_path_prefix: %d passed, %d failed\n",
                 checks - failures, failures);

@@ -556,6 +556,25 @@ public:
     }
 };
 
+// The main line starts priced orders at the eligible cursor.
+void test_crossings_start_at_the_cursor() {
+    scenario = "crossings start at the cursor";
+    auto spec = base_spec("eligible-cursor");
+    spec.path_order = NativePathOrder::LowFirst;
+    WaypointHost host;
+    host.placements = {{{order_action::Transact{1}, "limit", "", native_order::Limit{98}},
+                        {order_action::Transact{1}, "stop", "", native_order::Stop{102}}}};
+    for (auto& order : host.placements.front()) order.destination = native_order::PathPoint{0, 0, 2};
+    host.walk(spec, {{100, 108, 96, 100, 10, 0}});
+    CHECK(host.fills.size() == 2);
+    if (host.fills.size() != 2) return;
+    // Halfway down: 100 - 4 / 2 = 98. Halfway up: 96 + 12 / 2 = 102.
+    CHECK(host.fills[0].cursor.point.path_phase == NativePathPhase::Low);
+    CHECK(host.fills[0].cursor.t == 0.5 && host.fills[0].resolved_price == 98);
+    CHECK(host.fills[1].cursor.point.path_phase == NativePathPhase::High);
+    CHECK(host.fills[1].cursor.t == 0.5 && host.fills[1].resolved_price == 102);
+}
+
 void test_priced_crossing_before_endpoint_market() {
     scenario = "priced crossing before endpoint market";
     using namespace native_order;
@@ -888,6 +907,7 @@ int main() {
     test_every_modeled_point_confirmed();
     test_every_modeled_point_intrabar();
     test_later_market_destination();
+    test_crossings_start_at_the_cursor();
     test_priced_crossing_before_endpoint_market();
     test_marketable_at_birth_fills_at_placement_quote();
     test_sub_bar_hook_needs_a_lower_feed();

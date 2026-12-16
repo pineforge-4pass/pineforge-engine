@@ -201,11 +201,12 @@ bool spill_round_trip() {
                      walk.fills, walk.last_error().c_str());
         return false;
     }
-    const bool ok = walk.destination_kept && walk.bar == 1 && walk.phase == Phase::High
-        && walk.fraction == 1.0;
-    std::printf("%s [spill]: expected same destination at bar 1 phase %d t=1; "
+    // The request retains its destination but trades at the first eligible open.
+    const bool ok = walk.destination_kept && walk.bar == 1 && walk.phase == Phase::Open
+        && walk.fraction == 0.0;
+    std::printf("%s [spill]: expected same destination at bar 1 phase %d t=0; "
                 "got kept=%d bar %d phase %d t=%g\n", ok ? "PASS" : "FAIL",
-                static_cast<int>(Phase::High), walk.destination_kept, walk.bar,
+                static_cast<int>(Phase::Open), walk.destination_kept, walk.bar,
                 static_cast<int>(walk.phase), walk.fraction);
     return ok;
 }

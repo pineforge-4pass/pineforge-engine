@@ -409,9 +409,7 @@ void test_generic_kernel_option() {
         }
     }
 
-    // D2: a generic native host whose buy limit sits on a half-tick boundary
-    // (100.005 - 1 ULP) is treated as a plain level, not decoded as a ladder
-    // index; bar 1 opening at 100.003 <= limit fills at the open.
+    // The open is inside the limit but less than a tick through it.
     {
         const double half_tick_limit = std::nextafter(100.005, 0.0);
         const double open_inside = 100.003;
@@ -427,9 +425,8 @@ void test_generic_kernel_option() {
         h.run(bars.data(), static_cast<int>(bars.size()));
         CHECK(h.native_state().kind == NativeLifecycleKind::Completed);
         const auto pos = h.physical_position();
-        CHECK(pos.lot_count == 1u);
-        CHECK(near(pos.signed_units, 1.0));
-        CHECK(near(pos.average_price, open_inside));
+        CHECK(pos.lot_count == 0u);
+        CHECK(near(pos.signed_units, 0.0));
     }
 }
 
@@ -893,7 +890,7 @@ void test_f5_intrabar_active_matrix() {
     run_bare(make_lower_spec("f5-lower-empty-k0", {}), touch_bars, false);
     run_bare(make_lower_spec("f5-lower-empty-k3", {}), pen_bars, true);
 
-    // 3. Magnifier on / lower_tf with non-empty owned bars: k = 0 fills.
+    // A touch on a smaller bar also falls short.
     std::vector<Bar> owned_lower;
     owned_lower.reserve(30);
     for (int i = 0; i < 30; ++i) {
@@ -902,9 +899,9 @@ void test_f5_intrabar_active_matrix() {
             : away_bar(i, away, k1m));
     }
     run_bare(make_lower_spec("f5-lower-nonempty-k0", owned_lower),
-             touch_bars, true);
+             touch_bars, false);
 
-    // 4. The native synthesized path uses a touch.
+    // The synthesized path requires the same depth.
     {
         NativeRunSpec s = make_bare_spec("f5-synth-k0", 3u);
         IntrabarPath::synthesized synth;
@@ -914,7 +911,7 @@ void test_f5_intrabar_active_matrix() {
         synth.volume_weighted_min_samples = 2;
         synth.volume_weighted_max_samples = 64;
         s.intrabar.value = synth;
-        run_bare(s, touch_bars, true);
+        run_bare(s, touch_bars, false);
     }
     {
         // The same touch on a Pine chart leaves the order waiting.
@@ -1083,6 +1080,21 @@ void test_checked_overflow_at_positive_n() {
     CHECK(bare.physical_position().lot_count == 0u);
 }
 
+// The main line's depth check for a crossing applies at the open too.
+void test_open_waits_for_depth() {
+    BareLimitHost host;
+    host.limit_ = 100;
+    const Bar bars[] = {away_bar(0, 102), mk_bar(1, 100, 101, 100, 101),
+                        mk_bar(2, 99.98, 101, 99.98, 101)};
+    CHECK(host.configure_native(make_bare_spec("wait-for-depth", 2u)).status
+          == NativeSetupStatus::Applied);
+    host.run(bars, 3);
+    CHECK(host.native_state().kind == NativeLifecycleKind::Completed);
+    const auto pos = host.physical_position();
+    CHECK(pos.lot_count == 1u);
+    CHECK(near(pos.average_price, 99.98)); // 100 - 2 * 0.01 = 99.98.
+}
+
 void test_boundary_open_at_exact_limit() {
     std::printf("Bar opens at the limit with no further penetration\n");
     // expectation corrected: TradingView applies the setting to the open (TradingView reading, 2026-12-02)
@@ -1115,9 +1127,8 @@ void test_boundary_open_at_exact_limit() {
         bare.run(bars.data(), static_cast<int>(bars.size()));
         CHECK(bare.native_state().kind == NativeLifecycleKind::Completed);
         const auto pos = bare.physical_position();
-        CHECK(pos.lot_count == 1u);
-        CHECK(near(pos.signed_units, 1.0));
-        CHECK(near(pos.average_price, limit));
+        CHECK(pos.lot_count == 0u);
+        CHECK(near(pos.signed_units, 0.0));
     }
     // expectation corrected: TradingView applies the setting to the open (TradingView reading, 2026-12-02)
     // Sell limit 2393.25, bar 1 opens at 2393.25 and never trades above it.
@@ -1149,9 +1160,8 @@ void test_boundary_open_at_exact_limit() {
         bare.run(bars.data(), static_cast<int>(bars.size()));
         CHECK(bare.native_state().kind == NativeLifecycleKind::Completed);
         const auto pos = bare.physical_position();
-        CHECK(pos.lot_count == 1u);
-        CHECK(near(pos.signed_units, -1.0));
-        CHECK(near(pos.average_price, limit));
+        CHECK(pos.lot_count == 0u);
+        CHECK(near(pos.signed_units, 0.0));
     }
 }
 
@@ -1857,6 +1867,7 @@ int main() {
     test_f5_intrabar_active_matrix();
     test_negative_and_nonfinite_assumption_clamped();
     test_checked_overflow_at_positive_n();
+    test_open_waits_for_depth();
     test_boundary_open_at_exact_limit();
     test_d1_non_entry_limit_keeps_price_protection();
     test_d6_ignore_penetration_round_trip();

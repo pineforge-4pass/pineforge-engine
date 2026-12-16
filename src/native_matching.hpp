@@ -350,12 +350,16 @@ inline GridThreshold trail_grid(double ladder_tick, const GridThreshold& grid) n
     return {grid_active(ladder_tick) ? ladder_tick : grid.tick};
 }
 
-// The current print can reach a newly placed stop, including on equality.
+// The remaining path must move against the best. A reversal can start
+// at the best itself, while a gap already past the stop takes its print.
 inline std::optional<GeometricHit> trail_stop_hit(
         double from, double to, const GeometricHit& start, double best, double offset, bool buy,
         const GridThreshold& grid = {}, double ladder_tick = 0.0) noexcept {
     double stop = 0.0;
-    if (!checked_trail_stop(best, offset, buy, &stop, ladder_tick)) return std::nullopt;
+    const double adverse = grid_reached_print(
+        buy ? std::fmax(start.price, to) : std::fmin(start.price, to), best, !buy, grid);
+    if (!checked_trail_stop(best, offset, buy, &stop, ladder_tick)
+        || (buy ? adverse <= best : adverse >= best)) return std::nullopt;
     return first_region_entry(from, to, start, stop, !buy, true, trail_grid(ladder_tick, grid));
 }
 

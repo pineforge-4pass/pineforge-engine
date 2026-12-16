@@ -1169,7 +1169,7 @@ int main() {
                                 fed_two, kOpen102, before));
     }
 
-    // Both closes see a flat book. Only the pending entry pays a ticket.
+    // Each close sees the preceding fill. Three tickets cost 3 * 6 = 18.
     {
         const int before = failures;
         FixtureHost host;
@@ -1185,13 +1185,15 @@ int main() {
         host.run(two_long, 2);
         expect_completed(host);
         const auto events = copy_commands(host);
-        CHECK(count_applied(events) == 1);
-        CHECK(count_kind(events, "NoEffect") == 2);
-        expect_modeled_open_fill(applied_at(events, 0), kOpen102, kOpen102, kT1);
-        CHECK(host.trade_count() == 0);
-        near(host.physical_position().signed_units, 2.0);
-        near(sum_tickets(events), kFee);
-        near(host.native_marked_equity(kOpen102), 9994.0);
+        CHECK(count_applied(events) == 3);
+        CHECK(count_kind(events, "NoEffect") == 0);
+        for (int i = 0; i < 3; ++i) {
+            expect_modeled_open_fill(applied_at(events, i), kOpen102, kOpen102, kT1);
+        }
+        CHECK(host.trade_count() == 2);
+        near(host.physical_position().signed_units, 0.0);
+        near(sum_tickets(events), 18.0);
+        near(host.native_marked_equity(kOpen102), 9982.0);
         arts.push_back(make_art("R1-native-contract-F4-same-point-order", spec, host,
                                 fed_two, kOpen102, before));
     }

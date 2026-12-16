@@ -169,7 +169,7 @@ void sparse_samples_miss_the_high() {
     CHECK(!applied(host, "cross"));
 }
 
-// "the margin call before everything else, with the units counted where it was found, also if the money is enough again by then."
+// A carried call keeps its size but waits for its turn.
 void smaller_close_carries_call() {
     struct Carry final : NativeStrategyHost {
         void on_native_run_begin() override {
@@ -199,10 +199,9 @@ void smaller_close_carries_call() {
     CHECK(host.native_state().kind == NativeLifecycleKind::Completed);
     const auto buy = applied(host, "buy");
     const auto call = applied(host, "__kernel_liquidation__");
-    // "If something is missing, the call is for `4 × floor(missing / (price × rate) / step)` steps; if that is zero, for one whole unit."
-    // The first close leaves 450 against 500. The four waiting units
-    // sell before the buy at the next opening, even after recovery.
-    CHECK(buy && call && call->ordinal < buy->ordinal);
+    // The close leaves 450 against 500. The older buy fills first
+    // at the next open, then the four waiting units sell: 10 + 1 - 4 = 7.
+    CHECK(buy && call && buy->ordinal < call->ordinal);
     CHECK(buy && buy->resolved_price == 130 && buy->filled_working == 1);
     CHECK(call && call->resolved_price == 130 && call->closed_units == 4);
     CHECK(host.physical_position().signed_units == 7);

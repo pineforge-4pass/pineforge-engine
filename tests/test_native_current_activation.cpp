@@ -260,6 +260,53 @@ void queue_uses_one_clock(bool prepared) {
     CHECK(fills[0].resolved_price == 10);
 }
 
+// The main line uses the live queue to break a price tie.
+void equal_limits_keep_queue_order() {
+    Host host;
+    host.beginning = [](Host& h) {
+        auto order = tx(1, "older");
+        order.trigger = no::Limit{99};
+        order.fill_priority = no::fill_point_priority(order.trigger, true);
+        order.call_ordinal = 2;
+        put(h, order);
+        order.label = "newer";
+        order.call_ordinal = 1;
+        put(h, order);
+    };
+    run(host, spec("limit-tie"), {99});
+    completed(host);
+    const auto fills = events<no::ExecutionAppliedEvent>(host);
+    REQUIRE(fills.size() == 2); // One unit at each turn: 1 + 1 = 2.
+    CHECK(fills[0].request().label == "older");
+    CHECK(fills[1].request().label == "newer");
+}
+
+// The main line counts slippage on the same ladder as the signal.
+void signal_keeps_its_tick() {
+    Host host;
+    auto setup = spec("signal-tick");
+    setup.price_tick = 1;
+    setup.slippage_ticks = 2;
+    setup.quantity_grid = 1;
+    setup.close_execution = NativeCloseExecution::NextEligiblePoint;
+    host.calculation = [](Host& h) {
+        if (h.calculations != 1) return;
+        no::Sized size{no::Side::Long, no::CashValue{200}, no::SizeTime::AtAcceptance,
+                       no::SizePrice::SignalOnTick};
+        put(h, {size, "buy", ""});
+    };
+    REQUIRE(host.configure_native(setup).status == NativeSetupStatus::Applied);
+    const double boundary = 100, ticks[] = {1, 5};
+    host.set_price_tick_table(&boundary, ticks, 1);
+    const Bar bars[] = {{99, 99, 99, 99, 1, T}, {99, 99, 99, 99, 1, T + 60000}};
+    host.run(bars, 2);
+    completed(host);
+    const auto fills = events<no::ExecutionAppliedEvent>(host);
+    REQUIRE(fills.size() == 1);
+    // 99 + 2 ticks = 101; floor(200 / 101) = 1.
+    CHECK(fills[0].opened_units == 1);
+}
+
 void quantized_reachedness(bool prepared, bool buy, NativePriceGrid grid,
                           NativeGridRounding rounding) {
     ActivationHost host;
@@ -326,6 +373,8 @@ void bound_levels(bool prepared, bool buy) {
 } // namespace
 
 int main() {
+    test("equal limits keep queue order", equal_limits_keep_queue_order);
+    test("signal keeps its tick", signal_keeps_its_tick);
     for (const bool prepared : {false, true}) {
         test("equal levels use acceptance order", [&] { queue_uses_one_clock(prepared); });
         for (const bool buy : {false, true})

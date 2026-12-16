@@ -183,12 +183,13 @@ bool market_at_the_low(bool exact) {
                   << host.prices.size() << " fills and '" << host.last_error() << "'\n";
         return false;
     }
-    // The buy pays one half-point of slippage on the low of 31.
+    // The next leg starts at 31 and ends at 34. The buy pays half a point.
+    const double expected_price = exact ? 34.5 : 31.5;
     using Reason = NativeCalculationReason;
     const std::vector<Reason> expected{Reason::Tick, Reason::Tick, Reason::Tick, Reason::BarClose};
-    if (host.reasons == expected && host.prices[0] == 31.5
+    if (host.reasons == expected && host.prices[0] == expected_price
         && host.physical_position().signed_units == 2) return true;
-    std::cerr << "stretch collection FAIL: expected 2 at 31.5, got "
+    std::cerr << "stretch collection FAIL: expected 2 at " << expected_price << ", got "
               << host.physical_position().signed_units << " at " << host.prices[0] << '\n';
     return false;
 }

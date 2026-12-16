@@ -255,5 +255,18 @@ int main() {
     });
     ok &= whole.check("R7 native", {flat(100), {100, 121, 99, 100, 1, 0}, gap(110)},
         {{"N", 1, 40, 120}, {"close_all", 2, -40, 110}, {call, 2, -32, 110}}, -32);
+
+    // The main line gives the earlier buy its turn before the carried call.
+    Book cover(450, .5, [](Book& b, int i) {
+        if (i == 0) b.send({no::Transact{-10}, "short", "", no::Stop{90}}, false);
+        if (i == 1) {
+            b.cancel_orders();
+            b.send({no::Transact{2}, "cover", ""}, true);
+        }
+    });
+    // At 92, 460 required - (450 - 20) = 30 short, less than 46 per unit.
+    // The next open buys both orders: -10 + 2 + 1 = -7.
+    ok &= cover.check("older buy before call", {flat(100), {100, 101, 89, 92, 1, 0}, flat(90)},
+        {{"short", 1, -10, 90}, {"cover", 2, 2, 90}, {call, 2, 1, 90}}, -7);
     return ok ? 0 : 1;
 }

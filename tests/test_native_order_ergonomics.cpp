@@ -308,8 +308,8 @@ void tick_offset_matches_the_price_offset() {
     completed(ticked);
 }
 
-// 5. With no distance the stop is reached at the arming print.
-void zero_offset_trail_fills_at_arm() {
+// The main line waits for the first adverse move past the best price.
+void zero_offset_trail_rides_the_best() {
     TrailHost host;
     host.trail = no::Trail{0.0, 100.5};
     host.arm();
@@ -321,9 +321,9 @@ void zero_offset_trail_fills_at_arm() {
     REQUIRE(applied.size() == 2);
     const auto* exit = applied_for(applied, host.exit);
     REQUIRE(exit != nullptr);
-    // The open jumps past the start and supplies the first best price.
-    CHECK(exit->resolved_price == 101.0);
-    CHECK(exit->cursor.point.interval_index == 1);
+    // The first lower open is 102 - 0.01 = 101.99.
+    near(exit->resolved_price, 101.99);
+    CHECK(exit->cursor.point.interval_index == 3);
     CHECK(host.physical_position().signed_units == 0.0);
     completed(host);
 
@@ -464,7 +464,7 @@ int main() {
     test("label cancellation is exact", label_cancellation_is_exact);
     test("anchored stop arms at the owner fill", anchored_stop_arms_at_the_owner_fill);
     test("tick offset matches the price offset", tick_offset_matches_the_price_offset);
-    test("zero offset trail fills at the arming print", zero_offset_trail_fills_at_arm);
+    test("zero offset trail rides the best", zero_offset_trail_rides_the_best);
     test("replace retains trigger state on request", replace_retains_trigger_state_on_request);
     test("submit_bracket twins the hand written legs",
          submit_bracket_twins_the_hand_written_legs);

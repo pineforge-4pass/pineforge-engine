@@ -140,8 +140,8 @@ enum class SizeTime : std::uint8_t { AtMatch = 0, AtAcceptance = 1 };
 /// tick when a scale is declared. Otherwise the run's price grid, if
 /// enabled, rounds the price after slippage.
 ///
-/// SignalOnTick uses the instrument's tick before and after market
-/// slippage even when the fill grid is off.
+/// SignalOnTick counts market slippage on the signal's tick ladder
+/// even when the fill grid is off.
 enum class SizePrice : std::uint8_t { Resolved = 0, Signal = 1, SignalOnTick = 2 };
 
 /// A kernel-sized opening. AtMatch converts cash or a fraction of equity
@@ -566,10 +566,10 @@ struct Request {
         std::uint64_t open = 0;
         std::uint64_t path = 0;
     } fill_priority{};
-    /// When present, the trigger first participates at this point of the walk.
+    /// The caller's destination travels with the request. Crossings start
+    /// at the eligible cursor, independent of the named slot.
     std::optional<PathPoint> destination{};
-    /// Order among host calls at the same time, rank and level. Equal
-    /// numbers use the queue. Activation never rewrites this number.
+    /// Host call number for attribution. The live queue breaks ties.
     std::uint64_t call_ordinal = 0;
 };
 

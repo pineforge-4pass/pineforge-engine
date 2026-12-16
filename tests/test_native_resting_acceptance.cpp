@@ -278,12 +278,38 @@ void flat_incarnation_order(double sign, bool transaction_first) {
     const auto opened = fills(h, opening), closed = fills(h, closing);
     REQUIRE(opened.size() == 1);
     const auto no_effect = events<no::NoEffectEvent>(h);
-    // Neither submission order gives the close a lot to act on.
+    // The first transaction supplies the lot that the next turn closes.
+    if (transaction_first) {
+        REQUIRE(closed.size() == 1);
+        CHECK(no_effect.empty());
+        CHECK(opened[0].ordinal < closed[0].ordinal);
+        CHECK(opened[0].cursor.point.ordinal == closed[0].cursor.point.ordinal);
+        CHECK(closed[0].closed_units == 1 && closed[0].terminal);
+        CHECK(h.trade_count() == 1); near(h.physical_position().signed_units, 0);
+        return;
+    }
     CHECK(closed.empty()); REQUIRE(no_effect.size() == 1);
     REQUIRE(no_effect[0].definition); CHECK(no_effect[0].definition->handle == closing);
     CHECK(no_effect[0].ordinal < opened[0].ordinal);
     CHECK(no_effect[0].cursor.point.ordinal == opened[0].cursor.point.ordinal);
     CHECK(h.trade_count() == 0); near(h.physical_position().signed_units,sign);
+}
+
+// The main line sizes a market close on its turn in the queue.
+void flatten_after_add() {
+    Host h;
+    start(h, "flatten-after-add");
+    put(h, tx(1));
+    h.tick(1, 100);
+    const auto add = put(h, tx(2));
+    const auto close = put(h, no::Request{no::Flatten{}, "flat", ""});
+    h.tick(2, 101);
+    finish(h);
+    const auto added = fills(h, add), closed = fills(h, close);
+    REQUIRE(added.size() == 1 && closed.size() == 1);
+    CHECK(added[0].ordinal < closed[0].ordinal);
+    CHECK(closed[0].closed_units == 3); // 1 held + 2 added = 3 to close.
+    CHECK(h.physical_position().signed_units == 0);
 }
 
 void failed_is_permanent(Host& h, int64_t next_offset, double price) {
@@ -464,6 +490,7 @@ void run_case(const char* name, const std::function<void()>& body) {
 } // namespace
 
 int main() {
+    run_case("flatten after add", flatten_after_add);
     for (double sign : {1.0,-1.0}) {
         run_case(sign>0?"S1/O6 long scoped costs":"S1/O6 short scoped costs",[&]{scoped_cost_and_terminal_enrollment(sign);});
         run_case(sign>0?"V2 long full run identity":"V2 short full run identity",[&]{foreign_run_bind(sign);});

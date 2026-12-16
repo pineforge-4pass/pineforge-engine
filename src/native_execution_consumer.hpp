@@ -1199,8 +1199,6 @@ private:
         uint64_t priority = 0;
         uint64_t point_priority = 0;
         double level_priority = 0.0;
-        // First place at this decision, then the host's order within it.
-        std::pair<uint64_t, uint64_t> queue_ordinal{};
         double t = 0.0;
         double price = 0.0;
         MatchKind kind = MatchKind::FillMarket;
@@ -1245,9 +1243,9 @@ private:
         // An ordinary allowance refresh takes the order's turn in the round.
         static bool precedes(const MatchCandidate& row, const MatchCandidate& other) noexcept {
             return std::tie(row.t, row.point_priority, row.level_priority,
-                            row.queue_ordinal, row.priority, row.kind)
+                            row.priority, row.kind)
                  < std::tie(other.t, other.point_priority, other.level_priority,
-                            other.queue_ordinal, other.priority, other.kind);
+                            other.priority, other.kind);
         }
         void clear() noexcept {
             rows_.clear();
