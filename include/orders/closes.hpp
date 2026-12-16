@@ -28,10 +28,11 @@ inline pineforge::QuantityIntent wish(double qty, double percent, double step) {
     return QuantityIntent::all();
 }
 
-inline Call close_event(const CloseCall& call, bool bar_closing, const std::string& id) {
+// The target selects lots. The call number identifies the order.
+inline Call close_event(const CloseCall& call, bool bar_closing) {
     Call event;
-    event.key = id;
-    event.lot_id = id;
+    event.key = close_id(call.number);
+    event.lot_id = event.key;
     event.function = Function::Close;
     event.ref = call.ref;
     event.text = call.text;
@@ -39,9 +40,10 @@ inline Call close_event(const CloseCall& call, bool bar_closing, const std::stri
     return event;
 }
 
-// The target selects lots. The call number identifies the order.
-inline Call close_event(const CloseCall& call, bool bar_closing) {
-    return close_event(call, bar_closing, close_id(call.number));
+// A direct position close has a replacement key and a separate request label.
+inline Call close_all_event(const CloseCall& call, bool bar_closing) {
+    return {"__pine_close_all", "__close__", Function::Close, call.ref,
+            close_start(call.immediately, bar_closing), {}, call.text};
 }
 
 inline void send_close(Desk& machine, const Settings& settings,
@@ -59,7 +61,7 @@ inline void close(Desk& machine, const Settings& settings, const Moment& moment,
 inline void close_all(Desk& machine, const Settings& settings, const Moment& moment,
                       const CloseCall& call) {
     const CloseCall whole{{}, 0, none, none, call.immediately, call.text, call.ref};
-    send_close(machine, settings, whole, close_event(whole, moment.bar_closing, close_all_id));
+    send_close(machine, settings, whole, close_all_event(whole, moment.bar_closing));
 }
 
 } // namespace pine::orders

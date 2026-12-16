@@ -1,6 +1,8 @@
 #include <pineforge/bar.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
+#include "order_link_replay.hpp"
+
 #include <cmath>
 #include <cstdio>
 #include <functional>
@@ -108,6 +110,11 @@ public:
 
     void on_source_bar(const Bar&) override { script_(*this, pine_bar_index()); }
 
+    std::string working_key() const {
+        const auto& orders = source::OrderLinkTest::active(link_).machine.orders();
+        return orders.size() == 1 ? orders.front().terms.key : std::string{};
+    }
+
     // Derived from rule 18c, not measured. Let the three actual fills
     // establish the 33 steps on both sides of the settlement boundary.
     bool seed(int bar) {
@@ -149,17 +156,74 @@ bool turn() {
 // L2. Derived, not measured: one close spends all 33 steps. Three named
 // closes spend seven, thirteen and thirteen, leaving the same empty book.
 bool closes() {
-    Book all([](Book& b, int i) {
-        if (b.seed(i)) b.strategy_close_all();
+    std::string position_key;
+    Book all([&](Book& b, int i) {
+        if (!b.seed(i)) return;
+        b.strategy_close_all();
+        position_key = b.working_key();
     });
+    // A direct close_all fills as __close__ and replaces by the position key.
     bool ok = all.play("whole close", bars(5), {{"__close__", counted, 0}});
-    Book named([](Book& b, int i) {
+    if (position_key != "__pine_close_all") {
+        std::fprintf(stderr, "whole close FAIL: key %s/__pine_close_all\n", position_key.c_str());
+        ok = false;
+    }
+    std::vector<std::string> keys;
+    Book named([&](Book& b, int i) {
         b.seed(i);
-        if (i >= 3 && i < 6) b.strategy_close(std::to_string(i - 3));
+        if (i == 3) b.strategy_close("0", "", market, market, false, 1);
+        if (i == 4) b.strategy_close("1", "", market, market, false, 2);
+        if (i == 5) b.strategy_close("2", "", market, market, false, 3);
+        if (i >= 3 && i <= 5) keys.push_back(b.working_key());
     });
-    ok &= named.play("named closes", bars(7), {{"__close__0", first, 0},
-                                               {"__close__1", later, 0},
-                                               {"__close__2", later, 0}});
+    // The working key identifies the site. The fill names the target.
+    if (!named.play("named closes", bars(7), {{"__close__0", first, 0},
+                                              {"__close__1", later, 0},
+                                              {"__close__2", later, 0}})) return false;
+    if (keys.size() != 3) {
+        std::fprintf(stderr, "named closes NOT COMPARED: working keys %zu/3\n", keys.size());
+        return false;
+    }
+    // FIFO can still spend the right entry when the two equal cuts
+    // swap targets. Check both the entry spent and the target requested.
+    std::size_t next = 0;
+    for (const auto& row : named.native_events(0)) {
+        if (!row.command) continue;
+        const auto* fill = std::get_if<no::ExecutionAppliedEvent>(&*row.command);
+        if (!fill || !fill->closed_units) continue;
+        if (fill->closed_trade_count != 1 || fill->first_trade_index != next) {
+            std::fprintf(stderr, "named closes NOT COMPARED: trades %zu/1, first index %zu/%zu\n",
+                         fill->closed_trade_count, fill->first_trade_index, next);
+            return false;
+        }
+        const auto trade = named.get_trade(static_cast<int>(fill->first_trade_index));
+        const auto* lots = std::get_if<no::SelectedExposure>(&fill->scope);
+        if (!lots || lots->incarnations.size() != 1) {
+            std::fprintf(stderr, "named closes NOT COMPARED: close %zu selected lots %zu/1\n",
+                         next, lots ? lots->incarnations.size() : 0);
+            return false;
+        }
+        const auto entry = std::to_string(next);
+        const auto key = "Close entry(s) order strategy.close_" + entry;
+        if (keys[next] != key) {
+            std::fprintf(stderr, "named closes FAIL: key %s/%s\n", keys[next].c_str(), key.c_str());
+            return false;
+        }
+        const auto exit = "__close__" + entry;
+        if (trade.entry_id != entry || trade.exit_id != exit
+            || lots->incarnations.front() != trade.entry_incarnation) {
+            std::fprintf(stderr, "named closes FAIL: close %zu entry %s/%s, exit %s/%s, lot %llu/%llu\n",
+                         next, trade.entry_id.c_str(), entry.c_str(), trade.exit_id.c_str(), exit.c_str(),
+                         static_cast<unsigned long long>(lots->incarnations.front()),
+                         static_cast<unsigned long long>(trade.entry_incarnation));
+            return false;
+        }
+        ++next;
+    }
+    if (next != 3) {
+        std::fprintf(stderr, "named closes NOT COMPARED: closing fills %zu/3\n", next);
+        return false;
+    }
     return ok;
 }
 

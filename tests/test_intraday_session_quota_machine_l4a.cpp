@@ -1,4 +1,5 @@
 #include "l4a_native_route_guard.hpp"
+#include "order_link_replay.hpp"
 
 #include <pineforge/source/pine_strategy_host.hpp>
 
@@ -44,6 +45,7 @@ struct Result {
     std::vector<View> before;
     std::vector<Trade> trades;
     View end;
+    std::vector<std::string> close_keys;
 
     bool has_trade(const char* id, std::int64_t time) const {
         for (const auto& trade : trades)
@@ -75,9 +77,12 @@ public:
         before.push_back(view());
         const auto orders = bars_.at(pine_bar_index()).orders;
         if (orders) orders(*this);
+        for (const auto& order : source::OrderLinkTest::active(link_).machine.orders())
+            if (order.close) close_keys.push_back(order.terms.key);
     }
 
     std::vector<View> before;
+    std::vector<std::string> close_keys;
 
 private:
     const Bars& bars_;
@@ -105,7 +110,7 @@ std::optional<Result> play(const char* name, const Bars& bars, int limit,
         ++failures;
         return std::nullopt;
     }
-    Result result{std::move(script.before), {}, script.view()};
+    Result result{std::move(script.before), {}, script.view(), std::move(script.close_keys)};
     for (int i = 0; i < script.trade_count(); ++i) result.trades.push_back(script.get_trade(i));
     return result;
 }
@@ -392,6 +397,7 @@ void two_closes() {
     auto bars = quota_bars([](Host& s) {
         s.strategy_close("carry");
         close_first(s);
+        CHECK(s.pending_order_count() == 2);
         owner(s);
         s.strategy_entry("second", true);
     });
@@ -407,6 +413,26 @@ void two_closes() {
     // "The closing order is sent at the fill that reaches the number and trades
     // where a margin call found at that fill would."
     CHECK(capped(*twice, "second", close_time, after) && twice->end.flat_after(4));
+
+    // The same two lots close at separate written sites before the buys.
+    bars[8].orders = [](Host& s) {
+        s.strategy_close("carry", "", market, market, false, 1);
+        s.strategy_close("first", "", market, market, false, 2);
+        CHECK(s.pending_order_count() == 2);
+        owner(s);
+        s.strategy_entry("second", true);
+    };
+    const auto sites = play("two close sites", bars, 2, on_close());
+    if (!sites) return;
+    if (sites->close_keys.size() != 2) {
+        std::cerr << "NOT COMPARED: working closes " << sites->close_keys.size() << "/2\n";
+        ++failures;
+        return;
+    }
+    CHECK(sites->close_keys[0] == "Close entry(s) order strategy.close_0");
+    CHECK(sites->close_keys[1] == "Close entry(s) order strategy.close_1");
+    CHECK(sites->closed("carry", first_day - step, "__close__carry", close_time) && first_closed(*sites));
+    CHECK(sites->end.flat_after(4));
 }
 
 void renewal() {

@@ -48,7 +48,8 @@ public:
             break;
         case 2: {
             const auto lots = native_open_lots(price);
-            excess_lot = lots.size() == 1 && lots[0].entry_label == "__close__A"
+            // The excess opens a lot under the order label, not the target entry.
+            excess_lot = lots.size() == 1 && lots[0].entry_label == "Close entry(s) order strategy.close_0"
                 && lots[0].signed_units == (is_long_ ? -3 : 3);
             enter("B", !is_long_, 4);
             break;

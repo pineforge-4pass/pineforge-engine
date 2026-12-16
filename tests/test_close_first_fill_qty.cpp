@@ -2,6 +2,8 @@
 // well as the lot it opened: a turn can have the right net size for the wrong reason.
 #include <pineforge/source/pine_strategy_host.hpp>
 
+#include "order_link_replay.hpp"
+
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -138,7 +140,6 @@ int check_case(const OrderSizes& sizes, bool held_long, Prefix prefix, bool retr
     const bool asleep = any && retries && (all || split);
     const bool cleanup = !all && !split;
     const char* close_id = all ? "__close__" : "__pine_close_all";
-    const char* close_order = "Close position order";
     const double turn_qty = flatten || split ? own : (sizes.base_lots + sizes.turn_lots) * sizes.step;
     const double after = sign * (asleep ? base - own : -own);
     std::size_t index = 0;
@@ -156,14 +157,16 @@ int check_case(const OrderSizes& sizes, bool held_long, Prefix prefix, bool retr
         check.number(label + " fill epoch", f.epoch, bars[bar].timestamp);
     };
     fill("base", 1, base, 0, sign * base);
-    if (!asleep && flatten) fill(close_order, 3, base, base, 0);
+    // Applied requests name the position or entry that the call closes.
+    if (flatten && !all) fill("__pine_close_all", 3, base, base, 0);
+    if (!asleep && all) fill("__close__", 3, base, base, 0);
     if (!asleep && split) {
-        fill("Close entry(s) order strategy.close_0", 3, 2, 2, 0, "first");
-        fill("Close entry(s) order strategy.close_1", 3, 3, 3, 0, "second");
+        fill("__close__base", 3, 2, 2, 0, "first");
+        fill("__close__base", 3, 3, 3, 0, "second");
     }
     if (asleep) fill("turn", 3, own, own, 0);
     else fill("turn", 3, turn_qty, flatten || split ? 0 : base, -sign * own);
-    if (cleanup) fill("Close entry(s) order strategy.close_2", 4, own, own, 0);
+    if (cleanup) fill("__close__turn", 4, own, own, 0);
     check.number("all applied fills", host.fills.size(), index);
     const double last = cleanup ? 0 : after;
     const std::array<double, bar_count> want{{0, sign * base, sign * base, after, last, last, last}};
@@ -172,12 +175,13 @@ int check_case(const OrderSizes& sizes, bool held_long, Prefix prefix, bool retr
 
     check.number("closed trades", host.closed_trade_count(), cleanup || (split && !asleep) ? 2 : 1);
     const auto trade = [&](int i, const char* entry, const char* exit, bool is_long,
-                           double qty, int entry_bar, int exit_bar) {
+                           double qty, int entry_bar, int exit_bar, const char* comment = "") {
         if (host.closed_trade_count() <= static_cast<std::size_t>(i)) return;
         const auto t = host.get_trade(i);
         const std::string label(entry);
         check.label(label + " entry ID", t.entry_id, entry);
         check.label(label + " exit ID", t.exit_id, exit);
+        check.label(label + " raw exit comment", t.exit_comment, comment);
         check.number(label + " side", t.is_long, is_long);
         check.number(label + " trade qty", t.qty, qty);
         check.number(label + " entry epoch", t.entry_time, bars[entry_bar].timestamp);
@@ -187,8 +191,8 @@ int check_case(const OrderSizes& sizes, bool held_long, Prefix prefix, bool retr
     };
     if (asleep) trade(0, "base", "turn", held_long, own, 1, 3);
     else if (split) {
-        trade(0, "base", "__close__base", held_long, 2, 1, 3);
-        trade(1, "base", "__close__base", held_long, 3, 1, 3);
+        trade(0, "base", "__close__base", held_long, 2, 1, 3, "first");
+        trade(1, "base", "__close__base", held_long, 3, 1, 3, "second");
     } else trade(0, "base", flatten ? close_id : "turn", held_long, base, 1, 3);
     if (cleanup) trade(1, "turn", "__close__turn", !held_long, own, 3, 4);
     std::printf("%s %s\n", check.failures ? "FAIL" : "PASS", check.row.c_str());
@@ -250,6 +254,67 @@ int check_closes_only(bool held_long, bool named_first) {
     std::printf("%s %s\n", check.failures ? "FAIL" : "PASS", check.row.c_str());
     return check.failures;
 }
+
+// The add restores a unit in the projected book between two full closes.
+// Both sell orders can then stand together until the next open.
+int check_empty_targets() {
+    struct EmptyTargets final : source::PineStrategyHost {
+        std::vector<std::string> keys;
+        std::vector<std::string> labels;
+        std::vector<std::uint64_t> tickets;
+
+        void on_source_bar(const Bar&) override {
+            const int i = pine_bar_index();
+            if (i == 0 || i == 2) strategy_entry("base", true, missing, missing, 1);
+            if (i == 1) {
+                strategy_close("", "first", missing, missing, false, 1);
+                strategy_order("add", true, 1);
+                strategy_close("", "second", missing, missing, false, 2);
+            } else if (i == 3) {
+                strategy_close("", "third");
+                strategy_order("add", true, 1);
+                strategy_close("", "fourth");
+            } else return;
+            for (const auto& order : source::OrderLinkTest::active(link_).machine.orders())
+                keys.push_back(order.terms.key);
+        }
+        void on_native_applied_event(const native_order::ExecutionAppliedEvent& e,
+                                     const NativeDecisionContext&) override {
+            if (!e.closed_units) return;
+            labels.push_back(e.request().label);
+            tickets.push_back(e.handle().incarnation);
+        }
+    } host;
+    host.configure_pine_strategy({});
+    host.set_syminfo_mintick(1);
+    host.set_syminfo_metadata("qty_step", 1);
+    std::array<Bar, 5> bars;
+    for (int i = 0; i < 5; ++i)
+        bars[i] = {100, 100, 100, 100, 1, start + i * interval};
+    host.run(bars.data(), 5, "15", "15", false);
+    if (host.last_run_status() || !host.last_error().empty() || host.labels.size() != 4
+        || host.closed_trade_count() != 4 || host.keys.size() != 6) {
+        std::fprintf(stderr, "NOT COMPARED empty targets: status %d/0, error '%s'/'', "
+                     "working %zu/6, closing fills %zu/4, trades %zu/4\n",
+                     host.last_run_status(), host.last_error().c_str(), host.keys.size(),
+                     host.labels.size(), host.closed_trade_count());
+        return 1;
+    }
+    Checks check{"empty targets"};
+    check.label("first key", host.keys[0], "Close entry(s) order strategy.close_0");
+    check.label("intervening order", host.keys[1], "add");
+    check.label("second key", host.keys[2], "Close entry(s) order strategy.close_1");
+    check.label("next intervening order", host.keys[4], "add");
+    check.number("independent keys", host.keys[3] != host.keys[5], 1);
+    check.number("distinct site tickets", host.tickets[0] != host.tickets[1], 1);
+    check.number("distinct short call tickets", host.tickets[2] != host.tickets[3], 1);
+    const char* comments[] = {"first", "second", "third", "fourth"};
+    for (int i = 0; i < 4; ++i) {
+        check.label("fill " + std::to_string(i), host.labels[i], "__pine_close_all");
+        check.label("comment " + std::to_string(i), host.get_trade(i).exit_comment, comments[i]);
+    }
+    return check.failures;
+}
 } // namespace
 
 int main() {
@@ -270,7 +335,7 @@ int main() {
         // both requests fit exactly on the recorded quantity grid.
         {"smaller-turn", 0.0001, 3.625, 1.625, 36250, 16250, false},
     };
-    int failures = 0;
+    int failures = check_empty_targets();
     for (const auto& row : sizes) {
         for (bool held_long : {true, false}) {
             for (bool retries : {false, true})

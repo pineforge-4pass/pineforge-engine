@@ -169,7 +169,8 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
     execution::Fill part{fill.price, note.id, note.comment};
     using Intent = Trade::ExitIntent;
     auto intent = Intent::Unspecified;
-    std::string close_exit_id;
+    execution::Fill close_request{};
+    auto request = std::cref(part);
 
     switch (note.kind) {
     case Note::Entry:
@@ -179,10 +180,13 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
     case Note::Close:
     case Note::CloseAll:
         intent = note.id.empty() ? Intent::ClosePosition : Intent::CloseEntry;
-        close_exit_id = note.kind == Note::CloseAll ? "__close__"
-                      : note.id.empty() ? "__pine_close_all" : "__close__" + note.id;
-        // The caller names the action and any opening remainder, even
-        // when it leaves the name empty. Only the trade names the target.
+        // The request and trade name the target. The action and any
+        // opening remainder carry the order's own label.
+        close_request.price = fill.price;
+        close_request.id = note.kind == Note::CloseAll ? "__close__"
+                         : note.id.empty() ? "__pine_close_all" : "__close__" + note.id;
+        close_request.comment = note.comment;
+        request = std::cref(close_request);
         part.id = fill.terms.lot_id;
         break;
     case Note::Exit:
@@ -199,7 +203,7 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
         break;
     }
 
-    auto event = execution_event(fill, part, note.kind);
+    auto event = execution_event(fill, request.get(), note.kind);
     part.incarnation = event.definition ? event.handle().incarnation : last_opening + 1;
     // A live fill uses the settling calculation or print's effective time.
     const auto& point = event.cursor.point;
@@ -292,7 +296,7 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
         require_applied(Status::InvalidAccounting, action, part.incarnation);
     stage.phase = PineStrategyHost::NativeSettlementStage::Phase::Ready;
     stage.status = Status::Applied;
-    stage.exit_id = close_exit_id.empty() ? note.id : close_exit_id;
+    stage.exit_id = close_request.id.empty() ? note.id : close_request.id;
     stage.exit_from_bracket = note.kind == Note::Exit;
     stage.exit_intent = intent;
     stage.close_slices = close_slices;

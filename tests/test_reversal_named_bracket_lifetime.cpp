@@ -1,6 +1,7 @@
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include "waiting_exit_fixture.hpp"
+#include "order_link_replay.hpp"
 
 #include <algorithm>
 #include <array>
@@ -241,6 +242,61 @@ private:
     std::vector<Fill> fills;
 };
 
+// Two written closes target the same lot after the turn. Only the
+// second supplies a comment; the first gets its text at read time.
+bool numbered_close_after_reversal(const std::array<Bar, bars>& tape) {
+    struct Probe final : source::PineStrategyHost {
+        using PineStrategyHost::closed_trade_exit_comment;
+        using PineStrategyHost::closed_trade_exit_id;
+        std::vector<std::string> keys;
+        std::vector<std::string> labels;
+
+        void on_source_bar(const Bar&) override {
+            const int i = pine_bar_index();
+            if (i == 0) {
+                strategy_entry("First", true, na, na, 2);
+                strategy_exit("Guard", "First", 120, 80);
+            }
+            if (i == flip - 1) strategy_entry("Turn", false, na, na, 3);
+            if (i == flip) strategy_close("Turn", "", 1, na, false, 1);
+            if (i == flip + 1) strategy_close("Turn", "done", 2, na, false, 2);
+            for (const auto& order : source::OrderLinkTest::active(link_).machine.orders())
+                if (order.close) keys.push_back(order.terms.key);
+        }
+        void on_native_applied_event(const no::ExecutionAppliedEvent& e,
+                                     const NativeDecisionContext&) override {
+            labels.push_back(e.request().label);
+        }
+    } host;
+    host.configure_pine_strategy({});
+    host.set_syminfo_mintick(0.25);
+    host.set_syminfo_metadata("qty_step", 1);
+    host.run(tape.data(), bars, "15", "15", false);
+    if (host.last_run_status() || !host.last_error().empty() || host.labels.size() != 4
+        || host.trade_count() != 3 || host.keys.size() != 2) {
+        std::cerr << "NOT COMPARED numbered close: status " << host.last_run_status()
+                  << "/0, error '" << host.last_error() << "'/'', fills " << host.labels.size()
+                  << "/4, trades " << host.trade_count() << "/3, keys " << host.keys.size() << "/2\n";
+        return false;
+    }
+    Checks c{"numbered close after reversal"};
+    c.equal("reversal order", host.labels[1], "Turn");
+    c.equal("reversal exit", host.get_trade(0).exit_id, "Turn");
+    c.equal("first order", host.keys[0], "Close entry(s) order strategy.close_0");
+    c.equal("second order", host.keys[1], "Close entry(s) order strategy.close_1");
+    for (int i : {1, 2}) {
+        const auto trade = host.get_trade(i);
+        c.equal("close request", host.labels[i + 1], "__close__Turn");
+        c.equal("entry", trade.entry_id, "Turn");
+        c.equal("exit id", trade.exit_id, "__close__Turn");
+        c.equal("raw exit comment", trade.exit_comment, i == 1 ? "" : "done");
+        c.equal("displayed exit id", host.closed_trade_exit_id(i), "Close entry(s) order Turn");
+        c.equal("displayed exit text", host.closed_trade_exit_comment(i),
+                i == 1 ? "Close entry(s) order Turn" : "done");
+    }
+    return c.ok;
+}
+
 // Rule 5 permits only one standing order per id. Keep the waiting
 // bracket on a separate id while a different entry is replaced and turns.
 class OtherChain final : public waiting_exit::Host {
@@ -302,7 +358,7 @@ private:
 
 int main() {
     const auto tape = prices();
-    int status = 0;
+    int status = numbered_close_after_reversal(tape) ? 0 : 1;
     for (int side : {-1, 1}) {
         Checks c{std::string("ANY other replacement chain") + (side < 0 ? " into short" : " into long")};
         try {

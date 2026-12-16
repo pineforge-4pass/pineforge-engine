@@ -341,9 +341,9 @@ private:
             return;
         }
         if (pine_bar_index() == kBAddCloseSignalBar && physical_position().signed_units > 0.0)
-            strategy_close("Add", "case-b-add-close");
+            strategy_close("Add", "case-b-add-close", kNaN, kNaN, false, 1);
         if (pine_bar_index() == kBBaseCloseSignalBar && physical_position().signed_units > 0.0)
-            strategy_close("B", "case-b-base-close");
+            strategy_close("B", "case-b-base-close", kNaN, kNaN, false, 2);
     }
 
     // The exact row's three kinds of order, without process_orders_on_close.
