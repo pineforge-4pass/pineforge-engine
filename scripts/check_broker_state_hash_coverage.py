@@ -29,8 +29,7 @@ NESTED_STRUCTS = {
     "PineRiskState", "CohortFacts", "PendingBracketLeg", "PendingEntry",
     "DelayedMarketOrder", "PendingSameBarCommand", "SourceShadowPending",
     "PendingRelativeExit", "PendingCoofRequest", "PendingMarginRevival",
-    "NamedEntryCancelToken", "CloseCallsiteState", "RetainedBegin",
-    "DeferredBoundaryInput", "PineSecurityEvalState",
+    "RetainedBegin", "DeferredBoundaryInput", "PineSecurityEvalState",
     "HistoricalSecurityProjection", "DeferredAuxBar",
 }
 

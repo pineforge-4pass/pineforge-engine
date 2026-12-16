@@ -2013,17 +2013,14 @@ int64_t session_trading_day_open_ms(int64_t bar_ms,
         return utc_day_open_ms(bar_ms);
     }
 
-    // The bar's trading day as a date stamp: 00:00 UTC of its date, never the
-    // instant that day opens. The trading day is the session day the day-list
-    // predicate gives the bar (local_time_in_session_days over session_day_list):
-    // a window's session day is the day it opens, but the day it ends for a
-    // window that ends at or before its start, past midnight, so
-    // "1500-0500,0845-1345" puts Monday's 15:00 bar and Tuesday's 03:00 bar on
-    // Tuesday. A bar no window holds keeps its own local date, as
-    // session_in_premarket and session_in_postmarket read it. A session day off
-    // the list names the next listed day: a session of several windows and no
-    // list trades Monday to Friday, so its Friday night session is Monday's.
-    // Exchange holidays are not modelled.
+    // Stamp the trading date at 00:00 UTC. Check the session windows
+    // for the bar's local date and the two adjacent dates. Prefer a match
+    // on a listed weekday. An overnight window can span two dates:
+    // "1500-0500,0845-1345" puts Monday's 15:00 bar and Tuesday's 03:00
+    // bar on Tuesday. If no window holds the bar, start with its local date.
+    // Advance an unlisted date to the next listed day. With several windows
+    // and no explicit list, Monday through Friday are trading days, so
+    // Friday night's session belongs to Monday. This ignores exchange holidays.
     const auto& days = hours.days;
     std::tm local{};
     decompose_ms_local(bar_ms, tz, local);

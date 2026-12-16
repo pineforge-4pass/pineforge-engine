@@ -127,14 +127,11 @@ inline bool tf_is_daily_or_higher(const std::string& tf) {
 /// Check if two timestamps (Unix milliseconds) fall in different calendar periods.
 bool crosses_boundary(int64_t prev_ms, int64_t curr_ms, CalendarPeriod period);
 
-/// Timezone/session-aware variants. The tz-less forms above evaluate the calendar in UTC and
-/// intraday buckets from each UTC midnight. Session symbols (equities RTH, forex) anchor HTF
-/// buckets on the exchange clock instead: daily boundaries at symbol-local midnight, intraday
-/// buckets offset by the symbol's day stamp -- the session open, except OANDA's 1800-1700
-/// metals session whose day (and TradingView's "45"/"240" grid) rolls at the 17:00 ET forex
-/// roll one hour before it opens (session_day_stamp_offset_minutes in timeframe.cpp cites the
-/// pin). One session's grid leads its stamp: "0930-1200,1300-1600" counts its buckets from
-/// 09:00 and opens the day's first at 09:30 (session_grid_lead_ms in timeframe.cpp cites it).
+/// The session day starts at the first declared open on the exchange clock
+/// (SessionCalendar::origin_minutes). For "1800-1700" that is 18:00.
+/// Intraday buckets normally count from that open. For marked windows,
+/// session_grid_policy::grid_at supplies the window's grid anchor, which
+/// can precede the open without moving the first bar before trading starts.
 /// With tz="UTC" and session ""/"24x7" these use the same UTC daily grid as the tz-less forms.
 bool crosses_boundary(int64_t prev_ms, int64_t curr_ms, CalendarPeriod period,
                       const std::string& tz, const std::string& session);
@@ -150,13 +147,10 @@ bool tf_change(int64_t prev_ms, int64_t curr_ms, const std::string& tf,
 // Every chart-level consumer of "the symbol's daily bar" — ta.vwap's default
 // anchor, timeframe.change("1D"), time("D")/time_close("D") — has to key on
 // this clock, the same one request.security aggregation already uses
-// (crosses_boundary / session_period_key above). The bar OPENS at the
-// session-day's DAY STAMP — the session open on every session but OANDA's
-// 1800-1700, whose D bar is stamped 17:00 ET an hour before it trades
-// (time("D") reads 17:00 ET on OANDA:XAUUSD, pin-time-hours; the session
-// open stays where the tape trades from). With tz="UTC" and an empty /
-// "24x7" session all of these reduce to plain epoch integer math,
-// bit-identical to the UTC forms the corpus pins.
+// (crosses_boundary / session_period_key). The nominal daily stamp is
+// the session open even when the first trade comes later. With tz="UTC"
+// and an empty or "24x7" session these use the same epoch math as the
+// UTC forms.
 //
 // Period attribution follows TV's trading-date rule: a session that wraps
 // midnight (1700-1700) is the trading day of the date it CLOSES on (the
@@ -180,8 +174,8 @@ int64_t session_trading_day_index(int64_t ms, const std::string& tz,
 } // namespace internal
 
 /// Open (Unix ms) of the symbol's D/W/M bar that contains `ms`: the day
-/// stamp of the period's first session-day (17:00 ET on OANDA 1800-1700,
-/// the session open elsewhere). CalendarPeriod::NONE returns `ms` unchanged.
+/// stamp of the period's first session day. CalendarPeriod::NONE returns
+/// `ms` unchanged.
 int64_t session_period_open_ms(int64_t ms, const std::string& tz,
                                const std::string& session,
                                CalendarPeriod period);
@@ -193,10 +187,11 @@ int64_t session_period_open_ms(int64_t ms, const std::string& tz,
 /// (TimeframeAggregator::bucket_open_ms), tf_change and
 /// time("<intraday tf>") / time_close all read it (pin-time-hours:
 /// time("60") on NYSE:F is 09:30 / 10:30 / .. / 15:30 ET, time("240") on
-/// NSE:NIFTY 09:15 / 13:15 IST, on OANDA:XAUUSD 17:00 ET + 4h*k). With
+/// NSE:NIFTY 09:15 / 13:15 IST). With
 /// tz="UTC" and session ""/"24x7" the declared origin is UTC midnight;
-/// widths dividing 24h also equal the continuous epoch grid. On "0930-1200,1300-1600" buckets
-/// count from 09:00, the first opening at 09:30. bucket_sec <= 0 returns `ms`. Under the calling
+/// widths dividing 24h also equal the continuous epoch grid. For example,
+/// "0930-1200A0900" counts from 09:00 but opens its first hourly bar at
+/// 09:30. bucket_sec <= 0 returns `ms`. Under the calling
 /// thread's native daily partition for this clock (below), a session-day
 /// that opened late -- NativeDayPartition::late_opens -- starts its grid at
 /// its own open instead of the day stamp, as tf_change's intraday form does.
@@ -225,10 +220,8 @@ int64_t session_intraday_bucket_end_ms(int64_t ms, int64_t bucket_sec,
 
 /// The session instant a native CALENDAR chart stamp covers. A stamp inside
 /// its session (open to exclusive close) returns unchanged. A stamp in the
-/// inter-session gap -- before its session-day's open (the 1800-1700 day
-/// stamp hour) or at / after its close -- covers the session about to open
-/// -- OANDA stamps daily FX/metal bars at the 17:00 ET break under an
-/// 1800-1700 session -- and rolls forward to that session's open.
+/// inter-session gap rolls forward to the next session open. For example,
+/// a supplied 17:00 stamp in "1800-1700" covers the session opening at 18:00.
 /// ""/24x7 sessions have no gap and always return `ms` unchanged.
 int64_t session_covered_instant_ms(int64_t ms, const std::string& tz,
                                    const std::string& session);
@@ -722,8 +715,7 @@ public:
     /// the 17:00 chart bar); CALENDAR -> the day stamp of the session-day
     /// holding `ms` (the D/W/M bar is dated by its first TRADED session-day,
     /// so a holiday-Monday week stays Tuesday's bar, but never by a
-    /// thin-open sub-bar inside that day; on OANDA 1800-1700 the stamp is
-    /// 17:00 ET, an hour before the day trades); PASSTHROUGH -> `ms`.
+    /// thin-open sub-bar inside that day); PASSTHROUGH -> `ms`.
     /// The declared late-open prefix exception uses the retained actual
     /// first input instead of a grid label.
     /// Gap-free feeds whose open is the stamp are bit-identical: there the

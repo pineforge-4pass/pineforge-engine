@@ -411,7 +411,8 @@ int64_t session_intraday_bucket_end_ms(int64_t ms, int64_t bucket_sec,
 namespace {
 
 /// Session-day trading windows, as minute offsets over [0, 1440) from the
-/// first declared open (session_open_offset_minutes and native_calendar).
+/// first declared open. session_grid_policy::offset measures each window
+/// from the active schedule's origin, independently of its grid anchor.
 /// "0900-1130,1230-1500" -> [0, 150), [210, 360). End <= start wraps a
 /// window into the next civil day; equal ends mean a whole day. Opens
 /// before the origin fall on the next civil day, and pieces beyond the

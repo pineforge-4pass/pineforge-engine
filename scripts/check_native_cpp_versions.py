@@ -61,6 +61,11 @@ NativeRunSpecValidation normalize_native_run_spec(
         NativeRunSpec& spec, const NativeBarViews& views) noexcept {
     const auto judged = native_run_spec_v3::validate_run_spec_views(spec, views);
     if (!judged) return judged;
+    const auto grid = order_machine::fill_run_grid(spec.price_tick, spec.quantity_grid.value_or(0));
+    if (spec.price_tick == 0 && spec.price_grid == NativePriceGrid::None)
+        spec.price_grid = NativePriceGrid::QuantizeFillsAndTriggers;
+    spec.price_tick = grid.tick;
+    spec.quantity_grid = grid.step;
     if (spec.fee_value == 0.0) spec.fee_value = 0.0;
     return {};
 }
@@ -133,6 +138,8 @@ BAR_VIEW_READS = {
         'if (!native_bar_structurally_valid(feed->bars[i])) {',
         'if (i > 0 && feed->bars[i].timestamp <= feed->bars[i - 1].timestamp) {',
         '&& (spec.intrabar.lower() == nullptr || !spec.intrabar.lower()->bars.empty()))',
+        # A retained lower feed can supply a fixed chart with a partial last interval.
+        '|| (lower && (views.lower_path || !lower->bars.empty())',
         'u(lower->bars.size());',
         'for (const auto& bar : lower->bars) {',
         'u(feed.bars.size());',
@@ -173,6 +180,9 @@ BAR_VIEW_READS = {
         # bar opens before the chart's first bar (the one warm-up rule for
         # requested series, #1380 / #1390); it reads one timestamp and no close.
         'return !feed.bars.empty() && feed.bars.front().timestamp < security_first_chart_bar_ms_;',
+        # publish_native_intrabar_requests reads the requested timeframe's
+        # own bars after checking the feed index and binding.
+        'const auto& rows = native_security_feeds_[index].bars;',
         # pine_feed_security_eval_state, fixed-period lookahead route: each period
         # reads its feed through the routing index prepare_native_security_feeds
         # set (src/engine_aux_security.cpp:298), at least 0 on this route
@@ -235,8 +245,11 @@ BAR_VIEW_READS = {
     'src/source/pine_adapter.cpp': (
         'if (effective_input.empty() && args.n >= 2 && args.bars != nullptr) {',
         'effective_input = detect_timeframe(args.bars, args.n);',
+        # Match shifted daily chart labels to the supplied input bars.
+        'if (pine && args.bars && args.n > 0 && pine->recorded_series_.count("chart.open")) {',
+        '*cal, *chart, args.bars, args.n, rows.size(),',
         'make_magnifier_path_source(args.bars, args.n, spec.input_tf,',
-        '} else if (args.bars && args.n > 0) {',
+        '} else if (retain && args.bars && args.n > 0) {',
         'path.bars = tradingview_magnifier_bars(',
         'args.bars, args.n, spec.input_tf, spec.script_tf, spec.session,',
     ),
@@ -273,7 +286,7 @@ BAR_VIEW_READS = {
         'clock.timestamp = first_input >= 0 && static_cast<std::size_t>(first_input) < retained_.bars.size()',
         '? retained_.bars[static_cast<std::size_t>(first_input)].timestamp : input_ms;',
         '&& !retained_.bars.empty() && calendar_period_for(retained_.script_tf) == CalendarPeriod::DAY',
-        'const auto next_stamp = session_period_open_ms(retained_.bars.back().timestamp + kMsPerDay,',
+        'const auto close = session_period_close_ms(retained_.bars.back().timestamp,',
     ),
     'src/source/magnifier_intrabars.cpp': (
     ),
