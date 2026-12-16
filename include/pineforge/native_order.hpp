@@ -123,36 +123,39 @@ struct EquityFraction {
 /// existing aggregate initializer keeps its meaning.
 using SizeBasis = std::variant<CashValue, EquityFraction>;
 
-/// Both tags size and check the request at submit or replace. The tag
-/// remains part of the recorded request for compatibility.
+/// AtMatch converts the basis when the order matches. AtAcceptance
+/// converts and checks the units at submit or replace, then keeps them.
 enum class SizeTime : std::uint8_t { AtMatch = 0, AtAcceptance = 1 };
 
-/// Size at the price the order would take going straight from the call
-/// to its levels. A market uses the current price plus signed slippage.
+/// Resolved uses the match price for AtMatch. Signal and SignalOnTick
+/// keep the sizing price from the call for either timing choice.
+///
+/// At the call, use the price the order would take going straight to
+/// its levels. A market uses the current price plus signed slippage.
 /// A stop uses the farther of the current price and the stop, plus signed
 /// slippage. A limit takes the better price without slippage. A stop-limit
 /// first reaches the stop, then prices the limit from there without slippage.
 ///
-/// Resolved and Signal use the run's market quote. Signal also records the
-/// sizing price on the request. With a declared scale the market quote
-/// uses the instrument tick. Otherwise the run's price grid, if enabled,
-/// rounds the price after slippage.
+/// For market orders, Resolved at acceptance and Signal use the instrument
+/// tick when a scale is declared. Otherwise the run's price grid, if
+/// enabled, rounds the price after slippage.
 ///
-/// SignalOnTick also records the price. It uses the instrument's tick
-/// before and after market slippage even when the fill grid is off.
+/// SignalOnTick uses the instrument's tick before and after market
+/// slippage even when the fill grid is off.
 enum class SizePrice : std::uint8_t { Resolved = 0, Signal = 1, SignalOnTick = 2 };
 
-/// A kernel-sized opening. At the call the kernel converts cash or a
-/// fraction of marked equity to units at the order's price and the call's
-/// FX rate, then applies grid_policy. A later fill cannot resize it.
+/// A kernel-sized opening. AtMatch converts cash or a fraction of equity
+/// using the match's FX rate and the current book marked at the sizing
+/// price. AtAcceptance uses the call's FX rate and marks equity at the
+/// decision price. Both apply grid_policy when converting to units.
 ///
-/// At the candidate, resolve_execution_terms sees the frozen units as
-/// RemainingUnits and may override them. Without a decision point at the
-/// call, the kernel has no size to publish.
+/// At the candidate, resolve_execution_terms sees the units as
+/// RemainingUnits and may override them. Without a decision point at
+/// the call, only AtMatch with Resolved can supply a size.
 struct Sized {
     Side side = Side::Long;
     SizeBasis basis{};
-    /// Retained in the ABI; ignored for sizing and admission.
+    /// When the basis converts to units.
     SizeTime time = SizeTime::AtMatch;
     /// Which price the basis converts at; see SizePrice. Appended after `time`
     /// because Sized has no positional aggregate initializer outside tests that
@@ -897,7 +900,7 @@ struct LiveRequest {
     Allowance allowance = AllowanceUnset{};
     PendingAdjustments pending = PendingNone{};
     /// Measurements from the call that created this request.
-    std::optional<double> sizing_units;   // Sized, after conversion and grid policy
+    std::optional<double> sizing_units;   // Sized with SizeTime::AtAcceptance
     std::optional<double> sizing_scope;   // ScopeBasis::AtAcceptance
     std::optional<double> sizing_price;   // SizePrice::Signal / SignalOnTick
 
@@ -946,8 +949,7 @@ enum class RequestRejectReason : std::uint8_t {
     InvalidOwner = 4,
     InvalidQuantityBasis = 5,
     InvalidGroup = 6,
-    /// Admission refused the placement, whether the quantity was stated
-    /// directly, frozen at acceptance or supplied by the host.
+    /// The quantity frozen at acceptance failed opening admission.
     PlacementAdmission = 7,
 };
 
@@ -991,7 +993,7 @@ enum class MatchRejectReason : std::uint8_t {
     NonpositivePrice = 0,
     OpeningDirection = 1,
     MaxAbsUnits = 2,
-    /// Retained for older journals; the lot limit no longer rejects matches.
+    /// The fill would leave more open lots than the run allows.
     MaxOpenLots = 3,
     InitialMargin = 4,
     TermsUnresolved = 5,
@@ -1572,7 +1574,7 @@ struct CommandContext {
     std::optional<OpeningObservation> opening;
     CommandSurface surface = CommandSurface::General;
     std::vector<OpeningObservation> openings;
-    /// Units the kernel calculated at the call for a Sized request.
+    /// Units the kernel calculated at the call for a Sized{AtAcceptance} request.
     /// The execution consumer owns the account facts, so it supplies them here;
     /// a producer that leaves it unset accepts the request with a size the
     /// matching path then reports as TermsUnresolved.  The accepted request
@@ -1594,8 +1596,8 @@ struct CommandContext {
     ///   Reduce{ScopeFraction{ScopeBasis::AtAcceptance}}.
     /// sizing_price: the frozen signal price, for a Sized whose SizePrice is
     ///   Signal or SignalOnTick.
-    /// sizing_admissible: false when the lot limit or a frozen quantity
-    ///   prevents opening at placement.
+    /// sizing_admissible: false when a quantity frozen at acceptance
+    ///   fails opening admission.
     std::optional<double> sizing_scope;
     std::optional<double> sizing_price;
     bool sizing_admissible = true;

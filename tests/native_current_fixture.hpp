@@ -99,6 +99,19 @@ inline void expect_placement_refusal(Host& h, const no::Request& request) {
     REQUIRE(refusal && refusal->ordinal == result.event_ordinal);
     CHECK(refusal->reason == result.reason && refusal->request.label == request.label);
 }
+inline no::RequestHandle expect_acceptance(Host& h, const no::Request& request) {
+    const auto result = h.submit(request);
+    REQUIRE(result.status == no::SubmitStatus::Accepted && result.handle);
+    REQUIRE(result.event_ordinal > 0);
+    const auto rows = h.native_events(result.event_ordinal - 1);
+    REQUIRE(rows.size() == 1 && rows.front().command);
+    CHECK(rows.front().ordinal == result.event_ordinal);
+    const auto* accepted = std::get_if<no::AcceptedEvent>(&*rows.front().command);
+    REQUIRE(accepted && accepted->ordinal == result.event_ordinal);
+    CHECK(accepted->request().label == request.label);
+    CHECK(accepted->handle() == *result.handle);
+    return *result.handle;
+}
 inline NativeCurrentExecution command(const no::RequestHandle& h,NativeCurrentPriceRule rule=NativeCurrentPriceRule::AsPresented) { return {h,rule}; }
 inline no::ExecutionAppliedEvent apply(Host& h,const no::RequestHandle& target,NativeCurrentPriceRule rule=NativeCurrentPriceRule::AsPresented) {
     auto result=h.execute_current(command(target,rule));

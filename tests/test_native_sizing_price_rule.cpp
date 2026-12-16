@@ -174,8 +174,10 @@ void the_signal_price_carries_the_run_slippage_on_the_requests_side() {
     CHECK(bits(applied.opened_units) == bits(5000.0 / (2517.70 + slip)));
 }
 
-// The size is made at the call, never again. A gap moves the fill alone.
-void a_gap_moves_the_fill_but_not_the_cash_size() {
+// The signal price is frozen at acceptance, so it composes with SizeTime.
+// With AtMatch the basis still converts at that frozen price even though the
+// candidate is a different bar at a different price.
+void the_frozen_signal_price_survives_to_a_later_candidate() {
     auto setup = gridded("l3b-price-frozen");
     setup.close_execution = NativeCloseExecution::NextEligiblePoint;
     TermsHost host;
@@ -189,16 +191,19 @@ void a_gap_moves_the_fill_but_not_the_cash_size() {
         auto& h = static_cast<TermsHost&>(base);
         if (submitted) return;
         submitted = true;
+        // Frozen signal price, resolved at the candidate.
         put(h, sized_open(no::CashValue{5000.0}, no::Side::Long, no::SizeTime::AtMatch,
                           no::SizePrice::Signal, "at-match-signal"));
+        // The kernel's own candidate price, for contrast.
         put(h, sized_open(no::CashValue{5000.0}, no::Side::Long, no::SizeTime::AtMatch,
                           no::SizePrice::Resolved, "at-match-resolved"));
     };
     run(host, setup, {100.0, 200.0, 200.0});
     completed(host);
+    scenario = "at-match keeps the frozen signal price";
     REQUIRE(opened.size() == 2);
-    CHECK(bits(opened[0]) == bits(5000.0 / 100.0));
-    CHECK(bits(opened[1]) == bits(5000.0 / 100.0));
+    CHECK(bits(opened[0]) == bits(50.0));
+    CHECK(bits(opened[1]) == bits(25.0));
 }
 
 void market_cash_includes_signed_slippage() {
@@ -302,9 +307,8 @@ void the_acceptance_quantity_reaches_the_host_in_one_pass() {
     CHECK(bits(overridden.opened_units) != bits(*seen));
 }
 
-// "Pending orders neither take nor free a place."
-// Only the unit cap constrains the resulting book at the fill.
-void lot_and_unit_caps_use_their_own_clocks() {
+// Both stops can rest, but only one can open.
+void lot_and_unit_caps_check_the_resulting_book() {
     for (bool lots : {true, false}) {
     auto setup = spec("placed-orders");
     if (lots) setup.max_open_lots = 1;
@@ -322,11 +326,12 @@ void lot_and_unit_caps_use_their_own_clocks() {
     };
     run(host, setup, {100, 103});
     completed(host);
-    CHECK(host.lots().size() == (lots ? 2u : 1u));
-    CHECK(host.physical_position().signed_units == (lots ? 2 : 1));
+    CHECK(host.lots().size() == 1);
+    CHECK(host.physical_position().signed_units == 1);
     const auto refused = events<no::MatchRejectedEvent>(host);
-    REQUIRE(refused.size() == (lots ? 0u : 1u));
-    if (!lots) CHECK(refused[0].reason == no::MatchRejectReason::MaxAbsUnits);
+    REQUIRE(refused.size() == 1);
+    CHECK(refused[0].reason == (lots ? no::MatchRejectReason::MaxOpenLots
+                                     : no::MatchRejectReason::MaxAbsUnits));
     }
 }
 
@@ -485,18 +490,20 @@ void a_stop_sizes_at_its_working_tick() {
     CHECK(sell.physical_position().signed_units == 0);
 }
 
-void negative_sizing_price_fails_at_submit() {
+void a_negative_signal_price_is_checked_at_conversion() {
     auto setup = gridded("negative-sizing-price", 1, 3);
     setup.close_execution = NativeCloseExecution::NextEligiblePoint;
     for (auto time : {no::SizeTime::AtMatch, no::SizeTime::AtAcceptance}) {
         Host host;
         std::string submit_error;
+        bool accepted = false;
         host.calculation = [&](Host& h) {
             if (h.calculations != 1) return;
             const auto sell = sized_open(no::CashValue{100}, no::Side::Short, time,
                                          no::SizePrice::Signal, "sell");
             try {
-                (void)h.submit(sell);
+                const auto result = h.submit(sell);
+                accepted = result.status == no::SubmitStatus::Accepted && result.handle;
             } catch (const coded<std::runtime_error>& error) {
                 CHECK(error.run_failure_code() == RunFailureCode::strategy_runtime_error);
                 submit_error = error.what();
@@ -505,7 +512,19 @@ void negative_sizing_price_fails_at_submit() {
         };
         // The sale sizes at 2 - 3 = -1. The next open would offer 12 - 3 = 9.
         run(host, setup, {2, 12});
-        CHECK(submit_error == "RE10024: negative price for cash sizing");
+        if (time == no::SizeTime::AtAcceptance) {
+            CHECK(submit_error == "RE10024: negative price for cash sizing");
+        } else {
+            CHECK(accepted && submit_error.empty());
+            completed(host);
+            const auto refused = events<no::MatchRejectedEvent>(host);
+            REQUIRE(refused.size() == 1);
+            CHECK(refused.front().request().label == "sell");
+            CHECK(refused.front().reason == no::MatchRejectReason::TermsUnresolved);
+            CHECK(events<no::ExecutionAppliedEvent>(host).empty());
+            CHECK(host.native_working_requests().empty());
+            CHECK(host.lots().empty());
+        }
         CHECK(host.physical_position().signed_units == 0);
     }
 }
@@ -553,6 +572,11 @@ void the_acceptance_quantity_is_an_admission_input_at_placement() {
             CHECK(*result.reason == no::RequestRejectReason::PlacementAdmission);
             CHECK(!result.handle.has_value());
             CHECK(h.native_working_requests().empty());
+            expect_placement_refusal(h, sized_open(
+                no::EquityFraction{1.0}, no::Side::Long, no::SizeTime::AtAcceptance,
+                no::SizePrice::Resolved, "over-cap"));
+            CHECK(h.native_working_requests().empty());
+            CHECK(h.lots().empty());
             // The same basis inside the cap is accepted and books.
             const auto ok = apply(h, put(h, sized_open(
                 no::EquityFraction{0.2}, no::Side::Long, no::SizeTime::AtAcceptance,
@@ -618,8 +642,9 @@ void the_acceptance_quantity_is_an_admission_input_at_placement() {
         CHECK(reached);
     }
 
-    // Both timing tags must refuse the same opening before it can match.
-    for (auto time : {no::SizeTime::AtMatch, no::SizeTime::AtAcceptance}) {
+    // AtMatch has no placement quantity, so it is admitted at submit and the
+    // candidate keeps the one gate it always had.
+    {
         auto setup = spec("l3b-admit-at-match");
         setup.max_abs_units = 30.0;
         TermsHost host;
@@ -628,13 +653,17 @@ void the_acceptance_quantity_is_an_admission_input_at_placement() {
             auto& h = static_cast<TermsHost&>(base);
             if (reached) return;
             reached = true;
-            expect_placement_refusal(h, sized_open(
-                no::EquityFraction{1.0}, no::Side::Long, time,
-                no::SizePrice::Resolved, "over-cap"));
+            const auto target = expect_acceptance(h, sized_open(
+                no::EquityFraction{1.0}, no::Side::Long, no::SizeTime::AtMatch,
+                no::SizePrice::Resolved, "over-cap-at-match"));
+            const auto outcome = h.execute_current(command(target));
+            const auto* rejected = std::get_if<no::MatchRejectedEvent>(&outcome);
+            REQUIRE(rejected);
+            CHECK(rejected->reason == no::MatchRejectReason::MaxAbsUnits);
             CHECK(h.native_working_requests().empty());
             CHECK(h.lots().empty());
         };
-        scenario = "both timing tags check resolved units at submission";
+        scenario = "at-match is still admitted at the candidate";
         run(host, setup, {100.0});
         completed(host);
         CHECK(reached);
@@ -829,14 +858,15 @@ int main() {
     test("partial fills use the supplied price", each_slice_uses_the_supplied_price);
     test("a cut spends only its cancel group", a_cut_spends_only_its_cancel_group);
     test("a stop sizes at its working tick", a_stop_sizes_at_its_working_tick);
-    test("negative sizing price fails at submit", negative_sizing_price_fails_at_submit);
-    test("lot and unit caps use their own clocks", lot_and_unit_caps_use_their_own_clocks);
+    test("a negative signal price is checked at conversion", a_negative_signal_price_is_checked_at_conversion);
+    test("lot and unit caps check the resulting book", lot_and_unit_caps_check_the_resulting_book);
     test("cuts need no opening margin", cuts_need_no_opening_margin);
     test("the signal rule sizes against the expected fill price",
          the_signal_rule_sizes_against_the_expected_fill_price);
     test("the signal price carries the run slippage",
          the_signal_price_carries_the_run_slippage_on_the_requests_side);
-    test("a gap moves the fill but not the cash size", a_gap_moves_the_fill_but_not_the_cash_size);
+    test("the frozen signal price survives to a later candidate",
+         the_frozen_signal_price_survives_to_a_later_candidate);
     test("market cash includes signed slippage", market_cash_includes_signed_slippage);
     test("stop-limit cash uses the limit at activation", stop_limit_cash_uses_the_limit_at_activation);
     test("the acceptance quantity reaches the host in one pass",

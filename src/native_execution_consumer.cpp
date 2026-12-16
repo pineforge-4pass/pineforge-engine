@@ -649,10 +649,8 @@ std::optional<double> representable_units(double units,
 // notional. The reserve is the exact inverse of
 // that charge, so it divides by 1 + fee_value / 100 and a 0.1 % fee reserves
 // 0.1 %, not 10 %.
-std::optional<double> sized_basis_units(const native_order::Sized& sized, double price,
-                                        double equity, double fx,
-                                        const NativeRunSpec& spec) {
-    const double denominator = order_action::sizing_unit_value(price, spec.point_value, fx);
+std::optional<double> sized_basis_units(const native_order::Sized& sized, double denominator,
+                                        double equity, const NativeRunSpec& spec) {
     double cash = 0.0;
     if (const auto* value = std::get_if<native_order::CashValue>(&sized.basis)) {
         cash = value->cash;
@@ -4410,8 +4408,8 @@ native_order::CommandContext NativeExecutionConsumer::make_command_context(
                 }
             }
         }
-        // Convert once at submit or replace. Mark equity at the decision
-        // point, even when the order would trade at a different price.
+        // Both signal rules keep the price from this call. Only AtAcceptance
+        // also converts the basis and checks the resulting units here.
         const auto* native_sized = std::get_if<native_order::Sized>(&request.intent);
         if (native_sized && requests_.valid_size_basis(native_sized->basis)) {
             if (const auto point = current_execution_point()) {
@@ -4420,15 +4418,18 @@ native_order::CommandContext NativeExecutionConsumer::make_command_context(
                 if (native_sized->price != native_order::SizePrice::Resolved) {
                     ctx.sizing_price = price;
                 }
-                const double fx = engine.account_currency_fx_at(
-                    point->decision.coordinate.effective_time_ms);
-                const double mark = engine.round_to_mintick(point->price);
-                ctx.sizing_units = sized_basis_units(
-                    *native_sized, price, engine.marked_equity_at(mark, fx), fx, *spec);
-                if (ctx.sizing_units) {
-                    const double units = native_sized->side == native_order::Side::Long
-                        ? *ctx.sizing_units : -*ctx.sizing_units;
-                    ctx.sizing_admissible = admit_placement_units(engine, units, price, fx);
+                if (native_sized->time == native_order::SizeTime::AtAcceptance) {
+                    const double fx = engine.account_currency_fx_at(
+                        point->decision.coordinate.effective_time_ms);
+                    const double mark = engine.round_to_mintick(point->price);
+                    const double equity = engine.marked_equity_at(mark, fx);
+                    const double cost = order_action::sizing_unit_value(price, spec->point_value, fx);
+                    ctx.sizing_units = sized_basis_units(*native_sized, cost, equity, *spec);
+                    if (ctx.sizing_units) {
+                        const double units = native_sized->side == native_order::Side::Long
+                            ? *ctx.sizing_units : -*ctx.sizing_units;
+                        ctx.sizing_admissible = admit_placement_units(engine, units, price, fx);
+                    }
                 }
             }
         } else if (const auto* reduce = std::get_if<native_order::Reduce>(&request.intent)) {
@@ -4495,10 +4496,13 @@ bool NativeExecutionConsumer::admit_opening_inspect(
         if (reason) *reason = native_order::MatchRejectReason::OpeningDirection;
         return false;
     }
-    // The unit cap constrains the resulting book. The lot limit was
-    // checked at placement.
+    // Both caps apply to the book that would remain after this fill.
     if (spec->max_abs_units && inspect.resulting_abs_units > *spec->max_abs_units) {
         if (reason) *reason = native_order::MatchRejectReason::MaxAbsUnits;
+        return false;
+    }
+    if (spec->max_open_lots && inspect.resulting_lot_count > *spec->max_open_lots) {
+        if (reason) *reason = native_order::MatchRejectReason::MaxOpenLots;
         return false;
     }
     // L4: a declared margin model replaces the one-scalar gate for this run
@@ -6795,7 +6799,19 @@ std::optional<double> NativeExecutionConsumer::resolve_sized_units(
         const NativeExecutionTermsFacts& facts) const {
     const auto* spec = spec_ptr();
     if (!spec) return std::nullopt;
-    if (sized_intent(live)) return live.sizing_units;
+    if (const auto* native_sized = sized_intent(live)) {
+        if (native_sized->time != native_order::SizeTime::AtMatch) {
+            return live.sizing_units;
+        }
+        double price = facts.default_resolved_price;
+        if (native_sized->price != native_order::SizePrice::Resolved) {
+            if (!live.sizing_price) return std::nullopt;
+            price = *live.sizing_price;
+        }
+        const double cost = price * spec->point_value * facts.active_fx;
+        return sized_basis_units(*native_sized, cost,
+                                 engine.marked_equity_at(price, facts.active_fx), *spec);
+    }
     const auto* fraction = scope_fraction_intent(live);
     if (!fraction) return std::nullopt;
     const double exposure = facts.scope_exposure_units;
@@ -13472,8 +13488,7 @@ native_order::SubmitResult NativeExecutionConsumer::submit_with_surface(
     place_levels(engine, request);
     try {
         CommandOpeningObservations external(*this, engine, request);
-        auto ctx = make_command_context(engine, request, surface, external);
-        ctx.sizing_admissible = ctx.sizing_admissible && check_lot_limit(engine, request);
+        const auto ctx = make_command_context(engine, request, surface, external);
         if (direct_mutation_) {
             ok = requests_.apply_submit(
                 request, ctx, engine.next_order_incarnation_, next_timeline_ordinal_);
@@ -13526,8 +13541,7 @@ native_order::ReplaceResult NativeExecutionConsumer::replace_with_surface(
     place_levels(engine, request);
     try {
         CommandOpeningObservations external(*this, engine, request);
-        auto ctx = make_command_context(engine, request, surface, external);
-        ctx.sizing_admissible = ctx.sizing_admissible && check_lot_limit(engine, request, &target);
+        const auto ctx = make_command_context(engine, request, surface, external);
         if (direct_mutation_) {
             ok = requests_.apply_replace(
                 target, request, ctx, engine.next_order_incarnation_, next_timeline_ordinal_,
@@ -14452,7 +14466,8 @@ std::optional<double> NativeExecutionConsumer::sized_units_preview(
         const native_order::Sized& sized, double price, double equity, double fx) const {
     const auto* spec = spec_ptr();
     if (!spec) return std::nullopt;
-    return sized_basis_units(sized, price, equity, fx, *spec);
+    const double cost = order_action::sizing_unit_value(price, spec->point_value, fx);
+    return sized_basis_units(sized, cost, equity, *spec);
 }
 
 double NativeStrategyHost::native_marked_equity(double mark) const {

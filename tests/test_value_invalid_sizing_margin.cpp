@@ -258,14 +258,19 @@ void row4_sizing_input_and_output() {
         State state;
         state.script = [time](State& s, int index) {
             if (index) return;
-            auto sized = request(PF_NATIVE_INTENT_SIZED, 100.0);
-            sized.size_time = time;
-            std::uint64_t incarnation = 0;
-            // Both admission times convert at submit, so an overflowing
-            // denominator fails before the request receives a handle.
-            CHECK(strategy_native_submit_v1(s.host, &sized, &incarnation, nullptr)
-                  != PF_NATIVE_OK);
-            CHECK(incarnation == 0);
+            if (time == PF_NATIVE_SIZE_AT_ACCEPTANCE) {
+                auto sized = request(PF_NATIVE_INTENT_SIZED, 100.0);
+                sized.size_time = time;
+                std::uint64_t incarnation = 0;
+                // submit_with_surface records the typed failure before the
+                // C wrapper converts its exception to a command status.
+                CHECK(strategy_native_submit_v1(s.host, &sized, &incarnation, nullptr)
+                      != PF_NATIVE_OK);
+                CHECK(incarnation == 0);
+            } else {
+                auto sized = request(PF_NATIVE_INTENT_SIZED, 100.0);
+                (void)submit(s, sized);
+            }
         };
         auto setup = spec();
         setup.point_value = largest;

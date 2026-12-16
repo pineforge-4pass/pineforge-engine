@@ -284,9 +284,9 @@ void the_grid_floor_never_lands_above_the_quotient() {
     }
 }
 
-// --- 2. cash value at the call -------------------------------------------
+// --- 2. cash value, and the acceptance/match sizing point ------------------
 
-void cash_value_units_are_exact_at_the_call() {
+void cash_value_units_are_exact_and_the_sizing_point_matters() {
     for (const double price : {8.0, 300.0}) {
         TermsHost host;
         const auto applied = open_once(host, spec("l3-cash"),
@@ -296,8 +296,8 @@ void cash_value_units_are_exact_at_the_call() {
         CHECK(bits(applied.resolved_price) == bits(price));
     }
 
-    // The size is made at the call, never again. Both requests use bar 0's
-    // close even though they rest until bar 1 opens.
+    // A market request accepted on bar 0 rests to bar 1's open. AtAcceptance
+    // freezes bar 0's close; AtMatch resolves against the bar 1 open.
     auto setup = spec("l3-sizing-point");
     setup.close_execution = NativeCloseExecution::NextEligiblePoint;
     TermsHost host;
@@ -317,10 +317,32 @@ void cash_value_units_are_exact_at_the_call() {
     };
     run(host, setup, {100.0, 200.0, 200.0});
     completed(host);
-    scenario = "both timing tags use the call price";
+    scenario = "acceptance vs match sizing point";
     REQUIRE(opened.size() == 2);
-    CHECK(bits(opened[0]) == bits(1000.0 / 100.0));
-    CHECK(bits(opened[1]) == bits(1000.0 / 100.0));
+    CHECK(bits(opened[0]) == bits(10.0));
+    CHECK(bits(opened[1]) == bits(5.0));
+}
+
+void the_signal_price_marks_the_book_at_the_match() {
+    auto setup = spec("signal-equity");
+    setup.close_execution = NativeCloseExecution::NextEligiblePoint;
+    TermsHost host;
+    host.calculation = [](Host& h) {
+        if (h.calculations != 1) return;
+        put(h, tx(10.0));
+        no::Sized add{no::Side::Long, no::EquityFraction{0.5},
+                      no::SizeTime::AtMatch, no::SizePrice::Signal};
+        put(h, {add, "add", ""});
+    };
+    run(host, setup, {100.0, 200.0});
+    completed(host);
+    const auto fills = events<no::ExecutionAppliedEvent>(host);
+    REQUIRE(fills.size() == 2);
+    CHECK(fills[0].opened_units == 10.0 && fills[0].resolved_price == 200.0);
+    CHECK(fills[1].resolved_price == 200.0);
+    // The first fill loses 1000 when marked at the frozen signal of 100.
+    // Half of 9000 buys 45, versus 50 at the call or 25 at the open.
+    CHECK(fills[1].opened_units == 45.0);
 }
 
 // --- 3. rejections ---------------------------------------------------------
@@ -1069,7 +1091,8 @@ int main() {
     test("percent fee reserve is a percent", the_percent_fee_reserve_is_spelled_in_percent);
     test("grid floor never lands above the quotient",
          the_grid_floor_never_lands_above_the_quotient);
-    test("cash value at the call", cash_value_units_are_exact_at_the_call);
+    test("cash value and sizing point", cash_value_units_are_exact_and_the_sizing_point_matters);
+    test("the signal price marks the book at the match", the_signal_price_marks_the_book_at_the_match);
     test("invalid bases and unrepresentable dust",
          invalid_bases_are_rejected_and_dust_is_unresolved);
     test("explicit units grid policy", explicit_units_policy_keeps_the_literal_quotient);

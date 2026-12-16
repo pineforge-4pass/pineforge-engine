@@ -22,17 +22,32 @@ struct KernelHost : Host {
     KernelHost() { declare_native_precommit_hook(false); }
 };
 
+void lot_refusal(const no::MatchRejectedEvent& event, const char* label) {
+    CHECK(event.request().label == label);
+    CHECK(event.reason == no::MatchRejectReason::MaxOpenLots);
+}
+
+void only_lot_refusal(const Host& host, const char* label) {
+    const auto rejected = events<no::MatchRejectedEvent>(host);
+    REQUIRE(rejected.size() == 1);
+    lot_refusal(rejected.front(), label);
+}
+
+void only_fill(const Host& host, const char* label, double price) {
+    const auto fills = events<no::ExecutionAppliedEvent>(host);
+    CHECK(fills.size() == 1 && fills[0].request().label == label
+          && fills[0].opened_units == 1 && fills[0].resolved_price == price);
+}
+
 struct Expected {
     std::size_t trades;
     std::optional<int> x3_open;
-    std::size_t cap_rejections;
     const char* fills_at_open;
 };
 
-// The recorded runs count lots at the call. Fill priority is independent.
-constexpr Expected full_book{2, std::nullopt, 1, "X1"};
-constexpr Expected long_after_cut{3, 4, 0, "X3X1"};
-constexpr Expected short_after_cut{3, 4, 0, "X1X3"};
+// The buy can reach a full book before the sale that would free a place.
+constexpr Expected full_book{2, std::nullopt, "X1"};
+constexpr Expected short_after_cut{3, 4, "X1X3"};
 
 // These calls share a price. The host supplies their side rank independently
 // of the order in which it asks for room.
@@ -57,7 +72,7 @@ void check_order(double units, First first, const Expected& expected) {
                 put(h, cut);
                 put(h, entry);
             } else {
-                expect_placement_refusal(h, entry);
+                expect_acceptance(h, entry);
                 put(h, cut);
             }
             break;
@@ -89,23 +104,20 @@ void check_order(double units, First first, const Expected& expected) {
     for (const auto& trade : host.rows()) {
         if (trade.entry_id == "X3") x3_open = trade.entry_bar_index;
     }
-    std::size_t cap_rejections = 0;
-    for (const auto& event : events<no::RejectedEvent>(host)) {
-        if (event.reason == no::RequestRejectReason::PlacementAdmission) ++cap_rejections;
-    }
-    CHECK(events<no::MatchRejectedEvent>(host).empty());
+    CHECK(events<no::RejectedEvent>(host).empty());
+    if (!expected.x3_open) only_lot_refusal(host, "X3");
+    else CHECK(events<no::MatchRejectedEvent>(host).empty());
     std::string fills_at_open;
     for (const auto& fill : events<no::ExecutionAppliedEvent>(host)) {
         if (fill.interval_index() == 4 && fill.cursor.point.path_phase == NativePathPhase::Open)
             fills_at_open += fill.request().label;
     }
     if (host.rows().size() != expected.trades || x3_open != expected.x3_open
-        || cap_rejections != expected.cap_rejections || fills_at_open != expected.fills_at_open) {
+        || fills_at_open != expected.fills_at_open) {
         const auto bar = [](std::optional<int> i) { return i ? std::to_string(*i) : "absent"; };
         std::cerr << scenario << " FAIL: closed trades " << host.rows().size()
                   << " expected " << expected.trades << ", X3 open bar " << bar(x3_open)
-                  << " expected " << bar(expected.x3_open) << ", PlacementAdmission rejections "
-                  << cap_rejections << " expected " << expected.cap_rejections
+                  << " expected " << bar(expected.x3_open)
                   << ", fills at open " << fills_at_open << " expected " << expected.fills_at_open << '\n';
         ++failures;
     }
@@ -121,8 +133,8 @@ no::Request resting_buy() {
     return {no::Transact{1}, "rest", "", no::Limit{90}};
 }
 
-// Cancel a waiting limit to restore the held book while keeping a market
-// handle from this callback available for immediate execution.
+// Cancel a waiting limit while keeping a market handle from this
+// callback available for immediate execution.
 no::RequestHandle working_across_cancel(Host& h, const no::Request& order) {
     const auto resting = put(h, resting_buy());
     const auto handle = put(h, order);
@@ -144,11 +156,9 @@ void reached_in_reverse_order() {
     setup.close_execution = NativeCloseExecution::NextEligiblePoint;
     run(host, setup, {100, 90, 80});
     completed(host);
-    const auto fills = events<no::ExecutionAppliedEvent>(host);
-    // Waiting limits take no place and are not checked again at the fill.
-    REQUIRE(fills.size() == 2);
-    CHECK(fills[0].request().label == "near" && fills[0].resolved_price == 90);
-    CHECK(fills[1].request().label == "far" && fills[1].resolved_price == 80);
+    // The first limit reached takes the place, regardless of submission order.
+    only_fill(host, "near", 90);
+    only_lot_refusal(host, "far");
 }
 
 void two_market_entries(bool cancel_first) {
@@ -156,12 +166,8 @@ void two_market_entries(bool cancel_first) {
     host.calculation = [cancel_first](Host& h) {
         if (h.calculations != 1) return;
         const auto a = put(h, tx(1, "A"));
-        if (cancel_first) {
-            REQUIRE(h.cancel(a).status == no::CancelStatus::Cancelled);
-            put(h, tx(1, "B"));
-        } else {
-            expect_placement_refusal(h, tx(1, "B"));
-        }
+        if (cancel_first) REQUIRE(h.cancel(a).status == no::CancelStatus::Cancelled);
+        expect_acceptance(h, tx(1, "B"));
         CHECK(h.lots().empty());
     };
     auto setup = spec("market-entries");
@@ -172,7 +178,8 @@ void two_market_entries(bool cancel_first) {
     REQUIRE(host.lots().size() == 1);
     CHECK(host.lots().front().entry_id == (cancel_first ? "B" : "A"));
     CHECK(events<no::ExecutionAppliedEvent>(host).size() == 1);
-    CHECK(events<no::MatchRejectedEvent>(host).empty());
+    if (cancel_first) CHECK(events<no::MatchRejectedEvent>(host).empty());
+    else only_lot_refusal(host, "B");
 }
 
 void two_pending_sales() {
@@ -194,20 +201,22 @@ void two_pending_sales() {
     run(host, setup, {100, 100, 100});
     completed(host);
     const auto fills = events<no::ExecutionAppliedEvent>(host);
-    // The close freed both places at the call. The buys fill first.
-    REQUIRE(fills.size() == 5);
-    CHECK(fills[2].request().label == "X" && fills[3].request().label == "Y");
-    CHECK(fills[4].closed_units == 2 && host.physical_position().signed_units == 2);
+    // Both buys reach the full book before the close.
+    REQUIRE(fills.size() == 3);
+    CHECK(fills[2].closed_units == 2 && host.physical_position().signed_units == 0);
     CHECK(events<no::RejectedEvent>(host).empty());
-    CHECK(events<no::MatchRejectedEvent>(host).empty());
+    const auto rejected = events<no::MatchRejectedEvent>(host);
+    REQUIRE(rejected.size() == 2);
+    lot_refusal(rejected[0], "X");
+    lot_refusal(rejected[1], "Y");
 }
 
-// Read the result inside the calculation, before any matching point.
+// Submit and execute at the current calculation without a later open.
 template<class Calls>
 void at_close(Calls calls, std::uint64_t limit = 1, std::uint32_t slip = 0,
               const NativeFxCurve& curve = {}) {
     KernelHost host;
-    auto setup = spec("projected-lots");
+    auto setup = spec("lots-at-close");
     setup.close_execution = NativeCloseExecution::NextEligiblePoint;
     setup.max_open_lots = limit;
     setup.quantity_grid = 1;
@@ -229,9 +238,9 @@ void replaced_cash_buy() {
         const auto changed = h.replace(first, cash_buy(200));
         REQUIRE(changed.successor && *changed.successor != first);
         CHECK(!h.native_working_request(first));
-        // The first unit and the increase take separate places at the call.
-        expect_placement_refusal(h, tx(1, "B"));
+        const auto b = expect_acceptance(h, tx(1, "B"));
         CHECK(apply(h, *changed.successor).opened_units == 2);
+        CHECK(apply(h, b).opened_units == 1);
     }, 2);
 }
 
@@ -248,16 +257,16 @@ void market_correction_at_capacity() {
         REQUIRE(cash.successor && !cash.reason);
         auto next = first;
         next.group = no::Member{8, 1, no::GroupEffect::Cancel};
-        CHECK(h.replace(*cash.successor, next).reason == no::RequestRejectReason::PlacementAdmission);
-        // A different effect does not change the group's name.
+        const auto regrouped = h.replace(*cash.successor, next);
+        REQUIRE(regrouped.successor && !regrouped.reason);
         next.group = no::Member{7, 1, no::GroupEffect::Reduce};
-        const auto changed = h.replace(*cash.successor, next);
+        const auto changed = h.replace(*regrouped.successor, next);
         REQUIRE(changed.successor);
         CHECK(apply(h, *changed.successor).opened_units == 1);
     });
 }
 
-void corrected_close_keeps_its_first_play() {
+void a_replaced_close_leaves_both_lots_held() {
     at_close([](Host& h) {
         const auto a = put(h, tx(1, "A"));
         apply(h, a);
@@ -270,7 +279,7 @@ void corrected_close_keeps_its_first_play() {
         const auto changed = h.replace(first, cut);
         REQUIRE(changed.successor && *changed.successor != first);
         CHECK(!h.native_working_request(first));
-        // The first close took A. The equal correction plays no further units.
+        // Neither close has filled, so the two original lots are still held.
         CHECK(h.native_working_request(put(h, tx(1, "C"))));
         CHECK(h.lots().size() == 2);
     }, 2);
@@ -283,7 +292,7 @@ void third_entry_while_flat() {
         put(h, tx(1, "A"));
         put(h, tx(1, "B"));
         REQUIRE(h.lots().empty());
-        expect_placement_refusal(h, tx(1, "C"));
+        expect_acceptance(h, tx(1, "C"));
     };
     auto setup = spec("third-entry");
     setup.max_open_lots = 2;
@@ -293,19 +302,26 @@ void third_entry_while_flat() {
     REQUIRE(host.lots().size() == 2);
     CHECK(host.lots()[0].entry_id == "A" && host.lots()[1].entry_id == "B");
     CHECK(events<no::ExecutionAppliedEvent>(host).size() == 2);
-    CHECK(events<no::MatchRejectedEvent>(host).empty());
+    only_lot_refusal(host, "C");
 }
 
 void change_to_limit() {
-    at_close([](Host& h) {
+    KernelHost host;
+    host.calculation = [](Host& h) {
+        if (h.calculations != 1) return;
         const auto first = put(h, tx(1));
         auto next = tx(1);
         next.trigger = no::Limit{90};
         const auto replacement = h.replace(first, next);
-        // A limit is a new order, not a correction of the market order.
-        CHECK(replacement.reason == no::RequestRejectReason::PlacementAdmission);
-        CHECK(!replacement.successor && h.native_working_request(first));
-    });
+        REQUIRE(replacement.successor && !replacement.reason);
+        CHECK(!h.native_working_request(first) && h.native_working_request(*replacement.successor));
+    };
+    auto setup = spec("change-to-limit");
+    setup.max_open_lots = 1;
+    setup.close_execution = NativeCloseExecution::NextEligiblePoint;
+    run(host, setup, {100, 90});
+    completed(host);
+    only_fill(host, "open", 90);
 }
 
 void replace_at_limit() {
@@ -313,10 +329,13 @@ void replace_at_limit() {
         const auto first = put(h, resting_buy());
         const auto buy = put(h, tx(1));
         const auto replacement = h.replace(first, cash_buy(100, no::SizeTime::AtAcceptance));
-        CHECK(replacement.reason == no::RequestRejectReason::PlacementAdmission);
-        REQUIRE(!replacement.successor);
+        REQUIRE(replacement.successor && !replacement.reason);
         CHECK(h.native_working_requests().size() == 2 && h.native_working_request(buy)
-              && h.native_working_request(first));
+              && !h.native_working_request(first) && h.native_working_request(*replacement.successor));
+        apply(h, buy);
+        const auto result = h.execute_current(command(*replacement.successor));
+        REQUIRE(std::holds_alternative<no::MatchRejectedEvent>(result));
+        lot_refusal(std::get<no::MatchRejectedEvent>(result), "cash");
     });
 }
 
@@ -328,7 +347,7 @@ void cancel_resets_book() {
         put(h, tx(1, "A"));
         REQUIRE(h.cancel(resting).status == no::CancelStatus::Cancelled);
         const auto next = put(h, tx(1, "B"));
-        // A successful cancel restores the book even with A still working.
+        // Cancelling the limit leaves both market orders working.
         CHECK(h.native_working_request(next));
     };
     auto setup = spec("cancel-and-fill");
@@ -336,9 +355,9 @@ void cancel_resets_book() {
     setup.close_execution = NativeCloseExecution::NextEligiblePoint;
     run(host, setup, {100, 100});
     completed(host);
-    const auto fills = events<no::ExecutionAppliedEvent>(host);
-    // Both calls were admitted. Neither is checked again at the fill.
-    CHECK(fills.size() == 2 && fills[0].request().label == "A" && fills[1].request().label == "B");
+    // Both calls were admitted, but A takes the only place.
+    only_fill(host, "A", 100);
+    only_lot_refusal(host, "B");
 }
 
 void replacement_changes_the_book() {
@@ -346,9 +365,11 @@ void replacement_changes_the_book() {
         const auto first = h.submit(tx(1));
         REQUIRE(first.handle);
         const auto next = h.replace(*first.handle, tx(2));
-        // Increasing the buy plays the extra unit after the first one.
+        // The larger successor opens a single lot.
         REQUIRE(next.successor && h.native_working_request(*next.successor));
-        expect_placement_refusal(h, tx(1, "B"));
+        const auto b = expect_acceptance(h, tx(1, "B"));
+        CHECK(apply(h, *next.successor).opened_units == 2);
+        CHECK(apply(h, b).opened_units == 1);
     }, 2);
     at_close([](Host& h) {
         const auto first = h.submit(tx(1, "cash"));
@@ -360,7 +381,7 @@ void replacement_changes_the_book() {
 }
 
 void sizing_at_call() {
-    // The host supplies no amount to project at the call.
+    // A deferred order leaves its peers free to submit.
     at_close([](Host& h) {
         put(h, tx(1, "A"));
         const auto b = put(h, {no::HostSized{no::HostSizedKind::Open, no::Side::Long}, "B", ""});
@@ -383,14 +404,17 @@ void sizing_at_call() {
         put(h, cash_buy(200));
         put(h, tx(-1));
         const auto next = put(h, tx(1));
-        // One unit bought and sold leaves the projection flat.
+        // The earlier orders have not filled yet.
         CHECK(h.native_working_request(next));
     }, 1, 1);
     at_close([](Host& h) {
-        put(h, cash_buy(200));
-        put(h, tx(-1));
-        // The rate at the call buys two units. The sale leaves one.
-        expect_placement_refusal(h, tx(1));
+        const auto cash = put(h, cash_buy(200));
+        const auto sale = put(h, tx(-1));
+        const auto buy = expect_acceptance(h, tx(1));
+        // At the close the rate is two. The sale closes the single unit.
+        CHECK(apply(h, cash).opened_units == 1);
+        CHECK(apply(h, sale).closed_units == 1);
+        CHECK(apply(h, buy).opened_units == 1);
     }, 1, 0, NativeFxCurve{{T, T + 30000}, {1, 2}});
 }
 
@@ -399,19 +423,26 @@ void unresolved_size_leaves_room() {
         const auto cash = put(h, cash_buy(50));
         const auto a = put(h, tx(1, "A"));
         CHECK(h.native_working_request(cash));
-        expect_placement_refusal(h, tx(1, "B"));
+        const auto b = expect_acceptance(h, tx(1, "B"));
         CHECK(h.native_working_request(a));
+        const auto dust = h.execute_current(command(cash));
+        REQUIRE(std::holds_alternative<no::MatchRejectedEvent>(dust));
+        CHECK(std::get<no::MatchRejectedEvent>(dust).reason == no::MatchRejectReason::TermsUnresolved);
+        apply(h, a);
+        const auto result = h.execute_current(command(b));
+        REQUIRE(std::holds_alternative<no::MatchRejectedEvent>(result));
+        lot_refusal(std::get<no::MatchRejectedEvent>(result), "B");
     });
 }
 
-void input_calls_see_projected_lots() {
+void input_orders_compete_at_the_match() {
     struct InputHost final : KernelHost {
         bool called = false;
         void on_native_input(const Bar&, const NativeInputContext&) override {
             if (called) return;
             called = true;
             const auto a = put(*this, tx(1, "A"));
-            expect_placement_refusal(*this, tx(1, "B"));
+            expect_acceptance(*this, tx(1, "B"));
             CHECK(!current_execution_point());
             CHECK(native_working_request(a));
         }
@@ -424,6 +455,7 @@ void input_calls_see_projected_lots() {
     const auto fills = events<no::ExecutionAppliedEvent>(host);
     REQUIRE(fills.size() == 1);
     CHECK(fills.front().request().label == "A");
+    only_lot_refusal(host, "B");
 }
 
 void host_quantity_takes_its_place() {
@@ -444,7 +476,9 @@ void host_quantity_takes_its_place() {
     setup.max_open_lots = 1;
     run(host, setup, {100, 100});
     completed(host);
-    CHECK(host.physical_position().lot_count == 2);
+    CHECK(host.physical_position().lot_count == 1);
+    only_fill(host, "A", 100);
+    only_lot_refusal(host, "B");
 }
 
 void replace_turn_with_sale() {
@@ -466,7 +500,7 @@ void replace_turn_with_larger_turn() {
         REQUIRE(first.handle);
         const auto next = h.replace(*first.handle, {no::ReverseTo{-3}, "A", ""});
         REQUIRE(next.successor);
-        // The correction plays the change in magnitude as a buy.
+        // The pending reversal does not reserve a lot for its new target.
         CHECK(h.native_working_request(put(h, tx(-1, "B"))));
     });
 }
@@ -483,8 +517,11 @@ void pending_replacement_keeps_both_lots() {
         cut.intent = reduce(2).intent;
         const auto next = h.replace(*first.handle, cut);
         REQUIRE(next.successor);
-        // The younger lot is only partly covered.
-        expect_placement_refusal(h, tx(-1, "C"));
+        const auto c = expect_acceptance(h, tx(-1, "C"));
+        CHECK(apply(h, *next.successor).closed_units == 2);
+        const auto result = h.execute_current(command(c));
+        REQUIRE(std::holds_alternative<no::MatchRejectedEvent>(result));
+        lot_refusal(std::get<no::MatchRejectedEvent>(result), "C");
     }, 2);
 }
 
@@ -730,15 +767,17 @@ void replacement_asks_again() {
         apply(h, put(h, tx(1, "B")));
         REQUIRE(h.native_working_request(a));
         const auto replacement = h.replace(a, tx(1, "A"));
-        // B filled the only place. A no longer owns a projected lot.
-        REQUIRE(replacement.status == no::ReplaceStatus::ReplaceRejected && !replacement.successor);
-        CHECK(replacement.reason == no::RequestRejectReason::PlacementAdmission);
-        REQUIRE(h.native_working_request(a));
-        const auto rejected = events<no::ReplaceRejectedEvent>(h);
-        REQUIRE(rejected.size() == 1);
-        CHECK(rejected.front().target() == a && rejected.front().ordinal == replacement.event_ordinal);
-        CHECK(rejected.front().reason == no::RequestRejectReason::PlacementAdmission);
-        CHECK(apply(h, a).opened_units == 1);
+        // B filled the only place. The successor faces that book at execution.
+        REQUIRE(replacement.status == no::ReplaceStatus::Replaced && replacement.successor);
+        CHECK(!replacement.reason && !h.native_working_request(a));
+        REQUIRE(h.native_working_request(*replacement.successor));
+        const auto replaced = events<no::ReplacedEvent>(h);
+        REQUIRE(replaced.size() == 1);
+        CHECK(replaced.front().predecessor() == a && replaced.front().ordinal == replacement.event_ordinal);
+        CHECK(replaced.front().successor() == *replacement.successor);
+        const auto result = h.execute_current(command(*replacement.successor));
+        REQUIRE(std::holds_alternative<no::MatchRejectedEvent>(result));
+        lot_refusal(std::get<no::MatchRejectedEvent>(result), "A");
     });
 }
 
@@ -944,6 +983,7 @@ void cohort_owns_younger_lot() {
         return no::ExecutionTerms{facts.default_resolved_price, 1};
     };
     host.calculation = [](Host& h) {
+        if (h.calculations != 1) return;
         apply(h, put(h, tx(2)));
         const auto younger = put(h, tx(1));
         const auto cohort = h.cohort_open();
@@ -952,12 +992,17 @@ void cohort_owns_younger_lot() {
         no::Request cut{no::HostSized{no::HostSizedKind::Close, std::nullopt}, "cut", ""};
         cut.owner = no::BindCohort{cohort};
         put(h, cut);
-        // The host has not supplied a close quantity yet.
-        expect_placement_refusal(h, tx(1));
+        expect_acceptance(h, tx(1));
     };
     auto setup = spec("younger-lot");
     setup.max_open_lots = 2;
-    one_close(host, setup);
+    setup.close_execution = NativeCloseExecution::NextEligiblePoint;
+    run(host, setup, {100, 100});
+    completed(host);
+    const auto fills = events<no::ExecutionAppliedEvent>(host);
+    REQUIRE(fills.size() == 4);
+    CHECK(fills[2].request().label == "cut" && fills[2].closed_units == 1);
+    CHECK(fills[3].opened_units == 1 && host.lots().size() == 2);
 }
 
 void queued_terms() {
@@ -979,42 +1024,12 @@ void queued_terms() {
     setup.max_open_lots = 1;
     run(host, setup, {100, 100});
     completed(host);
-    CHECK(host.physical_position().lot_count == 2);
-    const auto fills = events<no::ExecutionAppliedEvent>(host);
-    REQUIRE(fills.size() == 2);
-    CHECK(fills.front().request().label == "add" && fills.back().request().label == "B");
-    CHECK(fills.back().cursor.point.path_phase == NativePathPhase::Open);
-    const auto rejected = events<no::MatchRejectedEvent>(host);
-    CHECK(rejected.empty());
-}
-
-void a_cheaper_open_cannot_revive_dust() {
-    Host host;
-    host.calculation = [](Host& h) {
-        if (h.calculations != 1) return;
-        put(h, cash_buy(50, no::SizeTime::AtMatch));
-        put(h, tx(1, "B"));
-    };
-    auto setup = spec("deferred-cash");
-    setup.close_execution = NativeCloseExecution::NextEligiblePoint;
-    setup.quantity_grid = 1;
-    setup.max_open_lots = 1;
-    run(host, setup, {100, 50});
-    completed(host);
-    // Below one step at the call, the cash order cannot gain a unit later.
+    CHECK(host.physical_position().lot_count == 1);
     const auto fills = events<no::ExecutionAppliedEvent>(host);
     REQUIRE(fills.size() == 1);
-    CHECK(fills.front().request().label == "B" && fills.front().opened_units == 1);
-    const auto rejected = events<no::MatchRejectedEvent>(host);
-    REQUIRE(rejected.size() == 1);
-    CHECK(rejected.front().request().label == "cash");
-    CHECK(rejected.front().reason == no::MatchRejectReason::TermsUnresolved);
-}
-
-void only_fill(const Host& host, const char* label, double price) {
-    const auto fills = events<no::ExecutionAppliedEvent>(host);
-    CHECK(fills.size() == 1 && fills[0].request().label == label
-          && fills[0].opened_units == 1 && fills[0].resolved_price == price);
+    CHECK(fills.front().request().label == "add" && fills.front().opened_units == 1);
+    CHECK(fills.back().cursor.point.path_phase == NativePathPhase::Open);
+    only_lot_refusal(host, "B");
 }
 
 NativeRunSpec one_slot() {
@@ -1025,26 +1040,57 @@ NativeRunSpec one_slot() {
     return setup;
 }
 
-void lot_limit_at_placement() {
-    // A new entry needs a free place. A market correction owns its place.
+void a_cheaper_open_gives_cash_the_only_place() {
+    Host host;
+    host.calculation = [](Host& h) {
+        if (h.calculations != 1) return;
+        put(h, cash_buy(50, no::SizeTime::AtMatch));
+        put(h, tx(1, "B"));
+    };
+    run(host, one_slot(), {100, 50});
+    completed(host);
+    // The cash buys one whole unit at the open, before B can take the place.
+    only_fill(host, "cash", 50);
+    only_lot_refusal(host, "B");
+}
+
+void a_dearer_open_leaves_the_cash_below_one_step() {
+    for (double cash : {50.0, 100.0}) {
+        Host host;
+        host.calculation = [cash](Host& h) {
+            if (h.calculations != 1) return;
+            put(h, cash_buy(cash, no::SizeTime::AtMatch));
+            expect_acceptance(h, tx(1, "B"));
+        };
+        run(host, one_slot(), {cash, 2 * cash});
+        completed(host);
+        // Half a unit at the open leaves the place for B.
+        only_fill(host, "B", 2 * cash);
+        const auto rejected = events<no::MatchRejectedEvent>(host);
+        REQUIRE(rejected.size() == 1);
+        CHECK(rejected.front().request().label == "cash");
+        CHECK(rejected.front().reason == no::MatchRejectReason::TermsUnresolved);
+    }
+}
+
+void the_lot_limit_follows_match_order_after_replacement() {
     struct Row {
         std::uint64_t limit;
-        no::SubmitStatus submit;
-        no::ReplaceStatus replace;
         std::vector<std::string> fills;
+        std::vector<std::string> refusals;
     };
     const Row rows[] = {
-        {1, no::SubmitStatus::Rejected, no::ReplaceStatus::Replaced,
-         {"successor"}},
-        {2, no::SubmitStatus::Rejected, no::ReplaceStatus::Replaced,
-         {"peer", "successor"}},
-        {3, no::SubmitStatus::Accepted, no::ReplaceStatus::Replaced,
-         {"peer", "submitted", "successor"}},
+        {1, {"peer"}, {"submitted", "successor"}},
+        {2, {"peer", "submitted"}, {"successor"}},
+        {3, {"peer", "submitted", "successor"}, {}},
     };
     for (auto request : {tx(1), cash_buy(100), host_buy()}) {
-        // A fill starts a new projection. Neither a fresh order nor a
-        // replacement of an earlier order owns a place in the full book.
+        // Only a quantity frozen at acceptance faces the full book now.
+        const bool frozen = std::holds_alternative<no::Sized>(request.intent);
         TermsBook seeded;
+        seeded.answer = [](const NativeExecutionTermsFacts& facts) {
+            return no::ExecutionTerms{facts.default_resolved_price, 1.0, no::OpeningShape::Transact};
+        };
         no::RequestHandle original, child;
         seeded.calculation = [&](Host& h) {
             if (h.calculations != 1) return;
@@ -1060,13 +1106,24 @@ void lot_limit_at_placement() {
             const auto placed = h.submit(request);
             request.label = "successor";
             const auto changed = h.replace(original, request);
+            const auto history = h.native_events(seed.ordinal);
+            REQUIRE(history.size() == (frozen ? 2u : 3u) && history[0].command && history[1].command);
+            CHECK(history[0].ordinal == placed.event_ordinal && history[1].ordinal == changed.event_ordinal);
+            if (!frozen) {
+                REQUIRE(placed.status == no::SubmitStatus::Accepted && placed.handle && !placed.reason);
+                REQUIRE(changed.status == no::ReplaceStatus::Replaced && changed.successor && !changed.reason);
+                CHECK(std::holds_alternative<no::AcceptedEvent>(*history[0].command));
+                CHECK(std::holds_alternative<no::ReplacedEvent>(*history[1].command));
+                REQUIRE(history[2].command);
+                const auto* ended = std::get_if<no::CancelledEvent>(&*history[2].command);
+                CHECK(ended && ended->handle() == child && ended->reason == no::CancelReason::OwnerGone);
+                CHECK(!h.native_working_request(original) && !h.native_working_request(child));
+                return;
+            }
             constexpr auto reason = no::RequestRejectReason::PlacementAdmission;
             CHECK(placed.status == no::SubmitStatus::Rejected && !placed.handle && placed.reason == reason);
             CHECK(changed.status == no::ReplaceStatus::ReplaceRejected && !changed.successor
                   && changed.reason == reason);
-            const auto history = h.native_events(seed.ordinal);
-            REQUIRE(history.size() == 2 && history[0].command && history[1].command);
-            CHECK(history[0].ordinal == placed.event_ordinal && history[1].ordinal == changed.event_ordinal);
             const auto* first = std::get_if<no::RejectedEvent>(&*history[0].command);
             const auto* second = std::get_if<no::ReplaceRejectedEvent>(&*history[1].command);
             CHECK(first && first->reason == reason && first->request.label == "submitted");
@@ -1077,27 +1134,31 @@ void lot_limit_at_placement() {
         run(seeded, one_slot(), {100, 100});
         completed(seeded);
         const auto fills = events<no::ExecutionAppliedEvent>(seeded);
-        REQUIRE(fills.size() == 3);
+        REQUIRE(fills.size() == 1);
         CHECK(fills[0].request().label == "seed" && fills[0].opened_units == 1);
-        CHECK(fills[1].handle() == original && fills[1].request().label == "original"
-              && fills[1].opened_units == 1);
-        CHECK(fills[2].request().label == "peer" && fills[2].opened_units == 1);
-        CHECK(accounts(seeded) == 3 && events<no::MatchRejectedEvent>(seeded).empty());
-        const auto armed = events<no::ArmedEvent>(seeded);
-        CHECK(armed.size() == 1 && armed.front().definition->handle == child);
+        const auto rejected = events<no::MatchRejectedEvent>(seeded);
+        REQUIRE(rejected.size() == (frozen ? 2u : 3u));
+        if (frozen) {
+            CHECK(rejected[0].handle() == original);
+            lot_refusal(rejected[0], "original");
+            lot_refusal(rejected[1], "peer");
+        } else {
+            lot_refusal(rejected[0], "peer");
+            lot_refusal(rejected[1], "submitted");
+            lot_refusal(rejected[2], "successor");
+        }
+        CHECK(accounts(seeded) == 1);
+        CHECK(events<no::ArmedEvent>(seeded).empty());
 
         for (const auto& row : rows) {
             TermsBook host;
-            host.answer = [](const NativeExecutionTermsFacts& facts) {
-                return no::ExecutionTerms{facts.default_resolved_price, 1.0, no::OpeningShape::Transact};
-            };
+            host.answer = seeded.answer;
             no::RequestHandle original, child;
             host.calculation = [&](Host& h) {
                 if (h.calculations != 1) return;
                 request.label = "original";
                 original = put(h, request);
-                if (row.limit == 1) expect_placement_refusal(h, tx(1, "peer"));
-                else put(h, tx(1, "peer"));
+                expect_acceptance(h, tx(1, "peer"));
                 auto exit = reduce(1);
                 exit.owner = no::WaitForApplied{original};
                 exit.trigger = no::Limit{120};
@@ -1109,23 +1170,16 @@ void lot_limit_at_placement() {
                 const auto placed = h.submit(request);
                 request.label = "successor";
                 const auto changed = h.replace(original, request);
-                CHECK(placed.status == row.submit && changed.status == row.replace);
+                CHECK(placed.status == no::SubmitStatus::Accepted && changed.status == no::ReplaceStatus::Replaced);
                 // Compare every event of both calls before the next driver point.
                 const auto history = h.native_events(before);
                 REQUIRE(history.size() == 3);
                 REQUIRE(history[0].command && history[1].command);
                 CHECK(history[0].ordinal == placed.event_ordinal);
                 CHECK(history[1].ordinal == changed.event_ordinal);
-                if (row.submit == no::SubmitStatus::Rejected) {
-                    constexpr auto reason = no::RequestRejectReason::PlacementAdmission;
-                    CHECK(!placed.handle && placed.reason == reason);
-                    const auto* first = std::get_if<no::RejectedEvent>(&*history[0].command);
-                    CHECK(first && first->reason == reason && first->request.label == "submitted");
-                } else {
-                    REQUIRE(placed.handle && !placed.reason);
-                    const auto* first = std::get_if<no::AcceptedEvent>(&*history[0].command);
-                    CHECK(first && first->handle() == *placed.handle && first->request().label == "submitted");
-                }
+                REQUIRE(placed.handle && !placed.reason);
+                const auto* first = std::get_if<no::AcceptedEvent>(&*history[0].command);
+                CHECK(first && first->handle() == *placed.handle && first->request().label == "submitted");
                 REQUIRE(changed.successor && !changed.reason);
                 const auto* second = std::get_if<no::ReplacedEvent>(&*history[1].command);
                 CHECK(second && second->predecessor() == original && second->successor() == *changed.successor
@@ -1144,23 +1198,13 @@ void lot_limit_at_placement() {
             for (std::size_t i = 0; i < fills.size(); ++i)
                 CHECK(fills[i].request().label == row.fills[i] && fills[i].opened_units == 1);
             CHECK(accounts(host) == row.fills.size());
-            CHECK(events<no::MatchRejectedEvent>(host).empty());
+            const auto refused = events<no::MatchRejectedEvent>(host);
+            REQUIRE(refused.size() == row.refusals.size());
+            for (std::size_t i = 0; i < refused.size(); ++i)
+                lot_refusal(refused[i], row.refusals[i].c_str());
             CHECK(events<no::ArmedEvent>(host).empty());
         }
     }
-}
-
-void a_dearer_open_keeps_the_unit() {
-    Host host;
-    host.calculation = [](Host& h) {
-        if (h.calculations != 1) return;
-        put(h, cash_buy(100, no::SizeTime::AtMatch));
-        expect_placement_refusal(h, tx(1, "B"));
-    };
-    run(host, one_slot(), {100, 200});
-    completed(host);
-    // The call bought one whole unit. The higher open changes only its price.
-    only_fill(host, "cash", 200);
 }
 
 void sizing_clock_with_and_without_limit() {
@@ -1226,12 +1270,12 @@ void changed_opening_funds() {
     setup.initial_margin_fraction = 1;
     run(host, setup, {100, 50});
     completed(host);
-    // The cheaper open funds both market orders.
+    // Both are affordable, but the first takes the only place.
     const auto fills = events<no::ExecutionAppliedEvent>(host);
-    REQUIRE(fills.size() == 2);
+    REQUIRE(fills.size() == 1);
     CHECK(fills[0].request().label == "A" && fills[0].opened_units == 101);
-    CHECK(fills[1].request().label == "B" && fills[1].opened_units == 1);
-    CHECK(fills[0].resolved_price == 50 && fills[1].resolved_price == 50);
+    CHECK(fills[0].resolved_price == 50);
+    only_lot_refusal(host, "B");
 }
 
 void crossing_sale_at_gap() {
@@ -1331,9 +1375,8 @@ void zero_then_one() {
     };
     run(host, one_slot(), {100, 100});
     completed(host);
-    const auto fills = events<no::ExecutionAppliedEvent>(host);
-    REQUIRE(fills.size() == 2);
-    CHECK(fills[0].request().label == "add" && fills[1].request().label == "B");
+    only_fill(host, "add", 100);
+    only_lot_refusal(host, "B");
 }
 
 struct DeclineFirst : Host {
@@ -1345,29 +1388,50 @@ struct DeclineFirst : Host {
     }
 };
 
-void veto_does_not_revive_peer() {
+void a_veto_leaves_room_for_the_peer() {
     DeclineFirst host;
     host.calculation = [](Host& h) {
         if (h.calculations != 1) return;
         put(h, tx(1, "A"));
-        expect_placement_refusal(h, tx(1, "B"));
+        expect_acceptance(h, tx(1, "B"));
     };
     run(host, one_slot(), {100, 100});
     completed(host);
     const auto rejected = events<no::MatchRejectedEvent>(host);
-    const auto fills = events<no::ExecutionAppliedEvent>(host);
-    // Only A made it to a ready attempt.
-    CHECK((host.attempts == std::vector<std::string>{"A"}));
+    CHECK((host.attempts == std::vector<std::string>{"A", "B"}));
     CHECK(rejected.size() == 1 && rejected[0].reason == no::MatchRejectReason::HostPrecommit
-          && rejected[0].request().label == "A" && fills.empty());
+          && rejected[0].request().label == "A");
+    only_fill(host, "B", 100);
 }
 
-void peer_is_refused_before_veto() {
+void a_sale_frees_the_place_for_a_cash_limit() {
+    Host host;
+    host.calculation = [](Host& h) {
+        if (h.calculations != 1) return;
+        apply(h, put(h, tx(1, "seed")));
+        put(h, {no::Transact{-1}, "sale", "", no::Limit{110}});
+        auto buy = cash_buy(90, no::SizeTime::AtMatch);
+        buy.trigger = no::Limit{90};
+        put(h, buy);
+    };
+    run(host, one_slot(), {100, 110, 90});
+    completed(host);
+    const auto fills = events<no::ExecutionAppliedEvent>(host);
+    REQUIRE(fills.size() == 3);
+    CHECK(fills[1].request().label == "sale" && fills[1].resolved_price == 110
+          && fills[1].closed_units == 1);
+    CHECK(fills[2].request().label == "cash" && fills[2].resolved_price == 90
+          && fills[2].opened_units == 1);
+    CHECK(host.physical_position().lot_count == 1);
+    CHECK(events<no::MatchRejectedEvent>(host).empty());
+}
+
+void the_peer_survives_an_immediate_veto() {
     DeclineFirst host;
     host.calculation = [&host](Host& h) {
         if (h.calculations != 1) return;
         const auto a = put(h, tx(1, "A"));
-        expect_placement_refusal(h, tx(1, "B"));
+        const auto b = expect_acceptance(h, tx(1, "B"));
         // A preview does not ask the host to commit.
         REQUIRE(h.native_working_request(a));
         CHECK(h.inspect_current_execution(command(a)).settlement_readiness == ex::Status::Applied);
@@ -1375,16 +1439,16 @@ void peer_is_refused_before_veto() {
         const auto result = h.execute_current(command(a));
         REQUIRE(std::holds_alternative<no::MatchRejectedEvent>(result));
         CHECK(host.attempts.size() == 1 && host.attempts.front() == "A");
-        CHECK(h.native_working_requests().empty());
+        CHECK(h.native_working_requests().size() == 1 && h.native_working_request(b));
     };
     run(host, one_slot(), {100, 100});
     completed(host);
     const auto rejected = events<no::MatchRejectedEvent>(host);
-    const auto fills = events<no::ExecutionAppliedEvent>(host);
-    CHECK((host.attempts == std::vector<std::string>{"A"}));
+    CHECK((host.attempts == std::vector<std::string>{"A", "B"}));
     CHECK(rejected.size() == 1 && rejected[0].reason == no::MatchRejectReason::HostPrecommit
-          && rejected[0].request().label == "A" && fills.empty()
-          && host.physical_position().signed_units == 0);
+          && rejected[0].request().label == "A");
+    only_fill(host, "B", 100);
+    CHECK(host.physical_position().signed_units == 1);
 }
 
 struct DeclineCut : Host {
@@ -1409,12 +1473,14 @@ void pending_cut_keeps_the_seed() {
     completed(host);
     const auto rejected = events<no::MatchRejectedEvent>(host);
     const auto fills = events<no::ExecutionAppliedEvent>(host);
-    // The later veto cannot undo admission of B.
+    // B reaches the full book before the host vetoes the close.
     CHECK(events<no::RejectedEvent>(host).empty());
-    REQUIRE(rejected.size() == 1 && rejected[0].reason == no::MatchRejectReason::HostPrecommit);
-    REQUIRE(fills.size() == 2 && fills.front().request().label == "seed");
-    CHECK(fills.back().request().label == "B" && fills.back().ordinal < rejected[0].ordinal);
-    CHECK(host.physical_position().signed_units == 2 && host.rows().empty());
+    REQUIRE(rejected.size() == 2);
+    lot_refusal(rejected[0], "B");
+    CHECK(rejected[1].reason == no::MatchRejectReason::HostPrecommit
+          && rejected[1].request().label == "close");
+    REQUIRE(fills.size() == 1 && fills.front().request().label == "seed");
+    CHECK(host.physical_position().signed_units == 1 && host.rows().empty());
 }
 
 void immediate_entry_after_a_pending_cut() {
@@ -1422,20 +1488,23 @@ void immediate_entry_after_a_pending_cut() {
     host.calculation = [](Host& h) {
         if (h.calculations != 1) return;
         const auto b = queue_cut_then_entry(h);
-        CHECK(apply(h, b).opened_units == 1);
+        const auto result = h.execute_current(command(b));
+        REQUIRE(std::holds_alternative<no::MatchRejectedEvent>(result));
+        lot_refusal(std::get<no::MatchRejectedEvent>(result), "B");
         CHECK(h.native_working_requests().size() == 1);
-        CHECK(accounts(h) == 2);
+        CHECK(accounts(h) == 1);
     };
     run(host, one_slot(), {100, 100});
     completed(host);
     const auto rejected = events<no::MatchRejectedEvent>(host);
     // The close is still subject to the host's veto.
-    CHECK(rejected.size() == 1 && rejected[0].reason == no::MatchRejectReason::HostPrecommit
-          && rejected[0].request().label == "close"
-          && host.physical_position().signed_units == 2 && host.rows().empty());
+    REQUIRE(rejected.size() == 2);
+    CHECK(rejected[1].reason == no::MatchRejectReason::HostPrecommit
+          && rejected[1].request().label == "close"
+          && host.physical_position().signed_units == 1 && host.rows().empty());
 }
 
-void flatten_inspects_both_lots() {
+void flatten_inspects_only_the_seed() {
     struct LimitClose final : Host {
         NativePrecommitVerdict validate_execution_precommit(const NativePrecommitView& view) const override {
             return view.inspected_closed_units > 1 ? NativePrecommitVerdict::Refuse
@@ -1450,17 +1519,16 @@ void flatten_inspects_both_lots() {
     };
     run(host, one_slot(), {100, 100});
     completed(host);
-    const auto rejected = events<no::MatchRejectedEvent>(host);
     const auto fills = events<no::ExecutionAppliedEvent>(host);
-    // B fills before the flatten is inspected, so the host sees two lots.
+    // The refused buy leaves one lot for the host to close.
     CHECK(events<no::RejectedEvent>(host).empty());
-    CHECK(rejected.size() == 1 && rejected[0].reason == no::MatchRejectReason::HostPrecommit
-          && rejected[0].request().label == "close" && fills.size() == 2
-          && fills[1].request().label == "B" && host.rows().empty()
-          && host.physical_position().signed_units == 2);
+    only_lot_refusal(host, "B");
+    REQUIRE(fills.size() == 2);
+    CHECK(fills[1].request().label == "close" && fills[1].closed_units == 1);
+    CHECK(host.rows().size() == 1 && host.physical_position().signed_units == 0);
 }
 
-void priced_size(no::SizeTime time) {
+void priced_size(no::SizeTime time, double expected) {
     KernelHost host;
     host.calculation = [time](Host& h) {
         if (h.calculations != 1) return;
@@ -1471,12 +1539,13 @@ void priced_size(no::SizeTime time) {
     };
     run(host, one_slot(), {100, 60});
     completed(host);
-    const auto fills = events<no::ExecutionAppliedEvent>(host);
-    // The better of 100 and the limit is 90. The gap to 60 comes later.
-    REQUIRE(fills.size() == 2);
-    CHECK(fills[0].request().label == "rest" && fills[0].opened_units == 1);
-    CHECK(fills[1].request().label == "cash" && fills[1].opened_units == 2);
-    CHECK(fills[0].resolved_price == 60 && fills[1].resolved_price == 60);
+    // The limit gives a signal price of 90. The match gives a price of 60.
+    only_fill(host, "rest", 60);
+    const auto terms = events<no::TermsResolvedEvent>(host);
+    REQUIRE(terms.size() == 1);
+    CHECK(terms[0].request().label == "cash" && terms[0].input.terms.units == expected);
+    CHECK(terms[0].input.default_resolved_price == 60);
+    only_lot_refusal(host, "cash");
 }
 
 void match_measures_scope() {
@@ -1503,7 +1572,7 @@ void input_accepts_zero_price() {
         void on_native_input(const Bar&, const NativeInputContext& input) override {
             if (input.input_index) return;
             put(*this, tx(1, "A"));
-            expect_placement_refusal(*this, tx(1, "B"));
+            expect_acceptance(*this, tx(1, "B"));
         }
         no::ExecutionTerms resolve_execution_terms(const NativeExecutionTermsFacts& facts) const override {
             auto answer = Host::resolve_execution_terms(facts);
@@ -1515,7 +1584,7 @@ void input_accepts_zero_price() {
     completed(host);
     // The request states the size, so the host may supply zero as its price.
     only_fill(host, "A", 0);
-    CHECK(events<no::MatchRejectedEvent>(host).empty());
+    CHECK(events<no::MatchRejectedEvent>(host).size() == 1);
 }
 
 void deferred_does_not_disable_limits() {
@@ -1528,29 +1597,32 @@ void deferred_does_not_disable_limits() {
     };
     run(host, one_slot(), {100, 90});
     completed(host);
-    const auto fills = events<no::ExecutionAppliedEvent>(host);
-    // Neither waiting limit occupies a place.
-    REQUIRE(fills.size() == 2);
-    CHECK(fills[0].resolved_price == 90 && fills[1].resolved_price == 90);
-    CHECK(fills[0].request().label == "rest" && fills[1].request().label == "second");
+    only_fill(host, "rest", 90);
+    const auto rejected = events<no::MatchRejectedEvent>(host);
+    REQUIRE(rejected.size() == 2);
+    CHECK(rejected[0].request().label == "cash"
+          && rejected[0].reason == no::MatchRejectReason::TermsUnresolved);
+    lot_refusal(rejected[1], "second");
 }
 
 void resting_after_flatten() {
     Host host;
     host.calculation = [](Host& h) {
         if (h.calculations == 1) {
-            // Fund one unit at the call so the flatten has a lot to close.
             put(h, cash_buy(100, no::SizeTime::AtMatch));
-            expect_placement_refusal(h, {no::Transact{1}, "B", "", no::Limit{40}});
+            expect_acceptance(h, {no::Transact{1}, "B", "", no::Limit{40}});
         }
         if (h.calculations == 2) put(h, flat());
     };
     run(host, one_slot(), {100, 50, 50, 40});
     completed(host);
     const auto fills = events<no::ExecutionAppliedEvent>(host);
-    // A later flatten cannot revive the refused limit.
-    CHECK(fills.size() == 2 && fills[0].request().label == "cash"
-          && fills[1].closed_units == 1 && host.lots().empty());
+    // The flatten releases the place before the limit is reached.
+    REQUIRE(fills.size() == 3);
+    CHECK(fills[0].request().label == "cash" && fills[0].opened_units == 2);
+    CHECK(fills[1].closed_units == 2);
+    CHECK(fills[2].request().label == "B" && fills[2].resolved_price == 40);
+    CHECK(host.lots().size() == 1);
 }
 
 void queued_cut_at_zero() {
@@ -1568,13 +1640,12 @@ void queued_cut_at_zero() {
     completed(host);
     const auto fills = events<no::ExecutionAppliedEvent>(host);
     // The stated reduction can fill at zero.
-    REQUIRE(fills.size() == 3);
+    REQUIRE(fills.size() == 2);
     CHECK(fills[0].request().label == "A" && fills[0].resolved_price == 2);
-    CHECK(fills[1].request().label == "B" && fills[1].resolved_price == 2);
-    CHECK(fills[2].closed_units == 1 && fills[2].resolved_price == 0);
-    CHECK(host.lots().size() == 1 && host.lots().front().entry_id == "B");
+    CHECK(fills[1].closed_units == 1 && fills[1].resolved_price == 0);
+    CHECK(host.lots().empty());
     CHECK(events<no::RejectedEvent>(host).empty());
-    CHECK(events<no::MatchRejectedEvent>(host).empty());
+    only_lot_refusal(host, "B");
 }
 
 void explicit_sale_at_the_open() {
@@ -1648,18 +1719,20 @@ void partial_amounts_share_a_budget() {
         auto buy = tx(2, "A");
         buy.capacity = no::PointBudget{1};
         put(h, buy);
-        expect_placement_refusal(h, tx(1, "B"));
+        expect_acceptance(h, tx(1, "B"));
     };
     run(explicit_host, one_slot(), {100, 100, 100});
     completed(explicit_host);
     const auto actual = events<no::ExecutionAppliedEvent>(explicit_host);
-    // One admission covers both slices, with one host call per ready attempt.
-    REQUIRE(actual.size() == 2);
-    CHECK(actual[0].request().label == "A" && actual[1].request().label == "A");
-    CHECK(actual[1].cursor.point.ordinal > actual[0].cursor.point.ordinal);
-    CHECK(actual[0].opened_units == 1 && actual[1].opened_units == 1);
-    CHECK((explicit_host.attempts == std::vector<std::string>{"A", "A"}));
-    CHECK(events<no::MatchRejectedEvent>(explicit_host).empty());
+    // B and the second slice of A both face the lot opened by the first slice.
+    REQUIRE(actual.size() == 1);
+    CHECK(actual[0].request().label == "A" && actual[0].opened_units == 1);
+    CHECK((explicit_host.attempts == std::vector<std::string>{"A", "B", "A"}));
+    const auto refused = events<no::MatchRejectedEvent>(explicit_host);
+    REQUIRE(refused.size() == 2);
+    lot_refusal(refused[0], "B");
+    lot_refusal(refused[1], "A");
+    CHECK(refused[1].cursor.point.ordinal > actual[0].cursor.point.ordinal);
 }
 
 void full_budget_close() {
@@ -1702,9 +1775,8 @@ void immediate_before_deferred() {
     };
     run(host, one_slot(), {100, 100});
     completed(host);
-    const auto fills = events<no::ExecutionAppliedEvent>(host);
-    REQUIRE(fills.size() == 2);
-    CHECK(fills[0].request().label == "B" && fills[1].request().label == "add");
+    only_fill(host, "B", 100);
+    only_lot_refusal(host, "add");
 }
 
 void refused_opening_leaves_room() {
@@ -1781,8 +1853,7 @@ void rejected_shape(no::OpeningShape shape, no::Capacity capacity) {
         no::Request sell{no::HostSized{no::HostSizedKind::Open, no::Side::Short}, "sell", ""};
         sell.capacity = capacity;
         put(h, sell);
-        // No closing amount has been supplied for the opposite order.
-        expect_placement_refusal(h, tx(1));
+        expect_acceptance(h, tx(1));
     };
     auto setup = spec("refused-shape");
     setup.max_open_lots = 1;
@@ -1791,9 +1862,9 @@ void rejected_shape(no::OpeningShape shape, no::Capacity capacity) {
     completed(host);
     REQUIRE(host.calculations == 2);
     const auto rejected = events<no::MatchRejectedEvent>(host);
-    CHECK(std::any_of(rejected.begin(), rejected.end(), [](const auto& row) {
-        return row.request().label == "sell" && row.reason == no::MatchRejectReason::InvalidTerms;
-    }));
+    REQUIRE(rejected.size() == 2);
+    CHECK(rejected[0].request().label == "sell" && rejected[0].reason == no::MatchRejectReason::InvalidTerms);
+    lot_refusal(rejected[1], "open");
 }
 
 void equal_step_replacement() {
@@ -1818,10 +1889,10 @@ void continuous_boundary() {
     host.calculation = [](Host& h) {
         apply(h, put(h, tx(1)));
         const auto cut = put(h, reduce(0.995));
-        // The call leaves a positive residual even if settlement later absorbs it.
-        expect_placement_refusal(h, tx(1));
+        const auto buy = expect_acceptance(h, tx(1));
         const auto actual = apply(h, cut);
         CHECK(actual.closed_units == 1 && h.physical_position().lot_count == 0);
+        CHECK(apply(h, buy).opened_units == 1);
     };
     auto setup = spec("continuous-boundary");
     setup.quantity_tolerance = 0.01;
@@ -1839,13 +1910,14 @@ void single_budgeted_order() {
     };
     run(host, one_slot(), {10, 10, 10});
     completed(host);
-    // The two points spend one unit each under the original admission.
+    // The second point would open a second lot for the same handle.
     const auto fills = events<no::ExecutionAppliedEvent>(host);
-    REQUIRE(fills.size() == 2);
-    CHECK(fills.front().handle() == fills.back().handle());
-    CHECK(fills[0].opened_units == 1 && fills[1].opened_units == 1);
-    CHECK(fills[0].cursor.point.ordinal < fills[1].cursor.point.ordinal);
-    CHECK(events<no::MatchRejectedEvent>(host).empty());
+    const auto rejected = events<no::MatchRejectedEvent>(host);
+    REQUIRE(fills.size() == 1 && rejected.size() == 1);
+    CHECK(fills.front().handle() == rejected.front().handle());
+    CHECK(fills[0].opened_units == 1);
+    CHECK(fills[0].cursor.point.ordinal < rejected[0].cursor.point.ordinal);
+    lot_refusal(rejected[0], "open");
 }
 
 void pending_host_close() {
@@ -1858,8 +1930,7 @@ void pending_host_close() {
         apply(h, put(h, tx(1)));
         no::Request close{no::HostSized{no::HostSizedKind::Close, std::nullopt}, "cut", ""};
         put(h, ranked(close, false));
-        // An unanswered close has no units to spend yet.
-        expect_placement_refusal(h, ranked(tx(1), true));
+        expect_acceptance(h, ranked(tx(1), true));
     };
     run(host, one_slot(), {10, 10});
     completed(host);
@@ -1867,18 +1938,21 @@ void pending_host_close() {
     const auto fills = events<no::ExecutionAppliedEvent>(host);
     REQUIRE(fills.size() == 2);
     CHECK(fills.back().closed_units == 1 && host.lots().empty());
+    only_lot_refusal(host, "open");
 }
 
 void frozen_replacement_at_capacity() {
     at_close([](Host& h) {
         const auto first = working_across_cancel(h, tx(1));
         apply(h, put(h, tx(1)));
-        // A rejected replacement leaves the original market buy executable.
+        // The original remains working but also faces the full book.
         const auto result = h.replace(first, cash_buy(100));
         CHECK(result.status == no::ReplaceStatus::ReplaceRejected && !result.successor);
         CHECK(result.reason == no::RequestRejectReason::PlacementAdmission);
         REQUIRE(h.native_working_request(first));
-        CHECK(apply(h, first).opened_units == 1);
+        const auto outcome = h.execute_current(command(first));
+        REQUIRE(std::holds_alternative<no::MatchRejectedEvent>(outcome));
+        lot_refusal(std::get<no::MatchRejectedEvent>(outcome), "open");
     });
 }
 
@@ -1901,12 +1975,12 @@ void frozen_stop_size() {
 }  // namespace
 
 int main() {
-    test("a cash correction keeps the first play and adds the difference", replaced_cash_buy);
-    test("a market entry may change its sizing within its group", market_correction_at_capacity);
+    test("a larger cash replacement opens one lot", replaced_cash_buy);
+    test("a market entry may change its sizing and group", market_correction_at_capacity);
     test("an equal host correction leaves room for a literal buy", equal_host_correction);
-    test("an equal close correction keeps the first reduction", corrected_close_keeps_its_first_play);
-    test("a third market entry is refused before any fills", third_entry_while_flat);
-    test("the lot limit applies to both calls for every quantity", lot_limit_at_placement);
+    test("a replaced close leaves both lots held", a_replaced_close_leaves_both_lots_held);
+    test("the third market entry reaches a full book", third_entry_while_flat);
+    test("the lot limit follows match order after replacement", the_lot_limit_follows_match_order_after_replacement);
     test("a close validates its new owner and share", validate_close_replacement);
     test("an amended share allows for its sibling", share_after_sibling);
     test("a share below one step reserves no units", fractional_claim_below_step);
@@ -1916,27 +1990,27 @@ int main() {
     test("explicit sales use the actual opening quote", explicit_sale_at_the_open);
     test("the first market entry takes the only place", [] { two_market_entries(false); });
     test("cancelling the first market entry restores its place", [] { two_market_entries(true); });
-    test("closing two lots makes room for two entries", two_pending_sales);
-    test("resting orders keep their admission", [] {
+    test("two buys reach the full book before the close", two_pending_sales);
+    test("the first limit reached takes the place", [] {
         reached_in_reverse_order<Host>();
         reached_in_reverse_order<KernelHost>();
     });
     test("a replacement can close across two lots", replacement_sees_both_lots);
     test("a replacement measures the new share", replacement_counts_the_new_share);
     test("a replacement spends only its own lot", replaced_close_does_not_spill);
-    test("long reduce before entry", [] { check_order(1, First::Reduce, long_after_cut); });
+    test("long reduce before entry", [] { check_order(1, First::Reduce, full_book); });
     test("long entry before reduce", [] { check_order(1, First::Entry, full_book); });
     test("short reduce before entry", [] { check_order(-1, First::Reduce, short_after_cut); });
-    test("a limit cannot displace a market entry at capacity", change_to_limit);
-    test("a pending buy blocks replacement of a resting order", replace_at_limit);
-    test("a cancellation restores the projected book", cancel_resets_book);
-    test("a market correction plays its size change", replacement_changes_the_book);
-    test("the size available at the call determines the projection", sizing_at_call);
+    test("a limit can replace a pending market entry", change_to_limit);
+    test("a pending buy fills ahead of a replacement", replace_at_limit);
+    test("a cancellation leaves the other buys in order", cancel_resets_book);
+    test("a market replacement opens only its own lot", replacement_changes_the_book);
+    test("only filled orders occupy places", sizing_at_call);
     test("an unresolved cash amount leaves room for one entry", unresolved_size_leaves_room);
-    test("input calls see projected lots without a decision point", input_calls_see_projected_lots);
+    test("input orders compete at the match", input_orders_compete_at_the_match);
     test("a host quantity waits for its answer", host_quantity_takes_its_place);
     test("a turn replaced by a sale stays pending", replace_turn_with_sale);
-    test("growing a turn plays a buy", replace_turn_with_larger_turn);
+    test("a larger reversal does not reserve a lot", replace_turn_with_larger_turn);
     test("a pending replacement leaves both lots occupied", pending_replacement_keeps_both_lots);
     test("a replaced close follows the ranked add", replacement_closes_after_add);
     test("a replaced close settles against its new owner", replacement_closes_new_owner);
@@ -1950,27 +2024,28 @@ int main() {
     test("same-side scope", same_side_scope);
     test("settled fills use the run trigger", settled_fills_use_the_run_trigger);
     test("nested flatten", nested_flatten);
-    test("a pending cohort close leaves both lots occupied", cohort_owns_younger_lot);
+    test("a cohort close frees the younger lot before an add", cohort_owns_younger_lot);
     test("queued terms", queued_terms);
-    test("a cheaper open cannot revive dust", a_cheaper_open_cannot_revive_dust);
-    test("a dearer open keeps the unit", a_dearer_open_keeps_the_unit);
+    test("a cheaper open gives cash the only place", a_cheaper_open_gives_cash_the_only_place);
+    test("a dearer open leaves the cash below one step", a_dearer_open_leaves_the_cash_below_one_step);
     test("sizing rate is independent of the limit", sizing_clock_with_and_without_limit);
     test("input alone cannot freeze an amount", input_is_not_a_sizing_point);
     test("the actual answer determines quantity", match_owns_answer);
-    test("a cheaper open can fund both transactions", changed_opening_funds);
+    test("two affordable buys compete for one place", changed_opening_funds);
     test("a lot limit does not clip a crossing sale", crossing_sale_at_gap);
-    test("an amount supplied at the open trades alongside its peer", zero_then_one);
-    test("a veto cannot revive a refused peer", veto_does_not_revive_peer);
-    test("the peer is refused before the immediate veto", peer_is_refused_before_veto);
+    test("an amount supplied at the open takes the only place", zero_then_one);
+    test("a veto leaves room for the peer", a_veto_leaves_room_for_the_peer);
+    test("a sale frees the place for a cash limit", a_sale_frees_the_place_for_a_cash_limit);
+    test("the peer survives an immediate veto", the_peer_survives_an_immediate_veto);
     test("a pending cut keeps the seed", pending_cut_keeps_the_seed);
-    test("an immediate entry uses the place freed by a cut", immediate_entry_after_a_pending_cut);
-    test("flatten inspects both lots after the add fills", flatten_inspects_both_lots);
-    test("a signal uses the limit at the call", [] { priced_size(no::SizeTime::AtAcceptance); });
-    test("a resolved order keeps the limit size across a gap", [] { priced_size(no::SizeTime::AtMatch); });
+    test("a pending cut leaves no place for an immediate entry", immediate_entry_after_a_pending_cut);
+    test("flatten inspects only the seed after a refused add", flatten_inspects_only_the_seed);
+    test("a signal uses the limit at the call", [] { priced_size(no::SizeTime::AtAcceptance, 2); });
+    test("a resolved order sizes at the better open", [] { priced_size(no::SizeTime::AtMatch, 3); });
     test("a deferred fraction measures all actual lots", match_measures_scope);
     test("a stated buy can open at a host quote of zero", input_accepts_zero_price);
     test("a deferred quantity does not disable priced calls", deferred_does_not_disable_limits);
-    test("a later flatten cannot revive a refused limit", resting_after_flatten);
+    test("a flatten frees the place before the limit is reached", resting_after_flatten);
     test("an explicit queued cut can close at zero", queued_cut_at_zero);
     test("a calculation keeps its own time", calculation_is_not_the_open);
     test("a point budget measures the resolved amount", partial_amounts_share_a_budget);
@@ -1986,7 +2061,7 @@ int main() {
     });
     test("equal step replacement", equal_step_replacement);
     test("continuous boundary", continuous_boundary);
-    test("a partial fill does not renew the lot check", single_budgeted_order);
+    test("each partial fill faces the lot limit", single_budgeted_order);
     test("a pending host close does not free a place", pending_host_close);
     test("a frozen replacement reports admission at the call", frozen_replacement_at_capacity);
     test("the stop sets the sizing price when farther away", frozen_stop_size);

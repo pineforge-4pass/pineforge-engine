@@ -382,7 +382,10 @@ typedef enum pf_native_size_basis_e {
     PF_NATIVE_SIZE_BASIS_EQUITY_FRACTION = 1  /**< `intent_value` fraction of marked equity. */
 } pf_native_size_basis_t;
 
-/** Recorded timing tag. Both values size and check the order at the call. */
+/** When a SIZED request converts to units. AT_MATCH uses the match's
+ *  account rate and marks current equity at the sizing price.
+ *  AT_ACCEPTANCE converts and checks the units at submit or replace
+ *  using the call's rate and equity marked at the decision price. */
 typedef enum pf_native_size_time_e {
     PF_NATIVE_SIZE_AT_MATCH      = 0,
     PF_NATIVE_SIZE_AT_ACCEPTANCE = 1
@@ -817,10 +820,11 @@ typedef enum pf_native_gaps_e {
                                *   answers #PF_NATIVE_ABSENT on that input. */
 } pf_native_gaps_t;
 
-/** Expected order price at the call. RESOLVED and SIGNAL use the market
- *  quote with signed slippage for a market order. SIGNAL_ON_TICK rounds
- *  on the instrument tick before and after market slippage. Both signal
- *  choices also record the sizing price. */
+/** RESOLVED uses the match price for AT_MATCH and the expected order
+ *  price at the call for AT_ACCEPTANCE. Both signal choices freeze the
+ *  expected price at the call for either timing choice. A market order
+ *  includes signed slippage; SIGNAL_ON_TICK rounds on the instrument
+ *  tick before and after market slippage. */
 typedef enum pf_native_size_price_e {
     PF_NATIVE_SIZE_PRICE_RESOLVED       = 0,
     PF_NATIVE_SIZE_PRICE_SIGNAL         = 1,
@@ -1057,8 +1061,7 @@ typedef enum pf_native_reject_reason_e {
     PF_NATIVE_REJECT_INVALID_OWNER          = 4,
     PF_NATIVE_REJECT_INVALID_QUANTITY_BASIS = 5,
     PF_NATIVE_REJECT_INVALID_GROUP          = 6,
-    PF_NATIVE_REJECT_PLACEMENT_ADMISSION    = 7  /**< Admission refused the placement, whether the quantity
-                                                  *   was stated directly, frozen at acceptance or supplied by the host. */
+    PF_NATIVE_REJECT_PLACEMENT_ADMISSION    = 7  /**< The quantity frozen at acceptance failed opening admission. */
 } pf_native_reject_reason_t;
 
 /** Why a live request left the book unfilled — `native_order::CancelReason`:
@@ -1079,7 +1082,7 @@ typedef enum pf_native_match_reject_e {
     PF_NATIVE_MATCH_REJECT_NONPOSITIVE_PRICE     = 0,
     PF_NATIVE_MATCH_REJECT_OPENING_DIRECTION     = 1, /**< `allowed_open_directions`. */
     PF_NATIVE_MATCH_REJECT_MAX_ABS_UNITS         = 2,
-    PF_NATIVE_MATCH_REJECT_MAX_OPEN_LOTS         = 3, /**< Kept for older journals; no longer emitted. */
+    PF_NATIVE_MATCH_REJECT_MAX_OPEN_LOTS         = 3, /**< The fill would exceed the open lot limit. */
     PF_NATIVE_MATCH_REJECT_INITIAL_MARGIN        = 4,
     PF_NATIVE_MATCH_REJECT_TERMS_UNRESOLVED      = 5,
     PF_NATIVE_MATCH_REJECT_INVALID_TERMS         = 6,
