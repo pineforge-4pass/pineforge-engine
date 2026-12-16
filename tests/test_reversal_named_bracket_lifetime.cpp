@@ -128,7 +128,8 @@ public:
         const bool two = route == Route::TwoLots;
         const int opener = two ? 1 : 0;
         const int held = two ? 7 : 5;
-        need(positions[flip - 1] == -side * held && before.guards == 2
+        // expectation corrected: 2 -> 1, because both resting prices belong to Entry's one exit.
+        need(positions[flip - 1] == -side * held && before.guards == 1
              && before.from == "Entry"
              && before.limit == old_limit() && before.stop == old_stop(),
              "the original lots and their two resting bracket legs are required");
@@ -164,7 +165,8 @@ public:
             c.equal(key + "signed position", positions[i], units);
             if (i < flip) continue;
             const bool fresh = reissue && i > flip && i < end;
-            c.equal(key + "guard legs", books[i].guards, fresh ? 2 : 0);
+            // expectation corrected: 2 -> 1, because the reissued guard also has one row.
+            c.equal(key + "guard rows", books[i].guards, fresh ? 1 : 0);
             if (fresh) {
                 c.equal(key + "new owner", books[i].from, next_id);
                 c.equal(key + "new limit", books[i].limit, 100 + side * 14);

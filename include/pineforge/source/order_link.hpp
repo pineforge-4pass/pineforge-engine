@@ -153,8 +153,11 @@ public:
         double percent = absent, plan = absent, basis = absent;
         std::uint64_t place = 0;
         const PineCancellationReceipt* cancellation = nullptr;
+        std::uint64_t exit_number = 0; // Only an exit attached to a lot has a number.
     };
     int standing_orders(const std::function<bool(const StandingOrder&)>& visit) const;
+    // The host shows all working prices of one lot's exit in a single row.
+    int pending_orders(const std::function<bool(const StandingOrder&)>& visit) const;
 
     void hash_state(BrokerStateHashSink&) const;
     // Same fold, returning the number of note and comment writes to

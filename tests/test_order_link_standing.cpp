@@ -102,10 +102,10 @@ void lot_exit() {
     s.play(0, 50, [&](bool) { s.strategy_entry("lot", true, none, none, 2.5); });
     s.play(1, 50, [&](bool) {
         s.strategy_exit("pair", "lot", 54, 45);
-        // Derived from the machine's state; the old value had no TradingView reading.
-        s.count(2, "two prices");
-        s.row(0, "pair", "lot", false, 2.5, 54, none);
-        s.row(1, "pair", "lot", false, 2.5, none, 45);
+        // expectation corrected: 2 -> 1, because the host shows one row per exit with both prices.
+        // The machine keeps two orders (rule 11).
+        s.count(1, "one exit with two prices");
+        s.row(0, "pair", "lot", false, 2.5, 54, 45);
     });
     s.play(2, 55);
     s.count(0, "limit takes its sibling away");
@@ -127,9 +127,34 @@ void waiting_exit() {
               "no lot yet");
     });
     s.play(1, 48);
-    s.count(2, "exit attached");
-    s.row(0, "guard", "later", false, 3, 52, none);
-    s.row(1, "guard", "later", false, 3, none, 44);
+    // expectation corrected: 2 -> 1, because attaching the exit puts both prices on its one row.
+    s.count(1, "exit attached");
+    s.row(0, "guard", "later", false, 3, 52, 44);
+    s.finish();
+}
+
+void one_bracket_per_lot() {
+    Strategy s;
+    s.play(0, 50, [&](bool) { s.strategy_order("lot", true, 2); });
+    s.play(1, 50, [&](bool) { s.strategy_order("lot", true, 4); });
+    s.play(2, 51, [&](bool) {
+        // The two openings share an id. At a quarter per tick each has
+        // a limit four above its own opening and a stop five below it.
+        s.strategy_exit("pair", "lot", none, none, none, none, none, 100, {}, none, {}, 16, 20);
+    });
+    s.count(2, "one bracket per opening");
+    s.row(0, "pair", "lot", false, 2, 54, 45);
+    s.row(1, "pair", "lot", false, 4, 55, 46);
+    double stop = none, limit = none, start = none;
+    for (int i = 0; i < 2; ++i) {
+        check(strategy_pending_order_level_resolved(&s, i) == 1, "attached exit");
+        check(strategy_pending_order_effective_levels(&s, i, &stop, &limit, &start) == 0
+              && stop == 45 + i && limit == 54 + i && std::isnan(start), "C levels by lot");
+    }
+    double units = none;
+    int close_only = 0, partition = 0;
+    check(strategy_pending_order_fill_qty(&s, 2, 51, &units, &close_only, &partition) == -1,
+          "no third row to probe");
     s.finish();
 }
 
@@ -241,6 +266,7 @@ int main() {
     queue_order();
     lot_exit();
     waiting_exit();
+    one_bracket_per_lot();
     shared_note_on_two_covers();
     close_sites();
     cancel_now();

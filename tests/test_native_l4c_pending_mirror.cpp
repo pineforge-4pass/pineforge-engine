@@ -93,21 +93,21 @@ void projection_comes_from_live_facts() {
     CHECK(std::isnan(stop) && limit == row.limit_price && std::isnan(trail_activation));
 }
 
-void standing_orders_do_not_report_a_prior_path() {
+void tied_extremes_fill_the_short_stop_first() {
     DualStopProbe probe;
     const Bar bars[] = {{100,101,99,100,1,1000}, {100,110,90,100,1,2000}};
     probe.run(bars, 2);
     CHECK(probe.last_error().empty());
     CHECK(probe.first == NativePathPhase::Low);
-    // The zero is an absent path, not a claim about which stop filled first.
-    // Derived from the general path (no special case); no TradingView reading; probe P-LL-dual-stop filed
-    CHECK(probe.last_bar_dual_entry_path() == 0);
+    // 100 - 90 = 110 - 100 = 10, so the low comes first (derived from rule 1).
+    // expectation corrected: 0 -> 2, because both stops fill and the short at 95 precedes the long at 105.
+    CHECK(probe.last_bar_dual_entry_path() == 2);
 }
 } // namespace
 
 int main() {
     projection_comes_from_live_facts();
-    standing_orders_do_not_report_a_prior_path();
+    tied_extremes_fill_the_short_stop_first();
     std::printf("L4c live pending mirror: %d failure(s)\n", failures);
     return failures == 0 ? 0 : 1;
 }

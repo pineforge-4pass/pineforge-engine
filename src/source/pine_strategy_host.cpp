@@ -1732,7 +1732,7 @@ source::PineStrategyHost::source_pending_view() const {
     source_pending_view_cache_.clear();
     // The reference return needs a buffer. Only the caller reads it; even
     // another read within this calculation starts again from the link.
-    link_.standing_orders([&](const OrderLink::StandingOrder& order) {
+    link_.pending_orders([&](const OrderLink::StandingOrder& order) {
         auto& row = source_pending_view_cache_.emplace_back();
         row.id.assign(order.prefix);
         row.id.append(order.id);

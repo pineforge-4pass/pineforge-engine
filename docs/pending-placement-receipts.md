@@ -36,8 +36,9 @@ separate work.
 The public size-aware `pf_pending_order_v1_t` retains every existing field at
 its original offset. That is a layout guarantee, not a claim that every value
 is a permanent constant or that the retired `PendingOrder` remains executable.
-`PendingIntentView` projects each row from live native request facts, adapter
-placement facts, and terminal receipts. Dynamic-layout readers can discover
+`PendingIntentView` reads the standing orders. Each exit on a lot has one row
+with all its working prices and the first live price's units and comment.
+A queue place is not a placement receipt. Dynamic-layout readers can discover
 appended fields while older prefix readers retain their layout. Mirror-fidelity
 twins check those value projections separately from the immutable v1 prefix.
 

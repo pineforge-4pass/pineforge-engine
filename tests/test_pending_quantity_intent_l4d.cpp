@@ -135,10 +135,11 @@ void minimum_slot_keeps_the_whole_lot() {
     CHECK(o && o->quantity_intent_numerator == 50.0);
     // Derived from the general path (no special case); no TradingView reading; probe P-LL-half-lot filed
     CHECK(o && o->quantity_reservation_present == 0U);
-    CHECK(b.first_rows.size() == 2); // Derived from the general path (no special case); no TradingView reading; probe P-LL-half-lot filed
-    // expectation corrected: 1 -> 2, because rule 10 grants the only step to the first bracket.
-    // Its limit and stop both keep their places. The second bracket gets neither.
-    CHECK(b.rows.size() == 2);
+    // expectation corrected: 2 -> 1, because the host shows both prices of the first bracket together.
+    CHECK(b.first_rows.size() == 1);
+    CHECK(o && o->limit_price == 120.0 && o->stop_price == 90.0);
+    // expectation corrected: 2 -> 1, because the second bracket gets no step and adds no row.
+    CHECK(b.rows.size() == 1);
     CHECK(find(b.rows, "half") != nullptr);
     CHECK(find(b.rows, "blocked") == nullptr);
 }

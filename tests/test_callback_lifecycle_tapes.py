@@ -241,7 +241,9 @@ def pair_hold_barrier(fixtures, lib, strategy_class, inputs_run_kwargs):
             for o in book if o.get("from_entry") == from_entry]
     if held:
         return f"{name}: expected no {from_entry} order with units after the reversal, got {held}"
-    rows = [(o.get("id"), o.get("is_long"), o.get("qty")) for o in book]
+    # No qty was written. The market transaction includes the long it closes.
+    rows = [(o.get("id"), o.get("is_long"), o.get("pine_frozen_market_instruction_transaction_units"))
+            for o in book]
     qty = rows[0][2] if len(rows) == 1 else None
     if (qty is None or rows[0][:2] != (short_id, 0)
             or round(float(qty), 8) != round(units, 8)):

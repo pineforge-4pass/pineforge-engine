@@ -300,7 +300,8 @@ void retention(double request, double expected) {
     const auto levels = [&](int bar, std::vector<double> limits, std::vector<double> stops) {
         std::vector<double> seen_limits, seen_stops;
         const auto& pending = s.readings[bar].pending;
-        count("prices on bar " + std::to_string(bar), pending.size(), limits.size() + stops.size());
+        // expectation corrected: 2 -> 1, because both prices belong to the same exit on this lot.
+        count("exits on bar " + std::to_string(bar), pending.size(), limits.empty() && stops.empty() ? 0 : 1);
         for (const auto& leg : pending) {
             require(std::string(leg.id) == "guard" && std::string(leg.from_entry) == "held"
                     && !leg.is_long && leg.qty == expected, "wrong exit on bar " + std::to_string(bar));
@@ -349,7 +350,10 @@ void groups() {
     s.calls[14] = enter("B", 5);
     s.play();
     s.book(8, all, 0);
-    count("two levels on eight lots", s.readings[8].pending.size(), 16);
+    // expectation corrected: 16 -> 8, because each lot has one exit row with both prices.
+    count("two levels on eight lots", s.readings[8].pending.size(), 8);
+    for (const auto& row : s.readings[8].pending)
+        require(row.limit_price == 70 && row.stop_price == 35, "incomplete guard");
     s.book(9, all, 0);
     count("only named closes", s.readings[9].pending.size(), 4);
     const std::vector<Lot> rest{all[2], all[3], all[6], all[7]};

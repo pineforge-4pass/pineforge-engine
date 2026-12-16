@@ -261,17 +261,15 @@ public:
     }
     void check_bound_exit() const {
         const auto& view = pending_intent_view();
-        require(view.size() == 2, "the filled sell has two working prices");
-        bool limit = false, stop = false;
-        for (int i = 0; i < view.size(); ++i) {
-            pf_pending_order_v1_t row{};
-            require(view.copy_v1(i, &row) == 0 && std::strcmp(row.id, "owner-exit") == 0
-                    && std::strcmp(row.from_entry, "bound-parent") == 0
-                    && row.is_long && row.qty == 1.0, "each leg covers the new short");
-            limit |= row.limit_price == 50.0 && std::isnan(row.stop_price);
-            stop |= row.stop_price == 200.0 && std::isnan(row.limit_price);
-        }
-        require(limit && stop, "the new short has its limit and stop");
+        // expectation corrected: 2 -> 1, because the host shows one row per exit with both prices.
+        // The machine keeps two orders (rule 11).
+        require(view.size() == 1, "the filled sell has one exit");
+        pf_pending_order_v1_t row{};
+        require(view.copy_v1(0, &row) == 0 && std::strcmp(row.id, "owner-exit") == 0
+                && std::strcmp(row.from_entry, "bound-parent") == 0
+                && row.is_long && row.qty == 1.0, "the exit covers the new short");
+        require(row.limit_price == 50.0 && row.stop_price == 200.0,
+                "the new short has its limit and stop");
     }
     void reverse_after_owner() {
         owner_seen = true;

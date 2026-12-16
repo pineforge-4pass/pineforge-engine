@@ -62,7 +62,10 @@ writable engine state. Ordinary/revoked operations project false flags and NaN
 legacy quantity values exactly as the old inactive sidecars did.
 
 Six fields append the source kind, own/total units and target ID (char[64],
-truncation indicator and full string hash). The broker hash folds the kind and
+truncation indicator and full string hash). For a default-sized market entry,
+`qty` and `frozen_default_qty` are `NaN`. Read
+`pine_frozen_market_instruction_transaction_units` for the whole transaction,
+including any units that close the opposite position. The broker hash folds the kind and
 only its live payload; QuantityRequest and placement facts are already folded
 at their owning order. Metadata mutation checks refuse hidden nested fields,
 changed variant/enum alternatives, removed or conditional folds, and waivers.

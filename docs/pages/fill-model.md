@@ -11,12 +11,10 @@ admission and scheduling rules, and the ordinary bar scan and callback-driven
 scan are separate. The responsibilities below guide their consolidation without
 claiming that a single unified scheduler already exists.
 
-The compatibility pending-order object is retired: a resting order is a native
-request plus the source adapter's placement snapshot, which fixes the historical
-placement facts (prior close, entry capacity, opposite-market predecessor) when
-the order is placed ([admission model](@ref market_admission)). Cancellation has
-an explicit terminal receipt. None of this proves that the remaining Pine
-predicates are generic.
+The machine keeps a limit and a stop as separate working orders. The Pine
+host's [pending-order mirror](@ref live_surface_pending_mirror) shows both
+prices on one row per exit on each lot. The row is a read of the book and
+does not determine fill priority.
 
 ## Responsibilities
 

@@ -37,8 +37,8 @@ these recomputation controls.
 | `strategy_last_bar_dual_entry_path` | Read which side won a same-bar dual-entry-stop arbitration on the last dispatched bar (`0` none, `1` long-first, `2` short-first, `-1` if `s` is `NULL`). | N/A — read-only per-bar snapshot. | No |
 | `strategy_set_broker_state_hash_recording` | Toggle a 64-bit broker-state hash appended to `pf_report_t::broker_state_hash` after each report point (§3.4 below). A bare native host gets points under `KernelRecorded`. | Off (`on == 0`); `broker_state_hash` stays `NULL`/0-length. | No |
 | `strategy_broker_state_hash` | The final broker-state hash of the most recent `run()`, whether or not recording was on. `0` if `s` is `NULL`. | N/A — read-only. | No |
-| `strategy_pending_orders_len` | Count of orders resting in the pending-order book after the most recent `run()` — the book in force for the next bar. `0` if `s` is `NULL`. | N/A — read-only. | No |
-| `strategy_pending_order_get` | Copy the *i*-th resting order into a `pf_pending_order_v1_t` snapshot (see [The pending-order mirror](#live_surface_pending_mirror)). | N/A — read-only. | No |
+| `strategy_pending_orders_len` | Count of pending rows. Each exit on a lot has one row, even with two working prices. `0` if `s` is `NULL`. | N/A — read-only. | No |
+| `strategy_pending_order_get` | Copy the *i*-th row into a `pf_pending_order_v1_t` snapshot (see [The pending-order mirror](#live_surface_pending_mirror)). | N/A — read-only. | No |
 | `strategy_pending_order_layout` | The field table (`pf_field_desc_t[]`: name, type, offset, size) of `pf_pending_order_v1_t` as this runtime compiled it. Static storage, no handle needed. | N/A — static. | No |
 | `strategy_pending_order_fill_qty` | The contracts the *i*-th resting order would open if filled at a given price, the sizing rule (`EXPLICIT` 0, `FROZEN_PLACEMENT` 1, or `AT_FILL` 3), and a `close_only` flag. A pure stop entry placed flat with percent-of-equity default sizing and no explicit quantity reports partition 1 when its frozen quantity and the fill price are finite and positive. `DEFAULT_STOP_PLACEMENT` (2) is reserved for ABI compatibility; the native engine never writes it. Returns `0` on success; `1` — with `qty` NaN, `close_only` 0, `partition` -1 — when the order is an EXIT (its fill qty is decided against the live position at the fill); `-1` with nothing written when `s` is `NULL`, `index` is out of range, or any out-pointer is `NULL`. | N/A — read-only. | No |
 | `strategy_pending_order_level_resolved` | `1` when the *i*-th order's `from_entry`-relative offsets resolve now (entries/plain orders/empty-`from_entry` exits: always; a bound exit: only once that entry has filled in the current cycle). `-1` if `s` is `NULL` or `index` is out of range. | N/A — read-only. | No |
@@ -328,10 +328,24 @@ same ownership rule as `trades` / `equity_curve` / `trace`.
 
 ## The pending-order mirror {#live_surface_pending_mirror}
 
+`strategy_pending_order_get`, `strategy_pending_order_fill_qty`,
+`strategy_pending_order_level_resolved` and `strategy_pending_order_effective_levels`
+use the same zero-based row index. The C++ host counts and lists the same rows.
+An exit waiting for an entry has one row. Once attached, it has one row per
+covered lot, even when several lots share an entry ID. Its limit and stop
+appear together. A trailing stop shares the stop's place; the effective levels
+include the trail activation price when known.
+
+The first working price (limit before stop) supplies the units, comment and
+cancel group. If a group reduces only one price, the row still reports the
+first surviving price's units. It never adds the two amounts. For an entry or
+plain order sized by default, `qty` and `frozen_default_qty` are `NaN`.
+`pine_frozen_market_instruction_transaction_units` gives the full market
+transaction, including units that close the other side.
+
 `pf_pending_order_v1_t` is a frozen, C-compatible POD layout described by
-`strategy_pending_order_layout()`. Its values are projected allocation-free by
-`PendingIntentView` from native request definitions/live facts, adapter
-placement snapshots, and receipts; no compatibility order object is rebuilt.
+`strategy_pending_order_layout()`. `PendingIntentView` reads the standing
+orders through `OrderLink::pending_orders` without allocating.
 It starts with `struct_version` and `size` (a self-describing header), followed
 by 404 public projection fields (`PF_PENDING_ORDER_FIELD_COUNT`, 406, counts the
 header too) (scalars by value, strings

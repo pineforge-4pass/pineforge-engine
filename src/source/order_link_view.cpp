@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <functional>
 #include <optional>
 
 namespace pineforge::source {
@@ -186,6 +187,7 @@ int OrderLink::standing_orders(const std::function<bool(const StandingOrder&)>& 
             const auto* cover = covering(state, exit.cover);
             const auto claim = [&](Steps units) {
                 auto row = describe(exit);
+                row.exit_number = exit.number;
                 row.from_entry = lot.id;
                 if (cover) request(row, *cover);
                 row.buy = lot.steps < 0;
@@ -235,6 +237,44 @@ int OrderLink::standing_orders(const std::function<bool(const StandingOrder&)>& 
         if (std::isnan(row.trail_points)) row.activation = row.trail_price;
         if (!emit(row)) return count;
     }
+    return count;
+}
+
+int OrderLink::pending_orders(const std::function<bool(const StandingOrder&)>& visit) const {
+    // The working prices of an exit are consecutive. Keep the first live
+    // price's place, units and labels even if its sibling was reduced.
+    std::optional<Row> pending;
+    int count = 0;
+    const auto emit = [&](const Row& row) {
+        ++count;
+        return !visit || visit(row);
+    };
+    const auto collect = [&](const Row& row) {
+        if (pending && pending->exit_number != row.exit_number) {
+            const bool more = emit(*pending);
+            pending.reset();
+            if (!more) return false;
+        }
+        if (!row.exit_number) return emit(row);
+        if (!pending) {
+            pending = row;
+        } else {
+            const auto merge = [](double& first, double next) {
+                if (!std::isnan(next)) first = next;
+            };
+            merge(pending->limit, row.limit);
+            merge(pending->stop, row.stop);
+            merge(pending->profit_ticks, row.profit_ticks);
+            merge(pending->loss_ticks, row.loss_ticks);
+            merge(pending->trail_points, row.trail_points);
+            merge(pending->trail_price, row.trail_price);
+            merge(pending->trail_offset, row.trail_offset);
+            merge(pending->activation, row.activation);
+        }
+        return true;
+    };
+    standing_orders(std::cref(collect));
+    if (pending) emit(*pending);
     return count;
 }
 

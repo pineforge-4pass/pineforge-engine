@@ -2192,20 +2192,19 @@ const OrderLink* PendingIntentView::link() const noexcept {
 int PendingIntentView::visit(
         const std::function<bool(const OrderLink::StandingOrder&)>& read) const {
     const auto* orders = link();
-    return orders ? orders->standing_orders(read) : 0;
+    return orders ? orders->pending_orders(read) : 0;
 }
 
 int PendingIntentView::size() const noexcept { return visit({}); }
 
 bool PendingIntentView::at(int index, OrderLink::StandingOrder& row) const noexcept {
-    const auto* orders = link();
-    if (!orders || index < 0) return false;
+    if (index < 0) return false;
     const auto select = [&](const auto& current) {
         if (index-- != 0) return true;
         row = current;
         return false;
     };
-    orders->standing_orders(std::cref(select));
+    visit(std::cref(select));
     return index < 0;
 }
 

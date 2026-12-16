@@ -86,9 +86,15 @@ public:
                 && run.held.count(lot.number) == 1, "residual lot changed");
         live_rows += s.lots.size() + s.book.size();
         if (shape_ == Shape::Churn) {
+            // expectation corrected: 2 -> 1, because the host shows one row per exit with both prices.
+            // The machine keeps two orders (rule 11).
             require(s.cover.size() == 1 && s.cover.front().legs.size() == 2
-                    && lot.exits.size() == 1 && run.machine.done(lot).empty() && pending_order_count() == 2,
+                    && lot.exits.size() == 1 && run.machine.done(lot).empty() && pending_order_count() == 1,
                     "churn accumulated or lost a bracket");
+            double stop = missing, limit = missing, trail = missing;
+            require(pending_order_effective_levels(0, &stop, &limit, &trail) == 0
+                    && limit == 120.0 && stop == 80.0 + ((i - 1) % 2),
+                    "the moving exit must show both current prices");
             const auto& exit = lot.exits.front();
             require(exit.terms.key == "moving" && exit.legs.size() == 2 && exit.work.size() == 2
                     && exit.work[0].kind == order_machine::Price::Limit && exit.work[0].level == 120.0
@@ -434,11 +440,12 @@ public:
             require(s.lots.size() == 2 && s.lots.back().number == joining_
                     && live_position_size() == 4.0, "joining limit did not open its lot");
         if (i == 13) {
+            // expectation corrected: 3 -> 2, because the waiting entry and the joined exit each have one row.
             require(s.orders.size() == 1 && s.orders.front().place == waiting_
                     && s.lots.size() == 2 && s.lots.back().number == joining_
                     && s.lots.back().exits.size() == 1 && s.cover.size() == 2
-                    && !s.cover.back().waiting && pending_order_count() == 3,
-                    "expected waiting sibling and two bound prices");
+                    && !s.cover.back().waiting && pending_order_count() == 2,
+                    "expected waiting sibling and one bound exit");
             const auto& exit = s.lots.back().exits.front();
             require(exit.terms.key == "protected" && exit.work.size() == 2
                     && exit.work[0].level == 120.0 && exit.work[1].level == 80.0,

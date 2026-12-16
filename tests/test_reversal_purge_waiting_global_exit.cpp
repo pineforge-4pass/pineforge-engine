@@ -2,6 +2,7 @@
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <initializer_list>
 #include <iostream>
@@ -41,12 +42,13 @@ public:
             strategy_exit("Guard", "", 120, hidden ? no_price : 80);
             break;
         case 2:
-            need(projected_legs() == (hidden ? 1 : 2), "expected the long's limit and optional stop");
+            // expectation corrected: 2 -> 1, because the optional stop shares the limit's row.
+            need(projected_guards() == 1, "expected the long's limit and optional stop");
             strategy_order("Park", true, 1, 50);
             strategy_entry("Flip", false, no_price, no_price, 1);
             break;
         case 3:
-            projected_after = projected_legs();
+            projected_after = projected_guards();
             need(pending_order_count() == 1, "expected only Park after the reversal");
             break;
         }
@@ -69,7 +71,7 @@ public:
     }
 
 private:
-    int projected_legs() const {
+    int projected_guards() const {
         int found = 0;
         const auto& view = pending_intent_view();
         for (int i = 0; i < view.size(); ++i) {
@@ -77,8 +79,8 @@ private:
             need(view.copy_v1(i, &row) == 0, "could not copy the source book");
             if (std::string(row.id) != "Guard") continue;
             need(row.from_entry[0] == '\0' && !row.is_long && row.qty == 2
-                 && (row.limit_price == 120 || (!hidden && row.stop_price == 80)),
-                 "expected a sell leg covering two Long units");
+                 && row.limit_price == 120 && (hidden ? std::isnan(row.stop_price) : row.stop_price == 80),
+                 "expected a sell exit covering two Long units");
             ++found;
         }
         return found;

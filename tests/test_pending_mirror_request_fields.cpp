@@ -112,23 +112,23 @@ public:
     }
 };
 
-void exit_reports_the_grant_at_each_price() {
+void exit_reports_one_grant_for_both_prices() {
     QuarterExit script; script.run(kBars, 3, "1", "1");
     CHECK(1460, script.last_error().empty());
     CHECK(1460, std::isfinite(script.basis) && std::isfinite(script.grant));
     CHECK(1460, script.basis == 4.0);
     CHECK(1460, script.grant == 1.0);
-    CHECK(1460, script.rows.size() == 2);
-    if (script.rows.size() != 2) return;
-    CHECK(1460, script.rows[0].limit_price == 120.0 && script.rows[1].stop_price == 90.0);
-    for (const auto& row : script.rows) {
-        CHECK(1460, std::strcmp(row.id, "X") == 0 && std::strcmp(row.from_entry, "E") == 0);
-        CHECK(1460, row.is_long == 0 && row.qty == 1.0);
-        CHECK(1460, row.qty_percent == 25.0 && row.requested_partial == 1U);
-        // Derived from the general path (no special case); no TradingView reading; probe P-LL-quarter-exit filed
-        CHECK(1460, row.quantity_reservation_present == 0U && row.quantity_reservation_basis_units == 0.0
-                    && row.quantity_reservation_units == 0.0);
-    }
+    // expectation corrected: 2 -> 1, because both prices share the quarter exit's row.
+    CHECK(1460, script.rows.size() == 1);
+    if (script.rows.size() != 1) return;
+    const auto& row = script.rows.front();
+    CHECK(1460, row.limit_price == 120.0 && row.stop_price == 90.0);
+    CHECK(1460, std::strcmp(row.id, "X") == 0 && std::strcmp(row.from_entry, "E") == 0);
+    CHECK(1460, row.is_long == 0 && row.qty == 1.0);
+    CHECK(1460, row.qty_percent == 25.0 && row.requested_partial == 1U);
+    // Derived from the general path (no special case); no TradingView reading; probe P-LL-quarter-exit filed
+    CHECK(1460, row.quantity_reservation_present == 0U && row.quantity_reservation_basis_units == 0.0
+                && row.quantity_reservation_units == 0.0);
 }
 
 // #1463: a units exit for the whole held position is not a partial request.
@@ -212,7 +212,7 @@ void targeted_close_reports_its_kind() {
 int main() {
     restaged_entry_reports_the_new_amount();
     held_reissue_reports_its_side();
-    exit_reports_the_grant_at_each_price();
+    exit_reports_one_grant_for_both_prices();
     whole_units_exit_is_not_partial();
     partial_units_exit_is_partial();
     targeted_close_reports_its_kind();

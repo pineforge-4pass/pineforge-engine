@@ -288,7 +288,7 @@ Levels exit_prices(const source::PineExitLevels& call, bool long_lot,
     return levels;
 }
 
-enum class WalkLeg { Entry, Order, Limit, Stop, Waiting };
+enum class WalkLeg { Entry, Order, Exit, Waiting };
 struct PriceRow {
     std::string id, parent;
     bool buy;
@@ -301,9 +301,7 @@ struct PriceRow {
         if (leg == WalkLeg::Order) return row.type == 3;
         if (row.type != 2) return false;
         // Each named parent has at most one lot. The waiting cover has none.
-        if (std::isnan(row.qty)) return leg == WalkLeg::Waiting;
-        // Only the protective leg carries the trail. No price selects its expectation.
-        return leg == (std::isnan(row.trail_offset) ? WalkLeg::Limit : WalkLeg::Stop);
+        return leg == (std::isnan(row.qty) ? WalkLeg::Waiting : WalkLeg::Exit);
     }
 };
 
@@ -335,7 +333,7 @@ void check_walk(const source::PendingIntentView& view, const std::vector<PriceRo
         const auto index = static_cast<std::size_t>(found - expected.begin());
         if (found == expected.end() || seen[index]) {
             std::fprintf(stderr, "NOT COMPARED: row=%d id=%s parent=%s buy=%u identity=%s "
-                                 "expected=one unused submission leg\n",
+                                 "expected=one unused submission row\n",
                          i, got.id, got.from_entry, static_cast<unsigned>(got.is_long),
                          found == expected.end() ? "unknown" : "duplicate");
             CHECK(false);
@@ -932,11 +930,8 @@ public:
                 // No transaction side yet; the waiting row's buy flag is clear.
                 expected.push_back({id, parent, false, WalkLeg::Waiting, prices});
             } else {
-                expected.push_back({id, parent, !long_side_, WalkLeg::Limit,
-                                    {kNaN, prices.limit, kNaN}});
-                // Rule 12b: before activation only the fixed stop protects this lot.
-                expected.push_back({id, parent, !long_side_, WalkLeg::Stop,
-                                    {prices.stop, kNaN, prices.trail}});
+                // expectation corrected: 2 -> 1, because the exit row includes limit, stop and trail.
+                expected.push_back({id, parent, !long_side_, WalkLeg::Exit, prices});
             }
         };
         const auto submit_order = [&](const std::string& id, bool entry, double limit,

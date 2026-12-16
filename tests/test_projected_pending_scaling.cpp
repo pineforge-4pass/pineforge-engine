@@ -32,9 +32,7 @@ struct Expected {
     double units, limit, stop;
 };
 
-// derived from the rule; the old value had no TradingView reading
-// 9, 10. expectation corrected: one row per pair -> one per working price,
-// because a waiting request splits into priced legs only on its lot.
+// Only the raw standing_orders walk splits a bracket into working prices (rule 11).
 std::vector<Expected> working_legs(const std::vector<Expected>& requests) {
     std::vector<Expected> rows;
     rows.reserve(2 * requests.size());
@@ -171,7 +169,8 @@ public:
                                 1.0, 200.0 + i, cents * 0.01});
         }
         const auto expected = working_legs(requests);
-        CHECK(observe_pending_count_v1() == 2 * count_);
+        // expectation corrected: 2 * count_ -> count_, because each exit has one host row.
+        CHECK(observe_pending_count_v1() == count_);
         calls = walk(link_, expected, Pass::Forward);
         std::printf("projected pending brackets=%d visits=%llu bound=%llu\n",
                     count_, static_cast<unsigned long long>(calls),
@@ -199,8 +198,7 @@ public:
         config.pyramiding = 2;
         configure_pine_strategy(config);
     }
-    void check(const std::vector<Expected>& requests) {
-        const auto expected = working_legs(requests);
+    void check(const std::vector<Expected>& expected) {
         enumerate(*this, expected);
         enumerate(*this, expected, true);
         enumerate_levels(*this, expected);
@@ -244,7 +242,11 @@ public:
             check_book(); // insertions move vector storage
         } else if (pine_bar_index() == 1) {
             orders.erase(orders.begin());
-            for (auto& child : children) child.units = 1;
+            // expectation corrected: 2 -> 1, because each attached child keeps both prices on one row.
+            for (auto& child : children) {
+                child.units = 1;
+                child.comment = child.id;
+            }
             check_book(); // the pending parent filled; its brackets materialized
             strategy_exit("child-3", "parent", 250.0, 20.0, nan, nan, nan, nan, "", 1.0);
             children[2].limit = 250;
@@ -287,10 +289,12 @@ public:
             strategy_exit("exit-" + std::to_string(i), "held",
                           200.0 + i, 50.0 - i, nan, nan, nan, nan, "", 1.0);
         strategy_order("resting", true, 2.0, 1.0);
-        const auto expected = working_legs({{"resting", "", "", 2, 1, nan},
-                                            {"exit-0", "held", "", 1, 200, 50},
-                                            {"exit-1", "held", "", 1, 201, 49},
-                                            {"exit-2", "held", "", 1, 202, 48}});
+        // expectation corrected: 7 -> 4, because the host shows one bid and three complete exits.
+        const std::vector<Expected> expected{{"resting", "", "", 2, 1, nan},
+                                             {"exit-0", "held", "exit-0", 1, 200, 50},
+                                             {"exit-1", "held", "exit-1", 1, 201, 49},
+                                             {"exit-2", "held", "exit-2", 1, 202, 48}};
+        const auto working = working_legs(expected);
         std::set<std::string_view> requests;
         int opening = -1, index = 0;
         link_.standing_orders([&](const Standing& order) {
@@ -302,9 +306,9 @@ public:
             ++index;
             return true;
         });
-        if (requests.size() != 4 || index != static_cast<int>(expected.size()) || opening != 0) {
+        if (requests.size() != 4 || index != static_cast<int>(working.size()) || opening != 0) {
             std::fprintf(stderr, "NOT COMPARED pending allocation: requests %zu/4 rows %d/%zu "
-                         "opening %d/0\n", requests.size(), index, expected.size(), opening);
+                         "opening %d/0\n", requests.size(), index, working.size(), opening);
             ++failures;
             return;
         }
