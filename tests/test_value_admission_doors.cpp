@@ -10,10 +10,12 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <initializer_list>
 #include <limits>
 #include <optional>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 using namespace pineforge;
@@ -50,17 +52,19 @@ struct Row {
     Arg arg;
     const char* field;
     bool text;
+    const char* empty_argument = "";
 };
 
 // The two exit numeric exclusions have pinned infinity behavior in
 // test_fills_edge{,_l4d}.cpp and are controls below.
 const Row admitted[] = {
-    {"entry.id", Door::Entry, Arg::Id, "entry.id", true},
+    // expectation corrected: an empty entry or order id is refused (RE10131, RE10129), as test_empty_id_refusal pins.
+    {"entry.id", Door::Entry, Arg::Id, "entry.id", true, "RE10131"},
     {"entry.comment", Door::Entry, Arg::Comment, "entry.comment", true},
     {"entry.oca_name", Door::Entry, Arg::OcaName, "entry.oca_name", true},
     {"entry.limit_price", Door::Entry, Arg::Limit, "entry.limit_price", false},
     {"entry.stop_price", Door::Entry, Arg::Stop, "entry.stop_price", false},
-    {"order.id", Door::Order, Arg::Id, "order.id", true},
+    {"order.id", Door::Order, Arg::Id, "order.id", true, "RE10129"},
     {"order.comment", Door::Order, Arg::Comment, "order.comment", true},
     {"order.oca_name", Door::Order, Arg::OcaName, "order.oca_name", true},
     {"order.limit_price", Door::Order, Arg::Limit, "order.limit_price", false},
@@ -239,7 +243,7 @@ bool begin_row(const Row& row, Placement placement, const char* variant) {
 
 void run_and_check(DoorHost& host, Placement placement, const char* field,
                    const char* reason, bool invalid, bool default_fill = false,
-                   bool reserved_id = false) {
+                   const std::string& unsupported_argument = {}) {
     const auto bars = feed();
     if (is_selected(placement)) {
         pf_selected_window_config_v1 window{};
@@ -255,13 +259,14 @@ void run_and_check(DoorHost& host, Placement placement, const char* field,
         CHECK(host.native_state().kind == NativeLifecycleKind::Failed);
         CHECK(!host.last_error().empty());
         const std::string name(field);
+        const bool unsupported = !unsupported_argument.empty();
         CHECK(std::string(run_failure_code_of(host))
-              == (reserved_id || name == "entry.qty" ? "pine_invalid_argument" : "strategy_value_invalid"));
+              == (unsupported || name == "entry.qty" ? "pine_invalid_argument" : "strategy_value_invalid"));
         const auto dot = name.find('.');
         const std::string expected = name == "entry.qty"
             ? "{\"argument\":\"RE10024\",\"function\":\"strategy.entry\",\"rule\":\"must_be_positive\"}"
-            : reserved_id
-            ? std::string("{\"argument\":\"") + name.substr(dot + 1)
+            : unsupported
+            ? std::string("{\"argument\":\"") + unsupported_argument
                 + "\",\"function\":\"strategy." + name.substr(0, dot)
                 + "\",\"rule\":\"unsupported_combination\"}"
             : std::string("{\"field\":\"") + field + "\",\"reason\":\"" + reason + "\"}";
@@ -334,8 +339,11 @@ void argument_rows() {
                     // an ID/entry selector/OCA name used in composite keys.
                     const bool reserved = value.bytes.find('\0') != std::string::npos
                         && row.arg != Arg::Comment;
+                    const std::string field(row.field);
+                    const std::string argument = reserved ? field.substr(field.find('.') + 1)
+                        : value.bytes.empty() ? row.empty_argument : "";
                     run_and_check(host, placement, row.field, "",
-                                  reserved && must_fail, false, reserved);
+                                  must_fail && !argument.empty(), false, argument);
                 }
             } else {
                 for (const bool negative : {false, true}) {
@@ -435,8 +443,10 @@ struct ExitHost : source::PineStrategyHost {
 using Sale = std::tuple<std::int64_t, double, std::string>;
 
 std::optional<Sale> book_exit(const std::vector<Bar>& bars, int direction, const Raw& terms,
-                              double tick = 1, int slip = 0) {
+                              double tick = 1, int slip = 0,
+                              std::initializer_list<std::pair<const char*, double>> metadata = {}) {
     ExitHost host(direction, terms, tick, slip);
+    for (const auto& [key, value] : metadata) host.set_syminfo_metadata(key, value);
     host.run(bars.data(), static_cast<int>(bars.size()), "1", "1", false);
     CHECK(host.native_state().kind == NativeLifecycleKind::Completed);
     const auto count = host.closed_trade_count();
@@ -459,7 +469,9 @@ std::optional<Sale> book_exit(const std::vector<Bar>& bars, int direction, const
 void counted_levels(int d) {
     auto bars = feed(98);
     const double open = bars[2].open;
-    const auto sale = [&](const Raw& call) { return book_exit(bars, d, call, 0.25, 1); };
+    const auto sale = [&](const Raw& call) {
+        return book_exit(bars, d, call, 0.25, 1, {{"pricescale", 100}, {"minmove", 25}});
+    };
     Raw call;
     call.comment = "TP";
     // Recorded on TradingView (2026-12-15): an infinite profit of
