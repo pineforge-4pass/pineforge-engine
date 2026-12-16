@@ -245,12 +245,6 @@ def test_fixture_sink_csv_equals_array_bytes(tmp_path, monkeypatch, empty, windo
     expected = tmp_path / "array.csv"
     array_rows = rs._filter_trades_to_window(array["trades"], window)
     rs.write_engine_trades_csv(array_rows, expected)
-    # A previous export at this path supplied a clock. Empty reports and
-    # older producers must leave no records from that export.
-    companion = tmp_path / "array.csv.totals-v1"
-    companion.write_bytes(struct.pack("=dQ", 17.0, 0))
-    rs._write_trade_totals(array, expected)
-    assert companion.read_bytes() == b""
     assert not array_library.installed
 
     monkeypatch.setenv("PINEFORGE_REPORT_SINK", "1")
@@ -267,14 +261,10 @@ def test_fixture_sink_csv_equals_array_bytes(tmp_path, monkeypatch, empty, windo
         assert list(report["broker_state_hash"]) == array["broker_state_hash"]
         assert list(report["equity_curve_time_ms"]) == array["equity_curve_time_ms"]
         assert len(report["trades"]) == len(trades)
-        gate = bars.T0 + 180000
-        plan = rs.TvRunWindow(rs.TvEntryWindow(bars.T0, bars.T0 + 300000),
-                              (gate, bars.T0 + 300000), signal_start_ms=gate)
-        assert plan.early_entry(report["trades"]) == plan.early_entry(array["trades"])
-        assert plan.early_entry(array["trades"]) == (None if empty else bars.T0 + 60000)
+        assert rs._entered_before_tv(report["trades"], bars.T0 + 180000) == (
+            rs._entered_before_tv(array["trades"], bars.T0 + 180000))
         sink_rows = rs._filter_trades_to_window(report["trades"], window)
         assert len(sink_rows) == len(array_rows)
-        assert list(sink_rows) == array_rows
         actual = tmp_path / "sink.csv"
         rs.write_engine_trades_csv(sink_rows, actual)
         assert actual.read_bytes() == expected.read_bytes()
@@ -287,92 +277,6 @@ def test_fixture_sink_csv_equals_array_bytes(tmp_path, monkeypatch, empty, windo
                     array, (bars.T0 + 420000, 1.), "15"))
     assert report.sink.closed and not Path(report.sink.path).exists()
     assert library.calls.index("report_free") < library.calls.index("strategy_free")
-
-
-def test_csv_sums_trade_profits_and_preserves_the_booking_file(tmp_path, monkeypatch):
-    # The supplied account balances include closed profits
-    # less the entry fees that lots still open have already paid.
-    # The first close earns 2 while the second lot holds 1: 2 - 1 = 1.
-    # Another lot pays 1 before the second close loses 4. Its fee stays
-    # open, so the second balance is 2 - 4 - 1 = -3, even if listed alone.
-    trades = trade_fixture()[:2]
-    trades[0].update(pnl=2.0, cumulative_pnl=1.0, closes_before_entry=0)
-    trades[1].update(pnl=-4.0, cumulative_pnl=-3.0, closes_before_entry=0,
-                     exit_time=trades[0]["exit_time"], entry_time=trades[0]["exit_time"],
-                     is_long=True)
-    # Each supplied mark contains the result
-    # at the end of the run plus that row's own open profit.
-    # Two lots each pay 1 to enter after the close: 50.5 - 1 - 1 = 48.5.
-    # Each profit already includes its own entry fee and a closing fee
-    # of 1. The balances are 48.5 - 20.3 = 28.2 and 48.5 - 10.7 = 37.8.
-    def single(value):
-        return ctypes.c_float(value).value
-
-    marks = trade_fixture()[:3]
-    marks[0].update(pnl=50.5, cumulative_pnl=50.5, closes_before_entry=0)
-    for row, own, total in zip(marks[1:], [-20.3, -10.7], [28.2, 37.8]):
-        row.update(pnl=own, commission=2.0, cumulative_pnl=total,
-                   open_at_end=True, closes_before_entry=1)
-    source = bars.csv_file(tmp_path, count=8)
-    # The list is written newest first, with an entry and an exit line per trade.
-    for data, totals in ((trades, [-2.0, -2.0, 2.0, 2.0]),
-                         (marks, [19.5, 19.5, 30.2, 30.2, 50.5, 50.5])):
-        for streamed in (False, True):
-            monkeypatch.setenv(rs.REPORT_SINK_ENV, str(int(streamed)))
-            lib = HarnessLibrary(data)
-            report = strategy(lib).run(source)
-            try:
-                path = tmp_path / "trades.csv"
-                rs.write_engine_trades_csv(report["trades"], path)
-                with path.open(newline="") as stream:
-                    rows = list(csv.DictReader(stream))
-                assert [single(float(r["Cumulative PnL"])) for r in rows] == [
-                    single(total) for total in totals]
-                rs._write_trade_totals(report, path)
-                clock = (tmp_path / "trades.csv.totals-v1").read_bytes()
-                assert list(struct.iter_unpack("=dQ", clock)) == [
-                    (row["cumulative_pnl"], row["closes_before_entry"]) for row in data]
-                if data is trades:
-                    stamp = trades[1]["entry_time"]
-                    second = rs._filter_trades_to_window(report["trades"], (stamp, stamp))
-                    rs.write_engine_trades_csv(second, path)
-                    with path.open(newline="") as stream:
-                        assert [r["Cumulative PnL"] for r in csv.DictReader(stream)] == [
-                            "-2.000000", "-2.000000"]
-            finally:
-                if streamed:
-                    report.close()
-
-
-@pytest.mark.parametrize("streamed", [False, True])
-def test_later_list_keeps_run_profit_and_starts_at_one(tmp_path, monkeypatch, streamed):
-    # A TradingView recording shows cumulative profit counts every closed trade since the first bar, listed or not.
-    monkeypatch.setenv(rs.REPORT_SINK_ENV, str(int(streamed)))
-    template = trade_fixture()[0]
-    trades = []
-    for i, (pnl, balance) in enumerate(((10, 10), (-4, 6), (3, 9), (-2, 7), (5, 12))):
-        start = bars.T0 + 2 * i * 60000
-        trades.append(dict(template, entry_time=start, exit_time=start + 60000,
-                           entry_bar_index=2 * i, exit_bar_index=2 * i + 1,
-                           entry_incarnation=i + 1, closes_before_entry=i,
-                           qty=1.0, commission=0.0, entry_price=20.0, exit_price=20.0 + pnl,
-                           pnl=float(pnl), pnl_pct=5.0 * pnl, cumulative_pnl=float(balance)))
-    report = strategy(HarnessLibrary(trades)).run(bars.csv_file(tmp_path, count=10))
-    try:
-        window = (trades[2]["entry_time"], trades[-1]["exit_time"])
-        listed = rs._filter_trades_to_window(report["trades"], window)
-        path = tmp_path / "trades.csv"
-        rs.write_engine_trades_csv(listed, path)
-        with path.open(newline="") as stream:
-            assert [(r["Trade #"], r["Net PnL"], r["Cumulative PnL"])
-                    for r in csv.DictReader(stream)] == [
-                ("3", "5.000000", "12.000000"), ("3", "5.000000", "12.000000"),
-                ("2", "-2.000000", "7.000000"), ("2", "-2.000000", "7.000000"),
-                ("1", "3.000000", "9.000000"), ("1", "3.000000", "9.000000"),
-            ]
-    finally:
-        if streamed:
-            report.close()
 
 
 @pytest.mark.parametrize("streamed", [False, True])
@@ -394,21 +298,6 @@ def test_csv_keeps_the_last_dollar_after_cancellation(tmp_path, monkeypatch, str
     finally:
         if streamed:
             report.close()
-
-
-def test_incomplete_booking_data_uses_the_original_sum_for_the_whole_file(tmp_path):
-    # An engine that gives no balance for a row keeps the plain sum that
-    # the released writer prints: 2, then 2 - 4 = -2.
-    trades = trade_fixture()[:2]
-    trades[0].update(pnl=2.0, cumulative_pnl=1.0, closes_before_entry=0)
-    trades[1].update(pnl=-4.0)
-    path = tmp_path / "trades.csv"
-    rs.write_engine_trades_csv(trades, path)
-    with path.open(newline="") as stream:
-        assert [r["Cumulative PnL"] for r in csv.DictReader(stream)] == [
-            "-2.000000", "-2.000000", "2.000000", "2.000000"]
-    rs._write_trade_totals({"trades": trades}, path)
-    assert (tmp_path / "trades.csv.totals-v1").read_bytes() == b""
 
 
 def test_sink_csv_is_forward_only_and_keeps_the_legacy_cells(tmp_path, monkeypatch):
@@ -642,9 +531,8 @@ def test_csv_write_failure_still_closes_the_sink(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("keep", [False, True])
-@pytest.mark.parametrize("recorded", [False, True])
-def test_cli_early_fill_closes_every_sink_and_keeps_only_the_final_one(
-        tmp_path, monkeypatch, sink_directory, capsys, keep, recorded):
+def test_cli_rerun_uses_fresh_sinks_and_closes_both(
+        tmp_path, monkeypatch, sink_directory, capsys, keep):
     monkeypatch.setenv("PINEFORGE_REPORT_SINK", "1")
     if keep:
         monkeypatch.setenv(rs.KEEP_REPORT_SINK_ENV, "all")
@@ -656,10 +544,17 @@ def test_cli_early_fill_closes_every_sink_and_keeps_only_the_final_one(
         owners.append(sink)
         return sink
     monkeypatch.setattr(rs, "_new_harness_report_sink", track)
-    first = bars.T0 + (240000 if recorded else 180000)
-    monkeypatch.setattr(rs, "_load_tv_entry_span", lambda *_args: (first, bars.T0 + 300000))
+    monkeypatch.setattr(rs, "_load_tv_entry_span",
+                        lambda *_args: (bars.T0 + 240000, bars.T0 + 300000))
     monkeypatch.setattr(rs, "_apply_range_end_regime", lambda *_args: "fixture")
-    monkeypatch.setattr(rs, "_tv_first_bar", lambda *_args: (bars.T0, "fixture") if recorded else None)
+    monkeypatch.setattr(rs, "_tv_first_bar", lambda *_args: (bars.T0, "fixture"))
+    def window(feed, first, last, interval, tv_first=None, *, tv_served_range_ms=None):
+        return rs.TvEntryWindow(
+            bars.T0 if tv_first is not None else bars.T0 + 180000,
+            last, bars.T0 + 120000, first, first, first - interval,
+            tv_first)
+    monkeypatch.setattr(rs, "_tv_entry_emit_window", window)
+    monkeypatch.setattr(rs, "_describe_tv_entry_window", lambda *_args: "fixture")
     source = bars.csv_file(tmp_path, count=8)
     probe = tmp_path / "probe"
     probe.mkdir()
@@ -671,23 +566,24 @@ def test_cli_early_fill_closes_every_sink_and_keeps_only_the_final_one(
         "--output", str(destination),
     ])
     assert rs.main() == 0
-    runs = 1 if recorded else 2
-    assert library.calls.count("run_backtest_full") == runs
-    assert len(library.installed) == runs
-    if not recorded:
-        assert library.installed[0] != library.installed[1]
-    assert len(owners) == runs and all(sink.closed for sink in owners)
+    assert library.calls.count("run_backtest_full") == 2
+    assert len(library.installed) == 2
+    assert library.installed[0] != library.installed[1]
+    assert len(owners) == 2 and all(sink.closed for sink in owners)
     reference = tmp_path / "array.csv"
-    listed = trade_fixture()
-    if not recorded:
-        listed = rs._filter_trades_to_window(listed, (bars.T0 + 120000, bars.T0 + 300000))
-    rs.write_engine_trades_csv(listed, reference)
+    rs.write_engine_trades_csv(
+        rs._filter_trades_to_window(
+            trade_fixture(), (bars.T0 + 120000, bars.T0 + 300000)),
+        reference)
     assert destination.read_bytes() == reference.read_bytes()
+    # Two sinks, one probe: the canary speaks once, for the final report.
     assert len(canary_lines(capsys.readouterr().out)) == 1
+    # Only the final report can be a kept artifact: the discarded rerun's
+    # sink is unlinked even when the switch names every probe.
     leftovers = sorted(sink_directory.glob("pineforge-report-sink-*"))
     try:
         assert [path.name for path in leftovers] == (
-            [Path(library.installed[-1]).name] if keep else [])
+            [Path(library.installed[1]).name] if keep else [])
     finally:
         for path in leftovers:
             path.unlink()

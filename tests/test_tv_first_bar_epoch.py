@@ -26,6 +26,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import run_strategy
 from run_strategy import (
     TvEntryWindow,
+    _describe_tv_entry_window,
     _tv_entry_emit_window,
 )
 
@@ -68,28 +69,27 @@ class TvFirstBarEpochTests(unittest.TestCase):
                         first_bar, "metrics.json wsProvenance.returnedRange.from"))
 
     def test_the_window_opens_on_a_first_bar_before_1970(self) -> None:
-        # Include a preceding bar to distinguish the recording from the feed.
+        # In this fixture the loaded feed starts at the reference's first computed bar.
+        # The window accepts that earlier time, and the run log names the reference bar
+        # as the reason the emit window starts there.
         first_bar = _utc_ms(1968, 5, 6, 14, 30)
-        feed = [first_bar + n * DAY for n in range(-1, 10)]
-        last_entry = first_bar + 6 * DAY
-        w = _tv_entry_emit_window(feed, last_entry, first_bar)
+        feed = [first_bar + n * DAY for n in range(10)]
+        first_entry, last_entry = feed[4], feed[6]
+        w = _tv_entry_emit_window(feed, first_entry, last_entry, DAY, first_bar)
         self.assertLess(w.start_ms, 0)
-        self.assertEqual(w, TvEntryWindow(start_ms=first_bar, end_ms=last_entry))
-        self.assertEqual(_tv_entry_emit_window(feed, last_entry).start_ms, feed[0])
-        self.assertEqual(_tv_entry_emit_window([-DAY, 0, DAY], DAY, 0).start_ms, 0)
-        loaded = feed[1:]
-        span = (loaded[4], loaded[6])
-        with tempfile.TemporaryDirectory() as tmp:
-            chart = Path(tmp) / "feed.csv"
-            chart.write_text("timestamp\n" + "".join(f"{t}\n" for t in loaded), encoding="ascii")
-            recorded = run_strategy._tv_run_window(
-                chart, loaded, span, (first_bar, "fixture"), None, None, {})
-            unrecorded = run_strategy._tv_run_window(chart, loaded, span, None, None, None, {})
-        self.assertEqual(recorded.emit, TvEntryWindow(loaded[0], loaded[6]))
-        self.assertEqual(recorded.report, (loaded[0], loaded[6]))
-        self.assertIsNone(recorded.signal_start_ms)
-        self.assertEqual(unrecorded.signal_start_ms, loaded[3])
-        self.assertEqual(unrecorded.report, (loaded[3], loaded[6]))
+        self.assertEqual(w, TvEntryWindow(
+            start_ms=first_bar, end_ms=last_entry, report_start_ms=first_entry - DAY,
+            first_entry_ms=first_entry, fill_bar_ms=first_entry, signal_bar_ms=feed[3],
+            tv_first_bar_ms=first_bar))
+        # Without the first bar the start is the signal bar, three bars later.
+        self.assertEqual(
+            _tv_entry_emit_window(feed, first_entry, last_entry, DAY).start_ms, feed[3])
+        self.assertEqual(
+            _describe_tv_entry_window(w),
+            "start 1968-05-06 14:30 UTC = TV's first computed bar, where this run's feed "
+            "starts (orders placed before TV's first entry bar 1968-05-10 14:30 UTC are "
+            "live, as on TV); entries reported from 1968-05-09 14:30 UTC to "
+            "1968-05-12 14:30 UTC")
 
 
 if __name__ == "__main__":

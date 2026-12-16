@@ -39,9 +39,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from run_strategy import (
     BarC, ReportC, Strategy, DEFAULT_OHLCV, inputs_run_kwargs, _SinkReport,
-    _apply_range_end_regime, _feed_timestamps, _tv_trade_ranges,
-    _load_bars, _load_tv_entry_span, _tf_seconds, _tv_run_window,
-    _tv_first_bar, _tv_tape_metrics, ensure_derived,
+    _apply_range_end_regime, _feed_timestamps, _infer_bar_interval_ms,
+    _load_bars, _load_tv_entry_span, _tf_seconds, _tv_entry_emit_window,
+    _tv_first_bar, ensure_derived,
 )
 from native_live_equivalence_e2e import (
     Strategy as ObserverStrategy, first_difference, read_rows, write_json,
@@ -122,15 +122,14 @@ def resolve_case(case):
         _apply_range_end_regime(directory, params, kwargs)
         timestamps = _feed_timestamps(chart, ohlcv_start_ms=kwargs.get("ohlcv_start_ms"),
                                       ohlcv_end_ms=kwargs.get("ohlcv_end_ms"))
-        metrics = _tv_tape_metrics(directory, params) or {}
-        first_bar = _tv_first_bar(directory, params, metrics)
-        served, requested = _tv_trade_ranges(params, span, metrics)
-        window = _tv_run_window(chart, timestamps, span, first_bar, served, requested, metrics)
-        kwargs["trade_start_time_ms"] = window.emit.start_ms
-        if window.chart_start_ms is not None:
-            kwargs["ohlcv_start_ms"] = window.chart_start_ms
-        if window.signal_start_ms is not None:
-            kwargs["tv_run"] = window
+        interval = _infer_bar_interval_ms(chart)
+        first_bar = _tv_first_bar(directory, params)
+        window = _tv_entry_emit_window(timestamps, span[0], span[1], interval,
+                                      None if first_bar is None else first_bar[0])
+        if window.tv_first_bar_ms is not None:
+            signal = _tv_entry_emit_window(timestamps, span[0], span[1], interval).start_ms
+            if signal - interval > timestamps[0]:
+                kwargs["trade_start_time_ms"] = signal
     chart_bars, count = load_feed(chart, kwargs.get("ohlcv_start_ms"),
                                  kwargs.get("ohlcv_end_ms"))
     if not count:
@@ -204,7 +203,7 @@ def is_stream_refusal(message):
             or "bar_magnifier argument" in message)
 
 
-def run_mode(strategy, observer, directory, params, kwargs, destination, split=None, *, tv_run=None):
+def run_mode(strategy, observer, directory, params, kwargs, destination, split=None):
     library = strategy.lib
     original_create = library.strategy_create
     original_run = library.run_backtest_full
@@ -240,21 +239,14 @@ def run_mode(strategy, observer, directory, params, kwargs, destination, split=N
             raise RuntimeError(error_text(library, state, "equivalence_export_actions", result))
         snapshot.update(ObserverStrategy.snapshot(observer, state, report))
 
-    def run(settings, window=None):
-        report = strategy.run(directory / "unused.csv", params=params, on_report=capture, **settings)
-        try:
-            return window is not None and window.early_entry(report["trades"]) is not None
-        finally:
-            if isinstance(report, _SinkReport):
-                report.close()
-
     destination.mkdir(parents=True, exist_ok=True)
     library.strategy_create = create
     if split is not None:
         library.run_backtest_full = stream_run
     try:
-        if run(kwargs, tv_run):
-            run(dict(kwargs, trade_start_time_ms=tv_run.signal_start_ms))
+        report = strategy.run(directory / "unused.csv", params=params, on_report=capture, **kwargs)
+        if isinstance(report, _SinkReport):
+            report.close()
         write_json(destination / "state.json", snapshot)
         return {"actions": read_rows(destination / "actions.jsonl"), "state": snapshot}
     finally:
@@ -371,7 +363,6 @@ def scan_case(case):
     result = {"probe": name, "result": "FAIL", "splits": []}
     try:
         directory, params, feed, kwargs, bars, count = resolve_case(case)
-        tv_run = kwargs.pop("tv_run", None)
         chart_opens = None
         if case.get("chart_feed"):
             chart_bars, chart_count = load_feed(Path(case["chart_feed"]).resolve())
@@ -399,7 +390,7 @@ def scan_case(case):
         for split in splits:
             try:
                 stream = run_mode(strategy, observer, directory, params, kwargs,
-                                  destination / f"stream-{split}", split, tv_run=tv_run)
+                                  destination / f"stream-{split}", split)
             except RuntimeError as error:
                 refusal = str(error)
                 if not is_stream_refusal(refusal):
@@ -407,8 +398,7 @@ def scan_case(case):
                 result.update(result="STREAM-UNSUPPORTED", refusal=refusal)
                 break
             if batch is None:
-                batch = run_mode(strategy, observer, directory, params, kwargs,
-                                 destination / "batch", tv_run=tv_run)
+                batch = run_mode(strategy, observer, directory, params, kwargs, destination / "batch")
                 result["batch_actions"] = len(batch["actions"])
             difference = describe_difference(batch, stream, split, bars)
             result["splits"].append({"index": split, "time_ms": bars[split].timestamp,
