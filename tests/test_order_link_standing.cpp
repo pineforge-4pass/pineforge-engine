@@ -170,6 +170,31 @@ void shared_note_on_two_covers() {
     s.finish();
 }
 
+// This case follows the main line's form for independent and repeated closes.
+void close_sites() {
+    Strategy s;
+    s.play(0, 50, [&](bool) { s.strategy_entry("lot", true, none, none, 10); });
+    s.play(1, 50, [&](bool) {
+        s.strategy_close("lot", "independent", 1);
+        s.strategy_close("lot", "independent", 1, none, false, 0);
+        s.strategy_close("lot", "original", 2, none, false, 1);
+        s.strategy_close("lot", "replacement", 3, none, false, 1);
+        s.strategy_close("lot", "other", 2, none, false, 2);
+        s.count(4, "only the repeated site replaces its close");
+    });
+    s.play(2, 50);
+    s.finish();
+    // The two independent closes and the two sites leave 10 - 1 - 1 - 3 - 2 = 3.
+    check(s.live_position_size() == 3, "units left after the closes");
+    if (s.closed_trade_count() != 4) {
+        std::cerr << "NOT COMPARED: closed trades " << s.closed_trade_count() << "/4\n";
+        ++failures;
+        return;
+    }
+    check(s.closed_trade(2).exit_comment == "replacement" && s.closed_trade(2).qty == 3,
+          "the repeated site uses its last call");
+}
+
 void cancel_now() {
     Strategy s;
     s.play(0, 50, [&](bool) {
@@ -217,6 +242,7 @@ int main() {
     lot_exit();
     waiting_exit();
     shared_note_on_two_covers();
+    close_sites();
     cancel_now();
     many_limits();
     missing_values();

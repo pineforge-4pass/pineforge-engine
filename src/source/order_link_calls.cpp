@@ -235,9 +235,14 @@ void OrderLink::close(const std::string& entry_id, const std::string& comment, d
     auto& run = *run_;
     const pine::orders::CloseCall call{
         entry_id, 0, finite_amount(qty), finite_amount(percent), immediately};
-    auto event = call.entry_id.empty() && std::isnan(call.qty) && std::isnan(call.percent)
-        ? pine::orders::close_event(call, run.closing, pine::orders::close_all_id)
-        : pine::orders::close_event(call, run.closing);
+    pine::orders::Call event;
+    if (call.entry_id.empty() && std::isnan(call.qty) && std::isnan(call.percent))
+        event = pine::orders::close_event(call, run.closing, pine::orders::close_all_id);
+    else {
+        event = pine::orders::close_event(call, run.closing);
+        // Without a site, separate working orders by ticket and keep the fill label.
+        event.key += "#" + std::to_string(run.machine.state().tail);
+    }
     run.require_live_id(event.key);
     event.text = run.text(comment);
     event.ref = run.note(Run::Note::Close, entry_id, comment);
@@ -253,8 +258,9 @@ pine::orders::Call OrderLink::Run::admit_close(const pine::orders::CloseCall& ca
 
 void OrderLink::close(const std::string& entry_id, const std::string& comment, double qty,
                       double percent, bool immediately, std::uint64_t place) {
+    if (!place) return close(entry_id, comment, qty, percent, immediately);
     auto& run = *run_;
-    const std::size_t number = place ? place - 1 : 0;
+    const std::size_t number = place - 1;
     const pine::orders::CloseCall call{
         entry_id, number, finite_amount(qty), finite_amount(percent), immediately};
     auto event = run.admit_close(call);

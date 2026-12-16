@@ -69,7 +69,7 @@ private:
         strategy_close("L", comment,
             design_.explicit_qty ? design_.quantity * 0.3 : kNaN,
             design_.explicit_qty ? kNaN : design_.percent,
-            design_.immediately);
+            design_.immediately, 1);
     }
     Design design_;
 };

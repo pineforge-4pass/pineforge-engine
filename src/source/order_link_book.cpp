@@ -190,11 +190,8 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
         break;
     case Note::Limit:
         part.id.clear();
-        // Derived from the general path (no special case); no TradingView reading; internal: no visible output
-        if (note.reason == RiskReason::FillsPerDay)
-            part.close_cause = execution::CloseCause::FillCap;
-        else if (note.reason == RiskReason::LossPerDay || note.reason == RiskReason::Drawdown)
-            part.close_cause = execution::CloseCause::RiskLimit;
+        part.close_cause = note.reason == RiskReason::FillsPerDay
+            ? execution::CloseCause::FillCap : execution::CloseCause::RiskLimit;
         break;
     }
 

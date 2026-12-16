@@ -1481,6 +1481,29 @@ void opening_fee(int d, bool on_close) {
     s.link.end();
 }
 
+// This case follows the main line's form for a close after consecutive losses.
+void losing_days_close_cause(int) {
+    Strategy s;
+    s.begin();
+    s.play(flat(0, 50), [&](const Piece&, bool) {
+        s.link.most_losing_days(2);
+        s.enter("held", 1, 3);
+    });
+    // Each day loses 3 * 1, so equity falls from 10,000 to 9,997 to 9,994.
+    s.play(bar(1, 50, 50, 49, 49));
+    s.play(flat(2, 48, 1));
+    s.play(flat(3, 47, 2));
+    s.link.end();
+    if (!check("NOT COMPARED: losing streak closes", 1u, s.closed_trade_count())) return;
+    const auto trade = s.closed_trade(0);
+    check("units closed", 3, trade.qty);
+    check("next day", 3, trade.exit_bar_index);
+    check("opening time", 259'380'000, trade.exit_time);
+    check("opening price", 47, trade.exit_price);
+    check("loss streak cause", static_cast<int>(execution::CloseCause::RiskLimit),
+          s.closed_trade_close_cause(0));
+}
+
 void losing_day(int d) {
     for (bool favorable_gap : {true, false}) {
         Strategy s;
@@ -1932,6 +1955,7 @@ int main() {
     exact_quotient_sizes();
     run("one opening fee in the daily base", first_round_fees, 1);
     run("two opening fees in the daily base", first_round_fees, 2);
+    run("consecutive loss close cause", losing_days_close_cause, 1);
     run("consecutive losses at overflow", losing_days_at_overflow, 1);
     run("daily cash loss at overflow", [](int) { loss_at_overflow(false); }, 1);
     run("daily percent loss at overflow", [](int) { loss_at_overflow(true); }, 1);
