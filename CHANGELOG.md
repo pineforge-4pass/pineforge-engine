@@ -7,6 +7,7 @@ version number follows semantic versioning over the surfaces the
 
 ## Unreleased (1.16.0)
 
+- The public wording check now reports internal machine names in tracked files under `scripts/` by path and line, without printing the names.
 - `strategy.cancel("Close position order")` now cancels a pending `strategy.close_all()` order.
 - Pine now reads `Close position order` as a margin call's exit ID and `Margin call` as its comment. The C exit ID stays `__margin_call__`.
 - When a `strategy.risk` limit closes a position, Pine now reads the limit's text as the exit ID, the same text as the comment. The C exit ID stays empty.
