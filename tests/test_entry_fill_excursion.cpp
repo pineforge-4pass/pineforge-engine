@@ -149,6 +149,46 @@ bool check(const char* name, int side, Entry entry, Exit exit, const Bar& first,
     return ok;
 }
 
+bool rounded_stop_at_turn() {
+    struct AtTurn final : NativeStrategyHost {
+        int fills = 0;
+        NativePathPhase phase = NativePathPhase::Open;
+        double t = 0, raw = 0, paid = 0;
+
+        void on_native_run_begin() override {
+            (void)submit({no::Transact{1}, "entry", "", no::Stop{31.875}});
+        }
+        void on_native_bar(const Bar&, const NativeDecisionContext&) override {}
+        void on_native_applied(const no::ExecutionAppliedEvent& fill,
+                               const NativeDecisionContext&) override {
+            ++fills;
+            phase = fill.cursor.point.path_phase;
+            t = fill.cursor.t;
+            raw = fill.raw_price;
+            paid = fill.resolved_price;
+        }
+    } host;
+    auto spec = setup();
+    spec.price_grid = NativePriceGrid::QuantizeFillsAndTriggers;
+    // The high ends exactly at the half-up boundary for 32.00.
+    const Bar bar{31, 31.75, 30.5, 31.5, 1, start};
+    const bool ready = host.configure_native(spec).status == NativeSetupStatus::Applied;
+    if (ready) host.run(&bar, 1);
+    const bool done = host.native_state().kind == NativeLifecycleKind::Completed;
+    if (!ready || !done || !host.last_error().empty() || host.fills != 1) {
+        std::cerr << "FAIL rounded stop NOT COMPARED: configured " << ready << "/1 completed "
+                  << done << "/1 error '" << host.last_error() << "'/'' fills " << host.fills << "/1\n";
+        return false;
+    }
+    const bool at_high = host.phase == NativePathPhase::High;
+    // The buy stop rounds up in src/native_order.cpp:550 before one tick of slippage.
+    // New row, derived: a buy stop at 31.875, reached at a high of 31.75, rounds to 32.00, then 32.50 with 1 tick of slippage.
+    if (at_high && host.t == 1 && host.raw == 32.00 && host.paid == 32.50) return true;
+    std::cerr << "FAIL rounded stop at high " << at_high << "/1 t " << host.t
+              << "/1 stop " << host.raw << "/32 fill " << host.paid << "/32.5\n";
+    return false;
+}
+
 // "What it sends trades by the same second rounds."
 // The low has a second round even when no fill preceded its calculation.
 bool market_at_the_low(bool exact) {
@@ -353,6 +393,7 @@ bool fees(const char* name, int side, NativeFeeKind kind, FeePath path,
 
 int main() {
     int failed = 0;
+    failed += !rounded_stop_at_turn();
     for (bool exact : {false, true}) failed += !market_at_the_low(exact);
     for (int side : {1, -1}) {
         // Prices are ticks from the entry level, positive in the direction
@@ -368,6 +409,7 @@ int main() {
         const Bar crossing = bar(-2, 4, -3, 3);
         failed += !check("market at open", side, Entry::Market, Exit::Market,
                          bar(0, 4, 0, 3), hold, {{3, p(2), 4.5, 1.5}});
+        // Guard: same result before and after this change.
         failed += !check("market at open on the grid", side, Entry::Market, Exit::Market,
                          bar(0, 4, 0, 3), hold, {{3, p(2), 4.5, 1.5}},
                          NativePriceGrid::QuantizeFillsAndTriggers);

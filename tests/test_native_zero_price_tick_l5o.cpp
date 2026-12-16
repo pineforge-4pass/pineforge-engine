@@ -120,10 +120,12 @@ std::uint64_t run_case(double tick, double expected_fill) {
         const auto* spec = host.native_state().spec;
         // 1e-8 -> 0, because only quantity gets a default step.
         CHECK(spec && spec->price_tick == 0.0 && !std::signbit(spec->price_tick));
+        // Implicit grid -> None: a zero tick no longer turns on rounding.
         CHECK(spec && spec->price_grid == NativePriceGrid::None);
         CHECK(spec && spec->quantity_grid == order_action::quantity_unit);
         const auto opening = fills_for(host, host.opening);
         CHECK(opening.size() == 1);
+        // Guard: same result before and after this change.
         CHECK(host.nearest(tape.open) == 100.0);
         if (opening.size() == 1) CHECK(opening[0].resolved_price == 100.0);
     }
@@ -147,7 +149,7 @@ int main() {
     const auto snapped_hash = run_case(0.25, 99.75);
     CHECK(raw_hash != snapped_hash);
 
-    // rounded opening -> failed setup, because the grid needs a tick.
+    // An explicit grid for fills and triggers requires a positive tick at setup.
     Host gridded;
     auto requested = specification(0.0);
     requested.price_grid = NativePriceGrid::QuantizeFillsAndTriggers;

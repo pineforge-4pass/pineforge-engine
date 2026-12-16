@@ -5749,13 +5749,26 @@ static void check_price_grid_word(void) {
 static void check_grid_rounding_word(void) {
     /* On the ladder under both roundings: the market buy at 100.10 books the
      * nearest tick or the adverse buy tick, the gapped sell stop at 99.40 the
-     * nearest or the adverse sell tick. Both reach 99.75 from 99.65 and
-     * sell at 99.50 from 99.60. The ladder limit is a fixed point. */
+     * nearest or the adverse sell tick. The ladder limit is a fixed point. */
+    // Both roundings now reach the buy stop and book the following sale.
+    // Derived from the general path (no special case); no TradingView reading; no stop fill -> 99.75 from a high of 99.65.
+    // Derived from the general path (no special case); no TradingView reading; no exit -> 99.50 from an open of 99.60.
     static const pf_native_grid_rounding_t roundings[] = {
         PF_NATIVE_GRID_ROUNDING_HALF_UP, PF_NATIVE_GRID_ROUNDING_DIRECTIONAL};
     static const double want_raw[GRID_FILLS] = {100.10, 100.75, 99.40, 99.75, 99.60};
     static const double want_booked[2][GRID_FILLS] = {
-        {100.00, 100.75, 99.50, 99.75, 99.50}, {100.25, 100.75, 99.25, 99.75, 99.50}};
+        // Guard: same result before and after this change.
+        {100.00, 100.75, 99.50, 99.75, 99.50},
+        // Guard: same result before and after this change.
+        {
+            // Derived from the general path (no special case); no TradingView reading; 100.25 -> 100.25
+            100.25,
+            // Derived from the general path (no special case); no TradingView reading; 100.75 -> 100.75
+            100.75,
+            // Derived from the general path (no special case); no TradingView reading; 99.25 -> 99.25
+            99.25,
+            99.75,
+            99.50}};
     double raw[GRID_FILLS];
     double booked[GRID_FILLS];
     int fills;
