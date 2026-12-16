@@ -750,6 +750,9 @@ void cost_row(const pf_pending_order_v1_t& raw, pf_pending_order_v1_t& row) {
     row.qty_percent = raw.qty_percent;
     const bool waiting = raw.type == 2;
     row.qty = waiting ? kNaN : raw.qty;
+    // main's value: the openings specify their working amount; the waiting exits specify only percent.
+    // expectation corrected: 0 -> call quantity, because this slot now reports the request.
+    row.market_admission_observation_requested_quantity = row.qty;
     row.is_long = !waiting && raw.is_long;
     if (waiting) {
         row.requested_partial = 1;

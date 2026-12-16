@@ -52,9 +52,13 @@ order_machine::Side order_side(bool is_long) {
     return is_long ? order_machine::Side::Buy : order_machine::Side::Sell;
 }
 
-pf_fill_qty_partition_t sizing_source(double qty) {
-    return std::isfinite(qty) ? PF_FILL_QTY_PARTITION_EXPLICIT
-                              : PF_FILL_QTY_PARTITION_FROZEN_PLACEMENT;
+pf_fill_qty_partition_t sizing_source(double qty, pine::orders::SizeKind kind,
+                                      order_machine::Steps on_side = 0) {
+    if (std::isfinite(qty)) return PF_FILL_QTY_PARTITION_EXPLICIT;
+    // AT_FILL names the fixed default alone. Money conversion and an
+    // opposite balance both contribute units specific to this call.
+    return kind != pine::orders::SizeKind::Units || on_side < 0
+        ? PF_FILL_QTY_PARTITION_FROZEN_PLACEMENT : PF_FILL_QTY_PARTITION_AT_FILL;
 }
 
 template<class Submit>
@@ -201,7 +205,9 @@ void OrderLink::entry(const std::string& id, bool is_long, double limit, double 
     auto& run = *run_;
     run.require_live_id(id);
     auto settings = run.settings;
-    const auto source = sizing_source(qty);
+    // Use the same signed book as Machine::quote, before this entry plays.
+    const auto source = sizing_source(qty, settings.size_kind,
+                                      (is_long ? 1 : -1) * run.machine.projected());
     if (std::isfinite(qty) && size_kind(qty_kind) != pine::orders::SizeKind::Units) {
         // The account retains the schedule even when the default is cash.
         settings.declare_size(size_kind(qty_kind), qty, run.terms.fee_kind,
@@ -226,7 +232,8 @@ void OrderLink::order(const std::string& id, bool is_long, double limit, double 
     admit_strategy_order_levels(run.settings.tick, run.machine.price_steps(), {}, {side, limit, stop});
     const pine::orders::OrderCall call{
         id, side, qty, limit, stop, pine::orders::oca_group(group, group_kind),
-        run.text(comment), run.note(Run::Note::Order, id, comment, sizing_source(qty))};
+        run.text(comment), run.note(Run::Note::Order, id, comment,
+                                    sizing_source(qty, run.settings.size_kind))};
     submit_order(pine::orders::order, run.machine, run.settings, run.moment(), run.terms, call,
                  "strategy.order");
 }

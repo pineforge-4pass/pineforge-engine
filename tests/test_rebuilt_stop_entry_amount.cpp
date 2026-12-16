@@ -33,7 +33,12 @@ public:
             ++stops;
             if (row.type == 1 && std::isnan(row.limit_price)) {
                 level = row.stop_price;
-                units = row.is_long ? row.qty : -row.qty;
+                quantity = row.qty;
+                double opening = missing;
+                int close_only = -1, partition = -1;
+                if (view.probe_fill_qty(i, level, &opening, &close_only, &partition) != 0 || close_only)
+                    ++copy_errors;
+                units = row.is_long ? opening : -opening;
             }
         }
     }
@@ -48,7 +53,7 @@ public:
     }
     const Schedule schedule;
     int stops = 0, copy_errors = 0;
-    double level = missing, units = missing;
+    double level = missing, quantity = missing, units = missing;
     bool same_stop = false;
 };
 
@@ -75,9 +80,13 @@ bool check(Amount a, Schedule s) {
     const double contracts = std::floor(money / (price * 2) / 0.25) * 0.25;
     const double opened = sell ? -(contracts - 1) : contracts;
     const auto* fill = p.only_fill("stop");
+    // main's value: the default equity stop omits qty.
+    // expectation corrected: 3.5 -> NaN, because the probe supplies the executable size.
+    const bool qty_matches = a == Amount::DefaultEquity
+        ? std::isnan(p.quantity) : p.quantity == contracts;
     // expectation corrected: buy on bar 2 at 140 -> bar 1 at 120, because the exit frees the book first.
     const bool ok = seed && seed->bar == 1 && seed->opened == 1 && seed->price == (sell ? 80 : 100)
-        && p.level == (sell ? 124 : 120) && p.units == (sell ? -contracts : contracts)
+        && qty_matches && p.level == (sell ? 124 : 120) && p.units == (sell ? -contracts : contracts)
         && fill && p.same_stop && fill->ordinal > seed->ordinal
         && fill->bar == 1 && fill->price == (sell ? 80 : 120)
         && (sell ? fill->phase == NativePathPhase::Open

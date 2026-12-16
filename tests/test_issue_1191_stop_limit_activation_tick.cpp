@@ -126,8 +126,15 @@ void check_waiting_limit(bool is_long, double stop, double limit, const std::vec
         require(probe.pending_order_count() == 1
                     && probe.pending_intent_view().copy_v1(0, &order) == 0,
                 "expected one working limit after activation");
+        // main's value: activation keeps the original fixed default.
+        // expectation corrected: 1 -> NaN, because neither price writes a quantity.
         require(order.stop_limit_activated && std::isnan(order.stop_price)
-                    && order.is_long == is_long && order.qty == 1.0,
+                    && order.is_long == is_long && std::isnan(order.qty),
+                "the armed limit must still have no written quantity");
+        double units = kNa;
+        int close_only = -1, partition = -1;
+        require(probe.probe_fill_qty(0, limit, &units, &close_only, &partition) == 0
+                    && units == 1.0 && !close_only && partition == PF_FILL_QTY_PARTITION_AT_FILL,
                 "the original unit must be waiting as an armed limit");
         require_exact_tick(order.limit_price, 10000, "working limit");
         require(is_long ? order.limit_price <= limit : order.limit_price >= limit,

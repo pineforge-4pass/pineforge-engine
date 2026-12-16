@@ -54,8 +54,12 @@ public:
             for (const auto& order : pending_orders_) {
                 if (order.id != id) continue;
                 ++pending_entry;
-                // From flat the entire pending transaction is the entry size.
-                if (order.type == OrderType::MARKET) frozen = order.qty;
+                // main's value: the default size is separate from the absent request.
+                // expectation corrected: frozen units -> NaN, because the call omits qty.
+                CHECK(std::isnan(order.qty));
+                const auto* transaction = order.pine_frozen_market_instruction.transaction();
+                if (order.type == OrderType::MARKET && transaction)
+                    frozen = transaction->transaction_units;
             }
             if (children) {
                 strategy_exit("LX", "L", qnan, qnan, 1000.0, 1000.0);

@@ -3,9 +3,12 @@
 
 namespace pineforge::source {
 struct OrderLinkTest {
-    static order_machine::Ticket place(const OrderLink& link, const char* id) {
+    static order_machine::Ticket place(const OrderLink& link, const char* id, double& units) {
         for (const auto& order : link.run_->machine.orders())
-            if (order.terms.key == id) return order.place;
+            if (order.terms.key == id) {
+                units = order_action::step_units(order.steps, link.run_->market.step);
+                return order.place;
+            }
         return 0;
     }
 
@@ -51,7 +54,7 @@ std::vector<Bar> tape(Route r) {
 struct Pending {
     int count = 0;
     std::uint64_t place = 0;
-    double units = missing, limit = missing, stop = missing;
+    double qty = missing, units = missing, limit = missing, stop = missing;
 };
 
 class Probe final : public Host {
@@ -71,13 +74,13 @@ public:
 
     Pending pending(const char* id) {
         Pending result;
-        result.place = source::OrderLinkTest::place(link_, id);
+        result.place = source::OrderLinkTest::place(link_, id, result.units);
         for (int i = 0; i < pending_order_count(); ++i) {
             pf_pending_order_v1_t row{};
             if (pending_intent_view().copy_v1(i, &row) != 0) { readable = false; continue; }
             if (std::string(row.id) != id) continue;
             ++result.count;
-            result.units = row.qty;
+            result.qty = row.qty;
             result.limit = row.limit_price;
             result.stop = row.stop_price;
         }
@@ -168,21 +171,21 @@ bool check(const Scenario& s, Amount a, Budget b, bool control_ok = true) {
     // Recorded on TradingView 2026-12-13 (order machine version 5, rule 4)
     // A written size is in units even with a zero default.
     if (!control_ok || !done || !p.consecutive || p.calls != 1 || !p.readable || !p.started_flat
-        || p.witness.count != 1 || !p.witness.place || p.witness.units != 1 || p.witness.limit != 20) {
+        || p.witness.count != 1 || !p.witness.place || p.witness.qty != 1 || p.witness.limit != 20) {
         std::fprintf(stderr, "NOT COMPARED %s / %s / %s: funded control %d/1 complete %d/1 "
                      "error '%s'/'' consecutive %d/1 calls %d/1 readable %d/1 flat %d/1 "
                      "witness count %d/1 placed %d/1 units %g/1 limit %g/20\n",
                      s.name, name(a), budget, control_ok, done, p.last_error().c_str(),
                      p.consecutive, p.calls, p.readable, p.started_flat, p.witness.count,
-                     p.witness.place != 0, p.witness.units, p.witness.limit);
+                     p.witness.place != 0, p.witness.qty, p.witness.limit);
         return false;
     }
     if (replace && (p.resting.count != 1 || !p.resting.place || p.prior.count != 1
-                    || p.prior.place != p.resting.place || p.prior.limit != 96 || p.prior.units != 1)) {
+                    || p.prior.place != p.resting.place || p.prior.limit != 96 || p.prior.qty != 1)) {
         std::fprintf(stderr, "NOT COMPARED %s / %s / %s: waiting order count %d/1 placed %d/1 "
                      "prior count %d/1 same place %d/1 limit %g/96 units %g/1\n",
                      s.name, name(a), budget, p.resting.count, p.resting.place != 0,
-                     p.prior.count, p.prior.place == p.resting.place, p.prior.limit, p.prior.units);
+                     p.prior.count, p.prior.place == p.resting.place, p.prior.limit, p.prior.qty);
         return false;
     }
     const auto* seed = p.only_fill("seed");
@@ -217,9 +220,11 @@ bool check(const Scenario& s, Amount a, Budget b, bool control_ok = true) {
     ok &= p.at_call.count == int(sent) && (p.at_call.place != 0) == sent
         && final_pending == 0
         && p.fills.size() == expected_fills && p.live_position_size() == position;
+    // main's value: a declaration leaves qty absent at the call and while resting.
+    // expectation corrected: working units -> NaN, because the budget was not written here.
     if (s.route == Route::Limit || s.route == Route::Stop) {
         ok &= p.resting.count == p.at_call.count && p.resting.place == p.at_call.place
-            && (!sent || (p.resting.units == p.at_call.units
+            && (!sent || (std::isnan(p.resting.qty) && p.resting.units == p.at_call.units
                 && (s.route == Route::Limit ? p.resting.limit == 90 : p.resting.stop == 110)));
     }
     if (replace && funded) ok &= p.at_call.place != p.prior.place && p.at_call.limit == 90;
@@ -229,7 +234,8 @@ bool check(const Scenario& s, Amount a, Budget b, bool control_ok = true) {
             + (sell || turn_closes ? 10000 : 0);
         // Compare the parts in steps: adding one to 5.6666 can round
         // differently from converting all 66666 steps at once.
-        ok &= p.at_call.units == steps * 0.0001 && fill && fill->incarnation == p.at_call.place
+        ok &= std::isnan(p.at_call.qty) && p.at_call.units == steps * 0.0001
+            && fill && fill->incarnation == p.at_call.place
             && steps == std::round(fill->closed / 0.0001) + std::round(std::abs(fill->opened) / 0.0001)
             && fill->bar == s.fill_bar && fill->price == s.price
             && fill->opened == position && fill->closed == (sell || turn_closes ? 1 : 0)

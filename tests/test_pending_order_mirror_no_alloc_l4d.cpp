@@ -21,6 +21,7 @@
 // Refuses the POD getter's heap allocations: every replaceable form, one
 // allocator. The base body's two names read the shared state.
 #include "global_allocation_replacement.hpp"
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -159,7 +160,11 @@ int main() {
     pf_pending_order_v1_t snapshot{};
     require(strategy_pending_order_get(&book, 0, &snapshot, sizeof(snapshot)) == 0,
             "long-string snapshot succeeds");
-    require(snapshot.is_long && snapshot.qty == 9, "the share buys nine whole units");
+    // main's value: the share comes from the declaration.
+    // expectation corrected: 9 -> NaN, because nine is the market transaction.
+    require(snapshot.is_long && std::isnan(snapshot.qty)
+            && snapshot.pine_frozen_market_instruction_transaction_units == 9,
+            "the default share buys nine whole units with no written quantity");
     require(snapshot.id_truncated && snapshot.oca_name_truncated && snapshot.comment_truncated,
             "the public strings exceed the mirror fields");
     require(snapshot.id[0] == 'I' && snapshot.oca_name[0] == 'O' && snapshot.comment[0] == 'C',

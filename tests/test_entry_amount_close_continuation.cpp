@@ -15,12 +15,15 @@ public:
         entry("opposite", false);
         pf_pending_order_v1_t row{};
         if (pending_order_count() == 1 && !pending_intent_view().copy_v1(0, &row)
-            && std::string(row.id) == "opposite") original = row.qty;
+            && std::string(row.id) == "opposite") {
+            original = row.pine_frozen_market_instruction_transaction_units;
+            quantity = row.qty;
+        }
         strategy_close("");
     }
     const int cap;
     double held = missing;
-    double original = missing;
+    double original = missing, quantity = missing;
 };
 
 bool check(Amount a) {
@@ -35,12 +38,17 @@ bool check(Amount a) {
     // Derived, not measured: the turn closes the seed in the second fill
     // and opens 5 or 5.25 contracts from 825 or 850 at 160 per contract.
     const double contracts = a == Amount::Cash ? 5 : 5.25;
+    // main's value: the default equity call has no quantity of its own.
+    // expectation corrected: 6.25 -> NaN, because the transaction includes the seed.
+    const bool qty_matches = a == Amount::DefaultEquity
+        ? std::isnan(p.quantity) : p.quantity == p.original;
     const std::array<const Fill*, 2> observed{seed, next};
     const auto matches = [&](const std::array<const Fill*, 2>& rows) {
         const auto& turn = *rows[1];
         return !close && rows[0]->at_close(ClosePoint::AfterCalculation)
             && turn.at_close(ClosePoint::AfterCalculation)
-            && p.fills.size() == 2 && p.original == 1 + contracts && p.closed_trade_count() == 1
+            && p.fills.size() == 2 && qty_matches && p.original == 1 + contracts
+            && p.closed_trade_count() == 1
             && turn.ordinal > rows[0]->ordinal && turn.bar == 1
             && turn.price == 80 && turn.opened == -contracts && turn.closed == 1
             && p.live_position_size() == -contracts;

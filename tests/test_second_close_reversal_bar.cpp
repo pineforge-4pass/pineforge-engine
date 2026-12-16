@@ -1,6 +1,7 @@
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <exception>
 #include <iostream>
@@ -72,7 +73,11 @@ private:
         std::vector<std::string> orders;
         for (int i = 0; i < pending_order_count(); ++i) {
             pf_pending_order_v1_t order{};
-            if (pending_intent_view().copy_v1(i, &order) != 0 || order.qty != 1)
+            // main's value: the entry has one working unit from its declaration.
+            // expectation corrected: 1 -> NaN for the entry, because the call omits qty.
+            if (pending_intent_view().copy_v1(i, &order) != 0
+                || order.pine_frozen_market_instruction_transaction_units != 1
+                || (std::string(order.id) == row.next() ? !std::isnan(order.qty) : order.qty != 1))
                 return {"invalid order"};
             orders.push_back(std::string(order.id) + ":" + order.comment);
         }

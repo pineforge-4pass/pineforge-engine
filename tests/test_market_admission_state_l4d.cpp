@@ -43,8 +43,8 @@ public:
         if (pine_bar_index() != 0) return;
         strategy_entry("A", true, missing, missing, missing);
         const auto& pending = source_pending_view();
-        // The waiting size is the size fixed at the call.
-        CHECK(pending.size() == 1 && pending.front().qty == fixed_config().default_qty_value);
+        // main's value: the waiting row reports the quantity written at the call.
+        CHECK(pending.size() == 1 && std::isnan(pending.front().qty));
         rows = pending_rows(this);
     }
 };
@@ -56,12 +56,14 @@ void default_entry_observation() {
     CHECK(row != nullptr);
     if (!row) return;
     CHECK(row->pine_frozen_market_instruction_kind == 1);
-    CHECK(row->is_long && row->qty == fixed_config().default_qty_value);
+    CHECK(row->is_long && std::isnan(row->qty));
+    CHECK(std::isnan(row->market_admission_observation_requested_quantity));
     double units = missing;
     int close_only = -1, partition = -1;
     CHECK(book.probe_fill_qty(0, 100, &units, &close_only, &partition) == 0);
-    CHECK(!close_only && units == row->qty);
-    CHECK(partition == PF_FILL_QTY_PARTITION_FROZEN_PLACEMENT);
+    // main's value: AT_FILL labels the fixed default alone, still one executable unit.
+    CHECK(!close_only && units == fixed_config().default_qty_value);
+    CHECK(partition == PF_FILL_QTY_PARTITION_AT_FILL);
 }
 } // namespace
 

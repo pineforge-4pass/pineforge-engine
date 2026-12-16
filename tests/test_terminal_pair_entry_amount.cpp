@@ -20,7 +20,10 @@ public:
         for (int i = 0; i < before; ++i) {
             pf_pending_order_v1_t row{};
             if (pending_intent_view().copy_v1(i, &row)) { before = -1; return; }
-            if (std::string(row.id) == "budget") budget_units = row.qty;
+            if (std::string(row.id) == "budget") {
+                budget_units = row.pine_frozen_market_instruction_transaction_units;
+                budget_qty = row.qty;
+            }
             if (std::string(row.id) == "unit") peer_units = row.qty;
         }
     }
@@ -34,7 +37,7 @@ public:
     const Book book;
     int before = 0;
     bool ordinary_close = true;
-    double budget_units = missing, peer_units = missing;
+    double budget_units = missing, budget_qty = missing, peer_units = missing;
 };
 
 bool check(Amount a, bool sell_first) {
@@ -49,6 +52,10 @@ bool check(Amount a, bool sell_first) {
     // TradingView recorded this order for entries with fixed units. For cash
     // and percent amounts it is derived, not measured.
     const double contracts = a == Amount::Cash || units ? 5 : 5.25;
+    // main's value: the default budget leg has no written quantity.
+    // expectation corrected: 5.25 -> NaN, because the declaration supplies the size.
+    const bool qty_matches = a == Amount::DefaultEquity
+        ? std::isnan(p.budget_qty) : p.budget_qty == contracts;
     const std::array<const Fill*, 2> observed{p.only_fill("budget"), p.only_fill("unit")};
     const auto matches = [&](const std::array<const Fill*, 2>& rows) {
         const auto& budget = *rows[0];
@@ -56,7 +63,7 @@ bool check(Amount a, bool sell_first) {
         return budget.at_close(ClosePoint::AfterCalculation)
             && unit.at_close(ClosePoint::AfterCalculation) && p.fills.size() == 2
             && budget.price == 80 && budget.bar == 0 && unit.price == 80 && unit.bar == 0
-            && p.budget_units == contracts && p.peer_units == contracts + 1
+            && qty_matches && p.budget_units == contracts && p.peer_units == contracts + 1
             && (sell_first
                 ? unit.ordinal < budget.ordinal && unit.opened == contracts + 1 && unit.closed == 0
                     && budget.closed == contracts && budget.opened == 0
@@ -91,7 +98,7 @@ bool check_mixed(Amount a, bool buy, Book book) {
     const auto* budget = p.only_fill("budget");
     const auto* unit = p.only_fill("unit");
     bool ok = budget && unit && p.fills.size() == 2 && p.ordinary_close
-        && p.budget_units == size + !three && p.peer_units == (three ? size + 1 : 1)
+        && p.budget_qty == size + !three && p.peer_units == (three ? size + 1 : 1)
         && budget->price == 80 && unit->price == 80 && budget->bar == 0 && unit->bar == 0;
     if (ok && three) {
         ok &= (buy ? budget->ordinal < unit->ordinal && budget->opened == size && budget->closed == 0

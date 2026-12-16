@@ -2,6 +2,7 @@
 #include <pineforge/source/pine_adapter.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
+#include <cmath>
 #include <cstdint>
 #include <exception>
 #include <iostream>
@@ -26,8 +27,11 @@ std::vector<Bar> prices() {
 
 bool waiting_buy(const source::PendingIntentView& view, int index, const char* id) {
     pf_pending_order_v1_t row{};
+    // main's value: all three buys transact one unit, but the entry uses the default.
+    // expectation corrected: 1 -> NaN for next, because the entry omits qty.
     return view.copy_v1(index, &row) == 0 && std::string(row.id) == id
-        && row.is_long && row.qty == 1;
+        && row.is_long && row.pine_frozen_market_instruction_transaction_units == 1
+        && (std::string(row.id) == "next" ? std::isnan(row.qty) : row.qty == 1);
 }
 
 // The host's flatten is first in the next open's queue.

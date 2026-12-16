@@ -2,6 +2,7 @@
 #include <pineforge/pending_order_mirror.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
+#include <cmath>
 #include <cstdio>
 #include <limits>
 #include <string_view>
@@ -41,8 +42,15 @@ public:
             for (int i = 0; i < pending_order_count(); ++i) {
                 pf_pending_order_v1_t row{};
                 if (pending_intent_view().copy_v1(i, &row)) { close_only = -1; break; }
-                if (std::string_view(row.id) == "turn")
-                    close_only = !row.is_long && row.qty == units;
+                if (std::string_view(row.id) == "turn") {
+                    // derived from the call's terms: the turn has no written qty.
+                    // expectation corrected: 10 -> NaN, because the ten units cover the long.
+                    double opening = market;
+                    int closing = -1, partition = -1;
+                    close_only = !row.is_long && std::isnan(row.qty)
+                        && probe_fill_qty(i, mark, &opening, &closing, &partition) == 0
+                        && closing == 1 && opening == 0;
+                }
             }
         }
     }

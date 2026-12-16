@@ -34,7 +34,10 @@ bool check(Amount a) {
                      name(a), complete, p.mirrors, p.fills.size());
         return false;
     }
-    const bool ok = p.row.is_long && p.row.limit_price == 96 && p.row.qty == contracts
+    // main's value: the default equity limit has no written quantity.
+    // expectation corrected: 4.25 -> NaN, because the declaration sizes the fill.
+    const bool ok = p.row.is_long && p.row.limit_price == 96
+        && (a == Amount::DefaultEquity ? std::isnan(p.row.qty) : p.row.qty == contracts)
         && fill->bar == 1 && fill->price == 80 && fill->opened == contracts && fill->closed == 0
         && p.live_position_size() == contracts && !p.pending_order_count();
     return report(ok ? "PASS" : "FAIL", "limit keeps call units across gap", a);

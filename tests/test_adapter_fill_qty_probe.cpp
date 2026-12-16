@@ -1209,8 +1209,10 @@ void compare_report(const ReportCase& row, bool buy, const ReportSample& s,
                     static_cast<unsigned long long>(s.last_fill),
                     static_cast<unsigned long long>(f.ordinal), f.bar, f.price, f.closed, f.opened);
     };
-    const int partition = std::isfinite(row.own)
-        ? PF_FILL_QTY_PARTITION_EXPLICIT : PF_FILL_QTY_PARTITION_FROZEN_PLACEMENT;
+    // main's value: a plain order adds no position to its declared units.
+    // expectation corrected: FROZEN_PLACEMENT -> AT_FILL, because only the cash default converts money.
+    const int partition = row.command == Command::CashOrder ? PF_FILL_QTY_PARTITION_FROZEN_PLACEMENT
+        : std::isnan(row.own) ? PF_FILL_QTY_PARTITION_AT_FILL : PF_FILL_QTY_PARTITION_EXPLICIT;
     field("partition", s.partition, partition);
     field("side", s.buy, f.after > f.before);
     field("qty", s.qty, opened);

@@ -1784,6 +1784,11 @@ double source::PineStrategyHost::observe_trail_best_price_v1() const {
     return pending_intent_view().trail_best_price();
 }
 
+namespace source::detail {
+// Shared with PendingIntentView::copy_v1 in pine_adapter.cpp.
+double pending_quantity(const OrderLink::StandingOrder&) noexcept;
+}
+
 const std::vector<source::PineStrategyHost::FixtureIntentRow>&
 source::PineStrategyHost::source_pending_view() const {
     source_pending_view_cache_.clear();
@@ -1795,7 +1800,7 @@ source::PineStrategyHost::source_pending_view() const {
         row.id.append(order.id);
         row.from_entry = order.from_entry;
         row.is_long = order.buy;
-        row.qty = order.units;
+        row.qty = source::detail::pending_quantity(order);
         row.qty_percent = order.percent;
         row.frozen_market_transaction_units = order.market_units;
         row.type = FixtureIntentKind::EXIT;

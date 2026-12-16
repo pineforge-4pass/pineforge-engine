@@ -68,7 +68,13 @@ void projection_comes_from_live_facts() {
     pf_pending_order_v1_t entry{}, row{};
     CHECK(view.copy_v1(0, &entry) == 0);
     CHECK(std::strcmp(entry.id, "L") == 0 && entry.is_long == 1);
-    CHECK(entry.limit_price == 50.0 && entry.qty == 1.0);
+    // main's value: only the limit was written.
+    // expectation corrected: 1 -> NaN, because one unit comes from the declaration.
+    CHECK(entry.limit_price == 50.0 && std::isnan(entry.qty));
+    double units = 0;
+    int close_only = -1, partition = -1;
+    CHECK(view.probe_fill_qty(0, 50.0, &units, &close_only, &partition) == 0);
+    CHECK(!close_only && units == 1.0);
     CHECK(view.copy_v1(1, &row) == 0);
     CHECK(row.struct_version == 1 && row.size == sizeof(row));
     CHECK(std::strcmp(row.id, "X") == 0 && std::strcmp(row.from_entry, "L") == 0);

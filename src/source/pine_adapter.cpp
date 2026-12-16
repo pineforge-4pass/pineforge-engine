@@ -2211,8 +2211,8 @@ int PendingIntentView::probe_fill_qty(int index, double, double* qty,
                                       int* close_only, int* partition) const noexcept {
     OrderLink::StandingOrder row;
     if (!qty || !close_only || !partition || !at(index, row)) return -1;
-    // The machine fixed the transaction at the call. A quote cannot
-    // resize it. Exits have no opening quantity or sizing partition.
+    // Even AT_FILL is a description of the call. A quote cannot resize
+    // the working transaction. Exits have no opening or sizing partition.
     *qty = row.opening;
     *close_only = row.opening == 0.0;
     *partition = row.partition;
@@ -2234,6 +2234,14 @@ int PendingIntentView::effective_levels(int index, double* stop, double* limit,
     *trail_activation = row.activation;
     return 0;
 }
+
+namespace detail {
+// Both pending views show working units for explicit orders and exits.
+// Positive partitions are defaults: no quantity was supplied by the call.
+double pending_quantity(const OrderLink::StandingOrder& row) noexcept {
+    return row.partition > PF_FILL_QTY_PARTITION_EXPLICIT ? kNaN : row.units;
+}
+} // namespace detail
 
 int PendingIntentView::copy_v1(int index, pf_pending_order_v1_t* out) const noexcept {
     OrderLink::StandingOrder row;
@@ -2258,7 +2266,8 @@ int PendingIntentView::copy_v1(int index, pf_pending_order_v1_t* out) const noex
     out->trail_points = row.trail_points;
     out->trail_price = row.trail_price;
     out->trail_offset = row.trail_offset;
-    out->qty = row.units;
+    out->qty = detail::pending_quantity(row);
+    out->market_admission_observation_requested_quantity = out->qty;
     out->qty_type = -1;
     out->qty_percent = row.percent;
     // A group can reduce one price without changing the exit's plan.

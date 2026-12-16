@@ -156,11 +156,11 @@ void signal_close_margin_projection() {
     CHECK(std::strcmp(row.id, "S") == 0 && row.is_long == 0);
     CHECK(std::strcmp(row.comment, "REV") == 0);
     CHECK(std::isnan(row.limit_price) && std::isnan(row.stop_price));
-    // The sell covers the units held at the call, before the margin adjustment.
-    // Derived from the general path (no special case); no TradingView reading; probe P-LL-signal-close filed
-    CHECK(row.qty > 0.0 && std::abs(row.qty - route.held_at_call) < 1e-6);
-    CHECK(row.qty == row.sbmt_tx_qty);
-    CHECK(row.pine_frozen_market_instruction_transaction_units == row.qty);
+    // main's value: the sell omits qty. Its transaction covers the pre-adjustment holding.
+    // expectation corrected: held units -> NaN, because the call uses the default.
+    CHECK(std::isnan(row.qty));
+    CHECK(row.sbmt_tx_qty > 0.0 && std::abs(row.sbmt_tx_qty - route.held_at_call) < 1e-6);
+    CHECK(row.pine_frozen_market_instruction_transaction_units == row.sbmt_tx_qty);
     // Derived from the general path (no special case); no TradingView reading; probe P-LL-signal-close filed
     CHECK(row.affordability_close_only == 0U);
     CHECK(row.rounded_signal_cost_close_only == 0U);

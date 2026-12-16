@@ -129,9 +129,12 @@ public:
             strategy_entry("T", true);
             // The buy must actually be waiting: ten to cover and ten to open.
             pf_pending_order_v1_t order{};
+            // derived from the call's terms: the turn uses the equity default.
+            // expectation corrected: 20 -> NaN, because 20 is the transaction, not a request.
             submitted = pending_order_count() == 1
                 && pending_intent_view().copy_v1(0, &order) == 0
-                && std::string(order.id) == "T" && order.is_long && order.qty == 20.0
+                && std::string(order.id) == "T" && order.is_long && std::isnan(order.qty)
+                && order.pine_frozen_market_instruction_transaction_units == 20.0
                 && std::isnan(order.limit_price) && std::isnan(order.stop_price);
         }
         if (bar == 3) {
