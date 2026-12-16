@@ -81,10 +81,13 @@ inline int export_fills(void* state, const char* path) {
                 applied->closed_trade_count > closed_total - applied->first_trade_index)
                 throw std::runtime_error("closed trade range out of bounds");
             for (std::size_t k = 0; k < applied->closed_trade_count; ++k) {
-                const auto trade = host->closed_trade(applied->first_trade_index + k);
+                // The fill names the order; the displayed trade supplies the comment.
+                const auto& trade = host->materialize_report_trade(
+                    static_cast<int>(applied->first_trade_index + k));
                 output << fill_record(origin, trade.exit_time, trade.exit_bar_index, false,
-                                      trade.is_long, trade.qty, trade.exit_price, trade.exit_id,
-                                      trade.exit_comment, trade.entry_incarnation).dump()
+                                      trade.is_long, trade.qty, trade.exit_price,
+                                      applied->request().label, trade.exit_comment,
+                                      trade.entry_incarnation).dump()
                        << '\n';
             }
             if (!applied->opened_lot_incarnation) continue;
