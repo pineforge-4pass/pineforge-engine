@@ -704,7 +704,7 @@ the library's `strategy_set_symbol_facts` and `strategy_set_symbol_feed` (engine
 {"symbols": {
   "BINANCE:ETHUSDT": {
     "syminfo": {"tickerid": "BINANCE:ETHUSDT", "type": "crypto", "currency": "USDT",
-                "mintick": 0.01, "session": "24x7", "timezone": "UTC"},
+                "mintick": 0.01, "pointvalue": 1.0, "session": "24x7", "timezone": "UTC"},
     "feeds": {"240": "ethusdt-240.csv", "1D": "ethusdt-1D.csv"}}}}
 ```
 
@@ -736,12 +736,13 @@ docker run --rm \
   never read. A header-only feed installs the symbol without bars: its requests
   read na on every bar (a symbol with no bars in the window).
 - `syminfo` is the symbol's catalog object, flat or `{"syminfo": {...}}`. Its
-  `type`, `timezone`, `session`, `currency` and `mintick` are set as the
+  `type`, `country`, `timezone`, `session`, `currency`, `mintick` and `pointvalue` are set as the
   symbol's facts, which `syminfo.*` reads inside the request; `tickerid` is set
   as its `canonical` fact, which no `syminfo.*` reads; other keys are ignored.
   Inside the request `syminfo.tickerid` is always the key and `syminfo.ticker`
-  the key after its last `:`. Without `syminfo`, `syminfo.mintick` reads NaN
-  and those four strings read empty.
+  the key after its last `:`. `mintick` and `pointvalue` take positive finite
+  numbers. Each reads NaN if omitted, even if the chart has a value.
+  Missing string facts read empty.
 - Merge rule (TradingView's): with `lookahead` off a chart bar reads the latest
   requested bar whose close is at or before the chart bar's close; with it on,
   the latest that opened at or before the chart bar's open. A missing requested
@@ -780,6 +781,7 @@ docker run --rm \
   fails the run before it starts: one line
   `{"engine":"pineforge","error":"--symbol-feeds: ...","code":"symbol_feeds_refused",...}`
   on stdout, harness exit 1, entrypoint exit 4 (see "The failure line" below).
+  An invalid `pointvalue` reports `symbol_metadata_rejected` with field `point_value`.
 - What was installed is recorded as `applied_runtime.symbol_feeds` (each
   symbol's facts, and per feed its bar count, first and last open and a hash of
   its values), so the fingerprint digest differs from a run without it. Unset,

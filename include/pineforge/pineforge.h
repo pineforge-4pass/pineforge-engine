@@ -1940,11 +1940,11 @@ PF_API int strategy_set_symbol_feed_column(pf_strategy_t s, const char* key,
 #ifdef PINEFORGE_HAS_SYMBOL_FACTS_V1
 /** Set one fact of the symbol a request site names by @p key: @p field is
  *  one of @c "canonical", @c "valid" (@c "true" / @c "false"), @c "type",
- *  @c "timezone", @c "session", @c "currency", @c "country" or @c "mintick"
- *  (a positive decimal). Each @c "session_corrections" value appends one
- *  yyyymmdd=session row and each @c "session_holidays" value one yyyymmdd.
- *  Inside that site's expression @c syminfo.* reads these facts
- *  (@c syminfo.tickerid reads @p key itself). A symbol whose @c valid is
+ *  @c "timezone", @c "session", @c "currency", @c "country", @c "mintick" or @c "pointvalue".
+ *  The last two take positive finite decimals and read na when omitted.
+ *  @c "session_corrections" appends a yyyymmdd=session row; @c "session_holidays" a yyyymmdd.
+ *  The site's @c syminfo.* reads these facts; @c syminfo.tickerid reads
+ *  @p key itself. A symbol whose @c valid is
  *  @c "false" makes a site with @c ignore_invalid_symbol read na and fails
  *  any other site's run closed. Facts only describe an installed feed, so
  *  historical runs only: stream_begin() fails closed while a symbol feed is

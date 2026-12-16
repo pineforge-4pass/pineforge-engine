@@ -85,7 +85,7 @@ applied_runtime also holds "symbol_feeds" when --symbol-feeds installed other
 symbols' bars for request.security (see load_symbol_feeds):
     {"canonicalization": "pf-symbol-feed-barc-close-le-v1",
      "symbols": {"<symbol string>": {
-         "facts": {"canonical": str, "type": str, ..., "mintick": float},
+         "facts": {"canonical": str, "type": str, ..., "mintick": float, "pointvalue": float},
          "feeds": {"<timeframe>": {"bars": int, "first_ts": int, "last_ts": int,
                                    "source_values_sha256": "<hex>"}}}}}
 Without --symbol-feeds (or with an index naming no symbol) the key is absent.
@@ -3748,8 +3748,8 @@ _SYMBOL_KEY_MAX = 256
 _SYMBOL_STAMP_MAX = 2**53 - 1  # unix ms; the record is fingerprinted as a JSON number
 # Catalog syminfo key -> the strategy_set_symbol_facts field it sets.
 _SYMBOL_FACT_KEYS = (("tickerid", "canonical"), ("type", "type"), ("timezone", "timezone"),
-                     ("country", "country"),
-                     ("session", "session"), ("currency", "currency"), ("mintick", "mintick"))
+                     ("country", "country"), ("session", "session"), ("currency", "currency"),
+                     ("mintick", "mintick"), ("pointvalue", "pointvalue"))
 _SYMBOL_FEED_SETTERS = ("strategy_set_symbol_facts", "strategy_set_symbol_feed")
 
 
@@ -3918,10 +3918,8 @@ def _session_rows(si):
 
 
 def _symbol_facts(doc, symbol: str) -> list:
-    """The strategy_set_symbol_facts (field, value) pairs of a catalog syminfo
-    object: tickerid (as canonical), type, country, timezone, session, currency,
-    mintick and local session rows.
-    Absent, null or empty keys set nothing; other keys are ignored."""
+    """Catalog facts and local session rows to pass to strategy_set_symbol_facts.
+    Absent, null or empty values set nothing; unknown keys are ignored."""
     if doc is None:
         return []
     si = doc.get("syminfo", doc) if isinstance(doc, dict) else None
@@ -3933,16 +3931,18 @@ def _symbol_facts(doc, symbol: str) -> list:
         value = si.get(key)
         if value is None or value == "":
             continue
-        if field == "mintick":
+        if field in ("mintick", "pointvalue"):
             try:
                 ok = (isinstance(value, (int, float)) and not isinstance(value, bool)
                       and math.isfinite(float(value)) and value > 0)
             except OverflowError:  # an int beyond binary64
                 ok = False
             if not ok:
-                raise SymbolFeedsError(
-                    f"--symbol-feeds: {symbol}: syminfo.mintick must be a positive "
-                    f"finite number, got {_shown(value)}", "syminfo_mintick_invalid")
+                message = (f"--symbol-feeds: {symbol}: syminfo.{key} must be a positive "
+                           f"finite number, got {_shown(value)}")
+                if field == "mintick":
+                    raise SymbolFeedsError(message, "syminfo_mintick_invalid")
+                raise SyminfoError(message, "symbol_metadata_rejected", {"field": "point_value"})
             facts.append((field, float(value)))
         else:
             facts.append((field, _symbol_text(value, f"{symbol}: syminfo.{key}")))

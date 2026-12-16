@@ -180,6 +180,13 @@ void supplied_symbol_metadata() {
     CHECK(supplied != with_rows("YY", true));
     CHECK(supplied != with_rows("XX", false));
 
+    const auto with_point_value = [&](const char* value) {
+        Reader reader;
+        CHECK(strategy_set_symbol_facts(handle(reader), "SYN:A", "pointvalue", value) == 0);
+        return run(reader);
+    };
+    CHECK(with_point_value("2.5") != with_point_value("8"));
+
     Reader refused;
     const auto s = handle(refused);
     CHECK(strategy_add_syminfo_session_correction(s, 20300230, "0930-1300") != 0);
@@ -338,6 +345,70 @@ void setters_install_a_foreign_site() {
     }
 }
 
+struct PointValueReader final : source::PineStrategyHost {
+    struct Site {
+        const char* symbol;
+        const char* timeframe;
+        double expected;
+        double value = 0.0;  // Neither a valid fact nor na: a missed read must fail.
+    };
+    std::vector<Site> sites;
+    std::size_t chart_bars = 0;
+
+    void configure_security_evaluators() override {
+        security_eval_states_.clear();
+        int id = 0;
+        for (const auto& site : sites)
+            register_security_eval(id++, site.symbol, site.timeframe, input_tf_, false, false, false);
+    }
+    void evaluate_security(int sec_id, const Bar&, bool) override {
+        sites.at(sec_id).value = syminfo_.pointvalue;
+    }
+    void on_source_bar(const Bar&) override {
+        ++chart_bars;
+        CHECK(syminfo_.pointvalue == 64.0);
+        for (const auto& site : sites) {
+            if (std::isnan(site.expected)) CHECK(std::isnan(site.value));
+            else CHECK(site.value == site.expected);
+        }
+    }
+};
+
+void requested_point_values() {
+    scenario = "requested point values";
+    PointValueReader reader;
+    prime(reader);
+    const pf_strategy_t s = handle(reader);
+    strategy_set_syminfo_pointvalue(s, 64.0);
+    const auto chart = daily_chart(6);
+    const std::pair<const char*, double> symbols[] = {
+        {"SYN:A", 2.5}, {"SYN:B", 8.0}, {"SYN:C", 0.125}, {"SYN:D", na<double>()}};
+    for (const auto& [key, value] : symbols) {
+        CHECK(strategy_set_symbol_facts(s, key, "mintick", "0.01") == 0);
+        if (!std::isnan(value))
+            CHECK(strategy_set_symbol_facts(s, key, "pointvalue", std::to_string(value).c_str()) == 0);
+    }
+    // Both feeds have a closed bar at the first chart open, then roll independently.
+    const std::pair<const char*, std::int64_t> frames[] = {{"1D", kDay}, {"1W", 7 * kDay}};
+    for (const auto& [tf, span] : frames) {
+        std::vector<pf_bar_t> bars;
+        std::vector<std::int64_t> closes;
+        for (auto t = kFirstOpen; t <= chart.back().timestamp; t += span) {
+            bars.push_back(pf_bar_t{3.0, 4.0, 2.0, 3.5, 9.0, t - span});
+            closes.push_back(t);
+        }
+        for (const auto& [key, value] : symbols) {
+            CHECK(strategy_set_symbol_feed(s, key, tf, bars.data(), closes.data(),
+                                           static_cast<int>(bars.size())) == 0);
+            reader.sites.push_back({key, tf, value});
+        }
+    }
+    reader.run(chart.data(), static_cast<int>(chart.size()), "D", "D", false, 4,
+               MagnifierDistribution::ENDPOINTS);
+    CHECK(reader.last_error().empty());
+    CHECK(reader.chart_bars == chart.size());
+}
+
 // ---- 3. argument refusals ------------------------------------------------
 
 void argument_refusals() {
@@ -376,6 +447,14 @@ void argument_refusals() {
     CHECK(strategy_set_symbol_facts(s, "K", "type", nullptr) == -1);
     CHECK(strategy_set_symbol_facts(s, "K", "mintick", "0") == -1);
     CHECK(strategy_set_symbol_facts(s, "K", "mintick", "0.01x") == -1);
+    for (const char* bad : {"0", "-2", "inf", "text"}) {
+        CHECK(strategy_set_symbol_facts(s, "K", "pointvalue", bad) == -1);
+        CHECK(std::string(strategy_get_last_error(s))
+              == std::string("strategy_set_symbol_facts: pointvalue must be a positive decimal, got '")
+                     + bad + "'");
+        CHECK(std::string(strategy_get_last_error_code(s)) == "symbol_metadata_rejected");
+        CHECK(std::string(strategy_get_last_error_args(s)) == R"({"field":"point_value"})");
+    }
     CHECK(strategy_set_recorded_series(nullptr, kEarnings, &close, &value, 1) == -1);
     CHECK(strategy_set_recorded_series(s, nullptr, &close, &value, 1) == -1);
     CHECK(strategy_set_recorded_series(s, kEarnings, nullptr, &value, 1) == -1);
@@ -499,6 +578,7 @@ int main() {
     supplied_symbol_metadata();
     recorded_series_exact_on_event_bars();
     setters_install_a_foreign_site();
+    requested_point_values();
     argument_refusals();
     bare_host_answers_minus_one();
     streams_refuse_request_data();

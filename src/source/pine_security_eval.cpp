@@ -1912,7 +1912,7 @@ void source::PineStrategyHost::prepare_foreign_security_sites(
         info.session_corrections.clear();
         info.session_holidays.clear();
         info.mintick = std::numeric_limits<double>::quiet_NaN();
-        info.pointvalue = std::numeric_limits<double>::quiet_NaN();
+        info.pointvalue = known ? known->pointvalue : std::numeric_limits<double>::quiet_NaN();
         info.qty_step = 0.0;
         if (known != nullptr) {
             info.type = known->type;
@@ -2303,12 +2303,15 @@ bool source::PineStrategyHost::set_symbol_facts(const std::string& key,
         candidate.session = value;
     } else if (field == "currency") {
         candidate.currency = value;
-    } else if (field == "mintick") {
-        double parsed = 0.0;
-        if (!parse_fact_number(value, parsed) || !std::isfinite(parsed) || parsed <= 0.0)
-            return refuse("mintick_invalid",
-                          "mintick must be a positive decimal, got '" + value + "'");
-        candidate.mintick = parsed;
+    } else if (field == "mintick" || field == "pointvalue") {
+        double& number = field == "mintick" ? candidate.mintick : candidate.pointvalue;
+        if (!parse_fact_number(value, number) || !std::isfinite(number) || number <= 0.0) {
+            const auto why = field + " must be a positive decimal, got '" + value + "'";
+            if (field == "mintick") return refuse("mintick_invalid", why);
+            note_run_failure(*this, "strategy_set_symbol_facts: " + why,
+                             RunFailureCode::symbol_metadata_rejected, {{"field", "point_value"}});
+            return false;
+        }
     } else {
         return refuse("unknown_field", "unknown field '" + field + "'");
     }
@@ -2451,6 +2454,7 @@ std::uint64_t source::PineStrategyHost::calculate_symbol_data_digest(
         f.s(facts.session);
         f.s(facts.currency);
         f.d(facts.mintick);
+        if (!std::isnan(facts.pointvalue)) f.d(facts.pointvalue);
     }
     const bool inserting = replacement_key && recorded_series_.find(*replacement_key)
         == recorded_series_.end();
