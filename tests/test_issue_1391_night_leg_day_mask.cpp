@@ -140,12 +140,12 @@ bool single_overnight() {
         const auto ordinal = fri_ord + (days_later == 3 ? 3 : 1);
         const auto open = fri + (days_later == 3 ? 2 : 0) * day + 17 * 60 * minute;
         const auto interval = native_calendar::interval_containing(*calendar, *daily, at);
+        // Friday 17:00 and Saturday 08:00 are closed: derived, not measured.
+        // Their nominal Saturday advances to the next listed day, Monday.
+        const auto trading_day = friday_utc + 3 * day;
         if (native_calendar::session_day_ordinal(*calendar, at) != ordinal ||
             native_calendar::period_key(*calendar, *weekly, at) != (ordinal + 3) / 7 ||
-            // time_tradingday is 00:00 UTC of the trading day (#1384, measured on TradingView).
-            // No session trades these two instants. D1's Friday-night bars
-            // belong to an open leg; trading_periods below checks their date.
-            (days_later == 3 && pine_time_tradingday(at, session, zone) != ordinal * day) ||
+            pine_time_tradingday(at, session, zone) != trading_day ||
             !interval || interval->open_ms != open) {
             std::fprintf(stderr, "%s FAIL single-window day/week at %lld (want ordinal %lld, open %lld)\n",
                          session, static_cast<long long>(at), static_cast<long long>(ordinal),
