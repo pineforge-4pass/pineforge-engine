@@ -68,7 +68,7 @@ Columns: **Feature** (adapter mechanism, cited) · **Native today** (`yes` / `pa
 |---|---|---|---|---|---|---|
 | TR1 | Trail arm → track → trigger, with a state query | **yes** — `Trail{offset, arm_price}` native_order.hpp:317-322; states `TrailWaitArm` native_order.hpp:799-817; arm / track / fire `TrailWaitArm` native_execution_consumer.cpp:7961; `NativeTrailState` native_host.hpp:689-694, `trail_state` native_host.hpp:1095 | K | — | F:B1 O:B1 S:T1 | — |
 | TR2 | Trail activation and offset relative to the entry fill (`trail_points_to_ticks` include/pineforge/compat/pine/trail_ticks.hpp:42, `trail_activation_level` pine_adapter.hpp:401). The old lifecycle grid snap is gone. `resolve` src/order_machine.cpp:154-181 rounds the selected level. | **partial** — absolute prices and a raw price distance only **Closed:** `TrailTicks{n}` (`Trail::ticks` native_order.hpp:320) is resolved against `NativeRunSpec::price_tick` at acceptance, so a tick-spelled trail and its price-spelled equal behave identically bar for bar; a relative arm threshold is the `FromOwnerFill` anchor of OL11 (`tests/test_native_order_ergonomics.cpp`, `tests/test_native_anchored_legs.cpp`). | K | L7 | F:B2 O:B2 S:T2 | **Disagree:** S classes all trail operand conversion as TV quirk. R5-1: tick / relative spelling is generic. |
-| TR3 | Zero-distance trail: ride the best and exit on an adverse tick. The adapter's half-tick substitution helper was removed. The machine derives a stop from the best and the offset (`offset` src/order_machine.cpp:209). | **no** — the kernel fails the run when `offset <= 0` (`checked_trail_stop` → native_execution_consumer.cpp:6537) **Closed:** a zero offset is legal and means *ride the best* — the level is the running best itself and the exit is the first print strictly past it; negative and nonfinite offsets stay rejected (`tests/test_native_order_ergonomics.cpp`, `tests/test_native_anchored_legs.cpp`). | K+A | L7 | O:B3 F:B3 S:T2 | **Disagree:** O kernel / F, S quirk. R5-1: accepting a zero offset is generic. The former `zero_trail_sibling_stop` pricing helper was removed. |
+| TR3 | Zero-distance trail: a touch of the stop fills it. The adapter's half-tick substitution helper was removed. The machine derives a stop from the best and the offset (`offset` src/order_machine.cpp:209). | **Closed:** a zero offset is legal. The stop is the running best rounded outward. A print that rounds onto the stop fills it in that round, even at activation; negative and nonfinite offsets stay rejected (`tests/test_native_order_ergonomics.cpp`, `tests/test_native_anchored_legs.cpp`). | K+A | L7 | O:B3 F:B3 S:T2 | **Disagree:** O kernel / F, S quirk. R5-1: accepting a zero offset is generic. The former `zero_trail_sibling_stop` pricing helper was removed. |
 | TR4 | Re-price a trail without losing its running extreme. The adapter's old `trail_state` read is gone. Matching price and distance let the machine retain `best` src/order_machine.cpp:200-204. | **partial** — the read exists `trail_state` native_host.hpp:1095; `replace` always rebuilds trigger state **Closed:** `replace(handle, request, ReplaceOptions{/*retain_trigger_state=*/true})` carries the predecessor's live trigger state — a tracking trail's best, an already active stop — into the successor, refusing the replacement when the retained best leaves no representable level (`tests/test_native_order_ergonomics.cpp`, `tests/test_native_anchored_legs.cpp`). | K+A | L7 | O:B4 F:B3 | Status is single-source (O). R5-1: retain-trail replace is generic; TV's "retained best across re-issue" convention (`retained_trail_best` pine_adapter.hpp:404) is A. |
 | TR5 | *(quirk)* Trail activation, zero-offset pricing and restart. The old adapter trail helpers were removed. `advance` src/order_machine.cpp:1181-1201 checks activation and updates the best; `resolve` src/order_machine.cpp:154-211 compares the trailing and fixed stops. The snapshot retains `retained_trail_best` pine_adapter.hpp:404. | n/a | A | — | F:B3 S:T2 | R5-1 |
 
@@ -680,14 +680,12 @@ books: three trail twin suites move their `raw_price` / `path_position` /
 leg-kind rows onto it, with no booked price, bar or quantity changing. The
 corpus stays byte-identical 312/312 (on-grid: the arming bar's own extreme is
 folded into the best before any adverse move, so the seed changes nothing
-there); the sub-tick sweep is the gate. What is NOT redundant afterwards is
-the sibling stop an explicit-zero trail rests beside its `Trail`: a `Stop` is
-reached by a touch and a zero-distance ride needs a move strictly past the
-best, and a print landing ON the carried best separates them in the booked
-price's last bits. **Measured (the kernel/adapter differential study,
+there); the sub-tick sweep is the gate. A `Stop` and a zero-distance `Trail`
+both fill on a touch of their working tick, including at the open.
+**Measured before this change (the kernel/adapter differential study,
 the private test `test_zero_trail_sibling_stop`):** a bare kernel host given both
-legs is the adapter bit for bit; given the `Trail` alone it rides past the
-open and fills on a later leg of the bar, half a tick to a tick and a half
+legs matched the adapter bit for bit; given the `Trail` alone it rode past the
+open and filled on a later leg of the bar, half a tick to a tick and a half
 away. On two `lab tv` tapes (NYSE:F 15m, sixteen trades of that shape)
 TradingView books the touch at the open 16 of 16: the adapter's bar and price
 16 of 16, the `Trail` alone 0 of 16.
@@ -1849,7 +1847,7 @@ struct FromOwnerFill { double offset = 0.0; bool ticks = false; };   // O: signe
 using TriggerAnchor = std::variant<Absolute, FromOwnerFill>;          // Request::anchor = Absolute{}
 struct TrailTicks { double ticks; };                                   // O: offset spelling resolved against price_tick
 struct ReplaceOptions { bool retain_trigger_state = false; };          // O: keeps `TrailTrack::best` (native_order.hpp:808)
-// Trail::offset == 0.0 is accepted: "exit on the first adverse move past the best" (now accepted: `valid_trail_offset` native_order.cpp:1002)
+// Trail::offset == 0.0 is accepted: a print at the stop fills it (`valid_trail_offset` native_order.cpp:983)
 
 // include/pineforge/native_toolkit.hpp — header-only, Pine-free, covered by the include-independence checker (F; shapes from S P1)
 struct BracketSpec    { native_order::RequestHandle parent; std::optional<native_order::Request> take_profit, stop_loss, trail;

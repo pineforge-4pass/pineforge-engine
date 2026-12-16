@@ -397,8 +397,8 @@ values keep their original numbers.
   which the grid's cap keeps. One rule for every kind: a trail's running best
   is the quantized print too (nearest under `HalfUp`, the favourable enclosing
   tick under `Directional`), `best - offset` is tested by the same rule, and a
-  zero-offset ride exits on the first print strictly past the best on the
-  ladder. TradingView's per-kind split (a raw best and a raw trail stop next
+  zero-offset trail fills when the print reaches the stop tick, including
+  on the print that starts it. TradingView's per-kind split (a raw best and a raw trail stop next
   to quantized stop and limit legs) is not spelled here; the adapter keeps it
   on `None`. The fill books where the mode already says a fill books: the
   level, or the gapped open, then the fill rounding, then
@@ -935,8 +935,9 @@ Trailing offsets accept the same two spellings. `Trail::ticks` is a
 `TrailTicks{n}` offset resolved against the run's price tick at acceptance:
 the accepted request carries the resolved price distance and no spelling, so
 a tick-spelled trail and its price-spelled equal behave identically bar for
-bar. A zero offset is legal and means *ride the best*: the level is the
-running best itself and the exit is the first move strictly past it. Negative
+bar. An offset below one tick gives no distance. The stop is the running
+best rounded outward. A print that rounds onto the stop fills it in that
+round. A print one tick farther in the favourable direction leaves it live. Negative
 and nonfinite offsets remain rejected, and a tick spelling without a usable
 price tick is rejected rather than read as a price.
 
@@ -1868,12 +1869,11 @@ next bar would. The generic answer is `Trail::best_seed` above: the leg names
 the level its ride starts at, and the adapter names the activation, or the
 favourable one of the activation and the placement print when that print
 already armed it. The kernel's own crossing is then the price the adapter
-books, which is what the three trail twin suites now assert. The sibling stop
-an explicit-zero trail rests beside its `Trail` stays: a `Stop` is reached by
-a touch and a zero-distance ride needs a move strictly past the best, so they
-differ exactly on a print that lands ON the carried best. TradingView books
-the touch at the open: 16 of 16 taped trades of that shape, which a kernel
-host reproduces only with both legs (the private test `test_zero_trail_sibling_stop`).
+books, which is what the three trail twin suites now assert. A `Stop` and
+a zero-distance `Trail` both fill on a touch of their working tick.
+TradingView books the touch at the open in 16 of 16 taped trades of that
+shape. Before the change a kernel host reproduced those fills only with both
+legs (the private test `test_zero_trail_sibling_stop`).
 
 Two kernel helpers went with it. `BacktestEngine::round_to_mintick_directional`
 and `BacktestEngine::apply_slippage` were the pre-R5 spelling of the

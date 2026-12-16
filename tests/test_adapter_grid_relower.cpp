@@ -703,14 +703,21 @@ void trail_reach_at_the_best() {
         // derived from the declared-tick rule: the offset is zero but the
         // best is halfway between two ticks. Without a tick it stays raw.
         CHECK(stop == (buy ? 100.25 : 100));
-        CHECK(!nm::trail_stop_hit(best, best, at_best, best, 0, buy));
+        // derived from rule 12: an offset below one tick is no distance, and the round at the stop's price fills it.
+        // expectation corrected: no hit -> 100.125 at t=0, because without
+        // a grid the flat print is exactly the raw stop.
+        const auto flat = nm::trail_stop_hit(best, best, at_best, best, 0, buy);
+        CHECK(flat && !flat->at_level && flat->price == best && flat->t == 0);
         const auto raw = nm::trail_stop_hit(best, best + sign * 0.01, at_best, best, 0, buy);
         CHECK(raw && raw->price == best && raw->t == 0);
 
-        // expectation corrected: hit -> no hit at 0.10, because rule 1 counts the extreme in whole ticks.
+        // derived from rule 12: an offset below one tick is no distance, and the round at the stop's price fills it.
+        // expectation corrected: no hit -> 100 at t=0, because the start is
+        // already on the stop and 100 +/- 0.10 still rounds to that tick.
         const nm::GridThreshold grid{0.25};
         const nm::GeometricHit start{0, 100, false};
-        CHECK(!nm::trail_stop_hit(100, 100 + sign * 0.10, start, 100, 0, buy, grid));
+        const auto touch = nm::trail_stop_hit(100, 100 + sign * 0.10, start, 100, 0, buy, grid);
+        CHECK(touch && !touch->at_level && touch->price == 100 && touch->t == 0);
         const auto hit = nm::trail_stop_hit(100, 100 + sign * 0.25, start, 100, 0, buy, grid);
         CHECK(hit && !hit->at_level && hit->price == 100 && hit->t == 0);
     }

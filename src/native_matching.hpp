@@ -209,10 +209,7 @@ inline std::optional<GeometricHit> trail_stop_hit(
         double from, double to, const GeometricHit& start, double best, double offset, bool buy,
         const GridThreshold& grid = {}) noexcept {
     double stop = 0.0;
-    const double adverse = grid_round_half_up(
-        buy ? std::fmax(start.price, to) : std::fmin(start.price, to), grid.tick);
-    if (!checked_trail_stop(best, offset, buy, &stop, grid)
-        || (buy ? adverse <= best : adverse >= best)) return std::nullopt;
+    if (!checked_trail_stop(best, offset, buy, &stop, grid)) return std::nullopt;
     return first_region_entry(from, to, start, stop, !buy, true, grid);
 }
 

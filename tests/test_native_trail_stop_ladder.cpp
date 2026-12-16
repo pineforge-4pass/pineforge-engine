@@ -66,6 +66,7 @@ struct Outcome {
     std::size_t rows = 0;
     double exit_price = 0.0;
     double position = 0.0;
+    no::MatchCursor last_fill{};
     // The kernel's own readout of the live stop (NativeStrategyHost::trail_state),
     // taken at every calculation after the leg armed: the LEVEL under test.
     double level = std::numeric_limits<double>::quiet_NaN();
@@ -79,6 +80,9 @@ struct Driver {
 };
 
 void drive(Host& host, Driver& driver) {
+    host.notification = [&driver](Host&, const no::ExecutionAppliedEvent& fill) {
+        driver.out->last_fill = fill.cursor;
+    };
     host.calculation = [&driver](Host& h) {
         const Case& c = *driver.c;
         if (h.calculations == 1) put(h, tx(c.entry_units, "open"));
@@ -304,9 +308,13 @@ void e_fractional_levels_use_the_declared_tick() {
     half_tick.bars[2] = bar_at(2, kBest, kBest, kBest, kBest);
     const auto fractional = run_batch("e16-half-tick", half_tick);
     report("half-tick offset", fractional);
-    // An offset below one tick closes at the best tick before the next calculation.
+    // derived from rule 12: an offset below one tick is no distance, and the round at the stop's price fills it.
+    // Bar 2 opens at the seed 11.44. The half tick truncates to zero,
+    // so the existing 11.44 price belongs to this open, before bar 3's 11.40.
     CHECK(fractional.rows == 1);
     exactly(fractional.exit_price, kBest);
+    CHECK(fractional.last_fill.point.interval_index == 2);
+    CHECK(fractional.last_fill.point.path_phase == NativePathPhase::Open);
 
     Case no_ladder = sell_case(false);
     no_ladder.price_tick = 0.0;
