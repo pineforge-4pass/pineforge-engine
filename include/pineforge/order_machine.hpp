@@ -268,7 +268,7 @@ struct State {
     std::vector<Order> orders;
     std::vector<BookLot> book;
     std::vector<Cover> cover;
-    std::vector<std::string> seen; // in the order the ids first filled
+    std::vector<std::string> seen; // first lot or first accepted exit naming the id, whichever comes first
     std::unordered_map<std::string, std::size_t> seen_at; // position of each id in seen
     Ticket tail = 0; // last ticket given
     double here = 0; // chart price, before conversion to ticks
@@ -283,8 +283,8 @@ struct State {
     // placed number more than three quarters of the places: n placed ids
     // at P places double when n > 3P/4, that is when P < places_for(n + 1).
     // A fill looks up its entry id when it opens a lot and when it closes
-    // a lot whole, with this one comparison on both paths. A named exit or
-    // close looks nothing up at its call. A call that takes several lots
+    // a lot whole. An accepted exit or close naming an id looks it up
+    // at the call using the same comparison. A call that takes several lots
     // takes them in the table's order as it stands when the call is issued;
     // the growth its own whole closes cause changes only later look-ups.
     static constexpr std::size_t places_for(std::size_t ids) {

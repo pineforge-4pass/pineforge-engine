@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <exception>
 #include <iostream>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -144,8 +145,8 @@ struct Closing final : Host {
     std::string point, sales; // each sale: where, by whom, from which lot, units
     int closes = 0;           // closing calculations so far
     Steps waiting = 0;        // the call's units when the second one starts
-    std::string call = "0";   // the id of the call trading now
-    double at = 100;          // and its price
+    std::string call = "0";   // the expected call, including any parts that wait
+    std::map<std::string, double> halt_prices{{"0", 100}};
 
     Closing(Scene scene_, bool fifo)
         : scene(std::move(scene_)), oldest_first(fifo),
@@ -162,8 +163,10 @@ struct Closing final : Host {
             sales += point + (fill.margin ? "call" : fill.terms.key) + " "
                    + scene.ids.at(static_cast<std::size_t>(lot)) + " " + std::to_string(taken.steps);
         }
-        // One call trades them all, also what it trades a bar later.
-        if (fill.margin) CHECK(fill.terms.lot_id == call && fill.price == at && !fill.refused);
+        if (fill.margin) {
+            CHECK(fill.terms.lot_id == call);
+            CHECK(fill.price == halt_prices.at(call) && !fill.refused);
+        }
     }
 
     void calculate(double, bool closing) override {
@@ -218,13 +221,14 @@ struct Closing final : Host {
         if (scene.low) {
             point = "low 2 ";
             call = "1";
-            at = scene.low;
+            halt_prices.emplace(call, scene.low);
             run.move(scene.low);
-            call = "0";
-            at = 100;
         }
+        // Finish the previous halt before labeling any fills as closing trades.
+        run.reply(pineforge::NativePathPhase::Close);
+        call = "0";
         point = "close 2 ";
-        run.close(100);
+        run.close_after_reply(100);
         point = "open 3 ";
         run.open(100);
         CHECK(closes == 3 && machine.held() == 0 && machine.lots().empty());

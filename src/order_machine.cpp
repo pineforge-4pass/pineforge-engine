@@ -739,6 +739,8 @@ Machine::Quote Machine::closing(Instruction terms, Scope scope, QuantityIntent w
         held += lot.steps;
         ++count;
     }
+    // An accepted close that names an id looks it up at the call.
+    if (count && !scope.id.empty()) remember(scope.id);
     const auto side = held > 0 ? Side::Sell : Side::Buy;
     if (!held || book().size() < count)
         return {{std::move(terms), side, 0, {}, std::move(scope)}, Why::NothingToCover};
@@ -1263,6 +1265,8 @@ Outcome Machine::reserve_cover(Cover next, Ticket replace, const Targets& target
         next.terms.group = {};
         for (auto* lot : mine) sleep_exits(*lot);
     }
+    // An accepted exit that names an id puts it in the table at the call.
+    if (!next.scope.id.empty()) remember(next.scope.id);
     const auto old = std::find_if(state_.cover.begin(), state_.cover.end(), [replace](const Cover& c) {
         return c.number == replace;
     });
