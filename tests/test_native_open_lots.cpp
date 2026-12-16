@@ -246,6 +246,35 @@ void profit_after_both_fees() {
     CHECK(book.rows()[0].pnl == 0.39999999999999997);
 }
 
+void profit_at_entry_price(double units) {
+    Host book{};
+    auto settings = spec();
+    settings.report_policy = NativeReportPolicy::KernelRecorded;
+    book.calculation = [units](Host& host) {
+        if (host.calculations == 1) put(host, tx(units));
+        if (host.calculations == 2) {
+            const auto lots = host.native_open_lots(100.0);
+            REQUIRE(lots.size() == 1);
+            CHECK(lots[0].signed_units == units);
+            CHECK(lots[0].entry_price == lots[0].mark);
+            CHECK(bits_eq(lots[0].unrealized_pnl, 0.0));
+        }
+        if (host.calculations == 3) put(host, flat());
+    };
+    run(book, settings, {100, 100, 100});
+    completed(book);
+    REQUIRE(book.rows().size() == 1);
+    const auto& trade = book.rows()[0];
+    CHECK(trade.entry_price == trade.exit_price);
+    CHECK(bits_eq(trade.pnl, 0.0));
+
+    ReportC report{};
+    book.fill_report(&report);
+    CHECK(report.equity_curve_len == 3 &&
+          bits_eq(report.equity_curve[1].open_profit, 0.0));
+    BacktestEngine::free_report(&report);
+}
+
 void balance_at_each_close() {
     // TradingView reading READ-running-1215: a close shows profits so far
     // less the entry fees that lots still open have already paid.
@@ -802,6 +831,8 @@ void liquidation_shrinks_the_lot() {
 }  // namespace
 
 int main() {
+    test("a short marked and closed at entry earns zero", [] { profit_at_entry_price(-1.0); });
+    test("a long marked and closed at entry earns zero", [] { profit_at_entry_price(1.0); });
     test("Recorded on TradingView (2026-12-15): each lot takes its own exit share, derived numbers",
          equal_exit_shares);
     test("Recorded on TradingView (2026-12-15): each close uses the whole opening, derived numbers",

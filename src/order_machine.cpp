@@ -195,6 +195,7 @@ std::vector<Working> resolve(const Lot& lot, const std::vector<Leg>& legs, doubl
         return p;
     };
     std::vector<Working> work;
+    work.reserve(2);
     if (auto limit = level(Price::Limit, &internal::PriceGrid::exit_level); limit.level)
         work.push_back(limit);
     auto stop = level(Price::Stop, &internal::PriceGrid::exit_level);

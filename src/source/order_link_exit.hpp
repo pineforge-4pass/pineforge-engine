@@ -23,6 +23,7 @@ inline double counted_exit_level(double tick, order_machine::PriceSteps steps,
 inline std::vector<pine::orders::Leg> exit_legs(const pine::orders::ExitCall& call, double tick) {
     namespace om = order_machine;
     std::vector<pine::orders::Leg> legs;
+    legs.reserve(6);
     // Keep both terms for the lot, including a supplied
     // distance whose product has no level.
     const auto add = [&](om::Price::Kind kind, double price, double ticks, std::size_t text,

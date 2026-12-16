@@ -26,7 +26,8 @@ struct EntryValue {
 
 inline double position_profit(double average, double price, double signed_units,
                               double point_value, double fx) {
-    return (price - average) * signed_units * point_value * fx;
+    // Adding zero clears the minus sign when a short earns zero.
+    return (price - average) * signed_units * point_value * fx + 0.0;
 }
 
 // Compare slopes in the same units, before rounding the price.
