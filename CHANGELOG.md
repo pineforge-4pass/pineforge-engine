@@ -9,6 +9,7 @@ version number follows semantic versioning over the surfaces the
 
 - Pine now reads `Close position order` as a margin call's exit ID and `Margin call` as its comment. The C exit ID stays `__margin_call__`.
 - Pine projects missing bars across day boundaries and reports unsupported selected windows the same way for all continuous seven-day sessions.
+- `ta.sma` and `math.sum` stay `na` after their running total overflows, even when the length changes. This also applies to simple-average seeds for RMA and EMA.
 - 2.0.0: Native hosts now reject price grid value `1` (`QuantizeFills`). Use `QuantizeFillsAndTriggers` (`2`) with a positive price tick or `None` (`0`) without grid rounding.
 - 2.0.0: C source using the removed `PF_NATIVE_PRICE_GRID_QUANTIZE_FILLS` must select `PF_NATIVE_PRICE_GRID_NONE` or `PF_NATIVE_PRICE_GRID_QUANTIZE_FILLS_AND_TRIGGERS` before rebuilding.
 - Broker and stream hashes advance to v20, the native consumer to v11 and the source adapter to v5; compare hashes only within the same version.

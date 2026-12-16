@@ -172,11 +172,23 @@ void exceptional() {
 
     Outputs b(2, "overflow");
     b.check_bar(0, max, missing);
-    b.check_bar(1, max, inf);
+    // A replacement withdraws the provisional overflow. Once committed,
+    // the non-finite result persists, irrespective of the sign of its NaN.
+    // expectation corrected: inf, inf, 0, 0 -> na, because M + M overflows.
+    const auto check_overflow = [&](int bar, double source, bool replace = false) {
+        const double total = replace ? b.sum.recompute(source) : b.sum.compute(source);
+        const double average = replace ? b.sma.recompute(source) : b.sma.compute(source);
+        if (!std::isnan(total) || !std::isnan(average)) {
+            std::fprintf(stderr, "overflow bar=%d: got sum=%a, sma=%a, want na for both\n",
+                         bar, total, average);
+            ++failures;
+        }
+    };
+    check_overflow(1, max);
     b.check_bar(1, -max, 0.0, true);
-    b.check_bar(1, max, inf, true);
-    b.check_bar(2, -max, 0.0);
-    b.check_bar(3, max, 0.0);
+    check_overflow(1, max, true);
+    check_overflow(2, -max);
+    check_overflow(3, max);
 
     pineforge::ta::StdDev deviation(2);
     deviation.compute(0x1p512);

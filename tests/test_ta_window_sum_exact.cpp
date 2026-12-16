@@ -17,7 +17,7 @@ static int tests_passed = 0;
 static int tests_failed = 0;
 
 static void check(double got, double want, const char* tag) {
-    if (!is_na(got) && got == want) {
+    if ((!is_na(got) && got == want) || (std::isnan(got) && std::isnan(want))) {
         tests_passed++;
         return;
     }
@@ -64,7 +64,7 @@ int main() {
         check(tie.compute(0.0), 1.0, "1 + 2^-53 + 0 is a tie and rounds to even");
     }
 
-    // 3. A finite window sum survives overflow of a same-sign prefix.
+    // 3. A same-sign prefix overflows before the opposing values arrive.
     {
         const double m = std::numeric_limits<double>::max();
         const double prefix[] = {m, m, m, -m};
@@ -76,22 +76,20 @@ int main() {
             sum.compute(x);
             rma.compute(x);
         }
-        // The length-four window contains two opposite pairs. The RMA seed
-        // also contains the first +m, so its sum is m.
-        check(sma.compute(-m), 0.0, "SMA cancels two pairs after overflow");
-        check(sum.compute(-m), 0.0, "sum cancels two pairs after overflow");
-        check(rma.compute(-m), m / 5.0, "RMA seed retains the uncanceled maximum");
-        // The next eviction leaves one opposite pair and one uncanceled -m.
-        check(sum.compute(0.0), -m, "sum retains the uncanceled negative maximum");
+        // expectation corrected: 0 -> na, because cancellation cannot undo overflow.
+        check(sma.compute(-m), na<double>(), "SMA stays na after two pairs cancel");
+        check(sum.compute(-m), na<double>(), "sum stays na after two pairs cancel");
+        // expectation corrected: M/5 -> na, because the seed sum overflowed.
+        check(rma.compute(-m), na<double>(), "RMA seed with an overflowing prefix");
+        // expectation corrected: -M -> na, because the earlier overflow persists.
+        check(sum.compute(0.0), na<double>(), "sum stays na after eviction");
 
-        // The four maxima cancel, leaving a midpoint plus the smallest
-        // subnormal, so the exact sum rounds to the next double above one.
+        // expectation corrected: 1 + 2^-52 -> na, because the second M overflowed.
         const double half_step = std::ldexp(1.0, -53);
         math::Sum rounded(7);
         const double inputs[] = {m, m, 1.0, half_step, std::numeric_limits<double>::denorm_min(), -m};
         for (double x : inputs) rounded.compute(x);
-        check(rounded.compute(-m), 1.0 + std::ldexp(1.0, -52),
-              "subnormal breaks a rounding tie after overflow");
+        check(rounded.compute(-m), na<double>(), "a subnormal cannot undo overflow");
     }
 
     std::printf("test_ta_window_sum_exact: passed=%d failed=%d\n", tests_passed, tests_failed);

@@ -769,8 +769,7 @@ update from its pre-update ring head/count, including the oldest value evicted
 by a full-ring push. Replacing a value with `na` restores that evicted value;
 replacing `na` with a value inserts one observation, evicting the oldest if
 full. Repeated recomputations use the same checkpoint and this call's N.
-The checkpoint includes the pre-bar sum, correction, active count and whether
-the sum needs to be rebuilt on the next window change.
+The checkpoint includes the pre-bar sum, correction and active count.
 On an unused instance it creates the first logical update. Copy construction
 and assignment preserve the ring, head/count, saved eviction and replacement
 state, with storage detached before mutation.
@@ -787,11 +786,12 @@ source, adjust to N and add nothing. Each addition updates S and adds its
 two-sum rounding error to C. Return (S + C) / N without folding C back
 into S. In particular, adding `1e-16` to a correction of 1 can lose it.
 
-If a two-sum step overflows, both paths retry the active window in time
-order. If a step still fails, they round the exact sum of finite sources
-once if it fits. Otherwise they add the active sources newest first with
-ordinary IEEE arithmetic: a retained infinity counts as a source, and
-opposite infinities give `na`. Arithmetic can resume after eviction.
+An infinite input takes no slot. If removing or adding a finite input
+overflows the running total, `ta.sma` and `math.sum` return `na` on that
+bar and every later bar of that call, even after the offending values
+leave or the length falls to one. This holds for both length forms.
+Replacing the current bar still starts from its pre-bar checkpoint.
+
 The earlier recording through bar 16 in `tv_clock_na_prefix`
 (tests/test_series_sma.cpp:239) shows how a missing source affects membership.
 The recordings do not cover runtime overrides, whole-history parity across
@@ -813,8 +813,8 @@ non-`na` samples arrive, up to L + 1 when capped. Rollback needs only a
 scalar checkpoint. The cache policy controls residency. On ordinary finite
 inputs the arithmetic cost is constant for a constant length. A length change
 costs one addition per source removed or brought back, up to the retained
-history size in one bar. Exceptional recovery scans the active window, and
-growing the backing storage copies the retained history. `observe_owned_storage`
+history size in one bar. Growing the backing storage copies the retained
+history. `observe_owned_storage`
 (include/pineforge/source/pine_ta_length.hpp:530) reports owned history through
 the existing storage accounting. Allocation, capacity and scratch I/O failures
 propagate. Ring/checkpoint fields are published after required writes

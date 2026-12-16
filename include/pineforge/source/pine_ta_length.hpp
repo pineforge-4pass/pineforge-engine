@@ -514,7 +514,7 @@ private:
 // to keep length - 1 previous sources (or all that exist). With na, adjust
 // to length instead and insert nothing. Each step adds its two-sum error to
 // a separate double C. Emit (S + C) / length without folding C back into S.
-// Overflow of a sum of finite inputs uses the fixed window's recovery rule.
+// If a running addition overflows, this call returns na from that bar on.
 // Recompute starts from the same pre-bar sum, correction, active count and
 // history even when the length changes. Copies retain that checkpoint;
 // storage detaches on mutation. Cache capacity controls residency only.
@@ -532,15 +532,16 @@ public:
     }
 
 private:
+    friend class SeriesMathSum;
+    enum class Output { Mean, Sum, ReplaySum };
     std::uint64_t checked_length(double current_length) const;
     void ensure_capacity(std::size_t count);
-    double update(double source, std::uint64_t length, bool replace);
+    double update(double source, std::uint64_t length, bool replace, Output output = Output::Mean);
 
     struct Window {
         double sum = 0.0;
         double correction = 0.0;
         std::size_t count = 0;
-        bool exact_recovery = false;
     };
 
     ::pineforge::detail::WindowValues<double> history_;

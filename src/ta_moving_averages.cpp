@@ -68,15 +68,6 @@ void KahanWindowSum::ensure_room() {
     head_ = 0;
 }
 
-bool KahanWindowSum::add(double v) noexcept {
-    return detail::add_window_value(sum_, comp_, v);
-}
-
-void KahanWindowSum::recover() noexcept {
-    detail::recover_window_sum(sum_, comp_, exact_recovery_, size_,
-                               [this](std::size_t i) { return window_[index(i)]; });
-}
-
 double KahanWindowSum::push(double src) {
     // Growth is the only throwing step; finish it before changing either
     // the numerical state or the previous bar's rewind record.
@@ -85,21 +76,19 @@ double KahanWindowSum::push(double src) {
     saved_comp_ = comp_;
     saved_count_ = count_;
     saved_pushed_ = true;
-    saved_exact_recovery_ = exact_recovery_;
-    bool finite = !exact_recovery_;
     if (count_ >= length_) {
         // The window is full: the oldest source leaves, as the double it
         // entered as, before the new source enters.
         saved_evicted_value_ = window_[index(size_ - 1)];
         --size_;
-        if (finite) finite = add(-saved_evicted_value_);
+        detail::add_window_value(sum_, comp_, -saved_evicted_value_);
     } else {
         saved_evicted_value_ = na<double>();
     }
     head_ = head_ ? head_ - 1 : window_.size() - 1;
     window_[head_] = src;
     ++size_;
-    if (!finite || !add(src)) recover();
+    detail::add_window_value(sum_, comp_, src);
     detail::advance_observation_count(count_);
     return sum();
 }
@@ -119,7 +108,6 @@ void KahanWindowSum::unpush() {
     sum_ = saved_sum_;
     comp_ = saved_comp_;
     count_ = saved_count_;
-    exact_recovery_ = saved_exact_recovery_;
     saved_pushed_ = false;
 }
 
@@ -238,7 +226,7 @@ inline double ema_step(double alpha, double src, double previous) {
     return previous + alpha * (src - previous);
 }
 
-double ema_seed_sum(const std::vector<double>& sources) {
+double ema_seed_sum(const std::vector<double>& sources, double& running) {
     double partials[detail::kWindowSumPartialCapacity];
     std::size_t parts = 0;
     const auto partial = [&partials](std::size_t i) -> double& { return partials[i]; };
@@ -247,15 +235,13 @@ double ema_seed_sum(const std::vector<double>& sources) {
         if (!detail::expand_window_sum(sources[i], parts, partial)) break;
     }
     if (i == sources.size()) {
-        const double sum = detail::round_window_sum(parts, partial).sum;
-        if (std::isfinite(sum)) return sum + 0.0;
+        // Keep the expansion's rounding unless the running sum already overflowed.
+        const double sum = detail::round_window_sum(parts, partial).sum + (running - running);
+        if (std::isfinite(sum)) return sum;
     }
-    // The expansion could not represent the seed. Retry all retained
-    // sources, including any cancellation after an overflowing prefix.
-    double sum;
-    detail::exact_or_ieee_window_sum(sum, sources.size(),
-        [&](std::size_t back) { return sources[sources.size() - 1 - back]; });
-    return sum;
+    // Later bars keep the running sum after the seed sources are released.
+    running = na<double>();
+    return running;
 }
 
 }  // namespace
@@ -324,7 +310,7 @@ double EMA::compute(double src, bool input_ready) {
     sum += src;
     detail::advance_observation_count(bar_count);
     if (bar_count < length_) return na<double>();
-    const double seed_sum = seed_sources_.empty() ? sum : ema_seed_sum(seed_sources_);
+    const double seed_sum = seed_sources_.empty() ? sum : ema_seed_sum(seed_sources_, sum);
     output_val = seed_sum / static_cast<double>(length_);
     return output_val;
 }
