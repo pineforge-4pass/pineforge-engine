@@ -2381,7 +2381,9 @@ int PendingIntentView::copy_v1(int index, pf_pending_order_v1_t* out) const noex
     return 0;
 }
 
-int PendingIntentView::last_bar_dual_entry_path() const noexcept { return 0; }
+int PendingIntentView::last_bar_dual_entry_path() const noexcept {
+    return owner_ ? owner_->last_bar_dual_entry_path_ : 0;
+}
 
 double PendingIntentView::trail_best_price() const noexcept {
     double best = kNaN;

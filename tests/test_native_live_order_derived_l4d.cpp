@@ -52,18 +52,22 @@ int main() {
     probe.set_syminfo_mintick(0.01);
     probe.run(bars.data(), static_cast<int>(bars.size()));
     CHECK(probe.last_error().empty());
-    // Kept at the earlier value: no TradingView reading yet.
-    // PROBE P-LL-x-count: show how many x orders work at 98 and 103 after L opens at 100.
-    CHECK(strategy_pending_orders_len(&probe) == 1);
-    pf_pending_order_v1_t row{};
-    CHECK(strategy_pending_order_get(&probe, 0, &row, sizeof row) == 0);
-    CHECK(std::strcmp(row.id, "x") == 0 && std::strcmp(row.from_entry, "L") == 0);
-    CHECK(strategy_pending_order_level_resolved(&probe, 0) == 1);
-    double stop = kNaN, limit = kNaN, trail = kNaN;
-    CHECK(strategy_pending_order_effective_levels(&probe, 0, &stop, &limit, &trail) == 0);
-    CHECK(near(stop, 98.0));
-    CHECK(near(limit, 103.0));
-    CHECK(std::isnan(trail));
+    // expectation corrected: 1 -> 2, because the waiting instruction now has
+    // two working orders (derived from rule 11). Rule 12a prices both from L.
+    CHECK(strategy_pending_orders_len(&probe) == 2);
+    double stops[2]{kNaN, kNaN}, limits[2]{kNaN, kNaN};
+    for (int i = 0; i < 2; ++i) {
+        pf_pending_order_v1_t row{};
+        CHECK(strategy_pending_order_get(&probe, i, &row, sizeof row) == 0);
+        CHECK(std::strcmp(row.id, "x") == 0 && std::strcmp(row.from_entry, "L") == 0);
+        CHECK(strategy_pending_order_level_resolved(&probe, i) == 1);
+        double trail = kNaN;
+        CHECK(strategy_pending_order_effective_levels(&probe, i, &stops[i], &limits[i], &trail) == 0);
+        CHECK(std::isnan(trail));
+    }
+    const int stop = std::isfinite(stops[0]) ? 0 : 1;
+    CHECK(near(stops[stop], 98.0) && std::isnan(limits[stop]));
+    CHECK(near(limits[1 - stop], 103.0) && std::isnan(stops[1 - stop]));
     std::printf("native live-order-derived twin: %d failures\n", failures);
     return failures == 0 ? 0 : 1;
 }

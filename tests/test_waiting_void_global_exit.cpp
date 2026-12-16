@@ -16,6 +16,7 @@ public:
             need(physical_position().signed_units == 0 && pending_order_count() == 0,
                  "void exit requires a flat position and no pending parent");
             strategy_exit("Guard", "", 120, opening == Opening::ParentFirst ? 80 : absent);
+            need(projected("Guard") == 0, "a targetless exit became a waiting instruction");
             strategy_order("Park", true, 1, 50);
             park = working("Park");
             need(park != 0, "missing separate resting order");
@@ -28,9 +29,9 @@ public:
     void check(Checks& checks) const {
         need(last_run_status() == 0 && last_error().empty() && callbacks == 4 && openings == 1,
              "incomplete run or missing opening observation");
-        const bool keep = opening == Opening::Priced;
-        checks.equal("projected Guard at opening", projected_after, keep ? 1 : 0);
-        checks.equal("original limit retained", waiting_after, keep);
+        // expectation corrected: 1 -> 0, because Guard preceded even Park.
+        // derived from rule 9: a later order cannot revive a call without a target.
+        checks.equal("projected Guard at opening", projected_after, 0);
         checks.equal("independent resting limit retained", working("Park"), park);
     }
 private:
@@ -40,14 +41,11 @@ private:
         need(fill.interval_index() == 2 && fill.opened_units == 3 && fill.closed_units == 0
              && working("Park") == park, "missing first entry beside separate resting parent");
         ++openings;
-        pf_pending_order_v1_t row{};
-        projected_after = projected("Guard", &row);
-        waiting_after = projected_after == 1 && row.limit_price == 120 && row.from_entry[0] == '\0';
+        projected_after = projected("Guard");
     }
     const Opening opening;
     std::uint64_t park = 0;
     int callbacks = 0, openings = 0, projected_after = -1;
-    bool waiting_after = false;
 };
 } // namespace
 

@@ -365,11 +365,17 @@ void larger_reduce_leaves_cancel(double sign) {
     CHECK(fills(h, recipient).empty());
     CHECK(events<no::ReservationReducedEvent>(h).empty());
     CHECK(cancellations(h, recipient).empty());
-    CHECK(h.cancel(recipient).status == no::CancelStatus::Cancelled);
+    const auto cancel = h.cancel(recipient);
+    CHECK(cancel.status == no::CancelStatus::Cancelled);
     const auto ce = cancellations(h, recipient);
     REQUIRE(ce.size() == 1);
     CHECK(ce[0].reason == no::CancelReason::User);
-    CHECK(!ce[0].cause);
+    // derived from rule 14: the other kind's fill did not cancel this order.
+    // Rule 8 leaves cancellation to the user. The native receipt names
+    // that command as its own cause.
+    REQUIRE(ce[0].cause);
+    CHECK(ce[0].cause->run == recipient.run);
+    CHECK(ce[0].cause->ordinal == cancel.event_ordinal);
     const auto* unexecuted = std::get_if<no::RemainingProjectionUnits>(&ce[0].unexecuted);
     REQUIRE(unexecuted);
     CHECK(unexecuted->q == 2);

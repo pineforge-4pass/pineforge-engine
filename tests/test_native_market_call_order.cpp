@@ -1891,7 +1891,12 @@ void continuous_boundary() {
         const auto cut = put(h, reduce(0.995));
         const auto buy = expect_acceptance(h, tx(1));
         const auto actual = apply(h, cut);
-        CHECK(actual.closed_units == 1 && h.physical_position().lot_count == 0);
+        // expectation corrected: 1 -> 0.995, because the close is charged
+        // its request (derived from rule 7). The native tolerance absorbs
+        // the residual in the trade, so the whole lot leaves (rule 15).
+        CHECK(actual.closed_units == 0.995);
+        CHECK(h.physical_position().lot_count == 0);
+        CHECK(h.rows().size() == 1 && h.rows()[0].qty == 1);
         CHECK(apply(h, buy).opened_units == 1);
     };
     auto setup = spec("continuous-boundary");

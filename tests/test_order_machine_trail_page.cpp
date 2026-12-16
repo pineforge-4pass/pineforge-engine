@@ -116,10 +116,10 @@ void closing_start() {
     require(!w.machine.next(13, 11), "closing start stopped twice");
 }
 
-// "All trails look (rule 12). Their stops move, nothing trades."
-// The new lot starts its trail at the booking tick. The last look
-// moves the stop up to that tick, after the last round of fills.
-void stop_moved_by_last_look() {
+// derived from rule 12b: 0.125 of a tick gives zero offset. The new
+// trail starts at the booked tick (12c), so its stop joins the same
+// closing round (16), before the final look (3a).
+void stop_reached_before_last_look() {
     Walk w({false, false, true});
     w.script = [&] {
         w.machine.order({"lot", "lot"}, Side::Buy, 1);
@@ -127,12 +127,12 @@ void stop_moved_by_last_look() {
     };
     w.run.open(10);
     w.run.close(10.25);
-    require(w.fills.size() == 1 && w.fills.front().price == 10
-            && w.exit().trail.best == 10.25 && w.exit().work.at(0).level == 10
-            && w.balances.back() == 1, "a final look traded the moved stop");
+    // expectation corrected: 1 -> 2, because the stop is reached at birth.
+    require(w.fills.size() == 2 && w.fills.front().price == 10
+            && w.fills.back().terms.key == "trail" && w.fills.back().price == 10
+            && w.balances.back() == 0, "the closing round missed the zero-offset stop");
     w.run.open(8);
-    require(w.fills.size() == 2 && w.fills.back().terms.key == "trail"
-            && w.fills.back().price == 8, "the next opening missed the stop");
+    require(w.fills.size() == 2, "the next opening traded the spent stop");
 }
 
 // Point 5. With its stop spent, the new lot needs the actual print.
@@ -541,7 +541,7 @@ int main() {
     const struct { const char* name; void (*run)(); } rows[] = {
         {"return to start", return_to_start}, {"surviving start", surviving_start},
         {"opening start", opening_start}, {"closing start", closing_start},
-        {"stop moved by last look", stop_moved_by_last_look},
+        {"stop reached before last look", stop_reached_before_last_look},
         {"later print", later_print}, {"shared call", shared_call},
         {"closing claim", closing_claim}, {"calculated start", calculated_start},
         {"opening claim", opening_claim},

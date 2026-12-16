@@ -6,6 +6,7 @@
 #include "pine_host_reads.hpp"
 #include "multi_day_periods.hpp"
 #include "order_link_run.hpp"
+#include "../engine_internal.hpp"
 #include "../runtime_ambient.hpp"
 #include "../session_grid_policy.hpp"
 #include <pineforge/run_failure.hpp>
@@ -18,6 +19,7 @@
 #include <optional>
 #include <stdexcept>
 #include <utility>
+#include <variant>
 
 namespace pineforge::source {
 
@@ -160,6 +162,48 @@ void PineScheduler::commit_coof_script_state(PineStrategyHost& host) {
 }
 
 namespace {
+// Snapshot the live reader's pair before the walk consumes either order.
+// Rule 1: the machine supplies the working ticks, the driver the first leg.
+int dual_entry_path(const order_machine::Machine& machine, const NativeExecutionConsumer& driver,
+                    const Bar& chart, const Bar* pieces, std::size_t count) {
+    using order_machine::Order;
+    using order_machine::Price;
+    using order_machine::Side;
+    const auto& orders = machine.orders();
+    const auto stop = [&](Side side) -> const Price* {
+        const auto matches = [side](const Order& order) {
+            return order.side == side && order.price.kind == Price::Stop
+                && std::holds_alternative<Order::Entry>(order.close);
+        };
+        const auto found = std::find_if(orders.begin(), orders.end(), matches);
+        return found != orders.end() && std::none_of(found + 1, orders.end(), matches)
+            ? &found->price : nullptr;
+    };
+    const auto* buy = stop(Side::Buy);
+    const auto* sell = stop(Side::Sell);
+    if (!buy || !sell) return 0;
+
+    // Only the first reach of each side matters, even when the first fill
+    // withdraws its peer. A separate chart open precedes the smaller bars.
+    std::size_t point = 0, up = 0, down = 0;
+    const auto visit = [&](double print) {
+        const double price = machine.mark(print);
+        ++point;
+        if (!up && buy->reached(Side::Buy, price)) up = point;
+        if (!down && sell->reached(Side::Sell, price)) down = point;
+    };
+    visit(chart.open);
+    for (std::size_t i = 0; i < count && !(up && down); ++i) {
+        const auto& piece = pieces[i];
+        double path[4];
+        internal::fill_bar_path_points_ordered(piece, driver.path_high_first(piece), path);
+        for (double print : path) visit(print);
+    }
+    visit(chart.close);
+    if (!up || !down) return 0;
+    return up <= down ? 1 : 2; // At the same point buys go first (rule 13).
+}
+
 // A selected calendar aggregate has to fit whole chart intervals on the
 // exchange clock. Own-bar charts still use the selected primary planner.
 bool selected_calendar_grid(const PineStrategyHost& host, const NativeRunSpec& spec,
@@ -818,7 +862,19 @@ void PineScheduler::play_chart_bar(const Bar& bar, const NativeDecisionContext& 
     // The walk can publish a settled fill before its first calculation.
     // All notifications and calculations in this walk belong to one bar.
     // Recorded on TradingView (2026-12-15): reads share the chart index.
-    if (first) ++host.source_bar_index_;
+    if (first) {
+        ++host.source_bar_index_;
+        const auto& machine = host.link_.run_->machine;
+        int path = 0;
+        if (!coof && !host.link_.started() && machine.lots().empty() && machine.orders().size() >= 2) {
+            const Bar* pieces = host.link_.first_source_bar(context, &chart);
+            const auto count = pieces == &chart ? 1U : static_cast<std::size_t>(context.sub_index) + 1;
+            path = dual_entry_path(machine, detail::run_consumer(host), chart, pieces, count);
+        }
+        host.adapter_.last_bar_dual_entry_path_ = path;
+        host.adapter_.last_bar_dual_entry_script_open_ms_ =
+            path ? context.script_bar_open_ms : std::numeric_limits<std::int64_t>::min();
+    }
     const auto calculate = [&](const OrderLink::Piece& so_far, bool closing) {
         // A fill calculation still sees the complete chart bar. History
         // ticks see only the prices that the walk has reached.
