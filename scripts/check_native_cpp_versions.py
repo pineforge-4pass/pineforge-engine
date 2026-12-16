@@ -1195,8 +1195,7 @@ def check_texts(files):
                  'f.u(static_cast<uint64_t>(value.first_match));',
                  'if (value.scope != native_order::NativeArmScope::OwnerLot) {',
                  'f.u(static_cast<uint64_t>(value.scope));',
-                 'const bool include_current = !armed_after_print_here(*live)\n'
-                 '                && (!continuous || !delivered || (at_destination && !born_at_endpoint));',
+                 'const bool include_current = !(continuous && delivered) && !armed_after_print_here(*live);',
                  'bool hidden_until_armed(const native_order::LiveRequest& live) noexcept {',
                  'if (hidden_until_armed(live)) continue;'):
         if fold not in consumer_src:
