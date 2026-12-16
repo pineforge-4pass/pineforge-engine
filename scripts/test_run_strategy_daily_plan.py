@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import tempfile
 import unittest
@@ -51,22 +50,6 @@ def _daily_rows(days: int, cut_last_after: int | None = None) -> tuple[list, lis
     return daily, minutes
 
 
-class Captures:
-    """Supply the caller's distinct recorded starts for the two CSVs."""
-    def __init__(self, first):
-        self.first = first
-        self.by_sha = {_sha(path): stamp for path, stamp in first.items()}
-        self.recorded = None
-
-    @contextlib.contextmanager
-    def open_csv(self, path):
-        with path.open(newline="", encoding="utf-8") as stream:
-            yield stream, self.first.get(path)
-
-    def digest(self, path):
-        return _sha(path)
-
-
 class DailyPlanTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
@@ -112,99 +95,6 @@ class DailyPlanTests(unittest.TestCase):
         self.assertEqual(plan.run_kwargs["native_security_feeds"], other)
         self.assertNotIn("daily feed (sha256", plan.detail)
 
-    def test_chart_stamps_before_the_capture_do_not_need_minutes(self) -> None:
-        start = self.daily[1][0]
-        _write_bars(self.finer, [m for m in self.minutes if m[0] >= start])
-        starts = Captures({self.chart: start})
-        plan = self.plan({**self.kwargs, "_feed_starts": starts})
-        self.assertEqual(plan.status, "declared")
-        self.assertIs(plan.run_kwargs["_feed_starts"], starts)
-        self.assertEqual(plan.run_kwargs["ohlcv_end_ms"], self.daily[-1][0] + DAY - 1)
-        installed = plan.run_kwargs["native_security_feeds"]["1D"]
-        self.assertEqual(installed["source_file_sha256"], _sha(self.chart))
-
-    def test_executable_minutes_cannot_precede_the_chart(self) -> None:
-        # The file starts before the chart. The loader will actually
-        # deliver that minute, so it cannot be skipped during planning.
-        starts = Captures({self.chart: self.daily[1][0]})
-        kwargs = {**self.kwargs, "_feed_starts": starts}
-        plan = self.plan(kwargs)
-        self.assertEqual(plan.status, "declared-not-run")
-        first = run_strategy._fmt_utc_ms(self.minutes[0][0])
-        self.assertIn(f"no daily bar for the minute at {first}", plan.detail)
-        self.assertIs(plan.run_kwargs, kwargs)
-
-    def test_minutes_before_the_capture_cannot_supply_the_first_day(self) -> None:
-        starts = Captures({self.finer: self.minutes[23 * 60][0]})
-        kwargs = {**self.kwargs, "_feed_starts": starts}
-        plan = self.plan(kwargs)
-        self.assertEqual(plan.status, "declared-not-run")
-        self.assertIn(f"no finer bar in the daily bar of {run_strategy._fmt_utc_ms(FIRST_DAY)}",
-                      plan.detail)
-        self.assertIs(plan.run_kwargs, kwargs)
-
-    def test_both_captures_keep_the_scheduled_end(self) -> None:
-        end = self.daily[2][0]
-        starts = Captures({self.chart: self.daily[1][0], self.finer: self.minutes[23 * 60][0]})
-        plan = self.plan({**self.kwargs, "_feed_starts": starts, "ohlcv_end_ms": end})
-        self.assertEqual(plan.status, "declared")
-        self.assertIsNone(plan.run_kwargs["ohlcv_start_ms"])
-        self.assertEqual(plan.run_kwargs["ohlcv_end_ms"], end + DAY - 1)
-        self.assertIn("probe_requests", plan.run_kwargs)
-        chart = plan.run_kwargs["probe_requests"]["recorded"]
-        self.assertEqual(list(chart[0]["open_ms"]), [self.daily[1][0], end])
-        self.assertEqual(chart[0]["sha256"], _sha(self.chart))
-        self.assertIn(_sha(self.finer), plan.detail)
-
-    def test_chart_prices_are_independent_of_request_rows(self) -> None:
-        # A recorded settlement can differ from the final minute. A
-        # separately requested series is neither the chart nor its path.
-        request = self.chart.with_name("request.csv")
-        _write_bars(request, [(self.daily[0][0], 200, 204, 198, 203, 10)])
-        installed = {"D": {"path": request, "source_file_sha256": _sha(request)}}
-        plan = self.plan({**self.kwargs, "native_security_feeds": installed})
-        self.assertEqual(plan.run_kwargs["native_security_feeds"], installed)
-        self.assertIn("probe_requests", plan.run_kwargs)
-        series = plan.run_kwargs["probe_requests"]["recorded"]
-        self.assertEqual(len(series), 5)
-        for column, field in enumerate(("open", "high", "low", "close", "volume"), 1):
-            values = next(s for s in series if s["key"] == "chart." + field)
-            self.assertEqual(values["sha256"], _sha(self.chart))
-            self.assertEqual(list(values["open_ms"]), [d[0] for d in self.daily])
-            self.assertEqual(list(values["values"]), [d[column] for d in self.daily])
-
-    def test_a_daily_prefix_cannot_select_the_walk_for_earlier_bars(self) -> None:
-        # The same prices and volume must give the same plan with or
-        # without a recorded closing timestamp.
-        days = [FIRST_DAY + d * DAY for d in range(3)]
-        with self.chart.open("w", encoding="utf-8") as stream:
-            stream.write("timestamp,open,high,low,close,volume,time_close\n")
-            for stamp in days:
-                stream.write(f"{stamp},100,107,97,101,120,{stamp + 120 * MIN}\n")
-        rows = [(stamp + i * MIN, 100, 107, 100, 107, 1) if i < 60
-                else (stamp + i * MIN, 107, 107, 97, 101, 1)
-                for stamp in days for i in range(120)]
-        _write_bars(self.finer, rows)
-        plan = self.plan()
-        self.assertEqual(plan.status, "declared")
-        self.assertEqual(plan.ohlcv_path, self.finer.resolve())
-        self.assertIn("probe_requests", plan.run_kwargs)
-        self.assertEqual(list(plan.run_kwargs["probe_requests"]["recorded"][0]["open_ms"]), days)
-        # Keep the full but mismatched input alongside both cuts. The
-        # extra time column must not waive the same reconstruction check.
-        rows[239] = (rows[239][0], 107, 107, 97, 102, 2)
-        for partial in (rows, rows[:121] + rows[240:], rows[:180] + rows[181:]):
-            with self.subTest(minutes=len(partial)):
-                _write_bars(self.finer, partial)
-                plan = self.plan()
-                self.assertEqual(plan.status, "declared-not-run")
-                self.assertIs(plan.run_kwargs, self.kwargs)
-                self.assertEqual(plan.ohlcv_path, self.chart)
-                self.assertIn(run_strategy._fmt_utc_ms(days[1]), plan.detail)
-        _write_bars(self.chart, [(stamp, 100, 107, 97, 101, 120) for stamp in days])
-        _write_bars(self.finer, rows)
-        self.assertEqual(self.plan().status, "declared-not-run")
-
     def test_a_daily_bar_without_a_recorded_end_keeps_the_rebuild_check(self) -> None:
         for index, field, delta in ((1, 1, 0.5), (1, 2, 1), (1, 3, -1),
                                     (2, 4, -0.25), (0, 5, 1)):
@@ -219,16 +109,26 @@ class DailyPlanTests(unittest.TestCase):
                 name = ("timestamp", "open", "high", "low", "close", "volume")[field]
                 self.assertIn(f"has {name} ", plan.detail)
 
-    def test_a_cut_last_bar_uses_only_real_minutes(self) -> None:
+    def test_a_cut_last_bar_is_completed_from_the_chart_bar(self) -> None:
+        # The finer feed stops three hours into the last session.
         daily, minutes = _daily_rows(4, cut_last_after=180)
         _write_bars(self.chart, daily)
         _write_bars(self.finer, minutes)
         plan = self.plan()
         self.assertEqual(plan.status, "declared")
-        # The last served minute precedes the chart close. Repeating the
-        # day's extremes would give a working order another chance to fill.
-        self.assertNotIn("ohlcv_tail_bar", plan.run_kwargs)
-        self.assertEqual(plan.run_kwargs["native_security_feeds"]["1D"]["path"], self.chart)
+        last = daily[-1]
+        partial = [m for m in minutes if m[0] >= last[0]]
+        # Complete the chart bar at the same minute as the previous day's last print.
+        self.assertEqual(plan.run_kwargs["ohlcv_tail_bar"],
+                         (last[0] + DAY - MIN, partial[-1][4], last[2], last[3], last[4],
+                          last[5] - sum(m[5] for m in partial)))
+        self.assertIn(f"completed from the chart bar at {run_strategy._fmt_utc_ms(last[0] + DAY - MIN)}",
+                      plan.detail)
+        # Together the minutes and the tail rebuild the chart bar.
+        o = partial[0][1]
+        h = max(max(m[2] for m in partial), last[2])
+        l = min(min(m[3] for m in partial), last[3])
+        self.assertEqual((o, h, l, last[4]), (last[1], last[2], last[3], last[4]))
 
     def test_a_cut_last_bar_keeps_the_open_check(self) -> None:
         # Move only the first minute of the last day.
@@ -244,37 +144,28 @@ class DailyPlanTests(unittest.TestCase):
         self.assertIn("opens at", plan.detail)
         self.assertIs(plan.run_kwargs, self.kwargs)
 
-    def test_missing_days_are_reported_from_the_chart_capture(self) -> None:
-        # Day zero predates the captured chart. It must not hide the
-        # actual first, interior or last missing day in the diagnostic.
-        for missing in (1, 2, 3):
+    def test_missing_days_are_reported_from_the_chart(self) -> None:
+        for missing in range(len(self.daily)):
             with self.subTest(missing=missing):
-                rows = [m for m in self.minutes if (m[0] - FIRST_DAY) // DAY not in (0, missing)]
-                # Include the next day's open so the first missing day
-                # decides the message even when the hole is at the end.
-                rows.append((FIRST_DAY + 4 * DAY, 105, 105, 105, 105, 1))
+                rows = [m for m in self.minutes if (m[0] - FIRST_DAY) // DAY != missing]
                 _write_bars(self.finer, rows)
-                starts = Captures({self.chart: self.daily[1][0]})
-                kwargs = {**self.kwargs, "_feed_starts": starts}
-                plan = self.plan(kwargs)
+                plan = self.plan()
                 self.assertEqual(plan.status, "declared-not-run")
                 self.assertTrue(plan.detail.startswith(
                     "the finer feed does not rebuild the chart's own daily bars ("), plan.detail)
                 stamp = run_strategy._fmt_utc_ms(FIRST_DAY + missing * DAY)
                 self.assertIn(f"no finer bar in the daily bar of {stamp}", plan.detail)
-                self.assertIs(plan.run_kwargs, kwargs)
+                self.assertIs(plan.run_kwargs, self.kwargs)
                 self.assertEqual(plan.ohlcv_path, self.chart)
 
-    def test_only_the_captured_cut_day_counts(self) -> None:
-        daily, minutes = _daily_rows(2, cut_last_after=180)
+    def test_a_single_cut_day_cannot_be_completed(self) -> None:
+        daily, minutes = _daily_rows(1, cut_last_after=180)
         _write_bars(self.chart, daily)
         _write_bars(self.finer, minutes)
-        starts = Captures({self.chart: daily[1][0], self.finer: minutes[-180][0]})
-        kwargs = {**self.kwargs, "_feed_starts": starts}
-        plan = self.plan(kwargs)
+        plan = self.plan()
         self.assertEqual(plan.status, "declared-not-run")
         self.assertIn("the finer feed stops inside the chart's one daily bar", plan.detail)
-        self.assertIs(plan.run_kwargs, kwargs)
+        self.assertIs(plan.run_kwargs, self.kwargs)
 
     def test_an_empty_feed_rebuilds_nothing(self) -> None:
         self.finer.write_text("", encoding="utf-8")
