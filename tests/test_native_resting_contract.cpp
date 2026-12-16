@@ -300,10 +300,11 @@ void nonfinite_slippage() {
   scenario="fill-through cannot hide nonfinite slippage";
   for(double sign:{1.0,-1.0}) {
     Host h;no::RequestHandle handle;
-    // Only a fill-through order applies the two ticks that overflow.
-    h.begin=[&](Host& x){auto r=tx(sign);r.trigger=no::Limit{100,true};handle=put(x,r);};
     auto s=spec(sign>0?"R2-slip-overflow-L":"R2-slip-overflow-S");
     s.price_tick=std::numeric_limits<double>::max();s.slippage_ticks=2;
+    // derived from rule 12a, points 1 to 3
+    // Only a fill-through order applies the two ticks that overflow.
+    h.begin=[&](Host& x){auto r=tx(sign);r.trigger=no::Limit{sign>0?s.price_tick:100,true};handle=put(x,r);};
     CHECK(h.configure_native(s).status==NativeSetupStatus::Applied);
     start_stream(h);h.tick(0,100);
     CHECK(fills(h,handle).empty());

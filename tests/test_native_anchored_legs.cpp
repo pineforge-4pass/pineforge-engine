@@ -590,7 +590,8 @@ void hook_restates_the_level() {
     // The kernel would arm the profit leg at 102.5 and the stop at 97.5. The
     // host moves the profit leg a tick lower (102.49) and leaves the stop.
     const auto restated = hook_run("l7b-hook", [](const NativeAnchoredLevelView& view) {
-        if (view.trigger == NativeAnchoredTrigger::Limit) return std::optional<double>{102.49};
+        if (view.trigger == NativeAnchoredTrigger::Limit)
+            return std::optional<double>{10249 * view.price_tick};
         return std::optional<double>{};
     });
     CHECK(restated.error.empty());
@@ -625,13 +626,15 @@ void hook_restates_the_level() {
     const auto profit_level = installed_level(profit->definition->request);
     const auto stop_level = installed_level(stop->definition->request);
     REQUIRE(profit_level && stop_level);
-    CHECK(same_bits(*profit_level, 102.49));
+    // expectation corrected: 102.49 -> 10249 * 0.01, because the hook now returns that product and the request stores it as supplied.
+    CHECK(same_bits(*profit_level, 10249 * 0.01));
     CHECK(same_bits(*stop_level, 97.5));
     CHECK(std::holds_alternative<no::Absolute>(profit->definition->request.anchor));
-    // The restated level is what matches: the profit leg fills at 102.49.
+    // The restated level is what matches.
     REQUIRE(restated.applied.size() == 2);
     CHECK(restated.applied[1].handle() == restated.take_profit);
-    CHECK(same_bits(restated.applied[1].resolved_price, 102.49));
+    // expectation corrected: 102.49 -> 10249 * 0.01, because rule 13 books the limit's own tick at the crossing.
+    CHECK(same_bits(restated.applied[1].resolved_price, 10249 * 0.01));
     CHECK(restated.applied[1].cursor.point.interval_index == 4);
 
     // nullopt keeps the sum: the same run as a host with no hook.

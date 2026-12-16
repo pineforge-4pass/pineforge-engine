@@ -1,6 +1,6 @@
 #include <pineforge/order_action.hpp>
 
-#include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -17,23 +17,80 @@ struct Check {
     std::optional<double> step;
 };
 
-// The rule with every amount rounded, whatever the equity is.
+// Rule 17: round the shortest decimal half up, keeping all whole units.
+double money(double value) {
+    if (!std::isfinite(value) || value == 0.0) return value;
+    // Fixed notation needs up to 324 fractional places for a binary64.
+    char text[350];
+    text[0] = '0'; // spare digit for a carry
+    const auto end = std::to_chars(text + 1, text + sizeof text, std::abs(value),
+                                   std::chars_format::fixed).ptr;
+    bool fraction = false;
+    int significant = 0;
+    for (auto p = text + 1; p != end; ++p) {
+        if (*p == '.') {
+            fraction = true;
+            continue;
+        }
+        if (significant == 0 && *p == '0') continue;
+        if (++significant <= 10 || !fraction) continue;
+        if (*p >= '5') {
+            for (auto q = p - 1; ; --q) {
+                if (*q == '.') continue;
+                if (*q != '9') {
+                    ++*q;
+                    break;
+                }
+                *q = '0';
+            }
+        }
+        double result = 0;
+        std::from_chars(text, p, result);
+        return std::copysign(result, value);
+    }
+    return value;
+}
+
+// All three grids divide a unit evenly and consist of whole thousandths.
+// Read the whole units and the first three decimal places separately.
+double whole_steps(double units, double step) {
+    if (units < step) return 0;
+    // Beyond the signed book count even a double's last bit is a whole step.
+    if (units >= 0x1p63 * step) return units / step;
+    char text[48];
+    const auto end = std::to_chars(text, text + sizeof text, units, std::chars_format::fixed).ptr;
+    std::uint64_t whole = 0;
+    const auto point = std::from_chars(text, end, whole).ptr;
+    unsigned thousandths = 0;
+    if (point != end) {
+        unsigned place = 100;
+        for (auto digit = point + 1; digit != end && place; ++digit) {
+            thousandths += (*digit - '0') * place;
+            place /= 10;
+        }
+    }
+    const auto per_unit = static_cast<unsigned>(std::round(1 / step));
+    return static_cast<double>(whole * per_unit + thousandths / (1000 / per_unit));
+}
+
 double by_rounding(const Check& c) {
     const double unit_value = c.mark * c.point_value * c.fx * c.rate;
     if (!std::isfinite(unit_value) || !(unit_value > 0.0) || !std::isfinite(c.held)
         || !c.held || !std::isfinite(c.equity)) return 0.0;
-    const double need = order::money_round(std::abs(c.held) * c.mark * c.point_value * c.fx * c.rate);
+    const double need = money(std::abs(c.held) * c.mark * c.point_value * c.fx * c.rate);
     // Derived from rule 21 (machine play); no TradingView reading
-    const double shortfall = order::money_round(need - c.equity);
+    const double shortfall = money(need - c.equity);
     if (!(shortfall > 0.0)) return 0.0;
     const double restore = shortfall / unit_value;
-    // Derived from rule 21 (machine play); no TradingView reading
-    if (!c.step) return c.multiple * restore;
-    const double steps = std::floor(restore / *c.step);
-    const double count = steps > 0.0 ? c.multiple * steps
-                                     : std::max(1.0, std::round(1.0 / *c.step));
+    if (!c.step || !std::isfinite(restore)) return c.multiple * restore;
+    // One step costs unit_value * step. Divide by unit_value first (rule 21).
+    // expectation corrected: binary floor -> decimal count, because rule 21 cuts to whole steps before multiplying.
+    const double steps = whole_steps(restore, *c.step);
+    const double count = steps > 0 ? c.multiple * steps : std::round(1.0 / *c.step);
     // Recorded on TradingView (2026-12-15): size is a whole number of 1e-8 units.
-    return std::round(count * *c.step / 1e-8) * 1e-8;
+    // expectation corrected: round the total -> round each step, because each step is a whole number of 1e-8 units.
+    const double units_per_step = std::round(*c.step * 1e8);
+    return (count * units_per_step) * 1e-8;
 }
 
 std::uint64_t bits(double value) {

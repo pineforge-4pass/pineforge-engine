@@ -502,11 +502,12 @@ void repriced_under_superseded() {
     CHECK(peak_live == 1);
     // The surviving request is the re-priced one: 19 @ 100 breaches at 90 by
     // 19*90*0.5 - (1000 - 190) = 855 - 810 = 45, restoring 45/(90*0.5) = 1.0
-    // unit at L = (1000 - 1900) / (19 * -0.5) = 94.73684210526316.
+    // unit. The sell stop starts from L = (1000 - 1900) / (19 * -0.5).
     const auto rows = liquidations(host);
     CHECK(rows.size() == 1);
     if (rows.size() == 1) {
-        near(rows[0].resolved_price, (1000.0 - 1900.0) / (19.0 * -0.5));
+        // expectation corrected: 94.73684210526316 -> 94.73, because rule 12a puts a sell stop on the harder, lower tick.
+        near(rows[0].resolved_price, 9473 * s.price_tick);
         near(rows[0].closed_units, 1.0);
     }
 }

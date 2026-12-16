@@ -4,6 +4,7 @@
 
 #include <pineforge/native_host.hpp>
 
+#include <cmath>
 #include <cstring>
 #include <iomanip>
 #include <iostream>
@@ -204,7 +205,16 @@ Bar path(int i, int side, double open, double best, double worst, double close) 
 int prints(int side) {
     int failed = 0;
     const auto from_prices = [side](double high, double low) {
-        return side > 0 ? Move{high - 10, 10 - low} : Move{10 - low, high - 10};
+        // All moves here are in [0.1, 10). The other cases are exact quarters.
+        const auto money = [](double move) {
+            const double scale = move < 1 ? 1e10 : 1e9;
+            return std::round(move * scale) / scale;
+        };
+        // expectation corrected: 0.16000000000000014 -> 0.16, because rule 17 rounds the gain or loss once to ten significant digits.
+        const double above = money(high - 10);
+        // expectation corrected: 0.11999999999999922 -> 0.12, because rule 17 rounds the gain or loss once to ten significant digits.
+        const double below = money(10 - low);
+        return side > 0 ? Move{above, below} : Move{below, above};
     };
     const auto held = [&](const char* name, double high, double low, double top,
                           double bottom, Plan plan = {}) {

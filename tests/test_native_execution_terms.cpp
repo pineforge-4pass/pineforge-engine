@@ -1148,10 +1148,11 @@ void a_t11_identity_infinity_and_nan_attempts() {
         auto configuration = spec(sign > 0 ? "terms-inf-buy" : "terms-inf-sell");
         configuration.price_tick = std::numeric_limits<double>::max();
         configuration.slippage_ticks = 2;
-        host.beginning = [sign](Host& base) {
+        host.beginning = [sign, tick = configuration.price_tick](Host& base) {
             auto request = tx(sign, sign > 0 ? "inf-buy" : "inf-sell");
-            // Apply the two ticks that overflow even on an identity terms answer.
-            request.trigger = no::Limit{100.0, true};
+            // derived from rule 12a, points 1 to 3
+            // Buy at one tick; fill-through applies both ticks of slippage.
+            request.trigger = no::Limit{sign > 0 ? tick : 100.0, true};
             put(static_cast<TermsHost&>(base), request);
         };
         run(host, configuration, {100});

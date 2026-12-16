@@ -402,16 +402,17 @@ void preview_boundaries(int which) {
             auto result=b.execute_current(command(target));CHECK(std::holds_alternative<no::NoEffectEvent>(result));}
         if(which==1){CHECK(preview.settlement_readiness==ex::Status::Applied);
             CHECK(preview.account.status==ex::Status::InvalidAccounting);CHECK(preview.closed_row_pnl.empty());preflight=true;throw std::runtime_error("source-preflight-first");}
+        // Both checks add the finite gain to DBL_MAX; the sum overflows.
         if(which==2){CHECK(preview.settlement_readiness==ex::Status::InvalidAccounting);
-            // expectation corrected: Applied -> InvalidAccounting, because
-            // both projection and commit add to the overflowing gains total.
             CHECK(preview.account.status==ex::Status::InvalidAccounting);CHECK(preview.closed_row_pnl.empty());b.cancel(target);}
         if(which==3){CHECK(preview.settlement_readiness==ex::Status::Applied);
             CHECK(preview.account.status==ex::Status::Applied);REQUIRE(preview.closed_row_pnl.size()==1);
             near(preview.closed_row_pnl[0],100);preflight=true;throw std::runtime_error("source-preflight-first");}
         returned=true;
     };
-    run(h,s,{which==2?std::numeric_limits<double>::max()/2:100});
+    // One ULP at DBL_MAX: unlike 100 it changes the sum, and unlike
+    // DBL_MAX / 2 it still has a finite count of 0.01 ticks (rule 1).
+    run(h,s,{which==2?0x1p971:100});
     if(which==1||which==3){CHECK(preflight&&!returned);CHECK(h.native_state().kind==NativeLifecycleKind::Failed);
         CHECK(h.native_state().failure.code==NativeFailureCode::CallbackException);CHECK(h.last_error().find("source-preflight-first")!=std::string::npos);}
     else completed(h);
