@@ -297,6 +297,11 @@ handle or an out-of-range trade index.
 If a close opens a lot on the other side, `strategy_closed_trade_entry_id`
 returns that close's displayed name for the new lot.
 
+A caller matching exit ids back to its own `strategy.close` calls should
+compare with `"Close entry(s) order " + id`. Versions before 2.0.0 returned
+`"__close__" + id` for a named close and `"__close__"` for a position close.
+From 2.0.0 on, `"__close__"` is only an internal label.
+
 `pf_pending_order_v1_t` string fields (`id`, `from_entry`, `oca_name`,
 `comment`) are copied into fixed `char[64]` (`PF_PENDING_ORDER_STR_CAP`)
 NUL-terminated buffers inside the snapshot itself — no separate lifetime to
