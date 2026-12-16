@@ -598,7 +598,7 @@ struct SymInfo {
     std::string country;
     SessionCorrections session_corrections;
     SessionHolidays session_holidays;
-    double mintick = 0.0; // Zero leaves the increment for the run to supply.
+    double mintick = 0.01;
     double pointvalue = 1.0;
     // A declared quantity step takes precedence over a minimum contract.
     // Zero leaves the run to use the machine unit.

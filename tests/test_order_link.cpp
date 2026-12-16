@@ -911,7 +911,8 @@ void undeclared_step_quotes(int d) {
     compare(QtyType::FIXED, 0.50007, 50'007'000);
 }
 
-void no_symbol_grid(int) {
+// Without a declared tick the default price tick is one cent.
+void default_price_tick(int) {
     struct Host final : source::PineStrategyHost {
         Host() { configure_pine_strategy({}); }
         void on_source_bar(const Bar&) override {
@@ -925,7 +926,7 @@ void no_symbol_grid(int) {
     if (!check("NOT COMPARED: run", std::string{}, host.last_error())) return;
     const auto lots = host.native_open_lots(print);
     if (!check("NOT COMPARED: open lot", 1u, lots.size())) return;
-    check("opening price", 1.0 + order_action::quantity_unit, lots.front().entry_price);
+    check("opening price", 1.0, lots.front().entry_price);
     check("opening size", 7 * order_action::quantity_unit, host.live_position_size());
 }
 
@@ -2029,7 +2030,7 @@ int main() {
     run("refused plain recall", refused_plain_recall, 1);
     run("refused group member", refused_group_member, 1);
     run("symbol step ends with run", symbol_step_ends_with_run, 1);
-    run("no symbol grid", no_symbol_grid, 1);
+    run("default price tick", default_price_tick, 1);
     for (int d : {1, -1}) {
         run("percent at a deficit with margin", [](int dir) { percent_at_deficit(dir, 100); }, d);
         run("percent at a deficit without margin", [](int dir) { percent_at_deficit(dir, 0); }, d);

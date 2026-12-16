@@ -35,9 +35,44 @@ public:
                check(2.14, 2.14, 21 * kDeclaredTick);
     }
 };
+
+bool check_default_tick_slippage() {
+    struct MarketEntry final : pineforge::source::PineStrategyHost {
+        MarketEntry() {
+            pineforge::source::PineStrategyConfig config;
+            config.slippage = 2;
+            configure_pine_strategy(config);
+        }
+        void on_source_bar(const pineforge::Bar&) override {
+            if (pine_bar_index() == 0) strategy_entry("buy", true);
+        }
+    } strategy;
+    constexpr double open = 1.25;
+    const pineforge::Bar bars[] = {
+        {1.20, 1.20, 1.20, 1.20, 1, 60000},
+        {open, open, open, open, 1, 120000},
+    };
+    strategy.run(bars, 2, "1", "1");
+    if (!strategy.last_error().empty()) {
+        std::cerr << "NOT COMPARED: expected a successful run, got " << strategy.last_error() << '\n';
+        return false;
+    }
+    const auto lots = strategy.native_open_lots(open);
+    if (lots.size() != 1) {
+        std::cerr << "NOT COMPARED: expected one open lot, got " << lots.size() << '\n';
+        return false;
+    }
+    constexpr double expected = open + 2 * 0.01;
+    if (lots.front().entry_price == expected) return true;
+    std::cerr << std::setprecision(17) << "default tick: expected market fill " << expected
+              << ", got " << lots.front().entry_price << '\n';
+    return false;
+}
 }  // namespace
 
 int main() {
+    if (!check_default_tick_slippage()) return 1;
+
     // Derived from rule 1 (machine play); no TradingView reading
     constexpr double tick = 0.010000005;
     const double grid = pineforge::internal::nearest_grid_price(1.0, tick);
