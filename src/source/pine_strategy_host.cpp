@@ -1180,6 +1180,7 @@ auto read_entry_text(const TradeLedger& trades, std::size_t i, Read id, Read com
 
 // Only an entry close names a target, even when FIFO took a different entry.
 // Liquidation names a position close in scripts but keeps its fill id in reports.
+// A risk limit has one text: scripts read it as the id and as the comment.
 struct ExitText {
     const TradeLedger& trades;
     std::size_t index;
@@ -1193,7 +1194,10 @@ struct ExitText {
             const bool from_script = row.exit_from_bracket || row.exit_intent != Intent::Unspecified;
             if (!from_script || !trades.exit_comment_equals(index, {})) return;
         }
-        field = requested == Id && row.close_cause == execution::CloseCause::Liquidation ? PositionClose
+        using Cause = execution::CloseCause;
+        const bool by_limit = row.close_cause == Cause::RiskLimit || row.close_cause == Cause::FillCap;
+        field = requested == Id && by_limit ? Comment
+              : requested == Id && row.close_cause == Cause::Liquidation ? PositionClose
               : row.exit_intent == Intent::CloseEntry ? EntryClose
               : row.exit_intent == Intent::ClosePosition ? PositionClose : Id;
     }
