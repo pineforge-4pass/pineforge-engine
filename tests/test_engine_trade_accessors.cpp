@@ -4,8 +4,8 @@
  * src/engine_trade_accessors.cpp and were under-tested (5% line cov)
  * because the corpus strategies tend to read aggregate state instead of
  * per-pyramid-entry stats. Each accessor has the same three branches:
- *   1. position FLAT  →  na (or 0 for cumulative metrics)
- *   2. idx out of range → na (or 0 for cumulative metrics)
+ *   1. position FLAT → empty entry text, 0 for cumulative metrics, otherwise na
+ *   2. idx out of range → the same defaults as FLAT
  *   3. valid open entry → real value
  *
  * We drive a single strategy that pyramids two long entries on bars 1
@@ -158,7 +158,7 @@ static void test_open_trade_accessors_flat_then_pyramid() {
     };
     strat.run(bars, 6);
 
-    // ---- Bar 0: FLAT — every accessor must return na (or 0 for cumulative metrics) ----
+    // ---- Bar 0: FLAT — no entry has filled yet ----
     {
         const auto& s = strat.snaps[0];
         CHECK(strat.open_count_at[0] == 0);
@@ -166,11 +166,9 @@ static void test_open_trade_accessors_flat_then_pyramid() {
         CHECK(is_na(s.profit_pct_0));
         CHECK(is_na(s.commission_0));
         CHECK(is_na(s.entry_bar_idx_0));
-        // Before the first fill, the entry comment, id and time are all na.
-        // The entry comment at index zero is na, distinct from "".
-        CHECK(is_na(s.entry_comment_0) && s.entry_comment_0 != "");
-        // So is the entry id at index zero with no open trades.
-        CHECK(is_na(s.entry_id_0) && s.entry_id_0 != "");
+        // With no open trades, the entry id and comment are empty.
+        CHECK(s.entry_comment_0.empty());
+        CHECK(s.entry_id_0.empty());
         CHECK(is_na(s.entry_price_0));
         // The entry time at index zero with no open trades is na.
         CHECK(is_na(s.entry_time_0));
@@ -209,16 +207,14 @@ static void test_open_trade_accessors_flat_then_pyramid() {
     {
         const auto& s = strat.snaps[4];
         CHECK(strat.open_count_at[4] == 2);
-        // Index 99 is out of bounds → every accessor returns its NA flavor.
+        // Index 99 is past the last open trade.
         CHECK(is_na(s.profit_99));
         CHECK(is_na(s.profit_pct_99));
         CHECK(is_na(s.commission_99));
         CHECK(is_na(s.entry_bar_idx_99));
-        // Past the last open trade, the entry comment, id and time are all na.
-        // The comment one past the last open trade is na, distinct from "".
-        CHECK(is_na(s.entry_comment_99) && s.entry_comment_99 != "");
-        // So is the entry id one past the last open trade.
-        CHECK(is_na(s.entry_id_99) && s.entry_id_99 != "");
+        // The entry id and comment are empty past the last open trade.
+        CHECK(s.entry_comment_99.empty());
+        CHECK(s.entry_id_99.empty());
         CHECK(is_na(s.entry_price_99));
         // The entry time one past the last open trade is na.
         CHECK(is_na(s.entry_time_99));

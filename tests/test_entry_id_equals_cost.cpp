@@ -227,9 +227,25 @@ const std::array<TextMethod, 4> text_methods{{
      &TradeLedger::exit_comment_equals, &Reader::closed_trade_exit_comment_equals}
 }};
 
-void matching_variants(Reader& host, int index, const Row& oracle, const char* context) {
+struct TextCase {
+    Row stored{};
+    Row shown{};
+
+    TextCase(const std::string& entry_id, const std::string& exit_id,
+             const std::string& entry_comment, const std::string& exit_comment,
+             const std::string& shown_comment) {
+        stored.entry_id = shown.entry_id = entry_id;
+        stored.exit_id = shown.exit_id = exit_id;
+        stored.entry_comment = entry_comment;
+        stored.exit_comment = shown.exit_comment = exit_comment;
+        shown.entry_comment = shown_comment;
+    }
+};
+
+void matching_variants(Reader& host, int index, const TextCase& oracle, const char* context) {
     for (const auto& method : text_methods) {
-        const auto& text = oracle.*method.field;
+        const auto& text = oracle.stored.*method.field;
+        const auto& shown = oracle.shown.*method.field;
         std::vector<std::string> operands{text, "", text + "!"};
         if (!text.empty()) {
             operands.push_back(text.substr(0, text.size() - 1));
@@ -247,31 +263,32 @@ void matching_variants(Reader& host, int index, const Row& oracle, const char* c
         for (const auto& operand : operands) {
             const std::string_view rhs(operand.data(), operand.size());
             const bool expected = std::string_view(text.data(), text.size()) == rhs;
+            const bool wrapped_expected = std::string_view(shown.data(), shown.size()) == rhs;
             // The new entry point gets the first read, including a cache miss.
             const bool matched = (host.ledger().*method.matches)(index, rhs);
             const bool direct = (host.ledger().*method.equals)(static_cast<Size>(index), rhs);
             const bool wrapped = (host.*method.wrapped)(index, rhs);
-            if (!CHECK(matched == expected && direct == expected && wrapped == expected)) {
+            if (!CHECK(matched == expected && direct == expected && wrapped == wrapped_expected)) {
                 std::fprintf(stderr,
                     "context=%s field=%s index=%d text_bytes=%zu rhs_bytes=%zu "
-                    "matched=%d direct=%d wrapper=%d expected=%d\n",
+                    "matched=%d direct=%d wrapper=%d expected=%d wrapper_expected=%d\n",
                     context, method.name, index, text.size(), operand.size(),
-                    matched, direct, wrapped, expected);
+                    matched, direct, wrapped, expected, wrapped_expected);
             }
         }
         CHECK((host.ledger().*method.matches)(index, std::string_view{}) == text.empty());
         CHECK((host.ledger().*method.equals)(static_cast<Size>(index), std::string_view{})
               == text.empty());
-        CHECK((host.*method.wrapped)(index, std::string_view{}) == text.empty());
+        CHECK((host.*method.wrapped)(index, shown));
+        CHECK((host.*method.wrapped)(index, std::string_view{}) == shown.empty());
     }
 }
 
-void invalid_text_matches(Reader& host, int index) {
-    const std::string empty;
+void invalid_text_matches(Reader& host, int index, std::string_view missing) {
     for (const auto& method : text_methods) {
         for (const auto& operand : {std::string{}, std::string{"Other"}, std::string{"\0", 1}}) {
             const std::string_view rhs(operand.data(), operand.size());
-            const bool expected = std::string_view(empty.data(), empty.size()) == rhs;
+            const bool expected = missing == rhs;
             CHECK((host.ledger().*method.matches)(index, rhs) == expected);
             CHECK((host.*method.wrapped)(index, rhs) == expected);
         }
@@ -285,55 +302,64 @@ void matching_rows() {
     auto& ledger = host.ledger();
     ledger.set_scratch_directory(".");
     const Size chunk = detail::ScratchFile::kCacheBytes;
-    std::vector<std::string> texts{
-        "", "a", "ab", "abc", "abcd", "abcde", "abcdef", "abcdefg", "abcdefgh",
-        "abcdefghi", std::string("ab\0defg", 7), std::string("ab\0defgh", 8),
-        std::string("ab\0defghi", 9), std::string(TradeLedger::kCacheStringBytes + 1, 'p'),
-        std::string(2 * chunk + 1, 'q')};
-    texts.back()[chunk - 1] = '\0';
-    texts.back()[chunk] = '\0';
-    const Size packed_texts = texts.size() - 2;
-    std::vector<Row> oracle(texts.size());
-    for (Size i = 0; i < oracle.size(); ++i) {
-        // Distinct field inputs catch both wrong members and packed offsets.
-        for (Size field = 0; field < text_methods.size(); ++field)
-            oracle[i].*text_methods[field].field =
-                texts[i < packed_texts ? (i + field) % packed_texts : i];
-        ledger.push_back(oracle[i]);
-    }
+    const std::string nul7("ab\0defg", 7), nul8("ab\0defgh", 8), nul9("ab\0defghi", 9);
+    const std::string oversized(TradeLedger::kCacheStringBytes + 1, 'p');
+    std::string spanning(2 * chunk + 1, 'q');
+    spanning[chunk - 1] = '\0';
+    spanning[chunk] = '\0';
+    // Entry id, exit id, stored entry comment, exit comment, shown entry comment.
+    // Distinct field inputs catch both wrong members and packed offsets.
+    const std::array<TextCase, 15> oracle{{
+        {"", "a", "ab", "abc", "ab"},
+        {"a", "ab", "abc", "abcd", "abc"},
+        {"ab", "abc", "abcd", "abcde", "abcd"},
+        {"abc", "abcd", "abcde", "abcdef", "abcde"},
+        {"abcd", "abcde", "abcdef", "abcdefg", "abcdef"},
+        {"abcde", "abcdef", "abcdefg", "abcdefgh", "abcdefg"},
+        {"abcdef", "abcdefg", "abcdefgh", "abcdefghi", "abcdefgh"},
+        {"abcdefg", "abcdefgh", "abcdefghi", nul7, "abcdefghi"},
+        {"abcdefgh", "abcdefghi", nul7, nul8, nul7},
+        {"abcdefghi", nul7, nul8, nul9, nul8},
+        {nul7, nul8, nul9, "", nul9},
+        {nul8, nul9, "", "a", nul8},
+        {nul9, "", "a", "ab", "a"},
+        {oversized, oversized, oversized, oversized, oversized},
+        {spanning, spanning, spanning, spanning, spanning}
+    }};
+    for (const auto& row : oracle) ledger.push_back(row.stored);
     for (int round = 0; round < 2; ++round)
         for (Size i = 0; i < oracle.size(); ++i)
             matching_variants(host, static_cast<int>(i), oracle[i],
                               round == 0 ? "initial text matches" : "warm text matches");
-    invalid_text_matches(host, -1);
-    invalid_text_matches(host, static_cast<int>(oracle.size()));
-    invalid_text_matches(host, static_cast<int>(oracle.size() + 1));
-    invalid_text_matches(host, std::numeric_limits<int>::max());
+    invalid_text_matches(host, -1, "");
+    invalid_text_matches(host, static_cast<int>(oracle.size()), "");
+    invalid_text_matches(host, static_cast<int>(oracle.size() + 1), "");
+    invalid_text_matches(host, std::numeric_limits<int>::max(), "");
 
     // Same-length replacements must invalidate cached bytes for every member.
-    Row replacement = oracle[7];
-    for (const auto& method : text_methods)
-        (replacement.*method.field).back() ^= 1;
-    ledger.replace(7, replacement);
+    const TextCase replacement{"abcdeff", "abcdefgi", "abcdefghh",
+                               std::string("ab\0deff", 7), "abcdefghh"};
+    ledger.replace(7, replacement.stored);
     matching_variants(host, 7, replacement, "replace text matches");
     const Size removed = oracle.size() - 1;
     ledger.resize(removed);
-    invalid_text_matches(host, static_cast<int>(removed));
-    ledger.push_back(replacement);
+    invalid_text_matches(host, static_cast<int>(removed), "");
+    ledger.push_back(replacement.stored);
     matching_variants(host, static_cast<int>(removed), replacement, "reused text key");
 
     Reader retiring;
     auto& retired = retiring.ledger();
     retired.set_scratch_directory(".");
     detail::TradeLedgerStorageProbe::retire(retired);
-    for (const auto& row : {oracle[0], oracle[7], oracle[8]}) retired.push_back(row);
-    matching_variants(retiring, 0, oracle[0], "before retiring empty text");
-    matching_variants(retiring, 1, oracle[7], "before retiring text");
-    matching_variants(retiring, 2, oracle[8], "before retiring live text");
+    const std::array<TextCase, 3> retirement_rows{{oracle[0], oracle[7], oracle[8]}};
+    for (const auto& row : retirement_rows) retired.push_back(row.stored);
+    matching_variants(retiring, 0, retirement_rows[0], "before retiring empty text");
+    matching_variants(retiring, 1, retirement_rows[1], "before retiring text");
+    matching_variants(retiring, 2, retirement_rows[2], "before retiring live text");
     retired.seal(2);
     CHECK(retired.base() == 2);
     for (Size i = 0; i < 2; ++i) {
-        const Row& row = i == 0 ? oracle[0] : oracle[7];
+        const Row& row = retirement_rows[i].stored;
         for (const auto& method : text_methods) {
             for (const auto& rhs : {row.*method.field, std::string{}, std::string{"Mismatch"}}) {
                 refuses([&] { (void)(retired.*method.equals)(i, rhs); }, true);
@@ -342,10 +368,10 @@ void matching_rows() {
             }
         }
     }
-    matching_variants(retiring, 2, oracle[8], "retained live text");
-    invalid_text_matches(retiring, -1);
-    invalid_text_matches(retiring, 3);
-    invalid_text_matches(retiring, 4);
+    matching_variants(retiring, 2, retirement_rows[2], "retained live text");
+    invalid_text_matches(retiring, -1, "");
+    invalid_text_matches(retiring, 3, "");
+    invalid_text_matches(retiring, 4, "");
 }
 
 // Half the default cache gives the requested 32,768 distinct warm row keys.

@@ -1151,12 +1151,25 @@ Value read_sample(const Sample& sample, Value missing, Read read) {
 
 template<class Sample, class Read>
 std::string trade_text(const Sample& sample, Read read) {
-    return read_sample(sample, missing_text(), read);
+    return read_sample(sample, std::string{}, read);
+}
+
+// For an existing trade, a blank comment means the entry id. Select
+// either the strings themselves or the ledger operations that read them.
+template<class Field>
+const Field& entry_comment_field(bool blank, const Field& id, const Field& comment) {
+    return blank ? id : comment;
 }
 
 template<class Entry>
 const std::string& entry_text(const Entry& entry) {
-    return entry.entry_comment.empty() ? entry.entry_id : entry.entry_comment;
+    return entry_comment_field(entry.entry_comment.empty(), entry.entry_id, entry.entry_comment);
+}
+
+template<class Read, class... Args>
+auto read_entry_text(const TradeLedger& trades, std::size_t i, Read id, Read comment, Args... args) {
+    const auto read = entry_comment_field(trades.entry_comment_equals(i, {}), id, comment);
+    return (trades.*read)(i, args...);
 }
 
 // The fill tells us which text the script and reports see. Only an entry close
@@ -1385,8 +1398,6 @@ std::string source::PineStrategyHost::open_trade_entry_id(int idx) const {
 }
 
 std::string source::PineStrategyHost::open_trade_entry_comment(int idx) const {
-    // TradingView showed the ids Omit and Empty for the two blank comments
-    // on both open and closed trades, and kept the supplied text Note.
     return trade_text(open_sample(idx), entry_text<PyramidEntry>);
 }
 
@@ -1396,8 +1407,7 @@ std::string source::PineStrategyHost::closed_trade_entry_id(int idx) const {
 
 std::string source::PineStrategyHost::closed_trade_entry_comment(int idx) const {
     return trade_text(closed_sample(idx), [&](auto i) {
-        return trades_.entry_comment_equals(i, {}) ? trades_.entry_id_at(i)
-                                                   : trades_.entry_comment_at(i);
+        return read_entry_text(trades_, i, &TradeLedger::entry_id_at, &TradeLedger::entry_comment_at);
     });
 }
 
@@ -1412,7 +1422,10 @@ bool source::PineStrategyHost::closed_trade_entry_id_equals(int idx, std::string
 }
 
 bool source::PineStrategyHost::closed_trade_entry_comment_equals(int idx, std::string_view rhs) const {
-    return BacktestEngine::closed_trade_entry_comment_equals(sample_index(idx), rhs);
+    return read_sample(closed_sample(idx), rhs.empty(), [&](auto i) {
+        return read_entry_text(trades_, i, &TradeLedger::entry_id_equals,
+                               &TradeLedger::entry_comment_equals, rhs);
+    });
 }
 
 bool source::PineStrategyHost::closed_trade_exit_comment_equals(int idx, std::string_view rhs) const {

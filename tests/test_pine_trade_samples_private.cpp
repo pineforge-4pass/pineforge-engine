@@ -195,16 +195,18 @@ double percent(const Row& r, double value) {
 struct Samples final : source::PineStrategyHost {
     void on_source_bar(const Bar&) override {}
 
-    // Missing text and time, but zero excursions, for index zero or na on an
-    // empty list, and for -1 or the list length.
+    // A missing trade has empty ids and comments.
     void missing(int i) const {
-        const auto missing_text = [](const auto& text) { return is_na(text) && text != ""; };
-        check(missing_text(open_trade_entry_id(i)), "missing open id");
-        check(missing_text(open_trade_entry_comment(i)), "missing open comment");
-        check(missing_text(closed_trade_entry_id(i)), "missing closed id");
-        check(missing_text(closed_trade_entry_comment(i)), "missing closed comment");
-        check(!closed_trade_entry_id_equals(i, "") && !closed_trade_entry_comment_equals(i, ""),
-              "missing text compared equal to empty text");
+        check(open_trade_entry_id(i).empty(), "missing open id");
+        check(open_trade_entry_comment(i).empty(), "missing open comment");
+        check(closed_trade_entry_id(i).empty(), "missing closed id");
+        check(closed_trade_entry_comment(i).empty(), "missing closed comment");
+        check(closed_trade_exit_id(i).empty(), "missing exit id");
+        check(closed_trade_exit_comment(i).empty(), "missing exit comment");
+        check(closed_trade_entry_id_equals(i, "") && closed_trade_entry_comment_equals(i, ""),
+              "missing entry text did not compare equal to empty text");
+        check(closed_trade_exit_id_equals(i, "") && closed_trade_exit_comment_equals(i, ""),
+              "missing exit text did not compare equal to empty text");
         check(is_na(open_trade_entry_time(i)) && is_na(open_trade_entry_bar_index(i)),
               "missing open time or bar");
         check(is_na(closed_trade_entry_time(i)) && is_na(closed_trade_entry_bar_index(i)),
@@ -301,7 +303,8 @@ struct Samples final : source::PineStrategyHost {
               && closed_trade_entry_bar_index(index) == r.bar, "first trade time and bar");
         check(open_trade_entry_comment(index) == r.ids[0]
               && closed_trade_entry_comment(index) == r.ids[0]
-              && closed_trade_entry_comment_equals(index, r.ids[0]), "omitted entry comment");
+              && closed_trade_entry_comment_equals(index, r.ids[0])
+              && !closed_trade_entry_comment_equals(index, ""), "omitted entry comment");
         check(open_trade_entry_comment(1) == r.ids[1] && closed_trade_entry_comment(1) == r.ids[1],
               "empty entry comment");
         check(closed_trade_entry_comment_equals(1, r.ids[1])
