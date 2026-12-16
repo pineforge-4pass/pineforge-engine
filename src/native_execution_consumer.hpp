@@ -390,10 +390,13 @@ public:
         const BacktestEngine& engine, const NativeCurrentExecution& command) const;
     NativeCurrentExecutionResult execute_current(
         BacktestEngine& engine, const NativeCurrentExecution& command);
-    // A host that settles its own executions during a bar or tick reports each
-    // one before it changes the book again. No request is matched or settled here.
+    // A host that owns its book reports the decisions it already made.
+    // These journal writes never enqueue a second working order.
+    native_order::Birth publish_accepted_order(BacktestEngine&, native_order::RequestDefinition definition);
+    void publish_refused_match(BacktestEngine&, const native_order::ExecutionAppliedEvent& match);
     void publish_settled_execution(BacktestEngine& engine,
-                                   native_order::ExecutionAppliedEvent event, double execution_fx);
+                                   native_order::ExecutionAppliedEvent event, double execution_fx,
+                                   std::vector<native_order::DefinitionRef> children = {});
     // Attach the opening's terms to the physical position until it ends.
     void set_position_margin(BacktestEngine&, order_action::MaintenanceTerms,
                              const native_order::ExecutionAppliedEvent&);

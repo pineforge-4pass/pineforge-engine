@@ -246,6 +246,103 @@ void confirmed_bar() {
     s.finish();
 }
 
+void refused_match_receipts() {
+    namespace no = native_order;
+    Strategy s([](Strategy& host, int i) {
+        if (i == 1) host.strategy_entry("break", true, none, 55, 3);
+    });
+    source::PineStrategyConfig config;
+    config.initial_capital = 168;
+    config.margin_long = 100;
+    config.slippage = 1;
+    s.configure_pine_strategy(config);
+    s.set_syminfo_metadata("qty_step", 0.5);
+    s.fixture_retain_all_events();
+    s.begin();
+    // Six half steps fit at 55 plus one tick. A gap to 60 costs 61 per unit.
+    const pf_bar_t bar{60, 60, 60, 60, 1, minute(2)};
+    s.check(strategy_stream_push_bar(s.handle(), &bar), "gap above funded stop");
+    const auto events = s.native_events(0);
+    const no::TermsResolvedEvent* terms = nullptr;
+    const no::MatchRejectedEvent* rejection = nullptr;
+    for (const auto& row : events) {
+        if (!row.command) continue;
+        expect(!std::holds_alternative<no::ExecutionAppliedEvent>(*row.command),
+               "refused match published an execution");
+        if (const auto* resolved = std::get_if<no::TermsResolvedEvent>(&*row.command)) {
+            expect(!terms && !rejection, "expected one resolution before rejection");
+            terms = resolved;
+        }
+        if (const auto* denied = std::get_if<no::MatchRejectedEvent>(&*row.command)) {
+            expect(terms && !rejection, "rejection did not follow the terms");
+            rejection = denied;
+        }
+    }
+    expect(terms && rejection, "missing resolved terms or rejection");
+    expect(terms->handle() == rejection->handle() && terms->request().label == "break"
+           && terms->ordinal + 1 == rejection->ordinal
+           && terms->cursor.point.ordinal == rejection->cursor.point.ordinal
+           && rejection->reason == no::MatchRejectReason::HostPrecommit,
+           "wrong refusal identity, order or reason");
+    const auto* left = std::get_if<no::RemainingProjectionUnits>(&rejection->remaining);
+    expect(left && left->q == 3 && terms->input.raw_price == 60
+           && terms->input.terms.resolved_price == 61 && terms->input.terms.units == 3
+           && rejection->attempted_terms && rejection->attempted_terms->units == 3
+           && rejection->attempted_terms->resolved_price == 61,
+           "refusal lost the attempted size or slipped quote");
+    expect(s.actions() == 0 && s.closed_trade_count() == 0 && s.physical_position().lot_count == 0,
+           "refusal booked a trade");
+    s.finish();
+}
+
+void grouped_close_receipts() {
+    namespace no = native_order;
+    Strategy s([](Strategy& host, int i) {
+        if (i != 0) return;
+        host.strategy_entry("first", true, none, none, 1);
+        host.strategy_entry("second", true, none, none, 1);
+        host.strategy_exit("both", "", 56, none);
+    });
+    s.fixture_retain_all_events();
+    s.begin();
+    expect(s.physical_position().lot_count == 2, "expected two protected openings");
+    const pf_bar_t bar{53, 56, 53, 56, 4, minute(2)};
+    s.check(strategy_stream_push_bar(s.handle(), &bar), "grouped exit");
+    std::vector<std::uint64_t> owners;
+    no::DefinitionRef accepted;
+    std::size_t exits = 0;
+    for (const auto& row : s.native_events(0)) {
+        if (!row.command) continue;
+        if (const auto* order = std::get_if<no::AcceptedEvent>(&*row.command))
+            accepted = order->definition;
+        if (const auto* arm = std::get_if<no::ArmedEvent>(&*row.command)) {
+            expect(arm->definition->request.label == "both" && exits == 0,
+                   "unexpected arm during grouped close");
+            expect(accepted && accepted->handle == arm->definition->handle
+                   && accepted->birth == arm->definition->birth
+                   && accepted->birth.acceptance_ordinal < arm->ordinal,
+                   "child lost its acceptance at the opening");
+            owners.push_back(std::get<no::Wait>(arm->before).parent.incarnation);
+        }
+        const auto* fill = std::get_if<no::ExecutionAppliedEvent>(&*row.command);
+        if (!fill || fill->request().label != "both") continue;
+        const auto* scope = std::get_if<no::SelectedExposure>(&fill->scope);
+        expect(owners.size() == 2 && owners[0] != owners[1] && scope && scope->incarnations.size() == 1,
+               "grouped close lost a child or its opening");
+        const auto owner = scope->incarnations.front();
+        expect(owner && (owner == owners[0] || owner == owners[1]), "child repeated an opening");
+        owners[owner == owners[0] ? 0 : 1] = 0;
+        expect(fill->opened_units == 0 && fill->closed_units == 1 && fill->resolved_price == 56
+               && fill->first_trade_index == exits && fill->closed_trade_count == 1
+               && std::holds_alternative<no::Independent>(fill->request().owner),
+               "grouped child lost its working order or trade row");
+        ++exits;
+    }
+    expect(exits == 2 && s.actions() == 2 && s.closed_trade_count() == 2
+           && s.physical_position().lot_count == 0, "incomplete grouped close");
+    s.finish();
+}
+
 void quiet_interval() {
     Strategy s([](Strategy& host, int i) {
         if (i == 2) host.strategy_entry("away", true, 47, none, 1);
@@ -1054,6 +1151,8 @@ int main() {
     run("resting exit", resting_exit);
     run("next open", next_open);
     run("confirmed bar", confirmed_bar);
+    run("refused match receipts", refused_match_receipts);
+    run("grouped close receipts", grouped_close_receipts);
     run("quiet interval", quiet_interval);
     run("ordered actions", ordered_actions);
     run("running calculations", running_calculations);

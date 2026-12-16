@@ -58,11 +58,122 @@ report::ReplayTrade original_trade(const Trade& row, std::uint64_t settlement,
     return marker;
 }
 
+native_order::DefinitionRef journal_definition(const native_order::WorkingRequestCore& core,
+                                               const native_order::RequestHandle& handle) {
+    for (auto i = core.history_end(); i > core.history_base(); --i) {
+        const auto& row = core.history_at(i - 1);
+        if (const auto* accepted = std::get_if<native_order::AcceptedEvent>(&row)) {
+            if (accepted->handle() == handle) return accepted->definition;
+        }
+    }
+    return {};
+}
+
+native_order::Trigger order_trigger(order_machine::Price price) {
+    using order_machine::Price;
+    switch (price.kind) {
+    case Price::Market: return native_order::Market{};
+    case Price::Limit: return native_order::Limit{price.level};
+    case Price::StopLimit: return native_order::StopLimit{price.level, price.limit};
+    case Price::Trail: // Once armed, the working price is the stop.
+    case Price::Stop: return native_order::Stop{price.level};
+    }
+    throw coded<std::logic_error>(RunFailureCode::engine_invariant, {}, "unknown working price");
+}
+
 } // namespace
+
+native_order::RequestDefinition OrderLink::Run::child_order(
+        native_order::RequestHandle parent, bool parent_buy, order_machine::Ticket cover,
+        const std::string& id, std::size_t index, const order_machine::Leg& leg,
+        std::optional<double> level, order_machine::Ticket place) const {
+    using namespace native_order;
+    RequestDefinition definition;
+    definition.handle = {parent.run, place};
+    const auto waiting = pending_children.find({parent.incarnation, cover, index});
+    if (waiting != pending_children.end())
+        definition.birth = waiting->second.birth;
+    auto& request = definition.request;
+    request.intent = HostSized{HostSizedKind::Close, std::nullopt};
+    request.label = id;
+    request.comment = texts.at(leg.client_terms);
+    request.owner = WaitForApplied{parent, NativeArmVisibility::PendingUntilArmed,
+                                  NativeArmFirstMatch::AfterArmPrint, NativeArmScope::Book};
+    request.call_ordinal = cover;
+    request.group = Member{cover, -1 - static_cast<std::int64_t>(index), GroupEffect::Reduce};
+    if (!level && !leg.from_opening) level = leg.level;
+    if (!level) {
+        const auto side = parent_buy ? order_machine::Side::Sell : order_machine::Side::Buy;
+        const bool above = order_machine::Price{leg.kind}.reached_above(side);
+        request.anchor = FromOwnerFill{above ? leg.level : -leg.level, false,
+                                       NativeAnchorRounding::Directional};
+    }
+    if (leg.kind == order_machine::Price::Trail)
+        request.trigger = Trail{leg.offset, level};
+    else
+        request.trigger = order_trigger({leg.kind, level.value_or(0)});
+    request.fill_priority = fill_point_priority(request.trigger, !parent_buy);
+    return definition;
+}
+
+void OrderLink::Run::publish_orders(order_machine::Ticket previous) {
+    auto& consumer = NativeExecutionConsumer::bound(host);
+    if (!consumer.running()) return;
+    const auto& identity = consumer.request_core().identity();
+    // Rebuild from the standing pairs so cancelled or replaced legs retire.
+    decltype(pending_children) waiting;
+    for (const auto& order : machine.orders()) {
+        if (order.margin || order.close) continue;
+        const bool buy = order.side == order_machine::Side::Buy;
+        const native_order::RequestHandle parent{identity, order.place};
+        if (order.place > previous) {
+            const auto& note = notes.at(machine.sender(order).ref);
+            native_order::RequestDefinition definition;
+            definition.handle = parent;
+            auto& request = definition.request;
+            request.label = note.id;
+            request.comment = note.comment;
+            request.call_ordinal = order.place;
+            request.intent = native_order::HostSized{native_order::HostSizedKind::Open,
+                buy ? native_order::Side::Long : native_order::Side::Short};
+            request.trigger = order_trigger(order.price);
+            request.fill_priority = native_order::fill_point_priority(request.trigger, buy);
+            consumer.publish_accepted_order(host, std::move(definition));
+        }
+    }
+    for (const auto& cover : machine.cover()) {
+        // A new cover already has one ticket. Its first waiting leg can
+        // use it; each additional accepted leg needs just one more.
+        auto available = cover.number > previous ? cover.number : order_machine::Ticket{};
+        for (const auto& order : machine.orders()) {
+            if (order.margin || order.close || !cover.scope.includes(order.terms.lot_id)) continue;
+            const bool buy = order.side == order_machine::Side::Buy;
+            const native_order::RequestHandle parent{identity, order.place};
+            for (std::size_t i = 0; i < cover.legs.size(); ++i) {
+                const auto& leg = cover.legs[i];
+                // A deferred level is accepted against the pending opening.
+                // Other legs take their working place when the lot opens.
+                if (!leg.from_opening || !std::isfinite(leg.level)) continue;
+                const ChildKey key{order.place, cover.number, i};
+                if (auto kept = pending_children.extract(key)) {
+                    waiting.insert(std::move(kept));
+                    continue;
+                }
+                const auto ticket = available ? std::exchange(available, 0) : machine.reserve_ticket();
+                if (!ticket)
+                    throw coded<std::overflow_error>(RunFailureCode::engine_invariant, {}, "child order identity exhausted");
+                auto child = child_order(parent, buy, cover.number, cover.terms.key, i, leg,
+                                         std::nullopt, ticket);
+                const auto birth = consumer.publish_accepted_order(host, std::move(child));
+                waiting.emplace(key, PendingChild{ticket, birth});
+            }
+        }
+    }
+    pending_children.swap(waiting);
+}
 
 native_order::ExecutionAppliedEvent OrderLink::Run::execution_event(
         const order_machine::Fill& fill, const execution::Fill& part, Note::Kind kind) const {
-    using order_machine::Price;
     native_order::ExecutionAppliedEvent event;
     event.filled_working = order_action::step_units(fill.steps, market.step);
     const auto& consumer = NativeExecutionConsumer::bound(host);
@@ -85,14 +196,7 @@ native_order::ExecutionAppliedEvent OrderLink::Run::execution_event(
     const double before = order_action::step_units(static_cast<double>(fill.steps) + fill.left, market.step);
     const double left = order_action::step_units(fill.left, market.step);
     request.intent = native_order::Transact{buy ? before : -before};
-    const auto& price = fill.price_order;
-    switch (price.kind) {
-    case Price::Market: break;
-    case Price::Limit: request.trigger = native_order::Limit{price.level}; break;
-    case Price::StopLimit: request.trigger = native_order::StopLimit{price.level, price.limit}; break;
-    case Price::Trail: // Once armed, the working price is the stop.
-    case Price::Stop: request.trigger = native_order::Stop{price.level}; break;
-    }
+    request.trigger = order_trigger(fill.price_order);
     request.fill_priority = native_order::fill_point_priority(request.trigger, buy);
     if (fill.team) {
         const auto effect = fill.terms.group.kind == order_machine::Group::Cancel
@@ -162,8 +266,6 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
                                                            bool whole_child,
                                                            Trade* close_slices,
                                                            std::size_t close_slice_count) {
-    if (fill.refused) return {};
-
     const Note margin{Note::MarginCall, kMarginCallLabel, "Margin call"};
     const auto& note = fill.margin ? margin : notes.at(sender.ref);
     execution::Fill part{fill.price, note.id, note.comment};
@@ -204,6 +306,14 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
     }
 
     auto event = execution_event(fill, request.get(), note.kind);
+    if (fill.refused) {
+        if (event.definition) {
+            const auto& core = NativeExecutionConsumer::bound(host).request_core();
+            if (auto accepted = journal_definition(core, event.handle()))
+                event.definition = std::move(accepted);
+        }
+        return event;
+    }
     part.incarnation = event.definition ? event.handle().incarnation : last_opening + 1;
     // A live fill uses the settling calculation or print's effective time.
     const auto& point = event.cursor.point;
@@ -547,7 +657,7 @@ bool OrderLink::Run::book_children() {
                 replay->replace(first + j, marker);
             }
         }
-        publish(std::move(event));
+        publish(std::move(event), child);
     }
     for (std::size_t i = 0; i < child_rows; ++i) rows.pop_front();
     return true;

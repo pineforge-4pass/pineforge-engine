@@ -294,7 +294,10 @@ void OrderLink::Run::calculate(double price, bool at_close) {
     here = price;
     closing = at_close;
     update_open_excursions();
+    const auto previous = machine.state().tail;
     (*script)(so_far, closing);
+    // Cancellation can remove a waiting pair without issuing a ticket.
+    if (machine.state().tail != previous || !pending_children.empty()) publish_orders(previous);
     at_point = at_close;
 }
 
@@ -374,6 +377,10 @@ bool OrderLink::Run::passed(double price) {
 
 void OrderLink::Run::filled(const order_machine::Fill& fill) {
     deliver(fill, machine.sender(fill));
+    // A terminal match also ends any pending legs that did not win a price.
+    auto it = pending_children.lower_bound({fill.place, 0, 0});
+    while (it != pending_children.end() && std::get<0>(it->first) == fill.place)
+        it = pending_children.erase(it);
 }
 
 void OrderLink::Run::deliver(const order_machine::Fill& fill, pine::orders::Sender sender) {
@@ -385,7 +392,11 @@ void OrderLink::Run::deliver(const order_machine::Fill& fill, pine::orders::Send
             || fill.price != head.price || fill.side != head.side)
             finish_children();
     }
-    if (fill.refused) return;
+    if (fill.refused) {
+        const auto match = settle(fill, sender);
+        if (match.definition) detail::run_consumer(host).publish_refused_match(host, match);
+        return;
+    }
     if (!child || held.size() < 2) return book_fill(fill, sender);
 
     auto left = fill.steps;
@@ -423,16 +434,24 @@ void OrderLink::Run::book_fill(const order_machine::Fill& fill, pine::orders::Se
         });
         rows.pop_front();
     }
-    publish(std::move(event));
+    publish(std::move(event), fill);
 }
 
-void OrderLink::Run::publish(native_order::ExecutionAppliedEvent event) {
+void OrderLink::Run::publish(native_order::ExecutionAppliedEvent event, const order_machine::Fill& fill) {
     // Once the input has ended the report lists the open lots. A fill
     // changes those lots, so take the list again before anyone reads it.
     if (host.scheduler_.at_or_after_source_end()) host.record_applied_range_end();
     if (event.definition) {
         update_open_excursions();
-        detail::run_consumer(host).publish_settled_execution(host, std::move(event), rate);
+        std::vector<native_order::DefinitionRef> arms;
+        arms.reserve(fill.arms.size());
+        for (const auto& arm : fill.arms) {
+            auto child = child_order(event.handle(), fill.side == order_machine::Side::Buy,
+                                     arm.cover, arm.id, arm.index, arm.leg, arm.level, arm.place);
+            arms.push_back(std::make_shared<native_order::RequestDefinition>(std::move(child)));
+        }
+        detail::run_consumer(host).publish_settled_execution(host, std::move(event), rate,
+                                                            std::move(arms));
     }
 }
 
@@ -462,6 +481,15 @@ std::size_t OrderLink::hash_state_and_count_text_writes(BrokerStateHashSink& f) 
     f.u(run.fill_bar_opens.size());
     f.u(run.fill_bar_digest.h);
     if (run.exit_intent_digest.h != BrokerStateHashSink{}.h) f.u(run.exit_intent_digest.h);
+    if (!run.pending_children.empty()) {
+        f.s("pending-children/v1");
+        f.u(run.pending_children.size());
+        for (const auto& [key, child] : run.pending_children) {
+            f.u(std::get<0>(key)); f.u(std::get<1>(key)); f.u(std::get<2>(key));
+            f.u(child.ticket); f.u(child.birth.acceptance_ordinal);
+            f.i(child.birth.decision_time_lower_bound);
+        }
+    }
 
     // A call's ref and text, and each leg's text, index these vectors.
     // Keep their sizes and contents in number order, never the reverse lookups.

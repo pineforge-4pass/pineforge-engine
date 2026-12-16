@@ -9315,8 +9315,62 @@ NativeAccountObservation NativeExecutionConsumer::record_execution_account(
     return observation;
 }
 
+native_order::Birth NativeExecutionConsumer::publish_accepted_order(
+        BacktestEngine& engine, native_order::RequestDefinition definition) {
+    const auto* point = current_point();
+    if (!point || definition.handle.run != requests_.identity() || !definition.handle.incarnation)
+        throw std::logic_error("order acceptance requires a current point and order");
+    const auto ordinal = requests_.usable_ordinal(next_timeline_ordinal_);
+    const native_order::Birth birth{ordinal, std::max(point->decision.coordinate.effective_time_ms,
+                                                       point->decision.decision_floor_ms)};
+    definition.birth = birth;
+    auto plan = requests_.begin_plan();
+    plan.events.emplace_back(native_order::AcceptedEvent{
+        ordinal, std::make_shared<native_order::RequestDefinition>(std::move(definition))});
+    if (!install_mutation(engine, requests_.finish_mutation(std::move(plan)),
+                          NativeFailureOperation::Settlement, ordinal))
+        throw std::logic_error("could not record order acceptance");
+    return birth;
+}
+
+void NativeExecutionConsumer::publish_refused_match(
+        BacktestEngine& engine, const native_order::ExecutionAppliedEvent& match) {
+    if (!current_point() || !match.definition || match.handle().run != requests_.identity()
+        || !match.handle().incarnation)
+        throw std::logic_error("match rejection requires a current point and order");
+
+    // The candidate had terms, but never reached settlement. Both rows
+    // describe the same quote and the full quantity still outstanding.
+    native_order::TermsResolvedEvent terms;
+    terms.ordinal = requests_.usable_ordinal(next_timeline_ordinal_);
+    terms.definition = match.definition;
+    terms.cursor = match.cursor;
+    terms.input.raw_price = match.raw_price;
+    terms.input.default_resolved_price = match.resolved_price;
+    terms.input.terms.resolved_price = match.resolved_price;
+    terms.input.terms.units = std::get<native_order::RemainingProjectionUnits>(match.remaining_before).q;
+    terms.remaining_after = match.remaining_before;
+    terms.allowance_after = match.allowance_before;
+
+    native_order::MatchRejectedEvent rejected;
+    rejected.ordinal = requests_.usable_ordinal(terms.ordinal + 1);
+    rejected.reason = native_order::MatchRejectReason::HostPrecommit;
+    rejected.definition = terms.definition;
+    rejected.cursor = terms.cursor;
+    rejected.remaining = terms.remaining_after;
+    rejected.authority = native_order::BookTransaction{};
+    rejected.attempted_terms = terms.input.terms;
+    auto plan = requests_.begin_plan();
+    plan.events.emplace_back(std::move(terms));
+    plan.events.emplace_back(std::move(rejected));
+    if (!install_mutation(engine, requests_.finish_mutation(std::move(plan)),
+                          NativeFailureOperation::Settlement, next_timeline_ordinal_))
+        throw std::logic_error("could not record match rejection");
+}
+
 void NativeExecutionConsumer::publish_settled_execution(
-        BacktestEngine& engine, native_order::ExecutionAppliedEvent event, double execution_fx) {
+        BacktestEngine& engine, native_order::ExecutionAppliedEvent event, double execution_fx,
+        std::vector<native_order::DefinitionRef> children) {
     if (!current_point() || (callback_phase_ != CallbackPhase::Bar && callback_phase_ != CallbackPhase::Tick)
         || !event.definition || event.handle().run != requests_.identity() || event.handle().incarnation == 0)
         throw std::logic_error("settled execution requires a current bar or tick and order");
@@ -9337,6 +9391,35 @@ void NativeExecutionConsumer::publish_settled_execution(
     if (retention() != NativeEventRetention::Window) reserve_next(account_log_);
     reserve_next(applied_notifications_);
     plan.events.emplace_back(std::move(event));
+    // Publish the whole transition before notifying the host. A later
+    // match at this same print can already have consumed a child.
+    for (auto& child : children) {
+        // A leg first submitted on the opening print takes its birth
+        // here. A waiting leg already has its acceptance and keeps it.
+        if (!child->birth.acceptance_ordinal) {
+            const auto& fill = std::get<native_order::ExecutionAppliedEvent>(plan.events.front());
+            auto accepted = std::make_shared<native_order::RequestDefinition>(*child);
+            const auto ordinal = requests_.usable_ordinal(fill.ordinal + plan.events.size());
+            accepted->birth = {ordinal, fill.effective_time_ms()};
+            child = std::move(accepted);
+            plan.events.emplace_back(native_order::AcceptedEvent{ordinal, child});
+        }
+        const auto& opening = std::get<native_order::ExecutionAppliedEvent>(plan.events.front());
+        const auto& owner = std::get<native_order::WaitForApplied>(child->request.owner);
+        const auto side = opening.opened_units > 0 ? native_order::Side::Long : native_order::Side::Short;
+        native_order::ArmedEvent arm;
+        arm.ordinal = requests_.usable_ordinal(opening.ordinal + plan.events.size());
+        arm.definition = std::move(child);
+        arm.before = native_order::Wait{owner.parent};
+        arm.enrollment = native_order::EnrollmentFromApplied{
+            {requests_.identity(), opening.ordinal}, opening.cursor};
+        if (owner.scope == native_order::NativeArmScope::Book)
+            arm.after = native_order::BookClose{opening.cycle_after, side,
+                                               {requests_.identity(), arm.ordinal}, opening.cursor};
+        else
+            arm.after = native_order::OpeningClose{owner.parent, opening.cycle_after, side, arm.enrollment};
+        plan.events.emplace_back(std::move(arm));
+    }
     if (!install_mutation(engine, requests_.finish_mutation(std::move(plan)),
                           NativeFailureOperation::Settlement, notification.ordinal))
         throw std::logic_error("could not record settled execution");

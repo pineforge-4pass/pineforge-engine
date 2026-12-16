@@ -68,6 +68,7 @@ using namespace pineforge;
 namespace pineforge::source {
 struct OrderLinkTest {
     static const auto& machine(const OrderLink& link) { return link.run_->machine; }
+    static std::size_t pending(const OrderLink& link) { return link.run_->pending_children.size(); }
 };
 } // namespace pineforge::source
 
@@ -317,6 +318,87 @@ static void test_waiting_exit_takes_age_at_entry_fill() {
     CHECK(second.entry_id == "B" && second.exit_id == "XB");
     CHECK(second.entry_bar_index == 3 && second.exit_bar_index == 4);
     CHECK(near(second.qty, 1.0) && near(second.entry_price, 96.0) && near(second.exit_price, 90.0));
+}
+
+static void test_cancel_waiting_bracket_without_replacement() {
+    struct Probe final : BracketProbe {
+        std::uint64_t tail = 0;
+        bool observed = false;
+        void on_source_bar(const Bar&) override {
+            const auto& machine = source::OrderLinkTest::machine(link_);
+            if (bar_index_ == 0) {
+                strategy_entry("entry", true, 90, kNaN, 1);
+                strategy_exit("guard", "entry", kNaN, kNaN, kNaN, kNaN, kNaN,
+                              100, {}, kNaN, {}, 10, 10);
+            } else if (bar_index_ == 1) {
+                CHECK_SETUP(source::OrderLinkTest::pending(link_) == 2);
+                tail = machine.state().tail;
+                strategy_cancel("guard");
+            } else if (bar_index_ == 2) {
+                CHECK_SETUP(machine.orders().size() == 1 && machine.cover().empty());
+                CHECK(machine.state().tail == tail);
+                CHECK(source::OrderLinkTest::pending(link_) == 0);
+                observed = true;
+            }
+        }
+    } probe;
+    probe.set_syminfo_mintick(0.01);
+    const auto bars = carried_pair_bars();
+    probe.run(bars.data(), 3);
+    CHECK_SETUP(probe.last_error().empty() && probe.observed);
+}
+
+static void test_bracket_birth_and_next_order() {
+    namespace no = pineforge::native_order;
+    struct Probe final : BracketProbe {
+        bool delivered = false;
+        void on_source_bar(const Bar&) override {
+            if (bar_index_ == 0) {
+                strategy_entry("entry", true, kNaN, kNaN, 1);
+                strategy_exit("guard", "entry", kNaN, kNaN, kNaN, kNaN, kNaN,
+                              100, {}, kNaN, {}, 1000, 1000);
+            } else if (bar_index_ == 1) {
+                // Delivery must retire the waiting pair before another calculation.
+                CHECK_SETUP(position_size() == 1);
+                CHECK(source::OrderLinkTest::pending(link_) == 0);
+                delivered = true;
+                strategy_entry("fresh", true, kNaN, kNaN, 1);
+            }
+        }
+    } probe;
+    probe.set_syminfo_mintick(0.01);
+    probe.fixture_retain_all_events();
+    const auto bars = carried_pair_bars();
+    probe.run(bars.data(), 3);
+    CHECK_SETUP(probe.last_error().empty() && probe.delivered && probe.position_size() == 2);
+    std::vector<no::DefinitionRef> accepted;
+    std::vector<std::uint64_t> armed;
+    int fresh = 0;
+    for (const auto& row : probe.native_events(0)) {
+        if (!row.command) continue;
+        if (const auto* create = std::get_if<no::AcceptedEvent>(&*row.command)) {
+            accepted.push_back(create->definition);
+            CHECK(create->handle().incarnation == accepted.size());
+            CHECK(create->birth().acceptance_ordinal == create->ordinal);
+        } else if (const auto* arm = std::get_if<no::ArmedEvent>(&*row.command)) {
+            const auto& child = *arm->definition;
+            const auto id = child.handle.incarnation;
+            CHECK_SETUP(id >= 2 && id <= 3 && id <= accepted.size());
+            if (id < 2 || id > 3 || id > accepted.size()) continue;
+            CHECK(child.handle == accepted[id - 1]->handle);
+            CHECK(child.birth == accepted[id - 1]->birth);
+            CHECK(child.birth.acceptance_ordinal < arm->ordinal);
+            armed.push_back(id);
+        } else if (const auto* fill = std::get_if<no::ExecutionAppliedEvent>(&*row.command)) {
+            if (fill->request().label != "fresh") continue;
+            ++fresh;
+            CHECK(fill->handle().incarnation == 4);
+            CHECK(fill->opened_lot_incarnation == 4);
+        }
+    }
+    CHECK(accepted.size() == 4 && accepted.back()->request.label == "fresh");
+    CHECK(armed.size() == 2 && armed.front() != armed.back());
+    CHECK(fresh == 1);
 }
 
 // ---- (ii) a consumed leg arms ONE leg; the limit closes exactly 1 unit -----
@@ -688,6 +770,8 @@ int main(int argc, char** argv) {
         return 2;
     }
     if (row.empty() || row == "controls") {
+        test_cancel_waiting_bracket_without_replacement();
+        test_bracket_birth_and_next_order();
         test_reissue_over_pending_entry_arms_a_pair_per_instance();
         test_consumed_leg_and_capped_entry();
         test_rerun_reproduces_the_leg_census();

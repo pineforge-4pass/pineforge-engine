@@ -148,6 +148,23 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
     void calculate(double price, bool closing) override;
     void filled(const order_machine::Fill& fill) override;
     void deliver(const order_machine::Fill& fill, pine::orders::Sender sender);
+    void publish_orders(order_machine::Ticket previous);
+    // The opening and the cover together identify one set of waiting legs.
+    using ChildKey = std::tuple<order_machine::Ticket, order_machine::Ticket, std::size_t>;
+    struct PendingChild {
+        order_machine::Ticket ticket;
+        native_order::Birth birth;
+    };
+    std::map<ChildKey, PendingChild> pending_children;
+    order_machine::Ticket pending_ticket(order_machine::Ticket opening, order_machine::Ticket cover,
+                                         std::size_t index) const override {
+        const auto it = pending_children.find({opening, cover, index});
+        return it == pending_children.end() ? 0 : it->second.ticket;
+    }
+    native_order::RequestDefinition child_order(
+        native_order::RequestHandle parent, bool parent_buy, order_machine::Ticket cover,
+        const std::string& id, std::size_t index, const order_machine::Leg& leg,
+        std::optional<double> level, order_machine::Ticket place) const;
 
     // The trade list in opening order. Only a close by id spends the
     // same lots as the machine; FIFO spends these oldest first.
@@ -184,7 +201,7 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
     void finish_children();
     bool book_children();
     void book_fill(const order_machine::Fill& fill, pine::orders::Sender sender);
-    void publish(native_order::ExecutionAppliedEvent event);
+    void publish(native_order::ExecutionAppliedEvent event, const order_machine::Fill& fill);
 
     // Ends the run: the machine can't decide this yet.
     [[noreturn]] static void missing(const std::string& name);

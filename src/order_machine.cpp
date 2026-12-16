@@ -1138,7 +1138,9 @@ What Machine::make(Lot& lot, Exit& x, Round& round, double at, Steps wanted, Ste
             p.steps = prev->steps;
         } else {
             const bool retain = same && Grant{prev->level, prev->steps} == Grant{p.level, units};
-            p.place = retain ? prev->place : ++state_.tail;
+            const Ticket accepted = terms && x.work.empty() && money_
+                ? money_->pending_ticket(lot.number, terms->number, p.leg) : 0;
+            p.place = retain ? prev->place : accepted ? accepted : ++state_.tail;
             if (p.kind == Price::Limit) p.first_leg = retain ? prev->first_leg : round.passage();
             if (same && !prev->steps && prev->reservation && p.valuation)
                 p.reservation = prev->reservation;
@@ -1207,7 +1209,13 @@ What Machine::attach(Lot& lot, const Cover& cover, Round& round, bool birth, Tic
         if (!birth && is_close(cover.legs))
             it = std::find_if(exits.begin(), exits.end(), [](const Exit& x) { return !is_close(x.legs); });
         it = exits.emplace(it);
-        it->number = ++state_.tail;
+        // The reservation can use its first accepted leg's ticket. It
+        // needs no extra queue position just to bind the opening.
+        if (birth && money_) {
+            for (std::size_t i = 0; i < cover.legs.size() && !it->number; ++i)
+                it->number = money_->pending_ticket(lot.number, cover.number, i);
+        }
+        if (!it->number) it->number = ++state_.tail;
     }
     // The plan reserves units even when there is no price to trade at.
     it->plan = amount(cover.wish, lot.size);
@@ -1365,6 +1373,7 @@ Fill Machine::fill(const Turn& due, Round& round) {
     // The order is gone. A refusal leaves its play in the book and
     // spends nothing, even when part of the order could have closed a lot.
     if ((round.at_print() || order.margin) && order.terms.highest && price > *order.terms.highest) {
+        result.left = order.steps;
         result.steps = 0;
         result.refused = true;
         // A refusal cancels peers but trades no units to reduce.
@@ -1427,6 +1436,15 @@ Fill Machine::fill(const Turn& due, Round& round) {
         result.opened = std::abs(rest);
         result.lot = order.place;
         open(result, round);
+        for (const auto& exit : state_.lots.back().exits) {
+            for (const auto& work : exit.work) {
+                if (!work.steps || work.kind == Price::Market) continue;
+                const auto& leg = exit.legs.at(work.leg);
+                const auto level = leg.kind == Price::Trail ? exit.trail.start : work.level;
+                if (level && std::isfinite(*level))
+                    result.arms.push_back({exit.cover, work.leg, leg, *level, exit.terms.key, work.place});
+            }
+        }
         if (money_) booked({result.lot, rest, price, true, order.place, order.steps, {}});
     }
     round.reduced.clear();

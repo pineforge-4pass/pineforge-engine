@@ -171,7 +171,8 @@ void deferred_cohort_exit_witness() {
     for (const auto& row : early.native_events(0)) {
         if (row.command) ++commands;
     }
-    CHECK(commands == 1);
+    // main's form; no TradingView reading
+    CHECK(commands == 2);
     CHECK(applied_with_label(early, "E") == 1);
     CHECK(early.pending_order_count() == 0);
     const auto position = early.physical_position();

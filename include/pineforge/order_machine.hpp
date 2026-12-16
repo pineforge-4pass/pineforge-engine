@@ -314,10 +314,21 @@ struct Fill {
     bool margin = false;
     bool refused = false; // the price was above highest: nothing traded
     Ticket place = 0; // the order or exit leg that filled
-    Steps left = 0; // steps still working at this place
+    Steps left = 0; // unmatched steps, including the full size on refusal
     Price price_order = {}; // working price before execution
     Ticket general_cover = 0; // shared by children of the same all-lot instruction
     Ticket team = 0; // group at collection, even if its name has since been reused
+    // A round may spend the new lot before the host sees its opening.
+    // Carry the prices installed at birth on the delivery, not in State.
+    struct Arm {
+        Ticket cover;
+        std::size_t index;
+        Leg leg;
+        double level;
+        std::string id;
+        Ticket place;
+    };
+    std::vector<Arm> arms = {};
 };
 
 struct Outcome {
@@ -415,6 +426,8 @@ public:
     virtual Due look(double price, Steps waiting) = 0;
     virtual std::string margin_call_id(Ticket number) const { return std::to_string(number); }
     virtual void traded(const Fill&) {}
+    // A leg accepted before its opening keeps its ticket when priced.
+    virtual Ticket pending_ticket(Ticket, Ticket, std::size_t) const { return 0; }
     // Mark the position carried to a halt, before its first round trades.
     // Orders from the account still take their turn at look().
     virtual void arrive(double) {}
@@ -483,6 +496,12 @@ public:
     std::vector<Fill> margin_call(double price);
 
     const State& state() const { return state_; }
+    // Reserve an identity for a pending leg before it has a working price.
+    // Use the same sequence as queue places, without adding a book order.
+    Ticket reserve_ticket() {
+        if (state_.tail == std::numeric_limits<Ticket>::max()) return 0;
+        return ++state_.tail;
+    }
     const PriceSteps& price_steps() const { return grid_; }
     void restore(State state);
     const std::vector<Lot>& lots() const { return state_.lots; }
