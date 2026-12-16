@@ -540,9 +540,9 @@ static void test_configuration_controls_and_explicit_ki65_stay_inert() {
          "[L:Long>Short:100.0100>99.9900:q=9.9990:p=-0.2000]"},
         {ConfigControl::RISK_LONG_ONLY, both, 0.0, 1,
          "[L:Long>Short:100.0000>100.0000:q=10.0000:p=0.0000]"},
-        {ConfigControl::POOC, buy_only, -10.0, 1,
+        {ConfigControl::POOC, both, -10.0, 1,
          "[L:Long>Short:100.0000>100.0000:q=10.0000:p=0.0000]"},
-        {ConfigControl::COOF, buy_only, -10.0, 1,
+        {ConfigControl::COOF, both, -10.0, 1,
          "[L:Long>Short:100.0000>100.0000:q=10.0000:p=0.0000]"},
         {ConfigControl::MAGNIFIER, buy_only, 10.0, 0, "[]"},
     };
