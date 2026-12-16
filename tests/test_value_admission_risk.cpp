@@ -321,6 +321,8 @@ void check_entries(int side, std::initializer_list<int> directions,
 }
 
 void allow_entry_in_one_side(int side) {
+    // The short side with all (all then short, short then all) mirrors the long side
+    // with all; not measured.
     check_entries(side, {0}, side, -side);
     check_entries(side, {side}, side, 0);
     check_entries(side, {0, side}, side, 0);
@@ -342,8 +344,9 @@ void integer_domain_control() {
             self.set_pine_risk_max_intraday_filled_orders(value);
             const auto risk = self.risk();
             // Measured 2026-12-16: every allow_entry_in call narrows the allowed sides
-            // and a later call gives none back, so the stored set is short only until
-            // the first positive value, then neither, across bars.
+            // and a later call gives none back. Across bars: derived (the kept set; the
+            // measured scripts repeat the same calls every bar, so a per-bar restart is
+            // not ruled out).
             const bool short_only = self.pine_bar_index() == 0 && value <= 0;
             CHECK(risk.direction == (short_only ? -1 : 2));
             CHECK(risk.cap_configuration.limit == value);
