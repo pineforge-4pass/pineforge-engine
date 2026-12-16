@@ -652,45 +652,6 @@ bool local_time_in_session_days(const ArgSession& hours, const struct tm& local_
     return false;
 }
 
-// ---------------------------------------------------------------------------
-// A session argument's own D / W / M bars (lane W12-ENG-TIME). time(tf,
-// session, tz) and time_close(tf, session, tz) with a D, W or M tf read the
-// bar TradingView builds on the session argument itself, in the session's
-// timezone (the explicit tz, else syminfo.timezone), not a calendar floor
-// (lab tv tapes w12-tfd-* and w12-tfd2-*, tests/fixtures/session_period):
-//  - Every session day -- a window's day is the day it starts, the day it
-//    ends for one past midnight, and a list (given, or Monday to Friday for
-//    several windows) leaves days out, as local_time_in_session_days reads
-//    them -- is one D bar, from its first window's open to its last window's
-//    close. time("D", "1700-2400", "America/New_York") opens at 17:00 New
-//    York, time("D", "1800-1700") at 18:00 the day before, and a bar in the
-//    break of "0930-1130,1300-1500" reads the day that opened at 09:30. A bar
-//    no day bar holds reads na.
-//  - A W or M bar opens at the first session day of its Monday-start week or
-//    calendar month, by the session day's date, and holds every instant until
-//    the next one opens: it is never na.
-//  - time_close("D") is the day bar's close. time_close("W"/"M") is the next
-//    period's open on an intraday chart, and the close of the period's last
-//    session day on a daily-or-higher chart.
-//  - On a daily-or-higher chart a window spelled past midnight without
-//    wrapping ("2330-2430", "2300-2500") stops at the week's end when it opens
-//    on a Saturday: time("D", "2330-2430") on BINANCE:BTCUSDT 1D reads na on
-//    Sunday's 00:00 bar, where the 60-minute chart reads Saturday's 23:30
-//    open (w12-tfd3-btc1d / -btc60). A wrapping window ("2330-0030") is its
-//    end day's and is never cut.
-// The bar is the session's on every chart: on a D chart, time(timeframe.period,
-// session, tz) is the day bar that holds the chart bar's time.
-//
-// An intraday tf is built on the session too: its bars open at each window's
-// open and every tf after it, the last cut at the window's close, so
-// time(timeframe.period, "0930-1600") on BINANCE:BTCUSDT 60 reads 09:30 for
-// the 10:00 bar, time("240", "0930-1600") 09:30 then 13:30, and a second
-// window opens its own grid ("0930-1130,1245-1500": 12:45, 13:45); a bar in
-// no window reads na, as passes_session_filter reads it (w12-tfd4-*,
-// w12-tfd3-btc60). A window that opens on the chart's grid reads each chart
-// bar's own time, as before.
-// ---------------------------------------------------------------------------
-
 // Project the selected calendar's regular windows into the argument clock.
 bool read_arg_session(const std::string& text, const native_calendar::SessionCalendar* calendar,
                       ArgSession& out) {
@@ -1612,6 +1573,44 @@ static const std::string& call_timeframe(const std::string& tf_in, const std::st
     return !tf_in.empty() ? tf_in : !chart_tf.empty() ? chart_tf : kOneMinute;
 }
 
+// ---------------------------------------------------------------------------
+// A session argument's own D / W / M bars (lane W12-ENG-TIME). time(tf,
+// session, tz) and time_close(tf, session, tz) with a D, W or M tf read the
+// bar TradingView builds on the session argument itself, in the session's
+// timezone (the explicit tz, else syminfo.timezone), not a calendar floor
+// (lab tv tapes w12-tfd-* and w12-tfd2-*, tests/fixtures/session_period):
+//  - Every session day -- a window's day is the day it starts, the day it
+//    ends for one past midnight, and a list (given, or Monday to Friday for
+//    several windows) leaves days out, as local_time_in_session_days reads
+//    them -- is one D bar, from its first window's open to its last window's
+//    close. time("D", "1700-2400", "America/New_York") opens at 17:00 New
+//    York, time("D", "1800-1700") at 18:00 the day before, and a bar in the
+//    break of "0930-1130,1300-1500" reads the day that opened at 09:30. A bar
+//    no day bar holds reads na.
+//  - A W or M bar opens at the first session day of its Monday-start week or
+//    calendar month, by the session day's date, and holds every instant until
+//    the next one opens: it is never na.
+//  - time_close("D") is the day bar's close. time_close("W"/"M") is the next
+//    period's open on an intraday chart, and the close of the period's last
+//    session day on a daily-or-higher chart.
+//  - On a daily-or-higher chart a window spelled past midnight without
+//    wrapping ("2330-2430", "2300-2500") stops at the week's end when it opens
+//    on a Saturday: time("D", "2330-2430") on BINANCE:BTCUSDT 1D reads na on
+//    Sunday's 00:00 bar, where the 60-minute chart reads Saturday's 23:30
+//    open (w12-tfd3-btc1d / -btc60). A wrapping window ("2330-0030") is its
+//    end day's and is never cut.
+// The bar is the session's on every chart: on a D chart, time(timeframe.period,
+// session, tz) is the day bar that holds the chart bar's time.
+//
+// An intraday tf is built on the session too: its bars open at each window's
+// open and every tf after it, the last cut at the window's close, so
+// time(timeframe.period, "0930-1600") on BINANCE:BTCUSDT 60 reads 09:30 for
+// the 10:00 bar, time("240", "0930-1600") 09:30 then 13:30, and a second
+// window opens its own grid ("0930-1130,1245-1500": 12:45, 13:45); a bar in
+// no window reads na, as passes_session_filter reads it (w12-tfd4-*,
+// w12-tfd3-btc60). A window that opens on the chart's grid reads each chart
+// bar's own time, as before.
+// ---------------------------------------------------------------------------
 // time() / time_close() of a valid session argument: the session's own bar of
 // `tf` (session_argument_bar for D / W / M, session_argument_intraday_bar for
 // an intraday tf), na when no bar holds `bar_ms`. False when `tf` is neither.
