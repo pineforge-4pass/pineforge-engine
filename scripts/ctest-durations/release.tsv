@@ -141,7 +141,6 @@ test_adapter_range_end_relower	0.02
 test_adapter_recording_hash_witness	0.10
 test_adapter_reissue_binding	24.88
 test_adapter_report_relower	0.02
-test_adapter_retirement_cursors	0.01
 test_adapter_reversal_storage	0.57
 test_adapter_risk_relower	0.04
 test_adapter_runtime_ambient	0.01
@@ -1477,11 +1476,8 @@ test_pipe_writer_fd_flags	0.00
 test_pipe_writer_fd_flags_plant_close	0.02
 test_pipe_writer_fd_flags_plant_nonblock	0.02
 test_placement_facts_l4d	0.01
-test_placement_order_scaling	0.05
 test_placement_payload_coverage	0.06
-test_placement_q_removed	0.04
 test_placement_rejection_bracket_ownership_l4c	0.01
-test_placement_table_differential	0.16
 test_point_order_open_call	0.01
 test_pointvalue	0.03
 test_pooc_add_close_tape	0.01
@@ -1673,7 +1669,6 @@ test_reservation_expansion_l4c	0.02
 test_resolved_execution	0.01
 test_resting_exit_next_bar	0.03
 test_resting_limit_on_tick_fill	0.05
-test_retained_sequence_window_sizes	3.66
 test_retirement_work_scaling	124.82
 test_retirement_work_scaling_slice_1	7.00
 test_retirement_work_scaling_slice_2	47.62

@@ -655,10 +655,11 @@ EXCLUDED_REGISTERED_MIN = {
     # Each is slices + cover - parent; native adds equivalence: 964 + 28 + 8 = 1000.
     # Three public Linux scratch-attribution cases in both fixture worlds.
     # 904/895/1000 + 3 = 907/898/1003; release/kernel 923/365 + 3 = 926/368.
-    # Absent exits and script-bar retirement add two public source rows.
-    'debug': 857, 'sanitizers': 848, 'native': 953,
+    # expectation corrected: 857/848/953 -> 851/842/947 and Release 876 -> 870,
+    # because five table tests and the cursor row leave source builds.
+    'debug': 851, 'sanitizers': 842, 'native': 947,
     # D1, run 39221717231 of the PR TSV, historical REGISTERED counts
-    # (selected + 29 then; the current slow pin covers 169): Debug 938 - 876 = 62 and
+    # (selected + 29 then; the current slow pin covers 168): Debug 938 - 876 = 62 and
     # sanitizers 929 - 867 = 62 below their registry; Release and kernel-only
     # ran full there: 957 and 371. Release: 957 - 62 = 895. Kernel: the offset
     # gives 309, 17 below its registry at that vintage (326), so the original bound
@@ -667,7 +668,7 @@ EXCLUDED_REGISTERED_MIN = {
     # Basis of the offset: the existing keys count rows registered BEFORE -LE,
     # so a selected count (909, 900) is never compared with a key (876, 867).
     # See docs/ci.md, "PR tier versus MAIN/RELEASE", and COVERAGE-FLOORS.
-    'release': 876, 'kernel': 322,
+    'release': 870, 'kernel': 322,
 }
 # test_native_live_websocket exits 77 wherever the linked libcurl has no
 # WebSocket support (a system libcurl); main's kernel floor counted that skip
@@ -817,9 +818,8 @@ PRIVATE_FIXTURE_SKIP_LITERAL = 'SKIP private fixtures not present: '
 # expectation corrected: Release 943/307 -> 945/309 for test_entry_runner_explicit and test_entry_runner_all_equity.
 # expectation corrected: Release 945 -> 950 -> 952 -> 949 and Kernel 368 -> 365, because five history tick rows and two fallback rows are public, then the documentation revert check's three rows are removed.
 # expectation corrected: Release 949 -> 954, because five same-bar history rows are public; Release 954 -> 955 and Kernel 365 -> 366, because one public map row registers in both profiles.
-# Both profiles add fee admission, weighted marks and peak returns.
-# The release profile also adds the fill calculation mark.
-RELEASE_MIN_TESTS = 910
+# expectation corrected: 910 -> 904, because six public table rows leave both fixture modes.
+RELEASE_MIN_TESTS = 904
 KERNEL_MIN_TESTS = 326
 PRIVATE_FIXTURE_PROFILE_FLOORS = {
     'release': (RELEASE_MIN_TESTS, 309),
@@ -953,8 +953,8 @@ PINNED_CI_SCRIPT_TEST_ROWS = frozenset((
     *(f'test_ci_preflight_slice_{index}' for index in range(1, 9)),
 ))
 
-# Static slow-label policy: 105 loop + 64 distinct direct LABELS names = 169.
-# The direct names span 48 assignment sites. Never derive pins from the run's registry.
+# Static slow-label policy: 105 loop + 63 distinct direct LABELS names = 168.
+# The direct names span 47 assignment sites. Never derive pins from the run's registry.
 # Conditional registration may omit pins; every discovered slow name must
 # belong to this set. A new slow row requires an explicit policy change.
 # The 105 include both CI suites and eight command-after slices.
@@ -1058,9 +1058,8 @@ PINNED_SLOW_TEST_ROWS = frozenset((
     'test_ledger_history_scale_400k',
     # tests/lanes.d/position-tail-summary.cmake:6.
     'test_position_tail_summary_scale',
-    # Complete native-tail and retained-identity cache sweeps.
+    # Native tail, position tail and equity curve cache sweeps.
     'test_native_tail_window_sizes',
-    'test_retained_sequence_window_sizes',
     'test_cache_sweep_position_tail',
     'test_cache_sweep_equity_curve',
     'test_cache_sweep_native_tails',

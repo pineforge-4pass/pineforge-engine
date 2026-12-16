@@ -224,7 +224,7 @@ spans, including nullable Calmar.
 | g | Legacy path resolver | **Done, and then deleted.** `src/engine_path_resolve.cpp` is 118 lines with five functions: `bar_path_uses_high_first`, both `first_touch_position` overloads, `fill_bar_path_points_ordered`, and `BacktestEngine::declare_opened_lot_entry_bar_mask`. Ten test files still mention `resolve_exit_path_fill` in historical comments; the resolver body and test-only oracle are gone. | NEUTRAL (pure move; verify with the link gate) | Keep the generic path helpers in the kernel TU; the old source resolver is not a live counterpart | F (single-source) | <!-- verified HEAD --> |
 | h | `pine_*`-named generic API | `timeframe_time` session_time.hpp:35-211 (live, e.g. `session_in_market`, which generated code reaches through `pine_session_ismarket` session_time.hpp:263), `str_utils.hpp`, `deterministic_random` math.hpp:9, `tz_util` timezone.hpp:18-48; the guard bans `pine_*` only inside `IDENTIFIER_ROOTS` (test_native_source_guard.py:35, test_native_source_guard.py:35-43) | NEUTRAL, M | Neutral aliases; `pine_*` kept as deprecated inlines for codegen. Large blast radius in generated code. **Status (L11 + N14): done** — session_time / str_utils / math / timezone in L11; N14 applied the same treatment to the two public matrix types: `PineMatrix` → `NumericMatrix`, `PineGenericMatrix<T>` → `GenericMatrix<T>`, old spellings kept as exact aliases (no version script pins either name) | O (single-source) |
 | i | `pf_pending_order_v1_t` Pine-named fields | `tv_carry_qty` pending_order_mirror.hpp:73, `pine_birth_reach` pending_order_mirror.hpp:135, `pine_exit_activation_owner_cycle_at_birth` pending_order_mirror.hpp:147-156, `pine_frozen_market_instruction_kind` pending_order_mirror.hpp:164-169; enumerated by `PF_PO_FIELD` pending_order_mirror.cpp:144-178; the former birth-reach writer was removed. `copy_v1` (src/source/pine_adapter.cpp:2247) initializes the POD from a pending row | no change | Freeze (ABI). The neutral view arrives beside it (L7 / L13) | O (single-source) |
-| j | Pine-shaped lot flags | **Mostly done.** `market_pyramid_add` moved to the adapter side table the row asked for — `market_pyramid_adds_` src/source/pine_state_hash.cpp:915, whose own comment records that it was `PyramidEntry::market_pyramid_add` — and `ordinary_market_open`, `pooc_terminal_market_entry`, `ordinary_stop_open`, `bracket_slot_shadowed` and `entry_path_position` are all deleted. What is left on the lot is the intrabar-fill excursion mask, `skip_entry_bar_high` / `skip_entry_bar_low` engine.hpp:204-205, hashed (`skip_entry_bar_high` engine_state_hash.cpp:111) and, since the detached-comment and mask cleanup, written by no host at all: a host that owns lot excursions declares where its fill sat (`declare_opened_lot_entry_bar_mask` engine_path_resolve.cpp:95; the Pine host now declares `owns_lot_excursions` pine_strategy_host.hpp:455) and the kernel derives the pair | HASH-VISIBLE | Move the live flag to an adapter side table keyed by `entry_incarnation` (the adapter already keeps `PlacementTable` pine_adapter.hpp:484) and fold it through `hash_source_extension`; delete the dead ones; update the hash-coverage waivers. Whether a kernel TU beyond the hash reads them is unverified (O) | F O S |
+| j | Pine-shaped lot flags | **Mostly done.** `market_pyramid_add` moved to the adapter side table the row asked for — `market_pyramid_adds_` src/source/pine_state_hash.cpp:915, whose own comment records that it was `PyramidEntry::market_pyramid_add` — and `ordinary_market_open`, `pooc_terminal_market_entry`, `ordinary_stop_open`, `bracket_slot_shadowed` and `entry_path_position` are all deleted. What is left on the lot is the intrabar-fill excursion mask, `skip_entry_bar_high` / `skip_entry_bar_low` engine.hpp:204-205, hashed (`skip_entry_bar_high` engine_state_hash.cpp:111) and, since the detached-comment and mask cleanup, written by no host at all: a host that owns lot excursions declares where its fill sat (`declare_opened_lot_entry_bar_mask` engine_path_resolve.cpp:95; the Pine host now declares `owns_lot_excursions` pine_strategy_host.hpp:455) and the kernel derives the pair | HASH-VISIBLE | Move the live flag to an adapter side table keyed by `entry_incarnation` and fold it through `hash_source_extension`; delete the dead ones; update the hash-coverage waivers. Whether a kernel TU beyond the hash reads them is unverified (O) | F O S |
 | k | `margin_call_enabled_` | **Done.** The generic kernel model is enabled by `NativeRunSpec::margin` native_run_spec.hpp:674. TradingView-specific toggling remains `source::PineStrategyHost::set_margin_call_enabled` pine_strategy_host.hpp:689; the frozen C symbol remains source-owned. | HASH-VISIBLE (R5-8) | Keep the source setter in the adapter; the kernel toggle is the presence of `spec.margin` | F O |
 | l | Kernel decodes adapter strings | **Done.** `closed_trade_close_cause` engine_trade_accessors.cpp:158 branches on no string at all: it reads `Trade::open_at_end`, then the typed `execution::CloseCause` the closer recorded on the row, then `exit_from_bracket`. A kernel-originated liquidation or risk flatten states its own cause through the settling fill, so a bare host reads `3` / `4` where the retired string derivation answered `1`. The public C contract it implements is `strategy_closed_trade_close_cause` pineforge.h:1626 | HASH-VISIBLE (adds durable state) | Kernel `enum class CloseCause` recorded on the `Trade` at settlement (the kernel sets `MarginCall` when the margin model liquidates; a source virtual covers adapter causes). C numbers unchanged. After the margin model | O (single-source) |
 | m | `request.security` machinery | `register_security_eval` engine_security.cpp:42, `set_native_security_feed` engine_aux_security.cpp:92-146, `SecurityEvalState` engine.hpp:1459-1663 carry Pine semantics (lookahead, gaps, Heikin-Ashi, KI-55 range start) and are driven only by the source layer | HASH-VISIBLE / measured path | F planned to move both TUs and the state into the source host after native HTF. **R5-6 narrows this:** timeframe subscriptions reuse the feed store and routing, so those stay kernel; only the Pine-only evaluator semantics remain candidates. Do last. **Status (lane L12b): done** — the evaluator semantics are `source::PineSecurityEvalState` + `src/source/pine_security_eval.cpp`; the kernel keeps the registry, aggregator, feed store and one generic step | F S |
@@ -1090,19 +1090,18 @@ row C).
 
 | # | cost | measured on `fd785928` | ruling |
 |---|---|---|---|
-| **A** | the Pine adapter's recording fold: O(retained history) per row | ×3.92 to ×4.02 per doubling — 9.26 s at 800 bars of order-and-cancel, 19.5 s at 2,688 bars of re-issue — against at most 0.015 s with recording off | **open**: blocked on storage and a write barrier outside the notification implementation; no epoch needed; value witness pinned. **Resolved** by the retired-row compaction (`pineforge-source-adapter/v4`): retired rows are erased and the logs fold as running digests, so a row costs what is live; **completed** by the cancelled-origin retirement for the one shape the retired-row compaction still held, an exit cancelled and re-placed every bar at one level | <!-- verified HEAD -->
+| **A — historical** | the Pine adapter's recording fold: O(retained history) per row | ×3.92 to ×4.02 per doubling — 9.26 s at 800 bars of order-and-cancel, 19.5 s at 2,688 bars of re-issue — against at most 0.015 s with recording off | **Resolved** in v4 by folding retained rows and running digests. Version 2.0.0 removed the adapter's order tables. |
 | **B — historical** | the pre-v19 kernel recorder's closed-row walk: O(closed rows) per row | ×2.61 rising to ×3.64 per doubling with trades (0.80 s at 24,000 bars and 1,200 closed rows) against ×1.94 to ×2.08 without | **historical ruling, superseded** by the v19 value epoch (the v19 live-state hash change): each closed row now folds once, into a running digest |
 | **C** | the terminal continuation capture (the capture profile) | 0.048 to 0.052 s, 23 to 24 % of the 43,008-bar gated replay | **revised** by the deferred continuation capture (supervisor ruling): latched as a view, folded on first read; no value moves. **Eager again** since the v19 live-state hash change: the v19 fold is the live state alone, so a view saves nothing |
 | **D** | the kernel's cohort rosters on a Pine host: O(openings) per row (the v19 live-state hash change's finding) | ×2.45, ×2.80, ×3.06 per doubling from 4,000 to 32,000 bars of a flip recorded per bar on `91d65ad6` (0.206 s to 4.33 s), against ×2.02 with recording off | **resolved** by the cancelled-origin retirement: the adapter takes an origin that can no longer be bound off its kernel roster, so the continuation folds the openings that still work or hold a lot |
 
-**A. The adapter's recording fold.** Until the retired-row compaction (below),
-`PineExecutionAdapter::hash_state` pine_state_hash.cpp:406 folded, at every
-row, every placement snapshot the run had accepted (a sorted walk of every
-key, since replaced by the walk of the retained rows, `placement_`
-pine_state_hash.cpp:508) — one per accepted request, cleared only by
-`reset_for_run` pine_adapter.cpp:1120 — and reflected the whole admission
-journal (since replaced by a running digest of its events, `admission_journal`
-pine_state_hash.cpp:989-990). `PineScheduler::hash_state` pine_state_hash.cpp:1085
+**A. The adapter's recording fold.** The original adapter folded every
+accepted placement in key order at each recording, even after the order had
+finished. It also folded the entire admission journal. The v4 adapter later
+kept only the rows it could still read and a digest of the rest. In 2.0.0
+the host folds the order link directly (`link_.hash_state` at
+`src/source/pine_state_hash.cpp:1355`). The measurements below describe
+the earlier implementation. The original scheduler
 re-folded the consumed source prefix too (`consumed`
 pine_state_hash.cpp:1097). Measured with recording on and off, in two
 shapes:
@@ -1116,90 +1115,45 @@ shapes:
   against 0.0044 / 0.0078 / 0.0151 s off. At the gated 43,008 bars that is
   about 80 minutes, against 0.21 s.
 
-A `sample` call tree of each run splits the adapter fold: the placement
-snapshots are 55 % of it on the order-and-cancel shape and 97 % on the
-re-issue shape, the journal reflection the other 45 % and 1 %, the scheduler
-prefix under 2 %. Most of a snapshot's bytes are field paths the reflection
-builds as strings, one per field (`Reflect::field` market_admission.cpp:667-670).
+The placement snapshots accounted for 55 % of the adapter fold on the
+order-and-cancel run and 97 % on the re-issue run. Journal reflection took
+another 45 % and 1 % respectively, and the scheduler prefix took less than
+2 %. Most of the snapshot bytes came from building a string for each field.
 
-Why it is not fixed in this lane. The fold can be made incremental without
-moving a single value, but not from inside lane F9's files:
+The original analysis considered caching parts of the fold:
 
 1. **No epoch is needed.** The sink is FNV-1a 64 (`BrokerStateHashSink`
    engine.hpp:649), and FNV-1a over a fixed byte segment S is an affine map
    with a low-byte-indexed offset, T_S(h) = p^|S|·h + C_S[h mod 256]
    (mod 2^64); two such maps compose in 256 steps. A row folded once can be
    applied in O(1) to whatever state the fold arrives with, byte for byte.
-   Lane F9's probe checked the identity 30,000 times against the sink's own
-   byte chain, with no mismatch.
-2. **The transforms need a home.** A row's transform, or a composed
-   segment's, has to outlive the call. The fold is const; the sink is created
-   per call (engine_state_hash.cpp:51); and none of `PlacementTable`
-   pine_adapter.hpp:484, `admission::Journal` market_admission.hpp:360 or
-   `PineScheduler` has a member it could keep one in. Adding one is a header
-   change in `include/pineforge/source/`, outside this lane.
-3. **A cache must know which rows changed, and nothing records it.**
-   `PlacementTable` hands out mutable rows — the non-const `find`
-   pine_adapter.hpp:652, the non-const `at` pine_adapter.hpp:668 and its
-   iterators — and the adapter rewrites retained rows in place through them,
-   not only rows still working. Lane F9's probe hashed every row callback to
-   callback: the order-and-cancel shape rewrites none, the re-issue shape
-   1,339 rows each one callback old, an OCA re-price and a trail attach rows
-   two callbacks old, and the row of an entry that filled at bar 1 is
-   rewritten at bar 60, when its first exit was attached. The bracket,
-   reversal and margin-revival helpers that performed those writes were
-   removed with the old order path. The retirement scan still follows
-   `preserved_by_close_all` pine_adapter.cpp:2418, and
-   `admission::Journal::retain` market_admission.hpp:244 drops events from
-   the middle of the journal. So "a row stops changing once its request is
-   done" is false, and a cache resting on it would move a value.
+   The original check compared this identity with the sink's byte chain
+   30,000 times without a mismatch.
+2. **Storage.** Each call created a fresh sink. Reusing a transform would
+   have required keeping it with the data between calls.
+3. **Changes to old rows.** The adapter could rewrite a row through a
+   mutable reference well after the request finished. In one example an
+   entry filled at bar 1 and its first exit changed the row at bar 60.
+   Reusing the earlier hash would have missed that change.
 
-What the lane that fixes it needs: a per-row revision (or a `mutate()`
-accessor) that `PlacementTable` bumps whenever it hands out a mutable row,
-with the adapter's read-only lookups and scans moved to the const accessors so
-that they stop bumping it; a home for the composed transforms beside it; the
-same for the journal (an append composes, `retain` and `reset` rebuild) and
-for the scheduler's consumed prefix. That is at least
-`include/pineforge/source/pine_adapter.hpp`, `market_admission.hpp` and
-`pine_scheduler.hpp`, `src/source/pine_adapter.cpp` and `market_admission.cpp`
-beside `pine_state_hash.cpp`, plus a scaling row that fails the reproduced
-×3.9 to ×4.0 per doubling and passes at ×2.3 or less. The alternative — fold
-one cached digest per row instead of the row's bytes — needs the same barrier
-and the same home, saves only the 256-entry tables, and moves every Pine
-hash: an epoch decision (`pineforge-source-adapter/v3` to v4), not a neutral <!-- verified HEAD -->
-change.
+**The v4 solution.** At each bar open the adapter erased finished rows
+unless a live reference or a later scan could still use them. It kept
+sequence minima, non-margin ids, consumed legs, settled family members,
+opening sides and chain origins. An optional audit kept erased rows apart
+and counted reads. It found none in the test suite, the equivalence runs
+or the 100-slot sweep with the magnifier off and on.
 
-**Resolved by the retired-row compaction, through the epoch.** The retired-row compaction took neither the
-barrier nor per-row transforms: it made the retained history go away. In that
-version, the sweep at each bar open erased the placement row of every
-request the adapter and the kernel no longer worked,
-unless a root still named it (an opened origin, an open lot, a queued
-command's snapshot or request, an anchored leg, a short-seed plan, a command
-event) or a whole-table scan could still accept it. What the later scans read of an
-erased row stays as a compact record: the per-id sequence minima and the first
-non-margin ids in `PlacementTable`, the consumed legs and the settled members
-of a bracket family (`BracketRoster`), the sides of a cohort's erased openings
-(`CohortFacts::erased_opening_sides`) and the chain origin a row inherits
-(`PlacementSnapshot::chain_origin_sequence`). A tombstone build
-(`-DPINEFORGE_PLACEMENT_AUDIT=1`) keeps every erased row aside and records any
-lookup or scan predicate that reaches one: zero hits over the full ctest
-suite, the equivalence battery and the 100-slot fingerprint sweep with the
-magnifier off and on. The v4 fold then reads the retained rows in full, in
-incarnation order, with the table's high water, erased-row count and a running
-digest of the erased identities; the admission journal's events fold into a
-running digest (a `retain` or `reset` below the folded prefix refolds it); and
-the scheduler's consumed prefix is immutable within a run, so it folds once
-per bar. The rewrites item 3 lists stay exact because they only reach rows the
-table still holds, and those fold in full at every read. Measured by
-`tests/test_adapter_live_state_scaling.cpp` on macOS arm64: the re-issue replay
-with recording on costs ×4.05 for four times the bars (1,000 to 4,000 bars:
-0.032 s to 0.131 s) and retains 5 rows, where the base (`be372243`) cost ×15.64
-(2.42 s to 37.86 s) and retained 1,999 and 7,999. Values moved once; trades did
-not (`tests/test_adapter_live_state_equivalence.cpp` holds each script's
-command events, pending orders, working requests, trades, equity and
-admission fields equal with every row retained and with rows erased).
+The v4 hash included the remaining rows in incarnation order, the highest
+incarnation, the erased count and a running digest of erased identities.
+The admission journal kept a running digest and the scheduler folded each
+bar of its consumed prefix once. In the re-issue replay, increasing the run
+from 1,000 to 4,000 bars took 0.032 s to 0.131 s (×4.05) and left five
+rows. Before compaction it took 2.42 s to 37.86 s (×15.64) and left 1,999
+and 7,999 rows. The hash changed, but the trades matched.
+`tests/test_adapter_live_state_equivalence.cpp` still compares command,
+order, trade, equity and admission transcripts.
 
-**Corrected at integration (the bounded-reissue correction): K3 keeps one re-issue per candidate.** K3
+**The former retirement rules.** The following history describes the v4 adapter. K3
 first pinned every current-cycle re-issue of a revival candidate at a later bar
 and another stop. When a trade closes and the script keeps calling
 `strategy.exit` every bar for entries that are not open, the legs placed on the
@@ -1210,14 +1164,13 @@ open. That is O(bars^2) in the cycle's length: scripts of this shape ran
 dozens of times slower than on the base, which keeps every row but walks none of
 them at a bar open. The revival's superseded test asks whether any such
 re-issue exists, and a re-issue's family, ids, placement bar and stop never
-change, so K3 now keeps the first one (the lowest incarnation) for each
-candidate and the rest are erased once nothing else holds them; no trade moves.
-`tests/test_adapter_live_state_scaling.cpp`'s third workload, a daily
-chart of that shape, holds it: 12 rows retained and a ×4 cost for four times the
+change, so K3 kept the first one (the lowest incarnation) for each
+candidate and erased the rest once nothing else held them. The daily
+workload retained 12 rows and cost ×4 for four times the
 bars (4,000 to 16,000), where the uncorrected sweep retained 7,748 and 31,024
 rows and cost ×18.6.
-The tombstone audit counts that scan as the existence test it is: an erased row
-is a hit only when no retained row answers the test first.
+The audit counted a read of an erased row only if no retained row had
+already answered the question.
 
 **O1W: filled limit retirement and incremental K3.** A terminal Applied fill
 of an origin-free limit without protection or a replacement definition records
@@ -1290,8 +1243,7 @@ standing one (OL14), and a gapped stop a declined reversal had parked for the
 next margin-call slice came back after a cancel too. The measured fix retired
 cancelled legs and skipped them on revival. The old `retire_cancelled_exits`
 helper has since been removed. `cancel` src/order_machine.cpp:722-754
-withdraws matching orders, cover and exits. The adapter still has its
-retirement scan (`sweep_retired_rows` pine_adapter.cpp:2174).
+withdraws matching orders, cover and exits. The former adapter sweep is gone.
 In that measurement both shapes cost ×1.89 to ×2.12 per doubling up
 to 64,000 bars and retain 3 rows. Row D was the kernel's half: the adapter
 enrolled every opening in its id's kernel roster (`cohort_add`) and never took

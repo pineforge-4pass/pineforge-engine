@@ -416,7 +416,7 @@
     "predicate": "Mirror 18776 modeled close-pass scope",
     "old": "        && !stream_mode_ && !coof_recalc_active_;",
     "new": "        && modeled_input() && !coof_recalc_active_;",
-    "window": "    const bool close_fill_pass = config_.process_orders_on_close\n        && modeled_input() && !coof_recalc_active_;\n    const bool entry_close_fill_pass = config_.process_orders_on_close\n        && modeled_input() && !coof_recalc_active_;\n    const int bar_index = projection_bar_index(context);\n    if (!skip_quiet(QuietHook::PoocLimitEntryFills, bound && (!entry_close_fill_pass\n            || !any_live_row(live_handles_, placement_, [&](const PlacementSnapshot& row) {"
+    "window": "    const bool close_fill_pass = config_.process_orders_on_close\n        && modeled_input() && !coof_recalc_active_;\n    const bool entry_close_fill_pass = config_.process_orders_on_close\n        && modeled_input() && !coof_recalc_active_;"
   },
   {
     "file": "src/source/pine_adapter.cpp",
@@ -427,7 +427,7 @@
     "predicate": "Modeled atomic POOC terminal command pass, not mode",
     "old": "    if (config_.process_orders_on_close && config_.pyramiding == 0 && !stream_mode_) {",
     "new": "    if (config_.process_orders_on_close && config_.pyramiding == 0 && modeled_input()) {",
-    "window": "    // pyramiding 0 outside streams over two or more explicit-quantity\n    // opening entries this bar placed.\n    std::size_t explicit_entries = 0;\n    if (config_.process_orders_on_close && config_.pyramiding == 0 && modeled_input()) {\n        for (const auto& handle : live_handles_) {\n            const auto found = placement_.find(handle.incarnation);\n            if (found != placement_.end() && found->second.opening"
+    "window": "    // pyramiding 0 outside streams over two or more explicit-quantity\n    // opening entries this bar placed.\n    std::size_t explicit_entries = 0;\n    if (config_.process_orders_on_close && config_.pyramiding == 0 && modeled_input()) {"
   },
   {
     "file": "src/source/pine_adapter.cpp",
@@ -504,7 +504,7 @@
     "predicate": "Actual modeled close-margin receipt and current cycle, no phase",
     "old": "            && !magnifier && state.phase == NativeRunPhase::Batch",
     "new": "            && !magnifier",
-    "window": "            && pine_host->scheduler_.bar_magnifier_enabled();\n        const bool ordinary_margin_receipt = !config_.process_orders_on_close\n            && !config_.calc_on_order_fills && !coof_recalc_active_\n            && !magnifier\n            && last_margin_call_at_script_close_;\n        for (const auto& handle : live_handles_) {\n            const auto found = placement_.find(handle.incarnation);"
+    "window": "            && pine_host->scheduler_.bar_magnifier_enabled();\n        const bool ordinary_margin_receipt = !config_.process_orders_on_close\n            && !config_.calc_on_order_fills && !coof_recalc_active_\n            && !magnifier\n            && last_margin_call_at_script_close_;"
   },
   {
     "file": "src/source/pine_adapter.cpp",

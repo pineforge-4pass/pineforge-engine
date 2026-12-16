@@ -1,22 +1,18 @@
-// The fixture records completed lots in standalone stores on both backends.
+// Compare completed exit pairs on disk and in memory.
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <pineforge/run_failure.hpp>
 #include <pineforge/detail/id_pair_store.hpp>
 #include "order_link_replay.hpp"
 
-#include <algorithm>
-#include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
-#include <map>
+#include <optional>
 #include <stdexcept>
 #include <string>
-#include <unordered_map>
 #include <unistd.h>
-#include <utility>
 #include <vector>
 
 namespace {
@@ -41,116 +37,10 @@ struct ScratchDirectory {
     ~ScratchDirectory() { ::rmdir(path.c_str()); }
 };
 
-// Keep the old nested in-memory minima as the reference, independently of
-// the store's optional fixture backend. Query retained rows by scanning.
-class PlacementReference {
-    struct Minima {
-        std::uint64_t any = std::numeric_limits<std::uint64_t>::max();
-        std::unordered_map<std::string, std::uint64_t> by_from_entry;
-    };
-    using Index = std::unordered_map<std::string, Minima>;
-
-public:
-    void insert(std::uint64_t incarnation, const source::PlacementSnapshot& row) {
-        rows_.emplace(incarnation, row);
-    }
-    void erase(std::uint64_t incarnation) {
-        const auto found = rows_.find(incarnation);
-        require(found != rows_.end(), "reference row exists before erase");
-        fold(erased_, found->second);
-        rows_.erase(found);
-    }
-    void replace(std::uint64_t incarnation, const source::PlacementSnapshot& row) {
-        rows_.at(incarnation) = row;
-    }
-    std::uint64_t sequence(const std::string& id, const std::string& from) const {
-        Index index = erased_;
-        for (const auto& row : rows_) fold(index, row.second);
-        const auto found = index.find(id);
-        if (found == index.end()) return std::numeric_limits<std::uint64_t>::max();
-        const auto paired = found->second.by_from_entry.find(from);
-        if (paired != found->second.by_from_entry.end()
-            && paired->second != std::numeric_limits<std::uint64_t>::max())
-            return paired->second;
-        return found->second.any;
-    }
-
-private:
-    static void fold(Index& index, const source::PlacementSnapshot& row) {
-        auto& minima = index[row.source_id];
-        minima.any = std::min(minima.any, row.command_sequence);
-        const auto inserted = minima.by_from_entry.emplace(row.from_entry, row.command_sequence);
-        if (!inserted.second)
-            inserted.first->second = std::min(inserted.first->second, row.command_sequence);
-    }
-    std::map<std::uint64_t, source::PlacementSnapshot> rows_;
-    Index erased_;
-};
-
-void placement_minima_match_old_nested_reference() {
-    ScratchDirectory scratch;
-    source::PlacementTable table;
-    table.set_auxiliary_tables_directory(scratch.path);
-    PlacementReference reference;
-    const auto query = [&](const std::string& id, const std::string& from) {
-        require(table.command_sequence_for(id, from) == reference.sequence(id, from),
-                "placement minima match retained scan plus old erased nested index");
-    };
-    for (std::uint64_t i = 1; i <= 512; ++i) {
-        source::PlacementSnapshot row;
-        row.source_id = "exit-" + std::to_string(i % 31);
-        row.from_entry = "unique-entry-" + std::to_string(i);
-        row.command_sequence = 10000 - i;
-        table.try_emplace(i, row);
-        reference.insert(i, row);
-        if (i % 2 != 0) query(row.source_id, row.from_entry); // scan before erase
-        require(table.erase(i), "erase a real placement row");
-        reference.erase(i);
-        table.compact();
-        query(row.source_id, row.from_entry);
-        query(row.source_id, "absent-from-entry");
-    }
-    source::PlacementSnapshot row;
-    row.source_id = "replace-id";
-    row.from_entry = "";
-    row.command_sequence = 3;
-    table.try_emplace(513, row);
-    reference.insert(513, row);
-    query(row.source_id, row.from_entry);
-    const auto erased_bytes = table.auxiliary_disk_bytes();
-    row.source_id = "replacement-id";
-    row.from_entry = "new-from-entry";
-    row.command_sequence = std::numeric_limits<std::uint64_t>::max();
-    reference.replace(513, row);
-    table.replace(513, std::move(row));
-    query("replace-id", "");
-    query("replacement-id", "new-from-entry"); // present UINT64_MAX
-    query("exit-1", "unique-entry-1"); // erased minima survive replacement
-    require(table.auxiliary_disk_bytes() == erased_bytes,
-            "retained scans and replacement create no q data or index");
-    require(table.erase(513), "erase replacement row");
-    reference.erase(513);
-    row = {};
-    row.source_id = "replacement-id";
-    row.from_entry = "other-entry";
-    row.command_sequence = 7;
-    table.try_emplace(514, row);
-    reference.insert(514, row);
-    query("replacement-id", "new-from-entry"); // max pair falls back to any
-    query("replacement-id", "other-entry");
-    query("replacement-id", "unknown");
-    require(table.auxiliary_disk_bytes() > 0, "placement witness uses real scratch files");
-    table.clear();
-    require(table.auxiliary_disk_bytes() == 0
-            && table.command_sequence_for("exit-1", "unique-entry-1")
-                == std::numeric_limits<std::uint64_t>::max(), "clear forgets all old minima");
-}
-
 class UniqueEntryHost final : public source::PineStrategyHost {
 public:
     UniqueEntryHost(int cycles, int period, bool long_ids, bool memory, const std::string& directory)
         : cycles_(cycles), period_(period), long_ids_(long_ids) {
-        rows_.set_auxiliary_tables_directory(directory);
         consumed_.set_directory(directory);
         if (memory) reset_to_memory_auxiliary_tables();
         source::PineStrategyConfig config;
@@ -184,53 +74,34 @@ public:
                     && lots.front().steps * run.market.step == 2.0
                     && run.machine.done(lots.front()) == std::vector<std::string>{exit_id}
                     && lots.front().exits.empty(), "partial exit spent twice or lost its residual lot");
-            if (bar % 6 == 2) {
-                const auto ticket = lots.front().number;
-                auto& table = rows_;
-                source::PlacementSnapshot row;
-                row.source_id = exit_id;
-                row.from_entry = id;
-                row.command_sequence = ticket;
-                table.try_emplace(ticket, row);
-                require(table.erase(ticket), "store completed pair in erased minima");
+            if (bar % 6 == 2)
                 consumed_.insert_or_assign(exit_id + '\x1f' + id, cycle);
-            }
         }
         if (bar % 6 == 4 && live_position_size() > 0.0) strategy_close(id);
-        // Exercise retained-row scans as well as erased minima.
-        // Observations never steer the strategy or add a broker hash field.
-        sequences_.push_back(rows_.command_sequence_for(exit_id, id));
-        fallbacks_.push_back(rows_.command_sequence_for(exit_id, "unbound"));
+        observations_.push_back(completed_cycle(exit_id, id));
     }
 
     const std::vector<std::uint64_t>& hashes() const { return broker_state_hashes_; }
-    const std::vector<std::uint64_t>& sequences() const { return sequences_; }
-    const std::vector<std::uint64_t>& fallbacks() const { return fallbacks_; }
-    std::uint64_t auxiliary_disk_bytes() const {
-        return rows_.auxiliary_disk_bytes() + consumed_.disk_bytes();
+    std::uint64_t auxiliary_disk_bytes() const { return consumed_.disk_bytes(); }
+    std::optional<std::int64_t> completed_cycle(const std::string& exit, const std::string& entry) const {
+        return consumed_.lookup(exit + '\x1f' + entry);
     }
-    std::uint64_t sequence(const std::string& id, const std::string& from) const {
-        return rows_.command_sequence_for(id, from);
-    }
+    const auto& observations() const { return observations_; }
     void clear_observations() {
-        rows_.clear();
         consumed_.clear();
-        sequences_.clear();
-        fallbacks_.clear();
+        observations_.clear();
     }
     void reset_to_memory_auxiliary_tables() {
         clear_observations();
-        rows_.fixture_use_memory_auxiliary_tables();
         consumed_.fixture_use_memory_reference();
     }
 
 private:
-    source::PlacementTable rows_;
     detail::IdPairStore<std::int64_t, true> consumed_;
+    std::vector<std::optional<std::int64_t>> observations_;
     int cycles_;
     int period_;
     bool long_ids_;
-    std::vector<std::uint64_t> sequences_, fallbacks_;
 };
 
 std::vector<Bar> tape(int cycles) {
@@ -276,14 +147,14 @@ void differential(int cycles, int period, bool long_ids) {
                 "every recorded broker hash is identical");
         require(disk.broker_state_hash() == memory.broker_state_hash(),
                 "final complete broker hash is identical");
-        require(disk.sequences() == memory.sequences() && disk.fallbacks() == memory.fallbacks(),
-                "paired and fallback sequence minima agree throughout the run");
+        require(disk.observations() == memory.observations(),
+                "completed exit pairs agree throughout the run");
         require(disk.auxiliary_disk_bytes() > 0 && memory.auxiliary_disk_bytes() == 0,
                 "differential actually compares disk and in-memory tables");
         const auto first = long_ids ? "long-unique-entry-0" : "E0";
-        require(disk.sequence("shared-exit", first) == memory.sequence("shared-exit", first)
-                && disk.sequence("shared-exit", first) != std::numeric_limits<std::uint64_t>::max(),
-                "first exit/entry pair still finds its old row after many other ids");
+        const auto completed = disk.completed_cycle("shared-exit", first);
+        require(completed && completed == memory.completed_cycle("shared-exit", first),
+                "first exit/entry pair is still present after many other ids");
     }
 }
 
@@ -295,37 +166,6 @@ void directory_failure_is_a_typed_run_failure() {
     require(!disk.last_error().empty(), "configured scratch failure ends the run");
     require(run_failure_value_of(disk).code == RunFailureCode::scratch_io_failed,
             "scratch IO failure is scratch_io_failed at the public run boundary");
-}
-
-void fixture_backend_requires_reset_after_use() {
-    ScratchDirectory scratch;
-    source::PlacementTable table;
-    table.set_auxiliary_tables_directory(scratch.path);
-    source::PlacementSnapshot row;
-    row.source_id = "fixture-exit";
-    row.from_entry = "fixture-entry";
-    row.command_sequence = 7;
-    table.try_emplace(1, row);
-    require(table.command_sequence_for(row.source_id, row.from_entry) == row.command_sequence,
-            "scan retained evidence before switching backends");
-    require(table.erase(1), "erase the fixture placement while keeping its history");
-    bool refused = false;
-    try {
-        table.fixture_use_memory_auxiliary_tables();
-    } catch (const std::logic_error& error) {
-        refused = classify_run_failure(error).code == RunFailureCode::engine_invariant;
-    }
-    require(refused, "even an empty used placement table requires reset before backend selection");
-    require(table.command_sequence_for(row.source_id, row.from_entry) == row.command_sequence
-            && table.auxiliary_disk_bytes() > 0,
-            "refused backend selection preserves the disk minima and erased history");
-    table.clear();
-    table.fixture_use_memory_auxiliary_tables();
-    row.command_sequence = 11;
-    table.try_emplace(1, row);
-    require(table.command_sequence_for(row.source_id, row.from_entry) == row.command_sequence
-            && table.auxiliary_disk_bytes() == 0,
-            "clear permits backend selection and removes the previous run's minima");
 }
 
 void host_reset_permits_backend_selection() {
@@ -349,48 +189,14 @@ void host_reset_permits_backend_selection() {
         compare_trade(reused.get_trade(i), reference.get_trade(i));
     require(!reused.hashes().empty() && reused.hashes() == reference.hashes()
             && reused.broker_state_hash() == reference.broker_state_hash()
-            && reused.sequences() == reference.sequences()
-            && reused.fallbacks() == reference.fallbacks()
+            && reused.observations() == reference.observations()
             && reused.auxiliary_disk_bytes() == 0 && reference.auxiliary_disk_bytes() == 0,
-            "backend selection after reset preserves all trades, hashes and sequence minima");
-}
-
-void placement_directory_failure_is_part_c_error() {
-    ScratchDirectory scratch;
-    source::PlacementTable table;
-    table.set_auxiliary_tables_directory(scratch.path + "/missing");
-    source::PlacementSnapshot row;
-    row.source_id = "part-c-exit";
-    row.from_entry = "part-c-entry";
-    row.command_sequence = 1;
-    table.try_emplace(1, row);
-    const auto before_digest = table.erased_digest();
-    require(table.command_sequence_for(row.source_id, row.from_entry) == row.command_sequence
-            && table.auxiliary_disk_bytes() == 0,
-            "retained q queries succeed without touching even a missing directory");
-    bool failed = false;
-    try {
-        (void)table.erase(1); // Only the retained e store performs disk I/O.
-    } catch (const detail::IdPairStoreError& error) {
-        failed = error.code().value() == ENOENT
-            && classify_run_failure(error).code == RunFailureCode::scratch_io_failed;
-    }
-    require(failed, "part C's placement minima preserve the typed missing-directory error");
-    require(table.size() == 1 && table.contains(1) && table.erased_rows() == 0
-            && table.erased_digest() == before_digest && table.auxiliary_disk_bytes() == 0,
-            "failed erasure retains its row, digest, counters and unpublished e files");
-    table.set_auxiliary_tables_directory(scratch.path);
-    require(table.erase(1) && table.erased_rows() == 1 && table.auxiliary_disk_bytes() > 0
-            && table.command_sequence_for(row.source_id, row.from_entry) == row.command_sequence,
-            "e erasure retries after directory repair and keeps the same query answer");
+            "backend selection after reset preserves all trades, hashes and completed pairs");
 }
 } // namespace
 
 int main() {
     try {
-        placement_minima_match_old_nested_reference();
-        placement_directory_failure_is_part_c_error();
-        fixture_backend_requires_reset_after_use();
         host_reset_permits_backend_selection();
         differential(256, 0, false);
         differential(256, 0, true);

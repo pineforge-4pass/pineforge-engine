@@ -336,34 +336,38 @@ indexPeak(k) = 1024                                # 1 <= k <= 32
 indexPeak(k) = 24 * slots(k)                       # k > 32
 ```
 
-| Physical user | Logical peak bytes | Code evidence |
+Version 2.0.0 removed the adapter tables for cohorts, entry ranks, erased
+minima and consumed cycles. The bound keeps their data, index and ordered
+fold terms (`scripts/arena_bound.py:188-201`), so its value did not change.
+These terms are allowances, not storage allocated by the adapter.
+
+| Storage term | Logical peak bytes | Code evidence |
 | --- | --- | --- |
 | Equity writer / selected hold-back / SpillCurve | 24*E | `pf_equity_point_t` size assertion `include/pineforge/metrics_stream.hpp:16`; `src/report_scratch.cpp:238` |
 | Position tail | (30+L)*T | `src/source/pine_position_tail.hpp:20`; footer packing at `src/source/pine_position_tail.cpp:94` |
-| Cohort AVL and five-word summary | (96+L)*D + 1[D>0] | `Links` at `include/pineforge/detail/disk_id_table.hpp:28-32`, `end_` at `:547`; `CohortFacts::Record` at `include/pineforge/source/pine_adapter.hpp:1864-1867` |
-| Entry-rank AVL | (60+L)*J + 1[J>0] | `exit_rank_keys_` at `include/pineforge/source/pine_adapter.hpp:2451`; `Links` at `include/pineforge/detail/disk_id_table.hpp:28-32`, `end_` at `:547` |
-| Erased minima data | (40+L)*D + (40+2*L)*Q | `erased_minima_` at `include/pineforge/source/pine_adapter.hpp:853`; 40-byte header at `include/pineforge/detail/id_pair_store.hpp:69` |
-| Erased minima index | indexPeak(D+Q) | 16-byte slot at `include/pineforge/detail/id_pair_store.hpp:69`; replacement at `:642` |
-| Consumed partial-cycle data | (41+2*L)*Q | `consumed_partial_exit_cycles_` at `include/pineforge/source/pine_adapter.hpp:2269`; joined key in `preflight_joined_single` at `src/source/pine_adapter.cpp:3198` |
-| Consumed partial-cycle index | indexPeak(Q) | `include/pineforge/detail/id_pair_store.hpp:642` |
-| Ordered consumed-cycle fold | 136*leaves + 2088*branches + 2096*savedPath | `include/pineforge/detail/id_pair_ordered_fold.hpp:161`, `:165`, `:172`, size assertion for `Leaf`, `Branch` and `Snapshot` at `:183` |
+| Cohort AVL and five-word summary | (96+L)*D + 1[D>0] | `scripts/arena_bound.py:195` |
+| Entry-rank AVL | (60+L)*J + 1[J>0] | `scripts/arena_bound.py:196` |
+| Erased minima data | (40+L)*D + (40+2*L)*Q | `scripts/arena_bound.py:189-190` |
+| Erased minima index | indexPeak(D+Q) | `scripts/arena_bound.py:191` |
+| Consumed partial-cycle data | (41+2*L)*Q | `scripts/arena_bound.py:199` |
+| Consumed partial-cycle index | indexPeak(Q) | `scripts/arena_bound.py:200` |
+| Ordered consumed-cycle fold | 136*leaves + 2088*branches + 2096*savedPath | `scripts/arena_bound.py:201` |
 | Successor-root rows | 16*R | `SuccessorRootIndex` at `src/native_order.cpp:8712`, size assertion for `Row` at `:8713`, 64-row tail bound `kTailRows` at `:8718` |
 | Frozen external openings | **0 in this certified profile** | The old adapter constructors for `BindOpenings` are gone. `freeze_openings` at `src/source/exit_scratch_versions_production.cpp:886-906` allocates the owned vector; generic external owners are excluded below |
 
-The AVL node is seven uint64 words = 56 bytes, then its value and exact key
-bytes. CohortFacts::Record is handle, cycle, origin_count, origin_digest and
-erased_sides = 40 bytes. Rank values are uint32 = 4 bytes, and the existing
-size>26 cutoff retains at most 27 keys. An initially empty AVL begins at
-offset one, hence each of the two prefixes.
+Each AVL node used seven uint64 words (56 bytes), its value and the exact
+key bytes. The cohort summary used five words (40 bytes). Rank values used
+four bytes, and the table stopped after 27 keys. Each nonempty tree started
+at offset one.
 
 An IdPairStore record is five eight-byte words = 40 bytes; its slot has two
-uint64 fields = 16 bytes. The erased store has separate single and pair
+uint64 fields = 16 bytes. The erased store used separate single and pair
 domains. Erase clears a live flag, not the distinct-ever
 `used_` count; reappearance reuses the data record. At a largest rehash the
 old half-size index and new index coexist: 16*(slots+slots/2)=24*slots.
 The first 64-slot index has no old index, so its peak is 1024 bytes.
-The consumed-cycle single key is source_id + separator byte + from_entry,
-thus 40+2*L+1, not 40+L.
+The consumed-cycle key joined two ids with a separator byte, so its record
+used at most 40+2*L+1 bytes.
 
 There is no sequence-minima store in this tree. `ScratchManifest` reserves
 `K_q` and `B_q` as zero (`include/pineforge/detail/scratch_tables.hpp:17-18`), and
@@ -709,8 +713,8 @@ For another representable build default C = `kCacheBytes`, the same bound is `K 
 No capacity-sized array lives inline: `std::size_t` cache capacities and 64-bit page ids leave only fixed control under the object-size assertion.
 The former 337,920-byte term counted the smaller private tags and must not
 be used for shared-cache storage.
-The owners are trade, dependency, exit, lazy dormant book and lazy
-retained-sequence index; the former three-store total omitted the lazy owners.
+The bound still counts five stores. The retained sequence index was removed;
+trade, dependency, exit and dormant book storage still use the cache.
 Each disk store reuses one optional slab for its resident prefix, then its
 shared read cache; crossing the selected prefix capacity spills once. No shared
 tag is constructed until every prefix page has landed. Attached arenas retain direct mapped admission.

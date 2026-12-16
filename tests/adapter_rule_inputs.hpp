@@ -12,7 +12,6 @@ namespace adapter_inputs {
 using Adapter = pineforge::source::PineExecutionAdapter;
 using Family = pineforge::source::PineOrderFamily;
 using Row = pineforge::source::PlacementSnapshot;
-using Table = pineforge::source::PlacementTable;
 
 // Reach the policy counters without changing the production interface.
 template<class Tag, auto Member>

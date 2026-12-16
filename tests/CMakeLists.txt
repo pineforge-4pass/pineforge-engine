@@ -1487,12 +1487,7 @@ list(APPEND TEST_SOURCES test_native_definition_index)
 # roster positions that carry units, against the whole-roster walks, bit for
 # bit, over randomized Pine command streams (differential). Source-bound.
 list(APPEND TEST_SOURCES test_adapter_purge_index)
-# The consumed-leg index exit() reads (exit legs by origin and
-# leg kind, folded over the retained placement table) against the walk of the
-# whole exit family, bit for bit, over randomized Pine command streams
-# (differential); and the cost of both lookups staying linear in the bars --
-# 4x bars must cost < 5x -- for applied reversals and per-origin brackets
-# (scaling). Source-bound.
+# Compare working bracket legs across cache modes and check lookup costs.
 list(APPEND TEST_SOURCES test_adapter_exit_leg_index)
 list(APPEND TEST_SOURCES test_adapter_lookup_index_scaling)
 # The fused settlement of a book of at most one lot against
@@ -1508,13 +1503,8 @@ list(APPEND TEST_SOURCES test_native_fused_settlement)
 # each call staged into heap vectors). Source-free, so it also runs in the
 # kernel-only profile.
 list(APPEND TEST_SOURCES test_native_fused_settlement_allocations)
-# The Pine adapter erases the placement row of a request that
-# no longer works once nothing can read it. Recording mode over N and 4N bars
-# costs < 5x and retains a live-bounded number of rows (scaling); randomized
-# Pine command scripts show the same transcript -- every command event, pending
-# order, working request, position, trade, equity point and admission field --
-# as on the lane's base and as with the erasure switched off (equivalence).
-# Source-bound.
+# Check how recording and the live book scale with the number of bars.
+# Replay each command stream and compare its transcript with the pinned digest.
 list(APPEND TEST_SOURCES test_adapter_live_state_scaling test_retirement_work_scaling)
 list(APPEND TEST_SOURCES test_adapter_live_state_equivalence)
 # A bracket family's roster parks the erased members behind a
@@ -4990,9 +4980,6 @@ endif()
 if(PINEFORGE_BUILD_SOURCE_LAYER AND TARGET test_adapter_live_state_equivalence)
     add_test(NAME test_adapter_margin_revival_erasure
              COMMAND test_adapter_live_state_equivalence --margin-revival)
-    # The standalone placement table still exercises full and early-stop cursor visits.
-    add_test(NAME test_adapter_retirement_cursors
-        COMMAND test_adapter_live_state_equivalence --retirement-cursors)
 endif()
 
 # PR smoke timing selection: sanitizer job 107895095058 and later

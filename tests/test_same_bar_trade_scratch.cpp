@@ -146,7 +146,6 @@ template struct PrivateAccess<PhaseDigestTag, &Adapter::exit_phase_digest_>;
 
 struct Host final : SourceHost {
     std::array<Bar, 4> bars{};
-    source::PlacementTable sequences;
     const std::size_t exits;
 
     // The three nearest limits belong to s2, s1 and s0, in that order.
@@ -259,14 +258,6 @@ void same_trade(const Trade& a, const Trade& b) {
 void prepare_publication(Host& host, std::size_t phase_rows, bool unchanged_phases) {
     // Warm the publication itself before the population and counting window.
     host.publish();
-    auto& placement = host.sequences;
-    for (std::uint64_t index = 0; index < 3; ++index) {
-        source::PlacementSnapshot row;
-        row.source_id = "s" + std::to_string(index);
-        row.from_entry = "L";
-        row.command_sequence = 10 * (index + 1);
-        placement.try_emplace(index + 1, std::move(row));
-    }
     // Vary only the internal phase storage, never the settled rows.
     auto& phases = host.phases();
     phases.clear();
@@ -407,7 +398,7 @@ void exercise(std::size_t population, std::size_t phase_rows, bool unchanged_pha
     }
 }
 
-void placement_changes_after_fills(bool exact_pair_first) {
+void repeated_publication_after_fills() {
 #ifdef PINEFORGE_HAS_TRADE_SCRATCH_V1
     ScratchFixture scratch;
     CHECK(scratch.store.status() == detail::ScratchStatus::ok);
@@ -420,11 +411,8 @@ void placement_changes_after_fills(bool exact_pair_first) {
 #endif
     prepare_publication(actual, population, false);
     prepare_publication(expected, population, false);
-    auto& placement = actual.sequences;
-    auto& reference = expected.sequences;
-
-    const auto check_output = [&] {
-        // Derived from rule 1 (machine play); no TradingView reading
+    for (int publication = 0; publication < 2; ++publication) {
+        actual.publish();
         check_fills(actual, expected, population);
         CHECK(actual.phase_values() == expected.phase_values());
         CHECK(actual.adapter().*access(PhaseFinalTag{})
@@ -432,84 +420,10 @@ void placement_changes_after_fills(bool exact_pair_first) {
         CHECK(actual.adapter().*access(PhaseDigestTag{})
               == expected.adapter().*access(PhaseDigestTag{}));
         CHECK(actual.adapter_hash() == expected.adapter_hash());
-    };
-    const auto check_query = [&](const std::string& id, const std::string& from,
-                                 std::uint64_t answer) {
-        CHECK(placement.command_sequence_for(id, from) == answer);
-        CHECK(reference.command_sequence_for(id, from) == answer);
-    };
-    const auto check_republication = [&] {
-        const auto before = placement.sequence_work();
-        actual.publish();
-        CHECK(placement.sequence_work() == before);
-        check_output();
-    };
-    const auto append = [&](std::uint64_t incarnation, const std::string& id,
-                            const std::string& from, std::uint64_t sequence) {
-        source::PlacementSnapshot row;
-        row.source_id = id;
-        row.from_entry = from;
-        row.command_sequence = sequence;
-        CHECK(placement.try_emplace(incarnation, row).second);
-        CHECK(reference.try_emplace(incarnation, std::move(row)).second);
-    };
-    const auto republish_against_oracle = [&] {
-        check_republication();
-        check_republication();
-#ifdef PINEFORGE_HAS_TRADE_SCRATCH_V1
-        scratch.check_empty();
-#endif
-    };
-
-    CHECK(placement.size() == 3);
-    check_republication();
-    const auto absent = ~std::uint64_t{0};
-    check_query("s0", "L", 10);
-    check_query("s1", "L", 20);
-    check_query("s2", "L", 30);
-    check_query("s0", "other", 10);
-    check_query("unknown", "L", absent);
-    check_republication();
-
-    const auto direct = placement.sequence_work();
-    CHECK(direct[1] > 0 && direct[3] == 0);
-    append(4, "unrelated", "L", 40);
-    for (std::uint64_t i = 5; i <= 257; ++i)
-        append(i, "extra", "L", i);
-    check_query("extra", "L", 5);
-    const auto indexed = placement.sequence_work();
-    CHECK(indexed[2] > direct[2] && indexed[3] > direct[3] && indexed[4] > direct[4]);
-    republish_against_oracle();
-    check_query("s0", "L", 10);
-    check_query("s1", "L", 20);
-    check_query("s2", "L", 30);
-    check_query("s0", "other", 10);
-    check_query("unknown", "L", absent);
-    check_query("unrelated", "L", 40);
-
-    if (exact_pair_first) {
-        append(258, "s2", "L", 1);
-        republish_against_oracle();
-        check_query("s0", "L", 10);
-        check_query("s1", "L", 20);
-        check_query("s2", "L", 1);
-        check_query("s2", "other", 1);
-        check_query("unknown", "L", absent);
-        return;
     }
-
-    append(258, "unknown", "other", 5);
-    republish_against_oracle();
-    check_query("unknown", "L", 5);
-    check_query("unknown", "other", 5);
-
-    append(259, "s2", "L", 1);
-    republish_against_oracle();
-    check_query("s0", "L", 10);
-    check_query("s1", "L", 20);
-    check_query("s2", "L", 1);
-    check_query("s2", "other", 1);
-    check_query("unknown", "L", 5);
+#ifdef PINEFORGE_HAS_TRADE_SCRATCH_V1
+    scratch.check_empty();
+#endif
 }
 }  // namespace
 
@@ -523,8 +437,7 @@ int main() {
     exercise(2048, 2048);
     exercise(97, 10);
     exercise(3, 3, true);
-    placement_changes_after_fills(false);
-    placement_changes_after_fills(true);
+    repeated_publication_after_fills();
     std::printf("%s X07 same-bar trade scratch (%d failures)\n",
                 failures ? "FAIL" : "PASS", failures);
     return failures ? 1 : 0;

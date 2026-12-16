@@ -119,7 +119,6 @@ test_adapter_range_end_fx	17.86
 test_adapter_range_end_relower	38.23
 test_adapter_recording_hash_witness	2.44
 test_adapter_report_relower	39.77
-test_adapter_retirement_cursors	0.20
 test_adapter_reversal_storage	33.14
 test_adapter_risk_relower	44.13
 test_adapter_runtime_ambient	0.01
@@ -1309,11 +1308,8 @@ test_pipe_writer_fd_flags	0.02
 test_pipe_writer_fd_flags_plant_close	0.17
 test_pipe_writer_fd_flags_plant_nonblock	0.03
 test_placement_facts_l4d	46.69
-test_placement_order_scaling	1.15
 test_placement_payload_coverage	2.00
-test_placement_q_removed	9.64
 test_placement_rejection_bracket_ownership_l4c	38.32
-test_placement_table_differential	16.80
 test_point_order_open_call	0.01
 test_pointvalue	39.51
 test_pooc_add_close_tape	0.01

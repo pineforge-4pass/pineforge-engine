@@ -97,11 +97,8 @@ class CensusEvidence(unittest.TestCase):
             ("L19h", "pineforge::source::BracketRoster::put(std::vector<unsigned char, "
              "std::allocator<unsigned char> >&, unsigned long&, unsigned long) "
              "(include/pineforge/source/pine_adapter.hpp:1025)"),
-            ("L19l", "pineforge::source::PineExecutionAdapter::note_exit_rank_key("
-             "std::__cxx11::basic_string<char> const&) (src/source/pine_adapter.cpp:6386)"),
-            ("L19l", "pineforge::source::PlacementTable::fold_sequence("
-             "pineforge::detail::IdPairStore<unsigned long>&, "
-             "pineforge::source::PlacementSnapshot const&) (include/pineforge/source/pine_adapter.hpp:864)"),
+            ("L19l", "pineforge::detail::IdPairStore<unsigned long>::lookup("
+             "std::basic_string_view<char, std::char_traits<char> >) const"),
             ("L19k", "pineforge::source::tradingview_multi_day_stamps("
              "int, pineforge::Bar const*, int, bool, std::vector<pineforge::Bar> const&, "
              "std::__cxx11::basic_string<char> const&, std::__cxx11::basic_string<char> const&, "
@@ -150,24 +147,9 @@ class CensusEvidence(unittest.TestCase):
                 self.assertFalse(row["admitted"])
                 self.assertEqual(row["bytes_per_unit"], 8.0)
 
-    def test_unfolded_vector_is_distinguished_from_placement_nodes_and_id_minima(self):
-        push = ("pineforge::source::PlacementTable::try_emplace<"
-                "pineforge::source::PlacementSnapshot const&>(unsigned long, "
-                "pineforge::source::PlacementSnapshot const&) (include/pineforge/source/pine_adapter.hpp:772)")
-        vector = "std::vector<unsigned long, std::allocator<unsigned long> >::_M_realloc_insert<unsigned long const&>()"
+    def test_placement_snapshots_are_not_id_stores(self):
         node = "std::make_unique<pineforge::source::PlacementSnapshot, pineforge::source::PlacementSnapshot const&>()"
-        self.assertEqual(census.owner(vector + " <- " + push), ("L19h", False))
-        self.assertEqual(census.owner(node + " <- " + push), ("L19j", False))
-        self.assertEqual(census.owner("pineforge::source::PlacementTable::fold_sequence("
-                         "pineforge::detail::IdPairStore<unsigned long>&, "
-                         "pineforge::source::PlacementSnapshot const&)"), ("L19l", False))
-        applied = ("pineforge::source::PineExecutionAdapter::on_applied("
-                   "pineforge::native_order_v8::ExecutionAppliedEvent const&, "
-                   "pineforge::native_driver_v5::NativeDecisionContext const&)")
-        id_node = ("std::__detail::_Hash_node<std::pair<std::__cxx11::basic_string<char> const, "
-                   "long>, true>::_Hash_node() <- " + applied)
-        self.assertEqual(census.owner(id_node), ("L19l", False))
-        self.assertEqual(census.owner(id_node.replace(", long>", ", unsigned long>")), ("L19j", False))
+        self.assertEqual(census.owner(node), ("L19j", False))
 
     def test_no_stack_or_unexpanded_tree_cannot_pass(self):
         for text in ("", massif("", 40),

@@ -1,6 +1,7 @@
 // Compare identical orders while the fixture records their completed pairs
 // in disk and bounded memory stores.
 #include <pineforge/source/pine_strategy_host.hpp>
+#include <pineforge/detail/id_pair_store.hpp>
 #include <pineforge/detail/scratch_slab.hpp>
 #include "order_link_replay.hpp"
 
@@ -32,15 +33,15 @@ void require(bool value, const char* message) {
 bool same_bits(double a, double b) { return std::memcmp(&a, &b, sizeof(a)) == 0; }
 
 struct Leaves {
-    std::uint64_t consumed = 0, erased = 0, erased_rows = 0;
+    std::uint64_t consumed = 0, completed = 0;
     std::size_t consumed_keys = 0;
     bool operator==(const Leaves& other) const {
-        return consumed == other.consumed && erased == other.erased
-            && erased_rows == other.erased_rows && consumed_keys == other.consumed_keys;
+        return consumed == other.consumed && completed == other.completed
+            && consumed_keys == other.consumed_keys;
     }
 };
 Leaves leaves(const detail::IdPairStore<std::int64_t, true>& cycles,
-              const source::PlacementTable& rows) {
+              std::uint64_t completed) {
     std::vector<std::string> keys;
     for (const auto& entry : cycles) {
         require(!entry.from_entry, "consumed cycles remain in the single-string domain");
@@ -51,7 +52,7 @@ Leaves leaves(const detail::IdPairStore<std::int64_t, true>& cycles,
     BrokerStateHashSink fold;
     fold.u(keys.size());
     for (const auto& key : keys) { fold.s(key); fold.i(cycles.at(key)); }
-    return {fold.h, rows.erased_digest(), rows.erased_rows(), keys.size()};
+    return {fold.h, completed, keys.size()};
 }
 
 struct CycleImage {
@@ -71,8 +72,6 @@ struct CycleImage {
 
 ScratchManifest envelope() {
     ScratchManifest result;
-    result.K_e = 1024;
-    result.B_e = 65536; // finite generous erasure envelope, not an observed bound
     // Six consumed keys: half-A0/B0/A1/B1/A2/B2 + separator + A0/B0/...
     // Each is 7+1+2=10 bytes. Thus K_c=6, B_c=60, D_c=40*6+60=300.
     result.K_c = 6;
@@ -102,9 +101,8 @@ public:
             reads.clear();
             peak_position = 0.0;
             before_partial.reset();
-            rows_.clear();
+            completed_ = 0;
             cycles_.clear();
-            rows_.bind_auxiliary_scratch_tables(slab_);
             cycles_.bind_scratch_tables(slab_, ScratchResource::consumed_data,
                                         ScratchResource::consumed_index);
         }
@@ -130,8 +128,7 @@ public:
             units_before_partial = live_position_size();
             trades_before_partial = trade_count();
         }
-        // These stores no longer participate in order decisions. Preflight
-        // them directly before the next price, then publish only a spent key.
+        // Check capacity before the next price and record only spent keys.
         const auto& run = source::OrderLinkTest::active(link_);
         const int phase = index % 10;
         if (cycle < 12 && phase >= 2 && phase <= 6) {
@@ -152,13 +149,7 @@ public:
                         "half exit lost its balance or reissued on a spent lot");
                 if (phase != placed + 1) continue;
                 consumed.insert_or_assign(exit + '\x1f' + lot.id, cycle);
-                source::PlacementSnapshot row;
-                row.source_id = exit;
-                row.from_entry = lot.id;
-                row.command_sequence = lot.number;
-                auto& table = rows_;
-                table.try_emplace(lot.number, row);
-                require(table.erase(lot.number), "retire the filled pair in the minima store");
+                ++completed_;
             }
         }
         // ANY places a market exit on each remaining lot. Inspect the
@@ -166,17 +157,15 @@ public:
         if (cycle < 12 && phase == 6) strategy_close_all();
         reads.push_back(final_leaves());
     }
-    Leaves final_leaves() const { return leaves(cycles_, rows_); }
-    std::uint64_t auxiliary_disk_bytes() const {
-        return rows_.auxiliary_disk_bytes() + cycles_.disk_bytes();
-    }
+    Leaves final_leaves() const { return leaves(cycles_, completed_); }
+    std::uint64_t auxiliary_disk_bytes() const { return cycles_.disk_bytes(); }
     const std::vector<std::uint64_t>& hashes() const { return broker_state_hashes_; }
     std::vector<Leaves> reads;
     std::optional<CycleImage> before_partial;
     double units_before_partial = 0.0, peak_position = 0.0;
     int trades_before_partial = 0;
 private:
-    source::PlacementTable rows_;
+    std::uint64_t completed_ = 0;
     detail::IdPairStore<std::int64_t, true> cycles_;
     std::shared_ptr<ScratchSlab> slab_;
 };
@@ -221,8 +210,8 @@ void identity() {
         }
         require(partial, "real partial bracket fills exercised");
         const auto a = disk.final_leaves(), b = ram.final_leaves();
-        require(a.consumed_keys == 6 && a.erased_rows == 24 && a == b && disk.reads == ram.reads,
-                "six keys, two erasures per cycle and disk/RAM leaves at each observation");
+        require(a.consumed_keys == 6 && a.completed == 24 && a == b && disk.reads == ram.reads,
+                "six keys, two completed pairs per cycle and disk/RAM leaves at each observation");
         require(!disk.hashes().empty() && disk.hashes() == ram.hashes()
                 && disk.broker_state_hash() == ram.broker_state_hash(), "whole broker hashes remain identical");
         require(disk.auxiliary_disk_bytes() > 0 && ram.auxiliary_disk_bytes() == 0,

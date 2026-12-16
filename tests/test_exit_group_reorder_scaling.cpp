@@ -1,15 +1,12 @@
 // Check the order of reported fills as the number of exits and resting
 // orders grows. The bar rises through all the limits in one move.
 #include <pineforge/source/pine_strategy_host.hpp>
-#include "../src/command_scratch_production.hpp"
 
-#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <limits>
-#include <map>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -149,106 +146,6 @@ void exercise(int group, int parked, bool reverse, bool coof, bool churn,
     }
     std::printf("exit group=%d resting=%d reverse=%d fill-recalculation=%d unrelated-orders=%d\n",
                 group, parked, reverse, coof, churn);
-}
-
-void retained_identity_reference() {
-    source::PlacementTable table;
-    std::map<std::uint64_t, source::PlacementSnapshot> retained;
-    std::vector<source::PlacementSnapshot> erased;
-    const auto absent = std::numeric_limits<std::uint64_t>::max();
-    const std::string binary("id\0tail", 7);
-    const auto check = [&] {
-        for (const auto& id : {std::string("id"), std::string("changed"), binary})
-            for (const auto& from : {std::string(), std::string("a"), std::string("b")}) {
-                auto any = absent, paired = absent;
-                const auto visit = [&](const source::PlacementSnapshot& row) {
-                    if (row.source_id != id) return;
-                    any = std::min(any, row.command_sequence);
-                    if (row.from_entry == from) paired = std::min(paired, row.command_sequence);
-                };
-                for (const auto& row : retained) visit(row.second);
-                for (const auto& row : erased) visit(row);
-                require(table.command_sequence_for(id, from) == (paired != absent ? paired : any),
-                        "retained identity lookup differs from independent row-history oracle");
-            }
-    };
-    const auto put = [&](std::uint64_t incarnation, std::string id,
-                         std::string from, std::uint64_t sequence) {
-        source::PlacementSnapshot row;
-        row.source_id = std::move(id);
-        row.from_entry = std::move(from);
-        row.command_sequence = sequence;
-        if (retained.count(incarnation)) {
-            auto replacement = row;
-            table.replace(incarnation, std::move(replacement));
-            retained.at(incarnation) = row;
-        } else {
-            table.try_emplace(incarnation, row);
-            retained.emplace(incarnation, row);
-        }
-        check();
-    };
-    const auto erase = [&](std::uint64_t incarnation) {
-        require(table.erase(incarnation), "retained oracle row was absent");
-        erased.push_back(retained.at(incarnation));
-        retained.erase(incarnation);
-        table.compact();
-        check();
-    };
-    put(1, "id", "", 9);
-    put(2, "id", "a", 7);
-    put(3, "id", "a", 7); // Removing one equal minimum preserves the other.
-    put(4, "id", "b", absent); // A present maximum still uses the any-entry fallback.
-    put(5, binary, "", 3);
-    put(2, "changed", "b", 20);
-    put(3, "id", "a", 12); // Removing the last minimum must raise its answer.
-    put(1, "changed", "", 30); // A same-size wholesale identity replacement.
-    erase(3);
-    put(6, "id", "a", 50); // Erased evidence wins over a later retained sequence.
-    erase(4);
-    put(5, "id", "", 2); // The old binary identity must disappear.
-    source::PlacementTable moved(std::move(table));
-    require(moved.command_sequence_for("id", "a") == 12,
-            "move lost retained or erased sequence evidence");
-    table.clear();
-    table = std::move(moved);
-    check();
-    table.clear();
-    retained.clear();
-    erased.clear();
-    check();
-}
-
-void failed_identity_publication() {
-    const auto budget = std::make_shared<detail::CommandScratchByteBudget>(16u * 1024u * 1024u);
-    const auto previous = detail::set_command_scratch_byte_cap(budget);
-    struct Restore {
-        detail::CommandScratchByteCap previous;
-        ~Restore() { detail::set_command_scratch_byte_cap(previous); }
-    } restore{previous};
-    source::PlacementTable table;
-    source::PlacementSnapshot row;
-    row.source_id = "original";
-    row.from_entry = "a";
-    row.command_sequence = 7;
-    table.try_emplace(1, row);
-    const auto digest = table.erased_digest();
-    const auto blocked = budget->limit - budget->live_bytes.load();
-    require(budget->reserve(blocked), "setup: could not hold the remaining scratch budget");
-    auto replacement = row;
-    replacement.source_id.assign(1024u * 1024u, 'x');
-    bool caught = false;
-    try { table.replace(1, std::move(replacement)); }
-    catch (const std::exception& error) {
-        caught = classify_run_failure(error).code == RunFailureCode::scratch_io_failed;
-    }
-    budget->release(blocked);
-    require(caught, "replacement did not report its injected backing failure");
-    require(table.size() == 1 && table.at(1).source_id == row.source_id
-                && table.at(1).command_sequence == row.command_sequence
-                && table.erased_rows() == 0 && table.erased_digest() == digest
-                && table.command_sequence_for("original", "a") == 7,
-            "failed retained-index write changed the authoritative placement");
 }
 
 class BoundaryAmendmentHost final : public source::PineStrategyHost {
@@ -463,8 +360,6 @@ int main(int argc, char** argv) {
             exercise(128, 1000, true, true, false);
             exercise(128, 1000, true, false, true);
             exercise(64, 500, true, false, true, true, true);
-            retained_identity_reference();
-            failed_identity_publication();
         }
         if (argc == 1) std::puts("exit groups filled in price order");
         return 0;
