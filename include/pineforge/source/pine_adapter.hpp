@@ -1506,8 +1506,22 @@ struct PineLossLimit {
     bool active() const noexcept { return amounts[0] > 0.0 || amounts[1] > 0.0; }
 };
 
+// Preserve the signed direction codes in replay snapshots and state hashes.
+// Neither is an intersection result, never a direction argument.
+enum PineEntryDirections : int {
+    EntryShortOnly = -1, EntryBoth = 0, EntryLongOnly = 1, EntryNeither = 2
+};
+
+inline bool allows_long(PineEntryDirections sides) noexcept {
+    return sides == EntryBoth || sides == EntryLongOnly;
+}
+
+inline bool allows_short(PineEntryDirections sides) noexcept {
+    return sides == EntryBoth || sides == EntryShortOnly;
+}
+
 struct PineRiskState {
-    int direction = 0; // 0 both, >0 long, <0 short
+    PineEntryDirections direction = EntryBoth;
     int max_cons_loss_days = 0;
     PineLossLimit drawdown;
     PineLossLimit intraday_loss;
@@ -1529,7 +1543,7 @@ struct PineRiskState {
 // (halted, observed peak or drawdown, intraday block, cancel latch) and none
 // of the cap's consumed state.
 struct PineReplayRiskConfig {
-    int direction = 0; // 0 both, >0 long, <0 short
+    PineEntryDirections direction = EntryBoth;
     int max_cons_loss_days = 0;
     PineLossLimit drawdown;
     PineLossLimit intraday_loss;

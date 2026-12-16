@@ -617,7 +617,7 @@ namespace {
 
 // Risk limits can be declared before a run, when there is no book yet.
 void apply_link_risk(OrderLink& link, const PineReplayRiskConfig& risk) {
-    link.allow(risk.direction >= 0, risk.direction <= 0);
+    link.allow(allows_long(risk.direction), allows_short(risk.direction));
     link.most_losing_days(risk.max_cons_loss_days);
     constexpr double absent = std::numeric_limits<double>::quiet_NaN();
     for (bool percent : {false, true}) {
@@ -1079,8 +1079,10 @@ void source::PineStrategyHost::set_syminfo_session(const std::string& session) {
 void source::PineStrategyHost::set_pine_risk_direction(int direction) {
     detail::capture_risk_row(*this, config_, detail::IntentRiskDirection{direction});
     adapter_.set_risk_direction(direction);
-    if (detail::live_callback_point(*this))
-        link_.allow(direction >= 0, direction <= 0);
+    if (detail::live_callback_point(*this)) {
+        const auto sides = adapter_.risk_.direction;
+        link_.allow(allows_long(sides), allows_short(sides));
+    }
 }
 
 void source::PineStrategyHost::set_pine_risk_max_cons_loss_days(int value) {

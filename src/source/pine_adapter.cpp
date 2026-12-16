@@ -1993,7 +1993,12 @@ PineExecutionAdapter::fixture_mutable_cancellation(int index) noexcept try {
 }
 
 
-void PineExecutionAdapter::set_risk_direction(int direction) noexcept { risk_.direction = direction; }
+void PineExecutionAdapter::set_risk_direction(int direction) noexcept {
+    const bool longs = allows_long(risk_.direction) && direction >= 0;
+    const bool shorts = allows_short(risk_.direction) && direction <= 0;
+    risk_.direction = longs ? (shorts ? EntryBoth : EntryLongOnly)
+                            : (shorts ? EntryShortOnly : EntryNeither);
+}
 void PineExecutionAdapter::set_risk_max_cons_loss_days(int value) noexcept { risk_.max_cons_loss_days = value; }
 void PineExecutionAdapter::set_risk_max_drawdown(double value, bool percent) noexcept {
     risk_.drawdown.amounts[percent] = value;

@@ -13,6 +13,7 @@
 #include <cstring>
 #include <exception>
 #include <functional>
+#include <initializer_list>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -280,6 +281,58 @@ void six_setters_control(bool selected) {
     CHECK(risk.max_intraday_loss == 15.0 && risk.max_intraday_loss_percent == 10.0);
 }
 
+void check_entries(int side, std::initializer_list<int> directions,
+                   int after_entry, int after_opposite) {
+    const auto declare = [&](Fixture& host) {
+        for (int direction : directions) host.set_pine_risk_direction(direction);
+    };
+    const auto bars = tape();
+    for (bool before_run : {true, false}) {
+        Fixture host([&](Fixture& self, const Bar&) {
+            switch (self.pine_bar_index()) {
+            case 0:
+                if (!before_run) declare(self);
+                self.strategy_entry("first", side > 0);
+                break;
+            case 1:
+                CHECK(self.live_position_size() == after_entry);
+                self.strategy_entry("opposite", side < 0);
+                break;
+            case 2:
+                CHECK(self.live_position_size() == after_opposite);
+                if (after_opposite == 0) self.strategy_entry("from flat", side < 0);
+                break;
+            }
+        });
+        if (before_run) declare(host);
+        host.run(bars.data(), static_cast<int>(bars.size()), "1", "1");
+        CHECK(host.last_error().empty());
+        CHECK(host.callbacks.size() == bars.size());
+        CHECK(host.live_position_size() == after_opposite);
+        CHECK(host.trade_count() == (after_entry == 0 ? 0 : 1));
+        if (host.trade_count() == 1) {
+            const Trade trade = host.get_trade(0);
+            CHECK(trade.is_long == (side > 0));
+            CHECK(trade.entry_id == "first" && trade.exit_id == "opposite");
+            CHECK(trade.entry_bar_index == 1 && trade.exit_bar_index == 2);
+            CHECK(trade.qty == 1 && trade.entry_price == 100 && trade.exit_price == 100);
+        }
+    }
+}
+
+void allow_entry_in_one_side(int side) {
+    check_entries(side, {0}, side, -side);
+    check_entries(side, {side}, side, 0);
+    check_entries(side, {0, side}, side, 0);
+    check_entries(side, {side, 0}, side, 0);
+}
+
+void allow_entry_in_neither_side() {
+    // Derived from the rule; not measured yet.
+    check_entries(1, {1, -1}, 0, 0);
+    check_entries(-1, {-1, 1}, 0, 0);
+}
+
 void integer_domain_control() {
     Fixture host([](Fixture& self, const Bar&) {
         for (int value : {std::numeric_limits<int>::min(), -1, 0, 1,
@@ -287,7 +340,10 @@ void integer_domain_control() {
             self.set_pine_risk_direction(value);
             self.set_pine_risk_max_intraday_filled_orders(value);
             const auto risk = self.risk();
-            CHECK(risk.direction == value);
+            // expectation corrected: last value -> short only until the first positive
+            // value, then neither, because restrictions accumulate across bars.
+            const bool short_only = self.pine_bar_index() == 0 && value <= 0;
+            CHECK(risk.direction == (short_only ? -1 : 2));
             CHECK(risk.cap_configuration.limit == value);
         }
         // expectation corrected: zero and negative day counts are rejected;
@@ -441,6 +497,9 @@ int main(int argc, char** argv) {
     else if (argc != 1) return 2;
     run_row("SIX-SETTERS-VALID-OFF", [] { six_setters_control(false); });
     run_row("SIX-SETTERS-VALID-PREROLL", [] { six_setters_control(true); });
+    run_row("ALLOW-ENTRY-IN-LONG", [] { allow_entry_in_one_side(1); });
+    run_row("ALLOW-ENTRY-IN-SHORT", [] { allow_entry_in_one_side(-1); });
+    run_row("ALLOW-ENTRY-IN-NEITHER", allow_entry_in_neither_side);
     run_row("INTEGER-DOMAINS-UNCHANGED", integer_domain_control);
     run_row("LOSING-DAYS-NA", missing_losing_days);
     run_row("LOSING-DAYS-BELOW-ONE", invalid_losing_days);
