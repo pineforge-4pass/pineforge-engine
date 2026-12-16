@@ -38,12 +38,13 @@ public:
     }
 };
 
+template<class Event = no::AcceptedEvent>
 std::optional<no::RequestHandle> latest(const PercentShortSeedProbe& host, const std::string& label) {
     std::optional<no::RequestHandle> out;
     for (const auto& row : host.native_events(0)) {
         if (!row.command) continue;
-        if (const auto* accepted = std::get_if<no::AcceptedEvent>(&*row.command)) {
-            if (accepted->request().label == label) out = accepted->handle();
+        if (const auto* event = std::get_if<Event>(&*row.command)) {
+            if (event->request().label == label) out = event->handle();
         }
     }
     return out;
@@ -55,13 +56,16 @@ int main() {
     const Bar bars[] = {
         {100.0, 100.0, 100.0, 100.0, 1000.0, 1'000},
         {100.0, 100.0, 100.0, 100.0, 1000.0, 2'000},
+        {100.0, 100.0, 100.0, 100.0, 1000.0, 3'000},
     };
     host.fixture_retain_all_events();  // read after the run (V19-B)
-    host.run(bars, 2);
+    host.run(bars, 3);
     CHECK(host.last_error().empty());
     const auto long_entry = latest(host, "Long");
     const auto final_short = latest(host, "Short");
-    const auto materialize = latest(host, "Close entry(s) order strategy.close_0");
+    // Next open derived from rule 3a. The FIFO close appears at execution
+    // with its target (rule 7); its new lot carries the order id (rule 16).
+    const auto materialize = latest<no::ExecutionAppliedEvent>(host, "__close__Short");
     CHECK(long_entry && final_short && materialize);
     // Retired: it tested dead code with no caller in the engine.
     std::printf("Native percent entry and close events: %d checks, %d failures\n", checks, failures);
