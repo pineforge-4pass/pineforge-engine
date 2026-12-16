@@ -4592,8 +4592,8 @@ bool NativeExecutionConsumer::margin_check_admitted(
 double NativeExecutionConsumer::margin_sizing_price(
         bool short_side, NativePathPhase phase, double fallback) const noexcept {
     if (!has_margin_path_) return fallback;
-    // A discrete point and the close have no remaining waypoints.
-    if (phase == NativePathPhase::None || phase == NativePathPhase::Close) return fallback;
+    // Only the open and the two extremes have waypoints still ahead.
+    if (phase < NativePathPhase::Open || phase > NativePathPhase::Low) return fallback;
     const NativePathPhase first = margin_path_high_first_ ? NativePathPhase::High
                                                           : NativePathPhase::Low;
     std::optional<double> adverse;

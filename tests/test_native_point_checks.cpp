@@ -55,7 +55,8 @@ struct NativeExecutionConsumerProbe {
                          double fallback) {
         return c.margin_sizing_price(short_side, phase, fallback);
     }
-    // margin_sizing_price at the lane's base, verbatim.
+    // The native contract as an array walk: the worst positive price from the cursor on.
+    // The cursor's own price stands if none is positive or the phase has no waypoint.
     static double reference_sizing(const NativeExecutionConsumer& c, bool short_side,
                                    NativePathPhase phase, double fallback) {
         if (!c.has_margin_path_) return fallback;
@@ -80,11 +81,13 @@ struct NativeExecutionConsumerProbe {
         }
         if (current < 0) return fallback;
         double adverse = fallback;
-        for (int index = current + 1; index < 4; ++index) {
-            const double price = prices[index];
+        bool found = false;
+        for (int index = current; index < 4; ++index) {
+            const double price = index == current ? fallback : prices[index];
             if (!std::isfinite(price) || !(price > 0.0)) continue;
-            if (!std::isfinite(adverse) || (short_side ? price > adverse : price < adverse)) {
+            if (!found || (short_side ? price > adverse : price < adverse)) {
                 adverse = price;
+                found = true;
             }
         }
         return adverse;
