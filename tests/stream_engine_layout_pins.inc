@@ -17,6 +17,7 @@
 // The layout stamp covers the entry clock, booked total and output descriptor.
 // In layout 25 the symbol and native state each gain a string and two
 // vectors, shifting later members by 80 bytes.
+// Layout 25 also includes running_calculations_ and has_stream_marks_ in the consumer.
 PF_STREAM_LAYOUT_STAMP(25u)
 PF_STREAM_LAYOUT_SIZE(BacktestEngine, 6544)
 PF_STREAM_LAYOUT_MEMBER(BacktestEngine, active_equity_report_mode_, 1408, 4)
@@ -50,11 +51,11 @@ PF_STREAM_LAYOUT_MEMBER(BacktestEngine, stream_phase_, 3560, 4)
 PF_STREAM_LAYOUT_MEMBER(BacktestEngine, trace_buffer_, 5352, 24)
 PF_STREAM_LAYOUT_MEMBER(BacktestEngine, trace_names_, 5376, 24)
 PF_STREAM_LAYOUT_MEMBER(BacktestEngine, trades_, 976, 8)
-PF_STREAM_LAYOUT_SIZE(NativeExecutionConsumer, 11992)
+PF_STREAM_LAYOUT_SIZE(NativeExecutionConsumer, 12000)
 PF_STREAM_LAYOUT_MEMBER(NativeExecutionConsumer, consumed_high_water_, 2304, 8)
 PF_STREAM_LAYOUT_MEMBER(NativeExecutionConsumer, rows_current_, 2312, 1)
 PF_STREAM_LAYOUT_MEMBER(NativeExecutionConsumer, running_spec_, 1752, 8)
-PF_STREAM_LAYOUT_MEMBER(NativeExecutionConsumer, selected_epoch_.admitted_selected, 11416, 1)
-PF_STREAM_LAYOUT_MEMBER(NativeExecutionConsumer, selected_epoch_.generation_counter, 11432, 8)
-PF_STREAM_LAYOUT_MEMBER(NativeExecutionConsumer, selected_epoch_.phase_observed, 11417, 1)
+PF_STREAM_LAYOUT_MEMBER(NativeExecutionConsumer, selected_epoch_.admitted_selected, 11424, 1)
+PF_STREAM_LAYOUT_MEMBER(NativeExecutionConsumer, selected_epoch_.generation_counter, 11440, 8)
+PF_STREAM_LAYOUT_MEMBER(NativeExecutionConsumer, selected_epoch_.phase_observed, 11425, 1)
 PF_STREAM_LAYOUT_MEMBER(NativeExecutionConsumer, state_, 448, 1288)

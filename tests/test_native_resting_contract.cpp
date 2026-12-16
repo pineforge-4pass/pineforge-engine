@@ -302,9 +302,9 @@ void nonfinite_slippage() {
     Host h;no::RequestHandle handle;
     auto s=spec(sign>0?"R2-slip-overflow-L":"R2-slip-overflow-S");
     s.price_tick=std::numeric_limits<double>::max();s.slippage_ticks=2;
-    // derived from rule 12a, points 1 to 3
-    // Only a fill-through order applies the two ticks that overflow.
-    h.begin=[&](Host& x){auto r=tx(sign);r.trigger=no::Limit{sign>0?s.price_tick:100,true};handle=put(x,r);};
+    // derived from rule 12a: the buy stands one tick up, the sell on 0 ticks.
+    // Both limits allow the two ticks of slippage that overflow.
+    h.begin=[&](Host& x){auto r=tx(sign);r.trigger=no::Limit{sign>0?s.price_tick:0,true};handle=put(x,r);};
     CHECK(h.configure_native(s).status==NativeSetupStatus::Applied);
     start_stream(h);h.tick(0,100);
     CHECK(fills(h,handle).empty());

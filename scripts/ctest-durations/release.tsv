@@ -961,7 +961,6 @@ test_live_probe_suppress_tail_l4d	0.01
 test_live_realtime_tail_l4d	0.03
 test_live_run_status	0.01
 test_live_source_key_alias	0.02
-test_live_source_key_archive	0.05
 test_live_source_key_identity	0.03
 test_live_source_key_spellings	0.07
 test_live_source_key_spellings_strict	0.06

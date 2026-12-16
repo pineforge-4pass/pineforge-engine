@@ -26,7 +26,7 @@ NESTED_STRUCTS = {
     "PineExitLevels", "PineCancellationReceipt", "PineSizingSnapshot",
     "PlacementSnapshot", "ShortSeedPlan", "PendingShortSeedPlan",
     "DroppedCloseReceipt", "OpenEntryFeeFact", "SourceDayLedger",
-    "PineRiskState", "CohortFacts", "PendingBracketLeg", "PendingEntry",
+    "PineRiskState", "PendingBracketLeg", "PendingEntry",
     "DelayedMarketOrder", "PendingSameBarCommand", "SourceShadowPending",
     "PendingRelativeExit", "PendingCoofRequest", "PendingMarginRevival",
     "RetainedBegin", "DeferredBoundaryInput", "PineSecurityEvalState",
