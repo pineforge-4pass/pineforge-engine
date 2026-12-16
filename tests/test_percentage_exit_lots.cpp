@@ -93,7 +93,7 @@ bool percentage_same_bar_fifo(bool buy) {
     const Bar bars[] = {h.bar(0, 100, 101, 99, 100), h.bar(1, 100, 101, 99, 100),
                         h.bar(2, 102, 107, 101, 105)};
     h.run(bars, 3, "1", "1");
-    return h.ready(3, 5) && h.trade(0, "older", 1, "half", 2, 106, 2)
+    return h.ready(3, 7) && h.trade(0, "older", 1, "half", 2, 106, 2)
         && h.trade(1, "newer", 2, "half", 2, 106, 3);
 }
 } // namespace
