@@ -1145,9 +1145,9 @@ public:
     void complete_script(const std::vector<Bar>& bars) {
         reconcile();
         if (!coof_ && !script.final.empty()) {
-            // Independently reconstruct the final append-time mark:
-            // 100 units at 100, 100 at 102, terminal close 105.
-            // The final account mark takes out 20.20 in paid fees.
+            // Reconstruct the gross append before amending it to the account mark.
+            // expectation corrected: 100779.80 -> 100800, because only the
+            // amendment deducts the 20.20 paid on the two entries.
             auto final = script.final;
             script = {};
             for (std::size_t i = 0; i < final.size(); ++i) {
@@ -1155,8 +1155,8 @@ public:
                 if (i + 1 == final.size()) {
                     p.open_profit = (bars.back().close - bars[0].close) * 100.
                         + (bars.back().close - bars[2].close) * 100.;
-                    // Derived from rule 17 (machine play); no TradingView reading
-                    p.equity = 100000. + (p.open_profit - (10. + 10.20));
+                    // main's value; no TradingView reading
+                    p.equity = 100000. + p.open_profit;
                 }
                 script.append(p);
             }

@@ -1763,8 +1763,8 @@ protected:
     // reproduces the scalars bit for bit (scheduler_record_range_end uses it).
     static void fold_equity_point(double eq, double& peak, double& trough,
                                   double& drawdown, double& runup) {
-        // Returning to the peak ends the recovery before this point scores.
-        if (eq >= peak) peak = trough = eq;
+        // A return to the same peak still counts toward the recovery.
+        if (eq > peak) peak = trough = eq;
         if (eq < trough) trough = eq;
         drawdown = std::max(drawdown, peak - eq);
         runup = std::max(runup, eq - trough);

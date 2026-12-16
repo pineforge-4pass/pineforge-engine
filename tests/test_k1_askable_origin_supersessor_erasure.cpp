@@ -77,6 +77,7 @@ struct Observation {
 struct Outcome {
     bool retain_seen = false;
     std::vector<Observation> observations;
+    std::vector<Observation> before_reversals;
     std::vector<Trade> trades;
     std::string error;
     double position = 0.0;
@@ -112,9 +113,9 @@ public:
         if (i == 2 || i == 4) {
             strategy_exit("X", "S", kNa, i == 2 ? 120.0 : 125.0,
                           kNa, kNa, kNa, 100.0, i == 2 ? "A" : "B", 20.0);
-            // The real close lowering calls the pair hold. Explicit exits
-            // drain after this callback; the declined reversal suspends
-            // those fresh legs at the next open.
+            // Read the stop while it is standing. The reversal puts it
+            // to sleep even when the next open is too expensive.
+            observe_orders(out_.before_reversals.emplace_back());
             strategy_entry("L", true);
             strategy_close("S", "Reverse to Long");
         }
@@ -146,6 +147,11 @@ private:
         observation.cycle = position_cycle_seq();
         observation.trades = trade_count();
         observation.pending = pending_order_count();
+        observe_orders(observation);
+        out_.observations.push_back(observation);
+    }
+
+    void observe_orders(Observation& observation) {
         link_.standing_orders([&](const auto& order) {
             observation.working.push_back(order.place);
             if (order.id == "L") observation.long_units = order.opening;
@@ -157,7 +163,6 @@ private:
             }
             return true;
         });
-        out_.observations.push_back(observation);
     }
 
     // Output only: neither order decisions nor adapter hashing reads this.
@@ -255,8 +260,8 @@ bool frozen_pair_was_declined(const Observation& sent, const Observation& settle
 bool controls(const char* mode, const Outcome& outcome, bool retain) {
     if (!control(mode, "retention mode", outcome.retain_seen == retain)) return false;
     if (!control(mode, "run completed without error", outcome.error.empty())) return false;
-    if (!control(mode, "nine before/after callbacks",
-                 outcome.observations.size() == 18)) return false;
+    if (!control(mode, "nine before/after callbacks and both reversal attempts",
+                 outcome.observations.size() == 18 && outcome.before_reversals.size() == 2)) return false;
     for (int bar = 0; bar <= 8; ++bar)
         if (!control(mode, "bar has before/after command observations",
                      before(outcome, bar) != nullptr
@@ -269,8 +274,10 @@ bool controls(const char* mode, const Outcome& outcome, bool retain) {
     const auto& b7_before = *before(outcome, 7);
     const auto& b7 = *after(outcome, 7);
     const auto& y = b1.legs[0];
-    const auto& a = b2.legs[1];
-    const auto& b = b4.legs[2];
+    const auto& first = outcome.before_reversals[0];
+    const auto& second = outcome.before_reversals[1];
+    const auto& a = first.legs[1];
+    const auto& b = second.legs[2];
     const auto& c = b7_before.legs[3];
     if (!control(mode, "b1 short 40 at 100",
                  b1.position == -40.0 && b1.average == 100.0)) return false;
@@ -282,14 +289,16 @@ bool controls(const char* mode, const Outcome& outcome, bool retain) {
         return false;
     if (!control(mode, "b3 A touched without closing the short",
                  b3.position == -40.0 && b3.exposure == 40.0
-                 && b2.matches[1] == 1 && a.present && a.qty == 20.0 && a.stop == 120.0
+                 && first.matches[1] == 1 && a.present && a.qty == 20.0 && a.stop == 120.0
+                 && !b2.legs[1].present && !b3.legs[1].present
                  && b3.prices.open < a.stop && b3.prices.high >= a.stop)) return false;
     if (!control(mode, "b5 second public reversal declined at gap open",
                  frozen_pair_was_declined(b4, b5) && b5.position == -40.0))
         return false;
     if (!control(mode, "b5 B touched without closing the short",
                  b5.position == -40.0 && b5.exposure == 40.0
-                 && b4.matches[2] == 1 && b.present && b.qty == 20.0
+                 && second.matches[2] == 1 && b.present && b.qty == 20.0
+                 && !b4.legs[2].present && !b5.legs[2].present
                  && b.stop == 125.0 && b2.cycle == b4.cycle
                  && b5.prices.open < b.stop && b5.prices.high >= b.stop)) return false;
     if (!control(mode, "b6 C live at b7-before, same origin, A=C stop bits != B",

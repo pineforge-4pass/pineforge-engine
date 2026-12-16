@@ -1014,7 +1014,7 @@ pf_equity_stats_t compute_equity_stats(const PointSource& curve, int64_t n,
         ? check((double)bars_in_market / (double)observation_count * 100.0, "time_in_market_pct") : kNaN;
 
     // --- Drawdown / runup walk. MUST mirror update_equity_extremes
-    // (engine.hpp): reaching the peak resets the trough before scoring. The walk over the
+    // (engine.hpp): trough resets to eq on every new peak. The walk over the
     // curve reproduces the engine's scalar extremes exactly (verified by the
     // engine-vs-walk integration test in test_metrics.cpp). Percent vs the
     // peak (dd) / trough (runup) in effect when the extreme was hit.
@@ -1022,7 +1022,7 @@ pf_equity_stats_t compute_equity_stats(const PointSource& curve, int64_t n,
     for (int64_t i = 0; i < n; ++i) {
         const double eq = report::finite_value(curve[i].equity, "equity_curve.equity");
         report::finite_value(curve[i].open_profit, "equity_curve.open_profit");
-        if (eq >= peak) { peak = eq; trough = eq; }
+        if (eq > peak) { peak = eq; trough = eq; }
         if (eq < trough) trough = eq;
         const double dd = check(peak - eq, "max_equity_drawdown");
         if (dd > e.max_equity_drawdown) {

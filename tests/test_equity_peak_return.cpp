@@ -26,20 +26,20 @@ struct Curve final : BacktestEngine {
             points[count++] = equity_curve_.back();
             time += 60000;
         }
-        // Derived from rule 17 (machine play); no TradingView reading
-        // The return to 100 ends the first recovery before it scores.
-        // The first recovery gained 10 and the next one gained 3.
-        assert(max_runup_ == 10);
-        assert(min_equity_ == 96);
+        // main's peak comparison; no TradingView reading
+        // Returning to 100 recovers all 20 from the trough at 80.
+        // Only a higher peak starts a new trough.
+        assert(max_runup_ == 20);
+        assert(min_equity_ == 80);
         assert(refold_summary_equity_tail());
-        assert(max_runup_ == 10);
-        assert(min_equity_ == 96);
+        assert(max_runup_ == 20);
+        assert(min_equity_ == 80);
         assert(max_drawdown_ == 20);
-        assert(summary_equity_fold_.first_pass().max_runup == 10);
+        assert(summary_equity_fold_.first_pass().max_runup == 20);
         const pf_equity_point_t* curve = points;
         const auto report = metrics::compute_equity_stats(
             curve, count, 100, "UTC", 1, 1, 0, -1);
-        assert(report.max_equity_runup == 10);
+        assert(report.max_equity_runup == 20);
     }
 };
 } // namespace
