@@ -68,8 +68,6 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
         return account.asked(call, machine.call_steps());
     }
     order_machine::ExitLevel exit_level() const override;
-    bool watching_position_loss() const;
-    void arrive(double price) override;
     order_machine::Due booked(const order_machine::Booked& lot, order_machine::Steps waiting) override;
     order_machine::Due look(double price, order_machine::Steps waiting) override;
     std::string margin_call_id(order_machine::Ticket number) const override {

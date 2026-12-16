@@ -1764,7 +1764,9 @@ void loss_from_exit_slippage(int) {
     // The first entry also traded today.
     check("exit and reentry filled", 3u, risk.fills());
     check("again held at the close", 1, s.signed_position_size());
-    check("room before the loss fill", false, risk.refuses());
+    // Derived from rules 21a and 22.
+    // expectation corrected: false -> true, because reentry sees the posted loss of 6 before the close trades.
+    check("reentry reaches the daily limit", true, risk.refuses());
 
     s.play(bar(3, 100, 104, 97, 102));
     s.link.end();
@@ -1785,10 +1787,12 @@ void loss_on_reversal(int) {
         s.link.most_loss_per_day(5, false);
         s.enter("short", -1, 1);
     });
-    // The gain of 5 leaves the book, but the short is already there.
+    // The long's look loses the opening gain of 5 before it posts.
     if (!check("NOT COMPARED: reversed", -1, s.signed_position_size())) return;
     const auto& risk = source::OrderLinkTest::risk(s.link);
-    check("room after reversal", false, risk.refuses());
+    // Derived from rules 21a and 22.
+    // expectation corrected: false -> true, because the closing lot reaches 5 before the short opens.
+    check("reversal reaches the daily limit", true, risk.refuses());
     s.play(flat(2, 103, 1));
     s.link.end();
     if (!check("NOT COMPARED: both sides closed", 2u, s.closed_trade_count())) return;
@@ -1813,7 +1817,11 @@ void loss_on_second_cut(int) {
         s.link.close("held", "cut", 1, none, false, 1);
     });
     const auto& risk = source::OrderLinkTest::risk(s.link);
-    if (!check("NOT COMPARED: first cut reached the limit", true, risk.breach().has_value())) return;
+    // Derived from rules 21a and 22.
+    if (!check("NOT COMPARED: first cut left one unit", 1, s.signed_position_size())) return;
+    const auto& account = source::OrderLinkTest::account(s.link);
+    if (!check("NOT COMPARED: posted loss", 1, *risk.day_equity() - account.equity(100.5))) return;
+    check("first cut sent no close", true, risk.pending_balance() == pine::orders::Risk::Reason::None);
     s.play(flat(2, 100.5, 1), [&](const Piece&, bool) { s.link.close_all(); });
     s.link.end();
     if (!check("NOT COMPARED: flat after second cut", 0, s.signed_position_size())) return;
@@ -1867,17 +1875,56 @@ void opening_fee(int d, bool on_close) {
         s.link.most_loss_per_day(2, false);
         s.enter("fee", d, 1);
     });
-    // The fee reaches the limit when posted. A closing fill gets a
-    // different open next; an opening fill waits for the first extreme.
+    // Neither fill counts its own fee. The next open after a closing
+    // fill is one point better; the opening fill is at 75 itself.
     const double open = on_close ? 75 + d : 75;
     s.play(d > 0 ? bar(1, open, 80, 74, 75) : bar(1, open, 76, 70, 75));
     if (check("one loss close", 1u, s.closed_trade_count())) {
         const auto trade = s.closed_trade(0);
-        // A recovery does not undo a posted breach after a closing fill.
-        check("first different halt", on_close ? open : 75 - d, trade.exit_price);
+        // Derived from rules 21a and 22.
+        // expectation corrected: 75 + d -> 75 - d, because the loss is 1 at the better open and 3 at the extreme.
+        check("first loss at the limit or worse", 75 - d, trade.exit_price);
         check("daily loss comment", "Close Position (Max intraday Loss)", trade.exit_comment);
     }
     s.link.end();
+}
+
+// Derived from rules 21a and 22.
+// The second entry sees 4 lost on the first unit plus its fee of 2.
+// Only the account's close is due at the next session's open.
+void loss_across_sessions(int d) {
+    Strategy s;
+    auto& config = s.declaration();
+    config.process_orders_on_close = true;
+    config.pyramiding = 2;
+    config.commission_type = static_cast<int>(CommissionType::CASH_PER_ORDER);
+    config.commission_value = 2;
+    s.begin();
+    s.play(flat(0, 100), [&](const Piece&, bool) { s.enter("first", d, 1); });
+    s.play(flat(1, 100 - 4 * d), [&](const Piece&, bool) {
+        s.link.most_loss_per_day(6, false);
+        s.enter("add", d, 1);
+    });
+    check("both units carried", 2 * d, s.signed_position_size());
+    const auto& risk = source::OrderLinkTest::risk(s.link);
+    check("close sent", true, risk.pending_balance() == pine::orders::Risk::Reason::LossPerDay);
+    const double open = 100 + 2 * d;
+    s.play(flat(2, open, 1), [&](const Piece&, bool) {
+        check("flat after opening round", 0, s.signed_position_size());
+        check("new base includes the sale fee", 10'002, risk.day_equity().value_or(none));
+        s.enter("again", d, 1);
+    });
+    s.link.end();
+    if (!check("both lots closed", 2u, s.closed_trade_count())) return;
+    for (int i = 0; i < 2; ++i) {
+        const auto t = s.closed_trade(i);
+        check("carried lot", i ? "add" : "first", t.entry_id);
+        check("opening bar", 2, t.exit_bar_index);
+        check("opening price", open, t.exit_price);
+        check("result after fees", i ? 3 : -1, t.pnl);
+        check("daily loss close", source::kIntradayLossComment, t.exit_comment);
+    }
+    check("new day admits an entry", d, s.signed_position_size());
 }
 
 // This case follows the main line's form for a close after consecutive losses.
@@ -2504,6 +2551,7 @@ int main() {
         run("cap reached at the close", cap_at_close, d);
         run("loss after ordinary mark", loss_after_ordinary_mark, d);
         run("first cut at closing mark", first_cut_at_mark, d);
+        run("daily loss across sessions", loss_across_sessions, d);
         run("fee at open", [](int dir) { opening_fee(dir, false); }, d);
         run("fee at close", [](int dir) { opening_fee(dir, true); }, d);
         run("losing day", losing_day, d);

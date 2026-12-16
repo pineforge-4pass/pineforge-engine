@@ -1621,7 +1621,7 @@ void Machine::second(Round& round, std::vector<Fill>& fills) {
     drain(round, fills);
 }
 
-// Orders can remove a start. Decide whether the price is a stop
+// Orders can remove a start. Decide whether the price is a halt
 // after they trade and before the account can put exits to sleep.
 bool Machine::steps(Round& round, std::vector<Fill>& fills) {
     mark_arrival(round);

@@ -866,12 +866,12 @@ The paid entry fee counted. No second fee was reserved.
 
 *Recorded on TradingView 2026-12-13 and 2026-12-14.*
 
-**22. Risk limits.** Test the stop on trading where a script order would be made.
+**22. Risk limits.** Check whether trading is blocked where a script order would be made.
 A limit that's reached withdraws nothing: waiting orders stay, trade later and may open a position that no rule closes again.
 Calls made after it don't trade, for the rest of the run or, with the daily limits, of the day.
-A daily stop ends with the next day's first bar. Drawdown and consecutive losing days stop trading for the run.
+A daily block ends with the next day's first bar. Drawdown and consecutive losing days block trading for the run.
 
-Drop new entries and plain orders during the stop.
+Drop new entries and plain orders during the block.
 A dropped entry also removes an older order of its id. A dropped plain order leaves it working.
 Keep close and exit instructions, but make no order, even for a lot opened by a waiting entry.
 A repeated waiting exit sets the terms for a new lot on the next day. A trail still starts and improves.
@@ -882,22 +882,17 @@ Each limit closes the position in its own way:
 - **Drawdown.** Test at a pause if units have closed since the last look. Include open profit and all fees. Take the place of a waiting or simultaneous margin call. Set the close size once, using the units held at the look that detects the breach (rule 22). The order trades in the second round here, at the next extreme after a fill on the way, or at the next open after a closing fill.
 - **Consecutive losing days.** Compare end equity, including open profit, with the previous day's end. A finite non-losing day resets the count. Allow entries while the count is below the limit. Make a market order at the end of the last losing day for the units then held. It trades in the next opening round by its ordinary place. Keep its size even if earlier orders intervened.
 - **Daily filled orders.** Count each filled order once. Send the close at the threshold fill. It trades where a margin call found at that fill would trade, for everything held then. Other market orders at the open trade before its second round.
-- **Daily loss.** At the first open finish the first round, including any forced sale due from yesterday. Set the base to equity there, including newly booked results and fees. Start the new day's loss checks only then. Yesterday's sale does not stop today's trading. A percentage uses the same base all day.
-
-For daily loss look while anything is held, at each changed pause and after each lot, even between fills at one price.
-A trail start counts. A repeated pause price gives no further look.
-As in rule 21, the latest lot's new result and fee wait until the next look.
-The daily stop begins at the first such look that detects the breach (rule 22).
-A new call can still trade before that look. Calls made after it cannot trade for the rest of the day (rule 22).
-Close the position at the pause where the breach is seen, even if a later lot at the same price reveals it (rule 22).
-Orders already due at that pause still trade before the close.
-Replace a waiting or simultaneous margin call. Recovery does not withdraw the close.
-If the fill leaves the position flat, there is nothing to close at that halt.
-A waiting order can still open a lot during the stop, and the account can close that lot at once at its opening price.
-If a fill after the closing calculation completes the loss, the sale trades at the next open.
+- **Daily loss.** Set the day's base to equity after the session's opening fills, including any carried close; do not test those fills.
+  Use the account's look (rule 21a) after every lot closed, cut or opened, even the last lot out.
+  Earlier lots of the same fill count; this lot's result and commission count from the next look.
+  At a halt, check after orders trade unless the price repeats the last fill's tick.
+  When the loss from the base reaches or exceeds the limit, close everything after the halt's fills in place of a margin call (rules 21c and 21d).
+  A close sent on the way trades at the next halt; one sent after the closing calculation trades at the next open before limits, even in a new session.
+  If nothing is held at its turn, the close expires without a trade; new calls stay blocked for the day, but waiting orders can fill and this limit will not close what they open.
+  Live, a close sent at one print trades with the next (rule 21f).
 
 A loss to negative infinity counted as a losing day.
-A later undefined change did not add a loss or cause a new daily cash stop.
+A later undefined change did not add a loss or trigger the daily cash limit.
 
 For drawdown or daily loss set in cash and percent together, both limits stand. The first reached closes.
 Set the same limit twice in one unit and the tighter value stands in either order.
@@ -1032,7 +1027,7 @@ If results differ, use the rule in the last column. Each row gives the expected 
 | Risk limits | Compare each day's end equity, including open profit, with the previous day's end equity. | 22 |
 | Risk limits | For drawdown and daily loss, keep the tighter limit in each unit regardless of call order. | 22 |
 | Risk limits | Set the daily-loss base after the first opening round, including any forced sale due from yesterday. | 22 |
-| Risk limits | While holding units, check daily loss after each lot and at each changed pause, including trail starts. A repeated pause price adds no check. | 22 |
+| Risk limits | Test daily loss at the account's look after each lot and at halts off the last fill's tick. | 22 |
 | Risk limits | Count each filled order once. | 22 |
 | Risk limits | A zero position cap stops the run with `RE10001`. | 4, 22 |
 | Risk limits | Positive infinity leaves daily cash loss, daily percentage loss and cash drawdown unlimited. | 22 |

@@ -136,15 +136,16 @@ bool OrderLink::started() const {
 
 void OrderLink::start(double open, Stamp stamp) {
     auto& run = *run_;
-    if (!run.risk.day_equity() || run.bar.day != stamp.day) {
+    const bool new_day = !run.risk.day_equity() || run.bar.day != stamp.day;
+    if (new_day) {
         // Preserve the booked step count when queuing the overnight close.
         if (run.risk.day_equity() && run.risk.end_day(run.account.equity(run.so_far.close))
             && run.machine.held()) {
             auto call = run.close_for(pine::orders::Risk::Reason::LosingDays);
             run.machine.offset_holding(*call);
         }
-        run.send_account_close(run.risk.day());
     }
+    run.send_account_close(run.risk.opening(new_day));
     run.bar = stamp;
     run.source_time_ms = stamp.time_ms;
     run.source_index = 0;
@@ -332,21 +333,9 @@ std::optional<pine::orders::Call> OrderLink::Run::close_for(pine::orders::Risk::
     return Risk::close(reason, ref);
 }
 
-// A cut can leave a balance to observe but no position to close.
-bool OrderLink::Run::watching_position_loss() const {
-    return risk.watching_loss() && !account.state().lots.empty();
-}
-
-void OrderLink::Run::arrive(double price) {
-    risk.arrive(machine.state().tick, price);
-    if (watching_position_loss())
-        risk.look_loss(account.equity(price));
-}
-
 order_machine::Due OrderLink::Run::booked(const order_machine::Booked& lot,
                                          order_machine::Steps waiting) {
-    // Only a pure opening looks before its fee posts.
-    auto due = lot.opened && std::abs(lot.steps) == lot.whole && risk.watching_loss()
+    auto due = risk.watching_loss()
         ? account.booked(lot, waiting, [this](double equity) { risk.look_loss(equity); })
         : account.booked(lot, waiting);
     if (!host.margin_call_enabled()) return {};
@@ -358,17 +347,7 @@ void OrderLink::Run::traded(const order_machine::Fill& fill) {
     // The host receives the whole round later, in the same order.
     const auto trades = account.closed();
     rows.insert(rows.end(), trades.begin(), trades.end());
-    risk.count_fill(fill.taken.size(), notes.at(machine.sender(fill).ref).reason);
-    if (!risk.loss_active()) return;
-
-    const double equity = account.equity(fill.price);
-    if (!trades.empty()) {
-        double result = 0;
-        for (const auto& trade : trades) result += trade.profit;
-        risk.look_loss(equity - result, !account.state().lots.empty());
-    }
-    if (watching_position_loss())
-        risk.post_loss(equity, fill.price, machine.state().tick);
+    risk.count_fill(fill.taken.size(), account.state().last);
 }
 
 order_machine::Due OrderLink::Run::look(double price, order_machine::Steps waiting) {
@@ -376,6 +355,9 @@ order_machine::Due OrderLink::Run::look(double price, order_machine::Steps waiti
     if (!host.margin_call_enabled()) due = {};
     const bool has_position = !account.state().lots.empty();
     const double equity = account.equity(price);
+    // Closing replies are not new halts. Compare ticks after orders trade.
+    if (!closing && has_position && risk.fill_price() != price)
+        risk.look_loss(equity);
     risk.mark_day(equity);
     here = machine.state().here;
     // The host receives the round later. Its trade count would miss cuts
@@ -630,12 +612,7 @@ std::size_t OrderLink::hash_state_and_count_text_writes(BrokerStateHashSink& f) 
     if (run.risk.limits.loss_per_day.active()) {
         f.s("daily-loss");
         optional_price(run.risk.day_equity());
-        const auto& breach = run.risk.breach();
-        f.b(breach.has_value());
-        if (breach) {
-            f.d(breach->price); f.u(breach->tick); f.u(breach->booking);
-            f.u(state.tick); f.u(run.risk.fills());
-        }
+        optional_price(run.risk.fill_price());
         f.b(run.risk.watching_loss());
         f.i(static_cast<int>(run.risk.pending_balance()));
     }

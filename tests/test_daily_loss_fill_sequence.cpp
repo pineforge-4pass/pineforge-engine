@@ -20,11 +20,14 @@ struct Row {
 // or the script closes the remaining position. Each row applies to both
 // sides and both timings; the prices and fees below give its crossings
 // exactly.
-constexpr int entry_units = 6;
+// expectation corrected: 6 units, 15.5 cap, R cuts 4+1 -> 7 units, 17.5 cap, R cuts 5+1,
+// because R must reach the limit at V's look, before V posts.
+constexpr int entry_units = 7;
+// Derived from rule 22 with rule 21a's look.
 constexpr Row rows[] = {
     {"P", 5, 0, Finish::NextTick},
     {"Q", 1, 1, Finish::Cleanup},
-    {"R", 4, 1, Finish::SameTick},
+    {"R", 5, 1, Finish::SameTick},
     {"T", 3, 1, Finish::NextTick},
 };
 
@@ -40,7 +43,7 @@ struct Strategy final : source::PineStrategyHost {
         set_syminfo_mintick(0.25);
         set_syminfo_metadata("qty_step", 1);
         set_syminfo_pointvalue(1);
-        set_pine_risk_max_intraday_loss(15.5, false);
+        set_pine_risk_max_intraday_loss(17.5, false);
     }
 
     void on_source_bar(const Bar&) override {
@@ -67,9 +70,8 @@ struct Strategy final : source::PineStrategyHost {
 };
 
 bool check(Row row, int direction, bool on_close) {
-    // Six entry fees and a one-point move lose 12. Each unit W or V
-    // cuts posts 1 more. In R, removing V's unit before checking would
-    // show only 15.
+    // Seven entry fees and a one-point move lose 14. The look after V
+    // counts what is still held and what W posted, not V's result and fee.
     const double cut = 100 - direction;
     const double next = cut - direction * 0.25;
     const double cleanup = cut + direction * 0.25;
