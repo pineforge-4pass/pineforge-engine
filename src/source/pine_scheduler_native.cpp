@@ -164,8 +164,8 @@ void PineScheduler::commit_coof_script_state(PineStrategyHost& host) {
 namespace {
 // Snapshot the live reader's pair before the walk consumes either order.
 // Rule 1: the machine supplies the working ticks, the driver the first leg.
-int dual_entry_path(const order_machine::Machine& machine, const NativeExecutionConsumer& driver,
-                    const Bar& chart, const Bar* pieces, std::size_t count) {
+int dual_entry_path(const order_machine::Machine& machine, double tick,
+                    const NativeExecutionConsumer& driver, const Bar& chart, const Bar* pieces, std::size_t count) {
     using order_machine::Order;
     using order_machine::Price;
     using order_machine::Side;
@@ -189,8 +189,8 @@ int dual_entry_path(const order_machine::Machine& machine, const NativeExecution
     const auto visit = [&](double print) {
         const double price = machine.mark(print);
         ++point;
-        if (!up && buy->reached(Side::Buy, price)) up = point;
-        if (!down && sell->reached(Side::Sell, price)) down = point;
+        if (!up && buy->reached(Side::Buy, price, tick)) up = point;
+        if (!down && sell->reached(Side::Sell, price, tick)) down = point;
     };
     visit(chart.open);
     for (std::size_t i = 0; i < count && !(up && down); ++i) {
@@ -870,7 +870,8 @@ void PineScheduler::play_chart_bar(const Bar& bar, const NativeDecisionContext& 
         if (!coof && !host.link_.started() && machine.lots().empty() && machine.orders().size() >= 2) {
             const Bar* pieces = host.link_.first_source_bar(context, &chart);
             const auto count = pieces == &chart ? 1U : static_cast<std::size_t>(context.sub_index) + 1;
-            path = dual_entry_path(machine, detail::run_consumer(host), chart, pieces, count);
+            path = dual_entry_path(machine, host.link_.run_->market.tick, detail::run_consumer(host), chart,
+                                   pieces, count);
         }
         host.adapter_.last_bar_dual_entry_path_ = path;
         host.adapter_.last_bar_dual_entry_script_open_ms_ =
