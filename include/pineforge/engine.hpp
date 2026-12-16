@@ -206,7 +206,7 @@ struct PyramidEntry {
     // them. Both default false (nothing declared masks nothing).
     bool skip_entry_bar_high = false;
     bool skip_entry_bar_low = false;
-    // Account currency per unit of the original fill, before rounding.
+    // Original unrounded opening charge in account currency.
     double entry_commission_account = 0.0;
     // Monotonic per-run identity of the request record object whose broker fill
     // created this physical lot. Unlike Pine's user-visible entry_id, an
@@ -224,6 +224,14 @@ struct PyramidEntry {
     double sampled_max_drawdown = std::numeric_limits<double>::quiet_NaN();
     // Number of rows already closed when this lot entered, even on a tie.
     uint64_t closes_before_entry = 0;
+    // A directly assigned unit price describes one unit. Booking supplies
+    // the entire lot's count, which stays fixed as qty falls.
+    double entry_commission_count = order_action::scaled_quantity_count(1.0);
+
+    void set_entry_commission(order_action::CommissionBasis basis) {
+        entry_commission_account = basis.amount;
+        entry_commission_count = basis.count;
+    }
 
     double unit_fee() const {
         return entry_fee(1);
@@ -231,7 +239,7 @@ struct PyramidEntry {
 
     double entry_fee(double part) const {
         if (part <= 0.0) return 0.0;
-        return order_action::commission_share(entry_commission_account, part);
+        return order_action::commission_share({entry_commission_account, entry_commission_count}, part);
     }
 
     void scale_excursions(double share) noexcept {
@@ -641,6 +649,18 @@ public:
         if (v == 0.0) v = 0.0;
         if (v != v) v = std::numeric_limits<double>::quiet_NaN();
         bytes(&v, sizeof v);
+    }
+    void commission(order_action::CommissionBasis basis, double held) {
+        // Keep the unit charge in the existing hash slot. Mix in the difference
+        // between the original basis and the one these two facts imply. They
+        // cancel for an intact lot whose unit charge reproduces the ticket.
+        const double unit = order_action::commission_share(basis, 1.0);
+        d(unit);
+        const auto implied = order_action::commission_basis(unit * held, held);
+        BrokerStateHashSink original, reconstructed;
+        original.d(basis.amount); original.d(basis.count);
+        reconstructed.d(implied.amount); reconstructed.d(implied.count);
+        h ^= original.h ^ reconstructed.h;
     }
     void i(int64_t v) { bytes(&v, sizeof v); }
     void u(uint64_t v) { bytes(&v, sizeof v); }
@@ -1278,7 +1298,7 @@ protected:
     }
 
     void snapshot_entry_commission(PyramidEntry& pe) const {
-        pe.entry_commission_account = calc_commission(pe.price, pe.qty) / pe.qty;
+        pe.set_entry_commission(order_action::commission_basis(calc_commission(pe.price, pe.qty), pe.qty));
     }
 
     // --- Lot-increment floors ---
@@ -2066,10 +2086,10 @@ protected:
 
     void record_close_trade(Trade trade, double outstanding, const std::string& order_id);
     void validate_close_trade_counters(const Trade* rows, size_t count) const;
-    // Quote the ticket and its unrounded rate over all booked units.
-    double quote_execution_commissions(const execution::Fill& fill, double fx,
-        const double* closed_units, size_t count, double opening_units,
-        double& fee_per_unit, const char* units_site, const char* ticket_site) const;
+    // Quote the ticket and retain the count of all booked units.
+    order_action::CommissionBasis quote_execution_commissions(
+        const execution::Fill& fill, double fx, const double* closed_units, size_t count,
+        double opening_units, const char* units_site, const char* ticket_site) const;
     // The Trade row a close of ``close_qty`` of ``pe`` at ``fill_price`` on
     // the current bar would record (pnl, pnl_pct, commission, excursions, bar
     // indexes), without its bookkeeping: the settlement builds it here and

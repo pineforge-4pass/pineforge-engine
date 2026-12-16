@@ -203,29 +203,30 @@ Due Account::booked(const Booked& lot, Steps waiting, const ObserveEquity& obser
     const double price = mark(lot.price, market_);
     if (price != state_.last) count(price);
     const double whole = step_units(lot.whole, market_.step);
-    const double per_unit = commission(terms_, rate_, price, whole) / whole;
+    const auto ticket = order_action::commission_basis(commission(terms_, rate_, price, whole), whole);
     auto& lots = state_.lots;
     if (lot.opened) {
         const double size = step_units(std::abs(lot.steps), market_.step);
-        double opening_fee = order_action::commission_share(per_unit, size);
+        double opening_fee = order_action::commission_share(ticket, size);
 #ifdef PINEFORGE_VALUE_INVALID_FIXTURES
         opening_fee = internal::fixture_execution_value("fee.opening", opening_fee);
 #endif
         checked_execution_fee(opening_fee);
-        lots.push_back({lot.lot, lot.steps, price, 0});
+        lots.push_back({lot.lot, lot.steps, price, {}});
         const Due due = assess(lots, market_, terms_, rate_, price, waiting, closed_equity(), 0, observe);
-        lots.back().fee = per_unit;
+        lots.back().fee = ticket.portion(size);
         return due;
     }
 
     Due due{waiting};
+    const auto exit = ticket.portion(step_units(std::abs(lot.steps), market_.step));
     const auto close = [&](auto held, Steps units) {
         const Steps steps = lot.steps > 0 ? units : -units;
         const double size = step_units(units, market_.step);
         const double paid = held->entry_fee(size);
         const double profit = position_profit(held->price, price, steps > 0 ? size : -size,
                                               terms_.point_value, rate_);
-        const double exit_fee = order_action::commission_share(per_unit, size);
+        const double exit_fee = order_action::commission_share(exit, size);
         const double net = order_action::after_fees(profit, paid, exit_fee);
         const double entry_unit = held->entry_fee(1);
         // The slice ends at this fill. Only its opening fee counts in the

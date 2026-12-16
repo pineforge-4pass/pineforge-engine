@@ -584,7 +584,8 @@ std::size_t OrderLink::hash_state_and_count_text_writes(BrokerStateHashSink& f) 
     const auto& account_lots = run.account.state().lots;
     f.u(account_lots.size());
     for (const auto& lot : account_lots) {
-        f.u(lot.number); f.d(lot.fee);
+        f.u(lot.number);
+        f.commission(lot.fee, order_action::step_units(std::abs(lot.steps), run.market.step));
     }
     f.u(state.book.size());
     for (const auto& lot : state.book) {

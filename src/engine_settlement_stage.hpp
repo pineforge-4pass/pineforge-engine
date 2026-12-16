@@ -46,7 +46,7 @@ struct BacktestEngine::NativeSettlementStage {
     double allocation_requested = 0.0;
     double closed = 0.0;
     double opening = 0.0;
-    double ticket = 0.0;
+    order_action::CommissionBasis ticket;
     double after_qty = 0.0;
     double after_price = 0.0;
     // The account-currency rate this stage's quoted charges and inspected
@@ -54,7 +54,6 @@ struct BacktestEngine::NativeSettlementStage {
     double fx = 0.0;
     std::vector<std::size_t> closing_indices;
     std::vector<double> closing_quantities;
-    double fee_per_unit = 0.0;
     std::vector<PyramidEntry> survivors;
     std::unordered_set<std::uint64_t> selected_ids;
 
@@ -102,8 +101,7 @@ struct BacktestEngine::NativeSettlementStage::OneLot {
     double closing = 0.0;  // closing_quantities.front()
     double closed = 0.0;
     double opening = 0.0;
-    double fee_per_unit = 0.0;
-    double ticket = 0.0;
+    order_action::CommissionBasis ticket;
     double after_qty = 0.0;
     double after_price = 0.0;
     double fx = 0.0;

@@ -453,8 +453,8 @@ bool BacktestEngine::NativeSettlementStage::OneLot::finish(
     fx = quote_fx;
     quote(engine, fill);
     double sum = 0.0;
-    const double costs[2] = {order_action::commission_share(fee_per_unit, closing),
-                             order_action::commission_share(fee_per_unit, opening)};
+    const double costs[2] = {order_action::commission_share(ticket, closing),
+                             order_action::commission_share(ticket, opening)};
     for (int index = closes ? 0 : 1; index < 2; ++index) {
         double cost = costs[index];
 #ifdef PINEFORGE_VALUE_INVALID_FIXTURES
@@ -491,7 +491,7 @@ bool BacktestEngine::NativeSettlementStage::OneLot::finish(
 void BacktestEngine::NativeSettlementStage::OneLot::quote(
         const BacktestEngine& engine, const execution::Fill& fill) {
     ticket = engine.quote_execution_commissions(fill, fx, &closing, closes ? 1 : 0, opening,
-        fee_per_unit, "fee.one_lot.units", "fee.one_lot.ticket");
+        "fee.one_lot.units", "fee.one_lot.ticket");
 }
 
 // build_native_settlement_close_rows' one row, before its exit id, comment
@@ -502,7 +502,7 @@ Trade BacktestEngine::NativeSettlementStage::OneLot::close_row(
     const PyramidEntry& lot = engine.pyramid_entries_.front();
     return engine.build_close_trade_with_costs(lot, closing, fill.price, was_long,
         engine.allocated_entry_commission(lot, closing),
-        order_action::commission_share(fee_per_unit, closing), context);
+        order_action::commission_share(ticket, closing), context);
 }
 
 execution::SettlementInspection BacktestEngine::NativeSettlementStage::OneLot::inspect(
@@ -515,7 +515,7 @@ execution::SettlementInspection BacktestEngine::NativeSettlementStage::OneLot::i
     out.resulting_lot_count = opening > 0.0 ? 1 : 0;
     out.resulting_abs_notional = settlement_notional(after_qty, fill.price,
                                                     engine.syminfo_.pointvalue, fx);
-    out.current_ticket = ticket;
+    out.current_ticket = ticket.amount;
     out.would_open = opening > 0.0;
     out.incoming_short = incoming == PositionSide::SHORT;
     return out;
@@ -557,13 +557,13 @@ execution::AccountEffectProjection BacktestEngine::NativeSettlementStage::OneLot
     const double account_fx = fx;
     const double pv = engine.syminfo_.pointvalue;
     // Even one entry goes through the weighted average before the mark.
-    const double remaining = order_action::commission_share(fee_per_unit, opening);
+    const double remaining = order_action::commission_share(ticket, opening);
     const double open = engine.position_profit_at(
         opening > 0.0 ? incoming : PositionSide::FLAT, after_price, after_qty, fill.price, fx);
     const double equity = realized + (open - remaining);
     if (!std::isfinite(remaining) || !std::isfinite(equity)
         || !std::isfinite(after_qty)
-        || !std::isfinite(ticket))
+        || !std::isfinite(ticket.amount))
         return invalid_projection(Status::InvalidAccounting);
 
     execution::AccountEffectProjection out;
@@ -573,7 +573,7 @@ execution::AccountEffectProjection BacktestEngine::NativeSettlementStage::OneLot
     out.resulting_abs_units = after_qty;
     out.resulting_lot_count = opening > 0.0 ? 1 : 0;
     out.resulting_abs_notional = settlement_notional(after_qty, fill.price, pv, account_fx);
-    out.current_ticket = ticket;
+    out.current_ticket = ticket.amount;
     out.would_open = opening > 0.0;
     out.incoming_short = incoming == PositionSide::SHORT;
     out.realized_balance = realized;
@@ -677,7 +677,7 @@ execution::Result BacktestEngine::NativeSettlementStage::OneLot::settle(
                          context.interval_index};
         lot.entry_incarnation = fill.incarnation;
         lot.entry_comment = fill.comment;
-        lot.entry_commission_account = fee_per_unit;
+        lot.set_entry_commission(ticket.portion(opening));
         if (engine.position_side_ == PositionSide::FLAT) {
             engine.open_quoted_position(incoming, std::move(lot), after_price);
         } else {
@@ -690,7 +690,7 @@ execution::Result BacktestEngine::NativeSettlementStage::OneLot::settle(
     applied.status = execution::Status::Applied;
     applied.closed_units = closed;
     applied.opened_units = incoming == PositionSide::SHORT ? -opening : opening;
-    applied.current_ticket = ticket;
+    applied.current_ticket = ticket.amount;
     applied.first_trade_index = first_trade;
     applied.closed_trade_count = count;
     applied.opened_lot_incarnation = opening > 0.0 ? fill.incarnation : 0;
@@ -935,13 +935,13 @@ void BacktestEngine::finish_native_settlement_stage(
         stage.status = status;
     };
     stage.ticket = quote_execution_commissions(fill, stage.fx, stage.closing_quantities.data(),
-        stage.closing_quantities.size(), stage.opening, stage.fee_per_unit,
+        stage.closing_quantities.size(), stage.opening,
         "fee.staged.units", "fee.staged.ticket");
     double sum = 0.0;
     // Check every charge in booking order, including the opening last.
     stage.closing_quantities.push_back(stage.opening);
     for (double units : stage.closing_quantities) {
-        double cost = order_action::commission_share(stage.fee_per_unit, units);
+        double cost = order_action::commission_share(stage.ticket, units);
 #ifdef PINEFORGE_VALUE_INVALID_FIXTURES
         cost = fixture_execution_value("fee.staged.cost", cost);
 #endif
@@ -1172,12 +1172,14 @@ void BacktestEngine::build_native_settlement_close_rows(
         NativeSettlementRows& rows) const {
     auto& closed_trades = rows.closed_trades;
     closed_trades.reserve(stage.closing_indices.size());
+    // A reversal's opening is not part of the quantity these rows closed.
+    const auto exit = stage.ticket.portion(stage.closed);
     for (size_t i = 0; i < stage.closing_indices.size(); ++i) {
         const auto& lot = pyramid_entries_[stage.closing_indices[i]];
         auto trade = build_close_trade_with_costs(lot, stage.closing_quantities[i],
             fill.price, stage.was_long,
             allocated_entry_commission(lot, stage.closing_quantities[i]),
-            order_action::commission_share(stage.fee_per_unit, stage.closing_quantities[i]), context);
+            order_action::commission_share(exit, stage.closing_quantities[i]), context);
         trade.exit_id = stage.exit_id;
         trade.exit_comment = fill.comment;
         trade.exit_from_bracket = stage.exit_from_bracket;
@@ -1387,7 +1389,7 @@ execution::Result BacktestEngine::commit_prepared_native_settlement_stage(
                          context.interval_index};
         lot.entry_incarnation = fill.incarnation;
         lot.entry_comment = fill.comment;
-        lot.entry_commission_account = stage.fee_per_unit;
+        lot.set_entry_commission(stage.ticket.portion(stage.opening));
         if (position_side_ == PositionSide::FLAT) {
             open_quoted_position(stage.incoming, std::move(lot), stage.after_price);
         } else {
@@ -1400,7 +1402,7 @@ execution::Result BacktestEngine::commit_prepared_native_settlement_stage(
     applied.closed_units = stage.closed;
     applied.opened_units = stage.incoming == PositionSide::SHORT
         ? -stage.opening : stage.opening;
-    applied.current_ticket = stage.ticket;
+    applied.current_ticket = stage.ticket.amount;
     applied.first_trade_index = first_trade;
     applied.closed_trade_count = closed_trades.size();
     applied.opened_lot_incarnation = stage.opening > 0.0 ? fill.incarnation : 0;
@@ -1467,7 +1469,7 @@ execution::SettlementInspection BacktestEngine::inspect_native_settlement_stage(
     out.resulting_lot_count = stage.survivors.size() + (stage.opening > 0.0 ? 1 : 0);
     out.resulting_abs_notional = settlement_notional(stage.after_qty, fill.price,
                                                     syminfo_.pointvalue, fx);
-    out.current_ticket = stage.ticket;
+    out.current_ticket = stage.ticket.amount;
     out.would_open = stage.opening > 0.0;
     out.incoming_short = stage.incoming == PositionSide::SHORT;
     if (stage.closed == 0.0 && stage.opening == 0.0) {
@@ -1599,13 +1601,13 @@ execution::AccountEffectProjection BacktestEngine::project_native_settlement_sta
             return invalid_projection(Status::InvalidAccounting);
         remaining += open_entry_commission(lot);
     }
-    if (stage.opening > 0.0) remaining += order_action::commission_share(stage.fee_per_unit, stage.opening);
+    if (stage.opening > 0.0) remaining += order_action::commission_share(stage.ticket, stage.opening);
     const double open = position_profit_at(
         resulting_side, stage.after_price, stage.after_qty, fill.price, fx);
     const double equity = realized + (open - remaining);
     if (!std::isfinite(remaining) || !std::isfinite(equity)
         || !std::isfinite(stage.after_qty)
-        || !std::isfinite(stage.ticket))
+        || !std::isfinite(stage.ticket.amount))
         return invalid_projection(Status::InvalidAccounting);
 
     execution::AccountEffectProjection out;
@@ -1616,7 +1618,7 @@ execution::AccountEffectProjection BacktestEngine::project_native_settlement_sta
     out.resulting_abs_units = stage.after_qty;
     out.resulting_lot_count = stage.survivors.size() + (stage.opening > 0.0 ? 1 : 0);
     out.resulting_abs_notional = settlement_notional(stage.after_qty, fill.price, pv, fx);
-    out.current_ticket = stage.ticket;
+    out.current_ticket = stage.ticket.amount;
     out.would_open = stage.opening > 0.0;
     out.incoming_short = stage.incoming == PositionSide::SHORT;
     out.realized_balance = realized;
@@ -1647,10 +1649,9 @@ double BacktestEngine::execution_ticket(const execution::Fill& fill, double unit
         ? ticket : checked_modeled_execution_commission(ticket);
 }
 
-double BacktestEngine::quote_execution_commissions(
+order_action::CommissionBasis BacktestEngine::quote_execution_commissions(
         const execution::Fill& fill, double fx,
         const double* closed_units, size_t count, double opening_units,
-        double& fee_per_unit,
         [[maybe_unused]] const char* units_site, [[maybe_unused]] const char* ticket_site) const {
     order_action::BookSteps book{LotRemainder::step(execution_consumer_slot_.ptr.get())};
     double units = opening_units;
@@ -1663,12 +1664,11 @@ double BacktestEngine::quote_execution_commissions(
 #ifdef PINEFORGE_VALUE_INVALID_FIXTURES
     units = fixture_execution_value(units_site, units);
 #endif
-    if (units == 0.0) return 0.0;
+    if (units == 0.0) return {};
     if (!std::isfinite(units)) {
         engine_command_value_invalid_or_count("fee.commission", EngineValueStage::fee,
                                               EngineValueReason::numeric_overflow);
-        fee_per_unit = std::numeric_limits<double>::quiet_NaN();
-        return fee_per_unit;
+        return {std::numeric_limits<double>::quiet_NaN()};
     }
     double ticket = execution_ticket(fill, units, fx);
 #ifdef PINEFORGE_VALUE_INVALID_FIXTURES
@@ -1678,11 +1678,9 @@ double BacktestEngine::quote_execution_commissions(
         engine_command_value_invalid_or_count("fee.commission", EngineValueStage::fee,
             fill.commission_account ? EngineValueReason::nonfinite
                                     : EngineValueReason::numeric_overflow);
-        fee_per_unit = std::numeric_limits<double>::quiet_NaN();
-        return fee_per_unit;
+        return {std::numeric_limits<double>::quiet_NaN()};
     }
-    fee_per_unit = order_action::commission_basis(ticket, units);
-    return ticket;
+    return order_action::commission_basis(ticket, units);
 }
 
 double BacktestEngine::marked_equity(double price) const {

@@ -131,7 +131,7 @@ public:
         Ticket number = 0;
         Steps steps = 0; // signed
         double price = 0;
-        double fee = 0;  // unrounded charge per unit of the original fill
+        order_action::CommissionBasis fee; // opening charge and original lot count
         // Its best and worst result per unit at a price seen since then,
         // before any fee. Without such a price there is no worst one.
         double best = 0, worst = std::numeric_limits<double>::infinity();

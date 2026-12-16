@@ -107,21 +107,42 @@ inline double fill_commission(CommissionType kind, double value, double price,
 // Recorded on TradingView (2026-12-15): divide whole units of 0.00000001.
 inline constexpr double quantity_unit = 0.00000001;
 
+// A finite native size can overflow when divided by 1e-8. Count in blocks
+// of 2^27 units (a block is larger than one), rounding only the remainder.
+// The common binary scale cancels exactly in the ratio of two counts.
+inline constexpr double quantity_block = 0x1p27;
+
+inline double scaled_quantity_count(double size) noexcept {
+    double blocks;
+    const double tail = std::modf(size / (quantity_block * quantity_unit), &blocks);
+    return blocks + std::round(tail * quantity_block) / quantity_block;
+}
+
 inline double quantity_count(double size) noexcept {
-    return std::round(size / quantity_unit);
+    return scaled_quantity_count(size) * quantity_block;
 }
 
-// Divide the ticket once. A native fill can be smaller than a quantity
-// unit, so an empty count cannot provide the divisor.
-inline double commission_basis(double whole, double all) noexcept {
-    return whole / (std::max(1.0, quantity_count(all)) * quantity_unit);
+// Keep both operands: dividing the fee first can move a share off a decimal tie.
+struct CommissionBasis {
+    double amount = 0.0;
+    double count = 0.0;
+
+    // An opening can itself be part of a fill. Keep its basis unrounded
+    // so that a later cut rounds only its own share.
+    CommissionBasis portion(double size) const noexcept {
+        const double units = scaled_quantity_count(size);
+        // A native fill can be smaller than one quantity unit.
+        const double whole = std::max(1.0 / quantity_block, count);
+        return {(units / whole) * amount, units};
+    }
+};
+
+inline CommissionBasis commission_basis(double whole, double all) noexcept {
+    return {whole, scaled_quantity_count(all)};
 }
 
-// Round each part on the same quantity grid as the whole fill.
-inline double commission_share(double per_unit, double part) noexcept {
-    // A zero ticket stays zero even when a finite size overflows its step count.
-    return per_unit == 0.0 ? per_unit
-                           : rounded_money(per_unit * (quantity_count(part) * quantity_unit));
+inline double commission_share(CommissionBasis basis, double part) noexcept {
+    return rounded_money(basis.portion(part).amount);
 }
 
 inline double after_fees(double gross, double entry, double exit) noexcept {

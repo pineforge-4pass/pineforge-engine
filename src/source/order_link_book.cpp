@@ -348,8 +348,7 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
 
     // The ticket and its shares use the sizes booked on this fill.
     const double whole = event.filled_working;
-    stage.ticket = host.execution_ticket(part, whole, rate);
-    stage.fee_per_unit = stage.ticket / whole;
+    stage.ticket = order_action::commission_basis(host.execution_ticket(part, whole, rate), whole);
     Steps due = closing_steps;
     const auto take = [&](std::size_t i, Steps count) {
         if (count <= 0 || count > left.at(i) || count > due)
@@ -402,7 +401,7 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
     if (fill.opened) entries.add(host.accounting_price(part.price), stage.opening);
     stage.after_price = entries.average(stage.after_qty);
 
-    if (!std::isfinite(stage.ticket))
+    if (!std::isfinite(stage.ticket.amount))
         require_applied(Status::InvalidAccounting, action, part.incarnation);
     stage.phase = PineStrategyHost::NativeSettlementStage::Phase::Ready;
     stage.status = Status::Applied;
@@ -543,7 +542,7 @@ bool OrderLink::Run::book_children() {
         auto sums = host.closed_profit_sums();
         for (const auto lot : order) {
             const auto& transaction = whole[lot];
-            const double ticket = transaction.exit_commission;
+            const auto ticket = order_action::commission_basis(transaction.exit_commission, transaction.qty);
             while (amended.size() < slices.size() && slices[amended.size()].child == lot) {
                 auto& slice = slices[amended.size()];
                 const auto& original = whole[slice.lot];
@@ -552,7 +551,7 @@ bool OrderLink::Run::book_children() {
                 auto& open = remaining[slice.lot];
                 row.entry_commission = open.entry_fee(row.qty);
                 open.qty = step_units(slice.left, market.step);
-                row.exit_commission = order_action::commission_share(ticket / transaction.qty, row.qty);
+                row.exit_commission = order_action::commission_share(ticket, row.qty);
                 row.commission = row.entry_commission + row.exit_commission;
                 const double gross = host.lot_profit(row.entry_price, row.exit_price, row.qty, row.is_long, rate);
                 row.pnl = order_action::after_fees(gross, row.entry_commission, row.exit_commission);
