@@ -38,6 +38,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
+#include <iterator>
 #include <map>
 #include <string>
 #include <utility>
@@ -119,8 +121,25 @@ public:
     }
 };
 
-// Replays one tape's shapes, each read checked against TradingView's.
-void replay(const char* slug, const std::vector<Shape>& shapes) {
+// Where the chart's data starts: returnedRange.from in its metrics.json, in
+// milliseconds. `ok` turns false when the file, the key or the number is missing.
+std::int64_t returned_range_from(const std::string& slug, bool& ok) {
+    std::ifstream in(std::string(PINEFORGE_DAILY_BREAK_CLOSE_FIXTURE_DIR) + "/" + slug + "/metrics.json");
+    const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    const auto range = text.find("\"returnedRange\"");
+    const auto from = range == std::string::npos ? range : text.find("\"from\"", range);
+    const auto colon = from == std::string::npos ? from : text.find(':', from);
+    const auto start = colon == std::string::npos || text.find('}', range) < from
+        ? 0LL : std::strtoll(text.c_str() + colon + 1, nullptr, 10);
+    if (start <= 0) ok = false;
+    return start;
+}
+
+// Replays one tape's shapes, each read checked against TradingView's. The chart
+// holds only the bars with a reading. With `from_metadata` the run starts where
+// the chart's metadata says, before those bars, and a requested bar from that
+// date on belongs to it.
+void replay(const char* slug, const std::vector<Shape>& shapes, bool from_metadata = false) {
     scenario = slug;
     bool ok = true;
     const auto readings = exit_comment_tape::read(PINEFORGE_DAILY_BREAK_CLOSE_FIXTURE_DIR, slug, ok);
@@ -143,6 +162,12 @@ void replay(const char* slug, const std::vector<Shape>& shapes) {
     reader.set_syminfo_session("1700-1700");
     reader.set_syminfo_type("cfd");
     reader.set_syminfo_string("tickerid", "TEST:XAUUSD");
+    if (from_metadata) {
+        const auto start = returned_range_from(slug, ok);
+        CHECK(ok);
+        CHECK(!chart.empty() && start <= chart.front().timestamp);
+        reader.set_syminfo_metadata("security_range_start_ms", static_cast<double>(start));
+    }
     for (std::size_t s = 0; s < shapes.size(); ++s) {
         std::map<std::int64_t, std::int64_t> read_bars;
         for (const auto& reading : readings) {
@@ -218,8 +243,8 @@ int main() {
                                  {6, "SYN:VIX", "240", true},
                                  {7, "SYN:DXY", "240", true},
                                  {8, "SYN:USDTD", "60", true},
-                                 {9, "SYN:USDTD", "240", true}});
-    replay("w11-tclose-xau1d", {{1, "SYN:DXY", "D", false}});
+                                 {9, "SYN:USDTD", "240", true}}, true);
+    replay("w11-tclose-xau1d", {{1, "SYN:DXY", "D", false}}, true);
     replay("w11-tclose-la-xau1d", {{1, "SYN:DXYOFF", "60", false}, {2, "SYN:DXYON", "60", true}});
     std::printf("%d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
