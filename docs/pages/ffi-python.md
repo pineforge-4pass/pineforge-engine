@@ -191,7 +191,8 @@ lib = ctypes.CDLL("./my_strategy.so")
 # against a different report layout can corrupt memory.
 # Verify the .so's module compatibility version before any run:
 # expectation corrected: 7 -> 8, because the old host-sized intent is rejected.
-EXPECTED_PF_ABI = 8   # PF_ABI_VERSION in <pineforge/pineforge.h>;
+# The header sets PF_ABI_VERSION to 9 for the new symbol metadata.
+EXPECTED_PF_ABI = 9   # PF_ABI_VERSION in <pineforge/pineforge.h>;
                       # a v0.13.1 .so answers 3 and needs that release's mirror
 try:
     lib.pf_abi_version.restype = ctypes.c_int
