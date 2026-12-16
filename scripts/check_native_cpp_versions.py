@@ -171,6 +171,9 @@ BAR_VIEW_READS = {
         'if (!invoke_timeframe_callback(engine, feed.bars.data[at], context)) return false;',
     ),
     'src/source/pine_security_eval.cpp': (
+        # requested_open_ms: without a finer feed, the first official bar of a
+        # requested week or month names its first session; it reads times only.
+        'print = print_in(native_security_feeds_[static_cast<std::size_t>(official)].bars);',
         # publish_native_intrabar_requests reads the requested timeframe's
         # own bars after checking the feed index and binding.
         'const auto& rows = native_security_feeds_[index].bars;',

@@ -777,19 +777,31 @@ int64_t source::PineStrategyHost::requested_open_ms(
     const auto period = native_calendar::interval_containing(*calendar, *request, covered);
     if (!period) return input_ms;
     int64_t open = period->eligible_open_ms;
+    if (foreign_context_ || unit == CalendarPeriod::DAY) return open;
+    // A holiday can move the first session. The first known print of the
+    // period names it: a finer bar, or else the official bar's own label.
+    // A late print within that session does not move its open.
+    const auto print_in = [&](const std::vector<Bar>& bars) -> std::optional<int64_t> {
+        const auto first = std::lower_bound(bars.begin(), bars.end(), open,
+            [](const Bar& bar, int64_t at) { return bar.timestamp < at; });
+        if (first == bars.end() || first->timestamp > input_ms) return std::nullopt;
+        return first->timestamp;
+    };
+    std::optional<int64_t> print;
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
-    if (!foreign_context_ && unit != CalendarPeriod::DAY && !aux_security_bars_.empty()) {
-        // A holiday can move the first session. A late print within
-        // that session does not move its open.
-        const auto first = std::lower_bound(aux_security_bars_.begin(), aux_security_bars_.end(),
-            open, [](const Bar& bar, int64_t at) { return bar.timestamp < at; });
-        if (first != aux_security_bars_.end() && first->timestamp <= input_ms) {
-            const NativeDayPartitionScope session_only(nullptr);
-            open = std::max(open, session_period_open_ms(
-                first->timestamp, tz, session, CalendarPeriod::DAY));
-        }
-    }
+    print = print_in(aux_security_bars_);
 #endif
+    if (!print) {
+        const int official = requested_feed_index(native_security_feeds_, timeframe);
+        if (official >= 0)
+            print = print_in(native_security_feeds_[static_cast<std::size_t>(official)].bars);
+        // Its label may be in the break before the session.
+        if (print) print = session_covered_instant_ms(*print, tz, session);
+    }
+    if (print) {
+        const NativeDayPartitionScope session_only(nullptr);
+        open = std::max(open, session_period_open_ms(*print, tz, session, CalendarPeriod::DAY));
+    }
     return open;
 }
 

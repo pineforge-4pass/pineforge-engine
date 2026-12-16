@@ -301,6 +301,29 @@ void holiday_open() {
     expect(row, "first entry", h.entry, april + 14 * day + 9 * hour);
 }
 
+// Derived, not measured: the same shortened week, known only from the
+// official weekly bars. The feed given to a run does not change which
+// session opened the week. The full week before it stays out.
+void holiday_official_week() {
+    const std::string row = "holiday week from weekly bars";
+    Periods h("W");
+    h.set_syminfo_session("0900-1000:23456");
+    Bars chart;
+    for (int d = 0; d <= 14; ++d) {
+        if ((d + 1) % 7 >= 5) continue;
+        for (int j = 0; j < 4; ++j)
+            chart.push_back(candle(april + d * day + 9 * hour + j * 15 * minute, 50 + d));
+    }
+    const Bars weeks{candle(april - 8 * day + 9 * hour, 60), candle(april + 9 * hour, 70),
+                     candle(april + 6 * day + 9 * hour, 80), candle(april + 13 * day + 9 * hour, 90)};
+    if (!h.installed(row, h.set_native_security_feed("W", weeks.data(), static_cast<int>(weeks.size())))
+        || !h.read(row, chart, "15")) return;
+    expect(row, "first week", h.points[15][0].close[0], 71);
+    expect(row, "nothing before it", h.points[15][0].close[1], missing);
+    expect(row, "next week close[1]", h.points[16][1].close[1], 71);
+    expect(row, "second Tuesday close[1]", h.points.back()[0].close[1], 71);
+}
+
 // Measured on TradingView (2026-12-12): the monthly series starts
 // in April or May according to the stated start. Read through December
 // so a count taken at the December 15 bar cannot use the end of the run.
@@ -525,6 +548,7 @@ int main() {
     midnight_open();
     eight_days();
     holiday_open();
+    holiday_official_week();
     other_symbol(0);
     other_symbol(april + 18 * hour);
     other_symbol(april + day);
