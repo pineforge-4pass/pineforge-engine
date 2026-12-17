@@ -200,8 +200,9 @@ public:
     static std::int64_t chart_label(const DayLabels& labels, std::int64_t open);
     // The source and a daily request can label the same calendar
     // interval differently. Keep their clocks independent.
-    void stage_chart_labels(DayLabels labels) {
+    void stage_chart_labels(DayLabels labels, std::vector<Bar> chart_only = {}) {
         pending_bar_views_.chart_labels = std::move(labels);
+        pending_bar_views_.chart_only = std::move(chart_only);
     }
     std::int64_t chart_open_for(std::int64_t script_open) const;
     // Run-begin opt-in: include the available aggregate at a batch's input
@@ -2156,6 +2157,9 @@ private:
         std::vector<std::optional<NativeInstrumentFeedView>> descriptors;
         std::vector<const NativeInstrumentFeedView*> slots;
         DayLabels chart_labels;
+        // Ordered chart bars with no contributing input. Derived from the
+        // host's recorded series; they never enter the lower feed.
+        std::vector<Bar> chart_only;
         std::unique_ptr<NativeLowerPathSource> lower_path;
         NativeBarView lower_segment{nullptr, 0};
         std::size_t lower_count = 0; // represented by the lower component digest

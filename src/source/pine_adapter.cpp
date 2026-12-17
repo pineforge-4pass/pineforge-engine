@@ -880,12 +880,13 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
     // The link runs both the fill calculations and the orders at the close.
     spec.close_execution = NativeCloseExecution::NextEligiblePoint;
     ChartLookup chart_lookup;
+    std::vector<Bar> chart_only;
+    NativeExecutionConsumer::DayLabels chart_labels;
     if (host_ != nullptr) {
         auto& consumer = NativeExecutionConsumer::bound(*host_);
         consumer.stage_lower_path_source(nullptr);
         // Only a shifted daily stamp needs a translation. All other
         // rows, including raw passthrough labels, keep their own key.
-        NativeExecutionConsumer::DayLabels labels;
         const auto* pine = pine_view_of(host_);
         if (pine && args.bars && args.n > 0 && pine->recorded_series_.count("chart.open")) {
             const auto& rows = pine->recorded_series_.at("chart.open").rows;
@@ -894,15 +895,27 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
             if (chart && input && input->is_fixed()
                 && internal::native_feed_period(*chart) == internal::daily_feed_period) {
                 const auto cal = native_calendar::parse_session(session, timezone);
-                if (cal) labels = NativeExecutionConsumer::resolve_day_labels(
+                if (cal) chart_labels = NativeExecutionConsumer::resolve_day_labels(
                     *cal, *chart, args.bars, args.n, rows.size(),
                     [&rows](std::size_t i) { return rows[i].open_ms; });
+                if (args.bar_magnifier) {
+                    // A price anywhere between consecutive chart stamps is
+                    // enough. Only bars with no input need a separate turn.
+                    const auto* first = args.bars;
+                    const auto* end = first + args.n;
+                    for (std::size_t i = 0; i < rows.size(); ++i) {
+                        const auto stamp = rows[i].open_ms;
+                        first = std::lower_bound(first, end, stamp,
+                            [](const Bar& bar, std::int64_t t) { return bar.timestamp < t; });
+                        if (first == end || (i + 1 < rows.size() && first->timestamp >= rows[i + 1].open_ms))
+                            chart_only.push_back(*pine->recorded_chart_bar(stamp));
+                    }
+                }
             }
-            chart_lookup = [pine, labels](std::int64_t open) {
-                return pine->recorded_chart_bar(NativeExecutionConsumer::chart_label(labels, open));
+            chart_lookup = [pine, chart_labels](std::int64_t open) {
+                return pine->recorded_chart_bar(NativeExecutionConsumer::chart_label(chart_labels, open));
             };
         }
-        consumer.stage_chart_labels(std::move(labels));
     }
     if (args.bar_magnifier) {
         // A lower path requires a clock. With no pair of stamps to
@@ -967,7 +980,7 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
         history_coverage_ = history_tick_window(input.data(), static_cast<int>(input.size()),
             spec.input_tf, spec.script_tf, session, timezone,
             spec.intrabar.lower() && spec.input_tf != spec.script_tf,
-            chart_lookup);
+            chart_lookup, chart_only);
         // The driver's daily labels date its history even when no
         // separate chart supplies prices. Resolve the preview on the
         // same input before any calculations, leaving the check at
@@ -1041,6 +1054,8 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
                 [](const void*, const native_order::RequestHandle&) noexcept { return true; }});
     }
     exit_scratch_ = std::move(exit_scratch);
+    if (host_) NativeExecutionConsumer::bound(*host_).stage_chart_labels(
+        std::move(chart_labels), std::move(chart_only));
     return spec;
 }
 

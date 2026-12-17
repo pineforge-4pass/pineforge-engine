@@ -136,6 +136,13 @@ std::vector<HistoryTickCoverage> history_tick_window(
         const Bar* input, int n, const std::string& input_tf, const std::string& script_tf,
         const std::string& session, const std::string& timezone, bool magnified,
         const ChartLookup& lookup) {
+    return history_tick_window(input, n, input_tf, script_tf, session, timezone, magnified, lookup, {});
+}
+
+std::vector<HistoryTickCoverage> history_tick_window(
+        const Bar* input, int n, const std::string& input_tf, const std::string& script_tf,
+        const std::string& session, const std::string& timezone, bool magnified,
+        const ChartLookup& lookup, const std::vector<Bar>& chart_only) {
     // Equal boundary quotes share their history observation.
     constexpr int points_per_bar = 4;
     HistoryTickCoverage prototype;
@@ -190,7 +197,22 @@ std::vector<HistoryTickCoverage> history_tick_window(
     std::optional<cal::NativeSessionDay> day;
     auto leg_clock = lower_ms;
     const Bar* first = input;
-    while (first != input + n) {
+    auto next_chart = chart_only.begin();
+    while (first != input + n || next_chart != chart_only.end()) {
+        // Count the same four halts the driver visits on an uncovered bar.
+        if (next_chart != chart_only.end()
+            && (first == input + n || next_chart->timestamp < first->timestamp)) {
+            const auto open = next_chart++->timestamp;
+            const auto span = cal::interval_containing(*calendar, *chart, open, memo);
+            auto& row = result.emplace_back(prototype);
+            row.chart_open_ms = row.available_from_ms = open;
+            row.chart_end_ms = row.available_to_ms = span ? span->last_traded_close_ms : open;
+            row.required_input_clock = row.actual_input_clock = clock_name(*chart);
+            row.required_slots = row.actual_slots = 0;
+            row.required_points = row.actual_points = points_per_bar;
+            row.path_kind = "chart OHLC only";
+            continue;
+        }
         auto b = cal::chart_for_input(*calendar, *chart, *source, first->timestamp, memo);
         if (!b || b->last_traded_close_ms <= first->timestamp
             || b->next_period_open_ms <= first->timestamp) {

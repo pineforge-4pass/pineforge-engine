@@ -8,7 +8,6 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import run_strategy
 from run_strategy import MAGNIFIER_FEED_ENV, BarC, _declared_magnifier_plan, _with_tail_bar
 
 MIN = 60 * 1000
@@ -95,7 +94,7 @@ class DailyPlanTests(unittest.TestCase):
         self.assertEqual(plan.run_kwargs["native_security_feeds"], other)
         self.assertNotIn("daily feed (sha256", plan.detail)
 
-    def test_a_daily_bar_without_a_recorded_end_keeps_the_rebuild_check(self) -> None:
+    def test_daily_price_and_volume_differences_keep_the_magnifier(self) -> None:
         for index, field, delta in ((1, 1, 0.5), (1, 2, 1), (1, 3, -1),
                                     (2, 4, -0.25), (0, 5, 1)):
             with self.subTest(field=field):
@@ -103,34 +102,31 @@ class DailyPlanTests(unittest.TestCase):
                 daily[index][field] += delta
                 _write_bars(self.chart, daily)
                 plan = self.plan()
-                self.assertEqual(plan.status, "declared-not-run")
-                self.assertIs(plan.run_kwargs, self.kwargs)
-                self.assertEqual(plan.ohlcv_path, self.chart)
-                name = ("timestamp", "open", "high", "low", "close", "volume")[field]
-                self.assertIn(f"has {name} ", plan.detail)
+                # Differences in price or volume no longer decline the run.
+                self.assertEqual(plan.status, "declared")
+                # Covered days still follow the finer feed.
+                self.assertEqual(plan.ohlcv_path, self.finer.resolve())
+                # The script reads the changed daily values from the chart.
+                self.assertEqual(plan.run_kwargs["magnifier_chart"]["source_file_sha256"],
+                                 _sha(self.chart))
+                # All four days have prices, even when one daily value differs.
+                self.assertIn("4 of 4 daily bars have finer prices", plan.detail)
 
-    def test_a_cut_last_bar_is_completed_from_the_chart_bar(self) -> None:
+    def test_a_cut_last_bar_keeps_the_chart_close_without_an_extra_minute(self) -> None:
         # The finer feed stops three hours into the last session.
         daily, minutes = _daily_rows(4, cut_last_after=180)
         _write_bars(self.chart, daily)
         _write_bars(self.finer, minutes)
         plan = self.plan()
         self.assertEqual(plan.status, "declared")
-        last = daily[-1]
-        partial = [m for m in minutes if m[0] >= last[0]]
-        # Complete the chart bar at the same minute as the previous day's last print.
-        self.assertEqual(plan.run_kwargs["ohlcv_tail_bar"],
-                         (last[0] + DAY - MIN, partial[-1][4], last[2], last[3], last[4],
-                          last[5] - sum(m[5] for m in partial)))
-        self.assertIn(f"completed from the chart bar at {run_strategy._fmt_utc_ms(last[0] + DAY - MIN)}",
-                      plan.detail)
-        # Together the minutes and the tail rebuild the chart bar.
-        o = partial[0][1]
-        h = max(max(m[2] for m in partial), last[2])
-        l = min(min(m[3] for m in partial), last[3])
-        self.assertEqual((o, h, l, last[4]), (last[1], last[2], last[3], last[4]))
+        # A made-up minute would let the daily extremes fill orders.
+        self.assertNotIn("ohlcv_tail_bar", plan.run_kwargs)
+        # The three hours of prices cover the last day too.
+        self.assertIn("4 of 4 daily bars have finer prices", plan.detail)
+        # The chart supplies the last close even after the minutes stop.
+        self.assertEqual(plan.run_kwargs["magnifier_chart"]["last_ms"], daily[-1][0])
 
-    def test_a_cut_last_bar_keeps_the_open_check(self) -> None:
+    def test_a_cut_last_bar_can_open_before_a_different_hourly_open(self) -> None:
         # Move only the first minute of the last day.
         daily, minutes = _daily_rows(4, cut_last_after=180)
         first = next(i for i, m in enumerate(minutes) if m[0] >= daily[-1][0])
@@ -140,32 +136,41 @@ class DailyPlanTests(unittest.TestCase):
         _write_bars(self.chart, daily)
         _write_bars(self.finer, minutes)
         plan = self.plan()
-        self.assertEqual(plan.status, "declared-not-run")
-        self.assertIn("opens at", plan.detail)
-        self.assertIs(plan.run_kwargs, self.kwargs)
+        # A different first minute gives the day a separate opening halt.
+        self.assertEqual(plan.status, "declared")
+        # The chart still supplies the day's own opening price.
+        self.assertEqual(plan.run_kwargs["magnifier_chart"]["path"], str(self.chart.resolve()))
+        # The first hour starts at the changed minute price.
+        self.assertEqual(plan.ohlcv_path, self.finer.resolve())
 
-    def test_missing_days_are_reported_from_the_chart(self) -> None:
+    def test_only_the_missing_day_uses_the_daily_path(self) -> None:
         for missing in range(len(self.daily)):
             with self.subTest(missing=missing):
                 rows = [m for m in self.minutes if (m[0] - FIRST_DAY) // DAY != missing]
                 _write_bars(self.finer, rows)
                 plan = self.plan()
-                self.assertEqual(plan.status, "declared-not-run")
-                self.assertTrue(plan.detail.startswith(
-                    "the finer feed does not rebuild the chart's own daily bars ("), plan.detail)
-                stamp = run_strategy._fmt_utc_ms(FIRST_DAY + missing * DAY)
-                self.assertIn(f"no finer bar in the daily bar of {stamp}", plan.detail)
-                self.assertIs(plan.run_kwargs, self.kwargs)
-                self.assertEqual(plan.ohlcv_path, self.chart)
+                # A day without minutes no longer turns off the whole run.
+                self.assertEqual(plan.status, "declared")
+                # The other three days still follow their hourly bars.
+                self.assertIn("3 of 4 daily bars have finer prices", plan.detail)
+                chart = plan.run_kwargs["magnifier_chart"]
+                # The chart keeps both ends of the run even if either lacks prices.
+                self.assertEqual((chart["first_ms"], chart["last_ms"]),
+                                 (self.daily[0][0], self.daily[-1][0]))
+                # The engine still needs the prices of the covered days.
+                self.assertEqual(plan.ohlcv_path, self.finer.resolve())
 
-    def test_a_single_cut_day_cannot_be_completed(self) -> None:
+    def test_a_single_cut_day_uses_its_available_hours(self) -> None:
         daily, minutes = _daily_rows(1, cut_last_after=180)
         _write_bars(self.chart, daily)
         _write_bars(self.finer, minutes)
         plan = self.plan()
-        self.assertEqual(plan.status, "declared-not-run")
-        self.assertIn("the finer feed stops inside the chart's one daily bar", plan.detail)
-        self.assertIs(plan.run_kwargs, self.kwargs)
+        # A partial day can run without a previous day's closing time.
+        self.assertEqual(plan.status, "declared")
+        # The available hours count as coverage for the only day.
+        self.assertIn("1 of 1 daily bars have finer prices", plan.detail)
+        # The daily close comes from the chart without adding a minute.
+        self.assertNotIn("ohlcv_tail_bar", plan.run_kwargs)
 
     def test_an_empty_feed_rebuilds_nothing(self) -> None:
         self.finer.write_text("", encoding="utf-8")

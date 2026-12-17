@@ -404,16 +404,17 @@ class MainTests(unittest.TestCase):
                 else:
                     self.assertNotIn("magnifier:", printed)
 
-    def test_a_daily_chart_the_feed_does_not_rebuild_reports_declared_not_run(self) -> None:
+    def test_one_covered_day_runs_the_declared_magnifier(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
             finer = d / "finer.csv"
             _write_feed(finer, [RANGE_START])
             printed = self._run(d, True, {MAGNIFIER_FEED_ENV: str(finer)}, script_tf="1D")
             call = _FakeStrategy.calls[0]
-            self.assertIs(call["bar_magnifier"], False)
-            self.assertIn("  magnifier: declared-not-run: the finer feed does not rebuild the "
-                          "chart's own daily bars (", printed)
+            # One covered day is enough to use the magnifier.
+            self.assertIs(call["bar_magnifier"], True)
+            # The runner reports coverage instead of declining the other days.
+            self.assertRegex(printed, r"  magnifier: declared: .*; 1 of \d+ daily bars have finer prices")
 
     def test_a_weekly_chart_reports_declared_not_run(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

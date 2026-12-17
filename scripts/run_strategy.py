@@ -892,9 +892,9 @@ def build_runtime_provenance(run_kwargs: dict, trade_start_ms: int | None) -> di
         }
     tail = run_kwargs.get("ohlcv_tail_bar")
     if tail is not None:
-        # The input bar that completes a daily chart's cut last bar on the
-        # declared-magnifier route (_daily_bars_rebuilt).
         runtime["ohlcv_tail_bar"] = [int(tail[0])] + [float(x) for x in tail[1:]]
+    if run_kwargs.get("magnifier_chart") is not None:
+        runtime["magnifier_chart"] = run_kwargs["magnifier_chart"]
     calendar = _session_calendar_provenance(run_kwargs.get("syminfo_metadata"))
     if calendar is not None:
         runtime["session_calendar"] = calendar
@@ -2927,6 +2927,21 @@ class Strategy:
                     series["rows"]) != 0:
                 refused(f"recorded series {series['key']}")
 
+    def _install_magnifier_chart(self, state, chart: dict) -> None:
+        """Supply the chart's own bars independently of the minutes and requests."""
+        if not hasattr(self.lib, "strategy_set_recorded_series"):
+            raise RuntimeError("strategy library lacks recorded chart support; rebuild it")
+        path = Path(chart["path"])
+        if _sha256_file(path) != chart["source_file_sha256"]:
+            raise RuntimeError("daily chart changed after magnifier planning")
+        bars, n, _ = _load_bars(path, ohlcv_start_ms=chart["first_ms"], ohlcv_end_ms=chart["last_ms"])
+        stamps = (ctypes.c_int64 * n)(*(bar.timestamp for bar in bars))
+        for field in ("open", "high", "low", "close", "volume"):
+            values = (ctypes.c_double * n)(*(getattr(bar, field) for bar in bars))
+            key = f"chart.{field}"
+            if self.lib.strategy_set_recorded_series(state, key.encode(), stamps, values, n) != 0:
+                raise _with_run_failure_code(RuntimeError(f"engine rejected {key}"), self.lib, state)
+
     def _probe_fill_qty(self, state, index: int, price: float) -> dict | None:
         """One strategy_pending_order_fill_qty probe -> {price, qty, close_only,
         partition, partition_name}; None when the order has no opening size
@@ -3080,6 +3095,7 @@ class Strategy:
             preloaded_bars: "tuple | None" = None,
             probe_requests: dict | None = None,
             ohlcv_tail_bar: "tuple | None" = None,
+            magnifier_chart: dict | None = None,
             on_report=None,
             loop_timing: dict | None = None,
             fingerprint_settings: dict | None = None) -> dict:
@@ -3120,8 +3136,10 @@ class Strategy:
 
         ``ohlcv_tail_bar`` (when given) is one ``(timestamp, open, high,
         low, close, volume)`` input bar appended after the loaded bars when it
-        is later than the last of them: the completion of a daily chart's cut
-        last bar on the declared-magnifier route (_daily_bars_rebuilt).
+        is later than the last of them.
+
+        ``magnifier_chart`` supplies the daily bars in the chart window.
+        Only actual minutes contribute to the hourly path.
 
         ``on_report`` (when given) is invoked with the live ``ReportC``
         after the engine-error check and BEFORE ``report_free``, so
@@ -3452,6 +3470,8 @@ class Strategy:
                         + (f": {detail}" if detail else "")), self.lib, state)
             if probe_requests is not None:
                 self._install_probe_requests(state, probe_requests)
+            if magnifier_chart is not None:
+                self._install_magnifier_chart(state, magnifier_chart)
             t0 = time.perf_counter()
             self.lib.run_backtest_full(
                 state, bars, n,
@@ -5010,113 +5030,32 @@ def _tf_seconds(tf: str) -> int:
     return n * 60
 
 
-class DailyRebuild(NamedTuple):
-    """How a finer feed rebuilds a daily chart's bars
-    (_daily_bars_rebuilt)."""
-    missed: str | None        # the first bar it does not rebuild, or None
-    tail: tuple | None        # the input bar that completes a cut last bar
-
-
-def _daily_bars_rebuilt(chart_ohlcv: Path, feed: Path,
-                        chart_ts: list[int]) -> DailyRebuild:
-    """Whether the finer feed rebuilds every daily chart bar of the run: over
-    each bar's own span, from its stamp to the next bar's, the feed's first
-    open, extremes, last close and summed volume are the bar's. ``missed``
-    names the first bar it does not rebuild; a bar with no feed bar at all
-    is not rebuilt -- a feed that starts after the chart would warm nothing
-    the chart run warms.
-
-    The run's last bar is rebuilt in part when the feed stops inside it: both
-    lane feeds end at TradingView's range end, which falls inside that bar,
-    and TradingView's own last bar is the chart's, whole -- a position still
-    open is closed at that bar's close. The feed's part must open at the
-    bar's open and stay inside its extremes, and ``tail`` then completes it:
-    one input bar at the bar's last minute (the previous bar's last minute,
-    stepped by its stamps) that carries the rest of the chart bar -- its
-    high, low and close, the volume the feed's minutes leave, opening at the
-    feed's last close -- so the run's last daily bar is the chart's own and
-    is calculated, as the chart run's last bar is. ``tail`` is None when the
-    feed covers the bar, which is then rebuilt whole. A feed that stops
-    before the last bar's first minute, or inside a chart of one bar (no
-    earlier bar to step its last minute from), does not rebuild it."""
-    chart: dict[int, tuple[float, ...]] = {}
-    with chart_ohlcv.open(newline="", encoding="utf-8") as f:
-        for row, ts in _ohlcv_dict_rows(f, chart_ohlcv):
-            chart[ts] = tuple(
-                float(row[k] or 0.0) for k in ("open", "high", "low", "close", "volume"))
-    stamps = list(chart_ts)
-    if not stamps:
-        return DailyRebuild(None, None)
-    day_ms = 86_400_000
-    sums: list[list[float] | None] = [None] * len(stamps)
-    last_minute: list[int | None] = [None] * len(stamps)
-    k = 0
-    stopped_inside = True
+def _daily_magnifier_coverage(feed: Path, chart_ts: list[int], end_ms: int) -> int | None:
+    """Count daily spans containing at least one minute. None means an empty feed."""
+    covered = 0
+    index = 0
+    last_covered = -1
     with feed.open(newline="", encoding="utf-8") as f:
         reader = csv.reader(f)
         header = next(reader, None)
         if header is None:
-            return DailyRebuild("the finer feed is empty", None)
-        cols = [header.index(name) for name in
-                ("timestamp", "open", "high", "low", "close", "volume")]
+            return None
+        column = header.index("timestamp")
         for rec in reader:
             if not rec:
                 continue
-            cell = rec[cols[0]] if len(rec) > cols[0] else None
+            cell = rec[column] if len(rec) > column else None
             ts = _ohlcv_timestamp_at(cell, feed, reader.line_num)
-            if ts < stamps[0]:
+            if ts < chart_ts[0]:
                 continue
-            while k + 1 < len(stamps) and ts >= stamps[k + 1]:
-                k += 1
-            if k == len(stamps) - 1 and ts >= stamps[-1] + day_ms:
-                stopped_inside = False
+            if ts > end_ms:
                 break
-            o, h, l, c, v = (float(rec[i] or 0.0) for i in cols[1:])
-            acc = sums[k]
-            if acc is None:
-                sums[k] = [o, h, l, c, v]
-            else:
-                acc[1] = max(acc[1], h)
-                acc[2] = min(acc[2], l)
-                acc[3] = c
-                acc[4] += v
-            last_minute[k] = ts
-    n = len(stamps)
-    final = None
-    if stopped_inside:
-        if sums[-1] is None:
-            return DailyRebuild(
-                f"no finer bar in the daily bar of {_fmt_utc_ms(stamps[-1])}", None)
-        if n < 2:
-            return DailyRebuild(
-                f"the finer feed stops inside the chart's one daily bar "
-                f"({_fmt_utc_ms(stamps[-1])})", None)
-        final = stamps[-1] + (last_minute[-2] - stamps[-2]) \
-            if last_minute[-2] is not None else None
-    whole = n if final is None or final <= last_minute[-1] else n - 1
-    for index, stamp in enumerate(stamps[:whole]):
-        bar, acc = chart[stamp], sums[index]
-        if acc is None:
-            return DailyRebuild(f"no finer bar in the daily bar of {_fmt_utc_ms(stamp)}", None)
-        for name, want, got in zip(("open", "high", "low", "close"), bar, acc):
-            if want != got:
-                return DailyRebuild(
-                    f"the daily bar of {_fmt_utc_ms(stamp)} has {name} {want:.12g}, "
-                    f"the finer feed {got:.12g}", None)
-        if not math.isclose(bar[4], acc[4], rel_tol=1e-9, abs_tol=1e-9):
-            return DailyRebuild(
-                f"the daily bar of {_fmt_utc_ms(stamp)} has volume {bar[4]:.12g}, "
-                f"the finer feed {acc[4]:.12g}", None)
-    if whole == n:
-        return DailyRebuild(None, None)
-    o, h, l, c, v = chart[stamps[-1]]
-    acc = sums[-1]
-    if acc[0] != o or acc[1] > h or acc[2] < l:
-        return DailyRebuild(
-            f"the daily bar of {_fmt_utc_ms(stamps[-1])} opens at {o:.12g} inside "
-            f"{l:.12g} .. {h:.12g}, the finer feed's part at {acc[0]:.12g} inside "
-            f"{acc[2]:.12g} .. {acc[1]:.12g}", None)
-    return DailyRebuild(None, (final, acc[3], h, l, c, max(v - acc[4], 0.0)))
+            while index + 1 < len(chart_ts) and ts >= chart_ts[index + 1]:
+                index += 1
+            if index != last_covered:
+                covered += 1
+                last_covered = index
+    return covered
 
 
 class MagnifierPlan(NamedTuple):
@@ -5149,22 +5088,10 @@ def _declared_magnifier_plan(params: dict, chart_ohlcv: Path, run_kwargs: dict,
     (w9mag-fx-eth-15-off) enter alike and part on 7 of the 23 exits
     tests/fixtures/magnifier_intrabars replays.
 
-    A daily chart runs magnified the same way, on 60-minute intrabars
-    (TradingView's table row for 1D, source::tradingview_intrabar_timeframe),
-    where it keeps its own daily bars. The finer feed must rebuild them: over
-    each bar's span, stamp to stamp, its first open, extremes, last close and
-    summed volume are the bar's (_daily_bars_rebuilt) -- so on
-    OANDA:XAUUSD, OANDA:EURUSD and BINANCE:BTCUSDT, but not on an exchange
-    whose daily bar carries its official open and close or settlement (NSE,
-    NYSE, NASDAQ, CME), whose chart run is left as it was. The chart feed --
-    the venue's daily bars -- is installed as the run's daily feed
-    (``native_security_feeds``), whose stamps date the 1m aggregate's D bars
-    (the kernel's day-label rule, NativeExecutionConsumer::prepare_day_labels):
-    OANDA:XAUUSD's day stays the 21:00 UTC bar its tape is dated by, not the
-    1800-1700 session's 22:00 open. A daily feed the run already installs is
-    kept. TradingView's tapes of synthetic daily-chart probes
-    (tests/fixtures/daily_magnifier) resolve their orders on those intrabars
-    and date every one by the daily stamp.
+    A daily chart keeps its own prices and dates. Between its open and
+    close, a day with finer prices follows the 60-minute bars built from
+    those prices. A day without any follows its own highs and lows. The
+    recorded chart columns are independent of any daily request feed.
 
     ``declared-not-run`` otherwise, saying why: the probe turns the
     magnifier off (``runtime_overrides.bar_magnifier`` false), no magnifier
@@ -5174,9 +5101,8 @@ def _declared_magnifier_plan(params: dict, chart_ohlcv: Path, run_kwargs: dict,
     that 1m feed, _corpus_parity_magnifier_feed), the run already reads an
     auxiliary request.security feed, the chart is not coarser than 1m, the
     chart is coarser than one day -- a weekly, monthly or multi-day chart,
-    whose bars no installed feed dates -- or the finer feed does not rebuild
-    a daily chart's own bars. A not-run plan leaves the run exactly as it
-    was."""
+    whose bars no installed feed dates -- or the daily window has no
+    finer prices at all. A not-run plan leaves the run exactly as it was."""
     env = os.environ if env is None else env
 
     def not_run(why: str) -> MagnifierPlan:
@@ -5216,28 +5142,28 @@ def _declared_magnifier_plan(params: dict, chart_ohlcv: Path, run_kwargs: dict,
     if expected and feed_sha != expected:
         raise ValueError(
             f"{MAGNIFIER_FEED_ENV} sha256 {feed_sha} != {MAGNIFIER_FEED_SHA256_ENV} {expected}")
-    rebuilt = DailyRebuild(None, None)
-    if chart_seconds == 86400:
-        rebuilt = _daily_bars_rebuilt(Path(chart_ohlcv), feed, chart_ts)
-        if rebuilt.missed is not None:
-            return not_run(f"the finer feed does not rebuild the chart's own daily bars "
-                           f"({rebuilt.missed})")
     magnified = dict(run_kwargs)
     magnified.update(input_tf="1", script_tf=chart_tf, bar_magnifier=True,
                      ohlcv_start_ms=chart_ts[0],
                      ohlcv_end_ms=chart_ts[-1] + chart_seconds * 1000 - 1)
     detail = (f"run on the 1m feed {feed.name} (sha256 {feed_sha}), input_tf=1 "
               f"script_tf={chart_tf}, magnifier on")
-    if rebuilt.tail is not None:
-        magnified["ohlcv_tail_bar"] = rebuilt.tail
-        detail += (f"; the last daily bar, which the feed stops inside, completed "
-                   f"from the chart bar at {_fmt_utc_ms(rebuilt.tail[0])}")
     if chart_seconds == 86400:
+        covered = _daily_magnifier_coverage(feed, chart_ts, magnified["ohlcv_end_ms"])
+        if covered is None:
+            return not_run("the finer feed is empty")
+        if not covered:
+            return not_run("no finer bar in the daily chart's bounds")
+        chart_sha = _sha256_file(chart_ohlcv)
+        if chart_sha is None:
+            raise OSError(f"cannot hash the chart feed: {chart_ohlcv}")
+        magnified["magnifier_chart"] = {
+            "path": str(Path(chart_ohlcv).resolve()), "source_file_sha256": chart_sha,
+            "first_ms": chart_ts[0], "last_ms": chart_ts[-1],
+        }
+        detail += f"; {covered} of {len(chart_ts)} daily bars have finer prices"
         installed = dict(run_kwargs.get("native_security_feeds") or {})
         if not any(_tf_seconds(tf) == 86400 for tf in installed):
-            chart_sha = _sha256_file(chart_ohlcv)
-            if chart_sha is None:
-                raise OSError(f"cannot hash the chart feed: {chart_ohlcv}")
             installed[chart_tf] = {"path": Path(chart_ohlcv).resolve(),
                                    "source_file_sha256": chart_sha}
             detail += f"; the chart's daily bars are its daily feed (sha256 {chart_sha})"

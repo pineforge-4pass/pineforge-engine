@@ -2365,6 +2365,7 @@ void NativeExecutionConsumer::detach_bar_views() noexcept {
     }
     active_bar_views_.slots.clear();
     active_bar_views_.chart_labels.clear();
+    active_bar_views_.chart_only.clear();
     active_bar_views_.lower_path.reset();
     active_bar_views_.lower_segment = {nullptr, 0};
     pending_bar_views_ = {};
@@ -3565,6 +3566,8 @@ bool NativeExecutionConsumer::begin_ready(BacktestEngine& engine, NativeRunPhase
     dropped_accounts_ = 0;
     next_timeline_ordinal_ = 1;
     decision_floor_ms_ = initial_floor_ms;
+    if (!active_bar_views_.chart_only.empty())
+        decision_floor_ms_ = std::min(initial_floor_ms, active_bar_views_.chart_only.front().timestamp);
     has_floor_ = true;
     input_mode_ = InputMode::Unselected;
     current_frame_.reset();
@@ -12299,11 +12302,31 @@ void NativeExecutionConsumer::pump_batch(BacktestEngine& engine, const Bar* bars
     if (!check_abort_or_projection(engine, NativeFailureOperation::Input)) return;
     {
         PumpScope pump(*this);
-        for (int i = 0; i < n; ++i) {
+        // Merge complete chart bars into the walk without inventing input
+        // prices for subscriptions, or letting a later input reach them first.
+        const auto& chart_only = active_bar_views_.chart_only;
+        auto next_chart = chart_only.begin();
+        for (int i = 0; i < n || next_chart != chart_only.end();) {
             // Between inputs, even a pending aggregate is at a stable boundary:
             // its previous input has finished and no callback is in flight.
             if (!check_sigterm_abort(engine, true)) return;
             if (i != 0 && !check_abort(engine, NativeFailureOperation::Input)) return;
+            if (next_chart != chart_only.end() && (i == n || next_chart->timestamp < bars[i].timestamp)) {
+                const Bar& bar = *next_chart++;
+                if (!seal_stale_script(engine, bar.timestamp)) return;
+                active_bar_views_.lower_segment = {nullptr, 0};
+                auto span = script_interval_at(bar.timestamp).value_or(timestamp_partition(bar.timestamp));
+                span.open_ms = bar.timestamp;
+                auto base = coordinate_from(span, next_script_index_, -1, bar.timestamp,
+                    NativePriceProvenance::Confirmed, NativePathPhase::None);
+                base.completion = NativeCompletionKind::Confirmed;
+                last_price_ = bar.close;
+                has_last_price_ = true;
+                deliver_confirmed_script(engine, bar, base);
+                if (failed()) return;
+                ++next_script_index_;
+                continue;
+            }
             if (engine.metrics_streaming_.fold) {
                 auto& boundary = engine.metrics_streaming_.receipt.stop_boundary;
                 boundary.completed_marks = engine.metrics_streaming_.points;
@@ -12324,7 +12347,8 @@ void NativeExecutionConsumer::pump_batch(BacktestEngine& engine, const Bar* bars
             // continuation state, with none of its callbacks in flight.
             if (!check_sigterm_abort(engine, true)) return;
             if (!check_abort(engine, NativeFailureOperation::Input)) return;
-            presize_logs(static_cast<std::size_t>(i) + 1);
+            ++i;
+            presize_logs(static_cast<std::size_t>(i));
         }
         // stream_begin uses this pump for Warmup too. Its pending bucket must
         // carry into Realtime; only a complete batch ends its input here.
@@ -15989,7 +16013,7 @@ std::optional<std::size_t> NativeExecutionConsumer::batch_script_population(
     if (!running || running->phase != NativeRunPhase::Batch || run_is_stream_
         || script_period_.source
         || !script_tf_.is_calendar() || (n != 0 && !bars)) return std::nullopt;
-    std::size_t count = 0;
+    std::size_t count = active_bar_views_.chart_only.size();
     std::optional<native_calendar::NativeInterval> input;
     std::optional<native_calendar::NativeInterval> script;
     for (std::size_t i = 0; i < n; ++i) {

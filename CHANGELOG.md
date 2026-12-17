@@ -7,6 +7,7 @@ version number follows semantic versioning over the surfaces the
 
 ## Unreleased (2.0.0)
 
+- The bar magnifier now follows hourly prices between each day's own open and close, using the daily bar's path only on days without finer prices. (#1605)
 - The public wording check now reports internal machine names in tracked files under `scripts/` by path and line, without printing the names.
 - 2.0.0, breaking C report change: `net_profit` deducts open entry fees on both hosts, `gross_loss` and `commission_paid` include them, and `num_trades`, wins, losses and the `avg_trade` denominator count closes only. ABI 9 adds `pf_trade_t::entry_commission` and `pf_report_sink_summary_v1::open_count`.
 - `strategy.cancel("Close position order")` now cancels a pending `strategy.close_all()` order.

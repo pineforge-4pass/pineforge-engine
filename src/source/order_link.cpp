@@ -214,6 +214,10 @@ void OrderLink::walk_piece(const Bar& piece, std::size_t index, const Calculate&
         Run::ScriptScope script(run, calculate);
         run.at_point = true;
         run.phase = NativePathPhase::Open;
+        // A separate chart open and a smaller close have no second
+        // round. Collect their call before the orders at the next open.
+        if (index != 0 || piece.open != run.so_far.open)
+            run.walk.take_waiting(piece.open);
         run.walk.jump(piece.open, high_first ? NativePathPhase::High : NativePathPhase::Low);
         run.destination = high_first ? piece.high : piece.low;
         run.walk.move_after_reply(run.destination);

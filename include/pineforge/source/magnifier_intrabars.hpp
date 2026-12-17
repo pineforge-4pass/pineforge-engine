@@ -86,6 +86,10 @@ std::vector<HistoryTickCoverage> history_tick_window(
     const Bar* input, int n, const std::string& input_tf, const std::string& script_tf,
     const std::string& session, const std::string& timezone, bool magnified,
     const ChartLookup& lookup);
+std::vector<HistoryTickCoverage> history_tick_window(
+    const Bar* input, int n, const std::string& input_tf, const std::string& script_tf,
+    const std::string& session, const std::string& timezone, bool magnified,
+    const ChartLookup& lookup, const std::vector<Bar>& chart_only);
 std::unique_ptr<NativeLowerPathSource> make_magnifier_path_source(
     const Bar* bars, int n, const std::string& input_tf,
     const std::string& script_tf, const std::string& session,
