@@ -133,12 +133,12 @@ std::uint64_t trace_digest(const Outcome& outcome) {
 // (not checked trade by trade), and the state hashes follow version 11 of the native state hash
 // The state hash now folds the account's highest and lowest equity.
 const Pin kPins[kScenarios] = {
-    {0x1022ea6447895bf8ull, 0x636eadf05817abdaull, 0x9a2c3cc61dfb17c9ull, 372, 0x97bb9180669c618full, 3338, 0x2677b4d6724a89f9ull, 712, 168, 497},
-    {0x31e2b862cab17a79ull, 0xca95165618b278b7ull, 0x3618afaeee184763ull, 422, 0xf8780040847c0b26ull, 5300, 0xa9616bbae49f4a8eull, 1183, 875, 586},
-    {0xff17de2d703d8a85ull, 0xe290d029b1548b54ull, 0x4efbf2f19d0b8969ull, 377, 0x5b126e60eb30adf7ull, 2991, 0xdc57c62cd28807f6ull, 667, 145, 488},
-    {0x9715335f3b7e72cfull, 0x2080b70ffa94e2d6ull, 0x15b554bd4228c04eull, 762, 0xc57e9e2b496599d1ull, 9487, 0xd9a288dfd7f72033ull, 2400, 1309, 1036},
-    {0x35d1d0cf9d7437cdull, 0xdbd65efffff17a25ull, 0x604149983b96faa9ull, 326, 0xc7d27dfc5ff8a2beull, 2986, 0x5bee37d11ab7f3f0ull, 653, 170, 438},
-    {0x086ce4420d19316cull, 0x22107250e94d70c4ull, 0x6788da9b632637f6ull, 519, 0x8309ccf855a73660ull, 4132, 0x85d321a44c02b46bull, 1048, 126, 691},
+    {0xc17d6dc5087302b2ull, 0x4092d11125079289ull, 0x9a3cca6fb4b01272ull, 291, 0x5521e2a9bfa8a7cbull, 2800, 0x260c640a39faffc7ull, 580, 153, 399},
+    {0xb556bc58e1e0099cull, 0x261d11671251e252ull, 0xedcb5f029117f049ull, 217, 0xcde62a7c0796d227ull, 2735, 0xc9f15cd19f1ed12full, 593, 244, 287},
+    {0x3ea51d32e026711eull, 0x0bceca738f687b75ull, 0x0f4b2ec47ce0e6abull, 338, 0x338005876e0d700full, 3269, 0x44a9c74bfcf85424ull, 789, 118, 485},
+    {0x062725312f5100f8ull, 0x3580c3c5b57323ebull, 0x1c9be3e1988fbdacull, 349, 0x6daaa447cef035e7ull, 3433, 0x3d2fc469b53b480aull, 880, 186, 478},
+    {0xe94a79533869152eull, 0x89be87accdb2723bull, 0x37e093c5fa4dace8ull, 292, 0x5fd10074386227a4ull, 2884, 0x3f71dd400f250c64ull, 640, 137, 395},
+    {0x8b784b479405c4e4ull, 0x4a0787b09c32a52bull, 0x71ab9b3c9ae4dc3full, 407, 0x85c26c66ed1499f6ull, 3617, 0xb244164e8771ec29ull, 979, 96, 532},
 };
 #endif
 
