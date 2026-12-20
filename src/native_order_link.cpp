@@ -863,11 +863,30 @@ void NativeOrderLink::place(const Live& live, Ticket previous, std::optional<Quo
     const auto group = before ? cancel_group(*before) : 0;
     if (group && !continues_member(*before, live, *this, quoted)) {
         // Withdraw the old group before the successor can reuse its name.
-        // Waiting peers need the same receipt even when they have no price.
+        const auto ending = group_of(*before);
+        const auto stands = [&](const Live& peer) {
+            const auto id = peer.handle().incarnation;
+            if (const auto place = place_of(id)) return machine_.in_group(place, ending);
+            for (const auto& cover : machine_.cover())
+                if (has_leg(cover, id)) return machine_.in_group(cover.number, ending);
+            // Reservations can outlive their cover and wake on different lots.
+            Ticket reservation = 0;
+            for (const auto& lot : machine_.lots()) {
+                for (const auto& exit : lot.exits) {
+                    if (!has_leg(exit, id)) continue;
+                    reservation = exit.number;
+                    if (machine_.in_group(reservation, ending)) return true;
+                }
+            }
+            if (reservation) return false;
+            // Outside the book, check the price and any units already known.
+            return can_quote(peer.request().trigger) && bookable(peer);
+        };
         om::storage::Index<> targets(machine_.match_pool());
         cancellation_targets(previous, targets);
         for (const auto& peer : journal->live()) {
             if (peer.handle() == live.handle() || cancel_group(peer.request()) != group) continue;
+            if (!stands(peer)) continue;
             const auto id = peer.handle().incarnation;
             cancellation_targets(id, targets);
             if (withdrawn) withdrawn(id);

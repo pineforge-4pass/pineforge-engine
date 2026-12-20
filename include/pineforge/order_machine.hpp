@@ -1690,6 +1690,8 @@ public:
     Outcomes refuse(Ticket ticket, const std::string& key);
     Outcomes cancel(const std::set<Ticket>& tickets);
     Outcomes cancel_all();
+    // A cover counts only through a standing exit on one of its lots.
+    bool in_group(Ticket ticket, const Group& group) const;
     bool has_exit_target(const Scope& scope) const;
     // Each target maps an opening to its reservation. A filled ticket
     // remains addressed but cannot be spent twice on the same opening.

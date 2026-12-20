@@ -151,6 +151,13 @@ bool working(const Working& work) {
     return work.level && work.steps > 0;
 }
 
+// A withdrawal follows the name. A fill follows its original team even
+// if the name has since been reused. Both require a standing member.
+template<class Item>
+bool group_member(const Item& item, const Group& group, Ticket filled_team = 0) {
+    return item.team && (filled_team ? item.team == filled_team : item.terms.group == group);
+}
+
 // Only an earlier plan from the same sender holds units back. Each
 // sender starts with the whole lot, even when another has claimed it.
 struct LotClaims {
@@ -1795,6 +1802,16 @@ void Machine::displace(std::vector<Order>::iterator old, Ticket continuing,
     }
 }
 
+bool Machine::in_group(Ticket ticket, const Group& group) const {
+    if (!ticket) return false;
+    for (const auto& order : orders())
+        if (order.place == ticket) return group_member(order, group);
+    for (const auto& lot : lots())
+        for (const auto& x : lot.exits)
+            if ((x.number == ticket || x.cover == ticket) && group_member(x, group)) return true;
+    return false;
+}
+
 // The filling order has already left the queue. Only working members
 // participate; a call that covers future lots is not itself an order.
 bool Machine::act(const Group& group, const Turn* filled, Round* round, Withdrawals* withdrawals,
@@ -1802,7 +1819,7 @@ bool Machine::act(const Group& group, const Turn* filled, Round* round, Withdraw
     if (filled ? !filled->order.team : group.kind != Group::Cancel) return false;
     ++book_revision_;
     const auto belongs = [&](const auto& item) {
-        return item.team && (filled ? item.team == filled->order.team : item.terms.group == group);
+        return group_member(item, group, filled ? filled->order.team : 0);
     };
     const auto withdraw = [&](Side side) {
         return group.kind == Group::Cancel || side != filled->order.side;
