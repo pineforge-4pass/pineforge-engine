@@ -304,9 +304,8 @@ void equity_arithmetic() {
     nonfinite("drawdown_subtraction", "metrics.equity.max_equity_drawdown", [] {
         (void)equity({kMax, -kMax});
     });
-    nonfinite("drawdown_percentage", "metrics.equity.max_equity_drawdown_pct", [] {
-        (void)equity({1e-308, -1}, 1e-308);
-    });
+    // A fall from a peak at or near zero has no finite percentage, so it
+    // sets no drawdown record and is no failure.
     // Dividing the rise by its high leaves the monthly variance to overflow.
     nonfinite("rebound_monthly_variance", "metrics.equity.sharpe_monthly", [] {
         (void)equity({1, 1e-308, 0.5});

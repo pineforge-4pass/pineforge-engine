@@ -349,20 +349,17 @@ void decimal_residue_then_flatten() {
     book.seed({sibling, lot("B1", 22, 0.1, 100, 0, 2000, 20, 0, 0),
                lot("B2", 22, 0.2, 100, 0, 4000, 40, 0, 0)});
     book.fee(0);
-    applied(book, order_action::Reduce{0.3}, owner(), fill(100), {0.3, 1, 2, 100, 100, 0, 2});
-    if (book.lots().size() == 2) {
-        same_lot(book.lots()[0], sibling);
-        CHECK(book.lots()[1].qty == 0x1p-55);
-        CHECK(book.lots()[1].entry_incarnation == 22);
-        CHECK(book.lots()[1].time == 4000 && book.lots()[1].entry_bar_index == 40);
-    }
+    // Units are whole steps: the reduction closes the owner's 0.1 and 0.2
+    // lots whole and leaves no remainder lot or row.
+    applied(book, order_action::Reduce{0.3}, owner(), fill(100), {0.3, 1, 1, 100, 100, 0, 2});
+    if (book.lots().size() == 1) same_lot(book.lots()[0], sibling);
     CHECK(book.rows().size() == 2);
     if (book.rows().size() == 2) {
         CHECK(book.rows()[0].qty == 0.1);
-        CHECK(book.rows()[1].qty == 0x1.9999999999999p-3);
+        CHECK(book.rows()[1].qty == 0.2);
     }
-    applied(book, execution::Flatten{}, owner(), fill(100), {0x1p-55, 1, 1, 100, 100, 0, 1});
-    check_row(book, 2, "B2", 0x1p-55, 100, 0, 0, 4000, 40);
+    // Nothing of the owner is left for the flatten that follows.
+    refused(book, execution::Flatten{}, owner(), fill(100), execution::Status::InvalidCloseTarget);
     if (book.lots().size() == 1) same_lot(book.lots()[0], sibling);
 }
 

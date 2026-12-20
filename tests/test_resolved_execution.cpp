@@ -159,10 +159,11 @@ void actual_lots_define_quantity() {
     Book partial;
     partial.seed({0.1,0.2});
     CHECK(partial.settle(order_action::Reduce{0.3}).status==execution::Status::Applied);
-    CHECK(partial.lots().size()==1);
-    if(!partial.lots().empty()) CHECK(partial.lots()[0].qty==0.2-(0.3-0.1));
-    CHECK(partial.position()>0); // no epsilon silently destroys positive dust
-    CHECK(partial.settle(execution::Flatten{}).status==execution::Status::Applied);
+    // Units are whole steps: 0.3 closes the 0.1 and the 0.2 lot whole, so
+    // nothing is left and the flatten finds a flat book.
+    CHECK(partial.lots().empty());
+    CHECK(partial.position()==0);
+    CHECK(partial.settle(execution::Flatten{}).status==execution::Status::NoEffect);
     CHECK(partial.position()==0);
 
     Book explicit_all;

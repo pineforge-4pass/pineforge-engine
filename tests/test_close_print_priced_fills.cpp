@@ -8,9 +8,10 @@
 namespace {
 using namespace r4_test;
 
-// Only market orders can fill after the confirmed closing calculation. The
-// first bar supplies a best price for a trail. The second calculation places
-// the order under test at a close of 50. The third bar stands at 49.75.
+// Orders run on the close: after the closing calculation a second round
+// fills at the closing price each order that price reaches. The first bar
+// supplies a best price for a trail. The second calculation places the
+// order under test at a close of 50. The third bar stands at 49.75.
 template<class Place>
 bool check(const char* name, Place place, bool at_close) {
     Host host;
@@ -137,11 +138,11 @@ int main() {
     }
     // Derived, not measured: the print after the calculation takes the market order.
     errors += !check("market", buy(no::Market{}), true);
-    // Only market orders fill in the confirmed closing round. These four
-    // priced orders first trade at the next open, on bar 2 at 49.75.
-    errors += !check("buy stop", buy(no::Stop{49.5}), false);
-    errors += !check("buy limit", buy(no::Limit{51}), false);
-    errors += !check("buy stop-limit", buy(no::StopLimit{49.5, 50.5}), false);
-    errors += !check("sell trail", tighten, false);
+    // The closing price of 50 reaches each of these four priced orders, so
+    // the closing round fills them on bar 1 at 50.
+    errors += !check("buy stop", buy(no::Stop{49.5}), true);
+    errors += !check("buy limit", buy(no::Limit{51}), true);
+    errors += !check("buy stop-limit", buy(no::StopLimit{49.5, 50.5}), true);
+    errors += !check("sell trail", tighten, true);
     return errors != 0;
 }
