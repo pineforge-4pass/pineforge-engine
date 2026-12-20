@@ -999,11 +999,36 @@ static void overflow_matching_plan_row() {
     }
 }
 
+// A fall from a peak so near zero that its percentage is not a finite number
+// records the drop but no percentage, and is no failure. A fall from an
+// ordinary peak still records both.
+void drawdown_from_near_zero_peak() {
+    row = "drawdown_near_zero_peak";
+    try {
+        metrics::EquityExtremes path;
+        double low = 1e-308, peak = 1e-308;
+        path.settle(-1.0, 0.0, low, peak);
+        // 1e-308 - (-1) rounds to 1, and 1 / 1e-308 * 100 is not finite.
+        CHECK(path.drawdown == 1.0);
+        CHECK(path.drawdown_percent() == 0.0);
+        CHECK(low == -1.0 && peak == 1e-308);
+
+        metrics::EquityExtremes plain;
+        double plain_low = 100.0, plain_peak = 100.0;
+        plain.settle(50.0, 0.0, plain_low, plain_peak);
+        CHECK(plain.drawdown == 50.0);
+        CHECK(plain.drawdown_percent() == 50.0);
+    } catch (const std::exception&) {
+        CHECK(false);
+    }
+}
+
 int main() {
     report_trade_assembly();
     earlier_failure_keeps_its_code();
     trade_arithmetic();
     equity_arithmetic();
+    drawdown_from_near_zero_peak();
     annualization_span_rule();
     sub_day_monotonic_returns();
     compounded_overflow_fallback();
