@@ -492,7 +492,8 @@ _TRADE = {key: kind for key, kind in (
     ("entry_price", _number), ("exit_price", _number), ("qty", _number), ("pnl", _number),
     ("pnl_pct", _number), ("max_runup", _number), ("max_drawdown", _number),
     ("commission", _number), ("entry_bar_index", _integer), ("exit_bar_index", _integer),
-    ("open_at_end", _boolean), ("entry_incarnation", _count))}
+    ("open_at_end", _boolean), ("entry_incarnation", _count),
+    ("entry_commission", _N))}
 _EQUITY = {"time_ms": _integer, "equity": _N, "open_profit": _N}
 _EVENT = {"sequence": _count, "output": _S, "bar_index": _integer,
           "bar_open_ms": _I, "bar_close_ms": _I, "ordinal_in_bar": _integer,
