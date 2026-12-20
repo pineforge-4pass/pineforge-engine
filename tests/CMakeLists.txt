@@ -5355,6 +5355,25 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
     endif()
 endif()
 
+# Pinned private rows (tests/private_fixture_rows.txt) that the private overlay
+# registers through its own tests/lanes.d files. Without the overlay each row is
+# registered here as the pinned SKIP placeholder, so the fixture-less run keeps
+# the row and skips it; with the overlay the source is present and only the
+# overlay's registration exists, so no row is registered twice.
+set(_pf_overlay_lane_rows
+    test_issue_1142_week_on_daily_final
+    test_native_match_hash_witness
+    test_order_link_book
+    test_order_machine
+    test_session_day_edge_flags
+)
+foreach(_pf_overlay_row IN LISTS _pf_overlay_lane_rows)
+    if(NOT ${_pf_overlay_row} IN_LIST _pf_kernel_absent_rows AND NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${_pf_overlay_row}.cpp")
+        add_test(NAME ${_pf_overlay_row} COMMAND ${CMAKE_COMMAND} -E echo "SKIP private fixtures not present: tests/${_pf_overlay_row}.cpp")
+        set_tests_properties(${_pf_overlay_row} PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
+    endif()
+endforeach()
+
 # Private-fixture guarded rows (tests/private_fixture_rows.txt).
 if(NOT test_us_eq_a15_margin_brackets_l4a IN_LIST _pf_kernel_absent_rows AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test_us_eq_a15_margin_brackets_l4a.cpp")
     pineforge_add_unit_test(test_us_eq_a15_margin_brackets_l4a)
