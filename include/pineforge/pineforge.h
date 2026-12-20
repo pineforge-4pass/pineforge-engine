@@ -2337,7 +2337,8 @@ PF_API int strategy_set_symbol_feed_borrowed_v1(
 /* Layout 25 includes the additional symbol metadata in the engine and native state; 26 adds the engine's host symbol-string virtual and the native run spec's unfilled order cap. */
 /* Layout 27 uses the order machine and the native margin notice. */
 /* Layout 28 keeps live and projected lot balances in the order machine. */
-#define PF_STREAM_ENGINE_LAYOUT_VERSION 28u
+/* Layout 29 is the 2.0.0 engine: BacktestEngine and NativeExecutionConsumer changed size after layout 28. */
+#define PF_STREAM_ENGINE_LAYOUT_VERSION 29u
 
 /** Optional module declaration that its strategy handles point directly to
  *  a BacktestEngine with the returned #PF_STREAM_ENGINE_LAYOUT_VERSION.
