@@ -499,6 +499,39 @@ void huge_unrelated_sibling() {
     if (book.lots().size() == 1) same_lot(book.lots()[0], sibling);
     near(book.marked(1), 9994);
 }
+
+// A reduction at or above what its scope holds closes exactly what is held:
+// the cap comes before the units are counted, so a sum that floating point
+// leaves just above the held units, a larger wish and a huge one all close
+// the same lots as the held units themselves. Once for the whole book across
+// two openings, once for one opening that holds both fills.
+double close_held(double wish, bool one_opening) {
+    Fixture book;
+    book.seed({lot("P", 22, 0.1, 100, 0, 2000, 20, 0, 0),
+               lot("Q", one_opening ? 22 : 33, 0.2, 100, 0, 4000, 40, 0, 0)});
+    book.fee(0);
+    const execution::CloseScope scope =
+        one_opening ? owner() : execution::CloseScope{execution::Book{}};
+    const auto inspection = book.inspect(order_action::Reduce{wish}, fill(100), scope);
+    CHECK(inspection.status == execution::Status::Applied);
+    CHECK(inspection.resulting_abs_units == 0 && inspection.resulting_lot_count == 0);
+    const auto result = book.settle(order_action::Reduce{wish}, fill(100, inspection.current_ticket), scope);
+    CHECK(result.status == execution::Status::Applied);
+    CHECK(result.closed_units == inspection.closed_units);
+    CHECK(result.opened_units == 0 && result.closed_trade_count == 2);
+    CHECK(book.position() == 0 && book.lots().empty() && book.rows().size() == 2);
+    return result.closed_units;
+}
+
+void wish_at_or_above_held() {
+    current_case = "13-wish-at-or-above-held";
+    for (const bool one_opening : {false, true}) {
+        const double held = close_held(0.3, one_opening);
+        const double summed = 0.1 + 0.2;
+        for (const double wish : {summed, summed + 1e-9, 1e300})
+            CHECK(same_bits(close_held(wish, one_opening), held));
+    }
+}
 } // namespace
 
 int main() {
@@ -515,7 +548,8 @@ int main() {
     selected_transact_refused();
     valid_target_validation();
     huge_unrelated_sibling();
-    std::printf("%s test_native_scoped_close: %d checks, %d failures, 12 cases\n",
+    wish_at_or_above_held();
+    std::printf("%s test_native_scoped_close: %d checks, %d failures, 13 cases\n",
                 failures ? "FAIL" : "PASS", checks, failures);
     return failures ? 1 : 0;
 }
