@@ -1,4 +1,4 @@
-/* The policy prefix already entitled INT23 to the decision's session tail.
+/* In 1.x, the policy prefix already gave callers access to the decision's session fields.
  * Publish that prefix in the current ABI and check the actual decision
  * against both headers. The 1.x callback table itself is no longer accepted. */
 #include <pineforge/native_c_api.h>

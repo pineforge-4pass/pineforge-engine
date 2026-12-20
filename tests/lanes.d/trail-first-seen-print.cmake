@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_trail_first_seen_print)
+pineforge_add_unit_test(test_trail_first_seen_print)

@@ -187,7 +187,7 @@ void test_clock_skips_quiet_slots() {
     CHECK(strategy.stream_begin(warmup, 1, "1", "1"));
     CHECK(strategy.stream_advance_time(240'000));
 
-    // Source: derived: rules :224, 4 - 3 minutes without prints = the warmup alone.
+    // Source: derived: live takes the history form; no prints = the warmup alone.
     CHECK(strategy.bars.size() == 1);
 }
 

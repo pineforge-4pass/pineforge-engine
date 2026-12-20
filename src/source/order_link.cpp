@@ -616,7 +616,12 @@ order_machine::Due OrderLink::Run::look(double price, order_machine::Steps waiti
     const bool has_position = !account.state().lots.empty();
     if (has_position)
         host.observe_equity(balance.settled, balance.outstanding, balance.open);
-    // Closing replies are not new halts. Compare ticks after orders trade.
+    // Special case. The daily loss limit is not checked on a closing reply, nor
+    // again at the price where an order has just traded; it is next checked at a
+    // different price. It is here only to match the reference behaviour. The
+    // general rule that replaces it checks the limit at every price the account
+    // is valued at, the same for every order and every reply. To be removed
+    // after 2.0.0.
     if (!closing && has_position && risk.fill_price() != price)
         risk.look_loss(equity, price);
     risk.mark_day(equity, price);

@@ -169,7 +169,12 @@ inline bool has_windows(std::string_view session, std::string_view windows) {
         (session.size() == windows.size() || session[windows.size()] == ':');
 }
 
-// Allow-list for the stamp lead relative to the first trading open (#1407).
+// Special case. A session whose only window is "1800-1700" starts its daily
+// bar stamp 60 minutes before the first trading open; every other session
+// starts at the open. It is here only to match the reference behaviour. The
+// general rule that replaces it takes the stamp lead from the session
+// calendar's own data, the same for every session, with no session named in
+// the code. To be removed after 2.0.0.
 inline int day_stamp_lead(const native_calendar::SessionCalendar& calendar) {
     return has_windows(calendar.literal(), "1800-1700") ? 60 : 0;
 }

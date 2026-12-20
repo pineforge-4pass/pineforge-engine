@@ -6201,40 +6201,6 @@ bool WorkingRequestCore::effective_host_units_at_step(const PendingAdjustments& 
     return true;
 }
 
-Preparation<PreparedMutation> WorkingRequestCore::prepare_book_binding(
-        const RequestHandle& target, const EvaluationContext& context,
-        const PositionNonflat& book, uint64_t& next_timeline_ordinal) {
-    std::size_t index = 0;
-    if (classify(target, &index) != TargetKind::Live)
-        return NoChange{NoChangeReason::NotWorking};
-    const auto& live = live_[index];
-    if (!std::holds_alternative<UnboundBookClose>(live.authority))
-        return NoChange{NoChangeReason::NoTransition};
-    const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
-    MutationPlan plan = begin_plan();
-    const auto bound = kept_book_close(book, context, identity_, ordinal);
-    if (binds_kept(live, book)) {
-        plan.skipped_ordinal = ordinal;
-    } else {
-        CloseBoundEvent event;
-        event.ordinal = ordinal;
-        event.definition = live.definition;
-        event.cycle = bound.cycle;
-        event.side = bound.side;
-        event.cursor = context.cursor;
-        event.before = live.authority;
-        event.after = bound;
-        plan.events.emplace_back(std::move(event));
-    }
-    LiveRequest updated = live;
-    updated.authority = bound;
-    updated.allowance = evaluated_allowance(live, context.cursor.point.ordinal);
-    plan.live_change = kLiveUpdate;
-    plan.live_index = index;
-    plan.live_row = std::move(updated);
-    return finish_mutation(std::move(plan));
-}
-
 Preparation<PreparedMutation> WorkingRequestCore::prepare_evaluation(
         const RequestHandle& target,
         const EvaluationContext& context,
@@ -6292,7 +6258,41 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_evaluation(
         if (!nonflat || nonflat->cycle <= 0) {
             return PreparationError{CoreFailure::MissingObservation, EventId{identity_, 0}, target};
         }
-        return prepare_book_binding(target, context, *nonflat, next_timeline_ordinal);
+        if (binds_kept(live, *nonflat)) {
+            const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
+            MutationPlan plan = begin_plan();
+            LiveRequest updated = live;
+            updated.authority = kept_book_close(*nonflat, context, identity_, ordinal);
+            updated.allowance = evaluated_allowance(live, context.cursor.point.ordinal);
+            plan.live_change = kLiveUpdate;
+            plan.live_index = live_index;
+            plan.live_row = std::move(updated);
+            plan.skipped_ordinal = ordinal;
+            return finish_mutation(std::move(plan));
+        }
+        const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
+        MutationPlan plan = begin_plan();
+        LiveRequest updated = live;
+        BookClose bound;
+        bound.cycle = nonflat->cycle;
+        bound.side = nonflat->side;
+        bound.binding_event = EventId{identity_, ordinal};
+        bound.binding_cursor = context.cursor;
+        CloseBoundEvent bound_event;
+        bound_event.ordinal = ordinal;
+        bound_event.definition = live.definition;
+        bound_event.cycle = bound.cycle;
+        bound_event.side = bound.side;
+        bound_event.cursor = context.cursor;
+        bound_event.before = live.authority;
+        bound_event.after = bound;
+        updated.authority = bound;
+        updated.allowance = evaluated_allowance(live, context.cursor.point.ordinal);
+        plan.events.emplace_back(std::move(bound_event));
+        plan.live_change = kLiveUpdate;
+        plan.live_index = live_index;
+        plan.live_row = std::move(updated);
+        return finish_mutation(std::move(plan));
     }
 
     const auto scope = bound_scope_empty(live.authority, observation);
@@ -7603,7 +7603,7 @@ Preparation<WorkingRequestCore::ExecutionValues> WorkingRequestCore::execution_v
     if (reversal_plan) {
         if (!has_units_allowance || !finite_nonzero(plan_reverse->signed_units)
             || ((proposal.inspected_opened_units > 0.0) != (plan_reverse->signed_units > 0.0))
-            || proposal.inspected_opened_units != plan_reverse->signed_units
+            || compare(std::abs(proposal.inspected_opened_units), std::abs(plan_reverse->signed_units)) != 0
             || compare(std::abs(proposal.inspected_opened_units), cap) != 0
             || compare(std::abs(proposal.inspected_opened_units), allowance_left) != 0) {
             return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};

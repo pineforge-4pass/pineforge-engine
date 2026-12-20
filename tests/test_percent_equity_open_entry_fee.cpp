@@ -132,11 +132,11 @@ public:
         default_qty_value_ = 100.0;
         commission_type_ = CommissionType::PERCENT;
         commission_value_ = 1.0;
-        margin_long_ = 0.0;
-        margin_short_ = 0.0;
+        margin_short_ = 100.0;
         process_orders_on_close_ = true;
         syminfo_.pointvalue = 1.0;
         syminfo_mintick_ = 0.01;
+        set_margin_call_enabled(false);
     }
 
     void on_source_bar(const Bar&) override {
@@ -172,12 +172,11 @@ public:
         default_qty_value_ = 1.0;
         commission_type_ = CommissionType::PERCENT;
         commission_value_ = 10.0;
-        margin_long_ = 0.0;
-        margin_short_ = 0.0;
         process_orders_on_close_ = true;
         qty_step_ = 0.0001;
         syminfo_.pointvalue = 1.0;
         syminfo_mintick_ = 0.01;
+        set_margin_call_enabled(false);
     }
 
     void on_source_bar(const Bar&) override {

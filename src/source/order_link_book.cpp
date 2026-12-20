@@ -20,8 +20,32 @@
 #include <utility>
 #include <vector>
 
+namespace pineforge::order_machine {
+order_action::CommissionBasis order_ticket(const Terms&, double, double, double);
+double booked_average(EntryValue, double, std::size_t,
+    const std::function<std::pair<double, double>(std::size_t)>&, double, double);
+}
+
 namespace pineforge::source {
 namespace {
+
+Trade reported_cut(const order_machine::Account::Closed& cut, double units, double point_value, double rate) {
+    Trade row{};
+    row.entry_price = cut.entry;
+    row.exit_price = cut.exit;
+    row.is_long = cut.steps > 0;
+    row.qty = units;
+    row.entry_commission = cut.entry_fee;
+    row.exit_commission = cut.exit_fee;
+    row.commission = cut.entry_fee + cut.exit_fee;
+    row.pnl = cut.profit;
+    row.pnl_pct = internal::closed_trade_return_percent(row, point_value, rate);
+    row.max_runup = cut.run_up;
+    row.max_drawdown = std::abs(cut.drawdown);
+    row.sampled_max_runup = cut.run_up_percent;
+    row.sampled_max_drawdown = cut.drawdown_percent;
+    return row;
+}
 
 void require_applied(execution::Status status, const char* part, std::uint64_t incarnation) {
     using execution::Status;
@@ -111,7 +135,6 @@ native_order::RequestDefinition OrderLink::Run::child_order(
                                        NativeAnchorRounding::Directional};
     }
     request.trigger = order_trigger({{leg.kind, level.value_or(0)}, leg.offset}, request.anchor);
-    request.fill_priority = fill_point_priority(request.trigger, !parent_buy);
     return definition;
 }
 
@@ -128,7 +151,6 @@ native_order::RequestDefinition OrderLink::Run::placement(const order_machine::O
     const double units = order_machine::book_units(order.steps, market.step);
     request.intent = native_order::Transact{buy ? units : -units};
     request.trigger = order_trigger({order.price}, request.anchor);
-    request.fill_priority = native_order::fill_point_priority(request.trigger, buy);
     return definition;
 }
 
@@ -285,7 +307,6 @@ native_order::ExecutionAppliedEvent OrderLink::Run::execution_event(
     const double left = order_machine::book_units(fill.left, market.step);
     request.intent = native_order::Transact{buy ? before : -before};
     request.trigger = order_trigger(fill.trigger, request.anchor);
-    request.fill_priority = native_order::fill_point_priority(request.trigger, buy);
     if (fill.team) {
         const auto effect = fill.terms.group.kind == order_machine::Group::Cancel
             ? native_order::GroupEffect::Cancel : native_order::GroupEffect::Reduce;
@@ -511,16 +532,26 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
     }
     if (due) require_applied(Status::InvalidBook, action, part.incarnation);
 
+    // The account has already priced these cuts. Lend their numbers to
+    // the settlement stage until it has emitted this fill's trade rows.
+    Trade single{};
+    std::vector<Trade> multiple;
+    if (!whole_child && !rows.empty() && stage.closes) {
+        stage.close_slice_count = stage.closing_indices.size();
+        if (stage.close_slice_count > 1) multiple.resize(stage.close_slice_count);
+        stage.close_slices = multiple.empty() ? &single : multiple.data();
+        for (std::size_t i = 0; i < stage.close_slice_count; ++i)
+            stage.close_slices[i] = reported_cut(rows[i], stage.closing_quantities[i], settings.point_value, rate);
+    }
+
     // Give the host the rows and the surviving lots together. Its ordinary
     // quantity walk would split the same order a second time in units.
     Steps total = fill.opened;
-    order_machine::EntryValue entries;
     std::size_t survivors = 0;
     for (std::size_t i = 0; i < left.size(); ++i) {
         if (!left[i]) continue;
         total += left[i];
         auto& kept = stage.survivors[i];
-        entries.add(host.accounting_price(kept.price), kept.qty);
         if (survivors != i) stage.survivors[survivors] = std::move(kept);
         ++survivors;
     }
@@ -528,8 +559,9 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
     stage.after_qty = book_units(total, market.step);
     // Check the charges in booking order, with any opening share last.
     double fees = 0.0;
-    for (double units : stage.closing_quantities) {
-        const double cost = order_action::commission_share(stage.ticket, units);
+    for (std::size_t i = 0; i < stage.closing_quantities.size(); ++i) {
+        const double cost = stage.close_slices ? stage.close_slices[i].exit_commission
+            : order_action::commission_share(stage.ticket, stage.closing_quantities[i]);
         if (!std::isfinite(cost)) {
             engine_command_value_invalid_or_count("fee.commission", EngineValueStage::fee,
                                                   EngineValueReason::nonfinite);
@@ -548,9 +580,12 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
         fees = checked_execution_fee(fees + opening_fee);
         if (!std::isfinite(fees))
             require_applied(Status::InvalidAccounting, action, part.incarnation);
-        entries.add(host.accounting_price(part.price), stage.opening);
     }
-    stage.after_price = entries.average(stage.after_qty);
+    stage.after_price = order_machine::booked_average({}, stage.after_qty, survivors,
+        [&](std::size_t i) {
+            const auto& lot = stage.survivors[i];
+            return std::pair{lot.price, lot.qty};
+        }, part.price, stage.opening);
 
     checked_execution_fee(stage.ticket.amount);
     if (!std::isfinite(stage.ticket.amount))
@@ -616,7 +651,6 @@ bool OrderLink::Run::book_children() {
     struct Opening {
         Steps left = 0;
         std::size_t turn = 0;
-        std::size_t slice_end = 0;
         ClosedLotExcursion excursion;
         double outstanding = 0;
     };
@@ -635,8 +669,7 @@ bool OrderLink::Run::book_children() {
             || lots[lot.index].qty != book_units(lot.steps, market.step)
             || originals[lot.index].left)
             return false;
-        originals.set(lot.index, {lot.steps, order.size(), 0, {},
-                                 host.open_entry_commission(lots[lot.index])});
+        originals.set(lot.index, {lot.steps, order.size(), {}, host.open_entry_commission(lots[lot.index])});
         order.push_back(lot.index);
     }
 
@@ -645,7 +678,6 @@ bool OrderLink::Run::book_children() {
         std::size_t lot, child;
         Steps steps;
         double outstanding;
-        double booked_profit = 0.0;
     };
     order_machine::storage::Rows<Slice> slices(settlement_pool);
     slices.reserve(child_rows);
@@ -672,21 +704,20 @@ bool OrderLink::Run::book_children() {
         }
     }
     if (slices.size() != child_rows) return false;
-    const bool recut = std::any_of(slices.begin(), slices.end(),
+    const bool fifo = std::any_of(slices.begin(), slices.end(),
         [](const Slice& slice) { return slice.lot != slice.child; });
 
-    // Quote the entire FIFO group from the opening book. A slice can
-    // precede its own child, and settlement changes that book in place.
-    // Use the ledger's fixed transfer workspace only. The group's optional
-    // bytes, including all its index rows, belong to settlement_pool.
+    // Only replay needs the original transactions. They are not settlements:
+    // the account's cuts already say which lot each child closed.
+    auto* replay = host.report_replay_state();
     TradeLedger whole(std::size_t{0});
     whole.set_scratch_directory(host.report_scratch_directory());
     const execution::PhysicalExecutionContext context{bar.time_ms, bar.index, std::nullopt, rate};
-    for (std::size_t i = 0; recut && i < count; ++i) {
+    for (std::size_t i = 0; replay && fifo && i < count; ++i) {
         const auto& original = originals[i];
         const auto& lot = lots[i];
         const auto& child = children[original.turn];
-        const auto exit_fee = host.execution_commission_at(child.price, lot.qty, rate);
+        const auto exit_fee = order_machine::order_ticket(terms, rate, child.price, lot.qty).amount;
         auto row = host.build_close_trade_with_costs(lot, lot.qty, child.price,
             child.side == order_machine::Side::Sell, host.open_entry_commission(lot),
             exit_fee, context, &original.excursion, false);
@@ -694,65 +725,35 @@ bool OrderLink::Run::book_children() {
         whole.push_back(std::move(row));
     }
 
-    // A later slice can fail even when every whole close is finite.
-    // Validate the entire FIFO split before replacing any settlement.
-    TradeLedger amended(std::size_t{0});
-    amended.set_scratch_directory(host.report_scratch_directory());
-    if (recut) {
+    // Validate all the account receipts before publishing the first child.
+    if (fifo) {
         std::int64_t wins = host.win_trades_count_, losses = host.loss_trades_count_;
         std::int64_t evens = host.eventrades_count_;
         auto prefix = host.trade_list_fold();
         auto sums = host.closed_profit_sums();
-        for (const auto lot : order) {
-            const auto transaction = whole.numeric_at(lot);
-            const auto ticket = order_action::commission_basis(transaction.exit_commission, transaction.qty);
-            while (amended.size() < slices.size() && slices[amended.size()].child == lot) {
-                auto slice = slices[amended.size()];
-                Trade row = whole[slice.lot];
-                row.qty = book_units(slice.steps, market.step);
-                const auto& open = lots[slice.lot];
-                row.entry_commission = open.entry_fee(row.qty);
-                auto original = originals[slice.lot];
-                // Transfer the change in this lot's fee before replacing the
-                // slice's remaining fee with the whole book's for the list.
-                const double paid = original.outstanding - slice.outstanding;
-                original.outstanding = std::exchange(slice.outstanding, 0.0);
-                originals.set(slice.lot, original);
-                row.exit_commission = order_action::commission_share(ticket, row.qty);
-                row.commission = row.entry_commission + row.exit_commission;
-                const double gross = host.lot_profit(row.entry_price, row.exit_price, row.qty, row.is_long, rate);
-                row.pnl = order_action::after_fees(gross, row.entry_commission, row.exit_commission);
-                row.pnl_pct = internal::closed_trade_return_percent(row, settings.point_value, rate);
-                const auto cut = rows[amended.size()];
-                row.max_runup = cut.run_up;
-                row.max_drawdown = std::abs(cut.drawdown);
-                record_cut_samples(row, cut);
-                slice.booked_profit = order_action::after_fees(gross, paid, row.exit_commission);
-                sums.add(slice.booked_profit);
-                // Same left-to-right sum as open_entry_fees, without a
-                // duplicate book of all the entry labels and comments.
-                for (const auto& opening : originals) slice.outstanding += opening.outstanding;
-                slices.set(amended.size(), slice);
-                internal::set_close_total(row, prefix, slice.outstanding);
-                if (!internal::closed_row_all_finite(row) || !(row.qty > 0) || !sums.finite()
-                    || !std::isfinite(row.cumulative_pnl)) {
-                    // The fills stand. Keep the unsplit closes in opening
-                    // order and expose none of the failed amendment.
-                    for (const auto& opening : originals) {
-                        const auto child = children[opening.turn];
-                        settle(child, child.label, true);
-                    }
-                    throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
-                                                  "non-finite amended trade row");
+        for (std::size_t i = 0; i < slices.size(); ++i) {
+            const auto cut = rows[i];
+            const auto slice = slices[i];
+            auto row = reported_cut(cut, book_units(slice.steps, market.step), settings.point_value, rate);
+            sums.add(cut.profit);
+            auto original = originals[slice.lot];
+            original.outstanding = slice.outstanding;
+            originals.set(slice.lot, original);
+            double outstanding = 0;
+            for (const auto& item : originals) outstanding += item.outstanding;
+            internal::set_close_total(row, prefix, outstanding);
+            if (!internal::closed_row_all_finite(row) || !(row.qty > 0) || !sums.finite()
+                || !std::isfinite(row.cumulative_pnl)) {
+                for (const auto& opening : originals) {
+                    const auto child = children[opening.turn];
+                    settle(child, child.label, true);
                 }
-                if (row.pnl > 0) ++wins;
-                else if (row.pnl < 0) ++losses;
-                else ++evens;
-                amended.push_back(std::move(row));
+                throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
+                                              "non-finite amended trade row");
             }
-            auto opening = originals[lot];
-            opening.slice_end = amended.size();
-            originals.set(lot, opening);
+            if (row.pnl > 0) ++wins;
+            else if (row.pnl < 0) ++losses;
+            else ++evens;
         }
         if (std::max({wins, losses, evens}) > std::numeric_limits<int>::max())
             throw coded<std::overflow_error>(RunFailureCode::engine_invariant, {},
@@ -760,65 +761,13 @@ bool OrderLink::Run::book_children() {
     }
 
     const auto first = host.closed_trade_count();
-    auto* replay = host.report_replay_state();
     std::uint64_t settlement = 0;
-    std::size_t next = 0;
     for (std::size_t i = 0; i < count; ++i) {
         const auto& child = children[i];
-        const auto lot = order[i];
         const auto start = host.closed_trade_count();
-        const auto sums = host.closed_profit_sums();
-        const auto wins = host.win_trades_count_, losses = host.loss_trades_count_;
-        const auto even = host.eventrades_count_;
-        const auto end = originals[lot].slice_end;
-        auto event = settle(child, child.label, true);
-        if (host.closed_trade_count() != start + 1)
-            throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
-                                          "Global exit expected one row per opening");
+        auto event = settle(child, child.label);
         if (replay && i == 0) settlement = replay->trade(first).settlement;
-        const auto& excursion = originals[lot].excursion;
-        if (!recut) {
-            host.trades_.modify(start, [&](Trade& row) {
-                row.max_runup = excursion.favorable;
-                row.max_drawdown = excursion.adverse;
-                record_cut_samples(row, rows[i]);
-            });
-        } else {
-            const double ticket = whole.numeric_at(lot).exit_commission;
-            auto transaction = host.trades_[start];
-            // Replay needs the order's charge before it was shared.
-            transaction.exit_commission = ticket;
-            transaction.max_runup = excursion.favorable;
-            transaction.max_drawdown = excursion.adverse;
-            whole.replace_deferred(lot, transaction);
-
-            // Replace this one close before its account observation. Fold
-            // its slices forward from the exact sums before the close.
-            host.set_closed_profit_sums(sums);
-            host.win_trades_count_ = wins;
-            host.loss_trades_count_ = losses;
-            host.eventrades_count_ = even;
-            host.trades_.resize(start);
-            --closed;
-            while (next < end) {
-                auto row = amended[next];
-                // The committed whole close supplies the same five exit
-                // fields as the settlement stage's contiguous slice view.
-                row.exit_time = transaction.exit_time;
-                row.exit_id = transaction.exit_id;
-                row.exit_comment = transaction.exit_comment;
-                row.exit_from_bracket = transaction.exit_from_bracket;
-                row.exit_intent = transaction.exit_intent;
-                host.add_closed_profit(slices[next].booked_profit);
-                if (row.pnl > 0) ++host.win_trades_count_;
-                else if (row.pnl < 0) ++host.loss_trades_count_;
-                else ++host.eventrades_count_;
-                host.trades_.push_back(row, slices[next].outstanding);
-                ++next;
-                ++closed;
-            }
-            if (replay) replay->resize_trades(first + next);
-        }
+        for (auto j = start; j < host.closed_trade_count(); ++j) rows.pop_front();
 
         // Each fill owns exactly the rows it appended. Its callback records
         // their phase, including every slice produced by a split.
@@ -832,9 +781,9 @@ bool OrderLink::Run::book_children() {
                                                  : host.broker_fill_event_seq_;
             for (std::size_t j = 0; j < slices.size(); ++j) {
                 const auto& slice = slices[j];
-                const auto original = recut ? whole.numeric_at(slice.lot) : host.trades_.numeric_at(first + j);
+                const auto original = fifo ? whole.numeric_at(slice.lot) : host.trades_.numeric_at(first + j);
                 double units, child_fee = 0;
-                if (recut) {
+                if (fifo) {
                     const auto transaction = whole.numeric_at(slice.child);
                     units = transaction.qty;
                     child_fee = transaction.exit_commission;
@@ -843,9 +792,9 @@ bool OrderLink::Run::book_children() {
                 }
                 auto marker = original_trade(original, settlement + slice.lot, parent, j,
                                              slices.size(), slice.child, units);
-                marker.fifo = recut;
+                marker.fifo = fifo;
                 // A disabled fee has no operands. An enabled fee can round to zero.
-                if (recut && terms.fee != 0.0)
+                if (fifo && terms.fee != 0.0)
                     marker.exit_fees = report::ReplayTrade::ExitFees{
                         original.exit_commission, child_fee};
                 replay->replace(first + j, marker);
@@ -853,7 +802,6 @@ bool OrderLink::Run::book_children() {
         }
         publish(std::move(event), child);
     }
-    for (std::size_t i = 0; i < child_rows; ++i) rows.pop_front();
     return true;
 }
 

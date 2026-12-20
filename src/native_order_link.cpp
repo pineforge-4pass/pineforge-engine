@@ -119,6 +119,23 @@ om::Group group_of(const no::Request& request) {
     return group;
 }
 
+// Zero is not a group name. A market order can name a group without joining it.
+std::uint64_t cancel_group(const no::Request& request) {
+    const auto* member = request.group_member();
+    return member && member->effect == no::GroupEffect::Cancel ? member->group : 0;
+}
+
+// A size that binds at the arm or match still asks for units. Only a
+// quantity-free close or a size that grants no steps has none.
+bool continues_member(const no::Request& before, const no::LiveRequest& live,
+                      const NativeOrderLink& link, const std::optional<NativeOrderLink::Quote>& quoted) {
+    const auto& next = live.request();
+    return before.intent.index() == next.intent.index() && opening(before) == opening(next)
+        && before.trigger.index() == next.trigger.index() && cancel_group(before) == cancel_group(next)
+        && (quoted ? quoted->order.steps > 0
+                   : !std::holds_alternative<no::RemainingFlattenAll>(live.remaining) && link.bookable(live));
+}
+
 // An armed request may cover the whole book even though it names a parent.
 om::Scope scope_of(const no::LiveRequest& live) {
     if (const auto* bound = std::get_if<no::OpeningClose>(&live.authority))
@@ -177,14 +194,6 @@ bool awaiting_start(const no::LiveRequest& live) {
         || std::holds_alternative<no::StopLimitPending>(live.trigger_state);
 }
 
-// Only a price still at its initial trigger can take a side. Activation
-// fixes the side even while the price waits in the queue for its turn.
-bool can_take_side(const no::LiveRequest& live) {
-    return awaiting_start(live)
-        || std::holds_alternative<no::StopIdle>(live.trigger_state)
-        || std::holds_alternative<no::LimitReady>(live.trigger_state);
-}
-
 om::Steps free_steps(const om::Lot& lot, om::Steps& waiting) {
     const auto held = std::abs(lot.steps);
     const auto reserved = std::min(waiting, held);
@@ -193,6 +202,13 @@ om::Steps free_steps(const om::Lot& lot, om::Steps& waiting) {
 }
 
 } // namespace
+
+std::optional<om::Terms> independent_exit_terms(const no::WorkingRequestCore& core,
+                                                const NativeRunSpec& spec, om::Ticket id) {
+    const auto request = core.hold_live({core.identity(), id});
+    if (request && core.closes_by_lot(*request)) return account_terms(spec);
+    return {};
+}
 
 NativeOrderLink::Steps NativeOrderLink::waiting_cut() const {
     if (cut_revision_ == machine_.book_revision() && cut_tick_ == state().tick) return cut_steps_;
@@ -227,28 +243,20 @@ bool NativeOrderLink::held_back(const om::Order& order) const {
     return covered;
 }
 
-// A close has no side until its scope has a lot. Met before that, its order
-// goes back to wait. Collected with the entry that opens the position, it
-// goes back with the side of the new lots.
+// A close of the whole book has no side until a position gives it one. Met
+// before that, its order goes back to wait. Collected with the entry that
+// opens the position, it goes back with the side of the new lots. Lots that
+// were there when this visit began and have gone since end it instead.
 std::optional<om::Order> NativeOrderLink::without_side(const om::Order& order, Steps before) const {
     const auto closes = [&](Steps held) { return order.side == om::Side::Sell ? held > 0 : held < 0; };
     const auto held = machine_.held();
-    if (order.close || order.price.kind == Price::Market) return std::nullopt;
+    if (order.close || order.price.kind == Price::Market || closes(before) || closes(held)) return std::nullopt;
     const auto id = key_incarnation(order.terms.key);
     const auto* requests = access_().journal;
     if (!id || !requests) return std::nullopt;
     const auto live = requests->hold_live({requests->identity(), *id});
-    if (!live) return std::nullopt;
-    if (std::holds_alternative<no::CohortClose>(live->authority)) {
-        const auto selected = [&](const om::Lot& lot) {
-            return covers_lot(*live, openings_.at(lot.number), requests);
-        };
-        if (std::none_of(machine_.lots().begin(), machine_.lots().end(), selected)) return order;
-    } else if (!live->priced_book_close() || closes(before)) {
-        // A book close ends with the lots it covered at the start of the visit.
-        return std::nullopt;
-    }
-    if (closes(held) || !can_take_side(*live)) return std::nullopt;
+    if (!live || !(std::holds_alternative<no::UnboundBookClose>(live->authority)
+                   || std::holds_alternative<no::BookClose>(live->authority))) return std::nullopt;
     auto next = order;
     if (held) {
         next.side = held < 0 ? om::Side::Buy : om::Side::Sell;
@@ -681,12 +689,6 @@ void NativeOrderLink::sync_cohort(const Live& live, std::optional<no::Side> side
     const auto group = group_of(live.request());
     if (current != machine_.orders().end()) {
         if (side && current->side == direction) return;
-        // A plain price can wait in place. Only a stop-limit has an arm
-        // that could be spent on the wrong side before its lot arrives.
-        if (current->price.kind == Price::Limit || current->price.kind == Price::Stop) {
-            if (side) take_side(live);
-            return;
-        }
         // The other side meets its price anew.
         discard_activation(incarnation);
         cancel(incarnation, group);
@@ -699,7 +701,6 @@ void NativeOrderLink::sync_cohort(const Live& live, std::optional<no::Side> side
 }
 
 void NativeOrderLink::take_side(const Live& live) {
-    if (!can_take_side(live)) return;
     const auto incarnation = live.handle().incarnation;
     const auto side = machine_.held() < 0 ? om::Side::Buy : om::Side::Sell;
     // The order keeps its ticket and its group. One already collected at
@@ -729,11 +730,12 @@ void NativeOrderLink::protect(const Live& live, om::Instruction terms, Ticket pr
         // With no threshold, a waiting leg starts at its owner's fill.
         // The quote at submission may precede the first print entirely.
         leg.from_opening = !trail->arm_price && std::holds_alternative<no::WaitForApplied>(r.owner);
-        leg.level = trail->arm_price.value_or(leg.from_opening ? 0.0 : machine_.state().here);
+        leg.level = leg.from_opening ? 0.0
+                                     : trail->arm_price.value_or(std::numeric_limits<double>::quiet_NaN());
         leg.offset = trail->offset;
         // The core gives a fresh trail TrailWaitArm. A tracking successor
         // inherits the ride: amend its reservations so each lot keeps its
-        // best. An implicit start belongs to the original placement print.
+        // best. Keep the original threshold when retaining a started trail.
         if (previous && std::holds_alternative<no::TrailTrack>(live.trigger_state)) {
             for (const auto& cover : machine_.cover()) {
                 if (cover.scope.id != scope.id || !has_leg(cover, previous)) continue;
@@ -750,7 +752,7 @@ void NativeOrderLink::protect(const Live& live, om::Instruction terms, Ticket pr
     om::Cover next{std::move(terms), scope, wish(live),
                    om::storage::Slice<om::Leg>(machine_.match_pool())};
     if (covers_opening(r)) {
-        if (previous) cancel(previous, {}, withdrawn);
+        if (previous) cancel(previous, next.terms.group, withdrawn);
         leg.client_terms = live.handle().incarnation;
         for (const auto& cover : machine_.cover()) {
             if (cover.scope.id != scope.id || !(cover.terms.group == next.terms.group)
@@ -783,7 +785,7 @@ void NativeOrderLink::protect(const Live& live, om::Instruction terms, Ticket pr
         machine_.amend(amendment, std::move(next), targets);
         return;
     }
-    if (previous) displace(previous, &next, {}, withdrawn);
+    if (previous) displace(previous, &next, next.terms.group, withdrawn);
     machine_.protect(std::move(next), targets);
 }
 
@@ -852,6 +854,27 @@ void NativeOrderLink::place(const Live& live, Ticket previous, std::optional<Quo
     const auto& r = live.request();
     discard_activation(previous);
     auto terms = instruction(live);
+    // The replace event still names the old definition, even on a retained
+    // handle. Its group belongs to the call, with or without a ticket.
+    const auto* journal = previous ? access_().journal : nullptr;
+    const auto* change = journal ? std::get_if<no::ReplacedEvent>(
+        journal->event_at({journal->identity(), live.birth().acceptance_ordinal})) : nullptr;
+    const auto* before = change ? &change->predecessor_request() : nullptr;
+    const auto group = before ? cancel_group(*before) : 0;
+    if (group && !continues_member(*before, live, *this, quoted)) {
+        // Withdraw the old group before the successor can reuse its name.
+        // Waiting peers need the same receipt even when they have no price.
+        om::storage::Index<> targets(machine_.match_pool());
+        cancellation_targets(previous, targets);
+        for (const auto& peer : journal->live()) {
+            if (peer.handle() == live.handle() || cancel_group(peer.request()) != group) continue;
+            const auto id = peer.handle().incarnation;
+            cancellation_targets(id, targets);
+            if (withdrawn) withdrawn(id);
+        }
+        if (!targets.empty()) machine_.cancel_index(targets);
+        previous = 0;
+    }
     const bool market = std::holds_alternative<no::Market>(r.trigger);
     if (market || (std::holds_alternative<no::WaitForApplied>(r.owner) && !after_arm_print(r)))
         terms.from = om::From::ThisPoint;
@@ -898,10 +921,9 @@ void NativeOrderLink::place(const Live& live, Ticket previous, std::optional<Quo
         return;
     }
     if (!old && previous) cancel(previous, next.order.terms.group, withdrawn);
-    // Handle retention is a journal identity choice. Both forms of
-    // replacement take a new place and keep peers of the same group.
-    Ticket continuing = 0;
-    if (old) {
+    // A standalone link has only machine terms, without a command journal.
+    Ticket continuing = old;
+    if (old && !change) {
         const auto& orders = machine_.orders();
         const auto member = std::find_if(orders.begin(), orders.end(),
             [&](const om::Order& order) { return order.place == old; });
@@ -998,18 +1020,6 @@ void NativeOrderLink::activated(const om::Instruction& terms, Ticket, om::Trigge
     const auto* live = core ? core->find_live({core->identity(), *incarnation}) : nullptr;
     if (live && !awaiting_start(*live)) return;
     activations_.push_back({*incarnation, at, trigger.kind, side});
-}
-
-void NativeOrderLink::start_trail(Ticket incarnation, double print, double best, om::Side side) {
-    if (!machine_.start_trail(std::to_string(incarnation), print, best)) return;
-    // Placement can already have issued the notice at the calculation
-    // price. Its first eligible print is the one the journal must see.
-    for (std::size_t i = 0; i < activations_.size(); ++i) {
-        if (activations_[i].incarnation != incarnation) continue;
-        activations_.set(i, {incarnation, print, Price::Trail, side});
-        return;
-    }
-    activations_.push_back({incarnation, print, Price::Trail, side});
 }
 
 void NativeOrderLink::Delivery::restore_notice(std::int64_t time, double units,
@@ -1154,15 +1164,14 @@ void NativeOrderLink::start(double price) {
     machine_.start_calculation(price);
 }
 
-static om::Machine::TieRank market_rank(const std::optional<NativeOrderLink::MarketTickets>& tickets,
-                                        NativePathPhase phase) {
+static om::Machine::TieRank market_rank(const std::optional<NativeOrderLink::MarketTickets>& tickets) {
     if (!tickets || tickets->empty()) return {};
-    return [&tickets, phase](const std::string& key, om::Side side) -> std::optional<std::uint64_t> {
+    return [&tickets](const std::string& key, om::Side) -> std::optional<std::uint64_t> {
         if (!key.empty()) return tickets->find(key_incarnation(key).value_or(0));
-        // The account shares the host's market queue at this print.
+        // An unranked host shares a single queue with the account.
+        // Otherwise the machine supplies the account's ordinary side rank.
         if (!tickets->any_value([](auto rank) { return rank != 0; })) return 0;
-        const auto priority = no::fill_point_priority(no::Market{}, side == om::Side::Buy);
-        return phase == NativePathPhase::Open ? priority.open : priority.path;
+        return std::nullopt;
     };
 }
 
@@ -1176,7 +1185,7 @@ void NativeOrderLink::reply(double price, const Receive& receive, const GroupRec
     start(price);
     const auto turn = receiver(activations_, receive, price, recipient);
     // A reply is collected on the outgoing leg, never on an opening jump.
-    machine_.reply(std::cref(turn), market_rank(tickets, NativePathPhase::None),
+    machine_.reply(std::cref(turn), market_rank(tickets),
                    [&](const om::Order& order) { return available_at(order, eligible); });
     finish_visit(activations_, receive);
 }
@@ -1186,33 +1195,47 @@ void NativeOrderLink::visit(const NativeDriverPoint& point, bool at_print, const
         const std::optional<MarketTickets>& tickets) {
     const auto& at = point.coordinate;
     const double price = point.raw_price;
-    const auto rank = market_rank(tickets, at.path_phase);
+    const auto rank = market_rank(tickets);
+    const auto* journal = access_().journal;
+    const auto born = [&](Ticket id) {
+        // A standalone visit has no journal clock, just the caller's tickets.
+        if (!journal || !at.ordinal) return !eligible || eligible(id);
+        const auto* live = journal->find_live({journal->identity(), id});
+        if (!live) return true;
+        no::EvaluationContext eval;
+        eval.cursor.point = at;
+        // The rest of a walked leg is available to replies made on the
+        // way. Its time still has to reach the request's decision floor.
+        eval.pre_open_birth_eligible = point.excursion
+            && (at.provenance == NativePriceProvenance::Confirmed
+                || at.provenance == NativePriceProvenance::ModeledOHLCClose);
+        return journal->eligibility_facts(*live, eval, eligible && eligible(id)).birth_ok;
+    };
+    if (at.provenance == NativePriceProvenance::Calculation) {
+        if (point.matching) {
+            reply(price, receive, recipient, tickets, std::cref(born));
+            return;
+        }
+        start(price);
+    }
     const auto available = [&](const om::Order& order) {
         if (!point.matching && order.price.kind == Price::Market) return false;
-        return available_at(order, eligible);
+        return available_at(order, std::cref(born));
     };
     const auto crossing = [&](const om::Order& order) {
         return order.price.kind != Price::Market && available(order);
     };
-    if (at.provenance == NativePriceProvenance::AfterCalculationClose && !at_print) {
-        // This round admits only market orders. A trail may already have
-        // armed at placement; leave its notice for the next price visit,
-        // when the journal can accept it before processing any stop fill.
-        Activations market(machine_.match_pool());
-        const auto reply = receiver(market, receive, price, recipient);
-        machine_.this_point(std::cref(reply), rank);
-        finish_visit(market, receive);
-        return;
-    }
-    if (at_print) {
+    // A smaller bar returns to its close along a leg. The separate
+    // arrival at the chart close jumps straight to the quote.
+    if (at_print || at.provenance == NativePriceProvenance::AfterCalculationClose
+        || (at.provenance == NativePriceProvenance::ModeledOHLCClose && !point.excursion)) {
         const auto here = receiver(activations_, receive, price, recipient);
         const om::Machine::AtTurn turn = std::cref(here);
         if (at.provenance == NativePriceProvenance::AfterCalculationClose)
             machine_.after_close(turn, rank);
         else if (at.path_phase == NativePathPhase::Close) machine_.jump_to_close(price, turn, rank);
         else machine_.jump(price, turn, std::cref(available), rank);
-    } else if (at.provenance == NativePriceProvenance::ObservedPrint
-               && at.path_phase == NativePathPhase::None) {
+    } else if (at.provenance == NativePriceProvenance::ObservedPrint) {
         const auto observed = receiver(activations_, receive, {}, recipient);
         machine_.observed(price, std::cref(observed), rank, std::cref(available));
     } else {

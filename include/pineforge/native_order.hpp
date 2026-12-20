@@ -2655,10 +2655,6 @@ private:
         const EventId&, const RequestHandle&, uint64_t&, bool chosen);
     Preparation<Installed> apply_group_receipt(
         const EventId&, const RequestHandle&, uint64_t&, bool chosen);
-    // The first lot gives a waiting close its owner even when the fill's
-    // driver cannot match the close's price.
-    Preparation<PreparedMutation> prepare_book_binding(
-        const RequestHandle&, const EvaluationContext&, const PositionNonflat&, uint64_t&);
     friend void stage_limit_penetration_policy(const WorkingRequestCore&,
                                               LimitPenetrationPolicy);
 

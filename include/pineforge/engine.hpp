@@ -1394,8 +1394,9 @@ protected:
     }
 
     double execution_commission_at(double price, double units, double fx) const {
-        // Kept at the earlier value: no TradingView reading yet.
-        return calc_commission_at(std::abs(price), units, fx);
+        // A percentage fee follows the signed price, as the account books it:
+        // a fill below zero is credited.
+        return calc_commission_at(price, units, fx);
     }
 
     // Quote the entire order before dividing it among the trades.
@@ -1465,9 +1466,10 @@ protected:
     void add_closed_profit(double pnl);
     auto trade_list_fold() const { return trades_.percent_fold(); }
     double net_profit() const { return net_profit_sum_; }
-    double gross_profit() const { return closed_profit_sums().gains; }
+    double gross_profit() const { return report_closed_profit_sums().gains; }
     double gross_loss() const {
-        return gross_profit() - (net_profit_sum_ - open_entry_fees(pyramid_entries_));
+        // Booked losses are signed and already include each released entry fee.
+        return open_entry_fees(pyramid_entries_) - closed_profit_sums().losses;
     }
     double current_equity() const { return initial_capital_ + net_profit(); }
 

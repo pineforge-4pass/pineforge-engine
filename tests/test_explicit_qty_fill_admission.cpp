@@ -104,7 +104,7 @@ namespace {
 class Probe : public pineforge::source::PineStrategyHost {
 public:
     Probe(double capital, double comm_pct, int slippage, double margin,
-          bool pooc) {
+          bool pooc, bool enable_mc) {
         initial_capital_ = capital;
         default_qty_type_ = QtyType::FIXED;   // irrelevant: entries pass explicit qty
         default_qty_value_ = 1.0;
@@ -117,6 +117,7 @@ public:
         qty_step_ = 0.0;                        // float guard only (zero slack)
         pyramiding_ = 10;                        // allow the H reentry as a fresh open
         process_orders_on_close_ = pooc;
+        margin_call_enabled_ = enable_mc;
     }
     std::string script;
     double entry_qty_ = 100.0;
@@ -156,7 +157,7 @@ public:
 void test_red1_flat_all_in_adverse_gap_declined() {
     std::printf("-- RED-1: flat all-in +1mintick adverse gap declined --\n");
     Probe eng(/*capital=*/10000.0, /*comm=*/0.0, /*slip=*/0, /*margin=*/100.0,
-              /*pooc=*/false);
+              /*pooc=*/false, /*enable_mc=*/false);
     eng.entry_qty_ = 100.0;
     eng.script = "L..";
     std::vector<Bar> bars = {
@@ -176,7 +177,7 @@ void test_red1_flat_all_in_adverse_gap_declined() {
 void test_red2_commissioned_adverse_gap_still_declined() {
     std::printf("-- RED-2: commissioned adverse gap still declined --\n");
     Probe eng(/*capital=*/10000.0, /*comm=*/0.1, /*slip=*/0, /*margin=*/100.0,
-              /*pooc=*/false);
+              /*pooc=*/false, /*enable_mc=*/false);
     eng.entry_qty_ = 100.0;
     eng.script = "L..";
     std::vector<Bar> bars = {
@@ -196,7 +197,7 @@ void test_red2_commissioned_adverse_gap_still_declined() {
 void test_greenA_favorable_slip_admits() {
     std::printf("-- GREEN-A: favorable-slip zero-headroom admits --\n");
     Probe eng(/*capital=*/10000.0, /*comm=*/0.0, /*slip=*/0, /*margin=*/100.0,
-              /*pooc=*/false);
+              /*pooc=*/false, /*enable_mc=*/false);
     eng.entry_qty_ = 100.0;
     eng.script = "L..";
     std::vector<Bar> bars = {
@@ -215,7 +216,7 @@ void test_greenA_favorable_slip_admits() {
 void test_greenB_exact_tie_admits() {
     std::printf("-- GREEN-B: exact-tie admits --\n");
     Probe eng(/*capital=*/10000.0, /*comm=*/0.0, /*slip=*/0, /*margin=*/100.0,
-              /*pooc=*/false);
+              /*pooc=*/false, /*enable_mc=*/false);
     eng.entry_qty_ = 100.0;
     eng.script = "L..";
     std::vector<Bar> bars = {
@@ -234,7 +235,7 @@ void test_greenB_exact_tie_admits() {
 void test_greenC_headroom_big_gap_admits() {
     std::printf("-- GREEN-C: headroom + big adverse gap admits --\n");
     Probe eng(/*capital=*/10000.0, /*comm=*/0.0, /*slip=*/0, /*margin=*/100.0,
-              /*pooc=*/false);
+              /*pooc=*/false, /*enable_mc=*/false);
     eng.entry_qty_ = 50.0;
     eng.script = "L..";
     std::vector<Bar> bars = {
@@ -249,11 +250,13 @@ void test_greenC_headroom_big_gap_admits() {
 
 // GREEN-D. Commissioned all-in favorable-slip: fill below close (open 99.99),
 // commission 0.1% is NOT in the predicate so notional 9999 <= 10000 -> the
-// admission itself passes and the position OPENS.
+// admission itself passes and the position OPENS. Margin call disabled here so
+// the entry-bar trim does not perturb the assertion under test
+// (the trim machinery is exercised by test_margin_call / the frozen-gap tests).
 void test_greenD_commissioned_favorable_admits() {
     std::printf("-- GREEN-D: commissioned all-in favorable-slip admits --\n");
     Probe eng(/*capital=*/10000.0, /*comm=*/0.1, /*slip=*/0, /*margin=*/100.0,
-              /*pooc=*/false);
+              /*pooc=*/false, /*enable_mc=*/false);
     eng.entry_qty_ = 100.0;
     eng.script = "L..";
     std::vector<Bar> bars = {
@@ -277,7 +280,7 @@ void test_greenE_margin_variants() {
     std::printf("-- GREEN-E1: margin=200 favorable/tie admits (char.) --\n");
     {
         Probe eng(/*capital=*/10000.0, /*comm=*/0.0, /*slip=*/0, /*margin=*/200.0,
-                  /*pooc=*/false);
+                  /*pooc=*/false, /*enable_mc=*/false);
         eng.entry_qty_ = 50.0;
         eng.script = "L..";
         std::vector<Bar> bars = {
@@ -292,7 +295,7 @@ void test_greenE_margin_variants() {
     std::printf("-- GREEN-E2: margin=0 gate inert (admits wild gap) --\n");
     {
         Probe eng(/*capital=*/10000.0, /*comm=*/0.0, /*slip=*/0, /*margin=*/0.0,
-                  /*pooc=*/false);
+                  /*pooc=*/false, /*enable_mc=*/false);
         eng.entry_qty_ = 100.0;
         eng.script = "L..";
         std::vector<Bar> bars = {
@@ -318,7 +321,7 @@ void test_greenF_priced_and_raw_unaffected() {
     std::printf("-- GREEN-F1: priced (stop) entry adverse gap -> margin decline --\n");
     {
         Probe eng(/*capital=*/10000.0, /*comm=*/0.0, /*slip=*/0, /*margin=*/100.0,
-                  /*pooc=*/false);
+                  /*pooc=*/false, /*enable_mc=*/false);
         eng.entry_qty_ = 100.0;
         eng.stop_ = 100.0;                              // stop trigger at 100
         eng.script = "P..";
@@ -340,7 +343,7 @@ void test_greenF_priced_and_raw_unaffected() {
     std::printf("-- GREEN-F2: RAW strategy.order adverse gap unaffected --\n");
     {
         Probe eng(/*capital=*/10000.0, /*comm=*/0.0, /*slip=*/0, /*margin=*/100.0,
-                  /*pooc=*/false);
+                  /*pooc=*/false, /*enable_mc=*/false);
         eng.entry_qty_ = 100.0;
         eng.script = "R..";
         std::vector<Bar> bars = {
@@ -363,7 +366,7 @@ void test_greenF_priced_and_raw_unaffected() {
 void test_greenG_pooc_slippage_no_op() {
     std::printf("-- GREEN-G: POOC + slippage>0 no spurious decline --\n");
     Probe eng(/*capital=*/10000.0, /*comm=*/0.0, /*slip=*/1, /*margin=*/100.0,
-              /*pooc=*/true);
+              /*pooc=*/true, /*enable_mc=*/false);
     eng.entry_qty_ = 100.0;
     eng.script = "L..";
     std::vector<Bar> bars = {
@@ -390,7 +393,7 @@ void test_greenG_pooc_slippage_no_op() {
 void test_H_close_reentry_declined() {
     std::printf("-- H: same-bar close-then-reentry declined on adverse gap --\n");
     Probe eng(/*capital=*/10000.0, /*comm=*/0.0, /*slip=*/0, /*margin=*/100.0,
-              /*pooc=*/false);
+              /*pooc=*/false, /*enable_mc=*/false);
     eng.entry_qty_ = 1.0;          // bar0 'L' small long
     eng.reentry_qty_ = 100.0;      // bar1 'H' all-in reentry
     eng.script = "LH.";
@@ -414,7 +417,7 @@ void test_H_close_reentry_declined() {
 void test_greenI_dangling_exit_inert() {
     std::printf("-- GREEN-I: exit bracket on a declined entry is inert --\n");
     Probe eng(/*capital=*/10000.0, /*comm=*/0.0, /*slip=*/0, /*margin=*/100.0,
-              /*pooc=*/false);
+              /*pooc=*/false, /*enable_mc=*/false);
     eng.entry_qty_ = 100.0;
     eng.exit_stop_ = 80.0;
     eng.script = "B..";

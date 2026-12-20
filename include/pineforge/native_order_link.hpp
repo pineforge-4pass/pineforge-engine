@@ -141,7 +141,6 @@ public:
     void sync_cohort(const Live&, std::optional<native_order::Side>);
     // A position has opened. A close that waited for it takes its side.
     void take_side(const Live&);
-    void start_trail(Ticket incarnation, double print, double best, order_machine::Side side);
     using MarketTickets = order_machine::storage::Index<std::uint64_t>;
     MarketTickets market_tickets() const;
 
@@ -258,7 +257,6 @@ private:
         using Machine::return_price;
         using Machine::turn_price;
         using Machine::book_revision;
-        using Machine::start_trail;
         using Machine::take_current;
         using Machine::quote;
         using Machine::submit;

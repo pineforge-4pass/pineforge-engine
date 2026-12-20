@@ -243,16 +243,21 @@ struct EquityExtremes {
     double runup = 0.0, drawdown = 0.0;
     double runup_pct = 0.0, drawdown_pct = 0.0;
 
-    // A nonpositive peak contributes zero to the drawdown percentage.
+    // A nonpositive peak contributes zero to the drawdown percentage. So
+    // does a peak so near zero that the percentage is not a finite number.
     static double percent(double amount, double basis) {
-        return basis > 0.0 ? amount / basis * 100.0 : 0.0;
+        const double value = basis > 0.0 ? amount / basis * 100.0 : 0.0;
+        return std::isfinite(value) ? value : 0.0;
     }
 
     static double best_runup_percent(double best, double rise, double high) {
         // An open loss can put equity below the low without moving it.
-        // A rise that ends at exactly zero has no percentage.
-        if (rise <= 0.0 || high == 0.0) return best;
-        return std::max(best, rise / high * 100.0);
+        if (rise <= 0.0) return best;
+        // A rise that ends at zero, or so near it that the percentage is not
+        // a finite number, has no percentage.
+        const double percent = rise / high * 100.0;
+        if (!std::isfinite(percent)) return best;
+        return std::max(best, percent);
     }
 
     double runup_percent() const { return runup_pct; }

@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_print_birth_round)
+pineforge_add_unit_test(test_print_birth_round)

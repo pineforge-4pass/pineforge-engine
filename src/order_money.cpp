@@ -114,6 +114,32 @@ Due assess(const BookMark& book, const Market& market, const SizeStep& grid, con
 
 } // namespace
 
+order_action::CommissionBasis order_ticket(const Terms& terms, double rate, double price, double units) {
+    return order_action::commission_basis(commission(terms, rate, price, units), units);
+}
+
+// A fill can arrive with a ticket already quoted (including a supplied
+// execution charge). An independent exit instead buys its own ticket.
+double closing_charge(order_action::CommissionBasis order, double units,
+                      const std::optional<Terms>& independent, double rate, double price) {
+    if (independent)
+        order = order_ticket(*independent, rate, price, units);
+    return order_action::commission_share(order, units);
+}
+
+// A projection can borrow an already accumulated prefix. Only the suffix
+// and the new opening (last) need to be read at their booked prices.
+double booked_average(EntryValue entries, double units, std::size_t count,
+        const std::function<std::pair<double, double>(std::size_t)>& read,
+        double price, double opening) {
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto [at, qty] = read(i);
+        if (qty) entries.add(at, qty);
+    }
+    if (opening) entries.add(price, opening);
+    return entries.average(std::abs(units));
+}
+
 void Account::BookBasis::add(const Lot& lot, double size) {
     position += lot.steps;
     entries.add(lot.price, size);
@@ -122,7 +148,7 @@ void Account::BookBasis::add(const Lot& lot, double size) {
 
 void Account::BookBasis::finish(const SizeStep& step) {
     signed_units = position ? step_units(position, step) : 0.0;
-    average = entries.average(std::abs(signed_units));
+    average = booked_average(entries, signed_units, 0, {}, 0, 0);
 }
 
 void Account::rebuild_basis() {
@@ -384,7 +410,7 @@ Due Account::book_lots(const Booked& lot, Steps waiting, const SizeStep& grid, c
     if (price != state_.last) count(price);
     const auto& step = market_.step;
     const double whole = step_units(lot.whole, step);
-    const auto ticket = order_action::commission_basis(commission(terms_, rate_, price, whole), whole);
+    const auto ticket = order_ticket(terms_, rate_, price, whole);
     auto& lots = state_.lots;
     BookMark book;
     const auto assess_lots = [&](Steps pending, double paid) {
@@ -422,7 +448,7 @@ Due Account::book_lots(const Booked& lot, Steps waiting, const SizeStep& grid, c
         const double entry_fee = entry.amount;
         const double profit = position_profit(held->price, price, steps > 0 ? size : -size,
                                               terms_.point_value, rate_);
-        const double exit_fee = ticket.share_for_count(entry.count);
+        const double exit_fee = closing_charge(ticket, size, {}, rate_, price);
         const double net = order_action::after_fees(profit, paid, exit_fee);
         const double unit_count = order_action::scaled_quantity_count(1);
         const double entry_unit = entry.count == unit_count ? entry_fee : held->fee.share_for_count(unit_count);

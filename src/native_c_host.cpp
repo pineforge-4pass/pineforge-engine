@@ -1688,8 +1688,6 @@ pf_native_applied_v1 applied_pod(const no::ExecutionAppliedEvent& applied);
 std::uint32_t working_intent_tag(const no::OrderIntent& intent, double& value);
 std::uint32_t working_trigger_tag(const no::Trigger& trigger, double& p1, double& p2);
 
-/* ── The host ───────────────────────────────────────────────────── */
-
 // The C pointers borrow one immutable text extent. Only offsets are
 // spilled with the fixed-width PODs. Publish after the complete visit so
 // that a failed replacement never invalidates an earlier borrowed row.
@@ -1742,6 +1740,8 @@ public:
         return record.row;
     }
 };
+
+/* ── The host ───────────────────────────────────────────────────── */
 
 class CCallbackHost final : public NativeStrategyHost, public pineforge::NativePrecommitRows {
 public:

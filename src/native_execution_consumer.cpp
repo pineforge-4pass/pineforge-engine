@@ -47,6 +47,10 @@
 #include "native_rows.hpp"
 
 namespace pineforge {
+namespace order_machine {
+double booked_average(EntryValue, double, std::size_t,
+    const std::function<std::pair<double, double>(std::size_t)>&, double, double);
+}
 void CacheDefaults::apply_link(BacktestEngine& engine, const LinkWindows& windows) const {
     engine.set_cache_policy(*this);
     NativeExecutionConsumer::bound(engine).set_link_windows(windows);
@@ -4579,9 +4583,9 @@ native_order::DriverEligibilityClass NativeExecutionConsumer::classify_driver(
     case NativePriceProvenance::CarriedOpen:
         return Class::CarriedOpen;
     case NativePriceProvenance::AfterCalculationClose:
-        return input_mode_ == InputMode::ObservedTicks
-            ? Class::TickAfterCalculation
-            : Class::ConfirmedAfterCalculationClose;
+        // The emitted print is a full second round on either input clock.
+        // The journal must accept the machine's priced turns as well as markets.
+        return Class::TickAfterCalculation;
     case NativePriceProvenance::ModeledOHLCOpen:
         return Class::ConfirmedOpen;
     case NativePriceProvenance::Confirmed:
@@ -5910,59 +5914,43 @@ static bool resting_close(const native_order::LiveRequest& live) {
         && !std::holds_alternative<native_order::Market>(live.request().trigger);
 }
 
-// The first lot in a close's scope gives it a side before the fill reaches
-// its group. A roster keeps selecting its own lots; a whole-book close now
-// belongs to this position, even if this driver cannot match its price.
+// The first lot ends the wait of the closes sent without an owner. Each one
+// takes its side and belongs to this position before the host or another
+// turn can end it. Its price can still trade at this same print.
 void NativeExecutionConsumer::cover_position(
-        NativeStrategyHost& engine, const native_order::ExecutionAppliedEvent& fill,
-        native_order::EvaluationContext eval) {
-    const auto position = read_position(engine);
-    const auto* book = std::get_if<native_order::PositionNonflat>(&position);
-    if (!book) return;
+        NativeStrategyHost& engine, native_order::EvaluationContext eval) {
+    if (engine.position_side_ == PositionSide::FLAT) return;
     auto& closes = requests_.instance_->windows->starts;
     closes.clear();
-    for (const auto& live : requests_.live()) {
-        if (std::holds_alternative<native_order::Market>(live.request().trigger)) continue;
-        const auto* roster = std::get_if<native_order::CohortClose>(&live.authority);
-        if ((fill.cycle_after != fill.cycle_before && resting_close(live))
-            || (roster && requests_.cohort_contains(roster->cohort, fill.handle())))
-            closes.push_back(live.handle());
-    }
+    for (const auto& live : requests_.live())
+        if (resting_close(live)) closes.push_back(live.handle());
     const bool walking = eval.driver_class == native_order::DriverEligibilityClass::ConfirmedExcursion;
     for (std::size_t i = 0; i < closes.size() && !failed(); ++i) {
         const auto handle = closes[i];
         const auto live = requests_.hold_live(handle);
         if (!live) continue;
+        orders_->take_side(*live);
         eval.pre_open_birth_eligible = walking
             && live->birth().acceptance_ordinal > eval.cursor.point.ordinal;
-        const auto& at = eval.cursor.point;
-        if (!requests_.eligibility_facts(*live, eval, open_activation_granted(handle, at)).birth_ok)
-            continue;
-        orders_->take_side(*live);
-        if (resting_close(*live))
-            install_turn_step(engine, core_step(requests_.prepare_book_binding(
-                handle, eval, *book, next_timeline_ordinal_)), at.ordinal);
+        evaluate_turn(engine, handle, eval);
     }
 }
 
 void NativeExecutionConsumer::drain_after_applied(
         NativeStrategyHost& engine, const native_order::EventId& applied,
-        const native_order::ExecutionAppliedEvent& fill, const native_order::EvaluationContext& eval) {
-    const auto& filler = fill.handle();
+        const native_order::RequestHandle& filler) {
     try {
-        // A waiting price may already be collected, or still outside the
-        // queue. Include it before binding, then apply the group's cut on
-        // the side it takes from this fill.
+        // A stop-limit close stands outside the queue until it has a side.
+        // A fill before that still reaches it by its group.
         auto& members = requests_.instance_->windows->starts;
         members.clear();
         requests_.visit_group_recipients(applied, &members, detail::NativeHandles::collect);
         for (std::size_t i = 0; i < members.size(); ++i) {
             const auto* live = requests_.find_live(members[i]);
-            if (live && resting_close(*live))
+            if (live && resting_close(*live)
+                && std::holds_alternative<native_order::StopLimit>(live->request().trigger))
                 queue_group_member(live->handle().incarnation);
         }
-        if (fill.opened_units != 0.0) cover_position(engine, fill, eval);
-        if (failed()) return;
         auto& seeds = requests_.instance_->windows->seeds;
         seeds.clear();
         auto note_absent = [&](const native_order::RequestHandle& parent) {
@@ -6932,19 +6920,16 @@ void NativeExecutionConsumer::mark_fill(FillStage& stage, const NativeStrategyHo
     const double units = flow ? std::abs(flow->signed_units)
         : row.fill.opened ? orders_->units(row.fill.steps) : stage.closed;
     stage.ticket = order_action::commission_basis(host.execution_ticket(fill, units, stage.fx), units);
-    auto entries = stage.prefix.prices;
     auto balance = stage.prefix.balance;
     const auto& unit = orders_->book_unit();
-    for (const auto& lot : stage.survivors) {
-        entries.add(lot.price, lot.qty);
-        balance.add(lot.qty, unit);
-    }
-    if (stage.opening) {
-        entries.add(fill.price, stage.opening);
-        balance.add(stage.opening, unit);
-    }
+    for (const auto& lot : stage.survivors) balance.add(lot.qty, unit);
+    if (stage.opening) balance.add(stage.opening, unit);
     stage.after_qty = balance.units(unit);
-    stage.after_price = entries.average(stage.after_qty);
+    stage.after_price = order_machine::booked_average(stage.prefix.prices, stage.after_qty,
+        stage.survivors.size(), [&](std::size_t i) {
+            const auto& lot = stage.survivors[i];
+            return std::pair{lot.price, lot.qty};
+        }, fill.price, stage.opening);
     stage.phase = NativeStrategyHost::NativeSettlementStage::Phase::Ready;
 }
 
@@ -7985,8 +7970,33 @@ std::optional<NativeCurrentExecutionResult> NativeExecutionConsumer::consume_mat
             notification.margin_call_index = record_margin_call(engine, booked, *delivery->call);
             if (failed()) return std::nullopt;
         }
-        drain_after_applied(engine, applied_id, std::get<native_order::ExecutionAppliedEvent>(outcome),
-                            evaluation);
+        drain_after_applied(engine, applied_id, handle);
+        if (!failed() && engine.position_cycle_seq_ != cycle_before) {
+            // At a cycle boundary the departing lots are the entire old book.
+            // A roster that covered any of them ends here, even if it also
+            // names the new opening. Only a waiting close can take its side.
+            auto& closes = windows.starts;
+            closes.clear();
+            for (const auto& row : requests_.live())
+                if (std::holds_alternative<native_order::CohortClose>(row.authority))
+                    closes.push_back(row.handle());
+            for (std::size_t i = 0; i < closes.size() && !failed(); ++i) {
+                const auto close = closes[i];
+                const auto row = requests_.hold_live(close);
+                if (!row) continue;
+                const auto roster = std::get<native_order::CohortClose>(row->authority).cohort;
+                const auto covered = [&](const auto& lot) {
+                    return requests_.cohort_contains(roster, {close.run, lot.incarnation});
+                };
+                if (std::any_of(delivery->taken.begin(), delivery->taken.end(), covered)) {
+                    orders_->cancel(close.incarnation);
+                    finish_without_fill(engine, close, evaluation, std::nullopt);
+                } else {
+                    orders_->sync_cohort(*row, cohort_side(engine, *row));
+                }
+            }
+            if (!failed()) cover_position(engine, evaluation);
+        }
         if (failed()) return std::nullopt;
         enqueue_applied_notification(std::move(notification));
         return outcome;
@@ -8087,12 +8097,6 @@ void NativeExecutionConsumer::match_path(
     // It owes its ordinary account look, including on a rate change.
     const bool quiet = quiet_point_match_ && !has_reply(reply) && requests_.live().empty()
         && orders_->inside_band(point.raw_price);
-    // A carried call owns the next print, including the live closing
-    // message. Settle it before collecting any of the working orders.
-    if (!quiet && point.coordinate.provenance == NativePriceProvenance::ObservedPrint) {
-        trade_waiting_margin(engine, point);
-        if (failed()) return;
-    }
     // The account and the halt use the same rate, including on an empty visit.
     const double fx = decision_rate(fx_time(point.coordinate));
     orders_->rate(fx);
@@ -8184,19 +8188,6 @@ void NativeExecutionConsumer::match_orders(
                 || (resting_close(live) && (engine.position_side_ != PositionSide::FLAT
                     || std::holds_alternative<native_order::StopLimit>(live.request().trigger))))
                 orders_->sync_cohort(live, scratch_cohort_side(engine, live));
-            // Without an arm threshold the first eligible print starts
-            // the ride. A waiting child instead starts at its owner's fill.
-            if (std::holds_alternative<native_order::TrailWaitArm>(live.trigger_state)
-                && !std::holds_alternative<native_order::WaitForApplied>(live.request().owner)) {
-                const auto& trail = std::get<native_order::Trail>(live.request().trigger);
-                if (!trail.arm_price && requests_.evaluation_eligible(live, eval)) {
-                    const bool buy = std::holds_alternative<native_order::UnboundBookClose>(live.authority)
-                        ? engine.position_side_ == PositionSide::SHORT : scratch_request_is_buy(engine, live);
-                    const auto best = native_matching::first_trail_best(buy, from_price, {}, trail.best_seed);
-                    orders_->start_trail(live.handle().incarnation, from_price, best,
-                                         buy ? order_machine::Side::Buy : order_machine::Side::Sell);
-                }
-            }
             if (!matches_here(live) || !std::holds_alternative<native_order::Market>(live.request().trigger))
                 return;
             if (!tickets) tickets = orders_->market_tickets();
@@ -8324,53 +8315,27 @@ void NativeExecutionConsumer::match_orders(
         }
         return !failed();
     };
-    // A delayed aggregate can replay prices older than a request accepted
-    // between its inputs. Leave its ticket in place for the first legal visit.
-    const auto eligible = [&](NativeOrderLink::Ticket incarnation) {
-        const auto& at = point.coordinate;
-        const bool delayed = at.effective_time_ms < decision_floor();
-        // An opening or tick callback can place an order before matching
-        // starts. Check its birth before collection takes it off the book.
-        const bool check_birth = at.path_phase == NativePathPhase::Open
-            || at.provenance == NativePriceProvenance::ObservedPrint;
-        if (!delayed && !check_birth) return true;
+    // Only the driver knows which requests its opening callback released.
+    const auto granted = [&](NativeOrderLink::Ticket incarnation) {
         const native_order::RequestHandle handle{requests_.identity(), incarnation};
-        const auto* live = requests_.find_live(handle);
-        if (!live) return !delayed;
-        if (delayed && at.effective_time_ms < live->birth().decision_time_lower_bound) return false;
-        if (!check_birth) return true;
-        auto eval = sweep;
-        eval.pre_open_birth_eligible = pre_open_birth_eligible(handle, point);
-        return requests_.eligibility_facts(*live, eval, open_activation_granted(handle, at)).birth_ok;
+        return pre_open_birth_eligible(handle, point) || open_activation_granted(handle, point.coordinate);
     };
     // Start at the actual departure quote, even if the previous point was
     // quiet. On an exact leg only prices can trade here; markets wait for
     // the matching destination after all intervening crossings.
     if (has_reply(reply)) {
-        if (exact_endpoint) {
-            orders_->start(from_price);
-            auto reply_point = point;
-            reply_point.raw_price = from_price;
-            reply_point.matching = false;
-            orders_->visit(reply_point, false, std::cref(receive), std::cref(recipient),
-                           std::cref(finish_crossing), std::cref(eligible), tickets);
-        } else {
-            orders_->reply(from_price, std::cref(receive), std::cref(recipient), tickets,
-                           std::cref(eligible));
-        }
+        auto departure = point;
+        departure.raw_price = from_price;
+        departure.coordinate.provenance = NativePriceProvenance::Calculation;
+        departure.matching = !exact_endpoint;
+        orders_->visit(departure, false, std::cref(receive), std::cref(recipient),
+                       std::cref(finish_crossing), std::cref(granted), tickets);
         notify_applied(engine, first_fill);
         if (failed()) return;
         first_fill = notification_head_;
     }
-    // A continuous return to the smaller close still visits intervening prices.
-    // Only the discrete arrival at the chart close jumps to its quote.
-    const bool at_print = print.value_or(false)
-        || (print && closing_stretch(callback_context_, point.coordinate))
-        || driver_class == native_order::DriverEligibilityClass::TickAfterCalculation
-        || (driver_class == native_order::DriverEligibilityClass::ConfirmedAfterCalculationClose
-            && orders_->waiting());
-    orders_->visit(point, at_print, std::cref(receive), std::cref(recipient),
-                   std::cref(finish_crossing), std::cref(eligible), tickets);
+    orders_->visit(point, print.value_or(false), std::cref(receive), std::cref(recipient),
+                   std::cref(finish_crossing), std::cref(granted), tickets);
     if (failed()) return;
     advance(std::nullopt);
     refresh.clear();
@@ -10861,16 +10826,30 @@ void NativeExecutionConsumer::seal_script(NativeStrategyHost& engine, NativeComp
 }
 
 bool NativeExecutionConsumer::final_script_session_closed() const noexcept {
+    if (!script_.has_data || script_.sealed || !last_accepted_input_) return false;
+    const auto& slot = script_.interval;
+    if (!run_is_stream_ && script_period_.source
+        && ScriptBucketCursor::includes_open(script_period_.source, script_period_.first_ms,
+                                              slot.open_ms)) return true;
+
     // A nominally unfinished bucket can be complete at the calendar's final
     // traded input. Its last contributor reaches the script interval's
     // last-traded close; a feed that merely stops mid-interval does not.
-    return script_.has_data && !script_.sealed && last_accepted_input_
-        && ((!run_is_stream_ && script_period_.source
-             && ScriptBucketCursor::includes_open(script_period_.source, script_period_.first_ms,
-                                                   script_.interval.open_ms))
-            || (script_.interval.last_traded_close_ms > script_.interval.eligible_open_ms
-                && last_accepted_input_->last_traded_close_ms
-                    >= script_.interval.last_traded_close_ms));
+    if (slot.last_traded_close_ms > slot.eligible_open_ms)
+        return last_accepted_input_->last_traded_close_ms >= slot.last_traded_close_ms;
+
+    // A closing print can open a bucket with no traded time. Only the
+    // print at the final span end qualifies, not a break or a later label.
+    if (slot.last_traded_close_ms != slot.eligible_open_ms || script_.first_index != script_.last_index
+        || script_.first_source_time_ms != slot.open_ms) return false;
+    try {
+        const auto day = native_calendar::session_day_at(calendar_, slot.open_ms, calendar_memo_);
+        return day && day->holds(slot.open_ms) && !day->spans.empty()
+            && day->spans.back().second == slot.open_ms;
+    } catch (...) {
+        requests_.carry_live_read_failure(std::current_exception());
+        return false;
+    }
 }
 
 // Input counts advance after dispatch. Seed the balance before the first

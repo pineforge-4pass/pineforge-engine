@@ -639,6 +639,7 @@
       {"path": "trades[*].max_runup", "kind": "number", "null_allowed": false, "owner": "producer", "detection": ["T", "C"], "reasons": ["nonfinite"]},
       {"path": "trades[*].max_drawdown", "kind": "number", "null_allowed": false, "owner": "producer", "detection": ["T", "C"], "reasons": ["nonfinite"]},
       {"path": "trades[*].commission", "kind": "number", "null_allowed": false, "owner": "producer", "detection": ["T", "C"], "reasons": ["nonfinite"]},
+      {"path": "trades[*].entry_commission", "kind": "number", "null_allowed": false, "owner": "producer", "detection": ["T", "C"], "reasons": ["nonfinite"]},
       {"path": "equity_curve[*].time_ms", "kind": "integer", "null_allowed": false, "owner": "producer", "detection": ["E", "C"], "reasons": ["type_schema"]},
       {"path": "equity_curve[*].equity", "kind": "number", "null_allowed": false, "owner": "producer", "detection": ["E", "C"], "reasons": ["nonfinite"]},
       {"path": "equity_curve[*].open_profit", "kind": "number", "null_allowed": false, "owner": "producer", "detection": ["E", "C"], "reasons": ["nonfinite"]}

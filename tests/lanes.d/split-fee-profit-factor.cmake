@@ -1,2 +1,0 @@
-list(APPEND TEST_SOURCES test_split_fee_profit_factor)
-pineforge_add_unit_test(test_split_fee_profit_factor)

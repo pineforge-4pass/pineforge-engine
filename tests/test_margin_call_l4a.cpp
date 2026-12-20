@@ -190,6 +190,47 @@ void test_zero_margin_keeps_the_short() {
     CHECK(std::isnan(host.liquidation_price()));
 }
 
+void test_zero_margin_keeps_fractional_long() {
+    struct LongHost final : MarginHost {
+        LongHost() {
+            // With zero required margin, rounding at the entry bar's high
+            // cannot trim the quantity before the requested close.
+            initial_capital_ = 1032383.8221439;
+            margin_long_ = margin_short_ = 0.0;
+            commission_value_ = 0.0;
+            process_orders_on_close_ = false;
+            syminfo_.pointvalue = 1.0;
+            syminfo_.qty_step = qty_step_ = 0.01;
+            syminfo_mintick_ = 0.00001;
+        }
+        void on_source_bar(const Bar&) override {
+            if (pine_bar_index() == 0) strategy_entry("L", true, kNaN, kNaN, 891538.56);
+            if (pine_bar_index() == 1) strategy_close("L", "survivor");
+        }
+    } host;
+    const Bar tape[] = {
+        bar(1749754800000LL, 1.15776, 1.15798, 1.15754, 1.15798),
+        bar(1749755700000LL, 1.15798, 1.15808, 1.15760, 1.15761),
+        bar(1749756600000LL, 1.15762, 1.15798, 1.15748, 1.15788),
+        bar(1749757500000LL, 1.15788, 1.15804, 1.15762, 1.15762),
+    };
+    host.run(tape, 4);
+    const bool ready = host.last_error().empty() && host.script_bars_processed() == 4
+                    && host.trade_count() == 1;
+    CHECK(ready);
+    if (!ready) {
+        std::fprintf(stderr, "NOT COMPARED zero margin: error '%s'/'' bars %lld/4 trades %d/1\n",
+                     host.last_error().c_str(), static_cast<long long>(host.script_bars_processed()),
+                     host.trade_count());
+        return;
+    }
+    const auto trade = host.row(0);
+    CHECK(trade.exit_comment == "survivor");
+    CHECK(trade.exit_time == tape[2].timestamp);
+    CHECK(std::abs(trade.qty - 891538.56) < 1e-6);
+    CHECK(std::abs(trade.exit_price - tape[2].open) < 1e-12);
+}
+
 void test_grid_floor_before_four_x() {
     const std::vector<Bar> tape = {
         bar(1000, 100.0, 100.0, 99.0, 100.0),
@@ -475,6 +516,7 @@ int main() {
     test_short_adverse_path();
     test_liquidation_price_and_no_adverse_call();
     test_zero_margin_keeps_the_short();
+    test_zero_margin_keeps_fractional_long();
     test_grid_floor_before_four_x();
     test_short_one_step_boundary();
     test_short_nonzero_cover();

@@ -17,7 +17,7 @@ inline namespace engine_script_run_v23 {
 
 // BrokerStateHashSink itself is public (engine.hpp): a host folds its own
 // state through it. What stays here are the kernel's own fold helpers.
-
+//
 // The input is immutable through this synchronous walk. Only borrowed node
 // addresses enter the sort, never copies of variable-length keys. Scratch
 // offsets and the order of the original hash buckets are not hash inputs.

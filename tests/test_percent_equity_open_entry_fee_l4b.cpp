@@ -42,7 +42,8 @@ class FeeHost final : public source::PineStrategyHost {
 public:
     enum class Mode { Partial, Reversal, Holding, Margin, KiHolding, KiMargin };
 
-    explicit FeeHost(Mode mode, CommissionType commission = CommissionType::PERCENT)
+    explicit FeeHost(Mode mode, CommissionType commission = CommissionType::PERCENT,
+                     double margin = 100.0)
         : mode_(mode) {
         source::PineStrategyConfig config;
         const bool ki56 = mode == Mode::KiHolding || mode == Mode::KiMargin;
@@ -52,10 +53,9 @@ public:
         config.commission_type = static_cast<int>(commission);
         config.commission_value = commission == CommissionType::PERCENT
             ? (mode == Mode::Reversal || ki56 ? 10.0 : 1.0) : 0.0;
-        config.margin_long = 100.0;
-        // The fee controls hold the short without liquidation. Keep the
-        // full requirement on the pending buy and on the margin probes.
-        config.margin_short = mode == Mode::Partial || mode == Mode::Holding ? 0.0 : 100.0;
+        config.margin_long = margin;
+        // Hold the short without liquidation while varying the pending buy's requirement.
+        config.margin_short = mode == Mode::Partial || mode == Mode::Holding ? 0.0 : margin;
         config.process_orders_on_close = true;
         config.pyramiding = mode == Mode::Partial || mode == Mode::KiHolding ? 2 : 1;
         configure_pine_strategy(config);
@@ -169,27 +169,27 @@ void test_margin_ledger_is_independent_of_default_percent() {
 }
 
 void test_fifo_partial_scales_surviving_paid_fee_snapshot() {
-    FeeHost probe(FeeHost::Mode::Partial);
     const Bar tape[] = {bar(100.0, 2000), bar(100.0, 62000), bar(100.0, 122000),
                         bar(100.0, 182000)};
-    probe.run(tape, 4);
-    CHECK(near(std::abs(probe.position()), 6.0));
-    CHECK(near(10.0 - std::abs(probe.position()), 4.0));
-    // Derived from rule 17, rule 18 and rule 21 (machine play); no TradingView reading
-    CHECK(probe.next_default_qty == next_units);
+    for (double margin : {100.0, 0.0}) {
+        FeeHost probe(FeeHost::Mode::Partial, CommissionType::PERCENT, margin);
+        probe.run(tape, 4);
+        CHECK(near(std::abs(probe.position()), 6.0));
+        CHECK(near(10.0 - std::abs(probe.position()), 4.0));
+        CHECK(probe.next_default_qty == next_units);
+    }
 }
 
 void test_percent_typed_reversal_does_not_double_debit_old_fee() {
-    FeeHost probe(FeeHost::Mode::Reversal);
     const Bar tape[] = {bar(100.0, 2000), bar(100.0, 62000), bar(100.0, 122000)};
-    probe.run(tape, 3);
-    CHECK(probe.trade_count() == 1);
-    // Derived, not measured: a script's entry has no size type of its own.
-    // Recorded on TradingView for a turn of the default percent size with
-    // a percentage fee: the size comes from the equity at the call, before
-    // the fee for closing the old position is booked. Here that equity is
-    // 10000 less the paid fee of 10, and half of it buys 4995 / 110 units.
-    CHECK(near(probe.position(), -45.4090, 1e-9));
+    // Half of the equity at the call, before the closing fee, buys
+    // (10000 - 10) / 2 / 110 units, floored to steps of 0.0001.
+    for (double margin : {100.0, 0.0}) {
+        FeeHost probe(FeeHost::Mode::Reversal, CommissionType::PERCENT, margin);
+        probe.run(tape, 3);
+        CHECK(probe.trade_count() == 1);
+        CHECK(near(probe.position(), -45.4090, 1e-9));
+    }
 }
 
 void test_ki56_clean_room_tv_quantities() {

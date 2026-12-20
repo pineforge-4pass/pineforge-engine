@@ -245,6 +245,35 @@ static void test_trade_stats_largest_pct_independent() {
     CHECK(std::fabs(s.largest_win_pct - 7.0) < 1e-12);    // pct max: trade 3
 }
 
+static void test_trade_stats_negative_cost() {
+    // One unit each, with a 25% fee on each signed fill. Supply returns as fractions.
+    // Long: -4 to -8, fees -1 and -2. Net -4 + 3 = -1, cost -4 - 1 = -5.
+    // Short: -8 to -10, fees -2 and -2.5. Net 2 + 4.5 = 6.5, cost -8 - 2 = -10.
+    TradeC rows[] = {mk(-1, -1.0 / -5, true, -3, 0, 1),
+                     mk(6.5, 6.5 / -10, false, -4.5, 2, 3)};
+    rows[0].entry_price = -4; rows[0].exit_price = -8; rows[0].entry_commission = -1;
+    rows[1].entry_price = -8; rows[1].exit_price = -10; rows[1].entry_commission = -2;
+
+    using pineforge::metrics::TradeFilter;
+    const auto stats = [&](TradeFilter filter) {
+        return pineforge::metrics::compute_trade_stats(rows, 2, filter, 1000.0);
+    };
+    const auto all = stats(TradeFilter::ALL);
+    // The long has the only positive return (-1 / -5); the short has the
+    // only negative return (6.5 / -10), reported as a loss of 0.65.
+    CHECK(std::fabs(all.largest_win_pct - 0.20) < 1e-12);
+    CHECK(std::fabs(all.largest_loss_pct - 0.65) < 1e-12);
+    // Only the long lost money, so negate its mean return: -(0.20 / 1).
+    CHECK(std::fabs(all.avg_loss_pct + 0.20) < 1e-12);
+    // Each side lacks one return sign, even though its money sign is opposite.
+    const auto longs = stats(TradeFilter::LONG);
+    const auto shorts = stats(TradeFilter::SHORT);
+    CHECK(std::fabs(longs.largest_win_pct - 0.20) < 1e-12);
+    CHECK(std::isnan(longs.largest_loss_pct));
+    CHECK(std::isnan(shorts.largest_win_pct));
+    CHECK(std::fabs(shorts.largest_loss_pct - 0.65) < 1e-12);
+}
+
 static void test_trade_stats_filters_and_nan() {
     std::printf("trade stats: LONG/SHORT filters + NaN conventions\n");
     TradeC ts[4] = { mk(100, 10, true, 1.0, 0, 5),  mk(-50, -5, false, 1.0, 6, 8),
@@ -614,6 +643,7 @@ int main() {
     test_trade_stats_all();
     test_trade_stats_filters_and_nan();
     test_trade_stats_largest_pct_independent();
+    test_trade_stats_negative_cost();
     test_equity_stats_sharpe_sortino_monthly();
     test_equity_stats_drawdown_walk();
     test_equity_stats_edges();

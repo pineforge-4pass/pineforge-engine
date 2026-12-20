@@ -95,7 +95,8 @@ static const Instrument kBTC = {1.0,  1.0,  0.001};
 class Probe : public pineforge::source::PineStrategyHost {
 public:
     Probe(double capital, const Instrument& ins, QtyType qty_type,
-          double qty_value, double comm_pct, double margin, int pyramiding) {
+          double qty_value, double comm_pct, double margin, int pyramiding,
+          bool enable_mc) {
         initial_capital_ = capital;
         syminfo_.pointvalue = ins.pointvalue;
         syminfo_mintick_ = ins.mintick;
@@ -109,6 +110,7 @@ public:
         pyramiding_ = pyramiding;
         slippage_ = 0;
         process_orders_on_close_ = false;
+        margin_call_enabled_ = enable_mc;
     }
     std::string script;
     double entry_qty_ = 1.0;
@@ -160,7 +162,7 @@ public:
 // > 4200. Missing the fill-time admission check would open a long.
 void test_nq_gap_up_declined_at_fill() {
     std::printf("-- gap-up: admitted at placement, declined at fill --\n");
-    Probe eng(4200.0, kNQ, QtyType::FIXED, 1.0, 0.0, 100.0, 0);
+    Probe eng(4200.0, kNQ, QtyType::FIXED, 1.0, 0.0, 100.0, 0, false);
     eng.script = "L....";
     std::vector<Bar> bars = {
         flat_bar(1000, 200.0),                       // 1*200*20=4000 <= 4200
@@ -180,7 +182,7 @@ void test_nq_gap_up_declined_at_fill() {
 // by a favorable fill.
 void test_nq_gap_down_declined_at_placement() {
     std::printf("-- gap-down: declined at placement --\n");
-    Probe eng(4500.0, kNQ, QtyType::FIXED, 1.0, 0.0, 100.0, 0);
+    Probe eng(4500.0, kNQ, QtyType::FIXED, 1.0, 0.0, 100.0, 0, false);
     eng.script = "L....";
     std::vector<Bar> bars = {
         flat_bar(1000, 240.0),                       // 1*240*20=4800 > 4500
@@ -197,7 +199,7 @@ void test_nq_gap_down_declined_at_placement() {
 // Capital 1e6 exceeds both requirements: control fills one contract at 230.
 void test_nq_gap_up_control_fills() {
     std::printf("-- gap-up control (capital 1e6) fills --\n");
-    Probe eng(1000000.0, kNQ, QtyType::FIXED, 1.0, 0.0, 100.0, 0);
+    Probe eng(1000000.0, kNQ, QtyType::FIXED, 1.0, 0.0, 100.0, 0, false);
     eng.script = "L....";
     std::vector<Bar> bars = {
         flat_bar(1000, 200.0),
@@ -220,7 +222,7 @@ void test_nq_gap_up_control_fills() {
 // adverse-gap decline, never re-decline a placement admit).
 void test_nq_favorable_gap_fills() {
     std::printf("-- favorable gap fills --\n");
-    Probe eng(4200.0, kNQ, QtyType::FIXED, 1.0, 0.0, 100.0, 0);
+    Probe eng(4200.0, kNQ, QtyType::FIXED, 1.0, 0.0, 100.0, 0, false);
     eng.script = "L...";
     std::vector<Bar> bars = {
         flat_bar(1000, 200.0),                       // 4000 <= 4200
@@ -237,7 +239,7 @@ void test_nq_favorable_gap_fills() {
 // a float guard only, and the comparison is strict).
 void test_nq_exact_tie_admits() {
     std::printf("-- exact tie admits --\n");
-    Probe eng(4000.0, kNQ, QtyType::FIXED, 1.0, 0.0, 100.0, 0);
+    Probe eng(4000.0, kNQ, QtyType::FIXED, 1.0, 0.0, 100.0, 0, false);
     eng.script = "L...";
     std::vector<Bar> bars = {
         flat_bar(1000, 200.0),                       // 1*200*20=4000 == equity
@@ -255,7 +257,7 @@ void test_nq_exact_tie_admits() {
 void test_nq_margin_scaling_and_zero_inert() {
     std::printf("-- margin 50 scales / margin 0 inert --\n");
     {
-        Probe eng(2100.0, kNQ, QtyType::FIXED, 1.0, 0.0, 50.0, 0);
+        Probe eng(2100.0, kNQ, QtyType::FIXED, 1.0, 0.0, 50.0, 0, false);
         eng.script = "L...";
         std::vector<Bar> bars = {
             flat_bar(1000, 200.0),   // 1*200*20*0.5=2000 <= 2100
@@ -266,7 +268,7 @@ void test_nq_margin_scaling_and_zero_inert() {
         CHECK(eng.position_side_ == PositionSide::LONG);
     }
     {
-        Probe eng(1900.0, kNQ, QtyType::FIXED, 1.0, 0.0, 50.0, 0);
+        Probe eng(1900.0, kNQ, QtyType::FIXED, 1.0, 0.0, 50.0, 0, false);
         eng.script = "L...";
         std::vector<Bar> bars = {
             flat_bar(1000, 200.0),   // 2000 > 1900 -> declined
@@ -277,7 +279,7 @@ void test_nq_margin_scaling_and_zero_inert() {
         CHECK(eng.position_side_ == PositionSide::FLAT);
     }
     {
-        Probe eng(1000.0, kNQ, QtyType::FIXED, 1.0, 0.0, 0.0, 0);
+        Probe eng(1000.0, kNQ, QtyType::FIXED, 1.0, 0.0, 0.0, 0, false);
         eng.script = "L...";
         std::vector<Bar> bars = {
             flat_bar(1000, 200.0),   // margin 0: no check at all
@@ -297,7 +299,7 @@ void test_nq_margin_scaling_and_zero_inert() {
 // Costing the closing leg as well would require 12800 and reject it.
 void test_reversal_uses_mtm_equity_and_new_side_only() {
     std::printf("-- reversal: MTM equity, new side only --\n");
-    Probe eng(6100.0, kNQ, QtyType::FIXED, 1.0, 0.0, 100.0, 0);
+    Probe eng(6100.0, kNQ, QtyType::FIXED, 1.0, 0.0, 100.0, 0, false);
     eng.script = "L.S..";
     std::vector<Bar> bars = {
         flat_bar(1000, 300.0),   // 1*300*20=6000 <= 6100
@@ -322,7 +324,7 @@ void test_reversal_uses_mtm_equity_and_new_side_only() {
 // Only the entry leg is dropped; the closing leg still exits at 460.
 void test_reversal_declined_at_fill_closes_only() {
     std::printf("-- reversal declined at fill: close leg only --\n");
-    Probe eng(8300.0, kNQ, QtyType::FIXED, 1.0, 0.0, 100.0, 0);
+    Probe eng(8300.0, kNQ, QtyType::FIXED, 1.0, 0.0, 100.0, 0, false);
     eng.script = "L.S...";
     std::vector<Bar> bars = {
         flat_bar(1000, 400.0),    // 1*400*20=8000 <= 8300
@@ -347,10 +349,12 @@ void test_reversal_declined_at_fill_closes_only() {
 // A live short, equity below the price of one contract, and an opposite
 // "Buy" entry: the broker closes the short and opens no long. Pre-fix the
 // engine opened the long, then margin-called 4x the shortfall and cascaded.
+// (a) margin calls disabled: the pure broker rule.
+// (b) margin calls enabled: no long is ever opened, no cascade.
 void test_rampatel_reversal_close_leg_executes_no_entry() {
     std::printf("-- rampatel: reversal close leg executes, no entry --\n");
     {
-        Probe eng(103572.0, kBTC, QtyType::FIXED, 1.0, 0.0, 100.0, 0);
+        Probe eng(103572.0, kBTC, QtyType::FIXED, 1.0, 0.0, 100.0, 0, false);
         eng.entry_qty_ = 1.0;
         eng.script = "S.B...";
         std::vector<Bar> bars = {
@@ -373,7 +377,7 @@ void test_rampatel_reversal_close_leg_executes_no_entry() {
         CHECK(eng.trades_with_entry_id("Buy") == 0);
     }
     {
-        Probe eng(103572.0, kBTC, QtyType::FIXED, 1.0, 0.0, 100.0, 0);
+        Probe eng(103572.0, kBTC, QtyType::FIXED, 1.0, 0.0, 100.0, 0, true);
         eng.entry_qty_ = 1.0;
         eng.script = "S.B.......";
         std::vector<Bar> bars = {
@@ -416,7 +420,7 @@ void test_declined_reversal_with_coqueued_close() {
             Probe::on_source_bar(bar);
         }
     };
-    P2 eng(8300.0, kNQ, QtyType::FIXED, 1.0, 0.0, 100.0, 0);
+    P2 eng(8300.0, kNQ, QtyType::FIXED, 1.0, 0.0, 100.0, 0, false);
     eng.script = "L.....";
     std::vector<Bar> bars = {
         flat_bar(1000, 400.0),
@@ -445,7 +449,7 @@ void test_pyramiding_add_costed_as_resulting_position() {
     std::printf("-- pyramiding add costed held + add --\n");
     {
         // initial 20200 + (520-500)*20 = MTM 20600 at the add.
-        Probe eng(20200.0, kNQ, QtyType::FIXED, 1.0, 0.0, 100.0, 2);
+        Probe eng(20200.0, kNQ, QtyType::FIXED, 1.0, 0.0, 100.0, 2, false);
         eng.script = "L.A..";
         std::vector<Bar> bars = {
             flat_bar(1000, 500.0),    // 1*500*20=10000 fits
@@ -461,7 +465,7 @@ void test_pyramiding_add_costed_as_resulting_position() {
         CHECK(eng.trades_with_entry_id("L2") == 0);
     }
     {
-        Probe eng(21000.0, kNQ, QtyType::FIXED, 1.0, 0.0, 100.0, 2);
+        Probe eng(21000.0, kNQ, QtyType::FIXED, 1.0, 0.0, 100.0, 2, false);
         eng.script = "L.A..";
         std::vector<Bar> bars = {
             flat_bar(1000, 500.0), flat_bar(2000, 500.0),
@@ -480,7 +484,7 @@ void test_pyramiding_add_costed_as_resulting_position() {
 void test_explicit_add_costed_as_resulting_position() {
     std::printf("-- explicit add costed held + add --\n");
     {
-        Probe eng(10000.0, kWholeLot, QtyType::FIXED, 1.0, 0.0, 100.0, 2);
+        Probe eng(10000.0, kWholeLot, QtyType::FIXED, 1.0, 0.0, 100.0, 2, false);
         eng.entry_qty_ = 60.0;
         eng.script = "l.a..";
         std::vector<Bar> bars = {
@@ -502,7 +506,7 @@ void test_explicit_add_costed_as_resulting_position() {
                 Probe::on_source_bar(bar);
             }
         };
-        P2 eng(10000.0, kWholeLot, QtyType::FIXED, 1.0, 0.0, 100.0, 2);
+        P2 eng(10000.0, kWholeLot, QtyType::FIXED, 1.0, 0.0, 100.0, 2, false);
         eng.entry_qty_ = 60.0;
         eng.script = "l....";
         std::vector<Bar> bars = {
@@ -521,10 +525,10 @@ void test_explicit_add_costed_as_resulting_position() {
 // Floor to 0.01 lots gives 4.00; the half-cent open 25.005 books at 25.01.
 // Floored cost 4*25.01=100.04 <= E; raw cost 4.00996*25.01=100.2890996
 // > E. This distinguishes lot-flooring BEFORE admission; fee 0.05% is
-// excluded from notional.
+// excluded from notional and margin calls are disabled.
 void test_xauusd_floored_qty_admitted() {
     std::printf("-- synthetic fractional-lot quantity 4 admitted --\n");
-    Probe eng(100.249, kXAU, QtyType::FIXED, 1.0, 0.05, 100.0, 0);
+    Probe eng(100.249, kXAU, QtyType::FIXED, 1.0, 0.05, 100.0, 0, false);
     eng.script = "E....";
     std::vector<Bar> bars = {
         flat_bar(1000, 25.0),
@@ -550,7 +554,7 @@ void test_xauusd_floored_qty_admitted() {
 // rescue the entry at fill. The no-gap on-tick case below is its control.
 void test_case_half_cent_declined() {
     std::printf("-- synthetic whole-lot half-cent close: declined --\n");
-    Probe eng(25025.0, kWholeLot, QtyType::FIXED, 1.0, 0.05, 100.0, 0);
+    Probe eng(25025.0, kWholeLot, QtyType::FIXED, 1.0, 0.05, 100.0, 0, false);
     eng.script = "E....";
     std::vector<Bar> bars = {
         flat_bar(1000, 125.125),
@@ -568,7 +572,7 @@ void test_case_half_cent_declined() {
 // quantity (positive control for the two cases above).
 void test_all_in_idiom_no_gap_admits() {
     std::printf("-- all-in idiom, no gap: admits --\n");
-    Probe eng(25025.0, kWholeLot, QtyType::FIXED, 1.0, 0.05, 100.0, 0);
+    Probe eng(25025.0, kWholeLot, QtyType::FIXED, 1.0, 0.05, 100.0, 0, false);
     eng.script = "E...";
     std::vector<Bar> bars = {
         flat_bar(1000, 125.13),      // floor(25,025 / 125.13) = 199; cost 24,900.87 <= 25,025
@@ -590,7 +594,7 @@ void test_all_in_idiom_no_gap_admits() {
 void test_cash_default_sizing_gated() {
     std::printf("-- CASH default sizing gated --\n");
     {
-        Probe eng(10000.0, kWholeLot, QtyType::CASH, 20000.0, 0.0, 100.0, 0);
+        Probe eng(10000.0, kWholeLot, QtyType::CASH, 20000.0, 0.0, 100.0, 0, false);
         eng.script = "L...";
         std::vector<Bar> bars = {
             flat_bar(1000, 100.0), flat_bar(2000, 100.0),
@@ -600,7 +604,7 @@ void test_cash_default_sizing_gated() {
         CHECK(eng.position_side_ == PositionSide::FLAT);
     }
     {
-        Probe eng(10000.0, kWholeLot, QtyType::CASH, 5000.0, 0.0, 100.0, 0);
+        Probe eng(10000.0, kWholeLot, QtyType::CASH, 5000.0, 0.0, 100.0, 0, false);
         eng.script = "L...";
         std::vector<Bar> bars = {
             flat_bar(1000, 100.0), flat_bar(2000, 100.0),
@@ -617,7 +621,7 @@ void test_cash_default_sizing_gated() {
 // the fill half can never decline what placement admitted.
 void test_pooc_no_double_decline() {
     std::printf("-- POOC: fill half is a no-op --\n");
-    Probe eng(4000.0, kNQ, QtyType::FIXED, 1.0, 0.0, 100.0, 0);
+    Probe eng(4000.0, kNQ, QtyType::FIXED, 1.0, 0.0, 100.0, 0, false);
     eng.process_orders_on_close_ = true;
     eng.script = "L..";
     std::vector<Bar> bars = {

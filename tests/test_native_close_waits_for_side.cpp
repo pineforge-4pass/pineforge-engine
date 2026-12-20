@@ -171,7 +171,8 @@ void check_group(double side, const Size& size) {
 }
 
 // The entry that opens the position is in the close's own group. Its fill ends
-// the close, which never gets to the price on the way back.
+// the close, which never gets to the price on the way back. The same for every
+// waiting close that stands: a stop, a stop-limit and a limit the move goes through.
 void check_entry_in_group(double side, const Size& size, no::Trigger trigger) {
     const auto at = [&](double distance) { return 100 + side * distance; };
     Host host;
@@ -193,93 +194,59 @@ void check_entry_in_group(double side, const Size& size, no::Trigger trigger) {
     near(host.physical_position().signed_units, side);
 }
 
-// Rule 14: at the entry's fill the close is on the opposite side. Its group
-// cuts it to zero, even for two units or a size still to be bound. The trip
-// back through the stop therefore leaves the entry's one unit in the book.
-void check_reduce_group(double side, no::Request close) {
+// A trail that has not started is no member of its group, so the entry's fill
+// leaves it alone. It starts on the new lot and follows it, as in check_trail.
+void check_trail_in_entry_group(double side, const Size& size) {
     const auto at = [&](double distance) { return 100 + side * distance; };
     Host host;
     no::RequestHandle opening, closing;
     host.calculation = [&](Host& h) {
         if (h.calculations != 1) return;
-        auto entry = priced(tx(side), no::Stop{at(2)});
-        entry.group = no::Member{7, 1, no::GroupEffect::Reduce};
-        close.group = no::Member{7, 2, no::GroupEffect::Reduce};
-        opening = put(h, entry);
-        closing = put(h, priced(close, no::Stop{at(-5)}));
+        opening = put(h, member(priced(tx(side), no::Stop{at(2)}), 1));
+        closing = put(h, member(priced(size.request, no::Trail{1, at(4)}), 2));
     };
     one_stretch(host, at(6), at(-8));
     const auto fills = events<no::ExecutionAppliedEvent>(host);
-    REQUIRE(fills.size() == 1);
-    CHECK(fills[0].handle() == opening && fills[0].opened_units == side);
-    near(fills[0].resolved_price, at(2));
-    const auto gone = events<no::CancelledEvent>(host);
-    REQUIRE(gone.size() == 1);
-    CHECK(gone[0].handle() == closing && gone[0].reason == no::CancelReason::Group);
-    CHECK(gone[0].cause && gone[0].cause->ordinal == fills[0].ordinal);
-    near(host.physical_position().signed_units, side);
-}
-
-// Rule 16 gives the stop to the first lot, even within a calculation. Rule
-// 15 ends it on the immediate flatten, so crossing it cannot close lot two.
-void check_immediate(double side) {
-    const auto at = [&](double distance) { return 100 + side * distance; };
-    Host host;
-    no::RequestHandle closing, first, flatten, second;
-    host.calculation = [&](Host& h) {
-        if (h.calculations != 1) return;
-        closing = put(h, priced(reduce(1), no::Stop{at(-5)}));
-        first = put(h, tx(side, "first"));
-        apply(h, first);
-        flatten = put(h, flat());
-        apply(h, flatten);
-        second = put(h, tx(side, "second"));
-    };
-    one_stretch(host, at(-8), at(-8));
-    const auto fills = events<no::ExecutionAppliedEvent>(host);
-    REQUIRE(fills.size() == 3);
-    CHECK(fills[0].handle() == first && fills[1].handle() == flatten);
-    CHECK(fills[2].handle() == second && fills[2].opened_units == side);
-    CHECK(fills[2].interval_index() > fills[1].interval_index());
-    const auto gone = events<no::CancelledEvent>(host);
-    REQUIRE(gone.size() == 1);
-    CHECK(gone[0].handle() == closing && gone[0].reason == no::CancelReason::OwnerGone);
-    CHECK(gone[0].cause && gone[0].cause->ordinal == fills[1].ordinal);
-    near(host.physical_position().signed_units, side);
-}
-
-// Rule 16 puts the roster's limit to work at the opening print (distance 2).
-// By rule 13 a limit at 1 already trades there; a limit at 5 trades at 5 on
-// this same stretch, before the bar reaches 6.
-void check_cohort(double side, double limit, double exit) {
-    const auto at = [&](double distance) { return 100 + side * distance; };
-    struct RosterHost : Host {
-        no::ExecutionTerms resolve_execution_terms(const NativeExecutionTermsFacts& facts) const override {
-            auto terms = Host::resolve_execution_terms(facts);
-            if (std::holds_alternative<no::HostSized>(facts.definition->request.intent))
-                terms.units = facts.scope_exposure_units;
-            return terms;
-        }
-    } host;
-    no::RequestHandle opening, closing;
-    host.calculation = [&](Host& h) {
-        if (h.calculations != 1) return;
-        const auto roster = h.cohort_open();
-        opening = put(h, priced(tx(side), no::Stop{at(2)}));
-        h.cohort_add(roster, opening);
-        no::Request close{no::HostSized{no::HostSizedKind::Close, {}}, "close", ""};
-        close.owner = no::BindCohort{roster};
-        closing = put(h, priced(close, no::Limit{at(limit)}));
-    };
-    one_stretch(host, at(6), at(6));
-    const auto fills = events<no::ExecutionAppliedEvent>(host);
     REQUIRE(fills.size() == 2);
     CHECK(fills[0].handle() == opening && fills[1].handle() == closing);
-    CHECK(fills[1].interval_index() == fills[0].interval_index());
     near(fills[0].resolved_price, at(2));
-    near(fills[1].resolved_price, at(exit));
-    near(fills[1].closed_units, 1);
-    near(host.physical_position().signed_units, 0);
+    near(fills[1].resolved_price, at(5));
+    near(fills[1].closed_units, size.units);
+    for (const auto& event : events<no::CancelledEvent>(host)) CHECK(event.handle() != closing);
+    CHECK(events<no::NoEffectEvent>(host).empty());
+    near(host.physical_position().signed_units, side * (1 - size.units));
+}
+
+// A call replaces another member of the close's group while the close still
+// waits for a side. An order of another kind with no units ends the group, and
+// the waiting close with it. A replace with units and the same function, kind
+// and group keeps the group, and the close keeps waiting. A trail that has not
+// started is no member, so the end of the group leaves it alone.
+void check_replace_member(double side, no::Trigger trigger, bool kept, bool stands) {
+    const auto at = [&](double distance) { return 100 + side * distance; };
+    Host host;
+    no::RequestHandle entry, closing;
+    no::ReplaceStatus status = no::ReplaceStatus::InvalidHandle;
+    host.calculation = [&](Host& h) {
+        if (h.calculations == 1) {
+            entry = put(h, member(priced(tx(side, "second"), no::Stop{at(10)}), 1));
+            closing = put(h, member(priced(reduce(1), trigger), 2));
+        } else if (h.calculations == 2) {
+            const no::Request next = kept ? member(priced(tx(side, "second"), no::Stop{at(11)}), 1)
+                                          : flat("second");
+            status = h.replace(entry, next).status;
+        }
+    };
+    one_stretch(host, 100, 100);
+    CHECK(status == no::ReplaceStatus::Replaced);
+    CHECK(events<no::ExecutionAppliedEvent>(host).empty());
+    std::size_t gone = 0;
+    for (const auto& event : events<no::CancelledEvent>(host)) {
+        if (event.handle() != closing) continue;
+        ++gone;
+        CHECK(event.reason == no::CancelReason::Group);
+    }
+    CHECK(gone == (kept || !stands ? 0u : 1u));
 }
 
 // With nothing held and no entry on the way there is nothing to wait for.
@@ -303,6 +270,8 @@ int main() {
         const std::string label = side > 0 ? "long " : "short ";
         const no::Stop stop{100 - 5 * side};
         const no::StopLimit stop_limit{100 - 5 * side, 100 - 7 * side};
+        const no::Limit limit{100 + 4 * side};
+        const no::Trail trail{1, 100 + 4 * side};
         for (const auto& size : sizes) {
             const auto name = label + size.name;
             for (const auto& place : places)
@@ -312,15 +281,16 @@ int main() {
             test((name + "entry's group, stop").c_str(), [&] { check_entry_in_group(side, size, stop); });
             test((name + "entry's group, stop-limit").c_str(),
                  [&] { check_entry_in_group(side, size, stop_limit); });
+            test((name + "entry's group, limit").c_str(), [&] { check_entry_in_group(side, size, limit); });
+            test((name + "entry's group, trail").c_str(), [&] { check_trail_in_entry_group(side, size); });
+        }
+        for (const bool kept : {false, true}) {
+            const std::string replaced = label + (kept ? "kept replace, " : "replace ends the group, ");
+            test((replaced + "limit").c_str(), [&] { check_replace_member(side, limit, kept, true); });
+            test((replaced + "trail").c_str(), [&] { check_replace_member(side, trail, kept, false); });
         }
         test((label + "trail").c_str(), [&] { check_trail(side); });
         test((label + "close alone").c_str(), [&] { check_alone(side); });
-        const Size group_sizes[] = {{"two ", reduce(2), 2}, sizes[1], sizes[2]};
-        for (const auto& size : group_sizes)
-            test((label + size.name + "reduce group").c_str(), [&] { check_reduce_group(side, size.request); });
-        test((label + "immediate round trip").c_str(), [&] { check_immediate(side); });
-        test((label + "cohort limit ahead").c_str(), [&] { check_cohort(side, 5, 5); });
-        test((label + "cohort limit behind").c_str(), [&] { check_cohort(side, 1, 2); });
     }
     return failures != 0;
 }

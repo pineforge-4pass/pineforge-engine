@@ -536,11 +536,11 @@ void PineScheduler::input(
         && context.input_index + 1 < static_cast<int>(retained_.bars.size())) {
         next_input_ms = retained_.bars[static_cast<std::size_t>(context.input_index + 1)].timestamp;
     }
-    // The cursor can identify a pending predecessor across a gap. It cannot
-    // close this caller: another input can still share its clipped slot.
-    // Only defer across distinct chart opens, and only until the older
-    // callback runs. The new input keeps its own completion on replay.
-    const bool calling_bar_complete = context.completes_script_interval;
+    // The retained chart can close at session end before the nominal grid
+    // end. A cursor boundary completes the predecessor, not this input's bar.
+    const bool calling_bar_complete = context.completes_script_interval
+        || (retained_input && input_script_cursor && flags.complete != 0U && flags.boundary == 0U);
+    // Defer only until the older callback runs. Keep this input's completion on replay.
     const bool boundary = flags.boundary != 0U
         && prior_input_script_open_ms_ != std::numeric_limits<std::int64_t>::min()
         && prior_input_script_open_ms_ != context.script_interval.open_ms

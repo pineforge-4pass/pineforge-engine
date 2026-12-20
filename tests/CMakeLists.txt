@@ -4779,7 +4779,7 @@ endif()
 pineforge_add_twin_test(test_native_c_api test_native_c_api)
 pineforge_add_twin_test(test_native_c_api_frozen_header test_native_c_api_frozen_header)
 
-# Keep the INT23 decision layout witness on db98990c's header closure.
+# Compile the decision layout check with the headers from db98990c.
 # The host must publish the policy prefix of the current callback ABI.
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/native_c_api/int23/pineforge/native_c_api.h")
 add_executable(test_native_c_api_int23_header test_native_c_api_int23_header.c native_int23_layout.c)

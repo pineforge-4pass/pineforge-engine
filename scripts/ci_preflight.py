@@ -6460,6 +6460,8 @@ def check_commands(source: Path, output: Path | None = None,
          [sys.executable, str(source / 'scripts/test_run_strategy_options.py')]),
         ('run-strategy-feed-options-tests',
          [sys.executable, str(source / 'scripts/test_run_strategy_feed_options.py')]),
+        ('run-strategy-request-calendars-tests',
+         [sys.executable, str(source / 'scripts/test_run_strategy_request_calendars.py')]),
         ('release-version-tests',
          [sys.executable, str(source / 'scripts/test_release_version.py')]),
         # Includes the single App-only main pull_request barrier, complete

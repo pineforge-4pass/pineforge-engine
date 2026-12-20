@@ -72,6 +72,95 @@ void command_with_peer(bool direct, double side, Command command) {
     } else CHECK(fills.empty());
 }
 
+void replace_roster_close(bool direct, double side) {
+    Host host;
+    auto& consumer = NativeExecutionConsumer::bound(host);
+    consumer.set_direct_mutation(direct);
+    no::RequestHandle entry, close;
+    const double stop = 100 + side * 5, limit = 100 + side * 4;
+    host.calculation = [&](Host& h) {
+        if (h.calculations == 1) {
+            auto request = member(side, "entry", limit, 1);
+            request.trigger = no::StopLimit{stop, limit};
+            entry = put(h, request);
+            const auto roster = h.cohort_open();
+            h.cohort_add(roster, entry);
+            auto exit = r4_terms::host_close();
+            exit.owner = no::BindCohort{roster};
+            exit.trigger = no::Limit{100 + side * 10};
+            exit.group = no::Member{1, 2, no::GroupEffect::Cancel};
+            close = put(h, exit);
+        } else if (h.calculations == 2) {
+            // The roster has no lot yet. Only the entry has a price in the queue.
+            REQUIRE(h.native_working_request(close));
+            REQUIRE(consumer.orders_->state().orders.size() == 1);
+            REQUIRE(consumer.orders_->working_units(entry.incarnation) == 1);
+            const auto result = h.replace(close, flat());
+            REQUIRE(result.status == no::ReplaceStatus::Replaced && result.successor);
+            CHECK(!h.native_working_request(entry));
+            const auto ended = events<no::CancelledEvent>(h);
+            CHECK(ended.size() == 1 && ended[0].handle() == entry
+                  && ended[0].reason == no::CancelReason::Group
+                  && ended[0].cause && ended[0].cause->ordinal == result.event_ordinal);
+        }
+    };
+    run(host, spec("replace-roster"), {100, 100, stop, limit});
+    completed(host);
+    REQUIRE(host.calculations == 4);
+    CHECK(events<no::ExecutionAppliedEvent>(host).empty());
+}
+
+void replace_waiting_member(bool direct, double side, bool reprice) {
+    Host host;
+    auto& consumer = NativeExecutionConsumer::bound(host);
+    consumer.set_direct_mutation(direct);
+    host.calculation = [&](Host& h) {
+        if (h.calculations != 1) return;
+        auto parent = tx(side, "parent");
+        parent.trigger = no::Stop{100 + side * 20};
+        auto child = reduce(1);
+        child.owner = no::WaitForApplied{put(h, parent)};
+        child.trigger = no::Limit{100 + side * 10};
+        child.group = no::Member{1, 1, no::GroupEffect::Cancel};
+        const auto target = put(h, child);
+        const auto peer = put(h, member(side, "peer", 100 - side * 10, 2));
+        auto other = child;
+        other.group = no::Member{1, 3, no::GroupEffect::Cancel};
+        const auto waiting = put(h, other);
+        REQUIRE(consumer.orders_->state().orders.size() == 2);
+        const auto* row = consumer.request_core().find_live(target);
+        REQUIRE(row && std::holds_alternative<no::Wait>(row->authority));
+
+        child.trigger = no::Limit{100 + side * 11};
+        if (!reprice) {
+            child.intent = no::Flatten{};
+            child.trigger = no::Stop{100 - side * 5};
+        }
+        no::ReplaceOptions options;
+        options.keep_handle = direct;
+        const auto result = h.replace(target, child, options);
+        REQUIRE(result.status == no::ReplaceStatus::Replaced && result.successor);
+        CHECK(h.native_working_request(*result.successor));
+        const auto ended = events<no::CancelledEvent>(h);
+        if (reprice) {
+            CHECK(ended.empty());
+            CHECK(h.native_working_request(peer) && h.native_working_request(waiting));
+            CHECK(consumer.orders_->working_units(peer.incarnation) == 1);
+            return;
+        }
+        CHECK(!h.native_working_request(peer) && !h.native_working_request(waiting));
+        CHECK(consumer.orders_->working_units(peer.incarnation) == 0);
+        CHECK(ended.size() == 2 && ended[0].handle() == peer && ended[1].handle() == waiting);
+        for (const auto& event : ended) {
+            CHECK(event.reason == no::CancelReason::Group);
+            CHECK(event.cause && event.cause->ordinal == result.event_ordinal);
+        }
+    };
+    run(host, spec("replace-waiting"), {100, 100});
+    completed(host);
+    REQUIRE(host.calculations == 2);
+}
+
 void funds_at_call_and_fill(bool direct, double side) {
     Host host;
     NativeExecutionConsumer::bound(host).set_direct_mutation(direct);
@@ -212,6 +301,11 @@ int main() {
             test("cancel ends the peer", [&] { command_with_peer(direct, side, Command::Cancel); });
             test("leaving the group ends the peer", [&] { command_with_peer(direct, side, Command::Replace); });
             test("repricing keeps the peer", [&] { command_with_peer(direct, side, Command::Reprice); });
+            const std::string label = std::string(direct ? "direct " : "prepared ")
+                + (side > 0 ? "long " : "short ");
+            test((label + "replace roster close").c_str(), [&] { replace_roster_close(direct, side); });
+            test((label + "replace waiting member").c_str(), [&] { replace_waiting_member(direct, side, false); });
+            test((label + "reprice waiting member").c_str(), [&] { replace_waiting_member(direct, side, true); });
             test("only a refusal at the fill ends the peer", [&] { funds_at_call_and_fill(direct, side); });
         }
     }

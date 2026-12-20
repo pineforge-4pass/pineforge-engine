@@ -912,11 +912,14 @@ struct Leg {
     Price::Kind kind = Price::Stop; // Market: a close on every lot of its scope
     // A nonfinite distance has no level. The reservation stores it as NaN.
     // A price of the same kind takes precedence. An unpriced limit is
-    // met at once; an unpriced stop or trail start is never met.
+    // met at once; an unpriced stop or trail distance is never met.
+    // A trail with no absolute threshold starts on its first print.
     double level = 0; // Trail: activation on the winning side
     bool from_opening = false; // level is a distance from the lot's opening price
     double offset = 0; // Trail: distance behind the best price; NaN leaves the stop unpriced
     Ticket client_terms = 0; // Equal numbers identify equal terms for the client.
+
+    bool implicit_trail() const { return kind == Price::Trail && !from_opening && std::isnan(level); }
 };
 
 struct Cover {
@@ -942,6 +945,7 @@ struct TrailState {
     enum class Halt { Pending, Visited };
     Halt halt = Halt::Pending;
 
+    bool waiting_for_print() const { return place && !price && !distance && !best; }
     bool pending() const { return place && halt == Halt::Pending; }
     Trigger trigger() const { return {{Price::Trail, start}, offset}; }
 };
@@ -1796,6 +1800,9 @@ public:
     Steps held() const;
     Steps projected() const;
     Steps call_steps() const { return call_steps_(); }
+    // A change the book can size: a flatten, a reduce, a trade or a reversal.
+    using Action = std::variant<execution::Flatten, order_action::Reduce,
+                                order_action::Transact, execution::ReverseTo>;
 
 protected:
     // A calculation can follow a quiet price leg. Move its quote without
@@ -1825,8 +1832,6 @@ protected:
     Fill allocation(Steps change, const Preferred& first) const;
     // At a turn whose terms have just arrived, the book supplies the count.
     // The caller lends the literal quantity of each lot for precision checks.
-    using Action = std::variant<execution::Flatten, order_action::Reduce,
-                                order_action::Transact, execution::ReverseTo>;
     execution::Status allocation(Fill& quote, const Action&, const Preferred&,
                                  const std::function<double(std::size_t)>& quantity,
                                  double step, double tolerance) const;
@@ -1837,8 +1842,6 @@ protected:
     // and a place. Its sender has already counted the working levels on
     // the grid. It makes no projected trade before the terms arrive.
     void place_price(Instruction terms, Side side, Price price, Steps units, Order::Target target = {});
-    // An already armed trail starts riding at its first eligible print.
-    bool start_trail(const std::string& key, double print, double best);
     bool activate(Ticket place, double price);
     Quote quote(Instruction terms, Side side, OrderSize size, Price price,
                 std::optional<std::size_t> cap, Address target, std::optional<Steps> room);
@@ -2020,7 +2023,8 @@ private:
                         std::array<Working, 2>& work) const;
     void release_start(Ticket cover, const TrailState& old, Ticket kept = 0);
     bool advance(Lot& lot, Exit& exit, Round& round, double print);
-    bool trails(Round& round, std::size_t first = 0, std::optional<double> tick = std::nullopt);
+    bool trails(Round& round, std::size_t first = 0, std::optional<double> tick = std::nullopt,
+                const Eligible& = {});
     void begin_tick(double price);
     bool arm_limit(Order&, double price);
     Fills move_to(double price, Visit visit, const AtTurn& = as_placed, const Eligible& = {},

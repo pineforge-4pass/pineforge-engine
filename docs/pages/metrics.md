@@ -37,7 +37,7 @@ fee reduces the pnl only).
 | `net_profit` | Σ closed pnl less paid entry fees on open lots | — |
 | `net_profit_pct` | `net_profit / initial_capital · 100` | capital ≤ 0 |
 | `gross_profit` (+`_pct`) | Σ winning pnl; pct of initial capital | capital <= 0 (pct) |
-| `gross_loss` (+`_pct`) | Account: `gross_profit - net_profit`, including entry fees still held by open lots. Long and short: sum of closed loss magnitudes plus open entry fees. Percent of initial capital. | capital <= 0 (pct) |
+| `gross_loss` (+`_pct`) | Σ \|closed losing pnl\| plus open entry fees; pct of initial capital | capital <= 0 (pct) |
 | `profit_factor` | `gross_profit / gross_loss` | zero gross loss |
 | `avg_trade` (+`_pct`) | `net_profit / num_trades`; pct = mean `pnl_pct` | no trades |
 | `avg_win` (+`_pct`) | `gross_profit / num_wins`; pct = mean `pnl_pct` of trades that made money | no wins |

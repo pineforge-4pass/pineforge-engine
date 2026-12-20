@@ -208,8 +208,8 @@ void test_continuous_and_unconfigured_sessions_keep_exchange_clock() {
         shifted.set_chart_timezone("Asia/Taipei");
         shifted.exhaust_at(1744243200000LL+15*hour);
         CHECK(shifted.latched_at(1744243200000LL+15*hour+45*minute));
-        // expectation corrected: unlatched -> latched, because Taipei
-        // midnight still belongs to the same exchange day in UTC.
+        // expectation corrected: unlatched -> latched, because midnight
+        // on the chart still belongs to the same exchange day in UTC.
         CHECK(shifted.latched_at(1744243200000LL+16*hour));
         CHECK(!shifted.latched_at(1744243200000LL+24*hour));
     }

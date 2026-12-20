@@ -80,7 +80,7 @@ namespace {
 //   '.' nothing
 class Probe : public pineforge::source::PineStrategyHost {
 public:
-    Probe(double capital, double pct, double margin) {
+    Probe(double capital, double pct, double margin, bool enable_mc) {
         initial_capital_ = capital;
         syminfo_.pointvalue = 1.0;
         syminfo_mintick_ = 0.01;
@@ -94,6 +94,7 @@ public:
         pyramiding_ = 0;
         slippage_ = 0;
         process_orders_on_close_ = false;
+        margin_call_enabled_ = enable_mc;
     }
     std::string script;
     double entry_qty_ = 1.0;
@@ -144,8 +145,8 @@ private:
 // disabled and enabled. Pre-fix: the margin gate skips pct > 100 and no other gate ran.
 void test_case_200pct_margin100_declined() {
     std::printf("-- synthetic 200%% at margin 100: 0 entries --\n");
-    {
-        Probe eng(10000.0, 200.0, 100.0);
+    for (bool mc : {false, true}) {
+        Probe eng(10000.0, 200.0, 100.0, mc);
         eng.script = "L....L....";
         std::vector<Bar> bars;
         for (int i = 0; i < 10; ++i) {
@@ -165,7 +166,7 @@ void test_case_200pct_margin100_declined() {
 // so the same placement snapshot admits the fill, with 159 lots at 125.00.
 void test_case_200pct_margin50_fills() {
     std::printf("-- synthetic 200%% at margin 50: fills 159 @125.00 --\n");
-    Probe eng(10000.0, 200.0, 50.0);
+    Probe eng(10000.0, 200.0, 50.0, false);
     eng.script = "L.C.";
     std::vector<Bar> bars = {
         flat_bar(1000, 125.50),                          // L placed
@@ -191,7 +192,7 @@ void test_case_200pct_margin50_fills() {
 // before: floor(10,000 / 125.50) = 79 lots at the favorable 125.00 open.
 void test_case_100pct_control_unchanged() {
     std::printf("-- synthetic 100%% control: no snapshot, fills 79 --\n");
-    Probe eng(10000.0, 100.0, 100.0);
+    Probe eng(10000.0, 100.0, 100.0, false);
     eng.script = "L...";
     std::vector<Bar> bars = {
         flat_bar(1000, 125.50),
@@ -212,7 +213,7 @@ void test_case_100pct_control_unchanged() {
 // 7,500 <= 10,000 -> fills.
 void test_case_150pct_margin50_fills() {
     std::printf("-- synthetic 150%% at margin 50: 75%% of equity fills --\n");
-    Probe eng(10000.0, 150.0, 50.0);
+    Probe eng(10000.0, 150.0, 50.0, false);
     eng.script = "L..";
     std::vector<Bar> bars = {
         flat_bar(1000, 100.00), flat_bar(2000, 100.00), flat_bar(3000, 100.00),
@@ -230,7 +231,7 @@ void test_case_150pct_margin50_fills() {
 void test_case_200pct_margin50_gap_up_declined_at_fill() {
     std::printf("-- synthetic 200%% at margin 50: gap-up fill declined, gap-down fills --\n");
     {
-        Probe eng(10000.0, 200.0, 50.0);
+        Probe eng(10000.0, 200.0, 50.0, false);
         eng.script = "L..";
         std::vector<Bar> bars = {
             flat_bar(1000, 100.00),
@@ -243,7 +244,7 @@ void test_case_200pct_margin50_gap_up_declined_at_fill() {
         CHECK(eng.trade_count() == 0);
     }
     {
-        Probe eng(10000.0, 200.0, 50.0);
+        Probe eng(10000.0, 200.0, 50.0, false);
         eng.script = "L..";
         std::vector<Bar> bars = {
             flat_bar(1000, 100.00),
@@ -255,7 +256,7 @@ void test_case_200pct_margin50_gap_up_declined_at_fill() {
         CHECK_NEAR(eng.position_size(), 200.0, 1e-9); // floor(20,000 / 100)
     }
     {
-        Probe eng(10000.0, 200.0, 50.0);
+        Probe eng(10000.0, 200.0, 50.0, false);
         eng.process_orders_on_close_ = true;
         eng.script = "L..";
         std::vector<Bar> bars = {
@@ -276,7 +277,7 @@ void test_case_200pct_margin50_gap_up_declined_at_fill() {
 // order survives and closes all 50 lots at the next 104 open under id "S".
 void test_case_200pct_reversal_close_leg_only() {
     std::printf("-- synthetic 200%% reversal: close leg executes, no new entry --\n");
-    Probe eng(10000.0, 200.0, 100.0);
+    Probe eng(10000.0, 200.0, 100.0, false);
     eng.entry_qty_ = 50.0;
     eng.script = "l.S...";
     std::vector<Bar> bars = {
@@ -306,7 +307,7 @@ void test_case_200pct_reversal_close_leg_only() {
 // 200 * 102 * 0.5 = 10,200 > snapshot 10,000, so only the 50-lot close fills.
 void test_case_200pct_reversal_declined_at_fill_closes_only() {
     std::printf("-- synthetic 200%% reversal declined at fill: close leg only --\n");
-    Probe eng(10000.0, 200.0, 50.0);
+    Probe eng(10000.0, 200.0, 50.0, false);
     eng.entry_qty_ = 50.0;
     eng.script = "l.S...";
     std::vector<Bar> bars = {

@@ -5193,7 +5193,8 @@ class RunnerGroupAllowlist(unittest.TestCase):
             'corpus-admission-variant-tests', 'report-schema-key-tests',
             'selected-window-ownership-tests', 'report-outputs-key-tests', 'run-strategy-trade-reasons-tests',
             'run-strategy-settings-source-tests', 'run-strategy-options-tests',
-            'run-strategy-feed-options-tests', 'release-version-tests',
+            'run-strategy-feed-options-tests', 'run-strategy-request-calendars-tests',
+            'release-version-tests',
             'release-gate-tests', 'rerun-preempted-tests', 'prebuilt-bookworm-tests', 'prebuilt-glibc-tests',
             'run-failure-diff-tests', 'run-json-harness-tests', 'promote-guard-lookup-tests',
             'docs-only-tests', 'design-inventory-tests', 'design-inventory',
@@ -5228,8 +5229,10 @@ class RunnerGroupAllowlist(unittest.TestCase):
             # fast tiers.
             # Corpus limits and both strategy option suites run on every platform.
             # seeded-risk-experiment-tests runs in the full and fast tiers: full 82, fast 75 (73 off Linux).
-            self.assertEqual(len(expected) + 1, 82)
-            self.assertEqual(len(check_commands(ROOT, tier='fast')), 75)
+            # expectation corrected: 82 -> 83, 75 -> 76 and 73 -> 74, because
+            # the request calendar tests run in the full and fast tiers.
+            self.assertEqual(len(expected) + 1, 83)
+            self.assertEqual(len(check_commands(ROOT, tier='fast')), 76)
             self.assertEqual(len(check_commands(ROOT, tier='slow')), 6)
             self.assertEqual(len(check_commands(ROOT, tier='github-only')), 9)
         for platform in ('darwin', 'win32'):
@@ -5238,7 +5241,7 @@ class RunnerGroupAllowlist(unittest.TestCase):
                                      if name not in ('prebuilt-bookworm-tests', 'prebuilt-glibc-tests')]
                 self.assertEqual([entry[0] for entry in check_commands(ROOT, env={})],
                                  expected_platform)
-                self.assertEqual(len(check_commands(ROOT, tier='fast')), 73)
+                self.assertEqual(len(check_commands(ROOT, tier='fast')), 74)
 
 
 class PrebuiltGlibcRegistration(unittest.TestCase):
