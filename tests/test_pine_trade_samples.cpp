@@ -175,11 +175,11 @@ struct Samples final : source::PineStrategyHost {
     void loss_at_negative_entry() {
         Trade row{};
         row.qty = 1;
-        row.entry_price = -2.57;
-        row.max_drawdown = 58.38;
+        row.entry_price = -4;
+        row.max_drawdown = 50;
         trades_.push_back(row);
-        // expectation corrected: 2271.5953307393 -> 0, because a negative entry has no percentage rise.
-        near(closed_trade_max_runup_percent(0), 0, "negative entry gain");
+        // A cash loss on a negative cost is a positive return: -50 / -4.
+        near(closed_trade_max_runup_percent(0), 1250, "negative entry gain");
         near(closed_trade_max_drawdown_percent(0), 0, "negative entry decline");
     }
 
@@ -259,26 +259,26 @@ struct Samples final : source::PineStrategyHost {
         near(closed_trade_max_drawdown_percent(0), closed_down, "closed drawdown percent");
     }
 
-    // Only the profit percentage keeps the sign of a negative cost.
+    // A negative cost keeps its sign: the loss is a positive return, and
+    // the two cash extremes swap sides.
     void signed_returns() {
         position_side_ = PositionSide::LONG;
         PyramidEntry lot{};
-        lot.price = -4.60;
-        lot.qty = 3000;
+        lot.price = -5;
+        lot.qty = 10;
         lot.entry_commission_account = 0;
-        lot.max_drawdown = 107160;
+        lot.max_drawdown = 300;
         pyramid_entries_.push_back(lot);
-        current_bar_.close = -37.11;
+        current_bar_.close = -30;
         auto row = build_close_trade_with_costs(pyramid_entries_.front(), lot.qty,
                                                 current_bar_.close, true, 0, 0, {});
         trades_.push_back(row);
-        near(row.pnl_pct, 706.7391304348, "signed return in the trade list");
-        near(open_trade_profit_percent(0), 706.7391304348, "signed open return");
-        near(closed_trade_profit_percent(0), 706.7391304348, "signed closed return");
-        // expectation corrected: 776.5217391304 -> 0, because a negative entry has no open percentage rise.
-        near(open_trade_max_runup_percent(0), 0, "negative open entry");
-        // expectation corrected: 776.5217391304 -> 0, because selling cannot turn a loss into a rise.
-        near(closed_trade_max_runup_percent(0), 0, "negative settled entry");
+        // Ten units cost -50. The loss is 250 now and was 300 at its worst.
+        near(row.pnl_pct, 500, "signed return in the trade list");
+        near(open_trade_profit_percent(0), 500, "signed open return");
+        near(closed_trade_profit_percent(0), 500, "signed closed return");
+        near(open_trade_max_runup_percent(0), 600, "loss as open run-up");
+        near(closed_trade_max_runup_percent(0), 600, "loss as closed run-up");
         near(open_trade_max_drawdown_percent(0), 0, "open drawdown without cash gain");
         near(closed_trade_max_drawdown_percent(0), 0, "closed drawdown without cash gain");
     }
@@ -384,13 +384,11 @@ int main() {
                           0, 210 / 30.9, 0, 440 / 30.9);
     // At a zero price the cost is the opening fee alone, 2.5.
     Samples{}.percentages(0, -31.40, -62.80, 2.5, 62.6, 126.5, -5124, -10248, 0, 2504, 0, 5060);
-    // expectation corrected: 204.8/3.1*100 -> 0, because the entry price is negative.
-    // expectation corrected: 410.2/3.1*100 -> 0, because the same entry governs the sale.
+    // A negative cost, -1.15 * 4 + 1.5 = -3.1, turns each loss into a gain.
     Samples{}.percentages(-1.15, -52.35, -103.70, 1.5, 204.8, 410.2, -206.3 / -3.1 * 100,
-                          -413.2 / -3.1 * 100, 0, 0, 0, 0);
-    // expectation corrected: 203.2/4.6*100 -> 0, because a negative entry also gives zero without fees.
-    // expectation corrected: 410.2/4.6*100 -> 0, because the sale retains that zero.
+                          -413.2 / -3.1 * 100, 204.8 / 3.1 * 100, 0, 410.2 / 3.1 * 100, 0);
+    // The extremes also swap sides at a negative cost without fees, -4.6.
     Samples{}.percentages(-1.15, -51.95, -103.70, 0, 203.2, 410.2, -203.2 / -4.6 * 100,
-                          -410.2 / -4.6 * 100, 0, 0, 0, 0);
+                          -410.2 / -4.6 * 100, 203.2 / 4.6 * 100, 0, 410.2 / 4.6 * 100, 0);
     return failures == 0 ? 0 : 1;
 }
