@@ -774,7 +774,7 @@ def test_annualization_reason_on_wire(span_ms, capital, dip, final_equity, form,
         # Row check on the published inputs: a calmar key is expected exactly for a finite calmar.
         assert ("calmar" in flags) == (not math.isnan(metrics["calmar"])), flags
         assert wire["diagnostics"]["annualization"] == flags
-    # Appendix A's scalar leaf expansion stays exactly 135. This tests the
+    # Appendix A's scalar leaf expansion stays exactly 136. This tests the
     # metric/summary names independently of the producer's descriptors.
     trade_keys = {
         "num_trades", "num_wins", "num_losses", "num_even", "percent_profitable",
@@ -804,13 +804,14 @@ def test_annualization_reason_on_wire(span_ms, capital, dip, final_equity, form,
         "n", "side", "entry_time", "exit_time", "entry_price", "exit_price",
         "qty", "pnl", "pnl_pct", "max_runup", "max_drawdown", "commission",
         "entry_bar_index", "exit_bar_index", "open_at_end", "entry_incarnation",
+        "entry_commission",
     }
     assert set(wire["trades"][0]) == trade_row_keys
     assert all(set(point) == {"time_ms", "equity", "open_profit"}
                for point in wire["equity_curve"])
     # version + summary + 3 trade blocks + equity + trade-row fields + curve:
     assert (1 + len(summary_keys) + 3 * len(trade_keys) + len(equity_keys)
-            + len(trade_row_keys) + 3) == 135
+            + len(trade_row_keys) + 3) == 136
 
 
 # The kernel's initial capital is 100 and the curve ends at 600 after exactly one day: a ratio of
@@ -982,6 +983,11 @@ def test_finite_report_bytes_match_base(harness, base_runner, mode, phase_fd, pn
     }
     del document["diagnostics"]["run_profile"]
     del document["diagnostics"]["scratch_arena_jailed"]
+    # The frozen producer has no entry fee column: each trade row carries
+    # entry_commission now, and the base bytes are compared without it.
+    for row in document["trades"]:
+        assert "entry_commission" in row
+        del row["entry_commission"]
     legacy_bytes = (json.dumps(document, separators=(",", ":"), allow_nan=False) + "\n").encode("utf-8")
     assert legacy_bytes == before.stdout.encode("utf-8")
     assert after.records == before.records
