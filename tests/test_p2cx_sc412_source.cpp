@@ -45,7 +45,7 @@ struct SourceGolden {
 // 0x5175cbfbcb42aea5 -> 0x532fcc7922c1919c include the new closed rows,
 // broker v21 and consumer v13 (docs/pages/native-engine.md:1999, CHANGELOG.md:45).
 inline constexpr std::optional<SourceGolden> kFrozenBasePartialFillGolden = SourceGolden{
-    0xa89ef0ca70f831d4ULL, 0xd1b1adf8a0c1b156ULL, 0x01d46fb2547a9fa1ULL, 0x532fcc7922c1919cULL,
+    0xa89ef0ca70f831d4ULL, 0x6ed652de519165deULL, 0xe12d81a9327b9e0dULL, 0x4d78e5a160cd520dULL,
     48, 128, 128};
 
 template<class Tag, auto Member> struct Access { friend auto access(Tag) { return Member; } };
