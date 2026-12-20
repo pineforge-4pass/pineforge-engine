@@ -32,11 +32,11 @@ that inventory collapses into a single row.
 | `strategy()` and the sizing constants | 7 | 7 | 6 | 1 |
 | order commands and their constants | 16 | 16 | 16 | 0 |
 | `strategy.risk.*` | 6 | 6 | 6 | 0 |
-| account and report variables | 33 | 33 | 31 | 2 |
+| account and report variables | 33 | 33 | 33 | 0 |
 | `strategy.opentrades.*` | 15 | 15 | 15 | 0 |
 | `strategy.closedtrades.*` | 20 | 20 | 19 | 1 |
 | `request.*` and `barmerge.*` | 15 | 15 | 6 | 9 |
-| **total** | **131** | **131** | **114** | **17** |
+| **total** | **131** | **131** | **116** | **15** |
 
 `offered == covered`: a *ruled none* row is covered, not missing. It says the
 kernel has no counterpart, names the reason, and names where the behaviour
@@ -561,8 +561,8 @@ positions still open at the end of the run do not enter these averages.
 | `strategy.position_avg_price` | `NativePhysicalPosition::average_price` native_host.hpp:298 | `strategy_native_position_v1` native_c_api.h:2746 | `native_selected_strategy.cpp` | Volume-weighted over the open lots. |
 | `strategy.position_entry_name` | `native_open_lots` native_host.hpp:1227 then the last row's `entry_label` native_host.hpp:333 | `strategy_native_open_lot_get_v1` native_c_api.h:2787 | `native_open_lots_strategy.cpp` | Pine reports the newest entry's id; the native book lets you read any lot's. |
 | `strategy.margin_liquidation_price` | `native_liquidation_price` native_host.hpp:1250 | `strategy_native_liquidation_price_v1` native_c_api.h:2998 | `native_margin_strategy.cpp` | Solved from the declared maintenance requirement, so it answers `nullopt` when the model declares none or the slope is degenerate (a long at full maintenance has no finite level). |
-| `strategy.convert_to_account()` | `account_fx` native_run_spec.hpp:573 or `configure_native_fx_curve` native_host.hpp:1123 | `strategy_configure_native_fx_curve_v1` pineforge.h:564 | `native_fx_roll_strategy.cpp` / `tests/test_native_fx_curve.cpp` | Supply a scalar or a timestamped curve. For different currencies the Pine host multiplies by the supplied rate at the bar's open (`strategy_convert_to_account` src/source/pine_strategy_host.cpp:4985-4992). |
-| `strategy.convert_to_symbol()` | Same rate, in the other direction | `strategy_configure_native_fx_curve_v1` pineforge.h:564 | `tests/test_native_fx_curve.cpp` | The Pine host divides by the rate (`strategy_convert_to_symbol` src/source/pine_strategy_host.cpp:4995-5002). Both conversions return the original amount when the currencies match. |
+| `strategy.convert_to_account()` | `account_fx` native_run_spec.hpp:573 or `configure_native_fx_curve` native_host.hpp:1123 | `strategy_configure_native_fx_curve_v1` pineforge.h:564 | `native_fx_roll_strategy.cpp` / `tests/test_native_fx_curve.cpp` | Supply a scalar or a timestamped curve. For different currencies the Pine host multiplies by the supplied rate at the bar's open (`strategy_convert_to_account` src/source/pine_strategy_host.cpp:4987-4995). |
+| `strategy.convert_to_symbol()` | Same rate, in the other direction | `strategy_configure_native_fx_curve_v1` pineforge.h:564 | `tests/test_native_fx_curve.cpp` | The Pine host divides by the rate (`strategy_convert_to_symbol` src/source/pine_strategy_host.cpp:4997-5005). Both conversions return the original amount when the currencies match. |
 
 @anchor pine_to_native_map_trades
 ## Open trades {#pine_to_native_map_open_trades}

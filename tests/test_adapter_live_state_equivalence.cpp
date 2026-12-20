@@ -449,7 +449,8 @@ private:
                 f.u(event.recipient.incarnation);
             } else if constexpr (std::is_same_v<Event, native_order::MarginCallReceipt>) {
                 fold_definition(f, event.definition);
-                f.d(event.call.units);
+                // position_after has no field; it comes from closed_units, which the fold already holds per applied event.
+                f.d(event.call.fill_price); f.d(event.call.units);
             } else if constexpr (std::is_same_v<Event, native_order::NativeRiskEvent>) {
                 f.u(static_cast<std::uint64_t>(event.kind));
                 f.d(event.observed);
