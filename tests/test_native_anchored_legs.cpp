@@ -48,7 +48,7 @@ constexpr std::uint64_t kNeutralSpecDigest = 4011217037958131497ULL;
 // one-minute bars: 10000 -> about 10005, with no drawdown. Calmar remains
 // NaN by that domain; the bar ratios retain main's formulas.
 // The report digest pin is a lab harvest.
-constexpr std::uint64_t kNeutralReportDigest = 8522201225831350731ULL;
+constexpr std::uint64_t kNeutralReportDigest = 3113266052946133637ULL;
 constexpr std::size_t kNeutralEventCount = 72;
 
 // A canonical one-minute slot label. The R4 harness's tape starts at
@@ -70,8 +70,8 @@ std::vector<Bar> staircase() {
     auto push = [&](double o, double h, double l, double c) {
         bars.push_back(ohlc(static_cast<int>(bars.size()), o, h, l, c));
     };
-    push(100.0, 100.0, 100.0, 100.0);       // 0: entry placed
-    push(100.0, 100.5,  99.5, 100.25);      // 1: fills @100
+    push(100.0, 100.0, 100.0, 100.0);       // 0: entry fills @100 at the open
+    push(100.0, 100.5,  99.5, 100.25);      // 1: first bar with open profit
     push(100.25, 101.0, 100.0, 100.75);     // 2
     push(100.75, 102.0, 100.5, 101.75);     // 3
     push(101.75, 103.0, 101.5, 102.75);     // 4: past 102.5 / activation

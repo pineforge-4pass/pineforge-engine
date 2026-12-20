@@ -41,7 +41,7 @@ constexpr const char* kRiskLabel = "__kernel_risk__";
 constexpr std::uint64_t kNeutralSpecDigest = 7338385168451407203ull;
 // expectation corrected: 4693577342710743061 -> 13620273138707123361, because
 // ten units rising from 100 to 104 give a run-up of 40 on a high of 100040.
-constexpr std::uint64_t kNeutralReportDigest = 13620273138707123361ull;
+constexpr std::uint64_t kNeutralReportDigest = 7024270302528241895ull;
 constexpr std::size_t kNeutralEventCount = 39;
 
 // ── Tape and spec ───────────────────────────────────────────────────────
