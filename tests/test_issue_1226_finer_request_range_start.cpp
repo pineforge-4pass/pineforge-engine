@@ -239,11 +239,8 @@ int main() {
     // The EMA rows count requested closes as the requested ta.ema warm-up does: na
     // until the length-th requested close, then their mean (see
     // test_finer_request_ema_series_origin).
-    // No TradingView side: values no one measured. The chart is daily, and the request
-    // chart-start rules, that warm-up among them, were measured on 15-minute and
-    // 5-minute charts only (chart_takes_pre_chart_rules). No dated capture covers these
-    // EMA and entry rows, or the first requested hour of a 60-minute request on a
-    // daily chart.
+    // Derived, not measured. The stated evening start includes that
+    // date's earlier hourly bars, beginning at midnight UTC.
     test_hourly_date_start("evening session", evening, origin - hour, origin,
                            at_close, evening + day);
     test_hourly_date_start("midnight session", origin, origin - hour, origin,

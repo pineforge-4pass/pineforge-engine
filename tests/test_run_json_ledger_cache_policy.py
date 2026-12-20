@@ -123,12 +123,14 @@ def test_real_descriptor_presence_and_repeated_run_setup(wrapper, runtime):
     finite = runtime.ledger_fixture_capacity(initial)
     try:
         for capacity in (None, finite, 0, None, finite):
-            # Use the actual wrapper types, including both reserved fields.
-            entries = ((wrapper.CachePolicyEntryC * 1)(wrapper.CachePolicyEntryC(
-                kind=1, reserved=0, capacity_bytes=capacity)) if capacity is not None else None)
+            # Disable shared history pages so a ledger miss reaches the backing file.
+            settings = [wrapper.CachePolicyEntryC(kind=16, reserved=0, capacity_bytes=0)]
+            if capacity is not None:
+                settings.append(wrapper.CachePolicyEntryC(kind=1, reserved=0, capacity_bytes=capacity))
+            entries = (wrapper.CachePolicyEntryC * len(settings))(*settings)
             policy = wrapper.CachePolicyC(
                 struct_size=ctypes.sizeof(wrapper.CachePolicyC), version=1,
-                entry_count=0 if entries is None else 1, entries=entries)
+                entry_count=len(entries), entries=entries)
             assert runtime.ledger_fixture_policy(state, ctypes.byref(policy)) == 0
             assert runtime.ledger_fixture_run(state, initial + 3) == 0
             assert runtime.ledger_fixture_rows(state) == (

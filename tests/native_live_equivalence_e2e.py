@@ -877,14 +877,24 @@ def main():
     rows = []
     feed = root / "corpus/data/ohlcv_ETH-USDT-USDT_1m.csv"
     with feed.open() as source:
-        for row in csv.DictReader(source):
+        reader = csv.DictReader(source)
+        expected = ["timestamp", "open", "high", "low", "close", "volume"]
+        if reader.fieldnames != expected:
+            raise RuntimeError(
+                f"NOT COMPARED: {feed} needs the full feed; expected {expected}, got {reader.fieldnames}")
+        for row in reader:
             if int(row["timestamp"]) < start:
                 continue
             rows.append(row)
             if len(rows) == arguments.count:
                 break
-    if len(rows) != arguments.count or any(int(row["timestamp"]) != start + index * 60000 for index, row in enumerate(rows)):
-        raise RuntimeError("tape must contain the requested number of contiguous genuine 1m bars")
+    if len(rows) != arguments.count:
+        raise RuntimeError(f"NOT COMPARED: {feed} expected {arguments.count} bars, got {len(rows)}")
+    for index, row in enumerate(rows):
+        stamp = start + index * 60000
+        if int(row["timestamp"]) != stamp:
+            raise RuntimeError(
+                f"NOT COMPARED: {feed} bar {index} expected timestamp {stamp}, got {row['timestamp']}")
     if arguments.count <= 1454 or any(arguments.count % timeframe for timeframe in arguments.timeframes):
         raise RuntimeError("tape must cover all splits and end on a complete script bar")
     bars = (BarC * len(rows))(*[BarC(float(row["open"]), float(row["high"]), float(row["low"]),

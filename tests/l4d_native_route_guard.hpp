@@ -112,7 +112,6 @@ struct L4dIntentRow {
     bool over_pyramiding_cap_at_placement = false;
     PositionSide created_position_side = PositionSide::FLAT;
     std::int64_t created_position_cycle_seq = 0;
-    double tv_carry_qty = std::numeric_limits<double>::quiet_NaN();
     double frozen_default_qty = std::numeric_limits<double>::quiet_NaN();
     double default_stop_placement_qty = std::numeric_limits<double>::quiet_NaN();
     double default_stop_sizing_price = std::numeric_limits<double>::quiet_NaN();
@@ -209,6 +208,18 @@ private:
 
 class L4dPineHost : public PineStrategyHost {
 protected:
+    // Read at placement. The fill handle and call ordinal name this place;
+    // a later reprice may give the order a different one.
+    std::uint64_t standing_place(std::string_view id) const {
+        std::uint64_t place = 0;
+        link_.standing_orders([&](const OrderLink::StandingOrder& row) {
+            if (row.id != id) return true;
+            place = row.place;
+            return false;
+        });
+        return place;
+    }
+
     using PineStrategyHost::fixture_configuration;
     using PineStrategyHost::fixture_default_qty_type_slot;
     using PineStrategyHost::fixture_commission_type_slot;
@@ -237,16 +248,6 @@ protected:
     std::size_t l4d_close_logical_count() const noexcept {
         return adapter_.fixture_close_logical_count();
     }
-    double l4d_close_pending_debt() const noexcept {
-        return adapter_.fixture_close_pending_debt();
-    }
-    double l4d_close_admitted_total() const noexcept {
-        return adapter_.fixture_close_admitted_total();
-    }
-    std::vector<PineExecutionAdapter::FixtureCloseCallsite>
-    l4d_close_callsites() const {
-        return adapter_.fixture_close_callsites();
-    }
 
     std::vector<L4dIntentRow>& l4d_pending_rows() const {
         l4d_pending_rows_.clear();
@@ -274,7 +275,7 @@ protected:
                 row.over_pyramiding_cap_at_placement != 0;
             view.created_position_side = static_cast<PositionSide>(row.created_position_side);
             view.created_position_cycle_seq = row.created_position_cycle_seq;
-            view.tv_carry_qty = row.tv_carry_qty; view.frozen_default_qty = row.frozen_default_qty;
+            view.frozen_default_qty = row.frozen_default_qty;
             view.default_stop_placement_qty = row.default_stop_placement_qty;
             view.default_stop_sizing_price = row.default_stop_sizing_price;
             view.sizing_equity = row.sizing_equity; view.sizing_price = row.sizing_price;

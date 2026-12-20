@@ -18,6 +18,7 @@ OHLCV = ROOT / "data" / "btcusdt_15m_7d.csv"
 # ctypes mirrors of <pineforge/pineforge.h>
 class CachePolicyEntryC(ctypes.Structure):
     _fields_ = [("kind", ctypes.c_uint32),
+                ("reserved", ctypes.c_uint32),
                 ("capacity_bytes", ctypes.c_uint64)]
 
 
@@ -25,7 +26,8 @@ class CachePolicyC(ctypes.Structure):
     _fields_ = [("struct_size", ctypes.c_uint32),
                 ("version", ctypes.c_uint32),
                 ("entry_count", ctypes.c_uint64),
-                ("entries", ctypes.POINTER(CachePolicyEntryC))]
+                ("entries", ctypes.POINTER(CachePolicyEntryC)),
+                ("reserved", ctypes.c_uint32 * 2)]
 
 
 def bind_cache_policy(lib: ctypes.CDLL) -> None:
@@ -49,7 +51,8 @@ class TradeC(ctypes.Structure):
                 ("commission",  ctypes.c_double),
                 ("entry_bar_index", ctypes.c_int32),
                 ("exit_bar_index",  ctypes.c_int32),
-                ("open_at_end",     ctypes.c_int32)]   # ABI v3: range-end close row
+                ("open_at_end",     ctypes.c_int32),
+                ("entry_commission", ctypes.c_double)]
 
 class TradeStatsC(ctypes.Structure):  # pf_trade_stats_t
     _fields_ = [("num_trades", ctypes.c_int32), ("num_wins", ctypes.c_int32),
@@ -142,7 +145,9 @@ class ReportC(ctypes.Structure):
 # v6 (1.15.0) appends limit_fill_penetration_ticks to pf_native_run_spec_v1.
 # expectation corrected: 6 -> 7, because the public source adapter's
 # placement struct gains the exit's requested percentage.
-EXPECTED_PF_ABI = 7
+# expectation corrected: 9 -> 10, because the order machine, margin call
+# notice and pending order mirror require rebuilt modules.
+EXPECTED_PF_ABI = 10
 
 def check_abi(lib: ctypes.CDLL) -> None:
     try:

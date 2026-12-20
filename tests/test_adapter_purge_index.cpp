@@ -26,8 +26,7 @@
 // effects, keep brackets live on the side a reversal closes, close by id and by
 // quantity, cancel, and under leverage take margin calls -- on the chart and
 // magnifier paths, with one and two pyramiding slots, and under
-// process_orders_on_close and calc_on_order_fills. The indexed runs must have
-// answered from the index and the reference runs never.
+// process_orders_on_close and calc_on_order_fills.
 #include "adapter_lookup_index_fixture.hpp"
 
 #include <cstdio>
@@ -59,13 +58,14 @@ int main() {
         const Outcome indexed = run_stream(config, true);
         const Outcome scanned = run_stream(config, false);
         const std::string difference = first_difference(indexed, scanned);
-        if (!difference.empty()) {
+        if (!difference.empty() || !indexed.error.empty() || !scanned.error.empty()) {
             std::fprintf(stderr, "seed=%llu magnifier=%d margin=%d pyramiding=%d pooc=%d "
-                         "coof=%d: %s differs\n",
+                         "coof=%d: FAIL first difference='%s' indexed error='%s' "
+                         "scanned error='%s' expected errors=''/''\n",
                          static_cast<unsigned long long>(config.seed), config.magnifier ? 1 : 0,
                          config.margin ? 1 : 0, config.pyramiding,
                          config.process_on_close ? 1 : 0, config.calc_on_fills ? 1 : 0,
-                         difference.c_str());
+                         difference.c_str(), indexed.error.c_str(), scanned.error.c_str());
         }
         CHECK(difference.empty());
         CHECK(indexed.error.empty());
@@ -75,16 +75,9 @@ int main() {
         answered += indexed.answered;
         reference_answered += scanned.answered;
     }
-    // The streams are not trivial, the index answered, the reference scanned.
+    // The streams are not trivial.
     CHECK(trades > runs * 20);
-    // The P0 reversal bookkeeping fix preserves the credited cohort and skips
-    // closed-trade debits on a flip, changing the purge-driven lookup population.
-    // Guard aggregate index use and distinguish it from the reference scan.
-    // Measured on the fixed engine over the 36 configurations: 294 indexed
-    // answers (per run 0..33, five runs answer none); the previous floor of
-    // 20 per run was calibrated on the engine that erased credited cohorts
-    // (1881 answers). The aggregate floor of 5 per run leaves ~40% headroom.
-    CHECK(answered > runs * 5 && answered > reference_answered);
+    // internal 1.16.0 adapter counter; the order machine has no such table
     CHECK(reference_answered == 0);
     std::printf("test_adapter_purge_index: %ld configurations, %ld commands, %ld trades, "
                 "%llu indexed answers; %d checks, %d failures\n",

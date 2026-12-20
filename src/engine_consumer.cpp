@@ -2,9 +2,12 @@
 #include "native_execution_consumer.hpp"
 #include "cache_policy_validation.hpp"
 #include "timezone.hpp"
+#include <pineforge/detail/script_store.hpp>
 #include <pineforge/execution_consumer.hpp>
 #include <pineforge/native_host.hpp>
 
+#include <functional>
+#include <optional>
 #include <stdexcept>
 #include <limits>
 #include <utility>
@@ -19,7 +22,7 @@ CacheCapacity CacheDefaults::platform_command_pages() noexcept {
     return lines(page, 64 * 1024 / page);
 }
 
-inline namespace engine_script_run_v20 {
+inline namespace engine_script_run_v23 {
 
 namespace {
 WindowCacheCapacity numeric_window_capacity(
@@ -71,8 +74,17 @@ void BacktestEngine::guard_native_mutation(const char* operation) {
     execution_consumer().refuse_source_mutation(operation);
 }
 
+SettingEdits* BacktestEngine::pending_settings() {
+    return as_native_consumer(execution_consumer()).pending_settings();
+}
+
 void BacktestEngine::set_syminfo_metadata(const std::string& key, double value) {
     guard_native_mutation("set_syminfo_metadata");
+    write_setting("instrument_metadata", std::bind(&BacktestEngine::install_instrument_metadata,
+                  this, std::placeholders::_1, std::placeholders::_2), key, value);
+}
+
+void BacktestEngine::install_instrument_metadata(const std::string& key, double value) {
     syminfo_metadata_[key] = value;
     // Metadata is per-handle. An explicit qty_step (including zero/invalid)
     // wins in either setter order; otherwise retain the last valid mincontract.
@@ -132,6 +144,17 @@ const CacheDefaults& BacktestEngine::cache_policy_for_run() const {
     return as_native_consumer(execution_consumer()).cache_policy_for_run();
 }
 
+void BacktestEngine::set_trade_cache_policy(const TradeCachePolicy& policy) {
+    auto& consumer = as_native_consumer(execution_consumer());
+    if (report_sink_setter_status() != 0 || consumer.scratch_policy_setter_busy())
+        detail::reject_cache_policy("frozen", "trade cache policy is frozen for the current run");
+    consumer.set_trade_cache_policy_config(policy);
+}
+
+const TradeCachePolicy& BacktestEngine::trade_cache_policy_for_run() const {
+    return as_native_consumer(execution_consumer()).trade_cache_policy_for_run();
+}
+
 void BacktestEngine::set_scratch_io_policy(const ScratchIoPolicy& policy) {
     auto& consumer = as_native_consumer(execution_consumer());
     if (report_sink_setter_status() != 0 || consumer.scratch_policy_setter_busy())
@@ -176,10 +199,57 @@ const ScratchIoPolicy& BacktestEngine::scratch_io_policy_for_run() const {
     return as_native_consumer(execution_consumer()).scratch_io_policy_for_run();
 }
 
+template<class Dispatch>
+auto NativeExecutionConsumer::with_run_scopes(BacktestEngine& engine,
+                                               NativeFailureOperation operation,
+                                               Dispatch dispatch) -> decltype(dispatch()) {
+    const auto invoke = [&](std::shared_ptr<detail::ScratchRun> run, auto store,
+                            CacheCapacity pages, const ScratchIoPolicy& io) {
+        const detail::ScratchRun::Scope scratch(std::move(run));
+        const detail::ScriptRunScope script(std::move(store));
+        const tz_util::ZoneRestoreScope zone_scope;
+        const internal::DayRollScope day_roll(engine.get_syminfo_metadata(internal::day_roll_key()));
+        const WindowCacheScope cache_scope(numeric_window_capacity(pages, io));
+        return dispatch();
+    };
+    try {
+        if (operation == NativeFailureOperation::Begin) {
+            // Retry only a start that ran out of memory before consuming a run.
+            // The host may supply its settings before the call or during startup.
+            if (auto* prior = std::get_if<NativeFailed>(&state_);
+                prior && prior->failure.code == NativeFailureCode::Allocation
+                && prior->failure.operation == NativeFailureOperation::Begin) {
+                if (!prior->spec)
+                    state_.emplace<NativeUnconfigured>();
+                else if (spec_ptr()->identity.run_number > consumed_high_water_)
+                    state_ = NativeReady{std::move(*prior->spec)};
+            }
+            const auto pages = cache_policy_config().ta_history_pages;
+            // Streamed reports share one scratch window across all files.
+            // Spill older pages without changing the history owners' budgets.
+            const auto window = engine.report_sink_state_.enabled
+                ? report_sink::kScratchWindowBytes : CacheDefaults::default_spill_bytes;
+            return invoke(std::make_shared<detail::ScratchRun>(
+                              pages.capacity_bytes, report_scratch_directory(engine), window),
+                          pages, pages, scratch_io_policy_config());
+        }
+        return invoke(scratch_run(), script_store(), cache_policy_for_run().ta_history_pages,
+                      scratch_io_policy_for_run());
+    } catch (const std::bad_alloc& error) {
+        // Only a start replaces the previous attempt's rows.
+        std::optional<AttemptScope> attempt;
+        if (operation == NativeFailureOperation::Begin) attempt.emplace(*this);
+        auto& host = dynamic_cast<NativeStrategyHost&>(engine);
+        fail(host, NativeFailure{NativeFailureCode::Allocation, operation});
+        render_exception(host, error);
+        return decltype(dispatch())();
+    }
+}
+
 void BacktestEngine::run(const Bar* bars, int n) {
-    const tz_util::ZoneRestoreScope zone_scope; const internal::DayRollScope day_roll(get_syminfo_metadata(internal::day_roll_key()));
-    const WindowCacheScope cache_scope(numeric_window_capacity(cache_policy_config().ta_history_pages, scratch_io_policy_config()));
-    execution_consumer().run_simple(*this, bars, n);
+    NativeExecutionConsumer::bound(*this).with_run_scopes(*this, NativeFailureOperation::Begin, [&] {
+        execution_consumer().run_simple(*this, bars, n);
+    });
 }
 
 void BacktestEngine::run(const Bar* input_bars, int n_input,
@@ -188,10 +258,10 @@ void BacktestEngine::run(const Bar* input_bars, int n_input,
                          bool bar_magnifier,
                          int magnifier_samples,
                          MagnifierDistribution magnifier_dist) {
-    const tz_util::ZoneRestoreScope zone_scope; const internal::DayRollScope day_roll(get_syminfo_metadata(internal::day_roll_key()));
-    const WindowCacheScope cache_scope(numeric_window_capacity(cache_policy_config().ta_history_pages, scratch_io_policy_config()));
-    execution_consumer().run_tf(*this, input_bars, n_input, input_tf, script_tf,
-                                bar_magnifier, magnifier_samples, magnifier_dist);
+    NativeExecutionConsumer::bound(*this).with_run_scopes(*this, NativeFailureOperation::Begin, [&] {
+        execution_consumer().run_tf(*this, input_bars, n_input, input_tf, script_tf,
+                                    bar_magnifier, magnifier_samples, magnifier_dist);
+    });
 }
 
 void BacktestEngine::run(const Bar* input_bars, int n_input,
@@ -203,50 +273,68 @@ void BacktestEngine::run(const Bar* input_bars, int n_input,
                          bool bar_magnifier,
                          int magnifier_samples,
                          MagnifierDistribution magnifier_dist) {
-    const tz_util::ZoneRestoreScope zone_scope; const internal::DayRollScope day_roll(get_syminfo_metadata(internal::day_roll_key()));
-    const WindowCacheScope cache_scope(numeric_window_capacity(cache_policy_config().ta_history_pages, scratch_io_policy_config()));
-    execution_consumer().run_rich(*this, input_bars, n_input, input_tf, script_tf,
-                                  inputs, syminfo, overrides, bar_magnifier,
-                                  magnifier_samples, magnifier_dist);
+    struct QuantityStepScope {
+        double& step;
+        double previous;
+        ~QuantityStepScope() { step = previous; }
+    } const quantity_step{qty_step_, qty_step_};
+    NativeExecutionConsumer::bound(*this).with_run_scopes(*this, NativeFailureOperation::Begin, [&] {
+        execution_consumer().run_rich(*this, input_bars, n_input, input_tf, script_tf,
+                                      inputs, syminfo, overrides, bar_magnifier,
+                                      magnifier_samples, magnifier_dist);
+    });
 }
 
 bool BacktestEngine::stream_begin(const Bar* warmup_bars, int n_warmup,
                                   const std::string& input_tf,
                                   const std::string& script_tf) {
-    const tz_util::ZoneRestoreScope zone_scope; const internal::DayRollScope day_roll(get_syminfo_metadata(internal::day_roll_key()));
-    const WindowCacheScope cache_scope(numeric_window_capacity(cache_policy_config().ta_history_pages, scratch_io_policy_config()));
-    return execution_consumer().stream_begin(*this, warmup_bars, n_warmup,
-                                             input_tf, script_tf);
+    return NativeExecutionConsumer::bound(*this).with_run_scopes(*this, NativeFailureOperation::Begin, [&] {
+        return execution_consumer().stream_begin(*this, warmup_bars, n_warmup, input_tf, script_tf);
+    });
 }
 
 bool BacktestEngine::stream_push_bar(const Bar& bar) {
-    const tz_util::ZoneRestoreScope zone_scope; const internal::DayRollScope day_roll(get_syminfo_metadata(internal::day_roll_key()));
-    const WindowCacheScope cache_scope(numeric_window_capacity(cache_policy_for_run().ta_history_pages, scratch_io_policy_for_run()));
-    return execution_consumer().stream_push_bar(*this, bar);
+    return NativeExecutionConsumer::bound(*this).with_run_scopes(*this, NativeFailureOperation::Input, [&] {
+        return execution_consumer().stream_push_bar(*this, bar);
+    });
 }
 
 bool BacktestEngine::stream_push_tick(const TradeTick& tick) {
-    const tz_util::ZoneRestoreScope zone_scope; const internal::DayRollScope day_roll(get_syminfo_metadata(internal::day_roll_key()));
-    const WindowCacheScope cache_scope(numeric_window_capacity(cache_policy_for_run().ta_history_pages, scratch_io_policy_for_run()));
-    return execution_consumer().stream_push_tick(*this, tick);
+    return NativeExecutionConsumer::bound(*this).with_run_scopes(*this, NativeFailureOperation::Input, [&] {
+        return execution_consumer().stream_push_tick(*this, tick);
+    });
+}
+
+bool BacktestEngine::stream_push_calculation(double price, int64_t timestamp_ms) {
+    auto& consumer = NativeExecutionConsumer::bound(*this);
+    return consumer.with_run_scopes(*this, NativeFailureOperation::Input, [&] {
+        return consumer.stream_push_calculation(*this, price, timestamp_ms);
+    });
 }
 
 bool BacktestEngine::stream_push_ticks(const TradeTick* ticks, int n) {
-    const tz_util::ZoneRestoreScope zone_scope; const internal::DayRollScope day_roll(get_syminfo_metadata(internal::day_roll_key()));
-    const WindowCacheScope cache_scope(numeric_window_capacity(cache_policy_for_run().ta_history_pages, scratch_io_policy_for_run()));
-    return execution_consumer().stream_push_ticks(*this, ticks, n);
+    return NativeExecutionConsumer::bound(*this).with_run_scopes(*this, NativeFailureOperation::Input, [&] {
+        return execution_consumer().stream_push_ticks(*this, ticks, n);
+    });
+}
+
+bool BacktestEngine::stream_push_c_ticks(const pf_trade_tick_t* ticks, int n) {
+    auto& consumer = NativeExecutionConsumer::bound(*this);
+    return consumer.with_run_scopes(*this, NativeFailureOperation::Input, [&] {
+        return consumer.stream_push_c_ticks(*this, ticks, n);
+    });
 }
 
 bool BacktestEngine::stream_advance_time(int64_t timestamp_ms) {
-    const tz_util::ZoneRestoreScope zone_scope; const internal::DayRollScope day_roll(get_syminfo_metadata(internal::day_roll_key()));
-    const WindowCacheScope cache_scope(numeric_window_capacity(cache_policy_for_run().ta_history_pages, scratch_io_policy_for_run()));
-    return execution_consumer().stream_advance_time(*this, timestamp_ms);
+    return NativeExecutionConsumer::bound(*this).with_run_scopes(*this, NativeFailureOperation::Stream, [&] {
+        return execution_consumer().stream_advance_time(*this, timestamp_ms);
+    });
 }
 
 bool BacktestEngine::stream_end(bool finalize_partial_input_bar) {
-    const tz_util::ZoneRestoreScope zone_scope; const internal::DayRollScope day_roll(get_syminfo_metadata(internal::day_roll_key()));
-    const WindowCacheScope cache_scope(numeric_window_capacity(cache_policy_for_run().ta_history_pages, scratch_io_policy_for_run()));
-    return execution_consumer().stream_end(*this, finalize_partial_input_bar);
+    return NativeExecutionConsumer::bound(*this).with_run_scopes(*this, NativeFailureOperation::Stream, [&] {
+        return execution_consumer().stream_end(*this, finalize_partial_input_bar);
+    });
 }
 
 void BacktestEngine::source_stream_entry_comment(const PyramidEntry&, std::string&) const {}
@@ -262,7 +350,9 @@ int BacktestEngine::observe_pending_effective_levels(int, double*, double*, doub
     return -1;
 }
 double BacktestEngine::observe_trail_best_price_v1() const {
-    return trail_best_price_;
+    const auto* consumer = execution_consumer_slot_.ptr.get();
+    return order_machine::trail_best_price(
+        consumer ? as_native_consumer(*consumer).order_state() : nullptr);
 }
 
 // Host run-mode overrides behind the frozen C setters (engine.hpp): the
@@ -338,5 +428,5 @@ double BacktestEngine::initial_capital() const {
     return initial_capital_;
 }
 
-}  // inline namespace engine_script_run_v20
+}  // inline namespace engine_script_run_v23
 }  // namespace pineforge

@@ -123,7 +123,8 @@ struct Expected {
     // printed "" there: a silent failure).
     const char* text;
     int status;  // strategy_last_run_status, as base reported it
-    int trades;  // the report's total_trades, as base reported it (-1: no report)
+    int trades;  // Completed runs count all closes, including any range-end close.
+                 // Other rows keep the base count (-1: no report).
 };
 
 Observed observe(void* s) {
@@ -258,6 +259,7 @@ void refused_begin_rows(const std::vector<pineforge::Bar>& minute) {
         Handle h(rfc::kForged);
         h.input("Case", "0");
         strategy_set_syminfo_metadata(h.s, "qty_step", -1.0);
+        // derived from rule 18c: no qty_step is declared, so each entry size keeps its first six digits (252-b-sixdigits); no margin call follows, so the run makes 29 closed trades and one open at the end.
         expect_row("bad_qty_step_dropped_not_refused", h.run(minute, "1", "1"),
                    {"", "", "", 0, 30});
     }
@@ -269,6 +271,7 @@ void refused_begin_rows(const std::vector<pineforge::Bar>& minute) {
                     R"({"field":"timestamp","index":5,"reason":"not_increasing"})",
                     "bar[5].timestamp must be strictly increasing", 0, 0});
         // The next successful run on the same handle clears the record.
+        // derived from rule 18c: no qty_step is declared, so each entry size keeps its first six digits (252-b-sixdigits); no margin call follows, so the run makes 29 closed trades and one open at the end.
         expect_row("success_after_coded_failure", h.run(minute, "1", "1"), {"", "", "", 0, 30});
     }
     {
@@ -289,6 +292,17 @@ void refused_begin_rows(const std::vector<pineforge::Bar>& minute) {
     }
 }
 
+// The frozen wrapper can report a script-side no-data stop when it reads
+// the request. Register the scalar site during preparation, as generated
+// hosts do now, so the adapter sees both the site and its installed feed.
+class ForeignChartInput final : public rfc_foreign::GeneratedStrategy {
+public:
+    void configure_security_evaluators() override {
+        security_eval_states_.clear();
+        register_security_eval(0, "BINANCE:ETHUSDT", "60", input_tf_, false, false, false);
+    }
+};
+
 // A request.security of another symbol on an aggregated
 // chart, and a request.security finer than the input, both refused while the
 // script is prepared: the lifecycle completes (status 0, an empty report), and
@@ -296,7 +310,11 @@ void refused_begin_rows(const std::vector<pineforge::Bar>& minute) {
 void preparation_rows(const std::vector<pineforge::Bar>& minute,
                       const std::vector<pineforge::Bar>& five) {
     {
-        Handle h(rfc::kForeign);
+        auto foreign = rfc::kForeign;
+        foreign.create = [](const char*) -> void* {
+            return static_cast<rfc_foreign::GeneratedStrategy*>(new ForeignChartInput());
+        };
+        Handle h(foreign);
         CHECK(strategy_set_symbol_feed(h.s, "BINANCE:ETHUSDT", "60", nullptr, nullptr, 0) == 0);
         expect_row("foreign_chart_input_aggregated", h.run(minute, "1", "5"),
                    {"symbol_feeds_refused",
@@ -316,24 +334,26 @@ void preparation_rows(const std::vector<pineforge::Bar>& minute,
     }
 }
 
-// matrix.add_col on an empty matrix<int> is a std::logic_error,
-// which the classifier's type fallback would read as engine_invariant: the
-// code is the throw site's own.
+// The first column establishes the rows. An out-of-range column still
+// carries the matrix call site's code rather than the logic_error fallback.
 void matrix_rows(const std::vector<pineforge::Bar>& minute) {
     Handle h(rfc::kMatrix);
-    expect_row("matrix_add_col_empty", h.run(minute, "1", "1"),
-               {"pine_matrix_error", R"({"function":"matrix.add_col","reason":"empty_matrix"})",
-                "matrix.add_col on empty matrix: use add_row first", 1, 1});
+    // TradingView accepts [1] as the first column of an empty matrix on the first bar (reading rz2m15)
+    // derived from rule 18c: no qty_step is declared, so each entry size keeps its first six digits (252-b-sixdigits); no margin call follows, so the run makes 29 closed trades and one open at the end.
+    expect_row("matrix_add_col_empty", h.run(minute, "1", "1"), {"", "", "", 0, 30});
+    auto matrix = pineforge::PineGenericMatrix<int>::new_(0, 0, 0);
+    matrix.add_col(0, std::vector<int>{1});
     try {
-        auto matrix = pineforge::PineGenericMatrix<int>::new_(0, 0, 0);
-        matrix.add_col(0, std::vector<int>{1});
-        CHECK(false && "matrix.add_col on an empty matrix did not throw");
-    } catch (const std::logic_error& error) {
+        matrix.add_col(2, std::vector<int>{2});
+        CHECK(false);
+    } catch (const std::out_of_range& error) {
         const RunFailureValue value = pineforge::classify_run_failure(error);
         CHECK_EQ("matrix.add_col: still a std::logic_error, code", code_name(value.code),
                  "pine_matrix_error");
+        CHECK_EQ("matrix.add_col: args", args_json(value),
+                 R"({"function":"matrix.add_col","reason":"column_index_out_of_range"})");
         CHECK_EQ("matrix.add_col: what()", error.what(),
-                 "matrix.add_col on empty matrix: use add_row first");
+                 "matrix.add_col: column index out of range");
     }
 }
 
@@ -342,7 +362,7 @@ void matrix_rows(const std::vector<pineforge::Bar>& minute) {
 // their call spelling, function and line; a function outside the helper's
 // closed list cannot mint a code.
 void helper_stop_rows(const std::vector<pineforge::Bar>& minute) {
-    const std::string aapl = R"(request.financial("NASDAQ:AAPL", "TOTAL_REVENUE", ...))";
+    const std::string us_eq_a = R"(request.financial("NASDAQ:US_EQ_A", "TOTAL_REVENUE", ...))";
     const std::string eth = R"(request.security("BINANCE:ETHUSDT", "60", ...))";
     const std::string sol =
         R"(request.security(input.symbol("BINANCE:SOLUSDT", "Other") at line 6, "60", ...))";
@@ -355,9 +375,9 @@ void helper_stop_rows(const std::vector<pineforge::Bar>& minute) {
         std::string text;
     } rows[] = {
         {"helper_no_data_request", "1", "no_data_request",
-         R"js({"call":"request.financial(\"NASDAQ:AAPL\", \"TOTAL_REVENUE\", ...)",)js"
+         R"js({"call":"request.financial(\"NASDAQ:US_EQ_A\", \"TOTAL_REVENUE\", ...)",)js"
          R"js("function":"request.financial","line":4})js",
-         stop_text(aapl, 4)},
+         stop_text(us_eq_a, 4)},
         {"helper_other_symbol_literal", "2", "other_symbol_request",
          R"js({"call":"request.security(\"BINANCE:ETHUSDT\", \"60\", ...)",)js"
          R"js("function":"request.security","line":5,"symbol":"BINANCE:ETHUSDT"})js",
@@ -832,8 +852,9 @@ struct FieldExpectation {
     const char* args;
 };
 
-constexpr int kNativeRunSpecFieldCount = 72;  // None .. SubscriptionInstrument
-static_assert(static_cast<int>(pineforge::NativeRunSpecField::SubscriptionInstrument)
+// The 75 fields include country, session corrections and holidays.
+constexpr int kNativeRunSpecFieldCount = 75;
+static_assert(static_cast<int>(pineforge::NativeRunSpecField::SessionHolidays)
                   == kNativeRunSpecFieldCount - 1,
               "a NativeRunSpecField enumerator was added or removed: map it below");
 
@@ -851,6 +872,9 @@ FieldExpectation expected_field_failure(pineforge::NativeRunSpecField field) {
     case F::Currency: return {"symbol_metadata_rejected", R"({"field":"currency"})"};
     case F::BaseCurrency: return {"symbol_metadata_rejected", R"({"field":"base_currency"})"};
     case F::Description: return {"symbol_metadata_rejected", R"({"field":"description"})"};
+    case F::Country: return {"symbol_metadata_rejected", R"({"field":"country"})"};
+    case F::SessionCorrections: return {"symbol_metadata_rejected", R"({"field":"session_corrections"})"};
+    case F::SessionHolidays: return {"symbol_metadata_rejected", R"({"field":"session_holidays"})"};
     case F::VolumeType: return {"symbol_metadata_rejected", R"({"field":"volume_type"})"};
     case F::Timezone: return {"symbol_metadata_rejected", R"({"field":"timezone"})"};
     case F::Session: return {"symbol_metadata_rejected", R"({"field":"session"})"};
@@ -1204,7 +1228,7 @@ RunFailureArg sample_arg(const ArgSpec& spec, std::string& json_value) {
     // values to uint64_t; the registry still checks the declared string kind.
     std::string text = spec.kind == "string" ? "7" : "sample_text";
     if (spec.kind == "vocab") text = spec.values.front();
-    if (spec.kind == "pine_source") text = R"(request.financial("NASDAQ:AAPL", "EPS", ...))";
+    if (spec.kind == "pine_source") text = R"(request.financial("NASDAQ:US_EQ_A", "EPS", ...))";
     if (spec.kind == "symbol") text = "BINANCE:ETHUSDT";
     if (spec.kind == "timeframe") text = "60";
     json_value = json_quote(text);
@@ -1882,10 +1906,10 @@ void report_channel_vocabulary_rows() {
           {"reason", "vocab", false, {"exit", "signal", "claim"}},
           {"signal", "integer", true, {}}}},
     };
-    // expectation corrected: 89 -> 90, because the catalog adds
-    // currency_conversion_rate_unavailable (1.13.0).
+    // expectation corrected: 89 -> 90 for currency_conversion_rate_unavailable
+    // (1.13.0), then 90 -> 91 for max_unfilled_orders_exceeded.
     CHECK_EQ("report-channel registry count including none",
-             std::to_string(pineforge::kRunFailureCodeCount), "90");
+             std::to_string(pineforge::kRunFailureCodeCount), "91");
     for (const auto& row : rows) {
         const std::string at = std::string("report-channel ") + row.name;
         CHECK_EQ(at + " name", code_name(row.code), row.name);

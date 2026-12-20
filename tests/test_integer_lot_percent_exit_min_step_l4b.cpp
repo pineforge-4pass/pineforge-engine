@@ -227,7 +227,8 @@ static void test_explicit_full_and_on_grid_controls() {
         double expected_remaining;
     };
     const Case cases[] = {
-        {ExitProbe::Mode::ExplicitQty, 0.5, 0.5, 0.5},
+        // Recorded on TradingView, 2026-12-13: an exit below one step closes the whole lot
+        {ExitProbe::Mode::ExplicitQty, 1.0, 1.0, 0.0},
         {ExitProbe::Mode::FullPercent, 1.0, 1.0, 0.0},
         {ExitProbe::Mode::OnGridPartial, 2.0, 2.0, 2.0},
     };

@@ -3,10 +3,10 @@
 // command rows with no error?
 //
 // The journal keeps its newest events resident and writes the older ones, a
-// chunk at a time, as pages of an unlinked scratch file (JournalStore in
+// chunk at a time, as pages of a scratch extent (JournalStore in
 // src/native_order.cpp). A page is its serialized events one after another,
 // each a uint32_t alternative, a uint64_t ordinal and the alternative's
-// fields; a second scratch file holds the page table, one JournalPage record
+// fields; a second extent holds the page table, one JournalPage record
 // per page (the positions and ordinals it covers, its offset and its length).
 // Each data page ends with a seal. native_events(after) finds its first command
 // row with NativeExecutionConsumer::first_command_after
@@ -38,10 +38,10 @@
 // event leaves the resident part when its page is written, and the file is
 // then its only copy. The overwrite goes through the process's own descriptor
 // of the unlinked data file (pwrite); the test opens no path and follows no
-// file name. The journal's two files are among the unlinked descriptors that
-// appeared with the run: the page table is the one whose records continue the
+// file name. The journal's two extents can share the run's unlinked descriptor.
+// The page table is the extent whose records continue the
 // journal from its first event with the positions and ordinals the run
-// produced, and the data file is the one whose bytes at the chosen record's
+// produced, and the data extent is the one whose bytes at the chosen record's
 // offset begin with that page's first event and hold the label of every order
 // on the page. The page is read back as zeros through the same descriptor
 // before the read under test.
@@ -57,12 +57,13 @@
 //   anything else                  an unexpected failure: the row fails,
 //                                  exit 3; std::terminate: the handler names
 //                                  the read it interrupted, then aborts.
-// A run that did not spill, files that cannot be told apart, a first row
+// A run that did not spill, extents that cannot be told apart, a first row
 // outside the page, or a control that is not exactly right is INVALID too
 // (exit 2). Where the journal's spill has no descriptor of its own (a scratch
 // arena is attached) the row skips with exit 77.
 //
 // Source-free: public headers only, so it also runs in the kernel profile.
+#include <pineforge/cache_policy.hpp>
 #include <pineforge/detail/scratch_arena.hpp>
 #include <pineforge/native_host.hpp>
 #include <pineforge/run_failure.hpp>
@@ -97,8 +98,7 @@ constexpr std::size_t kTailWalk = 33;
 constexpr std::uint64_t kPageEvents = 32;
 constexpr std::uint64_t kPageBytes = 32768 + 8;  // Event bytes plus the seal.
 
-// JournalPage as the page table file holds it: six native 64-bit words, the
-// record of page n at byte 48 * n.
+// JournalPage: six native 64-bit words, at byte 48 * n relative to the table.
 struct PageRecord {
     std::uint64_t first_position = 0;
     std::uint64_t count = 0;
@@ -202,6 +202,10 @@ NativeRunSpec run_spec() {
 // Runs the batch on `host` and answers why the run cannot carry the
 // measurement, or nothing when it can. It reads nothing back from the journal.
 std::string run_orders(BatchHost& host) {
+    // The page under test must reach disk and be read back from there.
+    CacheDefaults policy;
+    policy.ta_history_pages = {};
+    host.set_cache_policy(policy);
     const auto setup = host.configure_native(run_spec());
     if (setup.status != NativeSetupStatus::Applied) return "the run spec was refused";
     const std::vector<Bar> bars = tape();
@@ -297,20 +301,38 @@ bool all_zero(const std::vector<unsigned char>& bytes) {
     return std::all_of(bytes.begin(), bytes.end(), [](unsigned char byte) { return byte == 0; });
 }
 
-// The page records `fd` holds, for as long as they continue this journal from
+// ScratchRun::reserve allocates extents in multiples of 64 KiB. A standalone
+// file has base zero. Only consider descriptors opened by this batch.
+struct Extent {
+    int fd;
+    std::uint64_t base;
+};
+
+std::vector<Extent> candidates(const std::vector<int>& opened) {
+    constexpr std::uint64_t alignment = 64 * 1024;
+    std::vector<Extent> result;
+    for (int fd : opened) {
+        struct stat status{};
+        if (::fstat(fd, &status) != 0 || status.st_size <= 0) continue;
+        for (std::uint64_t base = 0; base < static_cast<std::uint64_t>(status.st_size);
+             base += alignment) {
+            result.push_back({fd, base});
+        }
+    }
+    return result;
+}
+
+// The page records the extent holds, for as long as they continue this journal from
 // its first event: each record starts where the one before it ended, in
 // positions and in bytes, and names the ordinals the run produced at its first
 // and last position. Empty for a file that is not this journal's page table.
-std::vector<PageRecord> page_table(int fd, const std::vector<Expected>& expected) {
+std::vector<PageRecord> page_table(Extent table, const std::vector<Expected>& expected) {
     std::vector<PageRecord> pages;
-    struct stat status{};
-    if (::fstat(fd, &status) != 0 || status.st_size <= 0) return pages;
-    const std::uint64_t rows = static_cast<std::uint64_t>(status.st_size) / sizeof(PageRecord);
     std::uint64_t position = 0;
     std::uint64_t offset = 0;
-    for (std::uint64_t index = 0; index != rows; ++index) {
+    while (position < expected.size()) {
         PageRecord record;
-        if (!read_exact(fd, index * sizeof(PageRecord), &record, sizeof record)) break;
+        if (!read_exact(table.fd, table.base + pages.size() * sizeof record, &record, sizeof record)) break;
         if (record.first_position != position || record.offset != offset) break;
         if (record.count == 0 || record.count > kPageEvents) break;
         if (record.length == 0 || record.length > kPageBytes) break;
@@ -614,22 +636,23 @@ int run_measurement() {
                               " spill to a file");
     }
 
-    int table_fd = -1;
+    const auto extents = candidates(opened);
+    Extent table{-1, 0};
     std::size_t tables = 0;
     std::vector<PageRecord> pages;
-    for (const int fd : opened) {
-        std::vector<PageRecord> records = page_table(fd, host.expected);
+    for (const auto& extent : extents) {
+        std::vector<PageRecord> records = page_table(extent, host.expected);
         if (records.empty()) continue;
         ++tables;
-        table_fd = fd;
+        table = extent;
         pages = std::move(records);
     }
     if (tables == 0) {
-        return report_invalid("no scratch file holds page records of this journal: it did not"
+        return report_invalid("no scratch extent holds page records of this journal: it did not"
                               " spill far enough to write its page table");
     }
     if (tables != 1) {
-        return report_invalid("more than one scratch file reads as this journal's page table");
+        return report_invalid("more than one scratch extent reads as this journal's page table");
     }
 
     const PageRecord* page = nullptr;
@@ -654,35 +677,37 @@ int run_measurement() {
     const std::size_t page_bytes = static_cast<std::size_t>(page->length);
 
     int data_fd = -1;
+    std::uint64_t page_offset = 0;
     std::size_t data_files = 0;
     std::uint64_t labels = 0;
-    for (const int fd : opened) {
-        if (fd == table_fd) continue;
+    for (const auto& extent : extents) {
+        if (extent.fd == table.fd && extent.base == table.base) continue;
         std::vector<unsigned char> bytes(page_bytes);
-        if (!read_exact(fd, page->offset, bytes.data(), bytes.size())) continue;
+        if (!read_exact(extent.fd, extent.base + page->offset, bytes.data(), bytes.size())) continue;
         if (!begins_with(bytes, host.expected[static_cast<std::size_t>(page->first_position)])) {
             continue;
         }
         std::uint64_t named = 0;
         if (!names_every_event(bytes, host.expected, *page, named)) continue;
         ++data_files;
-        data_fd = fd;
+        data_fd = extent.fd;
+        page_offset = extent.base + page->offset;
         labels = named;
     }
     if (data_files == 0) {
-        return report_invalid("no scratch file holds the chosen page's events at its record's"
+        return report_invalid("no scratch extent holds the chosen page's events at its record's"
                               " offset");
     }
     if (data_files != 1) {
-        return report_invalid("more than one scratch file holds the chosen page's events");
+        return report_invalid("more than one scratch extent holds the chosen page's events");
     }
 
     // One page, on disk, through the descriptor the journal itself reads.
-    if (!write_zeros(data_fd, page->offset, page_bytes)) {
+    if (!write_zeros(data_fd, page_offset, page_bytes)) {
         return report_invalid("the page could not be overwritten through its descriptor");
     }
     std::vector<unsigned char> written(page_bytes, 1);
-    if (!read_exact(data_fd, page->offset, written.data(), written.size()) || !all_zero(written)) {
+    if (!read_exact(data_fd, page_offset, written.data(), written.size()) || !all_zero(written)) {
         return report_invalid("the page does not read back as zeros through its descriptor");
     }
     std::printf("SPILL_PAGE page index=%zu records_in_file=%zu first_position=%llu count=%llu"
@@ -694,7 +719,7 @@ int run_measurement() {
                 static_cast<unsigned long long>(page->count),
                 static_cast<unsigned long long>(page->first_ordinal),
                 static_cast<unsigned long long>(page->last_ordinal),
-                static_cast<unsigned long long>(page->offset),
+                static_cast<unsigned long long>(page_offset),
                 static_cast<unsigned long long>(page->length), target.probe, target.first_row,
                 static_cast<unsigned long long>(rows_on_page), opened.size(),
                 static_cast<unsigned long long>(labels), page_bytes,
@@ -717,7 +742,7 @@ int run_measurement() {
 
     std::vector<unsigned char> afterwards(page_bytes, 1);
     const bool still_zero =
-        read_exact(data_fd, page->offset, afterwards.data(), afterwards.size())
+        read_exact(data_fd, page_offset, afterwards.data(), afterwards.size())
         && all_zero(afterwards);
     const Expected& want = host.expected[target.first_row];
     const std::size_t wanted = host.expected.size() - target.first_row;

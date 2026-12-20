@@ -29,16 +29,16 @@
 // interval's last_traded_close. A final window group none of them seals is
 // never executed and is not counted.
 //
-// Admission order: the script token (one of the first build's eight intraday
-// primary tokens) and an explicit input timeframe; T/E/F as signed 53-bit
+// Admission order: the script token (eight intraday tokens, 1W or 1M)
+// and an explicit input timeframe; T/E/F as signed 53-bit
 // integers with T < E and F <= T; preroll_bars <= 5000; the row array; the
 // conservative clock identity (after the empty default only the exact spellings
 // UTC, GMT, Etc/UTC and Etc/GMT fold together, every other zone string is
 // compared exactly, and the one session string serves both clocks); the native
 // session, timezone and timeframe grammar and the pairing;
-// T, E and F each equal to the nominal open of the native script interval that
-// holds them, independent of the rows; then the rows (strictly increasing, each
-// F <= timestamp < E). Nothing snaps a boundary.
+// E and F must be chart opens; the rows must increase strictly in [F,E).
+// When T falls inside a chart period, skip that period, preserving earlier
+// pre-roll. T itself stays the report anchor.
 //
 // On a refusal only status, option, bound, value_ms, previous_boundary_ms and
 // next_boundary_ms are set; every count is zero. `option` names the faulty
@@ -51,13 +51,11 @@
 //   CalendarUnsupported  timezone (the clock identities differ), engine_timezone
 //                        (grammar), session (grammar), calendar (a native
 //                        calendar exception), timeframes (a pairing the
-//                        consumer does not group), start_ms/end_ms/fed_start_ms
+//                        consumer does not group), end_ms/fed_start_ms
 //                        (no native interval holds the boundary), rows (no input
 //                        or script interval holds a row, value_ms = its
-//                        timestamp), and start_ms with bound 0 when one group
-//                        would hold rows on both sides of T (previous_boundary_ms
-//                        and next_boundary_ms = that group's open and next open).
-//   BoundaryUnaligned    start_ms, end_ms or fed_start_ms with bound 0, 1 or 2,
+//                        timestamp).
+//   BoundaryUnaligned    end_ms or fed_start_ms with bound 1 or 2,
 //                        value_ms = the boundary, previous_boundary_ms and
 //                        next_boundary_ms = the open and next_period_open of the
 //                        native script interval that holds it.
@@ -95,6 +93,8 @@ struct SelectedPrimaryPlan {
     std::int64_t value_ms = 0, previous_boundary_ms = 0, next_boundary_ms = 0;
     std::uint64_t supplied_input_bars = 0, supplied_script_bars = 0;
     std::uint64_t available_script_bars = 0, used_script_bars = 0;
+    // trim_index is an offset in the supplied rows. Feed the suffix at
+    // that offset; fed counts exclude rows skipped inside the suffix.
     std::uint64_t trimmed_script_bars = 0, trim_index = 0;
     std::uint64_t fed_input_bars = 0, fed_script_bars = 0;
     std::uint64_t preroll_input_bars = 0, window_input_bars = 0, window_script_bars = 0;
@@ -109,28 +109,26 @@ struct SelectedPrimaryPlan {
 SelectedPrimaryPlan plan_selected_primary(const Bar* rows, std::size_t count,
                                          const SelectedPlanRequest& request);
 
-// The retained primary count, for the source layer's tail expectations: over
-// rows the caller has ALREADY retained (any pre-roll trimming happened before
-// them), the number of script bars a selected batch run executes. It is
+// The bounded retained primary count over rows the caller has already
+// retained (any pre-roll trimming happened before them). It is
 // plan_selected_primary's fed_script_bars for a feed that plan would not trim
 // further, taken from the same clock admission, boundary check and consumer
 // bucket walk (no second calendar), with no F boundary, no pre-roll request and
 // no 5000 cap: a native caller's retained prehistory is its own. Every group
-// that opens before T is counted (each is executed, a last pending one by the
+// wholly before T is counted (each is executed, a last pending one by the
 // completion at the accepted T) together with every window group the consumer's
 // seal rules execute; an unsealed window tail adds none. Pure and read-only like
 // the planner: it constructs no strategy or consumer and reads only timestamps.
 //
-// Admission order: the script token (one of the eight intraday primary tokens)
+// Admission order: the same script tokens as the planner
 // and an explicit input timeframe; T and E as signed 53-bit integers with
 // T < E; the row array; the conservative clock identity, the native session,
 // timezone and timeframe grammar and the pairing, exactly as the planner
-// admits them; T and E each equal to the nominal open of the native script
-// interval that holds them; then the rows (strictly increasing, each < E).
+// admits them; E on the chart grid; then the rows (strictly increasing,
+// each < E). The period containing T strictly inside it is omitted.
 // A refusal keeps the planner's status and option and leaves script_bars zero.
 // When a boundary is unaligned, its index, value and adjacent boundaries come
-// from the planner. No boundary snaps. A group with rows on both sides of T
-// is CalendarUnsupported on start_ms. As in the planner, std::bad_alloc
+// from the planner. No boundary snaps. As in the planner, std::bad_alloc
 // propagates and other native calendar exceptions become a status.
 struct SelectedRetainedRequest {
     std::int64_t start_ms, end_ms;
@@ -145,15 +143,6 @@ struct SelectedRetainedCount {
     std::int64_t value_ms = 0, previous_boundary_ms = 0, next_boundary_ms = 0;
 };
 SelectedRetainedCount count_selected_retained_primary(const Bar* rows, std::size_t count,
-                                                      const SelectedRetainedRequest& request);
-
-// The script bars an admitted selected batch run executes over its retained rows:
-// count_selected_retained_primary with E unchecked and unbounded. The selected
-// window setter admits any T < E, the consumer executes the same groups whatever E
-// is, and the count above refuses only on E's own alignment or a row at or after
-// it, so a run reads the one answer every such E gives. T, the clock and the rows
-// are admitted exactly as above.
-SelectedRetainedCount count_selected_executed_primary(const Bar* rows, std::size_t count,
                                                       const SelectedRetainedRequest& request);
 
 }  // inline namespace selected_window_plan_v1

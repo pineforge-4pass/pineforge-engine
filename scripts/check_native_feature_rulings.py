@@ -32,8 +32,8 @@ dead weight nobody decided about. This check makes the difference mechanical:
     finding, exactly as a missing consumer path is.
   * a row for a field project() does assign is a stale ruling, and a row for a
     name that is not a field is a typo: both fail. So does a member of a ruled
-    name assigned ANYWHERE in the source layer through any object (a helper
-    that fills the spec by reference would otherwise hide a declaration):
+    name assigned ANYWHERE in the source layer through any object, including
+    implicit `this` (a helper could otherwise hide a declaration):
     fail closed, then drop the row or teach this check the unrelated member.
 
 Stdlib only. Exit 0 when clean, 1 on a finding or when a source no longer has
@@ -139,12 +139,102 @@ def adapter_declared(adapter_text: str, fields: list[str]) -> set[str]:
     return declared
 
 
+_NAME = r"[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*"
+_LITERAL = re.compile(r'"(?:\\.|[^"\\])*"' r"|'(?:\\.|[^'\\])'")
+_RECORD = re.compile(rf"\b(?:struct|class)\s+({_NAME})(?:\s+final)?(?:\s*:[^()]+)?\s*$")
+_FUNCTION = re.compile(rf"\b({_NAME})\s*\(.*\)\s*(?:(?:const|noexcept|override|final|&)\s*)*$", re.S)
+_DECLARATION = re.compile(
+    r"(?:^|[(,]|(?:public|protected|private):)\s*(?:(?:const|static|mutable)\s+)*"
+    rf"(?!(?:return|else)\b)({_NAME}(?:<[^<>()]*>)?)(?:\s+const)?(?:\s*[*&]+\s*|\s+)"
+    r"([A-Za-z_]\w*)\s*(?=[,;()={])")
+_RECEIVER = re.compile(r"\b(\w+)\s*(?:\.|->)$")
+
+
+@dataclass
+class _Scope:
+    record: str  # Directly in a class/struct definition.
+    owner: str   # Inside a member function, including its nested blocks.
+    names: dict[str, str]
+
+
+def _receiver_type(prefix: str, stack: list[_Scope]) -> str:
+    """Resolve a simple receiver at the write, never guessing for a compound expression."""
+    receiver = _RECEIVER.search(prefix)
+    if not receiver or prefix[:receiver.start()].rstrip().endswith((".", "->", "::")):
+        return ""
+    name = receiver[1]
+    if name == "this":
+        return stack[-1].owner
+    for scope in reversed(stack):
+        if name in scope.names:
+            return scope.names[name]
+    return ""
+
+
 def assigned_through_any_object(source_layer_text: str, field: str) -> bool:
-    """`<object>.<field> = ...` (or a container write) anywhere in the source layer."""
-    target = r"(?:\.|->)" + re.escape(field) + r"\b(?:\.[A-Za-z_][A-Za-z0-9_]*)*"
+    """Check explicit receivers and unshadowed members of inline or qualified methods."""
+    write = re.compile(r"\b" + re.escape(field) + r"\b(?:\s*\.\s*\w+)*\s*"
+                       r"(?:=(?!=)|\.\s*(?:emplace|emplace_back|push_back|assign)\s*\()")
     code = strip_comments(source_layer_text)
-    return bool(re.search(target + r"\s*=(?!=)", code)
-                or re.search(target + r"\.(?:emplace|emplace_back|push_back|assign)\s*\(", code))
+    if not write.search(code):
+        return False
+    # Definitions can precede their class in read_source_layer()'s concatenated files.
+    members: dict[str, str] = {}
+    writes: list[tuple[str, str, bool]] = []
+    stack = [_Scope("", "", {})]
+    for part in re.finditer(r"[^;{}]*[;{}]", _LITERAL.sub(" ", code) + ";"):
+        text = part.group()
+        scope = stack[-1]
+        if text.endswith("}"):
+            if len(stack) > 1:
+                stack.pop()
+            continue
+        target = scope
+        child = None
+        if text.endswith("{"):
+            record = _RECORD.search(text[:-1])
+            if record:
+                prefix = scope.record + "::" if scope.record else ""
+                stack.append(_Scope(prefix + record[1], "", {}))
+                continue
+            function = _FUNCTION.search(text[:-1]) if not scope.owner else None
+            child = _Scope("", scope.owner, {})
+            if function:
+                child.owner = function[1].rpartition("::")[0] or scope.record
+                target = child  # Parameters belong to the new body.
+        declarators = text.partition("(")[0] if target.record else text
+        for kind, name in _DECLARATION.findall(declarators):
+            target.names[name] = kind
+            if target.record and name == field:
+                members[target.record] = kind
+        for match in write.finditer(text):
+            prefix = text[:match.start()].rstrip()
+            if prefix.endswith((".", "->")):
+                writes.append((_receiver_type(prefix, stack), scope.owner, False))
+            elif scope.owner and not any(field in block.names for block in stack
+                                         if block.owner == scope.owner):
+                writes.append((scope.owner, "", True))
+        if child:
+            stack.append(child)
+
+    for owner, context, implicit in writes:
+        # Resolve a nested type relative to the method, keeping unrelated short names distinct.
+        while context and owner:
+            qualified = context + "::" + owner
+            if qualified in members:
+                owner = qualified
+                break
+            context = context.rpartition("::")[0]
+        # NativeRunSpec's fields come from spec_fields(), outside SOURCE_LAYER_DIRS.
+        if owner.rsplit("::", 1)[-1] == "NativeRunSpec":
+            return True
+        if implicit and owner not in members:
+            continue
+        # OrderLink::Run and members declared as pine::orders::Risk store link state, not spec limits.
+        if ("::" + owner).endswith("::OrderLink::Run") or members.get(owner) == "pine::orders::Risk":
+            continue
+        return True
+    return False
 
 
 def spec_construction_sites(source_layer_text: str) -> int:

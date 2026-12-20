@@ -29,10 +29,10 @@ namespace pineforge {
 // result back into S; ta.sma divides that double by the length.
 //
 // November 2026, comparing TradingView's 15-minute source and output doubles:
-//   * NYSE:F, length 3: all 1,491 stochastic sums matched this rule. Rounding
+//   * NYSE:US_EQ_B, length 3: all 1,491 stochastic sums matched this rule. Rounding
 //     the exact window once matched 1,488, missing rows 211, 855 and 856.
 //     Both rules matched all 1,489 sums of K.
-//   * NYSE:F, length 7: both rules matched all 114 sums of closes and all
+//   * NYSE:US_EQ_B, length 7: both rules matched all 114 sums of closes and all
 //     114 sums of squared closes.
 //   * OANDA:EURUSD: dividing the compensated sum of K by 3 matched D on
 //     all 5,641 rows. The exact rule was not compared on that series.
@@ -60,46 +60,33 @@ void KahanWindowSum::ensure_room() {
     const auto capacity = window_.size();
     const auto next = capacity == 0 ? std::min(limit, std::size_t{8})
         : capacity + std::min(capacity, limit - capacity);
-    std::vector<double> replacement(next);
-    for (std::size_t i = 0; i < size_; ++i) {
-        replacement[i] = window_[index(i)];
-    }
-    window_.swap(replacement);
+    window_.grow(next, head_);
     head_ = 0;
 }
 
-bool KahanWindowSum::add(double v) noexcept {
-    return detail::add_window_value(sum_, comp_, v);
-}
-
-void KahanWindowSum::recover() noexcept {
-    detail::recover_window_sum(sum_, comp_, exact_recovery_, size_,
-                               [this](std::size_t i) { return window_[index(i)]; });
-}
-
 double KahanWindowSum::push(double src) {
-    // Growth is the only throwing step; finish it before changing either
-    // the numerical state or the previous bar's rewind record.
+    // Finish growth and any scratch transfers before changing either the
+    // numerical state or the previous bar's rewind record.
     ensure_room();
+    const auto next = head_ ? head_ - 1 : window_.size() - 1;
+    const double leaving = count_ >= length_ ? window_[index(size_ - 1)] : na<double>();
+    window_.write(next, src);
     saved_sum_ = sum_;
     saved_comp_ = comp_;
     saved_count_ = count_;
     saved_pushed_ = true;
-    saved_exact_recovery_ = exact_recovery_;
-    bool finite = !exact_recovery_;
     if (count_ >= length_) {
         // The window is full: the oldest source leaves, as the double it
         // entered as, before the new source enters.
-        saved_evicted_value_ = window_[index(size_ - 1)];
+        saved_evicted_value_ = leaving;
         --size_;
-        if (finite) finite = add(-saved_evicted_value_);
+        detail::add_window_value(sum_, comp_, -saved_evicted_value_);
     } else {
         saved_evicted_value_ = na<double>();
     }
-    head_ = head_ ? head_ - 1 : window_.size() - 1;
-    window_[head_] = src;
+    head_ = next;
     ++size_;
-    if (!finite || !add(src)) recover();
+    detail::add_window_value(sum_, comp_, src);
     detail::advance_observation_count(count_);
     return sum();
 }
@@ -110,16 +97,13 @@ void KahanWindowSum::note_no_push() {
 
 void KahanWindowSum::unpush() {
     if (!saved_pushed_) return;
-    pop_front();
     // A source is never na, so the saved source says whether the bar evicted one.
-    if (!is_na(saved_evicted_value_)) {
-        window_[index(size_)] = saved_evicted_value_;
-        ++size_;
-    }
+    if (!is_na(saved_evicted_value_)) window_.write(head_, saved_evicted_value_);
+    pop_front();
+    if (!is_na(saved_evicted_value_)) ++size_;
     sum_ = saved_sum_;
     comp_ = saved_comp_;
     count_ = saved_count_;
-    exact_recovery_ = saved_exact_recovery_;
     saved_pushed_ = false;
 }
 
@@ -238,7 +222,7 @@ inline double ema_step(double alpha, double src, double previous) {
     return previous + alpha * (src - previous);
 }
 
-double ema_seed_sum(const std::vector<double>& sources) {
+double ema_seed_sum(const detail::TaSamples& sources, double& running) {
     double partials[detail::kWindowSumPartialCapacity];
     std::size_t parts = 0;
     const auto partial = [&partials](std::size_t i) -> double& { return partials[i]; };
@@ -247,15 +231,13 @@ double ema_seed_sum(const std::vector<double>& sources) {
         if (!detail::expand_window_sum(sources[i], parts, partial)) break;
     }
     if (i == sources.size()) {
-        const double sum = detail::round_window_sum(parts, partial).sum;
-        if (std::isfinite(sum)) return sum + 0.0;
+        // Keep the expansion's rounding unless the running sum already overflowed.
+        const double sum = detail::round_window_sum(parts, partial).sum + (running - running);
+        if (std::isfinite(sum)) return sum;
     }
-    // The expansion could not represent the seed. Retry all retained
-    // sources, including any cancellation after an overflowing prefix.
-    double sum;
-    detail::exact_or_ieee_window_sum(sum, sources.size(),
-        [&](std::size_t back) { return sources[sources.size() - 1 - back]; });
-    return sum;
+    // Later bars keep the running sum after the seed sources are released.
+    running = na<double>();
+    return running;
 }
 
 }  // namespace
@@ -289,6 +271,7 @@ double EMA::compute(double src, bool input_ready) {
         na_warmup_ = ema_na_warmup_flag();
         warmup_latched_ = true;
     }
+    // Skip missing inputs before counting samples for either seed.
     if (is_na(src)) {
         // An na input neither updates nor resets the recursion: the output is
         // na on this bar and the recursion resumes over the finite inputs on
@@ -298,47 +281,33 @@ double EMA::compute(double src, bool input_ready) {
         return na<double>();
     }
 
-    if (na_warmup_ && is_na(output_val) && bar_count < length_) {
+    if (na_warmup_ && bar_count < length_) {
         seed_sources_.push_back(src);
     }
     if (input_ready && std::isfinite(src) && ready_count_ < length_) {
         ++ready_count_;
     }
-    if (na_warmup_) {
-        // EmaSeeding::SimpleAverage: na until `length` non-na inputs have
-        // accumulated since the series start, then seed with their mean, then
-        // run the ordinary recursion — the warm-up RMA::compute / SMA already
-        // have, so a series truncated at its start reads na for its whole
-        // warm-up window. Once output_val is finite the series is seeded.
-        if (is_na(output_val)) {
-            sum += src;
-            detail::advance_observation_count(bar_count);
-            if (bar_count < length_) {
-                return na<double>();
-            }
-            // Round the finite seed sum before division. The empty prefix
-            // can occur after a nonfinite output, outside the initial seed.
-            const double seed_sum = seed_sources_.empty() ? sum : ema_seed_sum(seed_sources_);
-            output_val = seed_sum / static_cast<double>(length_);
-            return output_val;
-        }
+    // The sample count completes the seed once. An overflow in the
+    // recursion is still the previous result for the next finite input.
+    if (bar_count > 0 && (!na_warmup_ || bar_count >= length_)) {
         output_val = ema_step(alpha, src, output_val);
         detail::advance_observation_count(bar_count);
         return output_val;
     }
 
-    // EmaSeeding::FirstValue (the default):
-    //   ema := na(ema[1]) ? src : ema[1] + alpha * (src - ema[1])
-    // Seed from the first finite source value, so the output is never na.
-    if (is_na(output_val)) {
+    if (!na_warmup_) {
         output_val = src;
         sum = src;
         bar_count = 1;
         return output_val;
     }
 
-    output_val = ema_step(alpha, src, output_val);
+    // Round the initial seed sum once before dividing.
+    sum += src;
     detail::advance_observation_count(bar_count);
+    if (bar_count < length_) return na<double>();
+    const double seed_sum = seed_sources_.empty() ? sum : ema_seed_sum(seed_sources_, sum);
+    output_val = seed_sum / static_cast<double>(length_);
     return output_val;
 }
 
@@ -435,7 +404,7 @@ bool vwma_lost_too_much(double sum, double lost, double newest) noexcept {
 // as an instance that has seen only these values does. If that pass loses
 // too much itself (large values that cancel inside the window), its loss is
 // taken back in once.
-void vwma_settle(const OwnedDeque<double>& window, double& sum, double& lost) noexcept {
+void vwma_settle(const detail::TaSamples& window, double& sum, double& lost) {
     const double newest = window.empty() ? 0.0 : window.back();
     if (!vwma_lost_too_much(sum, lost, newest)) return;
     sum = 0.0;
@@ -512,14 +481,14 @@ ALMA::ALMA(int length, double offset, double sigma, bool floor)
     : length_(length), offset_(offset), sigma_(sigma), floor_(floor) {
     if (length_ <= 0) return;
 
-    weights_.resize(static_cast<std::size_t>(length_));
+    weights_.reset(static_cast<std::size_t>(length_));
     double m = offset_ * (length_ - 1);
     if (floor_) m = std::floor(m);
     double s = length_ / sigma_;
     for (int i = 0; i < length_; i++) {
         // Keep this expression in the same order as the former per-call
         // calculation; only its lifetime changes.
-        weights_[i] = std::exp(-((i - m) * (i - m)) / (2.0 * s * s));
+        weights_.write(i, std::exp(-((i - m) * (i - m)) / (2.0 * s * s)));
     }
 }
 
@@ -588,7 +557,7 @@ void EMA::save() {
     saved_ready_count_ = ready_count_;
     // A post-seed snapshot can no longer rewind into the seed window.
     if (seed_sources_.capacity() != 0 && bar_count >= length_)
-        std::vector<double>().swap(seed_sources_);
+        seed_sources_.release();
 }
 void EMA::restore() {
     output_val = saved_output_val_;
@@ -660,8 +629,8 @@ double VWMA::recompute(double src, double vol) {
     double old_v = v_buffer_.back();
     double new_sv = src * vol;
 
-    sv_buffer_.back() = new_sv;
-    v_buffer_.back() = vol;
+    sv_buffer_.replace_back(new_sv);
+    v_buffer_.replace_back(vol);
     vwma_step(sv_sum_, sv_lost_, -old_sv);
     vwma_step(sv_sum_, sv_lost_, new_sv);
     vwma_step(v_sum_, v_lost_, -old_v);
@@ -677,7 +646,7 @@ double VWMA::recompute(double src, double vol) {
 // --- ALMA ---
 double ALMA::recompute(double src) {
     if (buffer_.empty()) return compute(src);
-    buffer_.back() = src;
+    buffer_.replace_back(src);
 
     int sz = (int)buffer_.size();
     if (sz < length_) return na<double>();

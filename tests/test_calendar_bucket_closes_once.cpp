@@ -113,13 +113,13 @@ struct Completion {
 };
 
 // Feeds every bar, handing the next input bar's timestamp when `with_next`
-// (a historical run holds its whole feed; 0 = unknown, the realtime form).
+// (a historical run holds its whole feed; a live feed has no successor yet).
 std::vector<Completion> feed_all(TimeframeAggregator& agg, const std::vector<Bar>& bars,
                                  bool with_next) {
     std::vector<Completion> out;
     for (std::size_t i = 0; i < bars.size(); ++i) {
-        const std::int64_t next =
-            with_next && i + 1 < bars.size() ? bars[i + 1].timestamp : 0;
+        std::optional<std::int64_t> next;
+        if (with_next && i + 1 < bars.size()) next = bars[i + 1].timestamp;
         const AggregatedBar ab = agg.feed(bars[i], next);
         if (ab.is_complete) out.push_back({i, ab.bar, ab.sub_bar_count});
     }

@@ -220,6 +220,7 @@ template<bool Owning, bool Folding = false> struct Load {
     Outcome outcome = Outcome::NoAdmission;
     int bar = -1;
     CanonicalFold* fold = nullptr;
+    const PartVisitor* visitor = nullptr;
     bool good() const { return in.status == Status::ok; }
     template<class T> void field(const Path& path, const char* name, T& value) {
         if (!good()) return;
@@ -245,7 +246,25 @@ template<bool Owning, bool Folding = false> struct Load {
             }
         }
         if constexpr (std::is_same_v<T, std::string>) {
-            if constexpr (!Folding) in.text(value, Owning);
+            if constexpr (!Folding) {
+                if (!visitor) return in.text(value, Owning);
+                const auto length = in.word();
+                if (!good()) return;
+                if (length > in.remaining() || length > value.max_size()) {
+                    in.status = Status::corrupt;
+                    return;
+                }
+                const auto size = static_cast<std::size_t>(length);
+                std::size_t offset = 0;
+                do {
+                    const auto count = std::min({bytes.size(), in.page.size, size - offset});
+                    in.bytes(bytes.data(), count);
+                    if (!good()) return;
+                    (*visitor)({{key.bytes.data(), key.length},
+                                std::string_view(bytes.data(), count), offset, size});
+                    offset += count;
+                } while (offset < size);
+            }
             else {
                 const auto size = in.word();
                 if (!good()) return;
@@ -287,6 +306,14 @@ template<bool Owning, bool Folding = false> struct Load {
         }
         if constexpr (Folding && !std::is_same_v<T, std::string>)
             if (good() && fold->active) fold->scalar(value);
+        if constexpr (!Owning && !Folding && !std::is_same_v<T, std::string>) {
+            if (good() && visitor) {
+                const std::string_view path_name(key.bytes.data(), key.length);
+                if constexpr (tag<T>() == 0) (*visitor)({path_name, std::uint64_t(value)});
+                else if constexpr (tag<T>() == 1) (*visitor)({path_name, std::int64_t(value)});
+                else (*visitor)({path_name, value});
+            }
+        }
     }
 };
 
@@ -598,6 +625,20 @@ detail::ScratchStatus decode_journal_record(const detail::ScratchByteSource& sou
         detail::rethrow_carried_scratch_failure(&detail::scratch_out_of_memory_failure());
         return Status::programming_error; // unreachable: the helper always throws a non-null failure
     }
+}
+detail::ScratchStatus visit_journal_record(const detail::ScratchByteSource& source,
+    detail::ScratchBuffer page, const PartVisitor& visit) {
+    if (!page.data || !page.size || !visit) return Status::programming_error;
+    jc::Reader in{source,page};
+    Load<false> load{in};
+    load.visitor = &visit;
+    load.expected_rows = in.word();
+    if (in.status != Status::ok) return in.status;
+    if (load.expected_rows > in.remaining() / 24) return Status::corrupt;
+    Event scratch;
+    Schema<Load<false>>{load}.event(scratch);
+    if (in.status == Status::ok && load.rows != load.expected_rows) return Status::corrupt;
+    return in.finish();
 }
 detail::ScratchStatus scan_journal_record(const detail::ScratchByteSource& source,
     detail::ScratchBuffer page, JournalRecordSummary& summary) noexcept {

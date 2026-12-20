@@ -3,18 +3,31 @@
 #include <pineforge/bar.hpp>
 #include <pineforge/native_calendar.hpp>
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <string>
 
 namespace pineforge {
-inline namespace native_run_spec_v3 { struct NativeRunSpec; }
+inline namespace native_run_spec_v4 { struct NativeRunSpec; }
 inline namespace native_driver_v5 {
 
 // Semantic versions hashed into native continuation identity.
 inline constexpr const char* kNativeDriverSemanticVersion = "native-driver/v5";
-inline constexpr const char* kNativeConsumerSemanticVersion = "native-consumer/v10";
+inline constexpr const char* kNativeConsumerSemanticVersion = "native-consumer/v13";
 inline constexpr const char* kNativeCalendarSemanticVersion = "native-calendar/v1";
+
+// Stable driver byte and whether the price belongs to a modeled bar path.
+#define PF_NATIVE_PRICE_ORIGINS(X) \
+    X(Confirmed,             0, true)  \
+    X(ObservedPrint,         1, false) \
+    X(ModeledOHLCOpen,       2, true)  \
+    X(ModeledOHLCClose,      3, true)  \
+    X(CarriedOpen,           4, true)  \
+    X(AfterCalculationClose, 5, true)  \
+    X(PartialFinalized,      6, false) \
+    X(Calculation,           7, false) \
+    X(CurrentExecution,      8, false)
 
 /// Where a driver point's price came from. Confirmed is a confirmed input bar's
 /// own label; ObservedPrint a realtime tick; the two ModeledOHLC values and
@@ -34,6 +47,29 @@ enum class NativePriceProvenance : std::uint8_t {
     Calculation = 7,
     CurrentExecution = 8,
 };
+
+#define PF_CHECK_PRICE_TAG(name, byte, modeled) \
+    static_assert(static_cast<std::uint8_t>(NativePriceProvenance::name) == byte);
+PF_NATIVE_PRICE_ORIGINS(PF_CHECK_PRICE_TAG)
+#undef PF_CHECK_PRICE_TAG
+
+struct NativePriceOrigin {
+    bool modeled;
+};
+
+// Metadata belongs to the origin, not to each stored coordinate.
+inline constexpr auto kNativePriceOrigins = [] {
+    std::array<NativePriceOrigin, UINT8_MAX + 1> origins{};
+#define PF_PRICE_ORIGIN(name, byte, modeled) origins[byte] = {modeled};
+    PF_NATIVE_PRICE_ORIGINS(PF_PRICE_ORIGIN)
+#undef PF_PRICE_ORIGIN
+    return origins;
+}();
+#undef PF_NATIVE_PRICE_ORIGINS
+
+constexpr NativePriceOrigin native_price_origin(NativePriceProvenance provenance) noexcept {
+    return kNativePriceOrigins[static_cast<std::uint8_t>(provenance)];
+}
 
 /// Which leg of a modeled OHLC walk a point sits on. None is a discrete point (a
 /// calculation, an observed print); Open, High, Low and Close are the waypoints,
@@ -196,6 +232,9 @@ public:
 /// half; this is the strict predicate those bits are measured against. It is also
 /// what refuses a bar of an auxiliary feed (InvalidAuxiliaryFeedBar).
 bool native_bar_structurally_valid(const Bar& bar) noexcept;
+
+/// Finished live bars use the feed's price range and require finite volume.
+bool native_live_bar_structurally_valid(const NativeRunSpec& spec, const Bar& bar) noexcept;
 
 // Confirmed-bar labels admitted by v9: the immutable nominal slot origin
 // and the scheduled clipped eligible opening. Both identify one slot key

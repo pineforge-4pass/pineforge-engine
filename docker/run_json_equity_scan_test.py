@@ -170,9 +170,9 @@ def test_verify_still_strictly_parses_every_line(tmp_path, monkeypatch, bulk):
         calls = []
         original = pf_sink._parse
 
-        def parse(line):
+        def parse(line, **hooks):
             calls.append(line)
-            return original(line)
+            return original(line, **hooks)
 
         with monkeypatch.context() as patch:
             patch.setattr(run_json, "_BULK_E_ENABLED", bulk, raising=False)
@@ -578,7 +578,7 @@ def test_equity_decoder_faults_before_fused_read_are_typed_and_never_published(
                 scanned.append((file.position, file.size))
                 return chunk
 
-            def parse(line):
+            def parse(line, **hooks):
                 nonlocal active
                 target = line == wire
                 if target:
@@ -586,7 +586,7 @@ def test_equity_decoder_faults_before_fused_read_are_typed_and_never_published(
                     seen.append(line)
                 previous, active = active, target
                 try:
-                    return original_parse(line)
+                    return original_parse(line, **hooks)
                 finally:
                     active = previous
 

@@ -238,6 +238,59 @@ struct EquityReturnSummary {
     void fold(double value) { sum += value; ++count; }
 };
 
+// A smaller cash move can set a larger percentage, even on a later look.
+struct EquityExtremes {
+    double runup = 0.0, drawdown = 0.0;
+    double runup_pct = 0.0, drawdown_pct = 0.0;
+
+    // A nonpositive peak contributes zero to the drawdown percentage. So
+    // does a peak so near zero that the percentage is not a finite number.
+    static double percent(double amount, double basis) {
+        const double value = basis > 0.0 ? amount / basis * 100.0 : 0.0;
+        return std::isfinite(value) ? value : 0.0;
+    }
+
+    static double best_runup_percent(double best, double rise, double high) {
+        // An open loss can put equity below the low without moving it.
+        if (rise <= 0.0) return best;
+        // A rise that ends at zero, or so near it that the percentage is not
+        // a finite number, has no percentage.
+        const double percent = rise / high * 100.0;
+        if (!std::isfinite(percent)) return best;
+        return std::max(best, percent);
+    }
+
+    double runup_percent() const { return runup_pct; }
+    double drawdown_percent() const { return drawdown_pct; }
+
+    // After each lot, use its booked price and include its own charge.
+    void settle(double closed, double open, double& low, double& peak) {
+        const double high = closed + std::max(open, 0.0);
+        const double deep = closed + std::min(open, 0.0);
+        low = std::min(low, high);
+        peak = std::max(peak, deep);
+        score(high, deep, low, peak);
+    }
+
+    // At each account look, mark the remaining position at the path price.
+    void halt(double closed, double open, double& low, double& peak) {
+        const double equity = closed + open;
+        if (open > 0.0) low = std::min(low, equity);
+        if (open < 0.0) peak = std::max(peak, equity);
+        score(equity, equity, low, peak);
+    }
+
+private:
+    void score(double high, double deep, double low, double peak) {
+        const double rise = high - low;
+        const double drop = peak - deep;
+        runup = std::max(runup, rise);
+        drawdown = std::max(drawdown, drop);
+        runup_pct = best_runup_percent(runup_pct, rise, high);
+        drawdown_pct = std::max(drawdown_pct, percent(drop, peak));
+    }
+};
+
 struct EquityFoldSnapshot {
     std::int64_t point_count = 0;
     std::int64_t observation_count = 0;
@@ -300,7 +353,7 @@ struct ReturnSequence {
     bool have_point = false;
     bool have_previous_month = false;
     std::int64_t current_key = 0;
-    double previous_equity = 0.0;
+    // The latest equity is both the previous bar and the current month's last point.
     double current_month_end = 0.0, previous_month_end = 0.0;
 
     template<class BarEmit, class MonthEmit>
@@ -308,11 +361,10 @@ struct ReturnSequence {
         if (!have_point) {
             have_point = true;
             current_key = key;
-            previous_equity = current_month_end = point.equity;
+            current_month_end = point.equity;
             return;
         }
-        if (previous_equity > 0.0) bar(point.equity / previous_equity - 1.0);
-        previous_equity = point.equity;
+        if (current_month_end > 0.0) bar(point.equity / current_month_end - 1.0);
         if (key != current_key) {
             finish_month(month);
             previous_month_end = current_month_end;
@@ -360,20 +412,16 @@ struct FirstPrefix {
         };
         const double eq = check(point.equity, "equity_curve.equity");
         check(point.open_profit, "equity_curve.open_profit");
-        if (eq > peak) { peak = eq; trough = eq; }
+        if (eq > peak) { peak = eq; }
         if (eq < trough) trough = eq;
         const double dd = check(peak - eq, "metrics.equity.max_equity_drawdown");
-        if (dd > s.max_drawdown) {
-            s.max_drawdown = dd;
-            s.max_drawdown_pct = peak > 0.0
-                ? check(dd / peak * 100.0, "metrics.equity.max_equity_drawdown_pct") : nan;
-        }
+        s.max_drawdown = std::max(s.max_drawdown, dd);
+        s.max_drawdown_pct = std::max(s.max_drawdown_pct,
+            check(EquityExtremes::percent(dd, peak), "metrics.equity.max_equity_drawdown_pct"));
         const double ru = check(eq - trough, "metrics.equity.max_equity_runup");
-        if (ru > s.max_runup) {
-            s.max_runup = ru;
-            s.max_runup_pct = trough > 0.0
-                ? check(ru / trough * 100.0, "metrics.equity.max_equity_runup_pct") : nan;
-        }
+        s.max_runup = std::max(s.max_runup, ru);
+        s.max_runup_pct = check(
+            EquityExtremes::best_runup_percent(s.max_runup_pct, ru, eq), "metrics.equity.max_equity_runup_pct");
         returns.fold(point, key,
             [&](double r) { s.bar_returns.fold(r); },
             [&](double r) { s.month_returns.fold(r); });
@@ -413,10 +461,17 @@ public:
     std::int64_t held_month_key() const { return held_key_; }
     bool held_observation() const { return held_observation_; }
     bool held_exposed() const { return held_exposed_; }
-    EquityFoldSnapshot first_pass() const {
+
+    EquityFoldSnapshot first_pass(const EquityExtremes* path = nullptr) const {
         auto result = prefix_;
         if (have_held_)
             result.fold(held_, held_key_, held_observation_, held_exposed_);
+        if (path) {
+            result.values.max_runup = path->runup;
+            result.values.max_runup_pct = path->runup_percent();
+            result.values.max_drawdown = path->drawdown;
+            result.values.max_drawdown_pct = path->drawdown_percent();
+        }
         result.returns.finish_month(
             [&](double r) { result.values.month_returns.fold(r); });
         return result.values;
@@ -427,6 +482,14 @@ private:
     pf_equity_point_t held_{};
     std::int64_t held_key_ = 0;
     bool held_observation_ = false, held_exposed_ = false, have_held_ = false;
+};
+
+// The opening quote belongs to the run, even after its first lot is gone.
+struct FirstFill {
+    double price = fold_detail::nan;
+    double point_value = 1.0;
+    double fx = 1.0;
+    double step = 0.0;
 };
 
 struct EquityMetricInputs {
@@ -540,6 +603,11 @@ public:
         result.complete = expected_.same_input(result.replayed)
             && final.bars.complete() && final.months.complete();
         if (result.complete) {
+            // A ratio replay sees the same points, but no intervening fills.
+            result.replayed.max_runup = expected_.max_runup;
+            result.replayed.max_runup_pct = expected_.max_runup_pct;
+            result.replayed.max_drawdown = expected_.max_drawdown;
+            result.replayed.max_drawdown_pct = expected_.max_drawdown_pct;
             final.months.finish(result.sharpe_monthly, result.sortino_monthly);
             final.bars.finish(result.sharpe_bar, result.sortino_bar);
             // Monthly ratios precede per-bar ratios in the array producer,
@@ -559,6 +627,10 @@ private:
 pf_equity_stats_t finalize_equity_metrics(
         const EquityFoldSnapshot& first, const EquityMetricInputs& inputs,
         const EquityRatioResult* ratios = nullptr);
+pf_equity_stats_t finalize_equity_metrics(
+        const EquityFoldSnapshot& first, const EquityMetricInputs& inputs,
+        const EquityRatioResult* ratios, const double* closing_equity,
+        const FirstFill* fill = nullptr);
 
 // The trade blocks come from the existing fixed accumulators. Passing no
 // second pass explicitly produces first-pass fields only; callers publish

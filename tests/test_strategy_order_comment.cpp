@@ -79,13 +79,12 @@ public:
         config.default_qty_value = 1.0;
         config.pyramiding = pyramiding;
         config.commission_value = 0.0;
-        config.margin_long = 100.0;
-        config.margin_short = 100.0;
+        config.margin_long = 0.0;
+        config.margin_short = 0.0;
         config.slippage = 0;
         config.process_orders_on_close = close_on_bar;
         config.calc_on_order_fills = false;
         configure_pine_strategy(config);
-        set_margin_call_enabled(false);
     }
 
     void on_source_bar(const Bar&) override { script_(*this, pine_bar_index()); }
@@ -177,8 +176,8 @@ void test_the_seven_argument_form_is_the_empty_comment() {
             if (rows[0].size() != 1 || rows[1].size() != 1) continue;
             const Trade& seven = rows[0][0];
             const Trade& eight = rows[1][0];
-            CHECK(seven.entry_comment.empty() && seven.exit_comment.empty());
-            CHECK(eight.entry_comment.empty() && eight.exit_comment.empty());
+            CHECK(seven.entry_comment.empty() && seven.exit_comment == "close");
+            CHECK(eight.entry_comment.empty() && eight.exit_comment == "close");
             CHECK(seven.is_long == eight.is_long);
             CHECK(seven.entry_id == eight.entry_id && seven.exit_id == eight.exit_id);
             CHECK(seven.entry_time == eight.entry_time && seven.exit_time == eight.exit_time);
@@ -282,7 +281,7 @@ void test_a_cancelled_or_replaced_order_leaves_no_comment_behind() {
             const Trade trade = probe.get_trade(0);
             CHECK(trade.entry_id == "x");
             CHECK(trade.entry_comment.empty());
-            CHECK(trade.exit_comment.empty());
+            CHECK(trade.exit_comment == "close");
             CHECK(trade.entry_time == bars[2].timestamp);
         }
     }
@@ -300,7 +299,7 @@ void test_a_cancelled_or_replaced_order_leaves_no_comment_behind() {
             const Trade trade = probe.get_trade(0);
             CHECK(trade.entry_id == "y");
             CHECK(trade.entry_comment == "fresh");
-            CHECK(trade.exit_comment.empty());
+            CHECK(trade.exit_comment == "close");
             CHECK(bits(trade.entry_price) == bits(5.0));
             CHECK(trade.entry_time == bars[3].timestamp);
         }
@@ -382,11 +381,9 @@ void test_a_resting_orders_comment_reaches_the_pending_mirror() {
     CHECK(comment_hash[0] != comment_hash[1]);
 }
 
-// A selected window replays what its pre-roll placed. The order placed on the
-// last bar before the window carries its comment through the replay into the
-// trade list; one placed without a comment leaves the entry row empty.
-void test_a_pre_roll_order_keeps_its_comment_through_the_replay() {
-    std::printf("test_a_pre_roll_order_keeps_its_comment_through_the_replay\n");
+// A pre-roll buy, with or without a comment, cannot supply the selected entry.
+void test_same_day_order_keeps_its_trade_comment() {
+    std::printf("test_same_day_order_keeps_its_trade_comment\n");
     const int count = 8;
     const std::vector<Bar> bars = flat_bars(count);
     for (int with_comment = 0; with_comment < 2; ++with_comment) {
@@ -401,20 +398,26 @@ void test_a_pre_roll_order_keeps_its_comment_through_the_replay() {
         select_from(probe, 3, count);
         probe.run(bars.data(), count, "1", "1", false);
         CHECK(probe.last_error().empty());
-        CHECK(probe.trade_count() == 1);
-        if (probe.trade_count() != 1) continue;
-        const Trade trade = probe.get_trade(0);
-        CHECK(trade.is_long);
-        CHECK(trade.entry_id == "pre");
-        CHECK(trade.entry_comment == (with_comment ? "pre-note" : ""));
-        CHECK(trade.exit_id == "close");
-        CHECK(trade.exit_comment == "post-note");
+        // expectation corrected: 1 -> 0 closed trades, because 00:02 precedes
+        // the 00:03 start and is pre-roll (docs/pages/public-contract.md:271).
+        CHECK(probe.trade_count() == 0);
+        CHECK(probe.report_trade_count() == 1);
+        if (probe.report_trade_count() != 1) continue;
+        const Trade trade = probe.get_report_trade(0);
+        // expectation corrected: long 2 -> 5 becomes short 5 -> 7, because
+        // the sell opens from flat and only the last bar marks it (rules :847).
+        CHECK(!trade.is_long && trade.open_at_end);
+        CHECK(trade.entry_id == "close" && trade.exit_id.empty());
+        CHECK(trade.entry_comment == "post-note");
+        CHECK(trade.exit_comment.empty());
+        CHECK(trade.entry_time == bars[5].timestamp && trade.exit_time == bars[count - 1].timestamp);
+        CHECK(trade.qty == 1.0);
         CHECK(bits(trade.entry_price) == bits(100.0));
         CHECK(bits(trade.exit_price) == bits(100.0));
     }
 }
 
-// The state a paused selected run keeps for the replay holds the order's
+// The state of a selected run paused before the window holds the order's
 // comment: the digest of that state tells two comments apart, and an order
 // without a comment digests as it did before the comment existed (its literal is
 // in test_strategy_order_without_comment.cpp).
@@ -428,7 +431,8 @@ std::uint64_t retained_state_hash(int form) {
             default: p.strategy_order("pre", true, 1.0, kNaN, kNaN, "", 0, "note-b"); break;
         }
     });
-    select_from(probe, 3, 8);
+    // Source: derived: rules :251, keep the three warmup minutes before the selected day.
+    select_from(probe, 1440, 1445);
     const std::vector<Bar> warmup = flat_bars(3);
     const bool started = probe.stream_begin(warmup.data(), 3, "1", "1");
     CHECK(started);
@@ -463,7 +467,7 @@ int main() {
     test_a_pending_orders_comment_is_part_of_the_state();
     test_a_comment_that_is_not_utf8_is_refused();
     test_a_resting_orders_comment_reaches_the_pending_mirror();
-    test_a_pre_roll_order_keeps_its_comment_through_the_replay();
+    test_same_day_order_keeps_its_trade_comment();
     test_a_retained_pre_roll_orders_comment_is_part_of_the_state();
     std::printf("\n=== Results: %d checks, %d failures ===\n", checks, failures);
     return failures == 0 ? 0 : 1;

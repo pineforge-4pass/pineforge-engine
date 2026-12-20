@@ -128,9 +128,11 @@ public:
         const int idx = ctx.coordinate.interval_index;
         if (bar.open >= 500.0) {
             if (idx == 1) {
+                // A limit reached at the next open can cancel its group.
+                // A market order never joins one.
                 auto trig = make_transact(
                     "fill_trigger", "trigger fill at bar 2 open", 1.0,
-                    pineforge::native_order::Market{});
+                    pineforge::native_order::Limit{bar.open});
                 trig.group = pineforge::native_order::Member{
                     std::uint64_t{31}, 1, pineforge::native_order::GroupEffect::Cancel};
                 const auto r1 = submit(trig);
@@ -164,23 +166,17 @@ public:
                     assert(res.status == pineforge::native_order::SubmitStatus::Accepted);
                 }
             } else if (idx == 2) {
-                pineforge::native_order::Request ex1;
-                ex1.intent = pineforge::native_order::Reduce{
-                    pineforge::native_order::ExplicitUnits{three_lots}};
-                ex1.label = "large_exit_1";
-                ex1.comment = "close three non-dyadic lots";
-                ex1.trigger = pineforge::native_order::Market{};
+                // One sale spends three lots in total. A priced exit plan
+                // would request that amount separately on each of the four.
+                auto ex1 = make_transact("large_exit_1", "close three non-dyadic lots",
+                                         -three_lots, pineforge::native_order::Limit{bar.open});
                 ex1.group = pineforge::native_order::Member{
                     std::uint64_t{21}, 1, pineforge::native_order::GroupEffect::Cancel};
                 const auto r1 = submit(ex1);
                 assert(r1.status == pineforge::native_order::SubmitStatus::Accepted);
 
-                pineforge::native_order::Request oca_sib;
-                oca_sib.intent = pineforge::native_order::Reduce{
-                    pineforge::native_order::ExplicitUnits{kLargeLot}};
-                oca_sib.label = "large_oca_sib";
-                oca_sib.comment = "oca sibling cancelled after exit 1";
-                oca_sib.trigger = pineforge::native_order::Limit{450.0};
+                auto oca_sib = make_transact("large_oca_sib", "oca sibling cancelled after exit 1",
+                                             -kLargeLot, pineforge::native_order::Limit{450.0});
                 oca_sib.group = pineforge::native_order::Member{
                     std::uint64_t{21}, 2, pineforge::native_order::GroupEffect::Cancel};
                 const auto r2 = submit(oca_sib);
@@ -190,7 +186,8 @@ public:
                 ex2.intent = pineforge::native_order::Flatten{};
                 ex2.label = "large_exit_2";
                 ex2.comment = "close fourth non-dyadic lot";
-                ex2.trigger = pineforge::native_order::Market{};
+                // The high follows the open and reaches the remaining lot.
+                ex2.trigger = pineforge::native_order::Limit{bar.high};
                 const auto r3 = submit(ex2);
                 assert(r3.status == pineforge::native_order::SubmitStatus::Accepted);
             }
@@ -264,8 +261,9 @@ public:
                 pineforge::native_order::Trail tr{};
                 tr.offset = 5.0;
                 tr.arm_price = 290.0;
-                pineforge::native_order::Request tr_req = make_transact(
-                    "trail_buy", "resting trail", 1.0, tr);
+                pineforge::native_order::Request tr_req{
+                    pineforge::native_order::Reduce{pineforge::native_order::ExplicitUnits{1.0}},
+                    "trail_buy", "resting trail", tr};
                 const auto rtr = submit(tr_req);
                 assert(rtr.status == pineforge::native_order::SubmitStatus::Accepted && rtr.handle);
                 aux_handle_2_ = rtr.handle;
@@ -303,7 +301,7 @@ public:
         if (bar.open >= 190.0) {
             if (idx == 1) {
                 auto win = make_transact(
-                    "oca_win", "oca winner", 1.0, pineforge::native_order::Market{});
+                    "oca_win", "oca winner", 1.0, pineforge::native_order::Limit{bar.open});
                 win.group = pineforge::native_order::Member{
                     std::uint64_t{7}, 1, pineforge::native_order::GroupEffect::Cancel};
                 const auto wres = submit(win);
@@ -1235,7 +1233,7 @@ void test_named_reasons_and_non_emitted() {
         make_cmd_event(ord++, no::ReservationReducedEvent{}),
         make_cmd_event(ord++, no::DeferredGroupAdjustmentEvent{}),
         make_cmd_event(ord++, no::TermsResolvedEvent{}),
-        make_cmd_event(ord++, no::MarginCallEvent{}),
+        make_cmd_event(ord++, no::MarginCallReceipt{}),
         make_cmd_event(ord++, no::NativeRiskEvent{}),
     };
     std::vector<Event> out;
@@ -1618,21 +1616,21 @@ std::vector<pineforge::NativeMarketEvent> collect_post_warmup_events(
     assert(host.stream_begin(warmup.data(), static_cast<int>(warmup.size()), "1", "1"));
     host.stream_order_actions_clear();
     std::uint64_t cursor = 0;
-    const auto ws = host.native_event_window_start();
+    const auto ws = host.native_order_event_window_start();
     if (ws > 1) cursor = ws - 1;
-    for (const auto& m : host.native_events(cursor)) {
+    for (const auto& m : host.native_order_events(cursor)) {
         cursor = std::max(cursor, m.ordinal);
     }
-    host.native_acknowledge_events(std::numeric_limits<std::uint64_t>::max());
+    host.native_acknowledge_order_events(cursor);
     std::vector<pineforge::NativeMarketEvent> collected;
     for (const auto& bar : live_bars) {
         assert(host.stream_push_bar(bar));
-        const auto batch = host.native_events(cursor);
+        const auto batch = host.native_order_events(cursor);
         for (const auto& m : batch) {
             cursor = std::max(cursor, m.ordinal);
             collected.push_back(m);
         }
-        host.native_acknowledge_events(cursor);
+        host.native_acknowledge_order_events(cursor);
         host.stream_order_actions_clear();
     }
     return collected;

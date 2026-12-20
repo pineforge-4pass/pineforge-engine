@@ -1,21 +1,22 @@
-/* C-SURFACE-1: compile this entire caller against db98990c's frozen public
- * header closure, then link it to the current kernel. Its policy-hook table
- * was 168 bytes and already entitled to the decision's session tail. */
+/* In 1.x, the policy prefix already gave callers access to the decision's session fields.
+ * Publish that prefix in the current ABI and check the actual decision
+ * against both headers. The 1.x callback table itself is no longer accepted. */
 #include <pineforge/native_c_api.h>
 
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 
 struct caller_state { int saw_tail; int saw_callback; };
 
-_Static_assert(sizeof(pf_native_callbacks_v1) == 168,
-               "the INT23 callback table fixture changed");
+int int23_decision_layout(size_t size, size_t interval_offset);
 
 static int on_bar(void* user, const pf_bar_t* bar, const pf_native_decision_v1* at) {
     struct caller_state* state = (struct caller_state*)user;
     (void)bar;
     ++state->saw_callback;
     if (at->struct_size == sizeof(pf_native_decision_v1)
+        && int23_decision_layout(at->struct_size, offsetof(pf_native_decision_v1, has_script_interval))
         && at->has_script_interval == 1u) state->saw_tail = 1;
     return 0;
 }
@@ -33,11 +34,11 @@ int main(void) {
     pf_strategy_t host;
     int rc;
     memset(&callbacks, 0, sizeof(callbacks));
-    callbacks.struct_size = (uint32_t)sizeof(callbacks);
+    callbacks.struct_size = PF_NATIVE_CALLBACKS_V1_POLICY_SIZE;
     callbacks.version = PF_NATIVE_API_VERSION;
     callbacks.user = &state;
     callbacks.on_bar = on_bar;
-    printf("CALLBACK TABLE %zu\n", sizeof(callbacks));
+    printf("CALLBACK TABLE %zu\n", (size_t)callbacks.struct_size);
     host = strategy_native_host_create_v1(&callbacks);
     if (!host) { puts("HOST REFUSED"); return 2; }
     memset(&spec, 0, sizeof(spec));

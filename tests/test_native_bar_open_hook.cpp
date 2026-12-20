@@ -166,7 +166,7 @@ BookRun run_book(BookConfig config, Variant variant, bool declared) {
         return run;
     }
     host.run(tape.bars.data(), static_cast<int>(tape.bars.size()));
-    host.finish();
+    outcome_compare::finish(host);
     run.outcome = host.outcome;
     run.sights = host.sights;
     run.brokers = host.brokers;

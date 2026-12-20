@@ -1,6 +1,5 @@
-// A38 pure-native witness: a zero PriceTick is an unquantized run.  The same
-// stop and tape retain their raw level at tick zero and snap at a positive
-// tick through the generic BacktestEngine price helpers.
+// Without a grid, a zero price tick leaves the stop at its raw level.
+// A grid needs a positive price tick before the host can submit an order.
 #include <pineforge/native_host.hpp>
 
 #include "../src/native_matching.hpp"
@@ -60,7 +59,7 @@ struct Host final : NativeStrategyHost {
         if (facts.price_kind == no::NativeCandidatePriceKind::TriggerLevel
             && facts.trigger_level) {
             resolved = native_matching::grid_round_directional(
-                level_on_price_grid(*facts.trigger_level), syminfo_mintick_,
+                level_on_price_grid(*facts.trigger_level), syminfo_.mintick,
                 /*up=*/facts.is_buy);
         }
         return {resolved, std::nullopt, no::OpeningShape::Transact};
@@ -105,7 +104,7 @@ std::vector<no::ExecutionAppliedEvent> fills_for(
     return result;
 }
 
-std::uint64_t run_case(double tick, double expected_fill) {
+std::uint64_t run_case(double tick, double expected_fill, double open = 100.0) {
     Host host;
     const auto setup = host.configure_native(specification(tick));
     CHECK(setup.status == NativeSetupStatus::Applied);
@@ -114,15 +113,29 @@ std::uint64_t run_case(double tick, double expected_fill) {
 
     const auto configured_hash = host.native_continuation_hash();
 
-    const Bar tape{100.0, 100.125, 99.625, 99.75, 1.0, kTime};
+    const Bar tape{open, 100.125, 99.625, 99.75, 1.0, kTime};
     host.run(&tape, 1);
     CHECK(host.native_state().kind == NativeLifecycleKind::Completed);
+    if (tick == 0.0) {
+        const auto* spec = host.native_state().spec;
+        // The host keeps the zero price tick and leaves the quantity step absent.
+        CHECK(spec && spec->price_tick == 0.0 && !std::signbit(spec->price_tick));
+        CHECK(spec && spec->price_grid == NativePriceGrid::None);
+        CHECK(spec && !spec->quantity_grid);
+        const auto opening = fills_for(host, host.opening);
+        CHECK(opening.size() == 1);
+        // Guard: same result before and after this change.
+        // A zero price tick keeps even an opening between quantity units raw.
+        CHECK(host.nearest(tape.open) == open);
+        if (opening.size() == 1) CHECK(opening[0].resolved_price == open);
+    }
     CHECK(host.nearest(kRawStop) == (tick == 0.0 ? kRawStop : 100.0));
     CHECK(host.level(kRawStop) == kRawStop);
     const auto fills = fills_for(host, host.stop);
     CHECK(fills.size() == 1);
     if (fills.size() == 1) {
-        CHECK(fills[0].raw_price == kRawStop);
+        // derived from the declared-tick rule: the crossing is at the working stop.
+        CHECK(fills[0].raw_price == expected_fill);
         CHECK(fills[0].resolved_price == expected_fill);
     }
     CHECK(host.trade_count() == 1);
@@ -134,15 +147,28 @@ std::uint64_t run_case(double tick, double expected_fill) {
 
 int main() {
     const auto raw_hash = run_case(0.0, kRawStop);
+    run_case(0.0, kRawStop, 100.0 + 1.75 * order_action::quantity_unit);
     const auto snapped_hash = run_case(0.25, 99.75);
     CHECK(raw_hash != snapped_hash);
+
+    // An explicit grid for fills and triggers requires a positive tick at setup.
+    Host gridded;
+    auto requested = specification(0.0);
+    requested.price_grid = NativePriceGrid::QuantizeFillsAndTriggers;
+    const auto setup = gridded.configure_native(requested);
+    CHECK(setup.status == NativeSetupStatus::Failed);
+    CHECK(setup.validation.error == NativeRunSpecError::GridRequiresPriceTick);
+    CHECK(setup.validation.field == NativeRunSpecField::PriceGrid);
+    CHECK(gridded.trade_count() == 0);
 
     Host negative_zero;
     const auto negative_setup = negative_zero.configure_native(specification(-0.0));
     CHECK(negative_setup.status == NativeSetupStatus::Applied);
     CHECK(negative_setup.validation.ok());
     if (negative_setup.status == NativeSetupStatus::Applied) {
-        CHECK(std::signbit(negative_zero.native_state().spec->price_tick));
+        // equal hashes -> distinct, because the tick keeps its sign.
+        const auto* spec = negative_zero.native_state().spec;
+        CHECK(spec && spec->price_tick == 0.0 && std::signbit(spec->price_tick));
         CHECK(raw_hash != negative_zero.native_continuation_hash());
     }
 

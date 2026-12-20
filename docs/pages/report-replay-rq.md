@@ -9,9 +9,9 @@ realized P&L and reported equity as binary64 operations. It supplements the
 JSON; `--report-replay-sink PATH` explicitly negotiates a separate
 `pf-report-replay/v1` companion. S carries `initial_capital`, `pointvalue` and
 the raw `net_profit_sum`. Existing primary `pf-report-sink/v1` E/T records,
-header, receipt, counts and bytes keep their current meanings. No existing
-C report, trade or equity-point allocation grows; ABI version remains 5,
-unchanged by this extension.
+header, receipt, counts and bytes keep their current meanings. The current
+module uses ABI 10. Enabling replay does not change the size of a C report,
+trade or equity point.
 
 ## R records and JSON trade members
 
@@ -66,7 +66,7 @@ With `share=q/whole_qty`, enabled fees use
 `b=R(transaction_fee*q/transaction_qty)` and `fee=R(a+b)`.
 Disabled fees use the producer's explicit `+0.0`.
 Then `pnl=R((whole_pnl+whole_commission)*share)-fee`,
-`cost=(entry_price*q)*pointvalue`, and
+`cost=(entry_price*q)*pointvalue+a`, and
 `pnl_pct=(cost>0 ? (pnl/cost)*100 : 0)`. Multiply each whole excursion by
 share. Preserve each operation and rounding boundary; the supplied operands
 avoid guessing historical fees or recovering pre-rounding values.
@@ -77,6 +77,8 @@ Q has positions `["Q",point_index,time_ms,settlement_count,net_profit_sum,
 equity_basis,equity_term]`. Q1 is the zero-based final E ordinal and Q2 equals
 that E's time. There is one Q per E, including a selected anchor. Join by
 point index; the anchor and first observation can share a timestamp.
+Each script bar reports equity right after its last fill at that fill's
+price, or at the close if there was no fill.
 
 The four JSON point members are:
 
@@ -91,9 +93,9 @@ For effective capital C and the prefix N, the original operation order is:
 
 | Basis | Exact equity expression |
 | --- | --- |
-| `kernel_open` | `(C + N) + equity_term`, where the term is the gross open mark. |
-| `range_end` | `(C + N) + equity_term`, where the term is the separately folded report-only terminal P&L. |
-| `terminal_quote` | `C + equity_term`, where the term is the presenter's report-row net P&L. |
+| `kernel_open` | `(C + N) + equity_term`, where the term is the point's gross open profit less remaining entry fees. |
+| `range_end` | `(C + N) + equity_term`, with the same mark and fees as `kernel_open`. |
+| `terminal_quote` | `C + equity_term`, where the presenter adds `N` to the point's open profit less remaining entry fees. |
 | `anchor` | `C`; Q3 and Q4 are null and Q6 is explicit `+0.0`. |
 
 The anchor uses the selected effective capital, rather than inventing a

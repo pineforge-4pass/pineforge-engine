@@ -1,0 +1,4 @@
+if(PINEFORGE_BUILD_SOURCE_LAYER AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+    list(APPEND TEST_SOURCES test_scratch_in_memory)
+    pineforge_add_unit_test(test_scratch_in_memory NO_DEFAULT_ROW ROWS test_scratch_in_memory parts test_scratch_in_memory_run run test_scratch_in_memory_mix mix test_scratch_in_memory_blocks blocks test_scratch_in_memory_retries retries test_scratch_in_memory_refusal refusal test_scratch_in_memory_result result)
+endif()

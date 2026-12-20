@@ -143,9 +143,12 @@ public:
 };
 Tape drawdown_cadence_tape() { return Tape(4).at(1, 94.0, 100.0, 94.0, 99.0).at(2, 99.0).at(3, 99.0); }
 
-// MG10-b. TradingView tests the closing leg of a reversing entry. Its loss
-// breaches the limit, so the newly opened short closes at that same fill's
-// price with the drawdown exit text, and the later long entry is blocked.
+// MG10-b. With orders on the close, the reversal's closing leg breaks the
+// drawdown limit. The new short closes at the next open, and the long
+// entry at bar 3's close stays blocked.
+// Add1, drawdown point 2 (inp51, inp52): a close order broke the limit.
+// Applying that timing to a reversal is derived, not measured.
+// Tape d4a was recorded with orders at the next open.
 // Tape d4a SHA-256: 8a5bd165a195e74ecf72ce6336a369b7892828acef6ee5dccf662be38440dc4a
 class DrawdownReversal final : public Probe {
 public:
@@ -228,12 +231,11 @@ Tape intraday_path_tape() {
 }
 
 // MG12-b. The intraday loss at a bar's open inside the day, plus the
-// cancel-pending latch. Day 2 opens at 100 (the day's opening equity marks
+// waiting entry. Day 2 opens at 100 (the day's opening equity marks
 // there, on both sides: a gap at the day's first bar is not an intraday
 // loss for either) and its second bar opens at 88 (loss 1200 against 1000):
 // both sides close the book at 88, under their own ticket. A resting limit
-// entry placed on day 1 is withdrawn by the adapter's forced close and left
-// working by the kernel, so it fills on day 3 only on the kernel.
+// entry placed on day 1 can still fill on day 3.
 class IntradayOpen final : public Probe {
 public:
     IntradayOpen() { pyramiding_ = 2; }
@@ -475,14 +477,17 @@ int main() {
         const auto adapter = run_adapter<DrawdownReversal>(drawdown_reversal_tape());
         verify(kDrawdownReversal, adapter, kernel);
         if (!dumping) {
-            // TradingView closes 100 * (94 - 100) = -600 on the reversal,
-            // then the short for 100 * (94 - 94) = 0 at the same fill.
+            // The long loses 100 * (94 - 100) = -600 on the reversal.
+            // The short earns 100 * (94 - 94) = 0 at the next open.
+            // expectation corrected: exit bar 2 -> 3, because the reversal
+            // fills in the last round of bar 2.
             // expectation corrected: 3 -> 2 rows, because the drawdown
             // close flattens the reversal and blocks the later long.
             // Tape d4a SHA-256: 8a5bd165a195e74ecf72ce6336a369b7892828acef6ee5dccf662be38440dc4a
             CHECK(std::count(adapter.begin(), adapter.end(), '|') == 2);
-            CHECK(adapter.find("L 100 @0:100->2:94 pnl=-600 id='S' c='' cause=1") != std::string::npos);
-            CHECK(adapter.find("S 100 @2:94->2:94 pnl=0 id='' c='Close Position (Max Drawdown)' cause=4") != std::string::npos);
+            // The turn shows its order id as the comment. Drawdown uses its reason twice.
+            CHECK(adapter.find("L 100 @0:100->2:94 pnl=-600 id='S' c='S' cause=1") != std::string::npos);
+            CHECK(adapter.find("S 100 @2:94->3:94 pnl=0 id='Close Position (Max Drawdown)' c='Close Position (Max Drawdown)' cause=4") != std::string::npos);
             CHECK(adapter.find("pos=0") != std::string::npos);
             CHECK(std::count(kernel.outcome.begin(), kernel.outcome.end(), '|') == 0);
             CHECK(kernel.refused == (std::vector<int>{2, 3}));
@@ -549,13 +554,14 @@ int main() {
             // The adapter closes at the extreme (85, -1500) under its own
             // ticket, refuses the day's later entry and re-enters on day 3;
             // the kernel never breaches and holds 300 units by the end.
-            CHECK(adapter.find("->24:85 pnl=-1500 id='' c='Close Position (Max intraday Loss)' cause=4") != std::string::npos);
+            // Daily loss uses its reason for the exit id.
+            CHECK(adapter.find("->24:85 pnl=-1500 id='Close Position (Max intraday Loss)' c='Close Position (Max intraday Loss)' cause=4") != std::string::npos);
             CHECK(std::count(kernel.outcome.begin(), kernel.outcome.end(), '|') == 0);
             CHECK(kernel.outcome.find("pos=300") != std::string::npos);
             CHECK(kernel.risk_events == 0);
         }
     }
-    // MG12-b: the open, the ticket, the cancel-pending latch.
+    // The open, the ticket and the waiting entry.
     {
         auto s = kernel_spec("n12-il-open");
         NativeRiskLimits limits; limits.max_intraday_loss = loss(1000.0);
@@ -567,13 +573,13 @@ int main() {
         const auto adapter = run_adapter<IntradayOpen>(intraday_open_tape());
         verify(kIntradayOpen, adapter, kernel);
         if (!dumping) {
-            // Same money, different ticket: both close 100 @ 88 for -1200
-            // (the kernel stamps a fill with the next interval's time).
-            CHECK(adapter.find("@0:100->25:88 pnl=-1200 id='' c='Close Position (Max intraday Loss)' cause=4") != std::string::npos);
-            CHECK(kernel.outcome.find("->26:88 pnl=-1200 id='__kernel_risk__' c='Risk limit'") != std::string::npos);
-            // The adapter withdrew the resting L2 with its forced close; the
-            // kernel left it working and it filled at 80 on day 3.
-            CHECK(adapter.find("pos=0") != std::string::npos);
+            // Both close 100 at 88 on bar 25 and report its opening hour.
+            // Daily loss uses its reason for the exit id.
+            CHECK(adapter.find("@0:100->25:88 pnl=-1200 id='Close Position (Max intraday Loss)' c='Close Position (Max intraday Loss)' cause=4") != std::string::npos);
+            CHECK(kernel.outcome.find("@0:100->25:88 pnl=-1200 id='__kernel_risk__' c='Risk limit'") != std::string::npos);
+            // re-pinned without a reading: 0 -> 100, because the forced close
+            // takes only what is held. L2 survives for day 3.
+            CHECK(adapter.find("pos=100") != std::string::npos);
             CHECK(kernel.outcome.find("pos=100") != std::string::npos);
             CHECK(kernel.risk_events == 1);
         }
@@ -593,8 +599,9 @@ int main() {
         if (!dumping) {
             // TradingView's cap close is booked at bar 2's open (101) under
             // the fill-cap ticket; the kernel's flatten at bar 1's close (101).
-            CHECK(adapter.find("->2:101 pnl=1 id='' c='Close Position (Max number of filled orders in one day)' cause=5") != std::string::npos);
-            CHECK(kernel.outcome.find("@1:100->2:101 pnl=1 id='__kernel_risk__' c='Risk limit'") != std::string::npos);
+            // The fill cap uses its reason for the exit id.
+            CHECK(adapter.find("->2:101 pnl=1 id='Close Position (Max number of filled orders in one day)' c='Close Position (Max number of filled orders in one day)' cause=5") != std::string::npos);
+            CHECK(kernel.outcome.find("@0:100->1:101 pnl=1 id='__kernel_risk__' c='Risk limit'") != std::string::npos);
             CHECK(kernel.refused == std::vector<int>{2});
             // Day 2's close is that day's second fill: the kernel breaches
             // again on a flat book (an event, nothing to flatten).

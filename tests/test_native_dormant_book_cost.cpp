@@ -252,6 +252,11 @@ Costs batch(std::size_t rows, [[maybe_unused]] const char* size, std::size_t run
     const auto before = dormant_io::preads;
 #endif
     Host h(rows);
+    // Observe the physical book even at the smallest spill. A shared
+    // read window could satisfy the entire batch without a system call.
+    CacheDefaults cache;
+    cache.ta_history_pages = {};
+    h.set_cache_policy(cache);
 #if defined(__linux__)
     h.attribution_bar = run_bars - 1;
 #endif
@@ -286,15 +291,21 @@ struct StreamWindow {
     std::uint64_t fast_after = 0;
 };
 
-StreamWindow stream(std::size_t rows, bool always_eager, bool force_one,
+StreamWindow stream(std::size_t rows, bool eager_ticks, bool force_one,
                     [[maybe_unused]] const char* size) {
     Host h(rows);
-    h.consumer().set_match_dormant(!always_eager);
+    // As in batch(): a shared read window could hide the reads of the book.
+    CacheDefaults cache;
+    cache.ta_history_pages = {};
+    h.set_cache_policy(cache);
     require(h.configure_native(specification()).status == NativeSetupStatus::Applied,
             "dormant stream cost configuration refused");
     const auto warmup = tape();
     require(h.stream_begin(warmup.data(), 20, "5", "5"), "dormant stream cost warmup failed");
     require(h.spilled && h.placed == rows, "dormant stream cost warmup did not place the spilled book");
+    // Build the same spill layout first: dormant placement can evict a
+    // different row. Compare eager and forced matching on the live ticks.
+    h.consumer().set_match_dormant(!eager_ticks);
     StreamWindow out;
     std::array<std::size_t, 32> counts{};
     std::array<std::size_t, 32> lookup_rows{};
@@ -338,7 +349,7 @@ StreamWindow stream(std::size_t rows, bool always_eager, bool force_one,
 #if defined(__linux__)
     out.costs.preads = window(preads, 24, 32);
     dormant_io::print(size, preads.size() - 1, preads.back(),
-                      always_eager ? "stream-eager" : force_one ? "stream-forced" : "stream");
+                      eager_ticks ? "stream-eager" : force_one ? "stream-forced" : "stream");
 #endif
     out.continuation = h.native_continuation_hash();
     require(h.stream_end(false), "dormant stream cost completion failed");

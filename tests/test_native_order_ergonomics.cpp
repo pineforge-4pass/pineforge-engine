@@ -39,7 +39,7 @@ const no::ExecutionAppliedEvent* applied_for(const std::vector<no::ExecutionAppl
     return nullptr;
 }
 
-// 1. The snapshot is exactly the live book, before and after a partial fill.
+// 1. The snapshot is exactly the live book, before and after a fill.
 void working_snapshot_tracks_the_live_book() {
     struct SnapshotHost final : Host {
         no::RequestHandle entry, resting;
@@ -69,7 +69,6 @@ void working_snapshot_tracks_the_live_book() {
     SnapshotHost host;
     host.beginning = [&](Host& base) {
         auto entry = tx(3.0, "entry");
-        entry.capacity = no::PointBudget{1.0};
         host.entry = put(base, entry);
         auto resting = tx(1.0, "resting");
         resting.trigger = no::Limit{50.0};
@@ -90,20 +89,27 @@ void working_snapshot_tracks_the_live_book() {
     CHECK(std::holds_alternative<no::MarketReady>(host.at_open[0].trigger_state));
     CHECK(std::holds_alternative<no::LimitReady>(host.at_open[1].trigger_state));
 
-    // The per-point budget left working units behind, and the snapshot taken
-    // at the next open reports exactly what the last receipt projected.
+    // rules :152: a collected market order trades its entire working size.
+    // expectation corrected: positive remainder -> 0, two live rows -> one,
+    // because the three units trade together, irrespective of bar volume.
     REQUIRE(host.applied_when_snapshotted.has_value());
     const double working = units_of(*host.applied_when_snapshotted);
-    CHECK(working > 0.0);
-    REQUIRE(host.after_fill.size() == 2);
-    CHECK(host.after_fill[0].definition->handle == host.entry);
-    CHECK(host.after_fill[1].definition->handle == host.resting);
-    near(units_of(host.after_fill[0].remaining), working);
-    near(units_of(host.after_fill[1].remaining), 1.0);
-    CHECK(std::holds_alternative<no::MarketReady>(host.after_fill[0].trigger_state));
+    CHECK(working == 0.0);
+    REQUIRE(host.after_fill.size() == 1);
+    CHECK(host.after_fill[0].definition->handle != host.entry);
+    CHECK(host.after_fill[0].definition->handle == host.resting);
+    near(units_of(host.after_fill[0].remaining), 1.0);
+    CHECK(std::holds_alternative<no::LimitReady>(host.after_fill[0].trigger_state));
     near(host.units_when_snapshotted, 3.0 - working);
+    const auto fills = events<no::ExecutionAppliedEvent>(host);
+    REQUIRE(fills.size() == 1);
+    CHECK(fills.front().handle() == host.entry);
+    CHECK(fills.front().filled_working == 3.0);
+    CHECK(fills.front().terminal);
+    CHECK(fills.front().terminal_reason == no::AppliedTerminalReason::WorkingUnitsSatisfied);
+    near(units_of(fills.front().remaining_after), working);
 
-    // The residual finishes, and a terminal request leaves the snapshot.
+    // A terminal request leaves the snapshot.
     CHECK(host.physical_position().signed_units == 3.0);
     const auto remaining_rows = host.native_working_requests();
     REQUIRE(remaining_rows.size() == 1);
@@ -257,9 +263,9 @@ void anchored_stop_arms_at_the_owner_fill() {
 struct TrailHost final : Host {
     no::Trail trail{};
     no::RequestHandle entry, exit;
-    void arm() {
-        beginning = [this](Host& base) {
-            entry = put(base, tx(1.0, "entry"));
+    void arm(double units = 1.0) {
+        beginning = [this, units](Host& base) {
+            entry = put(base, tx(units, "entry"));
             no::Request request{no::Reduce{no::ExplicitUnits{1.0}}, "trail", ""};
             request.trigger = trail;
             exit = put(base, request);
@@ -308,8 +314,55 @@ void tick_offset_matches_the_price_offset() {
     completed(ticked);
 }
 
-// 5. A zero offset rides the best and exits on the first adverse move.
-void zero_offset_trail_rides_the_best() {
+// The entry bar is flat, two ticks short of the 100 arm on either side.
+void check_trail_print(double units, double ticks, double open, double high, double low,
+                       double price, NativePathPhase phase, double t) {
+    TrailHost host;
+    host.trail = no::Trail{0.0, 100.0, no::TrailTicks{ticks}};
+    host.arm(units);
+    auto setup = spec("trail-print");
+    setup.price_tick = 1.0;
+    REQUIRE(host.configure_native(setup).status == NativeSetupStatus::Applied);
+    auto bars = flat_bars({100 - 2 * units, open});
+    bars.back().high = high;
+    bars.back().low = low;
+    host.run(bars.data(), int(bars.size()));
+    completed(host);
+
+    const auto applied = events<no::ExecutionAppliedEvent>(host);
+    REQUIRE(applied.size() == 2);
+    const auto* exit = applied_for(applied, host.exit);
+    REQUIRE(exit != nullptr);
+    CHECK(exit->resolved_price == price);
+    CHECK(exit->cursor.point.interval_index == 1);
+    CHECK(exit->cursor.point.path_phase == phase);
+    CHECK(exit->cursor.t == t);
+    CHECK(host.physical_position().signed_units == 0.0);
+}
+
+void zero_offset_fills_on_the_start_print() {
+    // Both trails first see 100 at the open. With zero ticks the stop is
+    // 100 too, before the long can see 101 or the short can see 99.
+    check_trail_print(1, 0, 100, 101, 98, 100, NativePathPhase::Open, 0);
+    check_trail_print(-1, 0, 100, 102, 99, 100, NativePathPhase::Open, 0);
+}
+
+void zero_offset_rides_one_tick_beyond_the_stop() {
+    // The sell stop rounds 100.75 down to 100; the buy stop rounds 99.25
+    // up to 100. The prints round to 101 and 99. The first return legs
+    // 101 -> 99 and 99 -> 101 each reach 100 halfway through.
+    check_trail_print(1, 0, 100.75, 100.75, 99, 100, NativePathPhase::Low, 0.5);
+    check_trail_print(-1, 0, 99.25, 101, 99.25, 100, NativePathPhase::High, 0.5);
+}
+
+void one_tick_offset_waits_for_the_stop() {
+    // One tick from 100 is 99 for the sell and 101 for the buy, halfway
+    // down to 98 or up to 102. Neither stop is reached at the open.
+    check_trail_print(1, 1, 100, 100, 98, 99, NativePathPhase::Low, 0.5);
+    check_trail_print(-1, 1, 100, 102, 100, 101, NativePathPhase::High, 0.5);
+}
+
+void zero_offset_trail_fills_on_the_gap_open() {
     TrailHost host;
     host.trail = no::Trail{0.0, 100.5};
     host.arm();
@@ -321,10 +374,12 @@ void zero_offset_trail_rides_the_best() {
     REQUIRE(applied.size() == 2);
     const auto* exit = applied_for(applied, host.exit);
     REQUIRE(exit != nullptr);
-    // Not at the arm bar and not at the improving bar: the first adverse
-    // print past the running best is the exit.
-    near(exit->resolved_price, 101.99);
-    CHECK(exit->cursor.point.interval_index == 3);
+    // derived from rule 12: an offset below one tick is no distance, and the round at the stop's price fills it.
+    // expectation corrected: 101.99 on bar 3 -> 101 on bar 1, because the
+    // open jumps past 100.50 and sets both the best and the stop to 101.
+    CHECK(exit->resolved_price == 101.0);
+    CHECK(exit->cursor.point.interval_index == 1);
+    CHECK(exit->cursor.point.path_phase == NativePathPhase::Open);
     CHECK(host.physical_position().signed_units == 0.0);
     completed(host);
 
@@ -444,14 +499,22 @@ void submit_bracket_twins_the_hand_written_legs() {
     }
     CHECK(built.native_continuation_hash() == manual.native_continuation_hash());
 
-    // The probe really exercised the bracket: the entry filled, the limit leg
-    // took the profit, and its siblings left with the group.
+    // Rule 11: the prices of one bracket compete for the same unit.
+    // expectation corrected: OwnerGone -> Group, because the target cancels
+    // both working stops before the fill removes their lot.
     const auto applied = events<no::ExecutionAppliedEvent>(built);
     REQUIRE(applied.size() == 2);
+    CHECK(applied[1].handle() == *receipt.take_profit);
     near(applied[1].resolved_price, 102.0);
     const auto cancelled = events<no::CancelledEvent>(built);
     REQUIRE(cancelled.size() == 2);
-    for (const auto& row : cancelled) CHECK(row.reason == no::CancelReason::Group);
+    const no::EventId cause{applied[1].handle().run, applied[1].ordinal};
+    CHECK(cancelled[0].handle() != cancelled[1].handle());
+    for (const auto& row : cancelled) {
+        CHECK(row.handle() == *receipt.stop_loss || row.handle() == *receipt.trail);
+        CHECK(row.reason == no::CancelReason::Group);
+        CHECK(row.cause == cause);
+    }
     CHECK(built.native_working_requests().empty());
     completed(built);
     completed(manual);
@@ -465,7 +528,10 @@ int main() {
     test("label cancellation is exact", label_cancellation_is_exact);
     test("anchored stop arms at the owner fill", anchored_stop_arms_at_the_owner_fill);
     test("tick offset matches the price offset", tick_offset_matches_the_price_offset);
-    test("zero offset trail rides the best", zero_offset_trail_rides_the_best);
+    test("zero offset fills on the start print", zero_offset_fills_on_the_start_print);
+    test("zero offset rides one tick beyond the stop", zero_offset_rides_one_tick_beyond_the_stop);
+    test("one tick offset waits for the stop", one_tick_offset_waits_for_the_stop);
+    test("zero offset trail fills on the gap open", zero_offset_trail_fills_on_the_gap_open);
     test("replace retains trigger state on request", replace_retains_trigger_state_on_request);
     test("submit_bracket twins the hand written legs",
          submit_bracket_twins_the_hand_written_legs);

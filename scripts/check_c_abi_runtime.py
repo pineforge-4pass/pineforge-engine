@@ -41,6 +41,8 @@ EXPECTED_RUNTIME = frozenset({
     "strategy_set_syminfo_session",
     "strategy_set_syminfo_type",
     "strategy_set_syminfo_string",
+    "strategy_add_syminfo_session_correction",
+    "strategy_add_syminfo_session_holiday",
     "strategy_set_syminfo_mintick",
     "strategy_set_syminfo_tick_table",
     "strategy_set_syminfo_pointvalue",
@@ -58,6 +60,7 @@ EXPECTED_RUNTIME = frozenset({
     "strategy_stream_order_actions_clear",
     "strategy_stream_state_hash",
     "strategy_stream_push_tick",
+    "strategy_stream_push_calculation",
     "strategy_stream_push_ticks",
     "strategy_stream_advance_time",
     "strategy_stream_end",
@@ -92,6 +95,7 @@ EXPECTED_RUNTIME = frozenset({
     "strategy_net_profit_sum",
     "strategy_report_pointvalue",
     "strategy_set_report_replay_v1",
+    "strategy_set_trade_totals_fd_v1",
     "strategy_script_bars_processed",
     "pf_version_get",
     "pf_version_string",
@@ -163,7 +167,7 @@ RUNTIME_HEADERS = (
     "report_sink.h",
 )
 
-# Source inventory: pineforge.h 118 + observer 3 + window 3 + sink 5.
+# Source inventory: pineforge.h 125 + observer 3 + window 3 + sink 5.
 # strategy_set_account_currency_fx_scalar brought the counts to 126/106.
 # strategy_release_run_results_v1 brought the counts to 127/107.
 # expectation corrected: 127 -> 128 and 107 -> 108, because pineforge.h declares
@@ -176,9 +180,13 @@ RUNTIME_HEADERS = (
 # declares and c_abi.cpp implements strategy_closed_trade_entry_comment (#1207).
 # expectation corrected: 131 -> 132 and 111 -> 112, because pineforge.h
 # declares and c_abi.cpp implements strategy_set_aux_security_finer_feed (#1339).
-EXPECTED_PUBLIC_DECLARATIONS = 132
-# c_abi.cpp implements 112 of those declarations; twenty remain generated.
-EXPECTED_RUNTIME_IMPLEMENTATIONS = 112
+# The trade totals setter and the live calculation each add a declaration
+# in pineforge.h and a definition in c_abi.cpp.
+# The declaration and implementation counts include one entry for session
+# corrections and one for holidays.
+EXPECTED_PUBLIC_DECLARATIONS = 136
+# Twenty declarations remain generated.
+EXPECTED_RUNTIME_IMPLEMENTATIONS = 116
 
 # Per-module implementations, never static-runtime implementations. The
 # capability has its own declaration in native_module.hpp; the other eight
@@ -255,7 +263,6 @@ EXPECTED_NATIVE_C_API = frozenset({
     "strategy_configure_native_ext_result_v1",
     "strategy_native_append_auxiliary_bars_v1",
     "strategy_native_declare_opened_lot_entry_bar_mask_v1",
-    "strategy_native_margin_call_v1",
     "strategy_native_declare_subscriptions_ext_v1",
     "strategy_native_declare_auxiliary_feed_v1",
     "strategy_native_append_auxiliary_bars_ext_v1",
@@ -266,8 +273,8 @@ EXPECTED_NATIVE_C_API = frozenset({
     "strategy_native_timeframe_bar_interval_v1",
 })
 
-EXPECTED_NATIVE_C_API_DECLARATIONS = 44
-EXPECTED_NATIVE_C_API_IMPLEMENTATIONS = 44
+EXPECTED_NATIVE_C_API_DECLARATIONS = 43
+EXPECTED_NATIVE_C_API_IMPLEMENTATIONS = 43
 
 _PF_API_DECL = re.compile(r"^\s*PF_API\b.+\b(\w+)\s*\(")
 _EXTERN_PF_API_DECL = re.compile(r'^\s*extern\s+"C"\s+PF_API\b.+\b(\w+)\s*\(')

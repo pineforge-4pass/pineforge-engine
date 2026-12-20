@@ -7,6 +7,7 @@
 #include <pineforge/detail/id_pair_slab_fold.hpp>
 #include <pineforge/detail/scratch_slab.hpp>
 #include <pineforge/detail/id_table_read_cache.hpp>
+#include <pineforge/detail/scratch_sequence.hpp>
 
 #include <algorithm>
 #include <array>
@@ -53,7 +54,18 @@ private:
     static_assert(std::is_integral_v<Value> && sizeof(Value) == 8,
                   "id auxiliary values are fixed-width 64-bit integers");
     using MemoryKey = std::pair<std::string, std::optional<std::string>>;
-    using MemoryMap = std::map<MemoryKey, Value>;
+    using Probe = std::pair<std::string_view, std::optional<std::string_view>>;
+    struct KeyLess {
+        using is_transparent = void;
+        bool operator()(const Probe& a, const Probe& b) const { return a < b; }
+    };
+    struct MemoryMap : std::map<MemoryKey, Value, KeyLess> {
+        std::size_t budget = CacheDefaults::id_window_bytes;
+        std::size_t charged = 0;
+        bool spilled = false;
+    };
+    using Offsets = ScratchSequence<std::uint64_t>;
+    bool in_memory() const noexcept { return memory_ && !memory_->spilled; }
 
     struct Slot {
         std::uint64_t hash = 0;
@@ -106,7 +118,7 @@ public:
         reference operator*() const { return *entry_; }
         pointer operator->() const { return &*entry_; }
         const_iterator& operator++() {
-            if (owner_->memory_) {
+            if (owner_->in_memory()) {
                 ++memory_at_;
                 load_memory();
             } else {
@@ -123,7 +135,7 @@ public:
         bool operator==(const const_iterator& other) const {
             if (owner_ != other.owner_) return false;
             if (!entry_ || !other.entry_) return !entry_ && !other.entry_;
-            return owner_->memory_ ? memory_at_ == other.memory_at_ : offset_ == other.offset_;
+            return owner_->in_memory() ? memory_at_ == other.memory_at_ : offset_ == other.offset_;
         }
         bool operator!=(const const_iterator& other) const { return !(*this == other); }
 
@@ -131,10 +143,11 @@ public:
         friend class IdPairStore;
         const_iterator(const IdPairStore* owner, bool end) : owner_(owner) {
             if (end) return;
-            if (owner_->memory_) {
+            if (owner_->in_memory()) {
                 memory_at_ = owner_->memory_->begin();
                 load_memory();
             } else {
+                if (owner_->memory_) order_ = owner_->fixture_order();
                 load_disk();
             }
         }
@@ -146,6 +159,10 @@ public:
         }
         void load_disk() {
             entry_.reset();
+            if (order_) {
+                if (rank_ == order_->size()) return;
+                offset_ = order_->at(rank_++);
+            }
             while (offset_ < owner_->data_bytes_) {
                 const Header header = owner_->read_header(offset_);
                 next_ = offset_ + sizeof(Header) + header.first_size + header.second_size;
@@ -169,6 +186,8 @@ public:
         std::uint64_t offset_ = 0;
         std::uint64_t next_ = 0;
         typename MemoryMap::const_iterator memory_at_{};
+        std::shared_ptr<Offsets> order_;
+        std::size_t rank_ = 0;
         std::optional<Entry> entry_;
     };
 
@@ -180,6 +199,7 @@ public:
     void set_cache_capacity(CacheCapacity capacity) {
         read_cache_.set_cache_capacity(capacity);
     }
+    std::size_t resident_read_bytes() const noexcept { return read_cache_.resident_bytes(); }
     IdPairStore(const IdPairStore&) = delete;
     IdPairStore& operator=(const IdPairStore&) = delete;
     IdPairStore(IdPairStore&& other) noexcept { swap(other); }
@@ -209,7 +229,11 @@ public:
             fold_.bounded.reset();
             fold_.pending = fold_.slot_pending = false;
         }
-        if (memory_) memory_->clear();
+        if (memory_) {
+            memory_->clear();
+            memory_->charged = 0;
+            memory_->spilled = false;
+        }
         if (slab_) {
             slab_->reset(data_resource_);
             slab_->reset(index_resource_);
@@ -280,25 +304,12 @@ public:
         std::uint64_t extent = data_bytes_;
         std::size_t ordinal = 0;
         enumerate([&](KeyView key) {
-            auto first = key.first;
-            auto second = key.second;
-            if (data_resource_ == ScratchResource::consumed_data && second
-                && (first.find('\x1f') != std::string_view::npos
-                    || second->find('\x1f') != std::string_view::npos)) {
+            if (data_resource_ == ScratchResource::consumed_data && key.second
+                && (key.first.find('\x1f') != std::string_view::npos
+                    || key.second->find('\x1f') != std::string_view::npos)) {
                 throw ScratchCapacityError(data_resource_,
                     "order ids cannot contain the control character 0x1f");
             }
-            if (data_resource_ == ScratchResource::consumed_data && !second) {
-                // Consumed singles join two ids with '\x1f'. A boundary
-                // after at most 64 bytes is safe because the source id
-                // components are rejected before this representation is made.
-                const auto separator = first.rfind('\x1f', 64);
-                if (separator != std::string_view::npos) {
-                    second = first.substr(separator + 1);
-                    first = first.substr(0, separator);
-                }
-            }
-            require_id_components(first.size(), second ? second->size() : 0);
             const auto own_ordinal = ordinal++;
             if (slots_ != 0 && locate(key.first, key.second,
                                      hash_for_key(key.first, key.second)).second.offset_plus_one != 0)
@@ -332,7 +343,6 @@ public:
             throw ScratchCapacityError(data_resource_,
                 "order ids cannot contain the control character 0x1f");
         }
-        require_id_components(first.size(), last.size());
         constexpr auto maximum = std::numeric_limits<std::uint64_t>::max();
         if (first.size() >= maximum || last.size() > maximum - first.size() - 1)
             throw ScratchCapacityError(data_resource_, scratch_byte_limit_message(data_resource_,
@@ -369,7 +379,7 @@ public:
     void fold_sorted(BrokerStateHashSink& sink) const {
         static_assert(MaintainSortedFold, "ordered fold must be selected for this table");
         sink.u(size_);
-        if (memory_) {
+        if (in_memory()) {
             for (const auto& row : *memory_) {
                 sink.s(row.first.first);
                 sink.i(row.second);
@@ -392,10 +402,55 @@ public:
     // Explicit per-instance fixture seams, never chosen by a production binder.
     // No global switch, environment knob, cached key roster or fallback on IO
     // failure. clear() preserves this choice for a second run on the host.
-    void fixture_use_memory_reference() {
+    void fixture_use_memory_reference(std::size_t bytes = CacheDefaults::id_window_bytes) {
         if (slab_ || used_ != 0 || size_ != 0 || data_.opened() || index_.opened())
             throw std::logic_error("id table fixture backend changed after use");
         memory_ = std::make_unique<MemoryMap>();
+        memory_->budget = bytes;
+    }
+    std::size_t fixture_resident_bytes() const noexcept {
+        return memory_ ? memory_->charged : 0;
+    }
+    // Borrow fragments only for the call. A present empty second key gets
+    // one zero-length fragment; an absent key gets no second callback.
+    template<class Visit>
+    void visit_parts(std::size_t bytes, Visit visit) const {
+        std::array<char,512> buffer{};
+        const auto width = std::clamp<std::size_t>(bytes,1,buffer.size());
+        if (in_memory()) {
+            for (const auto& row : *memory_) {
+                const auto emit = [&](bool second, std::string_view key) {
+                    std::size_t at = 0;
+                    do {
+                        const auto part = key.substr(at,width);
+                        visit(second,at,part,row.second);
+                        at += part.size();
+                    } while (at < key.size());
+                };
+                emit(false,row.first.first);
+                if (row.first.second) emit(true,*row.first.second);
+            }
+            return;
+        }
+        const auto order = memory_ ? fixture_order() : nullptr;
+        for (std::uint64_t at = 0, rank = 0; order ? rank < order->size() : at < data_bytes_;) {
+            if (order) at = order->at(rank++);
+            const auto row = read_header(at);
+            at += sizeof(Header);
+            const auto emit = [&](bool second, std::uint64_t length) {
+                std::uint64_t done = 0;
+                do {
+                    const auto n = static_cast<std::size_t>(std::min<std::uint64_t>(length-done,width));
+                    if (n) read_data(at+done,buffer.data(),n);
+                    visit(second,done,std::string_view(buffer.data(),n),row.value);
+                    done += n;
+                } while (done < length);
+                at += length;
+            };
+            if (!(row.flags & kLive)) { at += row.first_size + row.second_size; continue; }
+            emit(false,row.first_size);
+            if (row.flags & kPair) emit(true,row.second_size);
+        }
     }
     void fixture_force_hash_collisions(std::uint64_t hash) {
         if (used_ != 0 || size_ != 0 || data_.opened() || index_.opened())
@@ -433,10 +488,7 @@ public:
     }
 
 private:
-    void require_id_components(std::size_t first, std::size_t second) const {
-        if (first > 64 || second > 64)
-            throw ScratchCapacityError(data_resource_, "id longer than 64 bytes");
-    }
+    // Each new key consumes one slot, one header and its full byte strings.
     void preflight_new_key(std::uint64_t& keys, std::uint64_t& extent,
                            std::uint64_t first, std::uint64_t second) const {
         if (keys >= key_limit_ || keys >= slots_ / 2
@@ -481,6 +533,58 @@ private:
         return {std::string(first), second ? std::optional<std::string>{std::string(*second)}
                                            : std::nullopt};
     }
+    // The fixture oracle iterates in std::map order, even after migration.
+    // Sort record addresses, never key objects or their complete text.
+    std::shared_ptr<Offsets> fixture_order() const {
+        auto rows = std::make_shared<Offsets>();
+        rows->set_directory(directory_);
+        for (std::uint64_t at = 0; at < data_bytes_;) {
+            const auto h = read_header(at);
+            if (h.flags & kLive) rows->push_back(at);
+            at += sizeof(Header) + h.first_size + h.second_size;
+        }
+        rows->stable_sort([&](std::uint64_t left, std::uint64_t right) {
+            const auto a = read_header(left), b = read_header(right);
+            left += sizeof(Header);
+            right += sizeof(Header);
+            const auto compare = [&](std::uint64_t x, std::uint64_t y) {
+                std::array<char,512> l{}, r{};
+                for (auto n = std::min(x,y); n;) {
+                    const auto count = std::min<std::uint64_t>(l.size(),n);
+                    read_data(left,l.data(),count);
+                    read_data(right,r.data(),count);
+                    const int cmp = std::char_traits<char>::compare(l.data(),r.data(),count);
+                    if (cmp) return cmp;
+                    left += count; right += count; n -= count;
+                }
+                return (x > y) - (x < y);
+            };
+            if (const int cmp = compare(a.first_size,b.first_size)) return cmp < 0;
+            if ((a.flags ^ b.flags) & kPair) return !(a.flags & kPair);
+            return compare(a.second_size,b.second_size) < 0;
+        });
+        return rows;
+    }
+    void spill_fixture() {
+        IdPairStore next;
+        next.directory_ = directory_;
+        next.fixture_hash_ = fixture_hash_;
+        for (const auto& row : *memory_)
+            next.assign_key(row.first.first,row.first.second,row.second);
+        // Publish only after a complete copy. Keep the fixture choice for clear().
+        using std::swap;
+        swap(data_,next.data_);
+        swap(index_,next.index_);
+        swap(fold_,next.fold_);
+        data_bytes_ = next.data_bytes_;
+        slots_ = next.slots_;
+        used_ = next.used_;
+        memory_->clear();
+        memory_->charged = 0;
+        memory_->spilled = true;
+    }
+    static constexpr std::size_t node_charge = sizeof(typename MemoryMap::value_type)
+        + 4 * sizeof(void*) + 2;
     static std::uint64_t key_hash(std::string_view first,
                                   std::optional<std::string_view> second) noexcept {
         std::uint64_t hash = 1469598103934665603ULL;
@@ -645,8 +749,8 @@ private:
     }
     std::optional<Value> lookup_key(std::string_view first,
                                     std::optional<std::string_view> second) const {
-        if (memory_) {
-            const auto found = memory_->find(memory_key(first, second));
+        if (in_memory()) {
+            const auto found = memory_->find(Probe{first, second});
             return found == memory_->end() ? std::nullopt : std::optional<Value>{found->second};
         }
         if (slots_ == 0) return std::nullopt;
@@ -656,10 +760,22 @@ private:
         return (header.flags & kLive) != 0 ? std::optional<Value>{header.value} : std::nullopt;
     }
     bool assign_key(std::string_view first, std::optional<std::string_view> second, Value value) {
-        if (memory_) {
-            const auto inserted = memory_->insert_or_assign(memory_key(first, second), value);
-            if (inserted.second) ++size_;
-            return inserted.second;
+        if (in_memory()) {
+            const auto found = memory_->find(Probe{first,second});
+            if (found != memory_->end()) {
+                found->second = value;
+                return false;
+            }
+            const auto left = memory_->budget - memory_->charged;
+            const auto length = second ? second->size() : 0;
+            if (left >= node_charge && first.size() <= left - node_charge
+                && length <= left - node_charge - first.size()) {
+                memory_->emplace(memory_key(first,second),value);
+                memory_->charged += node_charge + first.size() + length;
+                ++size_;
+                return true;
+            }
+            spill_fixture();
         }
         // Bounded admission precedes disk growth, record writes and counters.
         preflight_assign(first, second);
@@ -712,10 +828,13 @@ private:
         return true;
     }
     bool erase_key(std::string_view first, std::optional<std::string_view> second) {
-        if (memory_) {
-            const auto count = memory_->erase(memory_key(first, second));
-            size_ -= count;
-            return count != 0;
+        if (in_memory()) {
+            const auto found = memory_->find(Probe{first,second});
+            if (found == memory_->end()) return false;
+            memory_->charged -= node_charge + first.size() + (second ? second->size() : 0);
+            memory_->erase(found);
+            --size_;
+            return true;
         }
         if constexpr (MaintainSortedFold) flush_pending();
         if (slots_ == 0) return false;

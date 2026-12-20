@@ -493,6 +493,23 @@
    "retryable": true,
    "since": "1.4.0"
   },
+  "max_unfilled_orders_exceeded": {
+   "args": {
+    "count": {
+     "kind": "integer"
+    },
+    "limit": {
+     "kind": "integer"
+    }
+   },
+   "class": "strategy_limit",
+   "description": "Placing an order would make the orders open in the book that have not filled any part more than the run parameter max_unfilled_orders allows (default 100000). count is the number of such orders the placement would make; limit is the parameter's value. At the parameter exactly the run goes on.",
+   "english": [
+    "max_unfilled_orders: placing this order would make {count} unfilled orders open in the book, more than the limit of {limit}"
+   ],
+   "retryable": false,
+   "since": "2.0.0"
+  },
   "no_data_request": {
    "args": {
     "call": {
@@ -760,7 +777,10 @@
       "matrix.submatrix",
       "matrix.concat",
       "matrix.reshape",
-      "matrix.restore"
+      "matrix.restore",
+      "matrix.inv",
+      "matrix.eigenvalues",
+      "matrix.rank"
      ]
     },
     "reason": {
@@ -775,16 +795,20 @@
       "from_col_after_to_col",
       "row_count_mismatch",
       "column_count_mismatch",
-      "element_count_mismatch"
+      "element_count_mismatch",
+      "singular_matrix",
+      "missing_element"
      ]
     }
    },
    "class": "strategy",
-   "description": "A matrix built-in refused its arguments (an index, a dimension, a size or an empty matrix).",
+   "description": "A matrix built-in refused its arguments (an index, a dimension, a size, a missing element, an empty or a singular matrix).",
    "english": [
     "GenericMatrix::reshape: negative dimension",
     "add_col: values size mismatch",
     "add_row: values size mismatch",
+    "eigenvalues: matrix has a missing element",
+    "inv: matrix is singular",
     "matrix.add_col on empty matrix: use add_row first",
     "matrix.add_col: column index out of range",
     "matrix.add_col: values size must equal rows()",
@@ -796,6 +820,7 @@
     "matrix.get: column index out of range",
     "matrix.get: row index out of range",
     "matrix.new: negative dimensions",
+    "matrix.rank: column index out of range",
     "matrix.remove_col: column index out of range",
     "matrix.remove_row: row index out of range",
     "matrix.row: row index out of range",
@@ -2210,7 +2235,7 @@
     "checked settings API mismatch: the strategy library must export strategy_settings_api_version() == 1, strategy_create_checked, strategy_set_input_checked and strategy_set_override_checked, or none of them; rebuild.",
     "incomplete compiled strategy currency declaration",
     "invalid compiled strategy currency declaration",
-    "pineforge ABI mismatch: .so reports {abi}, harness expects 5; rebuild.",
+    "pineforge ABI mismatch: .so reports {abi}, harness expects 10; rebuild.",
     "strategy .so predates pf_abi_version (ABI v1); rebuild it against the current pineforge runtime (pf_report_t grew).",
     "the strategy library has no strategy_set_syminfo_metadata, so syminfo.mincontract cannot be applied",
     "the strategy library has no {export}",
@@ -2397,6 +2422,7 @@
       "column_refused",
       "valid_not_boolean",
       "mintick_invalid",
+      "session_date_invalid",
       "unknown_field",
       "invalid_arrays",
       "times_not_increasing",
@@ -2406,7 +2432,9 @@
       "sidecar",
       "close_file",
       "empty",
-      "io"
+      "io",
+      "listing_case_duplicate",
+      "pro_name_listing_duplicate"
      ]
     },
     "script_tf": {
@@ -2461,6 +2489,9 @@
       "currency",
       "base_currency",
       "description",
+      "country",
+      "session_corrections",
+      "session_holidays",
       "volume_type",
       "timezone",
       "session",

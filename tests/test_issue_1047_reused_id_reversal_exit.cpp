@@ -137,7 +137,7 @@ int run_case(const Case& c) {
         actual_exit_bar = t2.exit_bar_index;
         actual_exit_price = t2.exit_price;
         ok = ok && t0.entry_id == prior_id
-            && t0.exit_id == std::string("__close__") + prior_id
+            && t0.exit_id == std::string("Close entry(s) order ") + prior_id
             && t0.is_long == !c.reverse_into_long && t0.qty == 1.0
             && t0.entry_bar_index == 1 && t0.exit_bar_index == 3
             && t1.entry_id == "base5" && t1.exit_id == "rv"

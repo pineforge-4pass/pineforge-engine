@@ -1,30 +1,17 @@
-// Pine-free native example: a generic margin model with a kernel-issued
-// liquidation, and the host hooks around it (R5 lanes L4 and L4b).
+// Pine-free native example: a margin model and the machine's liquidation notice.
 //
 // The run spec declares the broker's margin model: a 20 % initial requirement
 // on a long (5x leverage) and a 15 % maintenance requirement. From there the
 // kernel
-//   * gates every opening on the initial requirement: 45 units at 100.00 need
-//     900 of the 1000 account and are admitted; a further 100 units would need
-//     2900 and are refused at every matching candidate
-//     (MatchRejectReason::InitialMargin), never reaching the book;
+//   * checks known sizes at submission: 45 units at 100.00 need 900 of the
+//     1000 account and are admitted. At the second close of 100.75,
+//     another 100 units would require 145 * 100.75 * 0.20 = 2921.75 against
+//     equity of 1000 + 45 * 0.75 = 1033.75 (RequestRejectReason::PlacementAdmission);
 //   * solves the live position's liquidation price on request,
 //     native_liquidation_price(): 1000 + 45 (P - 100) = 0.15 * 45 P, so
 //     P = 3500 / 38.25 = 91.5033;
-//   * tests the maintenance requirement at its own check points and, on the
-//     adverse path that breaches it, rests and fills its own liquidation
-//     request at that level -- sized here by NativeLiquidationSizing::Flatten
-//     -- and reports it as a MarginCallEvent whose closed row carries the
-//     model's liquidation_label.
-// The L4b hooks are the policy seams around that mechanism:
-//   * margin_check_allowed sees every check point before it runs; a broker
-//     that does not check there answers false (this host admits all of them
-//     and counts their kinds);
-//   * resolve_margin_requirement is offered the two numbers of the breach
-//     test and may replace them with its own money rule (this host rounds
-//     both to cents, which changes nothing here);
-//   * resolve_margin_call_units has the last word on the slice (nullopt keeps
-//     the spec's sizing policy).
+//   * checks maintenance and reports each liquidation fill in on_margin_call.
+//     The first notice gives the id to look up on the closed row.
 //
 //   c++ -std=c++17 native_margin_strategy.cpp -lpineforge_kernel -o margin
 //
@@ -42,19 +29,12 @@ namespace {
 
 namespace no = pineforge::native_order;
 
-double cents(double value) { return std::round(value * 100.0) / 100.0; }
-
 class MarginExample : public pineforge::NativeStrategyHost {
 public:
     std::optional<double> liquidation_price_after_fill;
     std::optional<no::MarginCallEvent> margin_call;
-    int checks_bar_open = 0;
-    int checks_after_applied = 0;
-    int requirement_views = 0;
-    double last_required = 0.0;
-    double last_equity = 0.0;
     std::optional<no::RequestHandle> entry;
-    std::optional<no::RequestHandle> over_leveraged;
+    no::SubmitResult over_leveraged;
 
 private:
     int bars_ = 0;
@@ -68,32 +48,10 @@ private:
             // Admitted: 45 * 100.00 * 20 % = 900 <= 1000 of equity.
             entry = submit({no::Transact{45.0}, "entry", "margin"}).handle;
         } else if (bars_ == 2) {
-            // Refused by the kernel's opening gate at every candidate: the
-            // resulting book would need 145 * P * 20 % of initial margin.
-            over_leveraged = submit({no::Transact{100.0}, "over-leveraged", "margin"}).handle;
+            // The resulting book needs 145 * P * 20 % of initial margin.
+            // A refusal here records the request but gives it no handle.
+            over_leveraged = submit({no::Transact{100.0}, "over-leveraged", "margin"});
         }
-    }
-
-    // L4b: the kernel offers each check point before evaluating it.
-    bool margin_check_allowed(const pineforge::NativeMarginCheckPoint& point) const override {
-        auto* self = const_cast<MarginExample*>(this);
-        if (point.kind == pineforge::NativeMarginCheckKind::BarOpen) ++self->checks_bar_open;
-        if (point.kind == pineforge::NativeMarginCheckKind::AfterApplied) ++self->checks_after_applied;
-        return true;
-    }
-
-    // L4b: the two numbers of the breach test, before it runs. A broker's
-    // money rule goes here; rounding both to cents leaves this run unchanged.
-    std::optional<pineforge::NativeMarginDecision> resolve_margin_requirement(
-            const pineforge::NativeMarginRequirementView& view) const override {
-        auto* self = const_cast<MarginExample*>(this);
-        ++self->requirement_views;
-        self->last_required = view.required;
-        self->last_equity = view.equity;
-        pineforge::NativeMarginDecision decision;
-        decision.required = cents(view.required);
-        decision.equity = cents(view.equity);
-        return decision;
     }
 
     void on_native_applied(const no::ExecutionAppliedEvent& event,
@@ -104,8 +62,8 @@ private:
         }
     }
 
-    void on_native_margin_call(const no::MarginCallEvent& event) override {
-        margin_call = event;
+    void on_margin_call(const no::MarginCallEvent& event) override {
+        if (!margin_call) margin_call = event;
     }
 };
 
@@ -133,18 +91,13 @@ pineforge::NativeRunSpec make_spec() {
     spec.fee_kind = pineforge::NativeFeeKind::Percent;
     spec.fee_value = 0.0;
 
-    // The broker's margin model. initial_* gate openings; maintenance_* is
-    // what the kernel liquidates on. Everything below is generic: which
-    // multiple, which check mode and which ticket are the host's choice.
+    // Initial fractions gate openings; maintenance fractions govern liquidation.
     pineforge::NativeMarginModel margin;
     margin.initial_long = 0.20;
     margin.initial_short = 0.20;
     margin.maintenance_long = 0.15;
     margin.maintenance_short = 0.15;
-    margin.sizing = pineforge::NativeLiquidationSizing::Flatten;
-    margin.check = pineforge::NativeLiquidationCheck::PathAdverseExtreme;
-    margin.liquidation_label = "liquidation";
-    margin.liquidation_comment = "maintenance breached";
+    margin.shortfall_multiple = 4.0; // Four times the whole-step shortfall (rules :220).
     spec.margin = margin;
     return spec;
 }
@@ -186,16 +139,22 @@ int main() {
     int refused_on_margin = 0;
     for (const auto& event : host.native_events(0)) {
         if (!event.command) continue;
-        const auto* rejected = std::get_if<no::MatchRejectedEvent>(&*event.command);
-        if (rejected && host.over_leveraged && rejected->handle() == *host.over_leveraged
-            && rejected->reason == no::MatchRejectReason::InitialMargin) {
+        // A known size is checked at the call (rules :211). A refusal has
+        // no handle; the submission ordinal identifies its journal row.
+        const auto* rejected = std::get_if<no::RejectedEvent>(&*event.command);
+        const auto& result = host.over_leveraged;
+        if (rejected && result.status == no::SubmitStatus::Rejected && !result.handle
+            && rejected->ordinal == result.event_ordinal
+            && rejected->request.label == "over-leveraged"
+            && result.reason == no::RequestRejectReason::PlacementAdmission
+            && rejected->reason == *result.reason) {
             ++refused_on_margin;
         }
     }
-    std::printf("over-leveraged opening refused on initial margin at %d candidate(s)\n",
-                refused_on_margin);
-    if (refused_on_margin == 0) {
-        std::cerr << "expected the kernel's opening gate to refuse the 100-unit request\n";
+    std::printf("initial margin refusals at submission: %d\n", refused_on_margin);
+    // expectation corrected: one or more -> exactly one, because the request never matches.
+    if (refused_on_margin != 1) {
+        std::cerr << "expected one refusal of the 100-unit request at submission\n";
         return 1;
     }
 
@@ -211,39 +170,23 @@ int main() {
         return 1;
     }
 
-    // --- the hooks were consulted -----------------------------------------
-    std::printf("check points offered: BarOpen=%d AfterApplied=%d; requirement views=%d "
-                "(last: required %.4f vs equity %.4f)\n",
-                host.checks_bar_open, host.checks_after_applied, host.requirement_views,
-                host.last_required, host.last_equity);
-    if (host.checks_bar_open == 0 || host.checks_after_applied == 0 || host.requirement_views == 0) {
-        std::cerr << "expected the margin hooks to be consulted\n";
-        return 1;
-    }
-
     // --- the liquidation ---------------------------------------------------
     if (!host.margin_call) {
         std::cerr << "expected a kernel-issued liquidation on the adverse path\n";
         return 1;
     }
-    // The event carries the margin facts of the fill: `mark` is the booked
-    // price; `equity`, `required` and `liquidation_price` describe the book
-    // that SURVIVES the reduction -- flat here, so the requirement is 0 and
-    // no level is left to solve.
     const auto& call = *host.margin_call;
-    std::printf("margin call: %.4f units booked at %.4f, position %.4f -> %.4f, ticket %s; "
-                "surviving book: equity %.4f, required %.4f, level %.4f\n",
-                call.units, call.mark, call.position_before, call.position_after,
-                call.request().label.c_str(), call.equity, call.required, call.liquidation_price);
-    if (std::fabs(call.mark - 3500.0 / 38.25) > 1e-6) {
-        std::cerr << "expected the liquidation to book at the solved level\n";
+    std::printf("%s: %.4f units booked at %.4f, ticket %llu; "
+                "decision: equity %.4f, required %.4f\n",
+                call.id.c_str(), call.units, call.fill_price,
+                static_cast<unsigned long long>(call.ticket), call.equity, call.required);
+    if (call.id != "Margin call 0" || call.units <= 0 || call.units > 45
+        || call.required <= call.equity) {
+        std::cerr << "expected a numbered liquidation on a maintenance shortfall\n";
         return 1;
     }
-    if (call.position_after != 0.0 || call.request().label != "liquidation") {
-        std::cerr << "expected Flatten to close the whole position under the model's ticket\n";
-        return 1;
-    }
-    if (host.trade_count() < 1 || host.get_trade(0).exit_id != "liquidation") {
+    if (host.trade_count() < 1 || host.get_trade(0).exit_id != call.id
+        || host.get_trade(0).exit_price != call.fill_price || host.get_trade(0).qty != call.units) {
         std::cerr << "expected the closed row to carry the liquidation ticket\n";
         return 1;
     }

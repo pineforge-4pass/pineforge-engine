@@ -59,7 +59,8 @@ eliminate the Pine policies or detach their producer from existing native
 callback use. The Pine adapter is still invoked by the current exit producer.
 `PineHistoricalBirthReach`, cascade leg/gap permissions, dormant-leg revival and
 other historical execution rules remain separate work. The effective-level
-accessor still reports resolved levels rather than masking eligibility.
+accessor reports the stop, limit and trail activation together at the
+exit's row index for that lot, regardless of eligibility.
 
 Historical internal object layouts require matching C++ headers/library. L3b
 removes the compatibility order object and projects the frozen pending-row ABI

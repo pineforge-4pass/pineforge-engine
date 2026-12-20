@@ -5,7 +5,7 @@
 #include <type_traits>
 
 namespace pineforge::native_order {
-inline namespace native_order_v8 {
+inline namespace native_order_v9 {
 
 // The same canonical sequence in a live definition and its authority. Borrow
 // the inline vector or the frozen readback; never materialize the whole list.
@@ -41,11 +41,11 @@ private:
     const OpeningReadback* external_;
 };
 
-} // inline namespace native_order_v8
+} // inline namespace native_order_v9
 } // namespace pineforge::native_order
 
 namespace pineforge {
-inline namespace engine_script_run_v20 {
+inline namespace engine_script_run_v23 {
 
 // Only the live table needs a fallible read. Other continuations and receipt
 // digests keep their ordinary word sink; the exception is never a hash word.
@@ -61,5 +61,5 @@ struct OpeningMembershipFold : Fold {
     }
 };
 
-} // inline namespace engine_script_run_v20
+} // inline namespace engine_script_run_v23
 } // namespace pineforge

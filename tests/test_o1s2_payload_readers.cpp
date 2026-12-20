@@ -70,7 +70,6 @@ void request_placement_pending() {
         no::Request request{no::Reduce{no::ScopeFraction{0.5, no::ScopeClaim::NetOfSiblings,
                                                       no::ScopeBasis::AtAcceptance}}, text, text};
         request.trigger = no::Trail{2, 101, no::TrailTicks{3}, 111};
-        request.capacity = no::PointBudget{5};
         no::BindOpenings owner{{}, 4};
         for (unsigned i = 0; i != n; ++i) owner.openings.push_back({context.run, i + 1});
         request.owner = std::move(owner);

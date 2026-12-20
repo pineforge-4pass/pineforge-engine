@@ -3,6 +3,9 @@
 #include <pineforge/bar.hpp>
 #include <pineforge/magnifier.hpp>
 #include <pineforge/native_order_identity.hpp>
+#include <pineforge/order_machine.hpp>
+#include <pineforge/order_money.hpp>
+#include <pineforge/session_time.hpp>
 
 #include <cstdint>
 #include <optional>
@@ -13,9 +16,10 @@
 
 #define PINEFORGE_HAS_LIMIT_FILL_PENETRATION_V1 1
 #define PINEFORGE_HAS_EXACT_WAYPOINT_EXECUTION_V1 1
+#define PINEFORGE_HAS_MAX_UNFILLED_ORDERS_V1 1
 
 namespace pineforge {
-inline namespace native_run_spec_v3 {
+inline namespace native_run_spec_v4 {
 
 /// Encodings coincide with the versioned native-v1 C transport. These values
 /// describe native execution; they do not configure source strategy policies.
@@ -46,13 +50,13 @@ enum class NativeAbortReporting : std::uint32_t {
     Quiet = 1,
 };
 
-/// Who records the per-script-bar report series. HostRecorded leaves the
-/// equity curve, its metrics and any range-end row entirely to the host, which
-/// is what every host that drives its own recording already does.
+/// HostRecorded leaves the per-script-bar equity series and any range-end
+/// row to the host. Run-up and drawdown follow execution prices under every
+/// policy, even when the host keeps no curve.
 /// KernelRecorded asks the consumer to mark one equity point per script
-/// calculation, so a bare host gets a truthful curve, finite drawdown/run-up
-/// metrics and a report whose walk is not degenerate. Recording is reporting:
-/// it books no cash and places no order.
+/// calculation for the return series. A report mark books
+/// no cash and places no order.
+/// Intrabar prices can change either extreme without adding curve points.
 /// KernelRecordedAtHostMarks records the very same series, at the points the
 /// host marks: a host whose report cadence is not one point per calculation —
 /// a source adapter that re-enters its script on a fill, or publishes a bar
@@ -81,15 +85,13 @@ enum class NativeOpenDirections : std::uint32_t {
 
 /// When the kernel asks the host to calculate. BarClose is the whole default
 /// surface: exactly one calculation per script bar, at its close, which is
-/// what every host that drives its own cadence already gets. The other two
-/// are a strict superset of the one before them, so a host never loses the
-/// close calculation by opting in.
+/// what every host that drives its own cadence already gets.
 ///
-/// BarCloseAndFills additionally recalculates once at the cursor of each
-/// applied execution, from the existing applied-notification drain and
-/// bounded by max_recalculations_per_point. EveryModeledPoint additionally
-/// recalculates at every modeled point of the delivered path (each confirmed
-/// OHLC waypoint, each intrabar sample) and at every observed print.
+/// BarCloseAndFills reports each fill immediately and calculates at the
+/// next halt after the fills on a continuous leg. A discrete print is
+/// itself a halt. EveryModeledPoint calculates once at each halt whether
+/// or not an order filled. In both modes the chart close supplies the
+/// only calculation for the final return.
 ///
 /// A source adapter can select this cadence. Its refill rules and script
 /// state rollback remain the adapter's responsibility.
@@ -111,79 +113,21 @@ enum class NativeOpenBarView : std::uint32_t {
     OpenOnly = 1,
 };
 
-/// A generic instrument price grid. The kernel otherwise treats price_tick as
-/// the slippage multiplier only, so an unset grid leaves every booked price
-/// exactly as the path presented it. QuantizeFills books the fill on the tick
-/// ladder; QuantizeFillsAndTriggers additionally tests a resting trigger
-/// against the tick-quantized path. Source-language tick quirks are not
-/// spelled here: they remain source-layer policy on top of None.
+/// None permits raw prices without a tick. With a tick, None, QuantizeFills
+/// and QuantizeFillsAndTriggers use it for fills and resting triggers,
+/// including trail arming. Both grids require a positive price tick.
 enum class NativePriceGrid : std::uint32_t {
     None = 0,
     QuantizeFills = 1,
     QuantizeFillsAndTriggers = 2,
 };
 
-/// HalfUp is the nearest tick with ties away from zero. Directional rounds
-/// toward the price region the resting order needs: a buy limit rounds down
-/// and a sell limit up, a stop the other way, which is also the adverse side
-/// of a market fill.
+/// Both words round chart prices to the nearest declared tick, ties up.
+/// Order levels round toward the price region the resting order needs:
+/// a buy limit rounds down and a sell limit up, a stop the other way.
 enum class NativeGridRounding : std::uint32_t {
     HalfUp = 0,
     Directional = 1,
-};
-
-/// Which units a kernel-issued liquidation reduces (L4).  RestoreMinimum is
-/// the fewest units that restore the marked equity to the maintenance
-/// requirement at the sizing mark; ShortfallMultiple books that same restore
-/// scaled by `shortfall_multiple` (never 4.0 by default: a broker wanting a
-/// multiple declares it); Flatten closes the whole position. A host whose
-/// slice rule is not one of these answers it through
-/// resolve_margin_call_units and declares none of them (the Pine adapter does).
-enum class NativeLiquidationSizing : std::uint32_t {
-    RestoreMinimum = 0,
-    ShortfallMultiple = 1,
-    Flatten = 2,
-};
-
-/// When the kernel tests the maintenance requirement. PathAdverseExtreme
-/// evaluates it against the most adverse price the remaining modeled script
-/// path still reaches and rests the reduction at the liquidation level, so the
-/// fill lands where the account actually runs out of margin. CalculationOnly
-/// tests the mark only at a script calculation point and rests nothing.
-/// PathAdverseExtremeMark is the period-mark broker: it measures the breach at
-/// that same adverse mark and rests the reduction AT THAT MARK, so the fill
-/// lands on the adverse waypoint the breach was measured at instead of on a
-/// solved level. It never solves a level, which is also what makes it the one
-/// mode that still checks where no level exists (a LONG at full maintenance —
-/// see NativeMarginModel). The resting price is the default resolved price of
-/// that fill, so resolve_execution_terms still has the last word on it.
-enum class NativeLiquidationCheck : std::uint32_t {
-    PathAdverseExtreme = 0,
-    CalculationOnly = 1,
-    PathAdverseExtremeMark = 2,
-};
-
-/// Which equity the maintenance requirement is tested against. MarkedEquity is
-/// the account's marked equity exactly as marked_equity() computes it: the open
-/// entries' commissions have already reduced it. MarkedEquityBeforeOpenCommission
-/// is the same mark-to-market equity taken before that reduction (initial
-/// capital + realized net profit + open profit), i.e. a broker whose margin
-/// equity does not charge the still-open entries' commission against the
-/// account. Nothing else about the account model changes: this is one term of
-/// one comparison, never a second accounting truth.
-enum class NativeMarginEquityBasis : std::uint32_t {
-    MarkedEquity = 0,
-    MarkedEquityBeforeOpenCommission = 1,
-};
-
-/// Which base the liquidation level is solved from. MarkedEquity is the
-/// intercept of marked_equity(): initial capital + realized net profit minus
-/// the open entries' commissions. RealizedOnly drops that last term, so the
-/// level is solved from initial capital + realized net profit alone. The two
-/// agree whenever no open entry has paid a commission.
-enum class NativeLiquidationLevelBase : std::uint32_t {
-    MarkedEquity = 0,
-    RealizedOnly = 1,
 };
 
 /// A generic per-side broker margin model (L4). It is entirely opt-in: a spec
@@ -207,52 +151,20 @@ enum class NativeLiquidationLevelBase : std::uint32_t {
 /// are positive behaves exactly as it always has.
 ///
 /// `maintenance_long` / `maintenance_short` are the liquidation fractions.
-/// Absent means that side never liquidates. Present means the kernel solves
-/// for the liquidation level -- the price at which the marked equity falls
-/// below the maintenance requirement -- and rests a kernel-originated Reduce
-/// with Stop{level} while the requirement is breached on the modeled path.
-/// A maintenance fraction equal to 1.0 has no finite level for a LONG: at
-/// full maintenance a long's equity and requirement move together, so the
-/// breach is a constant and no price solves it. That degenerate slope rests
-/// nothing under PathAdverseExtreme -- there is no price to rest at -- while
-/// PathAdverseExtremeMark, which never solves a level, still measures the
-/// breach at the adverse mark and still consults the host's requirement hook.
-/// Source-language money rules beyond that are source-layer policy, never
-/// spelled here.
-///
-/// `liquidation_min_units` is the broker's minimum liquidation trade: a
-/// computed reduction below it flattens the position instead.
-///
-/// `basis` and `level_base` are the two places brokers legitimately disagree
-/// about money: which equity the requirement is tested against, and which base
-/// the reported level is solved from. Both default to the marked-equity model
-/// the kernel has always used, and both fold into the run spec's digest only
-/// when moved off it.
-///
-/// `liquidation_label` / `liquidation_comment` name the TICKET the kernel's own
-/// liquidation is booked under. A broker's forced liquidation carries the
-/// broker's identifiers, and a reporting layer that classifies a closed row by
-/// its ticket id -- which is the ordinary way to say "this row was a margin
-/// call" -- can only do so if those identifiers are the broker's. Empty keeps
-/// the kernel's own ("__kernel_liquidation__" / "Margin liquidation"); a set
-/// value is used verbatim for the request's label and comment and therefore
-/// for the closed row's exit id and comment. Like the two money bases, each
-/// folds into the model's digest only when set, so a model that does not name
-/// its ticket digests exactly as it did before they existed.
+/// If absent, the machine never liquidates that side. Otherwise the machine
+/// compares equity with the maintenance requirement and sizes a reduction
+/// from the shortfall using `shortfall_multiple`.
+/// A margin call sells the multiple of the whole steps of the shortage, and at least the fewest whole steps that cover it.
 struct NativeMarginModel {
     double initial_long = 0.0;
     double initial_short = 0.0;
     std::optional<double> maintenance_long;
     std::optional<double> maintenance_short;
-    NativeLiquidationSizing sizing = NativeLiquidationSizing::RestoreMinimum;
     double shortfall_multiple = 1.0;
-    std::optional<double> liquidation_min_units;
-    NativeLiquidationCheck check = NativeLiquidationCheck::PathAdverseExtreme;
-    NativeMarginEquityBasis basis = NativeMarginEquityBasis::MarkedEquity;
-    NativeLiquidationLevelBase level_base = NativeLiquidationLevelBase::MarkedEquity;
-    std::string liquidation_label;
-    std::string liquidation_comment;
 };
+
+/// Apply the broker's margin policy to the account's capital, fees and booking terms.
+order_machine::Terms margin_terms(const NativeMarginModel& margin, order_machine::Terms base);
 
 /// One risk threshold (L9). `value` is account currency when `percent` is
 /// false, and a percentage of the limit's own basis equity — the running peak
@@ -293,13 +205,14 @@ enum class NativeRiskAction : std::uint32_t {
 /// equity there:
 ///   max_drawdown              equity has fallen from its running peak by at
 ///                             least the limit (percent: of that peak)
-///   max_intraday_loss         equity is below the day's opening equity by at
-///                             least the limit (percent: of that opening
-///                             equity)
-///   max_consecutive_loss_days N consecutive days each closing with a realized
-///                             loss; a day that closes with a realized profit
-///                             restarts the count, a day with no realized
-///                             result leaves it where it was
+///   max_intraday_loss         equity has fallen by at least the limit from
+///                             the opening mark (percent: of that mark).
+///                             Mark at the opening quote after the first
+///                             round of fills and their fees have settled.
+///   max_consecutive_loss_days N consecutive days whose closing equity fell
+///                             from the preceding close, including open lots
+///                             and fees. The first day starts from capital.
+///                             A flat or higher close resets the count.
 ///   max_fills_per_day         N applied fills within the day, counted as they
 ///                             settle, so the fills of one matching point all
 ///                             settle and the limit blocks the next admission
@@ -346,11 +259,11 @@ enum class NativePathOrder : std::uint32_t {
 /// labels.  This is a feed-shape policy, not a source-language one.
 enum class NativeFeedTolerance : std::uint32_t {
     None = 0,
-    /// Match the batch structural check: finite OHLC values need not be
-    /// positive, and NaN volume means unavailable activity.
+    /// Any finite price is valid in batch, warmup, live bars and ticks.
+    /// Only batch bars may use NaN volume for unavailable activity.
     BatchStructuralBars = 1u << 0,
-    /// Source-compatible stream warmups admit finite, non-negative interim
-    /// OHLC values.  The final warmup close remains strictly positive.
+    /// On its own, admits non-negative warmup prices but still requires
+    /// a positive final close.
     WarmupNonNegativeOHLC = 1u << 1,
 };
 
@@ -365,6 +278,11 @@ constexpr bool native_feed_tolerance_enabled(
         NativeFeedTolerance enabled, NativeFeedTolerance requested) noexcept {
     return (static_cast<std::uint32_t>(enabled)
             & static_cast<std::uint32_t>(requested)) != 0u;
+}
+
+/// A feed that accepts any finite price in a backtest does so live too.
+constexpr bool native_feed_accepts_signed_prices(NativeFeedTolerance enabled) noexcept {
+    return native_feed_tolerance_enabled(enabled, NativeFeedTolerance::BatchStructuralBars);
 }
 
 /// Deprecated spelling of native_feed_tolerance_enabled.
@@ -391,8 +309,8 @@ struct IntrabarPath {
     /// are at, and the sampling policy over them. It is the only alternative that has
     /// sub-bars of its own, so it is what makes on_native_sub_bar reachable, and,
     /// matched as ContinuousSegments, it is what gives the margin model a delivered
-    /// sample to re-evaluate at instead of a whole-bar waypoint
-    /// (NativeMarginCheckKind::IntrabarSample). C spelling: PF_NATIVE_INTRABAR_LOWER_TF.
+    /// sample to re-evaluate at instead of a whole-bar waypoint.
+    /// C spelling: PF_NATIVE_INTRABAR_LOWER_TF.
     struct lower_tf {
         std::vector<Bar> bars;
         std::string tf;
@@ -615,11 +533,14 @@ enum class NativeEventRetention : std::uint32_t {
     Commands = 2,
 };
 
+/// Native callback budget: docs/pages/native-engine.md, Chronology contract.
+inline constexpr std::uint32_t kNativeDefaultRecalculationsPerPoint = 8;
+
 /// One complete setup value, staged/copied by NativeStrategyHost before it is
 /// applied at begin. This aggregate owns no host phase, consumed-run counter,
 /// parsed-calendar authority, physical account, or C transport presence mask.
 /// Empty required strings and zero capital/value/FX defaults make an incomplete
-/// value invalid; price_tick == 0 explicitly selects unquantized prices. No
+/// value invalid; a missing quantity step uses the machine unit. No
 /// timezone/timeframe/instrument facts are inferred.
 struct NativeRunSpec {
     native_order::RunIdentity identity;
@@ -650,20 +571,20 @@ struct NativeRunSpec {
     double initial_capital = 0.0;
     double point_value = 0.0;
     double account_fx = 0.0;    // One positive scalar, not a timestamped FX series.
-    double price_tick = 0.0;       // Finite, nonnegative; zero means unquantized prices.
-    std::uint32_t slippage_ticks = 0; // <= INT_MAX; raw +/- ticks*tick, no snap.
-    /// Opt-in instrument grid. None keeps unquantized prices; both quantizing
-    /// modes require price_tick > 0 and round before slippage.
+    double price_tick = 0.0;       // Finite, nonnegative; zero is valid only with price_grid None.
+    std::uint32_t slippage_ticks = 0; // <= INT_MAX; applied after rounding.
     NativePriceGrid price_grid = NativePriceGrid::None;
     NativeGridRounding grid_rounding = NativeGridRounding::HalfUp;
     NativeFeeKind fee_kind = NativeFeeKind::Percent;
     double fee_value = 0.0;     // A percent for Percent (0.1 charges 0.1 % of the
                                // absolute account notional), else cash per unit/execution.
-    std::optional<double> quantity_grid; // Positive; admission only, no resize.
+    std::optional<double> quantity_grid; // Positive admission grid; absent cuts explicit sizes to whole 1e-8 units.
     NativeCloseExecution close_execution = NativeCloseExecution::NextEligiblePoint;
     NativeAbortReporting abort_reporting = NativeAbortReporting::Error;
     std::optional<double> max_abs_units; // Positive resulting-book opening cap.
-    std::optional<std::uint64_t> max_open_lots; // Positive surviving+new lot cap.
+    // Each match counts the lots that survive the fill plus any new lot.
+    // Pending orders neither reserve nor release a place.
+    std::optional<std::uint64_t> max_open_lots;
     NativeOpenDirections allowed_open_directions = NativeOpenDirections::Both;
     std::optional<double> initial_margin_fraction; // Positive fraction, not percent;
                                                  // no maintenance liquidation.
@@ -683,18 +604,15 @@ struct NativeRunSpec {
     /// book, the realized sums and every hash are left exactly as the run left
     /// them. Inert under HostRecorded, whose host owns the whole report series.
     bool report_open_position_at_end = false;
-    /// Calculation timing. BarClose is the established cadence and the whole
-    /// default surface; the other triggers only add calculations, never move
-    /// or remove one. max_recalculations_per_point bounds the fill cascade at
+    /// Calculation timing. All triggers include the closing calculation.
+    /// max_recalculations_per_point bounds fill calculations at
     /// one matching point: further executions at that point are still applied
     /// and still delivered to on_native_applied, they just stop driving a new
     /// calculation. Zero is a legal bound and means "deliver, never
     /// recalculate". All three fold into the continuation hash only once the
-    /// trigger or the open-bar view is non-default, so a spec that leaves the
-    /// cadence alone keeps the continuation identity it had before these
-    /// fields existed.
+    /// trigger or the open-bar view is non-default.
     NativeCalculationTrigger calculation = NativeCalculationTrigger::BarClose;
-    std::uint32_t max_recalculations_per_point = 8;
+    std::uint32_t max_recalculations_per_point = kNativeDefaultRecalculationsPerPoint;
     NativeOpenBarView open_bar_view = NativeOpenBarView::Complete;
     IntrabarPath intrabar{};
     /// Declared higher-timeframe series. Empty is the whole default surface:
@@ -714,15 +632,15 @@ struct NativeRunSpec {
     /// What native_events() can still return; see NativeEventRetention.
     /// Folded into the spec digest only when it is not Window.
     NativeEventRetention event_retention = NativeEventRetention::Window;
-    /// Opt-in limit fill penetration, in price ticks. Zero (the default) keeps
-    /// touch fills on the limit level itself. When positive (with price_tick > 0),
-    /// a resting bounded limit on a plain bar path (unless marked
-    /// `Limit::fill_through` or `Limit::ignore_penetration`) becomes fillable
-    /// intrabar only once the path reaches at least this many ticks beyond its
-    /// plain limit level (buy: price <= level - N * price_tick; sell:
-    /// price >= level + N * price_tick), while a crossing still books at the
-    /// limit price and an opening print already at or past the limit keeps
-    /// open-point execution. Folded into the continuation digest only when nonzero.
+    /// With a positive price tick, a buy limit needs a price at least this
+    /// many ticks below its level, a sell limit that many ticks above.
+    /// The distance applies in every round, including at the open and after
+    /// a stop-limit activates. Zero (the default) lets a touch qualify.
+    /// `Limit::ignore_penetration` sets the distance to zero for that limit.
+    /// A crossing books the limit price. An opening print that reaches the
+    /// required distance books the opening price, even at the exact threshold.
+    /// `Limit::fill_through` affects slippage, not the required distance.
+    /// Folded into the continuation digest only when nonzero.
     std::uint32_t limit_fill_penetration_ticks = 0;
     /// Opt-in quantity tolerance, in units (finite, positive): two quantities
     /// within it of each other are one quantity to the settlement. A close
@@ -741,11 +659,20 @@ struct NativeRunSpec {
     /// earlier crossings on that leg. Independent of calculation cadence.
     /// False keeps the ordinary path and contributes nothing to run identity.
     bool exact_waypoint_execution = false;
+    /// The most unfilled orders the book may hold at once. An order counts
+    /// as soon as it enters the book, even if its size is set at the fill.
+    /// Children waiting for a parent to fill and reserved exits do not count.
+    /// One more order stops the run with max_unfilled_orders_exceeded.
+    /// Only a value other than the default of 100000 affects run identity.
+    std::uint64_t max_unfilled_orders = order_machine::kDefaultMaxUnfilledOrders;
+    std::string country;
+    SessionCorrections session_corrections;
+    SessionHolidays session_holidays;
+    std::string session_kind = "regular";
 };
 
-/// Which field a validation refused, in deterministic first-error order. It is
-/// what lets a host report "which field" instead of "invalid"; every enumerator
-/// names a NativeRunSpec member or one of its nested blocks.
+/// Validation reports the first field it refused, in deterministic order.
+/// Each name refers to a NativeRunSpec member or one of its nested blocks.
 enum class NativeRunSpecField : std::uint8_t {
     None,
     SessionKey, RunNumber, InputTimeframe, ScriptTimeframe,
@@ -773,6 +700,7 @@ enum class NativeRunSpecField : std::uint8_t {
     QuantityTolerance,
     InstrumentFeedInstrument, InstrumentFeedTimeframe, InstrumentFeedBars,
     InstrumentFeedClose, InstrumentFeedColumns, SubscriptionInstrument,
+    Country, SessionCorrections, SessionHolidays,
 };
 
 /// Why a field was refused. Read it beside NativeRunSpecValidation::field: the
@@ -932,12 +860,8 @@ struct NativeRunSpecValidation {
 /// converted into typed failure facts; the supplied spec is never changed.
 NativeRunSpecValidation validate_native_run_spec(const NativeRunSpec& spec) noexcept;
 
-/// Validate the WHOLE value first, then canonicalize its admitted numeric
-/// negative zero (fee_value) to positive zero. Failure preserves every input
-/// bit/string/optional. Positive-only fields cannot admit either zero sign;
-/// price_tick admits and preserves both zero signs, and absent optionals have no
-/// payload. Literal strings/numbers are never otherwise rewritten. There is no
-/// second validated/live configuration wrapper.
+/// Validate the whole value before filling missing steps and canonicalizing
+/// negative zero for the fee and initial capital. Failure preserves every input bit/string/optional.
 /// Host usage: copy input into a candidate, normalize candidate, then stage
 /// that same spec atomically; own copy-allocation/lifecycle failure handling.
 NativeRunSpecValidation normalize_native_run_spec(NativeRunSpec& spec) noexcept;
@@ -1061,5 +985,5 @@ static_assert(std::is_trivially_copyable_v<NativeRunSpecValidation>);
 static_assert(std::is_nothrow_move_constructible_v<NativeRunSpec>);
 static_assert(std::is_nothrow_move_assignable_v<NativeRunSpec>);
 
-}  // inline namespace native_run_spec_v3
+}  // inline namespace native_run_spec_v4
 } // namespace pineforge

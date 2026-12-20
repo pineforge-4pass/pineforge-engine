@@ -10,10 +10,8 @@
 // below names the boundary it was caught at before. The caught set did not
 // move (1520 of 1900 writes at the base and after), and neither did a write
 // already caught at a pump or begin boundary (the on_native_run_begin,
-// hash_host_extension, margin/resolve_margin_requirement/1 and aggregated
-// on_native_input rows) nor one nothing reaches (prepare_native_begin and the
-// fired=0 rows). The base's one field exception (margin/margin_check_allowed/3
-// under initial_capital, caught at settlement ordinal 13) is its cell's row now.
+// hash_host_extension and aggregated on_native_input rows) nor one nothing
+// reaches (prepare_native_begin and the fired=0 rows).
 constexpr Expected kExpected[] = {
     {"batch/prepare_native_begin/1",
      "fired=1 kind=3 code=0 op=0 ordinal=0 disc=0 ctx=0 error=''"},
@@ -89,31 +87,11 @@ constexpr Expected kExpected[] = {
      "fired=1 kind=4 code=10 op=4 ordinal=0 disc=0 ctx=0 error='native projection mismatch'"},
     {"batch/hash_host_extension/3",
      "fired=1 kind=4 code=10 op=4 ordinal=0 disc=0 ctx=0 error='native projection mismatch'"},
-    {"margin/resolve_margin_requirement/1",
-     "fired=1 kind=4 code=10 op=4 ordinal=0 disc=0 ctx=0 error='native projection mismatch'"},
-    // expectation corrected: op=5 ordinal=18 -> op=4 ordinal=0, because v19 compares
-    // the projection per pump (V19-C): caught at the pump's end.
-    {"margin/resolve_margin_requirement/3",
-     "fired=1 kind=4 code=10 op=4 ordinal=0 disc=0 ctx=0 error='native projection mismatch'"},
-    // expectation corrected: op=5 ordinal=5 -> op=4 ordinal=0, because v19 compares
-    // the projection per pump (V19-C): caught at the pump's end.
-    {"margin/margin_check_allowed/1",
-     "fired=1 kind=4 code=10 op=4 ordinal=0 disc=0 ctx=0 error='native projection mismatch'"},
-    // expectation corrected: op=6 ordinal=11 -> op=4 ordinal=0, because v19 compares
-    // the projection per pump (V19-C): caught at the pump's end.
-    {"margin/margin_check_allowed/3",
-     "fired=1 kind=4 code=10 op=4 ordinal=0 disc=0 ctx=0 error='native projection mismatch'"},
-    // expectation corrected: op=6 ordinal=11 -> op=4 ordinal=0, because v19 compares
-    // the projection per pump (V19-C): caught at the pump's end.
-    {"margin/resolve_margin_call_units/1",
-     "fired=1 kind=4 code=10 op=4 ordinal=0 disc=0 ctx=0 error='native projection mismatch'"},
-    {"margin/resolve_margin_call_units/3",
-     "fired=0 kind=3 code=0 op=0 ordinal=0 disc=0 ctx=0 error=''"},
     // expectation corrected: op=5 ordinal=14 -> op=4 ordinal=0, because v19 compares
     // the projection per pump (V19-C): caught at the pump's end.
-    {"margin/on_native_margin_call/1",
+    {"margin/on_margin_call/1",
      "fired=1 kind=4 code=10 op=4 ordinal=0 disc=0 ctx=0 error='native projection mismatch'"},
-    {"margin/on_native_margin_call/3",
+    {"margin/on_margin_call/3",
      "fired=0 kind=3 code=0 op=0 ordinal=0 disc=0 ctx=0 error=''"},
     // expectation corrected: op=5 ordinal=4 -> op=4 ordinal=0, because v19 compares
     // the projection per pump (V19-C): caught at the pump's end.

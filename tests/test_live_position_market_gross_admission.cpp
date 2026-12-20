@@ -95,7 +95,6 @@ struct Probe : public pineforge::source::PineStrategyHost {
         commission_value_ = 0.0;
         slippage_ = 0;
         qty_step_ = 0.0;
-        set_margin_call_enabled(false);
     }
 
     Seed seed_;

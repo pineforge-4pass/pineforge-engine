@@ -3,7 +3,7 @@
 //
 // TradingView's daily bar is the SESSION day: OANDA:EURUSD
 // (America/New_York, 1700-1700) opens at 17:00 ET and its week on Sunday
-// 17:00 ET; NASDAQ:AAPL (0930-1600) opens 09:30 ET Monday..Friday; a 24x7
+// 17:00 ET; NASDAQ:US_EQ_A (0930-1600) opens 09:30 ET Monday..Friday; a 24x7
 // UTC symbol opens at 00:00 UTC. The tz="UTC" + empty/"24x7" session forms
 // must stay bit-identical to the pre-existing UTC integer math.
 #include <cstdio>
@@ -192,7 +192,7 @@ static void test_forex_pine_time_symbol_clock() {
     // keep the epoch grid" arrived with b1449c3 as a design statement with
     // no tape behind it, and this "60" check on 1700-1700 never told the two
     // grids apart -- 17:00 ET is on the hour in EDT and EST. pin-time-hours
-    // on NYSE:F / NSE:NIFTY / OANDA:XAUUSD 15, 2025-04-01..07-01, reads the
+    // on NYSE:US_EQ_B / NSE:NIFTY / OANDA:XAUUSD 15, 2025-04-01..07-01, reads the
     // session-anchored grid on every session symbol; see
     // test_pine_time_day_stamp_grid.) On forex "60" still coincides with
     // the epoch hour; "240" is the 17:00-ET-anchored grid: Tue 03:00 EDT
@@ -344,27 +344,40 @@ static void test_session_length_edge_cases() {
                 utc_ms(2025, 6, 11, 0, 0));
     CHECK_EQ_MS(session_period_open_ms(utc_ms(2025, 6, 10, 7, 0), UTC, ALLDAY, CalendarPeriod::WEEK),
                 utc_ms(2025, 6, 9, 0, 0));
-    // A 1800-1700 session wraps midnight like forex: trading date == close
-    // date, the day closing 17:00 ET. (Re-pinned: b1449c3 wrote this parser
-    // edge case as "CME-style" with the New York zone, which makes it
-    // OANDA's 1800-1700 metals session -- whose D bar is stamped at the
-    // 17:00 ET roll an hour before it trades, so its D / W open is the
-    // stamp: pin-time-hours on OANDA:XAUUSD, see test_pine_time_day_stamp_grid.
-    // A real CME session is 1700-1600 America/Chicago, whose open IS its
-    // stamp; test_pine_time_day_stamp_grid rule E pins that grid.)
-    const std::string CME = "1800-1700";
-    CHECK_EQ_MS(session_period_open_ms(utc_ms(2025, 6, 10, 7, 0), NY, CME, CalendarPeriod::DAY),
+    // The symbol session opens at 17:00 even when the first bar trades at 18:00.
+    CHECK_EQ_MS(session_period_open_ms(utc_ms(2025, 6, 10, 7, 0), NY, FX, CalendarPeriod::DAY),
                 utc_ms(2025, 6, 9, 21, 0));
-    CHECK_EQ_MS(session_period_close_ms(utc_ms(2025, 6, 10, 7, 0), NY, CME, CalendarPeriod::DAY),
+    CHECK_EQ_MS(session_period_close_ms(utc_ms(2025, 6, 10, 7, 0), NY, FX, CalendarPeriod::DAY),
                 utc_ms(2025, 6, 10, 21, 0));
-    CHECK_EQ_MS(session_period_open_ms(utc_ms(2025, 6, 10, 7, 0), NY, CME, CalendarPeriod::WEEK),
+    CHECK_EQ_MS(session_period_open_ms(utc_ms(2025, 6, 10, 7, 0), NY, FX, CalendarPeriod::WEEK),
                 utc_ms(2025, 6, 8, 21, 0));
     // Day-of-week suffix does not disturb parsing.
     CHECK_EQ_MS(session_period_open_ms(utc_ms(2025, 6, 10, 14, 0), NY, "0930-1600:23456", CalendarPeriod::DAY),
                 utc_ms(2025, 6, 10, 13, 30));
 }
 
+static void first_window_open() {
+    const auto date = utc_ms(2025, 6, 10);
+    const auto check = [&](const std::string& session, const std::string& zone,
+                           int64_t open, int64_t later) {
+        for (const auto t : {open, later}) {
+            CHECK_EQ_MS(session_period_open_ms(t, zone, session, CalendarPeriod::DAY), open);
+        }
+    };
+    check(FX, NY, utc_ms(2025, 6, 9, 21), date);
+    check("1700-1600", "America/Chicago", utc_ms(2025, 6, 9, 22), date);
+    check("1500-0500,0845-1345", "Asia/Taipei", utc_ms(2025, 6, 9, 7), utc_ms(2025, 6, 10, 1));
+    // #1407: known deviation from a plain 1800-1700 session (day opens 18:00); kept for 2.0.0, removed in 2.0.1.
+    // expectation corrected: 22:00 -> 21:00 UTC, because that lead stamps the day one hour early.
+    for (const auto t : {utc_ms(2025, 6, 9, 22), date}) {
+        CHECK_EQ_MS(session_period_open_ms(t, NY, "1800-1700", CalendarPeriod::DAY), utc_ms(2025, 6, 9, 21));
+    }
+    check(RTH, UTC, utc_ms(2025, 6, 10, 9, 30), utc_ms(2025, 6, 10, 13));
+    check("24x7", UTC, date, utc_ms(2025, 6, 10, 23));
+}
+
 int main() {
+    first_window_open();
     std::printf("=== Session-day anchor tests ===\n\n");
     test_forex_daily_open_is_17et();
     test_forex_dst_step();

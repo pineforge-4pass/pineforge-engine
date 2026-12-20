@@ -248,16 +248,13 @@ class DeclaredOriginTests(unittest.TestCase):
         self.assertEqual(calls[0].get("ohlcv_start_ms"), trim)
         self.assertIn("starts later, at 2025-04-01 01:00 UTC", _origin_line(printed))
 
-    def test_a_run_repeated_from_the_signal_bar_keeps_the_origin(self) -> None:
-        # The first run opens its window on TradingView's first bar and enters
-        # before TradingView's first entry, so it runs again from the signal
-        # bar: the window moves, the origin does not.
+    def test_an_early_entry_keeps_the_recorded_origin(self) -> None:
+        # Source: derived: rules :251, the list cut cannot discard earlier account state.
         early = _trade(ORIGIN + 2 * MIN15, ORIGIN + 6 * MIN15)
         printed, calls, _ = self._run(
             ORIGIN, trades_by_call=[[early, _trade(ENTRY, EXIT)], [_trade(ENTRY, EXIT)]])
-        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0]["trade_start_time_ms"], ORIGIN)
-        self.assertEqual(calls[1]["trade_start_time_ms"], ENTRY - MIN15)
         for call in calls:
             self.assertEqual(_metadata(call).get(ORIGIN_KEY), ORIGIN)
         self.assertEqual(printed.count("  series-origin: "), 1)

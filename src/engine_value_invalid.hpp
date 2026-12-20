@@ -9,13 +9,26 @@
 
 #include <pineforge/run_failure.hpp>
 
+#include <cmath>
 #include <cstdio>
 #include <stdexcept>
 
 namespace pineforge {
 
+#ifdef PINEFORGE_VALUE_INVALID_FIXTURES
+namespace internal {
+double fixture_execution_value(const char* site, double value);
+}
+#endif
+
 enum class EngineValueStage { sizing, margin, fee, slippage, relative_price, risk, settlement };
 enum class EngineValueReason { nonfinite, invalid_unicode, numeric_overflow };
+
+// A relative level overflowing on arm is a settlement failure. A later
+// grid conversion can report the same field without failing the arm.
+struct RelativeLevelOverflow final : coded<std::runtime_error> {
+    using coded<std::runtime_error>::coded;
+};
 
 inline const char* engine_value_stage_name(EngineValueStage stage) noexcept {
     switch (stage) {
@@ -44,9 +57,10 @@ inline const char* engine_value_reason_name(EngineValueReason reason) noexcept {
 /// "slippage.fill_price", "relative_price.level", "risk.threshold",
 /// "settlement.row"); a lane that needs another name lists it in its report,
 /// and the ownership manifest enumerates the set.
+template<class Failure = coded<std::runtime_error>>
 [[noreturn]] inline void throw_engine_command_value_invalid(
         const char* field, EngineValueStage stage, EngineValueReason reason) {
-    throw coded<std::runtime_error>(
+    throw Failure(
         RunFailureCode::engine_command_value_invalid,
         RunFailureArgs{{"field", field},
                        {"stage", engine_value_stage_name(stage)},
@@ -61,14 +75,29 @@ inline const char* engine_value_reason_name(EngineValueReason reason) noexcept {
 /// RETURNS, so the caller's code that follows runs exactly as it ran before the
 /// producer existed (the old silent branch). Call sites therefore keep their old
 /// branch after the call; a producer that throws unconditionally is wrong.
+template<class Failure = coded<std::runtime_error>>
 inline void engine_command_value_invalid_or_count(
         const char* field, EngineValueStage stage, EngineValueReason reason) {
 #ifdef PINEFORGE_VALUE_TRIPWIRE
     std::fprintf(stderr, "EN132_TRIPWIRE engine %s %s %s\n", field,
                  engine_value_stage_name(stage), engine_value_reason_name(reason));
 #else
-    throw_engine_command_value_invalid(field, stage, reason);
+    throw_engine_command_value_invalid<Failure>(field, stage, reason);
 #endif
+}
+
+inline double checked_slippage_fill_price(double value) {
+    if (!std::isfinite(value))
+        engine_command_value_invalid_or_count("slippage.fill_price", EngineValueStage::slippage,
+                                              EngineValueReason::numeric_overflow);
+    return value;
+}
+
+inline double checked_execution_fee(double value) {
+    if (!std::isfinite(value))
+        engine_command_value_invalid_or_count("fee.commission", EngineValueStage::fee,
+                                              EngineValueReason::numeric_overflow);
+    return value;
 }
 
 }  // namespace pineforge

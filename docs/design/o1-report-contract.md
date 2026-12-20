@@ -25,11 +25,11 @@ establish provider availability.
 The envelope contains `metadata` followed by `report`, the unchanged
 `ReportC` / `pf_report_t` payload introduced in ABI 4. Do not append fields to
 either legacy struct: old callers allocate that exact size.
-`PF_ABI_VERSION` is now 7 for the 1.16.0 module rebuild; envelope version 1 is an
+`PF_ABI_VERSION` is now 10; envelope version 1 is an
 independent, opt-in contract. No existing function can be
 passed the address of an envelope in place of a report.
-<!-- expectation corrected: 6 -> 7, because the public source-adapter placement
-struct gains the exit's requested percentage. -->
+<!-- expectation corrected: 9 -> 10, because the order machine, native margin
+notice and pending order mirror require a rebuild. -->
 
 Native clients select a mode before execution, check that the setter returns
 `PF_REPORT_MODE_ACCEPTED`, run normally, then read the envelope. They initialize
@@ -42,7 +42,7 @@ An envelope must not already own an unfreed payload when filled.
 
 The C-compatible structs do not themselves add a C export. The initial native
 host integration can link the C++ methods. A C/ctypes loader must negotiate a
-provider implementing this contract before selecting SUMMARY_ONLY; ABI 5,
+provider implementing this contract before selecting SUMMARY_ONLY; ABI 10,
 sink-v1 support or the presence of this header is insufficient. A provider
 bridge for that loader must be landed with its implementation and inventory
 updates, not advertised by an unimplemented runtime symbol.
@@ -592,10 +592,10 @@ See the [JSON field types and presence table](../pages/report-schema.md#report_s
 Native C++ mode selection and envelope reads implement the runtime admission,
 capture metadata and completion checks described above. The envelope adds
 **zero** new `PF_API` declarations/definitions.
-`include/pineforge/pineforge.h` has 121 public declarations.
-`scripts/check_c_abi_runtime.py` pins 132 declarations across its four
-`RUNTIME_HEADERS` and 112 runtime implementations; `scripts/test_ci_verify.py`
-and `scripts/test_emit_abi_export_list.py` pin the same 132/112.
+`include/pineforge/pineforge.h` has 125 public declarations.
+`scripts/check_c_abi_runtime.py` pins 136 declarations across its four
+`RUNTIME_HEADERS` and 116 runtime implementations; `scripts/test_ci_verify.py`
+and `scripts/test_emit_abi_export_list.py` pin the same 136/116.
 The additive `pf_report_cache_stats` query reads command-cache and ledger
 resident bytes and optional-allocation bypasses without changing any envelope
 or existing C struct.

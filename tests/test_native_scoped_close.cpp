@@ -54,7 +54,7 @@ PyramidEntry lot(const char* label, std::uint64_t owner, double qty, double pric
     PyramidEntry value{price, time, qty, label, index};
     value.entry_comment = std::string("entry-") + label;
     value.entry_incarnation = owner;
-    value.entry_commission_account = paid_cost;
+    value.entry_commission_account = paid_cost / qty;
     value.max_runup = runup;
     value.max_drawdown = drawdown;
     return value;
@@ -278,7 +278,6 @@ void long_non_oldest() {
         same_lot(book.lots()[2], initial[2]);
         auto expected = initial[1];
         expected.qty = 2;
-        expected.entry_commission_account = 4;
         expected.max_runup = 40;
         expected.max_drawdown = 20;
         same_lot(book.lots()[1], expected);
@@ -299,7 +298,6 @@ void short_non_oldest() {
         same_lot(book.lots()[2], initial[2]);
         auto expected = initial[1];
         expected.qty = 2;
-        expected.entry_commission_account = 4;
         expected.max_runup = 40;
         expected.max_drawdown = 20;
         same_lot(book.lots()[1], expected);
@@ -320,7 +318,6 @@ void repeated_fragments_partial() {
         same_lot(book.lots()[1], initial[2]);
         auto expected = initial[3];
         expected.qty = 1;
-        expected.entry_commission_account = 2;
         expected.max_runup = 20;
         expected.max_drawdown = 10;
         same_lot(book.lots()[2], expected);
@@ -352,20 +349,17 @@ void decimal_residue_then_flatten() {
     book.seed({sibling, lot("B1", 22, 0.1, 100, 0, 2000, 20, 0, 0),
                lot("B2", 22, 0.2, 100, 0, 4000, 40, 0, 0)});
     book.fee(0);
-    applied(book, order_action::Reduce{0.3}, owner(), fill(100), {0.3, 1, 2, 100, 100, 0, 2});
-    if (book.lots().size() == 2) {
-        same_lot(book.lots()[0], sibling);
-        CHECK(book.lots()[1].qty == 0x1p-55);
-        CHECK(book.lots()[1].entry_incarnation == 22);
-        CHECK(book.lots()[1].time == 4000 && book.lots()[1].entry_bar_index == 40);
-    }
+    // Units are whole steps: the reduction closes the owner's 0.1 and 0.2
+    // lots whole and leaves no remainder lot or row.
+    applied(book, order_action::Reduce{0.3}, owner(), fill(100), {0.3, 1, 1, 100, 100, 0, 2});
+    if (book.lots().size() == 1) same_lot(book.lots()[0], sibling);
     CHECK(book.rows().size() == 2);
     if (book.rows().size() == 2) {
         CHECK(book.rows()[0].qty == 0.1);
-        CHECK(book.rows()[1].qty == 0x1.9999999999999p-3);
+        CHECK(book.rows()[1].qty == 0.2);
     }
-    applied(book, execution::Flatten{}, owner(), fill(100), {0x1p-55, 1, 1, 100, 100, 0, 1});
-    check_row(book, 2, "B2", 0x1p-55, 100, 0, 0, 4000, 40);
+    // Nothing of the owner is left for the flatten that follows.
+    refused(book, execution::Flatten{}, owner(), fill(100), execution::Status::InvalidCloseTarget);
     if (book.lots().size() == 1) same_lot(book.lots()[0], sibling);
 }
 
@@ -393,7 +387,7 @@ void historical_rebate_waiver() {
     near(book.marked(120), 10122);
     applied(book, order_action::Reduce{1}, owner(), fill(120, -6), {1, 8, 3, 112.5, 1920, -6, 1});
     check_row(book, 0, "B", 1, 110, -4, 24, 2000, 20);
-    if (book.lots().size() == 3) near(book.lots()[1].entry_commission_account, 4);
+    if (book.lots().size() == 3) near(book.lots()[1].entry_fee(initial[1].qty), 6);
     near(book.marked(120), 10128);
     book.fx(3);
     book.fee(77);
@@ -505,6 +499,39 @@ void huge_unrelated_sibling() {
     if (book.lots().size() == 1) same_lot(book.lots()[0], sibling);
     near(book.marked(1), 9994);
 }
+
+// A reduction at or above what its scope holds closes exactly what is held:
+// the cap comes before the units are counted, so a sum that floating point
+// leaves just above the held units, a larger wish and a huge one all close
+// the same lots as the held units themselves. Once for the whole book across
+// two openings, once for one opening that holds both fills.
+double close_held(double wish, bool one_opening) {
+    Fixture book;
+    book.seed({lot("P", 22, 0.1, 100, 0, 2000, 20, 0, 0),
+               lot("Q", one_opening ? 22 : 33, 0.2, 100, 0, 4000, 40, 0, 0)});
+    book.fee(0);
+    const execution::CloseScope scope =
+        one_opening ? owner() : execution::CloseScope{execution::Book{}};
+    const auto inspection = book.inspect(order_action::Reduce{wish}, fill(100), scope);
+    CHECK(inspection.status == execution::Status::Applied);
+    CHECK(inspection.resulting_abs_units == 0 && inspection.resulting_lot_count == 0);
+    const auto result = book.settle(order_action::Reduce{wish}, fill(100, inspection.current_ticket), scope);
+    CHECK(result.status == execution::Status::Applied);
+    CHECK(result.closed_units == inspection.closed_units);
+    CHECK(result.opened_units == 0 && result.closed_trade_count == 2);
+    CHECK(book.position() == 0 && book.lots().empty() && book.rows().size() == 2);
+    return result.closed_units;
+}
+
+void wish_at_or_above_held() {
+    current_case = "13-wish-at-or-above-held";
+    for (const bool one_opening : {false, true}) {
+        const double held = close_held(0.3, one_opening);
+        const double summed = 0.1 + 0.2;
+        for (const double wish : {summed, summed + 1e-9, 1e300})
+            CHECK(same_bits(close_held(wish, one_opening), held));
+    }
+}
 } // namespace
 
 int main() {
@@ -521,7 +548,8 @@ int main() {
     selected_transact_refused();
     valid_target_validation();
     huge_unrelated_sibling();
-    std::printf("%s test_native_scoped_close: %d checks, %d failures, 12 cases\n",
+    wish_at_or_above_held();
+    std::printf("%s test_native_scoped_close: %d checks, %d failures, 13 cases\n",
                 failures ? "FAIL" : "PASS", checks, failures);
     return failures ? 1 : 0;
 }

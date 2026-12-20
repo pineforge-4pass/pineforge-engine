@@ -1,0 +1,6 @@
+list(APPEND TEST_SOURCES test_open_order_cap)
+pineforge_add_unit_test(test_open_order_cap)
+if(PINEFORGE_BUILD_SOURCE_LAYER)
+    list(APPEND TEST_SOURCES test_open_order_cap_pine)
+    pineforge_add_unit_test(test_open_order_cap_pine)
+endif()

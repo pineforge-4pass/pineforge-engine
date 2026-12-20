@@ -93,26 +93,16 @@ def parse_massif(text: str) -> Snapshot:
 # Attribution is deliberately symbol-specific. A whole-file match would hide
 # a newly discovered adapter allocation under an already assigned lane.
 # Unknown, ambiguous, stripped and threshold leaves all go to L19j.
-# Tokens name pushing functions or element types, never data members. A tuple
-# is an all-of rule: try_emplace allocates both uint64_t unfolded entries and
-# PlacementSnapshot nodes, and only the former belongs to L19h. The unsigned
-# long spellings below are the demangled forms of that uint64_t element type.
+# Tokens name pushing functions or element types, never data members.
 OWNERS = (
     ("L19d", ("OriginRoster::push_back",)),
-    ("L19h", ("BracketRoster::",
-              ("PlacementTable::try_emplace", "vector<unsigned long,"),
-              ("PlacementTable::try_emplace", "vector<unsigned long long,"),
-              ("PlacementTable::replace", "vector<unsigned long,"),
-              ("PlacementTable::replace", "vector<unsigned long long,"))),
+    ("L19h", ("BracketRoster::",)),
     ("L19e", ("CommandObservation", "Journal::append", "Journal::reserve", "Journal::next_sequence")),
     ("L19c", ("CohortReceipt",)),
     ("L19b", ("ReceiptKey",)),
     ("L19a", ("WorkingRequestCore::index_committed",)),
-    ("L19l", ("PineExecutionAdapter::cohort_for", "CohortFacts", "CohortRoster",
-              "PineExecutionAdapter::note_exit_rank_key", "PlacementTable::fold_sequence",
-              "IdPairStore<",
-              ("PineExecutionAdapter::on_applied", "basic_string<char", ", long"))),
-    ("L19j", ("PlacementSnapshot", "PlacementTable::place")),
+    ("L19l", ("CohortFacts", "CohortRoster", "IdPairStore<")),
+    ("L19j", ("PlacementSnapshot",)),
     ("L19i (or L3/L4)", ("NativeExecutionConsumer::begin_timeframe_subscriptions",)),
     ("L19k", ("tradingview_multi_day_stamps", "TimeframeAggregator::set_native_periods")),
     ("L3", ("PineScheduler::capture_begin", "native_module::run_batch")),
@@ -139,8 +129,7 @@ def owner(site: str) -> tuple[str, bool]:
     if "census_chart_ohlcv(" in site or "census_feed_close_ms(" in site:
         return "caller OHLCV", True
     for lane, symbols in OWNERS:
-        if any(all(token in site for token in ((symbol,) if isinstance(symbol, str) else symbol))
-               for symbol in symbols):
+        if any(symbol in site for symbol in symbols):
             return lane, False
     return "L19j", False
 
@@ -520,12 +509,6 @@ def main(argv=None) -> int:
         def compare(name, low, high, unit):
             before, after = report["runs"][low][unit], report["runs"][high][unit]
             sites = growth(samples[low], samples[high], before, after)
-            for row in sites:
-                if row["lane"] == "L19j" and any(token in row["site"] for token in ("PlacementSnapshot", "PlacementTable::place")):
-                    if name == "moved_exits":
-                        row["lane"] = "L19g"
-                    elif name in ("split_magnifier", "split_no_magnifier"):
-                        row["lane"] = "L19f"
             history = all(report["runs"][key].get("history_declared") is True for key in (low, high))
             if history:
                 for row in sites:

@@ -781,11 +781,14 @@ def test_the_calendar_bounds_themselves_still_run(harness, tmp_path):
     ([], "arguments"),
     (["--so", "a.so", "--ohlcv", "x.csv", "--magnifier-samples", "four"], "magnifier_samples"),
     (["--so", "a.so", "--ohlcv", "x.csv", "--trade-start-ms", "soon"], "trade_start_ms"),
+    (["--so", "a.so", "--ohlcv", "x.csv", "--trade-start-ms", str(1 << 63)], "trade_start_ms"),
+    (["--so", "a.so", "--ohlcv", "x.csv", "--trade-start-ms", str(-(1 << 63) - 1)], "trade_start_ms"),
     (["--so", "a.so", "--ohlcv", "x.csv", "--warmup", "x"], "warmup"),
     (["--so", "a.so", "--ohlcv", "x.csv", "--input-tf"], "input_tf"),
     (["--so", "a.so", "--ohlcv", "x.csv", "--bench=1"], "bench"),
     (["--so", "a.so", "--ohlcv", "x.csv", "--nope"], "arguments"),
-], ids=["no-so", "nothing", "samples", "trade-start", "warmup", "tf-no-value", "bench-value",
+], ids=["no-so", "nothing", "samples", "trade-start", "above-max", "below-min",
+        "warmup", "tf-no-value", "bench-value",
         "unknown-flag"])
 def test_argparse_errors_are_run_request_invalid_with_exit_2(monkeypatch, argv, option):
     monkeypatch.setattr(sys, "argv", ["run_json.py", *argv])
@@ -799,6 +802,14 @@ def test_argparse_errors_are_run_request_invalid_with_exit_2(monkeypatch, argv, 
     assert doc["error"].startswith("run_json.py: error: ")
     assert err.getvalue().startswith("usage: run_json.py")
     assert err.getvalue().endswith(doc["error"] + "\n")
+
+
+@pytest.mark.parametrize("stamp", [-(1 << 63), 0, (1 << 63) - 1])
+def test_trade_start_reaches_the_setter_exactly(harness, stamp):
+    lib = fake_lib("strategy_set_trade_start_time")
+    status, text = harness(lib, "--trade-start-ms", str(stamp))
+    assert status == 0, text
+    assert ("strategy_set_trade_start_time", ST, stamp) in lib.calls
 
 
 def test_help_is_not_a_failure(monkeypatch):
@@ -843,6 +854,51 @@ def test_load_bars_failures_stay_value_errors(tmp_path):
         run_json.load_bars(tmp_path / "missing.csv")
 
 
+def test_harness_abi_constants_follow_the_header():
+    # Each harness refuses every module whose pf_abi_version() is not its
+    # EXPECTED_PF_ABI, so every such constant in the tree follows
+    # PF_ABI_VERSION as include/pineforge/pineforge.h declares it: the two
+    # harness scripts, and every other file that sets one (the tutorial, the
+    # benchmarks, the docs' snippets). Skip rule: tests/fixtures holds frozen
+    # copies that pin older versions on purpose, and build output (build*),
+    # .git, node_modules and third-party trees (third_party, _deps) are not
+    # this project's sources; only text sources are read (.py, .md, .rst,
+    # .txt, .ipynb). A directory walk, not git: a tree from git archive has no
+    # .git.
+    root = Path(__file__).resolve().parents[1]
+    header = (root / "include" / "pineforge" / "pineforge.h").read_text(encoding="utf-8")
+    m = re.search(r"^#define PF_ABI_VERSION (\d+)\s*$", header, re.M)
+    assert m is not None
+    assert run_json.EXPECTED_PF_ABI == int(m.group(1))
+    script = (root / "scripts" / "run_strategy.py").read_text(encoding="utf-8")
+    s = re.search(r"^EXPECTED_PF_ABI = (\d+)\b", script, re.M)
+    assert s is not None
+    assert int(s.group(1)) == int(m.group(1))
+    frozen = root / "tests" / "fixtures"
+    found, wrong = [], []
+    for dirpath, dirnames, filenames in os.walk(root):
+        here = Path(dirpath)
+        dirnames[:] = [d for d in dirnames
+                       if d not in (".git", "node_modules", "third_party", "_deps")
+                       and not d.startswith("build")
+                       and here / d != frozen]
+        for name in filenames:
+            if not name.endswith((".py", ".md", ".rst", ".txt", ".ipynb")):
+                continue
+            path = here / name
+            try:
+                text = path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                continue
+            for hit in re.finditer(r"^\s*EXPECTED_PF_ABI\s*=\s*(\d+)\b", text, re.M):
+                rel = path.relative_to(root).as_posix()
+                found.append(rel)
+                if int(hit.group(1)) != int(m.group(1)):
+                    wrong.append(f"{rel}: {hit.group(1)}")
+    assert "scripts/run_strategy.py" in found and "docker/run_json.py" in found, found
+    assert wrong == [], wrong
+
+
 @pytest.mark.parametrize("cdll,returns,names,expected,text", [
     (OSError("fake.so: cannot open shared object file"), {}, CORE,
      {"reason": "load_failed"},
@@ -850,10 +906,8 @@ def test_load_bars_failures_stay_value_errors(tmp_path):
     (None, {}, CORE[1:], {"reason": "abi_missing"},
      "strategy .so predates pf_abi_version (ABI v1); rebuild it against the current "
      "pineforge runtime (pf_report_t grew)."),
-    # expectation corrected: 6 -> 7, because the public source adapter's
-    # placement struct gains the exit's requested percentage.
     (None, {"pf_abi_version": 3}, CORE, {"reason": "abi_mismatch", "abi": 3},
-     "pineforge ABI mismatch: .so reports 3, harness expects 7; rebuild."),
+     "pineforge ABI mismatch: .so reports 3, harness expects 10; rebuild."),
     (None, {}, tuple(n for n in CORE if n != "run_backtest_full"),
      {"reason": "symbol_missing", "missing": "run_backtest_full"},
      "the strategy library has no run_backtest_full"),

@@ -5,7 +5,7 @@
 namespace pineforge::source {
 
 inline bool modeled_pine_input(NativePriceProvenance provenance) noexcept {
-    return provenance != NativePriceProvenance::ObservedPrint;
+    return native_price_origin(provenance).modeled;
 }
 
 }

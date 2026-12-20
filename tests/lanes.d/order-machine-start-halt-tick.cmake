@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_order_machine_start_halt_tick)
+pineforge_add_unit_test(test_order_machine_start_halt_tick)

@@ -19,11 +19,20 @@ namespace no = pineforge::native_order;
 using namespace run_results_test;
 using Report = OwnedReport<pf::ReportC, &pf::BacktestEngine::free_report>;
 
+// The oldest replaced entry has left the root tail. Use the core's own
+// reader and census to prove it reached backing, even on a shared inode.
+struct RootReader { friend auto lookup(RootReader); };
+template<auto Method> struct RootAccess {
+    friend auto lookup(RootReader) { return Method; }
+};
+template struct RootAccess<&no::WorkingRequestCore::successor_root>;
+
 class RoundTripHost final : public pf::NativeStrategyHost {
 public:
     explicit RoundTripHost(bool batch_sink = false) : replace_entries_(batch_sink) {
         pf::CacheDefaults cache;
         cache.ledger_cache_max_bytes = 0;
+        cache.ta_history_pages = {}; // Require physical backing even at the first close.
         if (batch_sink) {
             cache.equity_curve_pages = {};
             cache.successor_root_pages = {};
@@ -55,6 +64,7 @@ public:
     }
 
     using pf::BacktestEngine::closed_trade_entry_comment;
+    using pf::BacktestEngine::report_sink_equity_scratch_region;
 
 private:
     void on_native_run_begin() override { bars_ = 0; }
@@ -223,7 +233,7 @@ ReleaseResult check_release(Measurements& out, std::string_view scenario, RoundT
     const auto release = attempt_release(host);
     const auto r = out.capture("R", scenario);
     const bool count_kept = host.closed_trade_count() == count;
-    const bool released = release.success && r.empty() && count_kept;
+    const bool released = release.success && r.empty() && ledger_empty(host) && count_kept;
     out.line("R", scenario) << " success=" << release.success << " code="
         << static_cast<unsigned>(release.code) << " message=" << std::quoted(release.message)
         << " closed_trades=" << host.closed_trade_count() << " expected_closed_trades=" << count << '\n';
@@ -233,7 +243,7 @@ ReleaseResult check_release(Measurements& out, std::string_view scenario, RoundT
     const auto r2 = out.capture("R2", scenario);
     const bool stub = release.refused_with(kStubMessage);
     const bool stable = same_files(r, r2) && host.closed_trade_count() == count;
-    const bool repeated = again.success && stable && r2.empty()
+    const bool repeated = again.success && stable && r2.empty() && ledger_empty(host)
         && refuses_read<pf::detail::RetiredTradeHistoryRead>(
             out, scenario, "closed_trade", [&] { (void)host.closed_trade(0); }, kReleasedMessage, "R2");
     out.line("R2", scenario) << " success=" << again.success << " unchanged=" << stable
@@ -251,27 +261,28 @@ ReleaseResult stream_case(Measurements& out) {
         begin(host, 1);
         feed(host, 1, 4 * kRoundTrips);
         const auto a = out.capture("A", scenario);
-        require_ledger(a);
+        require_ledger(host, a);
 
         complete(host);
         const auto ended = out.capture("B", scenario, "end");
-        require_ledger(ended);
+        require_ledger(host, ended);
         Report full;
         host.fill_report(&full.value);
         check_full_report(full.value, kRoundTrips);
         read_trade_results(host, 1, kRoundTrips);
+        consume_actions(host, kRoundTrips);
         const auto b = out.capture("B", scenario);
-        require_ledger(b);
-        require(keeps_files(a, ended, kCommandScratch) && keeps_files(ended, b) && keeps_files(b, ended),
+        require_ledger(host, b);
+        require(keeps_files(a, ended) && keeps_files(ended, b) && keeps_files(b, ended),
                 "stage B: completion or report read closed or replaced a results file");
         result = check_release(out, scenario, host, kRoundTrips);
 
         begin(host, 2);
-        check_next_begin(b, out.capture("C", scenario, "begin"));
+        check_next_begin(host, b, out.capture("C", scenario, "begin"));
         require(host.closed_trade_count() == 0, "stage C: stream begin retained the previous count");
         feed(host, 1, 4);
         const auto next_files = out.capture("C", scenario, "first_close");
-        require_ledger(next_files);
+        require_ledger(host, next_files);
         require(retired_files(b, next_files), "stage C: first close reused the previous run's files");
         complete(host);
         read_trade_results(host, 2, 1);
@@ -299,7 +310,7 @@ void active_refusal(Measurements& out, bool stub) {
         begin(host, 1);
         feed(host, 1, 4);
         const auto before = out.capture("REFUSAL", scenario, "before");
-        require_ledger(before);
+        require_ledger(host, before);
         const auto state = host.native_state();
         const auto refusal = attempt_release(host);
         const auto after = out.capture("REFUSAL", scenario, "after");
@@ -367,9 +378,13 @@ ReleaseResult batch_sink_case(Measurements& out) {
         require(host.last_run_status() == 0 && host.native_state().kind == pf::NativeLifecycleKind::Completed,
                 "fixture: batch run failed: " + host.last_error());
         const auto ended = out.capture("B", scenario, "end");
-        require_ledger(ended);
-        require(contains(ended, kReportScratch) && contains(ended, kOrderScratch) && contains(ended, kRoots),
-                "instrument: batch equity curve, command journal or successor roots not observed");
+        require_ledger(host, ended);
+        const auto curve = host.report_sink_equity_scratch_region();
+        const auto& core = pf::NativeExecutionConsumer::bound(host).request_core();
+        const auto journal = core.native_window_stats().journal;
+        require(curve.scratch && curve.scratch->storage_bytes() > 0
+                && journal.rows > 0 && core.history().size() > journal.rows,
+                "instrument: batch equity curve or spilled command journal not observed");
         Report report;
         host.fill_report(&report.value);
         check_summary(report.value, round_trips);
@@ -391,6 +406,10 @@ ReleaseResult batch_sink_case(Measurements& out) {
                         "fixture: retained command journal differs from submitted commands");
                 ++accepted;
             } else if (const auto* row = std::get_if<no::ReplacedEvent>(&*event.command)) {
+                require(!row->kept_handle() && row->successor_definition->root == row->predecessor()
+                        && (core.*lookup(RootReader{}))(row->successor().incarnation, nullptr)
+                            == row->predecessor().incarnation,
+                        "fixture: replacement did not publish its predecessor as root");
                 require(row->successor_request().label == order_label("entry", 1, replaced),
                         "fixture: retained command journal differs from replacement commands");
                 ++replaced;
@@ -398,9 +417,11 @@ ReleaseResult batch_sink_case(Measurements& out) {
         }
         require(accepted == 2 * round_trips && replaced == round_trips,
                 "fixture: missing accepted commands in retained journal");
+        require(core.tail_window_stats().successor_root_reads > 0,
+                "instrument: no successor root read from backing");
 
         const auto b = out.capture("B", scenario);
-        require_ledger(b);
+        require_ledger(host, b);
         require(keeps_files(ended, b) && keeps_files(b, ended),
                 "stage B: report reads changed which batch scratch files were open");
         result = check_release(out, scenario, host, round_trips, true);

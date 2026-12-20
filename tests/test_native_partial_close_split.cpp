@@ -20,10 +20,10 @@
 // between x = prev(r) and x = next(r). Every inexact case checks that. So the
 // absorbing lot closes r and the close's total is the request itself.
 //
-// Every case completes with one terminal fill of the close request: closed
-// units and filled_working equal to the request, remaining_after 0. The rows
-// are the whole lots, then r; the absorbing lot keeps fl(q - r) (or closes
-// whole when r is its full size); every other lot is untouched. The C++ cases
+// In the host cases U and each lot are admitted separately. The original
+// quotients still define the arithmetic controls below. The fills use the
+// admitted quantities, with no working units left. Each lot spends whole
+// steps, and only the resulting rows and balances convert to units. The C++ cases
 // run on the request core's staged and direct paths, which must agree bit for
 // bit, hashes included.
 //
@@ -66,6 +66,7 @@
 // failing check. Source-free: the kernel-only profile registers the row.
 #include "../src/engine_internal.hpp"
 #include "../src/native_execution_consumer.hpp"
+#include "native_admitted_sizes.hpp"
 
 #include <pineforge/native_c_api.h>
 #include <pineforge/native_host.hpp>
@@ -194,6 +195,18 @@ struct Case {
 
 std::vector<bool> members_of(const Case& c) {
     return c.scope.empty() ? std::vector<bool>(c.lots.size(), true) : c.scope;
+}
+
+// Rule 18: cut each request to whole steps, then report N steps as N × 1e-8.
+// All counts and sums in these books fit exactly in the split's doubles.
+Split split_counts(Case c) {
+    for (auto& lot : c.lots) lot = native_size_fixture::step_count(lot);
+    return split_of(c.lots, members_of(c), native_size_fixture::step_count(c.units));
+}
+
+std::vector<double> reported(std::vector<double> counts) {
+    for (auto& count : counts) count *= 1e-8;
+    return counts;
 }
 
 struct Fill {
@@ -384,10 +397,10 @@ void judge(const Case& c, const Split& s, const Outcome& o) {
         CHECK(f.terminal);
         CHECK(f.remaining_after == 0.0);
     }
-    CHECK(o.rows == s.rows);
-    CHECK(o.lots == s.survivors);
+    CHECK(o.rows == reported(s.rows));
+    CHECK(o.lots == reported(s.survivors));
     for (double lot : o.lots) CHECK(lot > 0.0);
-    const double held = fold(s.survivors);
+    const double held = fold(s.survivors) * 1e-8;
     CHECK(o.signed_units == (c.long_book ? held : -held));
 }
 
@@ -402,8 +415,11 @@ void run_cpp_case(const Case& c, bool expect_inexact) {
     const Outcome direct = run_cpp(c, true);
     print_outcome("staged", staged);
     print_outcome("direct", direct);
-    judge(c, s, staged);
-    judge(c, s, direct);
+    // derived from rule 18 and the 1e-8 unit
+    const Case expected = native_size_fixture::admitted(c);
+    const Split booked = split_counts(c);
+    judge(expected, booked, staged);
+    judge(expected, booked, direct);
     CHECK(staged == direct);
 }
 
@@ -412,18 +428,22 @@ void run_current_case(const Case& c) {
     const Split s = split_of(c.lots, members_of(c), c.units);
     print_split(c.name, s);
     CHECK(s.inexact());
+    // derived from rule 18 and the 1e-8 unit
+    const Case expected = native_size_fixture::admitted(c);
+    const Split booked = split_counts(c);
     for (bool direct : {false, true}) {
         Host* host = nullptr;
         const Outcome o = run_cpp(c, direct, &host);
         print_outcome(direct ? "direct" : "staged", o);
-        judge(c, s, o);
+        judge(expected, booked, o);
         CHECK(host && !host->current_threw_ && host->current_);
         if (host && host->current_) {
             const auto* e = std::get_if<no::ExecutionAppliedEvent>(&*host->current_);
             CHECK(e != nullptr);
             if (e) {
-                CHECK(e->closed_units == c.units);
-                CHECK(e->filled_working == c.units);
+                // derived from rule 18 and the 1e-8 unit
+                CHECK(e->closed_units == expected.units);
+                CHECK(e->filled_working == expected.units);
                 CHECK(e->terminal);
             }
         }
@@ -493,6 +513,9 @@ void run_c_case(const Case& c) {
     const Split s = split_of(c.lots, members_of(c), c.units);
     print_split(c.name, s);
     CHECK(s.inexact());
+    // derived from rule 18 and the 1e-8 unit
+    const Case expected = native_size_fixture::admitted(c);
+    const Split booked = split_counts(c);
     CHost h;
     h.c = &c;
     pf_native_callbacks_v1 table;
@@ -553,17 +576,19 @@ void run_c_case(const Case& c) {
                     f.closed_units, f.opened_units, f.filled_working, f.terminal);
     }
 
-    const double held = fold(s.survivors);
+    // derived from rule 18 and the 1e-8 unit
+    const double held = fold(booked.survivors) * 1e-8;
     CHECK(h.error == 0);
     CHECK(rc == PF_NATIVE_OK);
     CHECK(state.lifecycle == PF_NATIVE_LIFECYCLE_COMPLETED);
-    CHECK(lots == s.survivors.size());
+    CHECK(lots == booked.survivors.size());
     CHECK(signed_units == (c.long_book ? held : -held));
     CHECK(h.fills.size() == 1);
     if (h.fills.size() == 1) {
-        CHECK(h.fills.front().closed_units == c.units);
+        // derived from rule 18 and the 1e-8 unit
+        CHECK(h.fills.front().closed_units == expected.units);
         CHECK(h.fills.front().opened_units == 0.0);
-        CHECK(h.fills.front().filled_working == c.units);
+        CHECK(h.fills.front().filled_working == expected.units);
         CHECK(h.fills.front().terminal == 1);
     }
     strategy_native_host_free(h.host);
@@ -720,8 +745,11 @@ void run_battery() {
         const int failures_before = failures;
         const Outcome staged = run_cpp(c, false);
         const Outcome direct = run_cpp(c, true);
-        judge(c, s, staged);
-        judge(c, s, direct);
+        // derived from rule 18 and the 1e-8 unit
+        const Case expected = native_size_fixture::admitted(c);
+        const Split booked = split_counts(c);
+        judge(expected, booked, staged);
+        judge(expected, booked, direct);
         CHECK(staged == direct);
         if (failures != failures_before) {
             ++failed_books;
@@ -743,24 +771,35 @@ void run_battery() {
 
 void run_genuine_case(const Case& c) {
     scenario = c.name;
-    const Outcome staged = run_cpp(c, false);
-    const Outcome direct = run_cpp(c, true);
+    Host* staged_host = nullptr;
+    Host* direct_host = nullptr;
+    const Outcome staged = run_cpp(c, false, &staged_host);
+    const Outcome direct = run_cpp(c, true, &direct_host);
     std::printf("%s: U=%a\n", c.name, c.units);
     print_outcome("staged", staged);
     print_outcome("direct", direct);
-    // The request is refused, typed, and the run goes on (R5 lane K-ULP4).
+    // expectation corrected: callback failure -> one rejected opening, because
+    // only the last lot exceeds the count. The full roster never forms.
+    const std::vector<double> kept(c.lots.begin(), c.lots.end() - 1);
+    for (const Host* host : {staged_host, direct_host}) {
+        CHECK(host && host->last_error().empty());
+        int rejected = 0;
+        for (const auto& row : host->native_events(0)) {
+            if (!row.command) continue;
+            if (const auto* r = std::get_if<no::RejectedEvent>(&*row.command)) {
+                CHECK(r->reason == no::RequestRejectReason::InvalidQuantity);
+                ++rejected;
+            }
+        }
+        CHECK(rejected == 1);
+    }
     for (const Outcome* o : {&staged, &direct}) {
-        CHECK(o->completed);
-        CHECK(o->failure_code == 0);
+        CHECK(o->completed && o->failure_code == 0 && o->working == 0);
         CHECK(o->discriminator == 0);
-        CHECK(o->lots == c.lots);
+        CHECK(o->lots == kept && o->signed_units == fold(kept));
         CHECK(o->rows.empty());
         CHECK(o->fills.empty());
-        CHECK(o->working == 0);
-        CHECK(o->rejections.size() == 1);
-        CHECK(!o->rejections.empty()
-              && o->rejections.front()
-                     == static_cast<unsigned>(no::MatchRejectReason::UnrepresentableQuantity));
+        CHECK(o->rejections.empty());
     }
     CHECK(staged == direct);
 }
@@ -810,9 +849,7 @@ int main() {
     run_engine_case();
     run_battery();
 
-    // A reduction that cannot move the position (order_action::plan), a rest
-    // below half an ulp of its lot (the survivor 2^60 - 1 is not a binary64),
-    // and a rest a whole lot cannot decrement (2^60 - 1025 is not one either).
+    // The opening overflows with zero, one or two orders ahead of it.
     const double big = std::ldexp(1.0, 60);
     run_genuine_case({"genuine-plan", {big}, 1.0, Close::Reduce, true, {}, false, 1.0, 0.25});
     run_genuine_case({"genuine-survivor", {1024.0, big}, 1025.0, Close::Reduce, true, {}, false,

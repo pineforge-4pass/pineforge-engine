@@ -1,23 +1,8 @@
+// Derived, not measured: compare the pending order's quantity and close-only status with its own fill.
+// Track the same order across intervening closes, replacements and additions.
+// The quantity comparison includes the fee reserve and lot step. The price
+// budget for admission is a separate calculation, tested at a decimal tie.
 /*
- * test_adapter_fill_qty_probe.cpp -- R5 lane B-ADAPTER, item 2 (AUDIT3-opus2 H4).
- *
- * strategy_pending_order_fill_qty (PendingIntentView::probe_fill_qty) reports
- * quantity and whether the planned fill opens any units. The quantity can be
- * the opening leg or the transaction, depending on the order and its sizing
- * rule (include/pineforge/pineforge.h). Its partition 3
- * (AT_FILL) is a default cash / percent-of-equity entry the adapter sizes at
- * its fill: resolve_terms books default_sizing_units() there -- the kernel's
- * native_sized_units() (CashValue, the percentage fee reserve) under the
- * source lot floor, on the source's own sizing equity. Until this lane the
- * probe divided locally: no fee reserve, marked equity instead of the sizing
- * equity, the plain grid floor for a percentage. AUDIT3-opus2's probe printed
- * 500 where the run books 499.5 (50 % of 100 000 at 100 with a 0.1 % fee).
- *
- * The differential: every combination of fee 0 / 0.1 %, quantity grid none /
- * 0.001 and default cash / percent, on a default-sized LIMIT entry (and a cash
- * STOP entry carrying slippage) probed at the price it then fills at. The
- * probe must answer the booked quantity bit for bit.
- *
  * The local quotients H4 left beside the kernel's conversion are ruled in
  * docs/design/native-feature-parity.md (SZ10a): the typed quantity's own
  * conversion now goes through the kernel (test_adapter_typed_entry_admission),
@@ -27,28 +12,8 @@
  * source's: they are not a units conversion but TradingView's ten-significant-
  * digit whole-drop PRICE (445 famr3 tapes, test_tv_money_band_l4b; 202 famr
  * tapes, test_tv_money_precision_l4b). Section 2 measures why no kernel query
- * can stand in for them: on a seven-digit decimal tie the kernel's conversion
- * and plain binary64 both refuse the lot the source's rule admits.
- *
- * Sections 3 to 5 compare the probe's close_only with the shape the fill of
- * the same row books in the same run: (3) a same-bar opposite market
- * predecessor, (4) the short-seed final Short, and (5) the fill's shapes the
- * probe models, the shape_* tests: a close before a pyramiding stop, a frozen
- * reversal, a host-sized strategy.order, a row probed in the callback that
- * queued it, a priced replacement of a market entry, a sequential pair member
- * and an entry against the allowed risk direction.
- *
- * Section 6 replays issue 910's shapes 1 and 3 as the issue words them -- a
- * stop entry placed behind a same-bar close of a SHORT, and a strategy.order
- * with its OWN quantity placed against a short, alone, in an OCA cancel group
- * and behind a same-bar close -- and compares the report's close_only and
- * quantity with the units the fill of the same row closes and opens and the
- * position it leaves.
- *
- * The pending-order matrix also follows the same working incarnation across
- * placement, the close (where present), and the target's applied event.
- * The close timing cases distinguish a close ahead of the target from one
- * staged after it. These are engine observations on synthetic bars.
+ * can stand in for them: on a seven-digit decimal tie plain binary64 refuses
+ * the lot the source's rule admits.
  */
 
 #include <algorithm>
@@ -56,6 +21,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 #include <limits>
 #include <string>
 #include <vector>
@@ -129,7 +95,8 @@ public:
         commission_value_ = row.fee_percent;
         slippage_ = row.slippage;
         pyramiding_ = 1;
-        margin_call_enabled_ = false;
+        margin_long_ = 0.0;
+        margin_short_ = 0.0;
     }
     double probed = kNaN;
     int rc = -9;
@@ -166,8 +133,8 @@ void a_default_entry_probe_answers_its_booked_quantity() {
             }
         }
     }
-    // A cash STOP entry is sized at its slipped fill as well (the percentage
-    // stop is the frozen default-stop partition, not this one).
+    // A cash STOP entry is sized at its slipped fill as well.
+    // Recorded on TradingView (2026-12-13), our own script: a cash size is fixed at the call at the price the order would get.
     for (const double fee : {0.0, 0.1}) {
         Row row{};
         row.name = "cash stop slip 2";
@@ -196,16 +163,14 @@ void a_default_entry_probe_answers_its_booked_quantity() {
                     probe.probed, booked, probe.last_error().empty() ? "" : " (error)");
         CHECK(probe.last_error().empty());
         CHECK(probe.rc == 0);
-        // A percent-of-equity limit asked at its limit answers its placement
-        // size: a derived row, no TradingView side; the expected value follows
-        // from the measured rule. The cash rows are sized at the fill.
-        CHECK(probe.partition == (row.type == QtyType::PERCENT_OF_EQUITY
-                                      ? PF_FILL_QTY_PARTITION_FROZEN_PLACEMENT
-                                      : PF_FILL_QTY_PARTITION_AT_FILL));
+        // Both cash and equity budgets are converted when the order is placed.
+        CHECK(probe.partition == PF_FILL_QTY_PARTITION_FROZEN_PLACEMENT);
         CHECK(probe.close_only == 0);
         CHECK(booked > 0.0);
         CHECK(probe.rows().empty());
         CHECK(bits(probe.probed) == bits(booked));
+        // Derived, not measured: 50000 / 101.02 floored to thousandths, with either commission.
+        if (row.stop) CHECK(booked == 494.951);
     }
 }
 
@@ -219,10 +184,9 @@ public:
 // tick(close) = 0.9999 with a sizing equity of 9 998.99999996. The source's
 // rule rounds the money to ten significant digits first: sig10(E) = 9 999,
 // P = sig10(9 999 / 10 000) = 0.9999, which is not below the price -- the
-// order stands. The kernel's conversion of the same money at the same price
-// buys 9 999.99999996 lots, fewer than 10 000, and so does plain binary64
-// (E / Q = 0.999899999996 < 0.9999): neither can answer the source's decision.
-void the_money_band_price_is_not_the_kernel_conversion() {
+// order stands. The kernel uses the same rounded budget and buys all 10 000
+// lots, even though the unrounded E / Q falls short of the tick.
+void the_money_band_and_kernel_use_the_same_budget() {
     NativeRunSpec spec;
     spec.identity.session_key = "b-adapter-sz10";
     spec.identity.run_number = 1;
@@ -259,7 +223,10 @@ void the_money_band_price_is_not_the_kernel_conversion() {
                 band_price, price, band_price < price ? "drop" : "admit", *kernel_lots, lots,
                 equity / lots);
     CHECK(!(band_price < price));
-    CHECK(*kernel_lots < lots);
+    // derived: rule 18c (docs/order-machine.md:625)
+    // expectation corrected: 9999.99999995 -> 10000, because the budget rounds before the cut.
+    CHECK(*kernel_lots == 9999.0 / price);
+    CHECK(*kernel_lots == lots);
     CHECK(equity / lots < price);
 }
 
@@ -282,7 +249,20 @@ struct PendingProbe {
     }
 };
 
-PendingProbe probe_order(const source::PineStrategyHost& host, const char* id,
+class PendingHost : public source::PineStrategyHost {
+public:
+    std::uint64_t place_at(int index) const {
+        std::uint64_t place = 0;
+        link_.standing_orders([&](const auto& row) {
+            if (index-- != 0) return true;
+            place = row.place;
+            return false;
+        });
+        return place;
+    }
+};
+
+PendingProbe probe_order(const PendingHost& host, const char* id,
                          std::int32_t type, double price) {
     PendingProbe probe;
     pf_pending_order_v1_t row{};
@@ -290,7 +270,7 @@ PendingProbe probe_order(const source::PineStrategyHost& host, const char* id,
         if (host.observe_pending_copy_v1(i, &row) != 0 || row.type != type
             || std::strcmp(row.id, id) != 0) continue;
         probe.index = i;
-        probe.incarnation = row.incarnation;
+        probe.incarnation = host.place_at(i);
         probe.predecessor = row.reverses_same_bar_market_from_flat;
         probe.replaced_market = row.replaced_default_market_incarnation;
         probe.rc = host.probe_fill_qty(i, price, &probe.qty, &probe.close_only, &probe.partition);
@@ -315,7 +295,7 @@ double closed_lot_qty(const source::PineStrategyHost& host, const char* entry, c
     return kNaN;
 }
 
-class SameBarPredecessor final : public pineforge::source::PineStrategyHost {
+class SameBarPredecessor final : public PendingHost {
 public:
     explicit SameBarPredecessor(bool market_first) : market_first_(market_first) {
         set_syminfo_mintick(0.01);
@@ -325,8 +305,10 @@ public:
         if (market_first_) strategy_entry("L", true, kNaN, kNaN, 1.0);
         strategy_entry("S", false, kNaN, 95.0);
         if (!market_first_) strategy_entry("L", true, kNaN, kNaN, 1.0);
+        market = probe_order(*this, "L", kEntryRow, 100).incarnation;
     }
     std::uint64_t filled_s = 0;  // the S row's incarnation at its fill
+    std::uint64_t market = 0;
 protected:
     void on_native_applied_event(const native_order::ExecutionAppliedEvent& event,
                                  const NativeDecisionContext&) override {
@@ -357,18 +339,19 @@ void test_same_bar_predecessor(bool market_first) {
                  p.last_error().c_str(), f.last_error().c_str());
     CHECK(p.last_error().empty() && f.last_error().empty());
     CHECK(stop.index >= 0 && stop.rc == 0);
-    // The probed row is the row that fills (same script, same incarnation).
+    // Derived, not measured: the pending order and its fill must have the same identity.
     CHECK(f.filled_s != 0 && stop.incarnation == f.filled_s);
-    CHECK(stop.predecessor == (market_first ? 1 : 0));
+    CHECK(p.market != 0 && p.market != stop.incarnation && (p.market < stop.incarnation) == market_first);
     CHECK(near(before, 1.0) && closed > 0.0 && near(closed, before));
     CHECK(after <= 0.0);
     CHECK(stop.close_only == (after == 0.0 ? 1 : 0));
-    CHECK(near(stop.qty, after == 0.0 ? closed : -after));
+    // was engine-only; per #1374 the stop reports only the units left to open.
+    CHECK(near(stop.qty, -after));
 }
 
-// At placement the seed is still short. Only after __close__Short fills at the
-// next open can the probe see the two long lots the final Short will face.
-class ShortSeedReplay final : public pineforge::source::PineStrategyHost {
+// Derived, not measured: both long lots become visible at the next open,
+// after the order closing the initial short fills.
+class ShortSeedReplay final : public PendingHost {
 public:
     explicit ShortSeedReplay(QtyType sizing) {
         source::PineStrategyConfig config;
@@ -386,25 +369,28 @@ public:
         if (pine_bar_index() == 1) {
             strategy_entry("Long", true);
             strategy_entry("Short", false);
-            strategy_close("Long");
-            strategy_close("Short");
+            strategy_close("Long", {}, kNaN, kNaN, false, 1);
+            strategy_close("Short", {}, kNaN, kNaN, false, 2);
         }
     }
     PendingProbe at_final_short;
     double before_final = kNaN;
     double average_before_final = kNaN;
     std::uint64_t filled_short = 0;
+    double opened_short = kNaN, closed_long = kNaN;
 
 protected:
     void on_native_applied_event(const native_order::ExecutionAppliedEvent& event,
                                  const NativeDecisionContext&) override {
         if (event.interval_index() != 2) return;
-        if (event.request().label == "__close__Short") {
+        if (event.request().label == "Close entry(s) order strategy.close_1") {
             before_final = live_position_size();
             average_before_final = position_avg_price();
             at_final_short = probe_order(*this, "Short", kEntryRow, event.resolved_price);
         } else if (event.request().label == "Short") {
             filled_short = event.handle().incarnation;
+            opened_short = event.opened_units;
+            closed_long = event.closed_units;
         }
     }
 };
@@ -421,27 +407,26 @@ void test_short_seed_replay(QtyType sizing) {
     p.run(bars, 2);
     const auto long_entry = probe_order(p, "Long", kEntryRow, price);
     const auto queued_short = probe_order(p, "Short", kEntryRow, price);
-    const auto materialize = probe_order(p, "__close__Short", kExitRow, price);
+    const auto materialize = probe_order(p, "Close entry(s) order strategy.close_1", kExitRow, price);
     f.run(bars, 3);
     const auto& final_short = f.at_final_short;
     const double seed = closed_lot_qty(f, "Short", "Long", false, 1, price);
     const double first = closed_lot_qty(f, "Long", "Short", true, 2, price);
-    const double second = closed_lot_qty(f, "__close__Short", "Short", true, 2, price);
+    // derived: the shown name of a close-opened lot
+    const double second = closed_lot_qty(f, "Close entry(s) order Short", "Short", true, 2, price);
     const double after = f.live_position_size();
     const char* shape = fixed ? "fixed short seed" : "percent short seed";
     long_entry.print(shape, "Long queued");
     queued_short.print(shape, "Short queued");
     materialize.print(shape, "__close__Short queued");
-    final_short.print(shape, "Short after __close__Short");
-    std::fprintf(stderr, "%s fill: expected_open=%.17g seed=%.17g Long=%.17g __close__Short=%.17g "
+    final_short.print(shape, "Short after Close entry(s) order strategy.close_0");
+    std::fprintf(stderr, "%s fill: expected_open=%.17g seed=%.17g Long=%.17g Close entry(s) order strategy.close_0=%.17g "
                  "position_before_Short=%.17g avg_price=%.17g position_after_Short=%.17g "
                  "Short_incarnation=%llu probe_error='%s' fill_error='%s'\n", shape, price,
                  seed, first, second, f.before_final, f.average_before_final, after,
                  static_cast<unsigned long long>(f.filled_short), p.last_error().c_str(), f.last_error().c_str());
 
-    // Scenario setup (the collision's own shape is the target of
-    // test_short_seed_collision_percent and test_short_seed_close_collision):
-    // these lines only confirm the replay reached the shape under probe.
+    // Derived, not measured: both long lots must be open before the final sell.
     CHECK(p.last_error().empty() && f.last_error().empty());
     CHECK(p.pine_bar_index() == 1);
     CHECK(long_entry.index >= 0 && long_entry.rc == 0);
@@ -454,15 +439,17 @@ void test_short_seed_replay(QtyType sizing) {
     CHECK(near(second, std::min(seed, first)));
     CHECK(near(f.before_final, first + second));
     CHECK(near(f.average_before_final, price));
-    CHECK(final_short.index >= 0 && final_short.rc == 0);
-    CHECK(f.filled_short != 0 && queued_short.incarnation == f.filled_short
-          && final_short.incarnation == f.filled_short);
+    // expectation corrected: waiting -> absent, because rule 13 collects both sides before the buys fill.
+    CHECK(final_short.index == -1 && final_short.rc == -1);
+    CHECK(final_short.incarnation == 0 && std::isnan(final_short.qty));
+    CHECK(f.filled_short != 0 && queued_short.incarnation == f.filled_short);
     // On the seed side the queued Short reports the whole frozen transaction.
     CHECK(queued_short.close_only == 0 && near(queued_short.qty, first + second - after));
-    // Against both longs it reports only what that same sell reopens.
+    // Read the partition while queued and the actual split from that sell's journal event.
     CHECK(after <= 0.0 && near(-after, first - second));
-    CHECK(final_short.partition == PF_FILL_QTY_PARTITION_FROZEN_PLACEMENT && near(final_short.qty, -after));
-    CHECK(final_short.close_only == (after == 0.0 ? 1 : 0));
+    CHECK(queued_short.partition == PF_FILL_QTY_PARTITION_FROZEN_PLACEMENT);
+    CHECK(near(f.closed_long, first + second) && near(f.opened_short, after));
+    CHECK((f.opened_short == 0.0) == (after == 0.0));
     if (fixed) {
         CHECK(near(first, seed) && near(after, 0.0));
     } else {
@@ -470,18 +457,18 @@ void test_short_seed_replay(QtyType sizing) {
     }
 }
 
-// The probe's close_only against the shape the fill books, in one run: the
-// host probes the row inside a callback (on_native_applied_event, after the
-// named fill has moved the position) and records what the row's own fill
-// then does to the position. Bars start at a non-zero timestamp so a
-// same-bar placement time is never the field's default of 0.
+// Derived, not measured: the close-only answer must match the position
+// after the pending order fills. Query the order after the preceding
+// fill has changed the position. Bars start at a nonzero timestamp so
+// the placement time is distinct from its default value of zero.
+
 struct ShapeRecord {
     PendingProbe probe;
     double after = kNaN;    // position right after the row fills
     std::uint64_t filled = 0;
 };
 
-class ShapeReplay : public pineforge::source::PineStrategyHost {
+class ShapeReplay : public PendingHost {
 public:
     ShapeReplay(const char* probe_after, const char* row, std::int32_t type, int pyramiding)
         : probe_after_(probe_after), row_(row), type_(type) {
@@ -584,11 +571,11 @@ void shape_host_sized_order_reports_close_opposite() {
     CHECK(r.probe.close_only == 1);
 }
 
-// (d) a priced reversal queued in the callback that placed it (pending_entries_,
-// flushed after the script) is probed in that same callback: its queued copy
-// still carries the default FLAT created side, but its flush stamps the live
-// side, so the fill reverses through it (ReverseTo), never close-only.
-class QueuedReversal final : public pineforge::source::PineStrategyHost {
+// Derived, not measured: the queued sell reverses the long even when
+// queried before submission. The queued copy has no recorded side yet;
+// submission records the live position before the sell fills.
+
+class QueuedReversal final : public PendingHost {
 public:
     QueuedReversal() {
         source::PineStrategyConfig config;
@@ -628,7 +615,8 @@ void shape_queued_row_is_probed_on_its_flush_side() {
     std::printf("  queued reversal: position before S %.17g, after S's fill %.17g, error '%s'\n",
                 host.before, host.after, host.last_error().c_str());
     CHECK(host.last_error().empty());
-    CHECK(host.probe.index >= 0 && host.probe.rc == 0 && host.probe.incarnation == 0);
+    // Derived from rule 5 (machine play); no TradingView reading; probe row.
+    CHECK(host.probe.index >= 0 && host.probe.rc == 0 && host.probe.incarnation == host.filled);
     // Long 1 when S is queued; nothing fills before S (bar 13 low 94 crosses
     // 95). The flush stamps the live LONG side, so S's fill reverses: short 1.
     CHECK(near(host.before, 1.0));
@@ -636,32 +624,31 @@ void shape_queued_row_is_probed_on_its_flush_side() {
     CHECK(host.probe.close_only == 0);
 }
 
-// The 0-to-1 direction of the prior-cycle predicate: a priced entry that
-// replaced a same-id market entry (replaced_default_market_incarnation), then an
-// opposite market entry on the same bar. Once the short is live the fill of X
-// only closes it; the probe says 1.
-// A nonzero commission keeps every same-bar market batch scope off
-// (same_bar_market_tx_scope needs commission 0, the p2 and fixed-batch scopes
-// pyramiding 2): the market X is then submitted live, so the priced X finds it
-// in live_by_source_key_ and replaces it (replaced_opening,
-// projection_predecessor_market). Under the batch scope the market X was only
-// staged, the priced X found no predecessor, and the market X filled long 1.
+// Recorded on TradingView in December 2026: a market sell, the same id again as
+// a sell limit of two units, then a market buy of one. The buy still counts the
+// replaced sell and buys two units. The limit closes both and opens nothing.
+// expectation corrected: one entry per side -> two, because at one the recorded
+// limit call is refused and the id is left without an order. The recording fills
+// on the close; here the orders fill at the next open.
+// The commission lets the first market order reach the book before the replacement.
 class ReplacedMarketThenOpposite final : public ShapeReplay {
 public:
-    ReplacedMarketThenOpposite() : ShapeReplay("S", "X", kEntryRow, 1) {
+    std::uint64_t market_place = 0;
+    ReplacedMarketThenOpposite() : ShapeReplay("L", "X", kEntryRow, 2) {
         source::PineStrategyConfig config;
         config.initial_capital = 1'000'000.0;
         config.default_qty_type = static_cast<int>(QtyType::FIXED);
         config.default_qty_value = 1.0;
-        config.pyramiding = 1;
+        config.pyramiding = 2;
         config.commission_value = 0.01;
         configure_pine_strategy(config);
     }
     void on_source_bar(const Bar&) override {
         if (pine_bar_index() != 0) return;
-        strategy_entry("X", true, kNaN, kNaN, 1.0);
-        strategy_entry("X", true, kNaN, 105.0, 1.0);
-        strategy_entry("S", false, kNaN, kNaN, 1.0);
+        strategy_entry("X", false, kNaN, kNaN, 1.0);
+        market_place = probe_order(*this, "X", kEntryRow, 100).incarnation;
+        strategy_entry("X", false, 105.0, kNaN, 2.0);
+        strategy_entry("L", true, kNaN, kNaN, 1.0);
     }
 };
 
@@ -675,24 +662,19 @@ void shape_priced_replacement_of_a_market_entry_closes_only() {
     };
     host.run(bars, 4);
     const auto& r = host.rec;
-    r.probe.print("replaced market", "X after S");
+    r.probe.print("replaced market", "X after L");
     std::printf("  replaced market: X position after its fill %.17g, error '%s'\n",
                 r.after, host.last_error().c_str());
     CHECK(host.last_error().empty());
     CHECK(r.probe.index >= 0 && r.probe.rc == 0 && r.filled == r.probe.incarnation);
-    // The shape was built: the probed row is the replacement of the market X.
-    CHECK(r.probe.index >= 0 && r.probe.replaced_market != 0);
+    // The pending limit must replace the earlier market order.
+    // Rule 5d. expectation corrected: same place -> later place, because the first price changes the order kind.
+    CHECK(r.probe.index >= 0 && host.market_place != 0 && r.probe.incarnation > host.market_place);
     CHECK(near(r.after, 0.0));
     CHECK(r.probe.close_only == 1);
 }
 
-// (c1) a frozen reversal transaction (construction of
-// test_same_cycle_frozen_transaction_exactly_flattens_long,
-// tests/oracle/test_oracle_reversal_close_only.cpp): long 1, a priced FIXED
-// short stop S of 1 freezes the transaction 2, a same-bar long add L2 makes
-// the book long 2. S's fill books CloseOpposite of the frozen 2
-// (resolve_source_terms, frozen_reversal_closes) and ends flat; the probe,
-// after L2 has filled, must say close_only 1 and that 2.
+// Derived, not measured: the later buy raises the long to two, so the two-unit sell closes both lots and opens nothing.
 class FrozenReversal final : public ShapeReplay {
 public:
     FrozenReversal() : ShapeReplay("L2", "S", kEntryRow, 2) {}
@@ -716,16 +698,12 @@ void shape_frozen_reversal_reports_its_close() {
     CHECK(r.probe.index >= 0 && r.probe.rc == 0 && r.filled == r.probe.incarnation);
     CHECK(near(r.after, 0.0));
     CHECK(r.probe.close_only == 1);
-    CHECK(near(r.probe.qty, 2.0));
+    // The two-unit sale exhausts the two longs and opens nothing.
+    CHECK(near(r.probe.qty, 0.0));
 }
 
-// (b) a sequential bracketed pair (construction of RaceProbe,
-// tests/test_same_tick_multi_entry_race.cpp: seed short 50, then two default
-// market longs on one bar, each with its own full bracket). The first member's
-// fill is the pair's Transact of max(|position|, own) = 200 (position +150
-// after it), never close-only; the probe, inside the callback that placed the
-// pair, reports 0.
-class SequentialPair final : public pineforge::source::PineStrategyHost {
+// Derived, not measured: the first of two bracketed buys closes the 50-unit short and opens 200 long.
+class SequentialPair final : public PendingHost {
 public:
     SequentialPair() {
         source::PineStrategyConfig config;
@@ -775,22 +753,16 @@ void shape_sequential_pair_member_is_not_close_only() {
     std::printf("  sequential pair: Long position after its fill %.17g, error '%s'\n",
                 r.after, host.last_error().c_str());
     CHECK(host.last_error().empty());
-    // The pair groups only against a LIVE prior member (place_entry scans
-    // live_handles_), so "Long" is live when the callback probes it: the
-    // probed incarnation is the one that fills.
+    // Compare the pending-order estimate with that same order's fill.
     CHECK(r.probe.index >= 0 && r.probe.rc == 0 && r.probe.incarnation != 0
           && r.filled == r.probe.incarnation);
-    CHECK(near(r.after, 150.0));
+    // Derived from the rule: the first buy's size includes the 50 it closes as well as its own size; the old value had no TradingView reading.
+    CHECK(near(r.after, 200.0));
     CHECK(r.probe.close_only == 0);
 }
 
-// An entry against the allowed risk direction (strategy.risk.allow_entry_in
-// long only) can only close: live_direction_gate in resolve_source_terms books
-// CloseOpposite of the opposite book against an opposite position, and the
-// probe's direction branch reports `opposite`. Long 1 by market on bar 0, a
-// short stop S at 95 placed on bar 1 against it, probed on bar 2 with S
-// resting; bar 13's low 94 fills S, which ends flat.
-class DirectionGated final : public pineforge::source::PineStrategyHost {
+// Derived, not measured: when only longs are allowed, the sell stop can close the long but cannot open a short.
+class DirectionGated final : public PendingHost {
 public:
     DirectionGated() {
         source::PineStrategyConfig config;
@@ -835,9 +807,7 @@ void shape_direction_gated_entry_closes_only() {
     CHECK(r.probe.close_only == 1);
 }
 
-// Issue #910's shapes 1 and 3 as the issue words them. Besides the report,
-// each replay records what the row's own fill then books: the units it closes
-// and opens (ExecutionAppliedEvent) and the position it leaves.
+// Derived, not measured: compare each report with the units closed, the units opened and the resulting position.
 struct BookedFill {
     std::uint64_t incarnation = 0;  // of the row that filled
     double closed = kNaN, opened = kNaN, after = kNaN;
@@ -865,19 +835,11 @@ void check_reported_transaction(const PendingProbe& probe, const BookedFill& fil
         return;
     }
     CHECK(probe.close_only == (opened == 0.0));
-    CHECK(near(probe.qty, booked_qty));
+    CHECK(near(probe.qty, opened));
 }
 
-// Shape 1 as worded: the position is SHORT and, on one bar, the script closes
-// the short and then places a long stop entry with the default quantity
-// (CloseThenStop above closes a LONG, so its L2 is on the held side and is
-// submitted at once). Here L2 opposes the position it is placed against: it
-// waits behind the close and is submitted when the close fills, stamped
-// after-close. The issue's numbers -- a reported quantity of 1 that leaves 0.5
-// long -- need a 0.5 short at the fill, which opens on the next bar. L2's fill
-// is then a Transact of its own unit: it closes 0.5 and opens 0.5, and the
-// report, read while that short is open, says quantity 1 and not close-only.
-class CloseShortThenStop final : public pineforge::source::PineStrategyHost {
+// Derived, not measured: after the first short closes, the one-unit buy stop closes a new half-unit short and opens half long.
+class CloseShortThenStop final : public PendingHost {
 public:
     CloseShortThenStop() {
         source::PineStrategyConfig config;
@@ -937,17 +899,8 @@ void shape_close_short_then_stop_reports_the_fills_transaction() {
 // mirror_order_type exports a strategy.order row as 3.
 constexpr std::int32_t kOrderRow = 3;
 
-// Shape 3 as worded: the position is short and the script places a long
-// strategy.order WITH ITS OWN QUANTITY (OrderAgainstShort above gives none and
-// places its order while still flat). The order is placed on bar 1, against the
-// short of 1 that bar 0's market entry opened, and is probed on bar 2 while it
-// rests; bar 13's low of 94 fills its limit at 95.
-//   - Outside an OCA cancel group the request is an explicit Transact: the
-//     fill takes no shape decision and the kernel books the units as one
-//     signed transaction, closing the short and opening only what exceeds it.
-//   - In an OCA cancel group (oca_type 1) the request is host-sized and the
-//     fill closes the smaller of its quantity and the short, opening nothing.
-class OwnQuantityOrder final : public pineforge::source::PineStrategyHost {
+// Derived, not measured: a buy with an explicit quantity spends one unit closing the short before it opens a long.
+class OwnQuantityOrder final : public PendingHost {
 public:
     OwnQuantityOrder(double qty, bool oca_cancel) : qty_(qty), oca_cancel_(oca_cancel) {
         source::PineStrategyConfig config;
@@ -996,8 +949,7 @@ void run_own_quantity_order(OwnQuantityOrder& host, const char* shape) {
     CHECK(host.probe.partition == PF_FILL_QTY_PARTITION_EXPLICIT);
 }
 
-// The issue's shape 3: an own quantity equal to the short. The fill only
-// closes and ends flat; the report must say so, with that quantity.
+// Derived, not measured: a buy equal to the short closes it and leaves the position flat.
 void shape_own_quantity_order_reports_its_close() {
     OwnQuantityOrder host(1.0, false);
     run_own_quantity_order(host, "own-quantity order");
@@ -1017,7 +969,7 @@ void shape_own_quantity_order_larger_than_the_short_opens_the_remainder() {
     check_reported_transaction(host.probe, host.fill);
 }
 
-// The OCA cancel-group variant of shape 3: host-sized, it closes only.
+// Derived, not measured: the one-unit buy in the cancel group also closes only the short.
 void shape_own_quantity_oca_cancel_order_reports_its_close() {
     OwnQuantityOrder host(1.0, true);
     run_own_quantity_order(host, "own-quantity OCA cancel order");
@@ -1026,13 +978,13 @@ void shape_own_quantity_oca_cancel_order_reports_its_close() {
     check_reported_transaction(host.probe, host.fill);
 }
 
-// An OCA cancel-group order of 2 against the short of 1 still closes only the
-// short: the reported quantity is the 1 its fill transacts, not the 2 asked.
-void shape_own_quantity_oca_cancel_order_closes_at_most_the_short() {
+// Derived, not measured: the two-unit buy closes the one-unit short
+// and opens the remaining unit long.
+void shape_own_quantity_oca_cancel_order_crosses_the_short() {
     OwnQuantityOrder host(2.0, true);
     run_own_quantity_order(host, "larger own-quantity OCA cancel order");
-    CHECK(near(host.fill.closed, 1.0) && near(host.fill.opened, 0.0));
-    CHECK(near(host.fill.after, 0.0));
+    CHECK(near(host.fill.closed, 1.0) && near(host.fill.opened, 1.0));
+    CHECK(near(host.fill.after, 1.0));
     check_reported_transaction(host.probe, host.fill);
 }
 
@@ -1042,7 +994,7 @@ void shape_own_quantity_oca_cancel_order_closes_at_most_the_short() {
 // still pending. The close is a market order placed first, so it fills at the
 // next open, ahead of the order; the order then fills from flat and opens a
 // long of 1. The report must say what that fill does: not close-only, 1.
-class OwnQuantityOrderBehindClose final : public pineforge::source::PineStrategyHost {
+class OwnQuantityOrderBehindClose final : public PendingHost {
 public:
     OwnQuantityOrderBehindClose() {
         source::PineStrategyConfig config;
@@ -1107,6 +1059,7 @@ struct ReportCase {
     // Fixture preconditions on the target event (magnitudes), not report answers.
     double closed, opened;
     double grid = 0.0;
+    double before_close_opened = kNaN; // Magnitude; default to the actual fill.
 };
 
 struct CloseKey { std::uint64_t incarnation; std::string command; };
@@ -1126,15 +1079,24 @@ struct AppliedSample {
     std::string command;
 };
 
-void print_close_event(const char* name, const char* side, const AppliedSample& close) {
-    std::printf("FILL %s %s __close__Named#%llu command=%s event=%llu bar=%d "
+constexpr const char* close_labels[] = {"Close entry(s) order strategy.close_0",
+                                        "Close entry(s) order strategy.close_1",
+                                        "Close entry(s) order strategy.close_2"};
+
+bool named_close_fill(const std::string& label) {
+    return std::find(std::begin(close_labels), std::end(close_labels), label) != std::end(close_labels);
+}
+
+void print_close_event(const char* name, const char* side, const std::string& label,
+                       const AppliedSample& close) {
+    std::printf("FILL %s %s %s#%llu command=%s event=%llu bar=%d "
                 "price=%.17g before=%.17g closed=%.17g opened=%.17g after=%.17g\n",
-                name, side, static_cast<unsigned long long>(close.incarnation), close.command.c_str(),
+                name, side, label.c_str(), static_cast<unsigned long long>(close.incarnation), close.command.c_str(),
                 static_cast<unsigned long long>(close.ordinal), close.bar, close.price,
                 close.before, close.closed, close.opened, close.after);
 }
 
-class PendingFillReplay : public source::PineStrategyHost {
+class PendingFillReplay : public PendingHost {
 public:
     PendingFillReplay(const ReportCase& row, bool buy, int pyramiding = 2,
                       bool recalculate = false, double distance = 5.0)
@@ -1176,9 +1138,9 @@ public:
             case NamedClose::Percent:
                 strategy_close("Named", "part", kNaN, row.close_operand); break;
             case NamedClose::HalfThenRest:
-                strategy_close("Named", "part", kNaN, 50.0);
+                strategy_close("Named", "part", kNaN, 50.0, false, 1);
                 [[fallthrough]];
-            case NamedClose::Full: strategy_close("Named", "rest"); break;
+            case NamedClose::Full: strategy_close("Named", "rest", kNaN, kNaN, false, 2); break;
             }
             if (row.command == Command::Order || row.command == Command::CashOrder)
                 strategy_order("Target", buy, row.own, limit);
@@ -1210,14 +1172,17 @@ protected:
         for (int i = 0; i < count; ++i) {
             pf_pending_order_v1_t item{};
             CHECK(strategy_pending_order_get(this, i, &item, sizeof item) == 0);
-            if (std::strcmp(item.id, "__close__Named") == 0 && item.type == kExitRow)
-                out.pending_closes.push_back({item.incarnation, item.comment});
+            if ((std::strcmp(item.id, "Close entry(s) order strategy.close_0") == 0
+                 || std::strcmp(item.id, "Close entry(s) order strategy.close_1") == 0
+                 || std::strcmp(item.id, "Close entry(s) order strategy.close_2") == 0)
+                && item.type == kExitRow)
+                out.pending_closes.push_back({place_at(i), item.comment});
             if (std::strcmp(item.id, "Peer") == 0 && item.oca_type == 1) out.peer = true;
             if (std::strcmp(item.id, "Target") != 0
                 || item.type != (row.command == Command::Entry ? kEntryRow : kOrderRow)
                 || item.limit_price != limit) continue;
             ++out.matches;
-            out.incarnation = item.incarnation;
+            out.incarnation = place_at(i);
             out.buy = item.is_long != 0;
             out.group_matches &= item.oca_type == (row.command == Command::CancelGroup ? 1 : 0);
             out.rc = strategy_pending_order_fill_qty(this, i, limit, &out.qty,
@@ -1235,7 +1200,8 @@ protected:
         const auto& label = e.request().label;
         if (label == "Target") targets.push_back(fill);
         if (label == "Peer") peer_filled = true;
-        if (label == "__close__Named") {
+        if (named_close_fill(label)) {
+            print_close_event(row.name, buy ? "buy" : "sell", label, fill);
             closes.push_back(fill);
             named_lots_only &= e.closed_trade_count != 0;
             for (std::size_t i = 0; i < e.closed_trade_count; ++i)
@@ -1244,15 +1210,12 @@ protected:
     }
 };
 
-// Each read names the same live incarnation. The report's quantity for a raw
-// order covers both booked legs; an ordinary reversing entry reports its opening leg.
+// Each read names the same live incarnation and forecasts what would open now.
 void compare_report(const ReportCase& row, bool buy, const ReportSample& s,
                     const AppliedSample& f, const char* phase) {
     const double opened = std::abs(f.opened); // sell openings are negative
-    const double booked_qty = opened + (row.command == Command::Entry ? 0.0 : f.closed);
-    // This matrix exercises positive report quantities. For an entry it
-    // needs an opening leg; comparing a zero report with none would not
-    // exercise its sizing rule.
+    const double booked_qty = opened + f.closed;
+    // A fill may consume its entire transaction closing opposite units.
     if (!std::isfinite(booked_qty) || booked_qty <= 0.0) {
         std::printf("NOT COMPARED %s %s phase=%s: booked qty=%.17g expected>0, "
                     "report qty=%.17g closed=%.17g opened=%.17g\n",
@@ -1271,16 +1234,20 @@ void compare_report(const ReportCase& row, bool buy, const ReportSample& s,
                     static_cast<unsigned long long>(s.last_fill),
                     static_cast<unsigned long long>(f.ordinal), f.bar, f.price, f.closed, f.opened);
     };
+    // main's value: a plain order adds no position to its declared units.
+    // expectation corrected: FROZEN_PLACEMENT -> AT_FILL, because only the cash default converts money.
     const int partition = row.command == Command::CashOrder ? PF_FILL_QTY_PARTITION_FROZEN_PLACEMENT
         : std::isnan(row.own) ? PF_FILL_QTY_PARTITION_AT_FILL : PF_FILL_QTY_PARTITION_EXPLICIT;
     field("partition", s.partition, partition);
     field("side", s.buy, f.after > f.before);
-    field("qty", s.qty, booked_qty);
-    field("close_only", s.close_only, opened == 0.0);
+    const double forecast = std::strcmp(phase, "before-close") == 0
+        ? row.before_close_opened : kNaN;
+    const double expected_opened = std::isnan(forecast) ? f.opened : (buy ? forecast : -forecast);
+    field("qty", s.qty, std::abs(expected_opened));
+    field("close_only", s.close_only, expected_opened == 0.0);
     if (row.command == Command::CancelGroup) {
-        // An OCA cancel order either reduces the opposite book or opens its own size.
-        field("closed", s.close_only ? s.qty : 0.0, f.closed);
-        field("opened", s.close_only ? 0.0 : (s.buy ? s.qty : -s.qty), f.opened);
+        field("closed", row.closed, f.closed);
+        field("opened", s.buy ? s.qty : -s.qty, expected_opened);
     }
 }
 
@@ -1316,7 +1283,6 @@ void compare_pending_fill(const ReportCase& row, bool buy) {
         const bool identified = close.incarnation != 0
             && close.command == command && std::count_if(pre.pending_closes.begin(), pre.pending_closes.end(),
                 [&](const CloseKey& key) { return key.incarnation == close.incarnation && key.command == command; }) == 1;
-        print_close_event(row.name, side, close);
         const double expected = row.close == NamedClose::Units ? row.close_operand
             : row.close == NamedClose::Percent ? row.named * row.close_operand / 100.0
             : row.close == NamedClose::HalfThenRest ? row.named / 2.0 : row.named;
@@ -1329,10 +1295,14 @@ void compare_pending_fill(const ReportCase& row, bool buy) {
     reached &= post.last_fill == prior_ordinal && post.position == prior_position;
     if (host.targets.size() == 1) {
         const auto& f = host.targets.front();
+        const double filled = f.closed + std::abs(f.opened);
+        // expectation corrected: subtraction of doubles -> whole-step balance, because rule 18 books counts.
+        const auto steps = [](double units) { return std::llround(units * 1e8); };
+        const auto balance = steps(f.before) + (buy ? steps(filled) : -steps(filled));
         reached &= f.incarnation == pre.incarnation && f.ordinal > post.last_fill
             && f.bar == 4 && f.price == host.limit && f.before == post.position
             && f.closed == row.closed && f.opened == (buy ? row.opened : -row.opened)
-            && std::abs(f.after - f.before) == f.closed + std::abs(f.opened)
+            && f.after == balance * 1e-8
             && f.after != f.before && host.live_position_size() == f.after;
         if (group) reached &= host.peer_left == (f.closed + std::abs(f.opened) < row.own);
     }
@@ -1357,28 +1327,43 @@ void pending_reports_match_later_applied_events() {
     using N = NamedClose;
     const ReportCase rows[] = {
         // name, command, Named, Other, close, operand, own, default, booked close/open
-        {"oca-partial", C::CancelGroup, 4, 0, N::Units, 1, 4, 1, 3, 0},
+        // Derived, not measured: the first close leaves three of four units,
+        // so the four-unit order closes three and opens one.
+        {"oca-partial", C::CancelGroup, 4, 0, N::Units, 1, 4, 1, 3, 1},
         {"oca-full", C::CancelGroup, 4, 0, N::Full, kNaN, 4, 1, 0, 4},
         {"oca-full-smaller", C::CancelGroup, 4, 0, N::Full, kNaN, 2, 1, 0, 2},
         {"plain-partial", C::Order, 4, 0, N::Units, 1, 3, 1, 3, 0},
         {"plain-excess", C::Order, 4, 0, N::Units, 1, 5, 1, 3, 2},
         {"plain-grid", C::Order, 4, 0, N::Units, 1, 3.75, 1, 3, 0, 1},
-        {"named-half", C::CancelGroup, 2, 3, N::Percent, 50, 5, 1, 4, 0},
-        {"named-half-varied", C::CancelGroup, 4, 1, N::Percent, 50, 5, 1, 3, 0},
-        {"named-units", C::CancelGroup, 2, 3, N::Units, 0.5, 5, 1, 4.5, 0},
-        {"named-all", C::CancelGroup, 2, 3, N::Full, kNaN, 5, 1, 3, 0},
-        {"named-half-rest", C::CancelGroup, 2, 3, N::HalfThenRest, kNaN, 5, 1, 3, 0},
-        {"default-capped", C::Order, 2, 0, N::None, kNaN, kNaN, 5, 2, 0},
+        // Derived, not measured: the order keeps all five units, closes
+        // whatever the named closes leave and opens the difference.
+        {"named-half", C::CancelGroup, 2, 3, N::Percent, 50, 5, 1, 4, 1},
+        {"named-half-varied", C::CancelGroup, 4, 1, N::Percent, 50, 5, 1, 3, 2},
+        {"named-units", C::CancelGroup, 2, 3, N::Units, 0.5, 5, 1, 4.5, 0.5},
+        {"named-all", C::CancelGroup, 2, 3, N::Full, kNaN, 5, 1, 3, 2},
+        // derived: the forecast reads the book (rule 6); a close made anew plays again (rules 7 and 10)
+        // expectation corrected: 2 -> 3, because three plays leave 2 opposite units before the closes fill.
+        {"named-half-rest", C::CancelGroup, 2, 3, N::HalfThenRest, kNaN, 5, 1, 3, 2, 0.0, 3},
+        // Derived, not measured: the default size is five, so closing
+        // the two held units leaves three to open.
+        {"default-capped", C::Order, 2, 0, N::None, kNaN, kNaN, 5, 2, 3},
         {"default-small", C::Order, 2, 0, N::None, kNaN, kNaN, 1, 1, 0},
         {"default-full", C::Order, 2, 0, N::Full, kNaN, kNaN, 5, 0, 5},
-        {"cash-frozen", C::CashOrder, 10, 0, N::None, kNaN, kNaN, 500, 5, 0},
-        {"cash-frozen-varied", C::CashOrder, 10, 0, N::None, kNaN, kNaN, 250, 2.5, 0},
         {"oca-no-close", C::CancelGroup, 4, 0, N::None, kNaN, 4, 1, 4, 0},
         {"entry-flat", C::Entry, 0, 0, N::None, kNaN, 2, 1, 0, 2},
         {"entry-reversal", C::Entry, 4, 0, N::None, kNaN, 2, 1, 4, 2},
     };
     for (const auto& row : rows)
         for (bool buy : {true, false}) compare_pending_fill(row, buy);
+    // expectation corrected: 5.26315789 -> 5.26315 and 4.76190476 -> 4.76190,
+    // because 500 / 95 and 500 / 105 cut at 0.00001. At 250 the same
+    // limits give 2.63157894 -> 2.63157 and 2.38095238 -> 2.38095.
+    for (bool buy : {true, false}) {
+        compare_pending_fill({"cash-frozen", C::CashOrder, 10, 0, N::None,
+                              kNaN, kNaN, 500, (buy ? 526'315'000 : 476'190'000) * 1e-8, 0}, buy);
+        compare_pending_fill({"cash-frozen-varied", C::CashOrder, 10, 0, N::None,
+                              kNaN, kNaN, 250, (buy ? 263'157'000 : 238'095'000) * 1e-8, 0}, buy);
+    }
 }
 
 enum class CloseTiming { Pending, Immediate, AfterOrder, Fill, FillOnFinerInput };
@@ -1387,17 +1372,29 @@ bool placed_on_fill(CloseTiming timing) {
     return timing == CloseTiming::Fill || timing == CloseTiming::FillOnFinerInput;
 }
 
+// Derived, not measured: fills share one calculation at the end of each
+// stretch. Its orders may fill from the start of the next stretch. The
+// last stretch has only the closing calculation. Trigger buys at 97 on
+// the way to 93. Waypoint sells at 93, so the calculation at 108 sends
+// the market close and Target. The close buys at 108 before either limit.
+// expectation corrected: close on bar 3 -> bar 2, because the low comes first.
+// Target at 90 on bar 4 -> 95 on bar 2 on the way down, or 88 on bar 3
+// -> 108 on bar 2 when the 110 limit is already through.
+constexpr int fill_bar_index = 2;
+const Bar fill_bar = mk_bar(12, 100, 108, 93, 94, 60'000);
+
 struct CloseSchedule {
     ReportCase order;
     CloseTiming timing;
     double next_open = 100, second = kNaN;
+    double target_limit = 95;
 };
 
 class CloseTimingReplay final : public PendingFillReplay {
 public:
     explicit CloseTimingReplay(const CloseSchedule& s)
         : PendingFillReplay(s.order, true, 1, placed_on_fill(s.timing),
-                            placed_on_fill(s.timing) ? 10 : 5), timing(s.timing), second(s.second) {}
+                            100 - s.target_limit), timing(s.timing), second(s.second) {}
 
     void on_source_bar(const Bar&) override {
         if (placed_on_fill(timing)) {
@@ -1429,11 +1426,11 @@ private:
     void place() {
         placed = true;
         if (timing != CloseTiming::AfterOrder) {
-            strategy_close("Named", "first", row.close_operand, kNaN, timing == CloseTiming::Immediate);
-            if (std::isfinite(second)) strategy_close("Named", "second", second);
+            strategy_close("Named", "first", row.close_operand, kNaN, timing == CloseTiming::Immediate, 1);
+            if (std::isfinite(second)) strategy_close("Named", "second", second, kNaN, false, 2);
         }
         strategy_order("Target", buy, row.own, limit, kNaN, "pair", 1);
-        if (timing == CloseTiming::AfterOrder) strategy_close("Named", "later");
+        if (timing == CloseTiming::AfterOrder) strategy_close("Named", "later", kNaN, kNaN, false, 3);
         capture(placement);
     }
 
@@ -1442,10 +1439,14 @@ private:
         PendingFillReplay::on_native_applied_event(e, context);
         const auto& id = e.request().label;
         if (id == "Trigger") {
-            path_fills &= !trigger_fill && e.interval_index() == 2 && e.closed_units == 0.25;
+            path_fills &= !trigger_fill && e.interval_index() == fill_bar_index && e.closed_units == 0.25
+                && e.cursor.point.path_phase == NativePathPhase::Low && e.resolved_price == 97;
             trigger_fill = e.ordinal;
         } else if (id == "Waypoint") {
-            path_fills &= !waypoint_fill && e.interval_index() == 2 && e.opened_units == -0.25;
+            // Derived from version 5 rule 1; the earlier phase was not measured.
+            path_fills &= !waypoint_fill && e.interval_index() == fill_bar_index && e.opened_units == -0.25
+                && e.cursor.point.path_phase == NativePathPhase::Low && e.cursor.t == 0.0
+                && e.resolved_price == fill_bar.low;
             waypoint_fill = e.ordinal;
             if (timing == CloseTiming::FillOnFinerInput) {
                 // The scheduler keeps 30-second inputs. The next input can still
@@ -1455,10 +1456,11 @@ private:
                     && input >= 0 && static_cast<std::size_t>(input) + 1 < scheduler_.retained_input().size()
                     && !scheduler_.next_source_bar(input);
             }
-        } else if (id == "__close__Named" && targets.empty()
+        } else if (named_close_fill(id) && targets.empty()
                    && closes.size() == (std::isfinite(second) ? 2U : 1U)) {
-            if (timing == CloseTiming::FillOnFinerInput)
-                path_fills &= e.cursor.point.path_phase == NativePathPhase::Open;
+            // Derived from version 5 rule 1; the earlier phase was not measured.
+            if (placed_on_fill(timing))
+                path_fills &= e.cursor.point.path_phase == NativePathPhase::High && e.cursor.t == 0.0;
             capture(resting);
         }
     }
@@ -1470,17 +1472,20 @@ void compare_close_timing(const CloseSchedule& s) {
     const bool later = s.timing == CloseTiming::AfterOrder;
     const bool two = std::isfinite(s.second);
     CloseTimingReplay host(s);
-    const bool at_open = s.next_open <= host.limit;
     Bar bars[] = {
         mk_bar(10, 100, 100, 100, 100, 60'000), mk_bar(11, 100, 100, 100, 100, 60'000),
         mk_bar(12, 100, 100, 100, 100, 60'000), mk_bar(13, 100, 100, 94, 95, 60'000),
         mk_bar(14, 100, 100, 89, 90, 60'000), mk_bar(15, 90, 90, 90, 90, 60'000),
     };
     const bool same_bar = s.timing == CloseTiming::Pending && !two;
-    if (from_fill) bars[2] = mk_bar(12, 100, 101, 94, 100, 60'000);
-    const int next = from_fill ? 3 : 2;
+    if (from_fill) bars[fill_bar_index] = fill_bar;
+    const int next = from_fill ? fill_bar_index + 1 : 2;
     bars[next] = mk_bar(10 + next, s.next_open, s.next_open, same_bar ? 94 : s.next_open,
                         same_bar ? 95 : s.next_open, 60'000);
+    const int first_bar = from_fill ? fill_bar_index : next;
+    const double first_price = from_fill ? fill_bar.high : s.next_open;
+    const bool at_start = first_price <= host.limit;
+    const int target_bar = from_fill || at_start || same_bar ? first_bar : next + 1;
     if (s.timing == CloseTiming::FillOnFinerInput) {
         std::vector<Bar> input;
         for (const Bar& b : bars) {
@@ -1495,67 +1500,69 @@ void compare_close_timing(const CloseSchedule& s) {
     const auto& row = s.order;
     const auto& pre = host.placement;
     const auto& post = host.resting;
-    const std::size_t nclose = later ? 0 : two ? 2 : 1;
+    // Recorded on TradingView 2026-12-12: at the same open, market orders
+    // fill before limits. If they cover the whole short, the limit buy
+    // opens its full size.
+    const std::size_t nclose = two ? 2 : 1;
+    // expectation corrected: immediate fill inside the call -> after the calculation,
+    // because even an immediate close waits for the closing round (rule 3a).
     bool reached = host.last_error().empty() && pre.matches == 1 && pre.rc == 0 && pre.group_matches
         && pre.incarnation != 0 && host.targets.size() == 1 && host.closes.size() == nclose
-        && pre.position == (immediate ? row.close_operand - row.named : -row.named)
-        && pre.pending_closes.size() == (immediate ? 0U : two ? 2U : 1U)
+        && pre.position == -row.named && pre.pending_closes.size() == nclose
         && host.path_fills && (!from_fill || (host.trigger_fill > 0
             && host.waypoint_fill > host.trigger_fill && pre.last_fill == host.waypoint_fill));
     for (std::size_t i = 0; i < pre.pending_closes.size(); ++i) {
         const auto& key = pre.pending_closes[i];
+        // expectation corrected: anonymous later close -> queue place, because rule 7 issues a FIFO order.
         reached &= key.command == (later ? "later" : i == 0 ? "first" : "second")
-            && (key.incarnation == 0) == (later || from_fill);
+            && key.incarnation != 0;
     }
     double position = -row.named;
     auto ordinal = pre.last_fill;
     for (std::size_t i = 0; i < host.closes.size(); ++i) {
         const auto& c = host.closes[i];
-        print_close_event(row.name, "buy", c);
-        const double units = i == 0 ? row.close_operand : s.second;
-        const bool after_target = from_fill && at_open;
-        if (after_target && host.targets.size() == 1) {
-            position = host.targets.front().after;
-            ordinal = host.targets.front().ordinal;
-        }
+        const double request = later ? row.named : i == 0 ? row.close_operand : s.second;
+        const double units = std::floor(request * 1e8) * 1e-8;
         reached &= c.incarnation != 0 && c.incarnation != pre.incarnation && c.ordinal > ordinal
-            && c.command == (i == 0 ? "first" : "second") && c.closed == std::min(units, -position)
-            && c.opened == 0 && c.before == position && c.bar == (immediate ? 1 : next)
-            && c.price == (immediate ? 100 : s.next_open);
-        if (!immediate && !from_fill)
-            reached &= i < pre.pending_closes.size() && pre.pending_closes[i].incarnation == c.incarnation;
+            && c.command == (later ? "later" : i == 0 ? "first" : "second")
+            && c.closed == std::min(units, -position)
+            && c.opened == 0 && c.before == position && c.bar == (immediate ? 1 : first_bar)
+            && c.price == (immediate ? 100 : first_price);
+        reached &= i < pre.pending_closes.size() && pre.pending_closes[i].incarnation == c.incarnation;
         position = c.after;
         ordinal = c.ordinal;
     }
     if (host.targets.size() == 1) {
         const auto& f = host.targets.front();
         reached &= f.incarnation == pre.incarnation && f.ordinal > pre.last_fill
-            && f.bar == (at_open || same_bar ? next : next + 1)
-            && f.price == (at_open ? s.next_open : host.limit)
+            && f.bar == target_bar && f.price == (at_start ? first_price : host.limit)
             && f.closed == row.closed && f.opened == row.opened
             && f.closed + f.opened > 0 && f.after - f.before == f.closed + f.opened;
-        if (at_open) {
-            reached &= f.before == -row.named && post.matches == 0;
-        } else {
-            reached &= post.matches == 1 && post.rc == 0 && post.group_matches && post.incarnation == f.incarnation
-                && post.pending_closes.empty() && post.last_fill == ordinal && f.ordinal > ordinal
-                && post.position == position && f.before == position;
-        }
+        // Recorded on TradingView 2026-12-12: Target covers the short left by
+        // the market close even at the open. Check that order in the journal.
+        // The callback reads the waiting list after collection of the round.
+        // expectation corrected: waiting -> absent on an immediate match, because rule 13 drains that round.
+        reached &= post.pending_closes.empty() && post.last_fill == ordinal && f.ordinal > ordinal
+            && post.position == position && f.before == position;
+        if (at_start) reached &= f.before == -row.closed && post.matches == 0
+            && post.rc == -1 && post.incarnation == 0 && std::isnan(post.qty);
+        else reached &= post.matches == 1 && post.rc == 0 && post.group_matches
+            && post.incarnation == f.incarnation;
     }
     if (!reached) {
         std::printf("NOT COMPARED %s buy: replay did not reach its expected events; "
                     "target=%zu expected=1, closes=%zu expected=%zu, pending=%zu expected=%u, "
                     "pre/post rc=%d/%d pos=%.17g/%.17g error='%s'\n",
                     row.name, host.targets.size(), host.closes.size(), nclose,
-                    pre.pending_closes.size(), immediate ? 0U : two ? 2U : 1U,
+                    pre.pending_closes.size(), two ? 2U : 1U,
                     pre.rc, post.rc, pre.position, post.position,
                     host.last_error().c_str());
         CHECK(reached);
         return;
     }
     const auto& f = host.targets.front();
-    compare_report(row, true, pre, f, immediate ? "immediate-call" : at_open ? "order-first" : "before-close");
-    if (!at_open) compare_report(row, true, post, f, "after-close");
+    compare_report(row, true, pre, f, immediate ? "immediate-call" : "before-close");
+    if (!at_start) compare_report(row, true, post, f, "after-close");
 }
 
 void pending_reports_at_the_close_boundary() {
@@ -1565,18 +1572,22 @@ void pending_reports_at_the_close_boundary() {
         return ReportCase{name, Command::CancelGroup, 1, 0, NamedClose::Units, close, own, 1, closed, opened};
     };
     const CloseSchedule rows[] = {
-        {order("fill-queued-close", 0.5, 0.75, 0.5, 0), T::Fill},
-        {order("fill-queued-close-finer-input", 0.5, 0.75, 0.5, 0), T::FillOnFinerInput, 102},
-        {order("open-before-fill-queued-close", 0.5, 0.75, 0.75, 0), T::Fill, 88},
-        // The later close is staged when we read Target. Deducting it
-        // incorrectly would predict a buy of 2 from flat instead of a
-        // close of 1, so both report fields distinguish the order.
-        {order("order-before-staged-close", kNaN, 2, 1, 0), T::AfterOrder, 94},
+        // A close sent at a calculation after fills works at once; it fills in the next stretch.
+        {order("close-sent-after-fill", 0.5, 0.75, 0.5, 0.25), T::Fill, 100, kNaN, 95},
+        {order("close-sent-after-fill-finer-input", 0.5, 0.75, 0.5, 0.25), T::FillOnFinerInput, 102, kNaN, 95},
+        // Recorded on TradingView 2026-12-12 without recalculation on fills: market before limit.
+        // With recalculation: derived from the rule; the old value had no TradingView reading.
+        // expectation corrected: (0.75, 0) -> (0.5, 0.25), because the market close takes 0.5 first.
+        {order("open-before-close-sent-after-fill", 0.5, 0.75, 0.5, 0.25), T::Fill, 88, kNaN, 110},
+        // Recorded on TradingView 2026-12-12: market before limit at the open.
+        // expectation corrected: (1, 1) -> (0, 2), because the market close flattens the short first.
+        {order("order-before-staged-close", kNaN, 2, 0, 2), T::AfterOrder, 94},
         {order("decimal-closes", 0.7, 0.5, 0, 0.5), T::Pending, 100, 0.3},
-        {order("pending-half-tolerance", half, 1, 0, 1), T::Pending},
-        {order("pending-twice-tolerance", twice, 1, 1 - twice, 0), T::Pending},
-        {order("immediate-half-tolerance", half, 1, 0, 1), T::Immediate},
-        {order("immediate-half-position", 0.5, 1, 0.5, 0), T::Immediate},
+        // expectation corrected: 0 or 2e-10 -> 1e-8 left, because rule 18 cuts both closes to 99,999,999 steps.
+        {order("pending-half-tolerance", half, 1, 1e-8, 99999999 * 1e-8), T::Pending},
+        {order("pending-twice-tolerance", twice, 1, 1e-8, 99999999 * 1e-8), T::Pending},
+        {order("immediate-half-tolerance", half, 1, 1e-8, 99999999 * 1e-8), T::Immediate},
+        {order("immediate-half-position", 0.5, 1, 0.5, 0.5), T::Immediate},
     };
     for (const auto& s : rows) compare_close_timing(s);
 }
@@ -1586,12 +1597,11 @@ void pending_reports_at_the_close_boundary() {
 int main() {
     std::printf("-- a default entry's fill-quantity probe answers its booked quantity\n");
     a_default_entry_probe_answers_its_booked_quantity();
-    std::printf("-- the money band's affordable price is not the kernel conversion (SZ10)\n");
-    the_money_band_price_is_not_the_kernel_conversion();
+    std::printf("-- the money band and kernel use the same budget (SZ10)\n");
+    the_money_band_and_kernel_use_the_same_budget();
     std::printf("-- a priced entry after a same-bar opposite market reverses; without one it closes only\n");
     test_same_bar_predecessor(true);
-    // Control: the same target as test_prior_cycle_close_only
-    // (test_live_order_derived.cpp), kept here as the replay's other branch.
+    // Derived, not measured: a sell stop placed from flat closes a later long of the same size and opens nothing. Its mirror, a buy stop against a short, was measured on TradingView (2026-12-12).
     test_same_bar_predecessor(false);
     std::printf("-- a short seed's final Short reports what its fill reopens\n");
     test_short_seed_replay(QtyType::FIXED);
@@ -1609,7 +1619,7 @@ int main() {
     shape_own_quantity_order_reports_its_close();
     shape_own_quantity_order_larger_than_the_short_opens_the_remainder();
     shape_own_quantity_oca_cancel_order_reports_its_close();
-    shape_own_quantity_oca_cancel_order_closes_at_most_the_short();
+    shape_own_quantity_oca_cancel_order_crosses_the_short();
     shape_own_quantity_order_behind_a_same_bar_close_opens();
     pending_reports_match_later_applied_events();
     pending_reports_at_the_close_boundary();

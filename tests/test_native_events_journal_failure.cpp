@@ -25,10 +25,8 @@
 // uses: the scratch files are unlinked regular files this process holds open
 // (file mode, no arena), and truncating one to zero bytes makes every later
 // positional read of it short, which ScratchFile reports as EIO. The
-// journal's spill files are found as the descriptors that appear while the
-// orders are issued, after a first order has let the run open whatever its
-// first command opens. Only those descriptors are touched: the test opens no
-// path and follows no file name.
+// journal's first spill gets a separate backing with no page cache. Only
+// that descriptor is touched: the test opens no path and follows no file name.
 //
 // Each case runs in a forked child, because std::terminate ends the process
 // that reaches it. The child makes the one public call inside a catch-all, so
@@ -102,9 +100,8 @@
 // a position reachable gives the caller a coded failure, not a bare
 // std::out_of_range.
 //
-// Source-free, and only the public NativeStrategyHost API, so this TU
-// compiles against the unfixed search; there the fault case prints
-// "terminated" and the test fails.
+// The reader under test is the public host call.
+#include <pineforge/detail/scratch_file.hpp>
 #include <pineforge/native_host.hpp>
 #include <pineforge/run_failure.hpp>
 
@@ -117,6 +114,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -201,21 +199,6 @@ __attribute__((format(printf, 1, 2))) void report_line(const char* format, ...) 
     ::_exit(kExitSetup);
 }
 
-// The unlinked regular files among this process's low descriptors: the
-// scratch files (mkstemp, then unlink) the kernel holds open.
-std::vector<int> unlinked_descriptors() {
-    std::vector<int> found;
-    const long limit = ::sysconf(_SC_OPEN_MAX);
-    const long end = limit > 0 ? std::min(limit, 4096L) : 1024L;
-    for (int fd = 3; fd < end; ++fd) {
-        struct stat status{};
-        if (::fstat(fd, &status) == 0 && S_ISREG(status.st_mode) && status.st_nlink == 0) {
-            found.push_back(fd);
-        }
-    }
-    return found;
-}
-
 no::Request resting_buy() {
     no::Request request{no::Transact{1.0}, "rest", ""};
     request.trigger = no::Limit{50.0};
@@ -230,10 +213,11 @@ public:
 
     void on_native_bar(const Bar&, const NativeDecisionContext&) override {
         if (++bar_ != 1) return;
-        std::vector<int> before;
+        // The journal shares its run's file. Isolate the command writes
+        // and force the search to read spilled pages from that file.
+        const auto backing = std::make_shared<detail::ScratchRun>(0);
+        const detail::ScratchRun::Scope scope(backing);
         for (std::size_t order = 0; order != kOrders; ++order) {
-            // The first order has let the run open what its first command opens.
-            if (order == 1) before = unlinked_descriptors();
             const no::SubmitResult submitted = submit(resting_buy());
             if (submitted.status != no::SubmitStatus::Accepted || !submitted.handle) continue;
             ++orders_accepted;
@@ -241,11 +225,8 @@ public:
                 ++orders_cancelled;
             }
         }
-        for (const int fd : unlinked_descriptors()) {
-            if (std::find(before.begin(), before.end(), fd) == before.end()) {
-                spill_files.push_back(fd);
-            }
-        }
+        const int fd = backing->descriptor(false);
+        if (fd >= 0) spill_files.push_back(fd);
     }
 
 private:
@@ -345,7 +326,8 @@ NativeRunSpec spec() {
         std::uint64_t bytes = 0;
         for (const int fd : host.spill_files) {
             struct stat status{};
-            if (::fstat(fd, &status) != 0 || status.st_size < 0) {
+            if (::fstat(fd, &status) != 0 || !S_ISREG(status.st_mode)
+                || status.st_nlink != 0 || status.st_size < 0) {
                 fail_setup("a spill file could not be measured");
             }
             bytes += static_cast<std::uint64_t>(status.st_size);

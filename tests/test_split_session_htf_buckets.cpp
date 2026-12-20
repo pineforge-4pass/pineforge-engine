@@ -18,12 +18,12 @@
 //     60-minute bar that opens at 12:00, inside the break, holds the 12:30
 //     reopen, and the 240-minute bars open at 09:00 and 13:00, with none
 //     between them: the 09:00 bar holds the morning and the half hour after
-//     the reopen (test_session_break_open_bar_tape.cpp replays those tapes);
+//     the reopen;
 //   - 1900-0745,0830-1320 in America/Chicago. On CBOT:ZC1! the 60-minute bar
 //     that opens at 08:00 holds the 08:30 reopen, and the 240-minute bars open
 //     every four hours from 19:00: the 07:00 bar holds the minutes before the
-//     07:45 break and those from the 08:30 reopen to 11:00 (the same replay);
-//   - 0930-1600 in America/New_York: 09:30 .. 15:30, and 09:30, 13:30 (NYSE:F,
+//     07:45 break and those from the 08:30 reopen to 11:00;
+//   - 0930-1600 in America/New_York: 09:30 .. 15:30, and 09:30, 13:30 (NYSE:US_EQ_B,
 //     test_pine_time_day_stamp_grid.cpp);
 //   - 24x7 in UTC: the epoch grid.
 //
@@ -341,7 +341,7 @@ std::vector<SessionCase> session_cases() {
                                                      CivilDay{2024, 11, 1}, CivilDay{2024, 11, 4}};
 
     // The recorded session: HKEX:700's opens on TradingView, in any zone.
-    const char* const recorded = "0930-1200,1300-1600";
+    const char* const recorded = "0930-1200A0900U1300-1600";
     const std::vector<TradingWindow> recorded_windows = {
         TradingWindow{WallClock{0, 9, 30}, 150}, TradingWindow{WallClock{0, 13, 0}, 180}};
     const std::vector<WallClock> recorded_60 = {WallClock{0, 9, 30},  WallClock{0, 10, 0},
@@ -364,10 +364,10 @@ std::vector<SessionCase> session_cases() {
                                 recorded_windows, clock_change_days, recorded_60, recorded_240});
     cases.push_back(SessionCase{"recorded session, half-hour zone", recorded, "Asia/Kolkata",
                                 recorded_windows, plain_days, recorded_60, recorded_240});
-    cases.push_back(SessionCase{"control: break, open on the hour", "0900-1130,1230-1530",
+    cases.push_back(SessionCase{"control: break, open on the hour", "0900-1130U1230-1530",
                                 "Asia/Tokyo", tokyo_windows, plain_days,
                                 every(WallClock{0, 9, 0}, 1, 7), every(WallClock{0, 9, 0}, 4, 2)});
-    cases.push_back(SessionCase{"control: overnight with a break", "1900-0745,0830-1320",
+    cases.push_back(SessionCase{"control: overnight with a break", "1900-0745U0830-1320",
                                 "America/Chicago", chicago_windows, plain_days,
                                 every(WallClock{0, 19, 0}, 1, 19),
                                 every(WallClock{0, 19, 0}, 4, 5)});
@@ -381,59 +381,115 @@ std::vector<SessionCase> session_cases() {
     return cases;
 }
 
-// Each quarter hour has a different volume bit. The 09:00 cell owns ten
-// morning bars and the 12:30 and 12:45 bars (bits 0..11); the 13:00 cell
-// owns the remaining ten (bits 12..21). Check the delivery time as well as
-// the contents, including on every input that must not publish anything.
+// Count from 09:00 through lunch. Only [09:00,11:30) and [12:30,15:30)
+// trade: 150/15 = 10 morning inputs and 180/15 = 12 afternoon inputs.
+// Each input contributes one volume bit, in order, skipping the break.
 void check_quarter_hours(const CivilDay& day) {
-    const SessionCase c{"split weekday", "0900-1130,1230-1530", "UTC",
+    const SessionCase c{"split weekday", "0900-1130U1230-1530", "UTC",
                         {{{0, 9, 0}, 150}, {{0, 12, 30}, 180}}, {}, {}, {}};
     const auto minutes = minutes_of(c, day);
     CHECK(minutes.size() == 330);
     if (minutes.size() != 330) return;
     const auto open = civil_ms(c.zone, day, {0, 9, 0});
-    const auto split = civil_ms(c.zone, day, {0, 13, 0});
-    const auto close = civil_ms(c.zone, day, {0, 15, 30});
-    TimeframeAggregator agg("240", "15", c.zone, c.session);
-    FixedPeriodClock clock;
-    clock.cursor_ms = open;
-    for (std::size_t i = 0; i < minutes.size(); i += 15) {
-        Bar bar = minutes[i];
-        bar.volume = static_cast<double>(1U << (i / 15));
-        const auto end = bar.timestamp + 15 * kMinute;
-        const bool due = end == split || end == close;
-        const auto check = [&](const AggregatedBar& done) {
-            CHECK(done.bar.timestamp == (end == split ? open : split));
-            CHECK(done.sub_bar_count == (end == split ? 12 : 10));
-            CHECK(done.bar.volume == (end == split ? 0xfff : 0x3ff000));
-        };
-        const auto step = agg.feed(bar);
-        CHECK(step.is_complete == due);
-        if (step.is_complete != due)
-            std::printf("    feed %04d-%02d-%02d, quarter hour %zu\n",
-                        day.year, day.month, day.day, i / 15);
-        if (step.is_complete && due) check(step);
+    const auto calendar = nc::parse_session(c.session, c.zone);
+    CHECK(calendar.has_value());
+    if (!calendar) return;
+    // The reopen is 150 + 60 minutes from the open, still the same trading day.
+    const auto morning = nc::session_day_ordinal(*calendar, open);
+    CHECK(morning.has_value());
+    CHECK(nc::session_day_ordinal(*calendar, open + 210 * kMinute) == morning);
 
-        CHECK(!agg.next_fixed_completion(clock, bar.timestamp));
-        agg.observe_fixed(clock, bar);
-        const auto timed = agg.next_fixed_completion(clock, end, bar.timestamp, 0);
-        CHECK(timed.has_value() == due);
-        if (timed.has_value() != due)
-            std::printf("    fixed clock %04d-%02d-%02d, quarter hour %zu\n",
-                        day.year, day.month, day.day, i / 15);
-        if (timed && due) check(*timed);
-    }
+    struct Cell {
+        int label, end;    // Minutes from 09:00 to the nominal open and last traded close.
+        int first, limit;  // Input bits [first, limit).
+        // Derived: the nominal end lies in the break, and no input reaches
+        // it. The first input after the break hands the bar over.
+        bool late = false;
+    };
+    const auto check_grid = [&](const char* tf, const std::vector<Cell>& cells) {
+        const auto period = nc::parse_timeframe(tf);
+        CHECK(period.has_value());
+        if (!period) return;
+        TimeframeAggregator agg(tf, "15", c.zone, c.session);
+        FixedPeriodClock clock;
+        clock.cursor_ms = open;
+        const auto check = [&](const Cell& cell, const Bar& bar, int count) {
+            CHECK(bar.timestamp == open + cell.label * kMinute);
+            CHECK(count == cell.limit - cell.first);
+            CHECK(bar.volume == (1U << cell.limit) - (1U << cell.first));
+        };
+        const Cell* waiting = nullptr;
+        for (const auto& cell : cells) {
+            for (int q = cell.first; q < cell.limit; ++q) {
+                const int before = failures;
+                Bar bar = minutes[q * 15];
+                bar.volume = static_cast<double>(1U << q);
+                const auto end = bar.timestamp + 15 * kMinute;
+                const bool due = !cell.late && end == open + cell.end * kMinute;
+                const auto interval = nc::interval_containing(*calendar, *period, bar.timestamp);
+                CHECK(interval && interval->open_ms == open + cell.label * kMinute);
+                CHECK(interval && interval->eligible_open_ms == minutes[cell.first * 15].timestamp);
+                CHECK(interval && interval->last_traded_close_ms == open + cell.end * kMinute);
+                // One input can finish the waiting bar and its own, oldest first.
+                const auto step = agg.complete_boundary_input(agg.feed(bar));
+                const auto& earlier = step.earlier_completion;
+                CHECK(step.is_complete == (due || waiting));
+                CHECK(earlier.has_value() == (due && waiting));
+                if (earlier && waiting) check(*waiting, earlier->bar, earlier->sub_bar_count);
+                if (step.is_complete && (due || waiting))
+                    check(due ? cell : *waiting, step.bar, step.sub_bar_count);
+
+                const auto held = agg.next_fixed_completion(clock, bar.timestamp);
+                CHECK(held.has_value() == (waiting != nullptr));
+                if (held && waiting) check(*waiting, held->bar, held->sub_bar_count);
+                waiting = nullptr;
+                agg.observe_fixed(clock, bar);
+                const auto timed = agg.next_fixed_completion(clock, end, bar.timestamp);
+                CHECK(timed.has_value() == due);
+                if (timed && due) check(cell, timed->bar, timed->sub_bar_count);
+                if (failures != before)
+                    std::printf("    %s minutes, %04d-%02d-%02d, quarter hour %d\n",
+                                tf, day.year, day.month, day.day, q);
+            }
+            if (cell.late) waiting = &cell;
+        }
+        CHECK(!waiting);
+    };
+    // Step by 45 = 3 quarters. Lunch cuts the fourth bar at minute 150.
+    // The noon bar starts trading at minute 210, with 225 - 210 = 15 left.
+    check_grid("45", {
+        {  0,  45,  0,  3},  // 09:00-09:45
+        { 45,  90,  3,  6},  // 09:45-10:30
+        { 90, 135,  6,  9},  // 10:30-11:15
+        {135, 150,  9, 10, true},  // 11:15-12:00 trades only 11:15-11:30
+        {180, 225, 10, 11},  // 12:00-12:45 trades only 12:30-12:45
+        {225, 270, 11, 14},  // 12:45-13:30
+        {270, 315, 14, 17},  // 13:30-14:15
+        {315, 360, 17, 20},  // 14:15-15:00
+        {360, 390, 20, 22},  // 15:00-15:45 trades only 15:00-15:30
+    });
+    // Step by 90 = 6 quarters. Each side of noon loses 30 minutes to lunch.
+    check_grid("90", {
+        {  0,  90,  0,  6},  // 09:00-10:30
+        { 90, 150,  6, 10, true},  // 10:30-12:00 trades only 10:30-11:30
+        {180, 270, 10, 14},  // 12:00-13:30 trades only 12:30-13:30
+        {270, 360, 14, 20},  // 13:30-15:00
+        {360, 390, 20, 22},  // 15:00-16:30 trades only 15:00-15:30
+    });
+    check_grid("240", {
+        {  0, 240,  0, 12},  // 09:00-13:00: 09:00-11:30 + 12:30-13:00 = 150 + 30
+        {240, 390, 12, 22},  // 13:00-17:00 trades only 13:00-15:30
+    });
 }
 
-// The 20:00 cell on December 31 ends at the epoch. The last bar before
-// the 22:30 break is final if 00:15 is the next input, but not if we could
-// still receive the 23:30 reopen. Both instants are in one session.
+// The break ends the first grid whether or not a successor is known.
+// The next grid starts at 23:30 and continues through the epoch.
 void check_midnight_successor() {
     const auto bar = [](int minutes_before_epoch) {
         return Bar{1, 1, 1, 1, 1, -minutes_before_epoch * kMinute};
     };
     const Bar last = bar(105);  // 22:15
-    const Bar later = bar(-15);  // 00:15, in the cell that opens at the epoch
+    const Bar later = bar(-15);
     for (const bool singleton : {false, true}) {
         TimeframeAggregator agg("240", "15", "UTC", "1600-2230,2330-0600");
         if (singleton) {
@@ -447,15 +503,15 @@ void check_midnight_successor() {
         const auto clipped = known.feed(last, later.timestamp);
         CHECK(clipped.is_complete && clipped.bar.timestamp == -240 * kMinute);
         CHECK(clipped.sub_bar_count == (singleton ? 1 : 2));
-        const auto pending = singleton ? agg.feed(last) : agg.feed(last, 0);
-        CHECK(!pending.is_complete);
-        CHECK(!agg.feed(bar(30)).is_complete);    // 23:30
-        const auto full = agg.feed(bar(15));      // 23:45 closes at midnight
-        CHECK(full.is_complete && full.bar.timestamp == -240 * kMinute);
-        CHECK(full.sub_bar_count == (singleton ? 3 : 4));
+        const auto pending = agg.feed(last);
+        CHECK(pending.is_complete && pending.bar.timestamp == -240 * kMinute);
+        CHECK(!agg.feed(bar(30)).is_complete);
+        const auto full = agg.feed(bar(15));
+        CHECK(!full.is_complete && full.bar.timestamp == -30 * kMinute);
+        CHECK(full.sub_bar_count == 2);
         if (!singleton) {
             const auto next = known.feed(later);
-            CHECK(!next.is_complete && next.bar.timestamp == 0 && next.sub_bar_count == 1);
+            CHECK(!next.is_complete && next.bar.timestamp == -30 * kMinute && next.sub_bar_count == 1);
         }
     }
 
@@ -467,7 +523,8 @@ void check_midnight_successor() {
     const auto horizon = last.timestamp + 15 * kMinute;
     const auto clipped = agg.next_fixed_completion(known, horizon, last.timestamp, later.timestamp);
     CHECK(clipped && clipped->bar.timestamp == -240 * kMinute && clipped->sub_bar_count == 1);
-    CHECK(!agg.next_fixed_completion(clock, horizon, last.timestamp, 0));
+    const auto end = agg.next_fixed_completion(clock, horizon, last.timestamp);
+    CHECK(end && end->bar.timestamp == -240 * kMinute && end->sub_bar_count == 1);
 }
 
 int run() {

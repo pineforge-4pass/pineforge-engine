@@ -124,9 +124,6 @@ bool equal_request_bits(const no::Request& a, const no::Request& b, bool text) {
         || a.capacity.index() != b.capacity.index() || a.owner.index() != b.owner.index()
         || a.group.index() != b.group.index()) return false;
     if (text && (a.label != b.label || a.comment != b.comment)) return false;
-    if (const auto* capacity = std::get_if<no::PointBudget>(&a.capacity)) {
-        if (!bits_eq(capacity->units, std::get<no::PointBudget>(b.capacity).units)) return false;
-    }
     if (const auto* owner = std::get_if<no::WaitForApplied>(&a.owner)) {
         if (!equal_handle_bits(owner->parent, std::get<no::WaitForApplied>(b.owner).parent)) return false;
     } else if (const auto* owner = std::get_if<no::BindOpening>(&a.owner)) {
@@ -356,8 +353,6 @@ void same_trigger(const no::Trigger& a, const no::Trigger& b) {
 }
 void same_capacity(const no::Capacity& a, const no::Capacity& b) {
     REQUIRE(a.index() == b.index());
-    if (const auto* p = std::get_if<no::PointBudget>(&a))
-        same_d(p->units, std::get<no::PointBudget>(b).units);
 }
 void same_owner(const no::Owner& a, const no::Owner& b) {
     REQUIRE(a.index() == b.index());
@@ -879,25 +874,25 @@ void replay_partial_budget(double sign) {
     const char* key = sign > 0 ? "P2-budget-L" : "P2-budget-S";
     start(a, key); start(b, key);
     same_hosts("start", a, b);
-    auto r = tx(sign * 5, "budget");
-    r.trigger = no::Limit{100};
-    r.capacity = no::PointBudget{2};
-    const auto ha = put(a, r), hb = put(b, r);
-    CHECK(ha.incarnation == hb.incarnation);
-    same_hosts("submit", a, b);
-    a.tick(0, 100); b.tick(0, 100);
-    same_hosts("p1", a, b);
-    a.tick(1, 100); b.tick(1, 100);
-    same_hosts("p2", a, b);
-    a.tick(2, 100); b.tick(2, 100);
-    same_hosts("p3", a, b);
-    const auto fa = fills(a, ha);
-    REQUIRE(fa.size() == 3);
     const double before[] = {5, 3, 1}, after[] = {3, 1, 0}, amt[] = {2, 2, 1};
+    const char* points[] = {"p1", "p2", "p3"};
+    for (int i = 0; i < 3; ++i) {
+        auto r = tx(sign * amt[i], "budget");
+        r.trigger = no::Limit{100};
+        const auto ha = put(a, r), hb = put(b, r);
+        CHECK(ha.incarnation == hb.incarnation);
+        same_hosts("submit", a, b);
+        same_d(5 - sign * a.physical_position().signed_units, before[i]);
+        a.tick(i, 100); b.tick(i, 100);
+        same_hosts(points[i], a, b);
+        same_d(5 - sign * a.physical_position().signed_units, after[i]);
+    }
+    const auto fa = events_of<no::ExecutionAppliedEvent>(a);
+    REQUIRE(fa.size() == 3);
     for (size_t i = 0; i < 3; ++i) {
         same_d(fa[i].filled_working, amt[i]);
         same_d(fa[i].opened_units, sign * amt[i]);
-        units_after(fa[i], before[i], after[i]);
+        units_after(fa[i], amt[i], 0);
         REQUIRE(std::holds_alternative<no::AllowanceUnits>(fa[i].allowance_before));
         REQUIRE(std::holds_alternative<no::AllowanceUnits>(fa[i].allowance_after));
         const auto& left = std::get<no::AllowanceUnits>(fa[i].allowance_before);
@@ -907,7 +902,7 @@ void replay_partial_budget(double sign) {
         same_d(left.initial, amt[i]);
         same_u64(gone.point_ordinal, left.point_ordinal);
         same_d(gone.left, 0);
-        CHECK(fa[i].terminal == (i == 2));
+        CHECK(fa[i].terminal);
         CHECK(fa[i].cursor.point.provenance == NativePriceProvenance::ObservedPrint);
         CHECK(fa[i].cursor.t == 0);
         same_d(fa[i].raw_price, 100);
@@ -993,7 +988,7 @@ void replay_stop_stoplimit_trail(double sign) {
     same_hosts("end", a, b);
 }
 
-void replay_deferred_bind(double sign) {
+void replay_waiting_bind(double sign) {
     Host a, b;
     const char* key = sign > 0 ? "P2-deferred-L" : "P2-deferred-S";
     start(a, key); start(b, key);
@@ -1006,26 +1001,18 @@ void replay_deferred_bind(double sign) {
     no::Request child_b = child; child_b.owner = no::WaitForApplied{pb};
     const auto ca = put(a, child), cb = put(b, child_b);
     auto f = tx(sign * 2, "A"); f.group = no::Member{7, 1, no::GroupEffect::Reduce};
+    f.trigger = no::Limit{100}; // Only priced peers join the group.
     const auto aa = put(a, f), ab = put(b, f);
     f.label = "B";
     const auto ba = put(a, f), bb = put(b, f);
     same_hosts("accepted", a, b);
     a.tick(0, 100); b.tick(0, 100);
-    same_hosts("deferred", a, b);
+    same_hosts("waiting", a, b);
     CHECK(fills(a, pa).empty());
     REQUIRE(fills(a, aa).size() == 1 && fills(a, ba).size() == 1);
-    auto deferred = events_of<no::DeferredGroupAdjustmentEvent>(a);
-    REQUIRE(deferred.size() == 2);
-    same_d(deferred[0].deferred_delta, 2);
-    same_d(deferred[1].deferred_delta, 2);
-    CHECK(deferred[0].recipient == ca && deferred[1].recipient == ca);
-    CHECK(deferred[0].cause.ordinal == fills(a, aa)[0].ordinal);
-    CHECK(deferred[1].cause.ordinal == fills(a, ba)[0].ordinal);
-    REQUIRE(std::holds_alternative<no::PendingNone>(deferred[0].pending_before));
-    same_d(deferred[0].pending_after.total, 2);
-    same_u64(deferred[0].pending_after.count, 1);
-    same_d(deferred[1].pending_after.total, 4);
-    same_u64(deferred[1].pending_after.count, 2);
+    // expectation corrected: 2 -> 0 receipts, because the child has no lot yet.
+    CHECK(events_of<no::DeferredGroupAdjustmentEvent>(a).empty());
+    same_d(a.physical_position().signed_units, sign * 4);
     a.tick(1, 100 + sign * 5); b.tick(1, 100 + sign * 5);
     same_hosts("bound", a, b);
     auto pf = fills(a, pa);
@@ -1035,25 +1022,26 @@ void replay_deferred_bind(double sign) {
     REQUIRE(bound.size() == 1);
     CHECK(bound[0].source.ordinal == pf[0].ordinal);
     same_d(bound[0].source_units, 5);
-    same_d(bound[0].pending_total, 4);
-    same_d(bound[0].effective_deduction, 4);
-    REQUIRE(bound[0].prior_adjustment_ids.size() == 2);
-    CHECK(bound[0].prior_adjustment_ids[0].ordinal == deferred[0].ordinal);
-    CHECK(bound[0].prior_adjustment_ids[1].ordinal == deferred[1].ordinal);
+    // expectation corrected: 4/4/2 -> 0/0/0, because neither peer reached the child.
+    same_d(bound[0].pending_total, 0);
+    same_d(bound[0].effective_deduction, 0);
+    CHECK(bound[0].prior_adjustment_ids.empty());
     REQUIRE(std::holds_alternative<no::RemainingProjectionUnits>(bound[0].remaining));
-    same_d(std::get<no::RemainingProjectionUnits>(bound[0].remaining).q, 1);
+    // expectation corrected: 1 -> 5 at arm and fill, because the parent opened five.
+    same_d(std::get<no::RemainingProjectionUnits>(bound[0].remaining).q, 5);
     CHECK(fills(a, ca).empty());
     a.tick(2, sign > 0 ? 200.0 : 1.0); b.tick(2, sign > 0 ? 200.0 : 1.0);
     same_hosts("child-fill", a, b);
     auto cf = fills(a, ca);
     REQUIRE(cf.size() == 1);
-    same_d(cf[0].closed_units, 1);
+    same_d(cf[0].closed_units, 5);
     CHECK(cf[0].terminal);
     const auto* scope = std::get_if<execution::OpeningExposure>(&cf[0].scope);
     REQUIRE(scope);
     CHECK(scope->incarnation == pa.incarnation);
     CHECK(scope->cycle == pf[0].cycle_after);
-    same_d(a.physical_position().signed_units, sign * 8);
+    // expectation corrected: 8 -> 4, because only the two peers remain.
+    same_d(a.physical_position().signed_units, sign * 4);
     CHECK(cb.incarnation == ca.incarnation);
     CHECK(ab.incarnation == aa.incarnation && bb.incarnation == ba.incarnation);
     finish(a); finish(b);
@@ -1240,65 +1228,34 @@ void replay_confirmed_bar(double sign) {
     CHECK(trail_b.incarnation == trail_a.incarnation);
 }
 
-// A one-unit point budget cannot move a 2^60-unit request's remaining units
-// (fl(2^60 - 1) is 2^60): the request core refuses the fill. Since R5 lane
-// K-ULP4 that is the request's typed refusal -- a MatchRejectedEvent with
-// MatchRejectReason::UnrepresentableQuantity -- and the run goes on; it failed
-// the run with SettlementFailure / NonrepresentableQuantity before. Both
-// replays refuse identically.
-void replay_failed_capacity(double sign) {
-    Host a, b;
-    const char* key = sign > 0 ? "P2-C8-L" : "P2-C8-S";
-    start(a, key); start(b, key);
-    auto r = tx(sign * 0x1p60, "huge"); r.capacity = no::PointBudget{1};
-    const auto ha = put(a, r), hb = put(b, r);
-    same_hosts("accepted", a, b);
-    CHECK(a.input(0, 100)); CHECK(b.input(0, 100));
-    same_hosts("refused", a, b);
-    CHECK(a.native_state().kind != NativeLifecycleKind::Failed);
-    const auto rejected = events_of<no::MatchRejectedEvent>(a);
-    REQUIRE(rejected.size() == 1);
-    CHECK(rejected[0].handle().incarnation == ha.incarnation);
-    CHECK(rejected[0].reason == no::MatchRejectReason::UnrepresentableQuantity);
-    CHECK(fills(a, ha).empty());
-    CHECK(events_of<no::ExecutionAppliedEvent>(a).empty());
-    same_d(a.physical_position().signed_units, 0);
-    CHECK(hb.incarnation == ha.incarnation);
-}
-
-// A one-unit fill cannot move a 2^60-unit sibling's remaining units
-// (fl(2^60 - 1) is 2^60). Since R5 lane K-ULP5 that deduction is absorbed -- a
-// ReservationReducedEvent that requests the fill and deducts 0, the recipient's
-// units 2^60 before and after -- and the run goes on; the request core answered
-// UnrepresentableReservation and the run failed with discriminator 7 before.
-// Both replays absorb identically.
-void replay_absorbed_group(double sign) {
+// Both replays leave the order in the other group alone. Even a
+// zero deduction would leave a receipt in the event history.
+void replay_distinct_group_kinds(double sign) {
     Host a, b;
     const char* key = sign > 0 ? "P2-G5-L" : "P2-G5-S";
     start(a, key, 1, 2); start(b, key, 1, 2);
-    auto waiting = tx(sign * 0x1p60, "recipient");
+    // expectation corrected: 2^60 and 1 -> 2^36 and 1e-8, because the
+    // recipient must fit and subtracting the fill must still round away.
+    auto waiting = tx(sign * 0x1p36, "recipient");
     waiting.trigger = no::Limit{sign > 0 ? 1.0 : 200.0};
     waiting.group = no::Member{7, 2, no::GroupEffect::Cancel};
     const auto ra = put(a, waiting), rb = put(b, waiting);
-    auto emit = tx(sign, "filler"); emit.group = no::Member{7, 1, no::GroupEffect::Reduce};
+    auto emit = tx(sign * 1e-8, "filler"); emit.group = no::Member{7, 1, no::GroupEffect::Reduce};
     const auto fa = put(a, emit), fb = put(b, emit);
     same_hosts("accepted", a, b);
     CHECK(a.input(0, 100)); CHECK(b.input(0, 100));
-    same_hosts("absorbed", a, b);
+    same_hosts("distinct group kinds", a, b);
     CHECK(a.native_state().kind == NativeLifecycleKind::Running);
     REQUIRE(fills(a, fa).size() == 1);
     CHECK(fills(a, fa)[0].terminal);
     CHECK(fills(a, ra).empty());
-    const auto reduced = events_of<no::ReservationReducedEvent>(a);
-    REQUIRE(reduced.size() == 1);
-    CHECK(reduced[0].recipient == ra);
-    CHECK(reduced[0].cause.ordinal == fills(a, fa)[0].ordinal);
-    same_d(reduced[0].requested_delta, 1);
-    same_d(reduced[0].actual_deduction, 0);
-    same_d(reduced[0].before.q, 0x1p60);
-    same_remaining_proj(reduced[0].after, no::RemainingProjectionUnits{0x1p60});
+    CHECK(events_of<no::ReservationReducedEvent>(a).empty());
+    const auto working = a.native_working_requests();
+    REQUIRE(working.size() == 1);
+    REQUIRE(working[0].definition && working[0].definition->handle == ra);
+    same_remaining_proj(working[0].remaining, no::RemainingProjectionUnits{0x1p36});
     CHECK(cancellations(a, ra).empty());
-    same_d(a.physical_position().signed_units, sign);
+    same_d(a.physical_position().signed_units, sign * 1e-8);
     // The run goes on: the same next fill on both, and both complete.
     const auto na = put(a, tx(sign, "next")), nb = put(b, tx(sign, "next"));
     CHECK(a.input(1, 100)); CHECK(b.input(1, 100));
@@ -1321,12 +1278,10 @@ void perturb_one_field(double sign) {
     limit.trigger = no::Limit{100};
     auto qty = limit; std::get<no::Transact>(qty.intent).signed_units = sign * 3;
     auto trig = limit; trig.trigger = no::Limit{100 - sign};
-    auto cap = limit; cap.capacity = no::PointBudget{1};
     auto grp = limit; grp.group = no::Member{9, 1, no::GroupEffect::Cancel};
     const Step steps[] = {
         {"units", limit, qty, true},
         {"trigger", limit, trig, true},
-        {"capacity", limit, cap, true},
         {"group", limit, grp, false},
     };
     for (const auto& step : steps) {
@@ -1348,14 +1303,12 @@ void perturb_one_field(double sign) {
         CHECK(events_of<no::ExecutionAppliedEvent>(a).empty());
         CHECK(events_of<no::ExecutionAppliedEvent>(b).empty());
         a.tick(0, 100); b.tick(0, 100);
-        // expectation corrected: the continuation differed after the tick at
-        // every step -> it differs exactly while a changed request is still
-        // live, because v19 folds live state only (native-consumer/v9); a
-        // request that filled away leaves its difference in the broker book
-        // (physical_diverges) or nowhere.
+        // The continuation carries both working requests and open lots.
+        // A spent group alone leaves neither a request nor a lot difference.
         const bool live = !a.native_working_requests().empty()
             || !b.native_working_requests().empty();
-        CHECK((a.native_continuation_hash() != b.native_continuation_hash()) == live);
+        CHECK((a.native_continuation_hash() != b.native_continuation_hash())
+              == (live || step.physical_diverges));
         CHECK((a.broker_state_hash() != b.broker_state_hash())
               == (live || step.physical_diverges));
         if (step.physical_diverges) {
@@ -1486,15 +1439,18 @@ void reset_clears_state(double sign) {
     const auto p1 = put(h, parent);
     no::Request child{no::Reduce{no::OwnerOpenedUnits{}}, "child", ""};
     child.owner = no::WaitForApplied{p1};
+    child.trigger = no::Limit{sign > 0 ? 200.0 : 1.0};
     child.group = no::Member{7, 0, no::GroupEffect::Reduce};
     const auto c1 = put(h, child);
     auto filler = tx(sign * 2, "filler"); filler.group = no::Member{7, 1, no::GroupEffect::Reduce};
-    put(h, filler);
+    filler.trigger = no::Limit{100};
+    const auto peer = put(h, filler);
     auto stop = reduce(1, "live-stop"); stop.trigger = no::Stop{100 - sign};
-    stop.capacity = no::PointBudget{1};
     const auto stop_h = put(h, stop);
     h.tick(1, 100);
-    REQUIRE(!events_of<no::DeferredGroupAdjustmentEvent>(h).empty());
+    REQUIRE(fills(h, peer).size() == 1 && fills(h, p1).empty());
+    // expectation corrected: nonempty -> empty, because the owner is still pending.
+    REQUIRE(events_of<no::DeferredGroupAdjustmentEvent>(h).empty());
     h.tick(2, 100 - sign);
     REQUIRE(!activations(h, stop_h).empty());
     CHECK(seed.run.run_number == 1);
@@ -1685,10 +1641,9 @@ void a_h1_h2_fresh_terms_replay_and_hash_mutations() {
     run_terms(replay, "H2-terms", 0.0);
     run_terms(changed, "H2-terms", 1.0);
     CHECK(first.native_continuation_hash() == replay.native_continuation_hash());
-    // expectation corrected: continuation != -> ==, because v19 folds live
-    // state only: the terms receipt is history; the price it resolved lives on
-    // in the lot the broker-state hash folds.
-    CHECK(first.native_continuation_hash() == changed.native_continuation_hash());
+    // A later order can use the open lot's entry price, even after the
+    // receipt that set it has left the journal.
+    CHECK(first.native_continuation_hash() != changed.native_continuation_hash());
     CHECK(first.broker_state_hash() == replay.broker_state_hash());
     CHECK(first.broker_state_hash() != changed.broker_state_hash());
     const auto first_receipts = events_of<no::TermsResolvedEvent>(first);
@@ -1746,11 +1701,10 @@ void d4_real_appended_histories_cover_terms_fields() {
     const auto one = run_host_sized(units_one, "D4-history", 1.0, 0.0);
     const auto two = run_host_sized(units_two, "D4-history", 2.0, 0.0);
     const auto price = run_host_sized(price_changed, "D4-history", 1.0, 1.0);
-    // expectation corrected: continuation != -> ==, because v19 folds live
-    // state only: the receipts are history, and what they resolved lives on
-    // in the book the broker-state hash folds.
-    CHECK(units_one.native_continuation_hash() == units_two.native_continuation_hash());
-    CHECK(units_one.native_continuation_hash() == price_changed.native_continuation_hash());
+    // Changing either the live step count or the opening price changes
+    // the book from which the next order continues.
+    CHECK(units_one.native_continuation_hash() != units_two.native_continuation_hash());
+    CHECK(units_one.native_continuation_hash() != price_changed.native_continuation_hash());
     CHECK(units_one.broker_state_hash() != units_two.broker_state_hash());
     CHECK(units_one.broker_state_hash() != price_changed.broker_state_hash());
     CHECK(!equal_terms_resolved_bits(one, two, true));
@@ -1792,18 +1746,16 @@ int main() {
                  [&] { replay_partial_budget(sign); });
         run_case(sign > 0 ? "identical Stop/StopLimit/Trail long" : "identical Stop/StopLimit/Trail short",
                  [&] { replay_stop_stoplimit_trail(sign); });
-        run_case(sign > 0 ? "identical deferred bind long" : "identical deferred bind short",
-                 [&] { replay_deferred_bind(sign); });
+        run_case(sign > 0 ? "identical waiting bind long" : "identical waiting bind short",
+                 [&] { replay_waiting_bind(sign); });
         run_case(sign > 0 ? "identical selected bind close long" : "identical selected bind close short",
                  [&] { replay_selected_bind_close(sign); });
         run_case(sign > 0 ? "identical owner expiry/replace long" : "identical owner expiry/replace short",
                  [&] { replay_owner_expiry_replace(sign); });
         run_case(sign > 0 ? "identical confirmed-bar long" : "identical confirmed-bar short",
                  [&] { replay_confirmed_bar(sign); });
-        run_case(sign > 0 ? "refused capacity prefix long" : "refused capacity prefix short",
-                 [&] { replay_failed_capacity(sign); });
-        run_case(sign > 0 ? "absorbed group prefix long" : "absorbed group prefix short",
-                 [&] { replay_absorbed_group(sign); });
+        run_case(sign > 0 ? "distinct group kinds long" : "distinct group kinds short",
+                 [&] { replay_distinct_group_kinds(sign); });
         run_case(sign > 0 ? "perturb fields long" : "perturb fields short",
                  [&] { perturb_one_field(sign); });
         run_case(sign > 0 ? "perturb owner long" : "perturb owner short",

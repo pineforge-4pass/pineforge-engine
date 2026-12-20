@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_margin_call_slice_ceiling)
+pineforge_add_unit_test(test_margin_call_slice_ceiling)

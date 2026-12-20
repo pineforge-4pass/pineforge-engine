@@ -8,6 +8,7 @@
 #include <pineforge/cache_policy.hpp>
 #include <pineforge/detail/scratch_errors.hpp>
 #include <cerrno>
+#include <new>
 #include <sys/syscall.h>
 #include <unistd.h>
 
@@ -89,10 +90,32 @@ void allocation_bypass() {
         const auto p = populate(host, 6, true);
         const auto request = live(host, p.closes.front());
         const auto expected = reference(host, request);
-        Probe::cold(host.consumer());
 #ifdef PINEFORGE_HAS_COHORT_OPENING_INDEX
-        // A fresh consumer has never reserved an index. The only allocation
-        // before fallback is the optional reserve; fail it exactly once.
+        // A fill that starts a position reads each cohort close's side, and
+        // that read can build the index. Invalidation keeps its capacity, so
+        // the reserve allocates nothing and a fault lands on a required
+        // allocation: that one is not optional and leaves the read.
+        Probe::cold(host.consumer());
+        const auto kept_before = global_allocation::refused;
+        bool required_fault = false;
+        global_allocation::fail_after = 0;
+        try {
+            (void)Probe::read(host.consumer(), host, request);
+        } catch (const std::bad_alloc&) {
+            required_fault = true;
+        } catch (...) {
+            global_allocation::fail_after = std::numeric_limits<std::size_t>::max();
+            throw;
+        }
+        global_allocation::fail_after = std::numeric_limits<std::size_t>::max();
+        require(required_fault && global_allocation::refused == kept_before + 1,
+                "a required allocation fault did not leave the read");
+        require(same(Probe::read(host.consumer(), host, request), expected),
+                "the read after a required allocation fault changed the target");
+
+        // Release the capacity: the optional reserve is the only allocation
+        // before fallback again; fail it exactly once.
+        Probe::release(host.consumer());
         const auto refused_before = global_allocation::refused;
         global_allocation::fail_after = 0;
         no::TargetObservation actual;
@@ -107,6 +130,7 @@ void allocation_bypass() {
                 "optional allocation fault did not fire");
         require(!Probe::valid(host.consumer()), "failed allocation published an index");
 #else
+        Probe::cold(host.consumer());
         // No optional allocation exists on the base; still run the full
         // target equality. The fault is a fixed-header extension check.
         const auto actual = Probe::read(host.consumer(), host, request);
@@ -150,7 +174,22 @@ void oversized_population() {
 #else
         const auto actual = Probe::read(host.consumer(), host, request);
 #endif
-        require(same(actual, expected), "over-budget fallback lost an opening");
+        // The complete reader may spill the selection. Compare every row,
+        // in order, with the independently populated resident reference.
+        require(actual.openings.empty() && actual.external_openings,
+                "oversized target did not use bounded readback");
+        require(no::opening_observation_count(actual) == expected.openings.size(),
+                "over-budget fallback lost an opening");
+        no::TargetObservation observed;
+        observed.current_position = actual.current_position;
+        observed.opening = actual.opening;
+        for (std::size_t i = 0; i < expected.openings.size(); ++i) {
+            no::OpeningObservation row;
+            require(no::opening_observation_at(actual, i, row) == detail::ScratchStatus::ok,
+                    "over-budget target read failed");
+            observed.openings.push_back(std::move(row));
+        }
+        require(same(observed, expected), "over-budget fallback lost an opening");
         require(!Probe::valid(host.consumer()), "over-budget partial index was published");
         require(Probe::capacity_bytes(host.consumer()) <= payload_bytes, "index grew with lot population");
         ++checked;
@@ -162,6 +201,9 @@ void oversized_population() {
 void backing_errors_for_cache(std::size_t root_lines) {
     Host h;
     CacheDefaults caches;
+    // A miss in the root cache must reach pread, not the shared run page
+    // that the reference scan just warmed.
+    caches.ta_history_pages = {};
     // The complete oracle warms root reads. Zero exercises direct backing;
     // one complete row exercises real cache misses/evictions rather than
     // retaining the whole 64-row disk prefix across the fault boundary.

@@ -1,4 +1,5 @@
 #pragma once
+#include <pineforge/cache_policy.hpp>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -70,6 +71,12 @@ class OwnedStorage {
     };
     OwnedStorageUsage usage_;
     std::vector<Identity> identities_;
+    struct IdentityStore;
+    std::shared_ptr<IdentityStore> spilled_;
+    std::size_t identity_bytes_ = CacheDefaults::accounting_window_bytes;
+    bool claim_spilled(Identity identity);
+    std::size_t spill_cache_bytes() const noexcept;
+    std::size_t spill_workspace() const noexcept;
     void add(std::uint64_t& target, std::uint64_t bytes) noexcept {
         if (bytes > std::numeric_limits<std::uint64_t>::max() - target)
             usage_.overflow = true;
@@ -77,13 +84,25 @@ class OwnedStorage {
     }
     bool claim_identity(const void* address, const void* kind) noexcept {
         if (!address) return false;
-        for (const auto& identity : identities_)
-            if (identity.address == address && identity.kind == kind) return false;
-        try { identities_.push_back({address, kind}); }
+        try {
+            if (spilled_) return claim_spilled({address,kind});
+            for (const auto& identity : identities_)
+                if (identity.address == address && identity.kind == kind) return false;
+            const auto limit = identity_bytes_ / sizeof(Identity);
+            if (identities_.size() >= limit) return claim_spilled({address,kind});
+            if (identities_.size() == identities_.capacity())
+                identities_.reserve(std::min(limit,std::max<std::size_t>(1,2*identities_.size())));
+            identities_.push_back({address, kind});
+        }
         catch (...) { incomplete(OwnedStorageUnsupported::observation_allocation); return false; }
         return true;
     }
 public:
+    OwnedStorage() = default;
+    explicit OwnedStorage(std::size_t bytes) : identity_bytes_(bytes) {}
+    std::size_t identity_cache_bytes() const noexcept {
+        return spilled_ ? spill_cache_bytes() : identities_.capacity() * sizeof(Identity);
+    }
     void incomplete(OwnedStorageUnsupported reason) noexcept {
         usage_.unsupported |= static_cast<std::uint64_t>(reason);
     }
@@ -113,7 +132,7 @@ public:
     }
     OwnedStorageUsage usage() const noexcept {
         auto result = usage_;
-        result.observer_workspace_bytes = identities_.capacity() * sizeof(Identity);
+        result.observer_workspace_bytes = identity_cache_bytes() + (spilled_ ? spill_workspace() : 0);
         // Detect overflow between categories as well as inside each category.
         const auto max = std::numeric_limits<std::uint64_t>::max();
         result.overflow |= result.resident_payload_bytes > max - result.resident_metadata_bytes;
@@ -203,7 +222,12 @@ public:
         std::terminate(); // a real allocator ownership violation
     }
     void observe_owned_storage(OwnedStorage& out) const noexcept {
-        if (!out.claim(ledger_)) return;
+        if (claim_ledger(out)) observe_claimed_ledger(out);
+    }
+    // A quota endpoint claims its stable identity before locking the
+    // allocation ledger: spilling the observer itself may need that socket.
+    bool claim_ledger(OwnedStorage& out) const noexcept { return out.claim(ledger_); }
+    void observe_claimed_ledger(OwnedStorage& out) const noexcept {
         out.metadata(sizeof(*ledger_));
         // The reusable records live in one ledger-owned vector allocation.
         out.metadata(out.product(ledger_->allocations.capacity(),

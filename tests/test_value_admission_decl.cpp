@@ -4,6 +4,7 @@
 #include <pineforge/run_failure.hpp>
 #include <pineforge/source/pine_adapter.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
+#include "order_link_replay.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -32,6 +33,10 @@ const char* row = "setup";
 struct DeclarationHost final : PineStrategyHost {
     void on_source_bar(const Bar&) override {}
     const PineStrategyConfig& observed() const { return fixture_configuration(); }
+    order_machine::Terms account_terms() {
+        link_.begin();
+        return OrderLinkTest::active(link_).terms;
+    }
 };
 
 struct DeclarationField {
@@ -210,20 +215,21 @@ void test_nonpositive_margin_suppression_stays() {
             if (!configure_ok(host, config)) continue;
             check_config(host.observed(), config);
             CHECK(!project(host).margin.has_value());
+            const auto terms = host.account_terms();
+            const bool buy = member == &PineStrategyConfig::margin_long;
+            CHECK(same_number(terms.long_margin, buy ? value / 100.0 : 1.0));
+            CHECK(same_number(terms.short_margin, buy ? 1.0 : value / 100.0));
         }
     }
-    row = "decl_positive_margins_model_present";
+    row = "decl_positive_margins_account_rates";
     DeclarationHost host;
     PineStrategyConfig config{};
     config.margin_long = 25.0;
     config.margin_short = 50.0;
     if (!configure_ok(host, config)) return;
-    const auto spec = project(host);
-    CHECK(spec.margin.has_value());
-    if (spec.margin) {
-        CHECK(spec.margin->maintenance_long == 0.25);
-        CHECK(spec.margin->maintenance_short == 0.5);
-    }
+    const auto terms = host.account_terms();
+    CHECK(terms.long_margin == 0.25);
+    CHECK(terms.short_margin == 0.5);
 }
 
 void test_override_sentinels_and_caller_infinity_stay() {
@@ -283,6 +289,41 @@ void test_override_sentinels_and_caller_infinity_stay() {
         caller.set_strategy_override(StrategyOverrides{});
         check_config(caller.observed(), original);  // NaN leaves the prior accepted config.
     }
+}
+
+void test_unknown_fee_kind_reaches_validation() {
+    row = "unknown fee kind";
+    DeclarationHost host;
+    PineStrategyConfig config{};
+    config.commission_type = 3;
+    if (!configure_ok(host, config)) return;
+    bool rejected = false;
+    try {
+        (void)project(host);
+    } catch (const std::exception& error) {
+        rejected = true;
+        check_failure(error, RunFailureCode::strategy_settings_rejected, "{\"field\":\"fee_kind\"}");
+    }
+    // Derived from the general path (no special case); no TradingView reading; internal: no visible output
+    CHECK(rejected);
+}
+
+void test_negative_slippage_declaration() {
+    row = "negative slippage declaration";
+    DeclarationHost host;
+    PineStrategyConfig config{};
+    config.slippage = -1;
+    if (!configure_ok(host, config)) return;
+    bool rejected = false;
+    try {
+        (void)project(host);
+    } catch (const std::exception& error) {
+        rejected = true;
+        check_failure(error, RunFailureCode::strategy_settings_rejected,
+                      "{\"field\":\"slippage_ticks\"}");
+    }
+    // Recorded on TradingView: a negative slippage declaration is rejected.
+    CHECK(rejected);
 }
 
 void test_existing_financial_refusals_stay() {
@@ -441,6 +482,8 @@ int main() {
         test_override_default_qty_finite_stays();
         test_override_default_qty_begin_infinity_rejected();
         test_override_sentinels_and_caller_infinity_stay();
+        test_unknown_fee_kind_reaches_validation();
+        test_negative_slippage_declaration();
         test_existing_financial_refusals_stay();
     } catch (const std::exception& error) {
         std::fprintf(stderr, "unexpected exception [%s]: %s\n", row, error.what());

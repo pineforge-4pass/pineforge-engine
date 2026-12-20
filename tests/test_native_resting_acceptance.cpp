@@ -6,7 +6,6 @@
 #include <cmath>
 #include <cstdio>
 #include <functional>
-#include <limits>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -140,7 +139,7 @@ void scoped_cost_and_terminal_enrollment(double sign) {
     // A3/cost6 -> reduce A1 -> A2/cost4. Then B3/cost6, behind A.
     const auto a = put(h, tx(sign * 3, "A")); h.tick(0, 100);
     put(h, reduce(1, "prepare-A2")); h.tick(1, 100);
-    near(physical_lot(h, a).qty, 2); near(physical_lot(h, a).entry_commission_account, 4);
+    near(physical_lot(h, a).qty, 2); near(physical_lot(h, a).entry_fee(3), 6);
     const auto b = put(h, tx(sign * 3, "B")); h.tick(2, 100 + sign * 10);
     const auto cycle = opening_cycle(h, b);
     CHECK(cycle == opening_cycle(h, a));
@@ -165,7 +164,7 @@ void scoped_cost_and_terminal_enrollment(double sign) {
     CHECK(row.entry_incarnation == b.incarnation && row.is_long == (sign > 0));
     near(row.entry_price, 100 + sign * 10); near(row.exit_price, 100 + sign * 20);
     near(row.qty, 1); near(row.commission, 8); near(row.pnl, 2);
-    near(physical_lot(h, b).qty, 2); near(physical_lot(h, b).entry_commission_account, 4);
+    near(physical_lot(h, b).qty, 2); near(physical_lot(h, b).entry_fee(3), 6);
     const auto& a_after = physical_lot(h, a);
     CHECK(a_after.entry_incarnation == a_before.entry_incarnation);
     CHECK(a_after.entry_id == a_before.entry_id && a_after.time == a_before.time);
@@ -278,192 +277,110 @@ void flat_incarnation_order(double sign, bool transaction_first) {
     const auto opened = fills(h, opening), closed = fills(h, closing);
     REQUIRE(opened.size() == 1);
     const auto no_effect = events<no::NoEffectEvent>(h);
+    // The first transaction supplies the lot that the next turn closes.
     if (transaction_first) {
-        REQUIRE(closed.size() == 1); CHECK(no_effect.empty());
+        REQUIRE(closed.size() == 1);
+        CHECK(no_effect.empty());
         CHECK(opened[0].ordinal < closed[0].ordinal);
         CHECK(opened[0].cursor.point.ordinal == closed[0].cursor.point.ordinal);
         CHECK(closed[0].closed_units == 1 && closed[0].terminal);
-        CHECK(h.trade_count() == 1); near(h.physical_position().signed_units,0);
-    } else {
-        CHECK(closed.empty()); REQUIRE(no_effect.size() == 1);
-        REQUIRE(no_effect[0].definition); CHECK(no_effect[0].definition->handle == closing);
-        CHECK(no_effect[0].ordinal < opened[0].ordinal);
-        CHECK(h.trade_count() == 0); near(h.physical_position().signed_units,sign);
+        CHECK(h.trade_count() == 1); near(h.physical_position().signed_units, 0);
+        return;
     }
+    CHECK(closed.empty()); REQUIRE(no_effect.size() == 1);
+    REQUIRE(no_effect[0].definition); CHECK(no_effect[0].definition->handle == closing);
+    CHECK(no_effect[0].ordinal < opened[0].ordinal);
+    CHECK(no_effect[0].cursor.point.ordinal == opened[0].cursor.point.ordinal);
+    CHECK(h.trade_count() == 0); near(h.physical_position().signed_units,sign);
 }
 
-void failed_is_permanent(Host& h, int64_t next_offset, double price) {
-    REQUIRE(h.native_state().kind == NativeLifecycleKind::Failed);
-    const auto before = h.native_state().failure;
-    const auto hash = h.native_continuation_hash();
-    const auto count = h.native_events(0).size();
-    const auto position = h.physical_position();
-    CHECK(!h.input(next_offset, price));
-    CHECK(!h.stream_advance_time(T + next_offset + 100));
-    CHECK(!h.stream_end(false));
-    bool threw = false;
-    try { (void)h.submit(tx(1)); } catch (const std::exception&) { threw = true; }
-    CHECK(threw);
-    const auto after = h.native_state();
-    CHECK(after.kind == NativeLifecycleKind::Failed);
-    CHECK(after.failure.code == before.code && after.failure.operation == before.operation);
-    CHECK(after.failure.ordinal == before.ordinal && after.failure.discriminator == before.discriminator);
-    CHECK(after.failure.context.kind == before.context.kind);
-    CHECK(after.failure.context.cause.ordinal == before.context.cause.ordinal);
-    CHECK(after.failure.context.recipient.incarnation == before.context.recipient.incarnation);
-    CHECK(h.native_events(0).size() == count);
-    CHECK(h.native_continuation_hash() == hash);
-    CHECK(h.physical_position().signed_units == position.signed_units);
-    CHECK(h.physical_position().lot_count == position.lot_count);
+// The main line sizes a market close on its turn in the queue.
+void flatten_after_add() {
+    Host h;
+    start(h, "flatten-after-add");
+    put(h, tx(1));
+    h.tick(1, 100);
+    const auto add = put(h, tx(2));
+    const auto close = put(h, no::Request{no::Flatten{}, "flat", ""});
+    h.tick(2, 101);
+    finish(h);
+    const auto added = fills(h, add), closed = fills(h, close);
+    REQUIRE(added.size() == 1 && closed.size() == 1);
+    CHECK(added[0].ordinal < closed[0].ordinal);
+    CHECK(closed[0].closed_units == 3); // 1 held + 2 added = 3 to close.
+    CHECK(h.physical_position().signed_units == 0);
 }
 
-// A one-unit point budget cannot move a 2^60-unit request's remaining units
-// (fl(2^60 - 1) is 2^60): the request core refuses the fill before anything is
-// written. Since R5 lane K-ULP4 that is the request's typed refusal -- a
-// MatchRejectedEvent with MatchRejectReason::UnrepresentableQuantity -- and the
-// run goes on; it failed the run with SettlementFailure /
-// NonrepresentableQuantity before.
-void capacity_progress_failure(double sign) {
-    Host h; start(h, sign > 0 ? "C8-long" : "C8-short");
-    auto r = tx(sign * 0x1p60); r.capacity = no::PointBudget{1};
-    const auto handle = put(h,r);
-    CHECK(h.input(0,100)); CHECK(h.native_state().kind != NativeLifecycleKind::Failed);
-    const auto rejected = events<no::MatchRejectedEvent>(h);
-    REQUIRE(rejected.size() == 1);
-    CHECK(rejected[0].handle().incarnation == handle.incarnation);
-    CHECK(rejected[0].reason == no::MatchRejectReason::UnrepresentableQuantity);
-    CHECK(fills(h,handle).empty()); CHECK(events<no::ExecutionAppliedEvent>(h).empty());
-    CHECK(h.trade_count() == 0); near(h.physical_position().signed_units,0);
-    near(h.native_marked_equity(100),10000);
-    // The run goes on: the next request fills.
-    const auto next = put(h, tx(sign * 1.0));
-    CHECK(h.input(1,100));
-    CHECK(fills(h,next).size() == 1);
-}
-
-void check_group_failure(Host& h, const no::RequestHandle& filler,
-                         const no::RequestHandle& recipient) {
-    REQUIRE(h.native_state().kind == NativeLifecycleKind::Failed);
-    const auto f = fills(h,filler); REQUIRE(f.size() == 1);
-    CHECK(f[0].terminal);
-    const auto failure = h.native_state().failure;
-    CHECK(failure.code == NativeFailureCode::SettlementFailure);
-    CHECK(failure.operation == NativeFailureOperation::Settlement);
-    CHECK(failure.discriminator == static_cast<uint32_t>(no::CoreFailure::UnrepresentableReservation));
-    CHECK(native_failure_has_cause(failure.context) && native_failure_has_recipient(failure.context));
-    CHECK(failure.context.cause.ordinal == f[0].ordinal);
-    CHECK(failure.context.recipient.incarnation == recipient.incarnation);
-    CHECK(fills(h,recipient).empty());
-    bool account_seen = false;
-    for (const auto& event : h.native_events(0)) {
-        if (event.account && event.account->ordinal == f[0].ordinal) account_seen = true;
-    }
-    CHECK(account_seen);
-}
-
-// A one-unit fill cannot move a 2^60-unit sibling's remaining units
-// (fl(2^60 - 1) is 2^60). Since R5 lane K-ULP5 that deduction is absorbed: a
-// ReservationReducedEvent that requests the fill and deducts 0, before and after
-// both 2^60, and the run goes on. The request core answered
-// UnrepresentableReservation after the fill was booked, and the run failed with
-// SettlementFailure / discriminator 7, before.
-void group_subtraction_absorbed(double sign) {
+// Distinct group kinds produce no receipt, even for a deduction too
+// small to change the recipient's remaining units.
+void distinct_group_kinds(double sign) {
     Host h; start(h,sign > 0 ? "G5-subtract-long" : "G5-subtract-short",1,2);
-    auto waiting = tx(sign * 0x1p60,"large-recipient");
+    // expectation corrected: 2^60 and 1 -> 2^36 and 1e-8, because the
+    // recipient must fit and subtracting the fill must still round away.
+    auto waiting = tx(sign * 0x1p36,"large-recipient");
     waiting.trigger = no::Limit{sign > 0 ? 1.0 : 200.0};
     waiting.group = no::Member{7,2,no::GroupEffect::Cancel};
     const auto recipient = put(h,waiting);
-    auto emit = tx(sign,"committed-filler"); emit.group = no::Member{7,1,no::GroupEffect::Reduce};
+    auto emit = tx(sign * 1e-8,"committed-filler"); emit.group = no::Member{7,1,no::GroupEffect::Reduce};
     const auto filler = put(h,emit);
     CHECK(h.input(0,100)); CHECK(h.native_state().kind == NativeLifecycleKind::Running);
     REQUIRE(fills(h,filler).size() == 1);
     CHECK(fills(h,filler)[0].terminal);
-    CHECK(fills(h,filler)[0].filled_working == 1 && fills(h,filler)[0].current_ticket == 2);
-    const auto reduced = events<no::ReservationReducedEvent>(h); REQUIRE(reduced.size() == 1);
-    CHECK(reduced[0].recipient == recipient);
-    CHECK(reduced[0].cause.ordinal == fills(h,filler)[0].ordinal);
-    CHECK(reduced[0].requested_delta == 1 && reduced[0].actual_deduction == 0);
-    CHECK(reduced[0].before.q == 0x1p60);
-    CHECK(std::get<no::RemainingProjectionUnits>(reduced[0].after).q == 0x1p60);
+    CHECK(fills(h,filler)[0].filled_working == 1e-8 && fills(h,filler)[0].current_ticket == 2);
+    CHECK(events<no::ReservationReducedEvent>(h).empty());
     CHECK(events<no::CancelledEvent>(h).empty());
     CHECK(fills(h,recipient).empty());
     bool kept = false;   // the recipient keeps its units
     for (const auto& row : h.native_working_requests()) {
         if (!row.definition || row.definition->handle != recipient) continue;
         const auto* units = std::get_if<no::RemainingProjectionUnits>(&row.remaining);
-        kept = units && units->q == 0x1p60;
+        kept = units && units->q == 0x1p36;
     }
     CHECK(kept);
-    near(h.physical_position().signed_units,sign); near(h.native_marked_equity(100),9998);
+    near(h.physical_position().signed_units,sign * 1e-8); near(h.native_marked_equity(100),9998);
     // The run goes on: the next request fills and the stream completes.
     const auto next = put(h,tx(sign,"next"));
     CHECK(h.input(1,100)); CHECK(fills(h,next).size() == 1);
     finish(h);
 }
 
-// 2^60 pending and a second fill of 1: fl(2^60 + 1) is 2^60. Since R5 lane
-// K-ULP5 that fill is absorbed -- a DeferredGroupAdjustmentEvent that defers 0
-// and leaves the pending total, its count and its tail as they were -- and the
-// run goes on; it failed with discriminator 7 before. DBL_MAX pending plus
-// DBL_MAX overflows binary64 instead: no sub-ulp deduction, which K-ULP5's
-// ruling does not absorb, so that sum still fails the run.
-void pending_addition(bool overflow) {
+// Both peers fill while the owner's stop waits. Use amounts that fit
+// the book's 1e-8 step count; the core tests exercise sum overflow.
+void waiting_child(double second) {
     Host h;
-    const double first = overflow ? std::numeric_limits<double>::max() : 0x1p60;
-    const double second = overflow ? std::numeric_limits<double>::max() : 1.0;
-    const double price = overflow ? .01 : 100.0;
-    start(h,overflow ? "G5-pending-overflow" : "G5-pending-absorption",1,0,price);
-    auto parent_request = tx(1,"unfilled-owner"); parent_request.trigger = no::Stop{price*2};
-    const auto parent = put(h,parent_request);
-    no::Request child{no::Reduce{no::OwnerOpenedUnits{}},"unbound-recipient",""};
-    child.owner = no::WaitForApplied{parent}; child.group = no::Member{7,2,no::GroupEffect::Reduce};
-    const auto recipient = put(h,child);
-    auto emit = tx(first,"first-delta"); emit.group = no::Member{7,1,no::GroupEffect::Reduce};
-    const auto first_filler = put(h,emit); h.tick(0,price);
-    auto prior = events<no::DeferredGroupAdjustmentEvent>(h); REQUIRE(prior.size() == 1);
-    CHECK(prior[0].recipient == recipient);
-    REQUIRE(fills(h,first_filler).size() == 1);
-    CHECK(prior[0].cause.ordinal == fills(h,first_filler)[0].ordinal);
-    // Remove the first physical exposure without emitting a group effect.
-    // The still-Wait recipient retains its first deferred adjustment.
-    put(h,no::Request{execution::Flatten{},"clear-book",""}); h.tick(1,price);
-    near(h.physical_position().signed_units,0);
-    emit = tx(second,"second-delta"); emit.group = no::Member{7,1,no::GroupEffect::Reduce};
-    const auto second_filler = put(h,emit);
-    if (overflow) {
-        CHECK(!h.input(2,price)); check_group_failure(h,second_filler,recipient);
-        const auto after = events<no::DeferredGroupAdjustmentEvent>(h); REQUIRE(after.size() == 1);
-        CHECK(after[0].ordinal == prior[0].ordinal && after[0].cause == prior[0].cause);
+    start(h, "G5-waiting");
+    auto entry = tx(1, "owner");
+    entry.trigger = no::Stop{200};
+    const auto parent = put(h, entry);
+    no::Request child{no::Reduce{no::OwnerOpenedUnits{}}, "child", ""};
+    child.owner = no::WaitForApplied{parent};
+    child.trigger = no::Limit{300};
+    child.group = no::Member{7, 2, no::GroupEffect::Reduce};
+    const auto recipient = put(h, child);
+    const auto peer = [&](int offset, double units) {
+        auto emit = tx(units, "peer");
+        emit.trigger = no::Limit{100};
+        emit.group = no::Member{7, 1, no::GroupEffect::Reduce};
+        const auto filler = put(h, emit);
+        h.tick(offset, 100);
+        const auto applied = fills(h, filler);
+        REQUIRE(applied.size() == 1 && applied[0].terminal);
+        CHECK(applied[0].filled_working == units);
+        CHECK(fills(h, parent).empty() && fills(h, recipient).empty());
+        // expectation corrected: 1 then 2 receipts or failure -> 0, because
+        // a waiting child cannot accumulate or overflow a pending total.
+        CHECK(events<no::DeferredGroupAdjustmentEvent>(h).empty());
         CHECK(events<no::QuantityBoundEvent>(h).empty());
         CHECK(events<no::ReservationReducedEvent>(h).empty());
         CHECK(events<no::CancelledEvent>(h).empty());
-        CHECK(fills(h,parent).empty());
-        CHECK(h.physical_position().signed_units == second);
-        CHECK(fills(h,second_filler)[0].filled_working == second);
-        failed_is_permanent(h,3,price);
-        return;
-    }
-    CHECK(h.input(2,price)); CHECK(h.native_state().kind == NativeLifecycleKind::Running);
-    const auto after = events<no::DeferredGroupAdjustmentEvent>(h); REQUIRE(after.size() == 2);
-    CHECK(after[0].ordinal == prior[0].ordinal && after[0].cause == prior[0].cause);
-    REQUIRE(fills(h,second_filler).size() == 1);
-    CHECK(fills(h,second_filler)[0].terminal);
-    CHECK(after[1].recipient == recipient);
-    CHECK(after[1].cause.ordinal == fills(h,second_filler)[0].ordinal);
-    CHECK(after[1].deferred_delta == 0);
-    const auto* before = std::get_if<no::PendingDeferred>(&after[1].pending_before);
-    REQUIRE(before);
-    CHECK(before->total == first && before->count == 1);
-    CHECK(before->tail_receipt.ordinal == prior[0].ordinal);
-    CHECK(after[1].pending_after.total == first && after[1].pending_after.count == 1);
-    CHECK(after[1].pending_after.tail_receipt == before->tail_receipt);
-    CHECK(!after[1].previous_pending_receipt);
-    CHECK(events<no::QuantityBoundEvent>(h).empty());
-    CHECK(events<no::ReservationReducedEvent>(h).empty());
-    CHECK(events<no::CancelledEvent>(h).empty());
-    CHECK(fills(h,parent).empty());
-    CHECK(h.physical_position().signed_units == second);
-    CHECK(fills(h,second_filler)[0].filled_working == second);
+        CHECK(h.physical_position().signed_units == units);
+    };
+    peer(0, 0x1p30);
+    put(h, no::Request{execution::Flatten{}, "clear-book", ""});
+    h.tick(1, 100);
+    near(h.physical_position().signed_units, 0);
+    peer(2, second);
+    REQUIRE(h.native_working_request(recipient));
     finish(h);
 }
 
@@ -479,6 +396,7 @@ void run_case(const char* name, const std::function<void()>& body) {
 } // namespace
 
 int main() {
+    run_case("flatten after add", flatten_after_add);
     for (double sign : {1.0,-1.0}) {
         run_case(sign>0?"S1/O6 long scoped costs":"S1/O6 short scoped costs",[&]{scoped_cost_and_terminal_enrollment(sign);});
         run_case(sign>0?"V2 long full run identity":"V2 short full run identity",[&]{foreign_run_bind(sign);});
@@ -487,11 +405,10 @@ int main() {
         run_case(sign>0?"OHLC long unrelated insertion":"OHLC short unrelated insertion",[&]{chronological_crossings(sign,true);});
         run_case(sign>0?"C9 long transaction first":"C9 short transaction first",[&]{flat_incarnation_order(sign,true);});
         run_case(sign>0?"C9 long close first":"C9 short close first",[&]{flat_incarnation_order(sign,false);});
-        run_case(sign>0?"C8 long precommit arithmetic refusal":"C8 short precommit arithmetic refusal",[&]{capacity_progress_failure(sign);});
-        run_case(sign>0?"G5 long postcommit subtraction absorbed":"G5 short postcommit subtraction absorbed",[&]{group_subtraction_absorbed(sign);});
+        run_case(sign>0?"long distinct group kinds":"short distinct group kinds",[&]{distinct_group_kinds(sign);});
     }
-    run_case("G5 pending 2^60 plus 1 absorbed",[]{pending_addition(false);});
-    run_case("G5 pending DBL_MAX plus DBL_MAX overflow",[]{pending_addition(true);});
+    run_case("G5 waiting across a sub-ulp second fill", [] { waiting_child(1e-8); });
+    run_case("G5 waiting across two large fills", [] { waiting_child(0x1p30); });
     std::printf("%s native resting acceptance: %d cases, %d checks, %d failures\n",
                 failures?"FAIL":"PASS",cases,checks,failures);
     return failures?1:0;

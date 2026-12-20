@@ -7,10 +7,9 @@ physical lot book. Scoped and selected variants use the same financial owner.
 Use `PhysicalExecutionContext{}` when zero time/index and no preceding-path
 facts are appropriate; native settlement has no implicit source chart clock.
 
-There is no implicit-chart-context compatibility alias. Callers use the
-explicit native/context seams, while the remaining selected/reversal source
-coordinators supply their chart context directly. Every route books physical
-and financial effects once.
+For orders, the order machine supplies the opening and the cuts of existing
+lots. The native consumer and the source order link each stage those effects
+with the fill's time, interval and account rate. Settlement books them once.
 
 The caller supplies an `execution::Action` and `execution::Fill` from
 `<pineforge/execution.hpp>`. These values describe immediate effects:
@@ -34,6 +33,11 @@ and proportional excursions. The surviving physical quantities determine the
 resulting position and weighted entry price. For example, reducing lots
 `{0.1, 0.2}` by `0.1` leaves the existing `0.2` lot, even when regrouping
 binary64 arithmetic as `aggregate_before - reduction` differs by one ulp.
+
+Settlement starts with the admitted quantity. Without a declared grid, the
+order machine cuts explicit sizes to whole `1e-8` units on submission and
+replacement ([rule 18](order-machine.md)). A positive size smaller than one
+unit is refused before settlement.
 
 A finite quantity request can leave a positive floating residual. No native
 epsilon silently discards it. `Flatten` explicitly closes all lots without
@@ -261,19 +265,21 @@ row, as do the lot floor's, the percent-exit floor's and the margin restore's
 
 ## Reversal to an exact exposure
 
-`execution::reverse_to_v1::ReverseTo{signed_units}`, declared in
-`<pineforge/execution_reverse_to.hpp>`, closes the entire opposite live book
-and opens exactly `abs(signed_units)` units in the requested direction. Positive
-targets open long; negative targets open short. It is a separate, call-local
-resolved-execution value available to trusted C++ adapters through four protected,
-nonvirtual methods:
+To reverse a position, submit a `native_order::Request` with intent
+`native_order::ReverseTo{signed_units}` through `NativeStrategyHost::submit`.
+For execution at the current point, pass the accepted handle to
+`execute_current`. The order machine closes the opposite book and opens the
+admitted target. Positive targets open long; negative targets open short.
+Use `Transact` instead when the signed quantity specifies the entire flow.
+
+`execution::ReverseTo` describes the resolved target. A C++ adapter can
+quote it without placing an order or changing the account:
 
 | Method | Result and context |
 | --- | --- |
 | `inspect_native_reversal_v1(reversal, fill)` | Non-mutating `SettlementInspection` of physical effects and the current ticket. |
 | `project_native_reversal_v1(reversal, fill)` | Non-mutating `AccountEffectProjection`, including account effects and the next cycle without consuming it. |
-| `settle_native_reversal_at_v1(reversal, fill, context)` | `Result` from settlement using the supplied `PhysicalExecutionContext` and empty lifecycle effects. |
-| `settle_reversal_with_lifecycle_v1(reversal, fill, lifecycle)` | Source-coordinated `Result` using current chart context, supplied lifecycle effects and source-day preflight/observation. |
+| `inspect_native_reversal_at(reversal, fill, fx)` | The same inspection at the supplied account-currency rate. |
 
 For example, reversing a held long position of `1` unit to a short target of
 `0.1` opens the exact binary64 quantity supplied as `-0.1`. The opening quantity
@@ -283,7 +289,7 @@ Flatten allocation, and one new lot opens at the same resolved `Fill::price`.
 Close and open effects share one current ticket and the existing financial
 commit owner. No selection or partial-close scope participates in this seam.
 
-A valid call requires a nonflat book opposite to a finite, nonzero target.
+A valid quote requires a nonflat book opposite to a finite, nonzero target.
 Zero or nonfinite targets return `InvalidQuantity`; a flat or same-side book
 returns `InvalidCloseTarget`; malformed physical books return `InvalidBook`.
 There is no valid no-effect reversal. Callers use `Flatten` to close without
@@ -291,38 +297,26 @@ opening. If finite closed and opening quantities have a nonfinite gross sum,
 the call returns `UnrepresentableQuantity` before quoting fees. A tiny target
 such as `0.1` against a held quantity of `1e16` remains valid even when their
 floating-point sum absorbs the target: after all old lots close, the exact new
-quantity is representable on its own. Existing accounting, lifecycle and
-sequence preflight checks still apply before effects.
+quantity is representable on its own. A submitted order is also subject to
+the run's quantity grid and admission rules.
 
-Inspection, projection and settlement share allocation and fee calculations.
-Successful `opened_units` and projected `signed_units_after` preserve the signed
-target bits; the resulting book contains one lot of exactly its absolute size.
-Projection includes the opening's paid cost once and peeks the fresh cycle;
-settlement revalidates the live book and consumes that cycle when it opens.
-Invalid projections contain no usable account quote. These values grant no
-saved or replayable settlement authority.
-
-`Transact` continues to describe signed transaction flow, including its existing
-opposite-book remainder arithmetic. Native queued requests and their action and
-event algebra are unchanged; `ReverseTo` is not an `Action` or request variant.
-The source F7 reversal adapter uses this seam after resolving its opening size.
-Other flow callers, including F8, retain `Transact`. This opening-intent repair
-does not establish that the seven additional trade rows or the EURUSD (ERA)
-quantity/margin differences observed during refactor verification are repaired;
-those remain separate compatibility acceptance work.
+Successful inspection `opened_units` and projected `signed_units_after` preserve
+the signed target bits. Projection includes the opening's paid cost once and
+peeks the fresh cycle; settlement consumes that cycle when it opens. Invalid
+projections contain no usable account quote. A quote grants no authority to
+apply an execution.
 
 ## Costs and marked equity
 
-Every opening lot receives its paid entry commission before its entry
-observation is emitted. Partial closes allocate this stored payment in
-proportion to closed quantity for every commission type. The survivor keeps
-the unconsumed cost. Later fee schedule or FX changes do not rewrite a payment
-already made.
+One fee covers the entire execution, including both legs of a reversal.
+Each lot closed or opened takes its proportion by units, rounded independently
+to ten significant digits. No lot receives a rounding remainder.
 
-The current execution is quoted separately. Percent and per-contract charges
-follow each physical quantity. A cash-per-order charge belongs to the entire
-native execution, including both legs of a reversal; it is allocated across
-the close/open effects with the final effect receiving the floating residue.
+The new lot stores its rounded share and original quantity before its entry
+observation. Each later cut and the surviving units take independently rounded
+shares of that stored payment in proportion to the original quantity.
+Later fee schedule or FX changes do not rewrite a payment already made.
+
 An explicit `Fill::commission_account` overrides the modeled total and can
 represent a zero-fee waiver or a negative rebate. A nonfinite quote, or a
 nonzero quote attached to a no-effect quantity, is refused.
@@ -343,7 +337,7 @@ another ticket of 6: total paid across the three executions is 18.
 `marked_equity(price)` is initial capital plus realized PnL and marked open
 PnL, minus remaining paid entry costs of every fee type. At an unchanged mark,
 a native execution decreases this value by its current charge, subject to
-ordinary floating-point rounding. A rebate increases it.
+rounding of the individual shares. A rebate increases it.
 
 ## Selected exposure and account projection
 
@@ -354,6 +348,10 @@ request field. All fragments of each selected opening participate in roster FIFO
 order. Empty sets, zero or duplicate identities, missing openings and stale cycles
 are refused before effects. Source adapters construct distinct identities from
 `from_entry` or other source predicates; the native owner does not interpret them.
+For a queued native close, submit `Flatten` or `Reduce` with a
+`native_order::BindOpenings` owner containing the opening handles and cycle.
+For an already matched selected action, `settle_native_execution_selected_at`
+takes the explicit physical context and selection.
 
 `project_native_settlement_v1`, `project_native_settlement_scoped_v1` and
 `project_native_settlement_selected_v1` quote the resulting physical and account
@@ -380,38 +378,13 @@ or nonfinite cached source intraday value cannot refuse an otherwise valid
 native execution. Financial win/loss/even, entry/cycle/stream capacity and
 lifecycle checks remain generic and still run before physical effects.
 
-Two source coordinators preserve the existing source behavior:
-`settle_execution_selected_with_lifecycle` and
-`settle_reversal_with_lifecycle_v1`. They share the native stage and quote,
-prepare this execution's close rows once, validate source observations before
-effects, and use the same physical/financial commit. Only after Applied do they
-observe the newly committed slice identified by the Result. Historical and
-range-end report rows are not observed again.
-
-Source preflight first completes the full ordered intraday-PnL sum and checks
-that it is finite. It then simulates consecutive-loss-day counters, using the
-existing chart timezone and `dayofmonth * 100 + month` key. That day is captured
-before effects, so the committed-row observer performs no timezone work. A loss
-increments the count only on a different last-loss day; a win resets the count
-without clearing the last-loss-day key; zero PnL leaves the count unchanged.
-The observer updates source fields only and never applies cash or fees again.
-
-Source intraday invalidity remains `InvalidAccounting`, before source or
-financial close-counter overflow. Source day exhaustion retains
-`"closed trade counter exhausted"` before later lifecycle/stream checks.
-Generic cycle readiness still precedes source preflight. A Ready opening-only
-source call also requires finite cached intraday PnL, despite having no close
-rows; it performs no observer writes. Invalid and NoEffect stages return before
-source preflight. These checks and observations are private to the synchronous
-call and introduce no saved settlement plan or persistent state.
-
-Source risk/halt evaluation stays at its existing fill-loop call sites after
-the coordinator returns. Native admission remains its own direction, resulting
-position and initial-margin gate; Pine entry/risk/quota rules stay in source
-adapters. Physical positions and marked equity continue to follow actual lots,
-while the existing script/C position view may remain frozen. Range-end reporting
-can update report rows/equity-curve state without committing physical closes or
-source-day observations. Existing source fields remain represented in hashes.
+For a source order, `OrderLink::Run::settle` translates the machine's fill
+into the closing rows, surviving lots, opening, fee and execution context.
+It passes that stage to `settle_source_staged_execution`. This commits the
+financial effects without sampling each cut again: the submitting account
+already observes the cuts as they happen. The link labels the newly committed
+rows using `first_trade_index` and `closed_trade_count` from the result.
+Source risk and day rules belong to the adapter.
 
 ## Integration and limits
 
@@ -421,14 +394,8 @@ paths. Callers resolve source scheduling, quantity grids, price and slot policy;
 the owner applies the physical effects and accounting once. A separately matched
 scratch fill remains its own execution. Reversal closing and opening share one
 already-resolved price and one current ticket.
-`compat::pine` suspension selection stays at the replacement caller. Transient
-lifecycle effects consumed by the active context/selected/reversal seams name
-exact pending identities, revisions and operations; `created_seq` 0 and
-`Target{0,0}` are literal expected values.
-Source selection may preview the upcoming lifecycle frame without consuming it
-and must supply a literal operation payload. They are not stored, hashed, or
-reusable execution authority. Empty effects leave other settlement callers
-unchanged.
+The request core owns the order lifecycle. Direct actions that supply
+nonempty lifecycle effects return `InvalidLifecycle`.
 
 Native requests settle through one owner. Source-specific placement and
 receipt facts remain in the adapter; they do not reintroduce a second pending

@@ -30,39 +30,50 @@ void check_queued_precommit_rows(const TermsHost& host, const no::RequestHandle&
 }
 
 void a_p1_every_queued_fill_precommits_once() {
-    auto check_seeded_close = [](const char* key, no::Request request,
-                                 std::vector<Bar> bars) {
-        TermsHost host;
+    auto run_seeded_close = [](TermsHost& host, const char* key, no::Request request,
+                               const Bar& bar) {
+        no::RequestHandle opening;
         no::RequestHandle target;
-        host.beginning = [&, request = std::move(request)](Host& base) {
-            auto& h = static_cast<TermsHost&>(base);
-            h.seed(1.0, 99.0, 301);
+        host.beginning = [&](Host& h) { opening = put(h, tx(1.0)); };
+        host.calculation = [&](Host& h) {
+            if (h.calculations != 1) return;
+            REQUIRE(host.precommit_views.size() == 1);
+            CHECK(host.precommit_views.front().target == opening);
+            REQUIRE(h.lots().size() == 1);
+            CHECK(h.lots().front().price == 99.0);
             target = put(h, request);
         };
-        REQUIRE(host.configure_native(spec(key)).status == NativeSetupStatus::Applied);
-        host.run(bars.data(), static_cast<int>(bars.size()));
+        // Fill the opening on the preceding bar and queue the close for the original bar.
+        auto setup = spec(key);
+        setup.close_execution = NativeCloseExecution::NextEligiblePoint;
+        REQUIRE(host.configure_native(setup).status == NativeSetupStatus::Applied);
+        const Bar bars[]{{99, 99, 99, 99, 1, bar.timestamp - 60000}, bar};
+        host.run(bars, 2);
         completed(host);
         check_queued_precommit_rows(host, target);
         REQUIRE(host.rows().size() == 1);
     };
+    auto check_seeded_close = [&](const char* key, no::Request request, const Bar& bar) {
+        TermsHost host;
+        run_seeded_close(host, key, std::move(request), bar);
+    };
 
-    check_seeded_close("precommit-market", reduce(1.0, "market-close"),
-                       {Bar{100, 100, 100, 100, 1, T}});
+    const Bar flat_bar{100, 100, 100, 100, 1, T};
+    check_seeded_close("precommit-market", reduce(1.0, "market-close"), flat_bar);
 
     auto limit = reduce(1.0, "limit-close");
     limit.trigger = no::Limit{100.0};
-    check_seeded_close("precommit-limit", limit, {Bar{100, 100, 100, 100, 1, T}});
+    check_seeded_close("precommit-limit", limit, flat_bar);
 
     auto stop = reduce(1.0, "stop-close");
     stop.trigger = no::Stop{100.0};
-    check_seeded_close("precommit-stop", stop, {Bar{100, 100, 100, 100, 1, T}});
+    check_seeded_close("precommit-stop", stop, flat_bar);
 
     auto trail = reduce(1.0, "trail-close");
     trail.trigger = no::Trail{1.0, std::nullopt};
-    check_seeded_close("precommit-trail", trail, {Bar{101, 101, 99, 99, 1, T}});
+    check_seeded_close("precommit-trail", trail, Bar{101, 101, 99, 99, 1, T});
 
-    check_seeded_close("precommit-reversal", reverse(-1.0, "reverse-close"),
-                       {Bar{100, 100, 100, 100, 1, T}});
+    check_seeded_close("precommit-reversal", reverse(-1.0, "reverse-close"), flat_bar);
 
     TermsHost selected;
     no::RequestHandle opening_a;
@@ -87,7 +98,6 @@ void a_p1_every_queued_fill_precommits_once() {
     REQUIRE(selected.rows().size() == 2);
 
     TermsHost whole_close;
-    no::RequestHandle whole_target;
     whole_close.resolver = [](const NativeExecutionTermsFacts& facts) {
         if (std::holds_alternative<no::HostSized>(facts.definition->request.intent)) {
             return no::ExecutionTerms{facts.default_resolved_price, facts.opposite_book_units,
@@ -96,26 +106,26 @@ void a_p1_every_queued_fill_precommits_once() {
         return no::ExecutionTerms{facts.default_resolved_price, std::nullopt,
                                    no::OpeningShape::Transact};
     };
-    whole_close.beginning = [&](Host& base) {
-        auto& h = static_cast<TermsHost&>(base);
-        h.seed(1.0, 99.0, 311);
-        whole_target = put(h, host_open(no::Side::Short, "whole-close"));
-    };
-    run(whole_close, spec("precommit-whole-close"), {100});
-    completed(whole_close);
-    check_queued_precommit_rows(whole_close, whole_target);
-    REQUIRE(whole_close.precommit_views.size() == 1);
-    CHECK(std::holds_alternative<execution::Flatten>(whole_close.precommit_views.front().plan));
-    REQUIRE(whole_close.rows().size() == 1);
+    run_seeded_close(whole_close, "precommit-whole-close",
+                     host_open(no::Side::Short, "whole-close"), flat_bar);
+    // expectation corrected: 1 -> 2, because the opening now has its own review before the close.
+    REQUIRE(whole_close.precommit_views.size() == 2);
+    CHECK(std::holds_alternative<execution::Flatten>(whole_close.precommit_views.back().plan));
 
+}
+
+void veto_cancels_close_without_creating_opening() {
     TermsHost refused;
     no::RequestHandle refused_parent;
     no::RequestHandle refused_child;
     refused.validator = [](const NativePrecommitView&) { return NativePrecommitVerdict::Refuse; };
+    refused.notification = [&](Host& h, const no::ExecutionAppliedEvent& fill) {
+        if (fill.handle() == refused_parent) put(h, tx(1, "callback-opening"));
+    };
     refused.beginning = [&](Host& base) {
         auto& h = static_cast<TermsHost&>(base);
         refused_parent = put(h, tx(1.0, "refused-parent"));
-        auto child = tx(1.0, "refused-child");
+        auto child = reduce(1.0, "refused-child");
         child.owner = no::WaitForApplied{refused_parent};
         refused_child = put(h, child);
     };
@@ -138,6 +148,8 @@ void a_p1_every_queued_fill_precommits_once() {
         }
     }
     CHECK(drained_child);
+    CHECK(events<no::AcceptedEvent>(refused).size() == 2);
+    CHECK(refused.notified.empty());
 }
 
 void queued_refusal_is_nonfinancial_terminal() {
@@ -372,15 +384,24 @@ void a36_host_margin_verdict_precedes_generic_margin_gate() {
     host_margin.validator = [](const NativePrecommitView&) {
         return NativePrecommitVerdict::AdmitWithHostMargin;
     };
-    host_margin.calculation = [](Host& base) {
-        put(static_cast<TermsHost&>(base), tx(1.0, "host-margin"));
+    host_margin.calculation = [&](Host& base) {
+        put(base, tx(1.0, "host-margin"));
+        CHECK(host_margin.validator_calls == 1);
+        REQUIRE(host_margin.precommit_views.size() == 1);
+        CHECK(host_margin.precommit_views.front().phase == NativePrecommitPhase::Call);
     };
     auto host_spec = spec("precommit-host-margin");
     host_spec.initial_capital = 50.0;
     host_spec.initial_margin_fraction = 1.0;
     run(host_margin, host_spec, {100.0});
     completed(host_margin);
-    CHECK(host_margin.validator_calls == 1);
+    // The host covers the shortfall at Call (rules :211). The admitted
+    // order then receives its own single Fill review.
+    const auto accepted = last_event<no::AcceptedEvent>(host_margin);
+    REQUIRE(accepted);
+    check_queued_precommit_rows(host_margin, accepted->handle());
+    REQUIRE(host_margin.precommit_views.size() == 2);
+    CHECK(host_margin.precommit_views.back().phase == NativePrecommitPhase::Fill);
     CHECK(host_margin.lots().size() == 1);
 
     TermsHost native_gate;
@@ -388,7 +409,7 @@ void a36_host_margin_verdict_precedes_generic_margin_gate() {
         return NativePrecommitVerdict::Admit;
     };
     native_gate.calculation = [](Host& base) {
-        put(static_cast<TermsHost&>(base), tx(1.0, "native-margin"));
+        expect_placement_refusal(base, tx(1.0, "native-margin"));
     };
     auto native_spec = spec("precommit-native-margin");
     native_spec.initial_capital = 50.0;
@@ -397,7 +418,27 @@ void a36_host_margin_verdict_precedes_generic_margin_gate() {
     completed(native_gate);
     CHECK(native_gate.validator_calls == 1);
     CHECK(native_gate.lots().empty());
-    const auto rejection = last_event<no::MatchRejectedEvent>(native_gate);
+    REQUIRE(native_gate.precommit_views.size() == 1);
+    CHECK(native_gate.precommit_views.front().phase == NativePrecommitPhase::Call);
+    CHECK(events<no::MatchRejectedEvent>(native_gate).empty());
+
+    // A shortfall first encountered at the next open still rejects at Fill (rules :216).
+    TermsHost gap;
+    gap.validator = native_gate.validator;
+    gap.calculation = [](Host& h) {
+        if (h.calculations == 1) put(h, tx(1.0, "native-margin"));
+    };
+    native_spec.close_execution = NativeCloseExecution::NextEligiblePoint;
+    run(gap, native_spec, {50.0, 100.0});
+    completed(gap);
+    // expectation corrected: 1 -> 0, because the call fits exactly at 50
+    // and a price above that ceiling is refused before the fill hook.
+    CHECK(gap.validator_calls == 0);
+    CHECK(gap.precommit_views.empty());
+    CHECK(events<no::AcceptedEvent>(gap).size() == 1);
+    CHECK(events<no::ExecutionAppliedEvent>(gap).empty());
+    CHECK(gap.lots().empty());
+    const auto rejection = last_event<no::MatchRejectedEvent>(gap);
     REQUIRE(rejection);
     CHECK(rejection->reason == no::MatchRejectReason::InitialMargin);
 }
@@ -406,6 +447,7 @@ void a36_host_margin_verdict_precedes_generic_margin_gate() {
 
 int main() {
     test("A-P1 queued precommit matrix", a_p1_every_queued_fill_precommits_once);
+    test("a veto cancels a closing leg and prevents callback birth", veto_cancels_close_without_creating_opening);
     test("queued precommit refusal", queued_refusal_is_nonfinancial_terminal);
     test("preview excludes validator", preview_never_calls_validator);
     test("typed reentrant current refusal", reentrant_current_is_typed_and_nonmutating);

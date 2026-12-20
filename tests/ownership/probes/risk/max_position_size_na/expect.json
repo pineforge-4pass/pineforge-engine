@@ -1,9 +1,13 @@
 {
-  "outcome": "completed",
-  "code": null,
-  "args": {},
-  "min_trades": 1,
-  "label": "control",
-  "pinned_by": "revision 3 section 4 Appendix B risk setters; EN-132 D1 (NaN absence), D2 (risk live in pre-roll)",
+  "outcome": "failed",
+  "code": "pine_invalid_argument",
+  "args": {
+    "argument": "RE10001",
+    "function": "strategy.risk.max_position_size",
+    "rule": "must_be_positive"
+  },
+  "min_trades": 0,
+  "label": "S",
+  "pinned_by": "Rule 22: observed stop for a missing position size; diagnostic derived from zero and negative sizes",
   "native_boundary_control": "tests/test_value_admission_risk.cpp"
 }

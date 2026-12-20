@@ -8,6 +8,7 @@
 #include <memory>
 #include <optional>
 #include <stdexcept>
+#include <utility>
 #include <variant>
 #include <type_traits>
 #include <vector>
@@ -123,12 +124,10 @@ public:
         return false;
     }
     bool retired(Leg leg) const { return retired_[index(leg)].has_value(); }
-    bool available(Leg leg, int64_t bar) const {
-        if (suspended(leg) || retired(leg)) return false;
-        return leg != Leg::Trail || !suspension_ || !suspension_->window
-            || suspension_->window->excluded.bar != bar;
+    bool available(Leg leg, int64_t) const {
+        return !suspended(leg) && !retired(leg);
     }
-    bool dormant() const { return suspension_.has_value(); }
+    bool dormant() const { return suspension_ && !suspension_->legs.empty(); }
     bool pending_replacement() const { return suspension_ && suspension_->replacement.has_value(); }
     double original_stop() const {
         return suspension_ && suspension_->revival_definition
@@ -152,19 +151,12 @@ public:
     }
     void fork(uint64_t incarnation, int64_t owner) {
         if (!incarnation || owner < 0 || incarnation == target_.incarnation) throw std::logic_error("invalid exit lifecycle fork");
-        target_ = {incarnation, owner}; definition_.incarnation_ = incarnation;
-        revision_ = 0; last_.reset();
-        // A new quantity-bound instruction has no queue predecessor, even
-        // when its inherited old-stop definition remains causally relevant.
-        if (suspension_ && suspension_->replacement)
-            suspension_->replacement->queue_predecessor = 0;
-        if (suspension_ && suspension_->hold) {
-            suspension_->hold->target = target_; suspension_->hold->revision = revision_;
-        }
-        if (suspension_ && suspension_->replacement) {
-            suspension_->replacement->release.target = target_;
-            suspension_->replacement->release.revision = revision_;
-        }
+        // The new lot gets the current terms. Order history belongs to
+        // the lot that made it, including any release still outstanding.
+        Lifecycle fresh;
+        fresh.definition_ = definition_;
+        fresh.attach(incarnation, owner);
+        *this = std::move(fresh);
     }
 
     // Trusted local definition construction/materialization. The immutable
@@ -299,7 +291,15 @@ private:
                 }
             }
         }
-        if (suspension_ && suspension_->legs.empty()) suspension_.reset();
+        // A wake ends the suspension, not the trail's price history.
+        if (suspension_ && suspension_->legs.empty()) {
+            if (!suspension_->window) suspension_.reset();
+            else {
+                suspension_->hold.reset();
+                suspension_->replacement.reset();
+                suspension_->revival_definition.reset();
+            }
+        }
         return true;
     }
     bool perform(const Action& action) {
@@ -320,14 +320,16 @@ private:
                 // A new explicit Suspend may supersede an episode; staging a
                 // second obligation on an existing hold/replacement is refused.
                 if (suspension_ && (suspension_->hold || suspension_->replacement)) return false;
-                if (!suspension_) suspension_ = Suspension{action.cause, {Leg::Stop, Leg::Limit}, {}, {}, {}, {}};
+                if (!suspension_) suspension_ = Suspension{action.cause, {}, {}, {}, {}, {}};
                 suspension_->revival_definition = op.relation.revival_definition;
                 suspension_->replacement = op.relation;
                 suspension_->replacement->release = issue(op.relation.release);
                 return true;
             } else if constexpr (std::is_same_v<T, CancelDeferredActivation>) {
                 if (!suspension_) return false;
-                suspension_->replacement.reset(); return true;
+                suspension_->replacement.reset();
+                suspension_->revival_definition.reset();
+                return true;
             } else if constexpr (std::is_same_v<T, Restore>) { return restore(op.legs); }
             else if constexpr (std::is_same_v<T, CompleteBarrier>) {
                 const auto expected = release_barrier();
@@ -343,18 +345,24 @@ private:
                 if (!not_after(origin, op.completed)
                     || !not_after(op.completed, action.cause)
                     || !not_after(origin, action.cause)) return false;
-                if (suspension_->replacement) return restore({Leg::Stop, Leg::Limit, Leg::Trail});
-                suspension_->hold.reset(); // only the named hold, no activation
-                return true;
+                suspension_->hold.reset();
+                if (!suspension_->replacement) return true;
+                // Only prices in the new definition are made again.
+                const auto& p = prices();
+                std::vector<Leg> made;
+                if (!std::isnan(p.stop_price) || !std::isnan(p.loss_ticks)) made.push_back(Leg::Stop);
+                if (!std::isnan(p.limit_price) || !std::isnan(p.profit_ticks)) made.push_back(Leg::Limit);
+                if (!std::isnan(p.trail_price) || !std::isnan(p.trail_points)) made.push_back(Leg::Trail);
+                suspension_->replacement.reset();
+                suspension_->revival_definition.reset();
+                return made.empty() || restore(made);
             } else if constexpr (std::is_same_v<T, Observe>) {
                 if (!suspension_ || !suspension_->window || (op.direction != 1 && op.direction != -1)) return false;
                 auto& w = *suspension_->window;
-                // A window excludes its entire originating observation bar.
-                // Other domains require explicit caller selection; Pine also
-                // retains its legacy bar-only filter before issuing Observe.
+                // A later observation can improve the best on this very bar.
                 if (action.cause.event <= w.excluded.event
                     || (action.cause.domain == w.excluded.domain
-                        && action.cause.bar <= w.excluded.bar)) return false;
+                        && action.cause.bar < w.excluded.bar)) return false;
                 if (op.fold == Fold::Prefix) w.prefix = w.best;
                 const double price = op.direction > 0 ? op.high : op.low;
                 if (std::isnan(w.best) || (op.direction > 0 ? price > w.best : price < w.best)) w.best = price;

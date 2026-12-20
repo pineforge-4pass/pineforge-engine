@@ -71,7 +71,8 @@ int main() {
     off.fill_report(&r_off);
     CHECK(r_off.trades_len == 1 && r_off.trades[0].open_at_end == 1);   // range-end row
     const double eq_off_last = r_off.equity_curve[r_off.equity_curve_len - 1].equity;
-    CHECK(near(r_off.equity_curve[r_off.equity_curve_len - 1].open_profit, 0.0));  // range-end re-mark
+    // Source: derived: rules-o :253 (6e), lines 37,42,63; expectation corrected: 0 -> 6, because the mark uses the chart close.
+    CHECK(near(r_off.equity_curve[r_off.equity_curve_len - 1].open_profit, 109.0 - 103.0));
     BacktestEngine::free_report(&r_off);
 
     // Flag on, horizon 1000 bars.
@@ -88,10 +89,10 @@ int main() {
     CHECK(r_on.trades_len == 0);                     // no open_at_end row
     const double eq_on_last = r_on.equity_curve[r_on.equity_curve_len - 1].equity;
     // Both runs hold 1 unit bought at bar 3's open (103) and the last close is 109:
-    // open_profit 6 is kept on the tail equity point; the flag-off curve was
-    // re-marked by the range-end close and equals initial + realized 6 too.
+    // Both report the same open profit with or without an extra row.
     CHECK(near(eq_on_last, eq_off_last));
-    CHECK(near(r_on.equity_curve[r_on.equity_curve_len - 1].open_profit, 6.0));
+    // Source: derived: rules-o :253 (6e), lines 37,42,63,91; expectation corrected: 0 -> 6, because the mark uses the chart close.
+    CHECK(near(r_on.equity_curve[r_on.equity_curve_len - 1].open_profit, 109.0 - 103.0));
     BacktestEngine::free_report(&r_on);
 
     // TF-aware path (run_tf_impl -> run_simple_bar_loop): the only path that
@@ -146,6 +147,41 @@ int main() {
         CHECK(extrap.last_index.back() == 19);
         CHECK(extrap.last_time
               == gapped.back().timestamp + 8LL * 60'000LL);  // extrapolated from bars[n-1]
+    }
+
+    // The horizon counts chart opens, including the one supplied. The Unix
+    // epoch was Thursday 1970-01-01 00:00 UTC; Friday is day 1, Monday day 4.
+    {
+        constexpr int64_t hour = 3'600'000, day = 24 * hour;
+        constexpr int64_t open = 9 * hour + hour / 2;
+        constexpr int64_t friday_last = day + open + 6 * hour;
+        const auto hourly = [](int64_t stamp, const SessionDates& dates = {}) {
+            HoldStrategy host;
+            host.set_syminfo_session("0930-1600:23456");
+            CHECK(host.set_symbol_calendar(dates));
+            host.set_realtime_tail(true, 4);
+            const auto bar = flat_bar(100, stamp);
+            host.run(&bar, 1, "60", "60");
+            CHECK(host.last_error().empty());
+            return host.last_time;
+        };
+        // Friday 15:30 closes at 16:00. Next: Monday 09:30, 10:30, 11:30.
+        CHECK(hourly(friday_last) == 4 * day + open + 2 * hour);
+        // Friday 09:30 -> 10:30 -> 11:30 -> 12:30, all before the close.
+        CHECK(hourly(day + open) == day + open + 3 * hour);
+        // The listed days skip Monday and end after Tuesday's sole 15:30 slot.
+        // Tuesday 15:30 -> Wednesday 09:30 -> 10:30 on the recurring session.
+        const SessionDates dates{{day + open, day + 16 * hour},
+                                 {5 * day + open + 6 * hour, 5 * day + 16 * hour}};
+        CHECK(hourly(friday_last, dates) == 6 * day + open + hour);
+
+        const auto february = flat_bar(100, 31 * day);
+        HoldStrategy monthly;
+        monthly.set_realtime_tail(true, 3);
+        monthly.run(&february, 1, "1M", "1M");
+        CHECK(monthly.last_error().empty());
+        // 24x7 UTC: Feb 1 (31 days after Jan 1) -> Mar 1 (+28) -> Apr 1 (+31).
+        CHECK(monthly.last_time == (31 + 28 + 31) * day);
     }
 
     // --- final-rereview.md N1/N2: aggregated (1m -> 5m) tail ---------------

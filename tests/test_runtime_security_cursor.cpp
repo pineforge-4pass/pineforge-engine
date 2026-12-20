@@ -25,6 +25,7 @@
 #include <initializer_list>
 #include <limits>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -231,10 +232,6 @@ void factory_validation() {
            "{\"reason\":\"lower_tf_not_finer_than_script\",\"script_tf\":\"6\"}",
            "request.security_lower_tf: requested timeframe must be finer than the chart timeframe");
     }
-    factory_error([&] { host.make_runtime_security_cursor("4", false, false, true); },
-        RunFailureCode::request_timeframe_unsupported,
-        "{\"reason\":\"lower_tf_not_divisor_of_script\",\"script_tf\":\"6\"}",
-        "request.security_lower_tf: requested timeframe must evenly divide the chart timeframe");
 
     Host calendar;
     calendar.prepare("1", "M");
@@ -252,6 +249,20 @@ void factory_validation() {
 
     Host same;
     same.prepare("3", "3", 180000);
+    factory_error([&] { same.make_runtime_security_cursor("", false, false, true); },
+        RunFailureCode::request_timeframe_unsupported,
+        "{\"reason\":\"lower_tf_not_finer_than_script\",\"script_tf\":\"3\"}",
+        "request.security_lower_tf: requested timeframe must be finer than the chart timeframe");
+    auto enclosing = same.make_runtime_security_cursor("3", false, false, false);
+    {
+        PineRuntimeSecurityScope scope(same, enclosing);
+        for (const std::string selected : {"", "3"}) {
+            factory_error([&] { same.make_runtime_security_cursor(selected, false, false, true); },
+                RunFailureCode::request_timeframe_unsupported,
+                "{\"reason\":\"lower_tf_not_finer_than_script\",\"script_tf\":\"3\"}",
+                "request.security_lower_tf: requested timeframe must be finer than the chart timeframe");
+        }
+    }
     factory_error([&] { same.make_runtime_security_cursor("1", false, false, false); },
         RunFailureCode::request_timeframe_unsupported,
         "{\"input_tf\":\"3\",\"reason\":\"finer_than_input\"}",
@@ -486,6 +497,14 @@ void inherited_scopes_and_identity() {
 // IMPLEMENTATION DETAIL: chart_open; tested crossings are boundary-aligned.
 void chart_boundaries_and_publication() {
     Host host;
+    host.prepare("1", "1");
+    auto minute = host.make_runtime_security_cursor("3", false, true, false);
+    Capture epoch;
+    for (int i = 0; i < 3; ++i)
+        epoch.feed(minute, {10, 12, 9, 11, 1, (i - 1) * 60000LL}, i);
+    require(epoch.starts == std::vector<std::int64_t>({-60000, 0, 60000}),
+            "the epoch begins a chart bar and has a successor");
+
     host.prepare("1", "6");
     for (bool lookahead : {false, true}) {
         // gaps_on is factory metadata here; the cursor has no result/NA envelope.
@@ -566,6 +585,85 @@ void lower_arrays_every_element() {
     // The ninth input leaves a partial requested bar; no invented fifth element.
     require(cursor.requested_index == 3 && cursor.slot_open == 360000,
             "lower incomplete tail did not advance published slot");
+}
+
+void lower_arrays_by_end() {
+    // Build the cursor during the run so it sees the input's trading dates.
+    struct ArrayHost final : source::PineStrategyHost {
+        std::string requested;
+        std::vector<Bar> bars;
+        std::size_t next = 0;
+        std::optional<PineRuntimeSecurityCursor> cursor;
+        Capture out;
+
+        void on_source_bar(const Bar&) override {
+            if (!cursor) cursor.emplace(make_runtime_security_cursor(requested, false, false, true));
+            const auto end = chart_time_close();
+            while (next < bars.size() && bars[next].timestamp < end) {
+                out.feed(*cursor, bars[next], next);
+                ++next;
+            }
+        }
+    };
+    const auto check = [](const char* input, const char* chart, const std::string& requested,
+                          int minutes, int n, const std::vector<std::vector<double>>& expected) {
+        ArrayHost host;
+        host.requested = requested;
+        host.set_syminfo_timezone("UTC");
+        host.set_syminfo_session("24x7");
+        for (int i = 0; i < n; ++i) {
+            const double price = i + 1;
+            host.bars.push_back({price, price, price, price, 1,
+                                 1704067200000LL + i * 60000LL * minutes});
+        }
+        host.run(host.bars.data(), n, input, chart);
+        const auto& arrays = host.out.arrays;
+        require(host.last_error().empty() && arrays.size() == expected.size(),
+                "NOT COMPARED: " + requested + " error '" + host.last_error()
+                + "'/empty, chart bars " + std::to_string(arrays.size()) + "/"
+                + std::to_string(expected.size()));
+        for (std::size_t i = 0; i < arrays.size(); ++i) {
+            const auto label = requested + " chart bar " + std::to_string(i);
+            require(arrays[i].size() == expected[i].size(),
+                    "NOT COMPARED: " + label + " elements " + std::to_string(arrays[i].size())
+                    + "/" + std::to_string(expected[i].size()));
+            for (std::size_t j = 0; j < arrays[i].size(); ++j)
+                number(arrays[i][j].bar.close, expected[i][j], label + " close " + std::to_string(j));
+        }
+    };
+    // Monday 2024-01-01 starts both the week and the year's day count.
+    // Price n closes day n. At 1440 minutes every day ends one element.
+    check("1D", "1W", "1440", 1440, 28, {
+        {1, 2, 3, 4, 5, 6, 7}, {8, 9, 10, 11, 12, 13, 14},
+        {15, 16, 17, 18, 19, 20, 21}, {22, 23, 24, 25, 26, 27, 28}});
+    // Two-day ends are even. Split after days 7, 14, 21 and 28, including
+    // each exact end: days 7+8 close in week two, 21+22 in week four.
+    check("1D", "1W", "2D", 1440, 28, {{2, 4, 6}, {8, 10, 12, 14},
+                                        {16, 18, 20}, {22, 24, 26, 28}});
+    // Ends 45 | 90 | 135, 180 by rule 24 take the third, sixth, ninth
+    // and twelfth 15-minute closes; 180 belongs to the third hour.
+    check("15", "60", "45", 15, 12, {{3}, {6}, {9, 12}});
+    // Four-minute ends 4 | 8, 12: the second element spans minute 6.
+    check("1", "6", "4", 1, 12, {{4}, {8, 12}});
+}
+
+void lower_array_last_minute() {
+    for (bool dated : {false, true}) {
+        Host host;
+        if (dated)
+            require(host.set_symbol_calendar({{0, 24 * 60 * 60000}}), "expected one UTC day");
+        host.prepare("1", "6");
+        for (bool lookahead : {false, true}) {
+            auto cursor = host.make_runtime_security_cursor("2", lookahead, false, true);
+            Capture out;
+            // The only print, [5,6), ends both [4,6) and the chart's [0,6).
+            // Its close (22) is the sole completed element, even without minute 4.
+            out.feed(cursor, inputs[5], 0);
+            require(out.arrays.size() == 1 && out.arrays[0].size() == 1,
+                    "expected one lower close at minute 6, got " + std::to_string(out.rows.size()));
+            number(out.arrays[0][0].bar.close, 22, "last lower close");
+        }
+    }
 }
 
 // TV CONTRACT: completed lower elements.
@@ -785,6 +883,8 @@ int main() {
         inherited_scopes_and_identity();
         chart_boundaries_and_publication();
         lower_arrays_every_element();
+        lower_arrays_by_end();
+        lower_array_last_minute();
         subdivision_every_element_and_order();
         no_loaded_bars_has_no_publication();
         heikin_ashi_complete_and_partial();

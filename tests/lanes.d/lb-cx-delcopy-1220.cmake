@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_drawing_copy_after_delete)
+pineforge_add_unit_test(test_drawing_copy_after_delete)

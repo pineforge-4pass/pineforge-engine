@@ -9,6 +9,11 @@
 
 namespace pineforge::source {
 
+void admit_comment(const std::string& text, const char* field);
+void admit_exit_leg_comments(const std::optional<std::string>& profit,
+                             const std::optional<std::string>& loss,
+                             const std::optional<std::string>& trailing);
+
 void admit_strategy_entry(const std::string& id, bool is_long,
                           double limit_price, double stop_price, double qty,
                           const std::string& comment, const std::string& oca_name,

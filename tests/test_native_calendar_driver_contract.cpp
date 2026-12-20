@@ -1267,27 +1267,17 @@ void lunch_quiet_slot() {
     if (!setup(host, value)) return;
     const Bar morning = flat(1749465000000LL, 101); // Jun9 10:30..11:30 UTC
     CHECK(host.stream_begin(&morning, 1, "", ""));
-    CHECK(host.stream_advance_time(1749475800000LL)); // 13:30
-    if (count(host, 2)) {
-        const auto& c = host.contexts[1].coordinate;
-        CHECK(c.open_ms == 1749472200000LL); // nominal 12:30
-        CHECK(c.eligible_open_ms == 1749474000000LL); // clipped 13:00
-        CHECK(c.last_traded_close_ms == 1749475800000LL);
-        bar_values(host.bars[1], 101, 101, 101, 101, 0);
-    }
-    const auto carried = points(host, NativePriceProvenance::CarriedOpen);
-    CHECK(carried.size() == 1);
-    if (!carried.empty()) {
-        CHECK(carried[0].coordinate.open_ms == 1749472200000LL);
-        CHECK(carried[0].coordinate.effective_time_ms == 1749474000000LL);
-    }
+    CHECK(host.stream_advance_time(1749477600000LL)); // 14:00
+    // Source: derived: rules :224, no afternoon print: only the morning bar, no 13:00 open.
+    count(host, 1);
+    CHECK(points(host, NativePriceProvenance::CarriedOpen).empty());
     CHECK(host.stream_end(false));
 }
 
 void lunch_real_off_session_and_replay() {
     TraceHost a, b;
     auto value = spec("60", "60");
-    value.session = "0930-1130,1300-1600";
+    value.session = "0930-1130U1300-1600";
     if (!setup(a, value) || !setup(b, value)) return;
     const Bar morning = flat(1749465000000LL, 100);
     for (TraceHost* host : {&a, &b}) {
@@ -1306,7 +1296,10 @@ void lunch_real_off_session_and_replay() {
             CHECK(host->contexts[1].coordinate.open_ms == 1749472200000LL);
             bar_values(host->bars[1], 123, 125, 123, 125, 5);
         }
-        CHECK(points(*host, NativePriceProvenance::ObservedPrint).size() == 2);
+        // expectation corrected: 2 -> 3. Under the next-eligible close a live
+        // bar's close is an observed print point, the close's halt;
+        // the 12:30 bar's live close adds one.
+        CHECK(points(*host, NativePriceProvenance::ObservedPrint).size() == 3);
         CHECK(points(*host, NativePriceProvenance::CarriedOpen).empty());
         const auto executed = fills(*host);
         CHECK(executed.size() == 1);
@@ -1325,6 +1318,15 @@ void nominal_and_clipped_confirmed_labels() {
     auto value = spec("60", "60");
     value.session = "0930-1130,1300-1600";
     const Bar duplicate[] = {flat(1749472200000LL), flat(1749474000000LL)};
+    TraceHost restarted;
+    if (!setup(restarted, value)) return;
+    restarted.run(duplicate + 1, 1);
+    if (count(restarted, 1)) {
+        CHECK(restarted.contexts[0].coordinate.open_ms == 1749474000000LL);
+        CHECK(restarted.contexts[0].coordinate.next_period_open_ms == 1749477600000LL);
+    }
+    // A joined grid gives one cell a nominal and a tradable opening.
+    value.session = "0930-1130U1300-1600";
     TraceHost refused;
     if (!setup(refused, value)) return;
     const auto before = refused.native_continuation_hash();
@@ -1350,7 +1352,7 @@ void nominal_label_of_realtime_successor() {
     auto value = spec("60", "60");
     value.session = "0930-1600,1700-2000";
     const Bar warmup = flat(1704209400000LL);  // Jan 2, 15:30 UTC
-    const Bar successor = flat(1704213000000LL);  // 16:30 nominal, 17:00 eligible
+    const Bar successor = flat(1704214800000LL);  // 17:00 restart
     TraceHost host;
     if (!setup(host, value)) return;
     CHECK(host.stream_begin(&warmup, 1, "", ""));
@@ -1364,9 +1366,9 @@ void nominal_label_of_realtime_successor() {
     CHECK(host.stream_end(false));
     if (!count(host, 2)) return;
     const auto& coordinate = host.contexts[1].coordinate;
-    CHECK(coordinate.open_ms == 1704213000000LL);
+    CHECK(coordinate.open_ms == 1704214800000LL);
     CHECK(coordinate.eligible_open_ms == 1704214800000LL);
-    CHECK(coordinate.last_traded_close_ms == 1704216600000LL);
+    CHECK(coordinate.last_traded_close_ms == 1704218400000LL);
 }
 
 void friday_monday_continuity() {
@@ -1396,10 +1398,10 @@ void friday_monday_continuity() {
     CHECK(points(quiet, NativePriceProvenance::CarriedOpen).empty());
     count(quiet, 1);
     CHECK(quiet.stream_advance_time(1749461460000LL));
-    const auto carried = points(quiet, NativePriceProvenance::CarriedOpen);
-    CHECK(carried.size() == 1);
-    if (!carried.empty()) CHECK(carried[0].coordinate.effective_time_ms == 1749461400000LL);
-    CHECK(fills(quiet).size() == 1);
+    // Source: derived: rules :224, the first Monday minute has no print, no bar and no fill.
+    count(quiet, 1);
+    CHECK(points(quiet, NativePriceProvenance::CarriedOpen).empty());
+    CHECK(fills(quiet).empty());
     CHECK(quiet.stream_end(false));
 }
 
@@ -1656,7 +1658,9 @@ void no_preentry_tick_extrema_replay() {
     near(host.runup(), 2);
     near(host.drawdown(), 0);
     if (count(host, 2)) bar_values(host.bars[1], 150, 150, 50, 102, 4);
-    CHECK(points(host, NativePriceProvenance::ObservedPrint).size() == 4);
+    // expectation corrected: 4 -> 5. Bar 1's live close is an observed print
+    // point, the close's halt under the next-eligible close.
+    CHECK(points(host, NativePriceProvenance::ObservedPrint).size() == 5);
     CHECK(points(host, NativePriceProvenance::ModeledOHLCOpen).size() == 1); // warmup only
     CHECK(host.stream_end(false));
 }
@@ -1671,18 +1675,10 @@ void quiet_birth_floor() {
         CHECK(host.native_decision_floor() == (advance_before_submit ? 90000 : 60000));
         CHECK(host.submit_market(buy()).status == SubmitStatus::Accepted);
         CHECK(host.stream_advance_time(180000));
-        const auto carried = points(host, NativePriceProvenance::CarriedOpen);
-        CHECK(carried.size() == 2);
-        if (carried.size() == 2) {
-            CHECK(carried[0].coordinate.effective_time_ms == 60000);
-            CHECK(carried[1].coordinate.effective_time_ms == 120000);
-        }
-        const auto executed = fills(host);
-        CHECK(executed.size() == 1);
-        if (!executed.empty()) {
-            CHECK(executed[0].effective_time_ms() == (advance_before_submit ? 120000 : 60000));
-            CHECK(executed[0].provenance() == static_cast<std::uint8_t>(NativePriceProvenance::CarriedOpen));
-        }
+        // Source: derived: rules :224, neither empty minute can fill an order at either birth floor.
+        CHECK(points(host, NativePriceProvenance::CarriedOpen).empty());
+        CHECK(fills(host).empty());
+        count(host, 1);
         CHECK(host.native_decision_floor() == 180000);
         CHECK(host.stream_end(false));
     }
@@ -1757,12 +1753,12 @@ void mixed_warmup_tick_quiet_aggregation() {
             bar_values(host.bars[0], 100, 110, 90, quiet ? 103 : 105, quiet ? 10 : 41);
             CHECK(host.contexts[0].coordinate.effective_time_ms == 300000);
         }
-        // The confirmed warmup contributes aggregate values, but finalizing
-        // a mixed observed/quiet aggregate cannot replay historical OHLC.
-        CHECK(points(host, NativePriceProvenance::ModeledOHLCOpen).empty());
+        // Source: derived: rules :224, two empty slots leave just the confirmed warmup
+        // aggregate; only the three actual ticks and their close are observed prints.
+        CHECK(points(host, NativePriceProvenance::ModeledOHLCOpen).size() == (quiet ? 1U : 0U));
         CHECK(points(host, NativePriceProvenance::ModeledOHLCClose).empty());
-        CHECK(points(host, NativePriceProvenance::ObservedPrint).size() == (quiet ? 0U : 3U));
-        CHECK(points(host, NativePriceProvenance::CarriedOpen).size() == (quiet ? 2U : 0U));
+        CHECK(points(host, NativePriceProvenance::ObservedPrint).size() == (quiet ? 0U : 4U));
+        CHECK(points(host, NativePriceProvenance::CarriedOpen).empty());
         if (!quiet) {
             CHECK(fills(host).size() == 1);
             near(host.runup(), 2); // aggregate high110 predates entry104
@@ -1812,7 +1808,11 @@ void partial_end_equal_clock_and_policy() {
                     CHECK(modeled[1].coordinate.effective_time_ms == 90000);
                 }
             }
-            CHECK(points(host, NativePriceProvenance::ObservedPrint).size() == 1);
+            // expectation corrected: 1 -> 2 for the next-eligible close with
+            // finalize. The early close is a live close, and its halt is an
+            // observed print point; the other three cases stay at 1.
+            const bool live_halt = finalize && policy == NativeCloseExecution::NextEligiblePoint;
+            CHECK(points(host, NativePriceProvenance::ObservedPrint).size() == (live_halt ? 2U : 1U));
             ordered(host);
         }
     }
@@ -1874,7 +1874,9 @@ void check_partial_end_extremes(double final_price, double drawdown, double runu
         const auto prior_ru = host.equity_peak_runup();
         CHECK(host.stream_end(true));
         CHECK(host.native_state().kind == NativeLifecycleKind::Completed);
-        CHECK(host.equity_peak_drawdown() > prior_dd || host.equity_peak_runup() > prior_ru);
+        // The tick already reached the last price before the final calculation.
+        near(prior_dd, drawdown);
+        CHECK(host.equity_peak_runup() == prior_ru);
         if (!count(host, 3)) return;
         const auto executed = fills(host);
         CHECK(executed.size() == 2);
@@ -1905,10 +1907,11 @@ void check_partial_end_extremes(double final_price, double drawdown, double runu
 void partial_end_extremes_do_not_depend_on_the_report_policy() {
     // One contract at 100 marks at 90: equity falls from 10000 to 9990.
     // At 85, equity is 9985 (drawdown 15, run-up 0); at 96, equity is
-    // 9996 (drawdown 10, run-up 6 from 9990). Buying one more at the final
+    // 9996 (drawdown 10, still below the closed 10000). Buying one more at the final
     // mark changes only the peak position: 1 + 1 = 2 contracts.
     check_partial_end_extremes(85, 15, 0);
-    check_partial_end_extremes(96, 10, 6);
+    // expectation corrected: 6 -> 0, because the loss at 90 was open.
+    check_partial_end_extremes(96, 10, 0);
 }
 
 void partial_end_does_not_seal_coarser_script() {

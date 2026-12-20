@@ -286,35 +286,15 @@ double SeriesLowestBars::recompute(double src, double length) {
 
 // --- SeriesPercentileNearestRank ---
 
-void SeriesPercentileNearestRank::append(double src) {
-    const auto limit = history_limit(max_lookback_);
-    if (limit == 0 || history_.size() < limit) {
-        if (history_.size() == history_.capacity())
-            history_.reserve(grow_history(history_.capacity(), history_.size() + 1, limit));
-        history_.push_back(src);
-        return;
-    }
-    history_[next_] = src;
-    next_ = (next_ + 1) % history_.size();
-}
-
-void SeriesPercentileNearestRank::replace_last(double src) {
-    if (history_.empty()) {
-        append(src);
-        return;
-    }
-    history_[next_ ? next_ - 1 : history_.size() - 1] = src;
-}
-
-double SeriesPercentileNearestRank::history_at(std::size_t offset) const {
-    return history_[(next_ + offset) % history_.size()];
-}
-
 double SeriesPercentileNearestRank::evaluate(double src, std::uint64_t length,
                                               double percentage, bool replace) {
     const bool again = replace && !history_.empty();
-    if (again) replace_last(src);
-    else append(src);
+    if (again) history_.replace_back(src);
+    else {
+        const auto limit = history_limit(max_lookback_);
+        if (limit) ::pineforge::detail::append_window_sample(history_, src, limit);
+        else history_.push_back(src);
+    }
     // The eventual window is replayed in the same append order. Avoid
     // allocating or ranking a requested window before it has enough samples.
     if (length > history_.size()) {
@@ -323,14 +303,17 @@ double SeriesPercentileNearestRank::evaluate(double src, std::uint64_t length,
     }
     const auto size = static_cast<std::size_t>(length);
     if (window_ && window_length_ == size)
-        return ta::nearest_rank_of(again ? window_->repush(src) : window_->push(src), percentage);
+        return (again ? window_->repush_paged(src) : window_->push_paged(src)).nearest_rank(percentage);
 
-    window_.emplace(size, ta::PercentileWindow::ObservedLength{});
+    {
+        const WindowCacheScope scope(cache_);
+        window_.emplace(size, ta::PercentileWindow::ObservedLength{});
+    }
     window_length_ = size;
     const std::size_t before = history_.size() - 1;
     for (std::size_t offset = history_.size() - size; offset != before; ++offset)
-        window_->push(history_at(offset));
-    return ta::nearest_rank_of(window_->push(src), percentage);
+        window_->push_paged(history_[offset]);
+    return window_->push_paged(src).nearest_rank(percentage);
 }
 
 double SeriesPercentileNearestRank::compute(double src, double length, double percentage) {
@@ -423,7 +406,7 @@ void SeriesSma::ensure_capacity(std::size_t count) {
     history_ = std::move(next);
 }
 
-double SeriesSma::update(double source, std::uint64_t length, bool replace) {
+double SeriesSma::update(double source, std::uint64_t length, bool replace, Output output) {
     const bool push = !is_na(source);
     const auto head = replace ? pre_update_head_ : head_;
     const auto count = replace ? pre_update_count_ : count_;
@@ -440,26 +423,25 @@ double SeriesSma::update(double source, std::uint64_t length, bool replace) {
 
     Window next = replace ? pre_update_active_ : active_;
     const auto keep = static_cast<std::size_t>(std::min<std::uint64_t>(count, length - push));
-    if (push || next.count != keep) {
-        bool finite = !next.exact_recovery;
-        const auto add = [&](double value) {
-            return ::pineforge::detail::add_window_value(next.sum, next.correction, value);
-        };
-        // Adjust the previous suffix oldest first in both directions.
-        for (auto back = next.count; finite && back > keep; --back)
-            finite = add(-prior(back));
-        for (auto back = keep; finite && back > next.count; --back)
-            finite = add(prior(back));
-        next.count = keep + push;
-        if (!finite || (push && !add(source))) {
-            const auto newest = [&](std::size_t i) {
-                if (!push) return prior(i + 1);
-                return i == 0 ? source : prior(i);
-            };
-            ::pineforge::detail::recover_window_sum(next.sum, next.correction,
-                                                    next.exact_recovery, next.count, newest);
-        }
+    const auto add = [&](double value) {
+        ::pineforge::detail::add_window_value(next.sum, next.correction, value);
+    };
+    // Adjust the previous suffix oldest first, even during warm-up.
+    for (auto back = next.count; back > keep; --back)
+        add(-prior(back));
+    for (auto back = keep; back > next.count; --back)
+        add(prior(back));
+    next.count = keep + push;
+    if (output == Output::ReplaySum && next.count == length) {
+        // math.sum rounds a new length by replaying its retained sources.
+        // Retire the adjusted total first: finite sums cancel exactly, but
+        // a non-finite sum leaves NaN, including on an overflowing removal.
+        const double total = next.sum + next.correction;
+        next.sum = total - total;
+        next.correction = 0.0;
+        for (auto back = keep; back > 0; --back) add(prior(back));
     }
+    if (push) add(source);
 
     // Complete all reads, growth and the single required write before
     // publishing either the logical window or the rewind record.
@@ -480,8 +462,9 @@ double SeriesSma::update(double source, std::uint64_t length, bool replace) {
     count_ = count + (push && !full);
     current_pushed_ = push;
     active_ = next;
-    return next.count == length ? (next.sum + next.correction) / static_cast<double>(length)
-                                : na<double>();
+    if (next.count != length) return na<double>();
+    const double sum = next.sum + next.correction;
+    return output == Output::Mean ? sum / static_cast<double>(length) : sum;
 }
 
 double SeriesSma::compute(double source, double current_length) {

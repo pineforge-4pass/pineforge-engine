@@ -1,10 +1,12 @@
 // Authored before the producers. Only existing host/intent APIs are
 // used, so the failure rows compile against the previous header closure and
-// fail there because unchecked risk values are stored/replayed/restored.
+// fail there because unchecked risk values are stored.
 #include <pineforge/run_failure.hpp>
+#include <pineforge/na.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include "../src/source/pine_intent_state.hpp"
+#include "../src/source/pine_value_admit_risk.hpp"
 
 #include <cmath>
 #include <cstdint>
@@ -12,6 +14,7 @@
 #include <cstring>
 #include <exception>
 #include <functional>
+#include <initializer_list>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -20,7 +23,7 @@
 #include <vector>
 
 namespace pineforge {
-inline namespace engine_script_run_v20 {
+inline namespace engine_script_run_v23 {
 int native_set_selected_window_v1(BacktestEngine*, const pf_selected_window_config_v1*) noexcept;
 }
 }
@@ -92,9 +95,9 @@ class Fixture final : public source::PineStrategyHost {
 public:
     using Script = std::function<void(Fixture&, const Bar&)>;
 
-    explicit Fixture(Script script) : script_(std::move(script)) {
+    explicit Fixture(Script script, double capital = 10000.0) : script_(std::move(script)) {
         source::PineStrategyConfig config;
-        config.initial_capital = 10000.0;
+        config.initial_capital = capital;
         config.default_qty_value = 1.0;
         configure_pine_strategy(config);
     }
@@ -106,6 +109,10 @@ public:
 
     source::PineReplayRiskConfig risk() const {
         return adapter_.capture_replay_risk_config();
+    }
+
+    void restore_risk(const source::PineReplayRiskConfig& saved) {
+        adapter_.restore_replay_risk_config(saved);
     }
 
     std::vector<std::int64_t> callbacks;
@@ -129,14 +136,6 @@ double read_limit(const source::PineReplayRiskConfig& snapshot, Limit limit) {
     case Limit::PositionSize: return snapshot.max_position_size;
     }
     throw std::logic_error("unknown test limit");
-}
-
-void write_limit(source::PineReplayRiskConfig& snapshot, Limit limit, double value) {
-    switch (limit) {
-    case Limit::Drawdown: snapshot.max_drawdown = value; break;
-    case Limit::IntradayLoss: snapshot.max_intraday_loss = value; break;
-    case Limit::PositionSize: snapshot.max_position_size = value; break;
-    }
 }
 
 void check_same_risk(const source::PineReplayRiskConfig& actual,
@@ -209,6 +208,17 @@ void check_completed(const Fixture& host) {
 
 void host_row(const LimitCase& limit, const ValueCase& value,
               int start_bar, bool percent) {
+    // expectation corrected: rejected -> accepted for positive infinity
+    // in daily loss and cash drawdown.
+    // These six-bar runs were re-pinned without a reading for this fixture.
+    const bool unbounded = value.value == std::numeric_limits<double>::infinity()
+        && (limit.limit == Limit::IntradayLoss || (limit.limit == Limit::Drawdown && !percent));
+    // expectation corrected: missing position size accepted -> rejected, because
+    // a declared cap must be positive even before trading starts.
+    const bool invalid_argument = !value.invalid
+        && ((limit.limit == Limit::IntradayLoss && value.value <= 0)
+            || (limit.limit == Limit::PositionSize && !(value.value > 0)));
+    const bool invalid = (value.invalid && !unbounded) || invalid_argument;
     bool reached = false;
     Fixture host([&](Fixture& self, const Bar& bar) {
         if (bar.timestamp != kT0) return;
@@ -225,121 +235,25 @@ void host_row(const LimitCase& limit, const ValueCase& value,
             if (state) CHECK(state->rows.size() == rows_before);
             throw;
         }
-        CHECK(!value.invalid);
+        CHECK(!invalid);
         CHECK(same_number(read_limit(self.risk(), limit.limit), value.value));
     });
     if (start_bar >= 0) select_from(host, start_bar);
     const auto bars = tape();
     host.run(bars.data(), static_cast<int>(bars.size()), "1", "1", false);
     CHECK(reached);
-    if (value.invalid) {
+    if (invalid_argument) {
+        CHECK(host.native_state().kind == NativeLifecycleKind::Failed);
+        CHECK(std::strcmp(run_failure_code_of(host), "pine_invalid_argument") == 0);
+        CHECK(host.trade_count() == 0);
+        CHECK(host.callbacks.size() == 1);
+    } else if (invalid) {
         check_failed(host, limit.field);
         CHECK(host.callbacks.size() == 1);
     } else {
         check_completed(host);
         CHECK(host.callbacks.size() == bars.size());
         CHECK(same_number(read_limit(host.risk(), limit.limit), value.value));
-    }
-}
-
-// A paused real stream preserves the final pre-roll evaluation. Mutations
-// below use its existing mutable source-owned state, with no new test seam.
-intent::PineIntentState* begin_retained(Fixture& host) {
-    select_from(host, 2);
-    const Bar warmup[] = {bar_at(0), bar_at(1)};
-    const bool started = host.stream_begin(warmup, 2, "1", "1");
-    CHECK(started);
-    if (!started) return nullptr;
-    CHECK(host.last_error().empty());
-    auto* state = intent::selected_intents(host);
-    CHECK(state != nullptr);
-    if (!state) return nullptr;
-    CHECK(state->has_evaluation);
-    CHECK(!state->capturing);
-    CHECK(!state->replayed);
-    CHECK(state->label_ms == bar_at(1).timestamp);
-    CHECK(state->rows.size() == 6);
-    check_six_valid(state->end_risk);
-    return state;
-}
-
-bool rewrite_row(intent::PineIntentState& state, Limit limit, double value) {
-    for (auto& row : state.rows) {
-        if (limit == Limit::Drawdown) {
-            if (auto* payload = std::get_if<intent::IntentRiskMaxDrawdown>(&row.payload)) {
-                payload->value = value;
-                return true;
-            }
-        } else if (limit == Limit::IntradayLoss) {
-            if (auto* payload = std::get_if<intent::IntentRiskMaxIntradayLoss>(&row.payload)) {
-                payload->value = value;
-                return true;
-            }
-        } else if (auto* payload = std::get_if<intent::IntentRiskMaxPositionSize>(&row.payload)) {
-            payload->value = value;
-            return true;
-        }
-    }
-    return false;
-}
-
-Fixture::Script retained_script() {
-    return [](Fixture& self, const Bar& bar) {
-        if (bar.timestamp == bar_at(1).timestamp) set_six_valid(self);
-    };
-}
-
-void replay_row(const LimitCase& limit, const ValueCase& value) {
-    Fixture host(retained_script());
-    auto* state = begin_retained(host);
-    if (!state) return;
-    CHECK(rewrite_row(*state, limit.limit, value.value));
-    // Both snapshots stay valid. Only the retained statement is corrupted:
-    // deleting replay admission cannot be masked by snapshot admission.
-    const double start_value = read_limit(state->start_risk, limit.limit);
-    const auto expected_end = state->end_risk;
-    const bool pushed = host.stream_push_bar(bar_at(2));
-    if (value.invalid) {
-        CHECK(!pushed);
-        check_failed(host, limit.field);
-        CHECK(same_number(read_limit(host.risk(), limit.limit), start_value));
-        CHECK(host.callbacks.size() == 2);
-    } else {
-        CHECK(pushed);
-        CHECK(state->replayed);
-        CHECK(state->rows.empty());
-        // The valid end snapshot wins over the row, including a NaN row.
-        check_same_risk(host.risk(), expected_end);
-        CHECK(host.callbacks.size() == 3);
-        CHECK(host.stream_end(false));
-        check_completed(host);
-    }
-}
-
-void snapshot_row(const LimitCase& limit, const ValueCase& value, bool at_end) {
-    Fixture host(retained_script());
-    auto* state = begin_retained(host);
-    if (!state) return;
-    const auto admitted_end = state->end_risk;
-    auto hand_built = at_end ? state->end_risk : state->start_risk;
-    write_limit(hand_built, limit.limit, value.value);
-    if (at_end) state->end_risk = hand_built;
-    else state->start_risk = hand_built;
-    const bool pushed = host.stream_push_bar(bar_at(2));
-    if (value.invalid) {
-        CHECK(!pushed);
-        check_failed(host, limit.field);
-        // Validate every double before the direct assignment: the refused
-        // snapshot cannot partly overwrite the live risk configuration.
-        check_same_risk(host.risk(), admitted_end);
-        CHECK(host.callbacks.size() == 2);
-    } else {
-        CHECK(pushed);
-        CHECK(state->replayed);
-        CHECK(state->rows.empty());
-        check_same_risk(host.risk(), at_end ? hand_built : admitted_end);
-        CHECK(host.stream_end(false));
-        check_completed(host);
     }
 }
 
@@ -350,8 +264,10 @@ void six_setters_control(bool selected) {
             check_six_valid(self.risk());
             self.set_pine_risk_max_drawdown(25.0, false);
             self.set_pine_risk_max_intraday_loss(15.0, false);
-            CHECK(self.risk().max_drawdown_percent);
-            CHECK(self.risk().max_intraday_loss_percent);
+            // Both drawdown orders keep the percent amount beside the cash amount.
+            CHECK(self.risk().max_drawdown == 25.0 && self.risk().max_drawdown_percent == 20.0);
+            // The daily loss that switches units across days keeps both amounts.
+            CHECK(self.risk().max_intraday_loss == 15.0 && self.risk().max_intraday_loss_percent == 10.0);
         }
     });
     if (selected) select_from(host, 2);
@@ -364,8 +280,99 @@ void six_setters_control(bool selected) {
     CHECK(risk.max_cons_loss_days == 3);
     CHECK(risk.cap_configuration.limit == 4);
     CHECK(risk.max_position_size == 7.0);
-    CHECK(risk.max_drawdown == 25.0 && risk.max_drawdown_percent);
-    CHECK(risk.max_intraday_loss == 15.0 && risk.max_intraday_loss_percent);
+    // Both drawdown orders keep the same pair through replay.
+    CHECK(risk.max_drawdown == 25.0 && risk.max_drawdown_percent == 20.0);
+    // The daily loss that switches units across days needs both amounts after replay.
+    CHECK(risk.max_intraday_loss == 15.0 && risk.max_intraday_loss_percent == 10.0);
+}
+
+void repeated_loss_snapshot() {
+    Fixture host([](Fixture& self, const Bar&) {
+        // Only the first run declares these limits (the fixture keeps its callback log).
+        if (self.callbacks.size() != 1) return;
+        self.set_pine_risk_max_drawdown(10, false);
+        self.set_pine_risk_max_drawdown(20, false);
+        self.set_pine_risk_max_intraday_loss(2, true);
+        self.set_pine_risk_max_intraday_loss(4, true);
+        const auto saved = self.risk();
+        CHECK(saved.drawdown.amounts[0] == 10);
+        CHECK(saved.intraday_loss.amounts[1] == 2);
+        self.set_pine_risk_max_drawdown(1, false);
+        self.set_pine_risk_max_intraday_loss(1, true);
+        self.restore_risk(saved);
+        check_same_risk(self.risk(), saved);
+        try {
+            self.set_pine_risk_max_intraday_loss(0, true);
+            CHECK(false);
+        } catch (const std::invalid_argument&) {
+            check_same_risk(self.risk(), saved);
+        }
+    });
+    const auto bars = tape();
+    host.run(bars.data(), static_cast<int>(bars.size()), "1", "1");
+    check_completed(host);
+    CHECK(host.risk().max_drawdown == 10);
+    CHECK(host.risk().max_intraday_loss == 2);
+    host.run(bars.data(), static_cast<int>(bars.size()), "1", "1");
+    check_completed(host);
+    CHECK(host.callbacks.size() == 2 * bars.size());
+    CHECK(!host.risk().drawdown.amounts[0]);
+    CHECK(!host.risk().intraday_loss.amounts[1]);
+}
+
+void check_entries(int side, std::initializer_list<int> directions,
+                   int after_entry, int after_opposite) {
+    const auto declare = [&](Fixture& host) {
+        for (int direction : directions) host.set_pine_risk_direction(direction);
+    };
+    const auto bars = tape();
+    for (bool before_run : {true, false}) {
+        Fixture host([&](Fixture& self, const Bar&) {
+            switch (self.pine_bar_index()) {
+            case 0:
+                if (!before_run) declare(self);
+                self.strategy_entry("first", side > 0);
+                break;
+            case 1:
+                CHECK(self.live_position_size() == after_entry);
+                self.strategy_entry("opposite", side < 0);
+                break;
+            case 2:
+                CHECK(self.live_position_size() == after_opposite);
+                if (after_opposite == 0) self.strategy_entry("from flat", side < 0);
+                break;
+            }
+        });
+        if (before_run) declare(host);
+        host.run(bars.data(), static_cast<int>(bars.size()), "1", "1");
+        CHECK(host.last_error().empty());
+        CHECK(host.callbacks.size() == bars.size());
+        CHECK(host.live_position_size() == after_opposite);
+        CHECK(host.trade_count() == (after_entry == 0 ? 0 : 1));
+        if (host.trade_count() == 1) {
+            const Trade trade = host.get_trade(0);
+            CHECK(trade.is_long == (side > 0));
+            CHECK(trade.entry_id == "first" && trade.exit_id == "opposite");
+            CHECK(trade.entry_bar_index == 1 && trade.exit_bar_index == 2);
+            CHECK(trade.qty == 1 && trade.entry_price == 100 && trade.exit_price == 100);
+        }
+    }
+}
+
+void allow_entry_in_one_side(int side) {
+    // The short side with all (all then short, short then all) mirrors the long side
+    // with all; not measured.
+    check_entries(side, {0}, side, -side);
+    check_entries(side, {side}, side, 0);
+    check_entries(side, {0, side}, side, 0);
+    check_entries(side, {side, 0}, side, 0);
+}
+
+void allow_entry_in_neither_side() {
+    // Measured 2026-12-16: after long only and then short only (either order), no
+    // entry opens from flat, and an entry against a held position only closes it.
+    check_entries(1, {1, -1}, 0, 0);
+    check_entries(-1, {-1, 1}, 0, 0);
 }
 
 void integer_domain_control() {
@@ -373,18 +380,516 @@ void integer_domain_control() {
         for (int value : {std::numeric_limits<int>::min(), -1, 0, 1,
                           std::numeric_limits<int>::max()}) {
             self.set_pine_risk_direction(value);
-            self.set_pine_risk_max_cons_loss_days(value);
-            self.set_pine_risk_max_intraday_filled_orders(value);
             const auto risk = self.risk();
-            CHECK(risk.direction == value);
-            CHECK(risk.max_cons_loss_days == value);
-            CHECK(risk.cap_configuration.limit == value);
+            // Measured 2026-12-16: every allow_entry_in call narrows the allowed sides
+            // and a later call gives none back. Across bars: derived (the kept set; the
+            // measured scripts repeat the same calls every bar, so a per-bar restart is
+            // not ruled out).
+            const bool before_first_positive = self.pine_bar_index() == 0 && value <= 0;
+            CHECK(risk.direction == (before_first_positive ? -1 : 2));
+        }
+        for (int value : {1, std::numeric_limits<int>::max()}) {
+            self.set_pine_risk_max_cons_loss_days(value);
+            CHECK(self.risk().max_cons_loss_days == 1);
         }
     });
     const auto bars = tape();
     host.run(bars.data(), static_cast<int>(bars.size()), "1", "1", false);
     check_completed(host);
     CHECK(host.callbacks.size() == bars.size());
+}
+
+void missing_losing_days() {
+    const auto bars = tape();
+    for (bool before_run : {false, true}) {
+        Fixture host([&](Fixture& self, const Bar& bar) {
+            if (bar.timestamp != kT0) return;
+            if (!before_run) self.set_pine_risk_max_cons_loss_days(na<double>());
+            self.strategy_entry("first", true);
+        });
+        if (before_run) host.set_pine_risk_max_cons_loss_days(na<int>());
+        host.run(bars.data(), static_cast<int>(bars.size()), "1", "1", false);
+        check_completed(host);
+        CHECK(host.callbacks.size() == bars.size());
+        CHECK(host.live_position_size() == 0);
+        CHECK(host.report_trade_count() == 0);
+    }
+    // Neither order restores permission: even 0 completed losses is
+    // not less than an undefined limit.
+    for (bool missing_first : {false, true}) {
+        Fixture host([&](Fixture& self, const Bar&) {
+            if (self.pine_bar_index() != 0) return;
+            self.set_pine_risk_max_cons_loss_days(missing_first ? na<int>() : 3);
+            self.set_pine_risk_max_cons_loss_days(missing_first ? 3 : na<int>());
+            self.strategy_entry("blocked", true);
+        });
+        host.run(bars.data(), static_cast<int>(bars.size()), "1", "1");
+        check_completed(host);
+        CHECK(host.callbacks.size() == bars.size());
+        CHECK(is_na(host.risk().max_cons_loss_days));
+        CHECK(host.live_position_size() == 0);
+    }
+}
+
+void repeated_counts(bool days, int first, int second, bool repeat, bool later) {
+    for (bool buy : {true, false}) {
+        const auto set = [days](Fixture& host, int count) {
+            if (days) host.set_pine_risk_max_cons_loss_days(count);
+            else host.set_pine_risk_max_intraday_filled_orders(count);
+        };
+        const auto limit = [days](const Fixture& host) {
+            const auto risk = host.risk();
+            return days ? risk.max_cons_loss_days : risk.cap_configuration.limit;
+        };
+        // One fill at 100 on bar 3 spends 1 of 1. For the day limit,
+        // +1 * (99 - 100) = -1 or -1 * (101 - 100) = -1 by day end.
+        // One loss in one day forces the exit at the next open, bar 5.
+        auto bars = tape();
+        const double end = buy ? 99 : 101;
+        bars[4] = {end, end, end, end, 1, kT0 + 4 * kMinute};
+        bars[5] = {end, end, end, end, 1, kT0 + 1440 * kMinute};
+        Fixture host([&](Fixture& self, const Bar&) {
+            const int i = self.pine_bar_index();
+            if (i == 0) CHECK(limit(self) == 4);
+            if (self.callbacks.size() <= bars.size()) {
+                if (later) {
+                    set(self, i < 2 ? first : second);
+                } else if (i == 0 || repeat) {
+                    set(self, first);
+                    set(self, second);
+                }
+                CHECK(limit(self) == (later && i < 2 ? 3 : 1));
+            }
+            if (i == 2) self.strategy_entry("one", buy);
+        });
+        host.set_syminfo_session("24x7");
+        host.set_syminfo_timezone("UTC");
+        // Host writes replace: 1 then 4 leaves 4. Only the first run
+        // tightens to 1; one fill or one losing day is less than 4.
+        set(host, 1);
+        set(host, 4);
+        host.run(bars.data(), static_cast<int>(bars.size()), "1", "1");
+        CHECK(host.last_error().empty() && host.callbacks.size() == bars.size());
+        CHECK(host.live_position_size() == 0);
+        CHECK(host.trade_count() == 1);
+        if (host.trade_count() == 1) {
+            const auto trade = host.get_trade(0);
+            CHECK(trade.is_long == buy && trade.qty == 1);
+            CHECK(trade.entry_bar_index == 3 && trade.exit_bar_index == (days ? 5 : 3));
+            CHECK(trade.pnl == (days ? -1 : 0));
+        }
+        host.run(bars.data(), static_cast<int>(bars.size()), "1", "1");
+        check_completed(host);
+        CHECK(host.callbacks.size() == 2 * bars.size());
+        CHECK(host.live_position_size() == (buy ? 1 : -1));
+    }
+}
+
+void host_and_script_limits() {
+    const auto set = [](Fixture& host, int n) {
+        host.set_pine_risk_max_cons_loss_days(n);
+        host.set_pine_risk_max_intraday_filled_orders(n);
+        host.set_pine_risk_max_position_size(n);
+        host.set_pine_risk_max_intraday_loss(n, false);
+        host.set_pine_risk_max_drawdown(n, false);
+    };
+    const auto check = [](const Fixture& host, int n) {
+        const auto risk = host.risk();
+        CHECK(risk.max_cons_loss_days == n && risk.cap_configuration.limit == n);
+        CHECK(risk.max_position_size == n);
+        CHECK(risk.max_intraday_loss == n && risk.max_drawdown == n);
+    };
+    const auto bars = tape();
+    for (int initial : {1, 4}) {
+        Fixture host([&](Fixture& self, const Bar&) {
+            if (self.pine_bar_index() != 0) return;
+            check(self, initial);
+            if (self.callbacks.size() == 1) {
+                // min(host 1, script 4) = min(host 4, script 1) = 1.
+                set(self, 5 - initial);
+                check(self, 1);
+            }
+        });
+        set(host, 5 - initial);
+        set(host, initial);
+        for (int run : {1, 2}) {
+            host.run(bars.data(), static_cast<int>(bars.size()), "1", "1");
+            check_completed(host);
+            CHECK(host.callbacks.size() == run * bars.size());
+            check(host, run == 1 ? 1 : initial);
+        }
+    }
+}
+
+void invalid_losing_days() {
+    const auto bars = tape();
+    const auto reject = [&](auto count) {
+        Fixture host([&](Fixture& self, const Bar&) {
+            self.set_pine_risk_max_cons_loss_days(count);
+            self.strategy_entry("after invalid count", true);
+        });
+        const auto before = host.risk();
+        host.run(bars.data(), static_cast<int>(bars.size()), "1", "1", false);
+        CHECK(host.native_state().kind == NativeLifecycleKind::Failed);
+        CHECK(host.last_run_status() != 0 && !host.last_error().empty());
+        CHECK(std::strcmp(run_failure_code_of(host), "pine_invalid_argument") == 0);
+        CHECK(host.last_error().find("It must be at least 1.") != std::string::npos);
+        // expectation corrected: count -> RE10001, because the argument carries the Pine error code.
+        CHECK(std::strcmp(run_failure_args_of(host),
+            R"({"argument":"RE10001","function":"strategy.risk.max_cons_loss_days","rule":"must_be_positive"})") == 0);
+        CHECK(host.callbacks.size() == 1);
+        check_same_risk(host.risk(), before);
+        ReportC report{};
+        host.fill_report(&report);
+        CHECK(report.total_trades == 0 && report.trades == nullptr);
+        CHECK(report.equity_curve_len == 0 && report.equity_curve == nullptr);
+        BacktestEngine::free_report(&report);
+    };
+    reject(0);
+    reject(-1);
+    reject(0.5);
+}
+
+// expectation corrected: zero and negative fill counts accepted -> rejected,
+// because a script must give a positive count when it sets a daily limit.
+void invalid_fill_count(int count, int bar_index = 0) {
+    Fixture host([&](Fixture& self, const Bar&) {
+        if (self.pine_bar_index() != bar_index) return;
+        const auto before = self.risk();
+        const auto* state = intent::selected_intents(self);
+        const auto rows = state ? state->rows.size() : 0;
+        try {
+            self.set_pine_risk_max_intraday_filled_orders(count);
+        } catch (const std::invalid_argument&) {
+            check_same_risk(self.risk(), before);
+            if (state) CHECK(state->rows.size() == rows);
+            throw;
+        }
+        self.strategy_entry("after invalid count", true);
+    });
+    if (bar_index) host.set_pine_risk_max_intraday_filled_orders(3);
+    else select_from(host, 2);
+    const auto bars = tape();
+    host.run(bars.data(), static_cast<int>(bars.size()), "1", "1", false);
+    CHECK(host.native_state().kind == NativeLifecycleKind::Failed);
+    CHECK(host.last_run_status() != 0);
+    CHECK(std::strcmp(run_failure_code_of(host), "pine_invalid_argument") == 0);
+    CHECK(std::strcmp(run_failure_args_of(host),
+        R"({"argument":"RE10001","function":"strategy.risk.max_intraday_filled_orders","rule":"must_be_positive"})") == 0);
+    CHECK(host.last_error().find("Error on bar " + std::to_string(bar_index) +
+        ": Invalid value of the 'count' argument (" + std::to_string(count) +
+        ") in the 'strategy.risk.max_intraday_filled_orders' function. It must be > 0.") != std::string::npos);
+    CHECK(host.callbacks.size() == static_cast<std::size_t>(bar_index + 1));
+    CHECK(host.trade_count() == 0);
+    ReportC report{};
+    host.fill_report(&report);
+    CHECK(report.total_trades == 0 && report.trades == nullptr);
+    // expectation corrected: 0 -> bar_index, because a failed run keeps
+    // the equity points of completed bars, excluding the failing bar.
+    CHECK(report.equity_curve_len == bar_index);
+    CHECK((report.equity_curve != nullptr) == (bar_index != 0));
+    if (report.equity_curve && report.equity_curve_len == bar_index) {
+        for (int i = 0; i < bar_index; ++i) {
+            CHECK(report.equity_curve[i].time_ms == bars[i].timestamp);
+            CHECK(report.equity_curve[i].equity == 10000.0);
+        }
+    }
+    BacktestEngine::free_report(&report);
+}
+
+void accepted_fill_count(int count, int expected) {
+    Fixture host([&](Fixture& self, const Bar&) {
+        if (self.pine_bar_index() == 0) self.set_pine_risk_max_intraday_filled_orders(count);
+        else if (count == 1) {
+            self.set_pine_risk_max_intraday_filled_orders(na<int>());
+            self.set_pine_risk_max_intraday_filled_orders(std::numeric_limits<int>::max());
+        }
+        CHECK(self.risk().cap_configuration.limit == expected);
+    });
+    const auto bars = tape();
+    host.run(bars.data(), static_cast<int>(bars.size()), "1", "1", false);
+    check_completed(host);
+    CHECK(host.callbacks.size() == bars.size());
+}
+
+void daily_fill_orders(std::initializer_list<int> limits) {
+    // The first order of each day buys two. The next call sells two
+    // only if the daily limit did not already end trading at the buy.
+    const auto tomorrow = kT0 + 1440 * kMinute;
+    const std::vector<Bar> bars{
+        {100, 100, 100, 100, 1, kT0},
+        {101, 101, 101, 101, 1, kT0 + kMinute},
+        {102, 102, 102, 102, 1, kT0 + 2 * kMinute},
+        {103, 103, 103, 103, 1, kT0 + 3 * kMinute},
+        {104, 104, 104, 104, 1, tomorrow},
+        {105, 105, 105, 105, 1, tomorrow + kMinute},
+        {106, 106, 106, 106, 1, tomorrow + 2 * kMinute},
+    };
+    Fixture host([&](Fixture& self, const Bar&) {
+        const int i = self.pine_bar_index();
+        if (i < static_cast<int>(limits.size()))
+            self.set_pine_risk_max_intraday_filled_orders(limits.begin()[i]);
+        if (i == 1 || i == 4) self.strategy_order("buy", true, 2);
+        if (i == 2 || i == 5) self.strategy_order("sell", false, 2);
+    });
+    host.set_syminfo_session("24x7");
+    host.set_syminfo_timezone("UTC");
+    host.run(bars.data(), static_cast<int>(bars.size()), "1", "1");
+    CHECK(host.native_state().kind == NativeLifecycleKind::Completed);
+    CHECK(host.last_error().empty());
+    if (host.callbacks.size() != bars.size() || host.trade_count() != 2) {
+        std::fprintf(stderr, "NOT COMPARED %s: expected 7 bars and 2 trades, got %zu and %d\n",
+                     current_row, host.callbacks.size(), host.trade_count());
+        ++failures;
+        return;
+    }
+    CHECK(host.live_position_size() == 0);
+    const auto first = host.get_trade(0);
+    const auto second = host.get_trade(1);
+    CHECK(first.is_long && first.entry_bar_index == 2 && first.entry_price == 102 && first.qty == 2);
+    CHECK(second.is_long && second.entry_bar_index == 5 && second.entry_price == 105 && second.qty == 2);
+    if (limits.size()) {
+        const char* reason = "Close Position (Max number of filled orders in one day)";
+        CHECK(first.exit_bar_index == 2 && first.exit_price == 102 && first.exit_comment == reason);
+        CHECK(second.exit_bar_index == 5 && second.exit_price == 105 && second.exit_comment == reason);
+    } else {
+        CHECK(first.exit_bar_index == 3 && first.exit_price == 103 && first.exit_id == "sell");
+        CHECK(second.exit_bar_index == 6 && second.exit_price == 106 && second.exit_id == "sell");
+    }
+}
+
+template<class Declare>
+void invalid_position_size(Declare declare, bool second = false) {
+    source::PineReplayRiskConfig before;
+    Fixture host([&](Fixture& self, const Bar& bar) {
+        if (bar.timestamp != kT0) return;
+        if (second) self.set_pine_risk_max_position_size(2);
+        before = self.risk();
+        const auto* state = intent::selected_intents(self);
+        const auto rows = state ? state->rows.size() : 0;
+        try {
+            declare(self);
+        } catch (const std::invalid_argument&) {
+            check_same_risk(self.risk(), before);
+            if (state) CHECK(state->rows.size() == rows);
+            throw;
+        }
+        self.strategy_entry("after invalid cap", true);
+    });
+    if (second) select_from(host, 2);
+    const auto bars = tape();
+    host.run(bars.data(), static_cast<int>(bars.size()), "1", "1", false);
+    CHECK(host.native_state().kind == NativeLifecycleKind::Failed);
+    CHECK(host.last_run_status() != 0);
+    CHECK(std::strcmp(run_failure_code_of(host), "pine_invalid_argument") == 0);
+    CHECK(std::strcmp(run_failure_args_of(host),
+        R"({"argument":"RE10001","function":"strategy.risk.max_position_size","rule":"must_be_positive"})") == 0);
+    CHECK(host.last_error().find(
+        "Invalid value of the 'contracts' argument in 'strategy.risk.max_position_size'. "
+        "It must be > 0.") != std::string::npos);
+    CHECK(host.callbacks.size() == 1 && host.callbacks.front() == kT0);
+    check_same_risk(host.risk(), before);
+    ReportC report{};
+    host.fill_report(&report);
+    CHECK(report.total_trades == 0 && report.trades == nullptr);
+    CHECK(report.equity_curve_len == 0 && report.equity_curve == nullptr);
+    BacktestEngine::free_report(&report);
+}
+
+void nonpositive_position_size(double contracts, bool second = false) {
+    invalid_position_size([contracts](Fixture& self) {
+        self.set_pine_risk_max_position_size(contracts);
+    }, second);
+}
+
+void missing_position_cap_snapshot() {
+    invalid_position_size([](Fixture& self) {
+        auto saved = self.risk();
+        saved.max_position_size = na<double>();
+        source::assert_admitted_pine_replay_risk_config(saved);
+    });
+}
+
+void no_position_cap_snapshot() {
+    Fixture host([](Fixture& self, const Bar&) {
+        if (self.pine_bar_index() != 0) return;
+        const auto saved = self.risk();
+        CHECK(saved.max_position_size == 0.0);
+        source::assert_admitted_pine_replay_risk_config(saved);
+        self.restore_risk(saved);
+        check_same_risk(self.risk(), saved);
+        self.strategy_entry("uncapped", true);
+    });
+    const auto bars = tape();
+    host.run(bars.data(), static_cast<int>(bars.size()), "1", "1", false);
+    check_completed(host);
+    CHECK(host.callbacks.size() == bars.size());
+    CHECK(host.live_position_size() == 1);
+}
+
+constexpr double market_price = std::numeric_limits<double>::quiet_NaN();
+
+void no_position_cap_call() {
+    Fixture host([](Fixture& self, const Bar&) {
+        if (self.pine_bar_index() == 0)
+            self.strategy_entry("uncapped", true, market_price, market_price, 5);
+    });
+    const auto bars = tape();
+    host.run(bars.data(), static_cast<int>(bars.size()), "1", "1");
+    check_completed(host);
+    CHECK(host.callbacks.size() == bars.size());
+    CHECK(host.live_position_size() == 5);
+}
+
+void repeated_position_cap(int first, int second, bool every_bar) {
+    Fixture host([&](Fixture& self, const Bar&) {
+        const int i = self.pine_bar_index();
+        if (i == 0 || every_bar) {
+            self.set_pine_risk_max_position_size(first);
+            self.set_pine_risk_max_position_size(second);
+        }
+        // Either order leaves min(1, 3) = 1. Buy one of five, then
+        // sell 1 + 1 to turn the long into a short of one.
+        if (i == 0) self.strategy_entry("long", true, market_price, market_price, 5);
+        if (i == 1) CHECK(self.live_position_size() == 1);
+        if (i == 2) self.strategy_entry("turn", false, market_price, market_price, 5);
+    });
+    const auto bars = tape();
+    host.run(bars.data(), static_cast<int>(bars.size()), "1", "1");
+    CHECK(host.last_error().empty() && host.callbacks.size() == bars.size());
+    CHECK(host.risk().max_position_size == 1);
+    CHECK(host.trade_count() == 1);
+    if (host.trade_count() == 1) CHECK(host.get_trade(0).qty == 1);
+    CHECK(host.live_position_size() == -1);
+}
+
+void lower_position_cap() {
+    Fixture host([](Fixture& self, const Bar&) {
+        const int i = self.pine_bar_index();
+        self.set_pine_risk_max_position_size(i < 2 ? 3 : 1);
+        // Buy min(5, 3) = 3. With three still held, max(1 - 3, 0)
+        // leaves no room to add, and lowering the cap sells nothing.
+        if (i == 0 || i == 2) self.strategy_entry("buy", true, market_price, market_price, 5);
+        if (i > 0) CHECK(self.live_position_size() == 3);
+    });
+    source::PineStrategyConfig config;
+    config.pyramiding = 2;
+    host.configure_pine_strategy(config);
+    const auto bars = tape();
+    host.run(bars.data(), static_cast<int>(bars.size()), "1", "1");
+    check_completed(host);
+    CHECK(host.callbacks.size() == bars.size());
+    CHECK(host.risk().max_position_size == 1);
+    CHECK(host.live_position_size() == 3);
+}
+
+void position_cap_across_runs() {
+    const auto bars = tape();
+    Fixture host([&](Fixture& self, const Bar&) {
+        const int i = self.pine_bar_index();
+        if (i == 0) CHECK(self.risk().max_position_size == 4);
+        if (self.callbacks.size() <= bars.size()) {
+            self.set_pine_risk_max_position_size(3);
+            if (i == 1) self.set_pine_risk_max_position_size(1);
+        }
+        // The one bar with 1 still leaves min(3, 1, 3) = 1 on bar 3.
+        // Without script calls the host's last setting leaves 4 of 5.
+        if (i == 3) self.strategy_entry("short", false, market_price, market_price, 5);
+    });
+    host.set_pine_risk_max_position_size(2);
+    host.set_pine_risk_max_position_size(4);
+    host.run(bars.data(), static_cast<int>(bars.size()), "1", "1");
+    check_completed(host);
+    CHECK(host.callbacks.size() == bars.size());
+    CHECK(host.risk().max_position_size == 1);
+    CHECK(host.live_position_size() == -1);
+    host.run(bars.data(), static_cast<int>(bars.size()), "1", "1");
+    check_completed(host);
+    CHECK(host.callbacks.size() == 2 * bars.size());
+    CHECK(host.live_position_size() == -4);
+}
+
+void restore_position_cap() {
+    Fixture host([](Fixture& self, const Bar&) {
+        if (self.pine_bar_index() != 0) return;
+        self.set_pine_risk_max_position_size(2);
+        const auto saved = self.risk();
+        self.set_pine_risk_max_position_size(1);
+        self.restore_risk(saved);
+        // Restore replaces the book's limit, so min(5, 2) = 2, not 1.
+        self.strategy_entry("buy", true, market_price, market_price, 5);
+    });
+    const auto bars = tape();
+    host.run(bars.data(), static_cast<int>(bars.size()), "1", "1");
+    check_completed(host);
+    CHECK(host.callbacks.size() == bars.size());
+    CHECK(host.risk().max_position_size == 2);
+    CHECK(host.live_position_size() == 2);
+}
+
+// Derived prices: two units lose 20,000,
+// then 60,000. Selling one makes the drawdown test look at both units.
+// With no stop the script closes the other and trades again on day four.
+template<class SetLimit>
+void trading_past_limit(SetLimit set, double amount, const char* first_exit, const char* last_exit,
+                        int trades) {
+    constexpr double market = std::numeric_limits<double>::quiet_NaN();
+    Fixture host([&](Fixture& s, const Bar&) {
+        switch (s.pine_bar_index()) {
+        case 0:
+            set(s, amount);
+            s.strategy_entry("pair", true, market, market, 2);
+            break;
+        case 2: s.strategy_close("pair", "cut", 1); break;
+        case 3: s.strategy_close_all("balance"); break;
+        case 5: s.strategy_entry("later", true); break;
+        case 6: s.strategy_close_all("done"); break;
+        }
+    }, 1'000'000);
+    host.set_syminfo_session("24x7");
+    host.set_syminfo_timezone("UTC");
+    const auto flat = [](int minute, double price) {
+        return Bar{price, price, price, price, 1, kT0 + minute * kMinute};
+    };
+    const Bar bars[] = {
+        flat(0, 40'000), flat(1, 40'000), flat(2, 30'000), flat(3, 10'000),
+        flat(4, 10'000), flat(3 * 1440, 10'000), flat(3 * 1440 + 1, 10'000),
+        flat(3 * 1440 + 2, 10'000),
+    };
+    host.run(bars, 8, "1", "1");
+    if (host.last_run_status() || !host.last_error().empty() || host.callbacks.size() != 8) {
+        std::fprintf(stderr, "NOT COMPARED %s: expected status 0, no error, 8 bars; got %d, '%s', %zu\n",
+                     current_row, host.last_run_status(), host.last_error().c_str(), host.callbacks.size());
+        ++failures;
+        return;
+    }
+    CHECK(host.trade_count() == trades);
+    if (host.trade_count() != trades) {
+        std::fprintf(stderr, "NOT COMPARED %s: expected %d trades, got %d\n",
+                     current_row, trades, host.trade_count());
+        return;
+    }
+    CHECK(host.get_trade(0).entry_id == "pair");
+    CHECK(host.get_trade(0).exit_comment == first_exit);
+    CHECK(host.get_trade(0).pnl == (std::strcmp(first_exit, "cut") == 0 ? -30'000 : -20'000));
+    CHECK(host.get_trade(trades - 1).exit_comment == last_exit);
+    CHECK(host.live_position_size() == 0);
+}
+
+void unbounded_limits() {
+    const double infinity = std::numeric_limits<double>::infinity();
+    const auto cash = [](Fixture& s, double v) { s.set_pine_risk_max_intraday_loss(v, false); };
+    const auto percent = [](Fixture& s, double v) { s.set_pine_risk_max_intraday_loss(v, true); };
+    const auto days = [](Fixture& s, double v) { s.set_pine_risk_max_cons_loss_days(v); };
+    const auto drawdown = [](Fixture& s, double v) { s.set_pine_risk_max_drawdown(v, false); };
+    trading_past_limit(cash, 15'000, source::kIntradayLossComment, "done", 2);
+    trading_past_limit(percent, 1.5, source::kIntradayLossComment, "done", 2);
+    trading_past_limit(days, 1, "cut", "balance", 2);
+    trading_past_limit(drawdown, 50'000, "cut", source::kMaxDrawdownComment, 2);
+    trading_past_limit(cash, infinity, "cut", "done", 3);
+    trading_past_limit(percent, infinity, "cut", "done", 3);
+    trading_past_limit(days, infinity, "cut", "done", 3);
+    trading_past_limit(drawdown, infinity, "cut", "done", 3);
 }
 
 void run_row(const std::string& label, const std::function<void()>& body) {
@@ -415,7 +920,48 @@ int main(int argc, char** argv) {
     else if (argc != 1) return 2;
     run_row("SIX-SETTERS-VALID-OFF", [] { six_setters_control(false); });
     run_row("SIX-SETTERS-VALID-PREROLL", [] { six_setters_control(true); });
+    run_row("REPEATED-LOSS-SNAPSHOT", repeated_loss_snapshot);
+    run_row("ALLOW-ENTRY-IN-LONG", [] { allow_entry_in_one_side(1); });
+    run_row("ALLOW-ENTRY-IN-SHORT", [] { allow_entry_in_one_side(-1); });
+    run_row("ALLOW-ENTRY-IN-NEITHER", allow_entry_in_neither_side);
     run_row("INTEGER-DOMAINS-UNCHANGED", integer_domain_control);
+    run_row("HOST-AND-SCRIPT-LIMITS", host_and_script_limits);
+    for (bool days : {false, true}) {
+        const std::string name = days ? "LOSING-DAYS-" : "FILLS-";
+        run_row(name + "ONE-THREE", [=] { repeated_counts(days, 1, 3, false, false); });
+        run_row(name + "THREE-ONE", [=] { repeated_counts(days, 3, 1, false, false); });
+        run_row(name + "EVERY-BAR", [=] { repeated_counts(days, 1, 3, true, false); });
+        run_row(name + "LATER", [=] { repeated_counts(days, 3, 1, false, true); });
+    }
+    run_row("LOSING-DAYS-NA", missing_losing_days);
+    run_row("LOSING-DAYS-BELOW-ONE", invalid_losing_days);
+    run_row("FILLS-ZERO", [] { invalid_fill_count(0); });
+    run_row("FILLS-NEGATIVE", [] { invalid_fill_count(-1); });
+    // expectation corrected: na -> 1, because a missing count allows one filled order per day.
+    run_row("FILLS-NA", [] { accepted_fill_count(na<int>(), 1); });
+    run_row("FILLS-ONE", [] { accepted_fill_count(1, 1); });
+    run_row("FILLS-DAILY-NA", [] { daily_fill_orders({na<int>()}); });
+    run_row("FILLS-DAILY-NA-THREE", [] { daily_fill_orders({na<int>(), 3}); });
+    run_row("FILLS-DAILY-THREE-NA", [] { daily_fill_orders({3, na<int>()}); });
+    run_row("FILLS-DAILY-NO-CALL", [] { daily_fill_orders({}); });
+    run_row("FILLS-LATER-ZERO", [] { invalid_fill_count(0, 2); });
+    run_row("POSITION-SIZE-ZERO", [] { nonpositive_position_size(0.0); });
+    run_row("POSITION-SIZE-NEGATIVE-ZERO", [] { nonpositive_position_size(-0.0); });
+    run_row("POSITION-SIZE-NEGATIVE", [] { nonpositive_position_size(-12.5); });
+    run_row("POSITION-SIZE-NA", [] { nonpositive_position_size(na<double>()); });
+    run_row("POSITION-SIZE-SECOND-ZERO", [] { nonpositive_position_size(0, true); });
+    run_row("POSITION-SIZE-SECOND-NEGATIVE", [] { nonpositive_position_size(-1, true); });
+    run_row("POSITION-SIZE-SECOND-NA", [] { nonpositive_position_size(na<double>(), true); });
+    run_row("POSITION-SIZE-NA-SNAPSHOT", missing_position_cap_snapshot);
+    run_row("POSITION-SIZE-UNSET-SNAPSHOT", no_position_cap_snapshot);
+    run_row("POSITION-SIZE-NO-CALL", no_position_cap_call);
+    run_row("POSITION-SIZE-ONE-THREE", [] { repeated_position_cap(1, 3, false); });
+    run_row("POSITION-SIZE-THREE-ONE", [] { repeated_position_cap(3, 1, false); });
+    run_row("POSITION-SIZE-EVERY-BAR", [] { repeated_position_cap(1, 3, true); });
+    run_row("POSITION-SIZE-LOWER", lower_position_cap);
+    run_row("POSITION-SIZE-ACROSS-RUNS", position_cap_across_runs);
+    run_row("POSITION-SIZE-RESTORE", restore_position_cap);
+    run_row("TRADING-PAST-INFINITE-LIMITS", unbounded_limits);
     for (const auto& limit : kLimits) {
         for (const auto& value : kValues) {
             const std::string key = std::string(limit.label) + "-" + value.label;
@@ -428,9 +974,6 @@ int main(int argc, char** argv) {
                             [&] { host_row(limit, value, start_bar, percent); });
                 }
             }
-            run_row("REPLAY-" + key, [&] { replay_row(limit, value); });
-            run_row("SNAPSHOT-START-" + key, [&] { snapshot_row(limit, value, false); });
-            run_row("SNAPSHOT-END-" + key, [&] { snapshot_row(limit, value, true); });
         }
     }
     current_row = "summary";

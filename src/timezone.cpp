@@ -1,6 +1,7 @@
 #include "timezone.hpp"
 #include <pineforge/native_calendar.hpp>
 #include <pineforge/run_failure.hpp>
+#include <atomic>
 #include <cerrno>
 #include <cctype>
 #include <cstdint>
@@ -8,6 +9,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <limits>
 #include <new>
 #include <sstream>
 #include <stdexcept>
@@ -64,9 +66,9 @@ struct OwedRestore {
 };
 OwedRestore owed_restore;
 
-// The ZoneRestoreScope objects open on the calling thread, and whether the
-// outermost of them has the restore above to make when it closes.
-thread_local int tl_restore_scopes = 0;
+// Nested engine calls take independent database snapshots. Only the
+// outermost call owes the restore of TZ.
+thread_local const ZoneRestoreScope* tl_zone_scope = nullptr;
 thread_local bool tl_restore_owed = false;
 
 // The ScopedTimezone objects alive. A guard holds the environment lock for
@@ -104,7 +106,7 @@ void restore_zone(const char* zone) noexcept {
 // kKeptZoneSize has no room for: the guard then restores `previous` itself,
 // and nothing recorded here changes.
 bool restore_left_to_scope(const char* previous, const char* installed) noexcept {
-    if (tl_restore_scopes == 0) return false;
+    if (!tl_zone_scope) return false;
     OwedRestore& debt = owed_restore;
     if (debt.owed && !tl_restore_owed) return false;
     const std::size_t previous_size = previous != nullptr ? std::strlen(previous) : 0;
@@ -127,9 +129,14 @@ bool restore_left_to_scope(const char* previous, const char* installed) noexcept
 // at run time can fail it (too many digits): the same exception type and text
 // as ever, coded pine_invalid_argument. Valid input takes exactly the path it
 // always took.
-int timezone_offset_part(const std::string& text) {
+int timezone_offset_part(std::string_view text) {
+    const auto first = text.find_first_not_of('0');
+    if (first == text.npos) return 0;
+    // One digit beyond the widest int is enough for stoi to reproduce
+    // the platform's exact overflow exception and message.
+    constexpr auto digits = std::numeric_limits<int>::digits10 + 2;
     try {
-        return std::stoi(text);
+        return std::stoi(std::string(text.substr(first, digits)));
     } catch (const std::invalid_argument& error) {
         throw coded<std::invalid_argument>(
             RunFailureCode::pine_invalid_argument,
@@ -141,7 +148,7 @@ int timezone_offset_part(const std::string& text) {
     }
 }
 
-bool all_digits(const std::string& s) {
+bool all_digits(std::string_view s) {
     if (s.empty()) return false;
     for (unsigned char ch : s) {
         if (!std::isdigit(ch)) return false;
@@ -207,10 +214,11 @@ const std::string& resolve_script_timezone(const std::string& timezone, const ch
     return timezone;
 }
 
-std::string normalize_timezone_for_posix(const std::string& tz) {
+static const std::string& normalized_zone(const std::string& tz, std::string& normalized) {
+    static const std::string utc = "UTC";
     if (tz.empty() || tz == "UTC" || tz == "Etc/UTC" || tz == "GMT" ||
         tz == "Etc/GMT") {
-        return "UTC";
+        return utc;
     }
 
     std::size_t prefix = std::string::npos;
@@ -228,9 +236,9 @@ std::string normalize_timezone_for_posix(const std::string& tz) {
         return tz;
     }
 
-    std::string body = tz.substr(prefix + 1);
-    std::string hour_s;
-    std::string minute_s;
+    const auto body = std::string_view(tz).substr(prefix + 1);
+    std::string_view hour_s;
+    std::string_view minute_s;
     std::size_t colon = body.find(':');
     if (colon != std::string::npos) {
         hour_s = body.substr(0, colon);
@@ -253,7 +261,7 @@ std::string normalize_timezone_for_posix(const std::string& tz) {
         return tz;
     }
     if (hours == 0 && minutes == 0) {
-        return "UTC";
+        return utc;
     }
 
     char posix_sign = (offset_sign == '+') ? '-' : '+';
@@ -262,7 +270,13 @@ std::string normalize_timezone_for_posix(const std::string& tz) {
     if (minutes != 0) {
         out << ':' << (minutes < 10 ? "0" : "") << minutes;
     }
-    return out.str();
+    normalized = out.str();
+    return normalized;
+}
+
+std::string normalize_timezone_for_posix(const std::string& tz) {
+    std::string normalized;
+    return normalized_zone(tz, normalized);
 }
 
 // Hold this engine image's environment lock for the lifetime of the guard,
@@ -279,7 +293,8 @@ std::string normalize_timezone_for_posix(const std::string& tz) {
 ScopedTimezone::ScopedTimezone(const std::string& tz)
     : lock_(timezone_mutex()) {
 
-    std::string target = normalize_timezone_for_posix(tz);
+    std::string normalized;
+    const auto& target = normalized_zone(tz, normalized);
 
     const char* active_tz = std::getenv("TZ");
     if (active_tz != nullptr && target == active_tz) {
@@ -323,8 +338,38 @@ ScopedTimezone::~ScopedTimezone() noexcept {
     restore_zone(previous_tz_ ? previous_tz_->c_str() : nullptr);
 }
 
-ZoneRestoreScope::ZoneRestoreScope() noexcept {
-    ++tl_restore_scopes;
+ZoneRestoreScope::ZoneRestoreScope() noexcept : previous_(tl_zone_scope) {
+    tl_zone_scope = this;
+}
+
+#ifndef NDEBUG
+thread_local std::uint64_t ZoneRestoreScope::calendar_lookups_for_test = 0;
+#endif
+
+std::uint64_t ZoneRestoreScope::calendar_generation() noexcept {
+    if (!tl_zone_scope) return 0;
+    auto& generation = tl_zone_scope->generation_;
+    if (!generation) {
+        static std::atomic<std::uint64_t> next{1};
+        generation = next.fetch_add(1, std::memory_order_relaxed);
+    }
+    return generation;
+}
+
+void ZoneRestoreScope::forget_calendars() noexcept {
+    for (auto* scope = tl_zone_scope; scope; scope = scope->previous_)
+        scope->generation_ = 0;
+}
+
+std::string_view ZoneRestoreScope::database_root() {
+    const auto* scope = tl_zone_scope;
+    if (scope && scope->root_) return *scope->root_;
+    const char* dir = environment_value("TZDIR");
+    if (!dir) dir = "";
+    if (!scope) return dir;
+    // Own the spelling across libc environment writes. Canonicalization
+    // and filesystem checks still take place at the original call sites.
+    return scope->root_.emplace(dir);
 }
 
 // The thread's outermost scope makes the restore its guards left to it, under
@@ -332,7 +377,8 @@ ZoneRestoreScope::ZoneRestoreScope() noexcept {
 // still holds the zone this thread left in force: any other value is one the
 // caller set after the thread's last switch, and it stands.
 ZoneRestoreScope::~ZoneRestoreScope() noexcept {
-    if (--tl_restore_scopes != 0 || !tl_restore_owed) return;
+    tl_zone_scope = previous_;
+    if (previous_ || !tl_restore_owed) return;
     tl_restore_owed = false;
     const std::lock_guard<std::recursive_mutex> lock(timezone_mutex());
     OwedRestore& debt = owed_restore;

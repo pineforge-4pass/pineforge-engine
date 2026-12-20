@@ -4,7 +4,7 @@
 // price-stop exit in one process_orders_on_close calculation.  The controls
 // retain the absolute-price A counterpart and the two Case B reach controls.
 // The two held-entry rows place the same three kinds of order without
-// process_orders_on_close, so the entry is held to the end of its calculation
+// process_orders_on_close, so the entry waits in the book for the next open
 // and both exits are placed while flat.  One row reaches the full exit's stop
 // first, the other the partial exit's limit first.  They assert only what the
 // documented order rules give; check_held_entry cites each rule.
@@ -17,11 +17,11 @@
 // left for the end close. Two more rows compare a real positive with an empty
 // or stale observation; independent controls isolate bar, price, phase and
 // end-close evidence.
-// The step rows come in two forms.  Under process_orders_on_close the entry
-// is an order at once.  The live-entry rows run without it and with a
-// commission, which keeps the entry from being held: it is a working order
-// when the exits are placed, and fills at the next bar's open.
+// The step rows come in two forms. The entry works as soon as it is placed.
+// It fills at the signal close under process_orders_on_close and at the
+// next bar's open in the live-entry rows.
 
+#include <pineforge/order_action.hpp>
 #include <pineforge/source/pine_native_host.hpp>
 
 #include <cmath>
@@ -65,8 +65,8 @@ constexpr double kQtyStep = 0.01;
 // or four in the control; the partial exit is 50% with a tick profit and the
 // full exit a price stop.  Bars after the first open kStepGap higher, and the
 // bar that reaches a level travels kStepOvershoot past it.
-constexpr double kStepOddEntryQty = 0.03;
-constexpr double kStepWholeEntryQty = 0.04;
+constexpr int kOddEntrySteps = 3;
+constexpr int kWholeEntrySteps = 4;
 constexpr double kStepPartialPercent = 50.0;
 constexpr double kStepProfitTicks = 100.0;
 constexpr double kStepBasePrice = 100.0;
@@ -75,9 +75,7 @@ constexpr double kStepGap = 0.25;
 constexpr double kStepOvershoot = 0.5;
 // The script offers an end close after both crossing bars.
 constexpr int kStepEndCloseBar = 3;
-// The live-entry step rows: a commission in percent, the one setting that
-// keeps their entry from being held, and the bar of their end close.  Their
-// entry fills one bar later than under process_orders_on_close.
+// The live-entry rows charge a percent commission and end one bar later.
 constexpr double kStepCommissionPercent = 0.1;
 constexpr int kLiveEndCloseBar = 4;
 
@@ -126,12 +124,6 @@ const char* mode_name(Mode mode) {
     return "unknown";
 }
 
-// The step rows that run the engine, in their two forms.  Under
-// process_orders_on_close the entry is an order at once.  In the live-entry
-// rows a commission keeps it from being held to the end of its calculation:
-// In src/source/pine_adapter.cpp, same_bar_market_tx_scope requires zero
-// commission. The other two cases in entry (the flat pair and
-// fixed_unmargined_market_batch_scope) require pyramiding of at least two.
 bool is_pooc_step_mode(Mode mode) {
     return mode == Mode::PoocOddStepsLimitFirst
         || mode == Mode::PoocOddStepsStopFirst
@@ -150,12 +142,17 @@ bool is_step_mode(Mode mode) {
     return is_pooc_step_mode(mode) || is_live_step_mode(mode);
 }
 
-double step_entry_qty(Mode mode) {
+int step_entry_count(Mode mode) {
     const bool whole = mode == Mode::PoocWholeStepsLimitFirst
         || mode == Mode::PoocWholeStepsStopFirst
         || mode == Mode::LiveEntryWholeStepsLimitFirst
         || mode == Mode::LiveEntryWholeStepsStopFirst;
-    return whole ? kStepWholeEntryQty : kStepOddEntryQty;
+    return whole ? kWholeEntrySteps : kOddEntrySteps;
+}
+
+double step_entry_qty(Mode mode) {
+    // Rule 18 books the declared steps as a whole number of 0.00000001 units.
+    return order_action::step_units(step_entry_count(mode), kQtyStep);
 }
 
 bool step_stop_first(Mode mode) {
@@ -270,17 +267,40 @@ public:
     Mode mode() const { return mode_; }
     int last_source_bar() const { return last_source_bar_; }
     const EndClose& end_close() const { return end_close_; }
-    bool b_relative_shadow_seen() const { return b_relative_shadow_seen_; }
-    std::uint64_t b_relative_shadow_rank() const { return b_relative_shadow_rank_; }
+    int b_relative_rank() const { return b_relative_rank_; }
     bool held_flat_at_signal() const { return held_flat_at_signal_; }
-    bool held_entry_staged() const { return held_entry_staged_; }
-    bool held_partial_staged() const { return held_partial_staged_; }
+    bool held_entry_working() const { return held_entry_working_; }
+    int held_partial_rank() const { return held_partial_rank_; }
     bool held_full_exit_placed() const { return held_full_exit_placed_; }
     bool step_entry_order_at_signal() const { return step_entry_order_at_signal_; }
     // The delivered path is independent of whether either order filled.
     int stop_first_paths = 0;
 
 private:
+    static bool working_long(const std::vector<FixtureIntentRow>& rows, double qty) {
+        int matches = 0;
+        for (const auto& row : rows) {
+            if (row.type == FixtureIntentKind::MARKET && row.id == "Long"
+                && row.is_long && row.qty == qty)
+                ++matches;
+        }
+        return matches == 1;
+    }
+
+    // A waiting call has no lot quantity yet. Count only such calls for
+    // this parent, in the order in which the book presents them.
+    static int waiting_rank(const std::vector<FixtureIntentRow>& rows,
+                            const char* parent, const char* id) {
+        int rank = 0;
+        for (const auto& row : rows) {
+            if (row.type != FixtureIntentKind::EXIT || row.from_entry != parent
+                || !std::isnan(row.qty)) continue;
+            if (row.id == id) return rank;
+            ++rank;
+        }
+        return -1;
+    }
+
     void exit(const char* id, const char* from, double limit, double stop,
               double qty_percent, double qty, double profit_ticks,
               const char* comment) {
@@ -307,13 +327,8 @@ private:
             strategy_entry("B", true, kNaN, kNaN, 0.02, "case-b-entry");
             exit("BHalf", "B", kNaN, kNaN, 50.0, kNaN, kBProfitTicks,
                  "case-b-relative-pending-half");
-            for (const auto& row : adapter_.fixture_pending_snapshots()) {
-                if (row.snapshot.source_id == "BHalf"
-                    && row.snapshot.from_entry == "B" && row.staged) {
-                    b_relative_shadow_seen_ = true;
-                    b_relative_shadow_rank_ = row.snapshot.chain_origin_sequence;
-                }
-            }
+            const auto& rows = source_pending_view();
+            b_relative_rank_ = waiting_rank(rows, "B", "BHalf");
             return;
         }
     }
@@ -332,15 +347,14 @@ private:
             return;
         }
         if (pine_bar_index() == kBAddCloseSignalBar && physical_position().signed_units > 0.0)
-            strategy_close("Add", "case-b-add-close");
+            strategy_close("Add", "case-b-add-close", kNaN, kNaN, false, 1);
         if (pine_bar_index() == kBBaseCloseSignalBar && physical_position().signed_units > 0.0)
-            strategy_close("B", "case-b-base-close");
+            strategy_close("B", "case-b-base-close", kNaN, kNaN, false, 2);
     }
 
     // The exact row's three kinds of order, without process_orders_on_close.
-    // The rows read back prove the form before any fill: the book is flat,
-    // the entry is held and is not yet a working order, the partial exit
-    // waits for the entry's fill, and the full exit has been placed.
+    // The position is still flat. The entry is working and the two exits
+    // wait for its lot, with the partial first.
     void on_held_entry_bar() {
         if (pine_bar_index() != 0) return;
         const bool flat_before = physical_position().signed_units == 0.0;
@@ -351,17 +365,10 @@ private:
              "held-price-rest");
         held_flat_at_signal_ = flat_before
             && physical_position().signed_units == 0.0;
-        for (const auto& row : adapter_.fixture_pending_snapshots()) {
-            const auto& snapshot = row.snapshot;
-            if (snapshot.source_id == "Long" && snapshot.opening && row.staged)
-                held_entry_staged_ = true;
-            if (snapshot.source_id == "Half" && snapshot.from_entry == "Long"
-                && row.staged) {
-                held_partial_staged_ = true;
-            }
-            if (snapshot.source_id == "Rest" && snapshot.from_entry == "Long")
-                held_full_exit_placed_ = true;
-        }
+        const auto& rows = source_pending_view();
+        held_entry_working_ = working_long(rows, kHeldEntryQty);
+        held_partial_rank_ = waiting_rank(rows, "Long", "Half");
+        held_full_exit_placed_ = waiting_rank(rows, "Long", "Rest") >= 0;
     }
 
     // The exact row's three calls in quantity steps, then an end close as a
@@ -370,22 +377,15 @@ private:
     // fill.  Rounding noise far below a step is not a holding.
     void on_step_bar(const Bar& current) {
         if (pine_bar_index() == 0) {
-            strategy_entry("Long", true, kNaN, kNaN, step_entry_qty(mode_),
+            strategy_entry("Long", true, kNaN, kNaN, step_entry_count(mode_) * kQtyStep,
                            "step-entry");
             exit("Half", "Long", kNaN, kNaN, kStepPartialPercent, kNaN,
                  kStepProfitTicks, "step-tick-partial");
             exit("Rest", "Long", kNaN, kStepStopPrice, 100.0, kNaN, kNaN,
                  "step-price-rest");
-            // In a live-entry row the entry must be a working order here, not
-            // one held to the end of the calculation: the fixture lists a
-            // working order unstaged.
             if (is_live_step_mode(mode_)) {
-                for (const auto& row : adapter_.fixture_pending_snapshots()) {
-                    if (row.snapshot.source_id == "Long" && row.snapshot.opening
-                        && !row.staged) {
-                        step_entry_order_at_signal_ = true;
-                    }
-                }
+                const auto& rows = source_pending_view();
+                step_entry_order_at_signal_ = working_long(rows, step_entry_qty(mode_));
             }
             return;
         }
@@ -407,11 +407,10 @@ private:
     std::vector<Applied> applied_;
     int last_source_bar_ = -1;
     EndClose end_close_;
-    bool b_relative_shadow_seen_ = false;
-    std::uint64_t b_relative_shadow_rank_ = 0;
+    int b_relative_rank_ = -1;
     bool held_flat_at_signal_ = false;
-    bool held_entry_staged_ = false;
-    bool held_partial_staged_ = false;
+    bool held_entry_working_ = false;
+    int held_partial_rank_ = -1;
     bool held_full_exit_placed_ = false;
     bool step_entry_order_at_signal_ = false;
 };
@@ -640,9 +639,9 @@ std::vector<FillRule> authored_fills(Mode mode, const std::vector<Bar>& bars) {
              "base_entry_bar", base, "base_entry_price", bars[base].open},
             {"Add", 0.0, 0.02, "separate_market_add_reached",
              "separate_market_add_bar", add, "separate_market_add_price", bars[add].open},
-            {"__close__Add", 0.02, 0.0, "market_add_close_reached",
+            {"Close entry(s) order strategy.close_0", 0.02, 0.0, "market_add_close_reached",
              "market_add_close_bar", close_add, "market_add_close_price", bars[close_add].open},
-            {"__close__B", 0.02, 0.0, "base_close_reached",
+            {"Close entry(s) order strategy.close_1", 0.02, 0.0, "base_close_reached",
              "base_close_bar", close_base, "base_close_price", bars[close_base].open},
         };
     }
@@ -766,12 +765,11 @@ bool check_b_pending(Probe& probe, const std::vector<Bar>& bars) {
     bool ok = true;
     int entry_bar = -1;
     int half_bar = -1;
-    ok = check(probe.b_relative_shadow_seen(), name,
-               "relative_pending_shadow_seen") && ok;
-    ok = check(probe.b_relative_shadow_seen()
-               && probe.b_relative_shadow_rank() == 0, name,
-               "relative_pending_shadow_rank",
-               static_cast<double>(probe.b_relative_shadow_rank()), 0) && ok;
+    ok = check(probe.b_relative_rank() >= 0, name,
+               "relative_pending_exit_seen", probe.b_relative_rank() >= 0, true) && ok;
+    // Derived from the rule; the old value had no TradingView reading.
+    ok = check(probe.b_relative_rank() == 0, name,
+               "relative_pending_exit_first", probe.b_relative_rank(), 0) && ok;
     const bool entry_reached = has_applied(probe, "B", 0.0, 0.02, &entry_bar);
     ok = check(entry_reached, name,
                "pending_entry_reached", entry_bar, 1) && ok;
@@ -897,9 +895,12 @@ bool check_held_entry(Probe& probe, Mode mode, const std::vector<Bar>& bars) {
 
     // The form, read on the signal bar before any fill.
     ok = check(probe.held_flat_at_signal(), name, "flat_at_signal") && ok;
-    ok = check(probe.held_entry_staged(), name, "entry_held_at_signal") && ok;
-    ok = check(probe.held_partial_staged(), name,
-               "partial_exit_waiting_at_signal") && ok;
+    // Derived from the rule; the old value had no TradingView reading.
+    ok = check(probe.held_entry_working(), name, "entry_working_at_signal",
+               probe.held_entry_working(), true) && ok;
+    // Derived from the rule; the old value had no TradingView reading.
+    ok = check(probe.held_partial_rank() == 0, name,
+               "partial_exit_waiting_at_signal", probe.held_partial_rank(), 0) && ok;
     ok = check(probe.held_full_exit_placed(), name,
                "full_exit_placed_at_signal") && ok;
 
@@ -1117,11 +1118,9 @@ std::vector<Bar> bars_for(Mode mode) {
 //
 //   R1' Under process_orders_on_close a market order fills at the close of
 //       the bar that placed it: docs/pine-adapter-kernel-notes.md:239.
-//   R8  On a quantity step a share below the whole is floored onto the step:
-//       docs/pages/pine-to-native.md:291 says it of a fractional close, and
-//       quantize_percent_exit_units in src/source/pine_adapter.cpp floors
-//       the requested share, keeping one step for a smaller positive share
-//       when a whole step is available.
+//   R8  Machine::amount takes the requested share of the entry's step
+//       count and drops the fractional part. A positive share smaller
+//       than one step claims one step when available.
 //
 // A 50% partial exit of three steps has a share of one and a half steps.  By
 // R8 it closes one, and by R4 and R5 the full exit closes what that leaves,
@@ -1164,6 +1163,14 @@ FillRule live_entry_rule(Mode mode) {
             nullptr, NativePathPhase::Open};
 }
 
+Comparison live_entry_at_signal(const Observed& seen, Mode mode) {
+    Comparison r{"live_entry_working_at_signal", true};
+    require_run(r, seen, mode, step_end_close_bar(mode) + 1);
+    r.expect(seen.entry_order_at_signal, "working entry at signal",
+             seen.entry_order_at_signal, true);
+    return r;
+}
+
 Comparison live_entry_at_next_open(const Observed& seen, Mode mode) {
     const auto rule = live_entry_rule(mode);
     Comparison r{"live_entry_filled_at_next_open", true};
@@ -1171,8 +1178,6 @@ Comparison live_entry_at_next_open(const Observed& seen, Mode mode) {
     require_run(r, seen, mode, step_end_close_bar(mode) + 1);
     const auto fill = named_fill(seen, rule.label);
     require_fill_shape(r, fill, rule);
-    r.expect(seen.entry_order_at_signal, "working entry at signal",
-             seen.entry_order_at_signal, true);
     if (fill.only) {
         const int last_bar = step_end_close_bar(mode) + 1;
         // Check every field's availability even if another field disagrees.
@@ -1373,6 +1378,7 @@ std::vector<Comparison> step_checks(const Observed& seen, Mode mode) {
         }
     } else {
         out.push_back(live_entry_at_next_open(seen, mode));
+        out.push_back(live_entry_at_signal(seen, mode));
     }
     // R7: each exit fills once.
     out.push_back({"partial_exit_filled_once", partial != nullptr,
@@ -1522,7 +1528,10 @@ bool run_coordinate_control(const char* selector, Mode mode, const std::vector<B
     report_fill_observation(positive, mode, rule, "POSITIVE", last_bar);
     const auto raw_positive = predicate(positive);
     const auto fill = named_fill(positive, rule.label);
-    const bool positive_ok = report_comparison(raw_positive, mode_name(mode), "POSITIVE");
+    bool positive_ok = report_comparison(raw_positive, mode_name(mode), "POSITIVE");
+    if (live)
+        positive_ok = report_comparison(live_entry_at_signal(positive, mode),
+                                        mode_name(mode), "POSITIVE") && positive_ok;
     if (!control_verdict(selector, mode, "POSITIVE", raw_positive, positive_ok && fill.only))
         return false;
 

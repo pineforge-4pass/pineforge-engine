@@ -205,7 +205,8 @@ int main() {
         TimeframeAggregator aggregator("D", "15", kZone, kSession);
         std::vector<int> sizes;
         for (std::size_t i = 0; i < bars.size(); ++i) {
-            const std::int64_t next = i + 1 < bars.size() ? bars[i + 1].timestamp : 0;
+            std::optional<std::int64_t> next;
+            if (i + 1 < bars.size()) next = bars[i + 1].timestamp;
             const auto step = aggregator.feed(bars[i], next);
             if (step.is_complete) sizes.push_back(step.sub_bar_count);
         }

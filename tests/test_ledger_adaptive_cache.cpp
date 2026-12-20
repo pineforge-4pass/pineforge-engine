@@ -12,12 +12,12 @@ namespace {
 using namespace p2cx_tledger;
 using Size = TradeLedger::size_type;
 
-// Record arithmetic: 184 = 168 + 2 * sizeof(double).
-// Cache entry arithmetic: 184 + 2 * sizeof(Size) + 128.
-constexpr Size entry_bytes = 184 + 2 * sizeof(Size) + 128;
+// expectation corrected: 200 -> 216, because the record stores two more sampled doubles.
+// A cache slot also needs two words and room for the four strings.
+constexpr Size entry_bytes = 216 + 2 * sizeof(Size) + 128;
 constexpr Size rows = 1024;           // a cache of exactly 1,024 entries (256 sets of four ways)
 constexpr Size pages = rows / 256;
-// The 184-byte record makes the budget 1024 * 328 + 4 * 8, so direct-mode
+// The 216-byte record makes the budget 1024 * 360 + 4 * 8, so direct-mode
 // thresholds remain rows and rows - 10 after the capacity crossing.
 
 // reads every row once, in order; returns the counters it moved

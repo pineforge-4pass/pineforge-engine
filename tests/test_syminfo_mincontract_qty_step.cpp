@@ -62,12 +62,11 @@ public:
         config.default_qty_value = percent ? 100.0 : 1.0;
         config.commission_value = 0.0;
         config.slippage = 0;
-        config.margin_long = 100.0;
-        config.margin_short = 100.0;
+        config.margin_long = 0.0;
+        config.margin_short = 0.0;
         config.process_orders_on_close = false;
         config.calc_on_order_fills = false;
         configure_pine_strategy(config);
-        set_margin_call_enabled(false);
     }
 
     void on_source_bar(const pineforge::Bar&) override {
@@ -105,16 +104,18 @@ bool has_quantity(const EntryProbe& probe, double expected) {
         && bits(probe.get_trade(0).qty) == bits(expected);
 }
 
+// Without a quantity step the size keeps its first six digits, cut down:
+// 1.234567 -> 1.23456 (CHANGELOG, "Orders and sizes").
 bool has_raw_quantity(const EntryProbe& probe) {
     return probe.last_error().empty() && probe.trade_count() == 1
-        && bits(probe.get_trade(0).qty) == bits(kRequest);
+        && bits(probe.get_trade(0).qty) == bits(1.23456);
 }
 
 int explicit_entries() {
     Group group{"(i) mincontract-only explicit entry"};
     // Documented floor rule (the quantity is floored to the declared step):
     // BTCUSDT 0.00001: literal 1.234567 -> 1.23456.
-    // NYSE:F 1:       literal 1.234567 -> 1.
+    // NYSE:US_EQ_B 1:       literal 1.234567 -> 1.
     // Limit: the engine floor adds a +1e-6-step epsilon; quantities near a
     // step boundary beyond the 29 trades and 59 rows of the private tests are
     // not covered.
@@ -123,10 +124,10 @@ int explicit_entries() {
     btc.run_entry();
     group.check(has_quantity(btc, 1.23456), "BTCUSDT");
 
-    EntryProbe ford;
-    ford.set_syminfo_metadata("mincontract", 1.0);
-    ford.run_entry();
-    group.check(has_quantity(ford, 1.0), "NYSE:F");
+    EntryProbe us_eq_b;
+    us_eq_b.set_syminfo_metadata("mincontract", 1.0);
+    us_eq_b.run_entry();
+    group.check(has_quantity(us_eq_b, 1.0), "NYSE:US_EQ_B");
     return group.finish();
 }
 

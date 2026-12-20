@@ -8,11 +8,10 @@
 // Printed failure traces allow comparison of eager and dormant runs.
 // A stream ended on a partial slot now runs the same report point at that last
 // calculation as at a confirmed one; the partial-end rows pin this per policy.
-#include "../src/native_execution_consumer.hpp"
+#include "book_spill_fixture.hpp"
 #include <pineforge/native_host.hpp>
 #include <pineforge/run_failure.hpp>
 
-#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -22,7 +21,6 @@
 #include <string>
 #include <vector>
 
-#include <sys/stat.h>
 #include <unistd.h>
 
 #if defined(PINEFORGE_TEST_DORMANT_JOIN_REACHABLE) && !defined(PINEFORGE_TEST_DORMANT_BOOK_PATCHED)
@@ -36,18 +34,6 @@ constexpr std::size_t resident = 4096;
 
 void require(bool value, const char* text) {
     if (!value) throw std::runtime_error(text);
-}
-
-std::vector<int> unlinked_descriptors() {
-    std::vector<int> out;
-    const long limit = ::sysconf(_SC_OPEN_MAX);
-    const long end = limit > 0 ? std::min(limit, 4096L) : 1024L;
-    for (int fd = 3; fd < end; ++fd) {
-        struct stat st{};
-        if (::fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_nlink == 0)
-            out.push_back(fd);
-    }
-    return out;
 }
 
 enum class Mode { Continuation, Broker, Carried, Promotion };
@@ -76,13 +62,7 @@ public:
         if (script_bars == 1) {
             for (std::size_t i = 0; i < resident; ++i) put(i);
         } else if (script_bars == 2) {
-            // The resident rows have matched/joined. The next submission
-            // spills a row and opens exactly the files to fault.
-            const auto before = unlinked_descriptors();
-            put(resident);
-            for (const int fd : unlinked_descriptors())
-                if (std::find(before.begin(), before.end(), fd) == before.end())
-                    book_files.push_back(fd);
+            book_files = book_spill_fixture::capture(*this, [&] { put(resident); });
             for (std::size_t i = resident + 1; i < resident + 512; ++i) put(i);
         } else if (script_bars == 3
                    && mode_ != Mode::Carried && mode_ != Mode::Promotion) {
@@ -234,12 +214,7 @@ public:
         if (script_bars == 1) {
             for (std::size_t i = 0; i < resident; ++i) put(i);
         } else if (script_bars == 2) {
-            // The next submission spills a row and opens the files to fault.
-            const auto before = unlinked_descriptors();
-            put(resident);
-            for (const int fd : unlinked_descriptors())
-                if (std::find(before.begin(), before.end(), fd) == before.end())
-                    book_files.push_back(fd);
+            book_files = book_spill_fixture::capture(*this, [&] { put(resident); });
             for (std::size_t i = resident + 1; i < resident + 512; ++i) put(i);
         } else if (script_bars == 4) {
             spilled = consumer().request_core().book_spilled();

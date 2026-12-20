@@ -152,7 +152,7 @@ int run_row(const Row& row) {
             && got.exit_time == got.entry_time;
         // A slice is part of its entry, regardless of how this price path
         // differs from the longer TradingView run.
-        if (got.exit_id != source::kMarginCallLabel)
+        if (got.close_cause != execution::CloseCause::Liquidation)
             signal_trades.push_back(got);
     }
 
@@ -200,46 +200,57 @@ int main() {
         // Of the four p6 calls, S out and L in fill (2); L out and the
         // second S in give 0 fills. One long at p7; two signal trades.
         {"4call-on", Shape::FourCalls, true, 1,
-         {{false, "__close__SHORT", 1, 6}, {true, "__close__", 6, 11}}},
+         // strategy.close("SHORT"), then strategy.close_all.
+         {{false, "Close entry(s) order SHORT", 1, 6}, {true, "Close position order", 6, 11}}},
         {"4call-on-pyr1", Shape::FourCalls, true, 1,
-         {{false, "__close__SHORT", 1, 6}, {true, "__close__", 6, 11}}, 100.0, 0.01, 1},
+         // strategy.close("SHORT"), then strategy.close_all.
+         {{false, "Close entry(s) order SHORT", 1, 6}, {true, "Close position order", 6, 11}}, 100.0, 0.01, 1},
         // TradingView: long p6-1=5 bars and short p11-6=5 bars, so 2 signal trades.
         // L out and S in give 2 p6 fills; S out and the second L in give 0.
         // The one short is held at p7 and closes at p11.
         {"4call-mirror-on", Shape::FourCallsMirror, true, -1,
-         {{true, "__close__LONG", 1, 6}, {false, "__close__", 6, 11}}},
+         // strategy.close("LONG"), then strategy.close_all.
+         {{true, "Close entry(s) order LONG", 1, 6}, {false, "Close position order", 6, 11}}},
         // TradingView at 50% equity with no commission: short p6-1=5 bars
         // and long p11-6=5 bars, so 2 signal trades. S out and L in give 2 p6
         // fills; L out and the second S in give 0. The one long closes at p11.
         {"4call-q50-on", Shape::FourCalls, true, 1,
-         {{false, "__close__SHORT", 1, 6}, {true, "__close__", 6, 11}}, 50.0, 0.0},
+         // strategy.close("SHORT"), then strategy.close_all.
+         {{false, "Close entry(s) order SHORT", 1, 6}, {true, "Close position order", 6, 11}}, 50.0, 0.0},
         // p6-1=5 long, p11-6=5 short, p15-11=4 long: 3 signal trades, short at p7.
         {"sb-on", Shape::SameBar, true, -1,
-         {{true, "__close__LONG", 1, 6}, {false, "__close__SHORT", 6, 11},
-          {true, "__close__", 11, 15}}},
+         // strategy.close("LONG"), strategy.close("SHORT"), then strategy.close_all.
+         {{true, "Close entry(s) order LONG", 1, 6}, {false, "Close entry(s) order SHORT", 6, 11},
+          {true, "Close position order", 11, 15}}},
         // p6-1=5 long, p11-7=4 short, p15-12=3 long: 3 signal trades, flat at p7.
         {"nb-on", Shape::NextBar, true, 0,
-         {{true, "__close__LONG", 1, 6}, {false, "__close__SHORT", 7, 11},
-          {true, "__close__", 12, 15}}},
+         // strategy.close("LONG"), strategy.close("SHORT"), then strategy.close_all.
+         {{true, "Close entry(s) order LONG", 1, 6}, {false, "Close entry(s) order SHORT", 7, 11},
+          {true, "Close position order", 12, 15}}},
         // p6-1=5 long, p11-6=5 short, p15-11=4 long: 3 signal trades, short at p7.
         // The opposite entry supplies each reversal's exit.
         {"eo-on", Shape::EntryOnly, true, -1,
-         {{true, "SHORT", 1, 6}, {false, "LONG", 6, 11}, {true, "__close__", 11, 15}}},
+         // strategy.close_all closed the final long.
+         {{true, "SHORT", 1, 6}, {false, "LONG", 6, 11}, {true, "Close position order", 11, 15}}},
         // Next opens: p7-2=5 long, p12-7=5 short, p16-12=4 long: 3, short at p7.
         {"sb-off", Shape::SameBar, false, -1,
-         {{true, "__close__LONG", 2, 7}, {false, "__close__SHORT", 7, 12},
-          {true, "__close__", 12, 16}}},
+         // strategy.close("LONG"), strategy.close("SHORT"), then strategy.close_all.
+         {{true, "Close entry(s) order LONG", 2, 7}, {false, "Close entry(s) order SHORT", 7, 12},
+          {true, "Close position order", 12, 16}}},
         // Next opens: p7-2=5 long, p12-8=4 short, p16-13=3 long: 3, flat at p7.
         {"nb-off", Shape::NextBar, false, 0,
-         {{true, "__close__LONG", 2, 7}, {false, "__close__SHORT", 8, 12},
-          {true, "__close__", 13, 16}}},
+         // strategy.close("LONG"), strategy.close("SHORT"), then strategy.close_all.
+         {{true, "Close entry(s) order LONG", 2, 7}, {false, "Close entry(s) order SHORT", 8, 12},
+          {true, "Close position order", 13, 16}}},
         // Next opens: p7-2=5 long, p12-7=5 short, p16-12=4 long: 3, short at p7.
         // The opposite entry still supplies each reversal's exit.
         {"eo-off", Shape::EntryOnly, false, -1,
-         {{true, "SHORT", 2, 7}, {false, "LONG", 7, 12}, {true, "__close__", 12, 16}}},
+         // strategy.close_all closed the final long.
+         {{true, "SHORT", 2, 7}, {false, "LONG", 7, 12}, {true, "Close position order", 12, 16}}},
         // Next opens: p7-2=5 short, p12-7=5 long. Two signal trades, long at p7.
         {"4call-off", Shape::FourCalls, false, 1,
-         {{false, "__close__SHORT", 2, 7}, {true, "__close__", 7, 12}}},
+         // strategy.close("SHORT"), then strategy.close_all.
+         {{false, "Close entry(s) order SHORT", 2, 7}, {true, "Close position order", 7, 12}}},
     };
     int status = 0;
     for (const auto& row : rows) {

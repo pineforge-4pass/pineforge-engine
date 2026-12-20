@@ -15,7 +15,7 @@
 
 namespace pineforge::detail {
 
-inline constexpr std::size_t kScratchRegionCount = 9;
+inline constexpr std::size_t kScratchRegionCount = 8;
 inline constexpr std::uint64_t kScratchPageSize = 4096;
 
 struct Region {
@@ -83,7 +83,6 @@ inline Layout compute_layout(const ScratchManifest& manifest) {
         multiply(16, slots(manifest.K_e)),
         add(multiply(40, manifest.K_c), manifest.B_c),
         multiply(16, slots(manifest.K_c)),
-        manifest.U == 0 ? 0 : add(add(1, multiply(96, manifest.U)), manifest.B_U),
         manifest.V == 0 ? 0 : add(add(1, multiply(60, manifest.V)), manifest.B_V),
         multiply(16, manifest.R),
     }};
@@ -111,7 +110,12 @@ class ScratchSlab {
 public:
     explicit ScratchSlab(const ScratchManifest& manifest,
                          std::uint64_t live_order_ids_limit = 0)
-        : manifest_(manifest), layout_(compute_layout(manifest)),
+        : ScratchSlab(manifest, live_order_ids_limit, compute_layout(manifest)) {}
+
+protected:
+    ScratchSlab(const ScratchManifest& manifest, std::uint64_t live_order_ids_limit,
+                const Layout& layout)
+        : manifest_(manifest), layout_(layout),
           allocation_(static_cast<std::uint8_t*>(::operator new(
               static_cast<std::size_t>(layout_.slab_size),
               std::align_val_t{static_cast<std::size_t>(kScratchPageSize)}))),
@@ -123,6 +127,7 @@ public:
         }
         zero();
     }
+public:
     ~ScratchSlab() {
         ::operator delete(allocation_,
             std::align_val_t{static_cast<std::size_t>(kScratchPageSize)});
@@ -141,9 +146,8 @@ public:
     // Read-only reservation: neither bytes nor logical_extent change, even
     // on success. Backend row/key tickets must precede their own first mutation.
     bool can_extend(ScratchResource resource, std::uint64_t new_extent) const noexcept {
-        const auto word = static_cast<std::uint32_t>(resource);
-        return word >= 1 && word <= kScratchRegionCount
-            && new_extent <= regions_[word - 1].capacity;
+        const auto* item = lookup(resource);
+        return item && new_extent <= item->capacity;
     }
     bool can_extend(const Region& item, std::uint64_t new_extent) const {
         validate(item);
@@ -221,11 +225,15 @@ public:
     }
 
 private:
-    static std::size_t index(ScratchResource resource) {
-        const auto word = static_cast<std::uint32_t>(resource);
-        if (word < 1 || word > kScratchRegionCount)
-            throw ScratchCapacityError(ScratchResource::layout);
-        return static_cast<std::size_t>(word - 1);
+    const Region* lookup(ScratchResource resource) const noexcept {
+        for (const auto& item : regions_)
+            if (item.resource == resource) return &item;
+        return nullptr;
+    }
+    std::size_t index(ScratchResource resource) const {
+        const auto* item = lookup(resource);
+        if (!item) throw ScratchCapacityError(ScratchResource::layout);
+        return static_cast<std::size_t>(item - regions_.data());
     }
     void validate(const Region& item) const {
         if (&item != &regions_[index(item.resource)])

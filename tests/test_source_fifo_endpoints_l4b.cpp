@@ -45,9 +45,10 @@ public:
         config.default_qty_value = 1.0;
         config.commission_value = 0.0;
         config.pyramiding = 10;
+        config.margin_long = 0.0;
+        config.margin_short = 0.0;
         config.close_entries_rule_any = which != Case::FifoId;
         configure_pine_strategy(config);
-        margin_call_enabled_ = false;
     }
 
     void on_source_bar(const Bar&) override {
@@ -189,7 +190,8 @@ void fifo_close_keeps_an_unrelated_later_opening() {
     if (host.trade_count() == 1) {
         const Trade& row = host.get_trade(0);
         CHECK(row.entry_id == "A");
-        CHECK(row.exit_id == "__close__A");
+        // strategy.close("A") closed the FIFO lot.
+        CHECK(row.exit_id == "Close entry(s) order A");
         CHECK(row.exit_comment == "FIFO");
         CHECK(row.qty == 1.0);
         CHECK(row.entry_price == 100.0);

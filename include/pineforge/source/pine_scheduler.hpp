@@ -1,6 +1,7 @@
 #pragma once
 
 #include <pineforge/native_host.hpp>
+#include <pineforge/source/order_link.hpp>
 #include <pineforge/source/pine_language_state.hpp>
 
 #include <algorithm>
@@ -13,16 +14,15 @@
 #include <vector>
 
 namespace pineforge {
-inline namespace engine_script_run_v20 { class ScriptBucketCursor; }
+inline namespace engine_script_run_v23 { class ScriptBucketCursor; }
 }
 
 namespace pineforge::source {
 
 class PineStrategyHost;
 
-// Source cadence over generic native callbacks. The driver remains the sole
-// owner of matching; this class owns only language publication, retained begin
-// data and the Pine calc-on-order-fills callback cadence.
+// The driver supplies chart bars. The scheduler publishes the script's
+// history and runs its calculations as the order link plays each bar.
 class PineScheduler {
 public:
     PineScheduler();
@@ -56,22 +56,13 @@ public:
     void run_begin(PineStrategyHost&);
     void input(const Bar&, const NativeInputContext&, PineStrategyHost&);
     void tick(const Bar&, const NativeTickContext&, PineStrategyHost&);
+    void trade(double price, const NativeDecisionContext&, PineStrategyHost&);
     void bar_open(const Bar&, const NativeDecisionContext&, PineStrategyHost&);
     void history_tick(const NativeDecisionContext&, PineStrategyHost&);
-    void bar(const Bar&, const NativeDecisionContext&, PineStrategyHost&);
-    // Applied-notification bookkeeping only. The calc_on_order_fills
-    // recalculation itself is the kernel's cadence now
-    // (NativeCalculationTrigger::BarCloseAndFills): the consumer drives it
-    // from the same drain iteration, right after this callback returns, and
-    // delivers it as recalculate() below.
-    void applied(const native_order::ExecutionAppliedEvent&);
-    // Pine's own admission of a fill recalculation, re-checked at the
-    // kernel's OrderFill cursor. Pure: it reads the freshly advanced applied
-    // cursor, the source config and adapter facts, and mutates nothing.
-    bool coof_recalculation_due(const native_order::ExecutionAppliedEvent&,
-                                const NativeDecisionContext&, PineStrategyHost&) const;
-    void recalculate(const native_order::ExecutionAppliedEvent&, const NativeDecisionContext&,
-                     PineStrategyHost&);
+    void bar(const Bar&, const NativeDecisionContext&, PineStrategyHost&,
+             NativeCalculationReason reason = NativeCalculationReason::BarClose);
+    void play_chart_bar(const Bar&, const NativeDecisionContext&, bool suppress_close,
+                        PineStrategyHost&, NativeCalculationReason);
 
     PineLanguageState& language() noexcept { return language_; }
     bool is_first_tick() const noexcept { return language_.is_first_tick_; }
@@ -87,19 +78,13 @@ public:
     int bar_index_offset() const noexcept { return language_.bar_index_offset_; }
     void set_bar_index_offset(int value) noexcept { language_.bar_index_offset_ = value; }
     void set_source_series_active(bool value) noexcept { language_._src_series_active_ = value; }
-    double script_position_view(int bar_index, PositionSide side, double quantity) const noexcept;
-    void freeze_script_position_view(int bar_index, PositionSide side, double quantity,
-                                     const std::vector<PyramidEntry>& lots);
-    void clear_script_position_view() noexcept;
     const Series<double>& source_series(const std::string&) const;
     void fixture_publish_source_series(const Bar&, bool new_history_slot);
     int source_bar_count() const noexcept { return source_bar_count_; }
     std::optional<Bar> next_source_bar(int interval_index) const {
         if (history_mode_ && history_checkpoint_valid_ && !language_.is_last_tick_)
             return std::nullopt; // the next execution is still on this chart
-        if (retained_.is_stream || retained_.bar_magnifier
-            || (!retained_.input_tf.empty() && !retained_.script_tf.empty()
-                && retained_.input_tf != retained_.script_tf)
+        if (retained_.is_stream || retained_.bar_magnifier || !retained_input_is_chart()
             || interval_index < 0
             || interval_index + 1 >= static_cast<int>(retained_.bars.size())) {
             return std::nullopt;
@@ -171,19 +156,17 @@ public:
             && context.input_interval.last_traded_close_ms
                 >= context.script_interval.last_traded_close_ms;
     }
-    // The input the run retains -- a batch's, or a stream's warmup -- in
-    // time order, and whether each of its bars is a chart bar (no
-    // aggregation to a coarser script timeframe).
     InputView retained_input() const noexcept { return retained_.bars; }
+    // A cursor groups inputs into chart bars even when the input clock was inferred.
     bool retained_input_is_chart() const noexcept {
-        return retained_.input_tf.empty() || retained_.script_tf.empty()
-            || retained_.input_tf == retained_.script_tf;
+        return !input_script_cursor && (retained_.input_tf.empty() || retained_.script_tf.empty()
+            || retained_.input_tf == retained_.script_tf);
     }
     // The open of the retained input after the one at `position`, for a script-bucket cursor
-    // this scheduler made (`scheduler` is the scheduler itself): 0 where a stream's warmup ends,
-    // because its next bar is not known yet, and the largest instant where a batch ends,
-    // because nothing follows it.
-    static std::int64_t retained_open_after(const void* scheduler, std::size_t position) noexcept;
+    // this scheduler made (`scheduler` is the scheduler itself). A stream has no known
+    // successor at the end of warmup. The largest instant marks the end of a batch.
+    static std::optional<std::int64_t> retained_open_after(
+        const void* scheduler, std::size_t position) noexcept;
     // The open of the script bar published last, before the run's first none.
     std::optional<std::int64_t> last_published_script_open() const noexcept {
         if (last_published_script_open_ms_ == std::numeric_limits<std::int64_t>::min())
@@ -191,23 +174,14 @@ public:
         return last_published_script_open_ms_;
     }
     bool terminal_source_bar() const noexcept {
+        return source_bar_count_ == expected_source_bars_;
+    }
+    // At the known input end and on each later close, reprice the open lots.
+    bool at_or_after_source_end() const noexcept {
         return expected_source_bars_ > 0 && source_bar_count_ >= expected_source_bars_;
     }
     int chart_prefix_bars() const noexcept { return chart_prefix_bars_; }
     int source_bar_index_for(const NativeDecisionContext& context) const noexcept;
-    // The next fill point, for a fill recalculation's market order, of the
-    // lower-path bar being walked: a price that bar still reaches, or
-    // (next_open) the next lower-path bar's opening -- NaN when there is
-    // none -- which a plain market order reaches by itself, since the kernel
-    // fills a newborn market request at the path's next discrete point. The
-    // leg order is the kernel's answer for that bar
-    // (PineExecutionAdapter::source_path_uses_high_first), not a copy of it.
-    struct InputWaypoint {
-        double price;
-        bool next_open;
-    };
-    std::optional<InputWaypoint> next_input_waypoint(
-        const PineStrategyHost&, const NativeDecisionContext&) const noexcept;
     const Bar* current_script_bar() const noexcept {
         return current_script_bar_valid_ ? &current_script_bar_ : nullptr;
     }
@@ -218,14 +192,10 @@ public:
     // source::tradingview_magnifier_bars), not input bars.
     const Bar* lower_path_bar_at(const PineStrategyHost& host,
                                  const NativeDecisionContext& context) const noexcept;
-    // One intrabar of a magnified run's path is done. TradingView's magnified
-    // broker admits the open fill and one refill at EVERY intrabar's open,
-    // not only at the chart bar's first one (the TradingView intrabar import,
-    // tests/fixtures/magnifier_intrabars/mi-coof-refill*), so the open-point
-    // count starts over with the next intrabar.
-    void sub_bar_complete() noexcept;
     std::optional<Bar> broker_bar(const PineStrategyHost& host,
                                   const NativeDecisionContext& context) const {
+        // Prefer the bar on the lower path. If none matches, look for
+        // a confirmed input bar, then a retained bar with the same open time.
         if (const Bar* sub = lower_path_bar_at(host, context)) return *sub;
         if (const auto observed = confirmed_input_bar_at(context.sub_bar_open_ms)) return observed;
         const auto& bars = retained_.bars;
@@ -286,16 +256,14 @@ private:
     void snapshot_coof_script_state(PineStrategyHost&);
     void restore_coof_script_state(PineStrategyHost&);
     void commit_coof_script_state(PineStrategyHost&);
-    bool fill_supplies_close(std::int64_t bar_open) const noexcept {
-        // Before commit, only a fill can have published this bar. Its callback
-        // stamp names the bar if that fill restored the opening checkpoint.
-        return last_published_script_open_ms_ == bar_open
-            && coof_callback_script_open_ != bar_open
-            && !language_.coof_checkpoint_contains_current_bar_;
-    }
-    bool keep_fill_at_close(const native_order::ExecutionAppliedEvent&,
-                            const NativeDecisionContext&, const PineStrategyHost&) const;
-    void history_body(const Bar&, const NativeDecisionContext&, bool terminal, PineStrategyHost&);
+    std::int64_t chart_time(std::int64_t open_ms, const PineStrategyHost&) const;
+    OrderLink::Stamp chart_stamp(std::int64_t time_ms, std::int64_t input_ms,
+                                 const NativeDecisionContext&, const PineStrategyHost&) const;
+    OrderLink::ChartBar chart_path(const Bar&, const NativeDecisionContext&,
+                                   const PineStrategyHost&) const;
+    void publish_calculation(const Bar&, PineStrategyHost&);
+    void begin_history_calculation(const Bar&, bool first, bool closing, PineStrategyHost&);
+    void finish_history_calculation(const Bar&, bool closing, PineStrategyHost&);
 
     struct DeferredBoundaryInput {
         Bar bar{};

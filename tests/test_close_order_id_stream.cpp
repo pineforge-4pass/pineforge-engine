@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <pineforge/source/pine_strategy_host.hpp>
+
+#include <initializer_list>
+#include <iostream>
+#include <limits>
+#include <string>
+
+namespace {
+using namespace pineforge;
+using Host = source::PineStrategyHost;
+constexpr double missing = std::numeric_limits<double>::quiet_NaN();
+
+struct Close {
+    const char* order;
+    const char* exit;
+};
+
+struct Book final : Host {
+    using Submit = void (*)(Host&);
+
+    Book(double units, Submit submit, Submit limit) : units(units), submit(submit), limit(limit) {
+        source::PineStrategyConfig config;
+        config.initial_capital = 550;
+        config.margin_long = config.margin_short = 50;
+        configure_pine_strategy(config);
+        set_syminfo_mintick(1);
+        set_syminfo_metadata("qty_step", 1);
+    }
+
+    void on_source_bar(const Bar&) override {
+        if (limit) limit(*this);
+        if (pine_bar_index() == 0) strategy_entry("lot", true, missing, missing, units);
+        if (pine_bar_index() == 1 && submit) submit(*this);
+    }
+
+    double units;
+    Submit submit, limit;
+};
+
+bool check(const char* name, std::initializer_list<Close> expected,
+           Book::Submit submit, Book::Submit limit = nullptr, double units = 1, double open = 90) {
+    Book book(units, submit, limit);
+    const Bar bars[] = {{100, 100, 100, 100, 1, 60000}, {100, 100, 100, 100, 1, 120000},
+                        {open, open, open, open, 1, 180000}, {open, open, open, open, 1, 240000}};
+    bool fed = book.stream_begin(bars, 1, "1", "1");
+    for (int i = 1; fed && i < 4; ++i) fed = book.stream_push_bar(bars[i]);
+    const bool ended = fed && book.stream_end();
+    if (!ended || !book.last_error().empty() || book.closed_trade_count() != expected.size()) {
+        std::cerr << "NOT COMPARED " << name << ": fed " << fed << "/1, ended " << ended << "/1, error '"
+                  << book.last_error() << "'/'', closed trades " << book.closed_trade_count()
+                  << '/' << expected.size() << '\n';
+        return false;
+    }
+
+    std::size_t exits = 0;
+    bool ok = true;
+    for (int i = 0; i < book.stream_order_actions_len(); ++i) {
+        const auto& action = book.stream_order_action_at(i);
+        if (action.is_entry) continue;
+        if (exits >= expected.size() || action.closed_trade_index != exits) {
+            std::cerr << "NOT COMPARED " << name << ": exit " << exits + 1 << '/'
+                      << expected.size() << ", trade index " << action.closed_trade_index
+                      << '/' << exits << '\n';
+            return false;
+        }
+        const auto& want = expected.begin()[exits++];
+        const auto trade = book.get_report_trade(static_cast<int>(action.closed_trade_index));
+        if (action.order_id != want.order || trade.exit_id != want.exit
+            || action.comment != trade.exit_comment) {
+            std::cerr << "FAIL " << name << " trade " << action.closed_trade_index
+                      << ": order '" << action.order_id << "'/'" << want.order
+                      << "', exit '" << trade.exit_id << "'/'" << want.exit
+                      << "', comment '" << action.comment << "'/'" << trade.exit_comment << "'\n";
+            ok = false;
+        }
+    }
+    if (exits != expected.size()) {
+        std::cerr << "NOT COMPARED " << name << ": stream exits " << exits
+                  << '/' << expected.size() << '\n';
+        return false;
+    }
+    return ok;
+}
+} // namespace
+
+int main() {
+    constexpr auto position = "Close position order";
+    constexpr auto drawdown = "Close Position (Max Drawdown)";
+    constexpr auto loss = "Close Position (Max intraday Loss)";
+    constexpr auto cap = "Close Position (Max number of filled orders in one day)";
+    bool ok = check("one entry", {{"Close entry(s) order strategy.close_2", "Close entry(s) order lot"}},
+        [](Host& h) { h.strategy_close("lot", "sold", missing, missing, false, 3); });
+    ok &= check("whole position", {{position, position}}, [](Host& h) { h.strategy_close_all(); });
+    ok &= check("exit order", {{"stop", "stop"}},
+        [](Host& h) { h.strategy_exit("stop", "lot", missing, 95); });
+    // A losing turn gives the drawdown limit a new position to close.
+    ok &= check("turn and drawdown", {{"turn", "turn"}, {drawdown, drawdown}},
+        [](Host& h) { h.strategy_entry("turn", false, missing, missing, 1); },
+        [](Host& h) { h.set_pine_risk_max_drawdown(5, false); });
+    ok &= check("daily loss", {{loss, loss}}, nullptr,
+        [](Host& h) { h.set_pine_risk_max_intraday_loss(5, false); });
+    ok &= check("fill cap", {{cap, cap}}, nullptr,
+        [](Host& h) { h.set_pine_risk_max_intraday_filled_orders(1); });
+    // It gets its number, counted through the whole script, also for calls that never trade; the first one is `Margin call 0`.
+    ok &= check("margin call", {{"Margin call 0", position}}, nullptr, nullptr, 10, 80);
+    return ok ? 0 : 1;
+}

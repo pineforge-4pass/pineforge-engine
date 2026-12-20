@@ -6,8 +6,7 @@
 // Under the default first-in-first-out rule, exit() sizes a bracket of a
 // named entry from min(position, units the entry's id holds)
 // (src/source/pine_adapter.cpp). A call without qty and without qty_percent
-// asks for all of that basis; the percentage branch, which
-// tests/test_p0_reversal_reused_id.cpp covers, takes another one.
+// asks for all of that basis; the percentage branch takes another one.
 //
 // Before the 1.8.0 reversal fix (CHANGELOG.md, 1.8.0) a reversal whose id had
 // also opened the closed lot lost the units just credited to that id

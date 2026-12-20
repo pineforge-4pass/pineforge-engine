@@ -36,19 +36,20 @@ inline Scalar value_for(Scalar index) { return (index * index + 19) ^ (index * 1
 // images and copies continue through the same provider without being retained.
 class ObservedStore final : public o1::Store {
 public:
-    explicit ObservedStore(o1::Store& inner) : inner_(inner) {}
+    explicit ObservedStore(const std::unique_ptr<o1::Store>& inner) : inner_(inner) {}
 
     o1::Id create(std::uint64_t bytes, std::uint64_t align) override {
-        const auto id = inner_.create(bytes, align);
+        const auto id = inner_->create(bytes, align);
+        next_id = id + 1;
         if (roots_seen_ < roots_.size()) roots_[roots_seen_++] = id;
         return id;
     }
-    void release(o1::Id id) override { inner_.release(id); }
-    bool alive(o1::Id id) const override { return inner_.alive(id); }
-    std::uint64_t size(o1::Id id) const override { return inner_.size(id); }
+    void release(o1::Id id) override { inner_->release(id); }
+    bool alive(o1::Id id) const override { return inner_->alive(id); }
+    std::uint64_t size(o1::Id id) const override { return inner_->size(id); }
     bool resize(o1::Id id, std::uint64_t bytes) override {
-        const auto before = inner_.size(id);
-        const bool result = inner_.resize(id, bytes);
+        const auto before = inner_->size(id);
+        const bool result = inner_->resize(id, bytes);
         if (result && bytes > before) {
             if (id == roots_[0]) {
                 ++arena_growths;
@@ -63,36 +64,41 @@ public:
     std::size_t read(o1::Id id, std::uint64_t offset, void* dst,
                      std::size_t bytes) const override {
         ++read_calls;
-        return inner_.read(id, offset, dst, bytes);
+        return inner_->read(id, offset, dst, bytes);
     }
     std::size_t write(o1::Id id, std::uint64_t offset, const void* src,
                       std::size_t bytes) override {
-        return inner_.write(id, offset, src, bytes);
+        return inner_->write(id, offset, src, bytes);
     }
-    std::unique_ptr<o1::Tx> begin() override { return inner_.begin(); }
-    bool join_active_tx() override { return inner_.join_active_tx(); }
-    void abandon_joined_tx() noexcept override { inner_.abandon_joined_tx(); }
-    std::unique_ptr<o1::Tx> begin_cleanup() override { return inner_.begin_cleanup(); }
+    std::unique_ptr<o1::Tx> begin() override { return inner_->begin(); }
+    bool join_active_tx() override { return inner_->join_active_tx(); }
+    void abandon_joined_tx() noexcept override { inner_->abandon_joined_tx(); }
+    std::unique_ptr<o1::Tx> begin_cleanup() override {
+        require(inner_ != nullptr, "cannot clean up a failed Store reopen");
+        return inner_->begin_cleanup();
+    }
     void note_cleanup_skipped(o1::CleanupSkip reason) noexcept override {
-        inner_.note_cleanup_skipped(reason);
+        if (inner_) inner_->note_cleanup_skipped(reason);
     }
-    o1::Stats stats() const override { return inner_.stats(); }
+    o1::Stats stats() const override { return inner_->stats(); }
     std::uint64_t rollback_epoch() const noexcept override {
-        return inner_.rollback_epoch();
+        return epoch + inner_->rollback_epoch();
     }
 
     std::uint64_t arena_bytes() const {
         require(roots_seen_ == roots_.size(), "map did not create its two Store roots");
-        return inner_.size(roots_[0]);
+        return inner_->size(roots_[0]);
     }
     std::uint64_t index_bytes() const {
         require(roots_seen_ == roots_.size(), "map did not create its two Store roots");
-        return inner_.size(roots_[1]);
+        return inner_->size(roots_[1]);
     }
     std::uint64_t bucket_count() const {
         return index_bytes() / sizeof(pineforge::detail::MapLinks{}.chain);
     }
 
+    o1::Id next_id = 1;
+    std::uint64_t epoch = 0;
     std::uint64_t arena_growths = 0;
     std::uint64_t index_growths = 0;
     std::uint64_t arena_step_bytes = 0;
@@ -100,14 +106,14 @@ public:
     bool fixed_arena_steps = true;
 
 private:
-    o1::Store& inner_;
+    const std::unique_ptr<o1::Store>& inner_;
     std::array<o1::Id, 2> roots_{};
     std::size_t roots_seen_ = 0;
 };
 
 struct Session {
     a5_fixture::Session disk;
-    ObservedStore store{*disk.store};
+    ObservedStore store{disk.store};
     std::shared_ptr<pineforge::detail::MapStoreHolder> holder =
         std::make_shared<pineforge::detail::MapStoreHolder>(store);
     pineforge::detail::MapStoreScope scope{holder};

@@ -38,7 +38,7 @@
  *
  * Scope: the one-lot term was REMOVED ON THE REVERSAL ARM ONLY here. The
  * flat-open arm keeps it. The same-direction-add arm kept it until TradingView
- * falsified it too: on NYSE:F's whole shares, reference tapes w5b-pa-f-market-p50
+ * falsified it too: on NYSE:US_EQ_B's whole shares, reference tapes w5b-pa-us_eq_b-market-p50
  * and -pooc-p50 (tests/fixtures/margin_residual, R5 lane
  * W5B-ENG-MARGIN-RESIDUAL) drop every add whose held-plus-own margin exceeds
  * the equity by less than one share's notional ($1.90 .. $9.95 against a
@@ -66,7 +66,7 @@
  *      the one-lot term was already zero there, so base and patched must agree.
  *
  * Every fixture uses mintick 0.01 on-tick prices, zero slippage, zero
- * commission and margin_call_enabled_ = false, so the only mechanism under test
+ * commission, so the only mechanism under test
  * is the admission comparison itself.
  */
 
@@ -127,7 +127,6 @@ public:
         qty_step_ = step;
         // All-in probes hold fully-leveraged positions; forced liquidation is
         // not the mechanism under test.
-        margin_call_enabled_ = false;
     }
     // 'L' = default long "L", 'A' = default long add "L2",
     // 'S' = default short "S", '.' = nothing.
@@ -241,8 +240,8 @@ void test_reversal_above_lot_gap_still_declined() {
 //         = 48, required = 5088. Shortfall $88 against a $106 lot, so the add
 //         is DECLINED: TradingView drops a sub-lot shortfall add like any
 //         other (reference tapes tests/fixtures/margin_residual
-//         w5b-pa-f-market-p50 and -pooc-p50; R5 lane W5B-ENG-MARGIN-RESIDUAL,
-//         which moved this pin from ADMITTED).
+//         w5b-pa-us_eq_b-market-p50 and -pooc-p50; a later margin
+//         residual fix moved this pin from ADMITTED).
 //    E.2  C = 108: equity 10400, qty_add = floor_1(5200/108) = 48,
 //         required = 5184. Shortfall $184 against a $108 lot — OUTSIDE the
 //         widening, so the add is DECLINED as well.

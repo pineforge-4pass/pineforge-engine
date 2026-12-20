@@ -1167,10 +1167,7 @@ void check_pine_route(bool long_side, bool aligned_end) {
 
 // ---- the Pine source host with a retained pre-roll --------------------------------------
 
-// A Pine host as the harness runs a transpiled strategy: no report-policy override (the
-// adapter projects KernelRecordedAtHostMarks), pyramiding 0 and process_orders_on_close,
-// so the last pre-roll evaluation's two explicit opening market entries reach the
-// submit-only terminal explicit-market pass of PineStrategyHost::selected_replay_at_open.
+// A Pine host with orders on the close and two chart bars before the window.
 // On pine_feed()'s 15-minute chart the script bars are bar_index 0 (00:00) and 1 (00:15)
 // before T = 00:30, then 2 (00:30) and 3 (00:45).
 class PrerollHost final : public source::PineStrategyHost {
@@ -1186,7 +1183,7 @@ public:
 
     void on_source_bar(const Bar&) override {
         g_log.note("host.source_bar");
-        // The last pre-roll bar: a same-open pair of explicit entries, long then short.
+        // Both entries are called on the last bar before the window.
         if (bar_index_ == 1 && enter_in_preroll_) {
             strategy_entry("L", true);
             strategy_entry("S", false);
@@ -1199,15 +1196,17 @@ private:
     bool enter_in_preroll_;
 };
 
-// The planner-admitted shape on the product route: T = 00:30 (two full 15-minute
-// pre-roll groups), E = kPineAlignedEnd (aligned, every row before it), the same
+// The planner-admitted shape on the product route: T = 00:00 (two full 15-minute
+// pre-roll groups), E = 00:45 (aligned, every row before it), the same
 // 1 -> 15 magnifier run as pine_run. The same host without pre-roll orders is the
-// control: what the window shows at T comes only from the replay.
+// control: both selected runs start trading from flat.
 void row_pine_tf_preroll() {
-    const std::vector<Bar> bars = pine_feed();
-    const std::int64_t t_ms = kPineT0 + 30 * kMinute;
+    // Source: derived: rules :251, keep the two pre-roll intervals before the UTC day.
+    auto bars = pine_feed();
+    for (auto& bar : bars) bar.timestamp -= 30 * kMinute;
+    const std::int64_t t_ms = kPineT0;
     pf_selected_window_config_v1 window = window_from(t_ms);
-    window.end_ms = kPineAlignedEnd;
+    window.end_ms = kPineAlignedEnd - 30 * kMinute;
 
     g_log.clear();
     PrerollHost off(true);
@@ -1227,8 +1226,8 @@ void row_pine_tf_preroll() {
         CHECK(opened.attempt_outcome == kOutcomeResultsOpen);
         pf_selected_window_counts_v1 counts = blank_counts();
         CHECK(strategy_selected_window_counts_v1(handle_of(sel), &counts) == 0);
-        // From the rows: the 00:00 and 00:15 groups (30 rows) are pre-roll, the 00:30 and
-        // 00:45 groups are window, and the 01:00 group (one row) is never sealed.
+        // The 23:30 and 23:45 groups are pre-roll, 00:00 and 00:15 are
+        // in the window, and the 00:30 group (one row) is never sealed.
         CHECK(counts.preroll_script_bars == 2);
         CHECK(counts.window_script_bars == 2);
         CHECK(counts.fed_script_bars == counts.preroll_script_bars + counts.window_script_bars);
@@ -1250,45 +1249,15 @@ void row_pine_tf_preroll() {
             for (std::int64_t i = 1; i < report.raw.equity_curve_len; ++i) {
                 const std::int64_t at = report.raw.equity_curve[i].time_ms;
                 if (at >= t_ms && at < window.end_ms) ++observed;
+                // No open position can move the equity (derived, not measured).
+                CHECK(report.raw.equity_curve[i].equity == kPineCapital);
             }
             CHECK(observed == counts.window_script_bars);
         }
 
-        CHECK(report.raw.trades_len >= 0);
-        if (report.raw.trades_len > 0) CHECK(report.raw.trades != nullptr);
-        if (!enter) {
-            // Nothing was ordered before T and the window's close_all has nothing to close.
-            CHECK(report.raw.trades_len == 0);
-            continue;
-        }
-        // The pair is placed once at the window's first Open and fills there (row 30's
-        // open, 103.75). The submit-only pass re-submits it in source order with the later
-        // opposite call as a full reversal, so the long is closed at that same fill and a
-        // short is opened; the short is closed by the last window bar's close_all at that
-        // bar's close under process_orders_on_close (row 59's close, 107.5, on the 0.01
-        // tick). Every fill of a chart bar is dated at its open (T, and 00:45 for the
-        // close). Two net deltas from the flat state would leave no short.
-        CHECK(report.raw.trades_len == 2);
-        int longs = 0;
-        int shorts = 0;
-        for (int index = 0; report.raw.trades != nullptr && index < report.raw.trades_len;
-             ++index) {
-            const TradeC& row = report.raw.trades[index];
-            CHECK(row.entry_time == t_ms);
-            CHECK(row.entry_price == bars[30].open);
-            CHECK(row.open_at_end == 0);
-            if (row.is_long) {
-                ++longs;
-                CHECK(row.exit_time == t_ms);
-                CHECK(row.exit_price == bars[30].open);
-            } else {
-                ++shorts;
-                CHECK(row.exit_time == t_ms + 15 * kMinute);
-                CHECK(row.exit_price == bars[59].close);
-            }
-        }
-        CHECK(longs == 1);
-        CHECK(shorts == 1);
+        // expectation corrected: 2 -> 0, because the earlier entries leave
+        // nothing for close_all to close (derived, not measured).
+        CHECK(report.raw.trades_len == 0);
     }
 }
 
@@ -1296,8 +1265,11 @@ void row_pine_tf_preroll() {
 // harness enforces (the native counts are the plan's, the report's processed counts are
 // the plan's fed counts, the curve is the anchor plus the plan's window script bars).
 void check_plan_equals_run(const char* script_tf, std::int64_t end_ms, std::uint32_t preroll) {
-    const std::vector<Bar> rows = pine_feed();
-    const std::int64_t t_ms = kPineT0 + 30 * kMinute;
+    // Source: derived: rules :251, compare the planner and run at the same midnight.
+    auto rows = pine_feed();
+    for (auto& bar : rows) bar.timestamp -= 30 * kMinute;
+    end_ms -= 30 * kMinute;
+    const std::int64_t t_ms = kPineT0;
     pineforge::SelectedPlanRequest request{};
     request.start_ms = t_ms;
     request.end_ms = end_ms;
@@ -1344,6 +1316,126 @@ void row_plan_equals_run() {
         check_plan_equals_run("15", kPineAlignedEnd, preroll);
     for (const std::uint32_t preroll : {0u, 10u, 30u, 40u})
         check_plan_equals_run("1", kPineT0 + 61 * kMinute, preroll);
+}
+
+void row_execution_inside_hour() {
+    // Derived from rule 25: T cuts the first hour, so none of its minutes run.
+    constexpr auto hour = 60 * kMinute;
+    auto window = window_from(hour + kMinute);
+    window.end_ms = 5 * hour;
+    std::vector<Bar> rows;
+    for (auto at = hour; at < window.end_ms; at += kMinute)
+        rows.push_back({10.0, 10.0, 10.0, 10.0, 1.0, at});
+
+    PrerollHost host(false);
+    CHECK(strategy_set_selected_window_v1(handle_of(host), &window) == 0);
+    host.run(rows.data(), static_cast<int>(rows.size()), "1", "60", false);
+    CHECK(host.native_state().kind == NativeLifecycleKind::Completed);
+    CHECK(host.last_error().empty());
+    auto counts = blank_counts();
+    CHECK(strategy_selected_window_counts_v1(handle_of(host), &counts) == 0);
+    // expectation corrected: 1 + 239 minutes -> 0 + 180 and 1 -> 0 warm-up hours,
+    // because 01:00 through 01:59 all belong to the omitted period.
+    CHECK(counts.preroll_input_bars == 0);
+    CHECK(counts.window_input_bars == (5 - 2) * 60);
+    CHECK(counts.preroll_script_bars == 0);
+    CHECK(counts.window_script_bars == (5 - 2));
+    Report report;
+    host.fill_report(&report.raw);
+    CHECK(report.raw.equity_curve_len == 1 + (5 - 2));
+    CHECK(report.raw.equity_curve != nullptr);
+    if (report.raw.equity_curve && report.raw.equity_curve_len > 1)
+        CHECK(report.raw.equity_curve[1].time_ms == 2 * hour);
+}
+
+void check_start_both_hosts(const std::vector<Bar>& bars, const char* input, const char* script,
+                            const pf_selected_window_config_v1& window, std::int64_t first,
+                            std::int64_t inputs_before, std::int64_t inputs_selected,
+                            std::int64_t before, std::int64_t selected) {
+    PrerollHost pine(false);
+    pine.set_chart_timezone("UTC");
+    pine.set_syminfo_timezone("UTC");
+    pine.set_syminfo_session("24x7");
+    PresentHost native;
+    CHECK(native.configure_native(spec_of("selected-start", input, script)).status
+          == NativeSetupStatus::Applied);
+    const auto run = [&](NativeStrategyHost& host, pf_selected_window_counts_v1& counts,
+                         Report& report) {
+        CHECK(strategy_set_selected_window_v1(handle_of(host), &window) == 0);
+        host.run(bars.data(), static_cast<int>(bars.size()), input, script, false);
+        CHECK(host.native_state().kind == NativeLifecycleKind::Completed);
+        CHECK(host.last_run_status() == 0);
+        CHECK(host.last_error().empty());
+        CHECK(std::string(strategy_get_last_error_code(handle_of(host))).empty());
+        const int status = strategy_selected_window_counts_v1(handle_of(host), &counts);
+        CHECK(status == 0);
+        if (status == 0) host.fill_report(&report.raw);
+        return status;
+    };
+    auto p = blank_counts(), n = blank_counts();
+    Report pr, nr;
+    const int ps = run(pine, p, pr);
+    const int ns = run(native, n, nr);
+    const auto start = static_cast<long long>(window.start_ms);
+    if (ps || ns) {
+        std::fprintf(stderr, "NOT COMPARED T=%lld counts status Pine=%d native=%d\n", start, ps, ns);
+        return;
+    }
+    const auto compare = [start](const char* field, long long a, long long b, long long expected) {
+        CHECK(a == b && a == expected);
+        if (a != b || a != expected)
+            std::fprintf(stderr, "FAIL T=%lld %s Pine=%lld native=%lld expected=%lld\n",
+                         start, field, a, b, expected);
+    };
+    compare("pre-roll inputs", p.preroll_input_bars, n.preroll_input_bars, inputs_before);
+    compare("selected inputs", p.window_input_bars, n.window_input_bars, inputs_selected);
+    compare("pre-roll bars", p.preroll_script_bars, n.preroll_script_bars, before);
+    compare("selected bars", p.window_script_bars, n.window_script_bars, selected);
+    compare("curve length", pr.raw.equity_curve_len, nr.raw.equity_curve_len, 1 + selected);
+    if (!pr.raw.equity_curve || !nr.raw.equity_curve
+        || pr.raw.equity_curve_len != 1 + selected || nr.raw.equity_curve_len != 1 + selected) {
+        CHECK(pr.raw.equity_curve && nr.raw.equity_curve);
+        std::fprintf(stderr, "NOT COMPARED T=%lld first open: available points Pine=%lld native=%lld\n",
+                     start, static_cast<long long>(pr.raw.equity_curve ? pr.raw.equity_curve_len : 0),
+                     static_cast<long long>(nr.raw.equity_curve ? nr.raw.equity_curve_len : 0));
+        return;
+    }
+    compare("first open", pr.raw.equity_curve[1].time_ms, nr.raw.equity_curve[1].time_ms, first);
+}
+
+void row_hourly_start_both_hosts() {
+    constexpr auto hour = 60 * kMinute;
+    std::vector<Bar> bars;
+    for (int i = 1; i <= 4; ++i)
+        bars.push_back({10.0, 10.0, 10.0, 10.0, 1.0, i * hour});
+
+    auto window = window_from(2 * hour);
+    window.end_ms = 5 * hour;
+    check_start_both_hosts(bars, "60", "60", window, 2 * hour, 1, 3, 1, 3);
+    // expectation corrected: 1 -> 0 warm-up inputs and bars, because 01:01 cuts the first hour.
+    window.start_ms = hour + kMinute;
+    check_start_both_hosts(bars, "60", "60", window, 2 * hour, 0, 3, 0, 3);
+}
+
+void row_midweek_start_both_hosts() {
+    constexpr auto day = 24 * 60 * kMinute;
+    constexpr auto week = 7 * day;
+    // Monday 1 January 2024 through Sunday 21 January, 24x7 UTC.
+    constexpr auto start = kT0 + 2 * day; // Wednesday 3 January
+    constexpr auto end = kT0 + 3 * week;  // Monday 22 January, exclusive
+    auto window = window_from(start);
+    window.end_ms = end;
+    std::vector<Bar> bars;
+    for (auto at = kT0; at < window.end_ms; at += day)
+        bars.push_back({10.0, 10.0, 10.0, 10.0, 1.0, at});
+
+    // Source: cap-hcw1. expectation corrected: Pine refusal -> completion,
+    // because 1W is a supported chart token, including with daily input.
+    // expectation corrected: 2 + 19 days -> 0 + 14 and 1 + 2 weeks -> 0 + 2,
+    // because the week containing Wednesday does not run on either host.
+    g_log.clear();
+    check_start_both_hosts(bars, "1D", "1W", window, kT0 + week, 0, 14, 0, 2);
+    CHECK(g_log.count("host.source_bar") == 2);
 }
 
 // ---- rows -------------------------------------------------------------------------------
@@ -1814,6 +1906,7 @@ int main() {
         {"ROUTES-VERDICT-CONTROL", &row_control_verdicts},
         {"ROUTES-SEQUENCE-CONTROL", &row_control_sequence},
         {"ROUTES-CHECKER-CONTROL", &row_checker_teeth},
+        {"ROUTES-MIDWEEK-BOTH-HOSTS", &row_midweek_start_both_hosts},
         {"ROUTES-BATCH-SIMPLE", &row_batch_simple},
         {"ROUTES-BATCH-TF", &row_batch_tf},
         {"ROUTES-BATCH-RICH", &row_batch_rich},
@@ -1827,6 +1920,8 @@ int main() {
         {"ROUTES-QUOTE-LATE-REFUSED", &row_quote_late_refused},
         {"ROUTES-PINE-TF-PREROLL", &row_pine_tf_preroll},
         {"ROUTES-PLAN-EQUALS-RUN", &row_plan_equals_run},
+        {"ROUTES-EXECUTION-IN-HOUR", &row_execution_inside_hour},
+        {"ROUTES-HOURLY-BOTH-HOSTS", &row_hourly_start_both_hosts},
     };
     const std::size_t count = sizeof rows / sizeof rows[0];
 

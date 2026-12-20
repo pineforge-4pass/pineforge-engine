@@ -183,11 +183,11 @@ void margin_receipt_origin() {
     compare(setup, "filled units", applied->closed_units, 2.0);
     ++b.ord;
 
-    MarginCallEvent receipt;
+    MarginCallReceipt receipt;
     receipt.applied = {b.core.identity(), applied->ordinal};
     receipt.cursor = applied->cursor;
-    receipt.mark = applied->resolved_price;
-    receipt.units = receipt.position_before = applied->closed_units;
+    receipt.call.fill_price = applied->resolved_price;
+    receipt.call.units = applied->closed_units;
     const auto before = b.core.history_end();
     for (auto wrong : {bad_origin, RequestOrigin::KernelRisk, RequestOrigin::Host}) {
         auto copy = std::make_shared<RequestDefinition>(*def);
@@ -210,11 +210,11 @@ void margin_receipt_origin() {
     const auto result = b.core.apply_margin_call(receipt, b.ord);
     compare(fail, "liquidation receipt installed", std::holds_alternative<Installed>(result), true);
     compare(fail, "receipt count", std::get<Installed>(result).events.count, 1u);
-    const auto* event = std::get_if<MarginCallEvent>(b.core.event_at({b.core.identity(), b.ord}));
+    const auto* event = std::get_if<MarginCallReceipt>(b.core.event_at({b.core.identity(), b.ord}));
     compare(fail, "margin event", event != nullptr, true);
     compare(fail, "margin definition", event->definition == def, true);
     compare(fail, "margin cause", event->applied == receipt.applied, true);
-    compare(fail, "margin units", event->units, 2.0);
+    compare(fail, "margin units", event->call.units, 2.0);
 }
 } // namespace
 

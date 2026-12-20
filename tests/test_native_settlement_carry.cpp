@@ -153,7 +153,10 @@ void fused_hosts_carry_their_stage() {
             CHECK(!carried.excursions.empty());
             ++excursion_runs;
         }
-        if (!equal) outcome_compare::describe(config, "");
+        if (!equal || tally.failures) {
+            outcome_compare::describe(config, carried.error.c_str());
+            return;
+        }
         total_carried += static_cast<long>(on.carried);
         total_settled += static_cast<long>(on.counts.fused[kSettle] + on.counts.staged[kSettle]);
         ++runs;
@@ -217,7 +220,10 @@ void books_carry_their_stage() {
                 equal = carried_alike(on, off, true) && equal;
                 CHECK(carry_host.current_applied == again_host.current_applied);
                 equal = equal && carry_host.current_applied == again_host.current_applied;
-                if (!equal) outcome_compare::describe(config, "");
+                if (!equal || tally.failures) {
+                    outcome_compare::describe(config, carried.error.c_str());
+                    return;
+                }
                 current += carry_host.current_applied;
                 carried_total += static_cast<long>(on.carried);
                 ++runs;
@@ -308,7 +314,10 @@ void rewritten_quotes_carry_alike() {
             CHECK(on.carried > 0);
             CHECK(carry_host.rewrites > 0);
             CHECK(carry_host.rewrites == again_host.rewrites);
-            if (!equal) outcome_compare::describe(config, rewrite_name(rewrite));
+            if (!equal || tally.failures) {
+                outcome_compare::describe(config, rewrite_name(rewrite));
+                return;
+            }
             rewrites += carry_host.rewrites;
             carried_total += static_cast<long>(on.carried);
             ++runs;
@@ -321,7 +330,7 @@ void rewritten_quotes_carry_alike() {
 class UndeclaredHost final : public l2_fused::FusedHost {
 public:
     explicit UndeclaredHost(const l2_fused::Config& config) : FusedHost(config) {
-        declare_native_precommit_hook(false);
+        NativeExecutionConsumer::bound(*this).declare_precommit_hook(false);
     }
 };
 
@@ -341,7 +350,10 @@ void no_preview_nothing_carried() {
         bool equal = outcome_compare::same(tally, carried, staged);
         equal = carried_alike(on, off, false) && equal;
         CHECK(on.counts.fused[kSettle] > 0);
-        if (!equal) outcome_compare::describe(config, "undeclared");
+        if (!equal || tally.failures) {
+            outcome_compare::describe(config, "undeclared");
+            return;
+        }
         ++runs;
     }
     std::printf("undeclared hosts: %d configurations, nothing previewed or carried\n", runs);
@@ -351,8 +363,11 @@ void no_preview_nothing_carried() {
 
 int main() {
     fused_hosts_carry_their_stage();
+    if (tally.failures) return 1;
     books_carry_their_stage();
+    if (tally.failures) return 1;
     rewritten_quotes_carry_alike();
+    if (tally.failures) return 1;
     no_preview_nothing_carried();
     CHECK(total_carried > 500);
     if (tally.failures != 0) {

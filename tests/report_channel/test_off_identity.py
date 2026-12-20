@@ -476,7 +476,8 @@ class OffIdentity(unittest.TestCase):
         if route == "full":
             self.assertIsInstance(report["trades"], list)
             self.assertTrue(report["equity_curve"], "FULL must include real equity output")
-            self.assertEqual(report["summary"]["total_trades"], len(report["trades"]))
+            self.assertEqual(report["summary"]["total_trades"],
+                             sum(not row["open_at_end"] for row in report["trades"]))
             self.assertIsNone(result.sink)
         else:
             self.assertNotIn("trades", report)
@@ -488,7 +489,9 @@ class OffIdentity(unittest.TestCase):
             self.assertEqual(header["schema"], "pf-report-sink")
             self.assertEqual(trailer["trailer"], "pf-report-sink")
             self.assertGreater(trailer["counts"]["E"], 0)
-            self.assertEqual(trailer["counts"]["T"], report["summary"]["total_trades"])
+            open_count = sum(json.loads(line)[15] for line in result.sink.splitlines()
+                             if line.startswith(b'["T",'))
+            self.assertEqual(trailer["counts"]["T"] - open_count, report["summary"]["total_trades"])
             if route == "path-sink":
                 self.assertEqual(report["report_sink"]["path"], "report.sink")
             else:

@@ -245,7 +245,7 @@ std::string trade(const Api& api, pf_strategy_t handle, int i, const pf_trade_t&
     line += std::to_string(api.incarnation(handle, i)) + ',' + std::to_string(api.cause(handle, i));
     for (const auto value : {api.entry(handle, i), api.exit(handle, i), api.comment(handle, i)})
         line += ',' + escaped_string(value ? value : "");
-    return line + ']';
+    return line + ',' + f64(row.entry_commission) + ']';
 }
 int observed(void* context, const pf_execution_boundary_v1* boundary, pf_boundary_receipt_v1* out) {
     ++*static_cast<int*>(context);
@@ -337,13 +337,29 @@ void equal_run(const Api& api, const std::string& path, bool selected, bool obse
     std::size_t cursor = 0;
     for (int64_t i = 0; i < before.equity_curve_len; ++i) assert(rows[cursor++] == equity(before.equity_curve[i]));
     bool has_closed = false, has_open = false, has_short = false;
+    double realized = 0.0;
+    double entry_fee = 0.0;
     for (int i = 0; i < before.trades_len; ++i) {
         assert(rows[cursor++] == trade(api, baseline, i, before.trades[i]));
+        if (!before.trades[i].open_at_end) realized += before.trades[i].pnl;
+        else entry_fee = before.trades[i].entry_price * before.trades[i].qty * (0.125 / 100.0);
         has_closed |= !before.trades[i].open_at_end;
         has_open |= before.trades[i].open_at_end != 0;
         has_short |= !before.trades[i].is_long;
     }
-    assert(empty ? before.trades_len == 0 : (has_closed && has_open && has_short));
+    // expectation corrected: 3 -> 1 open long for the bar 3 start, because
+    // signals 0 and 2 are pre-roll (docs/pages/public-contract.md:271).
+    // Each surviving signal at 0, 2 or 4 fills on the next bar.
+    const int skipped = static_cast<int>((window_from + 1) / 2);
+    const int expected = empty ? 0 : 3 - skipped;
+    assert(before.trades_len == expected);
+    assert(has_open == (expected > 0));
+    assert(has_closed == (expected > 1) && has_short == (expected > 1));
+    for (int i = 0; i < expected; ++i)
+        assert(before.trades[i].entry_time == bars[2 * (skipped + i) + 1].timestamp);
+    // Derived from the basis of the recorded reading of an open position at the end of the list; synthetic values.
+    // The sole remaining unit paid 0.125% on entry. The empty run paid nothing.
+    assert(after.net_profit == realized - entry_fee);
     const auto got = receipt(api, streamed);
     assert(got.complete == 1 && got.trades_retained == 1);
     assert(got.count_e == before.equity_curve_len && got.count_t == before.trades_len);

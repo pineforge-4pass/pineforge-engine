@@ -28,6 +28,60 @@ int fixed_seconds(const std::string& timeframe) noexcept {
 
 }  // namespace
 
+detail::AuxBars detail::copy_aux_bars(const Bar* bars, std::size_t n,
+        const std::string& timeframe, std::size_t bytes, const std::string& directory,
+        ScratchIoPolicy io) {
+    AuxBars::Builder rows(n, bytes, directory, io);
+    BrokerStateHashSink f;
+    f.u(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        const auto& bar = bars[i];
+        rows.append(bar);
+        f.d(bar.open); f.d(bar.high); f.d(bar.low); f.d(bar.close);
+        f.d(bar.volume); f.i(bar.timestamp);
+    }
+    f.s(timeframe);
+    return rows.finish(f.h);
+}
+
+std::uint64_t detail::aux_digest(const AuxBars& bars, const AuxOffsets& starts,
+                                 const AuxOffsets& ends) {
+    BrokerStateHashSink f;
+    if (bars.empty()) {
+        f.u(0);
+        f.s("");
+    } else {
+        f.h = bars.digest();
+    }
+    for (const auto* column : {&starts, &ends}) {
+        f.u(column->size());
+        for (std::size_t i = 0; i < column->size(); ++i) f.u((*column)[i]);
+    }
+    return f.h;
+}
+
+void detail::AuxRanges::advance(std::size_t chart) {
+    while (current_ < chart) {
+        starts_.append(begin_);
+        ends_.append(end_);
+        ++current_;
+        begin_ = end_ = kNoBar;
+    }
+}
+
+void detail::AuxRanges::record(std::size_t chart, std::size_t row) {
+    advance(chart);
+    if (begin_ == kNoBar) begin_ = row;
+    end_ = row + 1;
+}
+
+void detail::AuxRanges::finish(AuxOffsets& starts, AuxOffsets& ends) {
+    advance(count_);
+    auto first = starts_.finish();
+    ends = ends_.finish();
+    starts = std::move(first);
+}
+
 const char* AuxFinerFeed::reason(Refusal refusal) noexcept {
     switch (refusal) {
         case Refusal::none: return "";
@@ -68,13 +122,19 @@ const char* AuxFinerFeed::text(Refusal refusal) noexcept {
 
 AuxFinerFeed::Refusal AuxFinerFeed::install(const Bar* bars, int n,
                                             const std::string& timeframe) {
+    return install(bars, n, timeframe, CacheDefaults::NativeWindows{}.feed_window_bytes, {}, {});
+}
+
+AuxFinerFeed::Refusal AuxFinerFeed::install(const Bar* bars, int n,
+        const std::string& timeframe, std::size_t bytes, const std::string& directory,
+        ScratchIoPolicy io) {
     if (n <= 0 || bars == nullptr || timeframe.empty()) return Refusal::shape;
     const int seconds = fixed_seconds(timeframe);
     if (seconds <= 0) return Refusal::timeframe;
     for (int i = 1; i < n; ++i) {
         if (bars[i].timestamp <= bars[i - 1].timestamp) return Refusal::order;
     }
-    bars_.assign(bars, bars + n);
+    bars_ = detail::copy_aux_bars(bars, n, timeframe, bytes, directory, io);
     timeframe_ = timeframe;
     seconds_ = seconds;
     clear_ranges();
@@ -91,12 +151,20 @@ void AuxFinerFeed::clear() noexcept {
 void AuxFinerFeed::clear_ranges() noexcept {
     chart_begin_.clear();
     chart_end_.clear();
-    refresh_digest();
+    digest_ = detail::aux_digest(bars_, chart_begin_, chart_end_);
 }
 
 AuxFinerFeed::Refusal AuxFinerFeed::prepare_ranges(
         const Bar* chart_bars, int n_chart, const std::string& chart_timeframe,
         const std::string& coarser_timeframe) {
+    return prepare_ranges(chart_bars, n_chart, chart_timeframe, coarser_timeframe,
+                          CacheDefaults::NativeWindows{}.feed_window_bytes, {}, {});
+}
+
+AuxFinerFeed::Refusal AuxFinerFeed::prepare_ranges(
+        const Bar* chart_bars, int n_chart, const std::string& chart_timeframe,
+        const std::string& coarser_timeframe, std::size_t bytes,
+        const std::string& directory, ScratchIoPolicy io) {
     clear_ranges();
     if (!enabled()) return Refusal::none;
     if (chart_bars == nullptr || n_chart <= 0) return Refusal::no_chart;
@@ -118,8 +186,7 @@ AuxFinerFeed::Refusal AuxFinerFeed::prepare_ranges(
         && calendar_period_for(chart_timeframe) == CalendarPeriod::NONE;
     const std::uint64_t chart_ms = static_cast<std::uint64_t>(chart_seconds) * 1000;
     const std::size_t chart_count = static_cast<std::size_t>(n_chart);
-    std::vector<std::size_t> begin(chart_count, kNoBar);
-    std::vector<std::size_t> end(chart_count, kNoBar);
+    detail::AuxRanges ranges(chart_count, bytes, directory, io);
     std::size_t chart_index = 0;
     for (std::size_t i = 0; i < bars_.size(); ++i) {
         const std::int64_t stamp = bars_[i].timestamp;
@@ -136,17 +203,15 @@ AuxFinerFeed::Refusal AuxFinerFeed::prepare_ranges(
             if (chart_index + 1 == chart_count) break;
             if (fixed_chart) return Refusal::unmapped;
         }
-        if (begin[chart_index] == kNoBar) begin[chart_index] = i;
-        end[chart_index] = i + 1;
+        ranges.record(chart_index, i);
     }
-    chart_begin_.swap(begin);
-    chart_end_.swap(end);
-    refresh_digest();
+    ranges.finish(chart_begin_, chart_end_);
+    digest_ = detail::aux_digest(bars_, chart_begin_, chart_end_);
     return Refusal::none;
 }
 
 bool AuxFinerFeed::slice(std::size_t chart_index, std::size_t& begin,
-                         std::size_t& end) const noexcept {
+                         std::size_t& end) const {
     if (chart_index >= chart_begin_.size() || chart_index >= chart_end_.size()) {
         return false;
     }
@@ -156,21 +221,6 @@ bool AuxFinerFeed::slice(std::size_t chart_index, std::size_t& begin,
     begin = chart_begin_[chart_index];
     end = chart_end_[chart_index];
     return begin < end;
-}
-
-void AuxFinerFeed::refresh_digest() noexcept {
-    BrokerStateHashSink f;
-    f.u(bars_.size());
-    for (const auto& bar : bars_) {
-        f.d(bar.open); f.d(bar.high); f.d(bar.low); f.d(bar.close);
-        f.d(bar.volume); f.i(bar.timestamp);
-    }
-    f.s(timeframe_);
-    f.u(chart_begin_.size());
-    for (const auto value : chart_begin_) f.u(value);
-    f.u(chart_end_.size());
-    for (const auto value : chart_end_) f.u(value);
-    digest_ = f.h;
 }
 
 }  // namespace pineforge

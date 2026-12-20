@@ -58,16 +58,16 @@ pinned and implemented, with the per-rule scopes described below:
      (process_margin_call): revL L18..L25 16/16, taro 6/6 one-unit trims.
 Where equity ~ 1e6 and a lot is worth 0.02 (synthetic EURUSD: step 0.01 at
 price 2.00) the 0.0005 rounding can cross a lot boundary on some all-in
-placements; on F / AAPL / indices (a lot is 10..250k) it crosses one only
+placements; on US_EQ_B / US_EQ_A / indices (a lot is 10..250k) it crosses one only
 at an exact-decimal tie — illustrated synthetically on NASDAQ:
-AAPL by E_s 469187.60 = 2345 x 200.08 exactly; TradingView
+US_EQ_A by E_s 469187.60 = 2345 x 200.08 exactly; TradingView
 floors the ten-digit equity's raw double quotient 2344.9999999999995 to
 2344, while a ledger quotient at 2345 or a 1e-6-nudged
 floor gives 2345, one share the account cannot pay at the 200.09 fill), so
 rule 1 sizes every lot-stepped instrument (tv_money_lot_sizing). Rule 2
 additionally covers ordinary, fee-free high-value fractional lots (R24),
 as does the price-scale check in rule 5 (R39). Other admission keeps its existing
-checks (synthetic 469187.6001 -> Q 2345 dropped at 200.09 on AAPL). Rule 3
+checks (synthetic 469187.6001 -> Q 2345 dropped at 200.09 on US_EQ_A). Rule 3
 additionally covers ordinary MARKET-opened, fee/slippage-free single-position
 fractional unit-pointvalue/same-currency books with lot value >=1 (R21 pins).
   5. WHOLE-ORDER DROP (round 9 family R follow-up, campaign notes
@@ -279,7 +279,7 @@ the new entry's own) only rule 2's exact tie is judged
 whole-unit lot whose binary64 `E` is under `sig10(Q × c′)` while `sig10(E)`
 reaches it keeps only its closing leg, as on a clear book. TradingView does
 so whatever of those rests (the private fixture set `admission_rules`, its `reversal_tie` tapes, 36
-controls on NYSE:F: long and short, with and without
+controls on NYSE:US_EQ_B: long and short, with and without
 process_orders_on_close; the equal tie and a cent off it fill the
 reversal). Off that tie, beside a limit leg and on a fractional lot such a
 book keeps the engine's earlier rules: no tape decides rule 5, the fill
@@ -297,9 +297,7 @@ unslipped quote outside the scope (a commission, pyramiding above 1, another
 order resting, a risk rule); inside it the fill check replaces that check.
 The tests these narrowings keep green name the regime they pin:
 `test_tv_money_precision_l4b` and `test_l10ac_full_equity_single_lot`
-(continuous quantity), `test_taro_price_gap_admission_l4d` (calc_on_order_fills
-and magnifier scope controls), `test_m_admission_36_l4d` (a stop that
-reverses), `test_stop_entry_placement_open_qty_l4b` (a default stop with
+(continuous quantity), `test_stop_entry_placement_open_qty_l4b` (a default stop with
 slippage), `test_default_flat_market_gross_admission_l4d`,
 `test_same_open_reversal_tapes` and `test_same_point_entries_tapes` (same-open
 pairs), `test_integer_opening_budget_l4d` (another order resting).
@@ -363,10 +361,11 @@ with no tolerance:
   the next bar's open.
 - *Fee or slippage.* The generic quantum applies at `p ∓ slip`:
   `4 × floor(sig10(deficit) / p / m / step) × step`, falling back to one unit.
-- *calc_on_order_fills.* A call at an extreme of a bar whose script placed
-  `strategy.close_all` recalculates the script there, and the close fills at
-  the bar's next price point (the other extreme, or the close) with the
-  close's slippage.
+- *calc_on_order_fills.* Without the magnifier, each stretch that trades
+  gives one decision at its end. The last stretch has the closing
+  calculation. A call trades from the point where it became due, like
+  other market orders. The script reads the complete bar; the broker
+  sizes and checks a new market entry at the decision quote.
 - *process_orders_on_close.* The close point's call runs beside the bar's own
   `close_all`, which was sized before the call: the `close_all` sells the
   pre-call quantity and so reverses the called units into a short, which the
@@ -384,7 +383,7 @@ commission and no intraday cap or risk rule.
 Not implemented: the residual call on the G + L cash after a trade history
 whose net profit carries tracked roundoff (it moved TradingView-pinned
 residual and opening-budget tests), the slipped long's call at the low or the
-close (it contradicts `tests/test_pooc_open_money_event_l4b.cpp`), the generic quantum
+close, the generic quantum
 and the close-point check for a long with a fee or slippage, the close-point
 reversal when the unslipped scope's opening call falls on the `close_all` bar
 under calc_on_order_fills, and margin checks on the reversed position.
@@ -395,7 +394,7 @@ Margin-call slices (a short, or a long below margin 100): the requirement is
 restore falls back to one unit. `source_margin_units` already floors
 `sig10(deficit)`; on the G + L money its `E` is the mirror's, and a shortfall
 of any size is a call (`dust_unit_call`): the engine used to discard a
-restore under 1e-10 units, where TradingView calls one unit (an NYSE:F long
+restore under 1e-10 units, where TradingView calls one unit (an NYSE:US_EQ_B long
 ledger, a margin-50 ETH long admitted one ulp under its cost).
 
 ### 1.6 Switches
@@ -409,7 +408,6 @@ The gated code is in `src/source/pine_adapter.cpp`.
 | Switch | Pin name | Default | Gates | Where |
 |---|---|---|---|---|
 | `decimal_sizing` | SIZING_DEC | on | the decimal lot floor (§1.2) | `default_sizing_lot_floor` |
-| `slipped_signal_admission` | ADMIT_V2, placement | on | the money check at `c′` and the price check at `c′ ± slip` (§1.3) | placement in `entry` |
 | `unified_placement` | ADMIT_V2, placement | on | rules 2 and 5 at the signal close for default orders and reversals (§1.3) | the placement in `entry`, the signal half in `resolve_terms` |
 | `fill_price_recheck` | ADMIT_V2, fill | on | the fill's price-scale check and its whole-drop (§1.3) | `unified_fill_admits` in `resolve_terms` and `validate_precommit` |
 | `close_first_admission` | ADMIT_V2, close-first | on | a close-first entry takes rule 2 alone and fills with its quantity (§1.3) | `record_close_first`, `entry`, `resolve_terms`, `validate_precommit` |
@@ -423,7 +421,7 @@ The gated code is in `src/source/pine_adapter.cpp`.
 | `pooc_fee_sizing` | POOC_FEE_SIZING | on | the process_orders_on_close fee-grossed sizing unit (§1.2) | `pooc_fee_units` |
 | `long_open_close_checks` | LONG_OPEN | on | the residual call's trigger and schedule (§1.5) | `submit_tv_money_long_margin_call`, `slipped_long_margin_scope` |
 | `negative_free_cash_call` | LONG_OPEN | on | the slipped long's unit on negative free cash | `slipped_long_margin_units` |
-| `coof_next_point_close` | COOF_CLOSE | on | the calc_on_order_fills close at the next point | `close_all_at_next_point` |
+| `coof_next_point_close` | COOF_CLOSE | superseded | a close submitted after fills trades from the reached point | `deliver_confirmed_script` |
 | `close_point_reversal` | CLOSE_POINT | on | the `close_all` sized before the close point's call | `submit_tv_money_long_margin_call`, `fill_pooc_close_exits` |
 
 Comments in the adapter that say "margin rule 1" to "margin rule 5" mean the
@@ -513,7 +511,7 @@ The engine reproduces all 111 (the 74 above, the explicit-short control
 `point_fills_before_margin`, `point_order_trailing_exits`,
 `pyramiding_ledger_records`, `exit_child_tombstones` and
 `tie_reversal_beside_exits` costs tapes there when turned off, and 94 of the
-97 NYSE:F tapes book the same trades as a backtest and as a stream (the test
+97 NYSE:US_EQ_B tapes book the same trades as a backtest and as a stream (the test
 names the three it leaves out and why).
 `test_qty_step_lot_grid_case` replays the hosted lot-grid case
 (the private fixture set `qty_step_lot_grid`) with these rules on, with and without its
@@ -646,7 +644,7 @@ What the tree does not reproduce yet, each listed in its test:
 - The slipped long's one-unit call at the low (§1.5).
 - The money of a long's one-unit call after a trade history. The slipped
   long's call (`slipped_long_margin_units`) reads the closed-trade equity, the
-  running net profit, not G + L. On a population NYSE:F strategy, a two-unit
+  running net profit, not G + L. On a population NYSE:US_EQ_B strategy, a two-unit
   synthetic long at 25.00 meets a 50.00 cost on G + L money of
   49.99999999999999 and is called; a running sum need not be, and the
   engine misses the call.
@@ -896,7 +894,7 @@ No callback or stable-frame ABI read occurs between its two fills.
 ```
 
 Since the margin-schedule correction the adapter keeps the placement quantity above
-100 % as well: eight recorded reference tapes of a 390-400 % stop on NYSE:F
+100 % as well: eight recorded reference tapes of a 390-400 % stop on NYSE:US_EQ_B
 (private tapes `pm-m10-*` of `margin_entry_bar`) open the placement quotient, never
 the fill's (the private test `test_adapter_margin_schedule_differential`, "M10 on
 tapes"). The margin call those tapes book at a half-cent low is TradingView's
@@ -1107,26 +1105,30 @@ byte-identical exports each) and the ten `pending-*` tapes of
 the private fixture set `global_exit_children` pin it; the private fixture set `exit_binding`
 holds the controls and states the rule.
 
-`ExitBindingRuleSwitches` (`include/pineforge/source/pine_adapter.hpp`, read
-through `exit_binding_rule_switches()`) holds one switch per part, all on;
-only tests change one. `test_exit_binding_tapes` turns each off and requires
-exactly its tapes to depart, and replays every control as a backtest and as a
-stream.
+`PlacementSnapshot::pending_bound_exit` records that an exit is waiting
+for an id's first lot. The fill clears that mark. When the book is flat,
+`flush_pending_bracket_legs` keeps a global exit waiting for the limit and
+stop entries working at the call. These bindings apply to whole exits at
+absolute levels with margin requirements off (`margins_disabled`).
+
+When there is a position, a global exit takes its side and price basis
+from that position, whatever the margin setting. A working entry on either
+side cannot make the exit wait or supply its levels.
+
+`test_exit_binding_tapes` replays every control as a backtest and as a
+stream. It also disables each remaining `ExitBindingRuleSwitches` member
+in turn and checks which tapes depart.
 
 | Switch | Gates | Where |
 |---|---|---|
-| `pending_bound_exit_survives_flat` | an exit called in position for an id with no lot but a limit or stop order working is bound to the id (`PlacementSnapshot::pending_bound_exit`, cleared by the id's fill); a close or the flat leaves it; a cancel of the id's order keeps its call for the id's next order | `exit`, `retire_in_position_exits_at_flat`, `cancel_exit_orders_for_full_close`, `stash_id_bound_exits`, `rearm_id_bound_exits` |
-| `global_exit_binds_working_entries` | a global exit called flat waits for the fill of the limit and stop entry orders working | `flush_pending_bracket_legs` |
 | `resting_stop_entry_survives_close` | under `process_orders_on_close`, an earlier bar's stop entry of the side a close flattens survives it, as a limit does | the stale-entry cancel in `on_applied` |
 | `priced_add_at_cap_not_placed` | under `process_orders_on_close`, a priced add of an id holding no lot, still at the pyramiding cap once its bar's closes are done, leaves the book at the next opening, judged at that opening only | `withdraw_unplaced_cap_adds` in `on_bar_open` |
-| `global_exit_binds_held_position` | a global exit called while a position is held takes that position as its parent: an entry order of either side working beside it (resting, placed earlier in the calculation, or queued by a fill recalculation) lends it neither its side nor its price basis, nor a wait for its fill, so its limit and stop rest on the held side and a profit, loss or trail leg resolves against the held position | `observe_staged_parent` in `exit` |
 | `global_exit_per_entry_levels` | such a held global exit with relative legs covers the position entry by entry once it holds two entries: each entry's bracket at levels from its own fill, a later entry's placed at its fill, each filling once and closing the oldest trade, the brackets left ending on a flat book; at one point stop and market orders fill before limits, buys before sells | `per_entry_exit_call` in `exit`, `per_entry_exits_at_entry_fill` and `per_entry_exits_after_fill` in `on_applied`, `order_per_entry_point_ties` in `on_bar_close`, the units in `resolve_source_terms` |
 
-The first four parts' tapes run with margin requirements off (`margin_long =
-margin_short = 0`) and without `calc_on_order_fills`, and those parts act only
-there (`margins_disabled`). `global_exit_binds_held_position` is pinned by the
+The resting stop and priced add controls run with margin requirements off
+and without `calc_on_order_fills`. The held position rule is pinned by the
 15 synthetic tapes of the private fixture set `cross_side_exit`
-(`test_cross_side_exit_tapes`), NYSE:F 15m, with and without
+(`test_cross_side_exit_tapes`), NYSE:US_EQ_B 15m, with and without
 `calc_on_order_fills`: TradingView books each script that rests an opposite
 entry beside its global exit exactly as the same script without that entry,
 with the default margin requirement and without one, so the part acts whatever
@@ -1138,7 +1140,7 @@ the default margin.
 
 The same part is pinned for an entry order of the held side by the 56
 synthetic tapes of the private fixture set `same_side_exit`
-(`test_same_side_exit_tapes`), NYSE:F 15m, with and without
+(`test_same_side_exit_tapes`), NYSE:US_EQ_B 15m, with and without
 `calc_on_order_fills`: TradingView books each of the 36 scripts that rest a
 same-side limit or stop add beside their global exit (profit, loss, both, or
 trail), or call a market add at the pyramiding cap, exactly as the same
@@ -1154,7 +1156,7 @@ below), and the engine has none now.
 
 When the add fills while such an exit works, TradingView covers the
 position entry by entry (`global_exit_per_entry_levels`, the 66 synthetic
-tapes of the private fixture set `per_entry_exit`, `test_per_entry_exit_tapes`, NYSE:F
+tapes of the private fixture set `per_entry_exit`, `test_per_entry_exit_tapes`, NYSE:US_EQ_B
 15m): each entry has its own bracket at levels from its own fill price, the
 add's bracket is placed at its fill and acts in the rest of that bar, each
 bracket fills once (a re-issued exit gives a consumed entry no new one), every
@@ -1213,7 +1215,7 @@ touched or crossed, in either binary spelling of its ladder point (`k / 100`
 or `k * syminfo.mintick`), absolute or relative, and an off-grid level the
 extreme reaches, including one between a sub-tick raw extreme and its chart
 tick. The 68 synthetic tapes of the private fixture set `coof_competing_tick`
-(`test_coof_competing_tick_tapes`), NYSE:F 15m over two years, pin it: on
+(`test_coof_competing_tick_tapes`), NYSE:US_EQ_B 15m over two years, pin it: on
 TradingView every single-unit tape with a competing order is byte-identical
 to its one-exit control, and the engine books all 68 row for row. The engine
 used to move such a leg's trigger half a tick outward when the book held
@@ -1238,25 +1240,13 @@ ends. `PineStrategyHost::hold_script_average_price` writes it, and
 `release_script_average_price` restores the flat book's 0 right after
 `on_source_bar`, before the orders the pass placed settle.
 
-`PoocCloseFillViewSwitches` (`include/pineforge/source/pine_adapter.hpp`, read
-through `pooc_close_fill_view_switches()`) holds one switch per part, all on;
-only tests change one.
-
-| Switch | Gates | Where |
-|---|---|---|
-| `current_exit_keeps_position_view` | the re-issued exit filled at its call freezes the script's position view before it executes | the current-close block of `exit` |
-| `current_exit_keeps_average_price` | while that frozen view holds over the flat book, a generated `strategy.position_avg_price` read returns the pre-fill average | `hold_script_average_price`, `release_script_average_price` |
-
 The rule is pinned by the synthetic tapes of
 the private fixture set `pooc_close_fill_view` (`test_pooc_close_fill_view_tapes`),
 BINANCE:ETHUSDT.P 15m. They cover re-issued and first-issue exits,
 `strategy.close`, `strategy.close_all` and a long mirror, which all keep the
 pre-fill size. The re-issued exit, on its stop and on its limit leg, also
-keeps the pre-fill average. TradingView gave 0 counterexamples. The test
-clears each part, and exactly the re-issued short tapes depart. It also
-replays every tape as a stream with both parts on and off, and requires the
-per-bar broker-state hashes with the average part on and off to be equal
-wherever the trades are, so a held average that outlived its pass fails it.
+keeps the pre-fill average. The test compares each tape's stream trades
+with the backtest and checks that the broker stored the exit bar's hash.
 The reference `job-2947` probe on BINANCE:ETHUSDT.P 15 lost its 2026-01-08
 23:30 UTC short and every later trade: a late exit observer behind a
 cooldown fired one bar early.

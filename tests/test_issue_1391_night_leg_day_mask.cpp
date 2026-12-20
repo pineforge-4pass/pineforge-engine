@@ -140,12 +140,12 @@ bool single_overnight() {
         const auto ordinal = fri_ord + (days_later == 3 ? 3 : 1);
         const auto open = fri + (days_later == 3 ? 2 : 0) * day + 17 * 60 * minute;
         const auto interval = native_calendar::interval_containing(*calendar, *daily, at);
+        // Friday 17:00 and Saturday 08:00 are closed: derived, not measured.
+        // Their nominal Saturday advances to the next listed day, Monday.
+        const auto trading_day = friday_utc + 3 * day;
         if (native_calendar::session_day_ordinal(*calendar, at) != ordinal ||
             native_calendar::period_key(*calendar, *weekly, at) != (ordinal + 3) / 7 ||
-            // time_tradingday is 00:00 UTC of the trading day (#1384, measured on TradingView).
-            // The Friday-night and Saturday rows sit in a session day off the
-            // list; the date of such a bar was not measured on TradingView.
-            (days_later == 3 && pine_time_tradingday(at, session, zone) != ordinal * day) ||
+            pine_time_tradingday(at, session, zone) != trading_day ||
             !interval || interval->open_ms != open) {
             std::fprintf(stderr, "%s FAIL single-window day/week at %lld (want ordinal %lld, open %lld)\n",
                          session, static_cast<long long>(at), static_cast<long long>(ordinal),
@@ -179,6 +179,8 @@ bool trading_periods(const char* session, int night_minute, int last_night_minut
     // That D shares Monday's week. Without a mask the rows are printed, not
     // compared. No TradingView side: not yet measured (#1397); the engine
     // gives Saturday its own D and starts Monday's D on Sunday evening.
+    // TradingView D1: both sides of midnight in the listed Friday night leg
+    // belong to Monday, as does Monday's own day leg.
     const auto night_ord = fri_ord + (masked ? 3 : 1);
     const auto monday_open = (masked ? fri : mon - day) + evening;
     const auto night_close = (masked ? mon : fri + day) + close;
@@ -257,8 +259,9 @@ bool check_daily_opens(const char* session, const char* zone, const std::vector<
     for (std::size_t i = 0; i < rows.size(); ++i) {
         const DailyOpen& row = rows[i];
         const Bar bar{row.price, row.price, row.price, row.price, 1, row.at};
-        const auto next = i + 1 < rows.size() ? rows[i + 1].at : 0;
-        const auto value = series.feed(bar, next, 0, "15", "D").bar;
+        std::optional<std::int64_t> next;
+        if (i + 1 < rows.size()) next = rows[i + 1].at;
+        const auto value = series.feed(bar, next, std::nullopt, "15", "D").bar;
         if (i >= compared) {
             std::printf("%s daily open at %lld: %lld @ %g, printed, not compared\n", session,
                         static_cast<long long>(row.at), static_cast<long long>(value.timestamp),
@@ -345,7 +348,7 @@ bool daily_delivery_across_weekend() {
     bool ok = true;
     for (std::size_t i = 0; i + 1 < times.size(); ++i) {
         const auto at = times[i];
-        const auto got = series.feed(Bar{100, 100, 100, 100, 1, at}, times[i + 1], 0, "15", "D");
+        const auto got = series.feed(Bar{100, 100, 100, 100, 1, at}, times[i + 1], std::nullopt, "15", "D");
         const bool want = at == fri_last || at == mon_last;
         const auto label = at == fri_last ? thu_night : fri_night;
         if (got.is_complete != want || (want && got.bar.timestamp != label)) {

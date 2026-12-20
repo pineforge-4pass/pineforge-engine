@@ -1,5 +1,6 @@
 #pragma once
 #include <Eigen/Dense>
+#include <functional>
 #include <memory>
 #include <vector>
 #include <stdexcept>
@@ -8,13 +9,7 @@
 namespace pineforge {
 
 class NumericMatrix {
-    struct Storage {
-        Eigen::MatrixXd data;
-
-        Storage() = default;
-        explicit Storage(Eigen::MatrixXd value)
-            : data(std::move(value)) {}
-    };
+    struct Storage;
 
     static constexpr const char* kNaIdError =
         "matrix operation on na ID";
@@ -23,8 +18,9 @@ class NumericMatrix {
 
     std::shared_ptr<Storage> storage_;
 
-    explicit NumericMatrix(Eigen::MatrixXd data)
-        : storage_(std::make_shared<Storage>(std::move(data))) {}
+    NumericMatrix(Eigen::MatrixXd data, const Storage& source);
+    explicit NumericMatrix(std::shared_ptr<Storage> storage)
+        : storage_(std::move(storage)) {}
 
     [[nodiscard]] Storage& require_storage();
     [[nodiscard]] const Storage& require_storage() const;
@@ -51,11 +47,11 @@ public:
     // aliases observe rollback even if the receiver was rebound or set to na.
     class Snapshot {
         std::shared_ptr<Storage> identity_;
-        Eigen::MatrixXd state_;
+        std::shared_ptr<const Storage> state_;
 
         Snapshot(std::shared_ptr<Storage> identity,
-                 const Eigen::MatrixXd& state)
-            : identity_(std::move(identity)), state_(state) {}
+                 std::shared_ptr<const Storage> state)
+            : identity_(std::move(identity)), state_(std::move(state)) {}
 
         friend class NumericMatrix;
 
@@ -64,6 +60,8 @@ public:
         Snapshot& operator=(const Snapshot&) = default;
         Snapshot(Snapshot&&) = default;
         Snapshot& operator=(Snapshot&&) = default;
+        std::size_t resident_cells() const noexcept;
+        bool shares_image(const Snapshot& other) const noexcept { return state_ == other.state_; }
     };
 
     // Construction
@@ -75,6 +73,17 @@ public:
     void fill(double val);
     std::vector<double> row(int idx) const;
     std::vector<double> col(int idx) const;
+    std::size_t resident_cells() const;
+    template<class Emit>
+    void visit_row(int idx, Emit&& emit) const {
+        const int count = columns();
+        for (int c = 0; c < count; ++c) emit(c, get(idx, c));
+    }
+    template<class Emit>
+    void visit_col(int idx, Emit&& emit) const {
+        const int count = rows();
+        for (int r = 0; r < count; ++r) emit(r, get(r, idx));
+    }
 
     // Row/Col ops
     int rows() const;
@@ -116,6 +125,7 @@ public:
     int rank() const;
     double trace() const;
     std::vector<double> eigenvalues() const;
+    void visit_eigenvalues(const std::function<void(double)>& emit) const;
     NumericMatrix eigenvectors() const;
 
     // Kronecker
@@ -143,9 +153,11 @@ public:
     bool is_binary() const;
     bool is_zero() const;
 
-    // Access to internal data for friend operations
-    const Eigen::MatrixXd& data() const { return require_storage().data; }
-    Eigen::MatrixXd& data() { return require_storage().data; }
+    // Legacy contiguous borrow. The MatrixXd object belongs to the matrix
+    // identity, including across restore; there is no explicit release.
+    // Prefer get/set or visitors for paged values.
+    const Eigen::MatrixXd& data() const;
+    Eigen::MatrixXd& data();
 };
 
 inline bool is_na(const NumericMatrix& matrix) noexcept {

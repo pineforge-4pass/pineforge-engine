@@ -106,7 +106,8 @@ constexpr std::int64_t kDay = 24 * kHour;
 // ─── The reference: the stored table's builder, as the host had it ───────────
 //
 // Verbatim from src/source/pine_strategy_host.cpp at b3c39238e
-// (tradingview_multi_day_stamps), under another name.
+// (tradingview_multi_day_stamps), under another name, except for the stamp of
+// a date no bar holds.
 std::vector<std::int64_t> reference_multi_day_stamps(
         int days, const Bar* chart, int n_chart, bool daily_chart, const std::vector<Bar>& aux,
         const std::string& tz, const std::string& session, bool exchange_calendar) {
@@ -167,13 +168,16 @@ std::vector<std::int64_t> reference_multi_day_stamps(
             stamps.push_back(found->second);
             continue;
         }
-        // A trading date no bar holds: the stamp of the session day holding
-        // its local noon.
+        // A trading date no bar holds: the stamp of its own session day. At
+        // local noon a session that opens later is still in the day before.
         const cal::NativeCivilDate date = cal::native_civil_date(*it);
         const auto noon = cal::resolve_civil(tz.empty() ? "UTC" : tz, static_cast<int>(date.year),
                                              date.month, date.day, 12, 0);
         if (!noon) return {};
-        stamps.push_back(session_period_open_ms(noon->epoch_ms, tz, session, CalendarPeriod::DAY));
+        const auto day = cal::session_day_at(*calendar, noon->epoch_ms);
+        stamps.push_back(session_period_open_ms(
+            day && day->ordinal < *it ? day->next_origin_ms : noon->epoch_ms,
+            tz, session, CalendarPeriod::DAY));
     }
     for (std::size_t k = 1; k < stamps.size(); ++k) {
         if (stamps[k] <= stamps[k - 1]) return {};
@@ -508,9 +512,10 @@ std::size_t compare_feed(const Scenario& sc, int days, const std::vector<std::in
     TimeframeAggregator made = generated_partition(sc, days, partition);
     std::size_t most = made.native_period_stamps_held();
     for (std::size_t i = 0; i < input.size(); ++i) {
-        const std::int64_t next_ms = i + 1 < input.size() ? input[i + 1].timestamp : 0;
-        const AggregatedBar a = ref.feed(input[i], next_ms, 0);
-        const AggregatedBar b = made.feed(input[i], next_ms, 0);
+        std::optional<std::int64_t> next_ms;
+        if (i + 1 < input.size()) next_ms = input[i + 1].timestamp;
+        const AggregatedBar a = ref.feed(input[i], next_ms);
+        const AggregatedBar b = made.feed(input[i], next_ms);
         if (trace) {
             std::printf("  %s feed[%zu] at %lld:"
                         " reference={time=%lld complete=%d subs=%d OHLCV=%.17g/%.17g/%.17g/%.17g/%.17g}"
@@ -958,8 +963,9 @@ UnorderedHeap date_order_heap(const Scenario& sc, bool exchange,
     TimeframeAggregator ref = stored_partition(sc, 2, stamps);
     for (std::size_t i = 0; i < sc.chart.size(); ++i) {
         const auto ms = sc.chart[i].timestamp;
-        const auto next = i + 1 < sc.chart.size() ? sc.chart[i + 1].timestamp : 0;
-        const auto fed = ref.feed(sc.chart[i], next, 0);
+        std::optional<std::int64_t> next;
+        if (i + 1 < sc.chart.size()) next = sc.chart[i + 1].timestamp;
+        const auto fed = ref.feed(sc.chart[i], next);
         expected.push_back({fed, ref.current(), ref.last_completed(),
                             ref.bucket_open_ms(ms), ref.bar_label_ms(ms)});
     }
@@ -977,8 +983,9 @@ UnorderedHeap date_order_heap(const Scenario& sc, bool exchange,
         out.installed = made.set_native_period_source(partition);
         for (std::size_t i = 0; i < sc.chart.size(); ++i) {
             const auto ms = sc.chart[i].timestamp;
-            const auto next = i + 1 < sc.chart.size() ? sc.chart[i + 1].timestamp : 0;
-            const auto fed = made.feed(sc.chart[i], next, 0);
+            std::optional<std::int64_t> next;
+            if (i + 1 < sc.chart.size()) next = sc.chart[i + 1].timestamp;
+            const auto fed = made.feed(sc.chart[i], next);
             const Expected& a = expected[i];
             const bool equal = same_bar(fed.bar, a.fed.bar)
                 && fed.is_complete == a.fed.is_complete && fed.sub_bar_count == a.fed.sub_bar_count
@@ -1106,6 +1113,76 @@ bool test_equals_the_stored_table(std::string_view group) {
         run_scenario(crypto_daily("one-bar", civil(2020, 6, 15), 1), 3, false, true);
     }
     return true;
+}
+
+void test_all_day_session_spellings() {
+    Scenario sc;
+    sc.tz = "UTC";
+    sc.daily_chart = true;
+    const auto first = civil(2025, 1, 1) * kDay;
+    for (int i = 0; i < 13; ++i)
+        sc.chart.push_back(bar_at(first + i * kDay, sc.chart.size()));
+
+    const auto next_open = [&](const char* session) {
+        sc.session = session;
+        const Partition partition = make_partition(sc, 8, false);
+        std::int64_t open = 0, next = 0;
+        if (!partition || !partition->period_bounds(first, open, next))
+            die("NOT COMPARED: expected the first 8D interval, got no bounds");
+        CHECK_CTX(open == first, session);
+        return next;
+    };
+
+    // Recorded on TradingView (multi-day reading).
+    const auto second = civil(2025, 1, 9) * kDay;
+    // Derived from the recorded full day: equal endpoints span the day
+    // and surrounding spaces do not change the parsed session.
+    CHECK(next_open("0000-0000") == second);
+    CHECK(next_open(" 24x7 ") == second);
+    // Derived from the same full day: the two spans meet at noon and
+    // merge into one midnight-to-midnight span. No separate reading.
+    CHECK(next_open("0000-1200,1200-2400") == second);
+
+    // Derived from the same recorded boundary. On hourly input the
+    // calendar supplies the stamp as well as the date being counted.
+    sc.daily_chart = false;
+    sc.input_tf = "60";
+    sc.chart.clear();
+    for (int h = 0; h < 13 * 24; ++h)
+        sc.chart.push_back(bar_at(first + h * kHour, sc.chart.size()));
+    CHECK(next_open(" 24x7 ") == second);
+
+    // January 8 first prints at noon. A join at noon is not a close.
+    sc.chart.erase(sc.chart.begin() + 7 * 24, sc.chart.begin() + 7 * 24 + 12);
+    CHECK(next_open("0000-1200, 1200-2400") == second);
+}
+
+void test_held_days_advance_one_observation() {
+    namespace md = source::multi_day_detail;
+    const auto date = civil(2025, 1, 2);
+    const auto open = date * kDay + 9 * kHour;
+    // A stamp after the previous close covers the next opening date too.
+    const Bar chart[] = {bar_at(open - 15 * kHour, 0), bar_at(open + kHour, 1)};
+    const Bar aux = bar_at(open, 2);
+    auto params = md::make_owned<md::Params>();
+    params->tz = "UTC";
+    params->session = "0900-1600";
+    const auto calendar = native_calendar::parse_session(params->session, params->tz);
+    if (!calendar) die("NOT COMPARED: expected a daily session, got no calendar");
+    params->calendar = *calendar;
+    params->chart = chart;
+    params->n_chart = 2;
+    params->daily_chart = true;
+    params->aux = &aux;
+    params->n_aux = 1;
+
+    md::HeldDays held(*params);
+    md::HeldDay day;
+    // Derived from the general path (no special case); no TradingView reading; internal: no visible output
+    CHECK(held.next(day) && day.ordinal == date && day.value == chart[0].timestamp);
+    CHECK(held.next(day) && day.ordinal == date && day.value == chart[1].timestamp);
+    CHECK(held.next(day) && day.ordinal == date && day.value == aux.timestamp);
+    CHECK(!held.next(day) && held.ordered());
 }
 
 // ─── Where the rule yields no partition ──────────────────────────────────────
@@ -1429,17 +1506,25 @@ void compare_date_order_host(const Scenario& sc) {
         CHECK_CTX(probe.last_error().empty(), ctx + " host run succeeds");
         CHECK_CTX(probe.rows.size() == sc.chart.size(), ctx + " one result per input bar");
         if (probe.rows.size() != sc.chart.size()) continue;
-        std::int64_t completions = 0;
+        const auto start = sc.chart.front().timestamp / kDay * kDay;
+        std::int64_t feeds = 0, completions = 0;
         for (std::size_t i = 0; i < sc.chart.size(); ++i) {
             const auto ms = sc.chart[i].timestamp;
-            const auto next = i + 1 < sc.chart.size() ? sc.chart[i + 1].timestamp : 0;
-            const AggregatedBar expected = ref.feed(sc.chart[i], next, 0);
+            std::optional<std::int64_t> next;
+            if (i + 1 < sc.chart.size()) next = sc.chart[i + 1].timestamp;
+            // Derived, not measured. expectation corrected: all inputs ->
+            // eligible inputs, because a pair opening before midnight is absent.
+            AggregatedBar expected{};
+            if (ref.bucket_open_ms(ms) >= start) {
+                expected = ref.feed(sc.chart[i], next);
+                ++feeds;
+            }
             if (expected.is_complete) ++completions;
             const auto& row = probe.rows[i];
             const std::string at = ctx + " bar " + std::to_string(i);
             CHECK_CTX(row.installed, at + " host must install the repaired source");
             CHECK_CTX(row.time == ms, at + " input time");
-            CHECK_CTX(row.feeds == static_cast<std::int64_t>(i + 1), at + " fed exactly once");
+            CHECK_CTX(row.feeds == feeds, at + " each eligible input fed exactly once");
             CHECK_CTX(same_bar(row.fed, expected.bar), at + " feed timestamp and OHLCV");
             CHECK_CTX(row.sub_bars == expected.sub_bar_count, at + " exact sub-bar count");
             CHECK_CTX(row.completions == completions, at + " exact completion count");
@@ -1480,6 +1565,8 @@ int main(int argc, char** argv) {
         std::string_view witness = {};
     };
     constexpr Case cases[] = {
+        {"partition", test_all_day_session_spellings},
+        {"partition", test_held_days_advance_one_observation},
         {"partition", test_no_partition_where_the_table_was_empty},
         {"partition", test_installs_replace_each_other},
         {"partition", test_state_does_not_grow_with_days},

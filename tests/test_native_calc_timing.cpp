@@ -11,9 +11,9 @@
 //      cascade entry -> applied -> recalculate -> execute -> applied ... in
 //      that order, and max_recalculations_per_point = 2 stops it after two
 //      recalculations while the third fill is still applied and delivered;
-//   3. EveryModeledPoint: one Tick recalculation per modeled point in batch
-//      (each confirmed waypoint, each intrabar sample) and one per observed
-//      print in a stream, in order, with current_partial_bar() folding the
+//   3. EveryModeledPoint: one Tick per nonclosing halt in batch and one
+//      per observed print in a stream, with one closing call per chart bar
+//      and current_partial_bar() tracking the
 //      bar so far up to that cursor;
 //   4. on_native_sub_bar fires once per retained lower-timeframe sub-bar and
 //      never for a plain confirmed or synthesized path;
@@ -23,10 +23,8 @@
 //   6. recalculations record no report point: under KernelRecorded the curve
 //      still has one point per script bar;
 //   7. a default spec hashes to the pre-L5 continuation constant;
-//   8. TWIN: the adapter's calc_on_order_fills probe from
-//      tests/test_native_l4c_coof_literals.cpp, re-expressed natively — in
-//      tests/test_native_calc_timing_twin.cpp, which binds pineforge/source.
-//      This TU is source-free and runs in the kernel-only profile.
+//
+// This TU is source-free and runs in the kernel-only profile.
 
 #include "native_calc_timing_fixture.hpp"
 
@@ -352,25 +350,23 @@ void test_every_modeled_point_confirmed() {
              MagnifierDistribution::ENDPOINTS);
     CHECK(host.last_error().empty());
 
-    // Four modeled points per confirmed bar (opening, low leg, high leg,
-    // close leg) and then the bar's own calculation, whose partial is gone
-    // because the host already holds the complete bar.
+    // Source: derived from rule 24: 2 bars × (3 ticks + 1 closing call) = 8 calls.
     const std::vector<std::string> want = {
         "tick t=0 bar.c=101.0000 partial=100.0000/100.0000/100.0000/100.0000 v=0.0000",
         "tick t=0 bar.c=101.0000 partial=100.0000/100.0000/99.0000/99.0000 v=0.0000",
         "tick t=0 bar.c=101.0000 partial=100.0000/102.0000/99.0000/102.0000 v=0.0000",
-        "tick t=60000 bar.c=101.0000 partial=100.0000/102.0000/99.0000/101.0000 v=0.0000",
         "close t=60000 bar.c=101.0000 partial=none",
         "tick t=60000 bar.c=102.0000 partial=101.0000/101.0000/101.0000/101.0000 v=0.0000",
         "tick t=60000 bar.c=102.0000 partial=101.0000/101.0000/100.0000/100.0000 v=0.0000",
         "tick t=60000 bar.c=102.0000 partial=101.0000/103.0000/100.0000/103.0000 v=0.0000",
-        "tick t=120000 bar.c=102.0000 partial=101.0000/103.0000/100.0000/102.0000 v=0.0000",
         "close t=120000 bar.c=102.0000 partial=none",
     };
     report_log(host.log, want);
     CHECK(host.log == want);
-    CHECK(host.ticks == 8);
-    CHECK(host.native_recalculation_count() == 8);
+    // Source: derived from rule 24: 2 bars × (1 open + 2 extremes) = 6 ticks.
+    CHECK(host.ticks == 6);
+    // Source: derived from rule 24: 6 ticks + 0 counted closing calls = 6 recalculations.
+    CHECK(host.native_recalculation_count() == 6);
     // 4. no retained lower feed, so the sub-bar hook never fires.
     CHECK(host.sub_bars == 0);
 }
@@ -391,10 +387,10 @@ void test_every_modeled_point_intrabar() {
              MagnifierDistribution::ENDPOINTS);
     CHECK(host.last_error().empty());
 
-    // Two three-minute script bars, three retained sub-bars each, four
-    // sampled points per sub-bar: 24 Tick recalculations and 6 sub-bar hooks.
-    CHECK(host.ticks == 24);
-    CHECK(host.native_recalculation_count() == 24);
+    // Source: derived: rules :49,54-57,249, six smaller bars give 6 * 4 - 2 final returns = 22 ticks.
+    CHECK(host.ticks == 22);
+    // Source: derived: rules :54-57,74,249, 22 ticks plus zero counted closes = 22 recalculations.
+    CHECK(host.native_recalculation_count() == 22);
     CHECK(host.sub_bars == 6);
 
     // The first sub-bar's own walk, in order, with the bar so far following
@@ -407,24 +403,64 @@ void test_every_modeled_point_intrabar() {
         "sub t=0 idx=0 partial=100.0000/102.0000/99.0000/101.0000 v=10.0000",
         "tick t=60000 bar.c=103.0000 partial=100.0000/102.0000/99.0000/101.0000 v=10.0000",
     };
+    // Source: derived: rules :49,54-57,249, 22 ticks + 6 smaller bars + 2 closes = 30 calls.
+    CHECK(host.log.size() == 30);
+    if (host.log.size() != 30) return;
     std::vector<std::string> got(host.log.begin(),
                                  host.log.begin() + static_cast<long>(head.size()));
     report_log(got, head);
     CHECK(got == head);
-    // Each script bar's calculation still happens exactly once, after its
-    // last sub-bar, with no partial of its own.
-    CHECK(host.log[14] == "sub t=120000 idx=2 partial=100.0000/104.0000/99.0000/103.0000 v=33.0000");
-    CHECK(host.log[15] == "close t=180000 bar.c=103.0000 partial=none");
-    CHECK(host.log.size() == 32);
-    CHECK(host.log[31] == "close t=360000 bar.c=106.0000 partial=none");
+    // Source: derived: rules :54-57,249, 11 ticks + 3 smaller bars end at index 14 - 1.
+    CHECK(host.log[13] == "sub t=120000 idx=2 partial=100.0000/104.0000/99.0000/103.0000 v=33.0000");
+    // Source: derived: rules :54-57,249, the first closing call follows 11 + 3 calls.
+    CHECK(host.log[14] == "close t=180000 bar.c=103.0000 partial=none");
+    // Source: derived: rules :54-57,249, the second closing call ends at index 2 * 15 - 1.
+    CHECK(host.log[29] == "close t=360000 bar.c=106.0000 partial=none");
 }
 
-// Each list of requests is placed in one post-match Tick, in order. Observe
+void test_distribution_point_across_sub_bars() {
+    scenario = "chart waypoint across sub-bars";
+    struct Host final : NativeStrategyHost {
+        int first_close = 0;
+        void on_native_bar(const Bar&, const NativeDecisionContext&) override {}
+        void on_native_sub_bar(const Bar&, const NativeDecisionContext& ctx) override {
+            if (ctx.sub_index == 0) first_close = ctx.coordinate.distribution_point;
+        }
+    } host;
+
+    const Bar chart{10, 14, 7, 11, 2, 0};
+    auto spec = base_spec("chart-waypoint", "2");
+    spec.input_tf = "2";
+    spec.path_order = NativePathOrder::HighFirst;
+    spec.event_retention = NativeEventRetention::Full;
+    IntrabarPath::lower_tf path;
+    path.tf = "1";
+    path.bars = {{10, 14, 9, 12, 1, 0}, {12, 13, 7, 11, 1, 60000}};
+    path.sample_eligibility = IntrabarPath::SampleEligibility::DistributionSamples;
+    path.distribution = MagnifierDistribution::ENDPOINTS;
+    path.samples = 4;
+    spec.intrabar.value = path;
+    CHECK(host.configure_native(spec).status == NativeSetupStatus::Applied);
+    host.run(&chart, 1, "2", "2", false, 4, MagnifierDistribution::ENDPOINTS);
+    CHECK(host.last_error().empty());
+
+    std::vector<int> points;
+    for (const auto& row : host.native_events(0))
+        if (row.driver) points.push_back(row.driver->coordinate.distribution_point);
+    // Source: derived: two children with four endpoints each meet at indices 3 and 4.
+    CHECK(points.size() == 8);
+    if (points.size() != 8) return;
+    // Both prints at 12 follow chart O=10 and H=14, before L=7 and C=11.
+    // The last chart waypoint is 1 + one turn = 2; negate only the child open.
+    CHECK(host.first_close == 2 && points[3] == 2 && points[4] == -2);
+}
+
+// Each list of requests is placed in one post-match decision, in order. Observe
 // the book both on entry to the body and immediately after submission.
 class WaypointHost : public NativeStrategyHost {
 public:
     std::vector<std::vector<native_order::Request>> placements;
-    std::vector<NativeCoordinate> ticks;
+    std::vector<NativeCoordinate> decisions;
     std::vector<double> positions;
     std::vector<std::size_t> visible_fills;
     std::vector<native_order::ExecutionAppliedEvent> fills;
@@ -438,8 +474,11 @@ public:
                                NativeCalculationReason reason,
                                const native_order::ExecutionAppliedEvent*) override {
         if (reason != NativeCalculationReason::Tick) return;
-        const auto i = ticks.size();
-        ticks.push_back(ctx.coordinate);
+        place_orders(ctx.coordinate);
+    }
+    void place_orders(const NativeCoordinate& at) {
+        const auto i = decisions.size();
+        decisions.push_back(at);
         positions.push_back(physical_position().signed_units);
         visible_fills.push_back(fills.size());
         if (i >= placements.size()) return;
@@ -460,6 +499,14 @@ public:
 
 class DestinationHost final : public WaypointHost {
 public:
+    void on_native_recalculate(const Bar&, const NativeDecisionContext& ctx,
+                               NativeCalculationReason reason,
+                               const native_order::ExecutionAppliedEvent*) override {
+        // Source: derived: rules :57,74,249, each chart close replaces one tick for order placement.
+        CHECK(reason == NativeCalculationReason::Tick || reason == NativeCalculationReason::BarClose);
+        place_orders(ctx.coordinate);
+    }
+
     void on_native_applied(const native_order::ExecutionAppliedEvent& event,
                            const NativeDecisionContext& ctx) override {
         WaypointHost::on_native_applied(event, ctx);
@@ -497,20 +544,27 @@ void test_later_market_destination() {
             DestinationHost host;
             host.placements.resize(8);
             for (std::size_t i = 0; i < host.placements.size(); ++i) {
-                if (i != 5)
-                    host.placements[i].push_back({order_action::Transact{1}, std::to_string(i), ""});
+                if (i == 5) continue;
+                native_order::Request request{order_action::Transact{1}, std::to_string(i), ""};
+                const auto next = static_cast<int>(i + 1);
+                request.destination = native_order::PathPoint{
+                    next / (lower ? 8 : 4), lower ? next / 4 % 2 : 0, next % 4};
+                host.placements[i].push_back(request);
             }
             host.walk(spec, bars);
             std::vector<NativeDriverPoint> drivers;
             for (const auto& row : host.native_events(0))
                 if (row.driver) drivers.push_back(*row.driver);
-            // The positive-volume flat bar has four distinct destinations
-            // including O; the flat zero-volume lower bar has just its open.
-            const std::size_t count = lower ? 13 : 16;
+            // Four driver points per bar, including the final return.
+            const std::size_t count = 16;
+            // Source: derived: rules :47,54-57,249, subtract four plain closes or two chart closes from 16.
+            const std::size_t tick_count = lower ? 14 : 12;
             CHECK(drivers.size() == count);
-            CHECK(host.ticks.size() == count);
+            CHECK(host.native_recalculation_count() == tick_count);
+            CHECK(host.decisions.size() == count);
             CHECK(host.fills.size() == 8);
-            if (drivers.size() != count || host.ticks.size() != count || host.fills.size() != 8)
+            if (drivers.size() != count || host.native_recalculation_count() != tick_count
+                || host.decisions.size() != count || host.fills.size() != 8)
                 continue;
             const Phase phases[]{Phase::Open, high_first ? Phase::High : Phase::Low,
                                  high_first ? Phase::Low : Phase::High, Phase::Close};
@@ -526,21 +580,28 @@ void test_later_market_destination() {
                 CHECK(driver.matching);
                 CHECK(driver.excursion == !open);
                 CHECK(driver.raw_price == quotes[i]);
-                CHECK(driver.coordinate.ordinal == host.ticks[i].ordinal);
+                const auto& decision = host.decisions[i];
+                // Source: derived: rules :47,54-57,249, every fourth or eighth point has one separate closing call.
+                if ((i + 1) % (lower ? 8 : 4) == 0) {
+                    CHECK(decision.provenance == Origin::Calculation);
+                    CHECK(decision.ordinal > driver.coordinate.ordinal);
+                } else {
+                    CHECK(driver.coordinate.ordinal == decision.ordinal);
+                }
                 CHECK(host.positions[i] == static_cast<double>(i));
                 CHECK(host.visible_fills[i] == i);
                 if (i == 0) continue;
                 const auto& fill = host.fills[i - 1];
                 CHECK(fill.request().label == std::to_string(i - 1));
                 CHECK(fill.cursor.point.ordinal == driver.coordinate.ordinal);
-                CHECK(fill.birth().acceptance_ordinal > host.ticks[i - 1].ordinal);
+                CHECK(fill.birth().acceptance_ordinal > host.decisions[i - 1].ordinal);
                 CHECK(fill.birth().acceptance_ordinal < driver.coordinate.ordinal);
                 CHECK(fill.cursor.t == (open ? 0.0 : 1.0));
                 CHECK(fill.raw_price == quotes[i]);
                 CHECK(fill.resolved_price == std::round(quotes[i]) + 1);
             }
-            CHECK(host.ticks[1].effective_time_ms == host.ticks[2].effective_time_ms);
-            CHECK(host.ticks[7].interval_index + 1 == host.ticks[8].interval_index);
+            CHECK(host.decisions[1].effective_time_ms == host.decisions[2].effective_time_ms);
+            CHECK(host.decisions[7].interval_index + 1 == host.decisions[8].interval_index);
         }
     }
 }
@@ -556,6 +617,25 @@ public:
             ? NativePrecommitVerdict::Admit : NativePrecommitVerdict::Refuse;
     }
 };
+
+// The main line starts priced orders at the eligible cursor.
+void test_crossings_start_at_the_cursor() {
+    scenario = "crossings start at the cursor";
+    auto spec = base_spec("eligible-cursor");
+    spec.path_order = NativePathOrder::LowFirst;
+    WaypointHost host;
+    host.placements = {{{order_action::Transact{1}, "limit", "", native_order::Limit{98}},
+                        {order_action::Transact{1}, "stop", "", native_order::Stop{102}}}};
+    for (auto& order : host.placements.front()) order.destination = native_order::PathPoint{0, 0, 2};
+    host.walk(spec, {{100, 108, 96, 100, 10, 0}});
+    CHECK(host.fills.size() == 2);
+    if (host.fills.size() != 2) return;
+    // Halfway down: 100 - 4 / 2 = 98. Halfway up: 96 + 12 / 2 = 102.
+    CHECK(host.fills[0].cursor.point.path_phase == NativePathPhase::Low);
+    CHECK(host.fills[0].cursor.t == 0.5 && host.fills[0].resolved_price == 98);
+    CHECK(host.fills[1].cursor.point.path_phase == NativePathPhase::High);
+    CHECK(host.fills[1].cursor.t == 0.5 && host.fills[1].resolved_price == 102);
+}
 
 void test_priced_crossing_before_endpoint_market() {
     scenario = "priced crossing before endpoint market";
@@ -575,22 +655,28 @@ void test_priced_crossing_before_endpoint_market() {
         host.placements = {{}, {{native_order::Reduce{ScopeFraction{0.5}}, "half", ""},
                                 {order_action::Transact{4}, "cross", "", crossing}},
                                {{order_action::Transact{1}, "gap", "", missed}}};
+        host.placements[1][0].destination = PathPoint{0, 0, 2};
         host.walk(spec, bars);
         CHECK(host.endpoint_admissions == 1);
-        CHECK((host.positions == std::vector<double>{0, 0, 2, 2, 3, 3, 3, 3}));
-        CHECK((host.visible_fills == std::vector<std::size_t>{0, 0, 2, 2, 3, 3, 3, 3}));
+        // Source: derived: rules :47,62,68,249, four less half leaves two at the turn and the next open adds one.
+        CHECK((host.positions == std::vector<double>{0, 0, 2, 3, 3, 3}));
+        // Source: derived: rules :47,62,68,249, two fills at the turn plus one at the next open give three.
+        CHECK((host.visible_fills == std::vector<std::size_t>{0, 0, 2, 3, 3, 3}));
         CHECK(host.fills.size() == 3);
-        if (host.fills.size() != 3 || host.ticks.size() != 8) continue;
+        // Source: derived: rules :47,74,249, 2 * 3 = 6 ticks.
+        CHECK(host.decisions.size() == 6);
+        if (host.fills.size() != 3 || host.decisions.size() != 6) continue;
         const auto& priced = host.fills[0];
         const auto& market = host.fills[1];
         const auto& gap = host.fills[2];
         CHECK(priced.request().label == "cross" && priced.resolved_price == 102 && priced.opened_units == 4);
-        CHECK(priced.cursor.point.ordinal == host.ticks[2].ordinal && priced.cursor.t == 0.5);
+        CHECK(priced.cursor.point.ordinal == host.decisions[2].ordinal && priced.cursor.t == 0.5);
         CHECK(market.request().label == "half" && market.closed_units == 2);
         CHECK(market.resolved_price == (high_first ? 96 : 108));
-        CHECK(market.cursor.point.ordinal == host.ticks[2].ordinal && market.cursor.t == 1);
+        CHECK(market.cursor.point.ordinal == host.decisions[2].ordinal && market.cursor.t == 1);
         CHECK(gap.request().label == "gap" && gap.resolved_price == next_open);
-        CHECK(gap.cursor.point.ordinal == host.ticks[4].ordinal && gap.cursor.t == 0);
+        // Source: derived: rules :47,74,249, the next open follows 1 + 2 ticks.
+        CHECK(gap.cursor.point.ordinal == host.decisions[3].ordinal && gap.cursor.t == 0);
     }
 }
 
@@ -608,19 +694,24 @@ void test_marketable_at_birth_fills_at_placement_quote() {
         WaypointHost host;
         host.placements = {{}, {{order_action::Transact{1}, "priced", "", trigger},
                                 {order_action::Transact{1}, "market", ""}}};
+        host.placements[1][1].destination = native_order::PathPoint{0, 0, 2};
         host.walk(spec, bars);
-        CHECK((host.positions == std::vector<double>{0, 0, 2, 2, 2, 2, 2, 2}));
-        CHECK((host.visible_fills == std::vector<std::size_t>{0, 0, 2, 2, 2, 2, 2, 2}));
+        // Source: derived: rules :47,62,68,74,249, 1 + 1 units at the second turn stay open for three more ticks.
+        CHECK((host.positions == std::vector<double>{0, 0, 2, 2, 2, 2}));
+        // Source: derived: rules :47,62,68,74,249, both fills precede the last four of six ticks.
+        CHECK((host.visible_fills == std::vector<std::size_t>{0, 0, 2, 2, 2, 2}));
         CHECK(host.fills.size() == 2);
-        if (host.fills.size() != 2 || host.ticks.size() != 8) continue;
+        // Source: derived: rules :47,74,249, 2 * 3 = 6 ticks.
+        CHECK(host.decisions.size() == 6);
+        if (host.fills.size() != 2 || host.decisions.size() != 6) continue;
         const auto& priced = host.fills[0];
         const auto& market = host.fills[1];
         CHECK(priced.request().label == "priced" && priced.resolved_price == 102);
-        CHECK(priced.cursor.point.ordinal == host.ticks[2].ordinal && priced.cursor.t == 0);
-        CHECK(priced.birth().acceptance_ordinal > host.ticks[1].ordinal);
+        CHECK(priced.cursor.point.ordinal == host.decisions[2].ordinal && priced.cursor.t == 0);
+        CHECK(priced.birth().acceptance_ordinal > host.decisions[1].ordinal);
         CHECK(priced.birth().acceptance_ordinal < priced.cursor.point.ordinal);
         CHECK(market.request().label == "market" && market.resolved_price == 96);
-        CHECK(market.cursor.point.ordinal == host.ticks[2].ordinal && market.cursor.t == 1);
+        CHECK(market.cursor.point.ordinal == host.decisions[2].ordinal && market.cursor.t == 1);
     }
 }
 
@@ -716,6 +807,33 @@ void test_every_modeled_point_stream() {
                                  host.log.end());
     report_log(got, want);
     CHECK(got == want);
+}
+
+void test_running_bar_with_matching_timeframes() {
+    scenario = "running bar with matching timeframes";
+    struct Host final : NativeStrategyHost, StreamCalculationSchedule {
+        Bar last{};
+        bool accepts_running_calculation() override { return true; }
+        void finish_stream_prices(const Bar&) override {}
+        void on_native_bar(const Bar&, const NativeDecisionContext&) override {}
+        void on_native_recalculate(const Bar& bar, const NativeDecisionContext&,
+                                   NativeCalculationReason,
+                                   const native_order::ExecutionAppliedEvent*) override {
+            last = bar;
+        }
+    } host;
+    auto spec = base_spec("running-bar");
+    spec.slot_label_policy = NativeSlotLabelPolicy::FeedTolerant;
+    CHECK(host.configure_native(spec).status == NativeSetupStatus::Applied);
+    const Bar warmup{40, 40, 40, 40, 1, 0};
+    CHECK(host.stream_begin(&warmup, 1, "1", "1"));
+    const TradeTick trades[] = {{61000, 1, 41, 2}, {63000, 2, 56, 3}, {66000, 3, 47, 4}};
+    CHECK(host.stream_push_ticks(trades, 3));
+    CHECK(host.stream_push_calculation(47, 66000));
+    const auto& bar = host.last;
+    CHECK(bar.timestamp == 60000 && bar.open == 41 && bar.high == 56
+          && bar.low == 41 && bar.close == 47 && bar.volume == 9);
+    CHECK(host.stream_end(false));
 }
 
 // ---- 5. the open-bar view --------------------------------------------------
@@ -859,11 +977,14 @@ int main() {
     test_fill_cascade();
     test_every_modeled_point_confirmed();
     test_every_modeled_point_intrabar();
+    test_distribution_point_across_sub_bars();
     test_later_market_destination();
+    test_crossings_start_at_the_cursor();
     test_priced_crossing_before_endpoint_market();
     test_marketable_at_birth_fills_at_placement_quote();
     test_sub_bar_hook_needs_a_lower_feed();
     test_every_modeled_point_stream();
+    test_running_bar_with_matching_timeframes();
     test_open_bar_view();
     test_recalculations_add_no_report_points();
     std::printf("native calculation timing: %d checks, %d failures\n", checks, failures);

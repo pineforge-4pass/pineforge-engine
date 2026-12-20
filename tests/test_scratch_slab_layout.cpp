@@ -19,7 +19,7 @@ using namespace pineforge;
 using detail::ScratchManifest;
 using detail::ScratchResource;
 using detail::ScratchSlab;
-using Nine = std::array<std::uint64_t, 9>;
+using Sizes = std::array<std::uint64_t, 8>;
 
 void require(bool value, const char* message) {
     if (!value) throw std::runtime_error(message);
@@ -58,16 +58,17 @@ void io_failure(Operation operation) {
     require(caught, "expected a scratch I/O refusal");
 }
 
-void layout_case(const ScratchManifest& manifest, const Nine& capacities,
-                 const Nine& spans, const Nine& offsets, std::uint64_t total) {
+void layout_case(const ScratchManifest& manifest, const Sizes& capacities,
+                 const Sizes& spans, const Sizes& offsets, std::uint64_t total) {
     const auto layout = detail::compute_layout(manifest);
     require(layout.slab_size == total, "hand-derived slab size");
-    const std::array<ScratchResource, 9> order{{
+    const std::array<ScratchResource, 8> order{{
         ScratchResource::sequence_data, ScratchResource::sequence_index,
         ScratchResource::erased_data, ScratchResource::erased_index,
         ScratchResource::consumed_data, ScratchResource::consumed_index,
-        ScratchResource::cohort, ScratchResource::exit_rank, ScratchResource::successor_roots,
+        ScratchResource::exit_rank, ScratchResource::successor_roots,
     }};
+    require(layout.regions.size() == order.size(), "run region count");
     for (std::size_t i = 0; i < capacities.size(); ++i) {
         require(layout.regions[i].resource == order[i], "fixed resource directory order");
         require(layout.regions[i].capacity == capacities[i], "hand-derived exact capacity");
@@ -77,65 +78,56 @@ void layout_case(const ScratchManifest& manifest, const Nine& capacities,
 }
 
 void hand_derived_layouts() {
-    // 1. Q(0)=0, zero U/V/R produce no regions. max(4096,0)=4096.
-    layout_case({}, Nine{}, Nine{}, Nine{}, 4096);
+    // 1. Q(0)=0, zero V/R produce no regions. max(4096,0)=4096.
+    layout_case({}, {}, {}, {}, 4096);
 
     // 2. q is reserved zero: Dq=Iq=0, with no page span. e:40*2+9=89;
     // c:40*3+11=131. Both Q=64, hence I=16*64=1024.
-    // Coh=1+96*2+7=200; Rank=1+60*2+5=126; Roots=16*3=48.
-    // Seven nonzero regions each take one page; prefix page counts are
-    // [0,0,0,1,2,3,4,5,6], ending at 7*4096=28672.
+    // Rank=1+60*2+5=126; Roots=16*3=48.
+    // expectation corrected: 28672 -> 24576, because only six stores use pages.
     layout_case({0, 0, 2, 9, 3, 11, 2, 7, 2, 5, 3},
-        {{0, 0, 89, 1024, 131, 1024, 200, 126, 48}},
-        {{0, 0, 4096, 4096, 4096, 4096, 4096, 4096, 4096}},
-        {{0, 0, 0, 4096, 8192, 12288, 16384, 20480, 24576}}, 28672);
+        {{0, 0, 89, 1024, 131, 1024, 126, 48}},
+        {{0, 0, 4096, 4096, 4096, 4096, 4096, 4096}},
+        {{0, 0, 0, 4096, 8192, 12288, 16384, 20480}}, 24576);
 
     // 3. q and c are empty. De=40*33+2777=1320+2777=4097 -> TWO pages;
-    // Q(33)=128 -> Ie=2048 -> one page. Coh=1+96*42+63=4096;
+    // Q(33)=128 -> Ie=2048 -> one page.
     // Rank=1+60*27+2475=4096; Roots=16*256=4096 -> one page each.
-    // Page counts [0,0,2,1,0,0,1,1,1] sum to 6; prefix page counts
-    // [0,0,0,2,3,3,3,4,5] end at 6*4096=24576.
+    // expectation corrected: 24576 -> 20480, because the unused page is gone.
     layout_case({0, 0, 33, 2777, 0, 0, 42, 63, 27, 2475, 256},
-        {{0, 0, 4097, 2048, 0, 0, 4096, 4096, 4096}},
-        {{0, 0, 8192, 4096, 0, 0, 4096, 4096, 4096}},
-        {{0, 0, 0, 8192, 12288, 12288, 12288, 16384, 20480}}, 24576);
+        {{0, 0, 4097, 2048, 0, 0, 4096, 4096}},
+        {{0, 0, 8192, 4096, 0, 0, 4096, 4096}},
+        {{0, 0, 0, 8192, 12288, 12288, 12288, 16384}}, 20480);
 
     // 4. q is empty. Q(256)=512, Q(257)=1024 -> indexes 8192,16384
     // -> pages 2,4. De=40*256=10240 ->3 pages; Dc=40*257+7=10287
     // ->3 pages. Roots=16*257=4112 ->2 pages; U=V=0 ignores B_U/B_V.
-    // Page counts [0,0,3,2,3,4,0,0,2] sum to 14; prefix page counts
-    // [0,0,0,3,5,8,12,12,12] end at 14*4096=57344.
     layout_case({0, 0, 256, 0, 257, 7, 0, 99, 0, 99, 257},
-        {{0, 0, 10240, 8192, 10287, 16384, 0, 0, 4112}},
-        {{0, 0, 12288, 8192, 12288, 16384, 0, 0, 8192}},
-        {{0, 0, 0, 12288, 20480, 32768, 49152, 49152, 49152}}, 57344);
+        {{0, 0, 10240, 8192, 10287, 16384, 0, 4112}},
+        {{0, 0, 12288, 8192, 12288, 16384, 0, 8192}},
+        {{0, 0, 0, 12288, 20480, 32768, 49152, 49152}}, 57344);
 
     // 5. q is empty; K_e=K_c=0 keeps their Q/index at zero even with
     // byte allowances. De=B_e=1, Dc=B_c=4096 -> one page each.
-    // U=V=0 ignores B_U/B_V. Prefix page counts [0,0,0,1,1,2,2,2,2]
-    // end at 2*4096=8192.
     layout_case({0, 0, 0, 1, 0, 4096, 0, 1, 0, 1, 0},
-        {{0, 0, 1, 0, 4096, 0, 0, 0, 0}},
-        {{0, 0, 4096, 0, 4096, 0, 0, 0, 0}},
-        {{0, 0, 0, 4096, 4096, 8192, 8192, 8192, 8192}}, 8192);
+        {{0, 0, 1, 0, 4096, 0, 0, 0}},
+        {{0, 0, 4096, 0, 4096, 0, 0, 0}},
+        {{0, 0, 0, 4096, 4096, 8192, 8192, 8192}}, 8192);
 
     // 6. Preserve q's former boundary witnesses in live e/c regions:
     // De=40*129+5=5165 ->2 pages; Q(129)=512 -> Ie=8192 ->2 pages.
     // Dc=40*32+2816=4096 ->1 page; Q(32)=64 -> Ic=1024 ->1 page.
-    // All other capacities are zero; page counts [0,0,2,2,1,1,0,0,0]
-    // give prefixes [0,0,0,2,4,5,6,6,6] and total 6*4096=24576.
     layout_case({0, 0, 129, 5, 32, 2816, 0, 0, 0, 0, 0},
-        {{0, 0, 5165, 8192, 4096, 1024, 0, 0, 0}},
-        {{0, 0, 8192, 8192, 4096, 4096, 0, 0, 0}},
-        {{0, 0, 0, 8192, 16384, 20480, 24576, 24576, 24576}}, 24576);
+        {{0, 0, 5165, 8192, 4096, 1024, 0, 0}},
+        {{0, 0, 8192, 8192, 4096, 4096, 0, 0}},
+        {{0, 0, 0, 8192, 16384, 20480, 24576, 24576}}, 24576);
 
     // 7. Preserve the former q byte-only page-plus-one witness in e:
     // K_e=0 -> Ie=0; De=B_e=4097 ->2 pages. All other capacities are zero.
-    // Prefix page counts [0,0,0,2,2,2,2,2,2] end at 2*4096=8192.
     layout_case({0, 0, 0, 4097, 0, 0, 0, 0, 0, 0, 0},
-        {{0, 0, 4097, 0, 0, 0, 0, 0, 0}},
-        {{0, 0, 8192, 0, 0, 0, 0, 0, 0}},
-        {{0, 0, 0, 8192, 8192, 8192, 8192, 8192, 8192}}, 8192);
+        {{0, 0, 4097, 0, 0, 0, 0, 0}},
+        {{0, 0, 8192, 0, 0, 0, 0, 0}},
+        {{0, 0, 0, 8192, 8192, 8192, 8192, 8192}}, 8192);
 }
 
 void checked_overflows() {
@@ -170,7 +162,8 @@ void checked_overflows() {
     manifest.B_e = static_cast<std::uint64_t>(std::numeric_limits<std::size_t>::max());
     capacity_failure("layout", [&] { (void)detail::compute_layout(manifest); });
     manifest = {};
-    manifest.U = maximum / 96 + 1;
+    manifest.V = 1;
+    manifest.B_V = maximum; // The remaining packed tree must check its byte sum.
     capacity_failure("layout", [&] { (void)detail::compute_layout(manifest); });
     manifest = {};
     manifest.R = maximum / 16 + 1;
@@ -181,8 +174,8 @@ void checked_overflows() {
 }
 
 struct Snapshot {
-    Nine extents{};
-    std::array<std::vector<std::uint8_t>, 9> bytes;
+    Sizes extents{};
+    std::array<std::vector<std::uint8_t>, detail::kScratchRegionCount> bytes;
 };
 
 Snapshot snapshot(const ScratchSlab& slab) {
@@ -204,10 +197,10 @@ void unchanged(const ScratchSlab& slab, const Snapshot& before) {
 
 void bounds_reservations_and_reset() {
     const auto before_allocation = global_allocation::allocations;
-    // Worked manifest 2 above: q empty, seven pages, De=89 live bytes.
+    // Worked manifest 2 above: q empty, six pages, De=89 live bytes.
     ScratchSlab slab({0, 0, 2, 9, 3, 11, 2, 7, 2, 5, 3});
     require(global_allocation::allocations == before_allocation + 1,
-            "one aligned backing allocation for all nine regions");
+            "one aligned backing allocation for all regions");
     const auto& erased = slab.region(ScratchResource::erased_data);
     const std::array<std::uint8_t, 4> sample{{7, 11, 19, 23}};
     std::array<std::uint8_t, 4> observed{};
@@ -225,9 +218,9 @@ void bounds_reservations_and_reset() {
     unchanged(slab, short_prefix); // Successful reservations are also read-only.
     io_failure([&] { slab.read_at(erased, sample.size(), observed.data(), 1); });
 
-    const std::array<const char*, 9> names{{"sequence_data", "sequence_index", "erased_data",
-        "erased_index", "consumed_data", "consumed_index", "cohort", "exit_rank", "successor_roots"}};
-    std::array<std::uint8_t*, 9> addresses{};
+    const std::array<const char*, detail::kScratchRegionCount> names{{"sequence_data", "sequence_index", "erased_data",
+        "erased_index", "consumed_data", "consumed_index", "exit_rank", "successor_roots"}};
+    std::array<std::uint8_t*, detail::kScratchRegionCount> addresses{};
     const auto original_layout = slab.layout();
     for (std::size_t i = 0; i < addresses.size(); ++i) {
         const auto& region = slab.regions()[i];
@@ -263,18 +256,18 @@ void bounds_reservations_and_reset() {
     unchanged(slab, full);
 
     // Only e is live: De=40*1+3=43 and Ie=16*64=1024 each take one
-    // page. Offsets [0,0,0,4096,8192,8192,8192,8192,8192], SLAB=8192.
+    // page. Offsets [0,0,0,4096,8192,8192,8192,8192], SLAB=8192.
     ScratchSlab other({0, 0, 1, 3, 0, 0, 0, 0, 0, 0, 0});
     capacity_failure("layout", [&] { other.require_extend(erased, 1); });
     capacity_failure("layout", [&] { (void)slab.region(ScratchResource::layout); });
 
-    slab.zero(ScratchResource::cohort);
+    slab.zero(ScratchResource::exit_rank);
     const auto cleared = snapshot(slab);
     require(cleared.extents == full.extents, "zero retains extents");
     for (std::size_t i = 0; i < cleared.bytes.size(); ++i) {
         if (i == 6)
             require(std::all_of(cleared.bytes[i].begin(), cleared.bytes[i].end(),
-                                [](std::uint8_t byte) { return byte == 0; }), "zeroed cohort bytes");
+                                [](std::uint8_t byte) { return byte == 0; }), "zeroed rank bytes");
         else require(cleared.bytes[i] == full.bytes[i], "per-region zero preserves neighbors");
     }
     const auto before_reset = global_allocation::allocations;

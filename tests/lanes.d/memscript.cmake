@@ -1,0 +1,5 @@
+if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX)
+    list(APPEND TEST_SOURCES test_memscript)
+    pineforge_add_unit_test(test_memscript)
+    set_tests_properties(test_memscript PROPERTIES LABELS "mem;LAB-DISKSCRATCH")
+endif()

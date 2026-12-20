@@ -67,6 +67,16 @@ std::uint64_t bits(double value) {
     return result;
 }
 
+// tv_qty is TradingView's printed Size (qty): at most 5 decimals, trailing
+// zeros trimmed. Compare at those printed digits, never closer (owner rule,
+// 12-13). A quantity one 0.00001 step away still differs.
+constexpr double kTvQtyScale = 1e5;
+
+bool qty_at_print(double actual, double printed) {
+    return std::isfinite(actual)
+        && std::llround(actual * kTvQtyScale) == std::llround(printed * kTvQtyScale);
+}
+
 pineforge::Bar flat_bar(int index, double price) {
     return {price, price, price, price, 1.0,
             1704067200000LL + 3600000LL * index};
@@ -89,7 +99,6 @@ public:
         config.process_orders_on_close = false;
         config.calc_on_order_fills = false;
         configure_pine_strategy(config);
-        set_margin_call_enabled(false);
     }
 
     void on_source_bar(const pineforge::Bar&) override {
@@ -327,7 +336,7 @@ int default_sizing(const std::vector<SignalRow>& rows) {
             && pending_count == 0;
         if (fill_checked) {
             match = match
-                && bits(filled_qty) == bits(row.tv_qty)
+                && qty_at_print(filled_qty, row.tv_qty)
                 && bits(entry_price) == bits(expected_entry_price);
         }
         char label[2048];
@@ -341,7 +350,7 @@ int default_sizing(const std::vector<SignalRow>& rows) {
             "    trade_count_match=%d: actual=%d expected=%d\n"
             "    position_match=%d: actual=%.17g expected=0\n"
             "    pending_count_match=%d: actual=%d expected=0\n"
-            "    fill_checked=%d qty_bits_match=%d: actual=%.17g [0x%016" PRIx64
+            "    fill_checked=%d qty_print_match=%d: actual=%.17g [0x%016" PRIx64
             "] expected=%.17g [0x%016" PRIx64 "]\n"
             "    fill_checked=%d entry_price_bits_match=%d: actual=%.17g [0x%016" PRIx64
             "] expected=%.17g [0x%016" PRIx64 "]\n"
@@ -358,7 +367,7 @@ int default_sizing(const std::vector<SignalRow>& rows) {
             trade_count, row.tv_placed ? 1 : 0,
             static_cast<int>(position == 0.0), position,
             static_cast<int>(pending_count == 0), pending_count,
-            static_cast<int>(fill_checked), static_cast<int>(bits(filled_qty) == bits(row.tv_qty)),
+            static_cast<int>(fill_checked), static_cast<int>(qty_at_print(filled_qty, row.tv_qty)),
             filled_qty, bits(filled_qty), row.tv_qty, bits(row.tv_qty),
             static_cast<int>(fill_checked),
             static_cast<int>(bits(entry_price) == bits(expected_entry_price)),

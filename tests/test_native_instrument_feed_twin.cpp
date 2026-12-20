@@ -5,12 +5,10 @@
 // key overload of register_security_eval, in the shape codegen emits
 // (_eval_security_N writes _req_sec_N, the body reads it, clear_security
 // blanks it). Every chart bar's value is compared field by field:
-//   * the requested bar the chart bar sees -- its time, its time_close, its
-//     close and the requested context's bar_index -- is the bar the kernel's
-//     native_series_bar() answers for the same chart bar;
-//   * the payload runs over EVERY feed bar, in order: a [1] read inside it is
-//     the context's previous bar, not the previous chart bar's;
-//   * gaps_on reads na exactly where the kernel's series is empty;
+//   * the chart sees the kernel's visible bar when that bar opened in
+//     range, with the same time, time_close and close;
+//   * bar_index and [1] count only eligible requested bars;
+//   * gaps_on reads na when no eligible bar arrives;
 //   * inside the payload syminfo.* is the symbol's facts, and the chart's
 //     again in the body.
 // Then the adapter's own rules: a same-symbol site beside a foreign one (on
@@ -172,7 +170,8 @@ bool same_value(double a, double b) {
 
 // Row j of the adapter against the kernel's reading of chart bar j.
 void check_rows(const ForeignShape& pine, int sec_id, const InstrumentHost& kernel,
-                std::size_t series, const NativeInstrumentFeed& feed, bool with_history) {
+                std::size_t series, const NativeInstrumentFeed& feed, bool with_history,
+                std::int64_t first = 0) {
     if (pine.rows.size() != kernel.reads.size()) {
         std::printf("NOT COMPARED [%s]: pine=%zu kernel=%zu chart rows\n",
                     scenario, pine.rows.size(), kernel.reads.size());
@@ -191,13 +190,13 @@ void check_rows(const ForeignShape& pine, int sec_id, const InstrumentHost& kern
         const Row& got = pine.rows[j].at(sec_id);
         const auto& visible = kernel.reads[j].visible[series];
         Row want;
-        if (visible) {
+        if (visible && kernel.reads[j].index[series] >= first) {
             const auto i = static_cast<std::size_t>(kernel.reads[j].index[series]);
             want.time = static_cast<double>(feed.bars[i].timestamp);
             want.time_close = static_cast<double>(feed.close_ms[i]);
             want.close = feed.bars[i].close;
-            want.bar_index = static_cast<double>(i);
-            if (with_history && i > 0) {
+            want.bar_index = static_cast<double>(kernel.reads[j].index[series] - first);
+            if (with_history && kernel.reads[j].index[series] > first) {
                 want.close1 = feed.bars[i - 1].close;
                 want.time1 = static_cast<double>(feed.bars[i - 1].timestamp);
                 want.time_close1 = static_cast<double>(feed.close_ms[i - 1]);
@@ -293,7 +292,9 @@ void twin_daily_late() {
     as_manifest.tf = "1D";
     CHECK(install(pine, as_manifest));
     if (!run_pine(pine, spec, chart)) return;
-    check_rows(pine, 0, kernel, 0, feed, true);
+    // Derived, not measured. expectation corrected: first row 0 -> 1,
+    // because row zero opens an hour before the first chart date.
+    check_rows(pine, 0, kernel, 0, feed, true, 1);
     CHECK(!pine.rows.empty() && std::isnan(pine.rows[0].at(0).close));
 }
 
@@ -315,17 +316,19 @@ void twin_weekend() {
     pine.sites = {{0, "SYN:DXY", "D", false, false, false}, {1, "SYN:DXY", "D", false, true, false}};
     CHECK(install(pine, feed));
     if (!run_pine(pine, spec, chart)) return;
-    check_rows(pine, 0, kernel, 0, feed, true);
+    // Derived, not measured. expectation corrected: first row 0 -> 1
+    // for both gap policies, because row zero opens two hours before midnight.
+    check_rows(pine, 0, kernel, 0, feed, true, 1);
     // gaps_on: the value only (codegen's clear_security clears the site's
     // history with it, so its [1] reads are the generated code's, not a
     // kernel fact).
-    check_rows(pine, 1, kernel, 1, feed, false);
+    check_rows(pine, 1, kernel, 1, feed, false, 1);
 }
 
 // ---- 4. a finer foreign feed under a daily chart, lookahead and [1] -------
 
 void twin_lookahead_offset() {
-    scenario = "twin: AAPL-1D-like chart <- VIX-240-like feed, lookahead on, [1]";
+    scenario = "twin: US_EQ_A-1D-like chart <- VIX-240-like feed, lookahead on, [1]";
     const std::vector<std::int64_t> days = weekdays_from(monday(), 8);
     const std::vector<Bar> chart = nyse_daily_chart(days);
     const NativeInstrumentFeed feed = vix_like_240_feed(days);

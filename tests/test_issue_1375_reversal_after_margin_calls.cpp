@@ -101,7 +101,7 @@ public:
         int calls = 0;
         for (int i = 0; i < trade_count(); ++i) {
             const Trade t = get_trade(i);
-            if (t.exit_id == "__margin_call__" && t.exit_time < at(bar)) ++calls;
+            if (t.exit_id == "Close position order" && t.exit_time < at(bar)) ++calls;
         }
         return calls;
     }

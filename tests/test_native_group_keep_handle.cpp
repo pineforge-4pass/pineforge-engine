@@ -24,7 +24,7 @@
 //
 //   probe-*        K-ULP5's probe_keep_handle_oca: A and B rest in one group,
 //                  A is re-priced with keep_handle (handle 1, now behind B) and
-//                  a market member fills; under Reduce each sibling is
+//                  a limit member fills; under Reduce each sibling is
 //                  deducted, under Cancel each is cancelled, B then A -- the
 //                  plain replace's journal, ordinal for ordinal, under every
 //                  option set
@@ -152,6 +152,14 @@ struct ScriptHost final : public NativeStrategyHost {
         const int b = bar++;
         const auto it = script.find(b);
         if (it != script.end()) it->second(*this);
+    }
+    // Gives an open lot a size off the grid. No fill can: it settles a lot
+    // in whole steps.
+    void seed(std::size_t index, double units) {
+        pyramid_entries_.at(index).qty = units;
+        position_qty_ = 0;
+        for (const auto& lot : pyramid_entries_) position_qty_ += lot.qty;
+        NativeExecutionConsumer::import_settlement(*this, {execution::Status::Applied});
     }
     const no::WorkingRequestCore& core() const {
         return as_native_consumer(execution_consumer()).request_core();
@@ -314,7 +322,11 @@ NativeRunSpec spec_for(const std::string& name, std::optional<double> grid = std
     return s;
 }
 
-std::vector<Bar> flat_bars(int n, double price = 100.0) {
+// Market requests have no group (rules :179). A limit at the flat tape's
+// price fills at the next open and carries the group into the receipt drain.
+constexpr double kGroupPrint = 100.0;
+
+std::vector<Bar> flat_bars(int n, double price = kGroupPrint) {
     std::vector<Bar> bars;
     for (int i = 0; i < n; ++i) {
         bars.push_back(Bar{price, price, price, price, 10.0, 60'000LL * (i + 1)});
@@ -413,7 +425,7 @@ std::uint64_t applied_ordinal(const std::string& transcript, const std::string& 
 
 // ---- Directed cases -----------------------------------------------------------
 
-// K-ULP5's probe: two resting buys of 5 in one group, A re-priced, a market
+// K-ULP5's probe: two resting buys of 5 in one group, A re-priced, a limit
 // buy of 1 in the group fills.
 void probe(no::GroupEffect effect) {
     Script s;
@@ -431,7 +443,9 @@ void probe(no::GroupEffect effect) {
         p.rep("A", a);
     };
     s[2] = [effect](ScriptHost& p) {
-        p.sub("filler", in_group(tx(1.0), 9, 1, effect));
+        auto filler = in_group(tx(1.0), 9, 1, effect);
+        filler.trigger = no::Limit{kGroupPrint};
+        p.sub("filler", filler);
         p.queues.push_back(p.queue());
     };
     run_directed(std::string("probe-") + effect_name(effect), s,
@@ -456,7 +470,7 @@ void probe(no::GroupEffect effect) {
 }
 
 // A long of 10; two closes in one group, A a trail, B a stop the run never
-// reaches; A re-priced with its running best retained; a market close of 1 in
+// reaches; A re-priced with its running best retained; a limit close of 1 in
 // the group.
 void trail(no::GroupEffect effect) {
     Script s;
@@ -479,7 +493,9 @@ void trail(no::GroupEffect effect) {
         p.rep("A", a, /*retain=*/true);
     };
     s[4] = [effect](ScriptHost& p) {
-        p.sub("filler", in_group(red(1.0), 7, 1, effect));
+        auto filler = in_group(red(1.0), 7, 1, effect);
+        filler.trigger = no::Limit{kGroupPrint};
+        p.sub("filler", filler);
         p.queues.push_back(p.queue());
     };
     run_directed(std::string("trail-") + effect_name(effect), s,
@@ -499,9 +515,70 @@ void trail(no::GroupEffect effect) {
     });
 }
 
+// Repricing A leaves B first, but only A reaches its start. Each child
+// owns the one unit its parent opens, with its own start and offset.
+void sibling_trails(bool direct, bool dormant) {
+    const auto leg = [](ScriptHost& p, int cohort, double start) {
+        no::Request r;
+        r.intent = no::Reduce{no::OwnerOpenedUnits{}};
+        r.owner = no::WaitForApplied{p.h.at("long")};
+        r.trigger = no::Trail{2.0, start};
+        return in_group(r, 7, cohort, no::GroupEffect::Cancel);
+    };
+    Script s;
+    s[0] = [leg, dormant](ScriptHost& p) {
+        NativeExecutionConsumer::bound(p).set_match_dormant(dormant);
+        auto entry = tx(1.0);
+        entry.trigger = no::Limit{99.0};
+        CHECK(p.sub("long", entry));
+        CHECK(p.sub("A", leg(p, 1, 106.0)));
+        CHECK(p.sub("B", leg(p, 2, 104.0)));
+    };
+    s[1] = [leg](ScriptHost& p) { CHECK(p.rep("A", leg(p, 1, 102.0))); };
+    auto tape = flat_bars(5);
+    // 100 twice leaves the bid resting. At 99 it buys one; 102 starts
+    // A alone. Its stop is 102 - 2 = 100, the next open, so +1 - 1 = 0.
+    tape[2].open = tape[2].high = tape[2].low = tape[2].close = 99.0;
+    tape[3].open = tape[3].high = tape[3].low = tape[3].close = 102.0;
+    s[2] = s[3] = [](ScriptHost& p) { CHECK(p.physical_position().signed_units == 1.0); };
+    for (const Mode mode : kModes) {
+        scenario = std::string("sibling-trails/") + mode_name(mode)
+            + (direct ? "/direct" : "/staged") + (dormant ? "/dormant" : "/eager");
+        const auto o = run_one("sibling-trails", s, direct, mode, tape);
+        CHECK(o.completed);
+        CHECK(o.code == 0 && o.discriminator == 0);
+        CHECK(o.kept == (keeps_handle(mode) ? 1 : 0));
+        CHECK(o.host->physical_position().signed_units == 0.0);
+        int fills = 0, activations = 0, cancelled = 0;
+        for (const auto& row : o.host->native_events(0)) {
+            if (!row.command) continue;
+            if (const auto* a = std::get_if<no::ActivatedEvent>(&*row.command)) {
+                const bool arm = activations++ == 0;
+                CHECK(o.host->name_of(a->definition->handle) == "A");
+                CHECK(a->kind == (arm ? no::ActivationKind::TrailArm : no::ActivationKind::TrailTrigger));
+                CHECK(a->reached_price == (arm ? 102.0 : 100.0));
+            } else if (const auto* f = std::get_if<no::ExecutionAppliedEvent>(&*row.command)) {
+                const bool entry = fills++ == 0;
+                CHECK(o.host->name_of(f->handle()) == (entry ? "long" : "A"));
+                CHECK(f->resolved_price == (entry ? 99.0 : 100.0));
+                CHECK(f->opened_units == (entry ? 1.0 : 0.0));
+                CHECK(f->closed_units == (entry ? 0.0 : 1.0));
+                CHECK(f->terminal_reason == no::AppliedTerminalReason::WorkingUnitsSatisfied);
+            } else if (const auto* c = std::get_if<no::CancelledEvent>(&*row.command)) {
+                // B never started, so it has no group price (rule 14).
+                // It expires because A took the last unit of its owner.
+                CHECK(o.host->name_of(c->handle()) == "B");
+                CHECK(c->reason == no::CancelReason::OwnerGone);
+                ++cancelled;
+            }
+        }
+        CHECK(fills == 2 && activations == 2 && cancelled == 1);
+    }
+}
+
 // A long of 10; two sell limits above the market in one group, each bound to
 // the book at its first point; A re-priced (keep_binding carries its binding);
-// a market close of 1 in the group.
+// a limit close of 1 in the group.
 void bound(no::GroupEffect effect) {
     Script s;
     s[0] = [](ScriptHost& p) { p.sub("long", tx(10.0)); };
@@ -519,7 +596,9 @@ void bound(no::GroupEffect effect) {
         p.rep("A", a);
     };
     s[5] = [effect](ScriptHost& p) {
-        p.sub("filler", in_group(red(1.0), 5, 1, effect));
+        auto filler = in_group(red(1.0), 5, 1, effect);
+        filler.trigger = no::Limit{kGroupPrint};
+        p.sub("filler", filler);
         p.queues.push_back(p.queue());
     };
     run_directed(std::string("bound-") + effect_name(effect), s,
@@ -539,38 +618,24 @@ void bound(no::GroupEffect effect) {
     });
 }
 
-// K-ULP5's finding 2 (item 5 of this lane): on a 0.1 quantity grid, a request
-// whose pending group deduction its units absorb settles them all in one fill
-// (settles_in_one_fill, src/native_execution_consumer.cpp). L1 =
-// 0.30000000000000004 less a bound close of 0.3 leaves one ulp,
-// 5.5511151231257827e-17; L2 = 1001.1 less a bound close of 1000 leaves
-// 1.1000000000000227, off the grid. F, bound to L2, closes it all: a
-// ScopeFraction{1}, or a host-sized close the host answers with its scope's
-// total. D, a market Reduce of the dust lot bound to L1 in F's Reduce group,
-// defers the dust into F's pending total, below half an ulp of the
-// 1.1000000000000227 F settles. F rests behind a stop the price later falls
-// through (the matcher's path), or -- the current path -- F and D are
-// accepted in one callback, D is executed there, and F is previewed and
-// executed after it. On 2a03c658 the fraction was floored to
-// 1.1000000000000001 and left a dust lot of 2.2648549702353193e-14, and the
-// host-sized close was refused InvalidTerms -- as it was before K-ULP5 -- and
-// left the lot open; each now closes it whole.
+// A priced sale defers its deduction until the other member sizes.
+// A market sale has no group, even with the same name.
 enum class GridClose { Fraction, HostSized, HostSizedCurrent };
 
 void grid_absorbed(GridClose kind) {
     const bool current = kind == GridClose::HostSizedCurrent;
+    // expectation corrected: substep -> one book unit, because a smaller
+    // lot cannot trade. Above 2^28 one unit is below half a double spacing.
+    constexpr double dust = 1e-8;
+    constexpr double residue = 268435456.125;
     Script s;
     s[0] = [](ScriptHost& p) {
-        p.sub("L1", tx(0.30000000000000004));
-        p.sub("L2", tx(1001.1));
+        p.sub("L1", tx(0.1));
+        p.sub("L2", tx(1.1));
     };
-    s[2] = [](ScriptHost& p) {
-        auto cut1 = red(0.3);
-        cut1.owner = no::BindOpening{p.h["L1"], p.cycle()};
-        p.sub("cut1", cut1);
-        auto cut2 = red(1000.0);
-        cut2.owner = no::BindOpening{p.h["L2"], p.cycle()};
-        p.sub("cut2", cut2);
+    s[2] = [dust, residue](ScriptHost& p) {
+        p.seed(0, dust);
+        p.seed(1, residue);
     };
     s[4] = [kind, current](ScriptHost& p) {
         no::Request f;
@@ -587,6 +652,7 @@ void grid_absorbed(GridClose kind) {
         if (lots.empty()) return;
         auto d = in_group(red(lots.front().signed_units), 4, 2, no::GroupEffect::Reduce);
         d.owner = no::BindOpening{p.h["L1"], p.cycle()};
+        if (!current) d.trigger = no::Limit{100.0};
         p.sub("D", d);
         if (!current) return;
         NativeCurrentExecution run;
@@ -603,8 +669,6 @@ void grid_absorbed(GridClose kind) {
         const double px = i < 8 ? 100.0 : 90.0;
         tape.push_back(Bar{px, px, px, px, 10.0, 60'000LL * (i + 1)});
     }
-    const double dust = 0.30000000000000004 - 0.3;
-    const double residue = 1001.1 - 1000.0;
     const std::string name = kind == GridClose::Fraction ? "grid-absorbed-fraction"
         : current ? "grid-absorbed-host-current" : "grid-absorbed-host";
     std::optional<Outcome> staged;
@@ -631,16 +695,16 @@ void grid_absorbed(GridClose kind) {
                 if (o.host->name_of(m->handle()) == "F") f_rejected = static_cast<int>(m->reason);
             }
         }
-        // D closes the dust; F takes nothing off its units for it and closes
-        // L2's residue whole, unfloored and admitted; the book is flat.
+        // expectation corrected: dust -> zero pending at market, because
+        // only priced members reduce their peers.
         CHECK(d_closed == dust);
-        CHECK(pending == dust && deduction == 0.0);
+        CHECK(pending == (current ? 0.0 : dust) && deduction == 0.0);
         CHECK(f_rejected == -1);
+        // A share of one closes the lot whole, as a host-sized close does.
         CHECK(f_closed == residue);
         const auto lots = o.host->native_open_lots(std::numeric_limits<double>::quiet_NaN());
         CHECK(lots.empty());
-        // The preview, taken while D's dust stood pending on F, refuses nothing,
-        // and the current execution closes the residue there and then.
+        // Preview and current execution both use the full held amount.
         bool refused_terms = false;
         if (current) {
             CHECK(o.host->preview.has_value());
@@ -662,6 +726,104 @@ void grid_absorbed(GridClose kind) {
                     f_rejected, refused_terms ? 1 : 0, lots.size(),
                     static_cast<unsigned long long>(o.continuation),
                     static_cast<unsigned long long>(o.broker));
+        if (!direct) {
+            staged = std::move(o);
+        } else if (staged) {
+            CHECK(o.transcript == staged->transcript);
+            CHECK(o.continuation == staged->continuation && o.broker == staged->broker);
+        }
+    }
+}
+
+// A close bound to one opening keeps what its group cut. It asks for its own
+// units left, or for the lot if that holds less. The lot can shrink before
+// the cut, in the same fill or later. Both openings hold 5 units.
+enum class CutClose { Limit, Stop, Trail };
+
+struct CutCase {
+    const char* name;
+    double size;           // the close's own units
+    double before;         // sold from its opening outside the group, first
+    const char* member;    // the opening a group member then closes
+    double cut;            // that member's units
+    double after;          // sold from its opening outside the group, later
+    double second;         // a second member's units, last
+    const char* receipt;   // the cut's units, then the close before and after
+    double closed, left_first, left_second;
+};
+
+void kept_cut(CutClose kind, bool buy, const CutCase& row) {
+    const double sign = buy ? 1.0 : -1.0;
+    Script s;
+    s[0] = [sign](ScriptHost& p) {
+        p.sub("first", tx(5.0 * sign));
+        p.sub("second", tx(5.0 * sign));
+    };
+    const auto member = [](ScriptHost& p, const char* name, const char* opening,
+                           std::int64_t cohort, double units) {
+        auto r = in_group(red(units), 8, cohort, no::GroupEffect::Reduce);
+        r.owner = no::BindOpening{p.h[opening], p.cycle()};
+        r.trigger = no::Limit{kGroupPrint};
+        p.sub(name, r);
+    };
+    const auto outside = [](ScriptHost& p, const char* name, double units) {
+        if (!(units > 0.0)) return;
+        auto r = red(units);
+        r.owner = no::BindOpening{p.h["first"], p.cycle()};
+        p.sub(name, r);
+    };
+    s[2] = [kind, sign, outside, &row](ScriptHost& p) {
+        auto a = in_group(red(row.size), 8, 1, no::GroupEffect::Reduce);
+        a.owner = no::BindOpening{p.h["first"], p.cycle()};
+        if (kind == CutClose::Limit) {
+            a.trigger = no::Limit{kGroupPrint + 10.0 * sign};
+        } else if (kind == CutClose::Stop) {
+            a.trigger = no::Stop{kGroupPrint - 10.0 * sign};
+        } else {
+            no::Trail t;
+            t.offset = 10.0;
+            a.trigger = t;
+        }
+        p.sub("A", a);
+        outside(p, "before", row.before);
+    };
+    s[4] = [&row, member](ScriptHost& p) { member(p, "B", row.member, 2, row.cut); };
+    s[6] = [&row, outside](ScriptHost& p) { outside(p, "after", row.after); };
+    if (row.second > 0.0) {
+        s[8] = [&row, member](ScriptHost& p) { member(p, "C", "second", 3, row.second); };
+    }
+    const double last = kGroupPrint + (kind == CutClose::Limit ? 10.0 : -10.0) * sign;
+    std::vector<Bar> tape = flat_bars(12);
+    for (int i = 12; i < 14; ++i) {
+        tape.push_back(Bar{last, last, last, last, 10.0, 60'000LL * (i + 1)});
+    }
+    const char* const kinds[] = {"limit", "stop", "trail"};
+    const std::string name = std::string("kept-cut-") + row.name + "-"
+        + kinds[static_cast<int>(kind)] + (buy ? "-long" : "-short");
+    std::optional<Outcome> staged;
+    for (const bool direct : {false, true}) {
+        scenario = name + (direct ? "/direct" : "/staged");
+        Outcome o = run_one(name, s, direct, Mode::Replace, tape);
+        std::printf("%-34s completed=%d code=%u disc=%u\n", scenario.c_str(),
+                    o.completed ? 1 : 0, o.code, o.discriminator);
+        CHECK(o.completed && o.code == 0 && o.discriminator == 0);
+        CHECK(o.refused == 0);
+        CHECK(o.transcript.find("Reduced A cause "
+              + std::to_string(applied_ordinal(o.transcript, "B")) + row.receipt) != std::string::npos);
+        double closed = 0.0;
+        for (const auto& event : o.host->native_events(0)) {
+            if (!event.command) continue;
+            const auto* a = std::get_if<no::ExecutionAppliedEvent>(&*event.command);
+            if (a && o.host->name_of(a->handle()) == "A") closed += a->closed_units;
+        }
+        CHECK(closed == row.closed);
+        std::vector<double> left;
+        for (const auto& lot : o.host->native_open_lots(std::numeric_limits<double>::quiet_NaN())) {
+            left.push_back(lot.signed_units * sign);
+        }
+        CHECK(left == (row.left_first > 0.0
+            ? std::vector<double>{row.left_first, row.left_second}
+            : std::vector<double>{row.left_second}));
         if (!direct) {
             staged = std::move(o);
         } else if (staged) {
@@ -706,7 +868,7 @@ void commit(no::WorkingRequestCore& core, no::Preparation<no::PreparedMutation> 
     if (const auto* in = std::get_if<no::Installed>(&installed)) ord += in->events.count;
 }
 
-// Fills a market Transact of `units` at one print: its applied event's id.
+// Fills a limit Transact of `units` at one print: its applied event's id.
 no::EventId fill(no::WorkingRequestCore& core, const no::RequestHandle& handle, double units,
                  std::uint64_t& ord) {
     commit(core, core.prepare_evaluation(handle, print_ctx(ord + 1), flat_book(), ord), ord);
@@ -716,8 +878,8 @@ no::EventId fill(no::WorkingRequestCore& core, const no::RequestHandle& handle, 
     no::ExecutionProposal proposal;
     proposal.cursor.point.ordinal = std::get<no::AllowanceUnits>(live->allowance).point_ordinal;
     proposal.cursor.point.effective_time_ms = 1000;
-    proposal.raw_price = 100;
-    proposal.resolved_price = 100;
+    proposal.raw_price = kGroupPrint;
+    proposal.resolved_price = kGroupPrint;
     proposal.physical_action = no::Transact{units};
     proposal.scope = execution::Book{};
     proposal.inspected_closed_units = 0.0;
@@ -783,7 +945,7 @@ no::RequestHandle member(no::WorkingRequestCore& core, double units, double limi
                          std::int64_t cohort, no::GroupEffect effect, std::uint64_t& inc,
                          std::uint64_t& ord) {
     no::Request r = in_group(tx(units), 9, cohort, effect);
-    if (limit > 0.0) r.trigger = no::Limit{limit};
+    r.trigger = no::Limit{limit};
     const auto res = core.submit(r, 1, inc, ord);
     CHECK(res.status == no::SubmitStatus::Accepted && res.handle);
     return res.handle ? *res.handle : no::RequestHandle{};
@@ -812,7 +974,7 @@ void core_rows(no::GroupEffect effect, bool direct) {
         CHECK(replaced.successor && *replaced.successor == a);
         CHECK(core.live().size() == 2 && core.live()[0].handle() == b
               && core.live()[1].handle() == a);
-        const auto filler = member(core, 1.0, 0.0, 1, effect, inc, ord);
+        const auto filler = member(core, 1.0, kGroupPrint, 1, effect, inc, ord);
         const no::EventId cause = fill(core, filler, 1.0, ord);
         // Queue order: B, then the re-priced A -- not incarnation order.
         CHECK(core.group_recipients(cause) == (std::vector<no::RequestHandle>{b, a}));
@@ -869,13 +1031,13 @@ void core_rows(no::GroupEffect effect, bool direct) {
         moved.trigger = no::Limit{2.0};
         CHECK(core.replace(a, moved, 1, inc, ord, std::nullopt, keep).status
               == no::ReplaceStatus::Replaced);
-        const auto f1 = member(core, 1.0, 0.0, 1, effect, inc, ord);
+        const auto f1 = member(core, 1.0, kGroupPrint, 1, effect, inc, ord);
         const no::EventId older = fill(core, f1, 1.0, ord);
         CHECK(core.group_recipients(older) == (std::vector<no::RequestHandle>{b, c, a}));
         // c is left out of the older cause's drain.
         CHECK(effect_on(core, older, b, ord, direct).kind == 0);
         CHECK(effect_on(core, older, a, ord, direct).kind == 0);
-        const auto f2 = member(core, 1.0, 0.0, 4, effect, inc, ord);
+        const auto f2 = member(core, 1.0, kGroupPrint, 4, effect, inc, ord);
         const no::EventId newer = fill(core, f2, 1.0, ord);
         const auto later = core.group_recipients(newer);
         CHECK(!later.empty());
@@ -902,9 +1064,9 @@ void core_rows(no::GroupEffect effect, bool direct) {
         std::uint64_t ord = 1;
         const auto a = member(core, 5.0, 1.0, 2, effect, inc, ord);
         const auto b = member(core, 5.0, 1.0, 3, effect, inc, ord);
-        const auto f1 = member(core, 1.0, 0.0, 1, effect, inc, ord);
+        const auto f1 = member(core, 1.0, kGroupPrint, 1, effect, inc, ord);
         const no::EventId older = fill(core, f1, 1.0, ord);
-        const auto f2 = member(core, 1.0, 0.0, 4, effect, inc, ord);
+        const auto f2 = member(core, 1.0, kGroupPrint, 4, effect, inc, ord);
         const no::EventId newer = fill(core, f2, 1.0, ord);
         CHECK(older.ordinal < newer.ordinal);
         CHECK(effect_on(core, newer, b, ord, direct).kind == 0);
@@ -1367,6 +1529,10 @@ void read_journal(const GroupHost& host, Record& record) {
                 f.d(event.before.q);
                 ++record.tally.reduced;
             } else if constexpr (std::is_same_v<E, no::DeferredGroupAdjustmentEvent>) {
+                // Kept and replaced handles must both get their first
+                // owner-sized units before they can receive group effects.
+                const auto* reduce = std::get_if<no::Reduce>(&event.definition->request.intent);
+                CHECK(!reduce || !std::holds_alternative<no::OwnerOpenedUnits>(reduce->size));
                 f.i(host.slot_of(event.recipient));
                 f.u(event.cause.ordinal);
                 f.d(event.deferred_delta);
@@ -1567,6 +1733,8 @@ Tally battery(std::uint64_t seed, int scripts) {
 }  // namespace
 
 int main() {
+    for (bool direct : {false, true})
+        for (bool dormant : {false, true}) sibling_trails(direct, dormant);
     for (const auto effect : {no::GroupEffect::Reduce, no::GroupEffect::Cancel}) {
         probe(effect);
         trail(effect);
@@ -1577,6 +1745,19 @@ int main() {
     grid_absorbed(GridClose::Fraction);
     grid_absorbed(GridClose::HostSized);
     grid_absorbed(GridClose::HostSizedCurrent);
+    const CutCase cuts[] = {
+        {"lot-shrinks", 5.0, 0.0, "second", 2.0, 1.0, 0.0, " 2 5 -> 3", 3.0, 1.0, 3.0},
+        {"lot-holds-less", 5.0, 0.0, "second", 2.0, 3.0, 0.0, " 2 5 -> 3", 2.0, 0.0, 3.0},
+        {"cut-again", 5.0, 0.0, "second", 2.0, 1.0, 1.0, " 2 5 -> 3", 2.0, 2.0, 2.0},
+        {"same-opening", 4.0, 0.0, "first", 2.0, 0.0, 0.0, " 2 4 -> 2", 2.0, 1.0, 5.0},
+        {"shrunk-before", 5.0, 1.0, "second", 1.0, 0.0, 0.0, " 1 5 -> 4", 4.0, 0.0, 4.0},
+    };
+    for (const auto& row : cuts) {
+        for (const auto kind : {CutClose::Limit, CutClose::Stop, CutClose::Trail}) {
+            kept_cut(kind, true, row);
+            kept_cut(kind, false, row);
+        }
+    }
     Tally all;
     for (std::uint64_t seed : {11ULL, 22ULL, 33ULL}) all.add(battery(seed, 30));
     scenario = "battery";

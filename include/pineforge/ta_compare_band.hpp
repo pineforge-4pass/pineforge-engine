@@ -5,7 +5,7 @@
 // 1e-10), independent of magnitude, and strict `<` / `>` are suppressed inside
 // the band. The band is a calibration, not an IEEE relaxation: it is the rule
 // TradingView's own relational operators and builtins follow, measured with
-// `lab tv` on NYSE:F 15m (round 7 family K, 2026-09-05, scratchpad/r7/pins/
+// `lab tv` on NYSE:US_EQ_B 15m (round 7 family K, 2026-09-05, scratchpad/r7/pins/
 // f15-eps-{abs,rel}, 20 qty-encoded decisions): at m = 11.5, a = m + d vs
 // b = m answers a > b for d = 1e-8 / 1e-9 / 1e-10 (the double diff at 11.5
 // sits one ulp ABOVE 1e-10) and EQUAL for d = 1e-11 .. 1e-14; d = 1e-10 at
@@ -17,7 +17,7 @@
 // (diff 3.55e-15) and 0.1+0.2 vs 0.3 are EQUAL. The builtins that decide on
 // two derived doubles (ta.dmi's up > down, ta.percentrank's src[i] <= src)
 // use these helpers so the engine answers the ties those builtins answer —
-// a synthetic NYSE:F 15-minute bar (up = 25.08-25.065, down = 25.04-25.025,
+// a synthetic NYSE:US_EQ_B 15-minute bar (up = 25.08-25.065, down = 25.04-25.025,
 // both 0.015 in decimal) gives plusDM 0 AND minusDM 0 on TradingView
 // (the probes establish the tie rule), where a strict
 // IEEE compare hands the 0.015 to one side. A source frontend lowers its own
@@ -26,9 +26,9 @@
 // helpers live in the source-layer header
 // <pineforge/source/pine_float_compare.hpp>.
 //
-// na (NaN) operands make every relational false, `!=` included; infinities
-// compare by value (equal infinities are equal, a finite/infinite pair is
-// ordered).
+// A non-finite operand makes both == and != false. Ordered comparisons keep
+// the sign of an infinity and use the band only between finite values.
+// A NaN makes every ordered comparison false.
 #include <cmath>
 
 namespace pineforge {
@@ -36,15 +36,11 @@ namespace pineforge {
 inline constexpr double kFloatCompareBand = 1e-10;
 
 inline bool float_band_eq(double a, double b) {
-    if (std::isnan(a) || std::isnan(b)) return false;
-    return a == b
-        || (std::isfinite(a) && std::isfinite(b)
-            && std::fabs(a - b) <= kFloatCompareBand);
+    return std::fabs(a - b) <= kFloatCompareBand;
 }
 
 inline bool float_band_ne(double a, double b) {
-    if (std::isnan(a) || std::isnan(b)) return false;
-    return !float_band_eq(a, b);
+    return std::isfinite(a) && std::isfinite(b) && std::fabs(a - b) > kFloatCompareBand;
 }
 
 inline bool float_band_gt(double a, double b) {
@@ -58,13 +54,13 @@ inline bool float_band_lt(double a, double b) {
 }
 
 inline bool float_band_ge(double a, double b) {
-    if (std::isnan(a) || std::isnan(b)) return false;
-    return a > b || float_band_eq(a, b);
+    return a >= b || (std::isfinite(a) && std::isfinite(b)
+                      && std::fabs(a - b) <= kFloatCompareBand);
 }
 
 inline bool float_band_le(double a, double b) {
-    if (std::isnan(a) || std::isnan(b)) return false;
-    return a < b || float_band_eq(a, b);
+    return a <= b || (std::isfinite(a) && std::isfinite(b)
+                      && std::fabs(a - b) <= kFloatCompareBand);
 }
 
 }  // namespace pineforge

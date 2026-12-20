@@ -1,0 +1,5 @@
+if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX)
+    list(APPEND TEST_SOURCES test_long_run_memory)
+    pineforge_add_unit_test(test_long_run_memory NO_DEFAULT_ROW ROWS test_long_run_memory_native native test_long_run_memory_script script)
+    set_tests_properties(test_long_run_memory_native test_long_run_memory_script PROPERTIES LABELS "slow;mem;LAB-DISKSCRATCH")
+endif()

@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <limits>
 #include <unordered_map>
 #include <vector>
 
@@ -455,6 +456,7 @@ struct RefMFI {
         double neg_sum = 0.0;
         for (double value : pos_) pos_sum += value;
         for (double value : neg_) neg_sum += value;
+        // Recorded on TradingView (TA reading).
         if (neg_sum == 0.0) return 100.0;
         return 100.0 - 100.0 / (1.0 + pos_sum / neg_sum);
     }
@@ -551,6 +553,12 @@ void test_rci() {
 }
 
 void test_median() {
+    ta::Median signed_median(5);
+    std::array<double, 5> values{1.0, -0.0, 0.0, -0.0, 1.0};
+    double middle = 0;
+    for (double x : values) middle = signed_median.compute(x);
+    std::sort(values.begin(), values.end());
+    check_value(middle, values[2], "middle order statistic", 5, 4);
     for (int length : kLengths) {
         ta::Median actual(length);
         RefMedian reference(length);
@@ -582,6 +590,15 @@ void test_alma() {
 }
 
 void test_mode() {
+    ta::Mode winner(2);
+    winner.compute(0.0);
+    winner.compute(-0.0);
+    std::unordered_map<double, int> retained;
+    for (double x : {-0.0, -0.0}) ++retained[x];
+    check_value(winner.compute(-0.0), retained.begin()->first, "retained key", 2, 2);
+    std::unordered_map<double, int> mixed;
+    for (double x : {-0.0, 0.0}) ++mixed[x];
+    check_value(winner.compute(0.0), mixed.begin()->first, "first equal key", 2, 3);
     for (int length : kLengths) {
         ta::Mode actual(length);
         RefMode reference(length);
@@ -778,6 +795,22 @@ void test_percentiles() {
     }
 }
 
+void test_percentile_infinity_eviction() {
+    constexpr double inf = std::numeric_limits<double>::infinity();
+    ta::PercentileNearestRank nearest(2);
+    ta::PercentileLinearInterpolation linear(2);
+    for (double sample : {inf, -inf}) {
+        nearest.compute(sample, 100.0);
+        linear.compute(sample, 100.0);
+    }
+    // In a window of two, 5 evicts the oldest (+inf), leaving [-inf, 5].
+    // At 100%, ceil(1 * 2) - 1 = 1 and min(1 * 2 - 0.5, 1) = 1: both read 5.
+    const double rank = nearest.compute(5.0, 100.0);
+    const double interpolated = linear.compute(5.0, 100.0);
+    check_true(rank == 5.0 && interpolated == 5.0,
+               "both percentiles must return 5 after evicting +inf before -inf");
+}
+
 void test_mfi_cmo() {
     for (int length : kLengths) {
         ta::MFI actual_mfi(length);
@@ -962,6 +995,7 @@ int main() {
     test_alma_cached_weights();
     test_percent_rank();
     test_percentiles();
+    test_percentile_infinity_eviction();
     test_mfi_cmo();
     test_recompute_paths();
     test_allocations();

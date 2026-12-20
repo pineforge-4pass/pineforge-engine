@@ -1,19 +1,19 @@
 // time("<tf>") / time_close("<tf>") on the symbol clock: TradingView keys an
 // intraday tf on the symbol's DAY-STAMP-anchored HTF grid -- the same grid
 // request.security aggregates on (session_intraday_bucket_open_ms) -- and
-// time("D") on the D bar's stamp, which on OANDA's 1800-1700 metals session
-// is the 17:00 ET forex roll an hour before the session trades.
+// time("D") on the D bar's stamp, which on the 1700-1700 symbol session
+// is 17:00 ET, an hour before the first trade.
 //
 // Pinned with `lab tv` (pin-time-hours, 15m charts, 2025-04-01..07-01, all
 // EDT): strategy.entry(qty = hour(time(tf), "America/New_York") * 100 +
 // minute(time(tf), "America/New_York") + 10000 / 20000 / 30000 for "D" /
 // "240" / "60"), so every entry's Size column is the HHMM (New York) of the
 // tf bar open:
-//   OANDA:XAUUSD (America/New_York 1800-1700): "D" = 17:00 on 147/147
-//     entries (the engine used to report the 18:00 session open); "240" in
+//   1700-1700 in New York: "D" = 17:00 on 147/147
+//     entries (the first trade is at 18:00); "240" in
 //     {01:00, 05:00, 09:00, 13:00, 17:00, 21:00}; "60" every hour on the
 //     hour except 17:00 (nothing trades in the 17:00-18:00 break);
-//   NYSE:F (America/New_York 0930-1600): "D" = 09:30 on 41/41; "60" in
+//   NYSE:US_EQ_B (America/New_York 0930-1600): "D" = 09:30 on 41/41; "60" in
 //     {09:30, 10:30, .., 15:30} -- session-anchored, NOT the epoch hour the
 //     engine used to report; "240" in {09:30, 13:30};
 //   NSE:NIFTY (Asia/Kolkata 0915-1530): "D" = 23:45 NY (= 09:15 IST) on
@@ -32,7 +32,7 @@
 //      session, time_close("D") the next stamp; "240" / "60" are the
 //      stamp-anchored grid, bit-identical to TimeframeAggregator's bucket
 //      and tf_change; the same in EST;
-//   B. NYSE:F: "60" / "240" anchored at 09:30 ET; time("D") 09:30 ET;
+//   B. NYSE:US_EQ_B: "60" / "240" anchored at 09:30 ET; time("D") 09:30 ET;
 //   C. NSE:NIFTY: "240" anchored at 09:15 IST; time("D") 09:15 IST;
 //   D. 24x7 UTC: every form is the epoch grid, bit-identical to the
 //      five-argument (tz-less) forms;
@@ -93,7 +93,8 @@ const std::string NY  = "America/New_York";
 const std::string CHI = "America/Chicago";
 const std::string IST = "Asia/Kolkata";
 const std::string UTC = "UTC";
-const std::string XAU = "1800-1700";          // OANDA metals / CFDs
+const std::string symbol_session = "1700-1700";  // The symbol's own session; trading starts with the 18:00 bar.
+const std::string XAU = "1800-1700";             // The script's explicit window.
 const std::string RTH = "0930-1600";          // NYSE / NASDAQ
 const std::string NSE = "0915-1530";          // NSE India
 const std::string CME = "1700-1600";          // CME Globex (Chicago)
@@ -147,9 +148,9 @@ int grid_disagreements(const std::vector<int64_t>& bars, const char* tf,
     return bad;
 }
 
-// ─── A. OANDA:XAUUSD, 1800-1700 America/New_York ─────────────────────────────
+// A. The 1700-1700 symbol session in New York
 
-// One 1800-1700 session of 15m bars from `open_z` (18:00 ET): 92 bars up to
+// One day of 15m bars from `open_z` (18:00 ET): 92 bars up to
 // 16:45 ET; nothing trades in the 17:00-18:00 ET break.
 std::vector<int64_t> xau_session(int64_t open_z) {
     std::vector<int64_t> v;
@@ -162,32 +163,32 @@ void test_xau_time_d_is_the_1700_stamp() {
     const int64_t mon_open = utc_ms(2025, 3, 31, 22, 0);     // Mon 18:00 EDT
     const int64_t mon_stamp = utc_ms(2025, 3, 31, 21, 0);    // Mon 17:00 EDT
     // The session's first bar: D opens an hour before it, at the stamp.
-    CHECK_EQ_MS(T(mon_open, "D", NY, XAU), mon_stamp);
-    CHECK_EQ_MS(hhmm_ny(T(mon_open, "D", NY, XAU)), 1700);
+    CHECK_EQ_MS(T(mon_open, "D", NY, symbol_session), mon_stamp);
+    CHECK_EQ_MS(hhmm_ny(T(mon_open, "D", NY, symbol_session)), 1700);
     // time_close is the boundary itself (lane W12-ENG-TIME: the exact boundary, lab tv w12-tclose-*, tests/fixtures/time_close_function).
-    CHECK_EQ_MS(TC(mon_open, "D", NY, XAU), utc_ms(2025, 4, 1, 21, 0));
-    CHECK_EQ_MS(T(mon_open, "1D", NY, XAU), mon_stamp);
+    CHECK_EQ_MS(TC(mon_open, "D", NY, symbol_session), utc_ms(2025, 4, 1, 21, 0));
+    CHECK_EQ_MS(T(mon_open, "1D", NY, symbol_session), mon_stamp);
     // "240": 21:00Z-anchored (17:00 EDT); the 17:00-21:00 ET bucket holds
     // only the 18:00-20:45 bars.
-    CHECK_EQ_MS(T(mon_open, "240", NY, XAU), mon_stamp);
-    CHECK_EQ_MS(TC(mon_open, "240", NY, XAU), utc_ms(2025, 4, 1, 1, 0));
-    CHECK_EQ_MS(T(utc_ms(2025, 4, 1, 0, 45), "240", NY, XAU), mon_stamp);
-    CHECK_EQ_MS(T(utc_ms(2025, 4, 1, 1, 0), "240", NY, XAU), utc_ms(2025, 4, 1, 1, 0));
-    CHECK_EQ_MS(T(utc_ms(2025, 4, 1, 20, 45), "240", NY, XAU), utc_ms(2025, 4, 1, 17, 0));
-    CHECK_EQ_MS(hhmm_ny(T(utc_ms(2025, 4, 1, 20, 45), "240", NY, XAU)), 1300);
+    CHECK_EQ_MS(T(mon_open, "240", NY, symbol_session), mon_stamp);
+    CHECK_EQ_MS(TC(mon_open, "240", NY, symbol_session), utc_ms(2025, 4, 1, 1, 0));
+    CHECK_EQ_MS(T(utc_ms(2025, 4, 1, 0, 45), "240", NY, symbol_session), mon_stamp);
+    CHECK_EQ_MS(T(utc_ms(2025, 4, 1, 1, 0), "240", NY, symbol_session), utc_ms(2025, 4, 1, 1, 0));
+    CHECK_EQ_MS(T(utc_ms(2025, 4, 1, 20, 45), "240", NY, symbol_session), utc_ms(2025, 4, 1, 17, 0));
+    CHECK_EQ_MS(hhmm_ny(T(utc_ms(2025, 4, 1, 20, 45), "240", NY, symbol_session)), 1300);
     // The epoch grid the engine used to report (00:00Z-anchored) is not it.
     CHECK_EQ_MS(T0(utc_ms(2025, 4, 1, 0, 45), "240"), utc_ms(2025, 4, 1, 0, 0));
-    CHECK(T(utc_ms(2025, 4, 1, 0, 45), "240", NY, XAU) != T0(utc_ms(2025, 4, 1, 0, 45), "240"));
+    CHECK(T(utc_ms(2025, 4, 1, 0, 45), "240", NY, symbol_session) != T0(utc_ms(2025, 4, 1, 0, 45), "240"));
     // "60": on the hour (the stamp is on the hour, so it coincides with the
     // epoch hour), never 17:00.
-    CHECK_EQ_MS(T(mon_open, "60", NY, XAU), mon_open);
-    CHECK_EQ_MS(T(utc_ms(2025, 4, 1, 20, 45), "60", NY, XAU), utc_ms(2025, 4, 1, 20, 0));
-    CHECK_EQ_MS(TC(utc_ms(2025, 4, 1, 20, 45), "60", NY, XAU), utc_ms(2025, 4, 1, 21, 0));
+    CHECK_EQ_MS(T(mon_open, "60", NY, symbol_session), mon_open);
+    CHECK_EQ_MS(T(utc_ms(2025, 4, 1, 20, 45), "60", NY, symbol_session), utc_ms(2025, 4, 1, 20, 0));
+    CHECK_EQ_MS(TC(utc_ms(2025, 4, 1, 20, 45), "60", NY, symbol_session), utc_ms(2025, 4, 1, 21, 0));
     // Last bar of the session: still Monday's D bar; it closes at the stamp.
-    CHECK_EQ_MS(T(utc_ms(2025, 4, 1, 20, 45), "D", NY, XAU), mon_stamp);
-    CHECK_EQ_MS(TC(utc_ms(2025, 4, 1, 20, 45), "D", NY, XAU), utc_ms(2025, 4, 1, 21, 0));
+    CHECK_EQ_MS(T(utc_ms(2025, 4, 1, 20, 45), "D", NY, symbol_session), mon_stamp);
+    CHECK_EQ_MS(TC(utc_ms(2025, 4, 1, 20, 45), "D", NY, symbol_session), utc_ms(2025, 4, 1, 21, 0));
     // Next session's first bar: the next stamp.
-    CHECK_EQ_MS(T(utc_ms(2025, 4, 1, 22, 0), "D", NY, XAU), utc_ms(2025, 4, 1, 21, 0));
+    CHECK_EQ_MS(T(utc_ms(2025, 4, 1, 22, 0), "D", NY, symbol_session), utc_ms(2025, 4, 1, 21, 0));
     // Every bar of every session in the tape's range reads the tape's
     // Size values (147/147 D entries at 17:00; H4 in the six-hour set; H1
     // on the hour and never 17:00), and the D value never moves within a
@@ -199,19 +200,19 @@ void test_xau_time_d_is_the_1700_stamp() {
         const int64_t open_z = day + 22 * k1h;      // 18:00 EDT
         const std::vector<int64_t> bars = xau_session(open_z);
         for (int64_t t : bars) {
-            const int64_t d = T(t, "D", NY, XAU);
+            const int64_t d = T(t, "D", NY, symbol_session);
             if (d != open_z - k1h || hhmm_ny(d) != 1700) ++bad_d;
-            if (TC(t, "D", NY, XAU) != open_z - k1h + k1d) ++bad_d;
-            const int64_t h4 = T(t, "240", NY, XAU);
+            if (TC(t, "D", NY, symbol_session) != open_z - k1h + k1d) ++bad_d;
+            const int64_t h4 = T(t, "240", NY, symbol_session);
             if (!in_set(hhmm_ny(h4), {100, 500, 900, 1300, 1700, 2100})) ++bad_h4;
             if ((h4 - (open_z - k1h)) % k4h != 0 || h4 > t || t >= h4 + k4h) ++bad_h4;
-            if (TC(t, "240", NY, XAU) != h4 + k4h) ++bad_h4;
-            const int64_t h1 = T(t, "60", NY, XAU);
+            if (TC(t, "240", NY, symbol_session) != h4 + k4h) ++bad_h4;
+            const int64_t h1 = T(t, "60", NY, symbol_session);
             if (pine_minute(h1, NY) != 0 || hhmm_ny(h1) == 1700 || h1 > t || t >= h1 + k1h) ++bad_h1;
         }
-        bad_grid += grid_disagreements(bars, "240", NY, XAU);
-        bad_grid += grid_disagreements(bars, "60", NY, XAU);
-        bad_grid += grid_disagreements(bars, "45", NY, XAU);
+        bad_grid += grid_disagreements(bars, "240", NY, symbol_session);
+        bad_grid += grid_disagreements(bars, "60", NY, symbol_session);
+        bad_grid += grid_disagreements(bars, "45", NY, symbol_session);
         ++sessions;
     }
     CHECK(sessions == 66);   // Sun Mar 30 .. Sun Jun 29 evening opens
@@ -222,22 +223,22 @@ void test_xau_time_d_is_the_1700_stamp() {
     // Winter (EST): the stamp is 17:00 EST = 22:00Z; the "240" grid follows
     // it (22:00Z / 02:00Z / 06:00Z / 10:00Z ..), the same New York hours.
     const int64_t tue_0700_est = utc_ms(2025, 1, 14, 12, 0);
-    CHECK_EQ_MS(T(tue_0700_est, "D", NY, XAU), utc_ms(2025, 1, 13, 22, 0));
-    CHECK_EQ_MS(hhmm_ny(T(tue_0700_est, "D", NY, XAU)), 1700);
-    CHECK_EQ_MS(T(tue_0700_est, "240", NY, XAU), utc_ms(2025, 1, 14, 10, 0));
-    CHECK_EQ_MS(hhmm_ny(T(tue_0700_est, "240", NY, XAU)), 500);
-    CHECK_EQ_MS(T(utc_ms(2025, 1, 13, 23, 0), "240", NY, XAU), utc_ms(2025, 1, 13, 22, 0));
+    CHECK_EQ_MS(T(tue_0700_est, "D", NY, symbol_session), utc_ms(2025, 1, 13, 22, 0));
+    CHECK_EQ_MS(hhmm_ny(T(tue_0700_est, "D", NY, symbol_session)), 1700);
+    CHECK_EQ_MS(T(tue_0700_est, "240", NY, symbol_session), utc_ms(2025, 1, 14, 10, 0));
+    CHECK_EQ_MS(hhmm_ny(T(tue_0700_est, "240", NY, symbol_session)), 500);
+    CHECK_EQ_MS(T(utc_ms(2025, 1, 13, 23, 0), "240", NY, symbol_session), utc_ms(2025, 1, 13, 22, 0));
     // A session argument builds its own grid, from its window's open: "240"
     // on "1800-1700" opens at 18:00 ET, not at the symbol's 17:00 stamp
     // (lab tv w12-tfd5-xau15, tests/fixtures/session_period; lane
     // W12-ENG-TIME moved this pin from the 17:00 stamp), and a bar in the
     // break is in no window.
-    CHECK_EQ_MS(pine_time(utc_ms(2025, 4, 1, 0, 45), "240", XAU, "", CHART, NY, XAU),
+    CHECK_EQ_MS(pine_time(utc_ms(2025, 4, 1, 0, 45), "240", XAU, "", CHART, NY, symbol_session),
                 mon_stamp + k1h);
-    CHECK(is_na(pine_time(utc_ms(2025, 4, 1, 21, 30), "240", XAU, "", CHART, NY, XAU)));
+    CHECK(is_na(pine_time(utc_ms(2025, 4, 1, 21, 30), "240", XAU, "", CHART, NY, symbol_session)));
 }
 
-// ─── B. NYSE:F, 0930-1600 America/New_York ───────────────────────────────────
+// ─── B. NYSE:US_EQ_B, 0930-1600 America/New_York ───────────────────────────────────
 
 std::vector<int64_t> rth_session(int64_t open_z) {
     std::vector<int64_t> v;
@@ -246,7 +247,7 @@ std::vector<int64_t> rth_session(int64_t open_z) {
 }
 
 void test_nyse_intraday_grid_anchored_at_0930() {
-    std::printf("B. NYSE:F time(\"60\") == 09:30 + k h, \"240\" in {09:30, 13:30}, \"D\" 09:30 ET\n");
+    std::printf("B. NYSE:US_EQ_B time(\"60\") == 09:30 + k h, \"240\" in {09:30, 13:30}, \"D\" 09:30 ET\n");
     const int64_t tue_open = utc_ms(2025, 4, 1, 13, 30);     // Tue 09:30 EDT
     CHECK_EQ_MS(T(tue_open, "D", NY, RTH), tue_open);
     CHECK_EQ_MS(hhmm_ny(T(tue_open, "D", NY, RTH)), 930);
@@ -268,7 +269,7 @@ void test_nyse_intraday_grid_anchored_at_0930() {
     CHECK_EQ_MS(hhmm_ny(T(utc_ms(2025, 4, 1, 19, 45), "240", NY, RTH)), 1330);
     // The 13:30 bucket would end at 17:30, past the 16:00 close. time_close is
     // capped at the session-day end: a TradingView time_close("240") probe on
-    // NYSE:F reads 16:00 (never 17:30) for it.
+    // NYSE:US_EQ_B reads 16:00 (never 17:30) for it.
     CHECK_EQ_MS(TC(utc_ms(2025, 4, 1, 17, 30), "240", NY, RTH), utc_ms(2025, 4, 1, 20, 0));
     // With a session argument opening at 09:30 the grid is the same.
     CHECK_EQ_MS(pine_time(utc_ms(2025, 4, 1, 14, 0), "60", RTH, "", CHART, NY, RTH), tue_open);

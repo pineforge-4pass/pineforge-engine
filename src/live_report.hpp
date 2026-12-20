@@ -7,7 +7,7 @@
 #include <string>
 
 namespace pineforge {
-inline namespace engine_script_run_v20 {
+inline namespace engine_script_run_v23 {
 
 // A runner-owned view of one live stream, never broker or durable run state.
 // Construct a new accumulator when beginning another stream. The first read
@@ -35,6 +35,12 @@ public:
 
     report::LiveReportPatch update(const BacktestEngine& engine,
                                   std::uint64_t input_index, bool final_input = false);
+    // Stream these three suffixes in report order, with absolute indices.
+    // Rows are borrowed during the callback. Publish only on successful
+    // return; offsets and logical lengths stay in the returned patch.
+    report::LiveReportPatch visit_update(const BacktestEngine& engine,
+        std::uint64_t input_index, const report::LiveReportVisitor& visitor,
+        bool final_input = false);
     const report::LiveReportWork& work() const noexcept;
     std::uint64_t ratios_as_of_input() const noexcept;
 

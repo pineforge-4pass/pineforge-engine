@@ -117,7 +117,7 @@ def _write_tape(path: Path, rows: list[tuple[int, str, str, str, str]]) -> None:
 # The export's range: every campaign tape runs 2025-04-01 to
 # 2026-05-01, so the range-end bound never cuts the feeds below.
 WS_METRICS = {
-    "symbol": "NYSE:F", "interval": "1D",
+    "symbol": "NYSE:US_EQ_B", "interval": "1D",
     "from": "2025-04-01", "to": "2026-05-01",
     "deepBacktesting": True, "tapeChannel": "ws-report-v1",
     "rangeProvenance": {
@@ -221,7 +221,7 @@ SIX_TAPES = [
      [_utc_ms(2025, 11, 12, 3, 45), _utc_ms(2025, 11, 13, 3, 45), _utc_ms(2025, 11, 14, 3, 45),
       _utc_ms(2025, 11, 17, 3, 45), _utc_ms(2025, 11, 18, 3, 45)],
      _utc_ms(2025, 11, 17, 3, 45), _utc_ms(2025, 11, 14, 3, 45), DAY),
-    ("vasanth F@1D",
+    ("vasanth US_EQ_B@1D",
      [_utc_ms(2025, 10, 1, 13, 30), _utc_ms(2025, 10, 2, 13, 30), _utc_ms(2025, 10, 3, 13, 30),
       _utc_ms(2025, 10, 6, 13, 30), _utc_ms(2025, 10, 7, 13, 30)],
      _utc_ms(2025, 10, 6, 13, 30), _utc_ms(2025, 10, 3, 13, 30), DAY),
@@ -233,7 +233,7 @@ SIX_TAPES = [
      [_utc_ms(2025, 10, 28, 21), _utc_ms(2025, 10, 29, 21), _utc_ms(2025, 10, 30, 21),
       _utc_ms(2025, 11, 2, 22), _utc_ms(2025, 11, 3, 22)],
      _utc_ms(2025, 11, 2, 22), _utc_ms(2025, 10, 30, 21), DAY),
-    ("ayusattv AAPL@15",
+    ("ayusattv US_EQ_A@15",
      [_utc_ms(2025, 4, 9, 19, 15), _utc_ms(2025, 4, 9, 19, 30), _utc_ms(2025, 4, 9, 19, 45),
       _utc_ms(2025, 4, 10, 13, 30), _utc_ms(2025, 4, 10, 13, 45)],
      _utc_ms(2025, 4, 10, 13, 30), _utc_ms(2025, 4, 9, 19, 45), MIN15),
@@ -243,10 +243,10 @@ SIX_TAPES = [
 OLD_GATES = {
     "jos-protrader NQ1@1D": _utc_ms(2025, 6, 27, 22),
     "rakesh NIFTY@1D": _utc_ms(2025, 11, 15, 3, 45),
-    "vasanth F@1D": _utc_ms(2025, 10, 4, 13, 30),
+    "vasanth US_EQ_B@1D": _utc_ms(2025, 10, 4, 13, 30),
     "stockhunter2025 XAUUSD@1D": _utc_ms(2026, 1, 9, 22),
     "heneralmomo25 XAUUSD@1D (DST shift)": _utc_ms(2025, 10, 31, 22),
-    "ayusattv AAPL@15": _utc_ms(2025, 4, 10, 13),
+    "ayusattv US_EQ_A@15": _utc_ms(2025, 4, 10, 13),
 }
 
 
@@ -280,7 +280,7 @@ class SixTapesTests(unittest.TestCase):
 # --- the rule on synthetic feeds --------------------------------------
 
 class EmitWindowRuleTests(unittest.TestCase):
-    # NYSE:F 1D: weekday bars at 13:30 UTC, 2025-09-29 .. 2025-10-10.
+    # NYSE:US_EQ_B 1D: weekday bars at 13:30 UTC, 2025-09-29 .. 2025-10-10.
     F_1D = _weekday_stamps(_utc_ms(2025, 9, 29), _utc_ms(2025, 10, 10), 13, 30)
     MONDAY = _utc_ms(2025, 10, 6, 13, 30)
     FRIDAY = _utc_ms(2025, 10, 3, 13, 30)
@@ -567,7 +567,7 @@ class TvFirstBarTests(unittest.TestCase):
             (d / "metrics.json").write_text(json.dumps(ETH_METRICS), encoding="utf-8")
             self.assertEqual(run_strategy._tv_first_bar(d, {}), (
                 ETH_FIRST_BAR, "metrics.json rangeProvenance.returnedRange.from"))
-            # A session-bound lane: NYSE:F's range opens at 13:30 UTC.
+            # A session-bound lane: NYSE:US_EQ_B's range opens at 13:30 UTC.
             (d / "metrics.json").write_text(json.dumps(WS_METRICS), encoding="utf-8")
             self.assertEqual(run_strategy._tv_first_bar(d, {})[0], _utc_ms(2025, 4, 1, 13, 30))
 
@@ -660,7 +660,7 @@ class TvFirstBarTests(unittest.TestCase):
         self.assertIn("is on the loaded feed's first bar", _describe_tv_entry_window(w))
 
     def test_session_lane_first_bar(self) -> None:
-        # NYSE:F 15: TradingView's range opens on the 13:30 UTC session bar.
+        # NYSE:US_EQ_B 15: TradingView's range opens on the 13:30 UTC session bar.
         feed = _rth_15m_stamps([(2025, 4, 1), (2025, 4, 2)])
         fill = _utc_ms(2025, 4, 2, 14, 0)
         w = _tv_entry_emit_window(feed, fill, fill, MIN15, _utc_ms(2025, 4, 1, 13, 30))
@@ -673,6 +673,23 @@ class MainEmitWindowTests(unittest.TestCase):
     MONDAY = EmitWindowRuleTests.MONDAY
     FRIDAY = EmitWindowRuleTests.FRIDAY
     THURSDAY_EXIT = _utc_ms(2025, 10, 9, 13, 30)
+
+    def test_recorded_start_and_display_day_are_independent(self) -> None:
+        # Source: derived: rules :251, a 13:30 request shows entries from 00:00 UTC.
+        # A trade carried across midnight still belongs to the one recorded run.
+        midnight = _utc_ms(2025, 4, 1)
+        origin = midnight - HOUR
+        metrics = {**ETH_METRICS, "rangeProvenance": {
+            "returnedRange": {"from": origin, "to": RANGE_TO_MS},
+            "requestedRange": {"from": midnight + 13 * HOUR + 2 * MIN15, "to": RANGE_TO_MS}}}
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            feed, out = _probe(d, list(range(origin, L1_EXIT + MIN15, MIN15)),
+                               self._eth_tape(), metrics=metrics)
+            _run_main(d, feed, out, [_trade(origin, midnight + MIN15),
+                                     _trade(midnight, S1_EXIT), _trade(L1_FILL, L1_EXIT)])
+            self.assertEqual([c["trade_start_time_ms"] for c in _FakeStrategy.calls], [origin])
+            self.assertEqual(_entry_rows(out), ["2025-04-02 22:45", "2025-04-01 00:00"])
 
     def _tape(self) -> list[tuple[int, str, str, str, str]]:
         return [(1, "Exit long", _taipei(self.THURSDAY_EXIT), "X", "10.5"),
@@ -692,26 +709,19 @@ class MainEmitWindowTests(unittest.TestCase):
             feed, out = _probe(d, self.F_1D, self._tape())
             printed = _run_main(d, feed, out, self._engine_trades())
             call = _FakeStrategy.calls[0]
-            # Run one trades from the first loaded bar at or after TV's first
-            # computed bar; it enters before TV's first entry, so it runs again
-            # from Friday's bar. The feed is bounded at TV's range end as before.
+            # Source: derived: rules :251, the April start includes September and Friday entries.
             metrics = json.loads((d / "metrics.json").read_text(encoding="utf-8"))
             first_computed_ms = metrics["rangeProvenance"]["returnedRange"]["from"]
             expected_start = _feed_timestamps(feed, ohlcv_start_ms=first_computed_ms)[0]
             self.assertEqual([c["trade_start_time_ms"] for c in _FakeStrategy.calls],
-                             [expected_start, self.FRIDAY])
+                             [expected_start])
             self.assertEqual(call["ohlcv_end_ms"], RANGE_TO_MS)
             self.assertIsNone(call.get("ohlcv_start_ms"))
-            # Only the fill on TV's first entry bar is written: not the fill
-            # on the signal bar (TV did not report it), not the pre-window
-            # trade, not the entry after TV's last entry.
-            self.assertEqual(_entry_rows(out), ["2025-10-06 13:30"])
-            self.assertIn(
-                "  emit-window: start 2025-10-03 13:30 UTC = the feed bar before TV's "
-                "first entry bar 2025-10-06 13:30 UTC (widened from 2025-10-05 13:30 UTC",
-                printed)
+            self.assertEqual(_entry_rows(out), ["2025-10-06 13:30", "2025-10-03 13:30",
+                                                "2025-09-30 13:30"])
+            self.assertIn("entries reported from 2025-04-01 00:00 UTC", printed)
             self.assertEqual(printed.count("range-end:"), 1)
-            self.assertIn("1 trades (4 raw)", printed)
+            self.assertIn("3 trades (4 raw)", printed)
 
     def test_broker_flags_keep_their_meaning(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -720,7 +730,9 @@ class MainEmitWindowTests(unittest.TestCase):
             # --allow-trading-before-window: no gate, the same rows.
             _run_main(d, feed, out, self._engine_trades(), "--allow-trading-before-window")
             self.assertIsNone(_FakeStrategy.calls[0]["trade_start_time_ms"])
-            self.assertEqual(_entry_rows(out), ["2025-10-06 13:30"])
+            # Source: derived: rules :251, the command gate does not restrict the report date.
+            self.assertEqual(_entry_rows(out), ["2025-10-06 13:30", "2025-10-03 13:30",
+                                                "2025-09-30 13:30"])
             # --disable-trading-before-window is what a tape implies anyway.
             _run_main(d, feed, out, self._engine_trades(), "--disable-trading-before-window")
             metrics = json.loads((d / "metrics.json").read_text(encoding="utf-8"))
@@ -734,7 +746,7 @@ class MainEmitWindowTests(unittest.TestCase):
             self.assertNotIn("emit-window:", printed)
 
     def test_overnight_gap_15m_feed(self) -> None:
-        # The overnight-gap probe on AAPL@15 places a short on a session's last bar;
+        # The overnight-gap probe on US_EQ_A@15 places a short on a session's last bar;
         # it fills on the next session's first bar, using the fixture stamps below.
         stamps = _rth_15m_stamps([(2025, 4, 8), (2025, 4, 9), (2025, 4, 10), (2025, 4, 11)])
         signal, fill = _utc_ms(2025, 4, 9, 19, 45), _utc_ms(2025, 4, 10, 13, 30)
@@ -743,22 +755,20 @@ class MainEmitWindowTests(unittest.TestCase):
                 (1, "Entry short", _taipei(fill), "S", "10")]
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
-            feed, out = _probe(d, stamps, tape, metrics={**WS_METRICS, "symbol": "NASDAQ:AAPL",
+            feed, out = _probe(d, stamps, tape, metrics={**WS_METRICS, "symbol": "NASDAQ:US_EQ_A",
                                                          "interval": "15"})
             printed = _run_main(d, feed, out, [
                 _trade(signal, fill, is_long=False),
                 _trade(fill, exit_, is_long=False),
             ])
-            # Run one trades from the first loaded bar at or after TV's first
-            # computed bar; it enters on the signal bar, before TV's first entry,
-            # so it runs again from the signal bar.
+            # Source: derived: rules :251, retain the April 9 entry from the run begun in April.
             metrics = json.loads((d / "metrics.json").read_text(encoding="utf-8"))
             first_computed_ms = metrics["rangeProvenance"]["returnedRange"]["from"]
             expected_start = _feed_timestamps(feed, ohlcv_start_ms=first_computed_ms)[0]
             self.assertEqual([c["trade_start_time_ms"] for c in _FakeStrategy.calls],
-                             [expected_start, signal])
-            self.assertEqual(_entry_rows(out), ["2025-04-10 13:30"])
-            self.assertIn("widened from 2025-04-10 13:15 UTC", printed)
+                             [expected_start])
+            self.assertEqual(_entry_rows(out), ["2025-04-10 13:30", "2025-04-09 19:45"])
+            self.assertIn("entries reported from 2025-04-01 00:00 UTC", printed)
 
     def test_range_start_trim_is_the_loaded_feed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -769,9 +779,11 @@ class MainEmitWindowTests(unittest.TestCase):
             printed = _run_main(d, feed, out, self._engine_trades())
             call = _FakeStrategy.calls[0]
             self.assertEqual(call["ohlcv_start_ms"], self.MONDAY)
-            self.assertEqual(call["trade_start_time_ms"], self.MONDAY - DAY)
-            self.assertIn("is on the loaded feed's first bar 2025-10-06 13:30 UTC", printed)
-            self.assertEqual(_entry_rows(out), ["2025-10-06 13:30"])
+            # Source: derived: rules :251, the loaded feed starts on Monday but the list starts in April.
+            self.assertEqual(call["trade_start_time_ms"], self.MONDAY)
+            self.assertIn("start 2025-10-06 13:30 UTC", printed)
+            self.assertEqual(_entry_rows(out), ["2025-10-06 13:30", "2025-10-03 13:30",
+                                                "2025-09-30 13:30"])
             # Trimmed at the signal bar: it is the first loaded bar.
             feed, out = _probe(d, self.F_1D, self._tape(), inputs={"ohlcv_start_ms": self.FRIDAY})
             _run_main(d, feed, out, self._engine_trades())
@@ -806,8 +818,9 @@ class MainEmitWindowTests(unittest.TestCase):
             d = Path(tmp)
             feed, out = _probe(d, self.F_1D, tape)
             printed = _run_main(d, feed, out, self._engine_trades())
-            self.assertEqual(_FakeStrategy.calls[0]["trade_start_time_ms"], early - DAY)
-            self.assertIn("precedes the loaded feed: unchanged", printed)
+            # Source: derived: rules :251, computation starts at the first available chart bar.
+            self.assertEqual(_FakeStrategy.calls[0]["trade_start_time_ms"], self.F_1D[0])
+            self.assertIn("entries reported from 2025-04-01 00:00 UTC", printed)
             # Entries up to TV's last (= first) entry only: none of the
             # engine's trades, as before.
             self.assertEqual(_entry_rows(out), [])
@@ -840,11 +853,11 @@ class MainEmitWindowTests(unittest.TestCase):
             call = _FakeStrategy.calls[0]
             self.assertEqual(call["ohlcv_start_ms"], ETH_FIRST_BAR)
             self.assertEqual(call["trade_start_time_ms"], ETH_FIRST_BAR)
-            self.assertIn("= TV's first computed bar, where this run's feed starts", printed)
+            self.assertIn("start 2025-04-01 00:00 UTC; entries reported from 2025-04-01 00:00 UTC", printed)
             self.assertNotIn("run again from", printed)
-            # Reported rows: from one bar before TV's first entry, as always.
+            # Both entries are on or after the requested date.
             self.assertEqual(_entry_rows(out), ["2025-04-02 22:45", "2025-04-01 06:30"])
-            # The same feed, warmed from 2025-03-30: the signal-bar start.
+            # The same decision with a longer feed.
             feed, out = _probe(d, stamps, self._eth_tape(), metrics=ETH_METRICS)
             _run_main(d, feed, out, tv_like, "--disable-trading-before-window")
             self.assertEqual(len(_FakeStrategy.calls), 1)
@@ -854,10 +867,8 @@ class MainEmitWindowTests(unittest.TestCase):
             self.assertEqual(_FakeStrategy.calls[0]["trade_start_time_ms"], expected_start)
             self.assertEqual(_entry_rows(out), ["2025-04-02 22:45", "2025-04-01 06:30"])
 
-    def test_an_entry_before_tvs_first_entry_runs_again_from_the_signal_bar(self) -> None:
-        # The run from TradingView's first bar entered at 03:00, hours before
-        # TV's first entry (06:30), where TV filled nothing: its state is not
-        # TV's, so the probe runs again from the signal bar and reports that.
+    def test_an_entry_inside_the_day_keeps_the_recorded_run(self) -> None:
+        # Source: derived: rules :251, 03:00 follows midnight regardless of the first reference trade.
         stamps = list(range(_utc_ms(2025, 3, 30), _utc_ms(2025, 4, 4) + 1, MIN15))
         early = self._eth_engine_trades()
         again = self._eth_engine_trades()[1:2]
@@ -868,15 +879,11 @@ class MainEmitWindowTests(unittest.TestCase):
             printed = _run_main(d, feed, out, [], "--disable-trading-before-window",
                                 trades_by_call=[early, again])
             self.assertEqual([c["trade_start_time_ms"] for c in _FakeStrategy.calls],
-                             [ETH_FIRST_BAR, S1_FILL - MIN15])
-            self.assertIn(
-                "  emit-window: the run from TV's first computed bar entered at "
-                "2025-04-01 03:00 UTC, before TV's first entry, where TV filled nothing: "
-                "run again from 2025-04-01 06:15 UTC", printed)
-            # The rows written are the second run's.
-            self.assertEqual(_entry_rows(out), ["2025-04-01 06:30"])
-            # An entry ON the report bound (one bar before TV's first entry)
-            # is a reported row, not an early one: no second run.
+                             [ETH_FIRST_BAR])
+            self.assertNotIn("run again from", printed)
+            self.assertEqual(_entry_rows(out), ["2025-04-02 22:45", "2025-04-01 06:30",
+                                                "2025-04-01 03:00"])
+            # An entry on the signal bar is also inside the day.
             at_bound = [_trade(S1_FILL - MIN15, S1_EXIT)] + self._eth_engine_trades()[2:]
             printed = _run_main(d, feed, out, at_bound, "--disable-trading-before-window")
             self.assertEqual(len(_FakeStrategy.calls), 1)
@@ -889,7 +896,7 @@ class MainEmitWindowTests(unittest.TestCase):
         # TradingView's first fill on the feed's third bar (00:30): the signal
         # bar is 00:15, and the engine admits commands one bar before a gate,
         # so the signal-bar gate admits the first bar too -- a re-run would
-        # repeat the same run. The early 00:00 entry is simply not reported.
+        # repeat the same run. The early 00:00 entry is included.
         stamps = list(range(ETH_FIRST_BAR, _utc_ms(2025, 4, 2) + 1, MIN15))
         fill = ETH_FIRST_BAR + 2 * MIN15
         tape = [(1, "Exit long", _taipei(fill + HOUR), "X", "10.5"),
@@ -903,7 +910,8 @@ class MainEmitWindowTests(unittest.TestCase):
             self.assertEqual([c["trade_start_time_ms"] for c in _FakeStrategy.calls],
                              [ETH_FIRST_BAR])
             self.assertNotIn("run again from", printed)
-            self.assertEqual(_entry_rows(out), ["2025-04-01 00:30"])
+            # Source: derived: rules :251, the midnight boundary is inclusive.
+            self.assertEqual(_entry_rows(out), ["2025-04-01 00:30", "2025-04-01 00:00"])
 
     def test_a_browser_tape_keeps_the_signal_bar(self) -> None:
         # No returned range: TradingView's first bar is not on record.

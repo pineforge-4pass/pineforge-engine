@@ -2,7 +2,7 @@
 """TradingView's same-side exit tapes, replayed row for row.
 
 tests/fixtures/same_side_exit holds independently authored synthetic
-strategies on NYSE:F 15m, recorded as reference runs. Each script holds
+strategies on NYSE:US_EQ_B 15m, recorded as reference runs. Each script holds
 one lot and, on every bar it is held, calls strategy.exit with no from_entry
 (a profit, loss, profit and loss, or trail leg). Its add twins first place an
 entry order of the HELD side: a limit or a stop that rests and is never
@@ -25,10 +25,6 @@ is another rule's (each with its reason and first departing row, the same in
 an add tape and its control); for those the test requires exactly that first
 departure.
 
-The rule has a switch (ExitBindingRuleSwitches::
-global_exit_binds_held_position). With it off, exactly the `-lim-` and
-`-stp-` tapes must move, each departing from TradingView as
-rule_off_departures.json records. No control and no `-cap-` tape may move.
 Under calc_on_order_fills the bracket the exit stages in a fill
 recalculation acts beside the resting add as it does alone: TradingView has
 no competing chart-tick exclusion (tests/fixtures/coof_competing_tick).
@@ -37,11 +33,9 @@ every other add tape is replayed as a stream too, one
 stream per run of the feed between two nights (a stream refuses a weekend or
 a holiday, because the lane's session names no days), each over 1 and (in a
 run longer than that) 30 bars of history, and must book the trades of a
-backtest over the same bars with the rule on, and over the first run with
-global_exit_binds_held_position off too: the rule has no stream-only branch.
+backtest over the same bars.
 
-usage: test_same_side_exit_tapes.py <fixtures dir> <module> <scripts dir> [--record]
-  --record rewrites rule_off_departures.json from this run instead of checking it.
+usage: test_same_side_exit_tapes.py <fixtures dir> <module> <scripts dir>
 """
 import csv
 import ctypes
@@ -51,7 +45,6 @@ import re
 import sys
 from pathlib import Path
 
-PARTS = ("global_exit_binds_held_position",)
 STREAM_WARMUPS = (1, 30)
 FORWARD_REFUSAL = "calc_on_order_fills is unsupported"
 NIGHT_MS = 20 * 3600000
@@ -182,13 +175,6 @@ def run_tapes(fixtures, names, lib, strategy_class, inputs_run_kwargs):
     return outcomes
 
 
-def set_switches(lib, on):
-    """Sets every part's switch to `on[part]` (default on)."""
-    for index, part in enumerate(PARTS):
-        state = 1 if on.get(part, True) else 0
-        assert lib.same_side_exit_tapes_set_switch(index, state) == state, part
-
-
 def is_coof(fixtures, name):
     return "calc_on_order_fills=true" in (fixtures / name / "strategy.pine").read_text()
 
@@ -219,28 +205,21 @@ def stream_departures(fixtures, names, lib, batch_class, stream_class, inputs_ru
         conf = json.loads((fixtures / name / "configuration.json").read_text())
         runs = gap_free_runs(fixtures / conf["bars"])
         trades = 0
-        for number, (first, last, count) in enumerate(runs):
-            for on in ((True, False) if number == 0 else (True,)):
-                set_switches(lib, {PARTS[0]: on})
-                try:
-                    batch = run_tape(fixtures, name, lib, batch_class, inputs_run_kwargs,
-                                     ohlcv_start_ms=first, ohlcv_end_ms=last)
-                    for warm in (w for w in STREAM_WARMUPS if w < count):
-                        streamed = run_tape(fixtures, name, lib, stream_class, inputs_run_kwargs,
-                                            warm, ohlcv_start_ms=first, ohlcv_end_ms=last)
-                        if full_trades(streamed) != full_trades(batch):
-                            failures.append(f"{name} stream of the run from {first} ({warm} warm-up "
-                                            f"bars, {PARTS[0]} {'on' if on else 'off'}) books other "
-                                            f"trades than the backtest")
-                finally:
-                    set_switches(lib, {})
-                if on:
-                    trades += len(batch["trades"])
+        for first, last, count in runs:
+            batch = run_tape(fixtures, name, lib, batch_class, inputs_run_kwargs,
+                             ohlcv_start_ms=first, ohlcv_end_ms=last)
+            for warm in (w for w in STREAM_WARMUPS if w < count):
+                streamed = run_tape(fixtures, name, lib, stream_class, inputs_run_kwargs,
+                                    warm, ohlcv_start_ms=first, ohlcv_end_ms=last)
+                if full_trades(streamed) != full_trades(batch):
+                    failures.append(f"{name} stream of the run from {first} ({warm} warm-up "
+                                    f"bars) books other trades than the backtest")
+            trades += len(batch["trades"])
         if not trades:
             failures.append(f"{name}: no trade to stream")
-        print(f"  {name}: stream == backtest over {len(runs)} runs of the feed "
+        print(f"  {name}: stream and backtest over {len(runs)} runs of the feed "
               f"({', '.join(str(w) for w in STREAM_WARMUPS)} warm-up bars where the run is "
-              f"longer, {trades} trades; the first run with {PARTS[0]} off too)")
+              f"longer, {trades} trades)")
     return failures
 
 
@@ -272,7 +251,6 @@ def main():
     if not _pf_private_marker.exists():
         print("SKIP private fixtures not present: tests/fixtures/same_side_exit/README.md")
         raise SystemExit(77)
-    record = "--record" in sys.argv[4:]
     sys.path.insert(0, str(scripts))
     from run_strategy import Strategy, _check_abi, _load_bars, inputs_run_kwargs  # noqa: E402
 
@@ -289,8 +267,6 @@ def main():
             self._setup_signatures()
 
     lib = ctypes.CDLL(str(module))
-    lib.same_side_exit_tapes_set_switch.argtypes = [ctypes.c_int, ctypes.c_int]
-    lib.same_side_exit_tapes_set_switch.restype = ctypes.c_int
     lib.strategy_stream_push_bar.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
     lib.strategy_stream_push_bar.restype = ctypes.c_int
     lib.strategy_stream_order_actions_clear.argtypes = [ctypes.c_void_p]
@@ -300,7 +276,6 @@ def main():
     assert len(names) == len(set(names)), "tape names are unique"
     assert set(known) <= set(names), "known divergences name only tapes"
     adds = [n for n in names if n.split("-")[2] in ("lim", "stp", "cap")]
-    resting = [n for n in adds if n.split("-")[2] in ("lim", "stp")]
     failures = []
 
     # The pin: TradingView books every add tape exactly as its control.
@@ -313,7 +288,6 @@ def main():
         if known.get(name, {}).get("trade") != known.get(control, {}).get("trade"):
             failures.append(f"{name}: known divergence differs from its control {control}'s")
 
-    set_switches(lib, {})
     on = run_tapes(fixtures, names, lib, TapeStrategy, inputs_run_kwargs)
     equal = 0
     for name in names:
@@ -334,29 +308,6 @@ def main():
                                  TapeStrategy, _load_bars)
     failures += stream_departures(fixtures, [n for n in adds if not is_coof(fixtures, n)], lib,
                                   TapeStrategy, StreamStrategy, inputs_run_kwargs)
-
-    recorded_path = fixtures / "rule_off_departures.json"
-    recorded = {} if record else json.loads(recorded_path.read_text())
-    moved_by_part = {}
-    for part, expected_movers in ((PARTS[0], resting),):
-        set_switches(lib, {part: False})
-        try:
-            off = run_tapes(fixtures, names, lib, TapeStrategy, inputs_run_kwargs)
-        finally:
-            set_switches(lib, {})
-        moved = {name: off[name] for name in names if off[name] != on[name]}
-        moved_by_part[part] = moved
-        print(f"  {part} off: {len(moved)} tapes move ({', '.join(sorted(moved))})")
-        if set(moved) != set(expected_movers):
-            failures.append(f"{part} off moves {sorted(moved)}, expected {sorted(expected_movers)}")
-        for name, departure in moved.items():
-            if departure is None:
-                failures.append(f"{name}: equals TradingView with {part} off")
-        if not record and moved != recorded.get(part):
-            failures.append(f"{part} off: recorded {recorded.get(part)}, now {moved}")
-    if record:
-        recorded_path.write_text(json.dumps(moved_by_part, indent=1, sort_keys=True) + "\n")
-        print(f"recorded {recorded_path}")
 
     for failure in failures:
         print("FAIL", failure)

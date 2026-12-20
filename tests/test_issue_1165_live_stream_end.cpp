@@ -756,15 +756,21 @@ void check_report_is_open(const std::string& raw_json, const std::string& label)
         require(!curve.items.empty(),
                 label + ": expected non-empty equity_curve");
         const double open_profit = doc.at("open_profit").as_double();
+        // Source: derived: rules :259, :202, the last close is above the one-unit entry at 115.
         require(open_profit > 0.0,
                 label + ": expected positive open_profit for open position");
-        require(double_equal(curve.items.back().at("open_profit").as_double(), open_profit),
-                label + ": equity_curve open_profit mismatch with top-level open_profit");
+        // Source: derived: rules-o :253 (6e), lines 528-529,632,647,753-759; expectation corrected: 0 -> 75, because the mark uses the chart close.
+        require(double_equal(curve.items.back().at("open_profit").as_double(), (100.0 + 360 * 0.25) - 115.0),
+                label + ": expected the open gain at the sixth hourly close");
         const double equity = doc.at("equity").as_double();
-        require(double_equal(curve.items.back().at("equity").as_double(), equity),
-                label + ": equity_curve equity mismatch with top-level equity");
+        // Source: derived: rules-o :253 (6e), lines 528-529,637,647,753-759; expectation corrected: 10000 -> 10075, because the mark uses the chart close.
+        require(double_equal(curve.items.back().at("equity").as_double(), 10000.0 + ((100.0 + 360 * 0.25) - 115.0)),
+                label + ": expected capital plus the open gain at the sixth hourly close");
+        // Source: derived: rules :259, :202, the open gain raises the final equity above 10000.
         require(equity > 10000.0,
                 label + ": expected equity above initial capital for open position");
+        require(double_equal(equity, 10000.0 + open_profit),
+                label + ": closing equity must include the open gain once");
     } catch (const std::exception& e) {
         throw std::runtime_error(with_report_snippet(e.what(), raw_json));
     }

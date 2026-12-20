@@ -3,6 +3,7 @@
 #include "sha256.hpp"
 
 #include <pineforge/version.h>
+#include <pineforge/cache_policy.hpp>
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -25,7 +26,7 @@ namespace report_sink {
 namespace {
 
 constexpr std::int64_t safe_integer = INT64_C(9007199254740991);
-constexpr std::size_t max_line = 1024 * 1024;
+constexpr std::size_t max_line = CacheDefaults::TextWindows::run_name_bytes;
 constexpr std::size_t io_window = 64 * 1024;
 constexpr std::size_t io_alignment = 4096;
 constexpr std::array<char, 7> tags{{'E', 'T', 'O', 'V', 'K', 'X', 'H'}};
@@ -43,7 +44,8 @@ struct Line {
     void append(std::string_view value) {
         if (value.size() >= bytes.size() - used)
             invalid("report sink line exceeds 1 MiB including LF");
-        if (!value.empty()) std::memcpy(bytes.data() + used, value.data(), value.size());
+        // A valid multi-byte scalar may overlap its staged raw spelling.
+        if (!value.empty()) std::memmove(bytes.data() + used, value.data(), value.size());
         used += value.size();
     }
     void append(char value) { append(std::string_view(&value, 1)); }
@@ -117,9 +119,8 @@ void real(Out& out, double value) {
 }
 
 template<class Out>
-void string(Out& out, std::string_view utf8) {
+void string_body(Out& out, std::string_view utf8) {
     static constexpr char hex[] = "0123456789abcdef";
-    out.append('"');
     for (std::size_t i = 0; i < utf8.size();) {
         const auto byte = static_cast<unsigned char>(utf8[i]);
         if (byte < 0x20) {
@@ -150,12 +151,45 @@ void string(Out& out, std::string_view utf8) {
             else { out.append("\xef\xbf\xbd"); ++i; }
         }
     }
+}
+
+template<class Out>
+void string(Out& out, std::string_view utf8) {
+    out.append('"');
+    string_body(out, utf8);
     out.append('"');
 }
 
 void wire_string(Line& out, std::string_view value) {
     if (value.size() >= max_line) invalid("report sink string exceeds the line bound");
     string(out, value);
+}
+
+void wire_field(Line& out, const TradeFieldReader& fields, report::TradeTextV1 field) {
+    // Use the unused tail of the existing line for raw bytes. The escaped
+    // spelling never shrinks. Count even a field that cannot fit so the
+    // existing raw-field and cumulative-line errors keep their precedence.
+    std::size_t length = 0;
+    fields(field, [&](std::string_view part) {
+        if (part.size() >= max_line - length) invalid("report sink string exceeds the line bound");
+        if (!part.empty() && length + part.size() <= max_line - out.used)
+            std::memcpy(out.bytes.data() + out.used + length, part.data(), part.size());
+        length += part.size();
+    });
+    if (length >= max_line - out.used) invalid("report sink line exceeds 1 MiB including LF");
+    const auto* start = out.bytes.data() + out.used;
+    struct Count {
+        std::size_t size = 2;
+        void append(std::string_view text) { size += text.size(); }
+        void append(char) { ++size; }
+    } count;
+    string_body(count, {start, length});
+    if (count.size >= max_line - out.used) invalid("report sink line exceeds 1 MiB including LF");
+    // Leave enough space before the first input byte for *all* expansion
+    // and both quotes. The output cursor cannot catch unread input.
+    char* raw = out.bytes.data() + out.used + count.size - length;
+    std::memmove(raw, start, length);
+    string(out, {raw, length});
 }
 
 struct Column { std::string_view field, type, unit; };
@@ -174,6 +208,7 @@ constexpr Column trade_columns[] = {
     {"exit_bar_index", "i64", "script_bar"}, {"open_at_end", "bool", ""},
     {"entry_incarnation", "u64", ""}, {"close_cause", "i64", ""},
     {"entry_id", "str", ""}, {"exit_id", "str", ""}, {"exit_comment", "str", ""},
+    {"entry_commission", "f64?", "account_ccy"},
 };
 constexpr Column event_columns[] = {
     {"sequence", "u64", ""}, {"output_index", "i64", ""}, {"bar_index", "i64", ""},
@@ -219,14 +254,12 @@ void columns(char tag, const RecordSet& records, Emit emit) {
     }
 }
 
-void header(Line& line, const std::string& run_id, const RecordSet& records) {
+void header(Line& line, const RecordSet& records) {
     if (records.series_slots < 0 || records.constant_count < 0
             || records.series_slots > static_cast<std::int64_t>(max_line)
             || records.constant_count > static_cast<std::int64_t>(max_line))
         invalid("report sink descriptor count exceeds the line bound");
-    line.clear();
-    line.append("{\"schema\":\"pf-report-sink\",\"version\":1,\"run_id\":");
-    wire_string(line, run_id);
+    if (line.used == max_line) invalid("report sink string exceeds the line bound");
     line.append(",\"engine\":"); string(line, PINEFORGE_VERSION_STRING);
     line.append(",\"records\":[");
     bool first_record = true;
@@ -266,10 +299,11 @@ void hash64(Line& line, std::uint64_t value) {
     line.append(std::string_view(text, 18));
 }
 
-void append_values(Line& line, const double* values, std::int64_t count, std::int64_t expected) {
+void append_values(Line& line, const LineWriter::ValueAt& values, std::int64_t count,
+                   std::int64_t expected) {
     if (count != expected || count < 0 || (count > 0 && !values))
         invalid("report sink values differ from the header field count");
-    for (std::int64_t i = 0; i < count; ++i) { line.append(','); real(line, values[i]); }
+    for (std::int64_t i = 0; i < count; ++i) { line.append(','); real(line, values(i)); }
     line.append(']');
 }
 
@@ -294,9 +328,32 @@ std::string escaped_string(std::string_view utf8) {
     return std::move(out.value);
 }
 
+void visit_escaped_string(std::string_view utf8, std::size_t window_bytes,
+                          const std::function<void(std::string_view)>& visit) {
+    struct Output {
+        const std::function<void(std::string_view)>& visit;
+        std::size_t width;
+        std::array<char, CacheDefaults::TextWindows::chunk_bytes> data{};
+        std::size_t used = 0;
+        void flush() {
+            if (used) visit({data.data(),used});
+            used = 0;
+        }
+        void append(char c) {
+            data[used++] = c;
+            if (used == width) flush();
+        }
+        void append(std::string_view bytes) {
+            for (const auto c : bytes) append(c);
+        }
+    } out{visit, std::clamp<std::size_t>(window_bytes, 1, CacheDefaults::TextWindows::chunk_bytes)};
+    string(out,utf8);
+    out.flush();
+}
+
 struct LineWriter::State {
     enum class Phase { configured, writing, complete, failed };
-    std::string path, run_id, scratch_dir;
+    std::string path;
     int descriptor = -1;
     bool borrowed = false;
     bool socket = false;
@@ -316,17 +373,33 @@ struct LineWriter::State {
     bool has_equity_time = false;
     std::int64_t equity_time = 0;
 
+    // Stage the copied name directly in the already allocated header line.
+    // Reserve the two terminal used counts for the two existing header
+    // errors. A companion discards this prefix before encoding its header.
+    void stage_name(const char* name) {
+        const auto n = name ? ::strnlen(name, max_line) : 0;
+        if (n == max_line) {
+            scratch.used = max_line;
+            return;
+        }
+        scratch.append("{\"schema\":\"pf-report-sink\",\"version\":1,\"run_id\":");
+        struct Prefix {
+            Line& line;
+            void append(std::string_view bytes) {
+                if (bytes.size() >= max_line - line.used) line.used = max_line - 1;
+                else line.append(bytes);
+            }
+            void append(char c) { append(std::string_view(&c, 1)); }
+        } prefix{scratch};
+        string(prefix, std::string_view(name ? name : "", n));
+    }
+
     explicit State(const pf_report_sink_v1& sink) {
         if (sink.struct_size != sizeof(pf_report_sink_v1) || sink.version != 1
                 || !sink.path || !*sink.path)
             invalid("invalid report sink descriptor");
-        path = sink.path;
-        run_id = sink.run_id ? sink.run_id : "";
-        if (sink.scratch_dir) scratch_dir = sink.scratch_dir;
-        else {
-            const auto slash = path.find_last_of('/');
-            scratch_dir = slash == std::string::npos ? "." : slash == 0 ? "/" : path.substr(0, slash);
-        }
+        path.assign(sink.path, ::strnlen(sink.path, CacheDefaults::TextWindows::path_bytes));
+        stage_name(sink.run_id);
         const auto address = reinterpret_cast<std::uintptr_t>(storage.data());
         buffer = reinterpret_cast<char*>((address + io_alignment - 1) & ~(io_alignment - 1));
     }
@@ -337,7 +410,7 @@ struct LineWriter::State {
             invalid("invalid report sink fd descriptor");
         descriptor = sink.fd;
         borrowed = true;
-        run_id = sink.run_id ? sink.run_id : "";
+        stage_name(sink.run_id);
         const auto address = reinterpret_cast<std::uintptr_t>(storage.data());
         buffer = reinterpret_cast<char*>((address + io_alignment - 1) & ~(io_alignment - 1));
     }
@@ -354,6 +427,9 @@ struct LineWriter::State {
     void fail() noexcept {
         if (phase != Phase::complete) { phase = Phase::failed; used = 0; }
     }
+    template<class Fields>
+    void trade_row(std::int64_t n, const pf_trade_t& trade, std::uint64_t entry_incarnation,
+                   std::int64_t close_cause, Fields fields);
     [[noreturn]] void io_error(const char* operation, int number) {
         fail();
         throw WriterError(WriterFailure::io, std::string("report sink ") + operation + ": "
@@ -454,18 +530,22 @@ struct LineWriter::State {
         if (status < 0) io_error("synchronize failed", errno);
         unsynced = false;
     }
-    void append(std::string_view bytes) {
+    void line(bool hashed = true) {
+        // Line::append reserves the LF, even at the line limit.
+        scratch.bytes[scratch.used] = '\n';
+        std::string_view bytes{scratch.bytes.data(), scratch.used + 1};
         while (!bytes.empty()) {
             const auto take = std::min(io_window - used, bytes.size());
             std::memcpy(buffer + used, bytes.data(), take);
             used += take;
             bytes.remove_prefix(take);
-            if (used == io_window) flush();
+            if (used == io_window) {
+                // Hash each window once, just before losing its bytes. A
+                // trailer can fill a window whose prefix was already hashed.
+                if (hashed) hash.update({buffer, used});
+                flush();
+            }
         }
-    }
-    void line(bool hashed = true) {
-        if (hashed) { hash.update(scratch.view()); hash.update("\n"); }
-        append(scratch.view()); append("\n");
     }
     std::array<std::int64_t, 7> counts() const {
         return {{trailer.count_e, trailer.count_t, trailer.count_o, trailer.count_v,
@@ -521,6 +601,7 @@ void LineWriter::finish_companion(std::string_view counts, std::string_view base
     if (state.phase == State::Phase::complete) return;
     try {
         state.require_writing();
+        state.hash.update({state.buffer, state.used});
         const auto digest = state.hash.hex_digest();
         auto& line = state.scratch;
         line.clear();
@@ -543,7 +624,7 @@ void LineWriter::write_header(const RecordSet& records) {
     try {
         if (state.phase != State::Phase::configured)
             throw WriterError(WriterFailure::invalid_state, "report sink header was already attempted");
-        header(state.scratch, state.run_id, records);
+        header(state.scratch, records);
         if (state.borrowed) {
             state.validate_stream();
         } else {
@@ -588,7 +669,29 @@ void LineWriter::write_t(std::int64_t n, const pf_trade_t& trade,
                          std::uint64_t entry_incarnation, std::int64_t close_cause,
                          std::string_view entry_id, std::string_view exit_id,
                          std::string_view exit_comment) {
-    auto& state = *state_;
+    state_->trade_row(n, trade, entry_incarnation, close_cause, [&](Line& line) {
+        for (const auto value : {entry_id, exit_id, exit_comment}) {
+            line.append(','); wire_string(line, value);
+        }
+    });
+}
+
+void LineWriter::write_trade_fields(std::int64_t n, const pf_trade_t& trade,
+                                    std::uint64_t entry_incarnation, std::int64_t close_cause,
+                                    const TradeFieldReader& fields) {
+    state_->trade_row(n, trade, entry_incarnation, close_cause, [&](Line& line) {
+        using Field = report::TradeTextV1;
+        for (const auto field : {Field::EntryId, Field::ExitId, Field::ExitComment}) {
+            line.append(','); wire_field(line, fields, field);
+        }
+    });
+}
+
+template<class Fields>
+void LineWriter::State::trade_row(std::int64_t n, const pf_trade_t& trade,
+                                  std::uint64_t entry_incarnation, std::int64_t close_cause,
+                                  Fields fields) {
+    auto& state = *this;
     try {
         state.require_writing();
         if (state.trailer.count_t == safe_integer || n != state.trailer.count_t + 1)
@@ -605,9 +708,8 @@ void LineWriter::write_t(std::int64_t n, const pf_trade_t& trade,
         line.append(','); integer(line, trade.exit_bar_index);
         line.append(trade.open_at_end ? ",true," : ",false,");
         unsigned_integer(line, entry_incarnation); line.append(','); integer(line, close_cause);
-        for (const auto value : {entry_id, exit_id, exit_comment}) {
-            line.append(','); wire_string(line, value);
-        }
+        fields(line);
+        line.append(','); real(line, trade.entry_commission);
         line.append(']'); state.line(); ++state.trailer.count_t;
         if (trade.entry_bar_index <= 0) state.diagnostics.trade_at_start = 1;
     } catch (...) { state.fail(); throw; }
@@ -655,6 +757,9 @@ Trailer LineWriter::write_trailer() {
     off_t record_end = -1;
     try {
         state.require_writing();
+        // A stream flush releases the tail; a file flush retains it for
+        // aligned rewrite. Consume exactly the logical bytes before either.
+        state.hash.update({state.buffer, state.used});
         state.flush();
         const auto digest = state.hash.hex_digest();
         auto& line = state.scratch;
@@ -689,6 +794,13 @@ Trailer LineWriter::write_trailer() {
 
 void LineWriter::write_o(std::int64_t row, std::int64_t open_ms, std::int64_t close_ms,
                          const double* values, std::int64_t count) {
+    ValueAt read;
+    if (values) read = [values](std::size_t i) { return values[i]; };
+    write_o_from(row,open_ms,close_ms,read,count);
+}
+
+void LineWriter::write_o_from(std::int64_t row, std::int64_t open_ms, std::int64_t close_ms,
+                              const ValueAt& values, std::int64_t count) {
     auto& state = *state_;
     state.record('O', state.trailer.count_o, [&](Line& line) {
         if (row != state.trailer.count_o)
@@ -721,6 +833,12 @@ void LineWriter::write_v(const pf_output_event_v1_t& event, std::string_view mes
 }
 
 void LineWriter::write_k(const double* values, std::int64_t count) {
+    ValueAt read;
+    if (values) read = [values](std::size_t i) { return values[i]; };
+    write_k_from(read,count);
+}
+
+void LineWriter::write_k_from(const ValueAt& values, std::int64_t count) {
     auto& state = *state_;
     state.record('K', state.trailer.count_k, [&](Line& line) {
         if (state.trailer.count_k != 0) invalid("report sink constants were already written");

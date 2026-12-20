@@ -3,6 +3,7 @@
 // The native run supplies no sink or scratch-directory argument.
 #define PINEFORGE_TEST_SCRATCH_ATTRIBUTION 1
 #include "default_scratch_tmpfs_fixture.hpp"
+#include <pineforge/cache_policy.hpp>
 
 #if defined(__linux__)
 namespace {
@@ -14,6 +15,11 @@ void row() {
     const auto before = descriptor_count();
     {
         Host host;
+        // The shared run file is created on spill. Force the one-trade
+        // ledger to spill without supplying a scratch directory.
+        auto policy = host.cache_policy_config();
+        policy.ta_history_pages = pineforge::CacheCapacity{0};
+        host.set_cache_policy(policy);
         run(host);
         require_success(host);
         Report report(host);

@@ -15,8 +15,7 @@
 // 1-minute feed for IntrabarPath::lower_tf:
 //   1. the table, including the rows between the listed ones;
 //   2. a 24x7 15m chart: 2-minute intrabars, the :14-:16 straddler owned by
-//      the :15 bar behind a one-price bar at that bar's own open, and a
-//      one-price bar at the :00 bar's own close for the minute it lost;
+//      the :15 bar, with the chart supplying both boundary quotes;
 //   3. a session anchored at 09:15 (NSE): the 2-minute grid starts at the
 //      session's open, and its last intrabar is cut at the close;
 //   4. a 1D chart of a 09:30-16:00 session: seven hourly intrabars, the last
@@ -73,11 +72,6 @@ bool same(const std::vector<Bar>& a, const std::vector<Bar>& b) {
     return true;
 }
 
-bool one_price(const Bar& b, double price) {
-    return b.open == price && b.high == price && b.low == price && b.close == price
-        && b.volume == 0.0;
-}
-
 void print(const char* label, const std::vector<Bar>& path, std::int64_t origin) {
     std::printf("%s:", label);
     for (const Bar& b : path) {
@@ -89,13 +83,16 @@ void print(const char* label, const std::vector<Bar>& path, std::int64_t origin)
 
 // 1. The table.
 void table() {
+    // expectation corrected: 1S -> 2S, because all 32 observed 15S bars used two-second bars.
     const char* rows[][2] = {
-        {"1S", "1S"}, {"15S", "1S"}, {"30S", "5S"}, {"45S", "5S"},
+        {"1S", "1S"}, {"14S", "1S"}, {"15S", "2S"}, {"29S", "2S"},
+        {"30S", "5S"}, {"45S", "5S"},
         {"1", "10S"}, {"3", "10S"}, {"5", "30S"}, {"7", "30S"},
         {"10", "1"}, {"12", "1"}, {"15", "2"}, {"20", "2"}, {"25", "2"},
         {"30", "5"}, {"45", "5"}, {"60", "10"}, {"120", "10"}, {"180", "10"},
-        {"240", "30"}, {"720", "30"}, {"1440", "60"},
+        {"239", "10"}, {"240", "30"}, {"720", "30"}, {"1439", "30"}, {"1440", "30"},
         {"D", "60"}, {"1D", "60"}, {"2D", "60"}, {"3D", "240"}, {"5D", "240"},
+        {"6D", "240"}, {"7D", "240"}, {"8D", "240"},
         {"W", "1D"}, {"1W", "1D"}, {"1M", "1D"}, {"3M", "1D"},
     };
     for (const auto& row : rows) {
@@ -114,11 +111,10 @@ void fifteen_minute_straddle() {
     const auto path = tradingview_magnifier_bars(feed.data(), static_cast<int>(feed.size()),
                                                  "1", "15", "24x7", "UTC");
     print("15m", path, t0);
-    // :00 bar: [0,2) .. [12,14) and its own close (minute :14's close).
-    // :15 bar: its own open (minute :15's), the [14,16) straddler, [16,18) ..
-    // [28,30).
-    CHECK(path.size() == 7 + 1 + 1 + 8);
-    if (path.size() != 17) return;
+    // Recorded on TradingView (2026-12-15): a smaller bar belongs to the chart bar in which it ends.
+    // Seven pairs precede the boundary. The next eight start with [14,16).
+    CHECK(path.size() == 7 + 8);
+    if (path.size() != 15) return;
     for (int k = 0; k < 7; ++k) {
         const Bar& b = path[static_cast<std::size_t>(k)];
         CHECK(b.timestamp == t0 + 2 * k * kMin);
@@ -128,18 +124,14 @@ void fifteen_minute_straddle() {
         CHECK(b.low == feed[static_cast<std::size_t>(2 * k)].low);
         CHECK(b.volume == 2.0);
     }
-    CHECK(one_price(path[7], feed[14].close));
-    CHECK(path[7].timestamp == t0 + 14 * kMin);
-    CHECK(one_price(path[8], feed[15].open));
-    CHECK(path[8].timestamp == t0 + 15 * kMin);
-    const Bar& straddler = path[9];
-    CHECK(straddler.timestamp == t0 + 15 * kMin + 1);
+    const Bar& straddler = path[7];
+    CHECK(straddler.timestamp == t0 + 15 * kMin);
     CHECK(straddler.open == feed[14].open);
     CHECK(straddler.low == feed[14].low);
     CHECK(straddler.high == feed[15].high);
     CHECK(straddler.close == feed[15].close);
     for (int k = 0; k < 7; ++k) {
-        const Bar& b = path[static_cast<std::size_t>(10 + k)];
+        const Bar& b = path[static_cast<std::size_t>(8 + k)];
         CHECK(b.timestamp == t0 + (16 + 2 * k) * kMin);
         CHECK(b.open == feed[static_cast<std::size_t>(16 + 2 * k)].open);
         CHECK(b.close == feed[static_cast<std::size_t>(17 + 2 * k)].close);
@@ -166,10 +158,10 @@ void session_anchor_and_close() {
     CHECK(at_930 > 0);
     if (at_930 > 0) {
         const auto i = static_cast<std::size_t>(at_930);
-        CHECK(one_price(path[i], feed[15].open));
-        CHECK(one_price(path[i - 1], feed[14].close));   // the 09:15 bar's own close
-        CHECK(path[i + 1].timestamp == open + 15 * kMin + 1);
-        CHECK(path[i + 1].open == feed[14].open && path[i + 1].close == feed[15].close);
+        // Recorded on TradingView (2026-12-15): the first owned open can precede the chart boundary.
+        CHECK(path[i - 1].close == feed[13].close);
+        CHECK(path[i].timestamp == open + 15 * kMin);
+        CHECK(path[i].open == feed[14].open && path[i].close == feed[15].close);
     }
     // The session's last chart bar, 15:15: its last intrabar is [15:29,
     // 15:30), cut at the close -- one minute, owned by that bar, no close bar.

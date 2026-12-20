@@ -4,7 +4,7 @@
 // deliver_intrabar_script chose a script bar's lower bars by testing EVERY
 // bar of IntrabarPath::lower_tf against the script bar's window, so each
 // script bar cost the length of the whole feed and a lower-timeframe run was
-// quadratic in its length: 47 us per bar at 20,000 bars on spark in lane
+// quadratic in its length: 47 us per bar at 20,000 bars on a test host in lane
 // PERF0-K, and the scan ran even where no window can hold a bar (a raw-label
 // partition is zero-width, so every script bar there falls back to its own
 // OHLC path after the scan). preflight_intrabar_path refuses a lower feed
@@ -431,13 +431,16 @@ struct Pinned {
 //   k24-lower-tiling: continuation 13919656791735621389ull -> 2399848383813782298ull, broker 141878967005553741ull -> 15498009011447845932ull
 //   k24-lower-ragged: continuation 402609933629186166ull -> 15693711423535157205ull, broker 16362418212088187476ull -> 17541304345566228547ull
 //   k24-lower-raw: continuation 3468495986851218144ull -> 3452767166169586140ull, broker 6617510645695267944ull -> 15034104179332359922ull
+// expectation corrected (own record): the ragged lower feed has 2120 points instead of 2520, its trades are unchanged
+// the state hashes follow version 11 of the native state hash
+// expectation corrected: continuation and broker hashes only; trades, digests and points hold.
 const Pinned kPinned[] = {
     {Feed::Tiling, false, "k24-lower-tiling",
-     {39, 0xd2ac6e3a775d5206ull, 4800ull, 2399848383813782298ull, 15498009011447845932ull}},
+     {39, 0xd2ac6e3a775d5206ull, 4800ull, 17356586161856217482ull, 17752517271209664093ull}},
     {Feed::Ragged, false, "k24-lower-ragged",
-     {39, 0xd1675820a42f7e8cull, 2520ull, 15693711423535157205ull, 17541304345566228547ull}},
+     {39, 0xd1675820a42f7e8cull, 2120ull, 6118738634743766603ull, 16628673237870729257ull}},
     {Feed::Tiling, true, "k24-lower-raw",
-     {39, 0xd1675820a42f7e8cull, 960ull, 3452767166169586140ull, 15034104179332359922ull}},
+     {39, 0xd1675820a42f7e8cull, 960ull, 807497529459118025ull, 9515935934296970655ull}},
 };
 
 void the_selected_sub_bars_feed_the_same_run() {

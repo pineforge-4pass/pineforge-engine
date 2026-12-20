@@ -13,6 +13,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 import run_json
 from run_json_codes_test import assert_run_json_codes_catalogued, catalogued, fake_lib
+from run_json_metrics_only_test import apply_closed_trade_summary
 import test_run_json_sink as ordinary
 from test_run_json_sink import frozen  # noqa: F401
 
@@ -27,6 +28,7 @@ def test_default_route_on_tmpfs_tmpdir(tmp_path, monkeypatch, frozen, kind, sink
         library=ordinary.without_report_sink(ordinary.SinkLibrary()))
     assert reference[0] == 0 and reference[2] == ""
     expected = json.loads(reference[1])
+    apply_closed_trade_summary(expected)
     # Revision 3.1 names finite cagr/calmar on this four-minute curve.
     expected["diagnostics"]["annualization"] = {
         "cagr": "simple_proportional_subday",

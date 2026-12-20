@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_equity_runup_zero_high)
+pineforge_add_unit_test(test_equity_runup_zero_high)

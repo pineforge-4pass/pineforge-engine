@@ -8,9 +8,8 @@
 
 namespace pineforge::source {
 
-// D3-a is pending. MAP: strategy(na/computed expression) is not emitted as a
-// numeric member; omissions are finite. No script provenance for a raw host
-// NaN is established, so preserve it. The supervisor can flip this one line.
+// Keep raw host NaNs in the declaration. Margin checks use the effective
+// percentages so an omitted side is valid independently of the NaN policy.
 inline constexpr bool kDeclarationNanIsInvalid = false;
 
 inline bool declaration_value_is_invalid(double value) noexcept {
@@ -25,11 +24,12 @@ inline void admit_strategy_declaration(const PineStrategyConfig& config) {
         throw_strategy_value_invalid(value_field::strategy_default_qty_value,
                                      StrategyValueReason::nonfinite);
     }
-    if (declaration_value_is_invalid(config.margin_long)) {
+    const auto terms = config.with_margins();
+    if (declaration_value_is_invalid(terms.margin_long)) {
         throw_strategy_value_invalid(value_field::strategy_margin_long,
                                      StrategyValueReason::nonfinite);
     }
-    if (declaration_value_is_invalid(config.margin_short)) {
+    if (declaration_value_is_invalid(terms.margin_short)) {
         throw_strategy_value_invalid(value_field::strategy_margin_short,
                                      StrategyValueReason::nonfinite);
     }

@@ -92,7 +92,7 @@ constexpr double kCloseQty = 12.0;
 //   any-rule:  the id's own lot, 30, closes: flat.
 //   ledger:    the id's close ledger holds the 30 units the reversal entered,
 //              none of them booked yet: 30 closes: flat.
-// A strategy.close(id) row carries the exit id "__close__" + id
+// A strategy.close(id) row carries the exit id "Close entry(s) order " + id
 // (docs/pages/live-surface.md).
 
 enum class Reader { Percent, Quantity, AnyRule, Ledger };
@@ -221,7 +221,8 @@ void verify(const CloseHost& host, Checks& checks) {
     // closes its part of the lot the reversal opened.
     const std::vector<ExpectedRow> rows{
         {host.first_id, !host.into_long, kFirstQty, 1, 3, nullptr},
-        {"X", host.into_long, closed, 3, 5, "__close__X"}};
+        // strategy.close("X") closed the reversal lot in whole or in part.
+        {"X", host.into_long, closed, 3, 5, "Close entry(s) order X"}};
 
     checks.count(static_cast<long long>(host.closed_trade_count()),
                  static_cast<long long>(rows.size()), "closed rows after the run");

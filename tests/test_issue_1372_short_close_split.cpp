@@ -126,7 +126,7 @@ public:
     bool call_at(int bar) const {
         for (int i = 0; i < trade_count(); ++i) {
             const Trade t = get_trade(i);
-            if (t.exit_id == "__margin_call__" && t.exit_time == at(bar)) return true;
+            if (t.exit_id == "Close position order" && t.exit_time == at(bar)) return true;
         }
         return false;
     }
@@ -156,7 +156,7 @@ void earlier_call_then_reversal() {
     book.feed({kSignal, kSignal, kSignal, kCallOpen, kCallOpen}, kSecondCallOpen);
     CHECK(book.trade_count() == 3);
     book.expect_seed();
-    book.expect_short(1, 1.0, 3, kCallOpen, "__margin_call__");
+    book.expect_short(1, 1.0, 3, kCallOpen, "Close position order");
     book.expect_short(2, kHeld - 1.0, 5, kSecondCallOpen, "Long");
     CHECK(!book.call_at(5));
     CHECK(book.position() == kLongQty);
@@ -169,7 +169,7 @@ void close_then_reversal() {
     book.feed(kFlat, kCallOpen);
     CHECK(book.trade_count() == 2);
     book.expect_seed();
-    book.expect_short(1, kHeld, 4, kCallOpen, "__close__Short");
+    book.expect_short(1, kHeld, 4, kCallOpen, "Close entry(s) order Short");
     CHECK(!book.call_at(4));
     CHECK(book.position() == kLongQty);
 }

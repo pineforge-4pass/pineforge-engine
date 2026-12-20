@@ -121,7 +121,7 @@ def test_default_run_with_tmpfs_tmpdir(
         assert spill_path not in probes and fallback_path not in probes
         assert memory_path not in probes
         assert Path(library.installed[0]).parent == spill
-        assert json.loads(stdout)["summary"]["total_trades"] == 3
+        assert json.loads(stdout)["summary"]["total_trades"] == 2
         return
     assert probes, "the harness must reach the real filesystem-type probe"
     assert stderr == "", stdout
@@ -133,7 +133,7 @@ def test_default_run_with_tmpfs_tmpdir(
         assert all(path != memory and memory not in path.parents for path in artifacts)
         assert _kind(selected) not in MEMORY_FILESYSTEMS
         assert Path(library.installed[0]).parent == selected
-        assert json.loads(stdout)["summary"]["total_trades"] == 3
+        assert json.loads(stdout)["summary"]["total_trades"] == 2
     else:
         failure = json.loads(stdout)
         assert (status, failure["code"]) == (1, "run_request_invalid"), failure

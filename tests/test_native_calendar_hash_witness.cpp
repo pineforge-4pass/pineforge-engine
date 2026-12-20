@@ -586,7 +586,10 @@ const Pinned kPinned[] = {
     {"tolerant_stream_night", 0x8aa785e43e2916d0ULL, 34, 34, 34, 0, 0, 136, 21, 3},
     {"canonical_stream_night", 0x5f0cc60fc521a1a2ULL, 110, 110, 110, 0, 0, 440, 42, 6},
     // expectation corrected (#1164): deliver_tick invokes deliver_bar_open_checks on each of the five newly opened realtime 5m script bars (src/native_execution_consumer.cpp:12437, 9459), moving opens from 10 to 15 and the witness digest.
-    {"tick_stream", 0xe5262a85ecfad4a0ULL, 14, 15, 50, 0, 60, 103, 10, 1},
+    // expectation corrected: 103 -> 104 driver rows, 0xe5262a85ecfad4a0 -> 0x664404782eb2e22d,
+    // because each live close is a print and the quiet minutes create no bars
+    // (rules :224; CHANGELOG.md:45). 10 * 4 warmup points + 60 prints + 4 closes.
+    {"tick_stream", 0x664404782eb2e22dULL, 14, 15, 50, 0, 60, 104, 10, 1},
     // PINNED-END
 };
 #endif

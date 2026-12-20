@@ -43,7 +43,7 @@
 #include <vector>
 
 namespace pineforge {
-inline namespace engine_script_run_v20 {
+inline namespace engine_script_run_v23 {
 // The private bridges behind the two C exports, declared exactly as
 // src/c_abi.cpp declares them. The native consumer owns every null, size,
 // version and state check, so a native host reaches the exports' behaviour
@@ -51,7 +51,7 @@ inline namespace engine_script_run_v20 {
 int native_set_selected_window_v1(BacktestEngine*, const pf_selected_window_config_v1*) noexcept;
 int native_selected_window_counts_v1(const BacktestEngine*,
                                      pf_selected_window_counts_v1*) noexcept;
-}  // inline namespace engine_script_run_v20
+}  // inline namespace engine_script_run_v23
 }  // namespace pineforge
 
 using namespace pineforge;
@@ -364,6 +364,34 @@ void incomplete_window_tail_stays_unsealed() {
     CHECK(bar_labels(host.events) == expected);
 }
 
+void requested_window_tail_uses_the_available_inputs() {
+    struct TailHost final : NativeStrategyHost {
+        bool requested = false;
+        std::vector<Bar> bars;
+        void on_native_run_begin() override {
+            requested = NativeExecutionConsumer::bound(*this).include_batch_script_tail(
+                kT0 + 12 * kMinute);
+        }
+        void on_native_bar(const Bar& bar, const NativeDecisionContext&) override {
+            bars.push_back(bar);
+        }
+    } host;
+    const auto rows = rows_of(0, 13);
+    const auto window = window_of(5, 20);
+    CHECK(host.configure_native(spec_of("requested-tail", 1, "5")).status
+          == NativeSetupStatus::Applied);
+    CHECK(native_set_selected_window_v1(&host, &window) == 0);
+    host.run(rows.data(), static_cast<int>(rows.size()));
+    CHECK(host.native_state().kind == NativeLifecycleKind::Completed);
+    CHECK(host.requested);
+    CHECK(host.bars.size() == 3);
+    CHECK(!host.bars.empty() && host.bars.back().timestamp == kT0 + 10 * kMinute
+          && host.bars.back().volume == 3 && host.bars.back().close == rows.back().close);
+    auto counts = blank_counts();
+    CHECK(native_selected_window_counts_v1(&host, &counts) == 0);
+    check_counts(counts, {13, 5, 8, 3, 1, 2});
+}
+
 // T at the first row: no pre-roll rows or labels, and the horizon has nothing
 // to complete.
 void window_covers_every_row() {
@@ -620,6 +648,7 @@ int main() {
         missing_preroll_tail_then_window_open();
         no_window_pending_preroll_horizon();
         incomplete_window_tail_stays_unsealed();
+        requested_window_tail_uses_the_available_inputs();
         window_covers_every_row();
         off_behavior();
         failed_callback_refuses_counts();

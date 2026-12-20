@@ -106,12 +106,13 @@ class SelectedSinkLibrary(selected.FakeLib):
             trade.pnl, trade.pnl_pct = pnl, 5.
             trade.max_runup, trade.max_drawdown, trade.commission = 12., -8., .5
             trade.is_long, trade.open_at_end = int(index % 2 == 0), int(index == len(self.pnls) - 1)
+            trade.entry_commission = .25
             trade.entry_bar_index, trade.exit_bar_index = index, index + 1
             row = ["T", index + 1, "long" if trade.is_long else "short",
                    trade.entry_time, trade.exit_time, trade.entry_price, trade.exit_price,
                    trade.qty, trade.pnl, trade.pnl_pct, trade.max_runup, trade.max_drawdown,
                    trade.commission, trade.entry_bar_index, trade.exit_bar_index,
-                   bool(trade.open_at_end), index + 41, 0, "L\"\n漢", "", ""]
+                   bool(trade.open_at_end), index + 41, 0, "L\"\n漢", "", "", trade.entry_commission]
             if self.bad_field and index == len(self.pnls) - 1:
                 row[1 + sinks.TRADE_FIELDS.index(self.bad_field)] = None
             records.append(row)
@@ -124,13 +125,14 @@ class SelectedSinkLibrary(selected.FakeLib):
                 ["K", 50.],
             ]
         report.total_trades = len(self.pnls)
-        report.net_profit = sum(self.pnls)
+        report.net_profit = sum(-t.entry_commission if t.open_at_end else t.pnl for t in self._trades)
         # Every metrics field travels unchanged through the report ABI.
         for group in ("all", "longs", "shorts", "equity"):
             block = getattr(report.metrics, group)
             for index, (name, kind) in enumerate(block._fields_):
                 setattr(block, name, (index + 1) / 7 if kind is ctypes.c_double else index)
         report.metrics.all.profit_factor = float("nan")
+        report.metrics.all.num_trades = sum(not t.open_at_end for t in self._trades)
         report.metrics.equity.open_pl = -0.
         if self.path is None or self.fault == "retained-arrays":
             report.trades, report.trades_len = self._trades, len(self.pnls)

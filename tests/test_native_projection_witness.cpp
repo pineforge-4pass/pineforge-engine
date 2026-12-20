@@ -58,15 +58,14 @@ constexpr std::int64_t kMinute = 60000;
 
 enum class Hook : int {
     PrepareBegin, RunBegin, Input, Tick, TimeframeBar, BarOpen, Bar, Recalculate,
-    SubBar, Applied, Terms, Precommit, MarginRequirement, MarginAllowed, MarginUnits,
+    SubBar, Applied, Terms, Precommit,
     MarginCall, AnchoredLevel, OwnsExcursions, ClosedExcursion, HashExtension, Count
 };
 constexpr const char* kHookNames[] = {
     "prepare_native_begin", "on_native_run_begin", "on_native_input", "on_native_tick",
     "on_native_timeframe_bar", "on_native_bar_open", "on_native_bar", "on_native_recalculate",
     "on_native_sub_bar", "on_native_applied", "resolve_execution_terms",
-    "validate_execution_precommit", "resolve_margin_requirement", "margin_check_allowed",
-    "resolve_margin_call_units", "on_native_margin_call", "resolve_anchored_level",
+    "validate_execution_precommit", "on_margin_call", "resolve_anchored_level",
     "owns_lot_excursions", "closed_lot_excursion", "hash_host_extension"};
 constexpr int kHooks = static_cast<int>(Hook::Count);
 static_assert(sizeof(kHookNames) / sizeof(kHookNames[0]) == kHooks, "one name per hook");
@@ -75,12 +74,12 @@ static_assert(sizeof(kHookNames) / sizeof(kHookNames[0]) == kHooks, "one name pe
 enum class Field : int {
     InitialCapital, PointValue, AccountFx, FxTimestamps, FxRates, Mintick, CommissionType,
     CommissionValue, Ticker, TickerId, Type, Currency, BaseCurrency, Description,
-    VolumeType, Timezone, Session, ChartTimezone, Count
+    VolumeType, Timezone, Session, SessionKind, ChartTimezone, Count
 };
 constexpr const char* kFieldNames[] = {
     "initial_capital", "pointvalue", "account_fx", "fx_timestamps", "fx_rates", "mintick",
     "commission_type", "commission_value", "ticker", "tickerid", "type", "currency",
-    "basecurrency", "description", "volumetype", "timezone", "session", "chart_timezone"};
+    "basecurrency", "description", "volumetype", "timezone", "session", "session_kind", "chart_timezone"};
 constexpr int kFields = static_cast<int>(Field::Count);
 static_assert(sizeof(kFieldNames) / sizeof(kFieldNames[0]) == kFields, "one name per field");
 
@@ -128,9 +127,6 @@ constexpr Cell kCells[] = {
     {Profile::Batch, Hook::OwnsExcursions},
     {Profile::Batch, Hook::ClosedExcursion},
     {Profile::Batch, Hook::HashExtension},
-    {Profile::Margin, Hook::MarginRequirement},
-    {Profile::Margin, Hook::MarginAllowed},
-    {Profile::Margin, Hook::MarginUnits},
     {Profile::Margin, Hook::MarginCall},
     {Profile::Anchored, Hook::AnchoredLevel},
     {Profile::Lower, Hook::SubBar},
@@ -175,6 +171,7 @@ struct WitnessHost final : NativeStrategyHost {
         case Field::VolumeType: return &syminfo_.volumetype;
         case Field::Timezone: return &syminfo_.timezone;
         case Field::Session: return &syminfo_.session;
+        case Field::SessionKind: return &syminfo_.session_kind;
         case Field::ChartTimezone: return &chart_timezone_;
         default: return nullptr;
         }
@@ -225,6 +222,7 @@ struct WitnessHost final : NativeStrategyHost {
         case Field::VolumeType: syminfo_.volumetype += "x"; break;
         case Field::Timezone: syminfo_.timezone += "x"; break;
         case Field::Session: syminfo_.session += "x"; break;
+        case Field::SessionKind: syminfo_.session_kind += "x"; break;
         case Field::ChartTimezone: chart_timezone_ += "x"; break;
         case Field::Count: break;
         }
@@ -290,21 +288,7 @@ struct WitnessHost final : NativeStrategyHost {
         poke(Hook::Precommit);
         return NativeStrategyHost::validate_execution_precommit(view);
     }
-    std::optional<NativeMarginDecision> resolve_margin_requirement(
-            const NativeMarginRequirementView& view) const override {
-        poke(Hook::MarginRequirement);
-        return NativeStrategyHost::resolve_margin_requirement(view);
-    }
-    bool margin_check_allowed(const NativeMarginCheckPoint& point) const override {
-        poke(Hook::MarginAllowed);
-        return NativeStrategyHost::margin_check_allowed(point);
-    }
-    std::optional<double> resolve_margin_call_units(
-            const NativeMarginCallView& view) const override {
-        poke(Hook::MarginUnits);
-        return NativeStrategyHost::resolve_margin_call_units(view);
-    }
-    void on_native_margin_call(const no::MarginCallEvent&) override {
+    void on_margin_call(const no::MarginCallEvent&) override {
         poke(Hook::MarginCall);
     }
     std::optional<double> resolve_anchored_level(
@@ -377,6 +361,10 @@ NativeRunSpec profile_spec(Profile profile) {
         m.initial_short = 0.5;
         m.maintenance_long = 0.5;
         m.maintenance_short = 0.5;
+        // The notice follows a fill, not a breach. At 95 the shortfall is
+        // 50; rounding 50 / 47.5 down to the 1e-8 grid leaves
+        // the FIFO price ceiling below 95. Use the multiple in rules :220,223.
+        m.shortfall_multiple = 4.0;
         s.margin = m;
         break;
     }

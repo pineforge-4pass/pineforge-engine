@@ -147,6 +147,7 @@ void test_existing_zero_flow_nan_and_warmup_contracts() {
         check(is_na(rising.compute(10.0 + index, 2.0)), "rising warmup unchanged");
         check(is_na(falling.compute(10.0 - index, 2.0)), "falling warmup unchanged");
     }
+    // Recorded on TradingView (TA reading).
     check_value(flat.compute(10.0, 2.0), 100.0, "both-zero flow still returns 100");
     check_value(rising.compute(13.0, 2.0), 100.0, "one-sided positive flow unchanged");
     check_value(falling.compute(7.0, 2.0), 0.0, "one-sided negative flow unchanged");

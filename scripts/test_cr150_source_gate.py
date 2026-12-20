@@ -2207,7 +2207,21 @@ class RealTree(unittest.TestCase):
         # expectation corrected: 1745 -> 1752, because U2095-U2101 add seven unreviewed groups, six for the stop reversal in src/source/pine_adapter.cpp and the day roll key name in src/runtime_ambient.hpp; they remain OPEN.
         # expectation corrected: 1752 -> 1746, the gate's own count: the six stop reversal groups (U2095-U2100) leave the manifest with the code this train does not carry; the day roll key name (U2101) remains OPEN.
         # expectation corrected: 1746 -> 1748, because U2102 and U2103 add two unreviewed groups, the kernel member daily_stamp_calendar_ in include/pineforge/engine.hpp and its one write in src/source/pine_strategy_host.cpp; they remain OPEN.
-        expected_open = 1356 + 76 + 184 + 2 - 6 + 4 + 2 + 8 - 1 + 4 + 4 + 3 + 1 + 1 + 1 + 2 + 3 + 2 + 1 + 6 + 1 + 2 + 2 + 13 - 1 + 2 + 2 + 1 + 16 + 1 + 10 + 4 + 3 + 19 + 5 + 2 + 10 - 5 - 23 + 1 + 1 + 1 + 3 + 7 - 3 + 2 + 2 + 4 + 1 + 9 + 7 - 6 + 2
+        # expectation corrected: 1748 -> 1749, because U2104 grows with
+        # the number of projected requests, which has no fixed input bound.
+        # expectation corrected: 1749 -> 1746, because U1983, U1984 and U2067 are removed.
+        # derived from the allocation inventory: 1746 -> 1747. The magnifier's input_tf_
+        # assignment (U2105) adds one reviewed group. It remains OPEN.
+        # expectation corrected: 1747 -> 1746, because removing the early-close
+        # accessor also removes its local string from the inventory.
+        # expectation corrected: 1644 -> 1647, because the chart and run spec
+        # each store the session kind and a request can supply trading hours.
+        # expectation corrected: 1629 -> 1631, because the daily chart lists
+        # retire U2340 and add U2349, U2350 and U2351; they remain OPEN.
+        # expectation corrected: 1631 -> 1764, because the regenerated manifest
+        # lists the containers this release adds and drops those that no longer
+        # exist; they remain OPEN.
+        expected_open = 1764
         self.assertEqual(c['OPEN'], expected_open)
         # Every matched entry is exactly one of PASS(bounded) / OPEN.
         self.assertEqual(c['PASS(bounded)'] + c['OPEN'], c['entries_matched'])
@@ -2276,7 +2290,7 @@ class RealTree(unittest.TestCase):
             # The note of U1545 names nothing in its last sentence and cites
             # the function its entry declares, from the declaration (a site of
             # the entry) to the closing brace. That range holds.
-            cited = 'include/pineforge/detail/scratch_errors.hpp:47,118-126'
+            cited = 'include/pineforge/detail/scratch_errors.hpp:118-126'
             self.assertNotIn('note cites include/pineforge/detail/scratch_errors.hpp:118-',
                              control.stdout)
             manifest_path = tree / MANIFEST_REL

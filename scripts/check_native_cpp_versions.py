@@ -6,6 +6,7 @@ import sys
 import tempfile
 
 from check_aggregate_cpp_versions import body, clean, standalone_scope
+from cpp_abi_pairing import CURRENT_EPOCH, CURRENT_TAG
 from prepare_settlement_cpp_abi_base import PROVIDERS, authenticate_headers, extract_tar
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -44,6 +45,7 @@ FILES = (
     'src/source/pine_adapter.cpp',
     'src/source/pine_scheduler_native.cpp',
     'src/source/magnifier_intrabars.cpp',
+    'src/native_order_link.cpp',
 )
 
 NATIVE_FX_CURVE_HEADER = "include/pineforge/native_fx_curve.hpp"
@@ -59,16 +61,17 @@ SPEC_VIEWS_BRIDGE = """inline namespace native_bar_views_v1 {
 
 NativeRunSpecValidation normalize_native_run_spec(
         NativeRunSpec& spec, const NativeBarViews& views) noexcept {
-    const auto judged = native_run_spec_v3::validate_run_spec_views(spec, views);
+    const auto judged = native_run_spec_v4::validate_run_spec_views(spec, views);
     if (!judged) return judged;
     if (spec.fee_value == 0.0) spec.fee_value = 0.0;
+    if (spec.initial_capital == 0.0) spec.initial_capital = 0.0;
     return {};
 }
 
 NativeRunSpecValidation validate_native_instrument_feeds(
         const std::vector<NativeInstrumentFeed>& feeds, const NativeBarViews& views) noexcept {
     try {
-        return native_run_spec_v3::instrument_feed_shapes(feeds, views);
+        return native_run_spec_v4::instrument_feed_shapes(feeds, views);
     } catch (const std::bad_alloc&) {
         return {NativeRunSpecError::AllocationFailure, NativeRunSpecField::InstrumentFeedTimeframe};
     } catch (...) {
@@ -81,13 +84,13 @@ NativeRunSpecValidation validate_native_timeframe_subscriptions(
         const std::string& input_tf, bool timeframe_undetected,
         const std::optional<NativeAuxiliaryFeed>& auxiliary_feed,
         const std::vector<NativeInstrumentFeed>& feeds, const NativeBarViews& views) noexcept {
-    return native_run_spec_v3::validate_subscription_views(
+    return native_run_spec_v4::validate_subscription_views(
         subscriptions, input_tf, timeframe_undetected, auxiliary_feed, feeds, views);
 }
 
 std::uint64_t native_instrument_feeds_digest(
         const std::vector<NativeInstrumentFeed>& feeds, const NativeBarViews& views) noexcept {
-    return native_run_spec_v3::digest_instrument_feed_views(feeds, views);
+    return native_run_spec_v4::digest_instrument_feed_views(feeds, views);
 }
 
 } // inline namespace native_bar_views_v1
@@ -133,6 +136,8 @@ BAR_VIEW_READS = {
         'if (!native_bar_structurally_valid(feed->bars[i])) {',
         'if (i > 0 && feed->bars[i].timestamp <= feed->bars[i - 1].timestamp) {',
         '&& (spec.intrabar.lower() == nullptr || !spec.intrabar.lower()->bars.empty()))',
+        # A retained lower feed can supply a fixed chart with a partial last interval.
+        '|| (lower && (views.lower_path || !lower->bars.empty())',
         'u(lower->bars.size());',
         'for (const auto& bar : lower->bars) {',
         'u(feed.bars.size());',
@@ -155,8 +160,12 @@ BAR_VIEW_READS = {
         'static_cast<int>(lower.bars.size()), NativeInputPolicy::Batch);',
         'lower->bars.begin(), lower->bars.end(), begin,',
         'for (; candidate != lower->bars.end() && candidate->timestamp < end; ++candidate) {',
+        # Appended bars must follow the declared feed.
+        'const auto& declared = spec_ptr()->auxiliary_feed->bars;',
         'spec && spec->auxiliary_feed ? spec->auxiliary_feed->bars.size() : 0;',
         'const auto& declared = spec_ptr()->auxiliary_feed->bars;',
+        # Consumed blocks are counted from the end of the declared feed.
+        'const auto declared = spec_ptr()->auxiliary_feed->bars.size();',
         'const std::size_t total = feed.bars.size;',
         '? feed.bars.data[at].timestamp <= horizon.open_ms',
         ': feed.close_ms[at] <= horizon.last_traded_close_ms;',
@@ -169,26 +178,37 @@ BAR_VIEW_READS = {
         'if (!invoke_timeframe_callback(engine, feed.bars.data[at], context)) return false;',
     ),
     'src/source/pine_security_eval.cpp': (
-        # request_feed_precedes_chart: asks only whether a requested feed's first
-        # bar opens before the chart's first bar (the one warm-up rule for
-        # requested series, #1380 / #1390); it reads one timestamp and no close.
-        'return !feed.bars.empty() && feed.bars.front().timestamp < security_first_chart_bar_ms_;',
-        # pine_feed_security_eval_state, chart-dated days: asks only whether a bound
-        # "D" feed holds bars (none: a two-leg session's trading days are dated by the
-        # chart's own bars); it reads no bar and no close.
-        'return !feed.bars.empty() && internal::native_feed_period(feed.tf) == internal::daily_feed_period; });',
+        # requested_open_ms: without a finer feed, the first official bar of a
+        # requested week or month names its first session; it reads times only.
+        'print = print_in(native_security_feeds_[static_cast<std::size_t>(official)].bars);',
+        # publish_native_intrabar_requests reads the requested timeframe's
+        # own bars after checking the feed index and binding.
+        'const auto& rows = native_security_feeds_[index].bars;',
+        # pine_feed_security_eval_state: a requested timeframe's own rows from
+        # before the first input's period are the request's history.
+        'feed_native_request_rows(state, pine, native_security_feeds_[native].bars,',
         # pine_feed_security_eval_state, fixed-period lookahead route: each period
         # reads its feed through the routing index prepare_native_security_feeds
         # set (src/engine_aux_security.cpp:298), at least 0 on this route
-        # (src/engine_security.cpp:103). The read refuses the run when the feed
+        # (src/engine_security.cpp:80). The read refuses the run when the feed
         # list changed after that routing (src/engine_aux_security.cpp:104, :128
         # and :130, src/native_execution_consumer.cpp:10107) or the index is past
         # it (src/source/pine_security_eval.cpp:1215).
         'static_cast<std::size_t>(state.native_feed_index)].bars;',
-        'feed.bars = held.bars;',
-        'feed.close_ms = held.close_ms;',
+        # daily_interval: finds the requested symbol's daily bar whose close
+        # follows a time and reads that bar's open, the trading day's bounds.
+        'const auto* end = feed.close_ms + feed.close_count;',
+        'const auto* close = std::upper_bound(feed.close_ms, end, ms);',
+        'const auto open = feed.bars.data[close - feed.close_ms].timestamp;',
+        # T4 test_lent_symbol_digest and T5 test_restored_symbol_feeds:
+        # the complete feed directory moves; restore copies the vector.
         'site.close_ms = 0;',
         'site.close_ms = close_ms;',
+        # read_foreign_intrabar_arrays: the expression sees feed bars through
+        # the chart close. Only bars closing after the chart open enter the array.
+        'while (static_cast<std::size_t>(site.delivered) < feed.bars.size) {',
+        'const Bar& bar = feed.bars.data[at];',
+        'const auto close = feed.close_ms[at];',
         'while (static_cast<std::size_t>(site.delivered) < feed.bars.size) {',
         'const bool visible = site.lookahead ? feed.bars.data[at].timestamp <= chart_bar.timestamp',
         ': feed.close_ms[at] <= chart_close;',
@@ -198,8 +218,6 @@ BAR_VIEW_READS = {
         'feed.close_ms.assign(close_ms, close_ms + n);',
         '? symbol_feed_views_[static_cast<std::size_t>(found)].size : data.bars.size;',
         ': data.bars.size;',
-        'feed.bars.clear();',
-        'feed.close_ms.clear();',
         # has_native_daily_feed: asks only whether a bound "D" feed holds bars (a
         # native daily feed makes the chart-only key redundant, #1123); it reads no
         # bar and no close.
@@ -209,41 +227,52 @@ BAR_VIEW_READS = {
         'if (args.n > 0 && args.bars == nullptr) {',
         'const Bar& bar = args.bars[i];',
         'const std::int64_t previous = args.bars[i - 1].timestamp;',
-        '&& (!std::isfinite(args.bars[args.n - 1].close)',
-        '|| args.bars[args.n - 1].close <= 0.0)) {',
-        'lent[i].bars.swap(store[i].bars);',
-        'lent[i].close_ms.swap(store[i].close_ms);',
-        'store[i].bars.swap(lent[i].bars);',
-        'store[i].close_ms.swap(lent[i].close_ms);',
         '? symbol_feed_views_[i].size : data.bars.size;',
-        'const double begin_tick = args.bars != nullptr && args.n > 0',
-        '? syminfo_.tick_table.tick_at(tick_band_reference_price(args.bars[0]))',
-        'if (effective_input.empty() && args.n >= 2 && args.bars != nullptr)',
+        'if (effective_input.empty() && args.n >= 2 && args.bars != nullptr) {',
         'effective_input = detect_timeframe(args.bars, args.n);',
-        'record.close_ms = context.script_interval.last_traded_close_ms;',
-        'chart_row->second.close_ms = context.script_interval.last_traded_close_ms;',
-        'record.close_ms = context.script_interval.last_traded_close_ms;',
-        'chart_row->second.close_ms = context.script_interval.last_traded_close_ms;',
-        'record.close_ms = context.script_interval.last_traded_close_ms;',
-        'chart_row->second.close_ms = context.script_interval.last_traded_close_ms;',
-        'return {current->second.caller, current->first, current->second.close_ms,',
-        'return {entry.second.caller, entry.first, entry.second.close_ms,',
+        # The caller history starts at the first input's open.
+        'auto origin = args.bars[0].timestamp;',
+        # A stretch of chart callers keeps its first row: each close moves by the
+        # same step as its open. A row that does not starts another stretch.
+        'row.chart.close_ms += elapsed;',
+        '|| b.close_ms < a.close_ms || static_cast<std::uint64_t>(b.close_ms) - a.close_ms != elapsed',
+        # Here bars names the shared caller rows (BarCallers), not a feed. A chart
+        # revised before the resident rows gets its new close.
+        'if (prefix.bars && pos <= prefix.count && key.first < tail.front().open_ms) {',
+        'row.close_ms = close_ms;',
+        # Each stored chart caller keeps its open and close.
+        'row.close_ms = close_ms;',
+        # input_and_chart starts or extends those shared caller rows.
+        'const bool first = tail.empty() && !prefix.count && !request_caller_ids_.bars();',
+        'if (first || (prefix.bars && prefix.bars == request_caller_ids_.bars()',
+        'prefix.bars = request_caller_ids_.bars();',
+        'return {row.caller, row.open_ms, row.close_ms, false,',
         ': bar.timestamp >= parent.open_ms && bar.timestamp < parent.close_ms);',
-        # scheduler_prepare_security_sequence, calendar-dated days: asks only whether a
-        # bound "D" feed holds bars (one present keeps its precedence over the symbol
-        # calendar, #1472); it reads no bar and no close.
-        'return !feed.bars.empty()',
-        'descriptors[i] = {{slot.bars, slot.size}, slot.close_ms};',
+        # same_symbol_sites_routable compares a feed's first open with the data
+        # window and with the first requested open; it reads no price or close.
+        'if (!feed.bars.empty() && outside_request_data(feed.bars.front().timestamp)) return false;',
+        'if (!feed.bars.empty() && feed.bars.front().timestamp < open',
+        # calendar_input: inside a foreign request, day groups and time offsets
+        # use the requested feed's installed bars.
+        'const auto bars = native_instrument_feed_view(installed_symbol_feed(feed), view).bars;',
+        # Foreign history rows come from the installed feed.
+        'const auto bars = native_instrument_feed_view(installed_symbol_feed(site.feed), view).bars;',
+        # PineStrategyHost::time_close reads the foreign bar's close.
+        'if (foreign_context_) return foreign_context_->close_ms;',
+        'return NativeInstrumentFeedView{{slot.bars, slot.size}, slot.close_ms};',
     ),
     'src/source/pine_adapter.cpp': (
         'if (effective_input.empty() && args.n >= 2 && args.bars != nullptr) {',
         'effective_input = detect_timeframe(args.bars, args.n);',
+        # Match shifted daily chart labels to the supplied input bars.
+        'if (pine && args.bars && args.n > 0 && pine->recorded_series_.count("chart.open")) {',
+        '*cal, *chart, args.bars, args.n, rows.size(),',
+        # With the bar magnifier, find the input bars under each chart stamp.
+        'const auto* first = args.bars;',
         'make_magnifier_path_source(args.bars, args.n, spec.input_tf,',
-        '} else if (args.bars && args.n > 0) {',
+        '} else if (retain && args.bars && args.n > 0) {',
         'path.bars = tradingview_magnifier_bars(',
         'args.bars, args.n, spec.input_tf, spec.script_tf, spec.session,',
-        'const bool inactive_sampler_path = inert != nullptr && inert->bars.empty()',
-        'return borrowed ? borrowed->count() != 0 : !lower->bars.empty();',
     ),
     'src/source/pine_scheduler_native.cpp': (
         'if (args.bars && args.n > 0) {',
@@ -256,10 +285,11 @@ BAR_VIEW_READS = {
         'feeds.n_chart = static_cast<int>(retained_.bars.size());',
         'chart_periods, retained_.bars.data(), retained_.bars.size());',
         '&& !retained_.is_stream && !retained_.bars.empty()',
+        '&& (!selected_batch || (retained_.bars.back().timestamp < selected_window.end_ms',
+        '|| last_scheduled_day(host, retained_.bars.back().timestamp)))',
         'retained_.bars.back().timestamp);',
         'const std::int64_t first_ms = retained_.bars.empty() ? 0 : retained_.bars.front().timestamp;',
-        'const std::int64_t last_ms = retained_.bars.empty() || retained_.is_stream',
-        '? 0 : retained_.bars.back().timestamp;',
+        'if (!retained_.is_stream && !retained_.bars.empty()) last_ms = retained_.bars.back().timestamp;',
         'input_script_size_ = retained_.bars.size();',
         'if (!chart_periods->period_bounds(retained_.bars[i].timestamp, open, next))',
         'expected_source_bars_ += counting.next(retained_.bars[i]).complete != 0U ? 1 : 0;',
@@ -269,29 +299,49 @@ BAR_VIEW_READS = {
         'host.scheduler_prepare_security_sequence(retained_.bars);',
         'lower->bars.begin(), lower->bars.end(), context.sub_bar_open_ms,',
         'if (found == lower->bars.end() || found->timestamp != context.sub_bar_open_ms)',
-        'const auto& path = spec->intrabar.lower()->bars;',
         '(void)cursor.next(retained_.bars[cursor.position()]);',
         '&& context.input_index + 1 < static_cast<int>(retained_.bars.size())) {',
         'next_input_ms = retained_.bars[static_cast<std::size_t>(context.input_index + 1)].timestamp;',
-        '&& !retained_.bars.empty() && calendar_period_for(retained_.script_tf) == CalendarPeriod::DAY',
-        'const auto next_stamp = session_period_open_ms(retained_.bars.back().timestamp + 86400000LL,',
+        # The day of the risk limits is that of the chart bar's first input.
+        'const auto timestamp = first_input >= 0 && static_cast<std::size_t>(first_input) < retained_.bars.size()',
+        '? retained_.bars[static_cast<std::size_t>(first_input)].timestamp : input_ms;',
+        'if (!retained_.is_stream || !input_is_observed_ticks_ || retained_.bars.empty()) return open_ms;',
+        'const auto covered = session_covered_instant_ms(retained_.bars.back().timestamp, zone, session);',
+        'const auto close = session_period_close_ms(retained_.bars.back().timestamp,',
+        # A deferred bar before the last input is delivered now.
+        'if (!retained_.bars.empty() && deferred.bar.timestamp < retained_.bars.back().timestamp)',
     ),
     'src/source/magnifier_intrabars.cpp': (
     ),
 }
 
 DRIVER_FORWARD = (
-    "inline namespace native_run_spec_v3 { struct NativeRunSpec; }"
+    "inline namespace native_run_spec_v4 { struct NativeRunSpec; }"
 )
 
-# The portable run-spec digest is declared in native_run_spec_v3 and defined in
+# The cache policy owns these two bridges, not the consumer's engine epoch.
+# Pin the entire block so a third unversioned definition cannot hide here.
+CONSUMER_CACHE_BRIDGE = """namespace pineforge {
+void CacheDefaults::apply_link(BacktestEngine& engine, const LinkWindows& windows) const {
+    engine.set_cache_policy(*this);
+    NativeExecutionConsumer::bound(engine).set_link_windows(windows);
+}
+
+void CacheDefaults::apply_native(BacktestEngine& engine, const NativeWindows& windows) const {
+    engine.set_cache_policy(*this);
+    NativeExecutionConsumer::bound(engine).request_core().instance_->configured = windows;
+}
+}
+"""
+
+# The portable run-spec digest is declared in native_run_spec_v4 and defined in
 # the consumer translation unit, the only place that owns `hash_spec`, so the
 # digest can never drift from the fields the continuation identity folds for a
 # spec. That is one sibling inline-namespace block inside the consumer's
-# `namespace pineforge`, outside engine_script_run_v20; pin it whole so it stays
+# `namespace pineforge`, outside the engine epoch; pin it whole so it stays
 # exactly the spec fold seeded as continuation_hash() seeds it, and compare
 # epoch ownership as if the allowed block were absent.
-CONSUMER_SPEC_DIGEST = """inline namespace native_run_spec_v3 {
+CONSUMER_SPEC_DIGEST = """inline namespace native_run_spec_v4 {
 
 uint64_t native_run_spec_digest(const NativeRunSpec& spec) noexcept {
     Fnv f;
@@ -300,7 +350,7 @@ uint64_t native_run_spec_digest(const NativeRunSpec& spec) noexcept {
     return f.h;
 }
 
-}  // inline namespace native_run_spec_v3
+}  // inline namespace native_run_spec_v4
 """
 
 TYPE_DEF = r'\b(?:enum\s+class|class|struct)\s+(\w+)\s*(?::[^;{]+)?\{'
@@ -389,26 +439,29 @@ def versioned(text, outer, version):
 
 
 def consumer_epoch_source(files):
-    """The consumer's engine-epoch scope, with the one allowed sibling block out.
+    """The consumer's engine-epoch scope, apart from the pinned bridges.
 
-    `native_run_spec_digest` is declared in native_run_spec_v3 and defined in
+    `native_run_spec_digest` is declared in native_run_spec_v4 and defined in
     this translation unit, next to the `hash_spec` fold it reuses, so it must be
-    defined in a native_run_spec_v3 block of its own. Pin that block whole and
+    defined in a native_run_spec_v4 block of its own. Pin that block whole and
     compare epoch ownership as if it were absent (the DRIVER_FORWARD precedent).
     """
     text = files["src/native_execution_consumer.cpp"]
+    if text.count(CONSUMER_CACHE_BRIDGE) != 1:
+        raise ValueError("consumer cache configuration must preserve both CacheDefaults bridges")
+    text = text.replace(CONSUMER_CACHE_BRIDGE, "", 1)
     if text.count(CONSUMER_SPEC_DIGEST) != 1:
         raise ValueError("native_run_spec_digest must be defined in the consumer exactly as the "
-                         "native_run_spec_v3 spec fold, seeded like continuation_hash()")
+                         "native_run_spec_v4 spec fold, seeded like continuation_hash()")
     if "native_run_spec_digest" not in files["include/pineforge/native_run_spec.hpp"]:
-        raise ValueError("native_run_spec_digest must be declared in native_run_spec_v3")
+        raise ValueError("native_run_spec_digest must be declared in native_run_spec_v4")
     if text.count(CONSUMER_VIEWS_BRIDGE) != 1:
         raise ValueError('context spec digest must preserve its exact v1 bridge')
     epoch = versioned(text.replace(CONSUMER_SPEC_DIGEST, "", 1)
                          .replace(CONSUMER_VIEWS_BRIDGE, "", 1),
-                      "pineforge", "engine_script_run_v20")
+                      "pineforge", CURRENT_EPOCH)
     if "native_run_spec_digest" in epoch:
-        raise ValueError("native_run_spec_digest does not belong to engine_script_run_v20")
+        raise ValueError("native_run_spec_digest does not belong to " + CURRENT_EPOCH)
     return epoch
 
 
@@ -429,8 +482,8 @@ def check_native_fx_curve(files):
             'NativeFxCurve', 'NativeFxCurveError', 'NativeFxCurveValidation']:
         raise ValueError('native_fx_curve_v1 requires exactly its three ordered value types')
     if re.findall(ALIAS_DEF, curve) or namespace_functions(curve) != [
-            'validate_native_fx_curve', 'native_fx_curve_digest']:
-        raise ValueError('native_fx_curve_v1 requires exactly its two ordered value functions')
+            'validate_native_fx_curve', 'validate_native_fx_pairs', 'native_fx_curve_digest']:
+        raise ValueError('native_fx_curve_v1 requires exactly its three ordered value functions')
     shapes = (
         (r'struct\s+NativeFxCurve\s*\{', 'NativeFxCurve',
          'std::vector<std::int64_t>effective_from_ms;'
@@ -546,7 +599,7 @@ def authenticate_historical_host_manifests(root=ROOT, providers=PROVIDERS):
     with historical_tempdir(root) as temporary:
         for label, provider in providers.items():
             # v15 is the old source-layer provider, frozen v16 is the
-            # same-epoch L0 pairing control and frozen v18 is the v20 epoch's
+            # same-epoch L0 pairing control and frozen v18 is the live epoch's
             # rejection-pair provider. None of them can establish when the
             # current FX value was introduced.
             if provider['engine_epoch'] in ('engine_script_run_v15', 'engine_script_run_v16',
@@ -621,8 +674,7 @@ def check_native_bar_views(files):
             'native_instrument_feed_view(feed, slot)', 'stage_instrument_feed_views(nullptr, 0)'),
         'src/source/pine_adapter.cpp': ('normalize_projected_spec(spec)',
             'stage_lower_path_source(', 'make_magnifier_path_source(args.bars, args.n, spec.input_tf,'),
-        'src/source/pine_scheduler_native.cpp': ('views.lower_segment',
-            'views.lower_path->next_after_segment()'),
+        'src/source/pine_scheduler_native.cpp': ('views.lower_segment',),
     }
     for path, tokens in routes.items():
         for token in tokens:
@@ -669,7 +721,7 @@ def check_texts(files):
     identity = versioned(files[FILES[11]], "pineforge::native_order", "native_order_v1")
     require(identity, ("RunIdentity", "RequestHandle", "Birth"),
             "native_order_v1", r'\b(?:class|struct)\s+NAME\s*\{')
-    order = versioned(files[FILES[0]], "pineforge::native_order", "native_order_v8")
+    order = versioned(files[FILES[0]], "pineforge::native_order", "native_order_v9")
     require(order, ("WorkingRequestCore", "Request", "SubmitResult",
                     "AcceptedEvent", "NoEffectEvent", "MatchRejectedEvent",
                     "ExecutionAppliedEvent", "HostSized", "HostSizedKind", "ReverseTo",
@@ -682,63 +734,63 @@ def check_texts(files):
                     "ScopeClaim", "ScopeBasis", "ScopeFraction",
                     "NativeAnchorRounding", "FromOwnerFill", "ArmContext",
                     "NativeArmVisibility", "WaitForApplied", "ActivationGrid"),
-            "native_order_v8", r'\b(?:enum\s+class|class|struct)\s+NAME\s*(?::[^;{]+)?\{')
-    # R5 L8b: the activation grid is a host-free value the consumer hands to
-    # prepare_trigger; a default-constructed one (no ladder) is the raw rule,
-    # so the members keep their inactive defaults and the parameter its default.
-    # R5 E16 appended ladder_tick last, inactive at 0.0 like the other two: the
-    # run's declared price tick, which names a tick-spelled trailing level's
-    # ladder point without quantizing anything onto it.
+            "native_order_v9", r'\b(?:enum\s+class|class|struct)\s+NAME\s*(?::[^;{]+)?\{')
+    # The symbol supplies the tick, move, scale and unit. The historical half_up
+    # and ladder_tick fields keep their positions and defaults for callers.
     activation_grid = re.sub(r'\s+', '', body(order, r'struct\s+ActivationGrid\s*\{', 'activation grid'))
-    if activation_grid != 'doubleprice_tick=0.0;boolhalf_up=true;doubleladder_tick=0.0;':
-        raise ValueError(
-            'ActivationGrid must keep {price_tick = 0.0, half_up = true, ladder_tick = 0.0}')
+    if activation_grid != ('doubleprice_tick=0.0;boolhalf_up=true;doubleladder_tick=0.0;'
+                           'doublemove=0.0;doublescale=0.0;doubleunit=0.0;'):
+        raise ValueError('ActivationGrid must keep its six fields in order with their defaults')
     # R5 L3: prepare_trigger's direct form apply_trigger takes it the same way.
     if len(re.findall(r'\bconst\s+ActivationGrid\s*&\s*grid\s*=\s*\{\s*\}\s*\)', order)) != 2:
         raise ValueError(
             'prepare_trigger and apply_trigger must each take a defaulted ActivationGrid last')
     require(order, ("RequestOrigin", "MarginCallEvent", "RiskLimitKind", "NativeRiskEvent"),
-            "native_order_v8", r'\b(?:enum\s+class|class|struct)\s+NAME\s*(?::[^;{]+)?\{')
+            "native_order_v9", r'\b(?:enum\s+class|class|struct)\s+NAME\s*(?::[^;{]+)?\{')
     require(order, ("CommandEvent", "ExecutionPlan", "OrderIntent", "Remaining",
                     "RemainingProjection", "Allowance", "ReductionSize", "SizeBasis"),
-            "native_order_v8", r'\busing\s+NAME\s*=')
+            "native_order_v9", r'\busing\s+NAME\s*=')
     for token in ('operator==(CohortHandle', 'operator<(CohortHandle',
                   'struct hash<pineforge::native_order::CohortHandle>'):
         if token not in files[FILES[0]]:
             raise ValueError('CohortHandle requires C++17 equality/order/hash support')
     require_exact_alias(
         order, "OrderIntent", "std::variant<Flatten,Reduce,Transact,ReverseTo,HostSized,Sized>",
-        "native_order_v8")
+        "native_order_v9")
     require_exact_alias(
         order, "ReductionSize", "std::variant<ExplicitUnits,OwnerOpenedUnits,ScopeFraction>",
-        "native_order_v8")
+        "native_order_v9")
     require_exact_alias(
-        order, "SizeBasis", "std::variant<CashValue,EquityFraction>", "native_order_v8")
+        order, "SizeBasis", "std::variant<CashValue,EquityFraction>", "native_order_v9")
     require_exact_alias(
         order, "Remaining",
         "std::variant<RemainingUnbound,RemainingFlattenAll,RemainingUnits,RemainingDeferred,NoTarget>",
-        "native_order_v8")
+        "native_order_v9")
     require_exact_alias(
         order, "RemainingProjection",
         "std::variant<RemainingProjectionUnbound,RemainingProjectionFlattenAll,"
-        "RemainingProjectionUnits,RemainingProjectionDeferred,RemainingProjectionNoTarget>", "native_order_v8")
+        "RemainingProjectionUnits,RemainingProjectionDeferred,RemainingProjectionNoTarget>", "native_order_v9")
     require_exact_alias(
         order, "Allowance",
         "std::variant<AllowanceUnset,AllowanceUnits,AllowanceAllScope,AllowanceDeferred>",
-        "native_order_v8")
+        "native_order_v9")
     require_exact_alias(
         order, "ExecutionPlan",
         "std::variant<execution::Flatten,order_action::Reduce,order_action::Transact,"
-        "execution::ReverseTo>", "native_order_v8")
+        "execution::ReverseTo>", "native_order_v9")
     execution_terms = body(order, r'struct\s+ExecutionTerms\s*\{', 'execution terms')
     if ('ExecutionGridPolicygrid_policy=ExecutionGridPolicy::SnapToGrid;'
             not in re.sub(r'\s+', '', execution_terms)):
         raise ValueError('ExecutionTerms omits its default grid policy')
     sized = re.sub(r'\s+', '', body(order, r'struct\s+Sized\s*\{', 'native sizing'))
-    for pinned in ('SizeTimetime=SizeTime::AtMatch;',
+    # expectation corrected: AtMatch -> AtAcceptance, because the order model
+    # sizes a request that states no units at the call (docs/order-machine.md, rule 18).
+    # expectation corrected: false -> true, because a size from a share of
+    # equity keeps the commission back (docs/order-machine.md, rule 18).
+    for pinned in ('SizeTimetime=SizeTime::AtAcceptance;',
                    'SizePriceprice=SizePrice::Resolved;',
                    'ExecutionGridPolicygrid_policy=ExecutionGridPolicy::SnapToGrid;',
-                   'boolreserve_percent_fee=false;'):
+                   'boolreserve_percent_fee=true;'):
         if pinned not in sized:
             raise ValueError('Sized omits a pinned default: ' + pinned)
     # R5 L7b: the anchor rounding is appended last on FromOwnerFill with a Raw
@@ -783,7 +835,7 @@ def check_texts(files):
         raise ValueError('ArmContext must carry exactly the price tick and the level resolver')
     if not re.search(r'\busing\s+AnchoredLevelResolver\s*=\s*std::function\s*<\s*std::optional\s*<'
                      r'\s*double\s*>\s*\(', order):
-        raise ValueError('AnchoredLevelResolver must be a native_order_v8 optional<double> callable')
+        raise ValueError('AnchoredLevelResolver must be a native_order_v9 optional<double> callable')
     fraction = re.sub(r'\s+', '', body(order, r'struct\s+ScopeFraction\s*\{', 'scope fraction'))
     for pinned in ('ScopeClaimclaim=ScopeClaim::Gross;',
                    'ScopeBasisbasis=ScopeBasis::AtMatch;'):
@@ -826,7 +878,7 @@ def check_texts(files):
                    'boolsizing_admissible=true;'):
         if pinned not in context:
             raise ValueError('CommandContext omits a placement-time sizing member: ' + pinned)
-    require_namespace_functions(order, ("to_execution_plan",), "native_order_v8")
+    require_namespace_functions(order, ("to_execution_plan",), "native_order_v9")
     required_order_members = (
         (r'\bPreparation<PreparedMutation>\s+prepare_terms\s*\(', "prepare_terms"),
         (r'\bstatic\s+Allowance\s+evaluated_allowance\s*\(', "evaluated_allowance"),
@@ -837,17 +889,17 @@ def check_texts(files):
     )
     for pattern, name in required_order_members:
         if len(re.findall(pattern, order)) != 1:
-            raise ValueError(name + " must be a native_order_v8 WorkingRequestCore member")
+            raise ValueError(name + " must be a native_order_v9 WorkingRequestCore member")
     if re.search(r'\b(?:class|struct)\s+RunIdentity\s*\{', order):
-        raise ValueError("RunIdentity must remain in native_order_v1, not native_order_v8")
-    order_src = versioned(files[FILES[1]], "pineforge::native_order", "native_order_v8")
+        raise ValueError("RunIdentity must remain in native_order_v1, not native_order_v9")
+    order_src = versioned(files[FILES[1]], "pineforge::native_order", "native_order_v9")
     require(order_src, ("WorkingRequestCore::reset", "WorkingRequestCore::find_live",
                         "WorkingRequestCore::prepare_terms",
                         "WorkingRequestCore::evaluated_allowance",
                         "WorkingRequestCore::effective_host_units",
                         "WorkingRequestCore::cohort_open", "WorkingRequestCore::cohort_add",
                         "WorkingRequestCore::cohort_remove"),
-            "native_order_v8", r'\bNAME\s*\(')
+            "native_order_v9", r'\bNAME\s*\(')
 
     calendar = versioned(files[FILES[2]], "pineforge::native_calendar", "native_calendar_v2")
     require(calendar, ("Timeframe", "SessionCalendar", "NativeInterval",
@@ -867,19 +919,17 @@ def check_texts(files):
     require(calendar_src, ("TimezoneIdentityDescriptor::valid",),
             "native_calendar_v2", r'\bNAME\s*\(')
 
-    spec = versioned(files[FILES[4]], "pineforge", "native_run_spec_v3")
+    spec = versioned(files[FILES[4]], "pineforge", "native_run_spec_v4")
     require(spec, ("NativeRunSpec", "NativeRunSpecValidation", "NativeRunSpecError",
                    "NativeRunSpecField", "IntrabarPath", "SampleEligibility", "synthesized",
                    "NativeSlotLabelPolicy", "NativePathOrder",
                    "NativeFeedTolerance", "NativeReportPolicy",
                    "NativeTimeframeSubscription", "NativeMarginModel",
-                   "NativeLiquidationSizing", "NativeLiquidationCheck",
-                   "NativeMarginEquityBasis", "NativeLiquidationLevelBase",
                    "NativeCalculationTrigger", "NativeOpenBarView",
                    "NativeLossLimit", "NativeRiskDay", "NativeRiskAction",
                    "NativeRiskLimits", "NativeSeriesSource", "NativeAuxiliaryFeed",
                    "NativeEventRetention"),
-            "native_run_spec_v3",
+            "native_run_spec_v4",
             r'\b(?:enum\s+class|struct)\s+NAME\s*(?::[^;{]+)?\{')
     require_namespace_functions(
         spec, ("validate_native_run_spec", "normalize_native_run_spec",
@@ -888,18 +938,18 @@ def check_texts(files):
                "native_intrabar_path_digest", "native_timeframe_subscriptions_digest",
                "native_auxiliary_feed_digest",
                "native_margin_model_digest", "native_risk_limits_digest"),
-        "native_run_spec_v3")
+        "native_run_spec_v4")
     # R5 lane L12 (2.ii c) renamed the feed-tolerance surface. The deprecated
     # spellings stay compilable for existing hosts and the source adapter, so
     # pin them as aliases of the neutral names rather than as definitions.
     for alias in ('using NativeLegacyTolerance = NativeFeedTolerance;',
                   'LegacyTolerant = FeedTolerant,'):
         if alias not in spec:
-            raise ValueError('native_run_spec_v3 dropped a deprecated alias: ' + alias)
+            raise ValueError('native_run_spec_v4 dropped a deprecated alias: ' + alias)
     if files[FILES[5]].count(SPEC_VIEWS_BRIDGE) != 1:
         raise ValueError('context spec validation/digest must preserve their exact v1 bridge')
     spec_src = versioned(files[FILES[5]].replace(SPEC_VIEWS_BRIDGE, '', 1),
-                         "pineforge", "native_run_spec_v3")
+                         "pineforge", "native_run_spec_v4")
     require_namespace_functions(
         spec_src, ("validate_native_run_spec", "normalize_native_run_spec",
                    "validate_native_timeframe_subscriptions",
@@ -907,14 +957,16 @@ def check_texts(files):
                    "native_intrabar_path_digest", "native_timeframe_subscriptions_digest",
                    "native_auxiliary_feed_digest", "native_instrument_feeds_digest",
                    "native_margin_model_digest", "native_risk_limits_digest"),
-        "native_run_spec_v3")
+        "native_run_spec_v4")
     run_spec = body(spec, r'struct\s+NativeRunSpec\s*\{', 'native run spec')
     if ('std::stringinput_tf;std::stringscript_tf;booltimeframe_undetected=false;'
             not in re.sub(r'\s+', '', run_spec)):
-        raise ValueError('native_run_spec_v3 requires its explicit undetected-timeframe field')
+        raise ValueError('native_run_spec_v4 requires its explicit undetected-timeframe field')
     compact_spec = re.sub(r'\s+', '', run_spec)
+    if 'inlineconstexprstd::uint32_tkNativeDefaultRecalculationsPerPoint=8;' not in re.sub(r'\s+', '', spec):
+        raise ValueError('native_run_spec_v4 changed the default fill callback budget')
     if not re.search(r'\benum\s+class\s+NativeAbortReporting\s*:', spec):
-        raise ValueError('native_run_spec_v3 omits NativeAbortReporting')
+        raise ValueError('native_run_spec_v4 omits NativeAbortReporting')
     for member in (
             'NativeSlotLabelPolicyslot_label_policy=NativeSlotLabelPolicy::Canonical;',
             'NativeFeedTolerancelegacy_tolerance=NativeFeedTolerance::None;',
@@ -925,14 +977,14 @@ def check_texts(files):
             'std::vector<NativeTimeframeSubscription>subscriptions;',
             'std::optional<NativeMarginModel>margin;',
             'NativeCalculationTriggercalculation=NativeCalculationTrigger::BarClose;',
-            'std::uint32_tmax_recalculations_per_point=8;',
+            'std::uint32_tmax_recalculations_per_point=kNativeDefaultRecalculationsPerPoint;',
             'NativeOpenBarViewopen_bar_view=NativeOpenBarView::Complete;',
             'std::optional<NativeRiskLimits>risk;',
             'std::optional<NativeAuxiliaryFeed>auxiliary_feed;',
             'std::vector<NativeInstrumentFeed>instrument_feeds;',
             'NativeEventRetentionevent_retention=NativeEventRetention::Window;'):
         if member not in compact_spec:
-            raise ValueError('native_run_spec_v3 omits required policy member: ' + member)
+            raise ValueError('native_run_spec_v4 omits required policy member: ' + member)
     subscription = body(spec, r'struct\s+NativeTimeframeSubscription\s*\{',
                         'native timeframe subscription')
     # XSYM-D appends the instrument key last: every member before it keeps its
@@ -946,7 +998,7 @@ def check_texts(files):
     # one that also names the run's auxiliary feed, and the one that also
     # names its instrument feeds (XSYM-D). All three are declared.
     if len(re.findall(r'\bvalidate_native_timeframe_subscriptions\s*\(', spec)) != 3:
-        raise ValueError('native_run_spec_v3 must declare the three series validation overloads')
+        raise ValueError('native_run_spec_v4 must declare the three series validation overloads')
     instrument_feed = body(spec, r'struct\s+NativeInstrumentFeed\s*\{', 'native instrument feed')
     if (re.sub(r'\s+', '', instrument_feed)
             != 'std::stringinstrument;std::stringtf;std::vector<Bar>bars;'
@@ -973,13 +1025,7 @@ def check_texts(files):
     if (re.sub(r'\s+', '', margin)
             != 'doubleinitial_long=0.0;doubleinitial_short=0.0;'
                'std::optional<double>maintenance_long;std::optional<double>maintenance_short;'
-               'NativeLiquidationSizingsizing=NativeLiquidationSizing::RestoreMinimum;'
-               'doubleshortfall_multiple=1.0;std::optional<double>liquidation_min_units;'
-               'NativeLiquidationCheckcheck=NativeLiquidationCheck::PathAdverseExtreme;'
-               'NativeMarginEquityBasisbasis=NativeMarginEquityBasis::MarkedEquity;'
-               'NativeLiquidationLevelBaselevel_base='
-               'NativeLiquidationLevelBase::MarkedEquity;'
-               'std::stringliquidation_label;std::stringliquidation_comment;'):
+               'doubleshortfall_multiple=1.0;'):
         raise ValueError('native margin model must preserve its member order and shape')
     risk = body(spec, r'struct\s+NativeRiskLimits\s*\{', 'native risk limits')
     if (re.sub(r'\s+', '', risk)
@@ -1006,7 +1052,7 @@ def check_texts(files):
                   'AuxiliaryFeedTimeframe', 'AuxiliaryFeedBars', 'SubscriptionSource',
                   'EventRetention'):
         if not re.search(r'\b' + field + r'\b', fields):
-            raise ValueError('native_run_spec_v3 omits the field tag: ' + field)
+            raise ValueError('native_run_spec_v4 omits the field tag: ' + field)
     errors = body(spec, r'enum\s+class\s+NativeRunSpecError\s*:\s*std::uint8_t\s*\{',
                   'native run spec errors')
     for error in ('InvalidUndetectedTimeframe', 'UnknownSlotLabelPolicy',
@@ -1028,7 +1074,7 @@ def check_texts(files):
                   'UnknownEventRetention', 'AbortedHostNoReusableRunSpec',
                   'SessionKeyChangedOnReuse', 'RunNumberNotAboveConsumedHighWater'):
         if not re.search(r'\b' + error + r'\b', errors):
-            raise ValueError('native_run_spec_v3 omits the validation error: ' + error)
+            raise ValueError('native_run_spec_v4 omits the validation error: ' + error)
     if ('spec.timeframe_undetected' not in spec_src
             or 'InvalidUndetectedTimeframe' not in spec_src
             or 'spec.slot_label_policy' not in spec_src
@@ -1046,8 +1092,6 @@ def check_texts(files):
             or 'AuxiliaryFeedNotFinerThanInput' not in spec_src
             or 'SubscriptionFinerThanAuxiliaryFeed' not in spec_src
             or 'spec.margin' not in spec_src
-            or 'valid_margin_equity_basis' not in spec_src
-            or 'valid_liquidation_level_base' not in spec_src
             or 'MarginModelConflict' not in spec_src
             or 'spec.risk' not in spec_src
             or 'ZeroRiskLimit' not in spec_src
@@ -1093,12 +1137,12 @@ def check_texts(files):
     driver_text = files[FILES[6]]
     if driver_text.count(DRIVER_FORWARD) != 1:
         raise ValueError("market_driver.hpp must forward-declare NativeRunSpec "
-                         "in native_run_spec_v3 outside native_driver_v5")
+                         "in native_run_spec_v4 outside native_driver_v5")
     driver_clean = clean(driver_text)
     driver_owner = body(driver_clean, r'namespace\s+pineforge\s*\{', "pineforge")
     driver = body(driver_owner, r'inline\s+namespace\s+native_driver_v5\s*\{',
                   "native_driver_v5")
-    if DRIVER_FORWARD in driver or "native_run_spec_v3" in driver:
+    if DRIVER_FORWARD in driver or "native_run_spec_v4" in driver:
         raise ValueError("NativeRunSpec forward declaration must stay outside native_driver_v5")
     if re.search(r'\bstruct\s+NativeRunSpec\s*\{', driver_clean):
         raise ValueError("NativeRunSpec definition does not belong to native_driver_v5")
@@ -1118,8 +1162,8 @@ def check_texts(files):
     require_namespace_functions(
         driver, ("native_bar_structurally_valid", "preflight_native_inputs"),
         "native_driver_v5")
-    if 'kNativeConsumerSemanticVersion = "native-consumer/v10"' not in driver_text:
-        raise ValueError("consumer semantic marker must be native-consumer/v10")
+    if 'kNativeConsumerSemanticVersion = "native-consumer/v13"' not in driver_text:
+        raise ValueError("consumer semantic marker must be native-consumer/v13")
     provenance = body(driver, r'enum\s+class\s+NativePriceProvenance\s*:[^{]+\{', 'price provenance')
     expected_provenance = [('Confirmed', '0'), ('ObservedPrint', '1'), ('ModeledOHLCOpen', '2'),
         ('ModeledOHLCClose', '3'), ('CarriedOpen', '4'), ('AfterCalculationClose', '5'),
@@ -1133,20 +1177,31 @@ def check_texts(files):
         driver_src, ("native_bar_structurally_valid", "preflight_native_inputs"),
         "native_driver_v5")
     for token in ('spec.slot_label_policy == NativeSlotLabelPolicy::FeedTolerant',
-                  'NativeFeedTolerance::BatchStructuralBars',
                   'NativeFeedTolerance::WarmupNonNegativeOHLC',
                   'NativeInputPreflightError::TimestampDeltaOverflow'):
         if token not in driver_src:
             raise ValueError('native driver omits feed-tolerance preflight token: ' + token)
+    # Warmup, batch bars and ticks ask one question about signed prices.
+    if (driver_src.count('native_feed_accepts_signed_prices(spec.legacy_tolerance)') != 2
+            or 'return native_feed_tolerance_enabled(enabled, NativeFeedTolerance::BatchStructuralBars);'
+            not in files[FILES[4]]):
+        raise ValueError('native driver must accept signed prices only under BatchStructuralBars')
 
     consumer_src = consumer_epoch_source(files)
-    # R5 L8b: the consumer hands the run's activation grid to the core at both
-    # trigger sites (the path matcher and the trail observer), and the grid is
-    # active only under QuantizeFillsAndTriggers (grid_threshold's own gate).
-    if consumer_src.count('activation_grid(*spec)') != 2:
-        raise ValueError('native consumer must hand activation_grid(*spec) to both trigger sites')
-    if 'const auto threshold = grid_threshold(spec);' not in consumer_src:
-        raise ValueError('activation_grid must derive from grid_threshold, the matcher gate')
+    # Both trigger sites build their activation grid from the matcher's symbol prices.
+    if consumer_src.count('activation_grid(requests_.instance_->prices)') != 2:
+        raise ValueError('native consumer must pass the symbol grid at both trigger sites')
+    if ('requests_.instance_->prices = symbol.prices.grid(symbol.tick);' not in consumer_src
+            or 'const auto grid = order_machine::fill_run_grid(symbol.tick,\n'
+               '        spec.quantity_grid.value_or(order_action::quantity_unit), '
+               'symbol.prices.scale, symbol.prices.move);' not in consumer_src
+            or 'orders_ = std::make_unique<NativeOrderLink>(access, spec, grid);' not in consumer_src):
+        raise ValueError('the matcher must read the same symbol grid as activation')
+    if ('grid.price_tick = prices.tick;\n'
+        '    grid.move = prices.declared_move;\n'
+        '    grid.scale = prices.declared_scale;\n'
+        '    grid.unit = prices.unit;') not in consumer_src:
+        raise ValueError('activation_grid must copy the symbol tick, move, scale and unit')
     if 'native_margin_model_digest(*spec.margin)' not in consumer_src:
         raise ValueError('native consumer omits the conditional margin-model digest fold')
     if 'native_risk_limits_digest(*spec.risk)' not in consumer_src:
@@ -1168,12 +1223,26 @@ def check_texts(files):
                  'f.u(static_cast<uint64_t>(fraction->basis));'):
         if fold not in consumer_src:
             raise ValueError('native continuation hash omits placement-time sizing: ' + fold)
+    # Submit and replace both install through the link. A waiting priced
+    # child defers placement there, retiring the prior ticket on replace.
+    link = clean(files['src/native_order_link.cpp'])
+    first_match = body(link, r'bool\s+NativeOrderLink::after_arm_print\([^)]*\)\s*\{',
+                       'native arm timing')
+    if ('return wait && wait->first_match == no::NativeArmFirstMatch::AfterArmPrint\n'
+            '        && !std::holds_alternative<no::Market>(request.trigger);') not in first_match:
+        raise ValueError('native arm timing must defer only priced AfterArmPrint children')
+    place = body(link, r'void\s+NativeOrderLink::place\([^)]*\)\s*\{', 'native placement')
+    if (('if (market || (std::holds_alternative<no::WaitForApplied>(r.owner) && !after_arm_print(r)))\n'
+             '        terms.from = om::From::ThisPoint;') not in place
+            or ('if (previous) cancel(previous, terms.group, withdrawn);\n'
+                '        if (std::holds_alternative<no::Wait>(live.authority)) return;') not in place):
+        raise ValueError('native placement must defer the waiting child and retire its predecessor')
     # R5 L7b anchored legs. The anchor rounding folds only when it is set,
     # so every Raw anchor keeps its established continuation identity; the
     # arm reads the run's price tick through the core's ArmContext.
     for fold in ('if (anchor->rounding != native_order::NativeAnchorRounding::Raw) {',
                  'f.u(static_cast<uint64_t>(anchor->rounding));',
-                 'if (const auto* spec = spec_ptr()) arm.price_tick = spec->price_tick;',
+                 'arm.price_tick = requests_.instance_->prices.tick;',
                  'return host->resolve_anchored_level(view);',
                  'next_timeline_ordinal_, arm);',
                  'if (value.visibility != native_order::NativeArmVisibility::Working) {',
@@ -1182,7 +1251,17 @@ def check_texts(files):
                  'f.u(static_cast<uint64_t>(value.first_match));',
                  'if (value.scope != native_order::NativeArmScope::OwnerLot) {',
                  'f.u(static_cast<uint64_t>(value.scope));',
-                 '&& !armed_after_print_here(*live);',
+                 'place_installed(engine, request, *ok.result.handle, 0, std::move(quoted));',
+                 'place_installed(engine, request, *ok.result.successor, target.incarnation, std::move(quoted));',
+                 'orders_->place(*live, previous, std::move(quoted),\n'
+                 '                               [this](auto peer) { queue_group_member(peer); });',
+                 '(NativeOrderLink::place_at_arm(*armed) || !orders_->bookable(*armed))\n'
+                 '                && !NativeOrderLink::after_arm_print(armed->request())',
+                 'if (!arm || !NativeOrderLink::after_arm_print(arm->definition->request)) continue;',
+                 'if (!from || from->cause.ordinal != applied.ordinal) continue;',
+                 'if (const auto live = requests_.hold_live(child->handle);\n'
+                 '                    live && live->birth().acceptance_ordinal == child->birth.acceptance_ordinal)\n'
+                 '                    orders_->place(*live);',
                  'bool hidden_until_armed(const native_order::LiveRequest& live) noexcept {',
                  'if (hidden_until_armed(live)) continue;'):
         if fold not in consumer_src:
@@ -1190,9 +1269,18 @@ def check_texts(files):
     for token in ('lower->sample_eligibility',
                   'IntrabarPath::SampleEligibility::DistributionSamples',
                   'const auto* synthesized = spec ? spec->intrabar.synthesized_path() : nullptr;',
-                  'if (distribution_samples || sample_index == 0)',
+                  'const bool opening = sample_index == 0;',
+                  'if (distribution_samples || opening) {\n'
+                  '                note_partial_point(base.open_ms, price, 0.0);',
+                  'if (distribution_samples || opening) {\n'
+                  '                \n'
+                  '                \n'
+                  '                match_point(engine, point);\n'
+                  '            } else {\n'
+                  '                last = match_segment(engine, point, previous, reply);',
+                  'reply = reached_waypoint(engine, script_bar, point, std::move(last));',
                   'driver_statistics_.sample_ticks_processed',
-                  'bool execution_terms_grid_representable(',
+                  'std::optional<native_order::MatchRejectReason> execution_terms_refusal(',
                   'bool path_uses_high_first(',
                   'path_uses_high_first(sub, spec->path_order)',
                   'const bool path_drives_floor = kind == InputContribution::ConfirmedBar\n'
@@ -1201,11 +1289,6 @@ def check_texts(files):
                   'tick_callback_context_', 'hash_tick_context',
                   'invoke_tick_callback(engine, tick_bar, tick_context)',
                   'staged_ingress_fx_', 'if (failed() && !recoverable_abort())',
-                  'NativeLiquidationCheck::PathAdverseExtremeMark',
-                  'host->resolve_margin_requirement(view)',
-                  'host->margin_check_allowed(point)',
-                  'NativeMarginEquityBasis::MarkedEquityBeforeOpenCommission',
-                  'NativeLiquidationLevelBase::RealizedOnly',
                   'bool calc_timing_on(const NativeRunSpec& spec) noexcept {',
                   'if (calc_timing_on(spec)) {',
                   'NativeCalculationReason::BarClose',
@@ -1234,7 +1317,7 @@ def check_texts(files):
         if token not in consumer_src:
             raise ValueError('native consumer omits staged/intrabar policy token: ' + token)
 
-    host = versioned(files[FILES[8]], "pineforge", "engine_script_run_v20")
+    host = versioned(files[FILES[8]], "pineforge", CURRENT_EPOCH)
     require(host, ("NativeStrategyHost", "NativeStateView", "NativeLifecycleKind",
                    "NativeFailure", "NativeFailureContext", "NativeInRunCause",
                    "NativeInRunRecipient", "NativeInRunCursor", "NativeMarketEvent",
@@ -1245,13 +1328,11 @@ def check_texts(files):
                    "NativeExecutionTermsFacts", "NativePrecommitView",
                    "NativePrecommitVerdict", "NativeFxCurveSetupResult", "NativeBeginArgs",
                    "NativeInputContext", "NativeTickContext",
-                   "NativeTimeframeBarContext", "NativeMarginCallView",
-                   "NativeMarginCheckKind", "NativeMarginCheckPoint",
-                   "NativeMarginRequirementView", "NativeMarginDecision",
+                   "NativeTimeframeBarContext",
                    "NativeCalculationReason", "NativeRiskState",
                    "NativeAnchoredTrigger", "NativeAnchoredLevelView",
                    "NativeOpenLot"),
-            "engine_script_run_v20",
+            CURRENT_EPOCH,
             r'\b(?:enum\s+class|class|struct)\s+NAME\s*(?::[^;{]+)?\{')
     # R5 L7b: the anchored-level view is the read-only fact set the arm hook
     # sees, in this order; the kernel level is the last member so a host
@@ -1313,13 +1394,13 @@ def check_texts(files):
             'boolactivated=false;doublebest_price=0.0;doublecurrent_level=0.0;'
             'std::uint64_tactivation_ordinal=0;'):
         raise ValueError('NativeTrailState must expose the exact read-only A35 facts')
-    require(host, ("NativeCurrentExecutionResult",), "engine_script_run_v20",
+    require(host, ("NativeCurrentExecutionResult",), CURRENT_EPOCH,
             r'\busing\s+NAME\s*=')
     require_exact_alias(
         host, "NativeCurrentExecutionResult",
         "std::variant<NativeCurrentRefusal,native_order::ExecutionAppliedEvent,"
         "native_order::NoEffectEvent,native_order::MatchRejectedEvent,"
-        "native_order::CancelledEvent>", "engine_script_run_v20")
+        "native_order::CancelledEvent>", CURRENT_EPOCH)
     current_command = body(host, r'struct\s+NativeCurrentExecution\s*\{', 'current command')
     if re.sub(r'\s+', '', current_command) != 'native_order::RequestHandletarget;NativeCurrentPriceRuleprice_rule=NativeCurrentPriceRule::AsPresented;':
         raise ValueError('current command has exactly target and price_rule, no competing selected authority')
@@ -1366,15 +1447,6 @@ def check_texts(files):
          "declare_auxiliary_feed"),
         (r'(?<!virtual )bool\s+append_auxiliary_bars\s*\(\s*const\s+Bar\s*\*\s*\w+\s*,'
          r'\s*std::size_t\s+\w+\s*\)\s*;', "append_auxiliary_bars"),
-        (r'\bvirtual\s+std::optional\s*<\s*double\s*>\s+resolve_margin_call_units\s*\('
-         r'\s*const\s+NativeMarginCallView\s*&', "resolve_margin_call_units"),
-        (r'\bvirtual\s+void\s+on_native_margin_call\s*\('
-         r'\s*const\s+native_order::MarginCallEvent\s*&', "on_native_margin_call"),
-        (r'\bvirtual\s+std::optional\s*<\s*NativeMarginDecision\s*>'
-         r'\s+resolve_margin_requirement\s*\('
-         r'\s*const\s+NativeMarginRequirementView\s*&', "resolve_margin_requirement"),
-        (r'\bvirtual\s+bool\s+margin_check_allowed\s*\('
-         r'\s*const\s+NativeMarginCheckPoint\s*&', "margin_check_allowed"),
         (r'\bvirtual\s+std::optional\s*<\s*double\s*>\s+resolve_anchored_level\s*\('
          r'\s*const\s+NativeAnchoredLevelView\s*&', "resolve_anchored_level"),
         (r'\bstd::optional\s*<\s*double\s*>\s+native_liquidation_price\s*\('
@@ -1398,30 +1470,28 @@ def check_texts(files):
         # overridable entry point.
         (r'(?<!virtual )void\s+declare_native_bar_open_hook\s*\(\s*bool\s+\w+\s*\)\s*;',
          "declare_native_bar_open_hook"),
-        (r'(?<!virtual )void\s+declare_native_precommit_hook\s*\(\s*bool\s+\w+\s*\)\s*;',
-         "declare_native_precommit_hook"),
     )
     for pattern, name in required_host_methods:
         if len(re.findall(pattern, host)) != 1:
-            raise ValueError(name + " must be a v20 NativeStrategyHost member")
+            raise ValueError(f"{name} must be a {CURRENT_TAG} NativeStrategyHost member")
     for name in ('on_native_applied', 'current_execution_point', 'inspect_current_execution',
                  'execute_current', 'cohort_open', 'cohort_add', 'cohort_remove'):
         if name not in host:
             raise ValueError('missing current host contract: ' + name)
     if "native_failure_context_in_run" not in host:
-        raise ValueError("native_failure_context_in_run must belong to engine_script_run_v20")
+        raise ValueError("native_failure_context_in_run must belong to " + CURRENT_EPOCH)
     if "native_failed_run_identity" not in host:
-        raise ValueError("native_failed_run_identity must belong to engine_script_run_v20")
+        raise ValueError("native_failed_run_identity must belong to " + CURRENT_EPOCH)
     if not re.search(r'\bSubmitResult\s+submit\s*\(\s*const\s+native_order::Request\s*&', host):
-        raise ValueError("general submit must belong to engine_script_run_v20")
+        raise ValueError("general submit must belong to " + CURRENT_EPOCH)
     if not re.search(r'\bReplaceResult\s+replace\s*\(\s*const\s+native_order::RequestHandle\s*&',
                      host):
-        raise ValueError("general replace must belong to engine_script_run_v20")
+        raise ValueError("general replace must belong to " + CURRENT_EPOCH)
     if "submit_market" not in host or "replace_market" not in host:
-        raise ValueError("market-only submit/replace must remain in engine_script_run_v20")
-    consumer = versioned(files[FILES[9]], "pineforge", "engine_script_run_v20")
+        raise ValueError("market-only submit/replace must remain in " + CURRENT_EPOCH)
+    consumer = versioned(files[FILES[9]], "pineforge", CURRENT_EPOCH)
     require(consumer, ("NativeExecutionConsumer",),
-            "engine_script_run_v20", r'\bclass\s+NAME\s*')
+            CURRENT_EPOCH, r'\bclass\s+NAME\s*')
     consumer_src = consumer_epoch_source(files)
     require(consumer_src,
             ("NativeStrategyHost::configure_native", "NativeStrategyHost::native_state",
@@ -1440,9 +1510,8 @@ def check_texts(files):
              "NativeStrategyHost::native_risk_state",
              "NativeStrategyHost::native_sized_units",
              "NativeStrategyHost::native_open_lots",
-             "NativeStrategyHost::declare_native_bar_open_hook",
-             "NativeStrategyHost::declare_native_precommit_hook"),
-            "engine_script_run_v20", r'\bNAME\s*\(')
+             "NativeStrategyHost::declare_native_bar_open_hook"),
+            CURRENT_EPOCH, r'\bNAME\s*\(')
 
 
     # These are continuation owners, not redundant physical-book snapshots.
@@ -1469,9 +1538,19 @@ def check_texts(files):
         for fact in facts:
             if fact not in fold:
                 raise ValueError(function + ' omits native continuation fact: ' + fact)
-    continuation = body(consumer_src, r'uint64_t\s+NativeExecutionConsumer::continuation_hash\(\)\s*const\s*noexcept\s*\{', 'native continuation')
+    whole = body(consumer_src, r'uint64_t\s+NativeExecutionConsumer::continuation_hash\(\)\s*const\s*noexcept\s*\{', 'native continuation')
+    if 'return continuation_prefix(0);' not in whole:
+        raise ValueError('native continuation must fold every opening of the prefix')
+    continuation = body(consumer_src, r'uint64_t\s+NativeExecutionConsumer::continuation_prefix\(std::size_t deferred\)\s*const\s*noexcept\s*\{', 'native continuation prefix')
+    # The notification prefix can live outside the in-memory tail. The
+    # continuation must include both, less the already drained entries.
+    count = body(consumer_src, r'std::size_t\s+NativeExecutionConsumer::notification_count\(\)\s*const\s*noexcept\s*\{',
+                 'native notification count')
+    if 'return applied_notifications_.size() + (windows ? windows->notifications.count : 0);' not in count:
+        raise ValueError('native notification count must include the stored prefix and the tail')
     for fact in ('current_frame_.has_value()', 'current_frame_->point', 'current_frame_->acceptance_cutoff',
-                 'applied_notifications_.size() - notification_head_', 'notification.history_index',
+                 'const auto queued = notification_count();', 'f.u(queued - notification_head_);',
+                 'windows->notifications.at(applied_notifications_, i)', 'notification.history_index',
                  'notification.ordinal', 'notification.point', 'consuming_request_', 'draining_notifications_',
                  'preparing_begin_', 'callback_context_.sub_index',
                  'callback_context_.script_bar_open_ms', 'callback_context_.driver_statistics',
@@ -1530,5 +1609,5 @@ if __name__ == "__main__":
               'manifests cannot be authenticated without that input')
         raise SystemExit(77)
     check()
-    print("native_order identity v1 / values v8, native_calendar_v2, native_run_spec_v3, "
-          "native_driver_v5, native_fx_curve_v1 and host engine_script_run_v20 ownership verified")
+    print("native_order identity v1 / values v8, native_calendar_v2, native_run_spec_v4, "
+          f"native_driver_v5, native_fx_curve_v1 and host {CURRENT_EPOCH} ownership verified")

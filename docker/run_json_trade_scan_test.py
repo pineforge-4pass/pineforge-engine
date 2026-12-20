@@ -411,10 +411,13 @@ def test_oversized_trade_after_verification_is_a_format_refusal(tmp_path):
         identity, raw = _identity(path), path.read_bytes()
         start = raw.index(b'\n["T",') + 1
         lf = start + pf_sink.MAX_LINE_BYTES - 1
-        assert raw[lf - 2:lf + 2] == b'"]\n['
+        # ABI 9 puts the paid entry commission after the comment.
+        tail = f'",{trade[-1]}]\n'.encode("ascii")
+        comment_end = lf + 1 - len(tail)
+        assert raw[comment_end:lf + 2] == tail + b'['
         # Add one character to the T string and remove the next row's '[';
         # preserve inode/size so the T-line bound, rather than stat, refuses.
-        path.write_bytes(raw[:lf - 2] + b'x"]\n' + raw[lf + 2:])
+        path.write_bytes(raw[:comment_end] + b'x' + tail + raw[lf + 2:])
         assert _identity(path) == identity
         with pytest.raises(run_json.RunFailure) as failure:
             list(sink.records("T"))

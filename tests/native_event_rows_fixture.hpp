@@ -4,9 +4,10 @@
 // its alternative, the fields common to the alternatives that carry them
 // (definition identity, reason, cursor) and the payload of the ones a reader
 // acts on (applied fills, activations, replaces, resolved terms); a driver row
-// folds its coordinate, price and flags; an account row its four numbers. It
-// reads nothing a v18 or earlier v19 tree lacks, so the same header compiles
-// against 6211dc94 to harvest the pins (V19-B-scratch/failbefore).
+// folds its coordinate, price and flags; an account row its four numbers. The
+// pins were harvested with this fold against 6211dc94 (V19-B-scratch/
+// failbefore). Their books declare no margin model, so no pinned row reaches
+// the margin receipt arm.
 //
 // Source-free.
 #pragma once
@@ -101,10 +102,9 @@ inline void fold_command(Fold& f, const no::CommandEvent& event) {
             f.d(e.input.terms.resolved_price);
             f.u(e.prior_adjustment_ids.size());
         }
-        if constexpr (std::is_same_v<E, no::MarginCallEvent>) {
+        if constexpr (std::is_same_v<E, no::MarginCallReceipt>) {
             f.u(e.applied.ordinal);
-            f.d(e.mark);
-            f.d(e.units);
+            f.d(e.call.units);
         }
     }, event);
 }

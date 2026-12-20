@@ -56,9 +56,8 @@ if (code != NULL && code[0] != '\0') {
   and `<pineforge/run_failure.hpp>`) is the compile-time probe. At run time a
   harness looks the two symbols up (`dlsym`, Python's `hasattr`): a strategy
   library built against an earlier runtime lacks them. The getters are
-  additive exports and move no layout; the current `PF_ABI_VERSION` is 7.
-  <!-- expectation corrected: 6 -> 7, because the public source-adapter
-  placement struct gains the exit's requested percentage. -->
+  additive exports and move no layout; the current `PF_ABI_VERSION` is 10.
+  <!-- expectation corrected: 9 -> 10, because the order machine, native margin notice and pending order mirror require a rebuild. -->
 
 A failed run is read from the code, never from the text alone.
 `docker/run_json.py` fails a run when the code is non-empty, the text is
@@ -110,11 +109,19 @@ codes it tested the text alone, so a script stopped by an empty
 
 The tables below list the catalog at this tree.
 
-The catalog contains 89 named failure codes: 38 first released in 1.4.0,
+The catalog contains 90 named failure codes: 38 first released in 1.4.0,
 26 first released in 1.5.0, 5 added in 1.7.0, 10 added in 1.9.0
 (3 run-quota codes and 7 report-channel codes), 8 added in 1.11.0, 1
-added in 1.12.0, and 1 added in 1.13.0. One unnamed `none` sentinel gives
-90 registry entries; existing numbers stay fixed.
+added in 1.12.0, 1 added in 1.13.0, and 1 added in 2.0.0. One unnamed
+`none` sentinel gives 91 registry entries; existing numbers stay fixed.
+
+The 2.0.0 addition is `max_unfilled_orders_exceeded` (class
+`strategy_limit`, code 90), the stop of a run whose next order would make the
+orders open in the book that have not filled any part more than the run
+parameter `max_unfilled_orders` allows (default 100000). Its `count` is the
+number of such orders the placement would make and its `limit` the
+parameter's value; at the parameter exactly the run goes on. Its
+retryability and typed arguments are listed below.
 
 The 1.13.0 addition is `currency_conversion_rate_unavailable` (class
 `no_data`), the refusal of a script's account-currency conversion that has no
@@ -122,9 +129,10 @@ rate to read. `strategy.convert_to_account`, `strategy.convert_to_symbol` and
 `request.currency_rate` answer only from the rate the embedding host supplied
 (#strategy_set_account_currency_fx_scalar, the `account_currency_fx` metadata
 key or #strategy_set_account_currency_fx_series); the same currency on both
-sides needs none. Its `reason` is `rate_unavailable` when no supplied rate is
-in effect at the evaluated time, `unsupported_pair` for a pair other than the
-symbol's currency and the account's, and `invalid_currency` for a missing or
+sides needs none. For a chart calculation, the evaluation time for the
+rate is the chart bar's open. Its `reason` is `rate_unavailable` when no
+supplied rate is in effect then, `unsupported_pair` for a pair other than
+the symbol's currency and the account's, and `invalid_currency` for a missing or
 invalid currency code. Its `function` is the call without its namespace
 (`convert_to_account`, `convert_to_symbol`, `currency_rate`), `from` and `to`
 are the currencies the call converts between, `symbol_currency` and
@@ -257,6 +265,7 @@ other `strategy_create_failed` lines omit it.
 | `engine_unclassified_error` | `engine_fault` | no | none | An error no coded site reported: a PineForge bug. |
 | `harness_internal_error` | `engine_fault` | no | none | The run harness failed: a PineForge bug. |
 | `lot_grid_rejected` | `symbol_metadata` | yes | none | The symbol's quantity step (syminfo.qty_step) or minimum contract size (syminfo.mincontract) is not a value the engine accepts. |
+| `max_unfilled_orders_exceeded` | `strategy_limit` | no | `count` (integer), `limit` (integer) | Placing an order would make the orders open in the book that have not filled any part more than the run parameter max_unfilled_orders allows (default 100000). count is the number of such orders the placement would make; limit is the parameter's value. At the parameter exactly the run goes on. |
 | `no_data_request` | `no_data` | no | `call` (pine_source), `function` (vocab, 9 values), `line` (integer) | The script read a request whose data PineForge does not pin for this run. |
 | `other_symbol_feed_missing` | `no_data` | no | `timeframe` (timeframe, optional) | No feed is installed for another symbol's request at its timeframe. |
 | `other_symbol_request` | `no_data` | no | `call` (pine_source), `function` (vocab, 2 values), `line` (integer), `symbol` (symbol, optional) | The script read another symbol's request and no bars of that symbol were installed. |
@@ -266,7 +275,7 @@ other `strategy_create_failed` lines omit it.
 | `pine_array_error` | `strategy` | no | `collection` (vocab, 2 values, optional), `method` (vocab, 12 values, optional), `reason` (vocab, 5 values) | An array call failed: an index out of bounds, an inverted slice, an empty array, an invalid size, or a modified historical collection. |
 | `pine_invalid_argument` | `strategy` | no | `argument` (identifier, optional), `function` (identifier, optional), `rule` (vocab, 6 values) | A built-in refused the value of one of its arguments. |
 | `pine_map_capacity_exceeded` | `strategy_limit` | no | `bar_index` (integer), `code` (identifier), `currSize` (integer), `maxSize` (integer) | A distinct map insertion exceeds that map's configured pair limit. Zero or omitted selects no limit. Counts and bar index are engine-owned context; code is the fixed TradingView identifier RE10070. |
-| `pine_matrix_error` | `strategy` | no | `function` (vocab, 15 values), `reason` (vocab, 10 values) | A matrix built-in refused its arguments (an index, a dimension, a size or an empty matrix). |
+| `pine_matrix_error` | `strategy` | no | `function` (vocab, 18 values), `reason` (vocab, 12 values) | A matrix built-in refused its arguments (an index, a dimension, a size, a missing element, an empty or a singular matrix). |
 | `pine_na_reference` | `strategy` | no | `object` (vocab, 10 values) | The script called a method on an na reference (an array, matrix, map, drawing or object id). |
 | `pine_runtime_limit` | `strategy_limit` | no | `limit` (vocab, 6 values), `max` (integer, optional) | The script reached a TradingView or PineForge resource limit. |
 | `pine_string_error` | `strategy` | no | `reason` (vocab, 4 values) | A string built-in refused its arguments. |
@@ -318,8 +327,8 @@ other `strategy_create_failed` lines omit it.
 | `strategy_settings_rejected` | `strategy` | no | `field` (vocab, 33 values) | A strategy() declaration setting (or its override) is not a value the engine accepts. |
 | `strategy_value_invalid` | `strategy` | no | `field` (string), `reason` (vocab, 3 values) | The strategy supplied an invalid actionable value (a non-finite number, invalid text or an overflowing finite value) to a declaration, setting or command that needs a valid one. |
 | `stream_input_rejected` | `input` | no | none | A streaming input (bar, tick or auxiliary bar) was refused. |
-| `symbol_feeds_refused` | `symbol_feeds` | no | `field` (vocab, 6 values, optional), `input_tf` (timeframe, optional), `reason` (vocab, 47 values), `script_tf` (timeframe, optional) | Other symbols' bars installed for request.security were refused. |
-| `symbol_metadata_rejected` | `symbol_metadata` | yes | `field` (vocab, 14 values) | The symbol's catalog metadata (syminfo) is not a value the engine accepts. |
+| `symbol_feeds_refused` | `symbol_feeds` | no | `field` (vocab, 6 values, optional), `input_tf` (timeframe, optional), `reason` (vocab, 50 values), `script_tf` (timeframe, optional) | Other symbols' bars installed for request.security were refused. |
+| `symbol_metadata_rejected` | `symbol_metadata` | yes | `field` (vocab, 17 values) | The symbol's catalog metadata (syminfo) is not a value the engine accepts. |
 | `syminfo_unreadable` | `symbol_metadata` | yes | `reason` (vocab, 4 values) | The harness could not read the run's syminfo file. |
 | `window_boundary_unaligned` | `input` | no | `bound` (vocab, 3 values), `next_boundary_ms` (integer), `previous_boundary_ms` (integer), `value_ms` (integer) | A selected-window boundary (start, end or fed start) is not aligned to the script calendar; the adjacent boundaries are carried. |
 | `window_calendar_unsupported` | `unsupported` | no | `session` (nullable_string), `timezone` (string) | The timezone and session the selected window needs make a calendar the engine does not support; session may be null. |

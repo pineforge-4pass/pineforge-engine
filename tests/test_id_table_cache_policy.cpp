@@ -5,6 +5,7 @@
 #define PINEFORGE_TEST_ALLOCATION_BYTES
 #include "global_allocation_replacement.hpp"
 #include "id_table_cache_workload.hpp"
+#include "standalone_tree_slab.hpp"
 
 #include <algorithm>
 #include <csignal>
@@ -285,7 +286,7 @@ void slab_bypass() {
     ScratchManifest manifest;
     manifest.U = manifest.K_e = manifest.K_c = 4;
     manifest.B_U = manifest.B_e = manifest.B_c = 64;
-    auto slab = std::make_shared<ScratchSlab>(manifest);
+    auto slab = std::make_shared<cohort_fixture::TreeSlab>(manifest);
     Tree tree(Policy{257, 32});
     Minima minima(Policy{257, 32});
     Cycles cycles(Policy{257, 32});
@@ -566,7 +567,14 @@ void ordered_insert_growth(bool descending, bool textual = false) {
                     static_cast<double>(traffic[leg].reads) / rows,
                     static_cast<unsigned long long>(traffic[leg].read_bytes),
                     static_cast<unsigned long long>(traffic[leg].writes), textual);
-        require(traffic[leg].reads > rows && traffic[leg].writes > rows
+        // 173da286's append writes links without reading ancestors. An
+        // increasing run of 8-byte keys reads only the previous row (links 56,
+        // value 8, key 8 = 72 bytes), once for each insert after the first.
+        const bool spine = !descending && !textual;
+        const auto appends = static_cast<unsigned long long>(rows - (leg ? 0 : 1));
+        require((spine ? traffic[leg].reads == appends && traffic[leg].read_bytes == 72 * appends
+                       : traffic[leg].reads > rows)
+                && traffic[leg].writes > rows
                 && traffic[leg].read_bytes == traffic[leg].read_requests
                 && traffic[leg].past_end == 0,
                 "append observer sees actual, complete backing reads and writes");

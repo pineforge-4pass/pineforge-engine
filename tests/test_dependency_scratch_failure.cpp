@@ -19,7 +19,7 @@
 #include <vector>
 
 namespace pineforge {
-inline namespace engine_script_run_v20 {
+inline namespace engine_script_run_v23 {
 struct NativeExecutionConsumerProbe {
     static const detail::CommandScratchStore* dependency(const NativeExecutionConsumer& consumer) {
         return consumer.dependency_scratch_;
@@ -28,7 +28,7 @@ struct NativeExecutionConsumerProbe {
         return consumer.dependency_scratch_stats_.queued_rows;
     }
 };
-} // inline namespace engine_script_run_v20
+} // inline namespace engine_script_run_v23
 } // namespace pineforge
 
 namespace {
@@ -293,7 +293,8 @@ public:
             // Automatic matching of the close-only parent retires its child;
             // all these waiting descendants then pass through dependency scratch.
             for (std::size_t index = 0; index < kDescendants; ++index) {
-                no::Request descendant{no::Transact{1.0}, "descendant-" + std::to_string(index), ""};
+                no::Request descendant{no::Reduce{no::ExplicitUnits{1.0}},
+                                       "descendant-" + std::to_string(index), ""};
                 descendant.owner = no::WaitForApplied{child_handle};
                 put(descendant);
             }

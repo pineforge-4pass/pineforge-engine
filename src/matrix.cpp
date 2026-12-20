@@ -1,16 +1,25 @@
 #include <pineforge/matrix.hpp>
+#include <pineforge/detail/matrix_buffer.hpp>
 #include <pineforge/run_failure.hpp>
 #include <algorithm>
 #include <limits>
-#include <map>
 #include <cmath>
 #include <stdexcept>
+#include <tuple>
+#include <utility>
+#include <vector>
 
 namespace pineforge {
 
 static constexpr double EPS = 1e-10;
 
 namespace {
+
+// Two compared values must be finite and differ by at most 1e-10,
+// regardless of their size or the other entries in the matrix.
+bool matrix_equal(double a, double b) {
+    return std::isfinite(a) && std::isfinite(b) && std::abs(a - b) <= EPS;
+}
 
 // A method called on an na matrix ID: pine_na_reference, raised as before.
 // Out of line and cold, so require_storage stays as small as it was.
@@ -19,27 +28,217 @@ namespace {
                                     {{"object", "matrix"}}, what);
 }
 
+int dimension(std::int64_t n) {
+    if (n < 0 || n > std::numeric_limits<int>::max())
+        throw coded<std::overflow_error>(RunFailureCode::pine_runtime_limit,
+            {{"limit", "matrix_elements"}, {"max", std::numeric_limits<int>::max()}},
+            "matrix dimension overflow");
+    return static_cast<int>(n);
+}
+
+struct DenseInput {
+    detail::ScriptCacheCharge charge;
+    Eigen::MatrixXd image;
+};
+
 }  // namespace
+
+struct NumericMatrix::Storage {
+    std::shared_ptr<detail::ScriptCacheBudget> budget;
+    detail::ScriptCacheCharge charge;
+    Eigen::MatrixXd dense;
+    std::unique_ptr<detail::ScratchFile> file;
+    int height, width;
+    bool borrowed = false;
+
+    Storage(int r, int c, std::shared_ptr<detail::ScriptCacheBudget> owner,
+            Eigen::MatrixXd* result = nullptr)
+        : budget(std::move(owner)), height(dimension(r)), width(dimension(c)) {
+        const auto count = detail::matrix_extent(height, width);
+        const auto bytes = detail::matrix_extent(count, sizeof(double));
+        if (!count || (count <= budget->policy.matrix_cells && charge.acquire(budget, bytes))) {
+            if (result) dense.swap(*result);
+            else dense.resize(r, c);
+        } else {
+            detail::ScratchFile::check_extent(bytes, 0);
+            file = std::make_unique<detail::ScratchFile>();
+            file->bound_cache();
+            file->open("pineforge-numeric-matrix");
+            if (result) file->write(0, result->data(), bytes);
+        }
+    }
+
+    int rows() const { return file ? height : static_cast<int>(dense.rows()); }
+    int cols() const { return file ? width : static_cast<int>(dense.cols()); }
+    std::uint64_t offset(int r, int c) const {
+        return (static_cast<std::uint64_t>(c) * height + r) * sizeof(double);
+    }
+    double get(int r, int c) const {
+        if (!file) return dense(r, c);
+        double value;
+        file->read(offset(r, c), &value, sizeof value);
+        return value;
+    }
+    // Read consecutive cells in column order, borrowing resident data directly.
+    const double* span(int r, int c, int count, double* buffer) const {
+        if (!file) return dense.data() + dense.rows() * c + r;
+        file->read(offset(r, c), buffer, count * sizeof(double));
+        return buffer;
+    }
+    template<class Check>
+    bool all_cells(Check check) const {
+        const int nr = rows();
+        auto remaining = detail::matrix_extent(nr, cols());
+        int r = 0, c = 0;
+        constexpr int chunk = 1024;
+        double buffer[chunk];
+        while (remaining) {
+            const int count = static_cast<int>(std::min<std::size_t>(remaining, chunk));
+            const auto* values = span(r, c, count, buffer);
+            for (int i = 0; i < count; ++i) {
+                if (!check(r, c, values[i])) return false;
+                if (++r == nr) {
+                    r = 0;
+                    ++c;
+                }
+            }
+            remaining -= count;
+        }
+        return true;
+    }
+    bool mirrored(double sign) const {
+        const int n = rows();
+        if (n != cols()) return false;
+        // Pair blocks across the diagonal so both halves read contiguous
+        // column runs. A block on the diagonal is its own partner.
+        constexpr int side = 64;
+        double block[side][side], partner[side];
+        const double* columns[side];
+        for (int c = 0; c < n;) {
+            const int w = std::min(side, n - c);
+            for (int r = c; r < n;) {
+                const int h = std::min(side, n - r);
+                if (r != c) {
+                    for (int j = 0; j < w; ++j)
+                        columns[j] = span(r, c + j, h, block[j]);
+                }
+                for (int i = 0; i < h; ++i) {
+                    if (r == c) columns[i] = span(r, c + i, h, block[i]);
+                    const auto* other = r == c ? columns[i] : span(c, r + i, w, partner);
+                    const int end = r == c ? i : w;
+                    for (int j = 0; j < end; ++j)
+                        if (!matrix_equal(columns[j][i], sign * other[j])) return false;
+                }
+                r += h;
+            }
+            c += w;
+        }
+        return true;
+    }
+    void set(int r, int c, double value) {
+        if (file) file->write(offset(r, c), &value, sizeof value);
+        else dense(r, c) = value;
+    }
+    void fill(double value) {
+        if (!file) dense.setConstant(value);
+        else for (int c = 0; c < width; ++c)
+            for (int r = 0; r < height; ++r) set(r, c, value);
+    }
+
+    template<class Read>
+    std::shared_ptr<Storage> generate(int nr, int nc, Read read) const {
+        auto out = std::make_shared<Storage>(nr, nc, budget);
+        if (nr) {
+            for (int c = 0; c < nc; ++c)
+                for (int r = 0; r < nr; ++r) out->set(r, c, read(r, c));
+        }
+        return out;
+    }
+    std::shared_ptr<Storage> clone() const {
+        return generate(rows(), cols(), [&](int r, int c) { return get(r, c); });
+    }
+    // Eigen's dense-only operations borrow a resident image, or use a
+    // temporary for this operation. They must not pin the script's matrix.
+    // Workspace estimates are in double-sized units. Use a wider arithmetic
+    // domain so even an unrepresentable estimate cannot reject a valid call.
+    long double cells() const noexcept { return static_cast<long double>(rows()) * cols(); }
+    detail::ScriptCacheCharge workspace(long double units) const noexcept {
+        const auto bytes = units * sizeof(double);
+        constexpr auto maximum = std::numeric_limits<std::size_t>::max();
+        detail::ScriptCacheCharge result;
+        result.pin(budget, bytes >= maximum ? maximum : static_cast<std::size_t>(bytes));
+        return result;
+    }
+    const Eigen::MatrixXd& read_dense(DenseInput& input) const {
+        if (!file) return dense;
+        input.charge = workspace(cells());
+        auto& image = input.image;
+        image.resize(height, width);
+        file->read(0, image.data(), static_cast<std::size_t>(image.size()) * sizeof(double));
+        return image;
+    }
+    Eigen::MatrixXd& borrow() {
+        if (file) {
+            DenseInput input;
+            read_dense(input);
+            dense.swap(input.image);
+            charge = std::move(input.charge);
+            file.reset();
+        }
+        borrowed = true;
+        account_borrow();
+        return dense;
+    }
+    void account_borrow() {
+        // The mutable reference can be resized by the host. Reconcile the
+        // current shape on entry to the matrix API, without moving the data.
+        if (borrowed) {
+            const auto bytes = static_cast<std::size_t>(dense.size()) * sizeof(double);
+            if (charge.bytes() != bytes) charge.pin(budget, bytes);
+        }
+    }
+    void replace(std::shared_ptr<Storage> next) {
+        // A previously returned MatrixXd& refers to this member, even after
+        // an alias changes the shape or rolls the matrix back.
+        if (borrowed) next->borrow();
+        *this = std::move(*next);
+    }
+};
+
+NumericMatrix::NumericMatrix(Eigen::MatrixXd data, const Storage& source)
+    : storage_(std::make_shared<Storage>(dimension(data.rows()), dimension(data.cols()),
+                                         source.budget, &data)) {}
 
 // ── Construction ────────────────────────────────────────────────────────────
 
 NumericMatrix NumericMatrix::new_(int rows, int cols, double init_val) {
-    return NumericMatrix(Eigen::MatrixXd::Constant(rows, cols, init_val));
+    auto storage = std::make_shared<Storage>(rows, cols, detail::script_cache_slot());
+    storage->fill(init_val);
+    return NumericMatrix(std::move(storage));
 }
 
 NumericMatrix::Storage& NumericMatrix::require_storage() {
     if (!storage_) na_matrix_error(kNaIdError);
+    storage_->account_borrow();
     return *storage_;
 }
 
 const NumericMatrix::Storage& NumericMatrix::require_storage() const {
     if (!storage_) na_matrix_error(kNaIdError);
+    storage_->account_borrow();
     return *storage_;
 }
 
 NumericMatrix::Snapshot NumericMatrix::snapshot() const {
-    const Storage& storage = require_storage();
-    return Snapshot(storage_, storage.data);
+    return Snapshot(storage_, require_storage().clone());
+}
+
+std::size_t NumericMatrix::Snapshot::resident_cells() const noexcept {
+    return state_ ? static_cast<std::size_t>(state_->dense.size()) : 0;
+}
+
+std::size_t NumericMatrix::resident_cells() const {
+    return static_cast<std::size_t>(require_storage().dense.size());
 }
 
 void NumericMatrix::restore(const Snapshot& snapshot) {
@@ -47,46 +246,52 @@ void NumericMatrix::restore(const Snapshot& snapshot) {
         throw coded<std::runtime_error>(RunFailureCode::engine_invariant, {},
                                         kInvalidSnapshotError);
     }
-    // Clone before touching the live ID, then swap the fully-built state into
-    // the original backing store. Existing aliases keep that exact identity.
-    Eigen::MatrixXd replacement(snapshot.state_);
-    using std::swap;
-    swap(snapshot.identity_->data, replacement);
+    snapshot.identity_->replace(snapshot.state_->clone());
     storage_ = snapshot.identity_;
 }
 
 // ── Access ──────────────────────────────────────────────────────────────────
 
+const Eigen::MatrixXd& NumericMatrix::data() const {
+    (void)require_storage();
+    return storage_->borrow();
+}
+Eigen::MatrixXd& NumericMatrix::data() { return require_storage().borrow(); }
+
 double NumericMatrix::get(int row, int col) const {
-    return data()(row, col);
+    return require_storage().get(row, col);
 }
 
 void NumericMatrix::set(int row, int col, double val) {
-    data()(row, col) = val;
+    require_storage().set(row, col, val);
 }
 
 void NumericMatrix::fill(double val) {
-    data().setConstant(val);
+    require_storage().fill(val);
 }
 
 std::vector<double> NumericMatrix::row(int idx) const {
-    Eigen::VectorXd r = data().row(idx);
-    return std::vector<double>(r.data(), r.data() + r.size());
+    std::vector<double> out;
+    out.reserve(columns());
+    visit_row(idx, [&](int, double value) { out.push_back(value); });
+    return out;
 }
 
 std::vector<double> NumericMatrix::col(int idx) const {
-    Eigen::VectorXd c = data().col(idx);
-    return std::vector<double>(c.data(), c.data() + c.size());
+    std::vector<double> out;
+    out.reserve(rows());
+    visit_col(idx, [&](int, double value) { out.push_back(value); });
+    return out;
 }
 
 // ── Row/Col ops ─────────────────────────────────────────────────────────────
 
 int NumericMatrix::rows() const {
-    return static_cast<int>(data().rows());
+    return require_storage().rows();
 }
 
 int NumericMatrix::columns() const {
-    return static_cast<int>(data().cols());
+    return require_storage().cols();
 }
 
 void NumericMatrix::add_row(int idx, const std::vector<double>& values) {
@@ -96,12 +301,10 @@ void NumericMatrix::add_row(int idx, const std::vector<double>& values) {
             RunFailureCode::pine_matrix_error,
             {{"function", "matrix.add_row"}, {"reason", "values_size_mismatch"}},
             "add_row: values size mismatch");
-    data().conservativeResize(r + 1, c);
-    // shift rows down from bottom to idx
-    for (int i = r; i > idx; --i)
-        data().row(i) = data().row(i - 1);
-    for (int j = 0; j < c; ++j)
-        data()(idx, j) = values[j];
+    auto& s = require_storage();
+    s.replace(s.generate(dimension(std::int64_t{r} + 1), c, [&](int i, int j) {
+        return i == idx ? values[j] : s.get(i - (i > idx), j);
+    }));
 }
 
 void NumericMatrix::add_col(int idx, const std::vector<double>& values) {
@@ -111,120 +314,176 @@ void NumericMatrix::add_col(int idx, const std::vector<double>& values) {
             RunFailureCode::pine_matrix_error,
             {{"function", "matrix.add_col"}, {"reason", "values_size_mismatch"}},
             "add_col: values size mismatch");
-    data().conservativeResize(r, c + 1);
-    for (int j = c; j > idx; --j)
-        data().col(j) = data().col(j - 1);
-    for (int i = 0; i < r; ++i)
-        data()(i, idx) = values[i];
+    auto& s = require_storage();
+    s.replace(s.generate(r, dimension(std::int64_t{c} + 1), [&](int i, int j) {
+        return j == idx ? values[i] : s.get(i, j - (j > idx));
+    }));
 }
 
 void NumericMatrix::remove_row(int idx) {
     int r = rows(), c = columns();
-    for (int i = idx; i < r - 1; ++i)
-        data().row(i) = data().row(i + 1);
-    data().conservativeResize(r - 1, c);
+    auto& s = require_storage();
+    s.replace(s.generate(r - 1, c, [&](int i, int j) { return s.get(i + (i >= idx), j); }));
 }
 
 void NumericMatrix::remove_col(int idx) {
     int r = rows(), c = columns();
-    for (int j = idx; j < c - 1; ++j)
-        data().col(j) = data().col(j + 1);
-    data().conservativeResize(r, c - 1);
+    auto& s = require_storage();
+    s.replace(s.generate(r, c - 1, [&](int i, int j) { return s.get(i, j + (j >= idx)); }));
 }
 
 // ── Swap ────────────────────────────────────────────────────────────────────
 
 void NumericMatrix::swap_rows(int i, int j) {
-    data().row(i).swap(data().row(j));
+    auto& s = require_storage();
+    for (int c = 0; c < s.cols(); ++c) {
+        const auto saved = s.get(i, c);
+        s.set(i, c, s.get(j, c));
+        s.set(j, c, saved);
+    }
 }
 
 void NumericMatrix::swap_columns(int i, int j) {
-    data().col(i).swap(data().col(j));
+    auto& s = require_storage();
+    for (int r = 0; r < s.rows(); ++r) {
+        const auto saved = s.get(r, i);
+        s.set(r, i, s.get(r, j));
+        s.set(r, j, saved);
+    }
 }
 
 // ── Transform ───────────────────────────────────────────────────────────────
 
 NumericMatrix NumericMatrix::copy() const {
-    return NumericMatrix(data());
+    return NumericMatrix(require_storage().clone());
 }
 
 NumericMatrix NumericMatrix::submatrix(int from_row, int to_row, int from_col, int to_col) const {
-    return NumericMatrix(Eigen::MatrixXd(
-        data().block(from_row, from_col,
-                     to_row - from_row, to_col - from_col)));
+    const auto& s = require_storage();
+    return NumericMatrix(s.generate(dimension(std::int64_t{to_row} - from_row),
+                                    dimension(std::int64_t{to_col} - from_col),
+        [&](int r, int c) { return s.get(from_row + r, from_col + c); }));
 }
 
 void NumericMatrix::reshape(int r, int c) {
-    if (r * c != rows() * columns())
+    if (std::int64_t{r} * c != std::int64_t{rows()} * columns())
         throw coded<std::invalid_argument>(
             RunFailureCode::pine_matrix_error,
             {{"function", "matrix.reshape"}, {"reason", "element_count_mismatch"}},
             "reshape: total element count must match");
-    // Eigen stores column-major; we read row-major into a flat vector then refill
-    std::vector<double> flat;
-    flat.reserve(r * c);
-    for (int i = 0; i < rows(); ++i)
-        for (int j = 0; j < columns(); ++j)
-            flat.push_back(data()(i, j));
-    data().resize(r, c);
-    int k = 0;
-    for (int i = 0; i < r; ++i)
-        for (int j = 0; j < c; ++j)
-            data()(i, j) = flat[k++];
+    auto& s = require_storage();
+    const auto old_width = s.cols();
+    s.replace(s.generate(r, c, [&](int i, int j) {
+        const std::int64_t k = std::int64_t{i} * c + j;
+        return s.get(static_cast<int>(k / old_width), static_cast<int>(k % old_width));
+    }));
 }
 
 void NumericMatrix::reverse() {
-    Eigen::MatrixXd tmp = data().colwise().reverse();
-    data() = tmp.rowwise().reverse();
+    auto& s = require_storage();
+    if (!s.file) {
+        // Reversing the linear order reverses both axes, including on a
+        // contiguous matrix already borrowed by its host.
+        if (s.dense.size()) std::reverse(s.dense.data(), s.dense.data() + s.dense.size());
+        return;
+    }
+    s.replace(s.generate(s.rows(), s.cols(), [&](int r, int c) {
+        return s.get(s.rows() - 1 - r, s.cols() - 1 - c);
+    }));
 }
 
 NumericMatrix NumericMatrix::transpose() const {
-    return NumericMatrix(Eigen::MatrixXd(data().transpose()));
+    const auto& s = require_storage();
+    return NumericMatrix(s.generate(s.cols(), s.rows(), [&](int r, int c) { return s.get(c, r); }));
 }
 
 void NumericMatrix::sort(int column, bool ascending) {
-    int r = rows();
-    // gather row indices
-    std::vector<int> indices(r);
-    for (int i = 0; i < r; ++i) indices[i] = i;
-    std::sort(indices.begin(), indices.end(), [&](int a, int b) {
-        return ascending ? data()(a, column) < data()(b, column)
-                         : data()(a, column) > data()(b, column);
+    auto& s = require_storage();
+    detail::MatrixBuffer<int> indices(s.rows(), s.budget->policy.matrix_rows, s.budget);
+    for (int i = 0; i < s.rows(); ++i) indices.append(i);
+    detail::matrix_sort(indices, [&](int a, int b) {
+        return ascending ? s.get(a, column) < s.get(b, column)
+                         : s.get(a, column) > s.get(b, column);
     });
-    Eigen::MatrixXd sorted(r, columns());
-    for (int i = 0; i < r; ++i)
-        sorted.row(i) = data().row(indices[i]);
-    data() = sorted;
+    if (!s.file) {
+        // Destination -> source is a permutation. Move the first row along
+        // each cycle, marking finished destinations in the permutation itself.
+        for (int first = 0; first < s.rows(); ++first) {
+            int dst = first;
+            for (;;) {
+                const int src = indices.get(dst);
+                indices.set(dst, dst);
+                if (src == first) break;
+                s.dense.row(dst).swap(s.dense.row(src));
+                dst = src;
+            }
+        }
+        return;
+    }
+    s.replace(s.generate(s.rows(), s.cols(), [&](int i, int j) {
+        return s.get(indices.get(i), j);
+    }));
 }
 
 NumericMatrix NumericMatrix::concat(const NumericMatrix& other, bool horizontal) const {
-    Eigen::MatrixXd result;
-    if (horizontal) {
-        result.resize(rows(), columns() + other.columns());
-        result << data(), other.data();
-    } else {
-        result.resize(rows() + other.rows(), columns());
-        result << data(), other.data();
-    }
-    return NumericMatrix(std::move(result));
+    const auto& a = require_storage();
+    const auto& b = other.require_storage();
+    const int nr = horizontal ? a.rows() : dimension(std::int64_t{a.rows()} + b.rows());
+    const int nc = horizontal ? dimension(std::int64_t{a.cols()} + b.cols()) : a.cols();
+    return NumericMatrix(a.generate(nr, nc, [&](int i, int j) {
+        if (horizontal) return j < a.cols() ? a.get(i, j) : b.get(i, j - a.cols());
+        return i < a.rows() ? a.get(i, j) : b.get(i - a.rows(), j);
+    }));
 }
 
 // ── Aggregation ─────────────────────────────────────────────────────────────
 
-double NumericMatrix::avg() const { return data().mean(); }
-double NumericMatrix::min() const { return data().minCoeff(); }
-double NumericMatrix::max() const { return data().maxCoeff(); }
-double NumericMatrix::sum() const { return data().sum(); }
+double NumericMatrix::avg() const {
+    DenseInput input;
+    return require_storage().read_dense(input).mean();
+}
+double NumericMatrix::min() const {
+    DenseInput input;
+    return require_storage().read_dense(input).minCoeff();
+}
+double NumericMatrix::max() const {
+    DenseInput input;
+    return require_storage().read_dense(input).maxCoeff();
+}
+double NumericMatrix::sum() const {
+    DenseInput input;
+    return require_storage().read_dense(input).sum();
+}
 
 double NumericMatrix::mode() const {
-    std::map<double, int> freq;
-    for (int i = 0; i < rows(); ++i)
-        for (int j = 0; j < columns(); ++j)
-            freq[data()(i, j)]++;
-    int best = 0;
-    double result = 0;
-    for (auto& [val, cnt] : freq) {
-        if (cnt > best) { best = cnt; result = val; }
+    const auto& s = require_storage();
+    const auto count = detail::matrix_extent(s.rows(), s.cols());
+    if (!count) return 0;
+    // Retain the first representation of equivalent keys (including +/-0).
+    // In the ordered table a NaN lookup selected the first existing key.
+    double first = s.get(0, 0);
+    if (std::isnan(first)) return first;
+    struct Entry { double key; std::size_t ordinal; };
+    detail::MatrixBuffer<Entry> entries(count, s.budget->policy.matrix_cells, s.budget);
+    for (int i = 0; i < s.rows(); ++i) {
+        for (int j = 0; j < s.cols(); ++j) {
+            const double key = s.get(i, j);
+            if (key < first) first = key;
+            entries.append({std::isnan(key) ? first : key, entries.size()});
+        }
+    }
+    detail::matrix_sort(entries, [](Entry a, Entry b) {
+        return a.key == b.key ? a.ordinal < b.ordinal : a.key < b.key;
+    });
+    std::size_t best = 0, run = 0;
+    double result = 0, previous = 0;
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto key = entries.get(i).key;
+        if (!i || key != previous) {
+            run = 0;
+            previous = key;
+        }
+        if (++run > best) { best = run; result = previous; }
     }
     return result;
 }
@@ -243,126 +502,780 @@ bool all_coeffs_finite(const Eigen::MatrixXd& m) {
 // ── Arithmetic ──────────────────────────────────────────────────────────────
 
 NumericMatrix NumericMatrix::diff(const NumericMatrix& other) const {
-    return NumericMatrix(Eigen::MatrixXd(data() - other.data()));
+    const auto& a = require_storage();
+    const auto& b = other.require_storage();
+    return NumericMatrix(a.generate(a.rows(), a.cols(), [&](int r, int c) {
+        return a.get(r, c) - b.get(r, c);
+    }));
 }
 
 NumericMatrix NumericMatrix::mult(const NumericMatrix& other) const {
-    return NumericMatrix(Eigen::MatrixXd(data() * other.data()));
+    const auto& a = require_storage();
+    const auto& b = other.require_storage();
+    DenseInput left, right;
+    // Result plus the packed operand panels.
+    const auto work = a.workspace(static_cast<long double>(a.rows()) * b.cols()
+                                  + a.cells() + b.cells());
+    return NumericMatrix(Eigen::MatrixXd(a.read_dense(left) * b.read_dense(right)), a);
 }
+
+namespace {
+
+void power_product(const Eigen::MatrixXd& a, const Eigen::MatrixXd& b, Eigen::MatrixXd& out) {
+    const auto n = a.rows();
+    for (Eigen::Index i = 0; i < n; ++i) {
+        for (Eigen::Index j = 0; j < n; ++j) {
+            double sum = 0.0;
+            for (Eigen::Index k = 0; k < n; ++k) sum += a(i, k) * b(k, j);
+            out(i, j) = sum;
+        }
+    }
+}
+
+Eigen::MatrixXd power_chain(const Eigen::MatrixXd& matrix, int power) {
+    if (power <= 0) return Eigen::MatrixXd::Identity(matrix.rows(), matrix.cols());
+    // Multiplying by the identity would spread missing values through its zeros.
+    if (power == 1) return matrix;
+    Eigen::MatrixXd result = matrix;
+    Eigen::MatrixXd product(matrix.rows(), matrix.cols());
+    for (int i = 1; i < power; ++i) {
+        power_product(result, matrix, product);
+        result.swap(product);
+    }
+    return result;
+}
+
+}  // namespace
 
 NumericMatrix NumericMatrix::pow(int n) const {
     if (!is_square())
         return NumericMatrix::new_(0, 0, 0.0);
-    if (!all_coeffs_finite(data()))
-        return NumericMatrix::new_(0, 0, 0.0);
-    // start with identity
-    NumericMatrix result(Eigen::MatrixXd::Identity(rows(), rows()));
-    for (int i = 0; i < n; ++i)
-        result.data() = result.data() * data();
-    return result;
+    const auto& s = require_storage();
+    // The result and, from power two on, one reusable product.
+    const auto work = s.workspace((n > 1 ? 2 : 1) * s.cells());
+    DenseInput input;
+    return NumericMatrix(power_chain(s.read_dense(input), n), s);
 }
 
+namespace {
+
+// Eigenvalues and eigenvectors follow EigenDecomposition, TriDiagonalTransformer,
+// HessenbergTransformer and SchurTransformer in org.apache.commons.math3.linear
+// of Apache Commons Math 3.6.1. Copyright 2001-2016 The Apache Software Foundation.
+// Apache License 2.0. See NOTICE.
+// Modified: C++ with only the steps this engine needs. Use the input copy for
+// scratch, a padded second diagonal and the output for Q. Skip unrequested
+// vectors, isolate the pair test, handle empty input and omit the zero-norm
+// rejection. Return convergence status instead of a path name or exception.
+// The order of the sums matters: the last digits and the signs depend on it.
+constexpr double EIGEN_EPS = 0x1p-53;
+// Each mirrored pair may differ by this times n * n * EIGEN_EPS of its size.
+constexpr double SYMMETRY_FACTOR = 10.0;
+// Absolute limit, whatever the size of the entries: above it, an entry below
+// the diagonal of the Schur form makes a pair. With large entries the rounding
+// error can exceed it, and two real eigenvalues then come out as a pair.
+constexpr double PAIR = 1e-12;
+
+bool symmetric_for_eigen(const Eigen::MatrixXd& a) {
+    const int n = static_cast<int>(a.rows());
+    const double rel = SYMMETRY_FACTOR * n * n * EIGEN_EPS;
+    for (int i = 0; i < n; ++i) {
+        for (int j = i + 1; j < n; ++j) {
+            const double scale = std::max(std::abs(a(i, j)), std::abs(a(j, i)));
+            if (std::abs(a(i, j) - a(j, i)) > scale * rel) return false;
+        }
+    }
+    return true;
+}
+
+void tridiagonal(Eigen::MatrixXd& h, Eigen::VectorXd& main, Eigen::VectorXd& second,
+                 Eigen::MatrixXd* q) {
+    const int m = static_cast<int>(h.rows());
+    // Only the upper triangle is read. z uses rows k+1 onward below the diagonal.
+    auto z = h.col(0);
+    for (int k = 0; k < m - 1; ++k) {
+        auto hk = h.row(k);
+        main[k] = hk[k];
+        double norm = 0.0;
+        for (int j = k + 1; j < m; ++j) norm += hk[j] * hk[j];
+        const double w = hk[k + 1] > 0.0 ? -std::sqrt(norm) : std::sqrt(norm);
+        second[k] = w;
+        if (w == 0.0) continue;
+        hk[k + 1] -= w;
+        const double beta = -1.0 / (w * hk[k + 1]);
+        for (int i = k + 1; i < m; ++i) z[i] = 0.0;
+        for (int i = k + 1; i < m; ++i) {
+            const auto hi = h.row(i);
+            double zi = hi[i] * hk[i];
+            for (int j = i + 1; j < m; ++j) {
+                zi += hi[j] * hk[j];
+                z[j] += hi[j] * hk[i];
+            }
+            z[i] = beta * (z[i] + zi);
+        }
+        double gamma = 0.0;
+        for (int i = k + 1; i < m; ++i) gamma += z[i] * hk[i];
+        gamma *= beta / 2.0;
+        for (int i = k + 1; i < m; ++i) z[i] -= gamma * hk[i];
+        for (int i = k + 1; i < m; ++i)
+            for (int j = i; j < m; ++j)
+                h(i, j) -= hk[i] * z[j] + z[i] * hk[j];
+    }
+    main[m - 1] = h(m - 1, m - 1);
+    second[m - 1] = 0.0;
+    if (!q) return;
+
+    // Writing through the transpose view builds Q directly in the result.
+    auto qt = q->transpose();
+    qt.setZero();
+    for (int k = m - 1; k > 0; --k) {
+        const auto hk = h.row(k - 1);
+        qt(k, k) = 1.0;
+        if (hk[k] == 0.0) continue;
+        const double inv = 1.0 / (second[k - 1] * hk[k]);
+        double beta = 1.0 / second[k - 1];
+        qt(k, k) = 1.0 + beta * hk[k];
+        for (int i = k + 1; i < m; ++i) qt(k, i) = beta * hk[i];
+        for (int j = k + 1; j < m; ++j) {
+            beta = 0.0;
+            for (int i = k + 1; i < m; ++i) beta += qt(j, i) * hk[i];
+            beta *= inv;
+            qt(j, k) = beta * hk[k];
+            for (int i = k + 1; i < m; ++i) qt(j, i) += beta * hk[i];
+        }
+    }
+    qt(0, 0) = 1.0;
+}
+
+bool symmetric(Eigen::MatrixXd& a, Eigen::VectorXd& d, Eigen::MatrixXd* z) {
+    const int n = static_cast<int>(a.rows());
+    Eigen::VectorXd e(n);
+    tridiagonal(a, d, e, z);
+    double top = 0.0;
+    for (int i = 0; i < n; ++i) top = std::max(top, std::abs(d[i]));
+    for (int i = 0; i < n; ++i) top = std::max(top, std::abs(e[i]));
+    if (top != 0.0) {
+        for (int i = 0; i < n; ++i) {
+            if (std::abs(d[i]) <= EIGEN_EPS * top) d[i] = 0.0;
+            if (std::abs(e[i]) <= EIGEN_EPS * top) e[i] = 0.0;
+        }
+    }
+
+    // Implicit QL: an off-diagonal that rounds away splits the block.
+    for (int j = 0; j < n; ++j) {
+        int rounds = 0;
+        for (;;) {
+            int m = j;
+            while (m < n - 1) {
+                const double delta = std::abs(d[m]) + std::abs(d[m + 1]);
+                if (std::abs(e[m]) + delta == delta) break;
+                ++m;
+            }
+            if (m == j) break;
+            if (rounds == 30) return false;
+            ++rounds;
+            double q = (d[j + 1] - d[j]) / (2.0 * e[j]);
+            double t = std::sqrt(1.0 + q * q);
+            q = d[m] - d[j] + e[j] / (q < 0.0 ? q - t : q + t);
+            double u = 0.0, s = 1.0, c = 1.0;
+            int i = m - 1;
+            for (; i >= j; --i) {
+                double p = s * e[i];
+                const double h = c * e[i];
+                if (std::abs(p) >= std::abs(q)) {
+                    c = q / p;
+                    t = std::sqrt(c * c + 1.0);
+                    e[i + 1] = p * t;
+                    s = 1.0 / t;
+                    c *= s;
+                } else {
+                    s = p / q;
+                    t = std::sqrt(s * s + 1.0);
+                    e[i + 1] = q * t;
+                    c = 1.0 / t;
+                    s *= c;
+                }
+                if (e[i + 1] == 0.0) {
+                    d[i + 1] -= u;
+                    e[m] = 0.0;
+                    break;
+                }
+                q = d[i + 1] - u;
+                t = (d[i] - q) * s + 2.0 * c * h;
+                u = s * t;
+                d[i + 1] = q + u;
+                q = c * t - h;
+                if (z) {
+                    for (int r = 0; r < n; ++r) {
+                        p = (*z)(r, i + 1);
+                        (*z)(r, i + 1) = s * (*z)(r, i) + c * p;
+                        (*z)(r, i) = c * (*z)(r, i) - s * p;
+                    }
+                }
+            }
+            if (t == 0.0 && i >= j) continue;
+            d[j] -= u;
+            e[j] = q;
+            e[m] = 0.0;
+        }
+    }
+
+    // Take the first maximum on ties and move its column with it.
+    for (int i = 0; i < n; ++i) {
+        int k = i;
+        for (int j = i + 1; j < n; ++j)
+            if (d[j] > d[k]) k = j;
+        if (k == i) continue;
+        std::swap(d[k], d[i]);
+        if (z) z->col(i).swap(z->col(k));
+    }
+    top = 0.0;
+    for (int i = 0; i < n; ++i) top = std::max(top, std::abs(d[i]));
+    for (int i = 0; i < n; ++i)
+        if (std::abs(d[i]) < EIGEN_EPS * top) d[i] = 0.0;
+    return true;
+}
+
+void hessenberg(Eigen::MatrixXd& h, Eigen::MatrixXd* v) {
+    const int n = static_cast<int>(h.rows());
+    Eigen::VectorXd ort = Eigen::VectorXd::Zero(n);
+    for (int m = 1; m < n - 1; ++m) {
+        double scale = 0.0;
+        for (int i = m; i < n; ++i) scale += std::abs(h(i, m - 1));
+        if (scale == 0.0) continue;
+        double s = 0.0;
+        for (int i = n - 1; i >= m; --i) {
+            ort[i] = h(i, m - 1) / scale;
+            s += ort[i] * ort[i];
+        }
+        const double g = ort[m] > 0.0 ? -std::sqrt(s) : std::sqrt(s);
+        s -= ort[m] * g;
+        ort[m] -= g;
+        for (int j = m; j < n; ++j) {
+            double f = 0.0;
+            for (int i = n - 1; i >= m; --i) f += ort[i] * h(i, j);
+            f /= s;
+            for (int i = m; i < n; ++i) h(i, j) -= f * ort[i];
+        }
+        for (int i = 0; i < n; ++i) {
+            double f = 0.0;
+            for (int j = n - 1; j >= m; --j) f += ort[j] * h(i, j);
+            f /= s;
+            for (int j = m; j < n; ++j) h(i, j) -= f * ort[j];
+        }
+        if (v) ort[m] = scale * ort[m];
+        h(m, m - 1) = scale * g;
+    }
+    if (v) {
+        v->setIdentity();
+        for (int m = n - 2; m > 0; --m) {
+            if (h(m, m - 1) == 0.0) continue;
+            for (int i = m + 1; i < n; ++i) ort[i] = h(i, m - 1);
+            for (int j = m; j < n; ++j) {
+                double g = 0.0;
+                for (int i = m; i < n; ++i) g += ort[i] * (*v)(i, j);
+                g = (g / ort[m]) / h(m, m - 1);
+                for (int i = m; i < n; ++i) (*v)(i, j) += g * ort[i];
+            }
+        }
+    }
+    // The entries below the first subdiagonal held the reflectors.
+    for (int i = 2; i < n; ++i)
+        for (int j = 0; j < i - 1; ++j) h(i, j) = 0.0;
+}
+
+void turn(Eigen::MatrixXd& m, int rows, int left, int right, double c, double s) {
+    for (int i = 0; i < rows; ++i) {
+        const double z = m(i, left);
+        m(i, left) = c * z + s * m(i, right);
+        m(i, right) = c * m(i, right) - s * z;
+    }
+}
+
+bool schur(Eigen::MatrixXd& t, Eigen::MatrixXd* v) {
+    const int n = static_cast<int>(t.rows());
+    hessenberg(t, v);
+    double norm = 0.0;
+    for (int i = 0; i < n; ++i)
+        for (int j = std::max(i - 1, 0); j < n; ++j) norm += std::abs(t(i, j));
+
+    int iu = n - 1, rounds = 0;
+    double shift = 0.0;
+    while (iu >= 0) {
+        int il = iu;
+        while (il > 0) {
+            double s = std::abs(t(il - 1, il - 1)) + std::abs(t(il, il));
+            if (s == 0.0) s = norm;
+            if (std::abs(t(il, il - 1)) < EIGEN_EPS * s) break;
+            --il;
+        }
+        if (il == iu) {
+            t(iu, iu) += shift;
+            --iu;
+            rounds = 0;
+            continue;
+        }
+        if (il == iu - 1) {
+            double p = (t(iu - 1, iu - 1) - t(iu, iu)) / 2.0;
+            double q = p * p + t(iu, iu - 1) * t(iu - 1, iu);
+            t(iu, iu) += shift;
+            t(iu - 1, iu - 1) += shift;
+            if (q >= 0.0) {
+                double z = std::sqrt(std::abs(q));
+                z = p >= 0.0 ? p + z : p - z;
+                const double x = t(iu, iu - 1);
+                const double s = std::abs(x) + std::abs(z);
+                p = x / s;
+                q = z / s;
+                const double r = std::sqrt(p * p + q * q);
+                p /= r;
+                q /= r;
+                for (int j = iu - 1; j < n; ++j) {
+                    z = t(iu - 1, j);
+                    t(iu - 1, j) = q * z + p * t(iu, j);
+                    t(iu, j) = q * t(iu, j) - p * z;
+                }
+                turn(t, iu + 1, iu - 1, iu, q, p);
+                if (v) turn(*v, n, iu - 1, iu, q, p);
+            }
+            iu -= 2;
+            rounds = 0;
+            continue;
+        }
+
+        // Exceptional shifts break a stall in the double-shift QR iteration.
+        double x = t(iu, iu), y = t(iu - 1, iu - 1);
+        double w = t(iu, iu - 1) * t(iu - 1, iu);
+        if (rounds == 10) {
+            shift += x;
+            for (int i = 0; i <= iu; ++i) t(i, i) -= x;
+            const double s = std::abs(t(iu, iu - 1)) + std::abs(t(iu - 1, iu - 2));
+            x = y = 0.75 * s;
+            w = -0.4375 * s * s;
+        }
+        if (rounds == 30) {
+            double s = (y - x) / 2.0;
+            s = s * s + w;
+            if (s > 0.0) {
+                s = y < x ? -std::sqrt(s) : std::sqrt(s);
+                s = x - w / ((y - x) / 2.0 + s);
+                for (int i = 0; i <= iu; ++i) t(i, i) -= s;
+                shift += s;
+                x = y = w = 0.964;
+            }
+        }
+        if (++rounds > 100) return false;
+
+        int im = iu - 2;
+        double p, q, r;
+        for (;;) {
+            const double z = t(im, im);
+            r = x - z;
+            const double s = y - z;
+            p = (r * s - w) / t(im + 1, im) + t(im, im + 1);
+            q = t(im + 1, im + 1) - z - r - s;
+            r = t(im + 2, im + 1);
+            if (im == il) break;
+            const double small = std::abs(t(im, im - 1)) * (std::abs(q) + std::abs(r));
+            const double large = std::abs(p) * (std::abs(t(im - 1, im - 1)) + std::abs(z)
+                                                + std::abs(t(im + 1, im + 1)));
+            if (small < EIGEN_EPS * large) break;
+            --im;
+        }
+        for (int k = im; k < iu; ++k) {
+            const bool three = k != iu - 1;
+            if (k != im) {
+                p = t(k, k - 1);
+                q = t(k + 1, k - 1);
+                r = three ? t(k + 2, k - 1) : 0.0;
+                x = std::abs(p) + std::abs(q) + std::abs(r);
+                if (x <= EIGEN_EPS) continue;
+                p /= x;
+                q /= x;
+                r /= x;
+            }
+            double s = std::sqrt(p * p + q * q + r * r);
+            if (p < 0.0) s = -s;
+            if (s == 0.0) continue;
+            if (k != im) t(k, k - 1) = -s * x;
+            else if (il != im) t(k, k - 1) = -t(k, k - 1);
+            p += s;
+            x = p / s;
+            y = q / s;
+            const double z = r / s;
+            q /= p;
+            r /= p;
+            for (int j = k; j < n; ++j) {
+                p = t(k, j) + q * t(k + 1, j);
+                if (three) {
+                    p += r * t(k + 2, j);
+                    t(k + 2, j) -= p * z;
+                }
+                t(k, j) -= p * x;
+                t(k + 1, j) -= p * y;
+            }
+            for (auto* target : {&t, v}) {
+                if (!target) continue;
+                auto& m = *target;
+                const int count = target == &t ? std::min(iu, k + 3) + 1 : n;
+                for (int i = 0; i < count; ++i) {
+                    p = x * m(i, k) + y * m(i, k + 1);
+                    if (three) {
+                        p += z * m(i, k + 2);
+                        m(i, k + 2) -= p * r;
+                    }
+                    m(i, k) -= p;
+                    m(i, k + 1) -= p * q;
+                }
+            }
+        }
+        for (int i = im + 2; i <= iu; ++i) {
+            t(i, i - 2) = 0.0;
+            if (i > im + 2) t(i, i - 3) = 0.0;
+        }
+    }
+    return true;
+}
+
+std::pair<double, double> cdiv(double a, double b, double c, double d) {
+    if (c == 0.0 && d == 0.0) {
+        const double nan = std::numeric_limits<double>::quiet_NaN();
+        return {nan, nan};
+    }
+    if (std::abs(c) < std::abs(d)) {
+        const double q = c / d;
+        const double low = c * q + d;
+        return {(a * q + b) / low, (b * q - a) / low};
+    }
+    const double q = d / c;
+    const double low = d * q + c;
+    return {(b * q + a) / low, (b - a * q) / low};
+}
+
+bool is_complex_pair(const Eigen::MatrixXd& t, int i) {
+    return i + 1 < t.rows() && std::abs(t(i + 1, i)) > PAIR;
+}
+
+bool general(Eigen::MatrixXd& t, Eigen::VectorXd& d, Eigen::MatrixXd* v) {
+    const int n = static_cast<int>(t.rows());
+    if (!schur(t, v)) return false;
+    Eigen::VectorXd e;
+    if (v) e.setZero(n);
+    for (int i = 0; i < n; ++i) {
+        if (!is_complex_pair(t, i)) {
+            d[i] = t(i, i);
+            continue;
+        }
+        const double x = t(i + 1, i + 1);
+        const double p = 0.5 * (t(i, i) - x);
+        if (v) {
+            const double z = std::sqrt(std::abs(p * p + t(i + 1, i) * t(i, i + 1)));
+            e[i] = z;
+            e[i + 1] = -z;
+        }
+        d[i] = d[i + 1] = x + p;
+        ++i;
+    }
+    if (!v) return true;
+
+    double norm = 0.0;
+    for (int i = 0; i < n; ++i)
+        for (int j = std::max(i - 1, 0); j < n; ++j) norm += std::abs(t(i, j));
+
+    // Back substitution overwrites the Schur form, starting at the last column.
+    double r = 0.0, s = 0.0, z = 0.0;
+    for (int k = n - 1; k >= 0; --k) {
+        const double p = d[k], q = e[k];
+        if (q == 0.0) {
+            int m = k;
+            t(k, k) = 1.0;
+            for (int i = k - 1; i >= 0; --i) {
+                const double w = t(i, i) - p;
+                r = 0.0;
+                for (int j = m; j <= k; ++j) r += t(i, j) * t(j, k);
+                if (e[i] < -PAIR) {
+                    z = w;
+                    s = r;
+                    continue;
+                }
+                m = i;
+                if (e[i] == 0.0) {
+                    t(i, k) = w != 0.0 ? -r / w : -r / (EIGEN_EPS * norm);
+                } else {
+                    const double x = t(i, i + 1), y = t(i + 1, i);
+                    const double den = (d[i] - p) * (d[i] - p) + e[i] * e[i];
+                    const double u = (x * s - z * r) / den;
+                    t(i, k) = u;
+                    t(i + 1, k) = std::abs(x) > std::abs(z) ? (-r - w * u) / x
+                                                             : (-s - y * u) / z;
+                }
+                const double u = std::abs(t(i, k));
+                if ((EIGEN_EPS * u) * u > 1.0)
+                    for (int j = i; j <= k; ++j) t(j, k) /= u;
+            }
+        } else if (q < 0.0) {
+            // Solve both columns together: real in k-1, imaginary in k.
+            int m = k - 1;
+            if (std::abs(t(k, k - 1)) > std::abs(t(k - 1, k))) {
+                t(k - 1, k - 1) = q / t(k, k - 1);
+                t(k - 1, k) = -(t(k, k) - p) / t(k, k - 1);
+            } else {
+                std::tie(t(k - 1, k - 1), t(k - 1, k)) =
+                    cdiv(0.0, -t(k - 1, k), t(k - 1, k - 1) - p, q);
+            }
+            t(k, k - 1) = 0.0;
+            t(k, k) = 1.0;
+            for (int i = k - 2; i >= 0; --i) {
+                double ra = 0.0, sa = 0.0;
+                for (int j = m; j <= k; ++j) {
+                    ra += t(i, j) * t(j, k - 1);
+                    sa += t(i, j) * t(j, k);
+                }
+                const double w = t(i, i) - p;
+                if (e[i] < -PAIR) {
+                    z = w;
+                    r = ra;
+                    s = sa;
+                    continue;
+                }
+                m = i;
+                if (e[i] == 0.0) {
+                    std::tie(t(i, k - 1), t(i, k)) = cdiv(-ra, -sa, w, q);
+                } else {
+                    const double x = t(i, i + 1), y = t(i + 1, i);
+                    double vr = (d[i] - p) * (d[i] - p) + e[i] * e[i] - q * q;
+                    const double vi = (d[i] - p) * 2.0 * q;
+                    if (vr == 0.0 && vi == 0.0) {
+                        vr = EIGEN_EPS * norm * (std::abs(w) + std::abs(q) + std::abs(x)
+                                                 + std::abs(y) + std::abs(z));
+                    }
+                    std::tie(t(i, k - 1), t(i, k)) =
+                        cdiv(x * r - z * ra + q * sa, x * s - z * sa - q * ra, vr, vi);
+                    if (std::abs(x) > std::abs(z) + std::abs(q)) {
+                        t(i + 1, k - 1) = (-ra - w * t(i, k - 1) + q * t(i, k)) / x;
+                        t(i + 1, k) = (-sa - w * t(i, k) - q * t(i, k - 1)) / x;
+                    } else {
+                        std::tie(t(i + 1, k - 1), t(i + 1, k)) =
+                            cdiv(-r - y * t(i, k - 1), -s - y * t(i, k), z, q);
+                    }
+                }
+                const double u = std::max(std::abs(t(i, k - 1)), std::abs(t(i, k)));
+                if ((EIGEN_EPS * u) * u > 1.0) {
+                    for (int j = i; j <= k; ++j) {
+                        t(j, k - 1) /= u;
+                        t(j, k) /= u;
+                    }
+                }
+            }
+        }
+    }
+    // Transform back in reverse order so the earlier columns remain available.
+    for (int j = n - 1; j >= 0; --j) {
+        for (int i = 0; i < n; ++i) {
+            z = 0.0;
+            for (int k = 0; k <= j; ++k) z += (*v)(i, k) * t(k, j);
+            (*v)(i, j) = z;
+        }
+    }
+    return true;
+}
+
+bool eigen(const Eigen::MatrixXd& a, Eigen::VectorXd& d, Eigen::MatrixXd* v) {
+    if (a.rows() == 0) return true;
+    Eigen::MatrixXd work = a;
+    if (symmetric_for_eigen(a)) return symmetric(work, d, v);
+    return general(work, d, v);
+}
+
+}  // namespace
+
 // ── Linear algebra ──────────────────────────────────────────────────────────
+
+namespace {
+
+// A pivot below this counts as zero, and the matrix as singular.
+constexpr double MIN_PIVOT = 1e-11;
+
+// Store the factors below the diagonal. Return the sign of the swaps, or zero
+// for a singular matrix.
+double eliminate(Eigen::MatrixXd& m, std::vector<Eigen::Index>& order) {
+    const auto n = m.rows();
+    for (Eigen::Index i = 0; i < n; ++i) order[i] = i;
+    double sign = 1.0;
+    for (Eigen::Index k = 0; k < n; ++k) {
+        // Keep the first maximum, or the diagonal if every candidate is NaN.
+        Eigen::Index top = k;
+        double best = -std::numeric_limits<double>::infinity();
+        for (Eigen::Index i = k; i < n; ++i) {
+            const double magnitude = std::abs(m(i, k));
+            if (magnitude > best) {
+                top = i;
+                best = magnitude;
+            }
+        }
+        if (std::abs(m(top, k)) < MIN_PIVOT) return 0.0;
+        if (top != k) {
+            m.row(top).swap(m.row(k));
+            std::swap(order[top], order[k]);
+            sign = -sign;
+        }
+        for (Eigen::Index i = k + 1; i < n; ++i) {
+            m(i, k) /= m(k, k);
+            for (Eigen::Index j = k + 1; j < n; ++j)
+                m(i, j) -= m(i, k) * m(k, j);
+        }
+    }
+    return sign;
+}
+
+}  // namespace
 
 double NumericMatrix::det() const {
     if (!is_square())
         return std::numeric_limits<double>::quiet_NaN();
-    if (!all_coeffs_finite(data()))
-        return std::numeric_limits<double>::quiet_NaN();
-    return data().determinant();
+    const auto& s = require_storage();
+    // One mutable matrix and one row index per row.
+    const auto work = s.workspace(s.cells() + s.rows());
+    DenseInput input;
+    Eigen::MatrixXd m = s.read_dense(input);
+    if (!all_coeffs_finite(m)) return std::numeric_limits<double>::quiet_NaN();
+    std::vector<Eigen::Index> order(s.rows());
+    double value = eliminate(m, order);
+    if (value == 0.0) return 0.0;
+    for (Eigen::Index k = 0; k < m.rows(); ++k) value *= m(k, k);
+    return value;
 }
 
 NumericMatrix NumericMatrix::inv() const {
     if (!is_square())
         return NumericMatrix::new_(0, 0, 0.0);
-    if (!all_coeffs_finite(data()))
-        return NumericMatrix::new_(0, 0, 0.0);
-    return NumericMatrix(Eigen::MatrixXd(data().inverse()));
+    const auto& s = require_storage();
+    // Mutable matrix, result and row order. Solve in each result column.
+    const auto work = s.workspace(2 * s.cells() + s.rows());
+    DenseInput input;
+    Eigen::MatrixXd m = s.read_dense(input);
+    const auto n = m.rows();
+    std::vector<Eigen::Index> order(n);
+    if (eliminate(m, order) == 0.0)
+        throw coded<std::invalid_argument>(
+            RunFailureCode::pine_matrix_error,
+            {{"function", "matrix.inv"}, {"reason", "singular_matrix"}},
+            "inv: matrix is singular");
+
+    Eigen::MatrixXd result(n, n);
+    for (Eigen::Index c = 0; c < n; ++c) {
+        auto y = result.col(c);
+        for (Eigen::Index i = 0; i < n; ++i) y[i] = order[i] == c ? 1.0 : 0.0;
+        for (Eigen::Index k = 0; k < n; ++k)
+            for (Eigen::Index i = k + 1; i < n; ++i) y[i] -= y[k] * m(i, k);
+        for (Eigen::Index k = n - 1; k >= 0; --k) {
+            y[k] /= m(k, k);
+            for (Eigen::Index i = 0; i < k; ++i) y[i] -= y[k] * m(i, k);
+        }
+    }
+    return NumericMatrix(std::move(result), s);
 }
 
 NumericMatrix NumericMatrix::pinv() const {
-    if (!all_coeffs_finite(data()))
+    const auto& s = require_storage();
+    DenseInput input;
+    const auto& matrix = s.read_dense(input);
+    if (!all_coeffs_finite(matrix))
         return NumericMatrix::new_(0, 0, 0.0);
+    const long double r = s.rows(), c = s.cols();
+    const auto work = s.workspace(3 * s.cells() + r * r + c * c + 3 * (r + c));
     return NumericMatrix(Eigen::MatrixXd(
-        data().completeOrthogonalDecomposition().pseudoInverse()));
+        matrix.completeOrthogonalDecomposition().pseudoInverse()), s);
 }
 
 int NumericMatrix::rank() const {
-    if (!all_coeffs_finite(data()))
+    const auto& s = require_storage();
+    // The count starts with the rows: a taller matrix asks for a column that isn't there.
+    if (s.rows() > s.cols())
+        throw coded<std::out_of_range>(
+            RunFailureCode::pine_matrix_error,
+            {{"function", "matrix.rank"}, {"reason", "column_index_out_of_range"}},
+            "matrix.rank: column index out of range");
+    DenseInput input;
+    const auto& matrix = s.read_dense(input);
+    if (!all_coeffs_finite(matrix))
         return 0;
-    return static_cast<int>(Eigen::FullPivLU<Eigen::MatrixXd>(data()).rank());
+    const auto work = s.workspace(s.cells() + s.rows() + s.cols());
+    return static_cast<int>(Eigen::FullPivLU<Eigen::MatrixXd>(matrix).rank());
 }
 
-double NumericMatrix::trace() const { return data().trace(); }
+double NumericMatrix::trace() const {
+    DenseInput input;
+    return require_storage().read_dense(input).trace();
+}
 
 std::vector<double> NumericMatrix::eigenvalues() const {
-    if (!is_square())
-        return {};
-    if (!all_coeffs_finite(data()))
-        return {};
-    if (is_symmetric()) {
-        Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> solver(
-            data(), Eigen::EigenvaluesOnly);
-        if (solver.info() != Eigen::Success)
-            return {};
-        auto ev = solver.eigenvalues();
-        std::vector<double> result(static_cast<size_t>(ev.size()));
-        for (Eigen::Index i = 0; i < ev.size(); ++i)
-            result[static_cast<size_t>(i)] = ev[i];
-        std::sort(result.begin(), result.end(), std::greater<double>());
-        return result;
-    }
-    Eigen::EigenSolver<Eigen::MatrixXd> solver(data());
-    if (solver.info() != Eigen::Success)
-        return {};
-    auto ev = solver.eigenvalues();
-    std::vector<double> result(static_cast<size_t>(ev.size()));
-    for (Eigen::Index i = 0; i < ev.size(); ++i)
-        result[static_cast<size_t>(i)] = ev[i].real();
-    std::sort(result.begin(), result.end(), std::greater<double>());
+    std::vector<double> result;
+    visit_eigenvalues([&](double value) {
+        if (result.empty()) result.reserve(rows());
+        result.push_back(value);
+    });
     return result;
+}
+
+void NumericMatrix::visit_eigenvalues(const std::function<void(double)>& emit) const {
+    if (!is_square()) return;
+    const auto& s = require_storage();
+    detail::MatrixBuffer<double> values(s.rows(), s.budget->policy.array_elements, s.budget);
+    {
+        DenseInput input;
+        const auto& matrix = s.read_dense(input);
+        if (matrix.hasNaN())
+            throw coded<std::invalid_argument>(
+                RunFailureCode::pine_matrix_error,
+                {{"function", "matrix.eigenvalues"}, {"reason", "missing_element"}},
+                "eigenvalues: matrix has a missing element");
+        if (!all_coeffs_finite(matrix)) return;
+        // One mutable matrix, real values and a second diagonal or reflector.
+        // read_dense and the output buffer account for their own storage.
+        const auto work = s.workspace(s.cells() + 2.L * s.rows());
+        Eigen::VectorXd d(s.rows());
+        if (!eigen(matrix, d, nullptr)) return;
+        for (Eigen::Index i = 0; i < d.size(); ++i) values.append(d[i]);
+    }
+    for (std::size_t i = 0; i < values.size(); ++i) emit(values.get(i));
 }
 
 NumericMatrix NumericMatrix::eigenvectors() const {
     if (!is_square())
         return NumericMatrix::new_(0, 0, 0.0);
-    if (!all_coeffs_finite(data()))
+    const auto& s = require_storage();
+    DenseInput input;
+    const auto& matrix = s.read_dense(input);
+    if (!all_coeffs_finite(matrix))
         return NumericMatrix::new_(0, 0, 0.0);
-    if (is_symmetric()) {
-        Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> solver(
-            data(), Eigen::ComputeEigenvectors);
-        if (solver.info() != Eigen::Success)
-            return NumericMatrix::new_(0, 0, 0.0);
-        return NumericMatrix(Eigen::MatrixXd(solver.eigenvectors()));
-    }
-    Eigen::EigenSolver<Eigen::MatrixXd> solver(data());
-    if (solver.info() != Eigen::Success)
+    // Mutable matrix, output columns, real values and one more row:
+    // second diagonal, or reflector followed by imaginary parts.
+    const auto work = s.workspace(2 * s.cells() + 2.L * s.rows());
+    Eigen::VectorXd d(s.rows());
+    Eigen::MatrixXd result(s.rows(), s.rows());
+    if (!eigen(matrix, d, &result))
         return NumericMatrix::new_(0, 0, 0.0);
-    auto ev = solver.eigenvectors();
-    Eigen::MatrixXd result(ev.rows(), ev.cols());
-    for (Eigen::Index i = 0; i < ev.rows(); ++i)
-        for (Eigen::Index j = 0; j < ev.cols(); ++j)
-            result(i, j) = ev(i, j).real();
-    return NumericMatrix(std::move(result));
+    return NumericMatrix(std::move(result), s);
 }
 
 // ── Kronecker ───────────────────────────────────────────────────────────────
 
 NumericMatrix NumericMatrix::kron(const NumericMatrix& other) const {
-    int ar = rows(), ac = columns();
-    int br = other.rows(), bc = other.columns();
-    Eigen::MatrixXd result(ar * br, ac * bc);
-    for (int i = 0; i < ar * br; ++i)
-        for (int j = 0; j < ac * bc; ++j)
-            result(i, j) = data()(i / br, j / bc) *
-                           other.data()(i % br, j % bc);
-    return NumericMatrix(std::move(result));
+    const auto& a = require_storage();
+    const auto& b = other.require_storage();
+    const int br = b.rows(), bc = b.cols();
+    const int nr = dimension(std::int64_t{a.rows()} * br);
+    const int nc = dimension(std::int64_t{a.cols()} * bc);
+    return NumericMatrix(a.generate(nr, nc, [&](int r, int c) {
+        return a.get(r / br, c / bc) * b.get(r % br, c % bc);
+    }));
 }
 
 // ── Count ───────────────────────────────────────────────────────────────────
 
 int NumericMatrix::elements_count() const {
-    return static_cast<int>(data().size());
+    return static_cast<int>(std::int64_t{rows()} * columns());
 }
 
 // ── Properties ──────────────────────────────────────────────────────────────
@@ -371,68 +1284,69 @@ bool NumericMatrix::is_square() const { return rows() == columns(); }
 
 bool NumericMatrix::is_identity() const {
     if (!is_square()) return false;
-    return data().isApprox(Eigen::MatrixXd::Identity(rows(), rows()), EPS);
+    return require_storage().all_cells([](int r, int c, double value) {
+        return matrix_equal(value, r == c ? 1.0 : 0.0);
+    });
 }
 
 bool NumericMatrix::is_diagonal() const {
-    for (int i = 0; i < rows(); ++i)
-        for (int j = 0; j < columns(); ++j)
-            if (i != j && std::abs(data()(i, j)) > EPS) return false;
-    return true;
+    return require_storage().all_cells([](int r, int c, double value) {
+        return r == c || matrix_equal(value, 0.0);
+    });
 }
 
 bool NumericMatrix::is_antidiagonal() const {
     if (!is_square()) return false;
-    int n = rows();
-    for (int i = 0; i < n; ++i)
-        for (int j = 0; j < n; ++j)
-            if (i + j != n - 1 && std::abs(data()(i, j)) > EPS) return false;
-    return true;
+    return require_storage().all_cells([last = rows() - 1](int r, int c, double value) {
+        return r == last - c || matrix_equal(value, 0.0);
+    });
 }
 
 bool NumericMatrix::is_symmetric() const {
-    if (!is_square()) return false;
-    return data().isApprox(data().transpose(), EPS);
+    return require_storage().mirrored(1.0);
 }
 
 bool NumericMatrix::is_antisymmetric() const {
-    if (!is_square()) return false;
-    return data().isApprox(-data().transpose(), EPS);
+    return require_storage().mirrored(-1.0);
 }
 
 bool NumericMatrix::is_triangular() const {
     bool upper = true, lower = true;
-    for (int i = 0; i < rows(); ++i)
-        for (int j = 0; j < columns(); ++j) {
-            if (i > j && std::abs(data()(i, j)) > EPS) upper = false;
-            if (i < j && std::abs(data()(i, j)) > EPS) lower = false;
-        }
-    return upper || lower;
+    return require_storage().all_cells([&](int r, int c, double value) {
+        if (r > c && upper) upper = matrix_equal(value, 0.0);
+        if (r < c && lower) lower = matrix_equal(value, 0.0);
+        return upper || lower;
+    });
 }
 
 bool NumericMatrix::is_stochastic() const {
-    for (int i = 0; i < rows(); ++i) {
-        double s = 0;
-        for (int j = 0; j < columns(); ++j) {
-            if (data()(i, j) < -EPS) return false;
-            s += data()(i, j);
-        }
-        if (std::abs(s - 1.0) > EPS) return false;
-    }
-    return true;
+    const auto& s = require_storage();
+    const int last = s.cols() - 1;
+    if (last < 0) return s.rows() == 0;
+    // Only the row sum is compared, so an entry may be negative. A missing
+    // or infinite entry, or one within the allowance of zero, adds nothing.
+    // Keep one partial sum per row as the columns arrive.
+    detail::MatrixBuffer<double> sums(last ? s.rows() : 0, s.budget->policy.matrix_rows, s.budget);
+    return s.all_cells([&](int r, int c, double value) {
+        const double part = std::isfinite(value) && std::abs(value) > EPS ? value : 0.0;
+        const double sum = (c ? sums.get(r) : 0.0) + part;
+        if (c == last) return std::abs(sum - 1.0) <= EPS;
+        if (c == 0) sums.append(sum);
+        else sums.set(r, sum);
+        return true;
+    });
 }
 
 bool NumericMatrix::is_binary() const {
-    for (int i = 0; i < rows(); ++i)
-        for (int j = 0; j < columns(); ++j)
-            if (std::abs(data()(i, j)) > EPS &&
-                std::abs(data()(i, j) - 1.0) > EPS)
-                return false;
-    return true;
+    return require_storage().all_cells([](int, int, double value) {
+        return matrix_equal(value, 0.0) || matrix_equal(value, 1.0);
+    });
 }
 
 bool NumericMatrix::is_zero() const {
-    return data().isZero(EPS);
+    return require_storage().all_cells([](int, int, double value) {
+        return matrix_equal(value, 0.0);
+    });
 }
 
 } // namespace pineforge

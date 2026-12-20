@@ -102,7 +102,7 @@ int run_case(const Case& c) {
     }
 
     const std::vector<ExpectedTrade> expected = {
-        {"Old", "__close__", c.is_long, 1.0},
+        {"Old", "Close position order", c.is_long, 1.0},
     };
     bool ok = near(host.pos_after, c.expected_after)
         && host.trades_before_close_all == 0U

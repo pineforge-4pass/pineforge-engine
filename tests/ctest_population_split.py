@@ -45,8 +45,10 @@ def check(family):
                    + family))
     equal('registered commands', Counter(registered), Counter(wanted))
     equal('shared executable', lane.count(f'pineforge_add_unit_test({family})'), 1)
-    generic = re.findall(r'elseif\((NOT test_name STREQUAL "test_l4g_runtime_budget"[^)]*)\)'
-                         r'\s*add_test\(NAME \$\{test_name\} COMMAND \$\{test_name\}\)', cmake)
+    default_row = r'add_test\(NAME \$\{test_name\} COMMAND \$\{test_name\}\)'
+    generic = re.findall(r'elseif\((NOT test_name STREQUAL "test_l4g_runtime_budget"[^)]*)\)\s*'
+                         rf'(?:{default_row}|if\(ARGC EQUAL 1 OR NOT _pf_unit_NO_DEFAULT_ROW\)'
+                         rf'\s*{default_row}\s*endif\(\))', cmake)
     equal('generic CTest registration', len(generic), 1)
     equal('plain CTest row excluded', f'AND NOT test_name STREQUAL "{family}"' in generic[0], True)
 

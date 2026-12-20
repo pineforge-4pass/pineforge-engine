@@ -32,7 +32,7 @@
  * Each row replays one lab tv tape (tests/fixtures/margin_v6) through the
  * Pine adapter under the configuration the generated constructor declares for
  * its probe, over the corpus 15m bars in bars.inc (BINANCE:ETHUSDT.P) or the
- * NYSE:F 15m bars of the V19D-P1 fixture, and requires every trade the tape
+ * NYSE:US_EQ_B 15m bars of the V19D-P1 fixture, and requires every trade the tape
  * closes inside those bars to be the engine's: entry and exit time, side,
  * price in ticks and quantity in lots. On the lane's base every rule row
  * fails here, and every control row beside it passes.
@@ -86,7 +86,7 @@ struct FeedBar {
 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 constexpr double kTick = 0.01;       // both charts' price tick
 constexpr double kEthLot = 0.0001;   // TradingView's BINANCE:ETHUSDT.P quantity step
-constexpr double kShareLot = 1.0;    // NYSE:F
+constexpr double kShareLot = 1.0;    // NYSE:US_EQ_B
 
 // One trade as both sides report it, prices in ticks and quantity in lots:
 // (entry ms, long, entry price, quantity, exit ms, exit price).
@@ -112,7 +112,7 @@ std::int64_t utc(unsigned month, unsigned day, int hour, int minute) {
     return ((days_from_civil(2025, month, day) * 24 + hour) * 60 + minute) * 60'000;
 }
 std::int64_t at(unsigned day, int hour, int minute) { return utc(4, day, hour, minute); }
-// timestamp("America/New_York", ...): EDT (UTC-4) throughout the NYSE:F bars.
+// timestamp("America/New_York", ...): EDT (UTC-4) throughout the NYSE:US_EQ_B bars.
 std::int64_t new_york(unsigned month, unsigned day, int hour, int minute) {
     return utc(month, day, hour + 4, minute);
 }
@@ -171,7 +171,7 @@ std::vector<Row> tape_trades(const std::string& tape, std::int64_t end_ms, doubl
 enum class Probe {
     MrGlobal, MrNamed,             // w5-mr-global / -named
     MrOnceGlobal, MrOnceNamed,     // w5-mr-once-global / -once-named
-    RvGlobalHeld, RvNamed,         // w5-rv-global-held / -named-control (NYSE:F)
+    RvGlobalHeld, RvNamed,         // w5-rv-global-held / -named-control (NYSE:US_EQ_B)
     AddExit,                       // w5-m1-addexit-p100 / -p60
     AddClose,                      // w5-m1-addclose
     PoocShortComm,                 // w5-m2-pooc-short-comm

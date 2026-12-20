@@ -26,6 +26,17 @@ std::size_t ta_window_capacity(int length) {
     return length > 0 ? static_cast<std::size_t>(length) : 0;
 }
 
+// A push changes exactly one position. Saving the entire ring would force
+// a clone of its scratch extent on every bar, including during warmup.
+void save_leaving(const DynamicRingBuffer<double>& values, DynamicRingBuffer<double>& saved) {
+    if (values.capacity() && values.size() == values.capacity())
+        saved.update_front(values[values.size() - 1]);
+}
+
+void undo_sample(DynamicRingBuffer<double>& values, const DynamicRingBuffer<double>& saved) {
+    values.undo_push_front(saved.size() ? std::optional<double>{saved[0]} : std::nullopt);
+}
+
 }  // namespace
 
 
@@ -68,8 +79,13 @@ double RSI::compute(double src) {
         return na<double>();
     }
 
-    if (rma_down_val == 0.0) {
+    // Test each average against 1e-10, loss first.
+    constexpr double kRsiAverageLimit = 1e-10;
+    if (rma_down_val <= kRsiAverageLimit) {
         return 100.0;
+    }
+    if (rma_up_val <= kRsiAverageLimit) {
+        return 0.0;
     }
 
     double rs = rma_up_val / rma_down_val;
@@ -161,9 +177,7 @@ double Stoch::sample(double src, double high, double low, bool advance) {
     const double hi = advance ? highest.compute(high) : highest.recompute(high);
     const double lo = advance ? lowest.compute(low) : lowest.recompute(low);
     result_.begin_bar(advance);
-    // An all-na bar's value is not measured; keep its existing na result.
-    const bool hold = is_na(src) && !is_na(high) && !is_na(low);
-    return result_.finish(hold, src, hi, lo);
+    return result_.finish(is_na(src), src, hi, lo);
 }
 
 // --- Change ---
@@ -175,11 +189,7 @@ void Change::ensure_room(std::size_t keep) {
     const auto capacity = history_.size();
     const auto next = capacity == 0 ? std::min(keep, std::size_t{8})
         : capacity + std::min(capacity, keep - capacity);
-    std::vector<double> replacement(next);
-    for (std::size_t i = 0; i < size_; ++i) {
-        replacement[i] = history_[index(i)];
-    }
-    history_.swap(replacement);
+    history_.grow(next, head_);
     head_ = 0;
 }
 
@@ -193,8 +203,9 @@ double Change::compute(double src, int length) {
     if (history_.empty()) {
         return na<double>();
     }
-    head_ = head_ ? head_ - 1 : history_.size() - 1;
-    history_[head_] = src;
+    const auto next = head_ ? head_ - 1 : history_.size() - 1;
+    history_.write(next, src);
+    head_ = next;
     size_ = std::min(size_ + 1, keep);
 
     if (size_ <= static_cast<std::size_t>(length)) {
@@ -289,23 +300,29 @@ double ROC::compute(double src) {
     return (src - prev) / prev * 100.0;
 }
 
+namespace {
+// A run of length n consists of n strict adjacent moves. Count the
+// moves in the retained samples, including while the window fills.
+template<class Before>
+double directional_run(const detail::TaSamples& values, int length, Before before) {
+    long long moves = 0;
+    for (std::size_t i = 1; i < values.size(); ++i) {
+        // A tie or a move in the opposite direction breaks the run.
+        if (!before(values[i - 1], values[i])) return 0.0;
+        ++moves;
+    }
+    return moves >= length;
+}
+}  // namespace
+
 // --- Rising ---
 
 Rising::Rising(int length) : length_(length) {}
 
 double Rising::compute(double src) {
     const long long keep = static_cast<long long>(length_) + 1;
-    if (!bar_.push(buffer_, src, keep) || static_cast<long long>(buffer_.size()) < keep) {
-        return 0.0;
-    }
-
-    // Check if each consecutive pair is rising
-    for (std::size_t i = 1; i < buffer_.size(); ++i) {
-        if (buffer_[i] <= buffer_[i - 1]) {
-            return 0.0;
-        }
-    }
-    return 1.0;
+    if (!bar_.push(buffer_, src, keep)) return 0.0;
+    return directional_run(buffer_, length_, [](double a, double b) { return a < b; });
 }
 
 // --- Falling ---
@@ -314,17 +331,8 @@ Falling::Falling(int length) : length_(length) {}
 
 double Falling::compute(double src) {
     const long long keep = static_cast<long long>(length_) + 1;
-    if (!bar_.push(buffer_, src, keep) || static_cast<long long>(buffer_.size()) < keep) {
-        return 0.0;
-    }
-
-    // Check if each consecutive pair is falling
-    for (std::size_t i = 1; i < buffer_.size(); ++i) {
-        if (buffer_[i] >= buffer_[i - 1]) {
-            return 0.0;
-        }
-    }
-    return 1.0;
+    if (!bar_.push(buffer_, src, keep)) return 0.0;
+    return directional_run(buffer_, length_, [](double a, double b) { return a > b; });
 }
 
 // --- CCI (Commodity Channel Index) ---
@@ -361,21 +369,30 @@ double CCI::compute(double src) {
 
 RCI::RCI(int length)
     : length_(length),
-      order_(ta_window_capacity(length)),
-      price_rank_(ta_window_capacity(length)) {}
+      order_(ta_window_capacity(length), detail::ta_share(3, 1)),
+      price_rank_(ta_window_capacity(length), detail::ta_share(3, 2)) {}
 
 double RCI::calculate() {
+#ifdef PINEFORGE_READ_COUNTERS
+    detail::read_counters::Scan scan("rci.init");
+#endif
     const int n = static_cast<int>(buffer_.size());
     // Rank the live window directly. The legacy prices_ member stays empty:
     // there is no second price allocation or full-window copy. The separate
     // bar_ member records what to undo on a recalculation.
     for (int i = 0; i < n; i++) {
-        order_[i] = i;
+        order_.write(i, i);
     }
-    std::sort(order_.begin(), order_.begin() + n, [&](int a, int b) {
+#ifdef PINEFORGE_READ_COUNTERS
+    scan.phase("rci.sort");
+#endif
+    order_.sort([&](int a, int b) {
         return buffer_[a] < buffer_[b];
     });
 
+#ifdef PINEFORGE_READ_COUNTERS
+    scan.phase("rci.scatter");
+#endif
     bool has_ties = false;
     int i = 0;
     while (i < n) {
@@ -386,11 +403,14 @@ double RCI::calculate() {
         has_ties = has_ties || j > i;
         const double avg_rank = (static_cast<double>(i) + j) / 2.0;
         for (int k = i; k <= j; k++) {
-            price_rank_[order_[k]] = avg_rank;
+            price_rank_.write(order_[k], avg_rank);
         }
         i = j + 1;
     }
 
+#ifdef PINEFORGE_READ_COUNTERS
+    scan.phase("rci.reduce");
+#endif
     // Averaging a tie reduces the spread of the price ranks. The squared
     // rank-distance shortcut below assumes both sets of ranks have equal spread.
     const double nd = static_cast<double>(n);
@@ -443,18 +463,16 @@ MFI::MFI(int length)
       bar_count_(0),
       // Mirror the initial committed state (see RMA::RMA) so a recompute()
       // before the first compute() restores a well-defined pristine state.
-      // The saved buffers have the same fixed logical capacity as the live
-      // buffers, while their logical sizes still start empty.
       saved_prev_src_(na<double>()),
       saved_bar_count_(0),
-      saved_pos_buffer_(ta_window_capacity(length)),
-      saved_neg_buffer_(ta_window_capacity(length)) {}
+      saved_pos_buffer_(1),
+      saved_neg_buffer_(1) {}
 
 double MFI::compute(double src, double vol) {
     saved_prev_src_ = prev_src_;
     saved_bar_count_ = bar_count_;
-    saved_pos_buffer_ = pos_buffer_;
-    saved_neg_buffer_ = neg_buffer_;
+    save_leaving(pos_buffer_, saved_pos_buffer_);
+    save_leaving(neg_buffer_, saved_neg_buffer_);
     detail::advance_observation_count(bar_count_);
     double pos = 0, neg = 0;
     if (!is_na(prev_src_)) {
@@ -468,11 +486,15 @@ double MFI::compute(double src, double vol) {
     pos_buffer_.push_front(pos);
     neg_buffer_.push_front(neg);
     if (saved_bar_count_ < length_) return na<double>();
+#ifdef PINEFORGE_READ_COUNTERS
+    const detail::read_counters::Scan scan("mfi.sum");
+#endif
     double pos_sum = 0, neg_sum = 0;
     for (std::size_t i = pos_buffer_.size(); i > 0; --i) {
         pos_sum += pos_buffer_[i - 1];
         neg_sum += neg_buffer_[i - 1];
     }
+    // Zero negative flow gives 100 even when positive flow is also zero.
     if (neg_sum == 0) return 100.0;
     return 100.0 - 100.0 / (1.0 + pos_sum / neg_sum);
 }
@@ -489,18 +511,16 @@ CMO::CMO(int length)
       bar_count_(0),
       // Mirror the initial committed state (see RMA::RMA) so a recompute()
       // before the first compute() restores a well-defined pristine state.
-      // The saved buffers have the same fixed logical capacity as the live
-      // buffers, while their logical sizes still start empty.
       saved_prev_src_(na<double>()),
       saved_bar_count_(0),
-      saved_up_buffer_(ta_window_capacity(length)),
-      saved_down_buffer_(ta_window_capacity(length)) {}
+      saved_up_buffer_(1),
+      saved_down_buffer_(1) {}
 
 double CMO::compute(double src) {
     saved_prev_src_ = prev_src_;
     saved_bar_count_ = bar_count_;
-    saved_up_buffer_ = up_buffer_;
-    saved_down_buffer_ = down_buffer_;
+    save_leaving(up_buffer_, saved_up_buffer_);
+    save_leaving(down_buffer_, saved_down_buffer_);
     detail::advance_observation_count(bar_count_);
     double up = 0, down = 0;
     if (!is_na(prev_src_)) {
@@ -589,17 +609,10 @@ double WPR::compute(double close, double high, double low) {
 COG::COG(int length) : length_(length) {}
 
 double COG::compute(double src) {
-    buffer_.push_back(src);
-    if ((int)buffer_.size() > length_) buffer_.pop_front();
+    detail::append_window_sample(buffer_, src, ta_window_capacity(length_));
     if ((int)buffer_.size() < length_) return na<double>();
-    // Pine v6 ta.cog weights `source[i]` (i bars BACK from the current
-    // bar) by `(i + 1)`. Pine's `source[0]` is the most recent value, so
-    // the NEWEST bar gets weight 1 and the OLDEST bar gets weight length.
-    // Engine's deque has the oldest at index 0, so we walk the buffer
-    // from the back to keep the weighting aligned with Pine. The earlier
-    // forward-walk produced a small (~0.04 typical magnitude) but bar-
-    // for-bar consistent drift versus TV — caught by the TA correctness
-    // sweep across 4694 bars.
+    // Weight the newest value by one and the oldest by the length.
+    // Sum the denominator in the opposite order to preserve rounding.
     double num = 0, den = 0;
     int n = (int)buffer_.size();
     for (int i = 0; i < n; i++) {
@@ -654,7 +667,7 @@ double Stoch::recompute(double src, double high, double low) {
 // --- Change ---
 double Change::recompute(double src, int length) {
     if (size_ == 0) return compute(src, length);
-    history_[head_] = src;
+    history_.write(head_, src);
 
     if (size_ <= static_cast<std::size_t>(length)) {
         return na<double>();
@@ -708,8 +721,8 @@ double RCI::recompute(double src) {
 double MFI::recompute(double src, double vol) {
     prev_src_ = saved_prev_src_;
     bar_count_ = saved_bar_count_;
-    pos_buffer_ = saved_pos_buffer_;
-    neg_buffer_ = saved_neg_buffer_;
+    undo_sample(pos_buffer_, saved_pos_buffer_);
+    undo_sample(neg_buffer_, saved_neg_buffer_);
     return compute(src, vol);
 }
 
@@ -717,8 +730,8 @@ double MFI::recompute(double src, double vol) {
 double CMO::recompute(double src) {
     prev_src_ = saved_prev_src_;
     bar_count_ = saved_bar_count_;
-    up_buffer_ = saved_up_buffer_;
-    down_buffer_ = saved_down_buffer_;
+    undo_sample(up_buffer_, saved_up_buffer_);
+    undo_sample(down_buffer_, saved_down_buffer_);
     return compute(src);
 }
 
@@ -745,7 +758,7 @@ double WPR::recompute(double close, double high, double low) {
 // --- COG ---
 double COG::recompute(double src) {
     if (buffer_.empty()) return compute(src);
-    buffer_.back() = src;
+    buffer_.replace_back(src);
     if ((int)buffer_.size() < length_) return na<double>();
     // Mirror of compute(): see that function's comment for the
     // newest-to-oldest weighting rationale.

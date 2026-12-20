@@ -105,13 +105,12 @@ def compounded_cagr(span_ms, capital, final_equity):
 
 
 def max_drawdown_pct(equities):
-    """The kernel's max_equity_drawdown_pct over equity marks: the largest drop below the running
-    peak, as a percent of the peak in effect when it was hit; 0.0 for marks that never fall."""
-    peak, worst, percent = equities[0], 0.0, 0.0
+    """Keep the steepest percentage drop; the single-dip cases use their starting peak."""
+    peak, percent = equities[0], 0.0
     for equity in equities:
         peak = max(peak, equity)
-        if peak - equity > worst:
-            worst, percent = peak - equity, (peak - equity) / peak * 100.0
+        if peak > 0:
+            percent = max(percent, (peak - equity) / peak * 100.0)
     return percent
 
 
@@ -136,8 +135,9 @@ def kernel_equity_metrics(form, span_ms, capital, final_equity, dip=None):
 def metrics_of(cagr, calmar=None):
     """The report's metric blocks as build_report_dict hands them to the annualization writer,
     reduced to what it may read: the kernel's net_profit_pct (a defined number under a positive
-    capital), cagr and calmar (None: the defined absence of a curve that never falls)."""
-    return {"all": {"net_profit_pct": 0.0}, "equity": {"cagr": cagr, "calmar": calmar}}
+    capital), zero open profit, cagr and calmar (None for a curve that never falls)."""
+    return {"all": {"net_profit_pct": 0.0},
+            "equity": {"cagr": cagr, "calmar": calmar, "open_pl": 0.0}}
 
 
 def wire_document(marks, equity_metrics, entry_bars=(1,), positive_capital=True, **options):
@@ -774,7 +774,7 @@ def test_annualization_reason_on_wire(span_ms, capital, dip, final_equity, form,
         # Row check on the published inputs: a calmar key is expected exactly for a finite calmar.
         assert ("calmar" in flags) == (not math.isnan(metrics["calmar"])), flags
         assert wire["diagnostics"]["annualization"] == flags
-    # Appendix A's scalar leaf expansion stays exactly 135. This tests the
+    # Appendix A's scalar leaf expansion stays exactly 136. This tests the
     # metric/summary names independently of the producer's descriptors.
     trade_keys = {
         "num_trades", "num_wins", "num_losses", "num_even", "percent_profitable",
@@ -804,13 +804,14 @@ def test_annualization_reason_on_wire(span_ms, capital, dip, final_equity, form,
         "n", "side", "entry_time", "exit_time", "entry_price", "exit_price",
         "qty", "pnl", "pnl_pct", "max_runup", "max_drawdown", "commission",
         "entry_bar_index", "exit_bar_index", "open_at_end", "entry_incarnation",
+        "entry_commission",
     }
     assert set(wire["trades"][0]) == trade_row_keys
     assert all(set(point) == {"time_ms", "equity", "open_profit"}
                for point in wire["equity_curve"])
     # version + summary + 3 trade blocks + equity + trade-row fields + curve:
     assert (1 + len(summary_keys) + 3 * len(trade_keys) + len(equity_keys)
-            + len(trade_row_keys) + 3) == 135
+            + len(trade_row_keys) + 3) == 136
 
 
 # The kernel's initial capital is 100 and the curve ends at 600 after exactly one day: a ratio of
@@ -849,6 +850,17 @@ def test_the_window_anchor_is_the_initial_capital_whatever_the_trades():
     plain = wire_document(marks, metrics, entry_bars=(0,))
     assert plain["metrics"]["equity"]["calmar"] == metrics["calmar"]
     assert "annualization" not in plain["diagnostics"]
+
+    # Guard: a drop from zero and a rise ending below zero both give numeric zero.
+    marks = ((selected.T, 0.0, 0.0), (selected.T + ONE_DAY_MS, -5.0, 0.0),
+             (selected.T + 2 * ONE_DAY_MS, -3.0, 0.0))
+    metrics = kernel_equity_metrics(None, 2 * ONE_DAY_MS, 0.0, -3.0, dip=-5.0)
+    metrics.update(max_equity_drawdown=5.0, max_equity_drawdown_pct=0.0,
+                   max_equity_runup=2.0, max_equity_runup_pct=0.0)
+    wire = wire_document(marks, metrics, positive_capital=False, window_anchor=True)
+    for field in ("max_equity_drawdown_pct", "max_equity_runup_pct"):
+        percent = wire["metrics"]["equity"][field]
+        assert type(percent) in (int, float) and percent == 0.0
 
 
 @pytest.mark.parametrize("days", (1, 2, 7, 30, 100, 300))
@@ -971,6 +983,11 @@ def test_finite_report_bytes_match_base(harness, base_runner, mode, phase_fd, pn
     }
     del document["diagnostics"]["run_profile"]
     del document["diagnostics"]["scratch_arena_jailed"]
+    # The frozen producer has no entry fee column: each trade row carries
+    # entry_commission now, and the base bytes are compared without it.
+    for row in document["trades"]:
+        assert "entry_commission" in row
+        del row["entry_commission"]
     legacy_bytes = (json.dumps(document, separators=(",", ":"), allow_nan=False) + "\n").encode("utf-8")
     assert legacy_bytes == before.stdout.encode("utf-8")
     assert after.records == before.records

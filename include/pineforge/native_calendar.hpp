@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -133,7 +134,10 @@ TimeframeCompatibility stream_compatibility(const Timeframe& input, const Timefr
 // Currently valid session syntax, parsed once into an immutable value:
 //   empty or "24x7"                         all-day every day, origin 00:00
 //   HHMM-HHMM                               one window; 2400 is a legal end
-//   HHMM-HHMM,HHMM-HHMM                     comma-separated union
+//   U joins windows on a grid; S and comma start a new grid.
+//   A gives a grid anchor, E an extended range. F counts days back from
+//   the trading date. A vertical bar separates alternative weekday masks.
+//   Dated parts start at the named date.
 //   start == end                            24h wrap from that clock (1700-1700)
 //   end < start                             overnight wrap (1800-1700, 2200-0200)
 //   :1234567                                day mask, 1=Sun .. 7=Sat, after the windows
@@ -170,8 +174,7 @@ TimeframeCompatibility stream_compatibility(const Timeframe& input, const Timefr
 // For masked multi-window cycles extending past midnight, a masked nominal date
 // rolls to the next allowed trading date; D/W/M intervals include all its cycles.
 //
-// The trading-day origin is that first-window start. The fixed grid can use
-// an earlier stamp; for 1800-1700 the fixed stamp is 17:00 (see NativeInterval).
+// The trading-day origin is the first window's start, independent of its grid.
 //
 // Fold tie-break (civil -> epoch): a repeated local civil time maps to the
 // earlier UTC occurrence (first time through). Adjacent intervals that share
@@ -248,29 +251,49 @@ struct TimezoneIdentityDescriptor {
 std::optional<TimezoneIdentityDescriptor>
 timezone_identity_descriptor(std::string_view timezone);
 
-class SessionWindow {
+inline constexpr std::string_view window_separators = ",US";
+inline constexpr bool is_window_separator(char c) noexcept {
+    return window_separators.find(c) != std::string_view::npos;
+}
+
+class alignas(int) SessionWindow {
 public:
     SessionWindow() = default;
     bool valid() const noexcept {
         if (start_minutes_ < 0 || start_minutes_ >= 1440) return false;
         if (end_minutes_ < 0 || end_minutes_ > 1440) return false;
-        const bool expect_full = (end_minutes_ != 1440 && start_minutes_ == end_minutes_);
-        const bool expect_wrap = (!expect_full && end_minutes_ < start_minutes_);
-        return full_day_ == expect_full && wraps_ == expect_wrap;
+        return anchor_minutes_ >= 0 && anchor_minutes_ < 1440
+            && extended_start_ >= 0 && extended_start_ < 1440
+            && extended_end_ >= 0 && extended_end_ <= 1440;
     }
     int start_minutes() const noexcept { return start_minutes_; }
     int end_minutes() const noexcept { return end_minutes_; }
-    bool wraps() const noexcept { return wraps_; }
-    bool full_day() const noexcept { return full_day_; }
+    int start_day_offset() const noexcept { return start_day_offset_; }
+    int end_day_offset() const noexcept { return end_day_offset_; }
+    bool wraps() const noexcept { return end_minutes_ < start_minutes_; }
+    bool full_day() const noexcept { return end_minutes_ == start_minutes_; }
+    char separator_before() const noexcept { return separator_before_; }
+    bool joins_previous() const noexcept { return separator_before_ == 'U'; }
+    int anchor_minutes() const noexcept { return anchor_minutes_; }
+    int extended_start_minutes() const noexcept { return extended_start_; }
+    int extended_end_minutes() const noexcept { return extended_end_; }
 
 private:
     friend std::optional<SessionCalendar> parse_session(std::string_view, std::string_view);
-    SessionWindow(int start, int end, bool wraps, bool full_day)
-        : start_minutes_(start), end_minutes_(end), wraps_(wraps), full_day_(full_day) {}
-    int start_minutes_ = 0;  // [0, 1440)
-    int end_minutes_ = 0;    // (0, 1440]; 1440 = 24:00
-    bool wraps_ = false;
-    bool full_day_ = false;
+    SessionWindow(int start, int end, int anchor, int extended_start, int extended_end,
+                  char separator, int start_day_offset, int end_day_offset)
+        : start_minutes_(start), end_minutes_(end), anchor_minutes_(anchor),
+          extended_start_(extended_start), extended_end_(extended_end),
+          separator_before_(separator), start_day_offset_(start_day_offset),
+          end_day_offset_(end_day_offset) {}
+    std::int16_t start_minutes_ = -1;
+    std::int16_t end_minutes_ = -1;
+    std::int16_t anchor_minutes_ = -1;
+    std::int16_t extended_start_ = -1;
+    std::int16_t extended_end_ = -1;
+    char separator_before_ = '\0';  // The first window has no separator.
+    int start_day_offset_ = 0;
+    int end_day_offset_ = 0;
 };
 
 // Parsed session. Default and moved-from objects are invalid. Windows, mask,
@@ -287,7 +310,7 @@ public:
         if (this == &other) return *this;
         timezone_ = std::move(other.timezone_);
         literal_ = std::move(other.literal_);
-        windows_ = std::move(other.windows_);
+        parts_ = std::move(other.parts_);
         day_mask_ = other.day_mask_;
         origin_minutes_ = other.origin_minutes_;
         all_day_ = other.all_day_;
@@ -298,15 +321,73 @@ public:
         other.all_day_ = false;
         other.timezone_.clear();
         other.literal_.clear();
-        other.windows_.clear();
+        other.parts_.clear();
         return *this;
     }
 
     bool valid() const noexcept;
     const std::string& timezone() const noexcept { return timezone_; }
     const std::string& literal() const noexcept { return literal_; }
-    const std::vector<SessionWindow>& windows() const noexcept { return windows_; }
-    std::uint8_t day_mask() const noexcept { return day_mask_; }
+    std::size_t part_capacity_bytes() const noexcept { return parts_.capacity() * sizeof(Part); }
+    const std::vector<SessionWindow>& windows() const noexcept {
+        static const std::vector<SessionWindow> empty;
+        if (parts_.empty()) return empty;
+        return parts_.front().windows;
+    }
+    const SessionCalendar& on_day(int64_t day) const noexcept {
+        if (!dated()) return *this;
+        const auto weekday = static_cast<unsigned>(((day % 7 + 11) % 7) + 1);
+        for (std::size_t i = 0; i < parts_.size(); ++i) {
+            const auto until = parts_[i].until;
+            if (day >= until) continue;
+            // One schedule retains its own mask. Alternatives at the same
+            // date boundary select one set of windows by trading weekday.
+            if (parts_[i].schedule && (i + 1 == parts_.size() || parts_[i + 1].until != until))
+                return *parts_[i].schedule;
+            for (; i < parts_.size() && parts_[i].until == until; ++i) {
+                const auto& choice = parts_[i].schedule;
+                if (choice && (choice->day_mask() & (1u << weekday))) return *choice;
+            }
+            break;
+        }
+        static const SessionCalendar closed;
+        return closed;
+    }
+    const std::vector<SessionWindow>& windows(int64_t day) const noexcept {
+        return on_day(day).windows();
+    }
+    bool dated() const noexcept { return parts_.size() > 1 || (!parts_.empty() && parts_.front().schedule); }
+    template<class Predicate>
+    bool every_schedule(Predicate matches) const {
+        if (!dated()) return matches(*this);
+        for (const auto& part : parts_)
+            if (part.schedule && !matches(*part.schedule)) return false;
+        return true;
+    }
+    bool has_grid_marks() const noexcept {
+        if (dated() || windows().size() > 1) return true;
+        if (windows().empty()) return false;
+        const auto& w = windows().front();
+        return w.anchor_minutes() != w.start_minutes() || w.extended_end_minutes() != w.end_minutes();
+    }
+    std::size_t max_window_count() const noexcept {
+        std::size_t count = dated() ? 0 : windows().size();
+        for (const auto& part : parts_) {
+            if (part.schedule && part.schedule->windows().size() > count)
+                count = part.schedule->windows().size();
+        }
+        return count;
+    }
+    std::uint8_t day_mask() const noexcept { return valid_ && !day_mask_ ? 0xFE : day_mask_; }
+    std::uint8_t declared_days() const noexcept { return day_mask_; }
+    SessionCalendar without_day_mask() const {
+        auto result = *this;
+        result.day_mask_ = 0;
+        for (auto& part : result.parts_)
+            if (part.schedule)
+                part.schedule = std::make_shared<const SessionCalendar>(part.schedule->without_day_mask());
+        return result;
+    }
     int origin_minutes() const noexcept { return origin_minutes_; }
     bool all_day() const noexcept { return all_day_; }
 
@@ -320,14 +401,21 @@ private:
                     bool all_day)
         : timezone_(std::move(timezone)),
           literal_(std::move(literal)),
-          windows_(std::move(windows)),
           day_mask_(day_mask),
           origin_minutes_(origin_minutes),
           all_day_(all_day),
-          valid_(true) {}
+          valid_(true) {
+        if (!windows.empty()) parts_.push_back({std::move(windows), {}, 0});
+    }
     std::string timezone_;
     std::string literal_;
-    std::vector<SessionWindow> windows_;
+    // Plain windows or a sequence of immutable schedules with exclusive end dates.
+    struct Part {
+        std::vector<SessionWindow> windows;
+        std::shared_ptr<const SessionCalendar> schedule;
+        int64_t until;
+    };
+    std::vector<Part> parts_;
     std::uint8_t day_mask_ = 0;
     int origin_minutes_ = 0;
     bool all_day_ = false;
@@ -482,12 +570,12 @@ std::optional<NativeSessionDay> session_day_at(const SessionCalendar& calendar, 
 // fields. Fixed buckets add elapsed UTC seconds/minutes from the session-day
 // origin and clip to the union of windows. Calendar periods use civil
 // session-day / week / month boundaries and every session window.
-// Two recorded session texts, alone or before a day mask, lead that origin.
-// On "0930-1200,1300-1600" the grid starts at 09:00, but the first bucket is
-// clipped to the 09:30 stamp. On "1800-1700" the grid and stamp both start
-// at 17:00. The closed hour is then part of the upcoming stamp day, while
-// eligible trading still starts at 18:00. Fixed buckets with a lead end no
-// later than the next stamp.
+// The A mark, and "1800-1700" alone or before a day mask, lead that origin.
+// On "0930-1200A0900U1300-1600" the grid starts at 09:00, but the first bucket is
+// clipped to the 09:30 stamp. A comma starts a new grid at its window's open.
+// On "1800-1700" the grid and stamp both start at 17:00. The closed hour is then
+// part of the upcoming stamp day, while eligible trading still starts at 18:00.
+// Fixed buckets with a lead end no later than the next stamp.
 //
 // A timestamp in a declared closed gap still belongs to the period whose
 // [open, next period open) covers it; last_traded_close may then precede it.

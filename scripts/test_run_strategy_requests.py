@@ -65,14 +65,14 @@ def _manifest(**overrides) -> dict:
     doc = {
         "schemaVersion": "pineforge-probe-requests/v1",
         "probe": {"probeId": f"scrapper:data-NYSE-F/standard/{SLUG}", "slug": SLUG,
-                  "symbol": "NYSE:F", "timeframe": "15", "strategySha256": "c" * 64},
+                  "symbol": "NYSE:US_EQ_B", "timeframe": "15", "strategySha256": "c" * 64},
         "window": {"fromMs": 1743465600000, "toMs": 1777593600000},
         "symbols": {
             "SYN:DXY": {"canonical": "SYN:DXY", "valid": True,
                         "facts": {"type": "index", "timezone": "America/New_York",
                                   "session": "regular", "currency": "USD", "mintick": 0.001},
                         "factsSha256": FACTS_SHA},
-            "NYSE:F": {"canonical": "NYSE:F", "valid": True,
+            "NYSE:US_EQ_B": {"canonical": "NYSE:US_EQ_B", "valid": True,
                        "facts": {"type": "stock", "timezone": "America/New_York",
                                  "session": "regular", "currency": "USD", "mintick": 0.01},
                        "factsSha256": FACTS_SHA},
@@ -84,7 +84,7 @@ def _manifest(**overrides) -> dict:
                    "columns": ["timestamp", "time_close", "open", "high", "low", "close",
                                "volume", "fp_delta_100_70"],
                    "provenanceSha256": PROV_SHA}],
-        "recorded": [{"key": "earnings|NYSE:F|actual|-|gaps_on|lookahead_off",
+        "recorded": [{"key": "earnings|NYSE:US_EQ_B|actual|-|gaps_on|lookahead_off",
                       "sha256": _sha(TAPE_CSV), "columns": ["chart_open_ms", "value"],
                       "provenanceSha256": PROV_SHA}],
         "libraries": [{"import": "xsymd/Lib/1", "id": "PUB;" + "d" * 32, "version": "1.0",
@@ -216,6 +216,7 @@ class LoadRequests(unittest.TestCase):
             self.assertEqual(facts["SYN:DXY"]["type"], "index")
             self.assertEqual(facts["SYN:DXY"]["mintick"], "0.001")
             self.assertEqual(facts["SYN:DXY"]["valid"], "true")
+            self.assertNotIn("trading_hours", facts["SYN:DXY"])
             self.assertEqual(facts["SYN:GONE"], {"valid": "false"})
             provenance = probe_requests_provenance(requests)
             self.assertEqual(provenance["feeds"][0]["sha256"], _sha(FEED_CSV))
@@ -242,7 +243,7 @@ class LoadRequests(unittest.TestCase):
             (_manifest(feeds=[dict(_manifest()["feeds"][0], bytes=len(FEED_CSV) + 1)]),
              "bytes, the manifest says"),
             (_manifest(recorded=[dict(_manifest()["recorded"][0],
-                                      key="earnings|NYSE:F|actual|FQ|gaps_on|lookahead_off")]),
+                                      key="earnings|NYSE:US_EQ_B|actual|FQ|gaps_on|lookahead_off")]),
              "takes no period"),
             (_manifest(libraries=[dict(_manifest()["libraries"][0], requires=["xsymd/Dep/1"])]),
              "which the manifest does not pin"),
@@ -256,6 +257,29 @@ class LoadRequests(unittest.TestCase):
                 root = Path(tmp)
                 _materialize(root, doc)
                 self._refused(root, pattern)
+
+    def test_trading_hours_must_be_text_and_do_not_replace_session(self) -> None:
+        doc = _manifest()
+        facts = doc["symbols"]["SYN:DXY"]["facts"]
+        facts["tradingHours"] = 1700
+        with self.assertRaisesRegex(RequestsManifestError, r"facts\.tradingHours must be a string"):
+            validate_probe_requests(doc)
+        facts["tradingHours"] = "1700-1600"
+        del facts["session"]
+        with self.assertRaisesRegex(RequestsManifestError, r"facts must carry exactly"):
+            validate_probe_requests(doc)
+
+    def test_pointvalue_must_be_a_positive_finite_number(self) -> None:
+        doc = _manifest()
+        symbol = doc["feeds"][0]["symbol"]
+        for value in (0, -1, math.inf, math.nan, 10 ** 400, True, "7.25"):
+            with self.subTest(value=value):
+                doc["symbols"][symbol]["facts"]["pointvalue"] = value
+                with self.assertRaises(RequestsManifestError) as raised:
+                    validate_probe_requests(doc)
+                self.assertEqual(str(raised.exception),
+                                 f"requests manifest: symbols[{symbol!r}].facts.pointvalue "
+                                 "must be a positive finite number")
 
     def test_files_are_verified(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -318,7 +342,7 @@ class LoadRequests(unittest.TestCase):
             self.assertEqual(requests["recorded"][0]["rows"], 0)
             fake = _FakeLibrary()
             _strategy(fake)._install_probe_requests(7, requests)
-            self.assertIn(("recorded", "earnings|NYSE:F|actual|-|gaps_on|lookahead_off", [], []),
+            self.assertIn(("recorded", "earnings|NYSE:US_EQ_B|actual|-|gaps_on|lookahead_off", [], []),
                           fake.events)
 
     def test_only_the_probes_own_directory_is_read(self) -> None:
@@ -349,6 +373,53 @@ class LoadRequests(unittest.TestCase):
 
 
 class InstallRequests(unittest.TestCase):
+    def _installed_facts(self, doc: dict) -> list[tuple[str, str, str]]:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _materialize(root, doc)
+            requests = load_probe_requests(Path("/b") / SLUG, environ={REQUESTS_ROOT_ENV: str(root)})
+            fake = _FakeLibrary()
+            _strategy(fake).run(_chart(root), probe_requests=requests)
+            return [e[1:] for e in fake.events if e[0] == "facts"]
+
+    def test_pointvalue_is_installed_once_after_mintick(self) -> None:
+        doc = _manifest()
+        symbol = doc["feeds"][0]["symbol"]
+        declared = doc["symbols"][symbol]["facts"]
+        tick = (symbol, "mintick", repr(float(declared["mintick"])))
+        for value, text in ((7.25, "7.25"), (7, "7.0")):
+            with self.subTest(value=value):
+                declared["pointvalue"] = value
+                facts = self._installed_facts(doc)
+                point = (symbol, "pointvalue", text)
+                self.assertEqual([f for f in facts if f[1] == "pointvalue"], [point])
+                self.assertEqual(facts[facts.index(tick) + 1], point)
+
+    def test_omitted_pointvalue_is_not_installed(self) -> None:
+        fields = [field for _, field, _ in self._installed_facts(_manifest())]
+        self.assertIn("mintick", fields)
+        self.assertNotIn("pointvalue", fields)
+
+    def test_trading_hours_reach_only_the_request_that_declares_them(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            doc = _manifest()
+            doc["symbols"]["SYN:DXY"]["facts"]["tradingHours"] = "1700-1600"
+            _materialize(root, doc)
+            requests = load_probe_requests(Path("/b") / SLUG, environ={REQUESTS_ROOT_ENV: str(root)})
+            fake = _FakeLibrary()
+            _strategy(fake).run(_chart(root), probe_requests=requests)
+            facts = [e[1:] for e in fake.events if e[0] == "facts"]
+            self.assertIn(("SYN:DXY", "session", "regular"), facts)
+            self.assertEqual([f for f in facts if f[1] == "trading_hours"],
+                             [("SYN:DXY", "trading_hours", "1700-1600")])
+
+    def test_missing_path_setter_keeps_the_default(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = _FakeLibrary()
+            _strategy(fake).run(_chart(Path(tmp)), path_order="low")
+            self.assertEqual(fake.events[-1][0], "run")
+
     def test_installs_before_the_run_and_reports_provenance(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -371,7 +442,7 @@ class InstallRequests(unittest.TestCase):
             column = next(e for e in fake.events if e[0] == "column")
             self.assertEqual(column[1:4], ("SYN:DXY", "15", "fp_delta_100_70"))
             recorded = next(e for e in fake.events if e[0] == "recorded")
-            self.assertEqual(recorded[1], "earnings|NYSE:F|actual|-|gaps_on|lookahead_off")
+            self.assertEqual(recorded[1], "earnings|NYSE:US_EQ_B|actual|-|gaps_on|lookahead_off")
             self.assertEqual(recorded[2], [1746192600000, 1754055000000])
             self.assertEqual(result["probe_requests"]["feeds"][0]["sha256"], _sha(FEED_CSV))
 

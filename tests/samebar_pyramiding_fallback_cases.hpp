@@ -69,7 +69,6 @@ inline std::pair<int, int> run_cases(const char* filter) {
 #include "fixtures/samebar_pyramiding_entries/fallback-S22b/case.hpp"
 #include "fixtures/samebar_pyramiding_entries/fallback-S25/case.hpp"
 #include "fixtures/samebar_pyramiding_entries/fallback-S25b/case.hpp"
-#include "fixtures/samebar_pyramiding_entries/fallback-S22/case.hpp"
 #include "fixtures/samebar_pyramiding_entries/fallback-S42/case.hpp"
 #include "fixtures/samebar_pyramiding_entries/fallback-S43/case.hpp"
 #include "fixtures/samebar_pyramiding_entries/fallback-S28/case.hpp"

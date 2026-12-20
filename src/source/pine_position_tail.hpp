@@ -12,6 +12,11 @@ struct Trade;
 namespace detail { struct ReadThroughCacheStats; }
 namespace source::detail {
 
+// An exit at the opening belongs to the position.
+inline bool before_position(std::int64_t exit_time, std::int64_t opening) noexcept {
+    return exit_time < opening;
+}
+
 // DESIGN 3.4: private binary storage, never the text report sink. Records
 // have no padding: entry_id bytes followed by the 30-byte backwards footer.
 // A row holds offsets, not an owning string, so even an id larger than the

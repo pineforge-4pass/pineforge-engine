@@ -121,7 +121,6 @@ public:
         qty_step_ = 0.01;
         syminfo_.pointvalue = 1;
         set_syminfo_mintick(0.00001);
-        set_margin_call_enabled(true);
     }
     void on_source_bar(const Bar&) override {
         if (bar_index_ == 0) {

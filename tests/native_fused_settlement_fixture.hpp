@@ -190,8 +190,9 @@ inline NativeRunSpec make_spec(const Config& config, const Tape& tape) {
         model.initial_short = 0.5;
         model.maintenance_long = 0.5;
         model.maintenance_short = 0.5;
-        model.sizing = config.flatten_liquidations ? NativeLiquidationSizing::Flatten
-                                                   : NativeLiquidationSizing::RestoreMinimum;
+        // A call reduces by four times the shortfall. A multiple far above any
+        // book asks for the whole position, so a flatten variant closes it at once.
+        model.shortfall_multiple = config.flatten_liquidations ? 1.0e9 : 4.0;
         spec.margin = model;
     }
     if (config.path == Path::Synthesized) {
@@ -648,6 +649,7 @@ private:
             no::Sized sized;
             sized.side = buy ? no::Side::Long : no::Side::Short;
             sized.basis = no::EquityFraction{0.02 + 0.01 * static_cast<double>(rng_.below(5))};
+            sized.reserve_percent_fee = false;  // Spend the full share and charge fees at settlement.
             no::Request request{sized, "sized", ""};
             place(request, rng_.percent(50));
         }

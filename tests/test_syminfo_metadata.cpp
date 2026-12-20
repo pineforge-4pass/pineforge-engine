@@ -7,6 +7,7 @@
 // exact value, overwrite, and that the tz/session setters land on syminfo_.
 #include <cmath>
 #include <cstdio>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -103,10 +104,17 @@ void test_bar_index_offset_metadata() {
     CHECK(offset.observed_last_bar_index() == 169,
           "bar_index_offset shifts public last_bar_index");
 
-    MetaHarness reset;
-    reset.set_syminfo_metadata("bar_index_offset", std::nan(""));
-    CHECK(reset.observe_indices_on_native_route(), "native-route non-finite reset run succeeds");
-    CHECK(reset.observed_bar_index() == 5, "non-finite bar_index_offset resets to zero");
+    MetaHarness invalid;
+    bool rejected = false;
+    try {
+        invalid.set_syminfo_metadata("bar_index_offset", std::nan(""));
+    } catch (const std::invalid_argument& error) {
+        rejected = std::string(error.what()) == "integer out of range";
+    }
+    // Derived from the rule; the old value had no TradingView reading.
+    CHECK(rejected, "non-finite bar_index_offset fails the integer setting check");
+    CHECK(invalid.observe_indices_on_native_route(), "a caught setter error leaves the host usable");
+    CHECK(invalid.observed_bar_index() == 5, "the default offset still applies");
 }
 
 }  // namespace

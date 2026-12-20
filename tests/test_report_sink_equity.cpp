@@ -86,31 +86,6 @@ public:
         result.presented_length = presented_length;
         return result;
     }
-    bool matches_rewalk() const {
-        // Independent full walk, including the initial-capital seed and the
-        // trough reset on a new peak. Compare the four doubles' exact bits.
-        double peak = initial_capital_, trough = initial_capital_, dd = 0.0, ru = 0.0;
-        const auto fold = [&](const pf_equity_point_t& point) {
-            if (point.equity > peak) { peak = point.equity; trough = point.equity; }
-            if (point.equity < trough) trough = point.equity;
-            const double drawdown = peak - point.equity;
-            if (drawdown > dd) dd = drawdown;
-            const double runup = point.equity - trough;
-            if (runup > ru) ru = runup;
-        };
-        const auto prefix = report_sink_equity_scratch_region();
-        if (prefix.scratch || prefix.descriptor >= 0) {
-            const pineforge::report_sink::ScratchCurveWindow curve(prefix);
-            for (std::int64_t i = 0; i < curve.size(); ++i) fold(curve[i]);
-            if (const auto* held = last_equity_point()) fold(*held);
-        } else {
-            // Sink-off and selected runs retain the independent array walk.
-            for (const auto& point : equity_curve_) fold(point);
-        }
-        const double expected[] = {peak, trough, dd, ru};
-        const auto actual = snapshot();
-        return std::memcmp(expected, actual.extremes, sizeof expected) == 0;
-    }
     void remark(double close) {
         auto terminal = current_bar_;
         terminal.close = close;
@@ -142,7 +117,6 @@ int l6b2_run_only(pf_strategy_t handle, const pf_bar_t* bars, int n, int magnifi
     }
 }
 void l6b2_snapshot(pf_strategy_t handle, EquitySnapshot* out) { *out = fixture(handle)->snapshot(); }
-int l6b2_rewalk(pf_strategy_t handle) { return fixture(handle)->matches_rewalk() ? 1 : 0; }
 void l6b2_remark(pf_strategy_t handle, double close) { fixture(handle)->remark(close); }
 int l6b2_quote(pf_strategy_t handle, std::int64_t time, double close) {
     return fixture(handle)->set_report_terminal_quote(time, close) ? 1 : 0;
@@ -199,7 +173,6 @@ struct Api {
     decltype(&strategy_get_last_error_code) code = symbol<decltype(code)>(module, "strategy_get_last_error_code");
     int (*run)(pf_strategy_t, const pf_bar_t*, int, int) = symbol<decltype(run)>(module, "l6b2_run_only");
     void (*snapshot)(pf_strategy_t, EquitySnapshot*) = symbol<decltype(snapshot)>(module, "l6b2_snapshot");
-    int (*rewalk)(pf_strategy_t) = symbol<decltype(rewalk)>(module, "l6b2_rewalk");
     void (*remark)(pf_strategy_t, double) = symbol<decltype(remark)>(module, "l6b2_remark");
     int (*quote)(pf_strategy_t, std::int64_t, double) = symbol<decltype(quote)>(module, "l6b2_quote");
     void (*fill)(pf_strategy_t, pf_report_t*) = symbol<decltype(fill)>(module, "l6b2_fill");
@@ -289,16 +262,17 @@ void compare(const Api& api, const std::string& path, const char* mode, int n,
                 "missing E hold-back: N-point run must emit N-1 E records before fill");
     }
     require(receipt(api, streamed).complete == 0, "sink completed before successful fill");
-    require(api.rewalk(streamed) == 1 && api.rewalk(baseline) == 1,
-            "range-end extremes differ from full re-walk");
+    const auto base = snapshot(api, baseline);
+    require(std::memcmp(base.extremes, before.extremes, sizeof base.extremes) == 0,
+            "sink changed execution extremes");
     if (remarks) {
-        // Replace a sole final peak/trough repeatedly. Restoring the prefix
-        // must remove the old tail's extrema, rather than only extend them.
+        // Replace the final peak repeatedly. This changes the curve alone.
         for (const double close : {0.125, 900.0, 50.0, 100.0, 0.125, 120.0}) {
             api.remark(baseline, close);
             api.remark(streamed, close);
-            require(api.rewalk(streamed) == 1, "O(1) replacement differs from re-walk");
             const auto left = snapshot(api, baseline), right = snapshot(api, streamed);
+            require(std::memcmp(right.extremes, before.extremes, sizeof before.extremes) == 0,
+                    "tail presentation changed execution extremes");
             require(std::memcmp(left.extremes, right.extremes, sizeof left.extremes) == 0,
                     "sink-on/off replacement extrema differ");
         }
@@ -321,6 +295,9 @@ void compare(const Api& api, const std::string& path, const char* mode, int n,
     }
     require(std::memcmp(&expected.metrics, &actual.metrics, sizeof expected.metrics) == 0,
             "sink-on/off metrics differ");
+    require(actual.metrics.equity.max_equity_drawdown == before.extremes[2]
+            && actual.metrics.equity.max_equity_runup == before.extremes[3],
+            "report lost the sampled execution extremes");
     require(expected.net_profit == actual.net_profit && expected.total_trades == actual.total_trades,
             "sink-on/off report scalars differ");
     std::string points;

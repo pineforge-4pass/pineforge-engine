@@ -8,7 +8,9 @@
 #include <utility>
 #include "bar.hpp"
 #include <pineforge/detail/feed_projection.hpp>
+#include <pineforge/detail/diagnostic_input.hpp>
 #include <pineforge/owned_storage.hpp>
+#include <pineforge/native_calendar.hpp>
 #include <pineforge/run_failure.hpp>
 
 namespace pineforge {
@@ -43,7 +45,30 @@ struct FixedPeriodClock {
 };
 
 // ─── TF string helpers ─────────────────────────────────────────────────────────
-namespace internal { int tf_to_clock_seconds(const std::string& tf); }
+namespace internal {
+int tf_to_clock_seconds(const std::string& tf);
+std::size_t calendar_key_bytes() noexcept;
+// The holder owns the spellings. Borrow their parsed calendars only
+// while the run that supplied them still holds its calendar store.
+struct CalendarBinding {
+    struct Minute {
+        int64_t number = std::numeric_limits<int64_t>::min();
+        int64_t ms = 0;
+    };
+    std::uint64_t generation = 0;
+    const native_calendar::SessionCalendar* zoned = nullptr;
+    const native_calendar::SessionCalendar* unzoned = nullptr;
+    Minute minutes[8]{};
+    CalendarBinding() = default;
+    // A checkpoint carries no borrow from the old calendar store.
+    CalendarBinding(const CalendarBinding&) noexcept {}
+    CalendarBinding& operator=(const CalendarBinding&) noexcept {
+        generation = 0;
+        zoned = unzoned = nullptr;
+        return *this;
+    }
+};
+}
 
 /// Convert a TradingView timeframe string to seconds. A bare count is minutes.
 /// The D, W and S suffixes count days, weeks and seconds.
@@ -73,22 +98,25 @@ inline bool tf_is_intraday(const std::string& tf) {
 }
 
 inline bool tf_is_daily(const std::string& tf) {
-    return tf.find('D') != std::string::npos || internal::tf_to_clock_seconds(tf) == kSecPerDay;
+    for (char c : tf) if (detail::input_code(c) == DiagnosticCode::daily) return true;
+    return internal::tf_to_clock_seconds(tf) == kSecPerDay;
 }
 
 inline bool tf_is_weekly(const std::string& tf) {
-    return tf.find('W') != std::string::npos;
+    for (char c : tf) if (detail::input_code(c) == DiagnosticCode::weekly) return true;
+    return false;
 }
 
 inline bool tf_is_monthly(const std::string& tf) {
-    return !tf.empty() && tf.back() == 'M';
+    return !tf.empty() && detail::input_code(tf.back()) == DiagnosticCode::monthly;
 }
 
 inline bool tf_is_seconds(const std::string& tf) {
-    return tf.find('S') != std::string::npos;
+    for (char c : tf) if (detail::input_code(c) == DiagnosticCode::seconds) return true;
+    return false;
 }
 
-/// Check for a timeframe change; zero in either argument denotes an unknown timestamp.
+/// Compare two known bar opens. The caller determines whether a prior bar exists.
 bool tf_change(int64_t prev_ms, int64_t curr_ms, const std::string& tf);
 
 /// Compute how many input bars fit into one target bar.
@@ -108,6 +136,50 @@ std::string detect_timeframe(const Bar* bars, int n, int max_samples = 100);
 
 enum class CalendarPeriod { NONE, DAY, WEEK, MONTH };
 
+namespace internal {
+struct DaySpan {
+    int64_t begin = 0, end = 0, day = 0;
+    std::optional<int64_t> week{}, month{};
+};
+
+// The open, current print, successor and projected end may name
+// different days. Keep only their spans, never the bars themselves.
+struct FeedCalendar {
+    std::uint64_t generation = 0;
+    std::optional<std::string> standalone_root;
+    signed char roll = 0;
+    int shift = 0;
+    bool trading = false, night_first = false, window_mask = false, masked = false, split = false;
+    DaySpan spans[4]{};
+    unsigned next = 0;
+    struct Close { int64_t first, ms; };
+    std::optional<Close> closes[static_cast<unsigned>(CalendarPeriod::MONTH) + 1];
+};
+struct FeedPeriods {
+    FeedCalendar clock;
+    std::optional<native_calendar::Timeframe> input, target;
+    FeedPeriods() = default;
+    FeedPeriods(const FeedPeriods& other) : input(other.input), target(other.target) {}
+    FeedPeriods& operator=(const FeedPeriods& other) {
+        clock = FeedCalendar{};
+        input = other.input;
+        target = other.target;
+        return *this;
+    }
+    FeedPeriods(FeedPeriods&&) noexcept = default;
+    FeedPeriods& operator=(FeedPeriods&&) noexcept = default;
+};
+struct FeedCell {
+    std::uint64_t generation = 0;
+    int64_t from = 0, until = 0, day = 0, ordinal = 0;
+    int64_t open = 0, end = 0, completion = 0, grid_end = 0;
+    int64_t first = 0;
+    std::optional<int64_t> offset;
+    const native_calendar::SessionCalendar* active = nullptr;
+    signed char roll = 0;
+};
+}
+
 /// Determine the calendar period for a target TF string.
 CalendarPeriod calendar_period_for(const std::string& tf);
 
@@ -122,14 +194,11 @@ inline bool tf_is_daily_or_higher(const std::string& tf) {
 /// Check if two timestamps (Unix milliseconds) fall in different calendar periods.
 bool crosses_boundary(int64_t prev_ms, int64_t curr_ms, CalendarPeriod period);
 
-/// Timezone/session-aware variants. The tz-less forms above evaluate the calendar in UTC and
-/// intraday buckets from each UTC midnight. Session symbols (equities RTH, forex) anchor HTF
-/// buckets on the exchange clock instead: daily boundaries at symbol-local midnight, intraday
-/// buckets offset by the symbol's day stamp -- the session open, except OANDA's 1800-1700
-/// metals session whose day (and TradingView's "45"/"240" grid) rolls at the 17:00 ET forex
-/// roll one hour before it opens (session_day_stamp_offset_minutes in timeframe.cpp cites the
-/// pin). One session's grid leads its stamp: "0930-1200,1300-1600" counts its buckets from
-/// 09:00 and opens the day's first at 09:30 (session_grid_lead_ms in timeframe.cpp cites it).
+/// The session day starts at the first declared open on the exchange clock
+/// (SessionCalendar::origin_minutes). For "1800-1700" that is 18:00.
+/// Intraday buckets normally count from that open. For marked windows,
+/// session_grid_policy::grid_at supplies the window's grid anchor, which
+/// can precede the open without moving the first bar before trading starts.
 /// With tz="UTC" and session ""/"24x7" these use the same UTC daily grid as the tz-less forms.
 bool crosses_boundary(int64_t prev_ms, int64_t curr_ms, CalendarPeriod period,
                       const std::string& tz, const std::string& session);
@@ -140,18 +209,15 @@ bool tf_change(int64_t prev_ms, int64_t curr_ms, const std::string& tf,
 //
 // TradingView's daily bar is the SESSION day, not the UTC (nor the local
 // calendar) day: OANDA:EURUSD (America/New_York, 1700-1700) opens its daily
-// bar at 17:00 ET and its week at Sunday 17:00 ET; NASDAQ:AAPL (0930-1600)
+// bar at 17:00 ET and its week at Sunday 17:00 ET; NASDAQ:US_EQ_A (0930-1600)
 // opens at 09:30 ET Monday..Friday; a 24x7 UTC symbol opens at 00:00 UTC.
 // Every chart-level consumer of "the symbol's daily bar" — ta.vwap's default
 // anchor, timeframe.change("1D"), time("D")/time_close("D") — has to key on
 // this clock, the same one request.security aggregation already uses
-// (crosses_boundary / session_period_key above). The bar OPENS at the
-// session-day's DAY STAMP — the session open on every session but OANDA's
-// 1800-1700, whose D bar is stamped 17:00 ET an hour before it trades
-// (time("D") reads 17:00 ET on OANDA:XAUUSD, pin-time-hours; the session
-// open stays where the tape trades from). With tz="UTC" and an empty /
-// "24x7" session all of these reduce to plain epoch integer math,
-// bit-identical to the UTC forms the corpus pins.
+// (crosses_boundary / session_period_key). The nominal daily stamp is
+// the session open even when the first trade comes later. With tz="UTC"
+// and an empty or "24x7" session these use the same epoch math as the
+// UTC forms.
 //
 // Period attribution follows TV's trading-date rule: a session that wraps
 // midnight (1700-1700) is the trading day of the date it CLOSES on (the
@@ -159,8 +225,8 @@ bool tf_change(int64_t prev_ms, int64_t curr_ms, const std::string& tf,
 // the Sunday session and a month opens on the session whose close date is
 // the 1st. Equity / 24x7 sessions close on their open date, so their weeks
 // stay Monday-partitioned and months calendar-partitioned exactly as before.
-// W/M opens are nominal (the Monday / 1st session-day); they do not consult
-// a holiday calendar.
+// Weeks and months group trading days. A served daily feed supplies the dates
+// it covers, then the symbol calendar supplies listed dates, then the session.
 /// Ordinal of the session day containing `ms` (days since epoch on the session clock: in a named zone
 /// its local date by the UTC date's noon offset, at +12:00 and east too). UTC + no session: ms / kMsPerDay.
 int64_t session_day_index(int64_t ms, const std::string& tz,
@@ -172,11 +238,13 @@ namespace internal {
 /// intraday order budget. This function never reads the native D partition.
 int64_t session_trading_day_index(int64_t ms, const std::string& tz,
                                   const std::string& session);
+int64_t session_trading_day_index(int64_t ms, const std::string& tz,
+                                  const std::string& session, int64_t& until);
 } // namespace internal
 
 /// Open (Unix ms) of the symbol's D/W/M bar that contains `ms`: the day
-/// stamp of the period's first session-day (17:00 ET on OANDA 1800-1700,
-/// the session open elsewhere). CalendarPeriod::NONE returns `ms` unchanged.
+/// stamp of the period's first session day. CalendarPeriod::NONE returns
+/// `ms` unchanged.
 int64_t session_period_open_ms(int64_t ms, const std::string& tz,
                                const std::string& session,
                                CalendarPeriod period);
@@ -187,11 +255,12 @@ int64_t session_period_open_ms(int64_t ms, const std::string& tz,
 /// intraday HTF grid — request.security's ratio buckets
 /// (TimeframeAggregator::bucket_open_ms), tf_change and
 /// time("<intraday tf>") / time_close all read it (pin-time-hours:
-/// time("60") on NYSE:F is 09:30 / 10:30 / .. / 15:30 ET, time("240") on
-/// NSE:NIFTY 09:15 / 13:15 IST, on OANDA:XAUUSD 17:00 ET + 4h*k). With
+/// time("60") on NYSE:US_EQ_B is 09:30 / 10:30 / .. / 15:30 ET, time("240") on
+/// NSE:NIFTY 09:15 / 13:15 IST). With
 /// tz="UTC" and session ""/"24x7" the declared origin is UTC midnight;
-/// widths dividing 24h also equal the continuous epoch grid. On "0930-1200,1300-1600" buckets
-/// count from 09:00, the first opening at 09:30. bucket_sec <= 0 returns `ms`. Under the calling
+/// widths dividing 24h also equal the continuous epoch grid. For example,
+/// "0930-1200A0900" counts from 09:00 but opens its first hourly bar at
+/// 09:30. bucket_sec <= 0 returns `ms`. Under the calling
 /// thread's native daily partition for this clock (below), a session-day
 /// that opened late -- NativeDayPartition::late_opens -- starts its grid at
 /// its own open instead of the day stamp, as tf_change's intraday form does.
@@ -220,10 +289,8 @@ int64_t session_intraday_bucket_end_ms(int64_t ms, int64_t bucket_sec,
 
 /// The session instant a native CALENDAR chart stamp covers. A stamp inside
 /// its session (open to exclusive close) returns unchanged. A stamp in the
-/// inter-session gap -- before its session-day's open (the 1800-1700 day
-/// stamp hour) or at / after its close -- covers the session about to open
-/// -- OANDA stamps daily FX/metal bars at the 17:00 ET break under an
-/// 1800-1700 session -- and rolls forward to that session's open.
+/// inter-session gap rolls forward to the next session open. For example,
+/// a supplied 17:00 stamp in "1800-1700" covers the session opening at 18:00.
 /// ""/24x7 sessions have no gap and always return `ms` unchanged.
 int64_t session_covered_instant_ms(int64_t ms, const std::string& tz,
                                    const std::string& session);
@@ -238,8 +305,8 @@ int64_t session_period_close_ms(int64_t ms, const std::string& tz,
 
 /// Exclusive close (Unix ms) of the LAST TRADED session-day of the D/W/M
 /// bar that contains `ms`: DAY is session_period_close_ms; WEEK / MONTH
-/// step back from the period's last session-day over weekend TRADING dates
-/// (Saturday / Sunday never hold a session on exchange-calendar symbols),
+/// step back from the period's last day over dates excluded by its weekday
+/// mask (weekends when a session has no explicit mask),
 /// so an equity week ends Friday 16:00 ET, a month whose last calendar day
 /// is a weekend ends on its last Friday, and the forex week ends Friday
 /// 17:00 ET (the Friday-open session is Saturday's trading date). Exchange
@@ -355,6 +422,16 @@ bool build_native_day_partition(NativeDayPartition& out,
 int64_t calendar_trade_instant(const std::vector<std::pair<int64_t, int64_t>>& days,
                                int64_t stamp, int64_t fallback);
 
+// A dated roster lists whole trading days, including scheduled days with no prints.
+using SessionDates = std::vector<std::pair<int64_t, int64_t>>;
+struct SessionPeriod {
+    int64_t open, close;
+};
+int64_t session_close_date(int64_t close, const std::string& tz);
+const SessionDates::value_type* dated_session(const SessionDates& dates, int64_t ms);
+std::optional<SessionPeriod> dated_period(const SessionDates& dates, int64_t ms,
+    const native_calendar::Timeframe& tf, const std::string& tz, const std::string& session);
+
 /// Index of the native period holding `ms` under `p`: -1 before the first
 /// stamp and at / after the last stamp's nominal session-day close.
 int native_day_partition_index(const NativeDayPartition& p, int64_t ms);
@@ -415,54 +492,39 @@ public:
     /// Feed one input bar. Returns aggregation state.
     AggregatedBar feed(const Bar& input_bar);
 
-    /// feed() with the NEXT input bar's timestamp known (0 = unknown, the
-    /// form above). A historical run holds its whole feed, and on a declared
-    /// exchange session TradingView finalizes a D/W/M bar on the period's
-    /// actual last chart bar whatever the nominal calendar says that bar is:
-    /// the 12:45 ET bar of a 13:00 half-day (NYSE:F Fri 2025-11-28), the
-    /// Thursday 15:45 bar before a holiday Friday, the 15:45 CT bar closing
-    /// an overnight CME session-day (lab tv wm-security-buckets tapes,
-    /// 2026-09-05). CALENDAR mode therefore also completes the running
-    /// bucket when the next input bar opens a new period. A fixed intraday
-    /// bucket can also close early on the last input of a session-day, and at
-    /// a session break if it ends at or before the reopen or its known
-    /// successor is at or beyond its end; otherwise it can still take input
-    /// after the break. PASSTHROUGH ignores the successor. 0 is unknown on
-    /// either side of the Unix epoch. The exchange early-close rule
-    /// applies where TradingView's session template knows the early close
-    /// -- exchange calendars; set_early_close_completes(false) switches a
-    /// symbol whose template does not (OANDA's cfd / forex streams) back to
-    /// the nominal close and the lazy completion on the next period's first
-    /// bar.
-    AggregatedBar feed(const Bar& input_bar, int64_t next_input_ms);
+    /// feed() with the NEXT input bar's timestamp when known.
+    /// A historical run holds its whole feed. CALENDAR mode
+    /// completes a D/W/M bucket on the input whose chart bar's close reaches
+    /// the period's close as the session template knows it, and a bucket no
+    /// input reached completes on the next period's first input. Without a
+    /// dated session, the next input can identify the last chart bar of
+    /// a listed session, even when it ends early. A continuous quote
+    /// stream keeps its nominal close (see set_early_close_completes).
+    /// A fixed intraday bucket can also close early on the last input of a
+    /// session-day, and at a session break if it ends at or before the
+    /// reopen or its known successor is at or beyond its end; otherwise it
+    /// can still take input after the break. PASSTHROUGH ignores the
+    /// successor. Zero is a timestamp; omit an unknown successor.
+    AggregatedBar feed(const Bar& input_bar, std::optional<int64_t> next_input_ms);
 
     /// feed(bar, next_input_ms) with the CALLING chart bar's nominal close
-    /// known (0 = unknown, the forms above): TradingView's time_close of
-    /// the chart bar this input bar belongs to -- the input bar's own end
-    /// on a single-feed run, the native D/W/M chart bar's session close on
-    /// the split-feed path, where a finer auxiliary slice advances
-    /// request.security. A fixed bucket can close on its last input when
-    /// this close reaches the bucket end and the successor leaves the bucket.
-    /// For the OTC rule (set_early_close_completes(false)), TradingView
-    /// surfaces a D/W/M value on the chart bar whose time_close reaches the period's
-    /// nominal close, and the daily bar of an early-close day keeps its
-    /// nominal time_close -- on the OANDA:XAUUSD 1D chart a Friday
-    /// daily bar whose feed ends early still closes at 17:00 ET, so
-    /// request.security(tickerid, "W", x) advances on it (synthetic cW 2500.00, the
-    /// early close) exactly as on every regular Friday, and "D" is the
-    /// chart bar itself there and on an early-closing Monday;
-    /// on the 15m chart the last intraday bar's own time_close falls short
-    /// and the value waits for the next session's first bar (lab tv
-    /// daily-chart probes beside their intraday controls).
-    /// So on an OTC stream a bucket the next input bar leaves completes on
-    /// this input bar iff calling_close_ms reaches the period's nominal
-    /// close (session_period_last_traded_close_ms); with 0 it waits, as
-    /// before. Exchange kinds (early_close_completes) ignore the hint: the
-    /// actual last bar completes the period either way.
+    /// when known: the close of the chart bar this
+    /// input bar belongs to -- the input bar's own end on a single-feed run,
+    /// the calendar chart bar's session close on the split-feed path, where
+    /// a finer auxiliary slice advances the request. A fixed bucket can close
+    /// on its last input when this close reaches the bucket end and the
+    /// successor leaves the bucket. On a quote stream a D/W/M bucket
+    /// left open by the last input can still complete if the calling
+    /// chart bar reaches the period's close. Otherwise it waits for the
+    /// next period's first input. A daily chart bar keeps its nominal close
+    /// on a day whose prints stop early, so it completes that day, the week
+    /// ending that day and the month's last day, while the 15-minute bar
+    /// that ends the same prints falls short and waits (lazy-close rows on
+    /// a daily chart beside their 15-minute controls: measured).
     /// With a native partition, `confirmation` can require the scheduled close
     /// there too: the calling close, else a daily input's session close, else the bar's end.
-    AggregatedBar feed(const Bar& input_bar, int64_t next_input_ms,
-                       int64_t calling_close_ms,
+    AggregatedBar feed(const Bar& input_bar, std::optional<int64_t> next_input_ms,
+                       std::optional<int64_t> calling_close_ms,
                        const NativeCloseConfirmation& confirmation = {});
 
     /// Internal evaluator entry: retain the parsed input and target periods
@@ -470,27 +532,36 @@ public:
     /// (a month) or a target that is a calendar multiple. One period from
     /// fixed-duration bars, and an installed native partition, keep that feed.
     /// Either path uses the same confirmation value.
-    AggregatedBar feed(const Bar& input_bar, int64_t next_input_ms,
-                       int64_t calling_close_ms, const std::string& input_tf,
+    AggregatedBar feed(const Bar& input_bar, std::optional<int64_t> next_input_ms,
+                       std::optional<int64_t> calling_close_ms, const std::string& input_tf,
                        const std::string& target_tf,
                        const NativeCloseConfirmation& confirmation = {});
+
+    // A dated interval supplies both the bucket label and its last scheduled close.
+    AggregatedBar feed(const Bar& bar, const SessionPeriod& period, int64_t horizon);
 
     bool supports_fixed_completion() const;
     void observe_fixed(FixedPeriodClock&, const Bar&) const;
     // The caller supplies an accepted, session-clipped completion horizon.
     // A later input/session cannot complete a bucket beyond that horizon.
     // `input_ms` names the accepted input that horizon closes, once it has
-    // been observed, and `next_input_ms` its accepted successor (both 0: no
-    // such context). With them the session-day's last input completes, AT
+    // been observed, and `next_input_ms` its accepted successor, if known.
+    // With them the session-day's last input completes, AT
     // that horizon, the bucket it was observed into: feed()'s exchange
     // early-close rule, under the same early_close_completes() gate. They
     // never move the horizon and are not clock state.
     std::optional<AggregatedBar> next_fixed_completion(
         FixedPeriodClock&, int64_t horizon_ms,
-        int64_t input_ms = 0, int64_t next_input_ms = 0) const;
+        int64_t input_ms = 0, std::optional<int64_t> next_input_ms = std::nullopt) const;
+    std::optional<AggregatedBar> next_fixed_completion(
+        FixedPeriodClock&, int64_t horizon_ms, int64_t input_ms, std::optional<int64_t> next_input_ms,
+        const SessionDates* dates) const;
 
     /// Current in-progress bar.
     Bar current() const;
+
+    /// Merge another print of the current input without advancing the input count.
+    Bar revise_current(const Bar& print) noexcept;
 
     /// RATIO (fixed intraday target) only: whether the bucket in progress
     /// holds sub-bars no completion has emitted yet -- the tail of a chart
@@ -643,46 +714,43 @@ public:
             || !native_late_opens_.empty();
     }
 
-    /// Whether a session ending BEFORE its nominal close completes the
-    /// running D/W/M bucket on that session's actual last input bar
-    /// (feed(bar, next_input_ms) seeing the next input bar open a new
-    /// period) -- true, the default -- or the bucket waits for the period's
-    /// nominal close (the 16:45 bar reaching 17:00, the last traded
-    /// session-day's close) and, when no input bar reaches it, completes
-    /// lazily on the next period's first bar (false) -- unless the CALLING
-    /// chart bar's nominal close reaches the period's (feed(bar,
-    /// next_input_ms, calling_close_ms): the 1D chart's early-close daily
-    /// bar, whose time_close stays 17:00 ET). TradingView finalizes
-    /// on the actual last bar only where its session template carries the
-    /// early close: exchange calendars (stock / futures / index -- NYSE:F's
-    /// 13:00 half-days, CME's 12:00 CT early closes). OTC quote streams have
-    /// no holiday template: on OANDA:XAUUSD 15m (cfd, 1800-1700 ET) the Fri
-    /// 2025-07-04 session ends at the 12:45 ET bar, yet
-    /// request.security(tickerid, "D", x) lookahead_off surfaces that day on
-    /// Sun 07-06 18:00 -- the next session's first bar -- never on the 12:45
-    /// bar; so does the Mon 2026-02-16 day ending 14:15 (on Mon 18:00) and
-    /// the week holding the 07-04 close (lab tv oanda-{jul,julw,feb,febw}
-    /// pin, ledger log-20260905t034240z-30be11fe, 2026-09-05). The engine
-    /// sets it from syminfo.type (BacktestEngine::
-    /// session_template_knows_early_close: false for forex / cfd / crypto).
-    /// Native stamps still decide which inputs belong to the period.
-    /// A confirmed request can also require the scheduled close at that
-    /// boundary by supplying confirmation to feed(). Projected series and
-    /// counted trading days keep using the last input before the next stamp.
+    /// For daily, weekly and monthly periods, use the session template
+    /// to decide which input completes the period, including when the
+    /// last session closes early. A period completes on the input whose
+    /// chart bar's close reaches the period's close as the session template
+    /// knows it, and a period no input reached completes on the next
+    /// period's first input. The template's close is the close of the
+    /// period's last scheduled session. With a dated roster that is the
+    /// last listed session's dated close: an early close the roster carries
+    /// is that day's close; a day the roster omits is closed, so when the
+    /// calendar closes Friday, Thursday completes the week; a listed day
+    /// without a print still belongs to the period, so when Friday was
+    /// scheduled but had no bar, the next week's first input completes it.
+    /// Without a roster, a listed session's last input can establish
+    /// the close when the next input belongs to a later period. A
+    /// continuous quote stream instead keeps the nominal close. Neither
+    /// a gap inside the period nor the end of the feed establishes a
+    /// short day. Native stamps establish which inputs belong together;
+    /// they do not supply a dated close. Fixed intraday buckets use
+    /// their own session-final rule in feed_ratio_mode and
+    /// next_fixed_completion.
     void set_early_close_completes(bool on) { early_close_completes_ = on; }
     bool early_close_completes() const { return early_close_completes_; }
 
     NativeCloseConfirmation native_period_confirmation(
             const std::string& target, const std::string& input, bool confirmed) const {
+        const auto daily = [](const std::string& text) {
+            const auto code = detail::input_code(text);
+            return code == DiagnosticCode::daily || code == DiagnosticCode::one_day;
+        };
         return {
             confirmed && mode_ == Mode::CALENDAR
-                && (cal_period_ != CalendarPeriod::DAY || target == "D" || target == "1D"),
-            input == "D" || input == "1D"
+                && (cal_period_ != CalendarPeriod::DAY || daily(target)),
+            daily(input)
         };
     }
     bool requires_native_period_close(const NativeCloseConfirmation& c) const {
-        return c.confirm && !early_close_completes()
-            && (!native_stamps_.empty() || native_source_ != nullptr);
+        return c.confirm && (!native_stamps_.empty() || native_source_ != nullptr);
     }
 
     /// CALENDAR: whether `prev_ms` and `curr_ms` lie in different periods
@@ -716,13 +784,17 @@ public:
     /// the 17:00 chart bar); CALENDAR -> the day stamp of the session-day
     /// holding `ms` (the D/W/M bar is dated by its first TRADED session-day,
     /// so a holiday-Monday week stays Tuesday's bar, but never by a
-    /// thin-open sub-bar inside that day; on OANDA 1800-1700 the stamp is
-    /// 17:00 ET, an hour before the day trades); PASSTHROUGH -> `ms`.
+    /// thin-open sub-bar inside that day); PASSTHROUGH -> `ms`.
     /// The declared late-open prefix exception uses the retained actual
     /// first input instead of a grid label.
     /// Gap-free feeds whose open is the stamp are bit-identical: there the
     /// first sub-bar IS the bucket open.
     int64_t bar_label_ms(int64_t ms) const;
+
+    /// Bounds when an installed late open shifts the intraday grid, otherwise
+    /// no override. Use the bucket's first contributor even if aggregation has
+    /// already advanced: a prefix can move its label without moving its end.
+    std::optional<SessionPeriod> late_open_period(int64_t first_ms, const SessionDates& dates) const;
 
 private:
     enum class Mode { PASSTHROUGH, RATIO, CALENDAR };
@@ -734,6 +806,11 @@ private:
     int64_t input_seconds_ = 0;        // input bar duration (seconds), when known
     std::string anchor_tz_ = "UTC";    // syminfo.timezone (exchange clock)
     std::string anchor_session_;       // syminfo.session ("" or "24x7" = none)
+    // Derived from this holder's immutable clock. Copies own their
+    // cursors; a new run discards the old calendar borrows on first use.
+    mutable internal::CalendarBinding calendar_;
+    internal::FeedCell cell_;
+    std::optional<internal::FeedPeriods> periods_;
 
     // Native period partition (set_native_periods): the stamps, and per
     // stamp the open of the W / M group it belongs to (the stamp itself
@@ -763,6 +840,7 @@ private:
     void merge_into_current(const Bar& bar);
     // Index of the native period holding `ms` (-1 before the first stamp).
     int native_index(int64_t ms) const;
+    std::optional<int64_t> counted_day_close(int64_t ms, std::optional<int64_t> next_input_ms) const;
     // Open of the generated partition's period holding `ms`; false where
     // native_index would answer -1.
     bool native_source_period(int64_t ms, int64_t& stamp) const;
@@ -780,11 +858,6 @@ bool intraday_bucket_changes(int64_t prev_ms, int64_t curr_ms, int secs,
 /// bucket it drops or keeps is the bucket the aggregator builds, also on a clock-change date.
 int64_t aggregate_bucket_open_ms(int64_t ms, int64_t bucket_sec, const std::string& tz,
                                  const std::string& session);
-
-/// Window or session close that caps buckets on the aggregator's clock.
-/// A late open moves the cells within the grid, but not this close.
-int64_t aggregate_grid_close_ms(int64_t ms, int64_t bucket_sec, const std::string& tz,
-                                const std::string& session);
 
 /// session_period_open_ms(ms, tz, session, CalendarPeriod::DAY) without the masked overnight
 /// interval open: the day stamp of the session-day holding `ms` (the native daily partition's
@@ -804,6 +877,60 @@ int64_t session_day_stamp_open_ms(int64_t ms, const std::string& tz, const std::
 /// the next session-day's, bounds the chart's last trading day. Empty on every other session.
 std::vector<int64_t> two_leg_trading_day_stamps(const std::string& tz, const std::string& session,
                                                 const Bar* bars, int n);
+
+// The dates supplied for the symbol being evaluated. A nested evaluation
+// borrows its own calendar and returns the previous one when it finishes.
+using TradingSessions = std::vector<std::pair<int64_t, int64_t>>;
+int session_trading_date_shift_days(const std::string& session);
+int64_t partition_day_close_ms(const NativeDayPartition& days, std::size_t index);
+class TradingCalendarScope {
+public:
+    TradingCalendarScope(const NativeDayPartition* daily, const TradingSessions* days,
+                         const std::string& tz, const std::string& session);
+    ~TradingCalendarScope();
+    TradingCalendarScope(const TradingCalendarScope&) = delete;
+    TradingCalendarScope& operator=(const TradingCalendarScope&) = delete;
+    const NativeDayPartition* daily_feed() const { return daily_; }
+    int64_t trading_day_ms(int64_t ms) const;
+    // The trading date (days since the epoch) of the day on file that holds
+    // `ms`: a served daily feed dates the bars it covers, the symbol calendar
+    // the others. Empty when no day on file holds `ms`; trading_day_ms then
+    // reads the session.
+    std::optional<int64_t> held_trading_date(int64_t ms) const;
+    // held_trading_date of the scope in force on the calling thread, when that
+    // scope keys this clock (the same zone and session). Every value that
+    // restarts with the trading day reads it first and keeps its own day for
+    // a bar it leaves empty.
+    static std::optional<int64_t> held_in_force(int64_t ms, const std::string& tz,
+                                                const std::string& session);
+    // An input with a dated session supplies its bounds even to a read
+    // that passes only a timestamp. Outside that session the usual clock applies.
+    void bind_input_day(SessionPeriod day) { input_day_ = day; }
+    static std::optional<int64_t> input_date(int64_t ms);
+    static std::optional<SessionPeriod> input_day(int64_t ms, const std::string& tz,
+                                                  const std::string& session);
+private:
+    friend struct TradingPeriod;
+    const TradingCalendarScope* previous_;
+    const NativeDayPartition* daily_;
+    const TradingSessions* days_;
+    const std::string &tz_, &session_;
+    std::optional<SessionPeriod> input_day_;
+};
+
+struct TradingPeriod {
+    int64_t first_date;  // First trading-date month or week boundary, in epoch days.
+    int64_t open;
+    std::optional<int64_t> last_close, next_open;
+    // A supplied roster can override a nominal week or month at any input.
+    static bool has_dates(const std::string& tz, const std::string& session);
+    static std::optional<TradingPeriod> at(int64_t ms, const std::string& tz,
+                                           const std::string& session,
+                                           CalendarPeriod unit, int count = 1);
+    static std::optional<TradingPeriod> at(int64_t ms, const std::string& tz,
+                                           const std::string& session, CalendarPeriod unit,
+                                           int count, const TradingSessions* dates);
+};
 } // namespace internal
 
 } // namespace pineforge

@@ -25,7 +25,7 @@ broker `OpeningReceipt` Check/Exempt decision, which belongs to a committed fill
 Three historical placement views are fixed when an order is placed and kept in
 the adapter's placement snapshot (`projection_after_close`,
 `projection_over_pyramiding`, `projection_opposite_market_predecessor`
-pine_adapter.hpp:352-363):
+pine_adapter.hpp:393-404):
 
 - The prior-close view compares the original accepted-close
   quantity with the existing quantity tolerance. This describes a source-time
@@ -56,7 +56,7 @@ does not make its sequence available again. An unfinished allocation is abandone
 by its call frame, and reset refuses outstanding operations.
 
 The C++ journal checks stored order births on append and decode (`Schema::birth`
-at `src/source/admission_journal_codec.cpp:298`). For `Unattributed`,
+at `src/source/admission_journal_codec.cpp:325`). For `Unattributed`,
 `DirectCommand` and `ChartEvaluation`, the cursor domain and position must both
 be `None`, the index must be −1 and the count must be zero. The cursor price must
 have the exact bits of the factory's absent price (a quiet NaN); both fill
@@ -71,7 +71,7 @@ fill evaluation whose first fill number is zero returns `ScratchStatus::corrupt`
 before the journal stores it or consumes its sequence.
 
 For a `FillEvaluation` birth, the stored `cursor_position` must be `Point` or
-`Segment` (`src/source/admission_journal_codec.cpp:338-339`). `None` is valid
+`Segment` (`src/source/admission_journal_codec.cpp:365-366`). `None` is valid
 for an order that was not placed during a fill. On a fill, `None` or an
 unknown position makes append return `ScratchStatus::corrupt` without
 consuming the sequence. Owning decode and the validated fold return the same
@@ -105,8 +105,10 @@ observation for each live command: N simultaneous resting orders can retain
 N(N-1)/2 prior-book rows. This cost still needs a separate representation change;
 the journal is not a fixed-memory or durable venue-event store.
 
-The C pending-order accessor copies the predecessor column from the placement
-snapshot, at its original offset.
+The C pending-order accessor keeps the predecessor column at its original
+offset. A working price's queue place is not a predecessor. The host reports
+one row per exit on each lot, even when the limit and stop occupy different
+places.
 
 These identities belong to one engine run. Reset begins a new run; callers must
 not submit persisted receipts from a different engine or run. External broker

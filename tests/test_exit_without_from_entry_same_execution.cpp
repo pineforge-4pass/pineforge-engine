@@ -72,9 +72,10 @@ public:
         config.pyramiding = 1;
         config.default_qty_type = static_cast<int>(QtyType::FIXED);
         config.default_qty_value = 2.0;
+        config.margin_long = 0.0;
+        config.margin_short = 0.0;
         configure_pine_strategy(config);
         syminfo_mintick_ = 0.01;
-        margin_call_enabled_ = false;
     }
 
     double signed_units() const noexcept {

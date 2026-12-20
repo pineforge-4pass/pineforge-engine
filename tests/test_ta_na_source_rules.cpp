@@ -84,7 +84,9 @@ static void test_ema_warm_na_returns_na_and_resumes() {
     ta::EMA ema(3);
     CHECK(eq(ema.compute(10.0), 10.0));                 // seed
     CHECK(eq(ema.compute(20.0), 15.0));                 // recursion
+    // Recorded on TradingView (TA reading).
     CHECK(is_na(ema.compute(na<double>())));            // R1: NA on na bar
+    // Recorded on TradingView (TA reading).
     CHECK(eq(ema.compute(30.0), 22.5));                 // resumes over valid inputs
 }
 
@@ -168,6 +170,7 @@ static void test_ema_state_continuity_across_na_run() {
     ctrl.compute(20.0);
     double ctrl_v = ctrl.compute(30.0);                 // no na run
 
+    // Recorded on TradingView (TA reading).
     CHECK(eq(resume, 22.5));
     CHECK(eq(resume, ctrl_v));                           // na run fully transparent
 }
@@ -271,6 +274,25 @@ static void test_ema_simple_average_exact_seed() {
     CHECK(ema.recompute(-1.0) == tiny / 5.0);
 }
 
+static void test_ema_recursion_overflow() {
+    // The first seed is 1e308; the two-sample seed is (8e307 + 8e307) / 2.
+    // That window is used only once. The next src - prev is respectively
+    // -2e308 or -1.9e308, so prev + (2/3) * (src - prev) becomes -inf.
+    // With either final source the same step gives -inf + (2/3) * +inf = NaN.
+    ta::EMA first(2, ta::EmaSeeding::FirstValue);
+    CHECK(first.compute(1e308) == 1e308);
+    CHECK(first.compute(-1e308) == -INFINITY);
+    const double first_last = first.compute(7.0);
+
+    ta::EMA average(2, ta::EmaSeeding::SimpleAverage);
+    CHECK(std::isnan(average.compute(8e307)));
+    CHECK(average.compute(8e307) == 8e307);
+    CHECK(average.compute(-1.1e308) == -INFINITY);
+    const double average_last = average.compute(0.0);
+
+    CHECK(std::isnan(first_last) && std::isnan(average_last));
+}
+
 int main() {
     test_ema_warm_na_returns_na_and_resumes();          // R1
     test_sma_seeded_na_returns_held_mean();             // R2
@@ -282,6 +304,7 @@ int main() {
     test_ema_na_warmup_preseed_unaffected();            // G6
     test_ema_seeding_named_per_instance();              // G7
     test_ema_simple_average_exact_seed();
+    test_ema_recursion_overflow();
 
     std::printf("\ntest_ta_na_source_rules: %d passed, %d failed\n",
                 tests_passed, tests_failed);

@@ -1,6 +1,7 @@
 #pragma once
 #include "na.hpp"
 #include "series.hpp"
+#include "detail/memseries_b.hpp"
 #include "window_sum.hpp"
 #include <cstddef>
 #include <cstdint>
@@ -105,7 +106,7 @@ class FixedExtremeCore {
     ExtremeCallWindow history_;
 
 public:
-    explicit FixedExtremeCore(int length, WindowCacheCapacity cache = window_cache_capacity())
+    explicit FixedExtremeCore(int length, WindowCacheCapacity cache = WindowCacheScope::current())
         : length_(length),
           history_(length > 0 ? static_cast<std::size_t>(length) : 0, cache) {}
     double compute(double src) {
@@ -186,8 +187,8 @@ bool& ema_na_warmup_flag();
 // newest holder. The answer is na while bar_index - origin < length - 1 or
 // while no present value is available; an offset is the winning call's chart
 // bar minus the current chart bar. A site that runs on every bar gives the
-// same answers when its inputs are present. Range under CallWindow also waits
-// for length present executions of its site.
+// same answers when its inputs are present. Range always waits for length
+// present samples.
 //
 // The following historical notes describe the default BarRing policy.
 // Per-context bar index for bar-addressed window state (thread-local).
@@ -202,9 +203,9 @@ bool& ema_na_warmup_flag();
 // not rewritten keep their stale values from earlier executions, never-written
 // slots are skipped, and the result is na iff ``bar_index < length - 1`` — NOT
 // until ``length`` executions have accumulated. Pinned 2026-09-03 with
-// ``lab tv`` on NYSE:F 1D (``if bar_index % 7 == 3: v = ta.highest(high, 5)``
+// ``lab tv`` on NYSE:US_EQ_B 1D (``if bar_index % 7 == 3: v = ta.highest(high, 5)``
 // 39/39 entry sizes exact, cadence 9 30/30; a third-party SMA strategy on
-// F@1D 31/31 only with K = 6). ``ta.sma`` inside ``if`` is NOT ring-addressed
+// US_EQ_B@1D 31/31 only with K = 6). ``ta.sma`` inside ``if`` is NOT ring-addressed
 // (per-execution buffer, pinned separately) and is untouched.
 //
 // The engine installs the executing context's bar index around every dispatch
@@ -228,7 +229,7 @@ bool& ema_na_warmup_flag();
 // the slots are rescanned, oldest first, and the cache becomes
 // ``(best, b - k_best)``; otherwise the cache is kept. The output is the
 // cached value (the *Bars offset is ``b - bar``). Pinned 2026-09-04 with 8
-// ``lab tv`` tapes on NYSE:F 1D (696/696 entries), the BINANCE:ETHUSDT.P
+// ``lab tv`` tapes on NYSE:US_EQ_B 1D (696/696 entries), the BINANCE:ETHUSDT.P
 // geometry pin (82/82) and a third-party BBWP ETH replay (593/593):
 // ``m = bar_index % 49; if m < 4 or 37 <= m < 47 or m == 48: v =
 // ta.lowest(low, 10)`` can answer synthetic 25.00 from bar 42 on bars 48..51
@@ -245,7 +246,7 @@ bool& ema_na_warmup_flag();
 // the sign-mixed ``sma(close, 5) - close`` each 13/13). A slot WRITTEN with
 // na POISONS the ring (pinned 2026-09-04 on OANDA:XAUUSD 1D, scratchpad
 // r6/pins/ringkind: leading-na sites 7 x 13/13, the market-logic replica
-// 32/32; and the every-bar NYSE:F 1D gap tape pin-lowest-na-everybar, 20/20;
+// 32/32; and the every-bar NYSE:US_EQ_B 1D gap tape pin-lowest-na-everybar, 20/20;
 // ledger log-20260904t112527z-ea13dfcd): the rescan walks oldest first and a
 // written-na slot resets the running extremum, so the answer is the extremum
 // over the slots NEWER than the newest na slot in the window (never-written
@@ -294,7 +295,7 @@ public:
         double value;   // na: window not formed yet, or no written non-na member
         int bars_back;  // k of the extremum slot (0 = the current bar)
     };
-    explicit ExtremeRing(int length, WindowCacheCapacity cache = window_cache_capacity());
+    explicit ExtremeRing(int length, WindowCacheCapacity cache = WindowCacheScope::current());
     // advance = true  -> compute():   records src for the context's current bar
     // advance = false -> recompute(): rewrites the current bar's slot
     // An na src is WRITTEN: it answers na, poisons the cache and, in every
@@ -459,7 +460,7 @@ class EMA {
 
     // Only SimpleAverage retains sources, through the last replayable seed
     // bar. Each warm-up observation adds one source after save().
-    std::vector<double> seed_sources_;
+    detail::TaSamples seed_sources_;
 
 public:
     explicit EMA(int length);
@@ -642,7 +643,7 @@ public:
 class Change {
     // Newest first, in one independently owned checkpoint buffer. Grow only
     // as calls require history; a smaller requested length still trims it.
-    std::vector<double> history_;
+    detail::TaSlots<double> history_;
     std::size_t head_ = 0;
     std::size_t size_ = 0;
     int max_length_;
@@ -704,7 +705,7 @@ class WMA {
     double weighted_mean() const;
 
 public:
-    explicit WMA(int length, WindowCacheCapacity cache = window_cache_capacity());
+    explicit WMA(int length, WindowCacheCapacity cache = WindowCacheScope::current());
     double compute(double src);
     double recompute(double src);
     WindowCacheStats cache_stats() const { return buffer_.cache_stats(); }
@@ -738,7 +739,7 @@ public:
 // with Sx = math.sum(src, n) and Sxx = math.sum(src * src, n) the same
 // sliding-window sums as ta.sma (window_sum.hpp) -- so the value carries the
 // cancellation error of that form. Pinned 2026-09-05 (round 9, family W) on
-// a full-precision NYSE:F@15 oracle (its evidence is kept privately;
+// a full-precision NYSE:US_EQ_B@15 oracle (its evidence is kept privately;
 // 7,029/7,029 bars bit-exact; the two-pass form is exact on none of them),
 // when those sums were the compensated running sums of that month. Since
 // 2026-11 they are the exact sum of the window, rounded once; this form over
@@ -752,7 +753,7 @@ class StdDev {
     // recompute() can undo it before running the bar again.
     bool pushed_ = false;
     bool evicted_ = false;
-    std::optional<OwnedDeque<double>> buffer_; // materialized only for the unbiased path
+    std::optional<detail::TaSamples> buffer_; // materialized only for the unbiased path
     // The later November captures checked these compensated sums separately, not the final deviation.
     KahanWindowSum sum_x_;           // src
     KahanWindowSum sum_xx_;          // src * src
@@ -943,7 +944,7 @@ public:
 
 class PivotHigh {
     int left_bars_, right_bars_;
-    OwnedDeque<double> buffer_;
+    detail::TaSamples buffer_;
 
 public:
     PivotHigh(int left_bars, int right_bars);
@@ -959,7 +960,7 @@ public:
 
 class PivotLow {
     int left_bars_, right_bars_;
-    OwnedDeque<double> buffer_;
+    detail::TaSamples buffer_;
 
 public:
     PivotLow(int left_bars, int right_bars);
@@ -975,7 +976,7 @@ public:
 
 class Linreg {
     int length_;
-    OwnedDeque<double> buffer_;
+    detail::TaSamples buffer_;
 
 public:
     explicit Linreg(int length);
@@ -991,7 +992,7 @@ public:
 
 class PercentRank {
     int length_;
-    OwnedDeque<double> buffer_;
+    detail::TaSamples buffer_;
 
 public:
     explicit PercentRank(int length);
@@ -1010,8 +1011,8 @@ class VWMA {
     bool pushed_ = false;
     bool evicted_ = false;
     bool saw_na_ = false;
-    OwnedDeque<double> sv_buffer_;
-    OwnedDeque<double> v_buffer_;
+    detail::TaSamples sv_buffer_{detail::ta_share(2, 0)};
+    detail::TaSamples v_buffer_{detail::ta_share(2, 1)};
     double sv_sum_, v_sum_;
     double saved_sv_sum_ = 0.0, saved_v_sum_ = 0.0;
     double evicted_sv_ = 0.0, evicted_v_ = 0.0;
@@ -1036,8 +1037,8 @@ class ValidWindowBar {
     bool pushed_ = false;
     double evicted_ = na<double>();
 
-public:
-    bool push(OwnedDeque<double>& window, double src, long long limit) {
+    template<class Window>
+    bool append(Window& window, double src, long long limit) {
         const bool present = !is_na(src);
         if (!present || limit <= 0) {
             pushed_ = false;
@@ -1054,13 +1055,23 @@ public:
         return true;
     }
 
-    void undo(OwnedDeque<double>& window) {
+    template<class Window>
+    void rewind(Window& window) {
         if (!pushed_) return;
         if (!is_na(evicted_)) window.push_front(evicted_);
         window.pop_back();
         pushed_ = false;
     }
 
+public:
+    bool push(OwnedDeque<double>& window, double src, long long limit) {
+        return append(window, src, limit);
+    }
+    bool push(detail::TaSamples& window, double src, long long limit) {
+        return append(window, src, limit);
+    }
+    void undo(OwnedDeque<double>& window) { rewind(window); }
+    void undo(detail::TaSamples& window) { rewind(window); }
     bool pushed() const { return pushed_; }
     double evicted() const { return evicted_; }
 };
@@ -1069,7 +1080,7 @@ public:
 
 class Mom {
     int length_;
-    OwnedDeque<double> buffer_;
+    detail::TaSamples buffer_;
     ValidWindowBar bar_;
 
 public:
@@ -1086,7 +1097,7 @@ public:
 
 class ROC {
     int length_;
-    OwnedDeque<double> buffer_;
+    detail::TaSamples buffer_;
     ValidWindowBar bar_;
 
 public:
@@ -1103,7 +1114,7 @@ public:
 
 class Rising {
     int length_;
-    OwnedDeque<double> buffer_;
+    detail::TaSamples buffer_;
     ValidWindowBar bar_;
 
 public:
@@ -1120,7 +1131,7 @@ public:
 
 class Falling {
     int length_;
-    OwnedDeque<double> buffer_;
+    detail::TaSamples buffer_;
     ValidWindowBar bar_;
 
 public:
@@ -1137,7 +1148,7 @@ public:
 
 class CCI {
     int length_;
-    OwnedDeque<double> buffer_;
+    detail::TaSamples buffer_;
     ValidWindowBar bar_;
 
 public:
@@ -1203,11 +1214,14 @@ public:
 // --- RCI (Rank Correlation Index, Spearman × 100) ---
 
 class RCI {
+#ifdef PINEFORGE_READ_COUNTERS
+    friend struct detail::read_counters::Probe;
+#endif
     int length_;
-    OwnedDeque<double> buffer_;
+    detail::TaSamples buffer_{detail::ta_share(3, 0)};
     std::vector<double> prices_;
-    std::vector<int> order_;
-    std::vector<double> price_rank_;
+    detail::TaSlots<int> order_;
+    detail::TaSlots<double> price_rank_;
     ValidWindowBar bar_;
 
     double calculate();
@@ -1227,7 +1241,7 @@ public:
 class Variance {
     int length_;
     bool biased_;
-    OwnedDeque<double> buffer_;
+    detail::TaSamples buffer_;
     ValidWindowBar bar_;
 
 public:
@@ -1243,9 +1257,12 @@ public:
 // --- Median ---
 
 class Median {
+#ifdef PINEFORGE_READ_COUNTERS
+    friend struct detail::read_counters::Probe;
+#endif
     int length_;
-    OwnedDeque<double> buffer_;
-    std::vector<double> scratch_;
+    detail::TaSamples buffer_{detail::ta_share(2, 0)};
+    detail::TaSlots<double> scratch_;
     ValidWindowBar bar_;
 
     double calculate();
@@ -1307,8 +1324,8 @@ class ALMA {
     int length_;
     double offset_, sigma_;
     bool floor_;
-    OwnedDeque<double> buffer_;
-    std::vector<double> weights_;
+    detail::TaSamples buffer_{detail::ta_share(2, 0)};
+    detail::TaSlots<double> weights_{0, detail::ta_share(2, 1)};
 
 public:
     ALMA(int length, double offset = 0.85, double sigma = 6.0, bool floor = false);
@@ -1341,6 +1358,9 @@ public:
 // --- MFI (Money Flow Index) ---
 
 class MFI {
+#ifdef PINEFORGE_READ_COUNTERS
+    friend struct detail::read_counters::Probe;
+#endif
     int length_;
     DynamicRingBuffer<double> pos_buffer_, neg_buffer_;
     double prev_src_;
@@ -1431,7 +1451,7 @@ public:
 
 class COG {
     int length_;
-    OwnedDeque<double> buffer_;
+    detail::TaSamples buffer_;
 
 public:
     explicit COG(int length);
@@ -1521,7 +1541,8 @@ public:
 
 class Correlation {
     int length_;
-    OwnedDeque<double> x_buffer_, y_buffer_;
+    detail::TaSamples x_buffer_{detail::ta_share(2, 0)};
+    detail::TaSamples y_buffer_{detail::ta_share(2, 1)};
 
 public:
     explicit Correlation(int length);
@@ -1566,26 +1587,50 @@ public:
 // greater than it, enters last.
 class PercentileWindow {
     std::size_t length_;
-    OwnedDeque<double> history_;
+    detail::TaSamples history_{detail::ta_share(2, 0)};
+    // Small windows rank in the vector itself. With paged ranks the
+    // vector exists only for callers requesting the entire result.
     std::vector<double> ranked_;
-    // The last push, which a recompute of its bar undoes: where its value
-    // entered, and the value that left and where it stood (npos: none).
-    static constexpr auto npos = std::numeric_limits<std::size_t>::max();
-    std::size_t entered_at_ = npos;
-    std::size_t left_at_ = npos;
-    double left_value_ = na<double>();
+    std::optional<detail::TaSlots<double>> paged_;
+    std::size_t entered_at_ = 0;
+    void update(double src, bool replace);
+    const std::vector<double>* export_ranked();
 
 public:
     explicit PercentileWindow(int length);
     struct ObservedLength {};
     PercentileWindow(std::size_t length, ObservedLength);
+    PercentileWindow(const PercentileWindow& other);
+    PercentileWindow& operator=(const PercentileWindow& other);
+    PercentileWindow(PercentileWindow&&) noexcept = default;
+    PercentileWindow& operator=(PercentileWindow&&) noexcept = default;
+
+    // Borrowed until the next update. Empty until the window is full.
+    class RankedView {
+        friend class PercentileWindow;
+        const PercentileWindow* window_;
+        std::size_t size_;
+        explicit RankedView(const PercentileWindow& window)
+            : window_(&window),
+              size_(window.history_.size() == window.length_ ? window.length_ : 0) {}
+    public:
+        std::size_t size() const { return size_; }
+        double operator[](std::size_t index) const {
+            return window_->paged_ ? (*window_->paged_)[index] : window_->ranked_[index];
+        }
+        double nearest_rank(double percentage) const;
+        double linear_interpolation(double percentage) const;
+    };
+    RankedView push_paged(double src);
+    RankedView repush_paged(double src);
+
     // The ranked array once `length` values are held, else null.
     const std::vector<double>* push(double src);
     // The bar's value replaced by `src` (a push when nothing was pushed yet).
     const std::vector<double>* repush(double src);
 public:
     void observe_owned_storage(OwnedStorage& out) const noexcept {
-        observe_owned_members(out, history_, ranked_);
+        observe_owned_members(out, history_, ranked_, paged_);
     }
 };
 
@@ -1790,9 +1835,8 @@ class VWAP {
 
 public:
     VWAP() = default;
-    // tz-less forms key the anchor on the UTC day (the 24x7 corpus regime);
-    // the tz/session forms key it on the symbol's session day and reduce to
-    // the same integer math for tz="UTC" + empty/"24x7" session.
+    // A timestamp alone uses the bound input day when it holds the bar,
+    // otherwise the UTC day. The explicit forms take the clock here.
     // Feature macro PF_VWAP_HAS_SESSION_ANCHOR (below the class) lets
     // generated code compile the (tz, session) tail out on older engines.
     double compute(double src, double volume, int64_t timestamp_ms);
@@ -1918,8 +1962,8 @@ class Mode {
     };
 
     int length_;
-    OwnedDeque<double> buffer_;
-    std::vector<CountEntry> counts_;
+    detail::TaSamples buffer_{detail::ta_share(2, 0)};
+    detail::TaSlots<CountEntry> counts_;
     ValidWindowBar bar_;
 
     void add_count(double value);
@@ -1937,46 +1981,27 @@ public:
 };
 
 class Range {
-    struct Bars {
-        Highest highest;
-        Lowest lowest;
-        explicit Bars(int length) : highest(length), lowest(length) {}
-        std::optional<int> unused_bar_length() const noexcept {
-            return initial_extreme_length(lowest) ? initial_extreme_length(highest) : std::nullopt;
-        }
-        void observe_owned_storage(OwnedStorage& out) const noexcept {
-            observe_owned_members(out, highest, lowest);
-        }
-    };
-    struct Calls {
-        int length_;
-        ::pineforge::detail::ExtremeCallWindow highest_, lowest_;
-        explicit Calls(int length)
-            : length_(length > 0 ? length : 0),
-              highest_(static_cast<std::size_t>(length_), window_cache_capacity()),
-              lowest_(static_cast<std::size_t>(length_), window_cache_capacity()) {}
-        double sample(double src, bool advance);
-        void observe_owned_storage(OwnedStorage& out) const noexcept {
-            observe_owned_members(out, highest_, lowest_);
-        }
-    };
-    ::pineforge::detail::ExtremeWindowStorage<Bars, Calls> state_;
-    friend std::optional<int> initial_extreme_length(const Range& value) noexcept {
-        return value.state_.unused_bar_length();
-    }
+    int length_;
+    ::pineforge::detail::ExtremeCallWindow highest_, lowest_;
+    double sample(double src, bool advance);
+
+    // Both constructor forms already use present samples; no conversion is needed.
+    friend std::optional<int> initial_extreme_length(const Range&) noexcept { return std::nullopt; }
 public:
-    explicit Range(int length, ExtremeWindow window = ExtremeWindow::BarRing) : state_(length, window) {}
+    explicit Range(int length, ExtremeWindow = ExtremeWindow::BarRing)
+        : length_(length > 0 ? length : 0),
+          highest_(static_cast<std::size_t>(length_), WindowCacheScope::current()),
+          lowest_(static_cast<std::size_t>(length_), WindowCacheScope::current()) {}
     double compute(double src);
     double recompute(double src);
-public:
     void observe_owned_storage(OwnedStorage& out) const noexcept {
-        state_.observe_owned_storage(out);
+        observe_owned_members(out, highest_, lowest_);
     }
 };
 
 class Dev {
     int length_;
-    OwnedDeque<double> buffer_;
+    detail::TaSamples buffer_;
     ValidWindowBar bar_;
 public:
     explicit Dev(int length) : length_(length) {}

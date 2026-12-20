@@ -36,7 +36,9 @@ public:
         if (stop_before_mark && callbacks == stop_after)
             throw std::runtime_error("module metrics injected stop");
         switch ((callbacks - 1) % 12) {
-        case 0: (void)submit({native_order::Transact{100.}, "long", ""}); break;
+        // Source: derived: rules :256, sample the third bar on a fill. The fixture chooses 99 + 1 = 100 units.
+        case 0: (void)submit({native_order::Transact{99.}, "long", ""}); break;
+        case 1: (void)submit({native_order::Transact{1.}, "add", ""}); break;
         case 4: (void)submit({native_order::Transact{-100.}, "close-long", ""}); break;
         case 5: (void)submit({native_order::Transact{-60.}, "short", ""}); break;
         case 9: (void)submit({native_order::Transact{60.}, "close-short", ""}); break;
@@ -595,10 +597,11 @@ void annualization_endpoint_rows() {
             Input{"final-equity-overflow-annualization", day, 9000., true}}) {
         if (!row(input.name)) continue;
         const auto spec = run_spec();
+        // Source: derived: rules :256, the last buy at 9000 samples 99 * (9000 - 100) before fees.
         std::vector<pf_bar_t> bars{
             {100., 101., 99., 100., 10., epoch},
             {100., 101., 98., 99., 10., epoch + input.span_ms / 2},
-            {100., input.last_close + 1., 99., input.last_close, 10., epoch + input.span_ms},
+            {input.last_close, input.last_close + 1., 99., input.last_close, 10., epoch + input.span_ms},
         };
         Instance old(certified_api), candidate(certified_api);
         old.configure(spec); candidate.configure(spec);

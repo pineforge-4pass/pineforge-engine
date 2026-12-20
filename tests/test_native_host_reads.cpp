@@ -40,7 +40,7 @@
 #include <vector>
 
 namespace pineforge {
-inline namespace engine_script_run_v20 {
+inline namespace engine_script_run_v23 {
 
 // The pre-lane lifecycle probes, verbatim, reading the consumer's own state.
 struct NativeExecutionConsumerProbe {
@@ -88,7 +88,7 @@ struct NativeExecutionConsumerProbe {
     }
 };
 
-}  // inline namespace engine_script_run_v20
+}  // inline namespace engine_script_run_v23
 }  // namespace pineforge
 
 using namespace pineforge;
@@ -208,15 +208,14 @@ constexpr int kProfiles = static_cast<int>(Profile::Count);
 
 enum Hook : int {
     PrepareBegin, RunBegin, Input, Tick, TimeframeBar, BarOpen, Bar_, Recalculate, SubBar,
-    Applied, Terms, Precommit, MarginRequirement, MarginAllowed, MarginUnits, MarginCall,
+    Applied, Terms, Precommit, MarginCall,
     AnchoredLevel, OwnsExcursions, ClosedExcursion, HashExtension, Outside, HookCount
 };
 constexpr const char* kHookNames[] = {
     "prepare_native_begin", "on_native_run_begin", "on_native_input", "on_native_tick",
     "on_native_timeframe_bar", "on_native_bar_open", "on_native_bar", "on_native_recalculate",
     "on_native_sub_bar", "on_native_applied", "resolve_execution_terms",
-    "validate_execution_precommit", "resolve_margin_requirement", "margin_check_allowed",
-    "resolve_margin_call_units", "on_native_margin_call", "resolve_anchored_level",
+    "validate_execution_precommit", "on_margin_call", "resolve_anchored_level",
     "owns_lot_excursions", "closed_lot_excursion", "hash_host_extension", "outside"};
 static_assert(sizeof(kHookNames) / sizeof(kHookNames[0]) == HookCount, "one name per hook");
 
@@ -388,21 +387,7 @@ struct ReadsHost : NativeStrategyHost {
         verify(Precommit);
         return NativeStrategyHost::validate_execution_precommit(view);
     }
-    std::optional<NativeMarginDecision> resolve_margin_requirement(
-            const NativeMarginRequirementView& view) const override {
-        verify(MarginRequirement);
-        return NativeStrategyHost::resolve_margin_requirement(view);
-    }
-    bool margin_check_allowed(const NativeMarginCheckPoint& point) const override {
-        verify(MarginAllowed);
-        return NativeStrategyHost::margin_check_allowed(point);
-    }
-    std::optional<double> resolve_margin_call_units(
-            const NativeMarginCallView& view) const override {
-        verify(MarginUnits);
-        return NativeStrategyHost::resolve_margin_call_units(view);
-    }
-    void on_native_margin_call(const no::MarginCallEvent&) override { verify(MarginCall); }
+    void on_margin_call(const no::MarginCallEvent&) override { verify(MarginCall); }
     std::optional<double> resolve_anchored_level(
             const NativeAnchoredLevelView& view) const override {
         verify(AnchoredLevel);
@@ -487,7 +472,9 @@ NativeRunSpec profile_spec(Profile profile, std::mt19937_64& rng, std::uint64_t 
         m.initial_short = 0.5;
         m.maintenance_long = 0.5;
         m.maintenance_short = 0.5;
-        if (rng() % 2 == 0) m.check = NativeLiquidationCheck::CalculationOnly;
+        // The draw stays, so the seeded stream gives every later run the
+        // same shape and trades it had.
+        (void)rng();
         s.margin = m;
         break;
     }

@@ -1127,27 +1127,32 @@ public:
         }
     }
     void on_source_bar(const Bar&) override {
-        reconcile();
-        if (pine_bar_index() == 0) strategy_entry("L1", true);
-        if (pine_bar_index() == 2) strategy_entry("L2", true);
-        if (coof_ && pine_bar_index() == 4 && !script.final.empty()) {
-            // Two real M06 -> M05 calls BEFORE this source slot is marked.
-            // The second write is deliberately idempotent: finalize/reentry
-            // must not add the held return twice.
+        if (coof_ && pine_bar_index() == 4 && !equity_curve_.empty()) {
+            // The held mark already includes entry fees (CHANGELOG.md:89).
+            // Append the gross fill mark, then read the real net mark twice
+            // before the next append. Only the second amendment is idempotent.
             const auto count = equity_curve_.size();
+            assert(!script.final.empty());
+            assert(script.final.size() + 1 == count);
+            auto gross = equity_curve_.back();
+            gross.equity = initial_capital_ + gross.open_profit;
+            script.append(gross);
             source::ReportSinkEquityTestAccess::record_range_end(*this);
             reconcile(true); ++terminal_amendments;
             source::ReportSinkEquityTestAccess::record_range_end(*this);
             reconcile(true); ++terminal_amendments;
             assert(equity_curve_.size() == count);
         }
+        reconcile();
+        if (pine_bar_index() == 0) strategy_entry("L1", true);
+        if (pine_bar_index() == 2) strategy_entry("L2", true);
     }
     void complete_script(const std::vector<Bar>& bars) {
         reconcile();
         if (!coof_ && !script.final.empty()) {
-            // Independently reconstruct the final gross append-time mark:
-            // 100 units at 100, 100 at 102, terminal close 105. Net M05
-            // equity is 100758.8; R's equity is 100800.
+            // Reconstruct the gross append before amending it to the account mark.
+            // expectation corrected: 100779.80 -> 100800, because only the
+            // amendment deducts the 20.20 paid on the two entries.
             auto final = script.final;
             script = {};
             for (std::size_t i = 0; i < final.size(); ++i) {
@@ -1155,6 +1160,7 @@ public:
                 if (i + 1 == final.size()) {
                     p.open_profit = (bars.back().close - bars[0].close) * 100.
                         + (bars.back().close - bars[2].close) * 100.;
+                    // main's value; no TradingView reading
                     p.equity = 100000. + p.open_profit;
                 }
                 script.append(p);
@@ -1196,9 +1202,14 @@ void amended_pine_rows() {
         STREAM_CHECK(host.last_error().empty());
         const auto report = mt::capture(host);
         STREAM_CHECK(report.curve.size() == bars.size());
-        const double net = (105. - 100.) * 100. - (100. + 105.) * 100. * .1 / 100.
-                         + (105. - 102.) * 100. - (102. + 105.) * 100. * .1 / 100.;
-        STREAM_CHECK(mt::same(report.curve.back().equity, 100000. + net));
+        // Source: derived: rules :259, :202, two lots at 101 average mark at 105 at the end of the list.
+        STREAM_CHECK(mt::same(report.metrics.equity.open_pl, (105. - 101.) * 200.));
+        // Source: derived: rules-o :253 (6e), lines 1111-1115,1131-1132,1182-1185; expectation corrected: 200 -> 800, because the mark uses the chart close.
+        const double gross = (105. - 101.) * 200.;
+        const double paid = (100. + 102.) * 100. * .1 / 100.;
+        STREAM_CHECK(mt::same(report.curve.back().open_profit, gross));
+        // Source: derived: rules-o :253 (6e), lines 1111-1115,1182-1185,1203-1204; expectation corrected: 100179.8 -> 100779.8, because the mark uses the chart close.
+        STREAM_CHECK(mt::same(report.curve.back().equity, 100000. + (gross - paid)));
         if (coof) STREAM_CHECK(host.terminal_amendments >= 2);
     }
 }
@@ -1394,21 +1405,17 @@ void live_rows() {
         pf_report_t a{}, b{};
         STREAM_CHECK(strategy_stream_fill_report(&old, &a) == 0);
         STREAM_CHECK(strategy_stream_fill_report(&next, &b) == 0);
-        // finalize_elapsed_slots records the slots before the latest tick's
-        // slot. A partial end then runs one more calculation, in the partial
-        // branch of finalize_observed_tick_slot, and that calculation records
-        // its point through record_script_report_point like a confirmed one.
-        // expectation corrected: this check expected no point for the partial
-        // end (confirmed_slots alone). The C header requires
-        // len == script_bars_processed on a completed KernelRecorded run
-        // (include/pineforge/pineforge.h:417 and :428, in the released
-        // header), and :1252 says the cumulative report of
-        // strategy_stream_fill_report satisfies the same invariant. The
-        // terminal partial calculation is counted in script_bars_processed,
-        // so the release was one point short; the subscription change made
-        // the report match the header.
-        const auto confirmed_slots = (ticks[1].timestamp - bars[0].timestamp) / 60000;
+        // expectation corrected: 5/6 -> 4/5, because minute 4 has no
+        // print (rules :224). Minute 5 seals minute 3 and is itself
+        // reported only when the last partial bar is finalized.
+        constexpr int confirmed_slots = 3 + 1; // warmup plus first tick bar
         STREAM_CHECK(a.equity_curve_len == confirmed_slots + (partial_end ? 1 : 0));
+        STREAM_CHECK(a.equity_curve_len == a.script_bars_processed);
+        STREAM_CHECK(a.equity_curve_len >= confirmed_slots
+                     && a.equity_curve[confirmed_slots - 1].time_ms == ticks[0].timestamp);
+        if (partial_end)
+            STREAM_CHECK(a.equity_curve_len > confirmed_slots
+                         && a.equity_curve[confirmed_slots].time_ms == mt::epoch + 5 * 60000);
         STREAM_CHECK(a.equity_curve_len == b.equity_curve_len);
         STREAM_CHECK(std::memcmp(&a.metrics, &b.metrics, sizeof a.metrics) == 0);
         BacktestEngine::free_report(reinterpret_cast<ReportC*>(&a));
@@ -1482,8 +1489,12 @@ public:
     }
     void on_source_bar(const Bar&) override {
         if (pine_bar_index() == 0) strategy_entry("coof", true);
-        if (pine_bar_index() == 1) throw std::runtime_error("streaming-ratio mid-recalculation error");
+        if (pine_bar_index() == 1 && adapter_.fixture_coof_recalc_active()) {
+            ++fill_replies;
+            throw std::runtime_error("streaming-ratio mid-recalculation error");
+        }
     }
+    int fill_replies = 0;
 };
 void failure_and_monthly_rows() {
     if (row("COOF-mid-recalculation-error")) {
@@ -1493,7 +1504,7 @@ void failure_and_monthly_rows() {
         old.run(bars.data(), static_cast<int>(bars.size()), "1", "1");
         next.run(bars.data(), static_cast<int>(bars.size()), "1", "1");
         const auto control = mt::capture(old), got = mt::capture(next);
-        STREAM_CHECK(old.native_recalculation_count() > 0);
+        STREAM_CHECK(old.fill_replies > 0 && next.fill_replies == old.fill_replies);
         STREAM_CHECK(control.message.find("streaming-ratio mid-recalculation error") != std::string::npos);
         STREAM_CHECK(mt::same_run(control, got));
         active->original_code = control.code; active->original_args = control.args;

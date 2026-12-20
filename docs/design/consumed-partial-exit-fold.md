@@ -1,10 +1,10 @@
 # Consumed partial-exit ordered fold (WL-PTAILFIX, O1W slab fold)
 
-`PineExecutionAdapter::hash_state` retains its existing count followed by
-`BrokerStateHashSink::s(key)` and `::i(cycle)` in `std::string` lexical order.
-The consumed-cycle `IdPairStore` opts into an auxiliary ordered fold; the
-ordinary minima stores do not. The table's hash index, record format, exact
-key comparison, and first-seen disk iteration remain its lookup authority.
+This design describes the ordered fold for a table of consumed exit cycles.
+When enabled, `IdPairStore::fold_sorted` (`include/pineforge/detail/id_pair_store.hpp:379-391`)
+preserves the live count followed by `BrokerStateHashSink::s(key)` and
+`::i(cycle)` in `std::string` lexical order. The fold is an auxiliary index;
+lookups still use the table's hash index and exact key comparison.
 
 ## Exact seed action
 
@@ -54,25 +54,28 @@ the same byte semantics.
 
 The slab uses design (b), maintained transforms. Deferring the sort until a
 hash request would put the work on the per-bar path. The scheduler calls
-`scheduler_record_broker_hash` once per terminal script dispatch, including
-its quiet carried-callback branch
-(`src/source/pine_scheduler_native.cpp:858`,
-`src/source/pine_scheduler_native.cpp:819`). With recording enabled this
-calls `broker_state_hash` (`src/source/pine_strategy_host.cpp:4723`).
-`on_native_bar` then refreshes the recorded row after the adapter's close
-(`src/source/pine_strategy_host.cpp:1217`); its `recording` guard
-(`src/source/pine_strategy_host.cpp:1243`) enables
-`capture_script_continuation_hash`
-(`src/source/pine_strategy_host.cpp:1058`). Thus an ordinary recorded script
-bar folds the table twice. Recorded magnifier sub-bars can refresh it too.
+`scheduler_record_broker_hash` at the end of a script dispatch
+(`src/source/pine_scheduler_native.cpp:1059`) or before the early return for
+an already published stream bar (`scheduler_record_broker_hash` at
+`src/source/pine_scheduler_native.cpp:1001-1004`). With recording enabled,
+the host appends `broker_state_hash` (`src/source/pine_strategy_host.cpp:4455`).
+
+`on_native_bar` (`src/source/pine_strategy_host.cpp:940-943`) delegates the
+close to `on_native_recalculate` (`src/source/pine_strategy_host.cpp:945`).
+After the scheduler runs, `recording` (`src/source/pine_strategy_host.cpp:987-990`),
+the last batch bar or a terminal realtime sub-bar triggers
+`capture_script_continuation_hash` (`src/source/pine_strategy_host.cpp:992`).
+That call replaces the last recorded row with a fresh `broker_state_hash`
+only when recording is enabled and a row exists (`src/source/pine_strategy_host.cpp:829-830`).
 Terminal input updates also call `capture_script_continuation_hash`
-(`src/source/pine_strategy_host.cpp:1087`). Without recording, that refresh
+(`src/source/pine_strategy_host.cpp:851`). Without recording, that refresh
 does not call the broker hash; explicit broker/stream hash queries still do.
-Each broker hash reaches `hash_host_extension`
-(`src/engine_state_hash.cpp:178`); the adapter's `hash_state`
-(`src/source/pine_state_hash.cpp:395`) calls exactly one `fold_sorted`
-(`src/source/pine_state_hash.cpp:690`). A full-table lazy rebuild per dirty
-bar is therefore unsuitable.
+The broker hash reaches `hash_host_extension` (`src/engine_state_hash.cpp:180`).
+The host calls `adapter_.hash_state` (`src/source/pine_state_hash.cpp:1578`).
+The adapter's `hash_state` (`src/source/pine_state_hash.cpp:517-519`) hashes
+exit scratch and records each per-entry exit child's `consumed` flag
+(`src/source/pine_state_hash.cpp:697-699`). The two broker hash calls on
+a recorded close do not imply two calls to the table's `fold_sorted`.
 
 `IdPairSlabFold` (`include/pineforge/detail/id_pair_slab_fold.hpp:21`)
 maintains a sorted roster of original record offsets, including dead rows,
@@ -95,7 +98,7 @@ old sorted live sequence. Dead rows contribute identity. The existing
 257-seed composition law therefore proves equality for every state and
 every incoming seed, including binary keys and prefixes. `fold_sorted`
 still folds the live count and applies this root in O(1)
-(`include/pineforge/detail/id_pair_store.hpp:369`).
+(`include/pineforge/detail/id_pair_store.hpp:379`).
 
 ### Fixed budget and publication
 
@@ -130,7 +133,7 @@ The root and scalar layout state stay in the store; the slab update workspace
 is 4,632 bytes, below the existing disk workspace allowance. The final store
 static assertion still bounds the store plus update workspace and fixed
 buffer/frame allowance to 32 KiB
-(`include/pineforge/detail/id_pair_store.hpp:894`), excluding the separately
+(`include/pineforge/detail/id_pair_store.hpp:877`), excluding the separately
 admitted, fixed slab. All slab access copies through `read_at`/`write_at`;
 there are no retained payload pointers, allocations or file operations.
 

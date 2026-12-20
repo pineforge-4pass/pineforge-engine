@@ -11,9 +11,9 @@
  * argument, two and five bars ahead, the bar before, the next bar's close and
  * its own, and the weekday of the next bar; the timeframe probe the hour, the
  * day, the week and the month holding a bar, the one after it and the one
- * before it, on BINANCE:ETHUSDT.P 15, NASDAQ:AAPL 15 and 1D, OANDA:XAUUSD 15,
+ * before it, on BINANCE:ETHUSDT.P 15, NASDAQ:US_EQ_A 15 and 1D, OANDA:XAUUSD 15,
  * OANDA:EURUSD 1D and BINANCE:BTCUSDT 1D. TradingView reads the bars its
- * history holds: AAPL's next bar after Thursday 2025-04-17 15:45 ET is Monday
+ * history holds: US_EQ_A's next bar after Thursday 2025-04-17 15:45 ET is Monday
  * 04-21 09:30 (Good Friday), after the 01-08 daily bar the 01-10 one (the
  * 01-09 closure), after Friday 05-23 Tuesday 05-27 (Memorial Day).
  *
@@ -233,9 +233,9 @@ struct Edge {
 const Edge kCalendarEdges[] = {
     // TradingView's range opens on 2025-01-02; the run holds no bar before
     // it, and the session calendar reads New Year's Day, a closure.
-    {"te-time-bb-tf-aapl1d", "0102-1430", 4,
+    {"te-time-bb-tf-us_eq_a1d", "0102-1430", 4,
      "time(\"60\", 0, 1): TradingView 12-31, the calendar 01-01"},
-    {"te-time-bb-tf-aapl1d", "0102-1430", 8,
+    {"te-time-bb-tf-us_eq_a1d", "0102-1430", 8,
      "time(\"D\", 0, 1): TradingView 12-30, the calendar 01-01"},
 };
 
@@ -328,15 +328,15 @@ int main() {
     const Case cases[] = {
         {"te-time-bb-chart-eth15", Probe::Chart, "24x7", "UTC", "15", "te-time-bb-chart-eth15"},
         {"te-time-bb-chart-btc1d", Probe::Chart, "24x7", "UTC", "1D", "te-time-bb-chart-btc1d"},
-        {"te-time-bb-chart-aapl15", Probe::Chart, "0930-1600", "America/New_York", "15", "te-time-bb-chart-aapl15"},
-        {"te-time-bb-chart-aapl1d", Probe::Chart, "0930-1600", "America/New_York", "1D", "te-time-bb-chart-aapl1d"},
-        {"te-time-bb-chart-xau15", Probe::Chart, "1800-1700", "America/New_York", "15", "te-time-bb-chart-xau15", true},
+        {"te-time-bb-chart-us_eq_a15", Probe::Chart, "0930-1600", "America/New_York", "15", "te-time-bb-chart-us_eq_a15"},
+        {"te-time-bb-chart-us_eq_a1d", Probe::Chart, "0930-1600", "America/New_York", "1D", "te-time-bb-chart-us_eq_a1d"},
+        {"te-time-bb-chart-xau15", Probe::Chart, "1700-1700", "America/New_York", "15", "te-time-bb-chart-xau15", true},
         {"te-time-bb-chart-eurusd1d", Probe::Chart, "1700-1700", "America/New_York", "1D", "te-time-bb-chart-eurusd1d"},
         {"te-time-bb-tf-eth15", Probe::Timeframe, "24x7", "UTC", "15", "te-time-bb-chart-eth15"},
         {"te-time-bb-tf-btc1d", Probe::Timeframe, "24x7", "UTC", "1D", "te-time-bb-chart-btc1d"},
-        {"te-time-bb-tf-aapl15", Probe::Timeframe, "0930-1600", "America/New_York", "15", "te-time-bb-chart-aapl15"},
-        {"te-time-bb-tf-aapl1d", Probe::Timeframe, "0930-1600", "America/New_York", "1D", "te-time-bb-chart-aapl1d"},
-        {"te-time-bb-tf-xau15", Probe::Timeframe, "1800-1700", "America/New_York", "15", "te-time-bb-chart-xau15", true},
+        {"te-time-bb-tf-us_eq_a15", Probe::Timeframe, "0930-1600", "America/New_York", "15", "te-time-bb-chart-us_eq_a15"},
+        {"te-time-bb-tf-us_eq_a1d", Probe::Timeframe, "0930-1600", "America/New_York", "1D", "te-time-bb-chart-us_eq_a1d"},
+        {"te-time-bb-tf-xau15", Probe::Timeframe, "1700-1700", "America/New_York", "15", "te-time-bb-chart-xau15", true},
         {"te-time-bb-tf-eurusd1d", Probe::Timeframe, "1700-1700", "America/New_York", "1D", "te-time-bb-chart-eurusd1d"},
     };
     for (const Case& c : cases) replay(c);

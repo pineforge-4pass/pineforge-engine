@@ -44,7 +44,7 @@
 | `ta.*`                      | Broad runtime support                                                      | 59 official Pine v6 `ta.*` functions plus 8 official `ta.*` series variables backed by stateful runtime classes, and a free `pivot_point_levels(...)`. Stateful classes expose both `compute(...)` (advance state) and `recompute(...)` (re-run on the same bar without permanently advancing history).                                                             |
 | `math.*`                    | Narrow runtime backing                                                     | Runtime owns only deterministic `pine_random(...)` and rolling `math::Sum`; everything else is left to consumer-emitted code.                                                                                                                                                                                                                                       |
 | `str.*`                     | Narrow runtime backing                                                     | Runtime owns `pine_str_format`, `pine_str_format_time`, `pine_str_match`, `pine_str_split`, `pine_str_tostring`. `pine_str_format_time` keeps a single-quoted span literal and writes a single `Z` outside quotes as the numeric UTC offset.                                                                                                                                                                                                                                                    |
-| `request.security()`        | Partial                                                                    | Runtime owns the security state machine, ratio / calendar aggregation, lookahead / gaps semantics, lower-TF emulation, per-security diagnostics, and (lane XSYM-D) the merge of another symbol's installed bars, which pineforge-codegen 1.0.0 lowers a site of another symbol onto (0.10.4 refuses it).                                                                                                                                                                                                                |
+| `request.security()`        | Partial                                                                    | Runtime owns the security state machine, ratio / calendar aggregation, lookahead / gaps semantics, lower-TF emulation, per-security diagnostics, and the merge of another symbol's installed bars, which pineforge-codegen 1.0.0 lowers a site of another symbol onto (0.10.4 refuses it).                                                                                                                                                                                                                |
 | Bar magnifier               | Supported                                                                  | TradingView's own intrabars, built from a feed finer than the chart (`source/magnifier_intrabars.hpp`); with the chart's own bars only, OHLC-path sampling with 6 distribution modes plus optional volume-weighted sample density.                                                                                                                                                                                                                                                                          |
 | Time / session / timezone   | Supported                                                                  | `pine_time` / `pine_time_close` with session filtering and a mutex-guarded `tz_util::ScopedTimezone`.                                                                                                                                                                                                                                                               |
 | Timeframe parsing           | Supported                                                                  | `tf_to_seconds`, `tf_ratio`, `tf_change`, `detect_timeframe`, calendar boundary detection, `TimeframeAggregator` (passthrough / ratio / calendar).                                                                                                                                                                                                                  |
@@ -62,7 +62,7 @@
 ## Public C ABI
 
 `<pineforge/pineforge.h>` is the **single canonical consumer header**. It has
-exactly 121 public `PF_API` declarations: 101 of the 112 runtime implementations (the other eleven are declared in `execution_observer.h`, `selected_window.h` and `report_sink.h`) and twenty
+exactly 125 public `PF_API` declarations: 105 of the 116 runtime implementations (the other eleven are declared in `execution_observer.h`, `selected_window.h` and `report_sink.h`) and twenty
 per-strategy generated exports. Every compiled PineForge strategy `.so` exports
 that public set, except that `strategy_declares_bar_magnifier` is exported only
 by a script that declares `use_bar_magnifier = true` and the three [outputs](outputs.md) exports only by a module that records outputs; older modules lack the six
@@ -86,13 +86,15 @@ module inventory; the grouped table below is a guide, not the count:
 | `strategy_set_trade_start_time`          | Earliest Unix-ms at which order commands may fire                 |
 | `strategy_stream_begin`                  | Warm on confirmed OHLCV and enter realtime mode                   |
 | `strategy_stream_push_tick`              | Push one normalized ordered trade                                |
+| `strategy_stream_push_calculation`       | Calculate on the running bar at a given price and time           |
 | `strategy_stream_push_ticks`             | Push one contiguous ordered-trade array                           |
 | `strategy_stream_advance_time`            | Confirm elapsed bars and materialize quiet intervals              |
 | `strategy_stream_end`                    | End the realtime lifecycle                                       |
 | `strategy_stream_fill_report`            | Snapshot cumulative warmup + realtime state                       |
 | `strategy_set_chart_timezone`            | Chart display TZ (intraday-day rollover gates)                    |
 | `strategy_set_syminfo_timezone`          | Exchange TZ (`syminfo.timezone`)                                  |
-| `strategy_set_syminfo_session`           | Trading session string (`syminfo.session`)                        |
+| `strategy_set_syminfo_session`           | Chart trading hours in local time                                |
+| `strategy_set_syminfo_string`            | `session_kind` sets `syminfo.session` (`regular` or `extended`)   |
 | `strategy_set_syminfo_mintick`           | Instrument tick size (`syminfo.mintick`)                          |
 | `strategy_set_syminfo_pointvalue`        | Futures $-per-point multiplier (`syminfo.pointvalue`)             |
 | `strategy_set_syminfo_metadata`          | Inject fundamental / exchange metadata by Pine member name        |
@@ -133,7 +135,7 @@ single `.hpp`):
 
 | Module             | Header                   | Source                                                                                                                                                                                                                                   | Pine-facing role                                                                                                                                              |
 | ------------------ | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Public C ABI       | `pineforge.h`            | `c_abi.cpp` (+ layout `static_assert`s)                                                                                                                                                                                                                       | 121 public `PF_API` declarations: 101 of the 112 runtime implementations plus twenty per-strategy generated exports. `strategy_set_account_currency_fx_scalar` installs the host-supplied scalar account-currency rate. `strategy_configure_native_fx_curve_v1` stages the additive native FX curve. `strategy_set_scratch_tables_v1` selects the scratch-table backend. `strategy_set_scratch_live_order_ids_limit_v1` (`include/pineforge/pineforge.h`) optionally limits active order IDs in bounded scratch; zero sets no separate limit. `strategy_release_run_results_v1` (`include/pineforge/pineforge.h`) releases completed-run scratch after the last result read. `strategy_set_cache_policy_v1` selects optional resident cache allowances. `report_sink.h` adds the T-summary query `strategy_report_sink_summary_v1`. `pf_report_cache_stats` reads run-wide command-cache and ledger diagnostics. `pf_output_series_limit_set_checked` and `pf_output_series_limit_failure` configure and report the creation-time recorded-series limit. `pf_ta_lookback_limit_set_checked` (`include/pineforge/pineforge.h`) sets the maximum bars back for series-length TA before the strategy is created. |
+| Public C ABI       | `pineforge.h`            | `c_abi.cpp` (+ layout `static_assert`s) | 125 public `PF_API` declarations: 105 of the 116 runtime implementations plus twenty per-strategy generated exports. `strategy_set_account_currency_fx_scalar` installs the host-supplied scalar account-currency rate. `strategy_configure_native_fx_curve_v1` stages the additive native FX curve. `strategy_set_scratch_tables_v1` selects the scratch-table backend. `strategy_set_scratch_live_order_ids_limit_v1` (`include/pineforge/pineforge.h`) optionally limits active order IDs in bounded scratch; zero sets no separate limit. `strategy_release_run_results_v1` (`include/pineforge/pineforge.h`) releases completed-run scratch after the last result read. `strategy_set_cache_policy_v1` selects optional resident cache allowances. `report_sink.h` adds the T-summary query `strategy_report_sink_summary_v1`. `pf_report_cache_stats` reads run-wide command-cache and ledger diagnostics. `pf_output_series_limit_set_checked` and `pf_output_series_limit_failure` configure and report the creation-time recorded-series limit. `pf_ta_lookback_limit_set_checked` (`include/pineforge/pineforge.h`) sets the maximum bars back for series-length TA before the strategy is created. |
 | Engine             | `engine.hpp`             | `engine_run.cpp`, `engine_stream.cpp`, `engine_execution.cpp`, `engine_orders.cpp`, `engine_path_resolve.cpp`, `engine_trade_accessors.cpp`, `engine_security.cpp`, `engine_lower_tf.cpp`, `engine_report.cpp`, `native_execution_consumer.cpp` | One-shot and continuous lifecycle, native request matching/settlement, orders, reports, inputs / syminfo, magnifier, TF aggregation, and `request.security` plumbing.                  |
 | Engine internals   | `engine_internal.hpp`    | (private cross-TU header)                                                                                                                                                                                                                | `pineforge::internal::*` types and helpers shared between engine `.cpp` partitions; not part of the public ABI.                                               |
 | Technical analysis | `ta.hpp`                 | `ta_moving_averages.cpp`, `ta_oscillators.cpp`, `ta_volatility_trend.cpp`, `ta_extremes_volume.cpp`, `ta_misc.cpp`                                                                                                                       | Official `ta.*` functions and series variables backed by stateful runtime classes with `compute` / `recompute`, plus `pivot_point_levels(...)` free function. |
@@ -191,7 +193,7 @@ The full overload additionally injects `SymInfo`, the input map, and a
 `StrategyOverrides` only carries a fixed set of override fields:
 `initial_capital`, `commission_value`, `default_qty_value`, `pyramiding`,
 `slippage`, `commission_type`, `default_qty_type`, `process_orders_on_close`,
-`calc_on_order_fills`, `close_entries_rule` (`source/pine_adapter.hpp`). Anything else (currency, margin, risk thresholds,
+`calc_on_order_fills`, `close_entries_rule`, `max_unfilled_orders` (`source/pine_adapter.hpp`). Anything else (currency, margin, risk thresholds,
 etc.) must be set by the generated subclass — there is no runtime entry
 point for it.
 
@@ -271,14 +273,28 @@ the Pine adapter enforces them (`PineExecutionAdapter::update_risk_state`):
 
 | Pine limit                                            | Effect                                                                                                        |
 | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `strategy.risk.allow_entry_in` | Block entries against the allowed direction.                                                                  |
+| `strategy.risk.allow_entry_in` | Block entries against the allowed direction at their call; units that close the opposite position stay.       |
 | `strategy.risk.max_position_size` | Block new entries when current `position_qty_` ≥ cap.                                                         |
 | `strategy.risk.max_drawdown` | Halt strategy when peak-to-trough drawdown crosses the cap (absolute $ or % of peak equity).                  |
 | `strategy.risk.max_intraday_loss` | Close the position when the intraday loss reaches the cap, then block placements for the rest of the risk day. |
 | `strategy.risk.max_cons_loss_days` | Halt strategy after N consecutive losing days.                                                                |
 | `strategy.risk.max_intraday_filled_orders` | The fill that spends the last slot triggers the cap close. Further fills and order placements are blocked until the next risk day (`compat::pine::IntradayCap`, `include/pineforge/compat/pine/intraday_cap.hpp`). |
 
-The filled-order cap and both loss rules share one risk day: timed sessions use the unmerged exchange session boundary; continuous or unset sessions roll at midnight in the exchange time zone.
+For timed sessions, a risk day begins on the first bar of a session.
+In the symbol's `session` field, not `session_display`, a comma starts a
+new session and `U` joins another piece to the same session. After the
+fill limit is reached, the first order allowed is the one called at the
+close of the new session's first bar. A call on the previous bar still
+belongs to the old day even if it would fill at the new open.
+An overnight session belongs to the next listed trading date, so `U`
+can join Friday evening to Monday morning. Continuous or unset sessions
+roll at midnight in the exchange time zone.
+
+A day loses if the equity at its end, open profit included,
+is below that of the day before. The daily loss limit and the
+losing-day streak use the same risk day.
+The example for the filled-order limit assumes regular hours
+and an unchanged session schedule.
 
 The drawdown and consecutive-loss-day halts are one-way: once either
 latches, no new entries are accepted for the remainder of the run. None of
@@ -327,7 +343,7 @@ Aggregate strategy state methods are also defined on the engine:
 and individual scalar accessors (`_bar_year()`, `_bar_hour()`, …) are
 exposed for the consumer to read. A `Bar` stores a single `int64_t`
 timestamp; the Pine host's `time_close()` answers the chart bar's close
-from the session calendar (`pine_time_close` on `syminfo.session` and
+from the session calendar (`pine_time_close` on the chart's trading hours and
 `syminfo.timezone`), and inside another symbol's request payload the feed's
 own close.
 
@@ -604,7 +620,7 @@ backing.
 
 ## `request.security()`
 
-The runtime owns same-symbol security computation, and since lane XSYM-D
+The runtime owns same-symbol security computation and
 the merge of another symbol's installed bars (below). Per-call state lives
 in `SecurityEvalState`:
 
@@ -657,8 +673,15 @@ when `lookahead_on` or `gaps_on` is set — emulation is
 `register_security_eval(sec_id, symbol, requested_tf, input_tf, lookahead_on,
 gaps_on, ignore_invalid_symbol)` (`PINEFORGE_HAS_SYMBOL_SECURITY_EVAL_V1`) and
 reads that symbol's own bars, installed before the run through
-`strategy_set_symbol_feed` / `_feed_column` / `strategy_set_symbol_facts`. The
-kernel hands the site every bar of that feed that has closed by the chart
+`strategy_set_symbol_feed` / `_feed_column` / `strategy_set_symbol_facts`.
+With `PINEFORGE_HAS_SYMBOL_SECURITY_LOWER_TF_EVAL_V1`, generated code can call
+`register_security_lower_tf_eval(sec_id, symbol, requested_tf, input_tf, ignore_invalid_symbol)`
+to get an empty array on each bar for an invalid symbol when the last argument
+is true, or `request_symbol_invalid` when it is false or omitted.
+The optional `trading_hours` fact sets the local schedule (`1700-1600` or
+`24x7`, for example), leaving `session` for the kind. Without hours the clock
+uses `session`; a kind alone starts the day at local midnight.
+The kernel hands the site every bar of that feed that has closed by the chart
 bar's close (`lookahead_off`) or opened by its open (`lookahead_on`), in
 order, each with the close the feed gives it
 (`NativeRunSpec::instrument_feeds`); the source host runs the payload on each
@@ -669,7 +692,7 @@ merge against the chart bar's own `time` and `time_close`, as TradingView
 does, where the kernel reads a daily label stamped in its session's break
 (OANDA:XAUUSD at 17:00 ET) as the session that closes at it
 (`tests/test_foreign_break_stamp_tapes.cpp`). pineforge-codegen 1.0.0 lowers a site of another symbol onto this surface
-(lane XSYM-E; 0.10.4 refuses it); see
+(0.10.4 refuses it); see
 [Native engine, "Instrument feeds: another symbol's bars"](pages/native-engine.md#instrument-feeds-another-symbols-bars).
 
 `request.security_lower_tf(...)` is supported for same-symbol lower
@@ -817,7 +840,7 @@ from a session day's first window open to its last close, a W or M bar
 from the first session day of its week or month to the next one's, and an
 intraday bar opens at each window's open
 (the private fixture set `session_period`); the chart's own `time_close` on an
-intraday chart is that grid on `syminfo.session`. A close is the boundary
+intraday chart follows that grid over the chart's trading hours. A close is the boundary
 itself: on an intraday chart a W or M closes where the next one opens, on
 a daily chart at its last traded close (the private fixture set `time_close_function`).
 A 24-hour session's day in a zone with daylight saving runs from one
@@ -858,6 +881,22 @@ the sequential two-image sequence and its same-image control.
 | Count            | `elements_count`                                                                                                                                                    |
 | Predicates       | `is_square`, `is_identity`, `is_diagonal`, `is_antidiagonal`, `is_symmetric`, `is_antisymmetric`, `is_triangular`, `is_stochastic`, `is_binary`, `is_zero`          |
 
+
+`eigenvalues` and `eigenvectors` return what TradingView returns. A symmetric
+matrix gives its eigenvalues in falling order and unit vectors in the same
+order. Any other matrix keeps the order of the calculation, and its vectors
+are not scaled to length 1. A complex pair gives its real part twice and the
+real and imaginary parts of its vector in two columns. With large entries, a
+million for example, two real eigenvalues can come back as such a pair:
+TradingView's limit for a pair is a fixed 1e-12, and the engine keeps it.
+
+`pow` and `inv` calculate with missing and infinite elements as with any
+number; `det` of a matrix with such an element is na. A matrix counts as
+singular when a pivot of the elimination is below 1e-11, whatever the size
+of its entries: `det` then returns 0, and `inv` stops the run with
+`pine_matrix_error` (`matrix.inv`, `singular_matrix`). `eigenvalues` of a
+matrix with a missing element and `rank` of a matrix with more rows than
+columns stop the run with the same code.
 
 The element type is fixed to `double`. UDT-typed matrices are not
 runtime-supported (see "Not implemented anywhere" below).
@@ -995,11 +1034,11 @@ the recorded series below (a footprint: another symbol's feed column) or stop
 the run where the value is read.
 
 - **Feasibility:**
-  - `request.financial / dividends / earnings / splits`: *Feasible — the runtime half exists*. The source host keeps recorded request series (`strategy_set_recorded_series`, lane XSYM-D): a request key maps each chart bar's open time to the value TradingView returned on it, recorded under the call's own `gaps` and `lookahead`, and `recorded_series_value(key)` reads it per chart bar, na where the tape has no row. Recording per chart bar, rather than re-deriving TradingView's report-time and fiscal-period rules from an event list, keeps the value exact by construction. pineforge-codegen 1.0.0 lowers the four calls onto the store by request key (lane XSYM-E); a run still needs the tapes, which `scripts/run_strategy.py` installs from `PINEFORGE_REQUESTS_ROOT`.
+  - `request.financial / dividends / earnings / splits`: *Feasible — the runtime half exists*. The source host installs a reference series supplied by the caller (external values to compare against) through `strategy_set_recorded_series`: a request key maps each chart bar's open time to the value the caller supplied for it under the call's own `gaps` and `lookahead`, and `recorded_series_value(key)` reads it per chart bar, na where the series has no row. Supplying the value per chart bar, rather than re-deriving report-time and fiscal-period rules from an event list, keeps the value exact by construction. pineforge-codegen 1.0.0 lowers the four calls onto the store by request key; a run still needs the reference series, which `scripts/run_strategy.py` installs from `PINEFORGE_REQUESTS_ROOT`.
   - `request.currency_rate / economic`: *Feasible — needs aux data*. Would need the same kind of pinned series, which no lane records yet.
   - `request.seed`: *Out of scope structurally*. TradingView seeds are user-published time series hosted on TV's infrastructure; PineForge has no equivalent registry.
   - `request.quandl`: *Out of scope by design*. Deprecated upstream; not worth implementing.
-- **Status:** codegen lowers `request.earnings` / `dividends` / `splits` / `financial` onto the recorded series by their request key (`<fn>|<symbol>|<field-or-id>|<period-or->|gaps_<on|off>|lookahead_<on|off>`), and a request with nothing recorded stops the run where it is read. The engine store (lane XSYM-D) ships in engine v1.0.0 and the codegen lowering (lane XSYM-E) in pineforge-codegen 1.0.0.
+- **Status:** codegen lowers `request.earnings` / `dividends` / `splits` / `financial` onto the store by their request key (`<fn>|<symbol>|<field-or-id>|<period-or->|gaps_<on|off>|lookahead_<on|off>`), and a request with nothing in the store stops the run where it is read. The engine store ships in engine v1.0.0 and the codegen lowering in pineforge-codegen 1.0.0.
 
 #### `barmerge.lookahead_on` for lower-TF emulation
 
@@ -1131,6 +1170,57 @@ source assigns `trail_points`, `trail_offset` or `trail_price` (outside
 comments) gets the production profile, with
 the same count and entry limits, exit within 0.02%, and P&L within 1%.
 The entry, exit and P&L gates are graded per strategy at the 90th percentile, not every trade.
+
+For a trade list from the chart service, `inputs.json` can store the served chart
+range and an explicit cut made by the reference producer.
+
+- `tv_served_range_ms` stores the range the chart service supplied. Its
+  `from` and `to` are integer Unix milliseconds, with `from` no later
+  than `to`. The run includes the whole bar opening at `to` for an
+  inclusive range. A trade can enter and
+  exit on that bar. A position still open after it has an open row at
+  that bar's opening time and closing price, with no exit name. No later
+  bar contributes a fill.
+- Whoever cuts a reference list records `tv_trades_cut_end_ms` in
+  `inputs.json`. This optional integer is a UTC timestamp in Unix
+  milliseconds. The list contains only trades that ended strictly before
+  that instant. The key works with or without either range.
+
+The requested range comes from `metrics.json` beside the trade list, or
+the file named by `tv_metrics_json`. The runner and verifier read `from`
+and `to` in `rangeProvenance.requestedRange`, `wsProvenance.requestedRange`
+or `range.requested`. A stored timestamp in milliseconds takes
+precedence over the corresponding top-level date, read at midnight UTC.
+Without a served range, the run includes the bar opening at the requested
+end. Without either end the run reaches the last loaded bar. An earlier
+`ohlcv_end_ms` limits the run in either case. Both runners use the same
+inclusive `ohlcv_start_ms` and `ohlcv_end_ms` bounds.
+
+With a stored range, both runners trade once from the first loaded
+bar at or after the returned start, or the served start if no returned
+start was given. With only a requested range, they use the first
+loaded bar. Earlier bars cannot place orders. The same range end
+applies to marked and unmarked rows.
+
+Without a stored range, the list starts one feed interval before
+the first reference entry. The signal bar before the fill can be
+earlier across a gap. The runners first allow orders from the start
+of the loaded feed. If a trade enters before the list starts, they
+run again from the earlier of the signal bar and the list start and
+report that run. If both gates admit the same bars, they run only
+once with the signal gate.
+
+The requested start filters the list without moving the run start.
+Earlier fills still affect the account. The verifier applies the later
+of the served and requested starts to both lists and reports the rows
+it removes. An entry exactly at that start stays on the list.
+
+`Trade #` starts at 1 in engine order. `Cumulative PnL` sums the listed
+profits in that order. The CSV prints the newest pair first.
+
+Only `tv_trades_cut_end_ms` cuts exits in the verifier. It reports
+`cut by the list's own end, n` and the UTC entry and exit times of
+each removed row on both sides.
 
 ### Grading profiles and sweep limits
 

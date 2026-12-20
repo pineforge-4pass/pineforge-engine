@@ -1,14 +1,9 @@
 /*
- * test_fx_magnified_unserved_rate_factor_one.cpp -- while the served rate is
- * not available (na), the conversion factor is 1, also for a magnified chart
- * bar whose first served point arrives inside it (red-first row 8 of the
- * account-currency conversion ruling, rule R6 with R1).
+ * Recorded on TradingView: the chart bar's open FX rate holds for the whole
+ * bar; a change takes effect at the next chart open.
  *
- * A served rate series can start after the run's first bar: before its first
- * point the rate is na and the account does not convert (factor 1). A chart
- * bar that opens in that stretch keeps factor 1 for every fill inside it,
- * even after the first served point arrives in one of its children. The
- * first served rate is not carried back over the na stretch.
+ * No rate is available at the open, so the fill uses factor 1 even though
+ * the first rate arrives before the fill.
  *
  * Scenario (three one-minute children per chart bar, no commission, point
  * value 1, margin off, no scalar rate supplied):

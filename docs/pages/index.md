@@ -124,8 +124,8 @@ directly, so a Pine-layer symbol reaching one is a link error.
 | `native_auxiliary_feed_strategy.cpp` | A series *finer* than the run's input, built from an auxiliary feed. |
 | `native_trail_risk_strategy.cpp` | A trail spelled in ticks, the working book, and a fill-count risk limit. |
 | `native_risk_limits_strategy.cpp` | Account money limits, the kernel's own flatten, and the risk day. |
-| `native_price_grid_strategy.cpp` | One strategy under all four instrument price-grid answers. |
-| `native_price_grid_c.c` | The same four answers from C, read back off the event history. |
+| `native_price_grid_strategy.cpp` | One strategy under five grid configurations on the same 0.25 tick. |
+| `native_price_grid_c.c` | The same five runs from C, with fills read from the event history. |
 | `native_open_lots_strategy.cpp` | The open book lot by lot, and who folds the equity extremes. |
 | `native_fee_reserve_strategy.cpp` | A cash-sized opening that reserves its own commission, in a JPY account trading a USD-quoted stock. |
 | `native_fx_roll_strategy.cpp` | An account-currency FX curve, and the margin check point a step of it produces. |
@@ -137,20 +137,20 @@ directly, so a Pine-layer symbol reaching one is a link error.
 
 The counts below describe the current API, including recorded outputs and the report sink; recorded outputs are not part of 1.4.0.
 
-The public C surface is **178 `PF_API` declarations** across the six installed headers that declare any:
+The public C surface is **181 `PF_API` declarations** across the six installed headers that declare any:
 
-- `<pineforge/pineforge.h>` — **121**: 101 of the 112 runtime implementations (the other eleven are declared in `execution_observer.h`, `selected_window.h` and `report_sink.h`) plus twenty
+- `<pineforge/pineforge.h>` — **125**: 105 of the 116 runtime implementations (the other eleven are declared in `execution_observer.h`, `selected_window.h` and `report_sink.h`) plus twenty
   per-strategy generated exports (`strategy_declares_bar_magnifier` only in a
   script that declares `use_bar_magnifier = true`, the three recorded-outputs exports only in a module that records outputs). This is what a compiled
   strategy `.so` exports and what a harness calls. Older modules lack the six
   opt-in checked-settings exports (repository guide: `docs/checked-settings.md`)
   and two execution-capability exports (`docs/strategy-capabilities.md`).
-- `<pineforge/native_c_api.h>` (included by `pineforge.h`) — **44**: the other
+- `<pineforge/native_c_api.h>` (included by `pineforge.h`) — **43**: the other
   direction, where the host drives the kernel itself. Submit, replace, cancel,
   execute, read the book, read the lots. Additive: no symbol, struct or
   behaviour of the first set changes.
 - `<pineforge/execution_observer.h>`, `<pineforge/selected_window.h>` and `<pineforge/report_sink.h>` —
-  three, three and five: the eleven of the 112 runtime implementations that
+  three, three and five: the eleven of the 116 runtime implementations that
   `pineforge.h` does not declare. Each supplies a version reader and a
   setter/query pair; the report-sink header also supplies the borrowed-fd
   setter `strategy_set_report_sink_fd_v1` and T-summary query
@@ -158,13 +158,13 @@ The public C surface is **178 `PF_API` declarations** across the six installed h
 - `<pineforge/selected_window_plan.h>` — two: the selected-window planner's
   version reader and `pf_plan_selected_primary_v1`.
 
-`scripts/check_c_abi_runtime.py` pins both symbol inventories (112 and 44);
+`scripts/check_c_abi_runtime.py` pins both export inventories (116 and 43);
 `scripts/check_native_c_api_surface.py` separately pins the host COVERAGE block.
 
 | Group | Symbols | Reference |
 | --- | --- | --- |
 | Lifecycle | `strategy_create`, `strategy_free`, `run_backtest`, `run_backtest_full`, `report_free`, `strategy_closed_trade_entry_incarnation` | @ref pf_lifecycle |
-| Streaming | `strategy_stream_begin`, `strategy_stream_push_tick`, `strategy_stream_push_ticks`, `strategy_stream_advance_time`, `strategy_stream_end`, `strategy_stream_fill_report` | @ref pf_streaming |
+| Streaming | `strategy_stream_begin`, `strategy_stream_push_tick`, `strategy_stream_push_ticks`, `strategy_stream_push_calculation`, `strategy_stream_advance_time`, `strategy_stream_end`, `strategy_stream_fill_report` | @ref pf_streaming |
 | Live runtime | `strategy_request_abort`, `strategy_set_realtime_tail`, `strategy_set_probe_suppress_tail_logic`, `strategy_set_path_order`, the broker-state hash, the pending-order mirror, closed-trade id/comment/close-cause, position, initial-capital, equity and replay accessors — 28 default-off exports | @ref pf_live |
 | Configuration | Inputs, strategy overrides, tracing, trade start, chart / symbol timezone, session, tick size, point value, numeric metadata, and scalar and timestamped account-currency FX | @ref pf_config |
 | Diagnostics | `strategy_get_last_error`, `strategy_get_last_error_code`, `strategy_get_last_error_args`, `pf_report_cache_stats` | @ref run_failure_codes |
@@ -172,8 +172,8 @@ The public C surface is **178 `PF_API` declarations** across the six installed h
 | Types | `pf_bar_t`, `pf_trade_tick_t`, `pf_trade_t`, `pf_report_t`, metrics, diagnostics, trace, equity, version, and `pf_magnifier_distribution_t` | @ref pf_types |
 | Native kernel host (C) | `strategy_native_host_create_v1`, `strategy_native_run_v1`, the submit / replace / cancel family, the position, working-book, open-lot, event and state reads, the cohort and subscription calls, and `strategy_configure_native_ext_v1` / `_result_v1` | `native_c_api.h` |
 
-A newly generated PineForge strategy `.so` includes 112 compiled-strategy runtime
-`PF_API` symbols and 44 native-host symbols (42 `strategy_native_*` declarations and two
+A newly generated PineForge strategy `.so` includes 116 compiled-strategy runtime
+`PF_API` symbols and 43 native-host symbols (41 `strategy_native_*` declarations and two
 `strategy_configure_native_ext_*` declarations), alongside the per-strategy
 exports described above and the toolchain
 `std::piecewise_construct` symbol; no project-internal C++ symbol is exported — see

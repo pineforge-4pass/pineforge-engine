@@ -1,5 +1,7 @@
 #pragma once
 
+#include <pineforge/detail/pinned_bytes.hpp>
+
 #include <cstdint>
 #include <limits>
 
@@ -15,6 +17,14 @@ class RunCacheSource {
 public:
     using Reader = std::uint64_t (*)(const void*) noexcept;
     RunCacheSource(const void* owner, Reader reader) noexcept;
+    // Inputs persist across runs, including a begin that fails before
+    // the first host callback. The binding outlives its registration.
+    struct RetainedInput {
+        const void* owner;
+        Reader reader;
+    };
+    explicit RunCacheSource(const RetainedInput& input) noexcept
+        : RunCacheSource(&input, read_input) {}
     ~RunCacheSource() noexcept { detach(); }
     RunCacheSource(const RunCacheSource&) = delete;
     RunCacheSource& operator=(const RunCacheSource&) = delete;
@@ -22,6 +32,10 @@ public:
 
 private:
     friend class RunCacheDiagnostics;
+    static std::uint64_t read_input(const void* context) noexcept {
+        const auto& input = *static_cast<const RetainedInput*>(context);
+        return input.reader(input.owner);
+    }
     void detach() noexcept;
     const void* owner_;
     Reader reader_;
@@ -37,12 +51,18 @@ private:
 class RunCacheDiagnostics {
 public:
     RunCacheDiagnostics() = default;
-    ~RunCacheDiagnostics() noexcept { begin_run(); }
+    ~RunCacheDiagnostics() noexcept { while (first_) first_->detach(); }
     RunCacheDiagnostics(const RunCacheDiagnostics&) = delete;
     RunCacheDiagnostics& operator=(const RunCacheDiagnostics&) = delete;
 
     void begin_run() noexcept {
-        while (first_) first_->detach();
+        // Only retained input readers survive. The distinct reader avoids
+        // adding a lifetime field to every existing embedded cache source.
+        for (auto* source = first_; source;) {
+            auto* next = source->next_;
+            if (source->reader_ != RunCacheSource::read_input) source->detach();
+            source = next;
+        }
         allocation_bypass_count_ = 0;
     }
     std::uint64_t resident_bytes() const noexcept {
@@ -56,6 +76,15 @@ public:
     }
     std::uint64_t allocation_bypass_count() const noexcept {
         return allocation_bypass_count_;
+    }
+    // Add process-wide pins once when budgeting concurrent runs. The C cache
+    // getter continues to report only this run's cache owners.
+    static std::uint64_t pinned_bytes() noexcept { return PinnedBytes::live(); }
+    std::uint64_t budget_bytes() const noexcept {
+        const auto cache = resident_bytes();
+        const auto available = std::numeric_limits<std::uint64_t>::max() - cache;
+        const auto pins = pinned_bytes();
+        return cache + (pins < available ? pins : available);
     }
 
 private:

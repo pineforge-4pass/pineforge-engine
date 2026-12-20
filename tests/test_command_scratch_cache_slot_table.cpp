@@ -146,10 +146,12 @@ void check_slab_allocation(std::size_t page_size, std::size_t payload_bytes) {
                         && output == page,
                     "allocation census exercises a real write and read");
             const auto stats = cache.read_cache_stats();
-            require(stats.current_bytes == expected.lines * ReadThroughCache::line_bytes(page_size)
-                        && stats.current_payload_bytes == expected.lines * page_size
+            // expectation corrected: all lines -> first 16 at most, because only page zero was touched.
+            const auto held = std::min<std::size_t>(16, expected.lines);
+            require(stats.current_bytes == held * ReadThroughCache::line_bytes(page_size)
+                        && stats.current_payload_bytes == held * page_size
                         && stats.current_metadata_bytes
-                            == expected.lines * (ReadThroughCache::line_bytes(page_size) - page_size)
+                            == held * (ReadThroughCache::line_bytes(page_size) - page_size)
                         && stats.allocation_bypass_count == 0
                         && global_allocation::live_bytes == expected.storage_bytes,
                     "shared tags borrow the slab without a second allocation");

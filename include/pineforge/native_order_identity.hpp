@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <iosfwd>
 #include <mutex>
@@ -8,11 +9,17 @@
 #include <type_traits>
 #include <unordered_set>
 
+namespace pineforge::native_toolkit {
+inline namespace native_toolkit_v1 {
+template<class Key> struct OrderKeyCodec { static constexpr bool enabled = false; };
+}
+}
+
 namespace pineforge::native_order {
 inline namespace native_order_v1 {
 
 // Stable native-v1 identity leaf. Request/core/event values live in
-// native_order.hpp's value epoch (native_order_v8); do not duplicate them there.
+// native_order.hpp's value epoch (native_order_v9); do not duplicate them there.
 
 class SessionKey {
 public:
@@ -21,6 +28,18 @@ public:
     SessionKey(std::string_view s) : ptr_(intern(s)) {}
     SessionKey(const char* s) : ptr_(s ? intern(s) : &empty_string()) {}
     SessionKey(const char* s, std::size_t count) : ptr_(intern(std::string_view(s, count))) {}
+
+    // No pool insertion. All handle copies and scratch records borrow the
+    // encoded string; the host must keep its address and bytes stable.
+    template<class Key, class Codec = native_toolkit::OrderKeyCodec<std::remove_cv_t<Key>>,
+             std::enable_if_t<Codec::enabled, int> = 0>
+    static SessionKey from_host(Key& key) {
+        static_assert(std::is_same_v<decltype(Codec::encode(key)), const std::string&>,
+                      "session encoding must borrow a stable const string");
+        SessionKey result;
+        result.ptr_ = &Codec::encode(key);
+        return result;
+    }
 
     SessionKey(const SessionKey&) noexcept = default;
     SessionKey& operator=(const SessionKey&) noexcept = default;
@@ -61,16 +80,18 @@ public:
         return *this;
     }
 
-    bool operator==(const SessionKey& other) const noexcept { return ptr_ == other.ptr_; }
-    bool operator!=(const SessionKey& other) const noexcept { return ptr_ != other.ptr_; }
+    bool operator==(const SessionKey& other) const noexcept {
+        return ptr_ == other.ptr_ || *ptr_ == *other.ptr_;
+    }
+    bool operator!=(const SessionKey& other) const noexcept { return !(*this == other); }
     bool operator<(const SessionKey& other) const noexcept { return *ptr_ < *other.ptr_; }
 
     bool operator==(const std::string& other) const noexcept { return *ptr_ == other; }
     bool operator!=(const std::string& other) const noexcept { return *ptr_ != other; }
     bool operator<(const std::string& other) const noexcept { return *ptr_ < other; }
 
-    bool operator==(std::string_view other) const noexcept { return *ptr_ == other; }
-    bool operator!=(std::string_view other) const noexcept { return *ptr_ != other; }
+    bool operator==(std::string_view other) const noexcept { return std::string_view(*ptr_) == other; }
+    bool operator!=(std::string_view other) const noexcept { return std::string_view(*ptr_) != other; }
 
     bool operator==(const char* other) const noexcept {
         return other ? *ptr_ == other : ptr_->empty();
@@ -96,10 +117,27 @@ public:
         return os << *key.ptr_;
     }
 
+    /// Stream the same native-size prefix and bytes as append. The spans
+    /// borrow existing storage; a zero allowance visits one byte at a time.
+    template<class Write>
+    void visit_encoding(std::size_t output_cache_bytes, Write&& write) const {
+        const auto emit = [&](const char* p, std::size_t n) {
+            while (n) {
+                const auto count = std::min(n, std::max<std::size_t>(1, output_cache_bytes));
+                write(p, count);
+                p += count;
+                n -= count;
+            }
+        };
+        const auto length = size();
+        emit(reinterpret_cast<const char*>(&length), sizeof(length));
+        emit(data(), length);
+    }
+
     friend void append(std::string& out, const SessionKey& value) {
-        const auto size = value.size();
-        out.append(reinterpret_cast<const char*>(&size), sizeof(size));
-        out.append(value.data(), value.size());
+        value.visit_encoding(out.max_size(), [&](const char* data, std::size_t n) {
+            out.append(data, n);
+        });
     }
 
 private:

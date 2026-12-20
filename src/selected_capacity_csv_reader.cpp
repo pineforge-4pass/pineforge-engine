@@ -3,6 +3,8 @@
 #include <pineforge/run_failure.hpp>
 
 #include <charconv>
+#include <algorithm>
+#include <string_view>
 #include <cmath>
 #include <ios>
 #include <limits>
@@ -29,7 +31,7 @@ bool numeric_space(char value) noexcept {
 
 // Compact in place, without a second field buffer or a lexical size limit.
 // Python permits underscores only between digits, including in exponents.
-bool number_text(std::string& text, CsvRead& result) {
+bool number_text(ScratchSequence<char>& text, CsvRead& result) {
     for (unsigned char value : text) {
         if (value >= 128) {
             format_error(result, CsvReason::Encoding,
@@ -49,10 +51,81 @@ bool number_text(std::string& text, CsvRead& result) {
     }
     std::size_t out = 0;
     for (std::size_t i = begin; i < end; ++i) {
-        if (text[i] != '_') text[out++] = text[i];
+        const char ch = text[i];
+        if (ch == '_') continue;
+        if (out != i) text.set(out, ch);
+        ++out;
     }
-    text.resize(out);
+    if (out != text.size()) text.resize(out);
     return true;
+}
+
+// A binary64 rounding boundary is an integer times a power of two,
+// with denominator at most 2^1075 and at most 54 significant binary
+// digits before scaling. Its terminating decimal needs fewer than 1100
+// significant digits. Beyond that, only whether the tail is zero matters.
+// Keep the original from_chars conversion, including its range errors.
+std::string decimal_token(const ScratchSequence<char>& text, bool integer) {
+    constexpr std::size_t keep = 1100;
+    const auto n = text.size();
+    if (n <= keep) return {text.begin(), text.end()};
+    std::size_t i = 0;
+    std::string token;
+    if (text[i] == '+' || text[i] == '-') token += text[i++];
+    if (integer) {
+        while (i < n && text[i] == '0') ++i;
+        if (i == n) return token + '0';
+        if (n - i > 20) return {};
+        while (i < n) token += text[i++];
+        return token;
+    }
+    bool dot = false, sticky = false;
+    std::size_t digits = 0, whole = 0, leading = 0, kept = 0;
+    for (; i < n; ++i) {
+        const char c = text[i];
+        if (c == '.' && !dot) { dot = true; continue; }
+        if (!digit(c)) break;
+        ++digits;
+        if (!dot) ++whole;
+        if (!kept && c == '0') { ++leading; continue; }
+        if (kept == keep) { sticky |= c != '0'; continue; }
+        if (kept == 1) token += '.';
+        token += c;
+        ++kept;
+    }
+    if (!digits) return {};
+    bool negative = false;
+    std::uint64_t exponent = 0;
+    if (i < n) {
+        if (text[i] != 'e' && text[i] != 'E') return {};
+        ++i;
+        if (i < n && (text[i] == '+' || text[i] == '-')) negative = text[i++] == '-';
+        if (i == n) return {};
+        for (; i < n; ++i) {
+            if (!digit(text[i])) return {};
+            // Beyond the field length plus 2048 no decimal shift can
+            // bring the value back into the representable range.
+            const auto d = static_cast<unsigned>(text[i] - '0');
+            if (exponent <= (std::numeric_limits<std::uint64_t>::max() - d) / 10)
+                exponent = exponent * 10 + d;
+            else exponent = std::numeric_limits<std::uint64_t>::max();
+        }
+    }
+    if (!kept) return token + '0';
+    if (sticky) token += '1';
+    const bool shift_negative = whole <= leading;
+    const auto shift = shift_negative ? leading - whole + 1 : whole - leading - 1;
+    if (negative == shift_negative) {
+        if (shift > 2048 || exponent > 2048) return {};
+        exponent += shift;
+    } else if (exponent >= shift) {
+        exponent -= shift;
+    } else {
+        exponent = shift - exponent;
+        negative = shift_negative;
+    }
+    token += negative ? "e-" : "e";
+    return token + std::to_string(exponent);
 }
 
 bool timestamp_value(const char* text, std::size_t size, std::int64_t& value) {
@@ -269,7 +342,9 @@ CsvRead CsvReader::read_header() {
     for (std::uint64_t column = 0;; ++column) {
         if (!read_field(value, result)) return result;
         for (std::size_t i = 0; i < columns_.size(); ++i) {
-            if (field_ == kColumns[i]) columns_[i] = column;
+            const std::string_view name(kColumns[i]);
+            if (field_.size() == name.size() && std::equal(field_.begin(), field_.end(), name.begin()))
+                columns_[i] = column;
         }
         if (value != ',') break;
         value = read_byte(result);
@@ -315,7 +390,8 @@ CsvRead CsvReader::next() {
         for (std::size_t i = 0; i < columns_.size(); ++i) {
             if (columns_[i] != column) continue;
             if (!number_text(field_, result)) return result;
-            if (!assign_field(result.bar, i, field_.data(), field_.size())) {
+            const auto token = decimal_token(field_, i == 0);
+            if (!assign_field(result.bar, i, token.data(), token.size())) {
                 format_error(result, CsvReason::Value, i == 0
                     ? "CSV timestamp must be an int64 integer count of Unix milliseconds"
                     : i == 5 ? "CSV chart volume must be nonnegative finite or NaN, never missing"

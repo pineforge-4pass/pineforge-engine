@@ -32,12 +32,8 @@ class _CalendarLibrary(fd.SelectedFdLibrary):
 
     def _run(self, *args):
         super()._run(*args)
-        # The inherited fixture intentionally fills arbitrary metric counts.
-        # Supply counts from its trades so clean metadata needs no repair.
-        metrics = args[-1]._obj.metrics
-        for name, pnls in (("all", self.pnls), ("longs", self.pnls[::2]),
-                           ("shorts", self.pnls[1::2])):
-            replay.fill_metric_counts(getattr(metrics, name), pnls)
+        # Replace the inherited sample metrics with those of the actual rows.
+        replay.fill_trade_metrics(args[-1]._obj, self._trades)
 
 
 def _windows(document):

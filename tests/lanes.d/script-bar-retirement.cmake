@@ -1,5 +1,2 @@
-# Retirement in script-bar space.
-if(PINEFORGE_BUILD_SOURCE_LAYER)
-    list(APPEND TEST_SOURCES test_k5_script_bar_retirement)
-    pineforge_add_unit_test(test_k5_script_bar_retirement)
-endif()
+# The order machine's parked-order case exercises cancellation on dense
+# and sparse chart bars without the retired placement table.

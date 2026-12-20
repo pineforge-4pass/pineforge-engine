@@ -65,7 +65,7 @@ static void test_highest_warmup_evict_na() {
     CHECK(near(hi.compute(1.0), 1.0));  // window {1,1,1} -> all evicted, max 1
 
     // An na source answers na AND poisons the window (pinned 2026-09-04,
-    // NYSE:F 1D every-bar ta.lowest/ta.highest over `bar_index % 4 == 0 ?
+    // NYSE:US_EQ_B 1D every-bar ta.lowest/ta.highest over `bar_index % 4 == 0 ?
     // na : low`: na on the na bars, 11/11, and on the bar after each na bar
     // lowest == highest == that bar's own low, 20/20 -- the members older
     // than the na are dead, not skipped). Re-pinned from `{1, na, 0.5} ->

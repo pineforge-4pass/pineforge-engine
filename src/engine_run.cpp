@@ -16,6 +16,7 @@
 #include "native_execution_consumer.hpp"
 #include "run_results_errors.hpp"
 
+#include <pineforge/cache_policy.hpp>
 #include <pineforge/run_failure.hpp>
 #include <pineforge/ta.hpp>
 
@@ -37,9 +38,7 @@ bool BacktestEngine::set_account_currency_fx_series(
     // Timestamped FX is not route-complete for the realtime scheduler. Reject
     // late installation as well as stream_begin-with-series so callers cannot
     // bypass fail-closed behavior by changing configuration after warmup.
-    if (stream_phase_ == StreamPhase::REALTIME || stream_warmup_mode_) {
-        return false;
-    }
+    if (!accepts_account_currency_fx()) return false;
     if (n < 0 || (n > 0 && (!timestamps_ms || !rates))) return false;
     std::vector<int64_t> next_timestamps;
     std::vector<double> next_rates;
@@ -55,11 +54,12 @@ bool BacktestEngine::set_account_currency_fx_series(
             next_rates.push_back(rates[i]);
         }
     }
-    if (!execution_consumer().stage_account_currency_fx_series(next_timestamps, next_rates))
-        return false;
-    account_currency_fx_timestamps_ = std::move(next_timestamps);
-    account_currency_fx_rates_ = std::move(next_rates);
-    return true;
+    return write_setting("account_currency_fx_series", [this](auto stamps, auto values) {
+        if (!execution_consumer().stage_account_currency_fx_series(stamps, values)) return false;
+        account_currency_fx_timestamps_ = std::move(stamps);
+        account_currency_fx_rates_ = std::move(values);
+        return true;
+    }, std::move(next_timestamps), std::move(next_rates));
 }
 
 double BacktestEngine::account_currency_fx_at(int64_t timestamp_ms) const {
@@ -82,7 +82,10 @@ double BacktestEngine::supplied_account_currency_fx_at(int64_t timestamp_ms) con
 }
 
 double BacktestEngine::active_account_currency_fx() const {
-    return account_currency_fx_at(current_bar_.timestamp);
+    const auto* consumer = execution_consumer_slot_.ptr.get();
+    const auto at = consumer ? as_native_consumer(*consumer).active_fx_time(current_bar_.timestamp)
+                             : current_bar_.timestamp;
+    return account_currency_fx_at(at);
 }
 
 // Reset per-run state, preserving handle configuration (test_handle_reuse_reset.cpp).
@@ -92,8 +95,6 @@ void BacktestEngine::reset_run_state() {
     trades_.reserve(256);
     range_end_trades_.clear();
     net_profit_sum_ = 0.0;
-    net_profit_roundoff_bound_ = 0.0;
-    net_profit_roundoff_value_ = 0.0;
     gross_profit_sum_ = 0.0;
     gross_loss_sum_ = 0.0;
     win_trades_count_ = 0;
@@ -115,8 +116,11 @@ void BacktestEngine::reset_run_state() {
     // Equity + position-size extremes.
     max_equity_ = initial_capital_;
     min_equity_ = initial_capital_;
-    max_drawdown_ = 0.0;
-    max_runup_ = 0.0;
+    keep_extremes({});
+    window_low_ = std::numeric_limits<double>::infinity();
+    window_peak_ = 0.0;
+    report_sink_state_.equity_prefix = {};
+    set_curve_marks({});
     max_contracts_held_all_ = 0.0;
     max_contracts_held_long_ = 0.0;
     max_contracts_held_short_ = 0.0;
@@ -169,7 +173,7 @@ void BacktestEngine::reset_run_state() {
     if (trace_enabled_) {
         trace_buffer_.clear();                       // keep capacity for the next traced run
     } else {
-        std::vector<TraceEntryC>().swap(trace_buffer_);  // release retained capacity
+        trace_buffer_ = {};  // release retained capacity
     }
     trace_names_.clear();
     trace_name_index_.clear();
@@ -247,6 +251,19 @@ std::string BacktestEngine::get_input_string(const std::string& key, const std::
     return default_val;
 }
 
+void BacktestEngine::visit_input_string(const std::string& key, std::string_view default_val,
+        const std::function<void(std::string_view)>& emit, std::size_t window) const {
+    if (!window) throw std::invalid_argument("empty settings window");
+    window = std::min(window, CacheDefaults::TextWindows::chunk_bytes);
+    const auto it = inputs_.find(key);
+    auto value = it == inputs_.end() ? default_val : std::string_view(it->second);
+    while (!value.empty()) {
+        const auto part = value.substr(0, window);
+        emit(part);
+        value.remove_prefix(part.size());
+    }
+}
+
 // --- The host-supplied scalar account-currency rate ---
 // The scalar is the rate supplied_account_currency_fx_at() answers wherever no curve
 // point is active. Whether a host supplied it is kept apart from its value: the
@@ -264,10 +281,11 @@ bool BacktestEngine::set_account_currency_fx_scalar(double rate) {
     // Run configuration, held to the window the curve setter keeps: a stream
     // takes no rate once its warmup has begun, and a refused call changes
     // nothing.
-    if (stream_phase_ == StreamPhase::REALTIME || stream_warmup_mode_) {
-        return false;
-    }
-    return install_account_currency_fx_scalar(rate);
+    if (!accepts_account_currency_fx()) return false;
+    write_setting("account_currency_fx_scalar", [this](double value) {
+        install_account_currency_fx_scalar(value);
+    }, rate);
+    return std::isfinite(rate) && rate > 0.0;
 }
 
 bool BacktestEngine::has_account_currency_fx_at(std::int64_t at_ms) const noexcept {

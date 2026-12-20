@@ -9,6 +9,7 @@
 #include <pineforge/detail/scratch_file.hpp>
 #include <pineforge/version.h>
 #include "../src/sha256.hpp"
+#include "closed_trade_io_fixture.hpp"
 
 #include <iterator>
 #include <string_view>
@@ -220,12 +221,12 @@ std::string header() {
         "{\"type\":\"T\",\"fields\":[\"n\",\"side\",\"entry_time\",\"exit_time\",\"entry_price\","
         "\"exit_price\",\"qty\",\"pnl\",\"pnl_pct\",\"max_runup\",\"max_drawdown\",\"commission\","
         "\"entry_bar_index\",\"exit_bar_index\",\"open_at_end\",\"entry_incarnation\","
-        "\"close_cause\",\"entry_id\",\"exit_id\",\"exit_comment\"],"
+        "\"close_cause\",\"entry_id\",\"exit_id\",\"exit_comment\",\"entry_commission\"],"
         "\"types\":[\"i64\",\"str\",\"i64\",\"i64\",\"f64?\",\"f64?\",\"f64?\",\"f64?\",\"f64?\","
-        "\"f64?\",\"f64?\",\"f64?\",\"i64\",\"i64\",\"bool\",\"u64\",\"i64\",\"str\",\"str\",\"str\"],"
+        "\"f64?\",\"f64?\",\"f64?\",\"i64\",\"i64\",\"bool\",\"u64\",\"i64\",\"str\",\"str\",\"str\",\"f64?\"],"
         "\"units\":[\"\",\"\",\"unix_ms\",\"unix_ms\",\"quote_ccy\",\"quote_ccy\",\"qty\","
         "\"account_ccy\",\"percent\",\"account_ccy\",\"account_ccy\",\"account_ccy\","
-        "\"script_bar\",\"script_bar\",\"\",\"\",\"\",\"\",\"\",\"\"]}]}\n";
+        "\"script_bar\",\"script_bar\",\"\",\"\",\"\",\"\",\"\",\"\",\"account_ccy\"]}]}\n";
 }
 std::int64_t open_time(Count bar) {
     return trade_retirement_fixture::start_ms
@@ -239,6 +240,8 @@ std::string trade_line(Count index, bool terminal = false) {
     const Count exit_bar = terminal ? index : index + 1;
     const auto entry_time = open_time(index);
     const auto exit_time = open_time(exit_bar);
+    // expectation corrected: blank -> flip, because the report displays the closing order's
+    // name when it has no comment. A terminal mark has no closing order (rule 25).
     return "[\"T\"," + std::to_string(index + 1)
         + (index % 2 == 0 ? ",\"long\"," : ",\"short\",")
         + std::to_string(entry_time) + "," + std::to_string(exit_time)
@@ -247,7 +250,7 @@ std::string trade_line(Count index, bool terminal = false) {
         + (terminal ? ",true," : ",false,") + std::to_string(index + 1) + ","
         + std::to_string(static_cast<int>(terminal ? execution::CloseCause::RangeEnd
                                                   : execution::CloseCause::Script))
-        + ",\"flip\"," + (terminal ? "\"\"" : "\"flip\"") + ",\"\"]\n";
+        + ",\"flip\"," + (terminal ? "\"\",\"\"" : "\"flip\",\"flip\"") + ",0.0]\n";
 }
 struct Geometry {
     Count trades = 0, extents = 0, text_bytes = 0, retired_bytes = 0;
@@ -255,7 +258,7 @@ struct Geometry {
 };
 void observe(std::string_view line, Count retired, Geometry& geometry) {
     if (line.substr(0, 5) != "[\"T\",") return;
-    std::array<std::string_view, 21> fields{};
+    std::array<std::string_view, 22> fields{};
     std::size_t start = 0;
     for (auto& field : fields) {
         const auto stop = line.find(',', start);
@@ -264,14 +267,16 @@ void observe(std::string_view line, Count retired, Geometry& geometry) {
     }
     if (fields[15] == "true") return; // Report-only mark never enters the ledger.
     require(fields[15] == "false" && fields[18] == "\"flip\""
-            && fields[19] == "\"flip\"" && fields[20] == "\"\"]",
-            "produced row does not have the fixture's two IDs and empty comments");
+            && fields[19] == "\"flip\"" && fields[20] == "\"flip\"" && fields[21] == "0.0]",
+            "produced row does not have the fixture's two IDs and displayed exit comment");
     const auto number = static_cast<Count>(std::stoull(std::string(fields[1])));
     require(number == geometry.trades + 1, "produced closed rows are not contiguous");
     Count bytes = 0, extents = 0;
-    for (auto field : {fields[18], fields[19]}) {
+    // The ledger stores the two IDs and the default exit comment, written
+    // once at the close: the row's exit ID.
+    for (auto field : {fields[18], fields[19], fields[20]}) {
         require(field.size() >= 2 && field.front() == '"' && field.back() == '"',
-                "unexpected escaped ID in fixed fixture");
+                "unexpected escaped text in fixed fixture");
         const Count length = field.size() - 2;
         bytes += length;
         extents += length != 0;
@@ -424,7 +429,7 @@ void scenario(const Directory& directory) {
     std::vector<Bar> bars(kClosed + 1);
     for (Count i = 0; i < bars.size(); ++i) bars[i] = {100, 100, 100, 100, 1, open_time(i)};
     stream_io::Measure measurement;
-    host.run(bars.data(), static_cast<int>(bars.size()), "1", "1");
+    closed_trade_io::run(host, bars);
     const auto io = measurement.finish();
     require(host.last_run_status() == 0 && host.last_error().empty(), "real source run failed");
     require(host.callbacks == bars.size() && host.closes == kClosed
@@ -477,8 +482,8 @@ void scenario(const Directory& directory) {
     bound("stream.index.pwrite_calls", index.writes,
           geometry.trades + index_head_blocks + index_releases
               + index_logical_bytes / kBudget, geometry.trades);
-    // The payload takes one append write per closed trade (both texts in one
-    // call), not one per text extent.
+    // The payload takes one append write per closed trade (all three texts in
+    // one call), not one per text extent.
     bound("stream.payload.pwrite_calls", payload.writes,
           geometry.trades + payload_head_blocks + payload_releases
               + payload_bytes / kBudget, geometry.trades);
@@ -516,14 +521,14 @@ void scenario(const Directory& directory) {
     trade_retirement_fixture::Strategy reference(false, false, false, nullptr);
     reference.set_broker_state_hash_recording(false);
     stream_io::Measure reference_measurement;
-    reference.run(bars.data(), static_cast<int>(bars.size()), "1", "1");
+    closed_trade_io::run(reference, bars);
     const auto reference_io = reference_measurement.finish();
     require(reference.last_run_status() == 0 && reference.last_error().empty()
             && reference.base() == 0 && reference.closed_trade_count() == geometry.trades,
             "raw survivor reference did not retain the complete input tape");
     valid(reference_io);
     // R=N-3 leaves three rows. Index dead_end=R*168 minus released chunks;
-    // payload dead_end=R*(len("flip")+len("flip")) minus released chunks.
+    // payload dead_end=R*3*len("flip") minus released chunks.
     // Both are unaligned here; inspect live bytes beyond each pending prefix.
     require(index_dead_relative % kZeroBlock != 0 && payload_dead_relative % kZeroBlock != 0,
             "stream raw survivor fixture requires unaligned dead ends");

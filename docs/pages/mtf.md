@@ -9,15 +9,15 @@ paths, and they have different rules:
 | Surface | Pine call | Direction | Bars source |
 | --- | --- | --- | --- |
 | **Upward (HTF)** | `request.security(sym, "60", expr)` | target TF **coarser** than input | aggregated from input bars |
-| **Downward (LTF)** | `request.security_lower_tf(sym, "1", expr)` | target TF **finer** than the chart | the input's (or an auxiliary feed's) real bars when the target is not finer than them, else **synthesized** from each bar's OHLC path |
+| **Downward (LTF)** | `request.security_lower_tf(sym, "1", expr)` | target TF **finer** than the chart | chart symbol: input or auxiliary feed bars, **synthesized** from each bar's OHLC path when the target is finer than the source; another symbol: its **installed feed bars** inside each chart bar, in order (empty array if none) |
 | **Another symbol** | `request.security("TVC:DXY", "15", expr)` | any TF | **the other symbol's own bars**, installed before the run |
 
-The downward path is where PineForge can diverge from TradingView. TV
-reads real bars of the requested lower timeframe; PF reads real ones only
-when the host supplies them — an input finer than the chart
-(`input_tf < script_tf`) or an auxiliary feed
-(`strategy_set_aux_security_feed`). A target finer than every bar the run
-was given is synthesized on demand by walking the input bar's OHLC path. See @ref magnifier for the same idea applied to fill
+For the chart symbol, the array uses input or auxiliary bars when their
+timeframe is fine enough. For a supported finer target, it uses bars
+synthesized from the source bar's OHLC path. For another symbol, the host
+installs that symbol's bars at the requested timeframe. A bar belongs to
+the chart interval where it opens, even if it closes later.
+See @ref magnifier for the OHLC path used for fill
 resolution.
 
 **Limit.** A run attaches at most two auxiliary request feeds: the one set through
@@ -35,13 +35,40 @@ For the upward path and the chart-aggregation rules, see also
 
 A `request.security` of **another** symbol reads that symbol's own bars; no
 aggregation of the chart can produce them. The host installs them before the
-run, keyed by the exact symbol string the script passes and by the timeframe,
-each bar with its own close:
+run, keyed by the symbol string and by the timeframe, each bar with its own
+close; a request finds them under the exact string the script passes or, for a
+spelling with an exchange prefix, under the one installed key equal to it when
+letter case is ignored, or, for a bare ticker written in its listing's own
+letter case, under the one installed key whose `pro_name` fact is that key
+itself (`strategy_set_symbol_facts(s, key, "pro_name", key)`; two such keys of
+one ticker refuse the request):
 
 ```c
 strategy_set_symbol_feed(s, "TVC:DXY", "15", bars, close_ms, n);   /* PINEFORGE_HAS_SYMBOL_FEED_V1 */
 strategy_set_symbol_facts(s, "TVC:DXY", "type", "index");           /* PINEFORGE_HAS_SYMBOL_FACTS_V1 */
 ```
+
+Pass the requested symbol's local schedule separately from its session kind:
+
+```c
+strategy_set_symbol_facts(s, key, "timezone", "America/New_York");
+strategy_set_symbol_facts(s, key, "session", "regular");
+strategy_set_symbol_facts(s, key, "trading_hours", "1700-1600");
+```
+
+Here `syminfo.session` reads `regular`, while the daily VWAP restarts at
+17:00 local time, including across daylight saving changes. `trading_hours`
+accepts the same schedule as the chart, for example `0930-1600:23456` or
+`24x7`. If omitted, the clock still uses `session`. A kind alone starts the
+day at local midnight; an existing schedule in `session` still works. A
+missing kind reads empty. Neither value comes from the chart.
+
+On the chart, set hours with `strategy_set_syminfo_session` and the kind
+with `strategy_set_syminfo_string(s, "session_kind", "extended")`. The
+default is `regular`. `PINEFORGE_HAS_SESSION_KIND_V1` covers both setters'
+new keys. In a requests manifest, add optional `tradingHours` text to
+`symbols[key].facts` alongside `type`, `timezone`, `session`, `currency`
+and `mintick`.
 
 On each chart bar the site sees the **last bar of the other symbol that has
 closed by the chart bar's close** (`lookahead_off`) or **that opened by the
@@ -57,7 +84,10 @@ same-symbol site, so under `gaps_on` an offset or an indicator inside the
 expression starts over after each such bar (a codegen limit, not the merge's).
 A symbol with no installed feed fails the run closed, naming the symbol and
 the timeframe; a feed installed with no bars reads na on every chart bar, and
-an invalid symbol reads na under `ignore_invalid_symbol`. Historical runs
+an invalid symbol reads na under `ignore_invalid_symbol`.
+For another symbol, `request.security_lower_tf` stops the run on an invalid
+symbol by default and returns an empty array on every chart bar with
+`ignore_invalid_symbol = true`. Historical runs
 only: a stream refuses an installed symbol feed, and every setter answers -1
 while a run is in progress. The merge itself is the kernel's (`NativeRunSpec::instrument_feeds`,
 @ref native_engine) and holds for a native host too.
@@ -147,8 +177,8 @@ below.
 
 ## request.security_lower_tf — the codegen contract
 
-The lower-TF builtin returns an array of one value per synthesized
-sub-bar. The codegen pattern in `generated.cpp` is:
+The array holds one expression value per bar in the chart interval, in feed order.
+For a named feed, earlier bars advance expression history without adding elements. Here is the chart-symbol pattern:
 
 ```cpp
 class GeneratedStrategy : public pineforge::source::PineStrategyHost {
@@ -191,15 +221,15 @@ per `sec_id` beside it.
 
 ### Validation rules
 
-When the run begins, the source host validates each registered lower-TF
-site against the run's evaluator input timeframe
-(`validate_security_timeframes`):
+The requested timeframe must be **strictly finer** than the chart for
+both chart-symbol and named-symbol arrays. The chart timeframe sets this
+bound even when the chart is built from finer input bars.
 
-- The target TF must be **strictly finer** than the script TF.
-- Finer than the input TF, it must divide the input TF evenly (sub-bars are
-  synthesized); otherwise it must be an integer multiple of the input TF and
-  divide the script TF (input bars are gathered) — non-clean ratios are
-  rejected.
+- For the chart symbol, synthesis needs a supported target that evenly
+  divides the evaluator input. To gather real bars, the target must be
+  a whole multiple of that input and divide the chart timeframe.
+- A named request reads its installed timeframe directly. The chart
+  input's grouping and synthesis rules do not apply to that feed.
 - `lookahead` and `gaps` must be off (TV does not expose them on this
   builtin and PF refuses to fake them).
 
@@ -212,14 +242,14 @@ timeframe '15'. Lower-TF API requires a strictly finer timeframe.
 
 ### Sub-bar synthesis
 
-For each input bar, the engine generates `input_tf / target_tf`
-synthetic sub-bars by walking the input bar's OHLC endpoints (the
-same path-sampling primitive the bar magnifier uses, see
-`src/engine_lower_tf.cpp`). Each synthetic sub-bar gets `1/ratio` of
-the input bar's volume.
+When the chart symbol uses synthesis, the engine walks the source bar's
+OHLC path and emits one bar per target interval. It splits the source
+volume across them, with the final bar taking the remainder.
+A named array uses the installed prices and volumes instead. Its length
+can vary from one chart bar to the next, including zero.
 
-Per-run sub-bar counts surface in the report's `security_feeds_total`
-field. With a 15m chart and a `"1"` lower-TF target, expect:
+For example, with one chart request, 15-minute input, a 15-minute chart
+and a 1-minute target served by synthesis, the report counts:
 
 ```
 security_feeds_total == 15 * input_bars_processed

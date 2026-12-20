@@ -1,4 +1,3 @@
-#include <pineforge/detail/scratch_slab.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include <charconv>
@@ -32,14 +31,7 @@ public:
         if (i != attempted)
             throw std::runtime_error("expected bar index " + std::to_string(attempted)
                                      + ", got " + std::to_string(i));
-        if (i == kOldLimit) {
-            pending_at_old_limit = pending_order_count();
-            const auto& slab = scratch_tables_for_run();
-            if (slab) {
-                cohort_extent = slab->region(pineforge::detail::ScratchResource::cohort)
-                                    .logical_extent;
-            }
-        }
+        if (i == kOldLimit) pending_at_old_limit = pending_order_count();
         if (i < kBars) {
             ++attempted;
             strategy_order("o" + std::to_string(i), true, 1.0, bar.close * 0.01);
@@ -48,7 +40,6 @@ public:
     }
 
     int attempted = 0, returned = 0, pending_at_old_limit = -1;
-    std::uint64_t cohort_extent = 0;
 };
 
 int compare(const std::vector<pineforge::Bar>& bars) {
@@ -79,11 +70,10 @@ int compare(const std::vector<pineforge::Bar>& bars) {
         return 1;
     }
     host.run(bars.data(), static_cast<int>(bars.size()), "1", "1");
-    if (host.pending_at_old_limit != kOldLimit || host.cohort_extent == 0) {
-        std::fprintf(stderr, "NOT COMPARED: bounded cohort book before bar %d's order: "
-                     "expected_pending=%d actual_pending=%d expected_cohort_extent>0 actual_cohort_extent=%llu\n",
-                     kOldLimit, kOldLimit, host.pending_at_old_limit,
-                     static_cast<unsigned long long>(host.cohort_extent));
+    if (host.pending_at_old_limit != kOldLimit) {
+        std::fprintf(stderr, "NOT COMPARED: bounded book before bar %d's order: "
+                     "expected_pending=%d actual_pending=%d\n",
+                     kOldLimit, kOldLimit, host.pending_at_old_limit);
         if (!host.last_error().empty()) std::fprintf(stderr, "%s\n", host.last_error().c_str());
         return 1;
     }

@@ -60,9 +60,9 @@ public:
     int returned = 0;
 };
 
-void run(ConfiguredHost& host, bool retained = false) {
+void run(ConfiguredHost& host, bool selected = false) {
     const auto bars = feed();
-    if (retained) {
+    if (selected) {
         pf_selected_window_config_v1 window{};
         window.struct_size = static_cast<std::uint32_t>(sizeof window);
         window.version = 1;
@@ -90,19 +90,34 @@ void refused(ConfiguredHost& host, const char* field) {
     CHECK(host.live_position_size() == 0.0);
 }
 
+class ExitPercent final : public ConfiguredHost {
+public:
+    explicit ExitPercent(const char* entry) : entry_(entry) {}
+    void on_source_bar(const Bar&) override {
+        if (pine_bar_index() != 1) return;
+        strategy_order("resting", true, 1, 80);
+        ++attempted;
+        strategy_exit("X", entry_, 110, kNaN, kNaN, kNaN, kNaN, -1);
+        ++returned;
+    }
+private:
+    const char* entry_;
+};
+
 class CollidingExits final : public ConfiguredHost {
 public:
     CollidingExits(char separator, bool from_first)
         : separator_(separator), from_first_(from_first) {}
 
     void on_source_bar(const Bar&) override {
-        if (pine_bar_index() != 0) return;
+        if (pine_bar_index() != 1) return;
         // Two different pairs:
         //   ("a<sep>b", "c") and ("a", "b<sep>c").
         // For US the adapter's exit/replacement strings are identical.
         // For NUL source_key hashes identical left + NUL + right bytes.
         const std::string left = std::string("a") + separator_ + "b";
         const std::string right = std::string("b") + separator_ + "c";
+        strategy_order("c", true, 1, 80);
         for (bool second : {from_first_, !from_first_}) {
             ++attempted;
             strategy_exit(second ? "a" : left, second ? right : "c",
@@ -133,7 +148,7 @@ class IdDoor final : public ConfiguredHost {
 public:
     IdDoor(Door door, std::string text) : door_(door), text_(std::move(text)) {}
     void on_source_bar(const Bar&) override {
-        if (pine_bar_index() != 0) return;
+        if (pine_bar_index() != 1) return;
         ++attempted;
         switch (door_) {
             case Door::EntryId:
@@ -145,16 +160,20 @@ public:
             case Door::OrderOca:
                 strategy_order("L", true, 2.0, kNaN, kNaN, text_); break;
             case Door::ExitId:
+                strategy_order("L", true, 1, 80);
                 strategy_exit(text_, "L", 110.0, kNaN, kNaN, kNaN, kNaN); break;
             case Door::ExitFrom:
                 strategy_exit("X", text_, 110.0, kNaN, kNaN, kNaN, kNaN); break;
             case Door::ExitOca:
+                strategy_order("L", true, 1, 80);
                 strategy_exit("X", "L", 110.0, kNaN, kNaN, kNaN, kNaN,
                               100.0, "", kNaN, text_); break;
             case Door::CloseId: strategy_close(text_); break;
             case Door::CloseTokenId:
                 strategy_close(text_, "", kNaN, kNaN, false, 17); break;
-            case Door::BracketId: strategy_exit_cancel_bracket(text_, "L"); break;
+            case Door::BracketId:
+                strategy_order("L", true, 1, 80);
+                strategy_exit_cancel_bracket(text_, "L"); break;
             case Door::BracketFrom: strategy_exit_cancel_bracket("X", text_); break;
             case Door::CancelId: strategy_cancel(text_); break;
         }
@@ -188,7 +207,8 @@ private:
 };
 
 void valid_trade(const std::string& entry, const std::string& exit,
-                 const std::string& oca, const std::string& comment = {}) {
+                 const std::string& oca, const std::string& comment,
+                 const std::string& expected_exit_comment) {
     ValidIds host(entry, exit, oca, comment);
     run(host);
     CHECK(host.native_state().kind == NativeLifecycleKind::Completed);
@@ -203,7 +223,8 @@ void valid_trade(const std::string& entry, const std::string& exit,
     CHECK(trade.entry_id == entry);
     CHECK(trade.exit_id == exit);
     CHECK(trade.entry_comment == comment);
-    CHECK(trade.exit_comment == comment);
+    // Recorded on TradingView (exit label reading).
+    CHECK(trade.exit_comment == expected_exit_comment);
     CHECK(trade.entry_time == kT0 + kMinute);
     CHECK(trade.exit_time == kT0 + 2 * kMinute);
     CHECK(trade.entry_price == 100.0);
@@ -216,18 +237,37 @@ void valid_trade(const std::string& entry, const std::string& exit,
 } // namespace
 
 int main() {
+    row = "exit_percent/unmatched";
+    ExitPercent unmatched("absent");
+    run(unmatched);
+    CHECK(unmatched.native_state().kind == NativeLifecycleKind::Completed);
+    CHECK(unmatched.attempted == 1 && unmatched.returned == 1);
+    CHECK(unmatched.trade_count() == 0);
+
+    row = "exit_percent/waiting";
+    ExitPercent percent("resting");
+    run(percent);
+    CHECK(percent.attempted == 1 && percent.returned == 0);
+    CHECK(percent.native_state().kind == NativeLifecycleKind::Failed);
+    CHECK(std::string(run_failure_code_of(percent)) == "pine_invalid_argument");
+    CHECK(std::string(run_failure_args_of(percent)) ==
+          R"({"argument":"RE10025","function":"strategy.exit","rule":"must_be_positive"})");
+
     for (char separator : {'\x1f', '\0'}) {
         const std::string label = separator == '\0' ? "NUL" : "US";
-        for (bool retained : {false, true}) {
+        // Exercise the same call on bar 1 with and without a window starting there.
+        // Rule 9: only "c" has a waiting order. The malformed selector can't match.
+        for (bool selected : {false, true}) {
             for (bool from_first : {false, true}) {
                 row = label + "/colliding_exits/"
                     + (from_first ? "from_first/" : "id_first/")
-                    + (retained ? "retained" : "ordinary");
+                    + (selected ? "selected" : "ordinary");
                 CollidingExits host(separator, from_first);
-                run(host, retained);
-                refused(host, from_first ? "exit.from_entry" : "exit.id");
-                CHECK(host.attempted == (retained ? 2 : 1));
-                CHECK(host.returned == (retained ? 2 : 0));
+                run(host, selected);
+                refused(host, "exit.id");
+                // expectation corrected: (1,0) -> (2,1) when the unmatched call goes first.
+                CHECK(host.attempted == (from_first ? 2 : 1));
+                CHECK(host.returned == (from_first ? 1 : 0));
             }
             for (const auto& door : doors) {
                 // Check both the length-aware interior and the end positions.
@@ -238,23 +278,37 @@ int main() {
                 };
                 for (int index = 0; index < 3; ++index) {
                     row = label + "/" + door.field + "/" + std::to_string(index)
-                        + (retained ? "/retained" : "/ordinary");
+                        + (selected ? "/selected" : "/ordinary");
                     IdDoor host(door.door, values[index]);
-                    run(host, retained);
+                    run(host, selected);
+                    // expectation corrected: refusal -> 1 return, because rule 9
+                    // finds zero lots and zero orders with this selector.
+                    if (door.door == Door::ExitFrom || door.door == Door::BracketFrom) {
+                        CHECK(host.native_state().kind == NativeLifecycleKind::Completed);
+                        CHECK(host.attempted == 1 && host.returned == 1);
+                        CHECK(host.trade_count() == 0);
+                        continue;
+                    }
                     refused(host, door.field);
                     CHECK(host.attempted == 1);
-                    CHECK(host.returned == (retained ? 1 : 0));
+                    // expectation corrected: 1 -> 0, because a bad live argument
+                    // never returns to the script (derived, not measured).
+                    CHECK(host.returned == 0);
                 }
             }
         }
     }
+    // Recorded on TradingView 2026-12-13: an empty comment gives the full exit id.
     row = "plain_ids";
-    valid_trade("Long", "TP", "Group");
+    // Recorded on TradingView (empty exit comment reading).
+    valid_trade("Long", "TP", "Group", "", "TP");
     row = "spaces_utf8_quotes_punctuation";
-    valid_trade(u8"Long α / \"quoted\" !", u8"TP β : 'quoted' ?",
-                u8"Group γ , [one]");
+    const std::string exit_id = u8"TP β : 'quoted' ?";
+    // Recorded on TradingView (empty exit comment reading).
+    valid_trade(u8"Long α / \"quoted\" !", exit_id, u8"Group γ , [one]", "", exit_id);
     row = "comment_bytes_are_not_ids";
-    valid_trade("Long", "TP", "Group", std::string("note") + '\0' + '\x1f' + "end");
+    const std::string note = std::string("note") + '\0' + '\x1f' + "end";
+    valid_trade("Long", "TP", "Group", note, note);
     std::printf("test_pine_composite_id_admission: %d checks, %d failures\n",
                 checks, failures);
     return failures == 0 ? 0 : 1;

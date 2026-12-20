@@ -18,6 +18,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <initializer_list>
 #include <new>
 #include <optional>
 
@@ -112,6 +113,7 @@ public:
         std::int32_t next;
         bool valid;
         bool dirty;
+        bool deferred; // Clean LRU position; the full page has not been loaded.
     };
 
     struct BlobPos {
@@ -212,6 +214,11 @@ public:
         off += page_;
         w2_ = base + off;
         off += page_;
+        // w0_ holds the current node. Lend the remaining index stages
+        // (at most the two contiguous split buffers) to short reads.
+        const auto spare = c.index_slots > 2 ? 2 : c.index_slots - 1;
+        stage_bytes_ = static_cast<std::uint32_t>(spare * page_);
+        clear_stage();
         w3_ = base + off;
         off += page_;
         jbuf_ = base + off;
@@ -248,12 +255,16 @@ public:
     Status bread(std::uint64_t id, Byte* destination) noexcept {
         ++reads_;
         const Status st = backing_->read_page(id, ScratchBuffer{reinterpret_cast<std::byte*>(destination), page_});
+        // A failed fill may have copied only part of the page. The next
+        // probe must fetch it again, even if an older span would match.
+        if (st != Status::ok) clear_stage();
         note_backing_failure(st);
         return st;
     }
     Status bwrite(std::uint64_t id, const Byte* source) noexcept {
         ++writes_;
         const Status st = backing_->write_page(id, ScratchBytes{reinterpret_cast<const std::byte*>(source), page_});
+        if (st != Status::ok) clear_stage();
         note_backing_failure(st);
         return st;
     }
@@ -320,9 +331,16 @@ public:
         out = best;
         return Status::ok;
     }
-    Status fetch(std::uint64_t id, bool load, std::int32_t& out) noexcept {
+    Status fetch(std::uint64_t id, bool load, std::int32_t& out, bool defer = false) noexcept {
         std::int32_t s = find(id);
         if (s >= 0) {
+            if (slot_[s].deferred && !defer) {
+                if (load) {
+                    const Status st = bread(id, page_at(s));
+                    if (st != Status::ok) return structural(st);
+                }
+                slot_[s].deferred = false;
+            }
             slot_[s].tick = ++tick_;
             out = s;
             return Status::ok;
@@ -332,7 +350,8 @@ public:
         slot_[s].id = id;
         slot_[s].valid = false;
         slot_[s].dirty = false;
-        if (load) {
+        slot_[s].deferred = defer;
+        if (load && !defer) {
             st = bread(id, page_at(s));
             if (st != Status::ok) return structural(st);
         }
@@ -353,6 +372,7 @@ public:
         return Status::ok;
     }
     void invalidate_all() noexcept {
+        clear_stage();
         search_leaf_ = 0;
         left_search_.leaf = right_search_.leaf = recent_search_.leaf = 0;
         invalidate_handle_routes();
@@ -364,7 +384,93 @@ public:
         for (std::size_t i = 0; i < nbuckets_; ++i) bucket_[i] = -1;
     }
 
+    // A handle entry occupies 32 bytes. Align from the page body so a
+    // short key in a cell, a handle entry or a child fits one line. Keep
+    // the header with block zero: a seek needs the count before the keys.
+    static constexpr std::size_t kSpan = sizeof(Entry);
+    // Four probes can share a set without displacing one another. The tags
+    // occupy the first cell of the set, followed by four 48-byte payloads.
+    // These are workspace bytes only; the low tick bits rank victims, never
+    // identify a hit. Even a wrapped age can only change which span we drop.
+    struct SpanTag {
+        std::uint64_t id;
+        std::uint32_t block;
+        std::uint32_t tick;
+    };
+    static constexpr std::size_t kWays = 4;
+    static constexpr std::size_t kSetBytes = kWays * kCell;
+    static_assert(kWays * sizeof(SpanTag) == kCell && sizeof(SpanTag) + kHeader + kSpan == kCell);
+    static std::size_t span_block(std::size_t off) noexcept {
+        return off < kHeader ? 0 : (off - kHeader) / kSpan;
+    }
+    void clear_stage() noexcept { std::memset(w1_, 0, stage_bytes_); }
+    Byte* stage_set(std::uint64_t id, std::size_t block) noexcept {
+        const auto hash = (id * UINT64_C(0x9e3779b97f4a7c15) >> 32) ^ block ^ (block >> 5);
+        return w1_ + ((hash * kSetBytes) & (stage_bytes_ - 1));
+    }
+    static SpanTag span_tag(const Byte* set, std::size_t way) noexcept {
+        SpanTag tag;
+        std::memcpy(&tag, set + way * sizeof tag, sizeof tag);
+        return tag;
+    }
+    void forget_span(std::uint64_t id, std::size_t off, std::size_t len) noexcept {
+        if (!stage_bytes_ || !len) return;
+        const auto first = span_block(off);
+        const auto last = span_block(off + len - 1);
+        for (auto block = first; block <= last; ++block) {
+            Byte* set = stage_set(id, block);
+            for (std::size_t i = 0; i < kWays; ++i) {
+                const auto tag = span_tag(set, i);
+                if (tag.id == id && tag.block == block) {
+                    std::memset(set + i * sizeof tag, 0, sizeof tag);
+                    break;
+                }
+            }
+        }
+    }
     Status rd(std::uint64_t id, std::size_t off, std::size_t len, Byte* destination) noexcept {
+        std::int32_t s = -1;
+        if (stage_bytes_ && cur_.iheight > 1 && off < usable_ && id != 0) {
+            const auto block = span_block(off);
+            const auto start = block ? kHeader + block * kSpan : 0;
+            const auto width = block ? kSpan : kHeader + kSpan;
+            const auto within = off - start;
+            if (len <= width - within) {
+                Byte* set = stage_set(id, block);
+                std::size_t way = 0;
+                bool hit = false;
+                std::uint32_t oldest = 0;
+                for (std::size_t i = 0; i < kWays; ++i) {
+                    const auto tag = span_tag(set, i);
+                    if (tag.id == id && tag.block == block) {
+                        way = i;
+                        hit = true;
+                        break;
+                    }
+                    const auto age = tag.id ? static_cast<std::uint32_t>(tick_ - tag.tick) : UINT32_MAX;
+                    if (age > oldest) {
+                        oldest = age;
+                        way = i;
+                    }
+                }
+                // Keep exactly the original LRU reference, including a
+                // dirty victim's write. Only the clean fill can be lazy.
+                const Status st = fetch(id, true, s, hit);
+                if (st != Status::ok) return st;
+                const SpanTag tag{id, static_cast<std::uint32_t>(block), static_cast<std::uint32_t>(tick_)};
+                std::memcpy(set + way * sizeof tag, &tag, sizeof tag);
+                Byte* line = set + kCell + way * (kHeader + kSpan);
+                if (!hit) std::memcpy(line, page_at(s) + start, width);
+                std::memcpy(destination, line + within, len);
+                return Status::ok;
+            }
+        }
+        return read_page_span(id, off, len, destination);
+    }
+
+    // Links traversed to allocate or free space are about to be overwritten.
+    // Don't let a chain of one-use offsets evict the index probes.
+    Status read_page_span(std::uint64_t id, std::size_t off, std::size_t len, Byte* destination) noexcept {
         std::int32_t s = -1;
         const Status st = fetch(id, true, s);
         if (st != Status::ok) return st;
@@ -404,6 +510,7 @@ public:
         ++used_count_;
         st = fetch(id, true, s);
         if (st != Status::ok) return st;
+        forget_span(id, 8, 8);
         st64(page_at(s) + 8, txn_);
         slot_[s].dirty = true;
         return Status::ok;
@@ -414,6 +521,7 @@ public:
         std::int32_t s = -1;
         st = fetch(id, true, s);
         if (st != Status::ok) return st;
+        forget_span(id, off, len);
         std::memcpy(page_at(s) + off, source, len);
         slot_[s].dirty = true;
         return Status::ok;
@@ -437,6 +545,7 @@ public:
         std::int32_t s = -1;
         st = fetch(id, false, s);
         if (st != Status::ok) return st;
+        clear_stage();
         std::memcpy(page_at(s), buffer, page_);
         slot_[s].dirty = true;
         return Status::ok;
@@ -448,7 +557,7 @@ public:
         if (cur_.free_head != 0) {
             id = cur_.free_head;
             Byte raw[8];
-            const Status st = rd(id, 16, 8, raw);
+            const Status st = read_page_span(id, 16, 8, raw);
             if (st != Status::ok) return st;
             cur_.free_head = ld64(raw);
             return Status::ok;
@@ -457,6 +566,8 @@ public:
         return Status::ok;
     }
     Status free_page(std::uint64_t id) noexcept {
+        // The whole page loses its identity, not just the free-list link.
+        clear_stage();
         Status st = wr32(id, 0, kTypeFree);
         if (st != Status::ok) return st;
         st = wr64(id, 16, cur_.free_head);
@@ -475,7 +586,7 @@ public:
         if (cur_.cell_free != 0) {
             cell = cur_.cell_free;
             Byte raw[8];
-            const Status st = rd(cell_page(cell), cell_off(cell), 8, raw);
+            const Status st = read_page_span(cell_page(cell), cell_off(cell), 8, raw);
             if (st != Status::ok) return st;
             cur_.cell_free = ld64(raw);
             return Status::ok;
@@ -588,8 +699,12 @@ public:
             length -= n;
             inner = 0;
             if (length > 0) {
-                const Status hop = paged ? rd(pos.elem, 16, 8, raw)
-                                         : rd(cell_page(pos.elem), cell_off(pos.elem), 8, raw);
+                // A wide payload just materialized this page. Don't displace
+                // a reusable probe to stage the link of a streaming read.
+                const auto page = paged ? pos.elem : cell_page(pos.elem);
+                const auto off = paged ? 16 : cell_off(pos.elem);
+                const Status hop = n > kSpan ? read_page_span(page, off, 8, raw)
+                                             : rd(page, off, 8, raw);
                 if (hop != Status::ok) return hop;
                 pos.elem = ld64(raw);
                 ++pos.index;
@@ -605,7 +720,7 @@ public:
         if ((loc & 1) != 0) {
             std::uint64_t page = loc >> 1;
             while (page != 0) {
-                Status st = rd(page, 16, 8, raw);
+                Status st = read_page_span(page, 16, 8, raw);
                 if (st != Status::ok) return st;
                 const std::uint64_t next = ld64(raw);
                 st = free_page(page);
@@ -616,11 +731,13 @@ public:
         }
         std::uint64_t cell = loc >> 1;
         while (cell != 0) {
-            Status st = rd(cell_page(cell), cell_off(cell), 8, raw);
+            Status st = read_page_span(cell_page(cell), cell_off(cell), 8, raw);
             if (st != Status::ok) return st;
             const std::uint64_t next = ld64(raw);
             st = wr64(cell_page(cell), cell_off(cell), cur_.cell_free);
             if (st != Status::ok) return st;
+            // Writing the link drops the first half. Retire the rest too.
+            forget_span(cell_page(cell), cell_off(cell) + kSpan, kCell - kSpan);
             cur_.cell_free = cell;
             cell = next;
         }
@@ -952,6 +1069,37 @@ public:
             Status st = index_count(search_leaf_, count);
             if (st != Status::ok) return st;
             if (count == 0 || count > leaf_cap_) return Status::corrupt;
+            // Alternating range starts and appends need just the two outer
+            // keys. Looking up the intervening separators first would evict
+            // their radix routes. Only an open end proves the position with
+            // one comparison; an interior gap still needs both neighbours.
+            const bool at_left = path.lower[path.depth] == 0 && search_pos_ == 0;
+            const bool at_right = path.upper[path.depth] == 0 && search_pos_ >= count - 1;
+            if ((at_left || at_right) && left_search_.leaf && right_search_.leaf
+                && left_search_.leaf != right_search_.leaf) {
+                for (bool right : {at_right, !at_right}) {
+                    const auto& edge = right ? right_search_ : left_search_;
+                    std::uint32_t n = count;
+                    if (edge.leaf != search_leaf_) {
+                        st = index_count(edge.leaf, n);
+                        if (st != Status::ok) return st;
+                        if (n == 0 || n > leaf_cap_) return Status::corrupt;
+                    }
+                    std::uint64_t handle = 0;
+                    st = leaf_entry(edge.leaf, right ? n - 1 : 0, handle);
+                    if (st != Status::ok) return st;
+                    int order = 0;
+                    st = compare_with(probe, handle, order);
+                    if (st != Status::ok) return st;
+                    if (right ? order < 0 : order > 0) continue;
+                    path = edge.path;
+                    leaf = edge.leaf;
+                    equal = order == 0;
+                    pos = right ? (equal ? n - 1 : n) : 0;
+                    remember_search(path, leaf, pos);
+                    return Status::ok;
+                }
+            }
             bool found = false;
             st = near_position(probe, search_leaf_, search_pos_, count, found, equal, pos);
             if (st != Status::ok) return st;
@@ -1175,18 +1323,22 @@ public:
                 const Status st = new_root(separator, right);
                 if (st != Status::ok) return st;
                 if (path.depth >= kMaxDepth) return Status::corrupt;
-                for (unsigned d = path.depth + 1; d > 0; --d) {
-                    path.lower[d] = path.lower[d - 1];
-                    path.upper[d] = path.upper[d - 1];
-                }
-                for (unsigned d = path.depth; d > 0; --d) {
-                    path.page[d] = path.page[d - 1];
-                    path.slot[d] = path.slot[d - 1];
-                }
-                path.page[0] = cur_.iroot;
-                path.slot[0] = target_right ? 1 : 0;
-                path.lower[0] = path.upper[0] = 0;
-                ++path.depth;
+                const auto prepend_root = [&](Path& route, bool right_child) {
+                    for (unsigned d = route.depth + 1; d > 0; --d) {
+                        route.lower[d] = route.lower[d - 1];
+                        route.upper[d] = route.upper[d - 1];
+                    }
+                    for (unsigned d = route.depth; d > 0; --d) {
+                        route.page[d] = route.page[d - 1];
+                        route.slot[d] = route.slot[d - 1];
+                    }
+                    route.page[0] = cur_.iroot;
+                    route.slot[0] = right_child ? 1 : 0;
+                    route.lower[0] = route.upper[0] = 0;
+                    ++route.depth;
+                };
+                prepend_root(path, target_right);
+                if (left_search_.leaf) prepend_root(left_search_.path, false);
                 return Status::ok;
             }
             const std::uint64_t parent = path.page[level];
@@ -1233,6 +1385,11 @@ public:
                 st64(w2_ + 32 + 16 * static_cast<std::size_t>(j), pair_child(j));
             }
             const std::uint64_t promoted = pair_sep(mid);
+            // Child zero stays on the old page. Only a split on the
+            // leftmost route tightens its upper fence; an unrelated split
+            // must not send the next range start back through the root.
+            if (left_search_.leaf && left_search_.path.page[level] == parent)
+                tighten_path(left_search_.path, static_cast<unsigned>(level), promoted, false);
             std::uint64_t new_page = 0;
             st = alloc_page(new_page);
             if (st != Status::ok) return st;
@@ -1280,9 +1437,11 @@ public:
             st32(w0_ + 4, count + 1);
             return wr_page(leaf, w0_);
         }
-        // A split can shift ancestor slots on either saved end route. Rebuild
-        // the unused end lazily; the insertion's own route is repaired below.
-        left_search_.leaf = right_search_.leaf = recent_search_.leaf = 0;
+        // A separator inserted after a different leaf cannot move any
+        // child-zero slot or fence on the leftmost path. Keep that path
+        // unless its leaf splits here; insert_up repairs ancestor fences.
+        if (left_search_.leaf == leaf) left_search_.leaf = 0;
+        right_search_.leaf = recent_search_.leaf = 0;
         const std::uint32_t total = count + 1;
         const std::uint32_t mid = (total + 1) / 2;
         auto at = [&](std::uint32_t i) -> std::uint64_t {
@@ -1645,7 +1804,12 @@ public:
         const std::uint64_t handle = cur_.next_handle++;
         st = hset(handle, entry);
         if (st != Status::ok) return st;
+        // A split owns both staging pages until all ancestors are fixed.
+        const auto saved_stage = stage_bytes_;
+        stage_bytes_ = 0;
         st = tree_insert(path, leaf, pos, handle);
+        stage_bytes_ = saved_stage;
+        clear_stage();
         if (st != Status::ok) return st;
         ++cur_.record_count;
         remember_search(path, leaf, pos);
@@ -2027,6 +2191,7 @@ public:
     // ---- state ----------------------------------------------------------------------------
 
     Status open_status_ = Status::ok;
+    std::uint32_t stage_bytes_ = 0;
     ScratchBacking* backing_ = nullptr;
     std::optional<ReportScratchIoError> carried_failure_;
     ScratchKeyOrder order_{};

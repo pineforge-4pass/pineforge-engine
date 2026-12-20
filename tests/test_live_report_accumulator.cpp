@@ -222,9 +222,10 @@ Result exercise(int inputs, std::uint64_t interval, const std::string& zone,
             // batch checks below detect changed offsets or scalar bookkeeping.
         }
         const auto bytes = deltas.update(patch, "seeded", i, hash);
-        const auto expected_delta = batch_deltas.update(batch.c(), "seeded", i, hash);
+        const double equity = batch_report_equity(batch.c(), reference);
+        const auto expected_delta = batch_deltas.update(batch.c(), "seeded", i, hash, equity);
         assert(deltas.closed_trade_visits() == batch_deltas.closed_trade_visits());
-        auto expected = native_report_document(batch.c(), "seeded", i, hash);
+        auto expected = native_report_document(batch.c(), "seeded", i, hash, equity);
         if (stored.ledger) {
             if (!i) stored.ledger->verify_report(0, bytes);
             else stored.ledger->commit_input(i - 1,
@@ -332,8 +333,8 @@ Result exercise(int inputs, std::uint64_t interval, const std::string& zone,
                                                      actual.stream_state_hash()));
     apply(applied, final_delta);
     BatchReport final_batch(reference);
-    auto expected = native_report_document(final_batch.c(), "seeded", inputs,
-                                           actual.stream_state_hash());
+    auto expected = native_report_document(final_batch.c(), "seeded", inputs, actual.stream_state_hash(),
+                                           batch_report_equity(final_batch.c(), reference));
     if (interval > 1) {
         expected.members["ratios_as_of_input"] = report_number(inputs);
         expected.members["ratio_context"] = Json::object({
@@ -364,12 +365,131 @@ Result exercise(int inputs, std::uint64_t interval, const std::string& zone,
         deltas.update(ended, "seeded", inputs, ended_hash);
         BatchReport ended_batch(reference);
         assert(deltas.json()
-            == native_report_document(ended_batch.c(), "seeded", inputs, ended_hash).dump());
+            == native_report_document(ended_batch.c(), "seeded", inputs, ended_hash,
+                                      batch_report_equity(ended_batch.c(), reference)).dump());
     }
     return {carried.work(), batch_rows};
 }
 
+void last_fill_with_open_units() {
+    auto config = l2_fixture::report_spec("live-last-fill");
+    config.report_policy = NativeReportPolicy::KernelRecorded;
+    Host host;
+    host.calculation = [](Host& h) {
+        if (h.calculations == 1) put(h, tx(2));
+        if (h.calculations == 2) put(h, reduce(1));
+    };
+    REQUIRE(host.configure_native(config).status == NativeSetupStatus::Applied);
+    const Bar warmup[] = {{100, 100, 100, 100, 1, T},
+                          {100, 100, 100, 100, 1, T + 60000}};
+    REQUIRE(host.stream_begin(warmup, 2, "1", "1"));
+    LiveReportAccumulator carried(7);
+    ReportDeltas patches(true), full(true);
+    patches.update(carried.update(host, 0), "live", 0, host.stream_state_hash());
+    full.update(BatchReport(host).c(), "live", 0, host.stream_state_hash());
+
+    REQUIRE(host.stream_push_bar({105, 109, 104, 108, 1, T + 120000}));
+    const auto patch = carried.update(host, 1);
+    REQUIRE(patch.interval_ratios && patch.ratios_as_of_input == 0);
+    patches.update(patch, "live", 1, host.stream_state_hash());
+    full.update(BatchReport(host).c(), "live", 1, host.stream_state_hash());
+    // Sell one at 105: 10000 + 5 realized - two fees of 2 = 10001.
+    // The remaining unit earns 5 at the fill and 8 at the last price.
+    for (const auto* route : {&full, &patches}) {
+        const auto doc = parse_json(route->json());
+        const auto& curve = doc.at("report").at("equity_curve").items;
+        REQUIRE(curve.size() == 3);
+        CHECK(curve.back().at("equity").real() == 10006);
+        CHECK(curve.back().at("open_profit").real() == 5);
+        CHECK(doc.at("equity").real() == 10009);
+        CHECK(doc.at("open_profit").real() == 8);
+    }
+}
+
+void account_between_samples() {
+    auto config = l2_fixture::report_spec("live-account");
+    config.report_policy = NativeReportPolicy::KernelRecorded;
+    config.initial_capital = 1000;
+    config.account_fx = 2;
+    Host host;
+    host.calculation = [](Host& h) {
+        if (h.calculations == 1) put(h, tx(2));
+        if (h.calculations == 3) {
+            auto sell = flat();
+            sell.trigger = no::Stop{99};
+            put(h, sell);
+        }
+    };
+    REQUIRE(host.configure_native(config).status == NativeSetupStatus::Applied);
+    const Bar warmup[] = {{100, 100, 100, 100, 1, T},
+                          {100, 100, 100, 100, 1, T + 60000},
+                          {102, 102, 102, 102, 1, T + 120000}};
+    REQUIRE(host.stream_begin(warmup, 3, "1", "1"));
+    LiveReportAccumulator carried;
+    ReportDeltas documents(true);
+    const auto check = [&](std::uint64_t cursor, double equity, double open) {
+        const BatchReport snapshot(host);
+        CHECK(snapshot.c().metrics.equity.open_pl == open);
+        documents.update(carried.update(host, cursor), "live", cursor, host.stream_state_hash());
+        const auto doc = parse_json(documents.full_json());
+        CHECK(doc.at("report").at("metrics").at("equity").at("open_pl").real() == open);
+        CHECK(doc.at("open_profit").real() == open);
+        CHECK(doc.at("equity").real() == equity);
+        const auto& points = doc.at("report").at("equity_curve").items;
+        REQUIRE(points.size() == 3);
+        CHECK(points.back().at("equity").real() == 1006);
+        CHECK(points.back().at("open_profit").real() == 8);
+    };
+    // Two units cost 100 each. Each price step earns four; each order costs two.
+    check(0, 1006, 8);
+    REQUIRE(host.stream_push_tick({T + 180000, 1, 102, 1}));
+    REQUIRE(host.stream_push_tick({T + 180001, 2, 101, 1}));
+    check(1, 1002, 4);
+    REQUIRE(host.stream_push_tick({T + 180002, 3, 99, 1}));
+    REQUIRE(host.rows().size() == 1);
+    check(2, 992, 0);
+    CHECK(host.calculations == 3);
+    CHECK(carried.work().fallback_report_reads == 0);
+    REQUIRE(host.stream_end());
+    check(3, 992, 0);
+    CHECK(carried.work().fallback_report_reads == 1);
+}
+
+void finished_account_rounding() {
+    constexpr double balance = 9007199254740992.0; // First double with a spacing of two.
+    auto config = l2_fixture::report_spec("live-account-rounding");
+    config.report_policy = NativeReportPolicy::KernelRecorded;
+    config.report_open_position_at_end = true;
+    config.initial_capital = balance - 1;
+    config.fee_value = 0;
+    Host host;
+    host.calculation = [](Host& h) {
+        if (h.calculations == 1) put(h, tx(2));
+        if (h.calculations == 2) put(h, reduce(1));
+    };
+    REQUIRE(host.configure_native(config).status == NativeSetupStatus::Applied);
+    const Bar bars[] = {{100, 100, 100, 100, 1, T},
+                        {100, 100, 100, 100, 1, T + 60000},
+                        {101, 102, 101, 102, 1, T + 120000}};
+    REQUIRE(host.stream_begin(bars, 3, "1", "1"));
+    REQUIRE(host.stream_end());
+    LiveReportAccumulator carried;
+    ReportDeltas documents(true);
+    documents.update(carried.update(host, 0), "finished", 0, host.stream_state_hash());
+    const auto doc = parse_json(documents.full_json());
+    const auto& point = doc.at("report").at("equity_curve").items.back();
+    // Selling one earns one. The sample rounds away the other unit's gain
+    // of one, but its gain of two at the end is exactly representable.
+    CHECK(point.at("equity").real() == balance);
+    CHECK(point.at("open_profit").real() == 1);
+    CHECK(doc.at("equity").real() == balance + 2);
+    CHECK(doc.at("open_profit").real() == 2);
+}
+
 void exactness() {
+    account_between_samples();
+    finished_account_rounding();
+    last_fill_with_open_units();
     for (const auto* zone : {"UTC", "America/New_York"}) {
         exercise(131, 1, zone, true);
         exercise(131, 7, zone, true);
@@ -443,10 +563,11 @@ void replacement_tails(std::uint64_t interval = 1) {
         const auto patch = carried.update(actual, i);
         BatchReport batch(reference);
         const auto hash = actual.stream_state_hash();
-        auto expected = native_report_document(batch.c(), "replaced", i, hash);
+        const double equity = batch_report_equity(batch.c(), reference);
+        auto expected = native_report_document(batch.c(), "replaced", i, hash, equity);
         if (interval == 1) {
             assert(deltas.update(patch, "replaced", i, hash)
-                == expected_deltas.update(batch.c(), "replaced", i, hash));
+                == expected_deltas.update(batch.c(), "replaced", i, hash, equity));
         } else {
             // The independent batch report stages the whole raw curve and
             // presents only its current tail, even after deferred boundaries.
@@ -473,7 +594,8 @@ void replacement_tails(std::uint64_t interval = 1) {
         // it: the held tail must not accumulate presentation or recomputation.
         BatchReport batch(reference);
         const auto hash = actual.stream_state_hash();
-        auto expected = native_report_document(batch.c(), "replaced", 15, hash);
+        auto expected = native_report_document(batch.c(), "replaced", 15, hash,
+                                               batch_report_equity(batch.c(), reference));
         expected.members["ratios_as_of_input"] = report_number(15);
         expected.members["ratio_context"] = Json::object({
             {"chart_timezone", Json::string(config.chart_timezone)}});
@@ -498,7 +620,8 @@ void replacement_tails(std::uint64_t interval = 1) {
     BatchReport batch(empty);
     empty_deltas.update(patch, "empty", 0, empty.stream_state_hash());
     assert(empty_deltas.json()
-        == native_report_document(batch.c(), "empty", 0, empty.stream_state_hash()).dump());
+        == native_report_document(batch.c(), "empty", 0, empty.stream_state_hash(),
+                                  batch_report_equity(batch.c(), empty)).dump());
 }
 
 void growth() {

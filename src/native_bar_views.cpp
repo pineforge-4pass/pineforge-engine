@@ -18,7 +18,7 @@ NativeInstrumentFeedReadView native_instrument_feed_view(
 std::uint64_t native_intrabar_path_digest(
         const IntrabarPath& path, const NativeLowerPathSource* source) {
     if (source == nullptr)
-        return native_run_spec_v3::native_intrabar_path_digest(path);
+        return native_run_spec_v4::native_intrabar_path_digest(path);
     const auto* lower = path.lower();
     if (lower == nullptr || !lower->bars.empty())
         throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},

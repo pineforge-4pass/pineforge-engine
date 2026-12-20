@@ -44,10 +44,6 @@ public:
     }
     PyramidEntry& lot() { return pyramid_entries_.front(); }
     const PyramidEntry& lot() const { return pyramid_entries_.front(); }
-    // The market-add provenance moved off the
-    // generic lot into the adapter, keyed by entry_incarnation. It must
-    // still be covered by the broker hash, through the source extension.
-    void mark_market_add() { adapter_.mark_market_pyramid_add(lot().entry_incarnation); }
     double paid_entry_fee() const { return open_entry_commission(lot()); }
     std::string pine_comment() const { return open_trade_entry_comment(0); }
     double pine_runup() const { return open_trade_max_runup(0); }
@@ -100,17 +96,6 @@ int main() {
         const bool broker_changed = base.broker_state_hash() != changed.broker_state_hash();
         if (!broker_changed) {
             std::printf("FAIL PyramidEntry.%s: broker hash unchanged\n", mutation.name);
-            ++failures;
-        }
-    }
-
-    // The relocated flag is adapter state now; the broker hash folds
-    // it through the source extension, so marking it must still move the hash.
-    {
-        LiteralBook marked;
-        marked.mark_market_add();
-        if (base.broker_state_hash() == marked.broker_state_hash()) {
-            std::printf("FAIL adapter market_pyramid_add: broker hash unchanged\n");
             ++failures;
         }
     }

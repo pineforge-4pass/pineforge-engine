@@ -14,23 +14,9 @@
 /*
  * test_close_all_coqueued_entry.cpp — M1v2 (NARROWED close-co-queue fix).
  *
- * After a DEFERRED full-close exit fills and flattens on a bar, the ordinary
- * stale same-direction MARKET/ENTRY wipe keeps three independently pinned
- * exceptions: an under-cap same-call-bar co-queue, a resting prior-bar pure
- * LIMIT, and (for close_all only) a prior-bar under-cap pure STOP whose id still
- * names a physically-live same-side lot when close_all is called. Everything
- * else — different-id carries, stop-limits, close(id), and over-cap adds —
- * remains in the wipe.
- *
- * Why the extra "over cap" term (vs the reverted M1, which used created_bar
- * alone): the engine enforces pyramiding at FILL time, and the co-queued full
- * close zeroes position_entry_count_ before the add fills, so the fill-time gate
- * passes an add TradingView would have rejected at placement. The post-full-
- * close wipe is the only site that catches those. M1's created_bar-only
- * exemption un-cancelled over-cap adds → probe65 doubled (732→1463) and the
- * composite bracket fell below strong. The narrowed rule snapshots the
- * placement-time over-cap status on the PendingOrder and keeps only genuinely
- * TV-admissible (within-cap) co-queues.
+ * The entry cap applies at the call. A later close can flatten the held
+ * position without cancelling an admitted entry, even one placed on an
+ * earlier bar or under another id.
  *
  * Ground truth:
  *   - corpus/validation/pyramid-deferred-flip-close-all-01 (pyramiding=4):
@@ -102,11 +88,8 @@ public:
     double pos_size() const { return signed_position_size(); }
 };
 
-// The provenance identity is carried by all three broker schedulers. Keep one
-// compact probe that can run through ordinary COOF bars or real lower-TF
-// magnifier endpoints, and can replace the deferred close_all with a RAW order
-// using its synthetic id. Fill-recalc bodies are deliberately inert: these
-// controls isolate broker-order provenance rather than script re-emission.
+// The plain buy and close_all have distinct order ids. The later stop
+// either opens a short or sells the extra unit bought at the open.
 class CoofIncarnationProbe final : public ProbeBase {
 public:
     explicit CoofIncarnationProbe(bool replace_close_all)
@@ -164,7 +147,8 @@ static void run_coof_incarnation_control(bool replace_close_all,
     }
 
     CHECK(p.last_error().empty());
-    CHECK(p.trade_count() == 1);
+    // Derived, not measured: under rule 5 the extra buy is distinct, so the stop closes a second trade.
+    CHECK(p.trade_count() == (replace_close_all ? 2 : 1));
     CHECK(near(p.pos_size(), replace_close_all ? 0.0 : -1.0));
 }
 
@@ -379,20 +363,7 @@ static void test_G_DROP_mkt_overcap_pyr2() {
 }
 
 // ─────────────────────────────────────────────────────────────────────
-// G-carry (prior-bar carry still cancelled). An entry created on a bar BEFORE
-// the close_all call bar is NOT co-queued (created_bar != exit_closed_from_bar)
-// and must STILL be cancelled — preserving the deferred-flip carry semantics the
-// wipe exists for (probes 72/80/93). Passes pre- AND post-fix.
-//
-//   bar0: entry("L0", mkt)
-//   bar1: L0 fills @100 → LONG 1. arm long stop "LC"@120 (created_bar 1) — a
-//         carry, placed a bar BEFORE the close call.
-//   bar2: close_all() (created_bar 2, deferred). LC pending.
-//   bar3: close_all fills @100 → FLAT (1 trade). exit_closed_from_bar = 2.
-//         LC (created_bar 1 != 2) → REMOVED.
-//   bar4: high 130 ≥ 120 — LC would fill here if it had survived; it must NOT.
-//
-// EXPECTED (pre- and post-fix): 1 trade, position ends FLAT.
+// The stop placed one bar before close_all waits through the close.
 // ─────────────────────────────────────────────────────────────────────
 static void test_G_carry_priorbar_still_cancelled() {
     std::printf("G-carry (prior-bar carry still cancelled)\n");
@@ -411,13 +382,14 @@ static void test_G_carry_priorbar_still_cancelled() {
         mk(100, 100, 100, 100,   600'000),   // bar0
         mk(100, 100, 100, 100, 1'200'000),   // bar1: L0 fills; arm LC@120 (carry)
         mk(100, 100, 100, 100, 1'800'000),   // bar2: close_all() called
-        mk(100, 100, 100, 100, 2'400'000),   // bar3: close_all fills → FLAT; LC removed
-        mk(125, 130, 125, 128, 3'000'000),   // bar4: high 130 ≥ 120 — LC would fill if alive
+        mk(100, 100, 100, 100, 2'400'000),   // bar3: close_all fills
+        mk(125, 130, 125, 128, 3'000'000),   // bar4: open past the stop
         mk(128, 128, 128, 128, 3'600'000),   // bar5: settle
     };
     p.run(bars, 6);
     CHECK(p.trade_count() == 1);
-    CHECK(near(p.pos_size(), 0.0));           // carry cancelled → FLAT (pre+post)
+    // Derived, not measured: rule 7 closes the held lot and leaves the buy stop to open one at 125.
+    CHECK(near(p.pos_size(), 1.0));
 }
 
 // ─────────────────────────────────────────────────────────────────────
@@ -531,11 +503,7 @@ static void test_R_KEEP_priorbar_same_id_stop_survives_compaction() {
 }
 
 // ─────────────────────────────────────────────────────────────────────
-// G-no-physical-lot. The logical id ledger and physical FIFO lot roster are
-// intentionally made to disagree: close("B") consumes B's logical quantity
-// but FIFO closes physical A, leaving only physical B. A later pending entry A
-// therefore must NOT receive the same-id carve-out. This kills an implementation
-// that consults id_unclosed_qty_ instead of pyramid_entries_.
+// Closing B reports A first under FIFO. Neither close cancels the buy stop.
 // ─────────────────────────────────────────────────────────────────────
 static void test_G_no_physical_same_id_stop_still_cancelled() {
     std::printf("G-no-physical-lot (logical A without physical A is cancelled)\n");
@@ -559,19 +527,18 @@ static void test_G_no_physical_same_id_stop_still_cancelled() {
         mk(100, 100, 100, 100, 1'800'000),   // bar2: B fills; close("B")
         mk(100, 100, 100, 100, 2'400'000),   // bar3: FIFO closes physical A; arm A@120
         mk(100, 100, 100, 100, 3'000'000),   // bar4: close_all call; only physical B exists
-        mk(100, 100, 100, 100, 3'600'000),   // bar5: close_all fills; A@120 cancelled
-        mk(125, 130, 125, 128, 4'200'000),   // bar6: would trigger A if wrongly preserved
+        mk(100, 100, 100, 100, 3'600'000),   // bar5: close_all fills
+        mk(125, 130, 125, 128, 4'200'000),   // bar6: A fills
         mk(128, 128, 128, 128, 4'800'000),   // bar7: settle
     };
     p.run(bars, 8);
     CHECK(p.trade_count() == 2);
-    CHECK(near(p.pos_size(), 0.0));
+    // Derived, not measured: rule 7 leaves the buy stop working after both lots close.
+    CHECK(near(p.pos_size(), 1.0));
 }
 
 // ─────────────────────────────────────────────────────────────────────
-// G-close-id. Physical same-id provenance is not enough by itself: this new
-// exception is pinned to deferred close_all only. A prior-bar same-id STOP
-// remains cancelled after a full strategy.close(id).
+// Closing by id also leaves the earlier entry working.
 // ─────────────────────────────────────────────────────────────────────
 static void test_G_close_id_same_id_priorbar_stop_still_cancelled() {
     std::printf("G-close-id (same-id STOP remains cancelled by close(id))\n");
@@ -591,13 +558,14 @@ static void test_G_close_id_same_id_priorbar_stop_still_cancelled() {
         mk(100, 100, 100, 100,   600'000),
         mk(100, 102,  99, 100, 1'200'000),
         mk(100, 102,  99, 100, 1'800'000),
-        mk(100, 102,  99, 100, 2'400'000),   // close("S") fills; pending S cancelled
-        mk( 95,  95,  88,  90, 3'000'000),   // would trigger S if scope leaked
+        mk(100, 102,  99, 100, 2'400'000),   // close("S") fills
+        mk( 95,  95,  88,  90, 3'000'000),   // S triggers at 90
         mk( 90,  91,  89,  90, 3'600'000),
     };
     p.run(bars, 6);
     CHECK(p.trade_count() == 1);
-    CHECK(near(p.pos_size(), 0.0));
+    // Derived, not measured: rule 7 closes only the held short, so the sell stop opens one at 90.
+    CHECK(near(p.pos_size(), -1.0));
 }
 
 // ─────────────────────────────────────────────────────────────────────
@@ -632,10 +600,7 @@ static void test_G_same_id_priorbar_limit_carry_unchanged() {
 }
 
 // ─────────────────────────────────────────────────────────────────────
-// G-stop-limit. Reusing a physically-live id is still insufficient when the
-// pending entry has both stop and limit legs. The new exception is pure STOP
-// only; this prior-bar same-id stop-limit remains tied to the closed cycle and
-// must be cancelled.
+// The pending stop-limit can still arm and fill after the close.
 // ─────────────────────────────────────────────────────────────────────
 static void test_G_same_id_priorbar_stop_limit_still_cancelled() {
     std::printf("G-stop-limit (same-id prior-bar stop-limit remains cancelled)\n");
@@ -655,22 +620,18 @@ static void test_G_same_id_priorbar_stop_limit_still_cancelled() {
         mk(100, 100, 100, 100,   600'000),
         mk(100, 102,  99, 100, 1'200'000),   // physical L; arm stop-limit
         mk(100, 102,  99, 100, 1'800'000),   // close_all call
-        mk(100, 102,  99, 100, 2'400'000),   // close_all fills; stop-limit cancelled
-        mk(100, 120,  99, 115, 3'000'000),   // would trigger and fill if preserved
+        mk(100, 102,  99, 100, 2'400'000),   // close_all fills
+        mk(100, 120,  99, 115, 3'000'000),   // the limit is marketable at the stop
         mk(115, 116, 114, 115, 3'600'000),
     };
     p.run(bars, 6);
     CHECK(p.trade_count() == 1);
-    CHECK(near(p.pos_size(), 0.0));
+    // Derived, not measured: rules 7 and 2 let the resting buy fill one at 110, below its 115 limit.
+    CHECK(near(p.pos_size(), 1.0));
 }
 
 // ─────────────────────────────────────────────────────────────────────
-// G-RAW-before-close_all. The pending STOP has valid physical same-id
-// provenance when close_all is CALLED, but an earlier-created opposite RAW
-// market order is the instruction that actually flattens at the next open.
-// Both orders share one created_bar, so call-bar provenance alone incorrectly
-// attributes the RAW flatten to close_all and preserves S. Actual close-order
-// identity must keep S in the stale-cycle wipe.
+// The plain buy uses the whole short before close_all asks for units.
 // ─────────────────────────────────────────────────────────────────────
 static void test_G_raw_before_close_all_does_not_authorize_same_id_stop() {
     std::printf("G-RAW-before-close_all (RAW flatten cannot authorize STOP)\n");
@@ -693,21 +654,18 @@ static void test_G_raw_before_close_all_does_not_authorize_same_id_stop() {
         mk(100, 100, 100, 100,   600'000),
         mk(100, 102,  99, 100, 1'200'000),   // physical S; arm S@90
         mk(100, 102,  99, 100, 1'800'000),   // RAW first, then close_all
-        mk(100, 102,  99, 100, 2'400'000),   // RAW actually flattens; S must drop
-        mk( 95,  95,  88,  90, 3'000'000),   // would trigger leaked S
+        mk(100, 102,  99, 100, 2'400'000),   // RAW flattens
+        mk( 95,  95,  88,  90, 3'000'000),   // S triggers at 90
         mk( 90,  91,  89,  90, 3'600'000),
     };
     p.run(bars, 6);
     CHECK(p.trade_count() == 1);
-    CHECK(near(p.pos_size(), 0.0));           // call-bar-only patch: -1.0
+    // Derived, not measured: rules 6 and 7 leave the sell stop working after the plain buy flattens.
+    CHECK(near(p.pos_size(), -1.0));
 }
 
 // ─────────────────────────────────────────────────────────────────────
-// G-ANY-close-before-close_all. Same collision through a high-level EXIT:
-// under close_entries_rule="ANY", close("S") keeps from_entry=S and therefore
-// coexists with the later global close_all. It is earlier in source/created_seq
-// and actually flattens. Sharing close_all's call bar must not grant S the
-// close_all-only STOP preservation.
+// Under ANY the two calls share the same one-unit claim.
 // ─────────────────────────────────────────────────────────────────────
 static void test_G_any_close_id_before_close_all_does_not_authorize_same_id_stop() {
     std::printf("G-ANY-close-before-close_all (close(id) flatten cannot authorize STOP)\n");
@@ -730,13 +688,14 @@ static void test_G_any_close_id_before_close_all_does_not_authorize_same_id_stop
         mk(100, 100, 100, 100,   600'000),
         mk(100, 102,  99, 100, 1'200'000),   // physical S; arm S@90
         mk(100, 102,  99, 100, 1'800'000),   // close(S) first, then close_all
-        mk(100, 102,  99, 100, 2'400'000),   // close(S) actually flattens
-        mk( 95,  95,  88,  90, 3'000'000),   // would trigger leaked S
+        mk(100, 102,  99, 100, 2'400'000),
+        mk( 95,  95,  88,  90, 3'000'000),   // S triggers at 90
         mk( 90,  91,  89,  90, 3'600'000),
     };
     p.run(bars, 6);
     CHECK(p.trade_count() == 1);
-    CHECK(near(p.pos_size(), 0.0));           // call-bar-only patch: -1.0
+    // Derived, not measured: rule 7 leaves the stop working; two short entries less one close leave one short.
+    CHECK(near(p.pos_size(), -1.0));
 }
 
 // ─────────────────────────────────────────────────────────────────────
@@ -776,11 +735,7 @@ static void test_R_KEEP_replaced_close_all_refreshes_stop_identity() {
 }
 
 // ─────────────────────────────────────────────────────────────────────
-// G-incarnation-replacement. created_seq is deliberately replacement-stable:
-// a same-id order preserves its sorting slot. Therefore a RAW order using the
-// synthetic close_all id "__close__" inherits close_all's created_seq while
-// replacing that EXIT. The RAW fill must not impersonate the cancelled
-// close_all; preservation needs a fresh, never-reused order incarnation.
+// The report label of close_all is not its order id.
 // ─────────────────────────────────────────────────────────────────────
 static void test_G_raw_same_id_replacement_cannot_impersonate_close_all() {
     std::printf("G-incarnation-replacement (RAW __close__ cannot impersonate close_all)\n");
@@ -794,8 +749,6 @@ static void test_G_raw_same_id_replacement_cannot_impersonate_close_all() {
                                "prior-bar same-id stop");
             if (bar_index_ == 2) {
                 strategy_close_all();
-                // Replaces internal pending id "__close__" and intentionally
-                // inherits its created_seq ordering slot.
                 strategy_order("__close__", true, /*qty=*/1.0);
             }
         }
@@ -804,14 +757,15 @@ static void test_G_raw_same_id_replacement_cannot_impersonate_close_all() {
     Bar bars[6] = {
         mk(100, 100, 100, 100,   600'000),
         mk(100, 102,  99, 100, 1'200'000),
-        mk(100, 102,  99, 100, 1'800'000),   // close_all replaced by RAW
-        mk(100, 102,  99, 100, 2'400'000),   // RAW flattens; S must drop
-        mk( 95,  95,  88,  90, 3'000'000),   // would trigger leaked S
+        mk(100, 102,  99, 100, 1'800'000),   // close_all and a plain buy
+        mk(100, 102,  99, 100, 2'400'000),   // the buys leave one long
+        mk( 95,  95,  88,  90, 3'000'000),   // S sells that unit
         mk( 90,  91,  89,  90, 3'600'000),
     };
     p.run(bars, 6);
-    CHECK(p.trade_count() == 1);
-    CHECK(near(p.pos_size(), 0.0));           // created_seq identity patch: -1.0
+    // Derived, not measured: rule 5 keeps both buys, so the close ends the short and the stop ends the long.
+    CHECK(p.trade_count() == 2);
+    CHECK(near(p.pos_size(), 0.0));
 }
 
 // ─────────────────────────────────────────────────────────────────────
@@ -851,9 +805,7 @@ static void test_R_KEEP_close_all_before_any_close_id_preserves_stop() {
     CHECK(near(p.pos_size(), -1.0));          // global stamp clearing: 0.0
 }
 
-// The ordinary COOF and magnifier schedulers must report the incarnation of
-// the order that actually flattened the position. A real close_all authorizes
-// its bound prior-bar STOP; a RAW same-id replacement must not impersonate it.
+// The sell stop remains live with or without the additional buy.
 static void test_R_KEEP_coof_and_magnifier_close_all_incarnation() {
     std::printf("R-KEEP-COOF (close_all incarnation survives both schedulers)\n");
     run_coof_incarnation_control(/*replace_close_all=*/false,

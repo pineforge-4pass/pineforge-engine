@@ -776,9 +776,11 @@ void extreme_gap_rows() {
     };
     const double x = missing();
     // measured on TradingView with owned scripts (2026-12-04)
+    // Recorded on TradingView (TA reading).
     fixed({{9, 3, x, x}, {3, 3, x, x}, {5, 3, 9, -2}, {x, 3, 9, -3},
            {4, 3, 5, -2}, {4, 3, 5, -3}, {2, 3, 4, -1}});
     // measured on TradingView with owned scripts (2026-12-04)
+    // Recorded on TradingView (TA reading).
     series({{12, 1, 12, -0.0}, {4, 2, 12, -1}, {7, 1, 7, -0.0}, {x, 3, 12, -3},
             {7, 2, 7, -0.0}, {5, 3, 7, -1}, {3, 4, 7, -2}});
     // measured on TradingView with owned scripts (2026-12-04)

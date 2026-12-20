@@ -60,7 +60,8 @@ static_assert(sizeof(decltype(pf_report_sink_receipt_v1::reserved)) == 7);
 static_assert(offsetof(pf_report_sink_receipt_v1, complete) == 136);
 static_assert(offsetof(pf_report_sink_receipt_v1, trades_retained) == 140);
 static_assert(std::is_standard_layout_v<pf_report_sink_summary_v1>);
-static_assert(sizeof(pf_report_sink_summary_v1) == 64);
+// expectation corrected: 64 -> 72, because open_count adds one aligned int64_t.
+static_assert(sizeof(pf_report_sink_summary_v1) == 72);
 static_assert(alignof(pf_report_sink_summary_v1) == 8);
 static_assert(offsetof(pf_report_sink_summary_v1, struct_size) == 0);
 static_assert(offsetof(pf_report_sink_summary_v1, version) == 4);
@@ -72,11 +73,13 @@ static_assert(offsetof(pf_report_sink_summary_v1, worst_trade) == 40);
 static_assert(offsetof(pf_report_sink_summary_v1, max_drawdown) == 48);
 static_assert(offsetof(pf_report_sink_summary_v1, nonfinite_t_field) == 56);
 static_assert(offsetof(pf_report_sink_summary_v1, complete) == 60);
+static_assert(offsetof(pf_report_sink_summary_v1, open_count) == 64);
 static_assert(std::is_same_v<decltype(&strategy_report_sink_summary_v1),
     int (*)(pf_strategy_t, pf_report_sink_summary_v1*)>);
-// expectation corrected: 6 -> 7, because the public source-adapter placement
-// struct gains the exit's requested percentage.
-static_assert(PF_ABI_VERSION == 7);
+// expectation corrected: 7 -> 8, because the native callback table lost two slots.
+// expectation corrected: 9 -> 10, because ABI 10 (2.0.0) requires a rebuild for the order
+// machine, the native margin notice and the pending order mirror (include/pineforge/pineforge.h:109).
+static_assert(PF_ABI_VERSION == 10);
 
 // DESIGN 3.7:825,833-837,858-879: formatting and writer declarations are
 // type-checked without taking an evaluated address of an undefined symbol.

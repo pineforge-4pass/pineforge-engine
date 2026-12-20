@@ -1,106 +1,84 @@
 #include "entry_amount_fixture.hpp"
 
+#include <iostream>
+
 namespace {
 using namespace entry_amount;
-enum class Route { EmptyClose, CloseAll, CountedClose };
+enum class Route { EmptyClose, CloseAll, CountedClose, ReachedStop };
 
 class Probe final : public Host {
 public:
-    explicit Probe(Route r) : Host(Amount::Cash, r == Route::CountedClose), route(r) {
-        fixture_retain_all_events();
-    }
+    explicit Probe(Route r)
+        : Host(Amount::Cash, r == Route::CountedClose || r == Route::ReachedStop), route(r) {}
     void on_source_bar(const Bar&) override {
         last_bar = pine_bar_index();
         if (route == Route::CountedClose) set_pine_risk_max_intraday_filled_orders(20);
         if (last_bar == 0) strategy_entry("seed", true, missing, missing, 1);
         if (last_bar == 1) {
             held = physical_position().signed_units;
-            strategy_entry("market", false, missing, missing, 825, "", "alternatives", 1,
+            const bool priced = route == Route::ReachedStop;
+            strategy_entry("turn", false, missing, priced ? 80 : missing, 825, "", "alternatives", 1,
                            type(Amount::Cash));
-            no::Member market_group;
-            for (const auto& w : native_working_requests()) {
-                const auto& req = w.definition->request;
-                if (req.label != "market" || !std::holds_alternative<no::Market>(req.trigger))
-                    continue;
-                if (const auto* group = std::get_if<no::Member>(&req.group)) {
-                    original = w.definition->handle;
-                    market_group = *group;
-                }
-            }
-            if (route == Route::CountedClose) {
-                // The counted close rebuilds a lone source candidate. A
-                // native limit shares its group without adding a second
-                // source candidate and sending the original to the matcher.
-                if (original.incarnation) {
-                    no::Request rest{no::Transact{1}, "sibling", ""};
-                    rest.trigger = no::Limit{60};
-                    rest.group = no::Member{market_group.group, 0, no::GroupEffect::Cancel};
-                    (void)submit(rest);
-                }
-            } else {
-                strategy_entry("sibling", true, 60, missing, 1, "", "alternatives", 1);
-            }
-            for (const auto& w : native_working_requests()) {
-                const auto& req = w.definition->request;
-                const auto* group = std::get_if<no::Member>(&req.group);
-                if (req.label == "sibling" && std::holds_alternative<no::Limit>(req.trigger)
-                    && group && market_group.group != 0 && group->group == market_group.group
-                    && group->cohort != market_group.cohort
-                    && group->effect == no::GroupEffect::Cancel
-                    && market_group.effect == no::GroupEffect::Cancel)
-                    sibling = w.definition->handle;
-            }
-            if (route == Route::CloseAll) strategy_close_all();
+            strategy_entry("sibling", true, 60, missing, 1, "", "alternatives", 1);
+            paired = pending_order_count();
+            if (route == Route::CloseAll || priced) strategy_close_all();
             else strategy_close("");
         }
-        if (last_bar == 3 && sibling.incarnation)
-            sibling_working = native_working_request(sibling).has_value();
+        if (last_bar == 2) resting = pending_order_count();
     }
 
     const Route route;
     double held = missing;
-    no::RequestHandle original{}, sibling{};
-    bool sibling_working = true;
+    int paired = -1, resting = -1;
 };
 
 bool check(Route r, const char* label) {
     Probe p(r);
-    const bool counted = r == Route::CountedClose;
-    const bool done = p.completed({flat(0, 80), flat(1, 80), flat(2, 80), flat(3, 80)});
+    const bool priced = r == Route::ReachedStop;
+    const bool at_close = r == Route::CountedClose || priced;
+    // Reach the sibling's price after the turn. A market order is in
+    // no group; only the stop can have cancelled this buy (rule 14).
+    const bool done = p.completed({flat(0, 80), flat(1, 80), flat(2, 80), flat(3, 60)});
     const auto* seed = p.only_fill("seed");
-    const auto* close = p.only_fill(r == Route::CloseAll ? "__close__" : "__pine_close_all");
-    const auto* market = p.only_fill("market");
-    if (!done || p.held != 1 || !p.original.incarnation || !p.sibling.incarnation
-        || !seed || seed->bar != (counted ? 0 : 1) || seed->opened != 1
-        || !close || close->bar != (counted ? 1 : 2) || close->closed != 1 || close->opened != 0
-        || close->ordinal <= seed->ordinal || !market || market->incarnation == p.original.incarnation
-        || market->bar != close->bar || market->ordinal <= close->ordinal || market->price != 80
-        || market->opened != -5 || market->closed != 0)
+    const auto* close = p.only_fill("Close position order");
+    const auto* turn = p.only_fill("turn");
+    if (!done || p.held != 1 || p.paired != 2 || !seed || !turn) {
+        std::cerr << label << ": completed " << done << "/1, held " << p.held
+                  << "/1, pending " << p.paired << "/2, seed " << bool(seed)
+                  << "/1, turn " << bool(turn) << "/1\n";
         return report("NOT COMPARED", label, p.amount);
-
-    bool retired_original = false;
-    int sibling_cancels = 0;
-    for (const auto& event : p.native_events(0)) {
-        if (!event.command) continue;
-        const auto* cancel = std::get_if<no::CancelledEvent>(&*event.command);
-        if (!cancel) continue;
-        if (cancel->handle() == p.original && cancel->ordinal < market->ordinal)
-            retired_original = true;
-        if (cancel->handle() == p.sibling && cancel->reason == no::CancelReason::Group
-            && cancel->cause && cancel->cause->run == p.original.run
-            && cancel->cause->ordinal == market->ordinal && cancel->ordinal > market->ordinal)
-            ++sibling_cancels;
     }
-    if (!retired_original) return report("NOT COMPARED", label, p.amount);
-    const bool ok = sibling_cancels == 1 && !p.sibling_working && p.fills.size() == 3
-        && p.live_position_size() == -5;
+
+    const auto* sibling = p.only_fill("sibling");
+    // The market turn takes the held unit. A reached stop trades at the same
+    // closing print as the full close, behind it, and opens the whole
+    // transaction fixed at placement. It's the order of the call; the engine
+    // no longer replaces it (derived, not measured: trades don't show it).
+    const bool route_ok = priced
+        ? close && seed->ordinal < close->ordinal && close->ordinal < turn->ordinal
+            && close->bar == 1 && close->closed == 1 && close->opened == 0
+            && !sibling
+        : !close && sibling && sibling->bar == 3 && sibling->price == 60
+            && sibling->closed == 5 && sibling->opened == 1;
+    // Derived from rules 4, 6 and 14, not measured: the market turn
+    // projects -5 so the sibling buys six. The stop projects nothing.
+    const bool ok = route_ok && p.fills.size() == 3 && p.pending_order_count() == 0
+        && p.resting == !priced && seed->bar == (at_close ? 0 : 1) && seed->opened == 1
+        && turn->bar == (at_close ? 1 : 2) && turn->ordinal > seed->ordinal && turn->price == 80
+        && turn->opened == (priced ? -6 : -5) && turn->closed == (priced ? 0 : 1)
+        && p.live_position_size() == (priced ? -6 : 1);
+    if (!ok)
+        std::cerr << label << ": sibling working " << p.resting << '/' << !priced
+                  << ", turn " << turn->closed << ',' << turn->opened << '/'
+                  << (priced ? "0,-6" : "1,-5") << '\n';
     return report(ok ? "PASS" : "FAIL", label, p.amount);
 }
 } // namespace
 
 int main() {
-    bool ok = check(Route::EmptyClose, "empty close cancels the resting group member");
-    ok &= check(Route::CloseAll, "close_all cancels the resting group member");
-    ok &= check(Route::CountedClose, "counted close cancels the resting group member");
+    bool ok = check(Route::EmptyClose, "market turn leaves the limit beside an empty close");
+    ok &= check(Route::CloseAll, "market turn leaves the limit beside close_all");
+    ok &= check(Route::CountedClose, "market turn leaves the limit beside a counted close");
+    ok &= check(Route::ReachedStop, "reached stop cancels the limit after close_all");
     return ok ? 0 : 1;
 }

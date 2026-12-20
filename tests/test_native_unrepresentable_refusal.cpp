@@ -11,31 +11,21 @@
 // lifecycle Failed, code 6, discriminator 5, "native settlement inspection
 // failed", on ordinary decimal quantities (AUDIT4-opus kulp NF1 / NF2).
 //
-// On a quantity grid, the book's own quantities are on the grid: a fraction
-// whose product is its scope resolves to the scope, unfloored, and a Reduce of
-// a FIFO boundary of its scope -- the binary64 sum of the scope's lots through
-// one of them -- is admitted (NF3 / NF4).
+// A fraction asks for at least one grid step, capped by the holding.
+// An explicit reduction may also take a whole prefix of the lots.
 //
-//   survivor           open 1.5, Reduce 1.3, open 2.9: the book is
-//                      {fl(1.5 - 1.3), 2.9}; Reduce 0.2 needs 2^-54 of the
-//                      2.9 lot, below half its ulp
+//   survivor           open 1.5, Reduce 1.3, open 2.9: the first lot has
+//                      exactly 20,000,000 steps, all sold by Reduce 0.2
 //   survivor-transact  the same close spelled Transact{-0.2}
-//   plan               Reduce 2^-54 of a 2.9 lot: the position cannot move
-//   stuck              a host-made 2^-55 lot at the head; Reduce 1.0 cannot
-//                      take the dust lot off its rest
-//   absorbed-opening   a 2^-55 lot, then open 200 on its side
-//   absorbed-cross     a 2^-55 lot and 2.9, then Transact{-10}
-//   current            the survivor close through execute_current: a
-//                      MatchRejectedEvent, no throw; the preview answers
-//                      UnrepresentableQuantity first
-//   c-host-*           survivor and absorbed-opening through
-//                      strategy_native_submit_v1, read back as MATCH_REJECTED
-//                      rows of strategy_native_events_v1
-//   grid-fraction-*    Reduce{ScopeFraction{1}} of books that settlement
-//                      moved off a 0.1 grid: 0.09999999999999859 (found
-//                      nothing to close), 0.19999999999999857 (closed one
-//                      step), {0.10000000000000142, 0.2} (left 2^-50 dust);
-//                      each now closes the book whole
+//   sub-unit           quantities below a unit are refused before a handle
+//   cut-remainder      a close below the boundary leaves a tradable remainder
+//   refused-opening    normal buys and sells after a refused sub-unit opening
+//   current            preview and execute the same sale, then separately
+//                      refuse a host size below a step at the match
+//   c-host-*           matched and admission refusals through strategy_native_submit_v1
+//   grid-fraction-*    Reduce{ScopeFraction{1}} of books seeded off a 0.1
+//                      grid, below one step, below two, and across lots;
+//                      each closes the holding whole
 //   grid-own-lot,      a Reduce of a FIFO boundary of its scope -- the head
 //   grid-boundaries,   lot's own off-grid size, a prefix, the whole book, a
 //   grid-bound-*       bound opening's lot -- was OffGrid at submit and now
@@ -44,11 +34,8 @@
 //                      Transact and any other off-grid quantity are still
 //                      OffGrid
 //   grid-boundary-*    the boundary is held at the candidate too: a book that
-//                      changed after submit refuses it, typed; a point-budget
-//                      Reduce of a boundary is gridded
-//   scoped-dust        a bound scope of 2^-55 closed by Reduce 1.0: the
-//                      request core cannot take 2^-55 off 1.0 -- the same
-//                      typed refusal (code 6, discriminator 2 on 91d65ad6)
+//                      changed after submit refuses it, typed
+//   scoped-dust        one sale spends both small lots exactly
 //   grid-after-dust    the AUDIT4 F5b/c/d continuations: open, an oversized
 //                      Reduce and a reversal after the whole-scope close
 //   controls           the lot's own size and the host's total, which close
@@ -59,10 +46,8 @@
 //                      Reduce's remaining to no boundary is a typed refusal;
 //                      a take-profit's fill that lowers the stop's remaining
 //                      to the book it meets closes that book whole
-//   grid-fraction-*    a fraction of one net of a live sibling's claim, with a
-//                      pending OCA-Reduce deduction or under a point budget
-//                      settles something else, and is floored exactly as a
-//                      fraction just below one is
+//   grid-fraction-*    a fraction net of a sibling's claim or after an
+//                      earlier market sale uses the remaining balance
 // Every C++ case runs on the request core's staged and direct paths, which
 // must agree bit for bit, hashes included, and every run completes.
 //
@@ -121,12 +106,13 @@ constexpr double kPrice = 100.0;
 constexpr unsigned kUnrepresentable =
     static_cast<unsigned>(no::MatchRejectReason::UnrepresentableQuantity);
 
-const double kSurvivor = 1.5 - 1.3;   // 0x1.9999999999998p-3
+// Keep the raw subtraction as a request just below the first lot's balance.
+constexpr double kBelowLot = 1.5 - 1.3;
+constexpr double kSubstep = 0x1p-54;
 
 struct Step {
     enum Kind {
-        Transact, Reduce, Fraction, Flatten, BoundReduce,
-        BudgetReduce,     // Reduce{value} with a PointBudget{1} capacity
+        Transact, Reduce, Fraction, Flatten, BoundReduce, Seed, HostClose,
         BoundThenReduce,  // in ONE callback: BoundReduce{value, bind}, then an
                           // Independent Reduce{value}; the step reports the second
     } kind = Transact;
@@ -197,7 +183,9 @@ NativeRunSpec spec_for(const Case& c) {
 no::Request request_of(const Step& s) {
     no::Request r;
     switch (s.kind) {
+    case Step::Seed: break;  // fixture input, never submitted
     case Step::Transact: r.intent = no::Transact{s.value}; break;
+    case Step::HostClose: r.intent = no::HostSized{no::HostSizedKind::Close, std::nullopt}; break;
     case Step::Reduce: r.intent = no::Reduce{no::ExplicitUnits{s.value}}; break;
     case Step::Fraction: r.intent = no::Reduce{no::ScopeFraction{s.value}}; break;
     case Step::Flatten: r.intent = no::Flatten{}; break;
@@ -205,22 +193,38 @@ no::Request request_of(const Step& s) {
     case Step::BoundThenReduce:
         r.intent = no::Reduce{no::ExplicitUnits{s.value}};
         break;
-    case Step::BudgetReduce:
-        r.intent = no::Reduce{no::ExplicitUnits{s.value}};
-        r.capacity = no::PointBudget{1.0};
-        break;
     }
     r.label = "step";
     return r;
 }
 
+// Supply a genuinely fractional holding without a fill. Preserve the
+// opening's handle for scope-bound requests and its flat-price basis.
+class GridFixture : public NativeStrategyHost {
+public:
+    void seed(std::size_t index, double units) {
+        pyramid_entries_.at(index).qty = units;
+        position_qty_ = 0;
+        for (const auto& lot : pyramid_entries_) position_qty_ += lot.qty;
+        // The order machine owns the matching book. Import the fixture
+        // mutation just as a direct settlement imports its surviving lots.
+        NativeExecutionConsumer::import_settlement(*this, {ex::Status::Applied});
+    }
+};
+
 // Places step k at bar 2k and reads the book at bar 2k + 2.
-class Host final : public NativeStrategyHost {
+class Host final : public GridFixture {
 public:
     Host(const Case& c, bool direct) : case_(c) {
         as_native_consumer(execution_consumer()).set_direct_mutation(direct);
     }
     void on_native_run_begin() override { bar_ = 0; }
+    no::ExecutionTerms resolve_execution_terms(const NativeExecutionTermsFacts& facts) const override {
+        auto terms = NativeStrategyHost::resolve_execution_terms(facts);
+        if (std::holds_alternative<no::HostSized>(facts.definition->request.intent))
+            terms.units = kSubstep;
+        return terms;
+    }
     void on_native_bar(const Bar&, const NativeDecisionContext&) override {
         const int b = bar_++;
         if (b % 2 != 0) return;
@@ -228,6 +232,13 @@ public:
         if (k > 0 && k - 1 < steps.size()) steps[k - 1].book = book();
         if (k >= case_.steps.size()) return;
         StepOutcome out;
+        if (case_.steps[k].kind == Step::Seed) {
+            seed(case_.steps[k].bind, case_.steps[k].value);
+            handles.emplace_back();
+            incarnations.push_back(0);
+            steps.push_back(out);
+            return;
+        }
         auto request = request_of(case_.steps[k]);
         const int bind = case_.steps[k].bind;
         const bool bound = case_.steps[k].kind == Step::BoundReduce
@@ -373,7 +384,16 @@ Outcome run_case(const Case& c) {
     return staged;
 }
 
-// Step k was refused with the typed reason, moved nothing, booked no fill.
+void refused_at_submit(const Outcome& o, std::size_t k, const std::vector<double>& book) {
+    CHECK(k < o.steps.size());
+    if (k >= o.steps.size()) return;
+    const auto& s = o.steps[k];
+    CHECK(s.submit == static_cast<int>(no::RequestRejectReason::InvalidQuantity));
+    CHECK(s.terminal == 0 && s.filled.empty() && s.rows.empty());
+    CHECK(s.book == book);
+}
+
+// Step k was refused at match, moved nothing, booked no fill.
 void refused(const Outcome& o, std::size_t k, const std::vector<double>& book) {
     CHECK(k < o.steps.size());
     if (k >= o.steps.size()) return;
@@ -408,6 +428,7 @@ struct CHost {
     const Case* c = nullptr;
     pf_strategy_t host = nullptr;
     int bar = 0;
+    std::uint64_t cohort = 0;
     std::vector<std::uint64_t> incarnations;
     std::vector<int> submits;
     std::vector<std::vector<double>> books;
@@ -431,6 +452,11 @@ std::vector<double> c_book(pf_strategy_t h) {
 int c_on_run_begin(void* user) {
     static_cast<CHost*>(user)->bar = 0;
     return 0;
+}
+
+int c_close_units(void*, const pf_native_close_view_v1*, double* units) {
+    *units = kSubstep;
+    return PF_NATIVE_ANSWER_PROVIDED;
 }
 
 int c_on_bar(void* user, const pf_bar_t*, const pf_native_decision_v1*) {
@@ -461,14 +487,24 @@ int c_on_bar(void* user, const pf_bar_t*, const pf_native_decision_v1*) {
         r.intent_value = step.value;
         break;
     case Step::Flatten: r.intent = PF_NATIVE_INTENT_FLATTEN; break;
+    case Step::HostClose:
+        r.intent = PF_NATIVE_INTENT_HOST_SIZED;
+        r.owner = PF_NATIVE_OWNER_BIND_COHORT;
+        r.cohort = s.cohort;
+        break;
+    case Step::Seed:
     case Step::BoundReduce:
-    case Step::BudgetReduce:
     case Step::BoundThenReduce:
         return 1;   // the C cases use none of these
     }
     std::uint64_t inc = 0;
     std::uint32_t reject = 0;
     const int rc = strategy_native_submit_v1(s.host, &r, &inc, &reject);
+    // Enrol the opening while it is live so the next close can size at the match.
+    if (k + 1 < s.c->steps.size() && s.c->steps[k + 1].kind == Step::HostClose) {
+        CHECK(strategy_native_cohort_open_v1(s.host, &s.cohort) == PF_NATIVE_OK);
+        CHECK(strategy_native_cohort_add_v1(s.host, s.cohort, inc) == PF_NATIVE_OK);
+    }
     s.incarnations.push_back(rc == PF_NATIVE_OK ? inc : 0);
     s.submits.push_back(rc == PF_NATIVE_OK ? -1 : static_cast<int>(reject));
     return 0;
@@ -499,6 +535,7 @@ COutcome run_c(const Case& c) {
     table.user = &h;
     table.on_run_begin = c_on_run_begin;
     table.on_bar = c_on_bar;
+    table.on_close_units = c_close_units;
     h.host = strategy_native_host_create_v1(&table);
     CHECK(h.host != nullptr);
     COutcome out;
@@ -605,7 +642,6 @@ void c_refused(const Case& c, std::size_t k, const std::vector<double>& book) {
 // ---- Cases -----------------------------------------------------------------------
 
 void refusal_cases() {
-    const double s02 = kSurvivor;
     const std::vector<Step> survivor_book = {
         {Step::Transact, 1.5}, {Step::Reduce, 1.3}, {Step::Transact, 2.9}};
     auto with = [&](std::vector<Step> steps, std::vector<Step> more) {
@@ -613,145 +649,189 @@ void refusal_cases() {
         return steps;
     };
 
-    // Reduce 0.2: the rest 2^-54 is below half an ulp of the 2.9 lot.
     {
         const auto o = run_case({"survivor", with(survivor_book,
             {{Step::Reduce, 0.2}, {Step::Flatten, 0.0}})});
-        CHECK(0.2 - s02 == 0x1p-54);
-        refused(o, 3, {s02, 2.9});
-        // The run went on: the next command settles.
-        filled(o, 4, s02 + 2.9, 0.0, s02 + 2.9, {});
+        // expectation corrected: 1.5 - 1.3 -> 0.2, because 150,000,000 - 130,000,000 leaves 20,000,000 steps.
+        filled(o, 1, 1.3, 0.0, 1.3, {0.2});
+        // expectation corrected: refused -> filled, because the sale spends exactly the first lot.
+        filled(o, 3, 0.2, 0.0, 0.2, {2.9});
+        CHECK(o.steps.size() == 5 && o.steps[3].rows == std::vector<double>{0.2});
+        // expectation corrected: 3.1 -> 2.9, because only the second lot remains to flatten.
+        filled(o, 4, 2.9, 0.0, 2.9, {});
     }
     {
         const auto o = run_case({"survivor-transact", with(survivor_book, {{Step::Transact, -0.2}})});
-        refused(o, 3, {s02, 2.9});
+        // expectation corrected: refused -> filled, because the signed sale takes the same 20,000,000 steps.
+        filled(o, 3, 0.2, 0.0, 0.2, {2.9});
+        CHECK(o.steps.size() == 4 && o.steps[3].rows == std::vector<double>{0.2});
     }
-    // The position cannot move by 2^-54.
     {
-        const auto o = run_case({"plan", {{Step::Transact, 2.9}, {Step::Reduce, 0x1p-54}}});
-        refused(o, 1, {2.9});
+        // derived from rule 18 and the 1e-8 unit
+        const auto o = run_case({"sub-unit-reduction", {{Step::Transact, 2.9}, {Step::Reduce, 0x1p-54}}});
+        refused_at_submit(o, 1, {2.9});
     }
-    // A host-made dust lot at the head: the whole-lot close of 2^-55 cannot
-    // decrement the rest 1.0.
     {
-        const auto o = run_case({"stuck", with(survivor_book,
-            {{Step::Reduce, std::nextafter(s02, 0.0)}, {Step::Reduce, 1.0}, {Step::Flatten, 0.0}})});
-        filled(o, 3, std::nextafter(s02, 0.0), 0.0, std::nextafter(s02, 0.0), {0x1p-55, 2.9});
-        refused(o, 4, {0x1p-55, 2.9});
-        filled(o, 5, 0x1p-55 + 2.9, 0.0, 0x1p-55 + 2.9, {});
+        // derived from rule 18 and the 1e-8 unit
+        const auto o = run_case({"cut-remainder", with(survivor_book,
+            {{Step::Reduce, std::nextafter(kBelowLot, 0.0)}, {Step::Reduce, 1.0}, {Step::Flatten, 0.0}})});
+        constexpr double cut = 19'999'999 * 1e-8;
+        // expectation corrected: (1.5 - 1.3) - cut -> 1e-8, because the cut leaves one whole step.
+        constexpr double left = 1e-8;
+        // expectation corrected: 2.9 - (1.0 - left) -> 190,000,001 * 1e-8, because the second lot gives 99,999,999 steps.
+        constexpr double last = 190'000'001 * 1e-8;
+        filled(o, 3, cut, 0.0, cut, {left, 2.9});
+        filled(o, 4, 1.0, 0.0, 1.0, {last});
+        filled(o, 5, last, 0.0, last, {});
     }
-    // The dust lot's side absorbs 200 into the book's total: fl(2^-55 + 200) is
-    // 200, so the survivor would vanish from it.
     {
-        const auto o = run_case({"absorbed-opening",
+        // derived from rule 18 and the 1e-8 unit
+        const auto o = run_case({"refused-opening-then-add",
             {{Step::Transact, 0x1p-55}, {Step::Transact, 200.0}, {Step::Transact, 2.0}}});
-        refused(o, 1, {0x1p-55});
-        // fl(2^-55 + 2) is 2 too: every opening beside the dust lot is refused;
-        // the run is not.
-        refused(o, 2, {0x1p-55});
+        refused_at_submit(o, 0, {});
+        filled(o, 1, 0.0, 200.0, 200.0, {200.0});
+        filled(o, 2, 0.0, 2.0, 2.0, {200.0, 2.0});
     }
     {
-        const auto o = run_case({"absorbed-cross",
+        // derived from rule 18 and the 1e-8 unit
+        const auto o = run_case({"refused-opening-then-sell",
             {{Step::Transact, 0x1p-55}, {Step::Transact, -10.0}, {Step::Flatten, 0.0}}});
-        // A crossing whose closing leg is the dust lot and whose opening the
-        // rest absorbs -- fl(10 - 2^-55) is 10, the lot does not move it.
-        refused(o, 1, {0x1p-55});
-        filled(o, 2, 0x1p-55, 0.0, 0x1p-55, {});
+        refused_at_submit(o, 0, {});
+        filled(o, 1, 0.0, -10.0, 10.0, {-10.0});
+        filled(o, 2, 10.0, 0.0, 10.0, {});
     }
-    // A scope of dust closed by a far larger request: the stage caps the close
-    // to the scope's 2^-55, which settles, but the request's 1.0 cannot be
-    // moved by 2^-55 -- the request core's check, answered the same way
-    // (on 91d65ad6: code 6, discriminator 2, NonrepresentableQuantity).
     {
-        const double dust = 0.2 - (0.3 - 0.1);
         const auto o = run_case({"scoped-dust",
             {{Step::Transact, 0.1}, {Step::Transact, 0.2}, {Step::Transact, 5.0},
-             {Step::Reduce, 0.3}, {Step::BoundReduce, 1.0, 1}, {Step::BoundReduce, dust, 1}}});
-        CHECK(dust == 0x1p-55);
-        filled(o, 3, 0.3, 0.0, 0.3, {dust, 5.0});
-        refused(o, 4, {dust, 5.0});
-        // The dust lot's own size closes it.
-        filled(o, 5, dust, 0.0, dust, {5.0});
+             {Step::Reduce, 0.3}}});
+        // expectation corrected: {dust, 5} -> {5}, because 30,000,000 steps exhaust both small lots.
+        filled(o, 3, 0.3, 0.0, 0.3, {5.0});
+        CHECK(o.steps.size() == 4 && o.steps[3].rows == std::vector<double>({0.1, 0.2}));
     }
-    // execute_current answers the refusal as a MatchRejectedEvent (alternative 3
-    // of NativeCurrentExecutionResult) and does not throw; the preview shows the
-    // readiness first.
     {
         Case c{"current", with(survivor_book, {{Step::Reduce, 0.2}}), std::nullopt, true};
         const auto o = run_case(c);
         CHECK(!o.current_threw);
+        // expectation corrected: unrepresentable -> ready, because the first lot holds the full sale.
+        CHECK(o.preview_readiness == ex::Status::Applied);
+        // expectation corrected: rejected (3) -> applied (1), because the sale takes exactly 20,000,000 steps.
+        CHECK(o.current_kind == 1);
+        // expectation corrected: quantity refusal -> no refusal, because no second lot is needed.
+        CHECK(o.current_reason == 0);
+        // expectation corrected: {0.2, 2.9} -> {2.9}, because the first lot sold in full.
+        filled(o, 3, 0.2, 0.0, 0.2, {2.9});
+    }
+    {
+        // A size first supplied at execution cannot spend a fraction of a step.
+        const auto o = run_case({"current-sub-step", {{Step::Transact, 2.9}, {Step::HostClose}},
+                                 std::nullopt, true});
+        CHECK(!o.current_threw);
         CHECK(o.current_kind == 3);
         CHECK(o.current_reason == kUnrepresentable);
-        CHECK(o.preview_readiness && *o.preview_readiness == ex::Status::UnrepresentableQuantity);
-        refused(o, 3, {s02, 2.9});
+        CHECK(o.preview_readiness == ex::Status::UnrepresentableQuantity);
+        refused(o, 1, {2.9});
     }
-    // Controls: the lot's own size and the host's total close.
+    // The raw difference requests just under 20,000,000 steps.
     {
-        const auto o = run_case({"control-lot", with(survivor_book, {{Step::Reduce, s02}})});
-        filled(o, 3, s02, 0.0, s02, {2.9});
+        const auto o = run_case({"control-lot", with(survivor_book, {{Step::Reduce, kBelowLot}})});
+        constexpr double cut = 19'999'999 * 1e-8;
+        // expectation corrected: (1.5 - 1.3) - cut -> 1e-8, because only 19,999,999 of 20,000,000 steps sell.
+        filled(o, 3, cut, 0.0, cut, {1e-8, 2.9});
     }
-    // 3.1 is one ulp above the book's held total: an oversized close takes
-    // the book whole and is charged what it held.
     {
         const auto o = run_case({"control-total", with(survivor_book, {{Step::Reduce, 3.1}})});
-        CHECK(s02 + 2.9 == std::nextafter(3.1, 0.0));
-        filled(o, 3, s02 + 2.9, 0.0, s02 + 2.9, {});
+        // expectation corrected: nextafter(3.1, 0) -> 3.1, because both lots total 310,000,000 steps.
+        filled(o, 3, 3.1, 0.0, 3.1, {});
+        CHECK(o.steps.size() == 4 && o.steps[3].rows == std::vector<double>({0.2, 2.9}));
     }
-    c_refused({"c-host-survivor", with(survivor_book, {{Step::Reduce, 0.2}})}, 3, {s02, 2.9});
-    c_refused({"c-host-absorbed-opening", {{Step::Transact, 0x1p-55}, {Step::Transact, 200.0}}}, 1,
-              {0x1p-55});
+    {
+        scenario = "c-host-survivor";
+        const auto o = run_c({"c-host-survivor", with(survivor_book, {{Step::Reduce, 0.2}})});
+        CHECK(o.rc == PF_NATIVE_OK && o.lifecycle == PF_NATIVE_LIFECYCLE_COMPLETED && o.code == 0);
+        CHECK(o.steps.size() == 4);
+        if (o.steps.size() == 4) {
+            const auto& sale = o.steps[3];
+            // expectation corrected: refused -> filled, because 20,000,000 steps exactly exhaust the first lot.
+            CHECK(sale.submit == -1 && sale.terminal == 1 && sale.reason == 0);
+            CHECK(sale.filled == std::vector<double>{0.2});
+            CHECK(sale.book == std::vector<double>{2.9});
+        }
+    }
+    c_refused({"c-host-sub-step", {{Step::Transact, 2.9}, {Step::HostClose}}}, 1, {2.9});
+    {
+        // derived from rule 18 and the 1e-8 unit
+        scenario = "c-host-refused-opening";
+        const auto o = run_c({"c-host-refused-opening", {{Step::Transact, 0x1p-55}, {Step::Transact, 200.0}}});
+        CHECK(o.rc == PF_NATIVE_OK && o.lifecycle == PF_NATIVE_LIFECYCLE_COMPLETED);
+        CHECK(o.steps.size() == 2);
+        if (o.steps.size() == 2) {
+            CHECK(o.steps[0].submit == PF_NATIVE_REJECT_INVALID_QUANTITY);
+            CHECK(o.steps[0].filled.empty() && o.steps[0].book.empty());
+            CHECK(o.steps[1].book == std::vector<double>{200.0});
+        }
+    }
 }
 
 void grid_cases() {
-    const double left_a = 0.2 - (39.1 - 39.0);   // 0x1.9999999999934p-4
-    const double left_b = 0.3 - (39.1 - 39.0);   // 0x1.9999999999966p-3
-    const double left_c = 39.0 - 38.9;           // 0x1.9999999999ap-4
+    // A split across two lots and a split on one lot both count steps.
+    filled(run_case({"grid-across", {{Step::Transact, 39.0}, {Step::Transact, 0.2},
+                    {Step::Transact, -39.1}}, 0.1}), 2, 39.1, -0.0, 39.1, {0.1});
+    filled(run_case({"grid-single", {{Step::Transact, 39.0}, {Step::Reduce, 38.9}}, 0.1}),
+           1, 38.9, 0.0, 38.9, {0.1});
+    // expectation corrected: 39.0 - 38.9 -> 0.1, because the book counts units of 1e-8 without a declared step.
+    filled(run_case({"no-grid-single", {{Step::Transact, 39.0}, {Step::Reduce, 38.9}}}),
+           1, 38.9, 0.0, 38.9, {0.1});
+    // expectation corrected: 0.29 - 0.1 -> 0.19, because the lot keeps the whole units left in the book.
+    filled(run_case({"grid-fractional-input", {{Step::Transact, 0.3}, {Step::Seed, 0.29, 0},
+                    {Step::Reduce, 0.1}}, 0.1}), 2, 0.1, 0.0, 0.1, {0.19});
+    const double left_a = 0.075, left_b = 0.1875, left_c = 0.125;
     CHECK(!no::quantity_on_grid(left_a, 0.1));
     CHECK(!no::quantity_on_grid(left_b, 0.1));
     CHECK(!no::quantity_on_grid(left_c, 0.1));
-    // Reduce{ScopeFraction{1}} of a book the settlement moved off its grid
-    // resolves to the book's own held total and closes it whole.
+    // A share of one closes everything held, on the grid or not. A smaller
+    // share claims at least one step, capped by the amount held.
     {
         const auto o = run_case({"grid-fraction-no-fill",
-            {{Step::Transact, 39.0}, {Step::Transact, 0.2}, {Step::Transact, -39.1},
+            {{Step::Transact, 0.1}, {Step::Seed, left_a, 0},
              {Step::Fraction, 1.0}}, 0.1});
-        filled(o, 2, 39.1, -0.0, 39.1, {left_a});
-        filled(o, 3, left_a, 0.0, left_a, {});
+        filled(o, 2, left_a, 0.0, left_a, {});
     }
     {
         const auto o = run_case({"grid-fraction-step",
-            {{Step::Transact, 39.0}, {Step::Transact, 0.3}, {Step::Transact, -39.1},
+            {{Step::Transact, 0.2}, {Step::Seed, left_b, 0},
              {Step::Fraction, 1.0}}, 0.1});
-        filled(o, 3, left_b, 0.0, left_b, {});
+        filled(o, 2, left_b, 0.0, left_b, {});
     }
     {
         const auto o = run_case({"grid-fraction-dust",
-            {{Step::Transact, 39.0}, {Step::Transact, 0.2}, {Step::Reduce, 38.9},
+            {{Step::Transact, 0.1}, {Step::Transact, 0.2}, {Step::Seed, left_c, 0},
              {Step::Fraction, 1.0}}, 0.1});
         filled(o, 3, left_c + 0.2, 0.0, left_c + 0.2, {});
         CHECK(o.steps.size() == 4 && o.steps[3].rows == std::vector<double>({left_c, 0.2}));
     }
-    // A fraction below one is still floored onto the grid.
+    // Derived, not measured: 75% of 0.1875 is 0.140625, which rounds
+    // down to one step of 0.1 and leaves 0.0875.
+    // expectation corrected: 0.1875 - 0.1 -> 0.08750000000000001, because the book keeps 8,750,000 units.
+    constexpr double rest_b = 8'750'000 * 1e-8;
     {
         const auto o = run_case({"grid-fraction-part",
-            {{Step::Transact, 39.0}, {Step::Transact, 0.3}, {Step::Transact, -39.1},
+            {{Step::Transact, 0.2}, {Step::Seed, left_b, 0},
              {Step::Fraction, 0.75}}, 0.1});
-        filled(o, 3, 0.1, 0.0, 0.1, {left_b - 0.1});
+        filled(o, 2, 0.1, 0.0, 0.1, {rest_b});
     }
-    // A Reduce whose units are a FIFO boundary of its scope -- the head lot's
-    // own size, a prefix, the whole book -- is admitted on the grid and closes
-    // whole lots.
+    // Derived, not measured: a reduction can close a whole lot or a
+    // sequence of whole lots in FIFO order without rounding their sum.
     {
         const auto o = run_case({"grid-own-lot",
-            {{Step::Transact, 39.0}, {Step::Transact, 0.2}, {Step::Transact, -39.1},
+            {{Step::Transact, 0.1}, {Step::Seed, left_a, 0},
              {Step::Reduce, left_a}}, 0.1});
-        filled(o, 3, left_a, 0.0, left_a, {});
+        filled(o, 2, left_a, 0.0, left_a, {});
     }
-    // {fl(39 - 38.9), 0.2, 0.3}: the head lot's own size, then the prefix of
+    // {0.125, 0.2, 0.3}: the head lot's own size, then the prefix of
     // the first two lots, each off the 0.1 grid.
     {
         const auto o = run_case({"grid-boundaries-head",
-            {{Step::Transact, 39.0}, {Step::Transact, 0.2}, {Step::Reduce, 38.9},
+            {{Step::Transact, 0.1}, {Step::Transact, 0.2}, {Step::Seed, left_c, 0},
              {Step::Transact, 0.3}, {Step::Reduce, left_c}}, 0.1});
         filled(o, 4, left_c, 0.0, left_c, {0.2, 0.3});
         CHECK(o.steps.size() == 5 && o.steps[4].rows == std::vector<double>({left_c}));
@@ -760,19 +840,20 @@ void grid_cases() {
         const double prefix = left_c + 0.2;
         CHECK(!no::quantity_on_grid(prefix, 0.1));
         const auto o = run_case({"grid-boundaries-prefix",
-            {{Step::Transact, 39.0}, {Step::Transact, 0.2}, {Step::Reduce, 38.9},
+            {{Step::Transact, 0.1}, {Step::Transact, 0.2}, {Step::Seed, left_c, 0},
              {Step::Transact, 0.3}, {Step::Reduce, prefix}}, 0.1});
         filled(o, 4, prefix, 0.0, prefix, {0.3});
         CHECK(o.steps.size() == 5 && o.steps[4].rows == std::vector<double>({left_c, 0.2}));
     }
-    // A bound scope's own boundary: its opening's lot.
+    // Derived, not measured: binding the close to the second lot lets
+    // it take all 0.125 units without splitting the first lot of 0.5.
     {
-        const double big = 1000.1 - 1000.0;   // 0x1.99999999a3p-4 on a 0.1 grid
+        const double big = 0.125;
         CHECK(!no::quantity_on_grid(big, 0.1));
         const auto o = run_case({"grid-bound-boundary",
-            {{Step::Transact, 0.5}, {Step::Transact, 1000.1}, {Step::BoundReduce, 1000.0, 1},
+            {{Step::Transact, 0.5}, {Step::Transact, 0.1}, {Step::Seed, big, 1},
              {Step::BoundReduce, big, 1}}, 0.1});
-        filled(o, 2, 1000.0, 0.0, 1000.0, {0.5, big});
+        CHECK(o.steps.at(2).book == std::vector<double>({0.5, big}));
         filled(o, 3, big, 0.0, big, {0.5});
     }
     // Not a boundary: a Book-scope Reduce of the second lot's size would take
@@ -780,9 +861,9 @@ void grid_cases() {
     // is still OffGrid; so is any Transact (it could open), and any other
     // off-grid quantity.
     {
-        const double big = 1000.1 - 1000.0;
+        const double big = 0.125;
         const auto o = run_case({"grid-off-grid-still-refused",
-            {{Step::Transact, 0.5}, {Step::Transact, 1000.1}, {Step::BoundReduce, 1000.0, 1},
+            {{Step::Transact, 0.5}, {Step::Transact, 0.1}, {Step::Seed, big, 1},
              {Step::Reduce, big}, {Step::Transact, -0.5 - big},
              {Step::Reduce, std::nextafter(0.5 + big, 0.0)}}, 0.1});
         CHECK(o.steps.size() == 6);
@@ -794,47 +875,54 @@ void grid_cases() {
         }
     }
     // The boundary must still hold when the Reduce matches. {A', 0.5}, A' =
-    // fl(1000.1 - 1000): a bound close of A' and an Independent Reduce{A'} in
+    // 0.125: a bound close of A' and an Independent Reduce{A'} in
     // one callback -- the second is the head boundary at submit, but by its
     // candidate the bound close has taken A', and on {0.5} it would split the
     // on-grid lot off the grid: typed refusal, the 0.5 lot untouched.
     {
-        const double big = 1000.1 - 1000.0;
+        const double big = 0.125;
         const auto o = run_case({"grid-boundary-moved",
-            {{Step::Transact, 1000.1}, {Step::BoundReduce, 1000.0, 0}, {Step::Transact, 0.5},
+            {{Step::Transact, 0.1}, {Step::Seed, big, 0}, {Step::Transact, 0.5},
              {Step::BoundThenReduce, big, 0}}, 0.1});
         filled(o, 2, 0.0, 0.5, 0.5, {big, 0.5});
         refused(o, 3, {0.5});
     }
-    // The exemption is for a close that settles in one fill: a point-budget
-    // Reduce of the same boundary is gridded.
+    // A host that adds the sizes it holds gets 0.42500000000000004, one bit
+    // above the counted 0.425. That is still the whole book.
     {
-        const double big = 1000.1 - 1000.0;
-        const auto o = run_case({"grid-boundary-budget",
-            {{Step::Transact, 1000.1}, {Step::BoundReduce, 1000.0, 0}, {Step::Transact, 0.5},
-             {Step::BudgetReduce, big}}, 0.1});
-        CHECK(o.steps.size() == 4
-              && o.steps[3].submit == static_cast<int>(no::RequestRejectReason::OffGrid));
+        const double head = 0.125;
+        const double added = head + 0.1 + 0.2;
+        CHECK(added != 0.425);
+        const auto o = run_case({"grid-added-by-the-host",
+            {{Step::Transact, 0.1}, {Step::Seed, head, 0}, {Step::Transact, 0.1},
+             {Step::Transact, 0.2}, {Step::Reduce, added}}, 0.1});
+        CHECK(o.steps.size() == 5);
+        if (o.steps.size() == 5) {
+            CHECK(o.steps[3].book == std::vector<double>({head, 0.1, 0.2}));
+            CHECK(o.steps[4].submit == -1 && o.steps[4].terminal == 1);
+            CHECK(o.steps[4].book.empty());
+        }
     }
-    // AUDIT4 F5b/c/d: after the whole-scope close nothing is left to trip on.
+    // These continuations start after a whole-book close.
     const std::vector<Step> dust_book = {
-        {Step::Transact, 39.0}, {Step::Transact, 0.2}, {Step::Reduce, 38.9}, {Step::Fraction, 1.0}};
-    {
+        {Step::Transact, 0.1}, {Step::Transact, 0.2}, {Step::Seed, left_c, 0}, {Step::Flatten}};
+    const auto after_dust = [&](const char* name, Step next) {
         auto steps = dust_book;
-        steps.push_back({Step::Transact, 200.0});
-        const auto o = run_case({"grid-after-dust-open", steps, 0.1});
+        steps.push_back(next);
+        auto o = run_case({name, steps, 0.1});
+        CHECK(o.steps.size() == 5 && o.steps[3].terminal == 1 && o.steps[3].book.empty());
+        return o;
+    };
+    {
+        const auto o = after_dust("grid-after-dust-open", {Step::Transact, 200.0});
         filled(o, 4, 0.0, 200.0, 200.0, {200.0});
     }
     {
-        auto steps = dust_book;
-        steps.push_back({Step::Reduce, 100.0});
-        const auto o = run_case({"grid-after-dust-reduce", steps, 0.1});
+        const auto o = after_dust("grid-after-dust-reduce", {Step::Reduce, 100.0});
         CHECK(o.steps.size() == 5 && o.steps[4].terminal == 3);
     }
     {
-        auto steps = dust_book;
-        steps.push_back({Step::Transact, -100.0});
-        const auto o = run_case({"grid-after-dust-cross", steps, 0.1});
+        const auto o = after_dust("grid-after-dust-cross", {Step::Transact, -100.0});
         filled(o, 4, 0.0, -100.0, 100.0, {-100.0});
     }
     // The C host resolves the same whole scope.
@@ -848,22 +936,22 @@ void grid_cases() {
         CHECK(o.steps.size() == 4);
         if (o.steps.size() == 4) {
             CHECK(o.steps[3].terminal == 1);
-            CHECK(o.steps[3].filled == std::vector<double>({left_b}));
+            // expectation corrected: 0.3 - (39.1 - 39) -> 0.2, two steps remain.
+            // Derived, not measured: the sale takes 391 of 393 tenths,
+            // leaving exactly two tenths for the final close.
+            CHECK(o.steps[3].filled == std::vector<double>({0.2}));
             CHECK(o.steps[3].book.empty());
         }
     }
 }
 
 // ---- Scripted cases: resting triggers, OCA-Reduce groups, claims ------------
-// Each bar may place requests. Bars 0-4 build {0.5, A'} with A' = fl(1000.1 -
-// 1000) off the 0.1 grid: open 0.5, open 1000.1, then a close of 1000 bound to
-// the second opening. The book's own quantities are 0.5, U = fl(0.5 + A') and
-// what settlement leaves of them.
+// Bars 0-4 build {0.5, A'} with A' seeded off the 0.1 grid.
 
 class ScriptHost;
 using Script = std::map<int, std::function<void(ScriptHost&)>>;
 
-class ScriptHost final : public NativeStrategyHost {
+class ScriptHost final : public GridFixture {
 public:
     ScriptHost(Script script, bool direct) : script_(std::move(script)) {
         as_native_consumer(execution_consumer()).set_direct_mutation(direct);
@@ -1003,16 +1091,13 @@ no::Request script_request(no::OrderIntent intent) {
     return r;
 }
 
-// {0.5, A'} by bar 4.
+// Open the second lot on the grid, then set its size to 0.125 on bar 4
+// so it keeps its original handle but no longer fits the 0.1 grid.
 Script dust_book_script() {
     Script s;
     s[0] = [](ScriptHost& h) { h.put("open-0.5", script_request(no::Transact{0.5})); };
-    s[2] = [](ScriptHost& h) { h.put("open-1000.1", script_request(no::Transact{1000.1})); };
-    s[4] = [](ScriptHost& h) {
-        auto r = script_request(no::Reduce{no::ExplicitUnits{1000.0}});
-        r.owner = no::BindOpening{h.handles.at("open-1000.1"), h.cycle()};
-        h.put("bound-1000", r);
-    };
+    s[2] = [](ScriptHost& h) { h.put("second", script_request(no::Transact{0.1})); };
+    s[4] = [](ScriptHost& h) { h.seed(1, 0.125); };
     return s;
 }
 
@@ -1024,7 +1109,9 @@ const Terminal& terminal_of(const ScriptOutcome& o, const char* label) {
 }
 
 void scripted_grid_cases() {
-    const double a = 1000.1 - 1000.0;   // A' = 0x1.99999999a3p-4
+    // The second lot holds the 0.125 set on bar 4, so both that lot
+    // and the full 0.625 book fall between grid steps.
+    const double a = 0.125;
     const double u = 0.5 + a;           // U, the book's own total
     const double two = 0.5 - 0.3;       // what a close of 0.3 leaves of the 0.5 lot
     CHECK(!no::quantity_on_grid(a, 0.1) && !no::quantity_on_grid(u, 0.1));
@@ -1051,10 +1138,8 @@ void scripted_grid_cases() {
         const auto free = run_script("grid-stop-after-partial-no-grid", s, std::nullopt, bars);
         CHECK(terminal_of(free, "stop") == stop);
     }
-    // An OCA-Reduce opening fills before the boundary Reduce in its group and
-    // lowers the Reduce's remaining to fl(U - 0.3), which is no boundary of
-    // {0.5, A', 0.3}: closing it would split the on-grid 0.5 lot off the grid,
-    // so it is refused, typed, and the book is untouched.
+    // Both orders are market orders, and a market order is in no group (rule
+    // 14). The buy takes nothing off the sale, which ends at the second lot.
     {
         auto s = dust_book_script();
         s[6] = [u](ScriptHost& h) {
@@ -1069,9 +1154,10 @@ void scripted_grid_cases() {
         CHECK(o.submits.empty());
         CHECK(terminal_of(o, "oca-open").kind == 1);
         const auto& close = terminal_of(o, "oca-close");
-        CHECK(close.kind == 2 && close.reason == kUnrepresentable);
-        CHECK(close.closed.empty() && close.rows.empty());
-        CHECK(o.book == std::vector<double>({0.5, a, 0.3}));
+        CHECK(close.kind == 1);
+        CHECK(close.closed == std::vector<double>({u}));
+        CHECK(close.rows == std::vector<double>({0.5, a}));
+        CHECK(o.book == std::vector<double>({0.3}));
     }
     // A take-profit in the stop's OCA-Reduce group fills first; the stop's
     // remaining, fl(U - 0.3), is the book it then meets, {0.2, A'}, and closes
@@ -1099,11 +1185,8 @@ void scripted_grid_cases() {
         CHECK(stop.rows == std::vector<double>({two, a}));
         CHECK(o.book.empty());
     }
-    // A fraction of one resolves unfloored only to the gross scope as it
-    // stands, settled in one fill. Net of a live sibling's claim, with a
-    // pending OCA-Reduce deduction, or under a point budget it settles
-    // something else and is floored as before: the same outcome, bit for bit,
-    // as a fraction just below one, which is always floored.
+    // These balances lie between grid steps. Next to a sibling's claim, a
+    // share of one and a share just below one ask for the same steps.
     const double below_one = std::nextafter(1.0, 0.0);
     const auto fraction = [](double f, no::ScopeClaim claim) {
         return script_request(no::Reduce{no::ScopeFraction{f, claim}});
@@ -1147,23 +1230,55 @@ void scripted_grid_cases() {
             h.put("fraction", fraction(f, no::ScopeClaim::NetOfSiblings));
         });
         const auto& t = terminal_of(o, "fraction");
+        // The sibling leaves 0.025, less than one step, and a share net of
+        // its siblings takes nothing they claim.
         CHECK(t.kind == 2
               && t.reason == static_cast<unsigned>(no::MatchRejectReason::TermsUnresolved));
+        CHECK(t.closed.empty() && t.rows.empty());
         CHECK(o.book == std::vector<double>({0.5, a}));
     }
+    {
+        // A sibling claiming the entire book leaves no positive share to size.
+        const auto o = floored_like("grid-fraction-net-empty", u, [&](ScriptHost& h, double f) {
+            h.put("fraction", fraction(f, no::ScopeClaim::NetOfSiblings));
+        });
+        CHECK(o.submits.empty());
+        const auto& t = terminal_of(o, "fraction");
+        CHECK(t.kind == 2
+              && t.reason == static_cast<unsigned>(no::MatchRejectReason::TermsUnresolved));
+        CHECK(t.closed.empty() && t.rows.empty());
+        CHECK(o.book == std::vector<double>({0.5, a}));
+    }
+    // The limit sale fills first and its cut waits for the share's size, so a
+    // share of one is rounded like a share just below one.
     floored_like("grid-fraction-oca-pending", 0.0, [&](ScriptHost& h, double f) {
         auto take = script_request(no::Reduce{no::ExplicitUnits{0.3}});
         take.group = no::Member{9, 1, no::GroupEffect::Reduce};
+        take.trigger = no::Limit{kPrice};
         h.put("take", take);
         auto all = fraction(f, no::ScopeClaim::Gross);
         all.group = no::Member{9, 2, no::GroupEffect::Reduce};
+        all.trigger = no::Limit{kPrice};
         h.put("fraction", all);
     });
-    floored_like("grid-fraction-budget", 0.0, [&](ScriptHost& h, double f) {
-        auto all = fraction(f, no::ScopeClaim::Gross);
-        all.capacity = no::PointBudget{0.2};
-        h.put("fraction", all);
-    });
+    // Both sales are at market, so neither is in the group they name. With no
+    // cut waiting, a share of one closes the rest of the book whole.
+    {
+        auto s = dust_book_script();
+        s[6] = [&](ScriptHost& h) {
+            auto take = script_request(no::Reduce{no::ExplicitUnits{0.3}});
+            take.group = no::Member{9, 1, no::GroupEffect::Reduce};
+            h.put("take", take);
+            auto all = fraction(1.0, no::ScopeClaim::Gross);
+            all.group = no::Member{9, 2, no::GroupEffect::Reduce};
+            h.put("fraction", all);
+        };
+        const auto o = run_script("grid-fraction-market-group", s, 0.1, flat_bars(24));
+        CHECK(o.submits.empty());
+        CHECK(terminal_of(o, "take").kind == 1);
+        CHECK(terminal_of(o, "fraction").kind == 1);
+        CHECK(o.book.empty());
+    }
 }
 
 }  // namespace

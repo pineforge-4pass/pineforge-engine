@@ -103,7 +103,6 @@ public:
         default_qty_value_ = 100.0;
         commission_value_ = 0.0;
         pyramiding_ = 1;
-        margin_call_enabled_ = false;
         syminfo_mintick_ = 0.01;
     }
     std::vector<std::vector<Action>> plan;   // plan[bar_index] = actions
@@ -139,7 +138,6 @@ public:
     using BacktestEngine::position_qty_;
     using BacktestEngine::position_side_;
     using BacktestEngine::calc_on_order_fills_;
-    using BacktestEngine::margin_call_enabled_;
     using BacktestEngine::margin_short_;
 };
 
@@ -262,7 +260,6 @@ namespace {
 class ShortMcProbe : public Probe {
 public:
     explicit ShortMcProbe(double stop_price) : stop_price_(stop_price) {
-        margin_call_enabled_ = true;
         margin_short_ = 20.0;                          // 5x short
     }
     void on_source_bar(const Bar&) override {

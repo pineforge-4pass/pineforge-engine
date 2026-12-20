@@ -3,7 +3,7 @@
 #include <new>
 
 namespace pineforge::native_order {
-inline namespace native_order_v8 {
+inline namespace native_order_v9 {
 namespace {
 namespace jc = detail::journal_codec;
 using Status = detail::ScratchStatus;
@@ -77,7 +77,7 @@ VALUE(RequestHandle, x.run, x.incarnation)
 VALUE(EventId, x.run, x.ordinal)
 VALUE(Birth, x.acceptance_ordinal, x.decision_time_lower_bound)
 VALUE(CohortHandle, x.value)
-VALUE(Transact, x.signed_units)
+VALUE(Transact, x.signed_units, x.roundoff)
 VALUE(ReverseTo, x.signed_units)
 VALUE(HostSized, x.kind, x.side)
 VALUE(CashValue, x.cash)
@@ -92,20 +92,26 @@ VALUE(StopLimit, x.stop, x.limit)
 VALUE(TrailTicks, x.ticks)
 VALUE(Trail, x.offset, x.arm_price, x.ticks, x.best_seed)
 VALUE(FromOwnerFill, x.offset, x.ticks, x.rounding)
-VALUE(PointBudget, x.units)
 VALUE(WaitForApplied, x.parent, x.visibility, x.first_match, x.scope)
 VALUE(BindOpening, x.opening, x.cycle)
 VALUE(BindOpenings, x.openings, x.cycle, x.external_openings)
 VALUE(BindCohort, x.cohort)
 VALUE(Member, x.group, x.cohort, x.effect)
-VALUE(Request, x.intent, x.label, x.comment, x.trigger, x.capacity, x.owner, x.group, x.anchor)
+VALUE(PathPoint, x.interval_index, x.sub_index, x.slot)
+// The anchor tag describes this request alone, even when an event carries two.
+constexpr std::uint64_t destination_bit = std::uint64_t{1} << 63;
+template<class A> void fields(A& a, Request& x) {
+    a(x.intent, x.label, x.comment, x.trigger, x.capacity, x.owner, x.group);
+    a.anchor_and_destination(x);
+    a(x.fill_priority.open, x.fill_priority.path);
+}
 VALUE(NativeCoordinate, x.ordinal, x.interval_index, x.input_interval_index,
       x.open_ms, x.eligible_open_ms, x.last_traded_close_ms, x.next_period_open_ms,
       x.next_input_open_ms, x.effective_time_ms, x.source_price_time_ms,
       x.provenance, x.path_phase, x.completion)
 VALUE(MatchCursor, x.point, x.t)
-VALUE(RemainingUnits, x.q)
-VALUE(RemainingProjectionUnits, x.q)
+VALUE(RemainingUnits, x.q, x.roundoff)
+VALUE(RemainingProjectionUnits, x.q, x.roundoff)
 VALUE(Wait, x.parent)
 VALUE(ArmedTransaction, x.parent, x.cause, x.cause_cursor)
 VALUE(BookClose, x.cycle, x.side, x.binding_event, x.binding_cursor)
@@ -166,8 +172,8 @@ VALUE(ArmedEvent, x.ordinal, x.definition, x.before, x.after, x.enrollment, x.qu
 VALUE(TermsResolvedEvent, x.ordinal, x.definition, x.cursor, x.input,
       x.prior_adjustment_ids, x.pending_total, x.effective_deduction,
       x.remaining_before, x.remaining_after, x.allowance_after)
-VALUE(MarginCallEvent, x.ordinal, x.definition, x.applied, x.cursor, x.side,
-      x.mark, x.equity, x.required, x.liquidation_price, x.units, x.position_before, x.position_after)
+VALUE(MarginCallEvent, x.id, x.bar_time_ms, x.units, x.fill_price, x.equity, x.required, x.ticket)
+VALUE(MarginCallReceipt, x.ordinal, x.definition, x.applied, x.cursor, x.call)
 VALUE(NativeRiskEvent, x.ordinal, x.kind, x.limit, x.observed, x.day_ordinal, x.cursor)
 #undef EMPTY
 #undef VALUE
@@ -176,6 +182,11 @@ struct Save {
     jc::Writer& out;
     template<class... T> void operator()(const T&... values) { (value(values), ...); }
     template<class T> void attempt(const T& x) { value(x); }
+    void anchor_and_destination(const Request& request) {
+        out.word(request.anchor.index() | (request.destination ? destination_bit : 0));
+        std::visit([&](const auto& anchor) { value(anchor); }, request.anchor);
+        if (request.destination) value(*request.destination);
+    }
     template<class T> void value(const T& x) {
         if (out.status != Status::ok) return;
         if constexpr (std::is_same_v<T, bool>) {
@@ -216,17 +227,6 @@ struct Save {
     }
 };
 
-class DiagnosticOpenings final : public OpeningReadback {
-public:
-    std::vector<RequestHandle> rows;
-    std::uint64_t count() const noexcept override { return rows.size(); }
-    Status opening_at(std::uint64_t index, RequestHandle& out) const noexcept override {
-        if (index >= rows.size()) return Status::not_found;
-        out = rows[static_cast<std::size_t>(index)];
-        return Status::ok;
-    }
-};
-
 // Compare the wire text without allocating or interning a key from the record.
 void match_session_key(jc::Reader& in, const SessionKey& expected) noexcept {
     const auto length = in.word();
@@ -251,6 +251,40 @@ template<bool Owning> struct Load {
     bool stored_refusal;
     const SessionKey* definition_key = nullptr;
     bool reading_attempt = false;
+    const PayloadCursor* payload = nullptr;
+    const SessionKey* session = nullptr;
+    void stream_text(JournalPayloadPart::Kind kind) {
+        const auto n = in.word();
+        if (in.status != Status::ok) return;
+        if (n > in.remaining()) { in.status = Status::corrupt; return; }
+        payload->text(kind, n, [&](char* p, std::size_t bytes) {
+            in.bytes(p, bytes);
+            return in.status == Status::ok;
+        });
+    }
+    template<class Item>
+    void stream_rows(std::uint64_t count) {
+        const auto kind = PayloadCursor::kind<Item>();
+        if (!count) payload->emit({kind, 0, 0});
+        for (std::uint64_t i = 0; i < count && in.status == Status::ok; ++i) {
+            std::uint64_t run = 0;
+            if constexpr (!std::is_same_v<Item, std::uint64_t>) {
+                stream_text(JournalPayloadPart::Kind::Session);
+                run = in.word();
+            }
+            const auto id = in.word();
+            if (in.status == Status::ok) payload->emit({kind, i, count, {}, run, id});
+        }
+    }
+    void anchor_and_destination(Request& request) {
+        const auto tag = in.word();
+        if (in.status != Status::ok) return;
+        variant(request.anchor, tag & ~destination_bit);
+        if (tag & destination_bit) {
+            request.destination = PathPoint{};
+            value(*request.destination);
+        } else request.destination.reset();
+    }
     template<class... T> void operator()(T&... values) { (value(values), ...); }
     template<class T> void attempt(T& x) {
         // Only an internal history read can restore the caller's refused
@@ -274,17 +308,25 @@ template<bool Owning> struct Load {
         else if constexpr (std::is_enum_v<T>) {
             in.enumeration(x, [this](T e) { return reading_attempt || declared(e); });
         } else if constexpr (std::is_same_v<T, double>) in.real(x);
-        else if constexpr (std::is_same_v<T, std::string>) in.text(x, Owning);
+        else if constexpr (std::is_same_v<T, std::string>) {
+            if (payload) stream_text(JournalPayloadPart::Kind::Text);
+            else in.text(x, Owning);
+        }
         else if constexpr (std::is_same_v<T, SessionKey>) {
             if constexpr (!Owning) {
-                if (&x == definition_key) {
+                if (expected_run && &x == definition_key) {
                     match_session_key(in, expected_run->session_key);
                     return;
                 }
             }
             std::string text;
             in.text(text, Owning);
-            if constexpr (Owning) if (in.status == Status::ok) x = text;
+            if constexpr (Owning) {
+                if (in.status == Status::ok) {
+                    if (session && *session == text) x = *session;
+                    else x = text;
+                }
+            }
         } else if constexpr (Optional<T>::value) {
             if (in.presence()) {
                 x.emplace();
@@ -302,10 +344,15 @@ template<bool Owning> struct Load {
                 const auto count = in.word();
                 if (in.status != Status::ok) return;
                 if (count > in.remaining() / 24) { in.status = Status::corrupt; return; }
+                if (payload) return stream_rows<RequestHandle>(count);
                 if constexpr (Owning) {
-                    auto created = std::make_shared<DiagnosticOpenings>();
-                    created->rows.resize(static_cast<std::size_t>(count));
-                    for (auto& row : created->rows) value(row);
+                    auto created = std::make_shared<StoredOpeningRange>();
+                    for (std::uint64_t i = 0; i != count; ++i) {
+                        RequestHandle row;
+                        value(row);
+                        if (in.status != Status::ok) return;
+                        created->append(row);
+                    }
                     x = std::move(created);
                 } else {
                     for (std::uint64_t i = 0; i != count && in.status == Status::ok; ++i) {
@@ -331,6 +378,7 @@ template<bool Owning> struct Load {
                 in.status = Status::corrupt;
                 return;
             }
+            if (payload) return stream_rows<Item>(count);
             if constexpr (Owning) {
                 x.resize(static_cast<std::size_t>(count));
                 for (auto& row : x) value(row);
@@ -349,7 +397,7 @@ template<bool Owning> struct Load {
             auto definition = *this;
             definition.definition_key = &x.handle.run.session_key;
             fields(definition, x);
-            if (in.status == Status::ok && x.handle.run.run_number != expected_run->run_number)
+            if (expected_run && in.status == Status::ok && x.handle.run.run_number != expected_run->run_number)
                 in.status = Status::corrupt;
         } else fields(*this, x);
     }
@@ -358,16 +406,23 @@ template<bool Owning> struct Load {
 template<bool Owning> Status decode(const detail::ScratchByteSource& source,
                                    detail::ScratchBuffer page, CommandEvent& event,
                                    const detail::ReportScratchIoError*& failure,
-                                   const RunIdentity* expected_run, bool stored_refusal) noexcept {
+                                   const RunIdentity* expected_run, bool stored_refusal,
+                                   const SessionKey* session = nullptr) noexcept(!Owning) {
     failure = nullptr;
     if (!page.data || !page.size) return Status::programming_error;
     try {
         jc::Reader in{source, page};
-        Load<Owning>{in, expected_run, stored_refusal}(event);
+        Load<Owning> reader{in, expected_run, stored_refusal};
+        reader.session = session;
+        reader(event);
         return in.finish();
     } catch (const std::bad_alloc&) {
         if constexpr (Owning) failure = &detail::scratch_out_of_memory_failure();
         return Status::programming_error;
+    }
+    catch (const detail::ReportScratchIoError&) {
+        if constexpr (Owning) throw;
+        return Status::io_error;
     }
     catch (...) { return Status::corrupt; }
 }
@@ -392,11 +447,12 @@ JournalRecordSource encode_journal_record(const CommandEvent& event) noexcept {
     return JournalRecordSource(event);
 }
 static Status decode_owning(const detail::ScratchByteSource& source,
-    detail::ScratchBuffer page, CommandEvent& event, bool stored_refusal) {
+    detail::ScratchBuffer page, CommandEvent& event, bool stored_refusal,
+    const SessionKey* session = nullptr) {
     try {
         CommandEvent result;
         const detail::ReportScratchIoError* failure = nullptr;
-        const auto status = decode<true>(source, page, result, failure, nullptr, stored_refusal);
+        const auto status = decode<true>(source, page, result, failure, nullptr, stored_refusal, session);
         // Owning diagnostics can allocate. Raise their cause before a caller
         // maps programming_error to invalid storage.
         detail::rethrow_carried_scratch_failure(failure);
@@ -410,9 +466,31 @@ detail::ScratchStatus decode_journal_record(const detail::ScratchByteSource& sou
     detail::ScratchBuffer page, CommandEvent& event) {
     return decode_owning(source, page, event, false);
 }
+static Status stream_payload(const detail::ScratchByteSource& source, detail::ScratchBuffer page,
+                             const PayloadCursor& cursor, bool stored_refusal) {
+    if (!cursor.visitor || !page.size || !page.data) return Status::programming_error;
+    jc::Reader reader{source, page};
+    Load<false> load{reader, nullptr, stored_refusal};
+    load.payload = &cursor;
+    CommandEvent frame;
+    try {
+        load(frame);
+        return reader.finish();
+    } catch (const PayloadCursor::Cancelled&) {
+        return Status::cancelled;
+    }
+}
+Status visit_stored_payload(const detail::ScratchByteSource& source, detail::ScratchBuffer page,
+                            const PayloadCursor& cursor) {
+    return stream_payload(source, page, cursor, true);
+}
+Status visit_journal_payload(const detail::ScratchByteSource& source, detail::ScratchBuffer page,
+                            std::size_t bytes, void* context, JournalPayloadVisitor visitor) {
+    return stream_payload(source, page, {bytes, context, visitor}, false);
+}
 detail::ScratchStatus read_stored_journal_event(const detail::ScratchByteSource& source,
-    detail::ScratchBuffer page, CommandEvent& event) {
-    return decode_owning(source, page, event, true);
+    detail::ScratchBuffer page, CommandEvent& event, const SessionKey* session) {
+    return decode_owning(source, page, event, true, session);
 }
 detail::ScratchStatus scan_journal_record(const detail::ScratchByteSource& source,
     detail::ScratchBuffer page, const RunIdentity& run, std::uint64_t& ordinal) noexcept {
@@ -423,5 +501,5 @@ detail::ScratchStatus scan_journal_record(const detail::ScratchByteSource& sourc
         ordinal = std::visit([](const auto& event) { return event.ordinal; }, result);
     return status;
 }
-} // inline namespace native_order_v8
+} // inline namespace native_order_v9
 } // namespace pineforge::native_order

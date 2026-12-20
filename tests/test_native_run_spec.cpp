@@ -1,4 +1,6 @@
 #include <pineforge/native_run_spec.hpp>
+#include <pineforge/order_action.hpp>
+#include <pineforge/order_machine.hpp>
 
 #include <cmath>
 #include <cstdlib>
@@ -81,8 +83,10 @@ std::string snapshot(const NativeRunSpec& s) {
     append(out, s.currency); append(out, s.basecurrency);
     append(out, s.description); append(out, s.volumetype);
     append(out, s.timezone); append(out, s.session); append(out, s.chart_timezone);
+    append(out, s.session_kind);
     append(out, s.initial_capital); append(out, s.point_value);
     append(out, s.account_fx); append(out, s.price_tick);
+    append(out, s.price_grid); append(out, s.grid_rounding);
     append(out, s.slippage_ticks); append(out, s.fee_kind); append(out, s.fee_value);
     append(out, s.quantity_grid); append(out, s.close_execution); append(out, s.abort_reporting);
     append(out, s.max_abs_units); append(out, s.max_open_lots);
@@ -112,8 +116,9 @@ void expect_acceptance(NativeRunSpec spec) {
     const auto before = snapshot(spec);
     check(validate_native_run_spec(spec).ok(), "valid complete spec admitted");
     check(snapshot(spec) == before, "validation does not normalize");
+    // Normalization preserves the host's choice of whether to declare a quantity step.
     check(normalize_native_run_spec(spec).ok(), "valid complete spec normalized");
-    check(snapshot(spec) == before, "nonzero/canonical spec values preserved");
+    check(snapshot(spec) == before, "declared values preserved");
 }
 
 void strings_and_identity() {
@@ -141,6 +146,7 @@ void strings_and_identity() {
         {&NativeRunSpec::volumetype, Field::VolumeType, false},
         {&NativeRunSpec::timezone, Field::Timezone, true},
         {&NativeRunSpec::session, Field::Session, false},
+        {&NativeRunSpec::session_kind, Field::Session, false},
         {&NativeRunSpec::chart_timezone, Field::ChartTimezone, false},
     };
     for (const auto& field : fields) {
@@ -193,8 +199,33 @@ void financial_values_and_options() {
         -std::numeric_limits<double>::infinity(), std::nan("1234")};
     const double positive[] = {std::numeric_limits<double>::denorm_min(), 0.125,
         1.0, std::numeric_limits<double>::max()};
+    for (double value : {-1.0, std::numeric_limits<double>::infinity(),
+                         -std::numeric_limits<double>::infinity(), std::nan("1234")}) {
+        auto spec = complete_spec();
+        spec.fee_value = -0.0;
+        spec.initial_capital = value;
+        expect_refusal(spec, Error::NotFinitePositive, Field::InitialCapital);
+    }
+    for (double value : {0.0, -0.0}) {
+        auto spec = complete_spec();
+        spec.initial_capital = value;
+        const auto before = snapshot(spec);
+        check(validate_native_run_spec(spec).ok() && snapshot(spec) == before,
+              "validation preserves signed zero capital");
+        check(normalize_native_run_spec(spec).ok() && spec.initial_capital == 0.0
+              && !std::signbit(spec.initial_capital), "normalized zero capital is positive zero");
+    }
+    for (double value : positive) {
+        auto spec = complete_spec();
+        spec.initial_capital = value;
+        expect_acceptance(spec);
+        if (value == 0.0) {
+            check(normalize_native_run_spec(spec).ok(), "signed zero capital normalized");
+            check(spec.initial_capital == 0.0 && !std::signbit(spec.initial_capital),
+                  "normalized zero capital is positive zero");
+        }
+    }
     const struct { double NativeRunSpec::* member; Field field; } fields[] = {
-        {&NativeRunSpec::initial_capital, Field::InitialCapital},
         {&NativeRunSpec::point_value, Field::PointValue},
         {&NativeRunSpec::account_fx, Field::AccountFx},
     };
@@ -216,14 +247,48 @@ void financial_values_and_options() {
         auto tick_spec = complete_spec();
         tick_spec.price_tick = value;
         expect_refusal(tick_spec, Error::NotFinitePositive, Field::PriceTick);
+        // The book has separate defaults for prices and quantities.
+        const auto grid = order_machine::fill_run_grid(value, 0.0);
+        check(grid.tick == 0.01 && grid.step == order_action::quantity_unit,
+              "the book uses a cent for prices and the quantity unit for sizes");
     }
-    for (double value : {0.0, -0.0, std::numeric_limits<double>::denorm_min(),
+    for (double value : {std::numeric_limits<double>::denorm_min(),
                          0.125, 1.0, std::numeric_limits<double>::max()}) {
         auto tick_spec = complete_spec();
         tick_spec.price_tick = value;
         expect_acceptance(tick_spec);
-        check(std::signbit(tick_spec.price_tick) == std::signbit(value),
-              "price tick validation preserves the admitted zero sign");
+    }
+    for (auto rounding : {NativeGridRounding::HalfUp, NativeGridRounding::Directional}) {
+        auto grid = complete_spec();
+        grid.price_tick = 0.25;
+        grid.price_grid = NativePriceGrid::QuantizeFills;
+        grid.grid_rounding = rounding;
+        expect_acceptance(grid);
+        grid.price_grid = static_cast<NativePriceGrid>(3);
+        expect_refusal(grid, Error::UnknownPriceGrid, Field::PriceGrid);
+    }
+    for (double value : {0.0, -0.0}) {
+        const auto grid = order_machine::fill_run_grid(value, 0.0);
+        check(grid.tick == 0.0 && std::signbit(grid.tick) == std::signbit(value),
+              "a missing price tick stays separate from the quantity step");
+        check(grid.step == order_action::quantity_unit, "the book supplies a quantity step");
+
+        auto tick_spec = complete_spec();
+        tick_spec.price_tick = value;
+        check(validate_native_run_spec(tick_spec).ok(), "zero tick needs no grid");
+        check(normalize_native_run_spec(tick_spec).ok(), "zero tick normalizes without a grid");
+        check(tick_spec.price_tick == 0.0 && std::signbit(tick_spec.price_tick) == std::signbit(value),
+              "normalization preserves the signed zero tick");
+        // Neither sign of a zero price tick supplies a quantity step.
+        check(!tick_spec.quantity_grid, "a missing quantity step stays absent");
+        check(tick_spec.price_grid == NativePriceGrid::None, "zero tick does not enable a grid");
+
+        auto requested = complete_spec();
+        requested.price_tick = value;
+        requested.price_grid = NativePriceGrid::QuantizeFills;
+        expect_refusal(requested, Error::GridRequiresPriceTick, Field::PriceGrid);
+        requested.price_grid = NativePriceGrid::QuantizeFillsAndTriggers;
+        expect_refusal(requested, Error::GridRequiresPriceTick, Field::PriceGrid);
     }
     const struct {
         std::optional<double> NativeRunSpec::* member;
@@ -276,10 +341,11 @@ void financial_values_and_options() {
         spec = complete_spec(); spec.fee_kind = fee; spec.fee_value = -0.0;
         check(validate_native_run_spec(spec).ok(), "fee negative zero admitted");
         check(std::signbit(spec.fee_value), "validation preserves negative zero");
+        // Normalizing a zero fee leaves the quantity step absent.
         auto expected = spec; expected.fee_value = 0.0;
         check(normalize_native_run_spec(spec).ok(), "negative-zero normalization succeeds");
         check(!std::signbit(spec.fee_value), "fee canonical zero is positive");
-        check(snapshot(spec) == snapshot(expected), "only admitted zero changes");
+        check(snapshot(spec) == snapshot(expected), "only the fee sign changes");
         expect_acceptance(spec); // Normalization is idempotent.
     }
     for (std::uint32_t unknown : {3u, 4u, std::numeric_limits<std::uint32_t>::max()}) {

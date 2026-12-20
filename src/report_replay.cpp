@@ -6,6 +6,7 @@
 #include "selected_report_view.hpp"
 
 #include <pineforge/version.h>
+#include <pineforge/detail/pinned_bytes.hpp>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -49,6 +50,12 @@ bool same_bits(double a, double b) { return std::memcmp(&a, &b, sizeof a) == 0; 
 struct ReplayRegistry {
     std::mutex mutex;
     std::map<const void*, std::unique_ptr<ReportReplay>> owners;
+    std::size_t limit = CacheDefaults::replay_handle_limit;
+    detail::PinnedBytes pins;
+    void account() noexcept {
+        const auto extra = owners.size() - std::min(owners.size(),limit);
+        pins.set(extra * (sizeof(decltype(owners)::value_type) + 4*sizeof(void*) + sizeof(ReportReplay)));
+    }
 };
 
 ReplayRegistry& replay_registry() {
@@ -78,6 +85,19 @@ const char* descriptors =
 
 void initialize_replay_registry() { (void)replay_registry(); }
 
+void set_replay_handle_limit(std::size_t limit) {
+    auto& registry = replay_registry();
+    const std::lock_guard<std::mutex> lock(registry.mutex);
+    registry.limit = limit;
+    registry.account();
+}
+
+std::size_t replay_handle_count() {
+    auto& registry = replay_registry();
+    const std::lock_guard<std::mutex> lock(registry.mutex);
+    return registry.owners.size();
+}
+
 ReportReplay* find_replay(const void* key) noexcept {
     auto& registry = replay_registry();
     const std::lock_guard<std::mutex> lock(registry.mutex);
@@ -89,20 +109,24 @@ void erase_replay(const void* key) noexcept {
     auto& registry = replay_registry();
     const std::lock_guard<std::mutex> lock(registry.mutex);
     registry.owners.erase(key);
+    registry.account();
 }
 
 void install_replay(const void* key, std::unique_ptr<ReportReplay> replay) {
     auto& registry = replay_registry();
     const std::lock_guard<std::mutex> lock(registry.mutex);
     registry.owners.insert_or_assign(key, std::move(replay));
+    registry.account();
 }
 
 void copy_replay(const void* from, const void* to) {
     auto& registry = replay_registry();
     const std::lock_guard<std::mutex> lock(registry.mutex);
     const auto found = registry.owners.find(from);
-    if (found != registry.owners.end())
+    if (found != registry.owners.end()) {
         registry.owners.emplace(to, found->second->configuration_copy());
+        registry.account();
+    }
 }
 
 void move_replay(const void* from, const void* to) noexcept {
@@ -115,13 +139,14 @@ void move_replay(const void* from, const void* to) noexcept {
         node.key() = to;
         registry.owners.insert(std::move(node)); // node transfer allocates nothing
     }
+    registry.account();
 }
 
 ReportReplay::ReportReplay(std::string path, std::string run_id)
-    : path_(std::move(path)), run_id_(std::move(run_id)) {}
+    : config_(std::make_shared<const Config>(Config{std::move(path),std::move(run_id)})) {}
 
 std::unique_ptr<ReportReplay> ReportReplay::configuration_copy() const {
-    return std::make_unique<ReportReplay>(path_, run_id_);
+    return std::unique_ptr<ReportReplay>(new ReportReplay(config_));
 }
 
 void ReportReplay::begin(const std::string& scratch_dir, double capital, double pointvalue,
@@ -142,11 +167,11 @@ void ReportReplay::begin(const std::string& scratch_dir, double capital, double 
     end_ = end;
     if (selected_) points_.push_back({start_, 0, 0.0, 0.0, EquityBasis::anchor});
     const pf_report_sink_v1 sink{sizeof(pf_report_sink_v1), 1,
-        path_.c_str(), run_id_.c_str(), directory_.c_str()};
+        config_->path.c_str(), config_->run_id.c_str(), directory_.c_str()};
     writer_ = std::make_unique<report_sink::LineWriter>(sink);
     writer_->begin_companion(
         "{\"schema\":\"pf-report-replay\",\"version\":1,\"run_id\":"
-        + report_sink::escaped_string(run_id_) + ",\"engine\":"
+        + report_sink::escaped_string(config_->run_id) + ",\"engine\":"
         + report_sink::escaped_string(PINEFORGE_VERSION_STRING) + ",\"records\":"
         + descriptors + "}");
 }
@@ -248,8 +273,8 @@ void ReportReplay::write_r(std::size_t global, bool terminal) {
             "trades.recut.whole_pnl", "trades.recut.whole_commission",
             "trades.recut.whole_max_runup", "trades.recut.whole_max_drawdown"};
         for (std::size_t i = 0; i < 6; ++i) line += "," + real(values[i], fields[i]);
-        line += row.fees ? "," + real(row.whole_exit_fee, "trades.recut.whole_exit_fee")
-            + "," + real(row.transaction_fee, "trades.recut.transaction_fee") : ",null,null";
+        line += row.exit_fees ? "," + real(row.exit_fees->whole, "trades.recut.whole_exit_fee")
+            + "," + real(row.exit_fees->transaction, "trades.recut.transaction_fee") : ",null,null";
     }
     line += "]";
     writer_->companion_record(line);
@@ -335,7 +360,11 @@ void BacktestEngine::record_report_replay_close(std::size_t global) {
     if (auto* replay = report_replay_state()) replay->close(global);
 }
 void BacktestEngine::record_report_replay_point(const pf_equity_point_t& point) {
-    if (auto* replay = report_replay_state()) replay->point(point, net_profit_sum_);
+    if (auto* replay = report_replay_state()) {
+        // Replay needs the actual addend, while the curve displays the gross move.
+        replay->point({point.time_ms, point.equity, net_open_profit(point.open_profit)},
+                      net_profit_sum_);
+    }
 }
 
 void BacktestEngine::amend_report_replay_point(
@@ -374,8 +403,10 @@ void BacktestEngine::finish_report_replay(const ReportC* out) const {
                 {{"shape", "replay_presenter"}}, "exact replay requires every presented row");
         for (std::int64_t i = 0; i < out->equity_curve_len; ++i)
             replay.write_q(out->equity_curve[i]);
-        for (int i = 0; i < out->trades_len; ++i)
-            replay.write_r(static_cast<std::size_t>(i), out->trades[i].open_at_end != 0);
+        std::size_t index = 0;
+        internal::ReportTradeRows::visit(out->trades, out->trades_len, [&](const TradeC& row) {
+            replay.write_r(index++, row.open_at_end != 0);
+        });
     }
     replay.finish(net_profit_sum_,
                   sink.enabled ? std::string_view(sink.receipt.sha256_hex) : std::string_view{});
@@ -394,6 +425,7 @@ BacktestEngine::ReportSinkState::operator=(ReportSinkState&& other) noexcept {
     report::move_replay(&other, this);
     enabled = other.enabled;
     trade_history_streamable = other.trade_history_streamable;
+    trade_totals_fd = std::exchange(other.trade_totals_fd, -1);
     path = std::move(other.path);
     run_id = std::move(other.run_id);
     scratch_dir = std::move(other.scratch_dir);
@@ -408,11 +440,12 @@ BacktestEngine::ReportSinkState::operator=(ReportSinkState&& other) noexcept {
     equity_tail_stored = other.equity_tail_stored;
     receipt = other.receipt;
     summary = other.summary;
-    std::copy(std::begin(other.equity_prefix), std::end(other.equity_prefix), equity_prefix);
+    equity_prefix = other.equity_prefix;
     output_base = other.output_base;
     selected_equity_stream = std::move(other.selected_equity_stream);
     std::copy(std::begin(other.selected_released_extremes), std::end(other.selected_released_extremes),
               selected_released_extremes);
+    std::fill_n(other.selected_released_extremes, 4, 0.0);
     return *this;
 }
 } // namespace pineforge

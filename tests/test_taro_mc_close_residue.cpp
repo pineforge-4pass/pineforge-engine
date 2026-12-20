@@ -36,7 +36,6 @@ public:
   commission_type_=CommissionType::PERCENT;commission_value_=0;slippage_=0;
   margin_long_=margin_short_=100;pyramiding_=1;qty_step_=.01;
   syminfo_.pointvalue=1;set_syminfo_mintick(.00001);process_orders_on_close_=false;
-  set_margin_call_enabled(true);
   if(c.provider){const int64_t ts[]={1000};const double fx[]={1};
     CHECK(set_account_currency_fx_series(ts,fx,1));}
  }

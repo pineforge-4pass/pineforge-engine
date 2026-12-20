@@ -68,8 +68,9 @@ fills, book and state remain byte-identical.
 | Synthetic `open_at_end` row | `exit_time`, tick-rounded `exit_price`, `pnl`, `pnl_pct`, `commission` |
 | Report / final equity point | `net_profit`; final `time_ms` and `equity` |
 | `metrics.all` and the open lot's side | Net/gross profit or loss and percentages, profit factor, average trade/win/loss and percentages, win/loss ratio, largest win/loss and percentages, commission, expectancy; counts, profitable percentage and streaks only on a PnL sign flip |
-| `metrics.equity` | Terminal-point drawdown/runup extremes and percentages, monthly/bar Sharpe and Sortino, CAGR, Calmar and recovery factor |
+| `metrics.equity` | Monthly/bar Sharpe and Sortino, CAGR and Calmar. Drawdown and run-up percentages stay fixed because both use the amounts and bases saved during execution. |
 
+Account run-up and drawdown keep the execution path's result.
 The projected row retains its old `max_runup`, `max_drawdown` and
 `exit_bar_index`: the quote does not invent a traversed path or an execution
 bar. `buy_hold_return` and its percentage retain the last executed close.

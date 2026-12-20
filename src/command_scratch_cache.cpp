@@ -61,6 +61,12 @@ CachedScratchBacking::CachedScratchBacking(std::unique_ptr<ScratchBacking> inner
     if (storage_bytes_ != 0) {
         bytes_.reset(new (std::nothrow) std::byte[storage_bytes_]);
         if (!bytes_) cache_diagnostics_.allocation_bypassed();
+#ifdef PINEFORGE_READ_COUNTERS
+        // The read-through core later borrows this very allocation.
+        if (bytes_ && read_counters::observer)
+            read_counters::observer->cache(&cache_, storage_bytes_, storage_bytes_,
+                                           sizeof(*this), "command");
+#endif
     }
     // No prefix has been admitted if the optional allocation failed. Core's
     // allocator will return null once, permanently selecting direct I/O.
@@ -69,6 +75,9 @@ CachedScratchBacking::CachedScratchBacking(std::unique_ptr<ScratchBacking> inner
 }
 
 CachedScratchBacking::~CachedScratchBacking() noexcept {
+#ifdef PINEFORGE_READ_COUNTERS
+    if (bytes_ && read_counters::observer) read_counters::observer->release(&cache_);
+#endif
     if (budget_) budget_->release(page_count() * static_cast<std::uint64_t>(page_size()));
 }
 
@@ -79,7 +88,18 @@ std::uint64_t CachedScratchBacking::page_count() const noexcept {
 void* CachedScratchBacking::borrow_storage(void* context, std::size_t size) noexcept {
     auto& self = *static_cast<CachedScratchBacking*>(context);
     // Never construct shared tags over authoritative resident bytes.
-    return !self.resident_ && size <= self.storage_bytes_ ? self.bytes_.get() : nullptr;
+    if (self.resident_ || !self.bytes_) return nullptr;
+    // Full pieces are multiples of the tag alignment. Reserve the one
+    // possible short piece at the far end, even when requested first.
+    const auto line = ReadThroughCache::line_bytes(self.page_size());
+    const auto slots = self.cache_.slot_count();
+    const auto width = ReadThroughCache::step;
+    const auto tail = slots % width;
+    const auto full_bytes = (slots - tail) * line;
+    if (tail && size == tail * line) return self.bytes_.get() + full_bytes;
+    const auto held = self.cache_.stats().current_bytes / line;
+    const auto start = (held - held % width) * line;
+    return start <= full_bytes && size <= full_bytes - start ? self.bytes_.get() + start : nullptr;
 }
 
 void CachedScratchBacking::release_storage(void*, void*, std::size_t) noexcept {

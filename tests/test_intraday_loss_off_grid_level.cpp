@@ -24,8 +24,8 @@ public:
         config.default_qty_value = 100.0;
         config.process_orders_on_close = true;
         config.commission_value = 0.0;
+        config.margin_long = config.margin_short = 0.0;
         configure_pine_strategy(config);
-        set_margin_call_enabled(false);
         set_syminfo_session("24x7");
         set_syminfo_timezone("UTC");
         set_chart_timezone("UTC");

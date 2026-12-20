@@ -1,0 +1,4 @@
+list(APPEND TEST_SOURCES test_shared_entry_fee_balance)
+pineforge_add_unit_test(test_shared_entry_fee_balance)
+list(APPEND TEST_SOURCES test_held_margin_at_call)
+pineforge_add_unit_test(test_held_margin_at_call)

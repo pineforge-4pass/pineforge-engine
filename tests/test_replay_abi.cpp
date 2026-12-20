@@ -31,9 +31,10 @@ struct Report {
 };
 
 void check_frozen_layouts() {
-    // expectation corrected: 6 -> 7, because the public source-adapter
-    // placement struct gains the exit's requested percentage.
-    static_assert(PF_ABI_VERSION == 7, "report replay leaves the current ABI version unchanged");
+    // expectation corrected: 7 -> 8, because the native callback table lost two slots.
+    // expectation corrected: 9 -> 10, because ABI 10 (2.0.0) requires a rebuild for the order
+    // machine, the native margin notice and the pending order mirror (include/pineforge/pineforge.h:109).
+    static_assert(PF_ABI_VERSION == 10, "strategy module ABI version changed");
     static_assert(offsetof(pf_equity_stats_t, sharpe_monthly) == 48,
                   "pf_equity_stats_t::sharpe_monthly moved");
     static_assert(offsetof(pf_equity_stats_t, sortino_monthly) == 56,

@@ -1,7 +1,7 @@
 #pragma once
 
 // Declarations only for borrowed feeds and lower-path sources.
-// This separate namespace is the side channel; native_run_spec_v3 and
+// This separate namespace is the side channel; native_run_spec_v4 and
 // native_host.hpp keep their existing layouts.
 #include <pineforge/bar.hpp>
 #include <pineforge/native_run_spec.hpp>

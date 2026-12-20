@@ -535,7 +535,31 @@ static void test_session_argument_refusals() {
     CHECK(pine_time(bar, "15", "0930-1600:8", "UTC", "15") == bar);
 }
 
+static void test_marked_session_clocks() {
+    constexpr int64_t minute = 60000;
+    constexpr int64_t day = 1440 * minute;
+    constexpr int64_t first = 1577836800000LL;  // Wednesday, 2020-01-01
+    const std::string joined = "0930-1200A0900U1300-1600";
+    const auto open = first + 570 * minute;
+    const auto end = first + 600 * minute;
+    CHECK(pine_time_close(open, "60", "", "", "60", "UTC", joined) == end);
+    CHECK(pineforge::detail::symbol_session_time_close(open, "60", joined, "UTC", "60") == end);
+    CHECK(pine_time_close(open, "60", joined, "UTC", "60") == end);
+    CHECK(pine_time(open, "60", joined, "UTC", "60") == open);
+
+    const std::string dates = "0800-1100#20200101/" + joined + "#20200102/1030-1700";
+    CHECK(pine_session_ismarket(dates, "UTC", first - day + 500 * minute));
+    CHECK(!pine_session_ismarket(dates, "UTC", first + 500 * minute));
+    CHECK(pine_session_ispremarket(dates, "UTC", first + day + 600 * minute));
+    CHECK(pine_session_ispostmarket(dates, "UTC", first + 975 * minute));
+    CHECK(!pine_session_ispostmarket(dates, "UTC", first + day + 975 * minute));
+    CHECK(pine_time_close(open, "60", dates, "UTC", "60") == end);
+    CHECK(pine_time_close(first + day + 645 * minute, "D", dates, "UTC", "60")
+          == first + day + 1020 * minute);
+}
+
 int main() {
+    test_marked_session_clocks();
     test_time_hourly_bucket_utc();
     test_time_session_ny_inside();
     test_time_session_ny_outside();

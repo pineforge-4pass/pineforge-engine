@@ -28,7 +28,8 @@ int main() {
     CHECK(probe.last_error().empty());
     CHECK(probe.trade_count() == 1);
     CHECK(probe.get_trade(0).entry_id == "E");
-    CHECK(probe.get_trade(0).exit_id == "__close__E");
+    // strategy.close("E") closed the lot.
+    CHECK(probe.get_trade(0).exit_id == "Close entry(s) order E");
     CHECK(probe.live_position_size() == 0.0);
     CHECK(probe.broker_state_hash() != before);
     const auto settled_hash = probe.broker_state_hash();

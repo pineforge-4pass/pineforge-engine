@@ -21,13 +21,13 @@ def body(source, method):
     return one(r"(?m)^double " + re.escape(method) + r"\([^)]*\) \{(.*?)^\}", source)
 
 
-def traversal(method, first, last):
+def traversal(method, first, last, window="buffer_"):
     # Sample the bounds of the live loop, including the types of its indices.
     init, cond, step = one(r"\bfor \(([^;]+);([^;]+);([^{};]+?)\) \{", method)
     start = (one(r"\n\s*([\w: ]+\bstart\s*=[^;]+;)", method)
              if re.search(r"\bstart\b", init) else "")
     return f"""
-            constexpr Window buffer_{{static_cast<std::size_t>(length_) + 1}};
+            constexpr Window {window}{{static_cast<std::size_t>(length_) + 1}};
             {start}
             {init};
             if (i != {first} || !({cond})) return false;
@@ -40,12 +40,12 @@ def traversal(method, first, last):
 def probe():
     oscillators = (SRC / "ta_oscillators.cpp").read_text()
     misc = (SRC / "ta_misc.cpp").read_text()
-    cases = {row: traversal(body(source, row), first, last) for row, source, first, last in (
-        ("Rising::compute", oscillators, 1, "INT_MAX"),
-        ("Falling::compute", oscillators, 1, "INT_MAX"),
-        ("PercentRank::compute", misc, 0, "INT_MAX - 1"),
-        ("PercentRank::recompute", misc, 0, "INT_MAX - 1"),
-    )}
+    cases = {}
+    for row in ("Rising::compute", "Falling::compute"):
+        helper = one(r"\breturn (directional_run)\(buffer_, length_,", body(oscillators, row))
+        cases[row] = traversal(body(oscillators, helper), 1, "INT_MAX", "values")
+    for row in ("PercentRank::compute", "PercentRank::recompute"):
+        cases[row] = traversal(body(misc, row), 0, "INT_MAX - 1")
     rci = body(oscillators, "RCI::calculate")
     i_type = one(r"\n    ([\w:]+) i = 0;", rci)
     j_type = one(r"\n        ([\w:]+) j = i;", rci)

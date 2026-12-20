@@ -24,8 +24,11 @@ namespace {
 // the base) so each test can wire up exactly one security with the
 // timeframe combo under test.
 struct ValidationHarness : public pineforge::source::PineStrategyHost {
+    std::size_t publications = 0;
     void on_source_bar(const Bar&) override {}
-    void evaluate_security(int, const Bar&, bool) override {}
+    void evaluate_security(int, const Bar&, bool publish) override {
+        if (publish) ++publications;
+    }
 
     void add_security(const std::string& requested_tf,
                       const std::string& input_tf) {
@@ -288,6 +291,35 @@ void test_security_lower_tf_calendar_month_rejected() {
     std::cout << "test_security_lower_tf_calendar_month_rejected passed.\n";
 }
 
+// A daily bar cannot supply hourly intrabars by subdivision.
+void test_security_lower_tf_missing_feed() {
+    const Bar daily{1, 1, 1, 1, 24, 1'704'067'200'000};
+    std::vector<Bar> hourly;
+    for (int i = 0; i < 24; ++i) {
+        hourly.push_back({1, 1, 1, 1, 1, daily.timestamp + i * 3'600'000});
+    }
+
+    ValidationHarness supplied;
+    supplied.add_security_lower_tf("60", "1D");
+    const bool installed = supplied.set_aux_security_feed(
+        hourly.data(), static_cast<int>(hourly.size()), "60");
+    assert(installed);
+    supplied.run(&daily, 1, "1D", "1D");
+    assert(supplied.last_run_status() == 0 && supplied.last_error().empty());
+    assert(supplied.publications == hourly.size());
+
+    ValidationHarness missing;
+    missing.add_security_lower_tf("60", "1D");
+    missing.run(&daily, 1, "1D", "1D");
+    const auto failure = run_failure_value_of(missing);
+    expect_contains(missing.last_error(),
+                    "no feed is installed for symbol",
+                    "test_security_lower_tf_missing_feed");
+    assert(failure.code == RunFailureCode::other_symbol_feed_missing);
+    assert(run_failure_code_class(failure.code) == RunFailureClass::no_data);
+    assert(missing.publications == 0);
+}
+
 }  // namespace
 
 int main() {
@@ -305,6 +337,7 @@ int main() {
     test_security_empty_request_passthrough();
     test_security_calendar_month_accept();
     test_security_lower_tf_calendar_month_rejected();
+    test_security_lower_tf_missing_feed();
     std::cout << "All test_security_tf_validation tests passed.\n";
     return 0;
 }

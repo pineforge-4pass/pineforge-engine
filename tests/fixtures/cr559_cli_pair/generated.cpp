@@ -665,7 +665,7 @@ public:
     }
     void _pf_set_input_checked(const std::string& _pf_key, const std::string& _pf_value) {
         if (_pf_refuse_failed_setting(nullptr)) throw ::pineforge::checked_settings::Error{PF_SETTINGS_RUN_FAILED, last_error_.c_str()};
-        ::pineforge::checked_settings::require(script_bars_processed() == 0 && stream_phase_ == StreamPhase::IDLE, "settings are frozen after execution begins", PF_SETTINGS_UNSUPPORTED);
+        ::pineforge::checked_settings::require(!settings_in_use(), "settings are frozen after execution begins", PF_SETTINGS_UNSUPPORTED);
         const auto _pf_inputs = _pf_settings_inputs();
         const ::pineforge::checked_settings::Setting* _pf_match = nullptr;
         for (const auto& _pf_input : _pf_inputs) {
@@ -675,12 +675,12 @@ public:
         }
         ::pineforge::checked_settings::require(_pf_match != nullptr, "unknown input key");
         const auto _pf_canonical = ::pineforge::checked_settings::validate(*_pf_match, _pf_value);
-        set_input(_pf_key, _pf_canonical);
-        ::pineforge::checked_settings::require(inputs_.count(_pf_key) && inputs_.at(_pf_key) == _pf_canonical, "input was not installed", PF_SETTINGS_UNSUPPORTED);
+        const bool _pf_written = write_input(_pf_key, _pf_canonical);
+        ::pineforge::checked_settings::require(_pf_written, "input was not installed", PF_SETTINGS_UNSUPPORTED);
     }
     void _pf_set_override_checked(const std::string& _pf_key, const std::string& _pf_value) {
         if (_pf_refuse_failed_setting(nullptr)) throw ::pineforge::checked_settings::Error{PF_SETTINGS_RUN_FAILED, last_error_.c_str()};
-        ::pineforge::checked_settings::require(script_bars_processed() == 0 && stream_phase_ == StreamPhase::IDLE, "settings are frozen after execution begins", PF_SETTINGS_UNSUPPORTED);
+        ::pineforge::checked_settings::require(!settings_in_use(), "settings are frozen after execution begins", PF_SETTINGS_UNSUPPORTED);
         for (const auto& _pf_override : _pf_settings_overrides()) {
             if (_pf_override.name != _pf_key) continue;
             auto _pf_alias = _pf_value;

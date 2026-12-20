@@ -124,8 +124,11 @@ void differential(a5_fixture::Session& session) {
             "map/snapshot/enumeration retained unreachable payloads");
 }
 
-void external_strings_and_aliases(a5_fixture::Session& session) {
+void external_strings_and_aliases(a5_fixture::Session& session, detail::MapStoreHolder& holder) {
     const auto initial_live = session.store->stats().bytes_live;
+    // Opaque handles share the run's element graph. Its control record
+    // belongs to the run, not to either copy of the map.
+    auto& graph = holder.elements().graph();
     {
         auto map = PineMap<ScriptString, ScriptString>::new_();
         ScriptString key(*session.store, std::string_view("key\0tail", 8));
@@ -152,6 +155,7 @@ void external_strings_and_aliases(a5_fixture::Session& session) {
         require(*handles.get(1) == 19 && *shallow.get(1) == 19,
                 "opaque handle fallback changed aliasing");
     }
+    graph.close();
     require(session.store->stats().bytes_live == initial_live,
             "external string map codec retained unreachable roots");
 }
@@ -197,7 +201,7 @@ int main() {
         detail::MapStoreScope map_scope(holder);
         ScriptStringScope string_scope(*session.store);
         differential(session);
-        external_strings_and_aliases(session);
+        external_strings_and_aliases(session, *holder);
         escaping_value_owns_hidden_store();
         std::puts("A5MAP parity: insertion order/bytes/identity/versions/ownership checked");
         return 0;

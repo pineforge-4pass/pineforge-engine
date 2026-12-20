@@ -1,6 +1,6 @@
 #pragma once
 
-// Included within pineforge::native_order::native_order_v8 by native_order.cpp,
+// Included within pineforge::native_order::native_order_v9 by native_order.cpp,
 // after its file-local archive helpers and WorkingRequestCore::JournalStore.
 // The include context preserves the existing helpers' linkage and lookup.
 
@@ -12,18 +12,21 @@ namespace {
 // Raw leaves include padding, so a padding difference conservatively misses.
 struct DefinitionMatchAr {
     static constexpr bool saving = true;
-    const unsigned char* at;
-    std::size_t left;
+    ByteReader& input;
     bool matched = true;
 
-    void raw(const void* value, std::size_t length) noexcept {
+    void raw(const void* value, std::size_t length) {
         if (!matched) return;
-        if (length > left || (length != 0 && std::memcmp(at, value, length) != 0)) {
-            matched = false;
-            return;
+        if (length > input.remaining()) { matched = false; return; }
+        const auto* bytes = static_cast<const unsigned char*>(value);
+        unsigned char block[256];
+        while (length) {
+            const auto take = std::min(length, sizeof(block));
+            input.raw(block, take);
+            if (std::memcmp(block, bytes, take)) { matched = false; return; }
+            bytes += take;
+            length -= take;
         }
-        at += length;
-        left -= length;
     }
     template <class T>
     void operator()(const T& item) {
@@ -33,7 +36,7 @@ struct DefinitionMatchAr {
 
 // One spilled book row, filed under its priority: where its serialized
 // LiveRequest sits in the blob file. state 0: the row is spilled; 1: it came
-// back (or ended) and the entry is dead weight until the next compaction.
+// back (or ended) and its extent is free until revival or compaction.
 struct BookSlot {
     uint64_t offset = 0;
     uint64_t length = 0;
@@ -70,20 +73,23 @@ uint64_t book_key_value(const std::string& key) {
 // The working book's spilled rows: an ordered table keyed by priority (the
 // repository's DiskIdTable, an AVL tree in a scratch file read by position, no
 // resident nodes) whose values say where each row's serialized LiveRequest
-// sits in an append-only blob file, plus a second table that maps the
-// incarnation of a re-priced row to the priority it stands at. Entries of rows
-// that came back are marked dead and skipped; the tables and the blob file are
-// rebuilt from the live entries once the dead outweigh them, so the files stay
-// within a constant factor of the rows they hold. A small ring keeps copies of
-// the last spilled rows a reader asked for.
+// sits in a blob file, plus a second table that maps the incarnation of a
+// re-priced row to its priority. Returning rows leave dead entries. A spill
+// can reuse its own retired bytes, but walks still pay to skip dead entries
+// until a rebuild. A small ring keeps copies of the last rows read.
 struct WorkingRequestCore::BookSpill {
     static constexpr std::size_t kSide = 8;
+    using Transfer = std::array<unsigned char, 4096>;
+    std::size_t transfer_bytes;
+    CacheCapacity index_cache;
+    mutable std::unique_ptr<Transfer> read_line;
+    mutable uint64_t line_first = 0, line_end = 0;
     detail::DiskIdTable<BookSlot> rows;
     detail::DiskIdTable<IncarnationSlot> links;
     ExtFile blobs;
     std::string directory;
     uint64_t alive = 0;     // rows spilled and not yet back: the book's spilled count
-    uint64_t gone = 0;      // dead entries in rows
+    mutable uint64_t dead_work = 0;  // current dead entries plus skips since rebuild
     uint64_t garbage = 0;   // blob bytes no live entry reads
     // How many times compact rebuilt the tables: a table offset taken before
     // a rebuild names nothing after it (hold_scanned). Storage metadata, like
@@ -98,9 +104,7 @@ struct WorkingRequestCore::BookSpill {
     mutable uint64_t lookup_rows = 0;
     mutable uint64_t lookup_steps = 0;
 
-    // Join and wake share one predicate and delta; the 2^-20 relative margin
-    // is chosen for safety, not derived from ulps, and checked against eager geometry.
-    using Reach = bool (*)(bool, double, double, double, double) noexcept;
+    using Reach = NativeExecutionConsumer::DormantReach;
     struct ResidentMeta {
         uint64_t priority = 0;
         double initial = 0.0;
@@ -140,7 +144,11 @@ struct WorkingRequestCore::BookSpill {
     mutable uint64_t projected_reads = 0;
     uint64_t class_guard_failures = 0;
 
-    explicit BookSpill(const std::vector<LiveRequest>& live) {
+    BookSpill(const std::vector<LiveRequest>& live, std::size_t bytes)
+        : transfer_bytes(std::clamp<std::size_t>(bytes, 1, sizeof(Transfer))),
+          index_cache{detail::ScratchRun::current() ? 0
+              : std::min<std::size_t>(bytes / 4, 16 * 1024)},
+          rows(index_cache), links(index_cache) {
         // A fixed resident book, not a key/population admission limit. Files
         // remain unopened until the existing spill path first writes them.
         resident.reserve(kBookMax + 1);
@@ -173,7 +181,7 @@ struct WorkingRequestCore::BookSpill {
     }
     static BookSpill& ensure(WorkingRequestCore& core) {
         if (!core.book_spill_) {
-            auto created = std::make_shared<BookSpill>(core.live_);
+            auto created = std::make_shared<BookSpill>(core.live_, core.instance_->order_transfer_bytes);
             const auto& directory = core.scratch_directory();
             if (!directory.empty()) created->set_directory(directory);
             core.book_spill_ = std::move(created);
@@ -291,6 +299,18 @@ struct WorkingRequestCore::BookSpill {
         std::memcpy(&level, &bits, sizeof(level));
         return level;
     }
+    // Keep the key at the working level. On both admission and wake,
+    // include the first print that rounds into the order's region.
+    static bool reached(const Reach& reachable, bool ge, double level,
+                        const native_matching::GridThreshold& grid) noexcept {
+        const double edge = native_matching::grid_region_threshold(level, ge, grid);
+        return reachable(ge, ge ? std::max(level, edge) : std::min(level, edge));
+    }
+    static bool reached_key(const Reach& reachable, const LevelKey& key,
+                            const native_matching::GridThreshold& grid = {}) noexcept {
+        return reached(reachable, (std::to_integer<unsigned char>(key[0]) & 1u) == 0,
+                       key_level(key), grid);
+    }
     static detail::ScratchStatus compare_keys(void*, const detail::ScratchByteSource& a,
             const detail::ScratchByteSource& b, int& order) noexcept {
         LevelKey left{}, right{};
@@ -364,23 +384,18 @@ struct WorkingRequestCore::BookSpill {
     }
 
     static bool join(WorkingRequestCore& core, const RequestHandle& handle,
-                     const EvaluationContext& context,
-                     double lo, double hi, double delta, Reach reachable) {
+                     const EvaluationContext& context, const DormantSpec& spec) {
         if (!core.book_spill_ || !names_run(handle, core.identity_)) return false;
         auto& book = *core.book_spill_;
-        if (!book.fast_path_ok(core, context) || !reachable) return false;
+        if (!book.fast_path_ok(core, context)) return false;
         const std::size_t at = core.repriced_.empty()
                 ? book_position<false>(core.live_, handle.incarnation)
                 : core.repriced_position(handle.incarnation);
         if (at == core.live_.size() || book.resident[at].dormant) return false;
         const auto& row = core.live_[at];
-        DormantSpec spec;
-        if (!dormant_class(core, row, spec) || !class_permitted(core, context, spec.cls)
+        if (!class_permitted(core, context, spec.cls)
             || !point_eligible(row.birth(), context.cursor.point.ordinal,
-                               context.cursor.point.effective_time_ms)
-            || !std::isfinite(lo) || !std::isfinite(hi) || lo > hi
-            || !std::isfinite(delta) || delta < 0.0
-            || reachable(spec.ge, spec.level, lo, hi, delta)) return false;
+                               context.cursor.point.effective_time_ms)) return false;
         const auto& allowance = std::get<AllowanceUnits>(row.allowance);
         if (allowance.point_ordinal != context.cursor.point.ordinal
             || allowance.initial != spec.initial || allowance.left != spec.initial) return false;
@@ -415,8 +430,8 @@ struct WorkingRequestCore::BookSpill {
         assert(!resident[at].dormant);
     }
     uint64_t wake_by_price(WorkingRequestCore& core, const EvaluationContext& context,
-                          double lo, double hi, double delta, Reach reachable) {
-        if (!fast_path_ok(core, context) || !reachable) return 0;
+                          const Reach& reachable, const native_matching::GridThreshold& grid) {
+        if (!fast_path_ok(core, context)) return 0;
         uint64_t woken = 0;
         for (unsigned list = 0; list != 4; ++list) {
             if (!class_permitted(core, context, list / 2)) continue;
@@ -425,14 +440,16 @@ struct WorkingRequestCore::BookSpill {
             while (fast_path_ok(core, context)) {
                 detail::ScratchHandle handle = detail::scratch_no_handle;
                 const auto status = level_index->lower_bound(probe, handle);
-                if (status == detail::ScratchStatus::end) break;
+                // List prefixes increase in index order. Past the last key
+                // there cannot be a candidate in any later list either.
+                if (status == detail::ScratchStatus::end) return woken;
                 if (!index_ok(status)) return woken;
                 if (handle == detail::scratch_no_handle) break;
                 LevelKey key{};
                 IndexValue value{};
                 if (!index_record(handle, key, value)) return woken;
                 if (key[0] != prefix) break;
-                if (!reachable((list & 1u) == 0, key_level(key), lo, hi, delta)) break;
+                if (!reached_key(reachable, key, grid)) break;
                 const uint64_t priority = load_be(key.data() + 9);
                 const uint64_t incarnation = load_be(value.data());
                 const std::size_t at = book_position<true>(core.live_, priority);
@@ -636,17 +653,84 @@ struct WorkingRequestCore::BookSpill {
         links.set_directory(value);
         blobs.set_directory(value);
     }
+    // A decoder owns its transfer buffer. Keep adjacent serialized rows
+    // together in a separate line, including across compaction's copy loop.
+    void read_blob(uint64_t offset, void* out, std::size_t size) const {
+        if (index_cache.capacity_bytes >= sizeof(Transfer) && !read_line)
+            read_line.reset(new (std::nothrow) Transfer);
+        if (!read_line || size >= sizeof(Transfer) || offset > blobs.size()
+            || size > blobs.size() - offset) {
+            blobs.read(offset, out, size);
+            return;
+        }
+        auto* dest = static_cast<unsigned char*>(out);
+        while (size) {
+            if (offset < line_first || offset >= line_end) {
+                line_end = 0;
+                line_first = offset - offset % read_line->size();
+                const auto count = std::min<uint64_t>(read_line->size(), blobs.size() - line_first);
+                blobs.read(line_first, read_line->data(), count);
+                line_end = line_first + count;
+            }
+            const auto n = std::min<uint64_t>(size, line_end - offset);
+            std::memcpy(dest, read_line->data() + (offset - line_first), n);
+            dest += n;
+            offset += n;
+            size -= n;
+        }
+    }
+    struct BlobInput {
+        const BookSpill& book;
+        uint64_t offset;
+        uint64_t left;
+        Transfer bytes;
+        static std::size_t refill(void* context) {
+            auto& source = *static_cast<BlobInput*>(context);
+            const auto n = static_cast<std::size_t>(
+                std::min<uint64_t>(source.book.transfer_bytes, source.left));
+            source.book.read_blob(source.offset, source.bytes.data(), n);
+            source.offset += n;
+            source.left -= n;
+            return n;
+        }
+        ByteReader reader(const BookSlot& slot) {
+            offset = slot.offset;
+            left = slot.length;
+            return ByteReader(bytes.data(), left, this, refill);
+        }
+    };
+    // A retired extent can be reused. For a live row stage the entire new
+    // value before changing the slot, even when the lengths agree.
+    void write_row(const LiveRequest& row, uint64_t offset, uint64_t length) {
+        line_end = 0;
+        Transfer buffer;
+        const auto encode = [&](auto write) {
+            auto left = length;
+            auto emit = [&](const void* bytes, std::size_t n) {
+                if (n > left) throw detail::ScratchIoError(EIO, "native book size changed");
+                write(bytes, n);
+                left -= n;
+            };
+            SpanningSaveAr<decltype(emit)> ar{emit, buffer.data(), transfer_bytes};
+            ar(row);
+            ar.flush();
+            if (left) throw detail::ScratchIoError(EIO, "native book size changed");
+        };
+        if (offset == blobs.size()) blobs.append(encode);
+        else encode([&](const void* bytes, std::size_t n) {
+            blobs.write(offset, bytes, n);
+            offset += n;
+        });
+    }
     // Writes `row` out and files it under its priority. The caller drops the
     // resident row once this has returned.
     void spill(const LiveRequest& row, const ResidentMeta& meta) {
-        ByteWriter out;
-        SaveAr ar{out};
+        JournalSizeAr ar;
         ar(row);
         const uint64_t priority = row.priority();
         const uint64_t incarnation = row.handle().incarnation;
         BookSlot slot;
-        slot.offset = blobs.append(out.data(), out.size());
-        slot.length = out.size();
+        slot.length = ar.length;
         slot.incarnation = incarnation;
         if (meta.dormant) {
             const auto& r = reg[meta.cls];
@@ -656,28 +740,59 @@ struct WorkingRequestCore::BookSpill {
                 slot.stamp = r.seq - 1;
             }
         }
-        if (priority != incarnation) {
-            IncarnationSlot link;
-            link.priority = priority;
-            const auto linked = links.insert(book_key(incarnation), link);
-            if (!linked.second) links.set(linked.first, link);
-        }
-        const auto placed = rows.insert(book_key(priority), slot);
-        if (!placed.second) {
-            // The row was spilled before and came back: its entry is revived.
-            const BookSlot old = rows.get(placed.first);
-            rows.set(placed.first, slot);
-            if (old.state != 0) --gone;
-            else garbage += old.length;
+        // Finish the record and its reverse link before publishing the slot.
+        const auto write_slot = [&](uint64_t offset) {
+            slot.offset = offset;
+            write_row(row, offset, slot.length);
+            if (priority != incarnation) {
+                IncarnationSlot link;
+                link.priority = priority;
+                const auto linked = links.insert(book_key(incarnation), link);
+                if (!linked.second) links.set(linked.first, link);
+            }
+            return slot;
+        };
+        const auto placed = rows.insert_with(book_key(priority), [&] {
+            return write_slot(blobs.size());
+        });
+        if (placed.second) return;
+
+        // Only a retired slot has bytes that no reader can still reach.
+        const BookSlot old = rows.get(placed.first);
+        const bool reuse = old.state != 0 && old.length == slot.length;
+        rows.set(placed.first, write_slot(reuse ? old.offset : blobs.size()));
+        if (old.state != 0) {
+            --dead_work;
+            if (reuse) garbage -= old.length;
+        } else {
+            garbage += old.length;
         }
     }
-    LiveRequest read(const WorkingRequestCore& core, const BookSlot& slot) const {
-        std::vector<unsigned char> bytes(static_cast<std::size_t>(slot.length));
-        blobs.read(slot.offset, bytes.data(), bytes.size());
-        ByteReader in(bytes.data(), bytes.size());
+    LiveRequest read(const WorkingRequestCore& core, uint64_t at) {
+        auto slot = rows.get(at);
+        return read(core, at, slot);
+    }
+    LiveRequest read(const WorkingRequestCore& core, uint64_t at, BookSlot& slot) {
+        auto& peak = core.instance_->peaks.book_transfer;
+        peak = std::max(peak, static_cast<std::size_t>(std::min<uint64_t>(slot.length, transfer_bytes)));
+        BlobInput source{*this, 0, 0, {}};
+        auto in = source.reader(slot);
         LoadAr ar{in};
         LiveRequest row;
-        ar(row);
+        // The request archive restores the destination, if present, before
+        // project() applies any pending allowance changes to this row.
+        if (archive_io(ar, row) == 0) {
+            if (!core.journal_ || !core.journal_->decision_rate)
+                throw detail::ScratchIoError(EIO, "missing rate lookup for archived order");
+            const auto& run = *core.journal_;
+            row.opening_fx = run.decision_rate(row.birth().decision_time_lower_bound);
+            // Older records stored the ceiling in account money. Convert
+            // it once at the decision rate, before saving the quoted price.
+            if (const auto limit = row.opening_price_limit())
+                row.sizing_scope = *limit / *row.opening_fx;
+            // Publish the new extent before projecting the current allowance.
+            rewrite(at, slot, row);
+        }
         project(core, slot, row);
         if (!row.definition || !core.journal_ || core.journal_->codec) return row;
         const JournalStore& journal = *core.journal_;
@@ -702,27 +817,24 @@ struct WorkingRequestCore::BookSpill {
         // serialized prefix, including request (an owner's external openings
         // among it, handle by handle), predecessor, origin, root and
         // kept_binding; the decoded owner survives every mismatch unchanged.
-        DefinitionMatchAr match{bytes.data(), bytes.size()};
+        auto comparison = source.reader(slot);
+        DefinitionMatchAr match{comparison};
         match(*resident);
         if (match.matched) row.definition = *resident;
         return row;
     }
-    // Replaces the serialized row of the live entry at `at`, keeping its
-    // priority. Bytes of the same length (a refreshed allowance usually is)
-    // overwrite the old ones in place; anything else is appended and the
-    // entry points at it, the old bytes becoming garbage.
-    void rewrite(uint64_t at, BookSlot slot, const LiveRequest& row) {
-        assert((slot.dormancy & 1u) == 0);  // only BookClose refreshes rewrite
-        ByteWriter out;
-        SaveAr ar{out};
+    // Only a complete single transfer may overwrite a live slot in place.
+    void rewrite(uint64_t at, BookSlot& slot, const LiveRequest& row) {
+        JournalSizeAr ar;
         ar(row);
-        if (out.size() == slot.length) {
-            blobs.write(slot.offset, out.data(), out.size());
+        if (ar.length == slot.length && ar.length <= transfer_bytes) {
+            write_row(row, slot.offset, slot.length);
             return;
         }
         const uint64_t old_length = slot.length;
-        slot.offset = blobs.append(out.data(), out.size());
-        slot.length = out.size();
+        slot.offset = blobs.size();
+        slot.length = ar.length;
+        write_row(row, slot.offset, slot.length);
         rows.set(at, slot);
         garbage += old_length;
     }
@@ -757,7 +869,7 @@ struct WorkingRequestCore::BookSpill {
     }
     void retired(const BookSlot& slot, uint64_t priority) noexcept {
         garbage += slot.length;
-        ++gone;
+        ++dead_work;
         if (priority == slot.incarnation) return;
         try {
             const auto found = links.find(book_key(slot.incarnation));
@@ -770,7 +882,12 @@ struct WorkingRequestCore::BookSpill {
         }
     }
     uint64_t alive_from(uint64_t at) const {
-        while (at != 0 && rows.get(at).state != 0) at = rows.next_sorted(at);
+        // Reuse can leave a sparse index indefinitely. Count each skip toward
+        // the existing row budget; only a writer may rebuild the table.
+        while (at != 0 && rows.get(at).state != 0) {
+            ++dead_work;
+            at = rows.next_sorted(at);
+        }
         return at;
     }
     uint64_t first_alive() const { return alive_from(rows.first_sorted()); }
@@ -788,24 +905,31 @@ struct WorkingRequestCore::BookSpill {
     }
     const LiveRequest* stash(LiveRequest row) const { return keep(std::move(row)).get(); }
     bool worth_compacting() const {
-        return gone > 2 * alive + 64 || garbage > blobs.size() / 2 + (uint64_t{1} << 20);
+        return dead_work > 2 * alive + 64 || garbage > blobs.size() / 2 + (uint64_t{1} << 20);
     }
     // Rebuilds both tables and the blob file from the entries that still
     // stand. Table offsets taken before are no longer valid.
     void compact() {
-        detail::DiskIdTable<BookSlot> fresh_rows;
-        detail::DiskIdTable<IncarnationSlot> fresh_links;
+        detail::DiskIdTable<BookSlot> fresh_rows(index_cache);
+        detail::DiskIdTable<IncarnationSlot> fresh_links(index_cache);
         ExtFile fresh_blobs;
         if (!directory.empty()) {
             fresh_rows.set_directory(directory);
             fresh_links.set_directory(directory);
             fresh_blobs.set_directory(directory);
         }
+        Transfer buffer;
         for (uint64_t at = first_alive(); at != 0; at = next_alive(at)) {
             BookSlot slot = rows.get(at);
-            std::vector<unsigned char> bytes(static_cast<std::size_t>(slot.length));
-            blobs.read(slot.offset, bytes.data(), bytes.size());
-            slot.offset = fresh_blobs.append(bytes.data(), bytes.size());
+            slot.offset = fresh_blobs.append([&](auto write) {
+                for (uint64_t copied = 0; copied < slot.length;) {
+                    const auto n = static_cast<std::size_t>(
+                        std::min<uint64_t>(slot.length - copied, transfer_bytes));
+                    read_blob(slot.offset + copied, buffer.data(), n);
+                    write(buffer.data(), n);
+                    copied += n;
+                }
+            });
             const std::string key = rows.key(at);
             const uint64_t priority = book_key_value(key);
             fresh_rows.insert(key, slot);
@@ -817,8 +941,9 @@ struct WorkingRequestCore::BookSpill {
         }
         rows = std::move(fresh_rows);
         links = std::move(fresh_links);
+        line_end = 0;
         blobs = std::move(fresh_blobs);
-        gone = 0;
+        dead_work = 0;
         garbage = 0;
         ++generation;
     }

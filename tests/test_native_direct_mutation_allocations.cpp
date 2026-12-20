@@ -57,6 +57,9 @@ int checks = 0;
 } while (0)
 
 enum class Mode { Bracket, Market, Reissue };
+// Ten events per completed pair, plus one per stop. At this spacing the
+// full run spills a prefix that fits in the four decoded pages.
+constexpr int kBracketPeriod = 20;
 
 const char* mode_name(Mode mode) {
     switch (mode) {
@@ -144,21 +147,25 @@ public:
         if (counting_) ++bars_seen;
         const double position = physical_position().signed_units;
         if (mode_ == Mode::Bracket) {
-            if (position == 0.0 && bar_ % 10 == 0) {
+            if (position == 0.0 && bar_ % kBracketPeriod == 0) {
                 no::Request entry{no::Transact{1.0}, "E", ""};
                 const auto accepted = command([&] { return submit(entry); });
                 if (accepted.handle) {
                     no::WaitForApplied wait;
                     wait.parent = *accepted.handle;
+                    // Two fixed claims would leave the second with no units.
+                    // Both prices compete for the opening after it fills.
+                    wait.first_match = no::NativeArmFirstMatch::AfterArmPrint;
                     no::Member member;
                     member.group = static_cast<std::uint64_t>(bar_);
-                    no::Request take{no::Reduce{no::ExplicitUnits{1.0}}, "x", ""};
+                    no::Request take{no::Reduce{no::OwnerOpenedUnits{}}, "x", ""};
                     take.trigger = no::Limit{snap(bar.close * 1.004)};
                     take.owner = wait;
                     take.group = member;
-                    no::Request stop{no::Reduce{no::ExplicitUnits{1.0}}, "x", ""};
+                    no::Request stop{no::Reduce{no::OwnerOpenedUnits{}}, "x", ""};
                     stop.trigger = no::Stop{snap(bar.close * 0.996)};
                     stop.owner = wait;
+                    member.cohort = 1;
                     stop.group = member;
                     command([&] { return submit(take); });
                     command([&] { return submit(stop); });
@@ -234,10 +241,9 @@ NativeRunSpec make_spec(NativeEventRetention retention) {
     return spec;
 }
 
-void witness(Mode mode) {
-    const int bars = 4000;
+void witness(Mode mode, const std::vector<Bar>& tape) {
+    const int bars = static_cast<int>(tape.size());
     const int warmup = 1000;
-    const std::vector<Bar> tape = make_bars(bars);
     Book book(mode, warmup, bars);
     CHECK(book.configure_native(make_spec(NativeEventRetention::Window)).status
           == NativeSetupStatus::Applied);
@@ -318,9 +324,8 @@ void full_read_budget_control() {
 
 // The whole record of a Full run, read once: a result vector plus the decoded
 // definitions in spilled pages; the read time is printed for comparison.
-void full_read() {
-    const int bars = 4000;
-    const std::vector<Bar> tape = make_bars(bars);
+void full_read(const std::vector<Bar>& tape) {
+    const int bars = static_cast<int>(tape.size());
     Book book(Mode::Bracket, bars + 1, bars);
     CHECK(book.configure_native(make_spec(NativeEventRetention::Full)).status
           == NativeSetupStatus::Applied);
@@ -352,11 +357,19 @@ void full_read() {
 }  // namespace
 
 int main() {
-    witness(Mode::Bracket);
-    witness(Mode::Market);
-    witness(Mode::Reissue);
+    const auto tape = make_bars(4000);
+    auto bracket = tape;
+    // Each entry fills at the next open. Alternate the only extreme that
+    // reaches 0.4%; the ordinary walk and wick together stay below it.
+    for (std::size_t i = kBracketPeriod; i < bracket.size(); i += 2 * kBracketPeriod)
+        bracket[i].high = snap(bracket[i].open * 1.006);
+    for (std::size_t i = 2 * kBracketPeriod; i < bracket.size(); i += 2 * kBracketPeriod)
+        bracket[i].low = snap(bracket[i].open * 0.994);
+    witness(Mode::Bracket, bracket);
+    witness(Mode::Market, tape);
+    witness(Mode::Reissue, tape);
     full_read_budget_control();
-    full_read();
+    full_read(bracket);
     std::printf("%d checks\n", checks);
     if (failures == 0) {
         std::printf("test_native_direct_mutation_allocations: ok\n");

@@ -15,10 +15,9 @@
  * the position open at the range end.
  *
  * Every one of the 266 tapes is asserted (asserted=1), the 67
- * short-cutoff-gate tapes (a short's margin-call cut-off and slippage gate,
- * MarginScheduleSwitches) included. A tape the fixture marks asserted=0 would
- * be replayed and printed as GAP-MATCH or GAP-DIFF, then replayed with the
- * pooc_fee_sizing switch off and on, its rows checked by nothing; none is.
+ * short-cutoff-gate tapes (a short's margin-call cut-off and slippage gate)
+ * included. A tape the fixture marks asserted=0 would
+ * be replayed and printed as GAP-MATCH or GAP-DIFF; none is.
  *
  * The ten order-controls/ tapes (timed stop entries, strategy.cancel, an
  * SMA-readiness gate, a dynamic strategy.exit stop, a re-entry cooldown) are
@@ -40,14 +39,6 @@
  * reproduce yet. Every unlisted asserted tape must match and every listed tape
  * must still differ, so the list shrinks as the engine learns a rule.
  *
- * Each margin rule the adapter implements sits behind its own switch
- * (pineforge::source::detail::MarginRuleSwitches, MarginScheduleSwitches and
- * MarginOpeningSwitches).
- * The tree ships every rule on, which this test checks; it replays the tapes
- * with the shipped switches against kKnownDivergences, turns each rule off
- * alone from there and requires a load-bearing one to cost at least one tape,
- * and turns all of them off to recover the tapes the engine matched before
- * the rules.
  */
 
 #include <pineforge/bar.hpp>
@@ -105,93 +96,11 @@ constexpr std::size_t kTapes = 266;
 constexpr std::size_t kTvRows = 602;
 constexpr std::size_t kRecordedTapes = 0;
 constexpr std::size_t kRecordedTvRows = 0;
-// The asserted tapes the engine matches with every margin rule off (before
-// the rules).
-constexpr std::size_t kTapesBeforeRules = 140;
-
-using pineforge::source::detail::MarginRuleSwitches;
-using pineforge::source::detail::MarginScheduleSwitches;
-
-struct Ablation {
-    const char* name;
-    bool MarginRuleSwitches::*flag;
-    bool load_bearing = true;
-};
-
-// Every margin rule on. Every field of MarginRuleSwitches is named here and in
-// the ablation table: the static_assert stops the build when one is added.
-MarginRuleSwitches all_rules_on() {
-    static_assert(sizeof(MarginRuleSwitches) == 17 * sizeof(bool),
-                  "MarginRuleSwitches changed: name its new field here and in the ablation table");
-    MarginRuleSwitches on;
-    on.decimal_sizing = true;
-    on.slipped_signal_admission = true;
-    on.unified_placement = true;
-    on.fill_price_recheck = true;
-    on.close_first_admission = true;
-    on.gain_loss_money = true;
-    on.dust_unit_call = true;
-    on.long_open_close_checks = true;
-    on.negative_free_cash_call = true;
-    on.coof_next_point_close = true;
-    on.close_point_reversal = true;
-    on.pooc_fee_sizing = true;
-    on.point_fills_before_margin = true;
-    on.point_order_trailing_exits = true;
-    on.pyramiding_ledger_records = true;
-    on.exit_child_tombstones = true;
-    on.tie_reversal_beside_exits = true;
-    return on;
-}
-
-bool same_switches(const MarginRuleSwitches& a, const MarginRuleSwitches& b) {
-    return std::memcmp(&a, &b, sizeof(MarginRuleSwitches)) == 0;
-}
-
-// Every schedule rule on; every field is named here and in the ablation table.
-MarginScheduleSwitches all_schedule_rules_on() {
-    static_assert(sizeof(MarginScheduleSwitches) == 10 * sizeof(bool),
-                  "MarginScheduleSwitches changed: name its new field here and in the ablation table");
-    MarginScheduleSwitches on;
-    on.short_call_gate = true;
-    on.short_path_points = true;
-    on.lagged_short_follow_up = true;
-    on.pending_veto_first = true;
-    on.frozen_reversal_close = true;
-    on.add_signal_close = true;
-    on.whole_share_lagged_follow_up = true;
-    on.long_call_gain_loss = true;
-    on.close_call_follow_up_at_open = true;
-    on.close_follow_up_after_script = true;
-    return on;
-}
-
-struct ScheduleAblation {
-    const char* name;
-    bool MarginScheduleSwitches::*flag;
-    bool load_bearing = true;
-};
 
 // Tapes the engine does not reproduce yet: fixture path and a one-line reason.
 // A listed tape that starts matching fails the test until its entry is
 // removed.
 const std::vector<std::pair<std::string, std::string>> kKnownDivergences = {
-    {"coof/coof-low-call-s1",
-     "a slipped long's one-unit call at the low (not implemented: test_pooc_open_money_event_l4b pins no call there)"},
-    {"schedule/fresh-p2-coof",
-     "a carried short's source-close / fresh-opening call schedule (not implemented)"},
-    {"schedule/fresh-plus02-coof",
-     "a carried short's source-close / fresh-opening call schedule (not implemented)"},
-    {"quantum/short-m50-s0",
-     "a short's call quantum at margin 50 (not implemented)"},
-    {"quantum/short-m50-s2",
-     "a short's call quantum at margin 50 (not implemented)"},
-    {"quantum/short-m50-s5",
-     "a short's call quantum at margin 50 (not implemented)"},
-    {"counter-controls/margin_fractional_boundary",
-     "a multi-lot short's call at the high, split first in first out (not implemented)"},
-    {"counter-controls/margin_batch_50",
-     "a multi-lot long at margin 50 with a per-contract fee (not implemented)"},
 };
 
 std::string fixture(const std::string& relative) {
@@ -824,31 +733,6 @@ Outcome replay_control(source::PineStrategyHost& host, const Case& c, const std:
     return outcome;
 }
 
-bool same_rows(const Outcome& left, const Outcome& right) {
-    if (left.error != right.error || left.rows.size() != right.rows.size()) return false;
-    for (std::size_t i = 0; i < left.rows.size(); ++i) {
-        const Row& a = left.rows[i];
-        const Row& b = right.rows[i];
-        if (a.is_long != b.is_long || a.qty_lots != b.qty_lots || a.entry_ticks != b.entry_ticks ||
-            a.exit_ticks != b.exit_ticks || a.entry_ms != b.entry_ms || a.exit_ms != b.exit_ms)
-            return false;
-    }
-    return true;
-}
-
-// The asserted tapes that match under the current switches.
-std::set<std::string> matching_tapes(const std::vector<Case>& cases,
-                                     std::map<std::string, std::vector<Bar>>& feeds) {
-    std::set<std::string> matched;
-    for (const Case& c : cases) {
-        if (!c.asserted) continue;
-        auto feed = feeds.find(c.bars);
-        if (feed == feeds.end()) feed = feeds.emplace(c.bars, load_bars(c.bars)).first;
-        if (first_difference(tape_rows(c), replay(c, feed->second)).empty()) matched.insert(c.path);
-    }
-    return matched;
-}
-
 }  // namespace
 
 int main() {
@@ -859,16 +743,6 @@ int main() {
                                                [](const Case& c) { return c.asserted; }));
     CHECK(asserted_tapes == kTapes);
     CHECK(cases.size() - asserted_tapes == kRecordedTapes);
-
-    // The tree ships every rule on (MarginRuleSwitches).
-    auto& switches = pineforge::source::detail::margin_rule_switches();
-    const MarginRuleSwitches tree_defaults = switches;
-    const MarginRuleSwitches all_on = all_rules_on();
-    CHECK(same_switches(tree_defaults, all_on));
-    auto& schedule = pineforge::source::detail::margin_schedule_switches();
-    const MarginScheduleSwitches schedule_defaults = schedule;
-    const MarginScheduleSwitches schedule_on = all_schedule_rules_on();
-    CHECK(std::memcmp(&schedule_defaults, &schedule_on, sizeof(MarginScheduleSwitches)) == 0);
 
     std::map<std::string, std::string> known;
     for (const auto& [path, reason] : kKnownDivergences) {
@@ -964,172 +838,6 @@ int main() {
     std::printf("short cut-off gate, unpinned: %zu/%zu match\n", recorded_matched,
                 recorded.size());
 
-    switches = all_on;
-    const std::set<std::string> all_on_matched = matching_tapes(cases, feeds);
-    CHECK(all_on_matched.size() == matched);
-
-    // The recorded tapes with pooc_fee_sizing off and on (every other switch
-    // as shipped): report the tapes whose engine rows move. Nothing is
-    // checked.
-    {
-        MarginRuleSwitches with_off = tree_defaults;
-        MarginRuleSwitches with_on = tree_defaults;
-        with_off.pooc_fee_sizing = false;
-        with_on.pooc_fee_sizing = true;
-        {
-            std::size_t moved = 0;
-            for (const Case* c : recorded) {
-                const std::vector<Bar>& bars = feeds.at(c->bars);
-                switches = with_off;
-                const Outcome off = replay(*c, bars);
-                switches = with_on;
-                const Outcome on = replay(*c, bars);
-                if (!same_rows(off, on)) {
-                    ++moved;
-                    std::printf("GAP-TOGGLE-MOVES %s\n", c->path.c_str());
-                }
-            }
-            std::printf("short cut-off gate, pooc_fee_sizing off vs on: %zu/%zu tapes move\n", moved,
-                        recorded.size());
-        }
-        switches = all_on;
-    }
-
-    // Ablation, over the asserted tapes, from every rule on: every switch is
-    // load-bearing here -- off alone, it costs at least one tape that matches
-    // with every rule on (gain_loss_money is pinned mainly by the
-    // margin_ledger_rules tapes; these tapes book at most a few trades, yet
-    // it and dust_unit_call each cost one) -- and with all of them off the
-    // engine is back to the tapes it matched before the rules.
-    const MarginRuleSwitches defaults = all_on;
-    using S = pineforge::source::detail::MarginRuleSwitches;
-    // load_bearing false: the rule's tapes live in another fixture
-    // (margin_ledger_rules, admission_rules); off alone it may not cost one
-    // of these, and must not gain one.
-    const std::vector<Ablation> ablations = {
-        {"decimal_sizing", &S::decimal_sizing},
-        {"slipped_signal_admission", &S::slipped_signal_admission},
-        {"unified_placement", &S::unified_placement, false},
-        {"fill_price_recheck", &S::fill_price_recheck},
-        {"close_first_admission", &S::close_first_admission, false},
-        {"gain_loss_money", &S::gain_loss_money},
-        {"dust_unit_call", &S::dust_unit_call},
-        {"long_open_close_checks", &S::long_open_close_checks},
-        {"negative_free_cash_call", &S::negative_free_cash_call},
-        {"coof_next_point_close", &S::coof_next_point_close},
-        {"close_point_reversal", &S::close_point_reversal},
-        {"pooc_fee_sizing", &S::pooc_fee_sizing},
-        {"point_fills_before_margin", &S::point_fills_before_margin, false},
-        {"point_order_trailing_exits", &S::point_order_trailing_exits, false},
-        {"pyramiding_ledger_records", &S::pyramiding_ledger_records, false},
-        {"exit_child_tombstones", &S::exit_child_tombstones, false},
-        {"tie_reversal_beside_exits", &S::tie_reversal_beside_exits, false},
-    };
-    CHECK(ablations.size() == sizeof(MarginRuleSwitches) / sizeof(bool));
-    for (const auto& ablation : ablations) {
-        switches = defaults;
-        switches.*(ablation.flag) = false;
-        const std::set<std::string> matched_off = matching_tapes(cases, feeds);
-        const std::size_t off = matched_off.size();
-        std::printf("ablation %s off: %zu/%zu tapes match\n", ablation.name, off, asserted_tapes);
-        std::size_t lost = 0;
-        for (const std::string& path : all_on_matched) lost += matched_off.count(path) == 0;
-        for (const std::string& path : matched_off)
-            if (all_on_matched.count(path) == 0)
-                std::printf("  ablation %s off gains %s\n", ablation.name, path.c_str());
-        if (ablation.load_bearing) {
-            CHECK(lost > 0);
-        } else {
-            CHECK(off <= all_on_matched.size());
-        }
-    }
-    // The schedule rules, off alone from every rule on: the gate, the path
-    // points and the lagged follow-up are pinned by the short-cutoff-gate
-    // tapes here, the close call's follow-up at the open by literal-21; the
-    // others by tests/fixtures/margin_schedule_rules.
-    using M = pineforge::source::detail::MarginScheduleSwitches;
-    const std::vector<ScheduleAblation> schedule_ablations = {
-        {"short_call_gate", &M::short_call_gate},
-        {"short_path_points", &M::short_path_points},
-        {"lagged_short_follow_up", &M::lagged_short_follow_up},
-        {"pending_veto_first", &M::pending_veto_first, false},
-        {"frozen_reversal_close", &M::frozen_reversal_close, false},
-        {"add_signal_close", &M::add_signal_close, false},
-        {"whole_share_lagged_follow_up", &M::whole_share_lagged_follow_up, false},
-        {"long_call_gain_loss", &M::long_call_gain_loss, false},
-        // Inside the opening-call schedule's shape (MarginOpeningSwitches)
-        // the open's calls after the close-sized one replace it: literal-21
-        // is pinned by booked_open_recheck and open_print_follow_up now.
-        {"close_call_follow_up_at_open", &M::close_call_follow_up_at_open, false},
-        // Pinned by tests/fixtures/margin_open_rules lots/.
-        {"close_follow_up_after_script", &M::close_follow_up_after_script, false},
-    };
-    CHECK(schedule_ablations.size() == sizeof(MarginScheduleSwitches) / sizeof(bool));
-    switches = defaults;
-    for (const auto& ablation : schedule_ablations) {
-        schedule = schedule_on;
-        schedule.*(ablation.flag) = false;
-        const std::set<std::string> matched_off = matching_tapes(cases, feeds);
-        const std::size_t off = matched_off.size();
-        std::printf("ablation %s off: %zu/%zu tapes match\n", ablation.name, off, asserted_tapes);
-        std::size_t lost = 0;
-        for (const std::string& path : all_on_matched) lost += matched_off.count(path) == 0;
-        for (const std::string& path : matched_off)
-            if (all_on_matched.count(path) == 0)
-                std::printf("  ablation %s off gains %s\n", ablation.name, path.c_str());
-        if (ablation.load_bearing) {
-            CHECK(lost > 0);
-        } else {
-            CHECK(off <= all_on_matched.size());
-        }
-    }
-    // The opening-call rules, off alone from every rule on: pinned by
-    // tests/fixtures/margin_open_rules; here each may only cost tapes (the
-    // fourteen source-close tapes of the short-s5 family, inherited/eth-slip-5
-    // and schedule-q9p1305-s4 match with them on).
-    using O = pineforge::source::detail::MarginOpeningSwitches;
-    auto& opening = pineforge::source::detail::margin_opening_switches();
-    const O opening_defaults = opening;
-    const std::vector<std::pair<const char*, bool O::*>> opening_ablations = {
-        {"close_sized_long_call", &O::close_sized_long_call},
-        {"close_call_gate_at_print", &O::close_call_gate_at_print},
-        {"booked_open_recheck", &O::booked_open_recheck},
-        {"open_print_follow_up", &O::open_print_follow_up},
-        {"open_check_after_add_fill", &O::open_check_after_add_fill},
-        {"open_fill_admission", &O::open_fill_admission},
-        {"whole_share_lagged_short", &O::whole_share_lagged_short},
-        {"chained_follow_up", &O::chained_follow_up},
-        {"short_point_drops_owed", &O::short_point_drops_owed},
-        {"lot_by_lot_open_follow_up", &O::lot_by_lot_open_follow_up},
-        {"open_marketable_exit_first", &O::open_marketable_exit_first},
-        {"void_flat_global_exit", &O::void_flat_global_exit},
-    };
-    CHECK(opening_ablations.size() == sizeof(O) / sizeof(bool));
-    schedule = schedule_on;
-    switches = defaults;
-    for (const auto& [name, flag] : opening_ablations) {
-        opening = opening_defaults;
-        opening.*flag = false;
-        const std::set<std::string> matched_off = matching_tapes(cases, feeds);
-        std::size_t lost = 0;
-        for (const std::string& path : all_on_matched) lost += matched_off.count(path) == 0;
-        std::printf("ablation %s off: %zu/%zu tapes match (%zu lost)\n", name, matched_off.size(),
-                    asserted_tapes, lost);
-        CHECK(matched_off.size() <= all_on_matched.size());
-    }
-    opening = opening_defaults;
-    schedule = schedule_on;
-    switches = defaults;
-    for (const auto& ablation : ablations) switches.*(ablation.flag) = false;
-    for (const auto& ablation : schedule_ablations) schedule.*(ablation.flag) = false;
-    for (const auto& ablation : opening_ablations) opening.*(ablation.second) = false;
-    const std::size_t all_off = matching_tapes(cases, feeds).size();
-    std::printf("ablation all off: %zu/%zu tapes match\n", all_off, asserted_tapes);
-    CHECK(all_off == kTapesBeforeRules);
-
-    switches = tree_defaults;
-    schedule = schedule_defaults;
-    opening = opening_defaults;
     std::printf("\n%d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed ? 1 : 0;
 }

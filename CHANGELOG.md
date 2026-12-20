@@ -5,9 +5,357 @@ README's *Releases* section and on the GitHub releases page. From 1.0.0 the
 version number follows semantic versioning over the surfaces the
 [public contract](docs/pages/public-contract.md) lists.
 
-## Unreleased (1.16.0)
+## Unreleased (2.0.0)
 
+- Fixed: The native C API now returns `PF_NATIVE_E_UNSUPPORTED` instead of `PF_NATIVE_E_TAG` for a declared intent sent in a form this version cannot represent. Values outside the enumeration still return `PF_NATIVE_E_TAG`.
+- Changed: each bar has one equity point. A bar with a fill uses the equity right after its last fill, at that fill's price; 1.16.0 used the closing price. A bar without a fill is still valued at its close. Paid entry fees are taken off, and an estimated exit fee is not. Monthly returns, Sharpe and Sortino can move with the curve; their formulas are unchanged.
+- Changed: `strategy.cancel_all` also removes a waiting margin call. If the account is still short when it is checked again, a new call is made.
+- Tests: the native margin tests check the engine's fill notice, and that a host with one of the removed overrides no longer compiles.
+- 2.0.0, breaking for native hosts: an order that opens a position can no longer wait for another order's fill; it is refused with `InvalidOwner`. Submit it as an ordinary order when the notice of that fill arrives. A close can still wait.
+- Changed: a lot that a close opens (when the close sells or buys more than the position it closes) now keeps the close's own order id, `Close entry(s) order strategy.close_<n>` or `Close position order`, in the order actions, the open trade and the open lot. Only the closed trade row and the trade list take the label of the entry or position the close named.
+- Changed: the order machine asks one admission before it trades a fill, and a refused fill trades nothing. `order_machine::Money` gains one virtual, `admits` (it admits by default), and the `NativeOrderLink` constructor takes a third argument, `NativeOrderLink::Admission`, which it asks for each fill of a script order. A key that names no request admits; a key that is not a decimal number no longer stops the run.
+- Changed: with fill calculations on, every fill is reported at once, and the strategy calculates once at the price, or at the next halt when the price moves on continuously. An order placed after a fill can trade at that same price. Before a gap there is no second round, and the next opening price applies. The chart close supplies the closing calculation.
+- State version: calculation state hash values can move where the number of calculations changes.
+- Changed: on a session whose windows are joined by `U`, a requested bar that ends inside the break is complete with the first bar after the break.
+- Changed: an order called again with the same id in one calculation keeps the queue place of its first call only while its price stays the same. A market order that gets its first limit or stop goes to the back of the queue. On live input, a price that does not open a bar is matched as one move from the last price, and each fill keeps its own booked price.
+- 2.0.0, breaking for native hosts: `NativeStrategyHost::on_native_margin_call` is removed. `on_margin_call` receives the liquidation fill instead, with a smaller `native_order::MarginCallEvent` (order id, bar time, units, fill price, equity, required margin, ticket); the side, mark, liquidation price and position before and after are no longer in it. The old name stays as a `final` function the kernel never calls, so a host that still overrides it fails to compile.
+- 2.0.0, breaking for native hosts: `NativeStrategyHost::resolve_margin_call_units` is removed. The order machine sizes every margin call from the account's shortfall at the run's margin rate; a host can no longer change the units. Its view type `NativeMarginCallView` is removed with it, so an old override fails to compile.
+- 2.0.0, breaking for native hosts: `NativeStrategyHost::resolve_margin_requirement` is removed. The order machine computes the margin requirement from the run's margin rate for the position's side, and compares it with the account's equity, open-lot commissions included. `NativeMarginRequirementView` and `NativeMarginDecision` are removed with it, so an old override fails to compile.
+- 2.0.0, breaking for native hosts: `NativeStrategyHost::margin_check_allowed` is removed. The order machine decides where margin is checked: at every halt and after every lot a fill changes; a host can no longer skip a check point. `NativeMarginCheckPoint` and `NativeMarginCheckKind` are removed with it, so an old override fails to compile.
+- 2.0.0, breaking for native hosts: the C callback table's version is now 2. A table built against a 1.x header is refused at `strategy_native_host_create_v1`, which returns NULL with `errno` set to `EPROTO`; rebuild the host against the 2.0 header. The C margin call callback now receives `pf_margin_call_event_v1`, and `on_margin_call_units` is removed.
+- New C++ fields: `Trade::exit_intent` (how the close was asked for: a transaction, a close of one entry or a close of the position), `Trade::cumulative_pnl` (closed profit up to this row), `closes_before_entry` in `Trade` and `PyramidEntry` (how many trades were closed when the lot entered), and `PyramidEntry::entry_commission_count` (the units its entry fee belongs to). Rebuild every C++ module and native host. C programs don't see these fields.
+- `TradeLedger::kRecordBytes` is 216 and `kLedgerEntryBytes` is 360 on 64-bit hosts. Ledger records are process-private scratch.
+- Changed: in Pine, the highest profit and deepest loss of a trade in percent use the exchange rate at each price, include the opening fee, and keep the largest percentage. 1.16.0 divided by a cost that was not converted.
+- `Trade` and `PyramidEntry` still accept their 1.16.0 brace initializers. Rebuild C++ hosts for the appended order fields. The engine counts text it retains, excluding copies held by callers.
+- Numeric series and indicators can move long histories to shared temporary storage without shortening the lookback. The header computes the default size of these windows; `CacheDefaults::ta_history_pages` changes it.
+- When many runs share one machine, make the memory windows in `CacheDefaults` smaller before each run. Every run has windows of its own. Smaller ones read the disk more often and leave the results as they are.
+- Rebuild C++ indicators with the new window layouts. Long histories and indicator work arrays can use scratch without shortening the lookback.
+- Rebuild C++ callers for the new matrix and drawing checkpoint storage. `ScriptCacheScope` sets shared script cache sizes and reports pins and dense workspace estimates through `peak_charged_bytes()`; string, map and matrix visitors can stream results alongside the existing owning APIs.
+- Rebuild C++ graph users for native handle pins. Nested `ElementSerialization<T>` fields and shared elements can use one spilling graph across histories and collections.
+- C++ hosts can specialize `ElementSerialization<T>` before using `Series<T>` to spill opaque values; without a specialization the host still owns the memory bound.
+- Desk snapshots and live receipts share a 64 MiB owning budget. Rebuild C++ desks; use `set_desk_cache_policy` to size the budget and reserve nested receipt storage on the first borrow.
+- Rebuild C++ callers with the new `CacheDefaults` and order desk layouts. The order pools now have separate byte allowances.
+- Drain account cuts at each settlement with `Account::closed()` or pass a cut receiver to `booked()`.
+- A borrowed closed trade row is valid until the next ledger read. `CacheDefaults::materialized_cache_bytes` defaults to 64 KiB.
+- C closed trade strings remain readable across subsequent queries until the next run or handle destruction. Hosts can project ledger text with `set_text_projection`.
+- Native hosts can share run inputs, stream journal fields, events, live requests and profits, and supply opening IDs without constructing a handle vector. Rebuild C++ hosts for the new `NativeWindows` fields.
+- `CacheDefaults::NativeWindows` adds `feed_cache_bytes`, `event_payload_bytes`, `tick_chunk_bytes`, `snapshot_window_bytes`, `output_chunk_bytes`, `request_window_bytes`, `feed_window_bytes`, `site_window_bytes`, `delivery_window_bytes`, `caller_window_runs` and `calendar_window_bytes`.
+- `OrderKeyCodec` opts toolkit keys into the order scratch budget and supports host-owned `SessionKey` text. See [memory management](docs/pages/memory-management.md) for lifetimes.
+- C++ hosts can set `CacheDefaults::LinkWindows` before a run and visit pending orders and matching origin positions without collecting vectors. `BracketRoster::pinned_bytes()` reports the working handle borrowed by iterators. Rebuild callers that instantiate `BracketRoster` or its iterators.
+- `LinkWindows::roster_budget()` now counts owning origin and bracket storage in the shared current and peak byte totals. Rebuild C++ callers that use `OriginRoster` or `LinkWindows`.
+- Rebuild C++ hosts for owning-text accounting on lots, trades and failure arguments. Report columns, borrowed action and event views, and admission and diagnostic readers now support [memory windows](docs/pages/memory-management.md). Live borrows can exceed their targets without losing data.
+- Recorded series now count toward the shared cache total until replacement or host destruction. C++ hosts can include private reader storage with `set_recorded_series_reader_with_bytes`.
+- Rebuild C++ hosts for the new request and calendar windows. Use `CacheDefaults::NativeWindows` before setup, `configure_native_fx_pairs` for parallel FX arrays, and `runtime_children` to iterate subdivisions without an owning result.
+- Changed: on live input, a time interval without ticks no longer makes a zero-volume bar, and it gets no calculation, margin check or fill. `strategy_stream_advance_time` and `stream_advance_time()` only close the forming bar, once the clock is at or past its end; the next bar opens with the next tick or supplied bar. A supplied bar with zero volume is still a bar, as before.
+- Documented: the native guide explains why an empty interval on live input cannot fill an order.
+- Fixed: `scripts/run_strategy.py` now leaves a position still open at the end of a graded range out of the trade list when the reference list was cut from a run that went past the range (`trimmed-chart-window`), and writes it when the reference run stopped at the range's end (`computation-chart-window`); before, it did the opposite.
+- Changed: A pending close now shows its own order id. The closed trade still names the entry or position it closed.
+- 2.0.0, breaking for webhook alerts: the id a webhook alert carries for a close (the payload field `order.id`) is now the close order's own name, the name the order list shows, instead of the 1.16.0 label. Update any alert receiver that matches on the old value.
+
+  | Close | `order.id` in 2.0.0 |
+  |---|---|
+  | Close of the entry `L`, whole or partial (`strategy.close("L")`, `strategy.close("L", qty_percent = 50)`) | `Close entry(s) order strategy.close_<k>`, where `<k>` is the place of that close call in the script, counted from 0 |
+  | Close of the whole position (`strategy.close_all()`) | `Close position order` |
+  | Margin call | `Margin call <n>`, numbered from 0 |
+
+  What a script reads as a closed trade's exit id (`strategy.closedtrades.exit_id`) is unchanged: the closed trade still names the entry it closed (`Close entry(s) order L`).
+- 2.0.0, breaking for C readers of closed trades: in a Pine program, `strategy_closed_trade_exit_id` now returns the exit name that the trade list shows, where 1.16.0 returned the engine's own id. Update any reader that compares with an old value or strips the `__close__` prefix. An exit from `strategy.exit` keeps the id the script gave it.
+
+  | Close | Exit id in 1.16.0 | Exit id in 2.0.0 |
+  |---|---|---|
+  | Close of the entry `L` (`strategy.close("L")`) | `__close__L` | `Close entry(s) order L` |
+  | Close of the whole position (`strategy.close_all()`) or a close with an empty target | `__close__` | `Close position order` |
+  | Margin call | `__margin_call__` | `Close position order`, with the exit comment `Margin call` |
+
+  A risk-limit close now shows its reason as the exit ID, for example `Close Position (Max Drawdown)` or `Close Position (Max number of filled orders in one day)`; in 1.x the intraday-loss and filled-order caps returned an empty exit ID.
+- Changed: in the pending order view, `qty` is the quantity at work, and an exit that waits for its entry shows the quantity asked for. Exit prices with different quantities get a row each. `tv_carry_qty` holds the position at the call, also while the calculation that sends the order is running. `market_admission_observation_requested_quantity` keeps the quantity asked for, before any cut.
+- Documented: the native engine guide names three native-only behaviours, sizing at the match, the price callback and reversal to an exact target.
+- A request of another symbol written as a bare ticker in its listing's own letter case now reads that ticker's pro_name listing: the installed key whose new `pro_name` fact (`strategy_set_symbol_facts(s, key, "pro_name", id)`) is the key itself. syminfo keeps the spelling as written, and the exact installed key still comes first. Two such keys of one ticker refuse the request at its site (`symbol_feeds_refused`, reason `pro_name_listing_duplicate`); installing both is allowed. The chart's own pro_name is set with `strategy_set_syminfo_string(s, "pro_name", id)`, and generated code asks `chart_reads_bare_ticker()` under `PINEFORGE_HAS_SYMBOL_PRO_NAME_V1`. The docker harness installs `pro_name` from each listing's and the chart's syminfo object. A host that sets no `pro_name` runs and hashes as before.
+- Changed: report syminfo records `tickerid` and `pro_name` when supplied.
+- Changed: `BacktestEngine` gains one virtual, `set_host_symbol_string`; `source::PineStrategyHost` and `source::SymbolFacts` each grow by a `pro_name` string. Rebuild native hosts and strategy modules against the 2.0.0 headers. The live engine layout stamp is listed in the 2.0.0 stamp entry below.
+- A request of another symbol written with an exchange prefix now finds data installed under the same full id in other letter case; syminfo keeps the spelling as written. Installing a prefixed key that differs from an installed listing only in letter case is refused (`symbol_feeds_refused`, reason `listing_case_duplicate`). Generated code reaches the resolver as `resolve_symbol_key` under `PINEFORGE_HAS_SYMBOL_KEY_RESOLVE_V1`.
+- Known limitation: a bare ticker reaches its listing only when written in that listing's own letter case (its `pro_name`). Written in another case, it is not resolved and the run stops with a missing-feed error; use the full id (`EXCHANGE:TICKER`). Tickers whose own name mixes upper and lower case are not checked.
+- Added: the run parameter `max_unfilled_orders` (`NativeRunSpec::max_unfilled_orders`, default 100000) caps the orders open in the book that have not filled any part. Placing one more stops the run with the new failure code `max_unfilled_orders_exceeded`, which names the count and the limit. Runs below the cap are unchanged.
+- Changed: the limit covers native orders and Pine orders alike. Set it in `NativeRunSpec`, in the C run spec with the mask bit `PF_NATIVE_SPEC_EXT_MAX_UNFILLED_ORDERS`, or for a Pine run in `StrategyOverrides::max_unfilled_orders`. With a limit of one, the second waiting buy stops the run.
+- Fixed: in a live run, a request for several days (2D, 3D) showed its bar as finished at the end of each day. It is finished when the last trading date of the group closes, as in a backtest.
+- Fixed: a request for several days on a symbol whose session opens after noon could end one day early when the next group's first date had no bar.
+- Fixed: where the run's session calendar or a served daily feed holds a bar, `session.isfirstbar` now restarts on the first bar of that bar's trading day, the day `time_tradingday` names, and so do the default `ta.vwap` anchor and `timeframe.change("D")`; 1.16.0 already restarted those two on the evening bar when the session text opens the evening before, followed a served daily feed, and used the calendar for night-first sessions, while `session.isfirstbar` read only the session text. Bars that no day on file holds keep the day their session text gives.
+- Fixed: an opposite `strategy.entry` followed by `strategy.close_all()` in one calculation now turns the position, as the platform does; 1.x ended flat.
+- A script that declares `use_bar_magnifier = true` now uses the bar magnifier from the first price even when the host omits the setting.
+- Changed: each equity rise is divided by its ending high even at or below zero. The report keeps the largest percentage reached. Drawdown percentages are zero when their base is at or below zero; 1.16.0 gave no value. The same holds for calculations from the equity curve alone.
+- Changed: the report's largest run-up and drawdown percentages are now each the largest percentage reached; 1.16.0 converted the largest money amount.
+- Changed for C++ callers: `pineforge::metrics::compute_equity_stats` follows the same rule, so its drawdown percentage can belong to another fall than its drawdown amount.
+- Added: runs can start with zero capital. The report then leaves the net, gross and buy and hold percentages empty, while a script reads 0 for its gross loss percentage. With a zero margin rate on its side, an order can trade at full size even when the equity is zero or negative, so it can close or turn a position.
+- Daily and weekly requests reuse session dates and closing times. Output is unchanged. (#1579)
+- Lower timeframe requests use less memory for consecutive input bars. Output is unchanged. (#1565)
+- The bar magnifier now follows hourly prices between each day's own open and close, using the daily bar's path only on days without finer prices. Without any finer feed, a Pine run follows the chart bar itself, so `magnifier_samples` and its distribution have no effect; supply finer bars for more detail. (#1605)
+- 2.0.0, breaking C report change: `net_profit` deducts open entry fees on both hosts, and `gross_loss` and `commission_paid` include them. `num_trades`, wins, losses, `best_trade`, `worst_trade` and the `avg_trade` denominator count closed trades only. A position still open at the end stays in the trade list, marked at the last close; its open profit is not in net profit. The JSON summary of `scripts/run_strategy.py` counts every returned row, the open one included. ABI 9 introduced `pf_trade_t::entry_commission` and `pf_report_sink_summary_v1::open_count`.
+- Trade rows from `scripts/run_strategy.py` and the release run now carry `entry_commission`, the share of the entry fee each trade paid.
+- Changed: a trade still open at the end of the run shows only the entry fee it paid as its commission; its profit and return still allow for an estimated exit fee. 1.16.0 also counted the estimated exit fee in the commission.
+- Changed: in the Pine functions, a closed trade's return percent now includes the entry fee in its base, and the base no longer uses the exchange rate. The trade list, native programs and the average and largest percentages built on it take the same base: the entry value plus the entry fee.
+- Changed: `pf_report_sink_summary_v1` now requires version 1 and all 72 bytes, including `open_count`; any other size (including 64 bytes) or version returns `-1` and writes nothing. A `pf_native_request_v1` capacity other than `PF_NATIVE_CAPACITY_IMMEDIATE` returns `PF_NATIVE_E_TAG` (`-3`).
+
+  The C `struct_size` rule: a struct the caller sizes is accepted at its full `sizeof`, or at a shorter size its header names (the `*_SIZE` constants of `pf_native_request_v1`, `pf_native_run_spec_ext_v1`, `pf_native_working_v1` and `pf_native_callbacks_v1`, and for `pf_native_run_spec_v1` the offset of `limit_fill_penetration_ticks` or `country`). Any other size gets the call's size error: `-1` from the report, observer, selected-window, cache, scratch and FX-curve calls and from `strategy_configure_native_v1`, `PF_NATIVE_E_STRUCT` (`-2`) from the other native calls, and `NULL` with `errno = EPROTO` from `strategy_native_host_create_v1`. An observer that changes the size of `pf_execution_boundary_v1` or `pf_boundary_receipt_v1` fails the run with `PF_NATIVE_FAILURE_CONTRACT`. The engine sets the size of every record it writes or hands to a callback.
+- `strategy.cancel("Close position order")` now cancels a pending `strategy.close_all()` order.
+- Maximum equity run-up and drawdown now count each lot at its booked price with charges paid and each account look, including trail starts and the look after the closing calculation.
+- Changed: a margin call closes a trade with exit ID `Close position order` and comment `Margin call` in a Pine program; the C interface returns that ID instead of `__margin_call__`. The filled order is named `Margin call 0`, `Margin call 1` and so on, and a native program's trade carries that name too.
+- When a `strategy.risk` limit closes a position, Pine now reads the limit's text as the exit ID, the same text as the comment. The C closed-trade exit id of a risk close now reads the limit's text, as Pine already did.
+- Pine projects missing bars across day boundaries and reports unsupported selected windows the same way for all continuous seven-day sessions.
+- `ta.sma` and `math.sum` stay `na` after their running total overflows, even when the length changes. This also applies to simple-average seeds for RMA and EMA.
+- Requests for another symbol now read its supplied `syminfo.pointvalue`, or `na` if omitted.
+- Set `trading_hours` on a requested symbol to restart its daily VWAP at the local session open.
+- The chart's `session_kind` sets `syminfo.session` to `regular` (default) or `extended` independently of trading hours.
+- 2.0.0, breaking for native hosts: grid `None` no longer books raw prices: with a declared `price_tick` every fill lands on the tick. All three grid values and both rounding words are accepted and book the same prices. A host that needs raw, unquantized prices sets `price_tick` to 0 and omits the `pricescale`/`minmove` pair; `slippage_ticks` then adds nothing.
+- 2.0.0, breaking for native hosts: the Pine adapter's unfilled order tables are removed, and these public names go with them. From `source/live_source_identity.hpp`: `source::detail::LiveSourceHandle`. From `source/pine_adapter.hpp`: `detail::bind_tree_scratch_tables`, `detail::bind_id_pair_scratch_tables`, `source::detail::placement_audit_scan_hit`, `PlacementTable`, `detail::PlacementAudit` and `detail::placement_audit_tombstones`. The CMake option `PINEFORGE_PLACEMENT_AUDIT` is removed. From `PineExecutionAdapter`: `set_cache_policy_for_run`, `set_auxiliary_tables_directory`, `fixture_use_memory_auxiliary_tables`, `fixture_cohort_implicit_spill_interval`, `fixture_spill_predicate`, `fixture_auxiliary_disk_bytes`, `fixture_erased_digest`, `fixture_erased_rows`, `fixture_consumed_partial_exit_cycles`, `cohort_table_work`, `CohortHeapEstimate`, `cohort_heap_estimate`, `command_sequence_for_exit`, `RetirementWork` and `retirement_work`. `PendingScanCounter` loses `live_handle_iterations`, `placement_find_calls`, `max_live_handles`, `max_placement`, `max_resident_cohorts` and `max_logical_cohorts`; `RetirementPopulation` loses `m`, `R`, `C`, `live`, `opened` and `retired_exit_rows`. `pine_adapter.hpp` no longer includes `live_source_identity.hpp`, which no longer includes `native_order_identity.hpp`. The adapter state hash changes, so stored broker and extension hashes from 1.x do not match.
+- The Pine Script layer stays in the engine in 2.0.0.
+- Stored state hashes of 1.16.0 can't be compared with those of 2.0.0: broker state v21, native consumer v13, source adapter v5. Compare hashes only within the same version.
+- 2.0.0: Rebuild every C++ strategy module and native host against the 2.0.0 headers and library. The C++ epoch moves from `engine_script_run_v20` to `engine_script_run_v23`, so an object built against earlier headers fails at link time instead of reading a changed layout.
+- Native C programs built against 1.16.0: `PF_NATIVE_API_VERSION` moves from 1 to 2. Rebuild against the 2.0.0 headers; a version-1 struct is refused at create with `PF_NATIVE_E_STRUCT` from `pf_native_validate_callbacks_v1`, and `strategy_native_host_create_v1` returns `NULL`.
+- Native C++ hosts: check for `PINEFORGE_HAS_NATIVE_STRATEGY_HOST_V23`; `PINEFORGE_HAS_NATIVE_STRATEGY_HOST_V20` (1.16.0) is removed.
+- Change `pf_native_callbacks_v1.on_margin_call` from `int (*)(void*, const pf_native_event_v1*)` to `void (*)(void*, const pf_margin_call_event_v1*)`. It reports a fill after `on_applied` and takes no answer.
+- Replace calls to `strategy_native_margin_call_v1` by ordinal with `pf_native_callbacks_v1.on_margin_call`. Copy the event and its `id` during the callback if you need them later.
+- Replace `pf_native_margin_call_v1` with `pf_margin_call_event_v1`. Read `fill_price` instead of `mark`; `equity` and `required` now describe the decision before the fill. The notice includes `id`, `bar_time_ms`, `units` and `ticket`.
+- Remove `pf_native_callbacks_v1.on_margin_requirement`. There is no override; `on_margin_call` reports the equity and requirement the engine used.
+- Remove `pf_native_callbacks_v1.on_margin_check`. There is no callback to suppress a check.
+- Remove `pf_native_callbacks_v1.on_margin_call_units`. There is no size override; `pf_margin_call_event_v1.units` reports the filled quantity.
+- Remove `pf_native_margin_view_v1` from margin policy code. There is no view before the decision.
+- Remove `pf_native_margin_decision_v1`. The caller can no longer supply `equity`, `required` or `force_breach`.
+- Remove `pf_native_run_spec_ext_v1.margin_sizing`. Set `margin_shortfall_multiple` to a positive value; C has no default, the C++ default is `1.0`. A margin call cuts the shortfall down to whole steps before it applies the multiple, and sells one unit when the shortfall is below one step. Pine keeps its multiple of 4.
+- Remove `pf_native_run_spec_ext_v1.margin_check`. The engine decides when to check maintenance.
+- Remove `pf_native_run_spec_ext_v1.margin_has_min_units`. There is no minimum quantity switch.
+- Remove `pf_native_run_spec_ext_v1.margin_min_units`. There is no replacement minimum quantity.
+- Remove `pf_native_run_spec_ext_v1.margin_equity_basis`. The caller no longer selects the equity basis.
+- Remove `pf_native_run_spec_ext_v1.margin_level_base`. The caller no longer selects the liquidation level basis.
+- `pf_native_liquidation_sizing_t` and its constants are removed with `margin_sizing`; there is no replacement enum.
+- `pf_native_liquidation_check_t` and its constants are removed with `margin_check`; there is no replacement enum.
+- `pf_native_margin_equity_basis_t` and its constants are removed with `margin_equity_basis`; there is no replacement enum.
+- `pf_native_margin_level_base_t` and its constants are removed with `margin_level_base`; there is no replacement enum.
+- `pf_native_margin_check_kind_t` and its constants are removed with `on_margin_check`; there is no replacement enum.
+- Remove `pf_native_run_spec_ext_v1.margin_liquidation_comment`. There is no replacement for a custom liquidation comment.
+- Remove `pf_native_run_spec_ext_v1.margin_liquidation_label`. The engine assigns the label; read `pf_margin_call_event_v1.id` in `on_margin_call`.
+- `PF_NATIVE_CAPACITY_POINT_BUDGET` is removed. Use `PF_NATIVE_CAPACITY_IMMEDIATE`, the only remaining capacity mode; it allows the whole remaining quantity at one matching point.
+- 2.0.0, breaking for native hosts: an order has no quantity limit per price point any more, in C (`pf_native_request_v1.capacity_units`) and in C++ (`native_order::PointBudget`). There is no replacement. `pf_native_request_v1` is 8 bytes smaller.
+- Stop reading `pf_native_working_v1.capacity_units`. There is no replacement for the per-point budget.
+- If your code named `pf_native_precommit_view_v1.reserved0`, rename it to `pf_native_precommit_view_v1.phase`. The width stays 32 bits (`uint32_t`); check for `PF_NATIVE_PRECOMMIT_PHASE_CALL` or `PF_NATIVE_PRECOMMIT_PHASE_FILL`.
+- `pf_trade_t` gains `entry_commission` at its end (`sizeof` 104 -> 112 bytes on 64-bit systems). Rebuild callers and update trade array mirrors.
+- For `PF_NATIVE_EVENT_MARGIN_CALL` rows from `strategy_native_events_v1`, read `incarnation`, the cursor, `price` or `resolved_price` and `closed_units`. `reason`, `opened_units` and `raw_price` no longer report side, remaining position and liquidation price.
+- 2.0.0, breaking for native hosts: in C and C++, a trailing stop can only close a position. `strategy_native_submit_v1` rejects one on an opening with `PF_NATIVE_REJECT_INVALID_TRIGGER`.
+- C hosts: zero-valued sizing fields now mean size at acceptance with fees reserved; set PF_NATIVE_SIZE_AT_MATCH and skip_fee_reserve to keep the 1.x behaviour.
+- 2.0.0: `PF_STREAM_ENGINE_LAYOUT_VERSION` advances from 20 (1.16.0) to 29. `pineforge-live` refuses a strategy module built with an earlier nonzero stamp before it creates the strategy, and names both versions: rebuild the module against the 2.0.0 headers.
+- 2.0.0: `native_order::ActivationGrid` gains `move`, `scale` and `unit`: the minimum move, the price scale and the price step that the host declared. Rebuild native C++ code that uses it; its namespace is `native_order_v9`.
+- Pine risk limits now keep one count across windows joined by `U` in `session`. A comma starts a new risk day.
+- 2.0.0: In session text, `U` joins windows on one grid, `A` sets the anchor, and a comma starts a new grid. A split session written with commas that expected one grid must now be written with `U` (for example `0930-1200A0900U1300-1600`). This also sets `session.isfirstbar` and `session.islastbar`: with a comma, the part after the break has its own first and last bar.
+- Changed: Pine runs and native accounts use the exchange rate at each chart bar's open for the whole bar; 1.16.0 could change it inside a bar. Before matching, the opening margin check comes first, then the roll check.
+- 2.0.0: `strategy_stream_push_calculation` and `BacktestEngine::stream_push_calculation` mark a live calculation at the latest trade price. Scripts declaring `calc_on_every_tick` read the running bar at these points. The ordinary closing calculation still runs.
+- Changed: when an order is sized from equity, a fee per order comes off first and the size is cut to whole steps afterwards. At the edge of a step the size can differ by one step from 1.16.0.
+- Changed: a native margin call fills at the price where the shortfall was found, with the run's slippage, or at the next open; by default 1.16.0 used the calculated liquidation price. `resolve_execution_terms` (C `on_execution_terms`) is no longer asked for margin calls.
+- 2.0.0: `native_order::Sized` sizes at the call by default: `time` defaults to `SizeTime::AtAcceptance` (1.16.0: `SizeTime::AtMatch`), so a size the request does not state uses the call bar's opening rate and the equity at the decision price. Set `time = SizeTime::AtMatch` to size at the fill as 1.16.0 did.
+- 2.0.0: `native_order::Sized::reserve_percent_fee` defaults to `true` (1.16.0: `false`): a size from a share of equity keeps the run's commission back, for all three kinds of fee. Set it to `false` to size with the whole amount, as 1.16.0 did. A fixed cash amount always uses the full budget.
+- 2.0.0: `strategy_pending_order_get` reports the equity, price and default quantity that an order was sized with, and `NaN` where a value doesn't exist. The list shows queued orders first, then the active prices of open lots, then waiting exits, so one exit can give several rows or none.
+- Changed: withdrawing a resting entry or order with `strategy.cancel` withdraws its whole cancel group, even on a later bar. In a reduce group, a fill lowers the orders on its side and cancels those on the other side; 1.16.0 only lowered them. A close without a stated side is only lowered. An exit that still waits for its entry no longer loses units when another order of the group fills first.
+- A second `strategy.cancel` of an entry that the same calculation already cancelled no longer changes how a later entry of that name and its waiting exit fill.
+- `strategy.risk.max_intraday_filled_orders` counts the orders that fill. An entry that `pyramiding` refuses doesn't count, and a close that fills counts once. Every order reached at the same price still fills; then the waiting orders are cancelled and the position is closed, after a closing price at the next open.
+- Changed: `strategy.risk.max_intraday_loss` is also checked where a trail starts and after each lot that a fill changes, so it can close a position earlier than 1.16.0 did. A loss found at the closing price closes the position at the next open. A losing day counts open profit as well as closed trades and fees.
+- With `process_orders_on_close`, a live bar built from single trades fills its closing orders at the bar's close, like a bar delivered whole. Before, orders could wait for the next bar's first trade.
+- A trade's run-up and drawdown take in every price printed while it was open, the bar's open included, and every fill it stayed open through. A Pine run counts prints on the nearest whole tick and fills with their slippage.
+- A `strategy.exit` with an `oca_name` still works after an entry of a cancel group of the same name fills, also when the exit was waiting for its entry.
+- API removal: `BacktestEngine::session_template_knows_early_close()` is removed. No engine code calls it; the early-close rule that used it no longer keys on the instrument class.
+- Changed: an ordinary order is checked against the account, in Pine scripts and native programs. An order that adds to a position is refused when the margin left doesn't cover it. So is an order that makes a position smaller when what is left can't be funded; 1.16.0 let both through. Use a reduce-only order when a reduction must always go through. A stop that turns a position is checked against the equity of the bar that sent it.
+- Native C hosts on ABI 10: rebuild modules with the current full
+  `pf_native_callbacks_v1` table. Check `pf_native_validate_callbacks_v1`
+  before creating the host. If a shorter version-2 table sets `on_close_units` or
+  `on_precommit`, validation returns `PF_NATIVE_E_UNSUPPORTED` and host
+  creation returns `NULL` with `errno` set to `ENOTSUP`.
+  With the full table, `on_close_units` supplies the quantity for a
+  `PF_NATIVE_INTENT_HOST_SIZED` close after the optional price callback.
+  The close can bind to a cohort or wait for an opening with book scope.
+  `on_precommit` can admit or refuse an execution before settlement.
+- In a native C fill callback, cancelling or replacing another live order
+  by handle can return `PF_NATIVE_E_NOT_WORKING` (`NotWorking`) if the
+  order is already due at that point. The current fill batch reserves its
+  handle, but bulk cancellation can still reach the order. Check cancel
+  and replace results before resubmitting.
+- Exit fills follow the close rule: FIFO takes the oldest lots first and ANY takes the covered trade's own lot first, including when an entry and its exit limit fill at the same open (#1483).
+- A weekly request waits for the next week's first bar when the symbol calendar lists an unprinted final session. Refs #1117
+- A weekly request starts at its first listed session and confirms on its last scheduled daily bar, including a shortened week. Refs #1387
+- Changed: data of a higher timeframe is complete on its last input bar; 1.16.0 could wait for the next one. Only without a dated close, and only when the last price comes before the session's close, does a day, week or month request wait for the next period's first bar. Refs #1117, Refs #1387
+- A request reads its own closing time and clips its last intraday bucket at the dated session close on both regular and short days. Refs #1519
+- A night leg shares the trading date of its following day leg. Each leg with its own bar grid marks its first and last regular bars regardless of risk metadata. Refs #1396
+- Pine adapter: `request.security` and `request.security_lower_tf` admit bars opening at or after midnight UTC on the stated start date (otherwise the first loaded chart date). Earlier same-date bars count toward fixed EMA and SMA warmup. (#1359, #1421)
+- Tests distinguish FIFO exit fills, bracket edits and opening margin calls on invented bars (#1557, #1483, #1481, #1471).
+- A single-level limit entry or stop exit whose fill is the last in the bar's final segment supplies the bar's close calculation on either side (#1240).
+- `strategy.risk.max_cons_loss_days`, `max_intraday_filled_orders` and `max_intraday_loss` now treat sessions separated by a comma as distinct days without a setting. `session_legs` no longer changes these limits or the first and last session bar flags; the session text decides both (#1382, #1364).
+- The public C++ headers drop `PineRiskState::cons_loss_legs`, `CapConfiguration::per_session_leg`, `SourceDayLedger::cons_loss_leg_key`, `SourceDayLedger::intraday_loss_day` and `PineExecutionAdapter::SourceMarginMoney`. The four separate loss and drawdown amounts of `PineRiskState` are now `drawdown.amounts` and `intraday_loss.amounts`, which hold a cash and a percent limit each. (#1382, #1364)
+- The source state hash no longer records a separate session-leg key for consecutive losing days (#1382).
+- The source state hash no longer includes the `session_legs` setting for the filled-order cap (#1364). It folds that setting once, and only when it is `leg`; nothing else reads the setting any more (#1382).
+- With valid currency codes, `request.currency_rate` returns 1 for a currency's rate to itself without a supplied rate, even when the account and symbol currencies differ (pineforge-4pass/pineforge-codegen-oss#627).
+- An order aimed at a later point in a bar now waits for that point even when the price repeats. An order aimed at the current print can still fill there. (#1474)
 - A map whose values are object handles that declare `map_reference_value` can be checkpointed: a restore puts back which object each key refers to, and the objects' owner restores their fields.
+- `run_strategy.py --fingerprint-json` writes the settings the strategy ran with. If the strategy does not report a setting and `generated.cpp` does not assign it, the request fails and names the setting; built-in defaults are no longer written. (#1597)
+- Magnified history ticks derive the input clock from the chart, the intrabars and the session leg opens; market orders fill at their execution's price inside a group and at the next open when a group ends.
+- A magnified chart open or close that matches the adjacent execution's price shares that execution and counts once in history coverage.
+- Under `process_orders_on_close`, a trailing exit placed by the closing calculation now fills at that close when the closing tick reaches its stop, even when the same exit also names a protective stop.
+- A non-finite operand makes both `==` and `!=` false. Ordered float comparisons still order infinities by sign and apply the comparison band only to finite values. (#1500)
+- `na()` now recognizes either infinity, and `str.tostring` prints `NaN` in every number format. The full-series and series-length SMA now skip these samples like the fixed-length SMA. EMA reports `na` on that bar and resumes from its preceding value; running sums handle the sample as missing. (#1500)
+- Changed: for finite inputs near the largest double, `ta.hma` of length 4 on `[1,1,1,1,5e307,1]` now returns about `1.22e307` instead of minus infinity.
+- Changed: for finite inputs near the largest double, the first full window of `ta.mfi` (length 2, source `[1,2]`, volume `[1,1e308]`) now returns `na` instead of `100`.
+- Changed: for finite inputs near the largest double, `ta.rsi` of length 1 on `[-1e308,1e308]` now returns `na` instead of `100`: the difference overflows and is treated as missing.
+- `PF_ABI_VERSION` is 10. Rebuild modules built against 1.16.0 (ABI 7), which added the exit's requested percentage to the public source-adapter placement struct (#1461, #1462). ABI 8 reserved `on_close_units` and `on_precommit` in the native C callback table. ABI 9 added the symbol's country, session corrections and holidays to the native run spec and extended the trade and sink summary records. ABI 10 covers the order machine, the native margin call notice and the pending order mirror.
+- Fixed: calling a trailing exit again with a new offset keeps the trail's start and best price and applies the new offset from that call. 1.x could close the position at a price the bar never traded.
+- Fixed: a bar's equity curve point now includes orders that fill when the bar closes, after the script returns.
+- Fixed: `strategy.max_contracts_held_all`, `strategy.max_contracts_held_long` and `strategy.max_contracts_held_short` are measured after every fill that opens or adds, so they include a position that grows and shrinks within one bar. (#1631)
+
+### Orders and sizes
+
+- Changed: without a declared quantity step, the size of an entry or a plain order keeps its first six digits, cut down and never finer than 0.00000001, also when the script writes the size in the call; whole units are never cut. A strategy that puts its whole account into every order therefore keeps trading. Other sizes without a step, and a native host's own sizes, are cut down to 8 decimals. An order below 0.00000001 unit is not placed; 1.16.0 used the size as given. A step finer than 0.00000001 gives no smaller sizes.
+- Changed: an explicit size just below a whole number of quantity steps is cut down; 1.16.0 could round it up. Check sizes close to a step, especially for reversals.
+- Changed: a size that the symbol's steps can't count is refused and the run goes on. A script's own size above 1,000,000,000,000 units stops the run with `RE10024`.
+- Changed: Pine orders sized by cash or by a share of equity take the price, equity and exchange rate of the call and keep that size until they fill. A stop's sizing price includes its slippage.
+- Native hosts without a declared quantity step can import and close very large positions, for example 1e16 units. Such a position can be reduced only in its own counting units; any other size is refused and the position stays as it was.
+- Fixed: a native close of everything could be rejected when a very small first lot was lost in the rounding of the position size. It now takes every lot.
+- Changed: in a Pine script, a close for more units than the position holds opens the rest as a new position, named after the close order.
+- Changed: `strategy.entry` checks the allowed direction and the `pyramiding` limit at the call, and counts the market orders sent earlier in the same calculation. An entry that is not allowed can still reduce the opposite side.
+- Changed: when an exit with `from_entry` closes its lot, a general exit with the same ID can end too and may not cover later entries. A partial fill under a reused ID can also change what another exit can close. Use different IDs for independent exits.
+- Changed: a C++ host that calls `strategy_close` again with the same nonzero call-site token updates one close, even if the entry name changes. Use different tokens for independent closes. `strategy_close_all()` takes an optional comment that reaches the closed trades.
+- Changed: a market order is in no group, in Pine scripts and native programs. Its fill does not cancel or lower the orders that name the same group, and their fills don't affect it. Use a limit or a stop where you need the group.
+- Changed: when a native host cancels or replaces one order of a group, it is told at once about the other orders that go with it.
+- 2.0.0, breaking for native C++ hosts: the functions that settle a reversal directly, such as `settle_native_reversal_at_v1`, are removed. Submit a `native_order::ReverseTo` order with the target position instead.
+- Changed: an order sent by a live calculation trades at the next state, at that state's price and before the strategy calculates again. Only a waiting margin call trades right after the calculation.
+- Added: C++ hosts can use the engine's own order walk, `order_machine::Run`, and the size helpers `whole_steps`, `step_units` and `own_units`. Save `Run::Kept` together with the book and the account.
+- Changed: `strategy.close` and `strategy.close_all` with `immediately = true` now trade right after the calculation that calls them. Inside that calculation `strategy.closedtrades`, the position and the profit still show the state before the close, and the next calculation shows it closed. 1.16.0 booked the close inside the calculation. The same goes for a plain `strategy.close_all` with `process_orders_on_close`: 1.16.0 booked that one inside the calculation too.
+- Changed: a Pine script's orders start at the run's trade start time exactly; 1.16.0 already accepted them on the chart bar before it.
+
+### Prices, limits and trails
+
+- Changed: live runs and backtests accept the same prices, so zero and negative prices now work on live input too.
+- Changed: a native order with an explicit quantity can open at a zero or negative price; 1.16.0 refused it.
+- Changed: prices between ticks are kept as they are, while the levels of Pine orders are tested and booked on ticks, so a fill can differ in the last digit. When a symbol declares no price scale, the engine infers one. Declare the price scale and the minimum move when two stops are very close.
+- Changed: `backtest_fill_limits_assumption` applies to every Pine limit: entries, exits and stop-limits, also those placed after a fill. A limit fills at its own price when the price moves exactly the required distance, and can fill at a better price beyond it or at an open.
+- Changed: a trail whose `trail_points` come to 0 ticks starts at once; 1.16.0 treated the distance as missing. The full distance is added to the booked entry price before the start is put on a tick, so a borderline trail can start a tick earlier or later.
+- Changed: a missing or negative `trail_offset` counts as zero, and a fraction is cut down to whole ticks. A trail with offset zero can fill on a touch, also when it starts.
+- Changed: the price where a trail starts is a point of its own. Orders can fill there and the account is checked there, before the bar's next high or low.
+- Changed: an infinite order level no longer stops the run or the exit: in 1.16.0 a Pine script stopped the run on an infinite level in `strategy.entry` or `strategy.order`, or on an infinite `limit`, `profit`, `loss`, `trail_price` or `trail_offset` in `strategy.exit`, and only an infinite `stop` or `trail_points` left that exit order without effect. In `strategy.exit`, plus infinity counts as a level already reached and minus infinity as one left out; an infinite `profit` sells at the next opportunity and an infinite `loss` sets no stop. In `strategy.entry` and `strategy.order`, an infinite level is left out.
+- Changed: an empty comment on one leg of an exit falls back to the exit's common comment, then to its ID. The report sink writes the same text, so refresh stored byte counts.
+- 2.0.0, breaking for C++ callers: `compat::pine::kernel_trail_stop_level` is removed. Read the working stop instead.
+
+### Margin calls
+
+- Changed: native margin uses the signed price, also at or below zero; 1.16.0 skipped the check there. A position that 1.16.0 kept at a negative price can now be sold.
+- Changed: on live input, a native margin call waits for the next calculation or the next price, and doesn't fill above the highest price its check allows; 1.16.0 sold at once at the price that showed the shortfall.
+- Changed: a native margin call can open a position on the other side. If an earlier order at the same price already closed the position, the call still trades its full quantity; 1.16.0 only lowered or closed.
+- Changed: native margin calls at one price repeat while the account is still short, without a fixed limit, and one that leaves a whole quantity step keeps that step open.
+- 2.0.0, breaking for native hosts: C++ hosts, like C hosts, can no longer choose when margin is checked, which equity or liquidation price it uses, how much or how little a call sells, or its name and comment. Only the opening rates, the maintenance rates and the shortfall multiple remain.
+- 2.0.0, breaking for C++ hosts: `PineStrategyHost::set_margin_call_enabled` and `margin_call_enabled` are removed. A margin rate of zero for a side stops its margin calls, and also its money check at entry. To limit entries without margin calls, use `NativeMarginModel` with an opening fraction and no maintenance fraction.
+- Changed: once a Pine run reaches its daily loss, drawdown or daily filled order limit, a waiting margin call no longer fills and no new one is made while the limit holds. A margin call already trading in that round still fills.
+- Changed: `strategy.margin_liquidation_price` shows the first whole tick at which a margin call would come. When the exact level lies on a tick, that is the next tick against the position. It uses the same position size as the margin check, so several fractional lots no longer move it by a tick. A native host still reads the exact level.
+
+### Risk limits
+
+- Changed: within one run, a later call can only tighten a Pine risk limit, not loosen it; a host can reset the limits between runs. A cash limit and a percent limit of the same kind both apply, and the one reached first closes the position.
+- Changed: `strategy.risk.max_cons_loss_days` with a count below one stops the run; leave it out for no limit. Plus infinity means no limit for a cash drawdown and for a daily loss.
+- Changed: `strategy.risk.max_intraday_filled_orders(na)` counts as one order a day; 1.16.0 read it as no limit.
+- 2.0.0, breaking for Pine scripts: `strategy.risk.max_position_size(na)` stops the run; 1.16.0 ran it. Pass a number or leave the call out.
+- Changed: the old switches for order priority and daily fill counting are still accepted, but no longer select the 1.x behaviour.
+
+### Calls that now stop a run
+
+- 2.0.0, breaking for Pine scripts: a second call of a waiting entry or order with the same ID in the other direction stops the run with `RE10028`; in 1.16.0 the order could change sides. Cancel the first order or use another ID.
+- 2.0.0, breaking for Pine scripts: a negative size in `strategy.entry`, `strategy.order` or a close stops the run with `RE10024`. Pass positive units, also when you close a short.
+- 2.0.0, breaking for Pine scripts: a requested timeframe written as a number of minutes above 1440 stops the run with `RE10061`, in `request.security_lower_tf()` as in `request.security()`; 1.16.0 ran it. Write `D`, `W` or `M` for a day or longer.
+- Changed: settings are fixed while a run is going. `strategy_set_input_checked` and `strategy_set_override_checked` return `PF_SETTINGS_UNSUPPORTED` then, and the calls without a status apply to the next run.
+- Changed: with price bands installed, a changed tick during a run can stop the run, and the bands no longer hide a tick that isn't valid. Set the tick before the run starts. Pine orders use the declared tick; native orders still read the bands.
+- Changed: running out of room for live order names ends the run with `scratch_capacity_exceeded` and the resource `cohort_orders_live`; 1.16.0 could throw an error without a code. A fill that can't be recorded ends the run with its own error text.
+
+### Report
+
+- Fixed: when equity keeps falling below zero, the maximum run-up percentage stays at its earlier value, or at 0% if equity never rose.
+- Changed: when one entry is closed in several parts, each part's share of the fee is rounded to 10 significant digits, and so are a trade's run-up and drawdown, which 1.16.0 didn't round. JSON and replay results add gains and losses separately. The last digits of totals can differ from 1.16.0.
+- Changed: a trade whose cost is negative keeps that sign in its return, run-up and drawdown percent, so its loss counts as run-up and its gain as drawdown. 1.16.0 gave 0 for all three.
+- Fixed: the largest win and loss percentages now follow the sign of the return, even when a negative cost makes a money loss show a positive return. Each stays blank if no closed trade has that sign.
+- Changed: `strategy.grossloss` and `strategy.grossloss_percent` used to show losses as negative numbers. They now show the same positive amounts as the report, including entry fees already paid on open lots. `strategy.avg_losing_trade` is positive too; `strategy.avg_losing_trade_percent` still reports the signed percentage.
+- Changed: buy and hold starts at the first fill and invests only what fits in whole size steps, at least one; 1.16.0 invested all capital at the first open.
+- Changed: groups without trades show zero average bars, and a group without a winning or a losing trade shows 0 average bars for it. Losses without wins show a zero win/loss ratio.
+- Changed: a modeled fill carries the time of its chart bar, and `source_price_time_ms` in the execution receipt gives the time of the price that triggered it.
+- Changed: `strategy_last_bar_dual_entry_path` always returns zero. Read the fills to see which entry won.
+- Changed: closed trades keep the order in which they closed, in the trade list and in `strategy.closedtrades`. 1.16.0 sorted the exits of one entry that closed on the same bar by the script's calls, and sorted them again when the script called one of them once more.
+- Changed: the live report values an open position at the bar's close, like the backtest report.
+- Changed: a trade's `entry_bar_index` and `exit_bar_index` count from the first bar of the chart period, so they can be lower than in 1.16.0 by the bars loaded before the chart starts.
+- Changed: a fee is rounded per unit, also on a single fill, so fees and profit can differ from 1.16.0 in the last digits, and the all-trades totals can differ from long plus short in the last digits.
+- Changed: CAGR and Calmar use the closing mark of the position, also when the equity curve ends at a fill; 1.16.0 used the curve's last point.
+- Changed: a trade's numeric close cause follows what closed the lot, not the exit's name or comment.
+- Changed: the local CSV's running profit (`Cumulative PnL`) counts earlier exits outside the shown range and takes off the fees still owed on what is left open.
+- Changed: a run with a recorded range shows entries from midnight UTC of its first day, so rows can be added and later trades renumbered; 1.16.0 started at the report window.
+- Changed: `run_strategy.py` prints the time spent in the engine apart from the total time.
+- Fixed: the entry numbers of the long and short trades of a reversal are no longer swapped.
+- Changed: a report rebuilt from a sink sums the trades' rounded fee shares, so after a split close its money totals can differ from the account in the last digits.
+
+### Requests, charts and time
+
+- Added: historical runs can use `calc_on_order_fills` together with a supplied exchange rate series; 1.16.0 could refuse this.
+- Changed: inside a request of another symbol, the flags for the first and last bar of a session come from that symbol's own bars; 1.16.0 used the chart's. Requests are set up before the first calculation, so early values are no longer lost.
+- Fixed: with several trading windows, an empty window could mark the wrong bar as the first or last of a session. The first bar that traded opens the session, and only a bar that reaches its end closes it. A comma starts a new session and `U` joins windows.
+- Changed: a lower timeframe request at the chart's own period returns one bar for each chart bar; 1.16.0 could refuse it.
+- Fixed: a bar at 1970-01-01 00:00 counts as a real time; 1.16.0 read it as no time and could miss a change of day.
+- Changed: the bar magnifier keeps price samples that are very close in time to a bar's open or close and drops only samples with the same time.
+- Fixed: when a run had only a chart symbol, `scripts/run_strategy.py` could use another instrument's session calendar. It now checks a single calendar file against the full instrument name or, if absent, the chart symbol, and stops when they don't match. A bare symbol such as `ABC` matches `X:ABC`.
+- Fixed: a script that chose its timeframe on each bar could get `na` from `request.security()` even though a second, finer feed had the data.
+- Fixed: weekly and monthly requests could return `na` before finer data began, and higher timeframes could miss candles in later gaps, with and without lookahead. They now use the chart candle whenever the finer feed has no bars for that time.
+- Fixed: with gaps on, a request kept the value of the bar before when its second, finer feed had no bars. It now returns `na`.
+- Fixed: inside a request of another symbol, `timeframe.change()` and changes of a 2D or 3D period follow that symbol's own bars and trading days; 1.16.0 compared with the chart's previous bar. For `time()` and `time_close()` with a bar offset this fix concerns C++ hosts only: the 1.16.0 converter refused them inside `request.security`.
+- Fixed: on a 45-minute chart, an hourly request inside a condition or loop could lock in the first 45 minutes. It now waits for the bar that reaches the hour or ends the session.
+- Fixed: on split or shortened trading days, requests could miss an earlier opening, stop at the usual close, or show an early close a day late. They now follow the day's listed hours.
+- Fixed: a 1,440-minute chart merged separate trading windows. It now shows a bar for each window and marks only the final one as last. With gaps on, a 1,440-minute request shows that window's own close.
+- Fixed: when clocks went back, a daily request could finish during the first pass of the repeated hour. It now waits for the actual closing time.
+- Fixed: without a calendar, C++ `ta::VWAP` calls that pass no timezone or session start again at each UTC midnight before 1970 as well; a Pine script's `ta.vwap` already did in 1.16.0.
+- Changed: where a day has several trading windows, `session.isfirstbar`, `session.islastbar` and their `_regular` forms follow the session text. After a comma a new session starts, with its own first and last bar; windows joined by `U` share one first and one last bar. 1.16.0 marked one pair for the whole day. A window without trades, or data that stops early, no longer makes an earlier bar the last one.
+- Fixed: without a list of trading dates, `request.security_lower_tf()` inside a condition or loop could lose the last element of its array when only that element's last input bar traded. The element is now finished at its own end.
+- Changed: `request.security_lower_tf()` accepts a timeframe that does not divide the chart's, for example `"2D"` on a weekly chart. Each element belongs to the chart bar in which it ends. 1.16.0 stopped the run.
+- Fixed: when a live host announces more bars than it has supplied, `last_bar_time` follows the chart's own openings over nights, weekends and month ends.
+
+### Matrices
+
+- Changed: the checks of a matrix (symmetric, identity and so on) allow each number to differ by at most 0.0000000001; 1.16.0 allowed more for large numbers. Inverses and powers of a matrix with missing or infinite values follow new rules too.
+- Changed: eigenvalues and eigenvectors now follow a fixed order, sign and length. The rank of a matrix with more rows than columns, and the eigenvalues of a matrix with missing values, now stop the run.
+- Changed: a matrix other than a float one whose last row is removed keeps its column count (0 x 2), and a later `matrix.add_row()` adds a row of that width; 1.16.0 gave 0 x 0 there. Removing the last column (2 x 0), and both removals on a float matrix, already kept the other size in 1.16.0.
+- Changed: `matrix.new<int>`: `matrix.get` now returns `na` for cell `(0,0)` of `matrix.new<int>(1,1)`; 1.16.0 returned `0`.
+- Changed: `matrix.det`: a float matrix with diagonal `[1e-12, 1e12]` and zeros elsewhere now gives `0`; 1.16.0 gave `1`.
+- Changed: `matrix.inv`: a matrix whose determinant is below about `1e-11` in size, such as `[[1e-12]]` or `[[9.9e-12]]`, now stops the run with `pine_matrix_error`, `singular_matrix`; `[[1.01e-11]]` still inverts. 1.16.0 inverted `[[1e-12]]` to `[[1e12]]`.
+- Changed: `matrix.reshape`: reshaping the integer row `[7,8]` to 1×3 or 1×1 now stops the run with `pine_matrix_error`, `element_count_mismatch`; 1.16.0 gave `[7,8,0]` for 1×3 and `[7]` for 1×1.
+- Changed: `matrix.add_row`: inserting `[7,8]` at row 0 of `matrix.new<int>(0,3)` now stops the run with `pine_matrix_error`, `values_size_mismatch`; 1.16.0 made a 1×2 matrix with the row `[7,8]`.
+
+### Text formatting
+
+- Changed: `str.format`: with `7` as the value, an unmatched brace in `"a{"` or `"a}"` now stops the run with `pine_invalid_argument`, `unparseable`; 1.16.0 returned the format string as written.
+- Changed: `str.format`: with `7` as the value, the invalid argument number in `"{x}"` or `"{9223372036854775808}"` now stops the run with `pine_invalid_argument`, `unparseable`; 1.16.0 returned the format string as written.
+- Changed: `str.format`: formatting the text `"7"` with `"{0,number}"` now stops the run with `pine_invalid_argument`, `unsupported_combination`; 1.16.0 returned `"7"`.
+- Changed: `str.format`: formatting `0` or `"x"` with `"{0,date}"` now stops the run with `pine_invalid_argument`, `unsupported_combination`; 1.16.0 returned `"{0,date}"` for `0` and `"x"` for `"x"`.
+- Changed: `str.format_time`: the unmatched quote in `str.format_time(0,"yyyy'","UTC")` now stops the run with `pine_invalid_argument`, `unparseable`; 1.16.0 returned `"1970'"`.
+
+### Other repairs for native hosts
+
+- Added: `native_order::Request::fill_priority` sets the turn of a native market order. The lower number trades first, whether it buys or sells; equal numbers keep the order in which they were sent.
+- Fixed: an override that is refused before a run no longer removes the valid ones set earlier.
+- Changed: on a native host without the Pine layer, a closed trade on historical bars carries its chart bar's opening time as entry and exit time, as with the Pine layer; 1.16.0 gave the time of the price that filled it, so a fill on the way to the close carried the bar's end, the next bar's opening time.
+
+### Names and defaults in the C and C++ headers
+
+Rebuild first. Then look for these names; the compiler does not find the ones marked "same name".
+
+- `pf_native_request_v1::reserve_percent_fee` is now `skip_fee_reserve` and means the opposite. `PF_NATIVE_SIZE_AT_ACCEPTANCE` is now 0 and `PF_NATIVE_SIZE_AT_MATCH` is 1; in 1.16.0 it was the other way round. Write stored values again (same name).
+- `NativeMarginModel` no longer has `sizing`, `check`, `basis`, `level_base`, `liquidation_min_units`, `liquidation_label` and `liquidation_comment`. The types `NativeLiquidationSizing`, `NativeLiquidationCheck`, `NativeMarginEquityBasis` and `NativeLiquidationLevelBase` go with them.
+- `native_order::CommandEvent` now holds a `MarginCallReceipt` where it held a `MarginCallEvent`. `WorkingRequestCore::prepare_margin_call` and `apply_margin_call` take the receipt.
+- `SymInfo` has `country`, `session_corrections` and `session_holidays` before `mintick`. Initialize it by name, not by position (same name). `strategy_set_symbol_facts` takes these three facts as well.
+- `strategy_trail_best_price` and `BacktestEngine::trail_best_price()` give the best price since a trail started, and `NaN` when no trail has started or the trails' best prices differ (same name). 1.16.0 gave a price as soon as a position was open.
+- `SessionCalendar::day_mask()` gives every weekday when the schedule names none; `declared_days()` gives the days as written (same name).
+- `WindowCacheCapacity::pages` and `CacheDefaults::ta_history_pages` now have a limit by default. Set `kKeepResident` to keep everything in memory (same name).
+- `TimeframeAggregator::feed` takes the next input time as `std::optional<int64_t>`; pass `std::nullopt` when it isn't known.
+- `WorkingRequestCore::issued_incarnations()` returns a view by value. `AuxFinerFeed::bars()` can allocate and is no longer `noexcept`; `rows()` reads without copying.
+- `kRunFailureCodeCount` is 91 (1.16.0: 90).
+- The run settings live in the inline namespace `native_run_spec_v4` (1.16.0: `native_run_spec_v3`).
+- Removed without a replacement: `BacktestEngine::runtime_context_early_close_completes`, `BacktestEngine::settle_execution_selected_with_lifecycle`, `PineStrategyHost::sort_same_bar_exit_trades`, `PriceTickTable::on_finest_grid`, `SymInfo::tick_scale` and `count_selected_executed_primary`. `TradeLedger::sampled_max_runup_at` and `sampled_max_drawdown_at` are removed too; read these figures from the trade row.
+
+## 1.16.0 — 2026-12-10
+
 - A stop or limit entry that opens a full-margin book from flat at the bar's opening print now runs its margin check at the entry before an exit leg the bar reaches only later, as a market entry does; a leg already marketable at the opening print still fills first.
 - A full-margin long charged a fixed fee per order is checked again after each margin call on the bar it opened, on the equity with every paid fee charged, and is called again while a deficit remains.
 - Schedule the slow multi-day test early in parallel CTest runs (#1315).
@@ -31,7 +379,7 @@ version number follows semantic versioning over the surfaces the
 - `scripts/run_strategy.py --trade-reasons-csv` writes opt-in trade identity
   and close reason rows while leaving `engine_trades.csv` unchanged. (#1476)
 - Sessions: a two-window session declared night window first is now recognised from its windows instead of a fixed list of session strings, so a session of the same structure gets the same daily close and trading days; a day mask does not change it (#1524).
-- After a margin call at a bar's open, a short that is still under margin at that call's own fill price is called again at the next favourable point of the bar's path (#1244).
+- When a short carried into a bar gets a margin call at the open, the engine rechecks margin at the call's fill price. If margin is still insufficient, a second call follows at the next favourable point on the bar's path. The tests use whole-unit lots, three ticks of slippage and a 1% commission. They do not cover runs that process orders on close, recalculate after fills or use the bar magnifier (#1244).
 - A declared series origin starts chart script history at the first chart bar it includes. (#1421)
 - `ta.stoch` (`ta::Stoch`, `PineFixedStoch`, `SeriesStoch`) now answers positive or negative infinity when its window range is 0 and the source is off the lowest low (a division by zero, which a call such as `ta.stoch(high, low, close, 14)` can reach), as on TradingView, which orders that value by its sign. Before, the previous value was held through it. A zero range with the source on the lowest low (0 / 0) keeps holding the previous value. A fixed-length `ta.sma` (`PineFixedSma`) now reads an infinite source as `na`: it enters no window and the mean of the earlier bars holds, as on TradingView; `ta::SMA` itself and the series-length `ta.sma` keep an infinity in their window. (#1521)
 - A default full-equity market reversal on a whole-unit lot grid now holds the position when the next open cannot fund the turn, even when the script follows the entry with `strategy.close` and `strategy.close_all`.
@@ -226,7 +574,7 @@ version number follows semantic versioning over the surfaces the
 - On ordinary chart bars with `calc_on_order_fills` alone, a sell stop placed at the tick where an intrabar fill closed a short now waits for price to return to that stop if the next extreme is above it. A rounding difference could reopen the short a bar early.
 - On ordinary historical chart bars with FIFO and `calc_on_order_fills` alone, several exits from a named tick bracket can now fill before the script runs again. Every live order must be an eligible leg of that bracket, with no shared OCA group, and another opening's trigger must be reachable on the rest of the same price leg. An unrelated live entry prevents this deferral. (#694, case 3)
 - On ordinary chart bars with FIFO, margins disabled and `process_orders_on_close` alone, a limit add in explicit fixed units can now fill at the closing tick after `strategy.close_all(comment=...)` settles during the calculation. The add must be placed in a spare pyramiding slot before that call, survive as the only working entry with no working `strategy.order`, and be marketable at that tick. The close still covers only the carried position.
-- When a session's opening fixed chart cell is cut short at the session open, the next bar also opens the session day, and the opening bar also closes it when that next cell reaches the day's close. `session.isfirstbar`, `session.islastbar`, their `_regular` forms and the native session-day facts of HKEX:700 on 60 and 240 minutes now equal TradingView's recorded flags.
+- When a session's opening fixed chart cell is cut short at the session open, the next bar also opens the session day, and the opening bar also closes it when that next cell reaches the day's close. `session.isfirstbar`, `session.islastbar`, their `_regular` forms and the native session-day facts now equal TradingView's recorded flags when the opening cell is cut short.
 - `strategy_pending_order_fill_qty` now accounts for a market close queued by a fill recalculation before a limit order that fills later, and treats a remainder within the fill's quantity tolerance as flat.
 - With finer bars supplied to the bar magnifier, a repeated FIFO `strategy.close(id)` no longer closes the new position or prevents a market reversal from opening it. (#966)
 - `strategy.cancel`, and an exit call that withdraws its bracket, now also withdraw exit orders that wait for the next bar.
@@ -490,7 +838,7 @@ version number follows semantic versioning over the surfaces the
   C++ callers no longer need a separate `std::invalid_argument` handler for
   these damaged records (#973).
 - The native continuation hash and sibling claims now use the openings a close is bound to, including when the order core stores the list externally. The same list contributes the same hash in either form, and a sibling in the same cycle shares the claim only if its list matches. An unreadable list reports an error. Inline hashes keep their previous values (#976).
-- On the session `0930-1200,1300-1600` (Hong Kong stocks), intraday bars built from a lower timeframe now open where TradingView opens them: 60-minute bars at 09:30, 10:00, 11:00, 13:00, 14:00 and 15:00, and 240-minute bars at 09:30 and 13:00, as on TradingView's HKEX:700 charts. Since 0.13.0 the engine counted this session's bars from its 09:30 open, so they opened at 09:30, 10:30 and so on to 15:30, and at 09:30 and 13:30: a 60-minute bar opened inside the lunch break, and the 240-minute bar ran across it. The session's bars are now counted from 09:00, and the day's first bar opens at 09:30. This changes charts aggregated from a lower timeframe, `request.security`, `time()`, `time_close()` and `timeframe.change()` on this session, and the bar magnifier's intrabars there, for every bar width that does not divide 30 minutes; only 60 and 240 minutes were compared with TradingView. Widths of 1, 2, 3, 5, 6, 10, 15 and 30 minutes, and every other session, are unchanged. A native host that supplies this session's bars at a changed width must label them on the new opens. The live runner still refuses 45-, 60- and 120-minute charts of this session in bars mode. (#983)
+- On the session `0930-1200,1300-1600`, intraday bars built from a lower timeframe now open where TradingView opens them. Since 0.13.0 the engine counted this session's bars from its 09:30 open, so 60-minute bars opened at 09:30, 10:30 and so on to 15:30, and 240-minute bars at 09:30 and 13:30: a 60-minute bar opened inside the lunch break, and the 240-minute bar ran across it. The session's bars are now counted from 09:00, and the day's first bar opens at 09:30. This changes charts aggregated from a lower timeframe, `request.security`, `time()`, `time_close()` and `timeframe.change()` on this session, and the bar magnifier's intrabars there, for every bar width that does not divide 30 minutes. Widths of 1, 2, 3, 5, 6, 10, 15 and 30 minutes, and every other session, are unchanged. A native host that supplies this session's bars at a changed width must label them on the new opens. The live runner still refuses 45-, 60- and 120-minute charts of this session in bars mode. (#983)
 - An intraday bar that holds trading on both sides of a session break is now completed once, with everything that traded in it. A higher-timeframe `request.security` series and a native host's timeframe subscription used to complete such a bar at the break, and what traded in it after the reopen was then in no completed bar: on the session `0900-1130,1230-1530` the 240-minute bar that opens at 09:00 held nothing from 12:30 to 13:00, on `1900-0745,0830-1320` the one that opens at 07:00 held nothing from 08:30 to 11:00, and on `0930-1200,1300-1600`, before the change above, the 240-minute bar that opens at 09:30 held nothing from 13:00 to 13:30. On a chart of such bars built from a lower timeframe, the same early completion also kept lower-timeframe bars out of `request.security`: on `0900-1130,1230-1530` at 240 minutes a daily request never received the 12:30 bar. Such a bar now ends where `time_close()` already put it (13:00 and 11:00 in the first two examples), so on a day that trades after the break it is completed after the reopen, later than before. Half-day timing is unchanged: when nothing trades in the bar after the break and the engine holds the next input bar (a backtest, or a stream's warmup), the bar is still completed at the break, and a request's values arrive on the same chart bar as before. Where the next bar is not known (a stream's live bars, the last bar of a run, or a `feed()` call that does not pass it), such a bar is not completed at the break: it waits for the next bar. A bar whose own end is at or before the reopen is still completed at the break. (#983)
 - When a partial percentage exit waits for a named market entry's fill to set its price and has a place in the exit queue, its share uses the quantity that entry actually opens, long or short. On a one-contract quantity step, two waiting 50% exits on a three-contract entry reserve one contract each, leaving one for a later full stop. If the sole market entry fills from flat at the signal close without recalculation on fills, and only the newly sized partials would delay the bracket, an untriggered stop already resting for that entry remains eligible on the next bar (#810).
 
@@ -573,7 +921,7 @@ of changes in each tag.
 
 - The engine gains the checked source adapters `pineforge::source::PineEma`, `PineTsi`, `PineMacd`, `PineKc` and `PineKcw` in `pineforge/source/pine_ta_length.hpp`. They stop a run with TradingView's error for an `na`, zero or negative length at the call's first execution, never at construction, and compute the values of `ta::EMA`, `ta::TSI`, `ta::MACD`, `ta::KC` and `ta::KCW` for a valid length. Code generated by the released code generator does not reference the new types. This is the engine half of [pineforge-codegen-oss #291](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/291); the code generator change that uses these types follows in a later release.
 - `ta::KC` and `ta::KCW` now refuse an `na` or non-positive length and a non-positive multiplier when they are constructed, with run-failure code `pine_invalid_argument` and an error that names the argument and the function, for example "Invalid value of the 'mult' argument (0) in the 'kc' function. It must be > 0." Code from the released code generator that constructs these classes with such arguments now stops at that point instead of computing values (pineforge-codegen-oss #291).
-- With the default first-in-first-out close rule, when a market add reuses an entry ID and the script calls that ID's `strategy.exit` orders again with explicit quantities (`qty`) in the same calculation, a stop that the add's bar crosses now gives one trade row for each exit order, as TradingView's list does. The older entry's orders fill first, then the add's own in the order the script called them, each for its own quantity and from the oldest open lot. Before, the add's whole lot was closed in one row under the ID of the first order that filled, and the add's own orders ended unfilled. The rows follow TradingView's trade lists of eight such scripts on OANDA:XAUUSD 15m, without `process_orders_on_close`; in them the bar, the price and the total quantity are unchanged, and each row carries its own order's exit ID, quantity and commission (a commission charged per order is charged for each of them). Exits under `close_entries_rule = "ANY"`, exits sized with `qty_percent`, exits without `from_entry` and scripts with `calc_on_order_fills` are unchanged (#901).
+- With the default first-in-first-out close rule, when a market add reuses an entry ID and the script calls that ID's `strategy.exit` orders again with explicit quantities (`qty`) in the same calculation, a stop that the add's bar crosses now gives one trade row for each exit order, as TradingView's list does. The older entry's orders fill first, then the add's own in the order the script called them, each for its own quantity and from the oldest open lot. Before, the add's whole lot was closed in one row under the ID of the first order that filled, and the add's own orders ended unfilled. The rows follow TradingView's trade lists of the scripts that exercise this case, without `process_orders_on_close`; in them the bar, the price and the total quantity are unchanged, and each row carries its own order's exit ID, quantity and commission (a commission charged per order is charged for each of them). Exits under `close_entries_rule = "ANY"`, exits sized with `qty_percent`, exits without `from_entry` and scripts with `calc_on_order_fills` are unchanged (#901).
 - `ta.ema` now steps as `ema[1] + alpha * (src - ema[1])`, and `ta.sma` and `math.sum` now read the exact sum of their window, rounded once, so an all-zero window reads 0 and equal values read that value. Both follow TradingView's exact values captured on 2026-11-16 and 2026-11-17 and replace the sliding sum of September 2026. Biased `ta.stdev` is built on the same window sums and changes with them; it has not been measured against TradingView again (#731).
 - `ta.rma` now seeds with the exact sum of its first window, rounded once, the value `ta.sma` gives; the recursion after the seed is unchanged. It follows TradingView's exact values captured on 2026-11-18 for `ta.rma(close, 3)` on BINANCE:ETHUSDT.P 15m, where the running sum it replaces was one unit in the last place off on some windows. `ta.rsi`, `ta.atr`, `ta.dmi` and what is built on them seed through `ta.rma`, so their first values and what follows can differ in the last bit (#731).
 - The live runner now admits confirmed count-1 daily and weekly charts on daylight-saving calendars; other counts and tick/clock delivery on those calendars remain refused (#819).
@@ -4313,24 +4661,23 @@ was never tagged.
   `NativeCoordinate::in_session`, `opens_session_day` and
   `closes_session_day` read a bar at its label, or at its interval's first
   eligible instant when that is later, never at an earlier instant of its
-  interval: on an extended-hours NASDAQ:AAPL 60-minute chart the 16:00 bar is
-  out of session and the regular day closes on the 15:00 bar, as TradingView
-  flags them. No hash or layout moves (#293, 962960b3).
+  interval: on an extended-hours intraday chart the bar after the regular
+  close is out of session and the regular day closes on its last regular bar,
+  as TradingView flags them. No hash or layout moves (#293, 962960b3).
 - **A calendar bucket completes once.** A day, week or month bucket closes on
   its period's last input bar, and a later bar of the period merges into it
   without completing it again: a week holding a session its template does not
-  declare (NSE's Budget-day Saturday and Sunday sessions) completed again on
-  each of that session's bars. With a daily feed installed, a day whose
-  session opens late -- after the day stamp and before its scheduled close,
-  as NSE's Muhurat session of 2025-10-21 opened at 13:45 IST -- starts the
+  declare (such as a weekend session) completed again on each of that
+  session's bars. With a daily feed installed, a day whose session opens
+  late -- after the day stamp and before its scheduled close -- starts the
   intraday grid of every width at that open (`native_late_day_opens`,
   `TimeframeAggregator::set_native_day_opens`,
   `NativeDayPartition::late_opens`) (#296, 7239ab37).
 - **A daily feed dates the day bars it covers.** When an intraday input
   aggregates into "D" script bars and a daily feed is installed (the feed
   store's, or a declared series' authoritative bars), each daily stamp labels
-  the D bar holding the session instant it covers: OANDA:XAUUSD's bar is
-  labelled at its 17:00 ET stamp, not at the session's 18:00 ET open. Only the
+  the D bar holding the session instant it covers, so a bar is labelled at its
+  daily stamp, not at the later session open. Only the
   label moves; the bar's span, closes and values stay the calendar's
   aggregate. On a 1D script a C host's `pf_native_decision_v1`
   `session_day_ordinal` is the trading date of the bar's first in-session
@@ -4422,9 +4769,8 @@ TradingView behaviour it matches.
   `("M")` are the exact boundary, not one millisecond before it; a 24-hour
   session's day runs wall clock to wall clock across a daylight-saving
   switch. A D, W or M chart bar's `time_close` is its period's last traded
-  close (OANDA:XAUUSD 1D's bars, stamped in the session's break, close at the
-  next 17:00 ET), and an intraday chart bar's closes on its session's grid
-  (NASDAQ:AAPL 60's 15:30 bar at 16:00). Exchange holidays and early closes
+  close, and an intraday chart bar's closes on its session's grid. Exchange
+  holidays and early closes
   are not modelled (#295, 9e6196ca).
 - Pine v6's `time()` / `time_close()` with `bars_back` and
   `timeframe_bars_back` read another bar through
@@ -4654,15 +5000,14 @@ TradingView behaviour it matches.
   that timeframe to read values. A chart fed only its own bars still refuses
   it, so a caller can retry with a finer feed.
 - A `request.security` of a finer timeframe with `lookahead_on` reads the
-  requested bar that opens at or before the calling bar's time, as on
-  OANDA:XAUUSD's daily bars, stamped 17:00 ET inside the session's break
+  requested bar that opens at or before the calling bar's time, also when
+  daily bars are stamped inside the session's break
   (#294, 74491fa1). An N-day timeframe (`"2D"`, `"8D"`) groups the symbol's
   trading dates N at a time from each year's first, where it read one day;
   and on a D, W or M chart stamped in its session's break a request of
   another symbol reads the chart bar's own period (#297, 0411892c).
 - A daily run with an auxiliary feed no longer stops on a session held after
-  the regular close, such as NSE's Muhurat sessions (2022-10-24,
-  2023-11-12), with "native chart feed trading-period identities must be
+  the regular close, with "native chart feed trading-period identities must be
   unique and strictly increasing with an auxiliary security feed"; each such
   bar keeps its own slice of the auxiliary bars.
 - `strategy.risk.max_intraday_loss` does not count a fill at the day's first
@@ -4675,14 +5020,13 @@ TradingView behaviour it matches.
   before the close (#295). The corpus probe `cap-gatekeeper-intraday-risk-01`
   now books all 302 of its TradingView tape's trades exactly (#294,
   74491fa1; #295, 9e6196ca).
-- A higher-timeframe series completes each calendar bucket once: on NSE:NIFTY
-  a requested weekly series no longer advances again on the bars of a weekend
-  session its template does not declare, and with the daily feed installed a
-  late-opening day (NSE's Muhurat session of 2025-10-21) starts its intraday
-  buckets, `time("60")` and `timeframe.change("60")` at its 13:45 IST open
-  (#296, 7239ab37). A daily chart run magnified on a finer feed dates its bars
-  and orders by the installed daily feed's stamps -- OANDA:XAUUSD's 17:00 ET --
-  not by the session's 18:00 ET open (#298, 35db01c8).
+- A higher-timeframe series completes each calendar bucket once: a requested
+  weekly series no longer advances again on the bars of a weekend session its
+  template does not declare, and with the daily feed installed a late-opening
+  day starts its intraday buckets and its intraday `time()` and
+  `timeframe.change()` readings at its open (#296, 7239ab37). A daily chart run
+  magnified on a finer feed dates its bars and orders by the installed daily
+  feed's stamps, not by the session's open (#298, 35db01c8).
 - A `strategy.entry` quantity of +Infinity or -Infinity trades the strategy's
   default quantity, as `na` does on TradingView (#297, 0411892c).
 

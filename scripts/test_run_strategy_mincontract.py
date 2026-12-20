@@ -1,22 +1,18 @@
 #!/usr/bin/env python3
-"""syminfo.mincontract is the lane template's quantity step.
+"""Check where the runner takes a symbol's minimum contract size from.
 
-TradingView reports ``syminfo.mincontract`` equal to each campaign symbol's
-quantity step on every lane (tests/fixtures/syminfo_mincontract: 18 lab tv
-read-outs of one synthetic script). run_strategy.py declares the fact from the
-step the lane template names (PINEFORGE_VERIFY_QTY_STEP, which the case
-runner hands every run of a lane that declares one) through
-``syminfo_metadata["mincontract"]``, the channel generated code reads with
-``get_syminfo_metadata("mincontract")``; a lane that names no step declares
-nothing, and a probe's own value is kept.
+A case can declare ``mincontract`` itself. When it doesn't, the step in the
+environment (PINEFORGE_VERIFY_QTY_STEP) is the minimum. It reaches a script
+through ``syminfo_metadata["mincontract"]``, which generated code reads with
+``get_syminfo_metadata("mincontract")``. Without either, nothing is declared.
 """
 
 from __future__ import annotations
 import os as _pf_os
 
-_pf_private_fixture = _pf_os.path.join(_pf_os.path.dirname(_pf_os.path.dirname(_pf_os.path.abspath(__file__))), "tests", "fixtures", "syminfo_mincontract", "aapl-15", "meta.json")
+_pf_private_fixture = _pf_os.path.join(_pf_os.path.dirname(_pf_os.path.dirname(_pf_os.path.abspath(__file__))), "tests", "fixtures", "syminfo_mincontract", "mincontract_case_a-15", "meta.json")
 if not _pf_os.path.exists(_pf_private_fixture):
-    print("SKIP private fixtures not present: tests/fixtures/syminfo_mincontract/aapl-15/meta.json")
+    print("SKIP private fixtures not present: tests/fixtures/syminfo_mincontract/mincontract_case_a-15/meta.json")
     raise SystemExit(77)
 
 import contextlib
@@ -37,9 +33,9 @@ from run_strategy import LANE_QTY_STEP_ENV, inputs_run_kwargs
 
 FIXTURES = Path(__file__).resolve().parent.parent / "tests" / "fixtures" / "syminfo_mincontract"
 
-# Each read-out directory's lane template and the PINEFORGE_VERIFY_QTY_STEP
-# its environment declares (registry lane_input_templates, read 2026-09-28);
-# None: the template names no step (the ETH 15m lanes).
+# Each fixture directory's lane template and the PINEFORGE_VERIFY_QTY_STEP
+# its environment declares (registry lane_input_templates);
+# None: the template names no step.
 LANE_STEPS = {
     "eth-15": ("eth-scraped-15", None),
     "eth-1d": ("ethusdtp-1d", "0.0001"),
@@ -49,10 +45,10 @@ LANE_STEPS = {
     "eurusd-1d": ("eurusd-1d", "0.01"),
     "xauusd-15": ("xauusd-15", "0.01"),
     "xauusd-1d": ("xauusd-1d", "0.01"),
-    "aapl-15": ("aapl-15", "1"),
-    "aapl-1d": ("aapl-1d", "1"),
-    "f-15": ("f-15", "1"),
-    "f-1d": ("f-1d", "1"),
+    "mincontract_case_a-15": ("mincontract_case_a-15", "1"),
+    "mincontract_case_a-1d": ("mincontract_case_a-1d", "1"),
+    "us_eq_b-15": ("us_eq_b-15", "1"),
+    "us_eq_b-1d": ("us_eq_b-1d", "1"),
     "nifty-15": ("nifty-15", "1"),
     "nifty-1d": ("nifty-1d", "1"),
     "es1-15": ("es1-15", "1"),
@@ -63,7 +59,7 @@ LANE_STEPS = {
 
 
 def _readout(directory: Path) -> tuple[float, float]:
-    """TradingView's mincontract as its entry comment spells it, and the
+    """The mincontract the fixture's entry comment spells, and the
     entry quantity (1000 * mincontract)."""
     with (directory / "tv_trades.csv").open(encoding="utf-8-sig") as f:
         entry = next(r for r in csv.DictReader(f) if r["Type"].startswith("Entry"))
@@ -95,7 +91,7 @@ class TradingViewReadoutTests(unittest.TestCase):
                 mincontract, qty = _readout(d)
                 self.assertAlmostEqual(qty, 1000 * mincontract, places=9)
                 if step is None:
-                    # ETHUSDT.P's step; the template names none.
+                    # The instrument's own step; the template names none.
                     self.assertEqual(mincontract, 0.0001)
                 else:
                     self.assertEqual(mincontract, float(step))
@@ -103,8 +99,8 @@ class TradingViewReadoutTests(unittest.TestCase):
         self.assertEqual(len(channels), 1)
 
     def test_a_lane_on_another_channel_is_refused(self) -> None:
-        # The read-out above takes one channel for all lanes: run it on a copy
-        # whose eth-15 lane names another channel; it must fail on that.
+        # The check above takes one channel for all lanes: run it on a copy
+        # where one lane names another channel; it must fail on that.
         with tempfile.TemporaryDirectory() as tmp:
             copy = Path(tmp) / FIXTURES.name
             shutil.copytree(FIXTURES, copy)
@@ -129,19 +125,17 @@ class InputsRunKwargsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             return inputs_run_kwargs(params, Path(tmp), Path(tmp) / "feed.csv", env=env)[1]
 
-    def test_the_lane_step_becomes_mincontract(self) -> None:
-        # The Lab hands a lane's step in twice: in the environment the case
-        # runner set and as runtime_overrides.qty_step.
-        for step in ("0.0001", "1e-05", "0.01", "1"):
+    def test_the_environment_step_becomes_the_minimum(self) -> None:
+        # The case states a step of its own, so each key shows its source.
+        for step, minimum in (("0.0001", 0.0001), ("1e-05", 0.00001), ("0.01", 0.01), ("1", 1.0)):
             with self.subTest(step=step):
-                kw = self.kwargs({"runtime_overrides": {"qty_step": float(step)}},
+                kw = self.kwargs({"runtime_overrides": {"qty_step": 0.5}},
                                  {LANE_QTY_STEP_ENV: step})
                 self.assertEqual(kw["syminfo_metadata"],
-                                 {"qty_step": float(step), "mincontract": float(step)})
+                                 {"qty_step": 0.5, "mincontract": minimum})
 
     def test_no_lane_step_declares_nothing(self) -> None:
-        # An ETH 15m lane: the Lab's runtime_overrides.qty_step 0.0001 is its
-        # own default, not a lane fact.
+        # Without a step in the environment, the case's own step is no minimum.
         kw = self.kwargs({"runtime_overrides": {"qty_step": 0.0001}}, {})
         self.assertEqual(kw["syminfo_metadata"], {"qty_step": 0.0001})
         for bad in ("", "0", "-1", "abc", "inf", "nan"):
@@ -150,14 +144,15 @@ class InputsRunKwargsTests(unittest.TestCase):
                 self.assertIsNone(kw["syminfo_metadata"])
 
     def test_a_probes_own_mincontract_is_kept(self) -> None:
-        kw = self.kwargs({"runtime_overrides": {"syminfo_metadata": {"mincontract": 0.5}}},
-                         {LANE_QTY_STEP_ENV: "0.01"})
-        self.assertEqual(kw["syminfo_metadata"], {"mincontract": 0.5})
+        kw = self.kwargs({"runtime_overrides": {"syminfo_metadata": {"mincontract": 0.3}}},
+                         {LANE_QTY_STEP_ENV: "0.04"})
+        self.assertEqual(kw["syminfo_metadata"], {"mincontract": 0.3})
 
-    def test_session_legs_reaches_the_syminfo_strings(self) -> None:
-        # #1382: runtime_overrides.session_legs goes to strategy_set_syminfo_string
-        # with the other syminfo strings.
-        kw = self.kwargs({"runtime_overrides": {"session_legs": "leg"}}, {})
+    def test_session_separator_reaches_the_engine(self) -> None:
+        # The exchange session's comma splits legs, U joins them.
+        session = "1915-0340U1005-1422:2345"
+        kw = self.kwargs({"runtime_overrides": {"session_legs": "leg", "session": session}}, {})
+        self.assertEqual(kw["syminfo_session"], session)
         self.assertEqual(kw["syminfo_strings"], {"session_legs": "leg"})
 
 
@@ -183,12 +178,12 @@ class MainTests(unittest.TestCase):
                             "1743465600000,10,11,9,10.5,1\n1743466500000,10,11,9,10.5,1\n",
                             encoding="utf-8")
             (d / "inputs.json").write_text(json.dumps(
-                {"runtime_overrides": {"qty_step": 0.01}}), encoding="utf-8")
+                {"runtime_overrides": {"qty_step": 0.04}}), encoding="utf-8")
             argv = ["run_strategy.py", str(d), "--ohlcv", str(feed), "-o", str(d / "out.csv"),
                     "--no-trim-output"]
-            for env, expected in (({LANE_QTY_STEP_ENV: "0.01"},
-                                   {"qty_step": 0.01, "mincontract": 0.01}),
-                                  ({}, {"qty_step": 0.01})):
+            for env, expected in (({LANE_QTY_STEP_ENV: "0.04"},
+                                   {"qty_step": 0.04, "mincontract": 0.04}),
+                                  ({}, {"qty_step": 0.04})):
                 with self.subTest(env=env):
                     _FakeStrategy.calls.clear()
                     environ = {k: v for k, v in run_strategy.os.environ.items()

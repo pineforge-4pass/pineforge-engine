@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Every NativeStrategyHost member has a C spelling or a stated exclusion.
+r"""Every NativeStrategyHost member has a C spelling or a stated exclusion.
 
 R5 lane N8. The audit's G1-b finding was that fourteen C++ capabilities had no
 C spelling and that the header's own exclusion list named three unrelated ones,
@@ -106,7 +106,6 @@ ENUM_TWINS: dict[str, tuple[str, str, dict[str, str]]] = {
     "pf_native_grid_rounding_e": ("native_run_spec.hpp", "NativeGridRounding", {}),
     "pf_native_calc_trigger_e": ("native_run_spec.hpp", "NativeCalculationTrigger", {}),
     "pf_native_open_bar_view_e": ("native_run_spec.hpp", "NativeOpenBarView", {}),
-    "pf_native_liquidation_sizing_e": ("native_run_spec.hpp", "NativeLiquidationSizing", {}),
     "pf_native_event_retention_e": ("native_run_spec.hpp", "NativeEventRetention", {}),
     "pf_native_series_source_e": ("native_run_spec.hpp", "NativeSeriesSource", {
         "InstrumentFeed":
@@ -116,16 +115,12 @@ ENUM_TWINS: dict[str, tuple[str, str, dict[str, str]]] = {
     }),
     "pf_native_size_price_e": ("native_order.hpp", "SizePrice", {}),
     "pf_native_scope_basis_e": ("native_order.hpp", "ScopeBasis", {}),
-    "pf_native_liquidation_check_e": ("native_run_spec.hpp", "NativeLiquidationCheck", {}),
-    "pf_native_margin_equity_basis_e": ("native_run_spec.hpp", "NativeMarginEquityBasis", {}),
-    "pf_native_margin_level_base_e": ("native_run_spec.hpp", "NativeLiquidationLevelBase", {}),
     "pf_native_sample_eligibility_e": ("native_run_spec.hpp", "SampleEligibility", {}),
     "pf_native_slot_label_e": ("native_run_spec.hpp", "NativeSlotLabelPolicy", {}),
     "pf_native_feed_tolerance_e": ("native_run_spec.hpp", "NativeFeedTolerance", {}),
     "pf_native_path_order_e": ("native_run_spec.hpp", "NativePathOrder", {}),
     "pf_native_abort_reporting_e": ("native_run_spec.hpp", "NativeAbortReporting", {}),
     "pf_native_calc_reason_e": ("native_host.hpp", "NativeCalculationReason", {}),
-    "pf_native_margin_check_kind_e": ("native_host.hpp", "NativeMarginCheckKind", {}),
     "pf_native_opened_lot_fill_point_e": ("engine.hpp", "OpenedLotFillPoint", {}),
     "pf_native_price_provenance_e": ("market_driver.hpp", "NativePriceProvenance", {}),
     "pf_native_path_phase_e": ("market_driver.hpp", "NativePathPhase", {}),
@@ -149,6 +144,7 @@ ENUM_TWINS: dict[str, tuple[str, str, dict[str, str]]] = {
     "pf_native_opening_shape_e": ("native_order.hpp", "OpeningShape", {}),
     "pf_native_candidate_price_e": ("native_order.hpp", "NativeCandidatePriceKind", {}),
     "pf_native_driver_class_e": ("native_order.hpp", "DriverEligibilityClass", {}),
+    "pf_native_precommit_phase_e": ("native_host.hpp", "NativePrecommitPhase", {}),
     "pf_native_precommit_verdict_e": ("native_host.hpp", "NativePrecommitVerdict", {}),
     "pf_native_anchored_trigger_e": ("native_host.hpp", "NativeAnchoredTrigger", {}),
     "pf_native_fx_curve_error_e": ("native_fx_curve.hpp", "NativeFxCurveError", {}),
@@ -235,8 +231,7 @@ C_V1_EXCLUSIONS: dict[str, tuple[str, str, tuple[tuple[str, str], ...]]] = {
         ("@declarations", r"\bstrategy_(?!net_profit_sum\b)\w*(?:max_contracts_held|capital_held|open_profit"
                           r"|gross_profit|gross_loss|net_profit|runup|drawdown)\w*"),)),
     "hook_views": ("native_host.hpp", "struct NativeExecutionTermsFacts", (
-        ("pf_native_terms_view_v1", r"\b\w*(?:definition|allowance)\w*"),
-        ("pf_native_precommit_view_v1", r"\b\w*(?:definition|readiness)\w*"))),
+        ("pf_native_terms_view_v1", r"\b\w*(?:definition|allowance)\w*"),)),
     "event_payloads": ("native_order.hpp", "enum class CommandSurface", (
         ("pf_native_event_v1", r"\b\w*(?:surface|authority|definition|attempted|requested_delta"
                                r"|kept_handle|allowance|projection)\w*"),)),
@@ -415,27 +410,39 @@ _SEAMS_HEADING = "BASE-CLASS SEAMS"
 
 
 def host_members(text: str) -> set[str]:
-    start = text.index("class NativeStrategyHost : public BacktestEngine {")
+    header = "class NativeStrategyHost : public BacktestEngine {"
+    start = text.index(header)
     end = text.index("\n};", start)
-    body = text[start:end]
+    body = text[start + len(header):end]
     # Only the public section: the class has one, ending at `friend class`.
     body = body.split("friend class", 1)[0]
     names: set[str] = set()
+    # A declaration is read whole, from its first line to the `;` or `{` that
+    # ends it at parenthesis depth 0, and its name is the word before its first
+    # parenthesis. Read one line at a time, the second line of a declaration such
+    # as `T name(A,` / `void* context, void (*visit)(...)) const;` named a member
+    # `void`. An inline body, up to its closing brace, holds no declaration.
+    declaration = ""
+    depth = 0
+    braces = 0
     for line in body.splitlines():
         stripped = line.strip()
         if stripped.startswith(("//", "/*", "*", "#")) or not stripped:
             continue
-        # A declaration is `<stuff> name(` at paren depth 0 for this line.
-        match = re.search(r"(~?\w+)\s*\(", stripped)
-        if not match:
-            continue
-        name = match.group(1)
-        if name in _SKIP or name.startswith("~"):
-            continue
-        # Skip default-argument and initializer noise inside a body.
-        if stripped.startswith(("return", "if", "for", "while", "}")):
-            continue
-        names.add(name)
+        for char in re.sub(r"/\*.*?\*/|//.*", "", stripped):
+            if braces:
+                braces += (char == "{") - (char == "}")
+                continue
+            depth += (char == "(") - (char == ")")
+            if depth or char not in ";{":
+                declaration += char
+                continue
+            match = re.search(r"(~?\w+)\s*\(", declaration)
+            declaration = ""
+            braces = int(char == "{")
+            if match and match.group(1) not in _SKIP and not match.group(1).startswith("~"):
+                names.add(match.group(1))
+        declaration += " "
     return names
 
 

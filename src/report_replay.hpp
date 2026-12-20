@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace pineforge {
@@ -18,8 +19,9 @@ struct ReplayTrade {
     std::uint64_t slice = 0, slices = 0, child = 0;
     double transaction_qty = 0, whole_qty = 0, whole_pnl = 0;
     double whole_commission = 0, whole_runup = 0, whole_drawdown = 0;
-    double whole_exit_fee = 0, transaction_fee = 0;
-    bool marked = false, fifo = false, fees = false;
+    struct ExitFees { double whole, transaction; };
+    std::optional<ExitFees> exit_fees;
+    bool marked = false, fifo = false;
 };
 
 enum class EquityBasis : std::uint8_t { kernel_open, range_end, terminal_quote, anchor };
@@ -38,6 +40,13 @@ public:
                bool selected, std::int64_t start, std::int64_t end);
     void close(std::size_t global);
     ReplayTrade trade(std::size_t global) const;
+    // close() provisionally counted every appended row. A recut keeps all
+    // those rows, but only its original lots advance the settlement cursor.
+    std::uint64_t recut_tail(std::size_t first, std::size_t originals) {
+        const auto base = trade(first).settlement;
+        settlements_ = base + originals;
+        return base;
+    }
     void replace(std::size_t global, const ReplayTrade& value);
     void resize_trades(std::size_t global_end);
     void retire(std::size_t global_end);
@@ -50,13 +59,16 @@ public:
     bool complete() const noexcept { return complete_; }
     bool begun() const noexcept { return writer_ != nullptr; }
     double pointvalue() const noexcept { return pointvalue_; }
-    const std::string& path() const noexcept { return path_; }
+    const std::string& path() const noexcept { return config_->path; }
     const std::string& scratch_directory() const noexcept { return directory_; }
     std::uint64_t q_count() const noexcept { return q_count_; }
     std::uint64_t r_count() const noexcept { return r_count_; }
 
 private:
-    std::string path_, run_id_, directory_;
+    struct Config { std::string path, run_id; };
+    explicit ReportReplay(std::shared_ptr<const Config> config) : config_(std::move(config)) {}
+    std::shared_ptr<const Config> config_;
+    std::string directory_;
     detail::ScratchSequence<ReplayTrade> trades_;
     detail::ScratchSequence<ReplayEquity> points_;
     std::unique_ptr<report_sink::LineWriter> writer_;
@@ -70,6 +82,8 @@ private:
 // Keys are addresses of the unchanged engine-owned report state. Only ON
 // configurations occupy nodes; destruction and moves retire/rebind the key.
 void initialize_replay_registry();
+void set_replay_handle_limit(std::size_t limit);
+std::size_t replay_handle_count();
 ReportReplay* find_replay(const void* key) noexcept;
 void erase_replay(const void* key) noexcept;
 void install_replay(const void* key, std::unique_ptr<ReportReplay> replay);

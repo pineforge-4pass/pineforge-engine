@@ -98,13 +98,17 @@ void check_session(int windows) {
     }
 }
 
-void check_normalized_storage_routes() {
-    const std::string sessions[] = {
-        "2200-0030,0100-0130,0200-0230,0300-0330,0400-0430,0500-0530,0600-0630,0700-0730:23456",
-        "2200-2300,2300-0030,0100-0130,0200-0230,0300-0330,0400-0430,0500-0530,0600-0630,0700-0730:23456"
+void check_normalized_windows() {
+    const struct {
+        int windows;
+        std::string session;
+        int grid_open_at_2300;
+    } schedules[] = {
+        {8, "2200-0030,0100-0130,0200-0230,0300-0330,0400-0430,0500-0530,0600-0630,0700-0730:23456", 1320},
+        {9, "2200-2300,2300-0030,0100-0130,0200-0230,0300-0330,0400-0430,0500-0530,0600-0630,0700-0730:23456", 1380},
     };
     // Hand oracle: splitting [22:00,00:30) at 23:00 changes eight declared
-    // windows to nine, but touching pieces merge back to the same schedule.
+    // windows to nine, but touching pieces give the same daily coverage.
     // Both include a midnight-crossing window. Relative to Monday 22:00,
     // the merged windows are [0,150), [180,210), [240,270), [300,330),
     // [360,390), [420,450), [480,510), [540,570). Thus the day closes at
@@ -116,9 +120,7 @@ void check_normalized_storage_routes() {
     const std::string utc = "UTC";
     const int64_t origin = kMonday + 1320 * kMinute;
     const int64_t day_close = origin + 570 * kMinute;
-    for (int route = 0; route < 2; ++route) {
-        const int windows = 8 + route;
-        const std::string& session = sessions[route];
+    for (const auto& [windows, session, grid_open_at_2300] : schedules) {
         pineforge::TimeframeAggregator daily("D", "15", utc, session);
         pineforge::TimeframeAggregator hourly("60", "15", utc, session);
         int children = 0;
@@ -132,10 +134,9 @@ void check_normalized_storage_routes() {
             const auto close_allocations =
                 global_allocation::allocations - before_close;
             expect(windows, "normalized daily close", minute, close, day_close);
-            // This public call parses on every bar. Zero vs nonzero counts
-            // distinguish the storage routes and reject the always-vector fix.
-            expect(windows, "schedule heap route", minute,
-                   close_allocations > 0, route == 1);
+            // expectation corrected: 1 -> 0 for nine windows, because setup
+            // binds the calendar once and daily spans use fixed storage.
+            expect(windows, "daily close heap allocations", minute, close_allocations, 0);
             expect(windows, "normalized time_close(D)", minute,
                    pineforge::timeframe_time_close(timestamp, "D", "", "", "15",
                                                    utc, session),
@@ -153,10 +154,8 @@ void check_normalized_storage_routes() {
             const auto before_hour = global_allocation::allocations;
             const auto bucket = hourly.feed(bar, next_timestamp);
             const auto hour_allocations = global_allocation::allocations - before_hour;
-            if (route == 0) {
-                expect(windows, "daily feed heap allocations", minute, day_allocations, 0);
-                expect(windows, "hourly feed heap allocations", minute, hour_allocations, 0);
-            }
+            expect(windows, "daily feed heap allocations", minute, day_allocations, 0);
+            expect(windows, "hourly feed heap allocations", minute, hour_allocations, 0);
 
             ++children;
             expect(windows, "normalized daily completion", minute,
@@ -183,6 +182,13 @@ void check_normalized_storage_routes() {
                 }
             }
         }
+        // rules :302: a comma starts a grid at the new window's open.
+        // Hourly cells align either way. At 23:00 a 90-minute cell still
+        // belongs to 22:00 unless the second window starts there.
+        expect(windows, "90-minute grid open at 23:00", 1380,
+               pineforge::session_intraday_bucket_open_ms(
+                   kMonday + 1380 * kMinute, 90 * 60, utc, session),
+               kMonday + grid_open_at_2300 * kMinute);
     }
 }
 
@@ -192,6 +198,6 @@ int main() {
     check_session(9);
     check_session(8);
     check_session(17);
-    check_normalized_storage_routes();
+    check_normalized_windows();
     return failures == 0 ? 0 : 1;
 }

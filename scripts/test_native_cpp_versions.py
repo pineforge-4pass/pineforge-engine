@@ -43,23 +43,27 @@ class NativeVersions(unittest.TestCase):
             check_texts(changed)
 
     def test_activation_grid_is_pinned_and_handed_to_the_core(self):
-        # The activation grid is a native_order_v8 value struct with
+        # The activation grid is a native_order_v9 value struct with
         # inactive defaults, prepare_trigger (and, since R5 L3, its direct form
         # apply_trigger) takes it defaulted last, and the consumer hands it to
-        # both trigger sites from the matcher's own gate.
+        # both trigger sites from the matcher's symbol prices.
         for before, after in (
             ('struct ActivationGrid {\n    double price_tick = 0.0;',
              'struct ActivationGrid {\n    double price_tick = 1.0;'),
-            ('    bool half_up = true;      // nearest tick, ties away from zero; else directional\n',
+            ('    bool half_up = true;\n',
              '    bool half_up = false;\n'),
             ('const ActivationGrid& grid = {});', 'const ActivationGrid& grid);'),
         ):
             with self.subTest(before=before, after=after):
                 self.reject(FILES[0], before, after)
         for before, after in (
-            ('const native_order::ActivationGrid trigger_grid = activation_grid(*spec);',
+            ('const native_order::ActivationGrid trigger_grid = activation_grid(requests_.instance_->prices);',
              'const native_order::ActivationGrid trigger_grid = {};'),
-            ('const auto threshold = grid_threshold(spec);', 'const auto threshold = native_matching::GridThreshold{};'),
+            ('requests_.instance_->prices = symbol.prices.grid(symbol.tick);',
+             'requests_.instance_->prices = {};'),
+            ('order_machine::fill_run_grid(symbol.tick,', 'order_machine::fill_run_grid(0,'),
+            ('symbol.prices.scale, symbol.prices.move);', 'symbol.prices.scale, 0);'),
+            ('grid.price_tick = prices.tick;', 'grid.price_tick = 0.0;'),
         ):
             with self.subTest(before=before, after=after):
                 self.reject(FILES[10], before, after)
@@ -79,7 +83,9 @@ class NativeVersions(unittest.TestCase):
         for fold in ('f.u(value.openings.size());', 'hash_cohort_handle(f, value.cohort);',
                      'f.u(selected->incarnations.size());', 'f.d(point.price);',
                      'f.u(point.quote_origin_ordinal);', 'f.u(current_frame_->acceptance_cutoff);',
-                     'f.u(notification.ordinal);'):
+                     'f.u(notification.ordinal);', 'f.u(queued - notification_head_);',
+                     'windows->notifications.at(applied_notifications_, i)',
+                     ' + (windows ? windows->notifications.count : 0)'):
             with self.subTest(fold=fold):
                 self.reject(FILES[10], fold, '')
 
@@ -178,8 +184,10 @@ class NativeVersions(unittest.TestCase):
         self.reject(FILES[7],
                     'spec.slot_label_policy == NativeSlotLabelPolicy::FeedTolerant',
                     'false')
-        self.reject(FILES[7], 'NativeFeedTolerance::BatchStructuralBars',
-                    'NativeFeedTolerance::RemovedBatchStructuralBars')
+        self.reject(FILES[4],
+                    'return native_feed_tolerance_enabled(enabled, NativeFeedTolerance::BatchStructuralBars);',
+                    'return native_feed_tolerance_enabled(enabled, NativeFeedTolerance::RemovedBatchStructuralBars);')
+        self.reject(FILES[7], 'native_feed_accepts_signed_prices(spec.legacy_tolerance)', 'false')
         # The deprecated spellings must keep existing for callers that still
         # use them; dropping either alias is rejected too.
         self.reject(FILES[4], 'using NativeLegacyTolerance = NativeFeedTolerance;', '')
@@ -204,16 +212,15 @@ class NativeVersions(unittest.TestCase):
                     'path_uses_high_first(sub, NativePathOrder::Auto)')
 
     def test_hook_declarations_are_the_host_calling_the_kernel(self):
-        # R5 D2-A: never virtual, and defined in the v20 epoch.
-        for name in ('declare_native_bar_open_hook', 'declare_native_precommit_hook'):
-            with self.subTest(name=name):
-                self.reject(FILES[8], '    void ' + name + '(bool implemented);',
-                            '    virtual void ' + name + '(bool implemented);')
-                self.reject(FILES[10], 'void NativeStrategyHost::' + name + '(',
-                            'void NativeStrategyHost::removed_' + name + '(')
+        # Never virtual, and defined in the live epoch.
+        name = 'declare_native_bar_open_hook'
+        self.reject(FILES[8], '    void ' + name + '(bool implemented);',
+                    '    virtual void ' + name + '(bool implemented);')
+        self.reject(FILES[10], 'void NativeStrategyHost::' + name + '(',
+                    'void NativeStrategyHost::removed_' + name + '(')
 
     def test_anchored_leg_rounding_is_pinned_and_folded_when_set(self):
-        # The per-anchor rounding is a native_order_v8 member appended
+        # The per-anchor rounding is a native_order_v9 member appended
         # last with a Raw default, its enumerators are pinned, the arm reads
         # the tick through ArmContext, and the fold is conditional.
         for before, after in (
@@ -230,13 +237,13 @@ class NativeVersions(unittest.TestCase):
             ('if (anchor->rounding != native_order::NativeAnchorRounding::Raw) {',
              'if (true) {'),
             ('f.u(static_cast<uint64_t>(anchor->rounding));', ''),
-            ('if (const auto* spec = spec_ptr()) arm.price_tick = spec->price_tick;', ''),
+            ('arm.price_tick = requests_.instance_->prices.tick;', ''),
         ):
             with self.subTest(before=before, after=after):
                 self.reject(FILES[10], before, after)
 
     def test_anchored_level_hook_is_pinned_and_consulted(self):
-        # R5 L7b: the arm hook is a v20 answering virtual over an exact
+        # The arm hook is a live host answering virtual over an exact
         # read-only view, the core carries the resolver as a value, and the
         # consumer consults it at the arm.
         for before, after in (
@@ -298,10 +305,30 @@ class NativeVersions(unittest.TestCase):
             ('f.u(static_cast<uint64_t>(value.first_match));', ''),
             ('if (value.scope != native_order::NativeArmScope::OwnerLot) {', 'if (true) {'),
             ('f.u(static_cast<uint64_t>(value.scope));', ''),
-            ('&& !armed_after_print_here(*live);', ';'),
+            ('place_installed(engine, request, *ok.result.handle, 0, std::move(quoted));', ''),
+            ('place_installed(engine, request, *ok.result.successor, target.incarnation, std::move(quoted));',
+             'place_installed(engine, request, *ok.result.successor, 0, std::move(quoted));'),
+            ('orders_->place(*live, previous, std::move(quoted),\n'
+             '                               [this](auto peer) { queue_group_member(peer); });', ''),
+            (' && !NativeOrderLink::after_arm_print(armed->request())', ''),
+            ('if (!arm || !NativeOrderLink::after_arm_print(arm->definition->request)) continue;',
+             'if (!arm) continue;'),
+            ('if (!from || from->cause.ordinal != applied.ordinal) continue;', ''),
+            (' && live->birth().acceptance_ordinal == child->birth.acceptance_ordinal', ''),
+            ('orders_->place(*live);', ''),
         ):
             with self.subTest(before=before, after=after):
                 self.reject(FILES[10], before, after)
+        for before, after in (
+            ('wait->first_match == no::NativeArmFirstMatch::AfterArmPrint', 'false'),
+            ('&& !std::holds_alternative<no::Market>(request.trigger);', ';'),
+            (' && !after_arm_print(r)', ''),
+            ('if (previous) cancel(previous, terms.group, withdrawn);\n'
+             '        if (std::holds_alternative<no::Wait>(live.authority)) return;',
+             'if (std::holds_alternative<no::Wait>(live.authority)) return;'),
+        ):
+            with self.subTest(before=before, after=after):
+                self.reject('src/native_order_link.cpp', before, after)
 
     def test_execution_grid_policy_is_explicit_hashed_and_consumed(self):
         self.reject(FILES[0], 'enum class ExecutionGridPolicy : std::uint8_t {',
@@ -309,12 +336,12 @@ class NativeVersions(unittest.TestCase):
         self.reject(FILES[0],
                     'ExecutionGridPolicy grid_policy = ExecutionGridPolicy::SnapToGrid;', '')
         self.reject(FILES[10], 'f.u(static_cast<uint64_t>(terms.grid_policy));', '')
-        self.reject(FILES[10], 'bool execution_terms_grid_representable(',
-                    'bool removed_execution_terms_grid_representable(')
+        self.reject(FILES[10], 'std::optional<native_order::MatchRejectReason> execution_terms_refusal(',
+                    'std::optional<native_order::MatchRejectReason> removed_execution_terms_refusal(')
 
     def test_placement_time_sizing_members_are_pinned_and_hashed(self):
         # R5 L3b: the sizing-price rule, the scope basis and the three frozen
-        # placement-time measurements are native_order_v8 members, each folded
+        # placement-time measurements are native_order_v9 members, each folded
         # into the continuation digest only where it is actually set.
         for before, after in (
             ('enum class SizePrice : std::uint8_t '
@@ -325,8 +352,8 @@ class NativeVersions(unittest.TestCase):
              'enum class MissingScopeBasis : std::uint8_t { AtMatch = 0, AtAcceptance = 1 };'),
             ('    SizePrice price = SizePrice::Resolved;', ''),
             ('    ScopeBasis basis = ScopeBasis::AtMatch;', ''),
-            ('    std::optional<double> sizing_units;   // SizeTime::AtAcceptance', ''),
-            ('    std::optional<double> sizing_scope;   // ScopeBasis::AtAcceptance', ''),
+            ('    std::optional<double> sizing_units;   // Sized with SizeTime::AtAcceptance', ''),
+            ('    std::optional<double> sizing_scope;', ''),
             ('    std::optional<double> sizing_price;   '
              '// SizePrice::Signal / SignalOnTick', ''),
             ('    bool sizing_admissible = true;', ''),
@@ -389,6 +416,18 @@ class NativeVersions(unittest.TestCase):
         self.reject(FILES[10],
                     'IntrabarPath::SampleEligibility::DistributionSamples',
                     'IntrabarPath::SampleEligibility::ContinuousSegments')
+        self.reject(FILES[10], 'const bool opening = sample_index == 0;',
+                    'const bool opening = distribution_samples || sample_index == 0;')
+        self.reject(FILES[10], 'if (distribution_samples || opening) {\n                note_partial_point(',
+                    'if (opening) {\n                note_partial_point(')
+        sample_match = (
+            '                // Each distribution sample is its own print. There are no\n'
+            '                // tradable prices between it and the preceding sample.\n'
+            '                match_point(engine, point);')
+        self.reject(FILES[10], 'if (distribution_samples || opening) {\n' + sample_match,
+                    'if (opening) {\n' + sample_match)
+        self.reject(FILES[10], 'last = match_segment(engine, point, previous, reply);',
+                    'match_segment(engine, point, previous, reply);')
         self.reject(FILES[10], 'driver_statistics_.sample_ticks_processed',
                     'driver_statistics_.removed_sample_ticks_processed')
         self.reject(FILES[10], 'f.b(staged_ingress_fx_);', '')
@@ -422,31 +461,31 @@ class NativeVersions(unittest.TestCase):
 
     def test_stale_wrapper(self):
         for path, namespace, stale in (
-            (FILES[0], "native_order_v8", "native_order_v1"),
-            (FILES[1], "native_order_v8", "native_order_v1"),
-            (FILES[0], "native_order_v8", "native_order_v7"),
-            (FILES[1], "native_order_v8", "native_order_v7"),
-            (FILES[11], "native_order_v1", "native_order_v8"),
+            (FILES[0], "native_order_v9", "native_order_v1"),
+            (FILES[1], "native_order_v9", "native_order_v1"),
+            (FILES[0], "native_order_v9", "native_order_v7"),
+            (FILES[1], "native_order_v9", "native_order_v7"),
+            (FILES[11], "native_order_v1", "native_order_v9"),
             (FILES[2], "native_calendar_v2", "native_calendar_v1"),
             (FILES[3], "native_calendar_v2", "native_calendar_v3"),
-            (FILES[4], "native_run_spec_v3", "native_run_spec_v1"),
-            (FILES[5], "native_run_spec_v3", "native_run_spec_v1"),
+            (FILES[4], "native_run_spec_v4", "native_run_spec_v1"),
+            (FILES[5], "native_run_spec_v4", "native_run_spec_v1"),
             (FILES[6], "native_driver_v5", "native_driver_v2"),
             (FILES[7], "native_driver_v5", "native_driver_v3"),
-            (FILES[8], "engine_script_run_v20", "engine_script_run_v12"),
-            (FILES[9], "engine_script_run_v20", "engine_script_run_v12"),
-            (FILES[10], "engine_script_run_v20", "engine_script_run_v12"),
+            (FILES[8], "engine_script_run_v23", "engine_script_run_v12"),
+            (FILES[9], "engine_script_run_v23", "engine_script_run_v12"),
+            (FILES[10], "engine_script_run_v23", "engine_script_run_v12"),
         ):
             with self.subTest(path=path, namespace=namespace):
                 self.reject(path, namespace, stale)
 
     def test_duplicate_wrapper(self):
         for path, namespace in (
-            (FILES[0], "native_order_v8"),
+            (FILES[0], "native_order_v9"),
             (FILES[2], "native_calendar_v2"),
-            (FILES[4], "native_run_spec_v3"),
+            (FILES[4], "native_run_spec_v4"),
             (FILES[6], "native_driver_v5"),
-            (FILES[8], "engine_script_run_v20"),
+            (FILES[8], "engine_script_run_v23"),
             (FILES[11], "native_order_v1"),
         ):
             with self.subTest(path=path):
@@ -455,11 +494,11 @@ class NativeVersions(unittest.TestCase):
 
     def test_empty_namespace_is_not_ownership(self):
         for path, namespace in (
-            (FILES[0], "native_order_v8"),
+            (FILES[0], "native_order_v9"),
             (FILES[2], "native_calendar_v2"),
-            (FILES[4], "native_run_spec_v3"),
+            (FILES[4], "native_run_spec_v4"),
             (FILES[6], "native_driver_v5"),
-            (FILES[8], "engine_script_run_v20"),
+            (FILES[8], "engine_script_run_v23"),
             (FILES[11], "native_order_v1"),
         ):
             with self.subTest(path=path):
@@ -468,10 +507,10 @@ class NativeVersions(unittest.TestCase):
 
     def test_comment_only_namespace_is_not_ownership(self):
         for path, namespace, decoy in (
-            (FILES[0], "native_order_v8", "struct WorkingRequestCore"),
+            (FILES[0], "native_order_v9", "struct WorkingRequestCore"),
             (FILES[11], "native_order_v1", "struct RunIdentity"),
             (FILES[2], "native_calendar_v2", "parse_timeframe NativeInterval"),
-            (FILES[8], "engine_script_run_v20", "class NativeStrategyHost"),
+            (FILES[8], "engine_script_run_v23", "class NativeStrategyHost"),
         ):
             with self.subTest(path=path):
                 self.reject(
@@ -545,14 +584,16 @@ class NativeVersions(unittest.TestCase):
         decl = "NativeRunSpecValidation validate_native_run_spec(const NativeRunSpec& spec) noexcept;"
         text = changed[spec].replace(decl, "", 1)
         text = text.replace(
-            "}  // inline namespace native_run_spec_v3",
-            "}  // inline namespace native_run_spec_v3\n" + decl,
+            "}  // inline namespace native_run_spec_v4",
+            "}  // inline namespace native_run_spec_v4\n" + decl,
             1)
         changed[spec] = text
         with self.assertRaises(ValueError):
             check_texts(changed)
 
     def test_out_of_line_function_escape(self):
+        self.reject(FILES[10], 'void CacheDefaults::apply_link(',
+                    'void escaped() {}\nvoid CacheDefaults::apply_link(')
         changed = dict(DATA)
         src = FILES[7]
         start = changed[src].index("bool native_bar_structurally_valid")
@@ -581,8 +622,8 @@ class NativeVersions(unittest.TestCase):
         needle = "WorkingRequestCore::reset("
         self.assertIn(needle, changed[src])
         changed[src] = changed[src].replace(
-            "}  // inline namespace native_order_v8",
-            "}  // inline namespace native_order_v8\nvoid WorkingRequestCore::reset(RunIdentity) {}\n",
+            "}  // inline namespace native_order_v9",
+            "}  // inline namespace native_order_v9\nvoid WorkingRequestCore::reset(RunIdentity) {}\n",
             1)
         with self.assertRaises(ValueError):
             check_texts(changed)
@@ -596,21 +637,21 @@ class NativeVersions(unittest.TestCase):
         self.reject(
             FILES[6],
             DRIVER_FORWARD,
-            "inline namespace native_run_spec_v3 { struct NativeRunSpec {}; }")
+            "inline namespace native_run_spec_v4 { struct NativeRunSpec {}; }")
 
-    def test_host_public_values_cannot_leave_v20(self):
+    def test_host_public_values_cannot_leave_current_epoch(self):
         self.reject(FILES[8], "struct NativeStateView {", "} struct NativeStateView {")
         self.reject(FILES[8], "struct NativeFailure {", "} struct NativeFailure {")
         self.reject(FILES[8], "struct NativeFailureContext {", "} struct NativeFailureContext {")
-        self.reject(FILES[9], "class NativeExecutionConsumer final : public IExecutionConsumer {",
-                    "} class NativeExecutionConsumer final : public IExecutionConsumer {")
+        self.reject(FILES[9], "class NativeExecutionConsumer final : public NativeRunDispatch {",
+                    "} class NativeExecutionConsumer final : public NativeRunDispatch {")
         self.reject(
             FILES[8],
             "native_order::SubmitResult submit(const native_order::Request& request);",
             "")
         self.reject(
             FILES[6],
-            'kNativeConsumerSemanticVersion = "native-consumer/v10"',
+            'kNativeConsumerSemanticVersion = "native-consumer/v13"',
             'kNativeConsumerSemanticVersion = "native-consumer/v3"')
 
     def test_terms_ownership_and_alias_shapes_are_exact(self):
@@ -708,6 +749,7 @@ class NativeVersions(unittest.TestCase):
             check_texts(changed)
 
     def test_phase1c_native_abi_templates_are_active(self):
+        from cpp_abi_pairing import CURRENT_EPOCH
         from check_native_cpp_abi import (
             CURRENT_EXECUTION_V15_CALLER, NATIVE_FX_CURVE_CALLER, NATIVE_TICK_CALLER,
             NATIVE_TRAIL_STATE_CALLER, CURRENT_TERMS_SURFACE_READY, control_applicability,
@@ -720,28 +762,29 @@ class NativeVersions(unittest.TestCase):
         self.assertIn('trail_state', NATIVE_TRAIL_STATE_CALLER)
         controls = {row['name']: row for row in control_applicability()}
         self.assertEqual(controls['v14_current_execution_shape_agnostic_compile']['status'], 'required')
-        for name in ('v20_current_execution_surface_compile',
-                     'v20_current_result_missing_cancelled_compile_reject',
-                     'v20_native_fx_curve_surface_compile',
-                     'v20_native_tick_surface_compile',
-                     'v20_native_trail_state_surface_compile',
-                     'v20_to_v16_frozen_current_execution_compile_reject',
-                     'v20_to_v16_frozen_native_fx_curve_compile_reject',
-                     'v20_to_v16_frozen_native_tick_compile_reject',
-                     'v20_to_v16_frozen_native_trail_state_compile_reject',
-                     'v20_to_v18_frozen_current_execution_compile_reject',
-                     'v20_to_v18_frozen_native_fx_curve_compile_reject',
-                     'v20_to_v18_frozen_native_tick_compile_reject',
-                     'v20_to_v18_frozen_native_trail_state_compile_reject'):
-            self.assertEqual(controls[name]['status'], 'required')
+        tag = CURRENT_EPOCH.rsplit('_', 1)[-1]
+        for name in ('current_execution_surface_compile',
+                     'current_result_missing_cancelled_compile_reject',
+                     'native_fx_curve_surface_compile',
+                     'native_tick_surface_compile',
+                     'native_trail_state_surface_compile',
+                     'to_v16_frozen_current_execution_compile_reject',
+                     'to_v16_frozen_native_fx_curve_compile_reject',
+                     'to_v16_frozen_native_tick_compile_reject',
+                     'to_v16_frozen_native_trail_state_compile_reject',
+                     'to_v18_frozen_current_execution_compile_reject',
+                     'to_v18_frozen_native_fx_curve_compile_reject',
+                     'to_v18_frozen_native_tick_compile_reject',
+                     'to_v18_frozen_native_trail_state_compile_reject'):
+            self.assertEqual(controls[f'{tag}_{name}']['status'], 'required')
 
     def test_order_namespace_is_derived_not_literal(self):
         from check_native_cpp_abi import current_order_namespace
         self.assertEqual(current_order_namespace(
-            'inline namespace native_order_v8 { struct X {}; }'), 'native_order_v8')
+            'inline namespace native_order_v9 { struct X {}; }'), 'native_order_v9')
         with self.assertRaises(RuntimeError):
             current_order_namespace(
-                'inline namespace native_order_v8 { }\n'
+                'inline namespace native_order_v9 { }\n'
                 'inline namespace native_order_v3 { }')
 
     def test_missing_cancelled_mutation_is_exactly_one(self):
@@ -891,10 +934,10 @@ class NativeVersions(unittest.TestCase):
     def test_current_execution_caller_is_rendered_per_provider(self):
         from check_native_cpp_abi import render_current_execution_caller
         v14 = render_current_execution_caller('engine_script_run_v14')
-        live = render_current_execution_caller('engine_script_run_v20')
+        live = render_current_execution_caller('engine_script_run_v23')
         self.assertIn('engine_script_run_v14', v14)
-        self.assertNotIn('engine_script_run_v20', v14)
-        self.assertIn('engine_script_run_v20', live)
+        self.assertNotIn('engine_script_run_v23', v14)
+        self.assertIn('engine_script_run_v23', live)
         self.assertNotIn('engine_script_run_v14', live)
         with self.assertRaises(RuntimeError):
             render_current_execution_caller('engine_script_run_v13')
@@ -920,6 +963,7 @@ class NativeFxCurveVersions(unittest.TestCase):
             'src/source/pine_adapter.cpp',
             'src/source/pine_scheduler_native.cpp',
             'src/source/magnifier_intrabars.cpp',
+            'src/native_order_link.cpp',
         ))
         self.assertEqual(FILES[11], 'include/pineforge/native_order_identity.hpp')
         self.assertEqual(FILES.count(NATIVE_FX_CURVE_HEADER), 1)

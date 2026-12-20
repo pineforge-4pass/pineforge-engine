@@ -26,6 +26,11 @@ namespace {
     throw coded<std::logic_error>(RunFailureCode::engine_invariant, {}, text);
 }
 
+// The window starts with the account before its first observation.
+pf_equity_point_t window_anchor(std::int64_t start, double capital) noexcept {
+    return {start, capital, 0.0};
+}
+
 }  // namespace
 
 SelectedEquityCurve build_selected_equity_curve(
@@ -52,9 +57,7 @@ SelectedEquityCurve build_selected_equity_curve(
     // value-initializes every element; the anchor and the copy below write all of them.
     const std::size_t observed = static_cast<std::size_t>(observation_count);
     std::unique_ptr<pf_equity_point_t[]> points(new pf_equity_point_t[observed + 1]());
-    points[0].time_ms = window_start_ms;
-    points[0].equity = initial_capital;
-    points[0].open_profit = 0.0;
+    points[0] = window_anchor(window_start_ms, initial_capital);
     if (observed > 0)
         std::memcpy(points.get() + 1, observations, observed * sizeof(pf_equity_point_t));
     return SelectedEquityCurve{std::move(points), observation_count + 1};
@@ -82,7 +85,7 @@ void SelectedReportStream::note_open_lot(std::int64_t entry_time) noexcept {
 
 void SelectedReportStream::write_anchor(report_sink::LineWriter& writer) {
     if (anchor_written_) return;
-    writer.write_e({start_ms_, initial_capital_, 0.0});
+    writer.write_e(window_anchor(start_ms_, initial_capital_));
     anchor_written_ = true;
     ++equity_count_;
 }

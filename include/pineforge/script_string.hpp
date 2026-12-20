@@ -1,5 +1,6 @@
 #pragma once
 
+#include <pineforge/cache_policy.hpp>
 #include <pineforge/detail/o1_store.hpp>
 #include <pineforge/na.hpp>
 
@@ -15,6 +16,35 @@
 #include <utility>
 
 namespace pineforge {
+
+namespace detail {
+// Text has byte semantics. A chunk may split a UTF-8 sequence. Emit one
+// empty view for an empty field, so adjacent empty fields remain distinct.
+template<class Read, class Emit>
+void visit_script_bytes(std::uint64_t length, Read read, Emit&& emit) {
+    if (length == 0) {
+        emit(std::string_view(""));
+        return;
+    }
+    const auto budget = script_cache_slot();
+    auto width = static_cast<std::size_t>(std::min<std::uint64_t>(
+        length, std::min(budget->policy.string_chars, budget->policy.resident_bytes)));
+    ScriptCacheCharge charge;
+    std::unique_ptr<char[]> page;
+    char single;
+    if (width && charge.acquire(budget, width))
+        page.reset(new char[width]);
+    else
+        width = 1; // zero or fully occupied cache: one transfer byte
+    auto* bytes = page ? page.get() : &single;
+    for (std::uint64_t offset = 0; offset < length;) {
+        const auto n = static_cast<std::size_t>(std::min<std::uint64_t>(width, length - offset));
+        read(offset, bytes, n);
+        emit(std::string_view(bytes, n));
+        offset += n;
+    }
+}
+} // namespace detail
 
 // The generated strategy owns the Store. A scope binds literal and legacy
 // std::string construction during a callback; scopes nest and are thread-local.
@@ -125,6 +155,13 @@ public:
 
     // Explicit compatibility boundary. Never use it in a string operation.
     std::string to_std_string() const;
+    // Views are valid for the callback only. Do not mutate the source.
+    template<class Emit>
+    void visit_bytes(Emit&& emit) const {
+        detail::visit_script_bytes(size(), [&](size_type offset, char* bytes, std::size_t n) {
+            read(offset, bytes, n);
+        }, std::forward<Emit>(emit));
+    }
     template <class Function>
     void with_std_string(Function&& function) {
         std::string temporary = to_std_string();
@@ -171,18 +208,22 @@ inline bool operator<(const ScriptString& a, const ScriptString& b) { return a.c
 inline bool operator>(const ScriptString& a, const ScriptString& b) { return b < a; }
 inline bool operator<=(const ScriptString& a, const ScriptString& b) { return !(b < a); }
 inline bool operator>=(const ScriptString& a, const ScriptString& b) { return !(a < b); }
-inline bool operator==(const ScriptString& a, std::string_view b) { return a.compare(b) == 0; }
-inline bool operator==(std::string_view a, const ScriptString& b) { return b == a; }
-inline bool operator!=(const ScriptString& a, std::string_view b) { return !(a == b); }
-inline bool operator!=(std::string_view a, const ScriptString& b) { return !(b == a); }
-inline bool operator==(const ScriptString& a, const char* b) { return a == std::string_view(b); }
-inline bool operator==(const char* a, const ScriptString& b) { return b == std::string_view(a); }
-inline bool operator!=(const ScriptString& a, const char* b) { return !(a == b); }
-inline bool operator!=(const char* a, const ScriptString& b) { return !(a == b); }
-inline bool operator==(const ScriptString& a, const std::string& b) { return a == std::string_view(b); }
-inline bool operator==(const std::string& a, const ScriptString& b) { return b == std::string_view(a); }
-inline bool operator!=(const ScriptString& a, const std::string& b) { return !(a == b); }
-inline bool operator!=(const std::string& a, const ScriptString& b) { return !(a == b); }
+// The mixed comparisons take a real ScriptString operand only (S is deduced,
+// never converted to), so comparing a string_view with a literal never
+// considers them, even under `using namespace pineforge`.
+namespace detail { template <class S> using IfScriptString = std::enable_if_t<std::is_same_v<S, ScriptString>, int>; }
+template <class S, detail::IfScriptString<S> = 0> inline bool operator==(const S& a, std::string_view b) { return a.compare(b) == 0; }
+template <class S, detail::IfScriptString<S> = 0> inline bool operator==(std::string_view a, const S& b) { return b == a; }
+template <class S, detail::IfScriptString<S> = 0> inline bool operator!=(const S& a, std::string_view b) { return !(a == b); }
+template <class S, detail::IfScriptString<S> = 0> inline bool operator!=(std::string_view a, const S& b) { return !(b == a); }
+template <class S, detail::IfScriptString<S> = 0> inline bool operator==(const S& a, const char* b) { return a == std::string_view(b); }
+template <class S, detail::IfScriptString<S> = 0> inline bool operator==(const char* a, const S& b) { return b == std::string_view(a); }
+template <class S, detail::IfScriptString<S> = 0> inline bool operator!=(const S& a, const char* b) { return !(a == b); }
+template <class S, detail::IfScriptString<S> = 0> inline bool operator!=(const char* a, const S& b) { return !(a == b); }
+template <class S, detail::IfScriptString<S> = 0> inline bool operator==(const S& a, const std::string& b) { return a == std::string_view(b); }
+template <class S, detail::IfScriptString<S> = 0> inline bool operator==(const std::string& a, const S& b) { return b == std::string_view(a); }
+template <class S, detail::IfScriptString<S> = 0> inline bool operator!=(const S& a, const std::string& b) { return !(a == b); }
+template <class S, detail::IfScriptString<S> = 0> inline bool operator!=(const std::string& a, const S& b) { return !(a == b); }
 
 // A legacy/literal operand is a borrowed byte view, not a temporary stored
 // value. In particular an ordering test cannot allocate another text payload.

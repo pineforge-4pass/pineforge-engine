@@ -53,6 +53,9 @@
 #include <cstring>
 #include <new>
 #include <optional>
+#include <sstream>
+#include <type_traits>
+#include <variant>
 #include <vector>
 
 namespace {
@@ -341,6 +344,81 @@ std::uint64_t fnv(std::uint64_t h, double value) {
     return h;
 }
 
+void print_timeline_event(const char* session_key, const NativeMarketEvent& event) {
+    if (event.driver) {
+        std::fprintf(stderr, "session=%s ordinal=%" PRIu64
+                     " driver bar=%d phase=%u price=%.17g\n",
+                     session_key, event.ordinal, event.driver->coordinate.interval_index + 1,
+                     static_cast<unsigned>(event.driver->coordinate.path_phase), event.driver->raw_price);
+        return;
+    }
+    const char* const kinds[] = {
+        "AcceptedEvent", "RejectedEvent", "ReplacedEvent", "ReplaceRejectedEvent",
+        "CancelledEvent", "NotWorkingEvent", "InvalidHandleEvent", "NoEffectEvent",
+        "MatchRejectedEvent", "ExecutionAppliedEvent", "CloseBoundEvent", "ActivatedEvent",
+        "ReservationReducedEvent", "DeferredGroupAdjustmentEvent", "QuantityBoundEvent",
+        "ArmedEvent", "TermsResolvedEvent", "MarginCallReceipt", "NativeRiskEvent"
+    };
+    static_assert(sizeof kinds / sizeof *kinds == std::variant_size_v<no::CommandEvent>);
+    std::ostringstream line;
+    line.precision(17);
+    const auto request = [&](const no::Request& r) {
+        if (const auto* parent = std::get_if<no::WaitForApplied>(&r.owner))
+            line << " parent=" << parent->parent.incarnation;
+        if (const auto* limit = std::get_if<no::Limit>(&r.trigger))
+            line << " trigger=Limit level=" << limit->price;
+        else if (const auto* stop = std::get_if<no::Stop>(&r.trigger))
+            line << " trigger=Stop level=" << stop->price;
+        else if (std::holds_alternative<no::Market>(r.trigger))
+            line << " trigger=Market";
+        if (const auto* member = r.group_member())
+            line << " group=" << member->group << " cohort=" << member->cohort;
+        if (const auto* flow = std::get_if<no::Transact>(&r.intent))
+            line << " requested=" << flow->signed_units;
+        if (const auto* close = std::get_if<no::Reduce>(&r.intent))
+            if (const auto* size = std::get_if<no::ExplicitUnits>(&close->size))
+                line << " requested=" << size->units;
+    };
+    const auto remaining = [&](const no::RemainingProjection& value) {
+        if (const auto* units = std::get_if<no::RemainingProjectionUnits>(&value))
+            line << " remaining=" << units->q;
+        else line << " remaining_kind=" << value.index();
+    };
+    std::visit([&](const auto& row) {
+        using E = std::decay_t<decltype(row)>;
+        if constexpr (std::is_same_v<E, no::ReplacedEvent>) {
+            line << " predecessor=" << row.predecessor().incarnation
+                 << " successor=" << row.successor().incarnation;
+            request(row.successor_request());
+        } else if constexpr (std::is_same_v<E, no::RejectedEvent>) {
+            request(row.request);
+        } else if constexpr (std::is_same_v<E, no::ReplaceRejectedEvent>) {
+            line << " handle=" << row.target().incarnation;
+            request(row.attempted);
+        } else if constexpr (std::is_same_v<E, no::NotWorkingEvent> || std::is_same_v<E, no::InvalidHandleEvent>) {
+            line << " handle=" << row.target.incarnation;
+            if (row.attempted) request(*row.attempted);
+        } else if constexpr (!std::is_same_v<E, no::NativeRiskEvent>) {
+            line << " handle=" << row.definition->handle.incarnation;
+            request(row.definition->request);
+        }
+        if constexpr (std::is_same_v<E, no::RejectedEvent> || std::is_same_v<E, no::ReplaceRejectedEvent>
+                      || std::is_same_v<E, no::MatchRejectedEvent> || std::is_same_v<E, no::CancelledEvent>)
+            line << " reason=" << static_cast<unsigned>(row.reason);
+        if constexpr (std::is_same_v<E, no::CancelledEvent>) remaining(row.unexecuted);
+        if constexpr (std::is_same_v<E, no::NoEffectEvent> || std::is_same_v<E, no::MatchRejectedEvent>
+                      || std::is_same_v<E, no::QuantityBoundEvent>) remaining(row.remaining);
+        if constexpr (std::is_same_v<E, no::ReservationReducedEvent>) remaining(row.after);
+        if constexpr (std::is_same_v<E, no::TermsResolvedEvent> || std::is_same_v<E, no::ExecutionAppliedEvent>)
+            remaining(row.remaining_after);
+        if constexpr (std::is_same_v<E, no::ExecutionAppliedEvent>)
+            line << " applied=" << row.filled_working << " opened=" << row.opened_units
+                 << " closed=" << row.closed_units << " price=" << row.resolved_price;
+    }, *event.command);
+    std::fprintf(stderr, "session=%s ordinal=%" PRIu64 " kind=%s%s\n",
+                 session_key, event.ordinal, kinds[event.command->index()], line.str().c_str());
+}
+
 Observed observe(const Config& c, int count, const char* session_key) {
     Host host;
     host.mode = c.mode;
@@ -367,9 +445,14 @@ Observed observe(const Config& c, int count, const char* session_key) {
         out.trade_digest = fnv(out.trade_digest, trade.qty);
         out.trade_digest = fnv(out.trade_digest, trade.pnl);
     }
+    // Four driver points per raw bar. Include commands following the last close.
+    const auto trace_points = std::strcmp(session_key, "k24-reissue-raw") == 0 ? 3u * 4
+                            : std::strcmp(session_key, "k24-bracket-raw") == 0 ? 25u * 4 : 0u;
     for (const auto& event : host.native_events(0)) {
         if (event.driver) ++out.driver_points;
         if (event.command) ++out.command_events;
+        if (trace_points && out.driver_points <= trace_points && (event.driver || event.command))
+            print_timeline_event(session_key, event);
     }
     out.continuation = host.native_continuation_hash();
     out.broker = host.broker_state_hash();
@@ -436,32 +519,35 @@ struct Pinned {
 //   k24-reissue-canonical: continuation 5551559802372503035ull -> 4870038076554221985ull, broker 8520370268542286847ull -> 17457839840812343495ull
 //   k24-bracket-canonical: continuation 8530355310871831166ull -> 11505912716051820270ull, broker 15387242329923191668ull -> 13843835811978902733ull
 //   k24-bracket-stream: continuation 2837811687237632977ull -> 13264366486563430543ull, broker 14310862830168009855ull -> 753261945325961708ull
+// expectation corrected, derived from rule 1: on the two synthesized paths the fills count in ticks, so their trades have a new digest
+// the state hashes follow version 11 of the native state hash (own record of the layout)
+// expectation corrected: continuation and broker hashes only; trades, digests, points and events hold.
 const Pinned kPinned[] = {
     {"k24-idle-raw", {Mode::Idle, true, Path::None, false, false, false}, 3000,
-     {0, 0x14650fb0739d0383ull, 12000ull, 0ull, 1332843249647859230ull, 15199019601302734284ull}},
+     {0, 0x14650fb0739d0383ull, 12000ull, 0ull, 8249544726869317162ull, 14215704177502267606ull}},
     {"k24-market-raw", {Mode::Market, true, Path::None, false, false, false}, 3000,
-     {149, 0xffd16e3a42465223ull, 12000ull, 748ull, 6521142270326079564ull, 5183820008982591150ull}},
+     {149, 0xffd16e3a42465223ull, 12000ull, 748ull, 9012951426906062814ull, 5471392106616417530ull}},
     {"k24-reissue-raw", {Mode::Reissue, true, Path::None, false, false, false}, 3000,
-     {0, 0x14650fb0739d0383ull, 12000ull, 11996ull, 1289839554824707364ull, 17485006965732822276ull}},
+     {0, 0x14650fb0739d0383ull, 12000ull, 11996ull, 8623811081679118621ull, 11099853448827493982ull}},
     {"k24-bracket-raw", {Mode::Bracket, true, Path::None, false, false, false}, 3000,
-     {499, 0x48a8aa3386174115ull, 12000ull, 4494ull, 14870703725605458316ull, 13947143469721991384ull}},
+     {499, 0x48a8aa3386174115ull, 12000ull, 4494ull, 11784764637095626580ull, 2166450933074062081ull}},
     {"k24-burst-raw", {Mode::Burst, true, Path::None, false, false, false}, 3000,
-     {0, 0x14650fb0739d0383ull, 12000ull, 200ull, 4285413121603068541ull, 9065673423538790231ull}},
+     {0, 0x14650fb0739d0383ull, 12000ull, 200ull, 12117584631591415460ull, 2897523775698032162ull}},
     {"k24-bracket-synth", {Mode::Bracket, true, Path::Synthesized, false, false, false}, 3000,
-     {499, 0xab07e4f5c19135baull, 15000ull, 4494ull, 1449640603699642931ull, 7121992269047623429ull}},
+     {499, 0x89d08d31c72b366bull, 15000ull, 4494ull, 14665638909272889250ull, 2825469902759921688ull}},
     {"k24-bracket-synth-volume",
      {Mode::Bracket, true, Path::SynthesizedVolume, false, false, false}, 3000,
-     {499, 0xab07e4f5c19135baull, 15000ull, 4494ull, 18064372459156095600ull, 8699616423748598076ull}},
+     {499, 0x89d08d31c72b366bull, 15000ull, 4494ull, 5591094580135905584ull, 14503069852266480866ull}},
     {"k24-market-after-calc", {Mode::Market, true, Path::None, true, false, false}, 3000,
-     {150, 0xe4072fd20cf282f3ull, 15000ull, 750ull, 14331508991499708368ull, 13039059785212673762ull}},
+     {150, 0xe4072fd20cf282f3ull, 15000ull, 750ull, 16662556475263335951ull, 11584918357506180704ull}},
     {"k24-bracket-aggregated", {Mode::Bracket, true, Path::None, false, true, false}, 3000,
-     {99, 0x4967ca06278a2d63ull, 2400ull, 845ull, 3127638393823400965ull, 16988306099258757794ull}},
+     {99, 0x4967ca06278a2d63ull, 2400ull, 845ull, 9278298011100974078ull, 869242245659014934ull}},
     {"k24-reissue-canonical", {Mode::Reissue, false, Path::None, false, false, false}, 240,
-     {0, 0x14650fb0739d0383ull, 960ull, 956ull, 4870038076554221985ull, 17457839840812343495ull}},
+     {0, 0x14650fb0739d0383ull, 960ull, 956ull, 15861492142422854155ull, 12524024288067552764ull}},
     {"k24-bracket-canonical", {Mode::Bracket, false, Path::None, false, false, false}, 240,
-     {39, 0x5a55f2e6071c7686ull, 960ull, 354ull, 11505912716051820270ull, 13843835811978902733ull}},
+     {39, 0x5a55f2e6071c7686ull, 960ull, 354ull, 5377990613519283956ull, 4110328971149887297ull}},
     {"k24-bracket-stream", {Mode::Bracket, false, Path::None, false, false, true}, 240,
-     {39, 0x5a55f2e6071c7686ull, 960ull, 354ull, 13264366486563430543ull, 753261945325961708ull}},
+     {39, 0x5a55f2e6071c7686ull, 960ull, 354ull, 10316746639757263303ull, 17555927524770530875ull}},
 };
 
 void the_pump_feeds_the_same_run() {

@@ -1,12 +1,9 @@
 {
-  "outcome": "failed",
-  "code": "strategy_value_invalid",
-  "args": {
-    "field": "exit.trail_points",
-    "reason": "numeric_overflow"
-  },
+  "outcome": "completed",
+  "code": null,
+  "args": {},
   "min_trades": 0,
-  "label": "S",
-  "pinned_by": "revision 3 section 4 raw-argument arithmetic; Appendix B exit.trail_points; Appendix D",
+  "label": "control",
+  "pinned_by": "Rule 12a: an overflowing trail distance counts as missing",
   "native_boundary_control": "tests/test_value_admission_arith.cpp"
 }

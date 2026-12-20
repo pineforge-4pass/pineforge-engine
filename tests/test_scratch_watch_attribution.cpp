@@ -5,6 +5,8 @@
 #include "default_scratch_tmpfs_fixture.hpp"
 
 #if defined(__linux__)
+#include "../src/native_execution_consumer.hpp"
+#include <pineforge/cache_policy.hpp>
 #include <pineforge/detail/scratch_file.hpp>
 #include <sys/syscall.h>
 #include <sys/wait.h>
@@ -256,9 +258,16 @@ void cotenant_default() {
     events.require_creation(child.prefix());
     memory_events.require_creation(child.prefix());
     Host host;
+    // Spill the one-trade ledger with the real tmpfs TMPDIR. Leave directory
+    // selection to the native run and verify its own descriptor below.
+    auto policy = host.cache_policy_config();
+    policy.ta_history_pages = {};
+    host.set_cache_policy(policy);
     run(host);
     require_success(host);
     Report report(host);
+    const auto scratch = pineforge::NativeExecutionConsumer::bound(host).scratch_run();
+    require(scratch && scratch->descriptor(false) >= 0, "native run did not spill to disk");
     watch.collect();
     // The historical machine-wide watch lstat()s the co-tenant's files and throws.
     watch.require_removed();

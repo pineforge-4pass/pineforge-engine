@@ -56,7 +56,9 @@ void allocation_census() {
             cache.read(file, true, file.bytes.size(), 0, 13, &observed, 1);
             global_allocation::recording = false;
             const auto allocation_count = global_allocation::allocations - before_allocations;
-            const auto expected = policy.lines * ReadThroughCache::line_bytes(policy.line_bytes);
+            // expectation corrected: 32 -> 16 held lines, because only the first piece was read.
+            const auto held = std::min<std::size_t>(16, policy.lines);
+            const auto expected = held * ReadThroughCache::line_bytes(policy.line_bytes);
             const auto transfer = policy.lines && policy.line_bytes > Id::kPageBytes
                 ? policy.line_bytes : 0;
             const auto& core = cache.*member(Core{});
@@ -69,12 +71,12 @@ void allocation_census() {
                 require(core && core->status() == ScratchStatus::ok
                     && core->slot_count() == policy.lines
                     && core->policy().page_size == policy.line_bytes
-                    && core->policy().capacity_bytes == expected
+                    && core->policy().capacity_bytes == policy.lines * ReadThroughCache::line_bytes(policy.line_bytes)
                     && core->policy().replacement == ReadThroughCacheReplacement::direct_mapped
                     && core->policy().write_policy == ReadThroughCacheWritePolicy::write_through,
                     "id policy configures the actual shared cache instance");
                 const auto stats = core->stats();
-                require(stats.current_payload_bytes == policy.lines * policy.line_bytes
+                require(stats.current_payload_bytes == held * policy.line_bytes
                     && stats.current_bytes == expected && stats.peak_bytes == expected
                     && stats.current_metadata_bytes == expected - stats.current_payload_bytes
                     && stats.current_pins == 0,

@@ -89,7 +89,7 @@ change.
 The public surface and stability rules for these revisions are in
 [Selected windows and walk-forward use](#selected_windows_walk_forward).
 
-The move to `native_order_v8` in 1.8.0 required rebuilding native C++
+Order values moved to `native_order_v8` in 1.8.0. This required rebuilding native C++ <!-- verified HEAD -->
 objects and relinking strategy libraries against the matching headers and
 archive. `PF_ABI_VERSION` rose to 5: the 1.8.0 loader refuses a library stamped 4
 at its ABI mismatch check before calling strategy entry points. This was an
@@ -101,12 +101,10 @@ The 1.15.0 loader refuses a library stamped 5 before calling strategy entry
 points. Rebuild strategy libraries against the matching headers and archive.
 The C report and trade layouts do not change in either release.
 
-In 1.16.0, `PF_ABI_VERSION` rises to 7 because the public source-adapter
-placement struct gains the exit's requested percentage. The 1.16.0 loader
-refuses a library stamped 6 before calling strategy entry points. Rebuild
-strategy libraries against the matching headers and archive.
-<!-- expectation corrected: 6 -> 7, because the public source-adapter placement
-struct gains the exit's requested percentage. -->
+ABI 8 originally reserved `on_close_units` and `on_precommit`. The current
+full native C callback table accepts them for host-sized closes and
+settlement decisions. Shorter tables must leave both slots `NULL` wherever
+present. Rebuild modules against the matching headers and archive.
 
 ## Versions
 
@@ -140,19 +138,18 @@ The C ABI is `<pineforge/pineforge.h>` and the native host API
 `<pineforge/native_c_api.h>` it includes: the `PF_API` functions, the `pf_*`
 structs and enumerations, and the `PF_*` constants.
 
-- **`PF_ABI_VERSION` is 7 from 1.16.0.** It was 6 from 1.15.0, 5 from 1.8.0 and 4 in
+- **`PF_ABI_VERSION` is 10.** It was 7 in 1.16.0, 6 in 1.15.0, 5 from 1.8.0 and 4 in
   earlier 1.x releases.
   It versions module compatibility as well as the layouts a
   caller allocates or strides over (`pf_report_t`, `pf_trade_t`, the metrics
   structs), and a consumer checks `pf_abi_version() == PF_ABI_VERSION` before
   it runs a strategy. `test_c_abi` checks that equality, `test_live_run_status`
-  pins the value 7, and `test_run_strategy_range_end` pins the Python
+  pins the value 10, and `test_run_strategy_range_end` pins the Python
   harness's `EXPECTED_PF_ABI` to it. The public Unix
   `test_strategy_module_abi_epoch` row checks the Python loader against the
-  header, requires typed refusals of stamps 4, 5 and 6 before any strategy
+  header, requires typed refusals of stamps 4, 5, 6 and 7 before any strategy
   entry point runs, and accepts a module stamped with the current header value.
-  <!-- expectation corrected: 6 -> 7, because the public source-adapter
-  placement struct gains the exit's requested percentage. -->
+  <!-- expectation corrected: 9 -> 10, because the order machine, native margin notice and pending order mirror require a rebuild. -->
 - **Functions are append-only.** No `PF_API` function is removed or renamed in
   1.x; new ones are added. `scripts/check_c_abi_runtime.py` (a source guard of
   every `ci_verify` profile and of `ci_preflight`) pins the exact name sets
@@ -213,7 +210,29 @@ The accessor returns
 attempt refused before admission, while live-stream warnings remain readable.
 Collection failure returns `run_warnings_unavailable` with empty arguments.
 Warnings change no values, trades, run acceptance, failure accessors or hashes;
-the additive function changes no existing struct or symbol and keeps ABI 5.
+the additive function changes no existing struct or symbol. The current module uses ABI 10.
+
+### Data for Pine requests
+
+For `request.security` and `request.security_lower_tf`, set `security_range_start_ms`
+with #strategy_set_syminfo_metadata before the run.
+The start defaults to the last setting of `series_origin_ms` or
+`security_range_start_na_warmup`, then to the first loaded chart bar. The engine
+takes the UTC date of that timestamp and starts requested history at midnight.
+`series_origin_ms` still starts chart calculations at the stated time.
+
+For example, a Monday 22:00 UTC start includes the hours since Monday 00:00.
+It excludes a daily session that opened Sunday at 22:00 and includes the one
+opening Monday at 22:00. A label in a break represents the session it covers.
+Weeks and months start at the first session that trades, so a week can start
+on Tuesday after a Monday holiday. Groups of N days count trading dates from
+the beginning of each year.
+
+Only bars opening at or after that midnight contribute to either lookahead mode
+or to history offsets. The same start applies to another symbol's feed. Earlier
+eligible bars warm the expression without adding elements to the first chart
+array. Fixed requests need a full lookback for EMA and SMA. When the timeframe
+is chosen per bar, the EMA seeds from its first value.
 
 ## Selected windows and walk-forward use {#selected_windows_walk_forward}
 
@@ -223,8 +242,8 @@ The selected-window path is **PUBLIC for walk-forward use** through the
 A walk-forward driver such as the HPO native layer may submit successive
 non-overlapping windows over one chart, for example `[T0, T1)` followed by
 `[T1, T2)`. Each window is one independent request. The CLI creates a fresh
-strategy state for its request in `_make_state` (`docker/run_json.py:5271`)
-inside `_selected_run` (`docker/run_json.py:5176`).
+strategy state for its request in `_make_state` (`docker/run_json.py:5336`)
+inside `_selected_run` (`docker/run_json.py:5241`).
 
 ### Public request and capability surface
 
@@ -232,24 +251,28 @@ These are the selected-window options declared by the CLI:
 
 | Option | Contract | Declaration |
 | --- | --- | --- |
-| `--report-policy selected-window/v1` | Opt into the selected-window report policy. | `add_argument` (`docker/run_json.py:5721`) |
-| `--window-start-ms` | Start T in calendar-aligned Unix milliseconds. | `add_argument` (`docker/run_json.py:5724`) |
-| `--window-end-ms` | End E in calendar-aligned Unix milliseconds; T < E. | `add_argument` (`docker/run_json.py:5726`) |
-| `--preroll-bars` | Requested warm-up N in script bars, from 0 through 5000. | `add_argument` (`docker/run_json.py:5657`) |
-| `--fed-start-ms` | Frozen start F of the supplied primary feed; F <= T. | `add_argument` (`docker/run_json.py:5730`) |
-| `--capabilities-json` | With `--so LIB`, report runtime support without reading OHLCV or running a strategy. | `add_argument` (`docker/run_json.py:5661`) |
-| `--validate-window-only` | Validate and plan the request; return `report_window` with `applied: false`, without executing a strategy. | `add_argument` (`docker/run_json.py:5735`) |
-| `--run-phase-fd` | Inherited AF_UNIX SOCK_STREAM descriptor N >= 3 for phase transport v1. | `add_argument` (`docker/run_json.py:5667`) |
-| `--request-feed-inventory` | Inventory bound to the strategy library, used for selected-window admission. | `add_argument` (`docker/run_json.py:5741`) |
-| `--report-shape` | This build offers `full/v1` for selected-window requests. | `add_argument` (`docker/run_json.py:5744`) |
-| `--curve-point-budget` | Refused by this build, which does not offer a compact shape. | `add_argument` (`docker/run_json.py:5746`) |
-| `--results-digest` | Refused by this build, which does not offer a results digest. | `add_argument` (`docker/run_json.py:5678`) |
+| `--report-policy selected-window/v1` | Opt into the selected-window report policy. | `add_argument` (`docker/run_json.py:5786`) |
+| `--window-start-ms` | Start T in Unix milliseconds. A period cut by T is omitted. | `add_argument` (`docker/run_json.py:5789`) |
+| `--window-end-ms` | End E in Unix milliseconds; T < E. A bounded plan requires a chart open. | `add_argument` (`docker/run_json.py:5791`) |
+| `--preroll-bars` | Requested warm-up N in script bars, from 0 through 5000. | `add_argument` (`docker/run_json.py:5793`) |
+| `--fed-start-ms` | Frozen start F of the supplied primary feed; F <= T. | `add_argument` (`docker/run_json.py:5795`) |
+| `--capabilities-json` | With `--so LIB`, report runtime support without reading OHLCV or running a strategy. | `add_argument` (`docker/run_json.py:5797`) |
+| `--validate-window-only` | Validate and plan the request; return `report_window` with `applied: false`, without executing a strategy. | `add_argument` (`docker/run_json.py:5800`) |
+| `--run-phase-fd` | Inherited AF_UNIX SOCK_STREAM descriptor N >= 3 for phase transport v1. | `add_argument` (`docker/run_json.py:5803`) |
+| `--request-feed-inventory` | Inventory bound to the strategy library, used for selected-window admission. | `add_argument` (`docker/run_json.py:5806`) |
+| `--report-shape` | This build offers `full/v1` for selected-window requests. | `add_argument` (`docker/run_json.py:5809`) |
+| `--curve-point-budget` | Refused by this build, which does not offer a compact shape. | `add_argument` (`docker/run_json.py:5811`) |
+| `--results-digest` | Refused by this build, which does not offer a results digest. | `add_argument` (`docker/run_json.py:5814`) |
 
 An execution request supplies the policy, all four window arguments and
 explicit `--input-tf` and `--script-tf` values, as checked by
 `validate_request` (`docker/selected_window_report.py:200`), together with the
 strategy library, chart and request-feed inventory. The selected interval is
 `[T, E)`; preroll precedes T, as the configuration header documents.
+
+The native and Pine hosts start the report exactly at T. When T falls
+inside a chart period, the first selected observation is the next chart
+open. Only complete periods before T can warm up the script.
 
 The runner defaults to no limit on symbol count, total extra-feed count or
 request-feed inventory bytes. `--max-symbol-feeds N` applies N to both counts;
@@ -275,13 +298,13 @@ is absent. `--tv-compat` selects 15,000 when neither is supplied. A value
 of `0` selects unlimited. Older strategy libraries keep their built-in
 lookback policy and must be rebuilt to accept a supplied limit.
 A caller embedding a strategy library can use
-`pf_ta_lookback_limit_set_checked` (`include/pineforge/pineforge.h:2366`)
+`pf_ta_lookback_limit_set_checked` (`include/pineforge/pineforge.h:2448`)
 before creating the strategy.
 
 Before relying on the CLI path, probe the library with
 `docker/run_json.py --so LIB --capabilities-json`. The probe is
-`_capabilities_main` (`docker/run_json.py:5159`); its support decision is
-`_runtime_supports_selected_window` (`docker/run_json.py:5130`), which checks
+`_capabilities_main` (`docker/run_json.py:5224`); its support decision is
+`_runtime_supports_selected_window` (`docker/run_json.py:5195`), which checks
 the selected-window ABI, execution observer, phase transport and planner.
 The capability record is built by
 `capabilities_record` (`docker/selected_window_report.py:762`).
@@ -293,7 +316,7 @@ understands. This tree declares `["1.3"]` on a supported runtime and `[]`
 otherwise; see the [capability table](../../docker/README.md#selected-window-contract-revision)
 for revision history. The revision is declared in the probe, not in each
 report. The probe also sets `selected_window_bars_bin_version`
-(`docker/run_json.py:5172`) to 0: selected-window requests
+(`docker/run_json.py:5237`) to 0: selected-window requests
 require a CSV chart. General binary-feed support does not imply selected-window
 binary-chart support.
 
@@ -326,6 +349,15 @@ storage unchanged.
 
 ### Window reports and stability
 
+Selected batch runs and their plans accept weekly (`1W`) and monthly (`1M`) charts.
+On every chart, a start off the period grid runs from the first whole period
+after it. The period containing that start does not run, even as preroll.
+Earlier complete periods supplied for warm-up still run. Supply rows before
+E; the execution count does not trim the feed at E. The report anchor stays at T.
+For a bounded plan, F and E still have to be chart opens. Use `trim_index`
+as the offset into the supplied rows. When the retained suffix includes
+the period cut by T, its rows do not contribute to the reported fed counts.
+
 The policy and report shape follow the [report schema](report-schema.md),
 including its [revision 3.1 clarification](../design/selected-window-wire-v1.3-revision-3.1.md).
 The report carries the window bounds and coverage, feed identity, and requested,
@@ -346,7 +378,7 @@ does not establish execution success. Request or execution failures have a
 nonzero harness status and the typed `code` / `args` failure line described in
 @ref run_failure_codes. If stdout cannot take a whole report, the harness
 returns 1 with the reason on stderr and no second JSON document, as enforced by
-`_write_report` (`docker/run_json.py:5082`).
+`_write_report` (`docker/run_json.py:5147`).
 
 **Functions and flags are append-only.** No published function or flag above
 is removed or renamed in 1.x; new ones are added. The C layout rules above
@@ -411,6 +443,12 @@ The native C++ API is the kernel's host surface: `<pineforge/native_host.hpp>`,
 `<pineforge/execution.hpp>`, the header-only `<pineforge/native_toolkit.hpp>`
 and `<pineforge/native_module.hpp>` (@ref native_engine).
 
+Declare the instrument's `pricescale` and `minmove` with `set_syminfo_metadata`
+before the run: without them a bare tick of `1/512 = 0.001953125` has nine
+decimal places and an inferred scale of `1e9`, so a buy entry limit at `1.0`
+can round down to tick 511 instead of the exact 512 obtained with
+`pricescale = 512` and `minmove = 1`.
+
 - **Within 1.x it is source-compatible:** a host that compiles against 1.0.0's
   native headers compiles against every later 1.x release. The top-level
   examples (`examples/native`, 16 C++ and 2 C hosts) build and run as the
@@ -436,27 +474,33 @@ and `<pineforge/native_module.hpp>` (@ref native_engine).
 
 ## The script ABI epoch and state hashes
 
-- **The script ABI epoch is `engine_script_run_v20` from 1.11.0.** Through
-  1.10.x the promise was one epoch, `engine_script_run_v19`, for every 1.x <!-- verified HEAD -->
-  release; 1.11.0 is an explicit exception to it. It moved the epoch from
-  `engine_script_run_v19` to `engine_script_run_v20` because <!-- verified HEAD -->
-  `PF_STREAM_ENGINE_LAYOUT_VERSION` moved from 3 to 4 and the layout of the
-  public `CacheDefaults` struct changed. A user rebuilds every C++ object
-  that includes an engine header (strategy modules, native hosts) against the
-  1.11.0 headers and archive, as the pairing rule above already requires. The
-  C API only gains functions, and the caller-allocated C report and trade
-  layouts are unchanged. The domain tags below do not change with the epoch
-  name. The epoch is the inline namespace of `BacktestEngine`,
-  `NativeStrategyHost` and the execution consumer, and
-  `PINEFORGE_HAS_NATIVE_STRATEGY_HOST_V20` announces it.
+- **The script ABI epoch is `engine_script_run_v23` from 2.0.0.** Rebuild
+  every C++ object that includes an engine header, including strategy modules
+  and native hosts, against the 2.0.0 headers and library. Since 1.16.0
+  (layout stamp 20), `Trade` gained `exit_intent`, separate entry and exit
+  commissions, `cumulative_pnl` and `closes_before_entry`. `PyramidEntry`
+  gained `entry_commission_count` and `closes_before_entry`. The inline namespace of
+  `BacktestEngine`, `NativeStrategyHost` and the execution consumer puts the
+  epoch in their symbols so the linker can reject an old caller before it
+  reads the new layout. `PINEFORGE_HAS_NATIVE_STRATEGY_HOST_V23` announces
+  this epoch. The domain tags below are independent of the namespace name.
+  The earlier move from `engine_script_run_v19` to `engine_script_run_v20` <!-- verified HEAD -->
+  in 1.11.0 was an exception to the original 1.x promise: `CacheDefaults`
+  changed layout and `PF_STREAM_ENGINE_LAYOUT_VERSION` moved from 3 to 4.
+  Separately, the C ABI moved from 7 in 1.16.0 to 10 in 2.0.0. The C API adds
+  `strategy_stream_push_calculation` and `strategy_set_trade_totals_fd_v1`;
+  `pf_report_t` keeps its layout, but `pf_trade_t` gains a trailing `entry_commission`.
   `scripts/check_native_cpp_versions.py` and
   `scripts/check_aggregate_cpp_versions.py` pin the one live epoch; the CTest
   rows `test_script_cpp_abi`, `test_settlement_cpp_abi` and
-  `test_aggregate_cpp_versions_runtime` link callers built against the frozen
-  v18 headers (`host-fc7aad6`) and against the live ones, and require the
-  mismatched pairs to fail on the epoch-qualified
-  `BacktestEngine::broker_state_hash` symbol (`scripts/ci_verify.py` requires
-  their prepared receipts, so none of them skips there).
+  `test_aggregate_cpp_versions_runtime` require the frozen v18 headers
+  (`host-fc7aad6`) and prepared receipts. They check both matching pairs
+  and require both mismatches to name the epoch-qualified
+  `BacktestEngine::broker_state_hash` symbol. The public CTest row
+  `test_engine_epoch_reject` needs only the public tree and the built
+  library. It requires the live declaration to link and the same declaration
+  in the previous release's namespace to be rejected on that symbol. It
+  runs neither caller.
 - **State-hash recipes belong to the epoch.** The recipe of each state hash,
   which fields it folds and how they are encoded, for the broker-state hash
   (`strategy_broker_state_hash`, the per-bar `pf_report_t::broker_state_hash`
@@ -472,10 +516,10 @@ and `<pineforge/native_module.hpp>` (@ref native_engine).
   uses of the addition rule are #315 and #316, in 1.1.0. Values from builds
   before 1.0.0 are not comparable. `scripts/check_aggregate_cpp_versions.py`
   and `scripts/check_broker_state_hash_coverage.py` pin the domain tags
-  `pineforge-broker-state/v19` and `pineforge-source-adapter/v4` and the stream
-  fingerprint's version 19; witness rows pin values —
+  `pineforge-broker-state/v21` and `pineforge-source-adapter/v5` and the stream
+  fingerprint's version 20; witness rows pin values —
   `test_native_host_hash_extension`, `test_native_lean_path`,
-  `test_native_match_hash_witness`, `test_native_continuation_view`,
+  `test_native_continuation_view`,
   `test_adapter_quiet_bar`, `test_publication_witness` among them. Two limits:
   the native continuation hash folds the resolved timezone's resource digest,
   so a tzdata release that rewrites a zone moves the value of a run in that

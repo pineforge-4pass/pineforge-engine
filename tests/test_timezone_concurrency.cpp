@@ -108,7 +108,19 @@ static void test_concurrent_decomposition_matches_serial_baseline() {
     CHECK(mismatches.load() == 0);
 }
 
+static void test_empty_session_after_closed_weekday() {
+    std::thread worker([] {
+        constexpr int64_t noon = 1735732800000LL;  // Wednesday 2025-01-01 12:00 UTC
+        // Day 4 matches neither Monday (2) nor Tuesday (3). The empty
+        // session covers every day, and noon is minute 720 in [0, 1440).
+        CHECK(!passes_session_filter("0900-1000:2|1100-1200:3", "UTC", noon));
+        CHECK(passes_session_filter("", "UTC", noon));
+    });
+    worker.join();
+}
+
 int main() {
+    test_empty_session_after_closed_weekday();
     test_concurrent_decomposition_matches_serial_baseline();
     std::printf("\n%d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed == 0 ? 0 : 1;

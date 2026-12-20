@@ -6,6 +6,7 @@
 
 #include <pineforge/pineforge.h>
 #include <pineforge/trade_ledger.hpp>
+#include "../src/native_execution_consumer.hpp"
 
 #include <algorithm>
 #include <array>
@@ -26,16 +27,21 @@
 #include <utility>
 #include <vector>
 
+namespace pineforge::detail {
+// Both the C handle and the C++ host expose the same BacktestEngine subobject.
+// Form a pointer to the protected member, without downcasting either host.
+struct TradeLedgerStorageProbe : BacktestEngine {
+    static auto bytes(const BacktestEngine& engine) {
+        return (engine.*&TradeLedgerStorageProbe::trades_).scratch_storage_bytes();
+    }
+};
+} // namespace pineforge::detail
+
 namespace run_results_test {
 
+using pineforge::detail::TradeLedgerStorageProbe;
+
 constexpr char kProcFd[] = "/proc/self/fd";
-constexpr std::string_view kDeleted = " (deleted)";
-constexpr std::string_view kIndex = "pineforge-trade-index-";
-constexpr std::string_view kPayload = "pineforge-trade-payload-";
-constexpr std::string_view kReportScratch = "pineforge-scratch-";
-constexpr std::string_view kOrderScratch = "pineforge-o1e2-";
-constexpr std::string_view kRoots = "pineforge-roots-";
-constexpr std::string_view kCommandScratch = "pineforge-command-";
 constexpr char kStubMessage[] = "run results release is not supported";
 constexpr char kBusyMessage[] = "run results release refused while a run or stream is active";
 constexpr char kReleasedMessage[] = "trade ledger: closed trades released";
@@ -46,46 +52,6 @@ constexpr double kTick = 0.25;
 
 inline void require(bool condition, std::string_view message) {
     if (!condition) throw std::runtime_error(std::string(message));
-}
-
-inline bool starts_with(std::string_view text, std::string_view prefix) {
-    return text.substr(0, prefix.size()) == prefix;
-}
-
-inline std::string_view scratch_name(std::string_view target) {
-    if (target.size() < kDeleted.size()
-        || target.substr(target.size() - kDeleted.size()) != kDeleted) return {};
-    target.remove_suffix(kDeleted.size());
-    const auto slash = target.find_last_of('/');
-    const auto name = slash == std::string_view::npos ? target : target.substr(slash + 1);
-    return starts_with(name, "pineforge-") ? name : std::string_view{};
-}
-
-inline std::string_view store_name(std::string_view name, std::string_view scenario) {
-    constexpr std::pair<std::string_view, std::string_view> stores[] = {
-        {kIndex, "closed-trade ledger index"},          // src/engine_orders.cpp:1101
-        {kPayload, "closed-trade ledger payload"},     // src/engine_orders.cpp:1102
-        {kReportScratch, "equity curve, position tail or metrics replay"}, // src/report_scratch.cpp:91
-        {"pineforge-script-state-", "script collection state"},           // src/script_store.cpp:29
-        {"pineforge-window-", "numeric history window"},                   // include/pineforge/series.hpp:273
-        {"pineforge-id-pairs-", "adapter ID pair tables"},                  // include/pineforge/detail/id_pair_scratch_file.hpp:63
-        {"pineforge-ids-", "adapter cohort or exit rank tables"},            // include/pineforge/detail/disk_id_table.hpp:92
-        {"pineforge-sequence-", "retained sequence"},                       // include/pineforge/detail/scratch_sequence.hpp:164
-        {"pineforge-feed-", "feed projection"},                            // include/pineforge/detail/feed_projection.hpp:370
-        {kCommandScratch, "command scratch store"},                        // src/command_scratch_production.cpp:249
-        {"pineforge-openings-", "native opening selector"},                 // src/native_order.cpp:127
-        {kRoots, "native successor roots"},                                 // src/native_order.cpp:8324
-        {kOrderScratch, "native order journal, receipt or chain scratch"},  // src/native_order.cpp:1108
-    };
-    // The bare batch host installs a curve sink and retains the command journal.
-    // It has no Pine position tail, replay spool or deferred group effects.
-    if (scenario == "batch_sink") {
-        if (starts_with(name, kReportScratch)) return "equity curve";
-        if (starts_with(name, kOrderScratch)) return "native command journal";
-    }
-    for (const auto& store : stores)
-        if (starts_with(name, store.first)) return store.second;
-    return "unknown";
 }
 
 struct Descriptor {
@@ -141,7 +107,7 @@ inline Descriptors read_descriptors(bool scratch_only) {
         const char* number = entry->d_name;
         if (number[0] == '.' || own_fd == number) continue;
         auto target = fd_target(dir_fd, number);
-        if (target.empty() || (scratch_only && scratch_name(target).empty())) continue;
+        if (target.empty()) continue;
         struct stat info{};
         // Follow the proc entry to the open (possibly unlinked) inode.
         int status;
@@ -152,21 +118,27 @@ inline Descriptors read_descriptors(bool scratch_only) {
             throw std::system_error(error, std::generic_category(),
                                     std::string("fstatat /proc/self/fd/") + number);
         }
+        if (scratch_only && (!S_ISREG(info.st_mode) || info.st_nlink != 0)) continue;
         found.push_back({number, std::move(target), info.st_dev, info.st_ino,
                          static_cast<std::uint64_t>(info.st_size),
                          static_cast<std::uint64_t>(info.st_blocks) * 512u});
     }
 }
 
-inline bool contains(const Descriptors& files, std::string_view prefix) {
-    return std::any_of(files.begin(), files.end(), [&](const Descriptor& file) {
-        return starts_with(scratch_name(file.target), prefix);
-    });
+inline void require_ledger(const pineforge::BacktestEngine& host, const Descriptors& files) {
+    const auto [index, payload] = TradeLedgerStorageProbe::bytes(host);
+    const auto bytes = index + payload;
+    const auto run = pineforge::NativeExecutionConsumer::bound(host).scratch_run();
+    const auto fd = run ? run->descriptor(false) : -1;
+    require(index > 0 && payload > 0 && fd >= 0
+            && std::any_of(files.begin(), files.end(), [&](const Descriptor& file) {
+                return file.number == std::to_string(fd) && file.bytes >= bytes;
+            }), "instrument: ledger index, payload or run backing not observed");
 }
 
-inline void require_ledger(const Descriptors& files) {
-    require(contains(files, kIndex) && contains(files, kPayload),
-            "instrument: ledger files not observed");
+inline bool ledger_empty(const pineforge::BacktestEngine& host) {
+    const auto [index, payload] = TradeLedgerStorageProbe::bytes(host);
+    return index == 0 && payload == 0;
 }
 
 inline bool same_files(const Descriptors& first, const Descriptors& second) {
@@ -178,11 +150,8 @@ inline bool same_files(const Descriptors& first, const Descriptors& second) {
         });
 }
 
-inline bool keeps_files(const Descriptors& before, const Descriptors& after,
-                        std::string_view transient_prefix = {}) {
+inline bool keeps_files(const Descriptors& before, const Descriptors& after) {
     return std::all_of(before.begin(), before.end(), [&](const Descriptor& file) {
-        if (!transient_prefix.empty() && starts_with(scratch_name(file.target), transient_prefix))
-            return true;
         return std::any_of(after.begin(), after.end(), [&](const Descriptor& other) {
             return file.same_open_file(other);
         });
@@ -197,9 +166,9 @@ inline bool retired_files(const Descriptors& before, const Descriptors& after) {
     });
 }
 
-inline void check_next_begin(const Descriptors& completed, const Descriptors& current) {
-    require(retired_files(completed, current)
-                && !contains(current, kIndex) && !contains(current, kPayload),
+inline void check_next_begin(const pineforge::BacktestEngine& host,
+                             const Descriptors& completed, const Descriptors& current) {
+    require(retired_files(completed, current) && ledger_empty(host),
             "stage C: stream begin retained the previous run's results");
 }
 
@@ -223,8 +192,7 @@ public:
             totals.bytes += file.bytes;
             totals.allocated += file.allocated;
             line(stage, scenario, point) << " fd=" << file.number
-                << " target=" << std::quoted(file.target) << " store="
-                << std::quoted(std::string(store_name(scratch_name(file.target), scenario)))
+                << " target=" << std::quoted(file.target)
                 << " st_size=" << file.bytes << " allocated_bytes=" << file.allocated << '\n';
         }
         line(stage, scenario, point) << " fds=" << totals.count << " bytes=" << totals.bytes
@@ -301,6 +269,21 @@ inline std::string entry_comment(int run, int i) {
 
 inline std::int64_t bar_time(int i) { return 1'704'067'200'000 + i * std::int64_t{300'000}; }
 inline double bar_price(int i) { return 100.0 + (i % 12) / 4.0; }
+
+// Stream actions have their own consumer and lifetime (pineforge.h).
+// Read and acknowledge them before measuring the result owners alone.
+inline void consume_actions(pineforge::BacktestEngine& host, int trades) {
+    require(host.stream_order_actions_len() == 2 * trades,
+            "fixture: wrong number of closed trades");
+    for (int i = 0; i < 2 * trades; ++i) {
+        const auto action = host.stream_order_action_view(i);
+        require(action.sequence == static_cast<std::uint64_t>(i + 1)
+                    && action.is_entry == (i % 2 == 0)
+                    && action.price == bar_price(2 * i + 2) && action.quantity == 1.0,
+                "fixture: closed trade differs from the booked trade");
+    }
+    host.stream_order_actions_clear();
+}
 
 template <class Bar>
 Bar bar(int i) {

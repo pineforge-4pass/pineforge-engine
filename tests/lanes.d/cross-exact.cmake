@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_cross_exact)
+pineforge_add_unit_test(test_cross_exact)

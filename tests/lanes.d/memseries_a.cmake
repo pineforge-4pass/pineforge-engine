@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_memseries_a)
+pineforge_add_unit_test(test_memseries_a)

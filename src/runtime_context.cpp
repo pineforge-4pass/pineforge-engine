@@ -1,6 +1,10 @@
 #include <pineforge/runtime_context.hpp>
+#include <pineforge/detail/id_pair_store.hpp>
+#include <pineforge/detail/scratch_directory.hpp>
+#include <pineforge/detail/scratch_file.hpp>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cerrno>
 #include <cstdlib>
@@ -16,13 +20,51 @@
 #include <sys/stat.h>
 #if defined(__linux__)
 #include <sys/vfs.h>
-#include <pineforge/detail/scratch_directory.hpp>
 #endif
 #if !defined(NDEBUG)
 #include "runtime_context_test_hook.hpp"
 #endif
 
 namespace pineforge {
+
+// The visited set belongs to the observer, never to an allocator in the
+// measured graph. Keys are process-local, exact address/type pairs. The
+// fixed scratch index compares all bytes even on a hash collision.
+struct OwnedStorage::IdentityStore {
+    detail::IdPairStore<std::uint64_t> seen;
+    bool insert(Identity id) {
+        const std::uintptr_t words[] = {reinterpret_cast<std::uintptr_t>(id.address),
+                                        reinterpret_cast<std::uintptr_t>(id.kind)};
+        const std::string_view key(reinterpret_cast<const char*>(words),sizeof(words));
+        if (seen.lookup(key)) return false;
+        return seen.insert_or_assign(key,1);
+    }
+};
+
+bool OwnedStorage::claim_spilled(Identity identity) {
+    if (!spilled_ || !spilled_.unique()) {
+        auto copy = std::make_shared<IdentityStore>();
+        if (spilled_) {
+            // A copied walk may take a different path from its source.
+            for (const auto& row : spilled_->seen) copy->seen.insert_or_assign(row.first,1);
+        } else {
+            for (const auto id : identities_) copy->insert(id);
+        }
+        spilled_ = std::move(copy);
+        std::vector<Identity>().swap(identities_);
+        // Reuse the released vector's allowance for index and key reads.
+        spilled_->seen.set_cache_capacity(CacheCapacity{identity_bytes_});
+    }
+    return spilled_->insert(identity);
+}
+
+std::size_t OwnedStorage::spill_workspace() const noexcept {
+    return sizeof(IdentityStore);
+}
+std::size_t OwnedStorage::spill_cache_bytes() const noexcept {
+    return spilled_->seen.resident_read_bytes();
+}
+
 #if !defined(NDEBUG)
 namespace detail {
 namespace {
@@ -163,6 +205,7 @@ struct RuntimeContextService::Impl {
     std::unique_ptr<Bar[]> resident;
     std::size_t resident_capacity = 0;
     int spool = -1;
+    detail::ScratchFile run_spool{detail::ScratchFile::IoRaiser::auxiliary};
     std::uint64_t spool_bytes = 0;
     std::unique_ptr<Entry> entries;
     Entry* active = nullptr;
@@ -182,6 +225,7 @@ struct RuntimeContextService::Impl {
         resident.reset();
         resident_capacity = 0;
         if (spool >= 0) ::close(spool);
+        run_spool.clear();
         spool = -1;
         spool_bytes = accepted = 0;
         active = nullptr;
@@ -228,7 +272,13 @@ struct RuntimeContextService::Impl {
             if (e->handle == h) return *e;
         throw std::logic_error("released runtime context handle");
     }
-    Bar read(std::uint64_t index) const {
+    // Each replay (including a nested one) owns its transfer workspace.
+    // Never prefetch an event beyond the frontier visible to this caller.
+    struct ReadWindow {
+        std::array<Bar, 64> bars;
+        std::uint64_t first = 0, count = 0;
+    };
+    Bar read(std::uint64_t index, std::uint64_t frontier, ReadWindow& window) const {
         if (storage_failed) throw std::logic_error("runtime history storage previously failed");
         if (index >= accepted) throw std::out_of_range("runtime history frontier");
         if (lease) {
@@ -236,15 +286,22 @@ struct RuntimeContextService::Impl {
             return lease->bars[index];
         }
         if (source) return source->read(index);
-        if (spool < 0) {
+        if (spool < 0 && !run_spool.opened()) {
             if (index >= resident_capacity)
                 throw std::out_of_range("runtime resident history extent");
             return resident[static_cast<std::size_t>(index)];
         }
-        Bar result;
-        auto* out = reinterpret_cast<unsigned char*>(&result);
-        std::size_t remaining = sizeof result;
-        auto offset = static_cast<off_t>(index * sizeof(Bar));
+        if (index >= window.first && index - window.first < window.count)
+            return window.bars[index - window.first];
+        const auto first = index - index % window.bars.size();
+        const auto count = std::min<std::uint64_t>(frontier - first, window.bars.size());
+        auto* out = reinterpret_cast<unsigned char*>(window.bars.data());
+        std::size_t remaining = count * sizeof(Bar);
+        auto offset = static_cast<off_t>(first * sizeof(Bar));
+        if (run_spool.opened()) {
+            run_spool.read(offset, out, remaining);
+            remaining = 0;
+        }
         while (remaining) {
             const auto n = ::pread(spool, out, remaining, offset);
             if (n < 0) { if (errno == EINTR) continue; storage_error("runtime history read"); }
@@ -252,8 +309,10 @@ struct RuntimeContextService::Impl {
             remaining -= static_cast<std::size_t>(n);
             out += n; offset += n;
         }
-        discard_pages(spool, index * sizeof(Bar), sizeof(Bar));
-        return result;
+        if (spool >= 0) discard_pages(spool, first * sizeof(Bar), count * sizeof(Bar));
+        window.first = first;
+        window.count = count;
+        return window.bars[index - first];
     }
     static void write_at(int file, const void* data, std::size_t count,
                          std::uint64_t offset) {
@@ -265,23 +324,6 @@ struct RuntimeContextService::Impl {
             cursor += n; count -= static_cast<std::size_t>(n); offset += n;
         }
     }
-    static void flush_pages(int file, std::uint64_t offset, std::uint64_t bytes) {
-#if defined(__APPLE__)
-        int result;
-        do {
-            result = ::fcntl(file, F_FULLFSYNC) != -1
-                ? 0 : ::fsync(file);
-        } while (result < 0 && errno == EINTR);
-        if (result != 0) storage_error("runtime history sync");
-#else
-        while (::fdatasync(file) != 0) {
-            if (errno != EINTR) storage_error("runtime history sync");
-        }
-#endif
-        // No whole-file mapping or resident index. Drop clean backing pages;
-        // the final partial page and kernel IO working space are fixed-size.
-        discard_pages(file, offset, bytes);
-    }
     void append(const Bar& bar) {
         if (storage_failed) throw std::logic_error("runtime history storage previously failed");
         if (accepted >= static_cast<std::uint64_t>(std::numeric_limits<off_t>::max())
@@ -289,7 +331,7 @@ struct RuntimeContextService::Impl {
             throw std::overflow_error("runtime history seek range exhausted");
         const auto required = checked_add(accepted, 1) * sizeof(Bar);
         const auto threshold = options.runtimeHistoryResidentBytes / sizeof(Bar);
-        if (spool < 0 && accepted < threshold) {
+        if (spool < 0 && !run_spool.opened() && accepted < threshold) {
             // Reserve a fixed policy window once. Never geometrically grow
             // event or index storage with the length of the input stream.
             if (!resident) {
@@ -305,21 +347,38 @@ struct RuntimeContextService::Impl {
         // During the spill both old resident and new disk storage exist.
         budget(required - spool_bytes);
         budget(required, resident_capacity * sizeof(Bar) + spool_bytes);
-        if (spool < 0) {
+        if (run_spool.opened() || (spool < 0 && detail::ScratchRun::current())) {
+            if (!run_spool.opened()) {
+                detail::ScratchFile candidate{detail::ScratchFile::IoRaiser::auxiliary};
+                candidate.set_directory(options.runtimeHistorySpillDirectory);
+                candidate.open("pineforge-runtime");
+                if (resident)
+                    candidate.write(0, resident.get(), static_cast<std::size_t>(accepted) * sizeof(Bar));
+                candidate.write(accepted * sizeof(Bar), &bar, sizeof bar);
+                run_spool = std::move(candidate);
+                resident.reset();
+                resident_capacity = 0;
+            } else {
+                try { run_spool.write(accepted * sizeof(Bar), &bar, sizeof bar); }
+                catch (...) { storage_failed = true; throw; }
+            }
+        } else if (spool < 0) {
             // An unnamed file where the filesystem has them; where it has none,
             // a named file that is removed at once. Every other refusal is raised.
-            auto path = options.runtimeHistorySpillDirectory + "/.pineforge-runtime-XXXXXX";
+            detail::ScratchPath path;
             bool named = false;
             int candidate = open_unnamed_spool(options.runtimeHistorySpillDirectory);
             if (candidate < 0) {
                 if (!unnamed_file_unsupported(errno)) storage_error("runtime history create spool");
+                if (!path.build(options.runtimeHistorySpillDirectory, "/", ".pineforge-runtime", "-XXXXXX"))
+                    storage_error("runtime history create spool");
                 candidate = ::mkstemp(path.data());
                 if (candidate < 0) storage_error("runtime history create spool");
                 named = true;
             }
             try {
                 if (named) {
-                    if (::unlink(path.c_str()) != 0) storage_error("runtime history unlink spool");
+                    if (::unlink(path.data()) != 0) storage_error("runtime history unlink spool");
                     if (::fcntl(candidate, F_SETFD, FD_CLOEXEC) < 0)
                         storage_error("runtime history spool close-on-exec");
                 }
@@ -333,7 +392,6 @@ struct RuntimeContextService::Impl {
                 if (resident)
                     write_at(candidate, resident.get(), static_cast<std::size_t>(accepted) * sizeof(Bar), 0);
                 write_at(candidate, &bar, sizeof bar, accepted * sizeof(Bar));
-                flush_pages(candidate, 0, required);
             } catch (...) { ::close(candidate); throw; }
             spool = candidate;
             resident.reset();
@@ -341,7 +399,6 @@ struct RuntimeContextService::Impl {
         } else {
             try {
                 write_at(spool, &bar, sizeof bar, accepted * sizeof(Bar));
-                flush_pages(spool, accepted * sizeof(Bar), sizeof(Bar));
             } catch (...) {
                 storage_failed = true;
                 struct stat status{};
@@ -390,7 +447,7 @@ void RuntimeContextService::end_run() noexcept {
 }
 void RuntimeContextService::bind_batch(const RuntimeBatchLease& lease) {
     auto& p = impl();
-    if (p.accepted || p.entries || p.source || p.spool >= 0 || p.live || p.lease)
+    if (p.accepted || p.entries || p.source || p.spool >= 0 || p.run_spool.opened() || p.live || p.lease)
         throw std::logic_error("runtime history already bound");
     if (!lease.state_->valid) throw std::logic_error("expired runtime batch lease");
     p.lease = lease.state_;
@@ -432,10 +489,12 @@ std::uint64_t RuntimeContextService::callback_frontier() const noexcept {
 }
 std::uint64_t RuntimeContextService::frontier_before(std::int64_t instant) const {
     if (!impl_) return 0;
-    std::uint64_t first = 0, last = callback_frontier();
+    Impl::ReadWindow window;
+    const auto frontier = callback_frontier();
+    std::uint64_t first = 0, last = frontier;
     while (first < last) {
         const auto middle = first + (last - first) / 2;
-        if (impl_->read(middle).timestamp < instant) first = middle + 1;
+        if (impl_->read(middle, frontier, window).timestamp < instant) first = middle + 1;
         else last = middle;
     }
     return first;
@@ -487,9 +546,10 @@ void RuntimeContextService::advance(RuntimeContextHandle handle, std::uint64_t f
     e.advancing = true;
     p.active = &e;
     try {
+        Impl::ReadWindow window;
         while (e.consumed < frontier) {
             p.active_frontier = e.consumed + 1;
-            const RuntimeContextEvent event{p.read(e.consumed), e.consumed,
+            const RuntimeContextEvent event{p.read(e.consumed, frontier, window), e.consumed,
                                              p.active_frontier};
             std::optional<std::uint64_t> used;
             if (p.options.runtimeHistoryBudgetBytes) {

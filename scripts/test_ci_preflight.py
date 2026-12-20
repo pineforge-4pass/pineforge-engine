@@ -5186,11 +5186,15 @@ class RunnerGroupAllowlist(unittest.TestCase):
             'native-c-surface-tests', 'native-x86-release-tests', 'kernel-residuals-tests',
             'retired-test-sources-tests',
             'corpus-parity-identity-tests',
-            'verify-corpus-metrics-tests', 'verify-corpus-money-tests',
+            'seeded-risk-experiment-tests',
+            'verify-corpus-metrics-tests', 'verify-corpus-money-tests', 'verify-corpus-limits-tests',
             'corpus-parity-subset-cover-tests', 'corpus-sha-validation-tests',
             'corpus-gitlink-result-tests', 'corpus-file-digest-tests',
             'corpus-admission-variant-tests', 'report-schema-key-tests',
-            'selected-window-ownership-tests', 'report-outputs-key-tests', 'run-strategy-trade-reasons-tests', 'release-version-tests',
+            'selected-window-ownership-tests', 'report-outputs-key-tests', 'run-strategy-trade-reasons-tests',
+            'run-strategy-settings-source-tests', 'run-strategy-options-tests',
+            'run-strategy-feed-options-tests', 'run-strategy-request-calendars-tests',
+            'release-version-tests',
             'release-gate-tests', 'rerun-preempted-tests', 'prebuilt-bookworm-tests', 'prebuilt-glibc-tests',
             'run-failure-diff-tests', 'run-json-harness-tests', 'promote-guard-lookup-tests',
             'docs-only-tests', 'design-inventory-tests', 'design-inventory',
@@ -5220,8 +5224,15 @@ class RunnerGroupAllowlist(unittest.TestCase):
             # expectation corrected: 77 -> 79 and 70 -> 72 (68 -> 70 off Linux),
             # because verify-corpus-metrics-tests and verify-corpus-money-tests
             # run in the full and fast tiers.
-            self.assertEqual(len(expected) + 1, 77)  # expectation corrected: 79 -> 77, because the three doc-reverts stages left and run-strategy-trade-reasons-tests came in
-            self.assertEqual(len(check_commands(ROOT, tier='fast')), 70)  # expectation corrected: 72 -> 70, because all four of those stages are fast-tier
+            # expectation corrected: 77 -> 78 and 70 -> 71 (68 -> 69 off Linux),
+            # because run-strategy-settings-source-tests runs in the full and
+            # fast tiers.
+            # Corpus limits and both strategy option suites run on every platform.
+            # seeded-risk-experiment-tests runs in the full and fast tiers: full 82, fast 75 (73 off Linux).
+            # expectation corrected: 82 -> 83, 75 -> 76 and 73 -> 74, because
+            # the request calendar tests run in the full and fast tiers.
+            self.assertEqual(len(expected) + 1, 83)
+            self.assertEqual(len(check_commands(ROOT, tier='fast')), 76)
             self.assertEqual(len(check_commands(ROOT, tier='slow')), 6)
             self.assertEqual(len(check_commands(ROOT, tier='github-only')), 9)
         for platform in ('darwin', 'win32'):
@@ -5230,7 +5241,7 @@ class RunnerGroupAllowlist(unittest.TestCase):
                                      if name not in ('prebuilt-bookworm-tests', 'prebuilt-glibc-tests')]
                 self.assertEqual([entry[0] for entry in check_commands(ROOT, env={})],
                                  expected_platform)
-                self.assertEqual(len(check_commands(ROOT, tier='fast')), 68)  # expectation corrected: 70 -> 68, because of the same four fast-tier stages
+                self.assertEqual(len(check_commands(ROOT, tier='fast')), 74)
 
 
 class PrebuiltGlibcRegistration(unittest.TestCase):
@@ -5950,9 +5961,10 @@ class PreflightFailures(unittest.TestCase):
         # expectation corrected: 134 -> 164, because 22 loop and eight direct rows move to Release.
         # expectation corrected: 164/59 -> 168/63, because four report rows join the direct labels.
         # expectation corrected: 168/63 -> 169/64, because the resident map prefix gains a direct label.
-        self.assertEqual(inventory, [('169', '105', '64')])
-        self.assertIn('The timing list contains 105 names, and 64 additional names', text)
-        self.assertIn('making 169 distinct pinned slow names.', text)
+        # expectation corrected: 169/64 -> 168/63, because the retained sequence sweep is gone.
+        self.assertEqual(inventory, [('168', '105', '63')])
+        self.assertIn('The timing list contains 105 names, and 63 additional names', text)
+        self.assertIn('making 168 distinct pinned slow names.', text)
         self.assertIn('`PINNED_SLOW_TEST_ROWS` includes `test_cr559_map_capacity_cli`', text)
 
     def test_documented_slow_rows_refuse_same_size_wrong_slice(self):
@@ -14382,7 +14394,8 @@ class AbiPinGuardStage(unittest.TestCase):
     # pf_version_t is returned by value and stored nowhere: a C ABI type only.
     VERSION_FIELD = '    int         patch;       /**< Patch version. */\n'
     # pf_equity_point_t is also what BacktestEngine stores its equity curve in.
-    POINT_FIELD = '    double  open_profit;   /**< Mark-to-market open P&L at bar close. */\n'
+    POINT_FIELD = ("    double  open_profit;   /**< Gross open P&L at the point's price. "
+                   'Paid entries are in net_profit. */\n')
     ENGINE_MEMBER = '    double position_qty_ = 0.0;\n'
     NOT_COMPARED = (1, 'not_compared', 2)
     _area = None
@@ -14780,7 +14793,7 @@ class AbiPinGuardStage(unittest.TestCase):
         self.assertIn('BacktestEngine: layout changed', result[1])
 
     def test_abi_pin_guard_refuses_an_engine_member_retyped_across_lines(self):
-        old = '    std::vector<PyramidEntry> pyramid_entries_;  // individual entries for trade reporting\n'
+        old = '    detail::LotBook pyramid_entries_;  // individual entries for trade reporting\n'
         new = ('    std::vector<PyramidEntry,\n'
                '                std::allocator<PyramidEntry>>\n'
                '        pyramid_entries_;  // individual entries for trade reporting\n')
@@ -14820,8 +14833,7 @@ class AbiPinGuardStage(unittest.TestCase):
     def test_abi_pin_guard_accepts_a_change_of_the_host_and_adapter_probe_only(self):
         result = self.judge(lambda repo: self.edit(
             repo, self.PROBE,
-            'static_assert(sizeof(Adapter) == 90880, "PineExecutionAdapter size changed");',
-            'static_assert(sizeof(Adapter) == 90904, "PineExecutionAdapter size changed");'))
+            'sizeof(Adapter)', 'sizeof(Host)'))
         self.assert_passed(result, changes={})
         self.assertNotIn('tests/', result[1])
 

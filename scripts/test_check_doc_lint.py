@@ -43,7 +43,7 @@ inline namespace native_order_v6 {
 }
 inline namespace native_order_v1 {
 }
-inline namespace native_run_spec_v3 {
+inline namespace native_run_spec_v4 {
 }
 }
 """
@@ -701,7 +701,7 @@ class Derivation(unittest.TestCase):
         with tree(**{PAGE: 'x\n'}) as t:
             namespaces, domains = guard.live_epochs(t.root)
         self.assertEqual(namespaces, {'engine_script_run_v18', 'native_order_v6',
-                                      'native_order_v1', 'native_run_spec_v3'})
+                                      'native_order_v1', 'native_run_spec_v4'})
         self.assertEqual(domains, {'pineforge-broker-state/v18'})
 
 

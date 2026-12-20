@@ -30,7 +30,7 @@ constexpr std::uint64_t payload_schema = 4;
 // Only placements issued by a history execution carry the suffix. Ordinary
 // requests, placements, sequence counters and their scratch digests stay v4.
 constexpr std::uint64_t history_placement_schema = 5;
-// A placement that carries any later optional field is a flagged record:
+// A request or placement that carries a later optional field is a flagged record:
 // schema 6, then one flags word with one bit per optional field. No other id
 // is used, so no id has two meanings.
 //
@@ -38,10 +38,10 @@ constexpr std::uint64_t history_placement_schema = 5;
 //   1. the schema word: 4 with no optional field, 5 with the history suffix
 //      alone (both keep their earlier bytes), 6 for a flagged record;
 //   2. schema 6 only: the flags word;
-//   3. the positional fields, with requested_qty_percent after qty_percent,
-//      closing_loss_reentry after pending_bound_exit and
+//   3. the positional fields, with requested_qty_percent after qty_percent and
 //      coplaced_stop_over_pyramiding after projection_opposite_market_predecessor
-//      only when their respective bits are set;
+//      only when their respective bits are set; a request's destination
+//      follows its anchor only when the destination bit is set;
 //   4. history_flag or schema 5: placement_evaluation, history_cancel_close,
 //      history_whole_lot_close.
 // A flagged record sets at least one of the later bits and no unknown
@@ -50,9 +50,12 @@ constexpr std::uint64_t history_placement_schema = 5;
 constexpr std::uint64_t flagged_placement_schema = 6;
 constexpr std::uint64_t history_flag = 1;        // the history suffix
 constexpr std::uint64_t coplaced_stop_flag = 2;  // coplaced_stop_over_pyramiding
-constexpr std::uint64_t closing_loss_flag = 4;   // closing_loss_reentry
+// Bit 4 named a field that no longer exists; no later field takes it.
 constexpr std::uint64_t requested_percent_flag = 8;
-constexpr std::uint64_t later_flags = coplaced_stop_flag | closing_loss_flag | requested_percent_flag;
+constexpr std::uint64_t request_amount_flag = 16;
+constexpr std::uint64_t destination_flag = 32;
+constexpr std::uint64_t placement_flags = coplaced_stop_flag | requested_percent_flag;
+constexpr std::uint64_t later_flags = placement_flags | request_amount_flag | destination_flag;
 enum : std::uint64_t {
     sequence_kind = 2, placement_kind = 3, request_kind = 4, pending_kind = 5
 };
@@ -99,11 +102,19 @@ template<class T> inline constexpr bool unsupported_payload = false;
 
 template<class Archive, class T> void payload_fields(Archive&, T&);
 
+struct SnapshotRequest {
+    const native_order::Request& request;
+    const MemlinkRows<std::byte>& openings;
+};
+
 class PayloadOutput {
 public:
     static constexpr bool reading = false;
-    bool has_closing_loss_field = false;
+    bool has_request_amount = false;
     bool has_requested_percent = false;
+    bool has_destination = false;
+    const MemlinkRows<std::byte>* openings = nullptr;
+    std::optional<pineforge::detail::ReportScratchIoError> failure;
     explicit PayloadOutput(std::uint64_t offset = 0, ScratchBuffer destination = {}) noexcept
         : skip_(offset), destination_(destination) {}
 
@@ -111,6 +122,30 @@ public:
         (payload_fields(*this, value), ...);
     }
     void invalid() noexcept { status = ScratchStatus::programming_error; }
+    void opening_bytes() noexcept {
+        if (status != ScratchStatus::ok) return;
+        const auto count = openings->size();
+        if (count > std::numeric_limits<std::uint64_t>::max() - size) return invalid();
+        size += count;
+        if (skip_ >= count) { skip_ -= count; return; }
+        const auto first = static_cast<std::size_t>(skip_);
+        const auto copied = std::min(destination_.size, count - first);
+        if (copied) {
+            try {
+                openings->read(first, destination_.data, copied);
+            } catch (const pineforge::detail::ReportScratchIoError& error) {
+                failure = error;
+                status = ScratchStatus::io_error;
+                return;
+            } catch (...) {
+                status = ScratchStatus::io_error;
+                return;
+            }
+            destination_.data += copied;
+            destination_.size -= copied;
+        }
+        skip_ = 0;
+    }
     void bytes(const char* data, std::size_t count) noexcept {
         if (status != ScratchStatus::ok) return;
         if (count > std::numeric_limits<std::uint64_t>::max() - size) {
@@ -152,13 +187,23 @@ private:
     ScratchBuffer destination_;
 };
 
+struct PayloadVisit {
+    void* context;
+    ExitPayloadVisitor emit;
+    std::size_t bytes;
+};
+
 class PayloadInput {
 public:
     static constexpr bool reading = true;
-    bool has_closing_loss_field = false;
+    bool has_request_amount = false;
     bool has_requested_percent = false;
-    PayloadInput(const CommandScratchStore& store, ScratchHandle handle, std::uint64_t size) noexcept
-        : store_(store), handle_(handle), size_(size) {}
+    bool has_destination = false;
+    PayloadInput(const CommandScratchStore& store, ScratchHandle handle, std::uint64_t size,
+                 const PayloadVisit* visit) noexcept
+        : store_(store), handle_(handle), size_(size), visit_(visit) {}
+    bool streaming() const noexcept { return visit_ != nullptr; }
+    std::optional<std::uint64_t> element;
 
     template<class... T> void operator()(T&... value) {
         (payload_fields(*this, value), ...);
@@ -182,16 +227,22 @@ public:
         if (count > remaining()) invalid();
         while (count) {
             if (begin_ == end_) {
+                const auto limit = visit_ ? std::clamp<std::size_t>(visit_->bytes, 1, buffer_.size())
+                                          : buffer_.size();
                 const auto available = static_cast<std::size_t>(
-                    std::min<std::uint64_t>(buffer_.size(), remaining()));
+                    std::min<std::uint64_t>(limit, remaining()));
                 exit_scratch_check(store_.read(handle_, ScratchField::value, offset_,
                     {buffer_.data(), available}), store_);
                 begin_ = 0;
                 end_ = available;
             }
             const auto copied = std::min(count, end_ - begin_);
-            std::memcpy(destination, buffer_.data() + begin_, copied);
-            destination += copied;
+            const auto* data = buffer_.data() + begin_;
+            if (visit_) visit_->emit(visit_->context, {offset_, {data, copied}, !destination, element});
+            if (destination) {
+                std::memcpy(destination, data, copied);
+                destination += copied;
+            }
             count -= copied;
             begin_ += copied;
             offset_ += copied;
@@ -229,6 +280,7 @@ private:
     const CommandScratchStore& store_;
     ScratchHandle handle_;
     std::uint64_t size_;
+    const PayloadVisit* visit_;
     std::uint64_t offset_ = 0;
     std::array<std::byte, 512> buffer_{};
     std::size_t begin_ = 0, end_ = 0;
@@ -312,6 +364,10 @@ template<class Archive, class T> void payload_fields(Archive& a, T& v) {
         a(size);
         if constexpr (Archive::reading) {
             if (size > a.remaining() || size > v.max_size()) a.invalid();
+            if (a.streaming()) {
+                a.bytes(nullptr, static_cast<std::size_t>(size));
+                return;
+            }
             v.resize(static_cast<std::size_t>(size));
         }
         a.bytes(v.data(), v.size());
@@ -339,6 +395,16 @@ template<class Archive, class T> void payload_fields(Archive& a, T& v) {
             // Every supported element has at least one scalar. Bound allocation
             // by the stored bytes before constructing any owning return value.
             if (size > v.max_size() || size > a.remaining() / 8) a.invalid();
+            if (a.streaming()) {
+                const auto enclosing = a.element;
+                for (std::uint64_t index = 0; index < size; ++index) {
+                    a.element = index;
+                    typename V::value_type value{};
+                    a(value);
+                }
+                a.element = enclosing;
+                return;
+            }
             v.resize(static_cast<std::size_t>(size));
         }
         for (auto& value : v) a(value);
@@ -356,21 +422,52 @@ template<class Archive, class T> void payload_fields(Archive& a, T& v) {
         if constexpr (Archive::reading) {
             std::string value;
             a(value);
-            v = value;
+            if (!a.streaming()) v = value;
         } else a(v.string());
     } else if constexpr (std::is_same_v<V, native_order::RunIdentity>) {
         a(v.session_key, v.run_number);
     } else if constexpr (std::is_same_v<V, native_order::RequestHandle>) {
         a(v.run, v.incarnation);
+    } else if constexpr (std::is_same_v<V, SnapshotRequest>) {
+        a.openings = &v.openings;
+        a(v.request);
+        a.openings = nullptr;
     } else if constexpr (std::is_same_v<V, native_order::Request>) {
-        a(v.intent, v.label, v.comment, v.trigger, v.capacity, v.owner, v.group, v.anchor);
-    } else if constexpr (std::is_same_v<V, native_order::Transact>
-                      || std::is_same_v<V, native_order::ReverseTo>) {
+        a(v.intent, v.label, v.comment);
+        // A numbered request prefixes its trigger with a call. Without
+        // that prefix the trigger and all subsequent fields stay in place.
+        constexpr std::uint64_t numbered = std::variant_size_v<native_order::Trigger>;
+        if constexpr (Archive::reading) {
+            std::uint64_t index = 0;
+            a(index);
+            if (index == numbered) a(v.call_ordinal, index);
+            read_variant(a, v.trigger, index);
+        } else {
+            if (v.call_ordinal) a(numbered, v.call_ordinal);
+            a(v.trigger);
+        }
+        a(v.capacity, v.owner, v.group, v.anchor);
+        if (a.has_destination) {
+            if constexpr (Archive::reading) v.destination = native_order::PathPoint{};
+            a(*v.destination);
+        } else if constexpr (Archive::reading) {
+            v.destination.reset();
+        }
+        if (a.has_request_amount) a(v.fill_priority.open, v.fill_priority.path);
+    } else if constexpr (std::is_same_v<V, native_order::PathPoint>) {
+        a(v.interval_index, v.sub_index, v.slot);
+    } else if constexpr (std::is_same_v<V, native_order::Transact>) {
+        a(v.signed_units);
+        if (a.has_request_amount) a(v.roundoff);
+    } else if constexpr (std::is_same_v<V, native_order::Market>) {
+        // Preserve the old empty marker's word in amount records.
+        std::uint64_t reserved = 0;
+        if (a.has_request_amount) a(reserved);
+    } else if constexpr (std::is_same_v<V, native_order::ReverseTo>) {
         a(v.signed_units);
     } else if constexpr (std::is_same_v<V, native_order::Reduce>) {
         a(v.size);
-    } else if constexpr (std::is_same_v<V, native_order::ExplicitUnits>
-                      || std::is_same_v<V, native_order::PointBudget>) {
+    } else if constexpr (std::is_same_v<V, native_order::ExplicitUnits>) {
         a(v.units);
     } else if constexpr (std::is_same_v<V, native_order::ScopeFraction>) {
         a(v.fraction, v.claim, v.basis);
@@ -399,7 +496,13 @@ template<class Archive, class T> void payload_fields(Archive& a, T& v) {
     } else if constexpr (std::is_same_v<V, native_order::BindOpening>) {
         a(v.opening, v.cycle);
     } else if constexpr (std::is_same_v<V, native_order::BindOpenings>) {
-        a(v.openings, v.cycle);
+        if constexpr (Archive::reading) {
+            a(v.openings);
+        } else {
+            if (a.openings) a.opening_bytes();
+            else a(v.openings);
+        }
+        a(v.cycle);
     } else if constexpr (std::is_same_v<V, native_order::BindCohort>) {
         a(v.cohort.value);
     } else if constexpr (std::is_same_v<V, native_order::Member>) {
@@ -413,23 +516,22 @@ template<class Archive, class T> void payload_fields(Archive& a, T& v) {
         }
         a(v.is_long, v.immediately, v.opening, v.filled_exit, v.deferred_cohort, v.reservation_deferred_to_pending_entry,
           v.void_issue, v.void_global_issue, v.pending_bound_exit);
-        if (a.has_closing_loss_field) {
-            a(v.closing_loss_reentry);
-            if (!v.closing_loss_reentry) a.invalid();
-        }
+        // Keep the offsets of later fields in existing scratch records.
+        bool retired_close_word = false;
+        bool retired_reservation_word = false;
         a(v.per_entry_origin, v.per_entry_units, v.crosses_zero, v.follow_up_fill, v.waypoint_margin_call,
           v.fixed_exit_reservation, v.frozen_market_instruction, v.frozen_market_own_units,
           v.frozen_market_transaction_units, v.frozen_market_targeted_close,
           v.frozen_market_target_was_long, v.direction_gate, v.affordability_policy_active,
           v.affordability_close_only, v.rounded_signal_cost_close_only,
-          v.affordability_keep_mc_close_surplus, v.reverse_to, v.replaced_opening,
+          retired_close_word, v.reverse_to, v.replaced_opening,
           v.replacement_predecessor_market, v.terms_priced_reverse, v.frozen_reversal_transaction,
-          v.placement_cycle, v.sequential_group, v.sequential_rank, v.has_full_entry_bracket,
+          v.opening_at_placement, v.sequential_group, v.sequential_rank, v.has_full_entry_bracket,
           v.paired_reversal_parent, v.preserved_by_close_all, v.preserved_close_all_bar,
           v.bracket_origin, v.fresh_origin_bypass, v.source_sequence, v.command_ordinal, v.placement_open_epoch,
           v.command_sequence, v.close_callsite_token, v.close_batch_calls, v.close_first_id,
-          v.close_first_target, v.close_first_ledger_consumed, v.close_first_carry_valid,
-          v.close_first_carry_qty, v.close_retire_ledger_whole, v.close_pending_later_qty,
+          v.send_close, v.short_margin_per_price_unit, retired_reservation_word,
+          v.send_close_equity, v.close_retire_ledger_whole, v.long_margin_per_price_unit,
           v.placement_script_open_ms, v.placement_sub_open_ms, v.projection_created_bar,
           v.projection_created_bar_pinned, v.projection_position_side, v.projection_after_close,
           v.pooc_old_exit_cancel_flip, v.close_first_entry, v.signal_price_refused, v.projection_over_pyramiding,
@@ -444,7 +546,7 @@ template<class Archive, class T> void payload_fields(Archive& a, T& v) {
           v.defer_until_post_parent_calculation, v.projection_predecessor_market,
           v.projection_predecessor_exit, v.projection_created_during_coof,
           v.projection_coof_at_terminal, v.projection_coof_mid_bar, v.forced_execution_price,
-          v.forced_waypoint_print, v.coof_open_stop_next_waypoint, v.projection_tv_carry_qty,
+          v.forced_waypoint_print, v.coof_open_stop_next_waypoint,
           v.projection_default_stop_equity, v.projection_default_stop_signal_close,
           v.projection_explicit_equity, v.projection_explicit_signal_close,
           v.projection_affordability_equity, v.projection_affordability_signal_price,
@@ -664,10 +766,6 @@ template<class Archive, class T> void history_placement_fields(Archive& a, T& v)
     }
 }
 
-template<class T> bool has_closing_loss_reentry(const T&) noexcept { return false; }
-bool has_closing_loss_reentry(const PlacementSnapshot& v) noexcept {
-    return v.closing_loss_reentry;
-}
 template<class T> bool has_requested_percent(const T&) noexcept { return false; }
 bool has_requested_percent(const PlacementSnapshot& v) noexcept {
     return !std::isnan(v.requested_qty_percent);
@@ -676,8 +774,16 @@ bool has_requested_percent(const PlacementSnapshot& v) noexcept {
 template<class T> std::uint64_t optional_field_flags(const T& v) noexcept {
     return (has_history_placement(v) ? history_flag : 0)
         | (has_coplaced_stop(v) ? coplaced_stop_flag : 0)
-        | (has_closing_loss_reentry(v) ? closing_loss_flag : 0)
         | (has_requested_percent(v) ? requested_percent_flag : 0);
+}
+std::uint64_t optional_field_flags(const native_order::Request& v) noexcept {
+    const auto* amount = std::get_if<native_order::Transact>(&v.intent);
+    const auto amount_flag = (v.fill_priority.open || v.fill_priority.path || (amount && amount->roundoff != 0.0))
+        ? request_amount_flag : 0;
+    return amount_flag | (v.destination ? destination_flag : 0);
+}
+std::uint64_t optional_field_flags(const SnapshotRequest& v) noexcept {
+    return optional_field_flags(v.request);
 }
 
 template<class... T> class PayloadSource final : public ScratchByteSource {
@@ -689,12 +795,16 @@ public:
         size_ = output.size;
     }
     std::uint64_t size() const noexcept override { return size_; }
+    const pineforge::detail::ReportScratchIoError* carried_failure() const noexcept override {
+        return failure_ ? &*failure_ : nullptr;
+    }
     ScratchStatus read(std::uint64_t offset, ScratchBuffer destination) const noexcept override {
         if (offset > size_ || destination.size > size_ - offset
             || (destination.size && !destination.data))
             return ScratchStatus::programming_error;
         PayloadOutput output(offset, destination);
         emit(output);
+        failure_ = output.failure;
         return output.status;
     }
 private:
@@ -703,8 +813,9 @@ private:
             const std::uint64_t flags = (std::uint64_t{0} | ... | optional_field_flags(value));
             const bool history = (flags & history_flag) != 0;
             output.has_coplaced_field = (flags & coplaced_stop_flag) != 0;
-            output.has_closing_loss_field = (flags & closing_loss_flag) != 0;
             output.has_requested_percent = (flags & requested_percent_flag) != 0;
+            output.has_request_amount = (flags & request_amount_flag) != 0;
+            output.has_destination = (flags & destination_flag) != 0;
             // Schema 4 and 5 records keep their earlier bytes; only a later
             // field makes a flagged record.
             if (flags & later_flags) output(flagged_placement_schema, flags);
@@ -715,10 +826,11 @@ private:
     }
     std::tuple<const T&...> values_;
     std::uint64_t size_ = 0;
+    mutable std::optional<pineforge::detail::ReportScratchIoError> failure_;
 };
 
-template<class... T> void read_payload(const CommandScratchStore& store, ScratchHandle version,
-                                      std::uint64_t kind, T&... values) {
+template<class... T> void decode_payload(const CommandScratchStore& store, ScratchHandle version,
+        std::uint64_t kind, const PayloadVisit* visit, T&... values) {
     ScratchRecordInfo info{};
     exit_scratch_check(store.point(version, info), store);
     ExitScratchKeyWords words{};
@@ -729,15 +841,17 @@ template<class... T> void read_payload(const CommandScratchStore& store, Scratch
     if (words[0] == 0 || words[1] != kind || words[3] != 0
         || (kind == sequence_kind ? words[2] != 0 : words[2] == 0))
         exit_scratch_failure(ScratchStatus::programming_error);
-    PayloadInput input(store, version, info.value_bytes);
+    PayloadInput input(store, version, info.value_bytes, visit);
     std::uint64_t schema = 0;
     input(schema);
     const bool placement_record = kind == placement_kind || kind == pending_kind;
     std::uint64_t flags = 0;
-    if (placement_record && schema == flagged_placement_schema) {
+    const bool has_request = kind == request_kind || kind == pending_kind;
+    if ((placement_record || has_request) && schema == flagged_placement_schema) {
         input(flags);
-        // The writer's only form: at least one later field, no unknown bit.
-        if (!(flags & later_flags) || (flags & ~(history_flag | later_flags))) input.invalid();
+        const auto allowed = (placement_record ? history_flag | placement_flags : 0)
+            | (has_request ? request_amount_flag | destination_flag : 0);
+        if (!(flags & later_flags) || (flags & ~allowed)) input.invalid();
     } else if (placement_record && schema == history_placement_schema) {
         flags = history_flag;
     } else if (schema != payload_schema) {
@@ -745,11 +859,17 @@ template<class... T> void read_payload(const CommandScratchStore& store, Scratch
     }
     const bool history = (flags & history_flag) != 0;
     input.has_coplaced_field = (flags & coplaced_stop_flag) != 0;
-    input.has_closing_loss_field = (flags & closing_loss_flag) != 0;
     input.has_requested_percent = (flags & requested_percent_flag) != 0;
+    input.has_request_amount = (flags & request_amount_flag) != 0;
+    input.has_destination = (flags & destination_flag) != 0;
     input(values...);
     if (history) (history_placement_fields(input, values), ...);
     if (input.remaining()) input.invalid();
+}
+
+template<class... T> void read_payload(const CommandScratchStore& store, ScratchHandle version,
+                                      std::uint64_t kind, T&... values) {
+    decode_payload(store, version, kind, nullptr, values...);
 }
 
 template<class... T> std::uint64_t put_version(CommandScratchStore& store,
@@ -779,7 +899,8 @@ template<class... T> std::uint64_t put_version(CommandScratchStore& store,
 }
 
 template<class... T> std::uint64_t put_request_version(CommandScratchStore& store,
-        std::uint64_t scope, std::uint64_t kind, const native_order::Request& request,
+        std::size_t owner_bytes, std::size_t& peak, std::uint64_t scope, std::uint64_t kind,
+        const native_order::Request& request,
         const T&... rest) {
     const auto* owner = std::get_if<native_order::BindOpenings>(&request.owner);
     if (!owner || !owner->external_openings)
@@ -790,16 +911,60 @@ template<class... T> std::uint64_t put_request_version(CommandScratchStore& stor
     const auto count = owner->external_openings->count();
     if (!owner->openings.empty() || count > owner->openings.max_size())
         exit_scratch_failure(ScratchStatus::programming_error);
-    auto saved = request;
-    auto& binding = std::get<native_order::BindOpenings>(saved.owner);
-    binding.openings.resize(static_cast<std::size_t>(count));
-    for (std::uint64_t i = 0; i < count; ++i)
-        exit_scratch_check(owner->external_openings->opening_at(i, binding.openings[i]));
-    binding.external_openings.reset();
-    return put_version(store, scope, kind, saved, rest...);
+    MemlinkRows<std::byte> snapshot(owner_bytes);
+    const auto word = [&](std::uint64_t value) {
+        std::array<std::byte, 8> bytes;
+        PayloadOutput out(0, {bytes.data(), bytes.size()});
+        out.scalar(value);
+        snapshot.append(bytes.data(), bytes.size());
+    };
+    word(count);
+    for (std::uint64_t i = 0; i < count; ++i) {
+        native_order::RequestHandle handle;
+        exit_scratch_check(owner->external_openings->opening_at(i, handle));
+        const auto& key = handle.run.session_key.string();
+        word(key.size());
+        snapshot.append(reinterpret_cast<const std::byte*>(key.data()), key.size());
+        word(handle.run.run_number);
+        word(handle.incarnation);
+    }
+    peak = std::max(peak, snapshot.resident_bytes());
+    return put_version(store, scope, kind, SnapshotRequest{request, snapshot}, rest...);
 }
 
 } // namespace
+
+void charge_snapshot(std::size_t& remaining, const native_order::Request* request,
+                     const PlacementSnapshot* placement, const std::string* key) {
+    const auto size = key
+        ? PayloadSource(*request, *placement, *key).size()
+        : request ? PayloadSource(*request).size() : PayloadSource(*placement).size();
+    if (size > remaining)
+        throw coded<std::length_error>(RunFailureCode::scratch_capacity_exceeded,
+            {{"resource", "sequence_data"}}, "pending snapshot payload too large");
+    remaining -= static_cast<std::size_t>(size);
+}
+
+void visit_exit_payload(ExitScratchContext& context, ScratchHandle version,
+                        const CacheDefaults::LinkWindows& policy, void* opaque, ExitPayloadVisitor visitor) {
+    exit_scratch_check_teardown(context);
+    if (!visitor) exit_scratch_failure(ScratchStatus::programming_error);
+    const PayloadVisit visit{opaque, visitor, policy.exit_window_bytes};
+    const auto kind = exit_scratch_words(context, version)[1];
+    native_order::Request request;
+    PlacementSnapshot placement;
+    std::string key;
+    switch (kind) {
+    case request_kind:
+        return decode_payload(context.store, version, kind, &visit, request);
+    case placement_kind:
+        return decode_payload(context.store, version, kind, &visit, placement);
+    case pending_kind:
+        return decode_payload(context.store, version, kind, &visit, request, placement, key);
+    default:
+        exit_scratch_failure(ScratchStatus::programming_error);
+    }
+}
 
 std::uint64_t ExitScratchVersionsProduction::placement(
         std::uint64_t scope, const PlacementSnapshot& value) {
@@ -817,7 +982,7 @@ PlacementSnapshot ExitScratchVersionsProduction::placement(std::uint64_t version
 std::uint64_t ExitScratchVersionsProduction::request(
         std::uint64_t scope, const native_order::Request& value) {
     check_teardown_failure();
-    return put_request_version(store_, scope, request_kind, value);
+    return put_request_version(store_, owner_bytes_, binding_peak_, scope, request_kind, value);
 }
 
 native_order::Request ExitScratchVersionsProduction::request(std::uint64_t version) const {
@@ -831,7 +996,8 @@ std::uint64_t ExitScratchVersionsProduction::pending(std::uint64_t scope,
         const native_order::Request& request, const PlacementSnapshot& placement,
         const std::string& key) {
     check_teardown_failure();
-    return put_request_version(store_, scope, pending_kind, request, placement, key);
+    return put_request_version(store_, owner_bytes_, binding_peak_, scope, pending_kind,
+                               request, placement, key);
 }
 
 void ExitScratchVersionsProduction::pending(std::uint64_t version,
@@ -852,20 +1018,26 @@ native_order::Owner ExitScratchVersionsProduction::freeze_openings(
     check_teardown_failure();
     if (!read || cycle <= 0)
         exit_scratch_failure(ScratchStatus::programming_error);
-    // The existing Owner ABI carries fixed membership as a native-owned vector.
-    // Transfer that value to the native caller, never retain it in this provider
-    // or substitute a live BindCohort whose membership could change.
+    // Both representations are immutable snapshots independent of the
+    // scratch scope. StoredOpeningRange preserves input order and duplicates.
     native_order::BindOpenings owner;
     owner.cycle = cycle;
     if (count > owner.openings.max_size())
         exit_scratch_failure(ScratchStatus::programming_error);
-    owner.openings.resize(static_cast<std::size_t>(count));
+    std::shared_ptr<native_order::StoredOpeningRange> external;
+    if (count > owner_bytes_ / sizeof(native_order::RequestHandle))
+        external = std::make_shared<native_order::StoredOpeningRange>();
+    else
+        owner.openings.reserve(static_cast<std::size_t>(count));
     for (std::uint64_t index = 0; index < count; ++index) {
-        auto& handle = owner.openings[static_cast<std::size_t>(index)];
+        native_order::RequestHandle handle;
         exit_scratch_check(read(context, index, handle), store_);
         if (handle.run != run || !handle.incarnation)
             exit_scratch_failure(ScratchStatus::programming_error);
+        if (external) external->append(handle);
+        else owner.openings.push_back(handle);
     }
+    owner.external_openings = std::move(external);
     return native_order::Owner{std::move(owner)};
 }
 

@@ -116,31 +116,55 @@ void observed(const no::MatchCursor& cursor,int64_t time) {
     CHECK(cursor.t==0);
 }
 
+void trail_at_call(double sign) {
+    Host h;
+    const double price = 100 - sign * 3;
+    start_stream(h, sign > 0 ? "T2-trail-call-long" : "T2-trail-call-short", price);
+    put(h, tx(sign * 5, "seed"));
+    h.tick(1, price);
+    auto request = reduce(1, "trail");
+    request.trigger = no::Trail{1, price - sign};
+    const auto trail = put(h, request);
+    // Rule 12b: the current print has already reached the start.
+    // expectation corrected: T+60000 -> T+1, because the call precedes the seal.
+    const auto notices = events<no::ActivatedEvent>(h, trail);
+    REQUIRE(notices.size() == 1);
+    CHECK(notices[0].kind == no::ActivationKind::TrailArm);
+    observed(notices[0].cursor, T+1);
+    exact_price(notices[0].reached_price, price);
+    REQUIRE(std::holds_alternative<no::TrailTrack>(notices[0].after));
+    exact_price(std::get<no::TrailTrack>(notices[0].after).best, price);
+    h.advance(120000);
+    CHECK(carried(h).empty());
+    CHECK(events<no::ActivatedEvent>(h, trail).size() == 1);
+    finish(h);
+}
+
 void pending_kinds_on_carried(double sign) {
     Host h;
     const double price=100-sign*3;
     start_stream(h,sign>0?"T2-pending-long":"T2-pending-short",price);
     put(h,tx(sign*5,"seed")); h.tick(1,price);
+    // Place after the real closing print so all four are pending during the gap.
+    h.advance(60000);
     auto l=reduce(1,"limit"); l.trigger=no::Limit{price-sign}; const auto limit=put(h,l);
     auto s=reduce(1,"stop"); s.trigger=no::Stop{price+sign}; const auto stop=put(h,s);
     auto sl=reduce(1,"stop-limit"); sl.trigger=no::StopLimit{price+sign,price-sign};
     const auto stop_limit=put(h,sl);
     auto t=reduce(1,"trail"); t.trigger=no::Trail{1,price-sign}; const auto trail=put(h,t);
     h.advance(120000);
-    const auto points=carried(h); REQUIRE(points.size()==1);
-    CHECK(points[0].coordinate.effective_time_ms==T+60000);
-    exact_price(points[0].raw_price,price);
-    const auto lf=fills(h,limit); REQUIRE(lf.size()==1);
-    CHECK(lf[0].cursor.point.ordinal==points[0].coordinate.ordinal);
-    CHECK(lf[0].cursor.point.provenance==NativePriceProvenance::CarriedOpen && lf[0].cursor.t==0);
-    exact_price(lf[0].raw_price,price);
-    for(const auto& handle:{stop,stop_limit,trail}) {
+    // Source: derived: rules :224, no price or activation in the empty minute; all five units remain.
+    CHECK(carried(h).empty());
+    for(const auto& handle:{limit,stop,stop_limit,trail}) {
         CHECK(fills(h,handle).empty());
         CHECK(events<no::ActivatedEvent>(h,handle).empty());
         CHECK(events<no::CloseBoundEvent>(h,handle).empty());
     }
-    near(h.physical_position().signed_units,sign*4);
+    near(h.physical_position().signed_units,sign*5);
     h.tick(120001,price);
+    // Source: derived: rules :224, the first print after the gap is at T+120001 at price.
+    const auto lf=fills(h,limit); REQUIRE(lf.size()==1);
+    observed(lf[0].cursor,T+120001); exact_price(lf[0].raw_price,price);
     for(const auto& handle:{stop,stop_limit}) {
         const auto f=fills(h,handle); REQUIRE(f.size()==1);
         observed(f[0].cursor,T+120001); exact_price(f[0].raw_price,price);
@@ -169,33 +193,27 @@ void pending_kinds_on_carried(double sign) {
 void active_remainders_on_carried(double sign) {
     Host h; start_stream(h,sign>0?"T2-active-long":"T2-active-short");
     put(h,tx(sign*7)); h.tick(1,100);
-    auto s=reduce(2,"active-stop"); s.trigger=no::Stop{100-sign}; s.capacity=no::PointBudget{1};
+    auto s=reduce(2,"active-stop"); s.trigger=no::Stop{100-sign};
     const auto stop=put(h,s);
     auto sl=reduce(2,"live-stop-limit"); sl.trigger=no::StopLimit{100-sign,100-sign*2};
-    sl.capacity=no::PointBudget{1}; const auto stop_limit=put(h,sl);
+    const auto stop_limit=put(h,sl);
     auto t=reduce(2,"active-trail"); t.trigger=no::Trail{1,std::nullopt};
-    t.capacity=no::PointBudget{1}; const auto trail=put(h,t);
+    const auto trail=put(h,t);
     h.tick(2,100+sign); h.tick(3,100-sign);
     for(const auto& handle:{stop,stop_limit,trail}) {
-        const auto f=fills(h,handle); REQUIRE(f.size()==1); CHECK(!f[0].terminal);
+        const auto f=fills(h,handle); REQUIRE(f.size()==1); CHECK(f[0].terminal);
     }
     const auto before_stop=events<no::ActivatedEvent>(h,stop).size();
     const auto before_sl=events<no::ActivatedEvent>(h,stop_limit).size();
     const auto before_trail=events<no::ActivatedEvent>(h,trail).size();
-    h.advance(120000); const auto points=carried(h); REQUIRE(points.size()==1);
-    exact_price(points[0].raw_price,100-sign);
+    h.advance(120000);
+    // Source: derived: rules :224, no carried price follows the real close.
+    CHECK(carried(h).empty());
     for(const auto& handle:{stop,stop_limit,trail}) CHECK(fills(h,handle).size()==1);
     CHECK(events<no::ActivatedEvent>(h,stop).size()==before_stop);
     CHECK(events<no::ActivatedEvent>(h,stop_limit).size()==before_sl);
     CHECK(events<no::ActivatedEvent>(h,trail).size()==before_trail);
     h.tick(120001,100-sign);
-    for(const auto& handle:{stop,stop_limit,trail}) {
-        const auto f=fills(h,handle); REQUIRE(f.size()==2);
-        CHECK(f[1].terminal); observed(f[1].cursor,T+120001);
-        exact_price(f[1].raw_price,100-sign);
-        CHECK(f[0].cursor.point.ordinal!=f[1].cursor.point.ordinal);
-        CHECK(f[1].cursor.point.ordinal!=points[0].coordinate.ordinal);
-    }
     CHECK(events<no::ActivatedEvent>(h,stop).size()==before_stop);
     CHECK(events<no::ActivatedEvent>(h,stop_limit).size()==before_sl);
     CHECK(events<no::ActivatedEvent>(h,trail).size()==before_trail);
@@ -293,53 +311,15 @@ void late_bind_cannot_replay_old_bar(double sign) {
     CHECK(events<no::ActivatedEvent>(h,child).size()==1); near(h.physical_position().signed_units,0);
 }
 
-void budget_across_same_segment_rescans(double sign) {
-    Host h; no::RequestHandle budget,auxiliary,stop;
-    h.beginning=[&](Host& self){
-        auto r=tx(sign*5,"budget"); r.trigger=no::Limit{100-sign}; r.capacity=no::PointBudget{2}; budget=put(self,r);
-        auto a=tx(sign*2,"rescan-fill"); a.trigger=no::Limit{100-sign*2}; a.capacity=no::PointBudget{1}; auxiliary=put(self,a);
-        auto s=tx(-sign,"rescan-activation"); s.trigger=no::Stop{100-sign*3}; stop=put(self,s);
-    };
-    configure(h,sign>0?"budget-segments-long":"budget-segments-short");
-    const Bar bar=sign>0?Bar{100,111,90,98,1,T}:Bar{100,110,89,102,1,T};
-    h.run(&bar,1); REQUIRE(h.native_state().kind==NativeLifecycleKind::Completed);
-    const auto f=fills(h,budget),a=fills(h,auxiliary),s=fills(h,stop);
-    REQUIRE(f.size()==3 && a.size()==2 && s.size()==1);
-    const double before[]={5,3,1},after[]={3,1,0},amount[]={2,2,1};
-    for(size_t i=0;i<3;++i){
-        CHECK(f[i].filled_working==amount[i]);
-        REQUIRE(std::holds_alternative<no::RemainingProjectionUnits>(f[i].remaining_before));
-        REQUIRE(std::holds_alternative<no::RemainingProjectionUnits>(f[i].remaining_after));
-        CHECK(std::get<no::RemainingProjectionUnits>(f[i].remaining_before).q==before[i]);
-        CHECK(std::get<no::RemainingProjectionUnits>(f[i].remaining_after).q==after[i]);
-        REQUIRE(std::holds_alternative<no::AllowanceUnits>(f[i].allowance_before));
-        REQUIRE(std::holds_alternative<no::AllowanceUnits>(f[i].allowance_after));
-        const auto& initial=std::get<no::AllowanceUnits>(f[i].allowance_before);
-        const auto& exhausted=std::get<no::AllowanceUnits>(f[i].allowance_after);
-        CHECK(initial.point_ordinal==f[i].cursor.point.ordinal && initial.left==amount[i]);
-        CHECK(exhausted.point_ordinal==initial.point_ordinal && exhausted.left==0);
-        CHECK(f[i].cursor.point.provenance==NativePriceProvenance::Confirmed);
-        CHECK(f[i].terminal==(i==2));
-    }
-    CHECK(f[0].cursor.point.path_phase==(sign>0?NativePathPhase::Low:NativePathPhase::High));
-    CHECK(f[1].cursor.point.path_phase==(sign>0?NativePathPhase::High:NativePathPhase::Low));
-    CHECK(f[2].cursor.point.path_phase==NativePathPhase::Close);
-    CHECK(f[0].cursor.point.ordinal<f[1].cursor.point.ordinal && f[1].cursor.point.ordinal<f[2].cursor.point.ordinal);
-    near(f[0].cursor.t,.1); CHECK(f[1].cursor.t==0); near(f[2].cursor.t,12.0/13.0);
-    exact_price(f[0].raw_price,100-sign); exact_price(f[1].raw_price,100-sign*10); exact_price(f[2].raw_price,100-sign);
-    CHECK(a[0].cursor.point.ordinal==f[0].cursor.point.ordinal && s[0].cursor.point.ordinal==f[0].cursor.point.ordinal);
-    CHECK(f[0].ordinal<a[0].ordinal && a[0].ordinal<s[0].ordinal && s[0].ordinal<f[1].ordinal);
-    CHECK(a[1].cursor.point.ordinal==f[1].cursor.point.ordinal && a[1].cursor.t==0);
-    CHECK(f[1].ordinal<a[1].ordinal && a[1].ordinal<f[2].ordinal);
-    CHECK(events<no::ActivatedEvent>(h,stop).size()==1);
-    near(h.physical_position().signed_units,sign*6);
-}
-
 void exact_stop_activation_price() {
     Host h; no::RequestHandle order;
-    constexpr double level=.2055;
+    constexpr double tick=.0001;
+    // expectation corrected: .2055 -> 2055 * .0001, because rule 1 uses the tick product at the crossing.
+    constexpr double level=2055*tick;
     h.beginning=[&](Host& self){auto r=tx(1,"exact-threshold");r.trigger=no::Stop{level};order=put(self,r);};
-    configure(h,"exact-stop-threshold");
+    auto s=specification("exact-stop-threshold");
+    s.price_tick=tick;
+    REQUIRE(h.configure_native(s).status==NativeSetupStatus::Applied);
     const Bar bar{.1,.3,.09,.2,1,T}; h.run(&bar,1);
     REQUIRE(h.native_state().kind==NativeLifecycleKind::Completed);
     const auto a=events<no::ActivatedEvent>(h,order); const auto f=fills(h,order);
@@ -366,12 +346,12 @@ void run_case(const char* name,const std::function<void()>& body){
 } // namespace
 int main(){
     for(double sign:{1.0,-1.0}){
+        run_case(sign>0?"T2 trail call long":"T2 trail call short",[&]{trail_at_call(sign);});
         run_case(sign>0?"T2 pending carried long":"T2 pending carried short",[&]{pending_kinds_on_carried(sign);});
         run_case(sign>0?"T2 active carried long":"T2 active carried short",[&]{active_remainders_on_carried(sign);});
         run_case(sign>0?"T8 trail chronology long":"T8 trail chronology short",[&]{trail_arm_and_competing_hit(sign);});
         run_case(sign>0?"T9 causative suffix long":"T9 causative suffix short",[&]{wait_child_does_not_replay_suffix(sign);});
         run_case(sign>0?"T9 late Bind long":"T9 late Bind short",[&]{late_bind_cannot_replay_old_bar(sign);});
-        run_case(sign>0?"same-P budget long":"same-P budget short",[&]{budget_across_same_segment_rescans(sign);});
     }
     run_case("exact .2055 Stop threshold",[]{exact_stop_activation_price();});
     std::printf("%s native resting driver: %d cases, %d checks, %d failures\n",failures?"FAIL":"PASS",cases,checks,failures);

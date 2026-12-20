@@ -104,6 +104,7 @@ def population(count):
         trade.entry_price, trade.exit_price, trade.qty = 100., 101., 2.
         trade.pnl, trade.pnl_pct = pnls[index % len(pnls)], -0.
         trade.max_runup, trade.max_drawdown, trade.commission = 3., -4., .5
+        trade.entry_commission = .25
         trade.entry_bar_index, trade.exit_bar_index = index, index + 1
         trade.is_long, trade.open_at_end = index % 2, int(index == count - 1)
     for index, point in enumerate(curve):
@@ -113,7 +114,7 @@ def population(count):
     report.trades, report.trades_len, report.total_trades = trades, count, count
     report.equity_curve, report.equity_curve_len = curve, len(curve)
     report.input_bars_processed = report.script_bars_processed = len(curve)
-    report.net_profit = sum(trade.pnl for trade in trades)
+    report.net_profit = sum(trade.pnl for trade in trades if not trade.open_at_end) - .25
     # Explicit witnesses prevent a flat empty/default report from passing.
     assert report.trades_len == count and report.equity_curve_len == 2 * count
     assert trades[-1].open_at_end and curve[-1].equity == 10000. + 2 * count - 1
@@ -132,6 +133,15 @@ def test_array_transport_is_the_frozen_bytes(tmp_path, frozen, count):
     report, trades, curve = population(count)
     incarnations = tuple(range(1, count + 1))
     reference = build(frozen, report, incarnations)
+    # The terminal mark is a row, but the summary covers count - 1 closes.
+    closed = [t.pnl for t in trades if not t.open_at_end]
+    wins = sum(p > 0 for p in closed)
+    # expectation corrected: -0.0 -> 0.0, because the only row at count 1 is open.
+    reference["summary"].update(
+        total_trades=len(closed), wins=wins, losses=sum(p < 0 for p in closed),
+        win_rate_pct=round(wins / len(closed) * 100, 4) if closed else 0.,
+        best_trade=max(closed, default=0.0), worst_trade=min(closed, default=0.0),
+        avg_trade=report.net_profit / len(closed) if closed else 0.)
     # Revision 3.1 (34f9b3a39f) added the two named forms after
     # this oracle froze. Every population here has a positive sub-day span
     # and finite cagr/calmar; preserve every other byte of the frozen report.
@@ -166,7 +176,7 @@ def test_python_trade_curve_and_serialization_peak_is_flat(tmp_path, scratch_fil
                 while chunk := artifact.read(65536):
                     digest.update(chunk.encode("ascii"))
                     consumed += len(chunk)
-                assert document["summary"]["total_trades"] == count
+                assert document["summary"]["total_trades"] == count - 1
                 assert consumed > count * 200 and digest.digest() != bytes(32)
                 peaks.append(tracemalloc.get_traced_memory()[1])
         finally:
@@ -551,7 +561,7 @@ def report_sink_fixture(tmp_path, *, temporary=False):
             number = sum(row[0] == "T" for row in rows) + 1
             rows.append(["T", number, "long", ordinary.bars.T0, ordinary.bars.T0 + 1,
                          100., 101., 2., float(number), -0., 3., -4., .5,
-                         index, index + 1, False, number, 0, 'quote"\n漢', "", ""])
+                         index, index + 1, False, number, 0, 'quote"\n漢', "", "", .25])
     rows += [["O", 0, ordinary.bars.T0, ordinary.bars.T0 + 1, -0., 4294967295.],
              ["V", 1, 1, 0, ordinary.bars.T0, ordinary.bars.T0 + 1, 0, 1, 1,
               None, "0123456789abcdef", 'tail"\n漢' + "x" * (run_json._UncachedSinkFile.window + 1)],
@@ -812,7 +822,7 @@ def test_automatic_report_never_calls_failure_stringio(tmp_path, monkeypatch):
         status, text, stderr, library = ordinary.invoke(tmp_path, monkeypatch)
     assert status == 0 and stderr == ""
     document = json.loads(text)
-    assert len(document["trades"]) == document["summary"]["total_trades"] == 3
+    assert len(document["trades"]) == 3 and document["summary"]["total_trades"] == 2
     assert len(document["equity_curve"]) == document["input"]["bars"]
     assert library.freed == library.installed
 

@@ -17,7 +17,8 @@ int main() {
     };
     bool ok = check("first seed source", ema.compute(m), pineforge::na<double>());
     ok &= check("second seed source", ema.compute(m), pineforge::na<double>());
-    // M + M overflows in binary64, but the complete seed sums to M.
-    ok &= check("EMA seed M/3", ema.compute(-m), m / 3);
+    // expectation corrected: M/3 -> na, because the second M overflowed the seed.
+    ok &= check("EMA seed after overflow", ema.compute(-m), pineforge::na<double>());
+    ok &= check("EMA after seed overflow", ema.compute(5), pineforge::na<double>());
     return ok ? 0 : 1;
 }

@@ -185,7 +185,8 @@ void run_case(const char* label, bool entry_first_on_flip,
     CHECK(near(t1.qty, 9266.12, 1e-8));
     CHECK(near(t1.pnl, 92.6612, 1e-4));
     CHECK(near(t1.pnl_pct, 0.925926, 1e-5));
-    CHECK(t1.exit_id == "__close__Long");
+    // strategy.close("Long") closed the seed.
+    CHECK(t1.exit_id == "Close entry(s) order Long");
     CHECK(near(t1.max_runup, 92.6612, 1e-3));
     CHECK(near(t1.max_drawdown, 4.633060, 1e-3));
 
@@ -219,7 +220,7 @@ void run_case(const char* label, bool entry_first_on_flip,
 
 int main() {
     run_case("close-then-reversal", /*entry_first_on_flip=*/false,
-             "__close__Short");
+             "Close entry(s) order Short"); // strategy.close("Short") filled first.
     run_case("reversal-then-stale-close", /*entry_first_on_flip=*/true,
              "Long2");
     std::printf("test_l10ak_same_bar_reversal_close: %d passed, %d failed\n",

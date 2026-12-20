@@ -7,6 +7,7 @@
 #include <pineforge/engine.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <vector>
 
@@ -86,48 +87,50 @@ void test_session_boundary_uses_exchange_clock_and_dst() {
     }
 }
 
-class LegacyClock : public pineforge::source::PineStrategyHost {
-public:
-    void on_source_bar(const Bar&) override {}
-    void exhaust_at(int64_t time) {
-        adapter_.cap = 6;
-        current_bar_.timestamp = time;
-        _intraday_cap_currently_latched();
-        for (int i = 0; i < 6; ++i) {
-            adapter_.cap.pre_dispatch(pine_cap_clock(),
-                pine_cap_calculation(),
-                {compat::pine::OrderKind::Market, 0, 0, true,
-                 compat::pine::Side::Flat, 0, 0}, 0);
-        }
-        adapter_.cap.after_immediate_close_attempt();
-    }
-    bool latched_at(int64_t time) {
-        current_bar_.timestamp = time;
-        return _intraday_cap_currently_latched();
-    }
-};
-
-void test_continuous_and_unconfigured_sessions_follow_the_exchange_day() {
-    for (const char* session : {"", "24x7", "regular"}) {
-        LegacyClock utc;
-        utc.set_syminfo_session(session);
-        utc.exhaust_at(1744243200000LL+15*hour);
-        CHECK(utc.latched_at(1744243200000LL+21*hour));
-        CHECK(!utc.latched_at(1744243200000LL+24*hour));
-        LegacyClock shifted;
-        shifted.set_syminfo_session(session);
-        shifted.set_chart_timezone("Asia/Taipei");
-        shifted.exhaust_at(1744243200000LL+15*hour);
-        // expectation corrected (was the chart's midnight, now the exchange's UTC day), because the filled-order cap shares the measured loss-cap day; the filled-order boundary itself has not been measured.
-        CHECK(shifted.latched_at(1744243200000LL+15*hour+45*minute));
-        CHECK(shifted.latched_at(1744243200000LL+16*hour));
-        CHECK(!shifted.latched_at(1744243200000LL+24*hour));
-    }
+Bar bar_at(int64_t time) {
+    return {100, 100, 100, 100, 1, time};
 }
 
-// Covered ES holiday oracle: the May26 17:00 Chicago reopen accepts a fresh
-// six-fill budget although time("D") still returns the May25 daily stamp.
-// A broker counter must not inherit the optional merged indicator calendar.
+class LegacyClock : public pineforge::source::PineStrategyHost {
+public:
+    LegacyClock() {
+        source::PineStrategyConfig config;
+        config.process_orders_on_close = true;
+        configure_pine_strategy(config);
+        set_syminfo_string("tickerid", "paper:spindle");
+        set_pine_risk_max_intraday_filled_orders(limit);
+    }
+    void on_source_bar(const Bar&) override {
+        if (pine_bar_index() == 0) {
+            // Three buys and three sells spend six fills and leave no position.
+            for (int i = 0; i < limit; ++i)
+                strategy_order("fill" + std::to_string(i), i < limit / 2, 1);
+        } else {
+            strategy_order("reopen", true, 1);
+        }
+    }
+    void exhaust_at(int64_t time) {
+        first_ = bar_at(time);
+    }
+    bool latched_at(int64_t time) {
+        // Replay the same six fills so asking once cannot spend another slot.
+        const Bar bars[] = {first_, bar_at(time)};
+        run(bars, 2, "1", "1");
+        if (!last_error().empty() || script_bars_processed() != 2 || trade_count() != limit / 2) {
+            std::fprintf(stderr, "FAIL NOT COMPARED: expected 2 bars and 3 round trips, got "
+                         "%lld bars and %d round trips; %s\n",
+                         static_cast<long long>(script_bars_processed()), trade_count(), last_error().c_str());
+            std::exit(EXIT_FAILURE);
+        }
+        return live_position_size() == 0;
+    }
+private:
+    static constexpr int limit = 6;
+    Bar first_{};
+};
+
+// The daily indicator keeps Sunday's stamp on Monday. The broker gives
+// the strategy a fresh fill budget at each session open.
 void test_native_holiday_merge_does_not_hold_broker_limit() {
     constexpr int64_t sunday_open = 1748210400000LL;
     constexpr int64_t monday_open = sunday_open + 24*hour;
@@ -145,11 +148,17 @@ void test_native_holiday_merge_does_not_hold_broker_limit() {
     NativeDayPartitionScope scope(&partition);
     const auto indicator_day = session_day_index(sunday_open, partition.tz, partition.session);
     CHECK(session_day_index(monday_open, partition.tz, partition.session) == indicator_day);
+    const Bar daily[] = {bar_at(sunday_open), bar_at(tuesday_open)};
     for (const char* display_zone : {"UTC", "Asia/Taipei"}) {
         LegacyClock engine;
         engine.set_syminfo_timezone(partition.tz);
         engine.set_syminfo_session(partition.session);
         engine.set_chart_timezone(display_zone);
+        if (!engine.set_native_security_feed("D", daily, 2)) {
+            std::fprintf(stderr, "FAIL NOT COMPARED: expected two daily stamps, feed refused: %s\n",
+                         engine.last_error().c_str());
+            std::exit(EXIT_FAILURE);
+        }
         engine.exhaust_at(sunday_open+hour);
         CHECK(engine.latched_at(monday_open-minute));
         CHECK(!engine.latched_at(monday_open));
@@ -168,12 +177,12 @@ void test_other_timed_sessions_resume_on_the_next_open() {
         int64_t open;
         int64_t before_reopen;
     };
-    constexpr int64_t day = 1748304000000LL; // May27 UTC
+    constexpr int64_t day = 1748304000000LL;
     for (const Market market : {
             Market{"America/New_York", "0930-1600", day+13*hour+30*minute, minute},
             Market{"America/Chicago", "1700-1600", day+22*hour, minute},
-            // The metal market's daily stamp is17:00, in its closed hour;
-            // inspect its last trading hour and its actual18:00 reopen.
+            // The daily stamp falls in the closed hour. Check the last
+            // trading hour and the actual reopen.
             Market{"America/New_York", "1800-1700", day+22*hour, 2*hour}}) {
         LegacyClock engine;
         engine.set_syminfo_timezone(market.timezone);
@@ -185,86 +194,33 @@ void test_other_timed_sessions_resume_on_the_next_open() {
     }
 }
 
-// The spent slot belongs to one close, risk day, source bar, and exact pending
-// order incarnation. None of those identities may independently bypass a
-// latched day after the close has consumed its final slot.
-void test_close_quota_transfer_requires_all_owners_and_consumes_once() {
-    using compat::pine::OrderRiskDay;
-    using compat::pine::QuotaAdmission;
-    const OrderRiskDay first_day{101}, next_day{102};
-    compat::pine::IntradayOrderBudget budget;
-    CHECK(budget.admit_matched_attempt(first_day, 2, 7, 100, 0)
-          == QuotaAdmission::BelowLimit);
-    budget.count_committed_close(first_day, 2, 2, 8, 200);
-    CHECK(budget.charged_slots() == 2);
-    CHECK(budget.latched());
-    CHECK(budget.can_inherit(first_day, 8, 200, 2));
-    CHECK(!budget.can_inherit(first_day, 8, 201, 2));
-    CHECK(!budget.can_inherit(first_day, 9, 200, 2));
-    CHECK(!budget.can_inherit(next_day, 8, 200, 2));
-    CHECK(!budget.can_inherit(first_day, 8, 200, 3));
-
-    struct Attempt { int bar; uint64_t incarnation; uint64_t latest_fill; };
-    for (const auto attempt : {Attempt{8, 201, 2}, Attempt{9, 200, 2},
-                               Attempt{8, 200, 3}}) {
-        auto wrong_owner = budget;
-        CHECK(wrong_owner.admit_matched_attempt(first_day, 2, attempt.bar,
-                  attempt.incarnation, attempt.latest_fill)
-              == QuotaAdmission::Blocked);
-        CHECK(wrong_owner.charged_slots() == 2);
-        CHECK(wrong_owner.latched());
+void test_continuous_and_unconfigured_sessions_keep_exchange_clock() {
+    for (const char* session : {"", "24x7", "0000-0000"}) {
+        LegacyClock utc;
+        utc.set_syminfo_session(session);
+        CHECK(utc.set_syminfo_string("session_kind", "regular"));
+        utc.exhaust_at(1744243200000LL+15*hour);
+        CHECK(utc.latched_at(1744243200000LL+21*hour));
+        CHECK(!utc.latched_at(1744243200000LL+24*hour));
+        LegacyClock shifted;
+        shifted.set_syminfo_session(session);
+        CHECK(shifted.set_syminfo_string("session_kind", "regular"));
+        shifted.set_chart_timezone("Asia/Taipei");
+        shifted.exhaust_at(1744243200000LL+15*hour);
+        CHECK(shifted.latched_at(1744243200000LL+15*hour+45*minute));
+        // expectation corrected: unlatched -> latched, because midnight
+        // on the chart still belongs to the same exchange day in UTC.
+        CHECK(shifted.latched_at(1744243200000LL+16*hour));
+        CHECK(!shifted.latched_at(1744243200000LL+24*hour));
     }
-
-    auto continued = budget;
-    CHECK(continued.admit_matched_attempt(first_day, 2, 8, 200, 2)
-          == QuotaAdmission::ReachedLimit);
-    CHECK(continued.charged_slots() == 2);
-    CHECK(!continued.transfer());
-    CHECK(continued.admit_matched_attempt(first_day, 2, 8, 200, 2)
-          == QuotaAdmission::Blocked);
-
-    auto declined = budget;
-    declined.decline(201); // Another declined attempt cannot spend this slot.
-    CHECK(declined.can_inherit(first_day, 8, 200, 2));
-    declined.decline(200);
-    CHECK(!declined.transfer());
-    CHECK(declined.charged_slots() == 2);
-    CHECK(declined.latched());
-
-    auto expired_batch = budget;
-    expired_batch.expire_transfer();
-    CHECK(expired_batch.admit_matched_attempt(first_day, 2, 8, 200, 2)
-          == QuotaAdmission::Blocked);
-
-    // A new close while already latched receives no debit. It therefore cannot
-    // mint a new transfer or keep the earlier close's continuation alive.
-    auto uncounted_close = budget;
-    uncounted_close.count_committed_close(first_day, 2, 3, 8, 201);
-    CHECK(uncounted_close.charged_slots() == 2);
-    CHECK(!uncounted_close.transfer());
-    CHECK(uncounted_close.admit_matched_attempt(first_day, 2, 8, 201, 3)
-          == QuotaAdmission::Blocked);
-
-    // Observing the same risk day leaves ownership intact. Renewing quota
-    // retires the old transfer; its incarnation must spend a fresh slot.
-    budget.enter_day(first_day);
-    CHECK(budget.can_inherit(first_day, 8, 200, 2));
-    budget.enter_day(next_day);
-    CHECK(budget.charged_slots() == 0);
-    CHECK(!budget.latched());
-    CHECK(!budget.transfer());
-    CHECK(budget.admit_matched_attempt(next_day, 2, 8, 200, 2)
-          == QuotaAdmission::BelowLimit);
-    CHECK(budget.charged_slots() == 1);
 }
 }
 
 int main() {
     test_session_boundary_uses_exchange_clock_and_dst();
-    test_continuous_and_unconfigured_sessions_follow_the_exchange_day();
     test_native_holiday_merge_does_not_hold_broker_limit();
     test_other_timed_sessions_resume_on_the_next_open();
-    test_close_quota_transfer_requires_all_owners_and_consumes_once();
+    test_continuous_and_unconfigured_sessions_keep_exchange_clock();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

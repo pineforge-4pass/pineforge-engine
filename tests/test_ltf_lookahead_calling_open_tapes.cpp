@@ -23,7 +23,7 @@
  * (time with lookahead_on, time[1] with lookahead_on, time with
  * lookahead_off, time with gaps_on + lookahead_on) and close[1] with
  * lookahead_on, in the entry order's id. XAUUSD is the rule; ETHUSDT.P (24x7),
- * EURUSD (1700-1700, a 17:00 ET bar exists) and AAPL (09:30 open) are its
+ * EURUSD (1700-1700, a 17:00 ET bar exists) and US_EQ_A (09:30 open) are its
  * controls, whose first intrabar opens at the chart bar's time. A second
  * XAUUSD tape reads "60" (the 16:00 ET bar) and "240", whose 4h grid opens
  * at the 17:00 ET stamp and so keeps the first intrabar.
@@ -269,7 +269,7 @@ int replay(const Lane& lane) {
 void test_oanda_break_stamp_reads_the_previous_requested_bar() {
     // Tue, Wed, Sun (Monday's session, whose previous requested bar is
     // Friday's 16:45 ET) and Mon of 2025-04 compared.
-    const Lane xau{"w8c-ltfon-xau1d", "America/New_York", "1800-1700",
+    const Lane xau{"w8c-ltfon-xau1d", "America/New_York", "1700-1700",
                    kXauDaily, std::size(kXauDaily), kXauAux15, std::size(kXauAux15)};
     CHECK(replay(xau) == 4);
 }
@@ -281,9 +281,9 @@ void test_controls_read_the_first_intrabar() {
     const Lane eur{"w8c-ltfon-eur1d", "America/New_York", "1700-1700",
                    kEurDaily, std::size(kEurDaily), kEurAux15, std::size(kEurAux15)};
     CHECK(replay(eur) == 4);
-    const Lane aapl{"w8c-ltfon-aapl1d", "America/New_York", "0930-1600",
-                    kAaplDaily, std::size(kAaplDaily), kAaplAux15, std::size(kAaplAux15)};
-    CHECK(replay(aapl) == 4);
+    const Lane us_eq_a{"w8c-ltfon-us_eq_a1d", "America/New_York", "0930-1600",
+                    kUsEqADaily, std::size(kUsEqADaily), kUsEqAAux15, std::size(kUsEqAAux15)};
+    CHECK(replay(us_eq_a) == 4);
 }
 
 // The second XAUUSD tape (w8c-ltfon-tfs-xau1d) reads "240" and "60" (and "5")
@@ -347,7 +347,7 @@ void test_hour_multiples_under_the_break_stamp() {
     HourMultiplesProbe probe;
     const auto handle = static_cast<pf_strategy_t>(&probe);
     strategy_set_syminfo_timezone(handle, "America/New_York");
-    strategy_set_syminfo_session(handle, "1800-1700");
+    strategy_set_syminfo_session(handle, "1700-1700");
     CHECK(strategy_set_aux_security_feed(
               handle, reinterpret_cast<const pf_bar_t*>(aux.data()),
               static_cast<int>(aux.size()), "15") == 0);

@@ -98,9 +98,10 @@ void report_free(pf_report_t* report) {
 #include <pineforge/metrics_stream.hpp>
 #include <type_traits>
 
-// expectation corrected: 6 -> 7, because the public source-adapter placement
-// struct gains the exit's requested percentage.
-static_assert(PF_ABI_VERSION == 7, "strategy module ABI version changed");
+// expectation corrected: 7 -> 8, because the native callback table lost two slots.
+// expectation corrected: 9 -> 10, because ABI 10 (2.0.0) requires a rebuild for the order
+// machine, the native margin notice and the pending order mirror (include/pineforge/pineforge.h:109).
+static_assert(PF_ABI_VERSION == 10, "strategy module ABI version changed");
 static_assert(sizeof(pf_metrics_t) == 768, "the complete metrics block is unchanged");
 static_assert(std::is_standard_layout<pf_report_envelope_v1>::value,
               "the envelope must remain usable by C consumers");
@@ -545,8 +546,9 @@ int main() {
         require(report.trades_len == 3 && report.trades, "legacy fixture must own all trade rows");
         require(report.equity_curve_len == 8 && report.equity_curve,
                 "legacy fixture must own eight equity points");
-        require(report.metrics.all.num_trades == 3, "metrics must cover all three trades");
-        require(report.metrics.longs.num_trades == 2, "fixture must include two long trades");
+        // expectation corrected: 3/2 -> 2/1, because L2 has not closed.
+        require(report.metrics.all.num_trades == 2, "metrics must cover both reversals");
+        require(report.metrics.longs.num_trades == 1, "only L1 closed");
         require(report.metrics.shorts.num_trades == 1, "fixture must include one short trade");
         require(report.trades[2].open_at_end == 1, "logical total must include the terminal row");
         require(report.equity_curve[0].time_ms == bars.front().timestamp,

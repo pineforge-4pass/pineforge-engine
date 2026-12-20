@@ -14,7 +14,7 @@
 // prices is placed there: limit (with and without fill_through), stop,
 // stop-limit, trail with and without an arm and with a zero offset, and market
 // requests besides; every intent (Transact, Reduce, Flatten, a host-sized
-// cohort close); OCA groups under both effects; per-point budgets; brackets
+// cohort close); OCA groups under both effects; brackets
 // whose legs wait for their entry under either arm scope and first-match rule;
 // replaces that move a live request onto an edge; cancels; and requests born
 // inside the fill callback, whose first match starts after the print that armed
@@ -58,6 +58,7 @@ public:
 
     void on_native_run_begin() override {
         rng_ = Rng(config_.seed ^ 0xB5AD4ECEDA1CE2A9ull);
+        expected_ = {};
         handles_.clear();
         entries_.clear();
         cohort_.reset();
@@ -163,14 +164,7 @@ public:
 private:
     void observe_book() {
         const auto working = native_working_requests();
-        std::uint64_t previous = 0;
-        for (const auto& row : working) {
-            if (row.definition->handle.incarnation <= previous) {
-                ++outcome.unordered;
-                break;
-            }
-            previous = row.definition->handle.incarnation;
-        }
+        if (!expected_.matches(*this, working)) ++outcome.unordered;
         handles_.clear();
         for (const auto& row : working) handles_.push_back(row.definition->handle);
     }
@@ -239,7 +233,7 @@ private:
             request.trigger = no::Limit{eighths(buy ? lower : upper), rng_.percent(15)};
         } else if (trigger < 62) {
             request.trigger = no::Stop{eighths(buy ? upper : lower)};
-        } else if (trigger < 76) {
+        } else if (trigger < 76 || std::holds_alternative<no::Transact>(request.intent)) {
             const long stop = buy ? upper : lower;
             const long offset = rng_.between(-1, 2) * 2;
             request.trigger = no::StopLimit{eighths(stop), eighths(buy ? stop + offset : stop - offset)};
@@ -255,19 +249,13 @@ private:
             member.effect = rng_.percent(70) ? no::GroupEffect::Cancel : no::GroupEffect::Reduce;
             request.group = member;
         }
-        if (rng_.percent(10)) request.capacity = no::PointBudget{1.0};
         return request;
     }
 
-    // A cohort holds only one-unit entries: an entry that fills in several
-    // slices holds several lots under one incarnation, a cohort close's
-    // target then names that incarnation once per lot, and the settlement
-    // refuses the duplicate selection and fails the run (a kernel limit
-    // outside this lane; its report names it).
+    // Enrol only one-unit entries.
     static bool cohort_member(const no::Request& request) {
         const auto* transact = std::get_if<no::Transact>(&request.intent);
-        return transact && (transact->signed_units == 1.0 || transact->signed_units == -1.0)
-            && std::holds_alternative<no::ImmediateRemaining>(request.capacity);
+        return transact && (transact->signed_units == 1.0 || transact->signed_units == -1.0);
     }
 
     void place(const no::Request& request) {
@@ -365,6 +353,7 @@ private:
     BookConfig config_;
     const Tape& tape_;
     mutable Rng rng_;
+    k3_book::ExpectedQueue expected_;
     std::vector<no::RequestHandle> handles_;
     std::vector<no::RequestHandle> entries_;
     std::optional<no::CohortHandle> cohort_;

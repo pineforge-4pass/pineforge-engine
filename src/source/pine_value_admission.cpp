@@ -38,11 +38,6 @@ bool valid_utf8(std::string_view text) noexcept {
     return true;
 }
 
-void admit_comment(const std::string& text, const char* field) {
-    if (!valid_utf8(text))
-        throw_strategy_value_invalid(field, StrategyValueReason::invalid_unicode);
-}
-
 void admit_text(const std::string& text, const char* field) {
     admit_comment(text, field);
     // IDs, entry selectors and OCA names feed separator-delimited adapter
@@ -59,31 +54,20 @@ void admit_text(const std::string& text, const char* field) {
     }
 }
 
-void admit_level(double value, const char* field) {
-    // D1: a raw NaN is the absent level. Finite arithmetic is lane S3's.
-    if (std::isinf(value))
-        throw_strategy_value_invalid(field, StrategyValueReason::nonfinite);
-}
-
 } // namespace
 
+void admit_comment(const std::string& text, const char* field) {
+    if (!valid_utf8(text))
+        throw_strategy_value_invalid(field, StrategyValueReason::invalid_unicode);
+}
+
 void admit_strategy_entry(const std::string& id, bool,
-                          double limit_price, double stop_price, double qty,
+                          double, double, double,
                           const std::string& comment, const std::string& oca_name,
-                          int, int qty_type) {
+                          int, int) {
     admit_text(id, value_field::entry_id);
-    admit_level(limit_price, value_field::entry_limit_price);
-    admit_level(stop_price, value_field::entry_stop_price);
     admit_comment(comment, value_field::entry_comment);
     admit_text(oca_name, value_field::entry_oca_name);
-    // Entry qty NaN and both infinities keep the documented default.
-    // A quantity in units (no type given, or FIXED) that is negative or above
-    // 1e12 stops the run, as TradingView does; a money or percent quantity is
-    // sized later.
-    if (std::isfinite(qty) && (qty < 0.0 || qty > 1000000000000.0)
-        && (qty_type < 0 || qty_type == static_cast<int>(QtyType::FIXED)))
-        throw_strategy_value_invalid(value_field::entry_qty,
-                                     StrategyValueReason::numeric_overflow);
 }
 
 void admit_strategy_close(const std::string& id, const std::string& comment,
@@ -101,31 +85,24 @@ void admit_strategy_close_token(const std::string& id, const std::string& commen
 void admit_strategy_close_all() noexcept {}
 
 void admit_strategy_exit(const std::string& id, const std::string& from_entry,
-                         double limit_price, double,
-                         double, double trail_offset, double trail_price,
-                         double, const std::string& comment, double,
-                         const std::string& oca_name, double profit_ticks, double loss_ticks,
+                         double, double, double, double, double,
+                         double qty_percent, const std::string& comment, double,
+                         const std::string& oca_name, double, double,
                          const std::optional<std::string>& comment_profit,
                          const std::optional<std::string>& comment_loss,
                          const std::optional<std::string>& comment_trailing) {
     admit_text(id, value_field::exit_id);
     admit_text(from_entry, value_field::exit_from_entry);
-    admit_level(limit_price, value_field::exit_limit_price);
-    // Rule 4: test_fills_edge and its l4d twin pin infinity as actionable for
-    // stop_price and trail_points. Those arguments remain unadmitted.
-    admit_level(trail_offset, value_field::exit_trail_offset);
-    admit_level(trail_price, value_field::exit_trail_price);
     admit_comment(comment, value_field::exit_comment);
-    for (const auto* note : {&comment_profit, &comment_loss, &comment_trailing}) {
-        if (note->has_value()) {
-            const std::string& comment = note->value();
-            admit_comment(comment, value_field::exit_comment);
-        }
-    }
+    admit_exit_leg_comments(comment_profit, comment_loss, comment_trailing);
     admit_text(oca_name, value_field::exit_oca_name);
-    admit_level(profit_ticks, value_field::exit_profit_ticks);
-    admit_level(loss_ticks, value_field::exit_loss_ticks);
-    // Exit qty/qty_percent retain their non-explicit/default semantics.
+    if (std::isfinite(qty_percent) && qty_percent < 0)
+        throw coded<std::runtime_error>(
+            RunFailureCode::pine_invalid_argument,
+            {{"function", "strategy.exit"}, {"argument", "RE10025"}, {"rule", "must_be_positive"}},
+            run_error_bar_prefix() +
+                "Invalid value of the 'qty_percent' argument in 'strategy.exit'. "
+                "A positive value is required.");
 }
 
 void admit_strategy_exit_cancel_bracket(const std::string& exit_id,
@@ -143,11 +120,9 @@ void admit_strategy_cancel(const std::string& id) {
 void admit_strategy_cancel_all() noexcept {}
 
 void admit_strategy_order(const std::string& id, bool, double,
-                          double limit_price, double stop_price,
+                          double, double,
                           const std::string& oca_name, int, const std::string& comment) {
     admit_text(id, value_field::order_id);
-    admit_level(limit_price, value_field::order_limit_price);
-    admit_level(stop_price, value_field::order_stop_price);
     admit_comment(comment, value_field::order_comment);
     admit_text(oca_name, value_field::order_oca_name);
     // The CANCEL path retains non-finite qty for default host sizing and its

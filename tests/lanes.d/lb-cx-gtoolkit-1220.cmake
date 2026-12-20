@@ -1,0 +1,3 @@
+list(APPEND TEST_SOURCES test_native_toolkit_key_budget)
+pineforge_add_unit_test(test_native_toolkit_key_budget)
+set_tests_properties(test_native_toolkit_key_budget PROPERTIES LABELS "mem;LAB-DISKSCRATCH")

@@ -76,6 +76,9 @@ import stat
 import sys
 from pathlib import Path
 
+from check_lanes_cmake_d import (UNIT_PAIRS, CheckFailure, Statement, _fence_words,
+                                 unit_test_options, unit_test_rows)
+
 REPO = Path(__file__).resolve().parent.parent
 
 REMOVED_PIN = Path('tests/private_fixture_paths.txt')
@@ -535,7 +538,7 @@ class Rows:
 
     def _register(self, raw: str, lineno: int, env: dict, conditions: tuple,
                   table, argv=None, placeholder: bool = False,
-                  sources=None, twin_target: str | None = None) -> None:
+                  sources=None, twin_target: str | None = None, defines=None) -> None:
         names = expand_names(raw.strip('"'), env)
         if not names:
             self.dynamic_names.append((lineno + 1, raw))
@@ -547,6 +550,8 @@ class Rows:
                 entry['argv_sites'].append((table, lineno + 1))
             if sources:
                 entry.setdefault('sources', set()).update(sources)
+            if defines:
+                entry['defines'].update(defines)
             if twin_target:
                 entry.setdefault('twin_targets', set()).add(twin_target)
 
@@ -944,6 +949,11 @@ class Rows:
         self._register(m.group(1), line_i, env, conditions, self, argv=argv,
                        placeholder=placeholder)
 
+    @staticmethod
+    def _definitions(body: str, env: dict) -> dict[str, str]:
+        return {key: subst(value, env)
+                for key, value in re.findall(r'(\w+)\s*=\s*"([^"]+)"', body)}
+
     def _do_defines(self, body: str, line_i: int, env: dict,
                     conditions: tuple) -> None:
         m = re.match(r'\s*(\S+?)\s+PRIVATE\s+(.*)$', body, re.S)
@@ -951,8 +961,7 @@ class Rows:
             return
         target = subst(m.group(1), env)
         entry = self._site(target, line_i + 1, conditions, False, self)
-        for dm in re.finditer(r'(\w+)\s*=\s*"([^"]+)"', m.group(2)):
-            entry['defines'][dm.group(1)] = subst(dm.group(2), env)
+        entry['defines'].update(self._definitions(m.group(2), env))
 
     def _do_register_call(self, command: str, body: str, line_i: int, env: dict,
                           conditions: tuple) -> None:
@@ -977,10 +986,33 @@ class Rows:
             self._register(raw, line_i, env, conditions, self,
                            twin_target=subst(tokens[1], env))
             return
+        try:
+            raw, *arguments = _fence_words(Statement(command, body, line_i + 1))
+            options = unit_test_options(arguments)
+        except (CheckFailure, ValueError) as error:
+            raise Unparseable(f'{self.path}:{line_i + 1}: {command}: {error}') from error
         name = subst(raw, env)
+        if 'FIXTURE' in options:
+            # Sweep both branches, just as for a handwritten EXISTS guard.
+            guard = 'EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/' + options['FIXTURE'][0] + '"'
+            for row in unit_test_rows(raw, options):
+                self._register(row, line_i, env, conditions + ((guard, False),),
+                               self, placeholder=True)
+            conditions += ((guard, True),)
         sources = {f'{name}.cpp'}
         self.target_sources.setdefault(name, set()).update(sources)
-        self._register(raw, line_i, env, conditions, self, sources=sources)
+        defines = self._definitions(' '.join(options.get('DEFINITIONS', [])), env)
+        if 'NO_DEFAULT_ROW' not in options:
+            self._register(raw, line_i, env, conditions, self, sources=sources, defines=defines)
+        # The helper creates the target under this same guard. Even a twin
+        # with no primary row has the program's source and definitions.
+        for keyword in UNIT_PAIRS:
+            values = options.get(keyword, [])
+            for row, argument in zip(values[::2], values[1::2]):
+                if keyword == 'ARGS':
+                    argument = '${CMAKE_CURRENT_SOURCE_DIR}/' + argument
+                self._register(row, line_i, env, conditions, self, sources=sources,
+                               defines=defines, argv=['NAME', row, 'COMMAND', name, argument])
 
     # ---- what the sweep asks of a row --------------------------------------
     def python_script(self, row: str) -> Path | None:

@@ -25,6 +25,7 @@
 
 #include "metrics_month_memo.hpp"
 #include "metrics_annualization.hpp"
+#include "native_execution_consumer.hpp"
 #include "report_value_invalid.hpp"
 #include "timezone.hpp"
 
@@ -744,17 +745,39 @@ pf_trade_stats_t compute_trade_stats(const TradeC* trades, int n,
     return accumulator.finish();
 }
 
-// Report-only state, independent of broker decision counters. These are the
-// old array loop's locals, retained across fold calls without regrouping sums.
+static void set_trade_totals(pf_trade_stats_t& s, double net, double loss, double fees,
+                             double capital, const char* prefix) {
+    const auto check = [prefix](double value, const char* field) {
+        return report::finite_value(value, field, prefix);
+    };
+    s.net_profit = check(net, "net_profit");
+    s.gross_loss = check(loss, "gross_loss");
+    s.commission_paid = check(s.commission_paid + fees, "commission_paid");
+    const bool cap_ok = capital > 0.0;
+    s.net_profit_pct = cap_ok ? check(s.net_profit / capital * 100.0, "net_profit_pct") : kNaN;
+    s.gross_profit_pct = cap_ok ? check(s.gross_profit / capital * 100.0, "gross_profit_pct") : kNaN;
+    s.gross_loss_pct = cap_ok ? check(s.gross_loss / capital * 100.0, "gross_loss_pct") : kNaN;
+    s.profit_factor = s.gross_loss > 0.0 ? check(s.gross_profit / s.gross_loss, "profit_factor") : kNaN;
+    s.avg_trade = s.num_trades > 0 ? check(s.net_profit / s.num_trades, "avg_trade") : kNaN;
+}
+
+static void finish_trade_totals(pf_trade_stats_t& s, double fees, double capital,
+                                const char* prefix) {
+    set_trade_totals(s, (s.gross_profit - s.gross_loss) - fees, s.gross_loss + fees,
+                     fees, capital, prefix);
+}
+
+// Report-only state. Each filter keeps its own two totals in row order.
 struct TradeStatsAccumulator::State {
     TradeFilter filter;
     double initial_capital;
     pf_trade_stats_t stats{};
+    double open_fees = 0.0;
     double pct_sum = 0.0, win_pct_sum = 0.0, loss_pct_sum = 0.0;
     double bars_sum = 0.0, win_bars_sum = 0.0, loss_bars_sum = 0.0;
     std::int32_t streak_w = 0, streak_l = 0;
-    double largest_win = 0.0, largest_win_pct = 0.0;
-    double largest_loss = 0.0, largest_loss_pct = 0.0;  // magnitudes
+    double largest_win = 0.0, largest_loss = 0.0;
+    double best_return = 0.0, worst_return = 0.0;
     const char* nonfinite_field = nullptr;
     const char* nonfinite_prefix = nullptr;
 
@@ -799,11 +822,23 @@ struct TradeStatsAccumulator::State {
         PF_DEFER_TRADE(max_runup);
         PF_DEFER_TRADE(max_drawdown);
         PF_DEFER_TRADE(commission);
+        PF_DEFER_TRADE(entry_commission);
 #undef PF_DEFER_TRADE
+        if (t.open_at_end) {
+            // Count the paid entry once. The mark's profit includes an estimated exit.
+            open_fees = fold_check(open_fees + t.entry_commission, "commission_paid");
+            return;
+        }
         ++s.num_trades;
-        s.net_profit = fold_check(s.net_profit + t.pnl, "net_profit");
+        // Preserve the first nonfinite diagnostic, including the distinction
+        // between overflow of the net and overflow of just one gross total.
+        fold_check((s.gross_profit - s.gross_loss) + t.pnl, "net_profit");
         s.commission_paid = fold_check(s.commission_paid + t.commission, "commission_paid");
         pct_sum = fold_check(pct_sum + t.pnl_pct, "avg_trade_pct");
+        // A negative cost reverses the sign of the return relative to P&L.
+        // Zero marks a missing sign; only closed trades reach this point.
+        best_return = std::max(best_return, t.pnl_pct);
+        worst_return = std::min(worst_return, t.pnl_pct);
         // TV counts bars-in-trade inclusively of the entry bar (TV=9 vs the
         // exclusive diff 8, all blocks; validated 2026-06-12 vs TV export).
         const double bars = (double)(static_cast<int64_t>(t.exit_bar_index)
@@ -816,11 +851,7 @@ struct TradeStatsAccumulator::State {
             win_bars_sum = fold_check(win_bars_sum + bars, "avg_bars_in_wins");
             streak_l = 0;
             if (++streak_w > s.max_consecutive_wins) s.max_consecutive_wins = streak_w;
-            // TV "Largest profit %" is the independent max of per-trade %,
-            // NOT the % of the largest-USD win (validated 2026-06-12 vs TV
-            // export). Track the two maxima separately.
             if (t.pnl > largest_win) largest_win = t.pnl;
-            if (t.pnl_pct > largest_win_pct) largest_win_pct = t.pnl_pct;
         } else if (t.pnl < 0.0) {
             ++s.num_losses;
             s.gross_loss = fold_check(s.gross_loss + -t.pnl, "gross_loss");  // positive magnitude
@@ -828,11 +859,7 @@ struct TradeStatsAccumulator::State {
             loss_bars_sum = fold_check(loss_bars_sum + bars, "avg_bars_in_losses");
             streak_w = 0;
             if (++streak_l > s.max_consecutive_losses) s.max_consecutive_losses = streak_l;
-            // Independent maxima, mirroring the win side. pnl_pct is net
-            // return-on-cost (sign == pnl sign), so -pnl_pct is a true
-            // positive magnitude for losses.
             if (-t.pnl > largest_loss) largest_loss = -t.pnl;
-            if (-t.pnl_pct > largest_loss_pct) largest_loss_pct = -t.pnl_pct;
         } else {
             ++s.num_even;                      // even trades break both streaks
             streak_w = 0;
@@ -846,33 +873,31 @@ struct TradeStatsAccumulator::State {
         if (nonfinite_field)
             report::finite_value(kNaN, nonfinite_field, nonfinite_prefix);
         pf_trade_stats_t s = stats;
-        const bool cap_ok = initial_capital > 0.0;
-        s.net_profit_pct   = cap_ok ? check(s.net_profit   / initial_capital * 100.0, "net_profit_pct") : kNaN;
-        s.gross_profit_pct = cap_ok ? check(s.gross_profit / initial_capital * 100.0, "gross_profit_pct") : kNaN;
-        s.gross_loss_pct   = cap_ok ? check(s.gross_loss   / initial_capital * 100.0, "gross_loss_pct") : kNaN;
+        const double closed_loss = s.gross_loss;
+        finish_trade_totals(s, open_fees, initial_capital, prefix());
         s.percent_profitable = s.num_trades > 0
             ? check((double)s.num_wins / (double)s.num_trades * 100.0, "percent_profitable") : kNaN;
-        s.profit_factor = s.gross_loss > 0.0 ? check(s.gross_profit / s.gross_loss, "profit_factor") : kNaN;
-        s.avg_trade     = s.num_trades > 0 ? check(s.net_profit / s.num_trades, "avg_trade") : kNaN;
         s.avg_trade_pct = s.num_trades > 0 ? check(pct_sum / s.num_trades, "avg_trade_pct") : kNaN;
         s.avg_win       = s.num_wins   > 0 ? check(s.gross_profit / s.num_wins, "avg_win") : kNaN;
         s.avg_win_pct   = s.num_wins   > 0 ? check(win_pct_sum / s.num_wins, "avg_win_pct") : kNaN;
-        s.avg_loss      = s.num_losses > 0 ? check(s.gross_loss / s.num_losses, "avg_loss") : kNaN;
+        s.avg_loss      = s.num_losses > 0 ? check(closed_loss / s.num_losses, "avg_loss") : kNaN;
         s.avg_loss_pct  = s.num_losses > 0 ? check(loss_pct_sum / s.num_losses, "avg_loss_pct") : kNaN;
-        s.ratio_avg_win_avg_loss =
-            (s.num_wins > 0 && s.num_losses > 0 && s.avg_loss > 0.0)
-                ? check(s.avg_win / s.avg_loss, "ratio_avg_win_avg_loss") : kNaN;
+        // Empty groups contribute zero bars and zero winnings to the ratio,
+        // but the ratio needs a positive average loss.
+        const double win = s.num_wins > 0 ? s.avg_win : 0.0;
+        s.ratio_avg_win_avg_loss = s.avg_loss > 0.0
+            ? check(win / s.avg_loss, "ratio_avg_win_avg_loss") : kNaN;
         s.largest_win      = s.num_wins   > 0 ? largest_win      : kNaN;
-        s.largest_win_pct  = s.num_wins   > 0 ? largest_win_pct  : kNaN;
+        s.largest_win_pct  = best_return  > 0.0 ? best_return : kNaN;
         s.largest_loss     = s.num_losses > 0 ? largest_loss     : kNaN;
-        s.largest_loss_pct = s.num_losses > 0 ? largest_loss_pct : kNaN;
+        s.largest_loss_pct = worst_return < 0.0 ? -worst_return : kNaN;
         s.expectancy = s.num_trades > 0
-            ? check(((double)s.num_wins / s.num_trades) * (s.num_wins > 0 ? s.avg_win : 0.0)
+            ? check(((double)s.num_wins / s.num_trades) * win
               - ((double)s.num_losses / s.num_trades) * (s.num_losses > 0 ? s.avg_loss : 0.0), "expectancy")
             : kNaN;
-        s.avg_bars_in_trade  = s.num_trades > 0 ? check(bars_sum / s.num_trades, "avg_bars_in_trade") : kNaN;
-        s.avg_bars_in_wins   = s.num_wins   > 0 ? check(win_bars_sum / s.num_wins, "avg_bars_in_wins") : kNaN;
-        s.avg_bars_in_losses = s.num_losses > 0 ? check(loss_bars_sum / s.num_losses, "avg_bars_in_losses") : kNaN;
+        s.avg_bars_in_trade  = s.num_trades > 0 ? check(bars_sum / s.num_trades, "avg_bars_in_trade") : 0.0;
+        s.avg_bars_in_wins   = s.num_wins   > 0 ? check(win_bars_sum / s.num_wins, "avg_bars_in_wins") : 0.0;
+        s.avg_bars_in_losses = s.num_losses > 0 ? check(loss_bars_sum / s.num_losses, "avg_bars_in_losses") : 0.0;
         return s;
     }
 };
@@ -898,9 +923,50 @@ pf_trade_stats_t TradeStatsAccumulator::finish() const {
     return state_->finish();
 }
 
+static void buy_and_hold(pf_equity_stats_t& equity, double capital, double first_open,
+                         double last_close, const FirstFill* fill) {
+    const auto check = [](double value, const char* field) {
+        return report::finite_value(value, field, "metrics.equity");
+    };
+    equity.buy_hold_return = equity.buy_hold_return_pct = kNaN;
+    const double start = fill ? fill->price : first_open;
+    if (std::isinf(start)) check(start, "buy_hold_return_pct");
+    if (std::isinf(last_close)) check(last_close, "buy_hold_return_pct");
+    if (!(start > 0.0) || std::isnan(last_close)) return;
+    if (!fill) {
+        // Without a fill the benchmark still follows the full opening-price move.
+        const double move = last_close / start - 1.0;
+        if (capital > 0.0)
+            equity.buy_hold_return_pct = check(move * 100.0, "buy_hold_return_pct");
+        equity.buy_hold_return = check(capital * move, "buy_hold_return");
+        return;
+    }
+
+    // Buy whole size steps at the first fill and leave the unspent cash idle.
+    NativeRunSpec spec;
+    if (fill->step > 0.0) spec.quantity_grid = fill->step;
+    native_order::Sized purchase;
+    purchase.basis = native_order::CashValue{capital};
+    const double cost = check(order_action::sizing_unit_value(start, fill->point_value, fill->fx),
+                              "buy_hold_return");
+    const double step = spec.quantity_grid.value_or(order_action::quantity_unit);
+    const double units = std::max(step, NativeOrderLink::size(purchase, cost, capital, spec).value_or(0.0));
+    equity.buy_hold_return = check(order_machine::position_profit(
+        start, last_close, units, fill->point_value, fill->fx), "buy_hold_return");
+    if (capital > 0.0)
+        equity.buy_hold_return_pct = check(equity.buy_hold_return / capital * 100.0,
+                                           "buy_hold_return_pct");
+}
+
 pf_equity_stats_t finalize_equity_metrics(
         const EquityFoldSnapshot& first, const EquityMetricInputs& inputs,
         const EquityRatioResult* ratios) {
+    return finalize_equity_metrics(first, inputs, ratios, nullptr);
+}
+
+pf_equity_stats_t finalize_equity_metrics(
+        const EquityFoldSnapshot& first, const EquityMetricInputs& inputs,
+        const EquityRatioResult* ratios, const double* closing_equity, const FirstFill* fill) {
     const auto check = [](double value, const char* field) {
         return report::finite_value(value, field, "metrics.equity");
     };
@@ -909,39 +975,36 @@ pf_equity_stats_t finalize_equity_metrics(
     pf_equity_stats_t e{};
     e.sharpe_monthly = kNaN; e.sortino_monthly = kNaN; e.sharpe_bar = kNaN; e.sortino_bar = kNaN;
     e.cagr = kNaN; e.calmar = kNaN; e.recovery_factor = kNaN;
-    e.buy_hold_return = kNaN; e.buy_hold_return_pct = kNaN;
     e.time_in_market_pct = kNaN; e.open_pl = 0.0;
 
-    if (std::isinf(inputs.first_open)) check(inputs.first_open, "buy_hold_return_pct");
-    if (std::isinf(inputs.last_close)) check(inputs.last_close, "buy_hold_return_pct");
-    if (std::isfinite(inputs.first_open) && inputs.first_open > 0.0
-        && std::isfinite(inputs.last_close)) {
-        e.buy_hold_return_pct = check(
-            (inputs.last_close / inputs.first_open - 1.0) * 100.0, "buy_hold_return_pct");
-        e.buy_hold_return = check(
-            inputs.initial_capital * (inputs.last_close / inputs.first_open - 1.0), "buy_hold_return");
+    buy_and_hold(e, inputs.initial_capital, inputs.first_open, inputs.last_close, fill);
+    // Check the completed curve before any extremes derived from its points.
+    if (first.point_count > 0) {
+        // Always validate the presented tail first. A run whose last lot
+        // displaced the close gets terminal P&L from account_unmarked_entries.
+        const double gross = report::finite_value(first.last.open_profit, "equity_curve.open_profit");
+        if (!closing_equity) e.open_pl = gross;
+        e.time_in_market_pct = first.observation_count > 0
+            ? check(static_cast<double>(first.bars_in_market)
+                    / static_cast<double>(first.observation_count) * 100.0, "time_in_market_pct") : kNaN;
+        if (first.nonfinite_field)
+            report::finite_value(kNaN, first.nonfinite_field);
     }
-    if (first.point_count <= 0) return e;
-
-    // Match the array producer's order on the COMPLETED curve. In particular,
-    // a nonfinite final open profit precedes an earlier invalid equity point.
-    // Prefix/replay walks only remember their first invalid field; no typed
-    // exception is caught, converted to a sentinel, or lost on this path.
-    e.open_pl = report::finite_value(first.last.open_profit, "equity_curve.open_profit");
-    e.time_in_market_pct = first.observation_count > 0
-        ? check(static_cast<double>(first.bars_in_market)
-                / static_cast<double>(first.observation_count) * 100.0, "time_in_market_pct") : kNaN;
-    if (first.nonfinite_field)
-        report::finite_value(kNaN, first.nonfinite_field);
-    e.max_equity_drawdown = first.max_drawdown;
-    e.max_equity_drawdown_pct = first.max_drawdown_pct;
-    e.max_equity_runup = first.max_runup;
-    e.max_equity_runup_pct = first.max_runup_pct;
+    e.max_equity_drawdown = check(first.max_drawdown, "max_equity_drawdown");
+    e.max_equity_runup = check(first.max_runup, "max_equity_runup");
+    e.max_equity_drawdown_pct = check(first.max_drawdown_pct, "max_equity_drawdown_pct");
+    e.max_equity_runup_pct = check(first.max_runup_pct, "max_equity_runup_pct");
+    if (first.point_count <= 0) {
+        if (e.max_equity_drawdown > 0.0)
+            e.recovery_factor = check(inputs.net_profit / e.max_equity_drawdown, "recovery_factor");
+        return e;
+    }
 
     const double span_ms = first.span_ms();
     const double span_years = check(first.span_years(), "cagr");
-    if (span_years > 0.0 && inputs.initial_capital > 0.0 && first.last.equity > 0.0) {
-        const double ratio = check(first.last.equity / inputs.initial_capital, "cagr");
+    const double ending = closing_equity ? *closing_equity : first.last.equity;
+    if (span_years > 0.0 && inputs.initial_capital > 0.0 && ending > 0.0) {
+        const double ratio = check(ending / inputs.initial_capital, "cagr");
         if (span_ms < static_cast<double>(detail::kMinAnnualizationSpanMs)) {
             e.cagr = check((ratio - 1.0) * (1.0 / span_years) * 100.0, "cagr");
         } else {
@@ -966,7 +1029,7 @@ pf_equity_stats_t finalize_equity_metrics(
     return e;
 }
 
-template <class PointSource>
+template <class PointSource, class>
 pf_equity_stats_t compute_equity_stats(const PointSource& curve, int64_t n,
                                        double initial_capital,
                                        const std::string& chart_tz,
@@ -977,13 +1040,36 @@ pf_equity_stats_t compute_equity_stats(const PointSource& curve, int64_t n,
         bars_in_market, net_profit, n);
 }
 
-template <class PointSource>
+template <class PointSource, class>
 pf_equity_stats_t compute_equity_stats(const PointSource& curve, int64_t n,
                                        double initial_capital,
                                        const std::string& chart_tz,
                                        double first_open, double last_close,
                                        int64_t bars_in_market, double net_profit,
                                        int64_t observation_count) {
+    return compute_equity_stats(curve, n, initial_capital, chart_tz, first_open, last_close,
+                                bars_in_market, net_profit, observation_count, nullptr);
+}
+
+template <class PointSource>
+pf_equity_stats_t compute_equity_stats(const PointSource& curve, int64_t n,
+                                       double initial_capital,
+                                       const std::string& chart_tz,
+                                       double first_open, double last_close,
+                                       int64_t bars_in_market, double net_profit,
+                                       int64_t observation_count, const EquityExtremes* path) {
+    return compute_equity_stats(curve, n, initial_capital, chart_tz, first_open, last_close,
+                                bars_in_market, net_profit, observation_count, path, nullptr);
+}
+
+template <class PointSource>
+pf_equity_stats_t compute_equity_stats(const PointSource& curve, int64_t n,
+                                       double initial_capital,
+                                       const std::string& chart_tz,
+                                       double first_open, double last_close,
+                                       int64_t bars_in_market, double net_profit,
+                                       int64_t observation_count, const EquityExtremes* path,
+                                       const double* closing_equity, const FirstFill* fill) {
     const auto check = [](double value, const char* field) {
         return report::finite_value(value, field, "metrics.equity");
     };
@@ -992,47 +1078,48 @@ pf_equity_stats_t compute_equity_stats(const PointSource& curve, int64_t n,
     pf_equity_stats_t e{};
     e.sharpe_monthly = kNaN; e.sortino_monthly = kNaN; e.sharpe_bar = kNaN; e.sortino_bar = kNaN;
     e.cagr = kNaN; e.calmar = kNaN; e.recovery_factor = kNaN;
-    e.buy_hold_return = kNaN; e.buy_hold_return_pct = kNaN;
     e.time_in_market_pct = kNaN; e.open_pl = 0.0;
 
-    // NaN is the existing missing-price sentinel. Infinity is never missing.
-    if (std::isinf(first_open)) check(first_open, "buy_hold_return_pct");
-    if (std::isinf(last_close)) check(last_close, "buy_hold_return_pct");
-    if (std::isfinite(first_open) && first_open > 0.0 && std::isfinite(last_close)) {
-        e.buy_hold_return_pct = check((last_close / first_open - 1.0) * 100.0, "buy_hold_return_pct");
-        e.buy_hold_return = check(initial_capital * (last_close / first_open - 1.0), "buy_hold_return");
+    buy_and_hold(e, initial_capital, first_open, last_close, fill);
+    const auto apply_path = [&](const EquityExtremes& extremes) {
+        e.max_equity_drawdown = check(extremes.drawdown, "max_equity_drawdown");
+        e.max_equity_runup = check(extremes.runup, "max_equity_runup");
+        e.max_equity_drawdown_pct = check(extremes.drawdown_percent(), "max_equity_drawdown_pct");
+        e.max_equity_runup_pct = check(extremes.runup_percent(), "max_equity_runup_pct");
+    };
+    if (n <= 0) {
+        if (path) apply_path(*path);
+        if (e.max_equity_drawdown > 0.0)
+            e.recovery_factor = check(net_profit / e.max_equity_drawdown, "recovery_factor");
+        return e;
     }
-    if (n <= 0) return e;
 
-    e.open_pl = report::finite_value(curve[n - 1].open_profit, "equity_curve.open_profit");
+    const double gross = report::finite_value(curve[n - 1].open_profit, "equity_curve.open_profit");
+    if (!closing_equity) e.open_pl = gross;
     // Exposure is over observations, not curve points: a selected-window curve
     // carries its window anchor as point 0 (metrics.hpp), and the anchor is no
-    // bar. Every other statistic below walks the n curve points.
+    // bar.
     e.time_in_market_pct = observation_count > 0
         ? check((double)bars_in_market / (double)observation_count * 100.0, "time_in_market_pct") : kNaN;
 
-    // --- Drawdown / runup walk. MUST mirror update_equity_extremes
-    // (engine.hpp): trough resets to eq on every new peak. The walk over the
-    // curve reproduces the engine's scalar extremes exactly (verified by the
-    // engine-vs-walk integration test in test_metrics.cpp). Percent vs the
-    // peak (dd) / trough (runup) in effect when the extreme was hit.
+    // Validate in the streaming fold's order. The execution path, when
+    // available, also includes the looks between curve points.
     double peak = curve[0].equity, trough = curve[0].equity;
     for (int64_t i = 0; i < n; ++i) {
         const double eq = report::finite_value(curve[i].equity, "equity_curve.equity");
         report::finite_value(curve[i].open_profit, "equity_curve.open_profit");
-        if (eq > peak) { peak = eq; trough = eq; }
+        if (eq > peak) { peak = eq; }
         if (eq < trough) trough = eq;
         const double dd = check(peak - eq, "max_equity_drawdown");
-        if (dd > e.max_equity_drawdown) {
-            e.max_equity_drawdown = dd;
-            e.max_equity_drawdown_pct = peak > 0.0 ? check(dd / peak * 100.0, "max_equity_drawdown_pct") : kNaN;
-        }
+        e.max_equity_drawdown = std::max(e.max_equity_drawdown, dd);
+        e.max_equity_drawdown_pct = std::max(e.max_equity_drawdown_pct,
+            check(EquityExtremes::percent(dd, peak), "max_equity_drawdown_pct"));
         const double ru = check(eq - trough, "max_equity_runup");
-        if (ru > e.max_equity_runup) {
-            e.max_equity_runup = ru;
-            e.max_equity_runup_pct = trough > 0.0 ? check(ru / trough * 100.0, "max_equity_runup_pct") : kNaN;
-        }
+        e.max_equity_runup = std::max(e.max_equity_runup, ru);
+        e.max_equity_runup_pct = check(
+            EquityExtremes::best_runup_percent(e.max_equity_runup_pct, ru, eq), "max_equity_runup_pct");
     }
+    if (path) apply_path(*path);
 
     // --- Measured curve span on the UTC epoch-ms bar clock (ms -> years) ---
     // Unsigned differences avoid signed overflow even for the full int64
@@ -1044,8 +1131,9 @@ pf_equity_stats_t compute_equity_stats(const PointSource& curve, int64_t n,
         : -(double)(static_cast<uint64_t>(first_time) - static_cast<uint64_t>(last_time));
     const double span_years = check(span_ms / (365.25 * 86400.0 * 1000.0), "cagr");
 
-    if (span_years > 0.0 && initial_capital > 0.0 && curve[n - 1].equity > 0.0) {
-        const double ratio = check(curve[n - 1].equity / initial_capital, "cagr");
+    const double ending = closing_equity ? *closing_equity : curve[n - 1].equity;
+    if (span_years > 0.0 && initial_capital > 0.0 && ending > 0.0) {
+        const double ratio = check(ending / initial_capital, "cagr");
         if (span_ms < static_cast<double>(detail::kMinAnnualizationSpanMs)) {
             e.cagr = check((ratio - 1.0) * (1.0 / span_years) * 100.0, "cagr");
         } else {
@@ -1117,6 +1205,14 @@ template pf_equity_stats_t compute_equity_stats<ArrayCurve>(
     const ArrayCurve&, int64_t, double, const std::string&, double, double,
     int64_t, double, int64_t);
 
+template pf_equity_stats_t compute_equity_stats<ArrayCurve>(
+    const ArrayCurve&, int64_t, double, const std::string&, double, double,
+    int64_t, double, int64_t, const EquityExtremes*);
+
+template pf_equity_stats_t compute_equity_stats<ArrayCurve>(
+    const ArrayCurve&, int64_t, double, const std::string&, double, double,
+    int64_t, double, int64_t, const EquityExtremes*, const double*, const FirstFill*);
+
 pf_equity_stats_t compute_equity_stats(const pf_equity_point_t* curve, int64_t n,
                                        double initial_capital,
                                        const std::string& chart_tz,
@@ -1157,7 +1253,44 @@ template pf_equity_stats_t compute_equity_stats<SpillCurve>(
     const SpillCurve&, int64_t, double, const std::string&, double, double,
     int64_t, double, int64_t);
 
+template pf_equity_stats_t compute_equity_stats<SpillCurve>(
+    const SpillCurve&, int64_t, double, const std::string&, double, double,
+    int64_t, double, int64_t, const EquityExtremes*);
+
+template pf_equity_stats_t compute_equity_stats<SpillCurve>(
+    const SpillCurve&, int64_t, double, const std::string&, double, double,
+    int64_t, double, int64_t, const EquityExtremes*, const double*, const FirstFill*);
+
 }  // namespace metrics
+
+double BacktestEngine::terminal_open_profit() const {
+    // A terminal quote carries its own price and conversion rate.
+    if (range_end_trades_.present_)
+        return open_profit_at(range_end_trades_.mark_price_, range_end_trades_.account_fx_);
+    const double price = NativeExecutionConsumer::bound(*this).report_price(current_bar_.close);
+    return open_profit_at(calculation_mark(price), active_account_currency_fx());
+}
+
+void BacktestEngine::account_unmarked_entries(pf_metrics_t& blocks) const {
+    blocks.equity.open_pl = report::finite_value(terminal_open_profit(), "metrics.equity.open_pl");
+    // Terminal rows are optional. If none were generated, the folds saw
+    // only closes. Charge the held side without manufacturing a trade.
+    const double paid = range_end_trades_.empty()
+        ? open_entry_fees(pyramid_entries_) : range_end_trades_.entry_fees_;
+    if (range_end_trades_.empty() && paid != 0.0) {
+        metrics::finish_trade_totals(blocks.all, paid, initial_capital_, "metrics.all");
+        if (position_side_ == PositionSide::LONG)
+            metrics::finish_trade_totals(blocks.longs, paid, initial_capital_, "metrics.longs");
+        else
+            metrics::finish_trade_totals(blocks.shorts, paid, initial_capital_, "metrics.shorts");
+    }
+    // Settlement releases each fee share once. A difference between the row
+    // and account nets reconciles commission only, even when every cut won.
+    const double net = report_closed_net_profit();
+    const double fee_adjustment = blocks.all.net_profit - net;
+    const double loss = paid - closed_profit_sums().losses;
+    metrics::set_trade_totals(blocks.all, net, loss, fee_adjustment, initial_capital_, "metrics.all");
+}
 
 void BacktestEngine::fold_trade_percent_prefix(const Trade& trade) {
     trade_percent_prefix_.all_sum += trade.pnl_pct;
@@ -1193,6 +1326,14 @@ template pf_equity_stats_t compute_equity_stats<report_sink::ScratchCurveWindow>
 template pf_equity_stats_t compute_equity_stats<report_sink::ScratchCurveWindow>(
     const report_sink::ScratchCurveWindow&, int64_t, double, const std::string&,
     double, double, int64_t, double, int64_t);
+
+template pf_equity_stats_t compute_equity_stats<report_sink::ScratchCurveWindow>(
+    const report_sink::ScratchCurveWindow&, int64_t, double, const std::string&,
+    double, double, int64_t, double, int64_t, const EquityExtremes*);
+
+template pf_equity_stats_t compute_equity_stats<report_sink::ScratchCurveWindow>(
+    const report_sink::ScratchCurveWindow&, int64_t, double, const std::string&,
+    double, double, int64_t, double, int64_t, const EquityExtremes*, const double*, const FirstFill*);
 
 } // namespace metrics
 } // namespace pineforge

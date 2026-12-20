@@ -221,7 +221,7 @@ void check_row(const TradeC& row, const Trade& expected) {
     CHECK(row.open_at_end == 1);
     CHECK(same_bits(row.max_runup, expected.max_runup));
     CHECK(same_bits(row.max_drawdown, expected.max_drawdown));
-    CHECK(same_bits(row.commission, expected.commission));
+    CHECK(same_bits(row.commission, expected.entry_commission));
     CHECK(expected.open_at_end);
 }
 
@@ -305,10 +305,12 @@ void summary_population(int lots, int first, int report_lots) {
     double expected_net = 0.0;
     for (int i = 0; i < lots; ++i) {
         if (i != 0 && i % kProgressEvery == 0) progress("summary_rows", lots, i);
-        expected_net += summary.reference_row(static_cast<std::size_t>(i)).pnl;
+        expected_net -= summary.reference_row(static_cast<std::size_t>(i)).entry_commission;
     }
-    CHECK(same_bits(envelope.report.net_profit, expected_net));
-    CHECK(std::fabs(envelope.report.net_profit) > 0.0);  // the fold saw its input
+    // Derived from rule 25 (machine play); no TradingView reading
+    CHECK(same_bits(envelope.report.net_profit, 0.0));
+    CHECK(same_bits(envelope.report.metrics.all.net_profit, expected_net));
+    CHECK(envelope.report.metrics.all.num_trades == 0);
 
     // The bound. The terminal rows must not be retained: one rebuilt row and
     // the fixed folds are the only live allocation at report construction.

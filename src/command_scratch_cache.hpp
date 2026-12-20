@@ -57,8 +57,8 @@ public:
         return bytes_ ? storage_bytes_ - cache_bytes_ : 0;
     }
     std::size_t cache_storage_bytes() const noexcept { return bytes_ ? storage_bytes_ : 0; }
-    // Core statistics start when the slab becomes read-cache storage. Prefix
-    // residency and reserved payload slack are counted by the accessors above.
+    // Core statistics count only the pieces borrowed after spill. The
+    // accessors above count the whole reserved slab, including payload slack.
     // ScratchBacking reports no partial byte count: core completed-byte totals
     // include only operations that returned ok, not failed syscall prefixes.
     ReadThroughCacheStats read_cache_stats() const noexcept {

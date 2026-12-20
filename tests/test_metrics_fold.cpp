@@ -108,8 +108,7 @@ void compare(std::vector<pf_equity_point_t> points, const std::string& zone,
     const EquityMetricInputs inputs{capital, 101.0, 97.25, -31.5};
 
     // R13: the production array producers in this run are the oracle.
-    // Nonfinite inputs have explicit typed-failure expectations; the frozen
-    // pre-change NaN propagation and compounded sub-day CAGR are superseded.
+    // Nonfinite inputs have explicit typed-failure expectations.
     const pf_equity_point_t* array_points = points.empty() ? nullptr : points.data();
     pf_metrics_t array{};
     pf_metrics_t streamed{};
@@ -242,6 +241,25 @@ void compare(std::vector<pf_equity_point_t> points, const std::string& zone,
     }
 }
 
+void runup_percent_after_revisiting_peak() {
+    constexpr std::int64_t day = 86'400'000;
+    const pf_equity_point_t points[] = {
+        {0, 100, 0}, {day, 90, 0}, {2 * day, 100, 0},
+        {3 * day, 96, 0}, {4 * day, 99, 0},
+    };
+    EquityMetricsFold fold;
+    for (const auto& point : points) fold.fold(point, equity_month_key(point.time_ms, "UTC"));
+    // Both moves of 10 use 100: the same high and peak on every visit.
+    const EquityExtremes path{10, 10, 10, 10};
+    const auto folded = fold.first_pass(&path);
+    const auto array = compute_equity_stats(ArrayCurve(points, 5), 5, 100, "UTC", 1, 1, 0, -1, 5, &path);
+    // expectation corrected: 10/90 -> 10/100, because the rise from 90 ends at 100.
+    CHECK(array.max_equity_runup == 10.0);
+    CHECK(array.max_equity_runup_pct == 10.0 / 100.0 * 100.0);
+    CHECK(folded.max_runup == 10.0);
+    CHECK(folded.max_runup_pct == 10.0 / 100.0 * 100.0);
+}
+
 void finalize_annualization_span_rule() {
     constexpr std::int64_t time = 1704067200000LL;
     constexpr std::int64_t day = 86'400'000LL; // Report schema's strict boundary.
@@ -255,7 +273,9 @@ void finalize_annualization_span_rule() {
     };
     const Case cases[] = {
         {"seven_minutes_pow_overflow", 7 * 60'000, 10800.0, false, true},
+        // HEAD's outcome kept; no TradingView reading (probe row :34)
         {"six_hours_finite_pow", 6 * 60 * 60'000, 10050.0, true, true},
+        // HEAD's outcome kept; no TradingView reading (probe row :34)
         {"one_ms_under_day", day - 1, 10050.0, true, true},
         {"exactly_one_day", day, 10050.0, true, false},
         {"one_ms_over_day", day + 1, 10050.0, true, false},
@@ -270,17 +290,17 @@ void finalize_annualization_span_rule() {
         EquityMetricsFold fold;
         for (const auto& point : curve)
             fold.fold(point, equity_month_key(point.time_ms, "UTC"));
-        const auto first = fold.first_pass();
+        // Only a 100 drop from 10000 is supplied: 1%.
+        const EquityExtremes path{0, 100, 0, 1};
+        const auto first = fold.first_pass(&path);
         const EquityMetricInputs inputs{capital, 1.0, 1.0, test.final_equity - capital};
         CHECK(first.point_count == 3 && first.first.equity == inputs.initial_capital);
         CHECK(first.last.time_ms - first.first.time_ms == test.span);
         CHECK(first.nonfinite_field == nullptr);
 
-        // Independent C9 transcription of report-schema.md:554-559, not the
-        // live array producer. Explicit row expectations also pin the rule
-        // without sharing the reference's annualization boundary constant.
+        // Check the independent walk and the fold against the two formulas.
         const auto want = equity_stats_reference::compute_equity_stats(
-            curve, 3, capital, "UTC", 1.0, 1.0, 0, inputs.net_profit);
+            curve, 3, capital, "UTC", 1.0, 1.0, 0, inputs.net_profit, path);
         // Document arithmetic: 31,557,600,000 ms/year, percent = 100 * return.
         // Compute both forms even for sub-day rows to prove discrimination.
         const double periods = 1.0 / (static_cast<double>(test.span) / 31'557'600'000.0);
@@ -327,6 +347,7 @@ void failure_order() {
         std::vector<pf_equity_point_t> points;
         EquityMetricInputs inputs;
         const char* field;
+        EquityExtremes path{};
     };
     const Case cases[] = {
         // The completed curve's final open profit precedes an earlier equity
@@ -338,7 +359,10 @@ void failure_order() {
         {{{time, 1, 0}, {time + 1, nan, inf}, {time + 2, 1, 0}},
          {1, 1, 1, 0}, "equity_curve.equity"},
         {{{time, max, 0}, {time + 1, -max, 0}, {time + 2, nan, 0}},
-         {1, 1, 1, 0}, "metrics.equity.max_equity_drawdown"},
+         {1, 1, 1, 0}, "metrics.equity.max_equity_drawdown", {0, inf, 0, inf}},
+        // The rebound divides by its high of 1, so the last mark is the first invalid value.
+        {{{time, 2, 0}, {time + 1, 1e-307, 0}, {time + 2, 1, 0}, {time + 3, nan, 0}},
+         {2, 1, 1, 0}, "equity_curve.equity"},
         {{{time, nan, 0}, {time + 1, 1, inf}},
          {nan, 1, 1, 0}, "metrics.equity.buy_hold_return"},
         {{{time, nan, 0}, {time + 1, 1, inf}},
@@ -362,21 +386,21 @@ void failure_order() {
         EquityMetricsFold fold;
         for (const auto& point : test.points)
             fold.fold(point, equity_month_key(point.time_ms, "UTC"));
-        const auto first = fold.first_pass();
+        const auto first = fold.first_pass(&test.path);
         EquityMetricsSecondPass second(first);
         for (const auto& point : test.points)
             second.fold(point, equity_month_key(point.time_ms, "UTC"));
         const auto ratios = second.finish();
         CHECK(ratios.matches(first));
         nonfinite(test.field, [&] {
-            return compute_equity_stats(test.points.data(),
-                static_cast<std::int64_t>(test.points.size()), test.inputs.initial_capital,
-                "UTC", test.inputs.first_open, test.inputs.last_close, 0, test.inputs.net_profit);
+            const auto n = static_cast<std::int64_t>(test.points.size());
+            return compute_equity_stats(ArrayCurve(test.points.data(), n), n, test.inputs.initial_capital,
+                "UTC", test.inputs.first_open, test.inputs.last_close, 0, test.inputs.net_profit, n, &test.path);
         });
         nonfinite(test.field, [&] { return finalize_equity_metrics(first, test.inputs, &ratios); });
         nonfinite(test.field, [&] {
             const auto again = second.finish();
-            return finalize_equity_metrics(fold.first_pass(), test.inputs, &again);
+            return finalize_equity_metrics(fold.first_pass(&test.path), test.inputs, &again);
         });
     }
     // A LONG-only commission sum overflows before a later row violates ALL's
@@ -501,6 +525,7 @@ static void released_held_return_row() {
 }
 
 int main() {
+    runup_percent_after_revisiting_peak();
     finalize_annualization_span_rule();
     cases();
     failure_order();

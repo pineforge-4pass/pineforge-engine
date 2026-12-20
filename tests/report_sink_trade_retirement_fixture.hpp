@@ -74,6 +74,8 @@ using namespace pineforge;
 constexpr std::int64_t start_ms = INT64_C(1704067200000);
 constexpr std::int64_t minute = 60000;
 constexpr auto chunk = detail::ScratchArena::kChunkBytes;
+constexpr int largest_population = 64000;
+constexpr std::size_t wide_comment_bytes = 513;
 constexpr double missing = std::numeric_limits<double>::quiet_NaN();
 
 inline void require(bool value, const char* text) {
@@ -112,7 +114,12 @@ struct Arena {
             require(!detail::ScratchArena::attached(), "disk row inherited an arena");
             return;
         }
-        constexpr std::uint64_t bytes = 256 * chunk;
+        // Use one capacity across the census. Full history keeps both
+        // comments per close, in addition to the run's other scratch stores
+        // (docs/pages/memory-management.md:21, :138). Budget the wide text
+        // for the ledger and the order records, including the last opening.
+        constexpr auto text = 2ULL * (largest_population + 1) * wide_comment_bytes;
+        constexpr std::uint64_t bytes = 256 * chunk + 2 * ((text + chunk - 1) / chunk) * chunk;
         int fd = -1;
 #if defined(__linux__)
         fd = ::memfd_create("trade-retirement", MFD_CLOEXEC | MFD_ALLOW_SEALING);
@@ -189,7 +196,7 @@ public:
     Strategy(bool history, bool shapes, bool wide, std::FILE* observations,
              bool indexed_fields = false)
         : history_(history), shapes_(shapes), indexed_fields_(indexed_fields),
-          comment_(wide ? 513 : 0, 'x'),
+          comment_(wide ? wide_comment_bytes : 0, 'x'),
           observations_(observations) {
         source::PineStrategyConfig config;
         config.initial_capital = 1000000;
@@ -340,6 +347,10 @@ inline Sample run(const std::string& directory, const std::string& name, int pop
         for (std::size_t i = 0; i < bars.size(); ++i)
             bars[i] = {100, 100, 100, 100, 1, start_ms + static_cast<std::int64_t>(i) * minute};
         host.run(bars.data(), static_cast<int>(bars.size()), "1", "1");
+        if (host.last_run_status() != 0 || !host.last_error().empty())
+            std::fprintf(stderr, "closed target=%d arena=%d fd=%d wide=%d code=%s args=%s error=%s\n",
+                         population, arena, fd, wide, run_failure_code_of(host),
+                         run_failure_args_of(host), host.last_error().c_str());
         require(host.last_run_status() == 0 && host.last_error().empty(), "Pine run failed");
         require(host.callbacks == bars.size() && host.applied > 0 && host.closes > 0,
                 "fixture did not execute bars/fills/closes");
@@ -485,7 +496,7 @@ inline int main_impl(int argc, char** argv, bool reads_history, bool retiring) {
             for (const bool fd : {false, true}) {
                 for (const bool wide : {false, true}) {
                     std::array<Sample, 3> samples{};
-                    const int populations[]{4000, 16000, 64000};
+                    const int populations[]{4000, 16000, largest_population};
                     for (std::size_t i = 0; i < samples.size(); ++i) {
                         samples[i] = run(temporary.path, "population", populations[i],
                                          reads_history, retiring, arena, fd, wide);

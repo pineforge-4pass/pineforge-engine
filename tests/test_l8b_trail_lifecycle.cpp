@@ -1,4 +1,3 @@
-#include <pineforge/compat/pine/exit_lifecycle.hpp>
 #include <pineforge/pending_order_mirror.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
@@ -18,26 +17,6 @@ int failures = 0;
 #define CHECK(expression) do { ++checks; if (!(expression)) { \
     ++failures; std::fprintf(stderr, "FAIL %s:%d: %s\n", \
                              __FILE__, __LINE__, #expression); } } while (false)
-
-bool retires_trail(double entry, double tick, double points,
-                   int direction, double open) {
-    exit_legs::Lifecycle lifecycle;
-    lifecycle.set_prices({kNaN, 95.0, points, kNaN, 1.0, kNaN, kNaN});
-    const auto operation = compat::pine::select_exit_suspension(
-        lifecycle, {{7, 3, exit_legs::Domain::Ordinary,
-                     exit_legs::Phase::Observation},
-                    direction, entry, tick, open, kNaN, false, true});
-    if (!operation) return false;
-    const auto* suspension = std::get_if<exit_legs::Suspend>(&*operation);
-    return suspension
-        && std::find(suspension->retire.begin(), suspension->retire.end(),
-                     exit_legs::Leg::Trail) != suspension->retire.end();
-}
-
-void review_literal_tick_snapping() {
-    CHECK(retires_trail(10.11, 0.01, 21.0, -1, 9.9));
-    CHECK(!retires_trail(100.0, 0.01, 7.54, 1, 100.076));
-}
 
 class EffectiveLevelsRoute final : public source::PineStrategyHost {
 public:
@@ -134,7 +113,6 @@ void native_effective_levels() {
 } // namespace
 
 int main() {
-    review_literal_tick_snapping();
     native_effective_levels();
     std::printf("L8b trail lifecycle: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;

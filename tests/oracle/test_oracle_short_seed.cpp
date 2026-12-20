@@ -73,8 +73,8 @@ public:
             // opposite entry -> held-side entry -> close(held).
             strategy_entry(opposite, !source_long_);
             strategy_entry(held, source_long_);
-            strategy_close(opposite);
-            strategy_close(held);
+            strategy_close(opposite, {}, kNaN, kNaN, false, 1);
+            strategy_close(held, {}, kNaN, kNaN, false, 2);
 
             queued_ids_.clear();
             queued_types_.clear();
@@ -142,13 +142,11 @@ public:
         default_qty_type_ = QtyType::PERCENT_OF_EQUITY;
         default_qty_value_ = 100.0;
         pyramiding_ = 1;
-        margin_call_enabled_ = false;
         syminfo_mintick_ = 0.01;
         commission_value_ = 0.0;
         slippage_ = 0;
-        // At the +1 fill gap, 100% margin declines the all-in reversal.
-        // Giving the first SHORT leg 50% margin admits only that leg, so the
-        // second LONG leg faces the intended decline independently.
+        // The short reversal fits at the close at either margin rate.
+        // Only 50% margin lets it fill one point higher.
         if (rejected_leg_ == RejectedLeg::SecondHeld) {
             margin_short_ = 50.0;
         }
@@ -160,8 +158,8 @@ public:
         } else if (bar_index_ == 1) {
             strategy_entry("Short", false);
             strategy_entry("Long", true);
-            strategy_close("Short");  // no live default-FIFO ledger
-            strategy_close("Long");
+            strategy_close("Short", {}, kNaN, kNaN, false, 1);  // no live default-FIFO ledger
+            strategy_close("Long", {}, kNaN, kNaN, false, 2);
             queued_count_ = pending_orders_.size();
         }
     }
@@ -188,7 +186,7 @@ void run_source_order_chain(bool source_long) {
     const std::string held = source_long ? "Long" : "Short";
     const std::string opposite = source_long ? "Short" : "Long";
     const std::vector<std::string> expected_ids = {
-        opposite, held, "__close__" + held};
+        opposite, held, "Close entry(s) order strategy.close_1"};
     const std::vector<OrderType> expected_types = {
         OrderType::MARKET, OrderType::MARKET, OrderType::EXIT};
     CHECK(probe.queued_ids() == expected_ids);
@@ -225,7 +223,8 @@ void run_source_order_chain(bool source_long) {
             CHECK(std::fabs(first_long.commission) < 1e-9);
             CHECK(first_long.entry_incarnation != 0);
             CHECK(close_short_long.is_long);
-            CHECK(close_short_long.entry_id == "__close__Short");
+            // derived: the shown name of a close-opened lot
+            CHECK(close_short_long.entry_id == "Close entry(s) order Short");
             CHECK(close_short_long.exit_id == "Short");
             CHECK(close_short_long.entry_time == 1'800'000);
             CHECK(close_short_long.exit_time == 1'800'000);
@@ -270,7 +269,7 @@ void run_source_order_chain(bool source_long) {
             CHECK(std::fabs(add_first.qty - 1.0) < 1e-9);
             CHECK(add_second.is_long);
             CHECK(add_second.entry_id == "Long");
-            CHECK(add_second.exit_id == "__close__Long");
+            CHECK(add_second.exit_id == "Close entry(s) order Long");
             CHECK(std::fabs(add_second.qty - 1.0) < 1e-9);
             CHECK(add_second.entry_time == 1'800'000);
             CHECK(add_second.exit_time == 1'800'000);
@@ -305,18 +304,19 @@ void run_rejection_control(RejectedLeg rejected_leg) {
     };
     probe.run(bars, 4);
 
-    CHECK(probe.queued_count() == 3);
+    // Derived, not measured: the held long leaves no funds for the return
+    // buy. Only the short reversal is sent. No short has filled yet, and
+    // the projection has no long units to close.
+    CHECK(probe.queued_count() == 1);
     if (rejected_leg == RejectedLeg::FirstOpposite) {
-        // The first reversal decline leaves the seed LONG in place. The
-        // second same-side attempt cannot add an all-in lot, and the paired
-        // close is atomically suppressed by the existing decline rule.
+        // At 100% margin the open exceeds the affordable price of 110,
+        // so the whole reversal fails and the long stays open.
         CHECK(probe.final_side() == PositionSide::LONG);
         CHECK(std::fabs(probe.final_qty() - 100.0) < 1e-9);
         CHECK(probe.trade_count() == 0);
     } else {
-        // The 50%-margin SHORT reversal fills, but the second 100%-margin LONG
-        // reversal declines at the same +1 gap. Since the side never returns
-        // to the close's creation side, the exact-close bypass must stay off.
+        // At 50% margin the sell fills at 111, closing the 100 long
+        // units and opening 100 short.
         CHECK(probe.final_side() == PositionSide::SHORT);
         CHECK(std::fabs(probe.final_qty() + 100.0) < 1e-9);
         CHECK(probe.trade_count() == 1);
@@ -335,36 +335,19 @@ void run_empty_held_id_fail_closed(bool source_long) {
             slippage_ = 0;
         }
         void on_source_bar(const Bar&) override {
-            if (bar_index_ == 0) {
-                strategy_entry("", source_long_);
-            } else if (bar_index_ == 1) {
-                strategy_entry("Opposite", !source_long_);
-                strategy_entry("", source_long_);
-                strategy_close("Opposite");
-                strategy_close("");  // close_all, never close(held-id)
-                queued_count_ = pending_orders_.size();
-            }
+            strategy_entry("", source_long_);
         }
-        PositionSide final_side() const { return position_side_; }
-        std::size_t queued_count() const { return queued_count_; }
     private:
         bool source_long_;
-        std::size_t queued_count_ = 0;
     };
 
     Probe probe(source_long);
-    Bar bars[] = {
-        flat_bar(600'000),
-        flat_bar(1'200'000),
-        flat_bar(1'800'000),
-        flat_bar(2'400'000),
-    };
-    probe.run(bars, 4);
+    const Bar bar = flat_bar(600'000);
+    probe.run(&bar, 1);
 
-    CHECK(probe.queued_count() == 3);
-    CHECK(probe.final_side() ==
-          (source_long ? PositionSide::LONG : PositionSide::SHORT));
-    CHECK(probe.trade_count() == 2);
+    // Recorded on TradingView (EID reading).
+    CHECK(probe.last_run_status() != 0);
+    CHECK(probe.last_error().find("requires a non-empty 'id'") != std::string::npos);
 }
 
 void run_mismatched_reentry_qty_fail_closed(bool source_long) {
@@ -386,8 +369,8 @@ void run_mismatched_reentry_qty_fail_closed(bool source_long) {
             } else if (bar_index_ == 1) {
                 strategy_entry(opposite, !source_long_, kNaN, kNaN, 1.0);
                 strategy_entry(held, source_long_, kNaN, kNaN, 2.0);
-                strategy_close(opposite);
-                strategy_close(held);
+                strategy_close(opposite, {}, kNaN, kNaN, false, 1);
+                strategy_close(held, {}, kNaN, kNaN, false, 2);
                 queued_count_ = pending_orders_.size();
             }
         }
@@ -438,8 +421,8 @@ public:
         } else if (bar_index_ == 1) {
             strategy_entry("L", true);
             strategy_entry("S", false);
-            strategy_close("L");
-            strategy_close("S");
+            strategy_close("L", {}, kNaN, kNaN, false, 1);
+            strategy_close("S", {}, kNaN, kNaN, false, 2);
         }
     }
 
@@ -466,7 +449,8 @@ void run_structural_id_control() {
         CHECK(probe.get_trade(1).entry_id == "L");
         CHECK(probe.get_trade(1).exit_id == "S");
         CHECK(probe.get_trade(2).is_long);
-        CHECK(probe.get_trade(2).entry_id == "__close__S");
+        // derived: the shown name of a close-opened lot
+        CHECK(probe.get_trade(2).entry_id == "Close entry(s) order S");
         CHECK(probe.get_trade(2).exit_id == "S");
     }
 }
@@ -491,8 +475,8 @@ void run_projected_final_admission_fail_closed() {
             } else if (bar_index_ == 1) {
                 strategy_entry("Long", true);
                 strategy_entry("Short", false);
-                strategy_close("Long");  // no live default-FIFO ledger
-                strategy_close("Short");
+                strategy_close("Long", {}, kNaN, kNaN, false, 1);  // no live default-FIFO ledger
+                strategy_close("Short", {}, kNaN, kNaN, false, 2);
             }
         }
 
@@ -500,7 +484,8 @@ void run_projected_final_admission_fail_closed() {
         double final_qty() const { return signed_position_size(); }
         bool has_open_materialized_lot() const {
             for (const PyramidEntry& entry : pyramid_entries_) {
-                if (entry.entry_id == "__close__Short") return true;
+                // derived: the shown name of a close-opened lot
+                if (entry.entry_id == "Close entry(s) order Short") return true;
             }
             return false;
         }
@@ -527,7 +512,8 @@ void run_projected_final_admission_fail_closed() {
     CHECK(!probe.has_open_materialized_lot());
     bool materialized_row = false;
     for (int i = 0; i < probe.trade_count(); ++i) {
-        if (probe.get_trade(i).entry_id == "__close__Short") materialized_row = true;
+        // derived: the shown name of a close-opened lot
+        if (probe.get_trade(i).entry_id == "Close entry(s) order Short") materialized_row = true;
     }
     CHECK(materialized_row);
 }
@@ -548,9 +534,9 @@ void run_partial_close_fragments_share_entry_incarnation() {
             if (bar_index_ == 0) {
                 strategy_entry("L", true);
             } else if (bar_index_ == 1) {
-                strategy_close("L", "half", 1.0);
+                strategy_close("L", "half", 1.0, kNaN, false, 1);
             } else if (bar_index_ == 2) {
-                strategy_close("L");
+                strategy_close("L", {}, kNaN, kNaN, false, 2);
             }
         }
     };
@@ -596,8 +582,8 @@ void run_internal_close_id_collision_fail_closed() {
                 // from the physical close transaction.
                 strategy_entry("__close__Short", true);
                 strategy_entry("Short", false);
-                strategy_close("__close__Short");
-                strategy_close("Short");
+                strategy_close("__close__Short", {}, kNaN, kNaN, false, 1);
+                strategy_close("Short", {}, kNaN, kNaN, false, 2);
             }
         }
 
@@ -711,11 +697,11 @@ public:
         if (control_ == GateControl::ExtraObject) {
             strategy_entry("ExtraLong", true);
         }
-        strategy_close("Long");
+        strategy_close("Long", {}, kNaN, kNaN, false, 1);
         if (control_ == GateControl::PartialClose) {
-            strategy_close("Short", "", kNaN, 50.0);
+            strategy_close("Short", "", kNaN, 50.0, false, 2);
         } else {
-            strategy_close("Short");
+            strategy_close("Short", {}, kNaN, kNaN, false, 3);
         }
         queued_count_ = pending_orders_.size();
     }
@@ -723,7 +709,8 @@ public:
     std::size_t queued_count() const { return queued_count_; }
     bool has_materialized_close_lot() const {
         for (int i = 0; i < trade_count(); ++i) {
-            if (get_trade(i).entry_id == "__close__Short") return true;
+            // derived: the shown name of a close-opened lot
+            if (get_trade(i).entry_id == "Close entry(s) order Short") return true;
         }
         return false;
     }
@@ -750,20 +737,44 @@ void run_gate_control(GateControl control) {
         probe.run(bars, 4);
     }
 
-    const std::size_t expected_queued = control == GateControl::ExtraObject
-        ? 4U
-        : (control == GateControl::ProcessOnClose ? 2U : 3U);
-    // round 8 family S: the general same-bar market-transaction model
-    // (PendingOrder::sbmt_member) does not need the kernel's exact-object
-    // provenance. A placement-rejected extra call leaves no order, a same-id
-    // re-issue replaces its predecessor, and a cancelled sibling is gone — the
-    // surviving book is Long / Short / close(Short), which must fill the
-    // artifact lot. The kernel's other controls stay outside the model's scope
-    // and keep the ordinary result.
+    // Expectation corrected: ExtraObject 4 -> 3. A close queues only the
+    // units the projected position holds on its side, so close(Short)
+    // queues nothing when the projection is long. The count is derived
+    // from the rule; the old value had no TradingView reading.
+    // Derived, not measured: a waiting stop does not move the projected
+    // position, so the held short keeps the one entry slot. PricedEntry
+    // expects the stop and the close: 3 -> 2.
+    // Derived from rule 3, rule 4, rule 6, rule 7, rule 13 and rule 16 (machine play); no TradingView reading
+    const std::size_t expected_queued =
+        control == GateControl::PricedEntry ? 2U : 3U;
+    // close(Short) is sized at its call for the short unit that the pending
+    // Short order will open. At the open it fills before that order, finds
+    // nothing short to cover, and buys its units as a new lot. Fills at the
+    // close, the magnifier, a half close, slippage and a commission change
+    // none of these steps.
+    // Expectation corrected: those five controls false -> true. The old
+    // values had no TradingView reading.
+    // Half close: TradingView shows its lot, half the size.
+    // The other four are derived, not measured. TradingView shows the lot
+    // for the same calls under default settings, and each of the four
+    // differs from that case by its one setting. For orders on close it
+    // also shows that a close is sized at its call and that buys fill
+    // before sells, as at an open.
+    // Under ANY the collected close keeps its unit after Long covers
+    // the held short, so the close opens a lot of its own.
+    // The repeated Long buys one unit and covers the held short, so the
+    // close buys from flat. Expectation corrected: false -> true. Recorded
+    // on TradingView in December 2026 with the same five calls: the close
+    // of Short opens a lot of its own, and the Short entry closes it.
+    // Calculation on fills. Expectation corrected: 2 -> 3 orders, no lot ->
+    // a lot. Recorded on TradingView on 2026-12-13 with this setting and
+    // the same four calls, at a bar's close and, as here, at the fill of
+    // the held short inside the bar: the close of Short opens a lot of its
+    // own both times.
+    // Derived from rule 3, rule 4, rule 6, rule 7, rule 13 and rule 16 (machine play); no TradingView reading
     const bool artifact_expected =
-        control == GateControl::RejectedExtraCall
-        || control == GateControl::SameIdReplacement
-        || control == GateControl::NonconsecutiveSequence;
+        control != GateControl::ExtraObject
+        && control != GateControl::PricedEntry;
     if (probe.queued_count() != expected_queued
         || probe.has_materialized_close_lot() != artifact_expected) {
         std::fprintf(stderr,

@@ -1,13 +1,8 @@
 /*
- * engine_path_resolve.cpp — the generic half of the modeled OHLC path.
+ * engine_path_resolve.cpp — the modeled OHLC path.
  *
- * A kernel TU needs exactly two things from the path: the open-proximity rule
- * that picks the first intrabar leg, and the first position at which a level
- * is touched on that path (engine_orders.cpp).  Everything else the file used to hold is
- * TradingView exit/entry resolution and now lives in
- * src/source/pine_path_resolve.cpp; the two halves are the same
- * `pineforge::internal` namespace and the same declarations in
- * engine_internal.hpp, so callers did not move.
+ * Walk from the open to the nearer extreme (low on a tie), then to the
+ * other extreme and the close. A level's first touch determines its position.
  */
 
 #include "engine_internal.hpp"
@@ -53,8 +48,8 @@ bool first_touch_position(const Bar& bar, bool high_first, double level,
         if (level < lo || level > hi) continue;
 
         double pos = static_cast<double>(i - 1);
-        double denom = curr - prev;
-        if (std::abs(denom) > kSegmentDenomEps) {
+        const double denom = curr - prev;
+        if (denom != 0.0) {
             pos += (level - prev) / denom;
         }
         *out_pos = pos;

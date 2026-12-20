@@ -1,12 +1,15 @@
 # max_position_size_na
 
-Pinned before execution from Appendix B's risk setter row and the EN-132
-D1/D2 rulings. The sink is `set_pine_risk_max_position_size`; expected
-completion with at least one closed trade.
+Observed: `strategy.risk.max_position_size(na)` stops the run. Here the call
+on bar 5 comes before the entry. Only omitting the call leaves the size
+unlimited.
 
-The explicitly typed Pine `na` becomes a double NaN. D1 preserves it as a
- disabled/absent limit; this is a completion control, never a source-invalid
-failure. The C++ NA rows test the raw NaN at host, replay and snapshot sinks.
+The error number `RE10001` and the wording are derived from the zero and
+negative size cases: “Invalid value of the 'contracts' argument in
+'strategy.risk.max_position_size'. It must be > 0.”
+
+expectation corrected: min_trades 1 -> 0, because the call stops the run
+before the first order.
 
 Feed rule for i=0..39: timestamp=1736121600000+60000*i, O=100, H=101,
 L=99, C=100, volume=1000+10*i. All bars are synthetic and finite. No engine,

@@ -10,10 +10,17 @@ NativeFxCurveValidation validate_native_fx_curve(const NativeFxCurve& curve) noe
     if (curve.effective_from_ms.size() != curve.account_per_quote.size())
         return {NativeFxCurveError::LengthMismatch, 0};
 
-    for (std::size_t i = 0; i < curve.effective_from_ms.size(); ++i) {
-        if (i > 0 && curve.effective_from_ms[i] <= curve.effective_from_ms[i - 1])
+    return validate_native_fx_pairs(curve.effective_from_ms.data(), curve.account_per_quote.data(),
+                                    curve.effective_from_ms.size());
+}
+
+NativeFxCurveValidation validate_native_fx_pairs(const std::int64_t* timestamps,
+                                                 const double* rates, std::size_t count) noexcept {
+    if (count && (!timestamps || !rates)) return {NativeFxCurveError::LengthMismatch, 0};
+    for (std::size_t i = 0; i < count; ++i) {
+        if (i > 0 && timestamps[i] <= timestamps[i - 1])
             return {NativeFxCurveError::NotStrictlyIncreasing, i};
-        if (!std::isfinite(curve.account_per_quote[i]) || curve.account_per_quote[i] <= 0.0)
+        if (!std::isfinite(rates[i]) || rates[i] <= 0.0)
             return {NativeFxCurveError::NotFinitePositive, i};
     }
     return {};

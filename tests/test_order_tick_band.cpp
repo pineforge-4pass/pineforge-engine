@@ -1,0 +1,270 @@
+#include <orders/call.hpp>
+
+#include <cmath>
+#include <cstddef>
+#include <exception>
+#include <initializer_list>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace {
+using namespace pineforge::order_machine;
+using Machine = pine::orders::Desk;
+using pineforge::QuantityIntent;
+
+void expect(bool ok, const std::string& reason) {
+    if (!ok) throw std::runtime_error(reason);
+}
+
+struct Grid {
+    double scale, move;
+
+    double unit() const { return 1.0 / scale; }
+    Market market() const {
+        return {1, move / scale, 0, 0, unit()};
+    }
+};
+
+void direct(Side side) {
+    const Grid charts[] = {
+        {100, 1}, {1000, 1}, {100, 25}, {100000, 1}, {1, 1}, {1, 5}};
+    for (const auto& grid : charts) {
+        const auto market = grid.market();
+        const double tick = market.tick;
+        const double band = 0.01 / grid.scale;
+        const double distance = band / grid.scale;
+        constexpr double k = 1000;
+        for (auto kind : {Price::Limit, Price::Stop, Price::Trail}) {
+            const double d = Price{kind}.reached_above(side) ? 1 : -1;
+            const auto placed = [&](double price) {
+                return on_tick({kind, price}, side, tick, market.unit).level;
+            };
+            // The sum can round outwards. Compare the difference from the
+            // known tick in price steps to find the last price still on it.
+            const double edge = k * tick + d * distance;
+            // expectation corrected: edge * grid.scale -> edge / grid.unit(), because rule 12a divides by 1 / pricescale.
+            const double past = d * (edge / grid.unit() - k * grid.move);
+            const double last = past <= band ? edge : std::nextafter(edge, k * tick);
+            const double next = std::nextafter(last, (k + d) * tick);
+            const auto chart = std::to_string(grid.scale) + "/" + std::to_string(grid.move);
+            // Prices made up; the rule is recorded.
+            expect(placed(last) == k * tick, chart + ": last price inside left its tick");
+            expect(placed(next) == (k + d) * tick, chart + ": first price outside stayed");
+            // At scale 1 the distance from zero equals the band exactly.
+            expect(placed(d * distance) == 0, chart + ": the edge at zero left its tick");
+        }
+    }
+}
+
+// Synthetic levels straddling rule 1's edge at 100. At scale one the
+// sum rounds outwards; at scale 100 it is the last double still inside.
+template<int Scale, int Move>
+void tick_only(Side side) {
+    constexpr double tick = double(Move) / Scale;
+    const auto declared = fill_run_grid(tick, 1, Scale, Move);
+    const auto inferred = fill_run_grid(tick, 1);
+    for (auto kind : {Price::Limit, Price::Stop, Price::Trail}) {
+        const double d = Price{kind}.reached_above(side) ? 1 : -1;
+        const double last = Scale == 1 ? std::nextafter(100 + d * 0.01, 100.0)
+                                       : 100 + d * 0.000001;
+        const double next = std::nextafter(last, 100 + d);
+        for (auto steps : {declared.prices, inferred.prices, PriceSteps{}}) {
+            expect(on_tick({kind, last}, side, tick, steps).level == 100,
+                   "last price inside left its tick");
+            expect(on_tick({kind, next}, side, tick, steps).level == 100 + d * tick,
+                   "first price outside stayed");
+        }
+    }
+}
+
+std::size_t rank_lot(const std::string&, std::size_t, std::size_t) { return 0; }
+
+// A finer price step narrows the allowance even with the same tick.
+void price_step(Side side) {
+    const double d = side == Side::Buy ? 1 : -1;
+    const auto stop = [&](Market grid, double expected, bool fills) {
+        Machine m(grid, rank_lot);
+        m.jump(100 - d);
+        m.start();
+        m.order({"S", "S", 2}, side, 1, {Price::Stop, 100 + d * 0.0001});
+        expect(m.orders().size() == 1, "NOT COMPARED: expected one stop, got " +
+                                      std::to_string(m.orders().size()));
+        const double placed = m.orders().front().price.level;
+        expect(placed == expected, "expected stop at " + std::to_string(expected) +
+                                   ", got " + std::to_string(placed));
+        expect(m.extreme(100).size() == (fills ? 1u : 0u), "wrong fill count at the touch");
+    };
+    Market grid = Grid{4, 1}.market();
+    auto cents = grid;
+    cents.unit = 0.01;
+    stop(cents, 100 + d * grid.tick, false);
+    stop(grid, 100, true);
+}
+
+// The two sides have the same spacing in price steps around these ticks.
+// Take the adjacent double in steps before converting back to a price.
+void orders(Side side, Grid grid, double k, double last_above) {
+    const auto market = grid.market();
+    const double centre = k * grid.move;
+    const double d = side == Side::Buy ? 1 : -1;
+    for (bool outside : {false, true}) {
+        const auto price = [&](double direction) {
+            const double last = centre + direction * (last_above - centre);
+            return (outside ? std::nextafter(last, centre + direction) : last) * grid.unit();
+        };
+        const double stop = price(d), limit = price(-d);
+        const double move = outside ? d : 0;
+        const double stop_tick = (k + move) * market.tick;
+        const double limit_tick = (k - move) * market.tick;
+        Machine m(market, rank_lot);
+        m.start();
+        m.order({"H", "H", 2}, side, 1);
+        m.jump(k * market.tick);
+        m.start();
+        m.order({"S", "S", 2}, side, 1, {Price::Stop, stop});
+        m.order({"L", "L", 2}, side, 1, {Price::Limit, limit});
+        m.exit({"X", "X", 4}, {}, QuantityIntent::all(),
+               {{Price::Limit, stop}, {Price::Stop, limit}});
+        const auto& work = m.lots().at(0).exits.at(0).work;
+        // Prices made up; the rule is recorded.
+        expect(m.orders().at(0).price.level == stop_tick, "order stop on wrong tick");
+        expect(m.orders().at(1).price.level == limit_tick, "order limit on wrong tick");
+        expect(work.at(0).level == stop_tick, "exit limit on wrong tick");
+        expect(work.at(1).level == limit_tick, "exit stop on wrong tick");
+    }
+}
+
+void whole_ticks(Side side) {
+    orders(side, {1, 1}, 100, std::nextafter(100 + 0.01, 100.0));
+}
+
+void stop_limit(Side side) {
+    const double d = side == Side::Buy ? 1 : -1;
+    const auto beyond = [](double direction) {
+        const double last = std::nextafter(100 + direction * 0.01, 100.0);
+        return std::nextafter(last, 100 + direction);
+    };
+    Machine m(Grid{1, 1}.market(), rank_lot);
+    m.start();
+    m.order({"B", "B", 2}, side, 1, {Price::StopLimit, beyond(d), beyond(-d)});
+    const auto& price = m.orders().at(0).price;
+    // Prices made up; the rule is recorded.
+    expect(price.level == 100 + d && price.limit == 100 - d, "stop-limit lost a tick");
+}
+
+void five_steps(Side side) {
+    orders(side, {1, 5}, 200, 1000 + 0.01);
+}
+
+void quarter_ticks(Side side) {
+    orders(side, {100, 25}, 200, std::nextafter(5000 + 0.01 / 100, 5000.0));
+}
+
+// derived from rule 12a: compare the distance from the last tick passed,
+// in price steps, before converting the result to a tick index.
+double rule_index(double price, double scale, double move, bool rising) {
+    const double y = price / (1.0 / scale);
+    const double last = rising ? std::floor(y / move) : std::ceil(y / move);
+    const double past = rising ? y - last * move : last * move - y;
+    return past <= 0.01 / scale ? last : last + (rising ? 1 : -1);
+}
+
+void single_count(Side side) {
+    const bool rising = Price{Price::Limit}.reached_above(side);
+    const struct { double price, tick, scale, move; } rows[] = {
+        {0.23955506, 1e-8, 1e8, 1},
+        {17179869184.08, 0.02, 100, 2},
+        {0x1p34 + 5.0 / 64, 0.02, 100, 2},
+    };
+    for (const auto& row : rows) {
+        const PriceSteps steps{1.0 / row.scale, row.move, row.scale};
+        const double expected = rule_index(row.price, row.scale, row.move, rising);
+        expect(steps.grid(row.tick).level_index(row.price, rising) == expected,
+               "wrong single count at " + std::to_string(row.price));
+    }
+}
+
+// derived from rule 12a: the two spellings can straddle either directional
+// allowance. At this scale the product is never below the quotient for k > 0.
+void exit_product(Side side) {
+    constexpr double tick = 1e-8, scale = 1e8, allowance = 0.01 / scale;
+    const auto grid = PriceSteps{1.0 / scale, 1, scale}.grid(tick);
+    const bool rising = Price{Price::Limit}.reached_above(side);
+    bool upper = false, lower = false;
+    for (int k = 6200000; k < 6300000 && !(upper && lower); ++k) {
+        const double price = k * tick;
+        const double divided = (k / scale) / (1.0 / scale);
+        const double multiplied = price / tick;
+        const bool above = !upper && multiplied - k > allowance && divided - k <= allowance;
+        const bool below = !lower && k - divided > allowance && k - multiplied <= allowance;
+        if (!above && !below) continue;
+        upper |= above;
+        lower |= below;
+        const double first = rule_index(price, scale, 1, rising);
+        const double second = rule_index(first * tick, scale, 1, rising);
+        expect(grid.exit_level(price, rising) == second * tick,
+               "wrong second count at k = " + std::to_string(k));
+    }
+    expect(upper && lower, "missing spelling split at a directional allowance");
+}
+
+// rule 12a (6), points 3 and 4, and the 64-bit wrap. A start keeps the first count.
+// At 2^59 ticks the product is 25 * 2^59, or -7 * 2^59 after wrapping.
+// At 2^62 in price the second product passes the other end by 192.
+void counted_levels(Side side) {
+    const PriceSteps steps{0.01, 25, 100};
+    const auto grid = steps.grid(0.25);
+    const bool rising = Price{Price::Limit}.reached_above(side);
+    const double d = rising ? 1 : -1;
+    const struct { double price, first_ticks, exit_price; } rows[] = {
+        {d * 0x1p50, d * 0x1p52, d * 0x1p50},
+        {d * 0x1p57, -d * (7 * 0x1p59 / 25), -d * 40352252661239648.0},
+        {0x1p62, -d * (0x1p63 / 25), d * 92233720368547760.0},
+    };
+    for (const auto& row : rows) {
+        expect(grid.level_index(row.price, rising) == row.first_ticks, "wrong first count");
+        expect(on_tick({Price::Trail, row.price}, side, grid.tick, steps).level ==
+               row.first_ticks * grid.tick, "trail start counted twice");
+        expect(grid.exit_level(row.price, rising) == row.exit_price, "wrong second count");
+    }
+}
+
+// derived from rule 12a (6), point 3: a host that gives only a tick has one step per tick.
+void tick_only_product(Side side) {
+    constexpr double tick = 0.1 + 0.2;
+    constexpr double price = 1000 * tick;
+    const auto grid = fill_run_grid(tick, 1).prices.grid(tick);
+    // The inferred scale puts both y and k at 30000000000000004096.
+    for (auto kind : {Price::Limit, Price::Stop}) {
+        const bool rising = Price{kind}.reached_above(side);
+        expect(grid.directional(price, rising) == price, "tick-only first count left tick 1000");
+        expect(grid.exit_level(price, rising) == price, "tick-only second count left tick 1000");
+    }
+}
+} // namespace
+
+int main() {
+    const struct { const char* name; void (*run)(Side); } rows[] = {
+        {"direct", direct}, {"price step", price_step},
+        {"tick 0.25", tick_only<100, 25>}, {"tick 5", tick_only<1, 5>},
+        {"tick 100", tick_only<1, 100>},
+        {"whole ticks", whole_ticks}, {"stop-limit", stop_limit},
+        {"five steps", five_steps}, {"quarter ticks", quarter_ticks},
+        {"single count", single_count}, {"exit product", exit_product},
+        {"counted levels", counted_levels}, {"tick-only product", tick_only_product}};
+    bool good = true;
+    for (const auto& row : rows) {
+        for (auto side : {Side::Buy, Side::Sell}) {
+            try {
+                row.run(side);
+            } catch (const std::exception& error) {
+                std::cout << "FAIL " << row.name << (side == Side::Buy ? " buy: " : " sell: ")
+                          << error.what() << '\n';
+                good = false;
+            }
+        }
+    }
+    return good ? 0 : 1;
+}

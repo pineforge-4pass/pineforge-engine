@@ -99,7 +99,6 @@ struct Probe : public pineforge::source::PineStrategyHost {
         commission_value_ = 0.0;
         slippage_ = 0;
         qty_step_ = 0.0;
-        set_margin_call_enabled(false);
     }
 
     Shape shape_;
@@ -367,7 +366,6 @@ struct ConfigProbe : public pineforge::source::PineStrategyHost {
         commission_value_ = 0.0;
         slippage_ = 0;
         qty_step_ = 0.0;
-        set_margin_call_enabled(false);
         switch (control_) {
             case ConfigControl::DEFAULT_FIXED_5_5:
                 default_qty_type_ = QtyType::FIXED;

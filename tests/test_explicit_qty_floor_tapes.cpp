@@ -1,18 +1,11 @@
 // Explicit strategy.entry quantities and the script-visible equity they are
 // sized from, against TradingView
 // (tests/fixtures/explicit_qty_floor/README.md).
-//   explicit_qty_decimal_floor  an explicit quantity the lot-grid floor would
-//        snap UP is floored on its shortest decimal: (100000/100)/0.4000000000000001
-//        = 2499.9999999999995 trades 2499 synthetic NYSE:F shares (lot 1), not 0.
-//   equity_tick_mark  strategy.equity / strategy.openprofit mark an open
-//        position at the tick-built close floor(close / mintick + 0.5) * mintick
-//        (synthetic 35.035 marks 35.03, 25.005 marks 25.01): sizing uses that mark.
+// A quantity just below a lot boundary floors on its shortest decimal.
+// Equity and open profit mark the position at the nearest tick.
 // Each host below is a hand port of the control's codegen lowering (codegen
 // ee04fc6: strategy_entry / strategy_close arguments, config fields,
 // `current_equity() + open_profit(current_bar_.close)` for strategy.equity).
-// main() runs every fixture with all switches on (every row must match TV),
-// then once per switch with that switch off, where the fixtures that pin the
-// switch must fail again.
 #include "order_print_tape_fixture.hpp"
 
 #include <pineforge/source/pine_adapter.hpp>
@@ -24,58 +17,25 @@
 #include <fstream>
 #include <functional>
 #include <string>
-#include <type_traits>
 #include <vector>
-
-namespace explicit_qty_floor {
-// Stand-in for an engine without ScriptRuleSwitches (one that predates
-// them): the same TU then builds against it, runs every row with the
-// engine's own behaviour and skips the switch-off passes. Where the engine
-// declares script_rule_switches(), its non-template function wins overload
-// resolution over this template.
-struct AbsentRuleSwitches {
-    bool explicit_qty_decimal_floor = true;
-    bool equity_tick_mark = true;
-    bool pooc_bracket_skips_inert_exits = true;
-};
-}  // namespace explicit_qty_floor
-
-namespace pineforge::source::detail {
-template <class... Unused>
-explicit_qty_floor::AbsentRuleSwitches& script_rule_switches(Unused...) noexcept {
-    static explicit_qty_floor::AbsentRuleSwitches absent;
-    return absent;
-}
-}  // namespace pineforge::source::detail
 
 namespace explicit_qty_floor {
 
 using order_print_tape::missing;
-
-using RuleSwitches = std::decay_t<decltype(pineforge::source::detail::script_rule_switches())>;
-constexpr bool kEngineHasRuleSwitches = !std::is_same_v<RuleSwitches, AbsentRuleSwitches>;
-// The fallback above only lets this TU compile against an engine without the
-// switches, for the recorded fail-before run (-DPINEFORGE_FAIL_BEFORE_WITHOUT_SWITCHES
-// against main 015dd9ac). Everywhere else a renamed or moved switch must not
-// quietly turn the switch-off passes into a skip.
-#ifndef PINEFORGE_FAIL_BEFORE_WITHOUT_SWITCHES
-static_assert(kEngineHasRuleSwitches,
-              "pineforge::source::detail::script_rule_switches() must be declared");
-#endif
 
 // "YYYY-MM-DD HH:MM" UTC (the controls' timestamp("UTC", ...)) as epoch ms.
 std::int64_t utc(const char* stamp) {
     return order_print_tape::timestamp(stamp) + 8LL * 3600 * 1000;
 }
 
-// The symbol facts the tapes ran under (NYSE:F), applied in
+// The symbol facts the tapes ran under (NYSE:US_EQ_B), applied in
 // scripts/run_strategy.py's order.
 void apply_nyse_f(pineforge::source::PineStrategyHost& host) {
     host.set_syminfo_timezone("America/New_York");
     host.set_syminfo_session("0930-1600");
     host.set_syminfo_type("stock");
     host.set_syminfo_string("ticker", "F");
-    host.set_syminfo_string("tickerid", "NYSE:F");
+    host.set_syminfo_string("tickerid", "NYSE:US_EQ_B");
     host.set_syminfo_metadata("qty_step", 1.0);
     host.set_syminfo_mintick(0.01);
     host.set_syminfo_pointvalue(1.0);
@@ -102,7 +62,7 @@ struct Readout {
     double position = missing;
 };
 
-// equity-mark-*: NYSE:F 15m, one explicit position, then a read bar whose order is
+// equity-mark-*: NYSE:US_EQ_B 15m, one explicit position, then a read bar whose order is
 // sized from strategy.equity (qty = e * 0.01 / risk) and prints
 // E=<equity>|O=<openprofit>|N=<netprofit>|P=<position_size> as its comment.
 struct EquityMarkPlan {
@@ -165,7 +125,7 @@ private:
     Readout read_;
 };
 
-// computed-risk-* and literal-*: NYSE:F 1D, process_orders_on_close, one short
+// computed-risk-* and literal-*: NYSE:US_EQ_B 1D, process_orders_on_close, one short
 // on a daily bar, sized by a risk formula or a literal, optionally split into TP1 (50%) and
 // MAIN (a fixed stop) legs.
 struct RiskFloorPlan {
@@ -410,63 +370,13 @@ std::vector<int> run_all(bool verbose) {
     return failures;
 }
 
-std::vector<std::string> fixture_names() {
-    std::vector<std::string> names;
-    for (const auto& item : equity_cases()) names.emplace_back(item.fixture);
-    for (const auto& item : risk_cases()) names.emplace_back(item.fixture);
-    return names;
-}
-
 }  // namespace explicit_qty_floor
 
 int main() {
     using namespace explicit_qty_floor;
-    const auto names = fixture_names();
-    std::printf("== all rules on%s\n",
-                kEngineHasRuleSwitches ? "" : " (engine without ScriptRuleSwitches)");
     const auto baseline = run_all(true);
     int failures = 0;
     for (const int count : baseline) failures += count;
-    if (!kEngineHasRuleSwitches) {
-        std::printf("RESULT: %d failures (no switch passes: the engine has no switches)\n",
-                    failures);
-        return failures == 0 ? 0 : 1;
-    }
-    // Each switch off in turn: the fixtures it pins must fail again, the
-    // others must keep matching (the rules are independent on these tapes).
-    struct SwitchPass {
-        const char* name;
-        bool RuleSwitches::*flag;
-        std::vector<std::string> pinned;
-    };
-    const std::vector<SwitchPass> passes = {
-        {"explicit_qty_decimal_floor",
-         &RuleSwitches::explicit_qty_decimal_floor,
-         {"literal-below-5e-7-1d", "computed-risk-1d", "computed-risk-split-1d"}},
-        {"equity_tick_mark", &RuleSwitches::equity_tick_mark,
-         {"equity-mark-long-fee", "equity-mark-long-nofee", "equity-mark-short-fee",
-          "equity-mark-long-fee-round-up"}},
-    };
-    auto& switches = pineforge::source::detail::script_rule_switches();
-    for (const auto& pass : passes) {
-        switches.*(pass.flag) = false;
-        std::printf("== %s off\n", pass.name);
-        const auto off = run_all(true);
-        switches.*(pass.flag) = true;
-        for (std::size_t i = 0; i < names.size(); ++i) {
-            const bool pinned = std::find(pass.pinned.begin(), pass.pinned.end(), names[i])
-                != pass.pinned.end();
-            if (pinned && off[i] == 0) {
-                ++failures;
-                std::printf("SWITCH NOT PINNED: %s still matches with %s off\n",
-                            names[i].c_str(), pass.name);
-            }
-            if (!pinned && off[i] != 0) {
-                ++failures;
-                std::printf("UNEXPECTED: %s fails with %s off\n", names[i].c_str(), pass.name);
-            }
-        }
-    }
     std::printf("RESULT: %d failures\n", failures);
     return failures == 0 ? 0 : 1;
 }

@@ -17,8 +17,8 @@
 //
 // What is RETAINED in the adapter, and measured here, is everything around
 // that loop. TradingView's range-end report is not a mark-to-market row: it
-// re-marks the equity curve's last point off the NET row P&L, re-folds every
-// extreme from the re-marked curve, re-sorts the same-bar bracket exits and
+// re-marks the equity curve's last point without changing the execution
+// extremes, re-sorts the same-bar bracket exits and
 // suppresses the owner's exit-bar path fold for a projection — and it does
 // all of that at THREE marks on the terminal bar, not once at run end. None
 // of that is a generic capability a bare host wants, so it stays adapter
@@ -174,6 +174,33 @@ public:
     }
 };
 
+void report_starts_at_declared_origin() {
+    Tape tape(5);
+    tape.at(0, 50).at(1, 75).at(4, 125);
+    FlatAtEnd host;
+    host.set_syminfo_metadata("series_origin_ms", static_cast<double>(kT0 + kHour + 1));
+    host.run(tape.bars.data(), static_cast<int>(tape.bars.size()), "60", "60");
+    ReportC report{};
+    host.fill_report(&report);
+    if (!host.last_error().empty() || report.trades_len != 1 || report.equity_curve_len != 5) {
+        std::fprintf(stderr, "NOT COMPARED: error [%s]/[], trades %d/1, curve %lld/5\n",
+                     host.last_error().c_str(), report.trades_len,
+                     static_cast<long long>(report.equity_curve_len));
+        ++failed;
+    } else {
+        // Source: derived: rules :251, the first open after hour 1 + 1 ms is hour 2, displayed as bar 0.
+        const auto& trade = report.trades[0];
+        CHECK(trade.entry_time == tape.bars[2].timestamp && trade.entry_bar_index == 0);
+        CHECK(trade.exit_time == tape.bars[4].timestamp && trade.exit_bar_index == 2);
+        const auto row = host.get_report_trade(0);
+        CHECK(row.entry_bar_index == 0 && row.exit_bar_index == 2);
+        CHECK(report.metrics.equity.buy_hold_return_pct == 25.0); // 100 * (125 / 100 - 1)
+        for (std::size_t i = 0; i < tape.bars.size(); ++i)
+            CHECK(report.equity_curve[i].time_ms == tape.bars[i].timestamp);
+    }
+    BacktestEngine::free_report(&report);
+}
+
 template <typename HostT, typename... A>
 std::string run_adapter(const Tape& tape, A&&... args) {
     HostT host(static_cast<A&&>(args)...);
@@ -270,6 +297,7 @@ void verify(const Expected& e, const std::string& adapter, const std::string& ke
 
 int main() {
     dumping = std::getenv("PF_DUMP") != nullptr;
+    report_starts_at_declared_origin();
 
     // RE1. No fee. Two lots carried into the range end: 100 @100 and 100 @102,
     // marked at bar 3's close of 105.
@@ -282,10 +310,10 @@ int main() {
         verify(kRE1, run_adapter<TwoLots>(t, 0.0), run_kernel(kernel_spec("RE1", 0.0), t, plan));
     }
 
-    // RE2. The same tape with a 0.1 % commission. The rows are net of the
-    // round trip on both sides; the adapter's equity re-mark then carries
-    // that net into the curve's last point, where the run's own mark had the
-    // GROSS open profit.
+    // RE2. At 0.1 %, the rows show the paid entry fees of 10 and 10.20.
+    // Each profit also deducts 10.50 for a possible exit at 105.
+    // The weighted entry is 101; the close of 105 gives 200 * (105 - 101)
+    // gross and 100000 + 200 * (105 - 101) - (10 + 10.20) equity.
     {
         Tape t(4);
         t.at(2, 102.0).at(3, 105.0);
@@ -295,10 +323,7 @@ int main() {
         verify(kRE2, run_adapter<TwoLots>(t, 0.1), run_kernel(kernel_spec("RE2", 0.1), t, plan));
     }
 
-    // RE3. A dip before the range end, with the fee on: the adapter resets
-    // the four extremes and re-folds them from the re-marked curve, so its
-    // drawdown/runup answer the re-marked last point; the kernel leaves the
-    // extremes exactly as the run sampled them.
+    // Both hosts keep the execution extremes after a tail edit.
     {
         Tape t(6);
         t.at(1, 90.0).at(2, 102.0).at(3, 108.0).at(4, 96.0).at(5, 105.0);

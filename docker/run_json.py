@@ -15,12 +15,12 @@ Schema:
       },
       "elapsed_seconds": float,
       "summary": {
-        "total_trades": int,
+        "total_trades": int,         # closed rows; trades also lists open marks
         "wins":         int,
         "losses":       int,
         "win_rate_pct": float,
-        "net_pnl":      float,
-        "avg_trade":    float,
+        "net_pnl":      float,       # closed PnL less open entry fees
+        "avg_trade":    float,       # net_pnl / closed count, or 0
         "best_trade":   float,
         "worst_trade":  float,
         "max_drawdown": float,
@@ -44,8 +44,9 @@ Schema:
           "exit_bar_index":  int,     # ABI v2: script-bar index of exit fill
           "open_at_end":     bool,    # ABI v3: range-end close of a position still
                                       # open after the final bar (TV accounting)
-          "entry_incarnation": int    # run-scoped physical-entry provenance;
+          "entry_incarnation": int,   # run-scoped physical-entry provenance;
                                         # 0 when the strategy lacks the accessor
+          "entry_commission": float   # ABI v9: entry share of commission
         },
         ...
       ],
@@ -85,7 +86,7 @@ applied_runtime also holds "symbol_feeds" when --symbol-feeds installed other
 symbols' bars for request.security (see load_symbol_feeds):
     {"canonicalization": "pf-symbol-feed-barc-close-le-v1",
      "symbols": {"<symbol string>": {
-         "facts": {"canonical": str, "type": str, ..., "mintick": float},
+         "facts": {"canonical": str, "type": str, ..., "mintick": float, "pointvalue": float},
          "feeds": {"<timeframe>": {"bars": int, "first_ts": int, "last_ts": int,
                                    "source_values_sha256": "<hex>"}}}}}
 Without --symbol-feeds (or with an index naming no symbol) the key is absent.
@@ -695,10 +696,7 @@ def build_fingerprint(provenance: dict) -> dict:
 
 
 _BAR_HEADER = b"timestamp,open,high,low,close,volume\n"
-_BAR_FLOAT = (
-    rb"[+-]?(?:(?:[0-9]+\.[0-9]*|\.[0-9]+)"
-    rb"(?:[eE][+-]?[0-9]+)?|[0-9]+(?:[eE][+-]?[0-9]+)?)"
-)
+_BAR_FLOAT = rb"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?"
 _BAR_CANONICAL_LINE = re.compile(
     rb"([0-9]{13}),(" + _BAR_FLOAT + rb"),(" + _BAR_FLOAT
     + rb"),(" + _BAR_FLOAT + rb"),(" + _BAR_FLOAT + rb"),("
@@ -2459,6 +2457,7 @@ class TradeC(ctypes.Structure):
         ("entry_bar_index", ctypes.c_int32),
         ("exit_bar_index",  ctypes.c_int32),
         ("open_at_end",     ctypes.c_int32),   # ABI v3: range-end close row
+        ("entry_commission", ctypes.c_double),
     ]
 
 
@@ -2613,7 +2612,9 @@ def engine_version(lib: ctypes.CDLL) -> dict:
 # v4 added the live accessors and broker_state_hash after equity_curve_len.
 # v5 requires rebuilt 1.8.0 modules. v6 appends limit_fill_penetration_ticks
 # to pf_native_run_spec_v1 in 1.15.0. Neither grows the C report/trade layouts.
-EXPECTED_PF_ABI = 7  # expectation corrected: 6 -> 7, because PlacementSnapshot gains the exit's requested percentage.
+# v10 (2.0.0): the order machine, the native margin call notice and the pending
+# order mirror.
+EXPECTED_PF_ABI = 10  # ABI 10, 2.0.0: order machine, native margin notice, pending order mirror.
 
 
 def check_abi(lib: ctypes.CDLL) -> None:
@@ -2672,25 +2673,21 @@ def _read_bar_bytes(csv_path: Path) -> bytes:
 
 def _pack_bar_bulk_slab(matches):
     columns = tuple(zip(*matches))
-    timestamps = list(map(int, columns[0]))
-    float_columns = [list(map(float, values)) for values in columns[1:]]
-    for raw_values, values in zip(columns[1:], float_columns):
-        for raw, value in zip(raw_values, values):
-            # Both paths apply float to the same ASCII text, so alternate
-            # decimal, exponent and integer spellings pack identical doubles.
-            # A finite double's repr contains at most 24 ASCII bytes.
-            # Keep that envelope so CSV's field-size refusals still fall back.
-            if (len(raw) > 24 or not math.isfinite(value)
-                    or (value == 0.0 and raw.startswith(b"-"))):
-                return None
-    packed = bytearray(_SOURCE_FEED_RECORD.size * len(timestamps))
-    struct.pack_into(
-        "<" + "5dq" * len(timestamps),
-        packed,
-        0,
-        *chain.from_iterable(zip(*float_columns, timestamps)),
-    )
-    return packed
+    float_columns = []
+    for raw_values in columns[1:]:
+        # Apply float to exactly the same ASCII as DictReader. Check the
+        # length envelope and finiteness by column, without a Python cell loop.
+        values = list(map(float, raw_values))
+        if max(map(len, raw_values)) > 24 or not all(map(math.isfinite, values)):
+            return None
+        # Only a zero can require a sign check, including negative underflow.
+        if 0.0 in values and any(
+                (value == 0.0 and raw.startswith(b"-"))
+                for raw, value in zip(raw_values, values)):
+            return None
+        float_columns.append(values)
+    rows = zip(*float_columns, map(int, columns[0]))
+    return struct.pack("<" + "5dq" * len(matches), *chain.from_iterable(rows))
 
 
 def _load_bars_bulk(raw: bytes):
@@ -2728,10 +2725,7 @@ def _load_bars_bulk(raw: bytes):
         packed.extend(slab)
         hasher.update(slab)
         count += len(batch)
-    bars = (BarC * count)()
-    if packed:
-        source = (ctypes.c_char * len(packed)).from_buffer(packed)
-        ctypes.memmove(ctypes.addressof(bars), ctypes.addressof(source), len(packed))
+    bars = (BarC * count).from_buffer_copy(packed)
     return bars, count, hasher.hexdigest()
 
 
@@ -3058,6 +3052,13 @@ def load_strategy(so_path: Path) -> ctypes.CDLL:
         lib.strategy_set_syminfo_string.argtypes = [
             ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p]
         lib.strategy_set_syminfo_string.restype = ctypes.c_int
+    if hasattr(lib, "strategy_add_syminfo_session_correction"):
+        lib.strategy_add_syminfo_session_correction.argtypes = [
+            ctypes.c_void_p, ctypes.c_int32, ctypes.c_char_p]
+        lib.strategy_add_syminfo_session_correction.restype = ctypes.c_int
+    if hasattr(lib, "strategy_add_syminfo_session_holiday"):
+        lib.strategy_add_syminfo_session_holiday.argtypes = [ctypes.c_void_p, ctypes.c_int32]
+        lib.strategy_add_syminfo_session_holiday.restype = ctypes.c_int
     if hasattr(lib, "strategy_set_syminfo_metadata"):
         lib.strategy_set_syminfo_metadata.argtypes = [
             ctypes.c_void_p, ctypes.c_char_p, ctypes.c_double]
@@ -3483,8 +3484,7 @@ def _parse_variable_tick_size(raw):
 # tag at every release. Keep the lot-grid handling (qty_step/mincontract) identical in
 # both repos, or a sync drops it.
 def apply_syminfo(lib, strat, syminfo_path):
-    """Apply syminfo.json (data-worker schema) via strategy_set_syminfo_*.
-    Tolerant: missing keys skipped. Accepts {"syminfo": {...}} or a flat dict.
+    """Apply a flat or wrapped syminfo.json object, skipping missing keys.
 
     qty_step and mincontract (TradingView's syminfo.mincontract, the instrument's
     lot size) are strict: absent or null applies nothing; anything else must
@@ -3494,12 +3494,9 @@ def apply_syminfo(lib, strat, syminfo_path):
     for syminfo.mincontract reads, preserving its own value when both differ.
     JSON member order does not change precedence.
 
-    Every value is read before any setter runs. A file that cannot be read, is
-    not JSON or holds no syminfo object, and a mintick, pointvalue, timezone or
-    session the setters cannot take, is SyminfoError
-    syminfo_unreadable{reason: io|not_json|not_object|value_type}; a library
-    without the setter a key needs is strategy_library_incompatible{reason:
-    setter_missing, missing}.
+    Read all values before calling any setter. A bad file or field raises
+    syminfo_unreadable{reason: io|not_json|not_object|value_type}; a missing
+    setter raises strategy_library_incompatible{reason: setter_missing, missing}.
     Non-positive or NaN mintick is symbol_feeds_refused{reason:
     syminfo_mintick_invalid}, as for --symbol-feeds. Non-positive or NaN
     pointvalue is symbol_metadata_rejected{field: point_value}.
@@ -3512,13 +3509,11 @@ def apply_syminfo(lib, strat, syminfo_path):
     other setter and recorded as variable_tick_size; a malformed one, and a
     table the engine refuses, is symbol_metadata_rejected{field:
     price_tick_table}.
-    The runner's syminfo_metadata object carries other numeric members in
-    setter order, separate from the flat catalog fields. Only overrides in
-    _pineforge_runner_syminfo use the optional type and string setters. A
-    runner marker acknowledges reader protocol runner-syminfo/v1; missing
-    optional exports warn or refuse under PINEFORGE_STRICT_METADATA.
-    Returns the applied lot/origin and ordered raw metadata for
-    applied_runtime["syminfo"], or {} when none was applied."""
+    The catalog sets country, session_kind, tickerid and pro_name through the string setter.
+    The runner sends numeric syminfo_metadata in order and optional overrides
+    in _pineforge_runner_syminfo (runner-syminfo/v1). PINEFORGE_STRICT_METADATA
+    makes missing optional exports errors instead of warnings.
+    Return the applied_runtime["syminfo"] record, or {} if nothing was set."""
     def unreadable(text, reason):
         return SyminfoError(text, "syminfo_unreadable", {"reason": reason})
 
@@ -3583,10 +3578,32 @@ def apply_syminfo(lib, strat, syminfo_path):
     if si.get("variable_tick_size") is not None:
         tick_table = _parse_variable_tick_size(si["variable_tick_size"]) + (
             setter("strategy_set_syminfo_tick_table", "variable_tick_size"),)
-    # Unmarked catalog strings remain descriptive. Only named overrides use setters.
+    date_calls = []
+    try:
+        for key, date, session in _session_rows(si):
+            if session is None:
+                install = setter("strategy_add_syminfo_session_holiday", key)
+                args = (date,)
+            else:
+                install = setter("strategy_add_syminfo_session_correction", key)
+                args = (date, session.encode())
+            date_calls.append((key, install, args))
+            applied[key] = si[key]
+    except (TypeError, UnicodeError) as error:
+        raise unreadable(str(error), "value_type") from None
     runner = si.get("_pineforge_runner_syminfo")
     optional_missing = []
     optional_missing_exports = []
+    for key in ("country", "session_kind", "tickerid", "pro_name"):
+        value = si.get(key)
+        if value is None or (key != "session_kind" and not value):
+            continue
+        if not isinstance(value, str) or "\0" in value:
+            raise unreadable(f"syminfo.{key} must be text", "value_type")
+        if key == "session_kind" and value not in ("regular", "extended"):
+            raise unreadable("syminfo.session_kind must be regular or extended", "value_type")
+        calls.append((setter("strategy_set_syminfo_string", key), key.encode(), value.encode()))
+        applied[key] = value
     if isinstance(runner, dict):
         sys.stderr.write("pineforge: runner syminfo protocol=1\n")
         sys.stderr.flush()
@@ -3607,6 +3624,8 @@ def apply_syminfo(lib, strat, syminfo_path):
                     with suppress(UnicodeEncodeError):
                         calls.append((lib.strategy_set_syminfo_string,
                                       key.encode(), str(member).encode()))
+                        if key in ("country", "session_kind"):
+                            applied[key] = str(member)
                 else:
                     optional_missing.append(str(key))
                     optional_missing_exports.append("strategy_set_syminfo_string")
@@ -3665,7 +3684,14 @@ def apply_syminfo(lib, strat, syminfo_path):
             f"{names}; the results do not apply them.\n")
         sys.stderr.flush()
     for call in calls:
-        call[0](strat, *call[1:])
+        status = call[0](strat, *call[1:])
+        if status and call[1] == b"session_kind":
+            raise SyminfoError("the engine refused syminfo.session_kind",
+                               "symbol_metadata_rejected", {"field": "session"})
+    for key, install, args in date_calls:
+        if install(strat, *args):
+            raise SyminfoError(f"the engine refused syminfo.{key} date {args[0]}",
+                               "symbol_metadata_rejected", {"field": key})
     if tick_table is not None:
         thresholds, ticks, shown, install = tick_table
         count = len(thresholds)
@@ -3714,9 +3740,10 @@ _SYMBOL_FEED_RECORD = struct.Struct("<5dqq")
 _SYMBOL_TF_RE = re.compile(r"(?:[1-9][0-9]{0,4}|[1-9][0-9]{0,3}[DWMS])")
 _SYMBOL_KEY_MAX = 256
 _SYMBOL_STAMP_MAX = 2**53 - 1  # unix ms; the record is fingerprinted as a JSON number
-# Catalog syminfo key -> the strategy_set_symbol_facts field it sets.
 _SYMBOL_FACT_KEYS = (("tickerid", "canonical"), ("type", "type"), ("timezone", "timezone"),
-                     ("session", "session"), ("currency", "currency"), ("mintick", "mintick"))
+                     ("country", "country"), ("session", "session"), ("currency", "currency"),
+                     ("trading_hours", "trading_hours"), ("pro_name", "pro_name"),
+                     ("mintick", "mintick"), ("pointvalue", "pointvalue"))
 _SYMBOL_FEED_SETTERS = ("strategy_set_symbol_facts", "strategy_set_symbol_feed")
 
 
@@ -3866,10 +3893,27 @@ def _load_symbol_feed(path: Path, symbol: str, tf: str) -> dict:
     return {"timeframe": tf, "bars": bars, "close_ms": closes, "n": n, "record": record}
 
 
+def _session_rows(si):
+    for key in ("session_corrections", "session_holidays"):
+        rows = si.get(key, [])
+        if not isinstance(rows, list):
+            raise TypeError(f"syminfo.{key} must be an array")
+        for row in rows:
+            if key == "session_corrections":
+                if (not isinstance(row, list) or len(row) != 2
+                        or not isinstance(row[1], str) or "\0" in row[1]):
+                    raise TypeError("expected [yyyymmdd, session]")
+                date, session = row
+            else:
+                date, session = row, None
+            if type(date) is not int or not 10000101 <= date <= 99991231:
+                raise TypeError(f"invalid syminfo.{key} date")
+            yield key, date, session
+
+
 def _symbol_facts(doc, symbol: str) -> list:
-    """The strategy_set_symbol_facts (field, value) pairs of a catalog syminfo
-    object: tickerid (as canonical), type, timezone, session, currency, mintick.
-    Absent, null or empty keys set nothing; other keys are ignored."""
+    """Catalog facts and local session rows to pass to strategy_set_symbol_facts.
+    Absent, null or empty values set nothing; unknown keys are ignored."""
     if doc is None:
         return []
     si = doc.get("syminfo", doc) if isinstance(doc, dict) else None
@@ -3881,19 +3925,26 @@ def _symbol_facts(doc, symbol: str) -> list:
         value = si.get(key)
         if value is None or value == "":
             continue
-        if field == "mintick":
+        if field in ("mintick", "pointvalue"):
             try:
                 ok = (isinstance(value, (int, float)) and not isinstance(value, bool)
                       and math.isfinite(float(value)) and value > 0)
             except OverflowError:  # an int beyond binary64
                 ok = False
             if not ok:
-                raise SymbolFeedsError(
-                    f"--symbol-feeds: {symbol}: syminfo.mintick must be a positive "
-                    f"finite number, got {_shown(value)}", "syminfo_mintick_invalid")
+                message = (f"--symbol-feeds: {symbol}: syminfo.{key} must be a positive "
+                           f"finite number, got {_shown(value)}")
+                if field == "mintick":
+                    raise SymbolFeedsError(message, "syminfo_mintick_invalid")
+                raise SyminfoError(message, "symbol_metadata_rejected", {"field": "point_value"})
             facts.append((field, float(value)))
         else:
             facts.append((field, _symbol_text(value, f"{symbol}: syminfo.{key}")))
+    try:
+        for field, date, session in _session_rows(si):
+            facts.append((field, str(date) if session is None else f"{date}={session}"))
+    except TypeError as error:
+        raise SymbolFeedsError(f"--symbol-feeds: {symbol}: {error}", "session_date_invalid") from None
     return facts
 
 
@@ -4100,9 +4151,18 @@ def install_symbol_feeds(lib, strat, symbols) -> None:
 def symbol_feeds_record(symbols) -> dict:
     """applied_runtime["symbol_feeds"]: what was installed, so a run with other
     symbols' bars has its own fingerprint digest."""
+    def fact_record(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in ("session_corrections", "session_holidays"):
+                result.setdefault(key, []).append(value)
+            else:
+                result[key] = value
+        return result
+
     return {"canonicalization": SYMBOL_FEED_CANONICALIZATION,
             "symbols": {sym["symbol"]: {
-                "facts": dict(sym["facts"]),
+                "facts": fact_record(sym["facts"]),
                 "feeds": {feed["timeframe"]: feed["record"] for feed in sym["feeds"]},
             } for sym in symbols}}
 
@@ -4394,8 +4454,8 @@ def _annualization_diagnostics(curve, metrics, trades=(), window_anchor=False,
     names the form from what it holds. Under one day the kernel always takes
     the simple form: a finite cagr on a positive sub-day span is flagged. From
     one day on it takes the compounded form unless that is not finite, so the
-    writer repeats the kernel's arithmetic on the curve's own marks: the ratio
-    of the last mark to the engine's initial capital when the optional
+    writer repeats the kernel's arithmetic using the ratio of the closing
+    account to the engine's initial capital when the optional
     strategy_initial_capital export supplied a finite positive value. Older
     libraries without that export fall back to the first mark only when the
     rows prove it untouched: the selected-window anchor (window_anchor), or no
@@ -4412,7 +4472,8 @@ def _annualization_diagnostics(curve, metrics, trades=(), window_anchor=False,
     cagr = metrics["equity"]["cagr"]
     if not curve or cagr is None or not math.isfinite(cagr):
         return {}
-    first, last = curve[0]["time_ms"], curve[-1]["time_ms"]
+    point = curve[-1]
+    first, last = curve[0]["time_ms"], point["time_ms"]
     span_ms = float(last - first) if last >= first else -float(first - last)
     if not span_ms > 0:
         return {}
@@ -4430,7 +4491,8 @@ def _annualization_diagnostics(curve, metrics, trades=(), window_anchor=False,
                                       or any(row["entry_bar_index"] <= 0 for row in trades)):
                 return {}
             capital = curve[0]["equity"]
-        final = curve[-1]["equity"]
+        # A fill can leave the last point at a different price from the close.
+        final = point["equity"] + (metrics["equity"]["open_pl"] - point.get("open_profit", 0.0))
         if not (math.isfinite(capital) and capital > 0 and math.isfinite(final) and final > 0):
             return {}
         span_years = span_ms / (365.25 * 86400.0 * 1000.0)
@@ -4511,11 +4573,12 @@ def build_report_dict(report: ReportC, ohlcv_path: Path,
                 if trade_entry_incarnations is not None
                 and i < len(trade_entry_incarnations) else 0
             ),
+            "entry_commission": float(t.entry_commission),
         }
 
     n = int(report.trades_len)
     trades = _JSONRecordArray(lambda: (trade_at(i) for i in range(n)), n, trade_at)
-    wins, losses = 0, 0
+    closed, wins, losses = 0, 0, 0
     best, worst = 0.0, 0.0
     cum, peak, max_dd = 0.0, 0.0, 0.0
     for i in range(n):
@@ -4524,11 +4587,13 @@ def build_report_dict(report: ReportC, ohlcv_path: Path,
             raise RunFailure("the report result trades.pnl is not finite",
                              "report_result_invalid",
                              {"field": "trades.pnl", "reason": "nonfinite"})
-        wins += int(p > 0)
-        losses += int(p < 0)
-        # max/min keep their first argument on ties, including signed zero.
-        best = max(best, p) if i else p
-        worst = min(worst, p) if i else p
+        if not report.trades[i].open_at_end:
+            # Start with the first close and keep its sign on zero ties.
+            best = max(best, p) if closed else p
+            worst = min(worst, p) if closed else p
+            closed += 1
+            wins += int(p > 0)
+            losses += int(p < 0)
         cum += p
         peak = max(peak, cum)
         drawdown = cum - peak
@@ -4577,12 +4642,12 @@ def build_report_dict(report: ReportC, ohlcv_path: Path,
         "applied_runtime":   applied_runtime or {},
         "elapsed_seconds":   round(elapsed, 4),
         "summary": {
-            "total_trades":   n,
+            "total_trades":   closed,
             "wins":           wins,
             "losses":         losses,
-            "win_rate_pct":   round((wins / n * 100.0) if n else 0.0, 4),
+            "win_rate_pct":   round((wins / closed * 100.0) if closed else 0.0, 4),
             "net_pnl":        float(report.net_profit),
-            "avg_trade":      (float(report.net_profit) / n) if n else 0.0,
+            "avg_trade":      (float(report.net_profit) / closed) if closed else 0.0,
             "best_trade":     best,
             "worst_trade":    worst,
             "max_drawdown":   max_dd,
@@ -5660,7 +5725,7 @@ def _main(argv, binary_inputs) -> int:
                          "fingerprint as codegen.transpiled_from_pine.")
     ap.add_argument("--syminfo", type=Path, default=None,
                     help="syminfo.json to apply via strategy_set_syminfo_*")
-    ap.add_argument("--trade-start-ms", type=int, default=None,
+    ap.add_argument("--trade-start-ms", type=_trade_start_ms, default=None,
                     help="Suppress order execution before this unix-ms timestamp "
                          "(strategy_set_trade_start_time). Mirrors the validation "
                          "harness tv-window gate. Unset = no gate.")
@@ -5900,7 +5965,7 @@ def _main(argv, binary_inputs) -> int:
             if symbol_feeds:
                 install_symbol_feeds(lib, st, symbol_feeds)
             if args.trade_start_ms is not None and hasattr(lib, "strategy_set_trade_start_time"):
-                lib.strategy_set_trade_start_time(st, int(args.trade_start_ms))
+                lib.strategy_set_trade_start_time(st, args.trade_start_ms)
             if args.chart_tz and hasattr(lib, "strategy_set_chart_timezone"):
                 lib.strategy_set_chart_timezone(st, args.chart_tz.encode())
             if vw_on and hasattr(lib, "strategy_set_magnifier_volume_weighted"):
@@ -6164,12 +6229,13 @@ class ReportSinkReceiptC(ctypes.Structure):
 
 
 class ReportSinkSummaryC(ctypes.Structure):
-    """Exact 64-byte pf_report_sink_summary_v1, with native alignment."""
+    """Exact 72-byte pf_report_sink_summary_v1, with native alignment."""
     _fields_ = [("struct_size", ctypes.c_uint32), ("version", ctypes.c_uint32),
                 ("count_t", ctypes.c_int64), ("wins", ctypes.c_int64),
                 ("losses", ctypes.c_int64), ("best_trade", ctypes.c_double),
                 ("worst_trade", ctypes.c_double), ("max_drawdown", ctypes.c_double),
-                ("nonfinite_t_field", ctypes.c_int32), ("complete", ctypes.c_uint32)]
+                ("nonfinite_t_field", ctypes.c_int32), ("complete", ctypes.c_uint32),
+                ("open_count", ctypes.c_int64)]
 
 
 class ReportSinkDiagnosticsC(ctypes.Structure):
@@ -6431,9 +6497,10 @@ class _FdReportSink:
         if (any(value < 0 for value in counts.values())
                 or summary.count_t != counts["T"]
                 or int(report.total_trades) != counts["T"]
-                or int(report.metrics.all.num_trades) != counts["T"]
+                or not 0 <= summary.open_count <= counts["T"]
+                or int(report.metrics.all.num_trades) != counts["T"] - summary.open_count
                 or summary.wins < 0 or summary.losses < 0
-                or summary.wins + summary.losses > counts["T"]):
+                or summary.wins + summary.losses > counts["T"] - summary.open_count):
             raise _engine_invariant("the report sink summary differs from its engine receipt")
         diagnostics = ReportSinkDiagnosticsC()
         diagnostics.struct_size, diagnostics.version = ctypes.sizeof(diagnostics), 1
@@ -6641,14 +6708,19 @@ def _bulk_equity(raw):
     timestamps = list(map(int, times))
     if min(timestamps) < -((1 << 53) - 1) or max(timestamps) > (1 << 53) - 1:
         return None
-    texts = list(map(bytes.decode, equities + profits))
+    # Canonicality depends only on the exact ASCII token. Prove each spelling
+    # once in this bounded batch, never merging equal doubles such as +/-0.
+    texts = list(map(bytes.decode, set(equities + profits)))
     numbers = list(map(float, texts))
     if not all(map(math.isfinite, numbers)) or list(map(repr, numbers)) != texts:
         return None
+    # Keep the original columns in wire order. Only two points need values.
     count = len(timestamps)
-    first = (timestamps[0], numbers[0], numbers[count])
-    last = (timestamps[-1], numbers[count - 1], numbers[-1])
-    return _BulkEquity(raw, count, first, last, columns)
+    return _BulkEquity(
+        raw, count,
+        (timestamps[0], float(equities[0]), float(profits[0])),
+        (timestamps[-1], float(equities[-1]), float(profits[-1])),
+        columns)
 
 
 def _bulk_equity_ascii(batch):
@@ -6738,14 +6810,15 @@ class _BulkEquityHash:
         self.digest, self.pending = digest, bytearray()
 
     def update(self, data):
-        view, offset = memoryview(data), 0
-        while offset < len(view):
-            take = min(_BULK_E_WINDOW - len(self.pending), len(view) - offset)
-            self.pending.extend(view[offset:offset + take])
-            offset += take
-            if len(self.pending) == _BULK_E_WINDOW:
-                self.digest.update(self.pending)
-                self.pending.clear()
+        # Most records fit whole. Slice only at a digest window boundary.
+        room = _BULK_E_WINDOW - len(self.pending)
+        while len(data) >= room:
+            self.pending.extend(data[:room])
+            self.digest.update(self.pending)
+            self.pending.clear()
+            data = memoryview(data)[room:]
+            room = _BULK_E_WINDOW
+        self.pending.extend(data)
 
     def hexdigest(self):
         if self.pending:
@@ -6764,6 +6837,7 @@ def _bulk_equity_records(reader):
         return
     file = reader._file = _BulkEquityFile(reader._file)
     reader._hash = _BulkEquityHash(reader._hash)
+    reader._reuse_number_tokens()
     while not reader.complete:
         try:
             data, cursor = file.window()
@@ -6850,9 +6924,8 @@ class _SinkReportDiagnostics:
                     sink._append_equity_record(point)
             elif record.tag == "T":
                 self.trade_at_start |= record.values[12] <= 0
-                if sink is not None:
-                    sink._append_trade_record(record)
-                yield record
+                trade = sink._append_trade_record(record) if sink is not None else None
+                yield record if trade is None else trade
             elif sink is not None:
                 sink._append_output_record(record)
         if last_bulk is not None:
@@ -6947,6 +7020,10 @@ class _FusedOutputState:
                     _report_output_event(record.as_dict(), self.outputs))
         except Exception as error:
             self.remember(error)
+
+
+# The compact encoder's settings are fixed; each encode owns its row state.
+_encode_trade = json.JSONEncoder(separators=(",", ":"), allow_nan=False).encode
 
 
 class _ReportSink:
@@ -7098,13 +7175,14 @@ class _ReportSink:
             trade = _sink_trade(record)
             if _json_fast_value(trade):
                 try:
-                    encoded = json.dumps(trade, separators=(",", ":"), allow_nan=False)
+                    encoded = _encode_trade(trade)
                 except ValueError:
                     pass  # retain the piecewise writer's prefix and exception
                 else:
                     self._trades_spool.append_ascii(encoded.encode("ascii"))
-                    return
+                    return trade
             self._trades_spool.append(trade)
+            return trade
         except Exception as error:
             self._trades_spool_failed = True
             self._remember_spool_failure(error)
@@ -8273,13 +8351,15 @@ def _prepare_report_json(document, resources, args, sink):
 
 
 def _sink_trade(record):
-    # The first 16 fields of fixed v1 T are exactly the existing JSON trade.
-    # Close cause and ids remain in the sink; they are not report additions.
-    return dict(zip(record.fields[:16], record.values[:16]))
+    trade = dict(zip(record.fields[:16], record.values[:16]))
+    # ABI 9 appends the entry fee after the sink-only close details.
+    if record.fields[-1] == "entry_commission":
+        trade["entry_commission"] = record.values[-1]
+    return trade
 
 
 def _sink_summary(report, sink, *, records=None):
-    n, wins, losses = 0, 0, 0
+    n, closed, wins, losses = 0, 0, 0, 0
     cum, peak, max_dd = 0.0, 0.0, 0.0
     best, worst = 0.0, 0.0
     fd_mode = getattr(sink, "fd_mode", False)
@@ -8317,20 +8397,22 @@ def _sink_summary(report, sink, *, records=None):
             raise RunFailure(f"the report result {field} is not finite",
                              "report_result_invalid", {"field": field, "reason": "nonfinite"})
         n, wins, losses = int(summary.count_t), int(summary.wins), int(summary.losses)
+        closed = n - int(summary.open_count)
         best, worst = float(summary.best_trade), float(summary.worst_trade)
         max_dd = float(summary.max_drawdown)
     for record in () if fd_mode else records:
-        trade = _sink_trade(record)
+        trade = record if isinstance(record, dict) else _sink_trade(record)
         if trade["n"] != n + 1:
             raise _engine_invariant("the report sink trade rows are out of report order")
         _validate_report_result({"trades": (trade,)}, validate_summary=False)
         pnl = trade["pnl"]
-        # Preserve Python's original left folds, including ties at +/-0.
-        best = max(best, pnl) if n else pnl
-        worst = min(worst, pnl) if n else pnl
         n += 1
-        wins += int(pnl > 0)
-        losses += int(pnl < 0)
+        if not trade["open_at_end"]:
+            best = max(best, pnl) if closed else pnl
+            worst = min(worst, pnl) if closed else pnl
+            closed += 1
+            wins += int(pnl > 0)
+            losses += int(pnl < 0)
         cum += pnl
         peak = max(peak, cum)
         drawdown = cum - peak
@@ -8340,12 +8422,12 @@ def _sink_summary(report, sink, *, records=None):
                              {"field": "summary.max_drawdown", "reason": "nonfinite"})
         max_dd = min(max_dd, drawdown)
     return {
-        "total_trades": n,
+        "total_trades": closed,
         "wins": wins,
         "losses": losses,
-        "win_rate_pct": round((wins / n * 100.0) if n else 0.0, 4),
+        "win_rate_pct": round((wins / closed * 100.0) if closed else 0.0, 4),
         "net_pnl": float(report.net_profit),
-        "avg_trade": (float(report.net_profit) / n) if n else 0.0,
+        "avg_trade": (float(report.net_profit) / closed) if closed else 0.0,
         "best_trade": best,
         "worst_trade": worst,
         "max_drawdown": max_dd,
@@ -9553,8 +9635,8 @@ def _metrics_streaming_complete(receipt, report, failure, initial_capital=None) 
     for name in ("count", "empty", "first_time_ms", "last_time_ms"):
         if getattr(plan.extent, name) != getattr(actual, name):
             return False
-    # A curve-free annualization diagnostic needs the fold's own final mark
-    # and exported capital. The older first-mark proof requires a real curve.
+    # Validate the fold's final point as a witness. Without the curve only
+    # exported capital can establish the starting balance.
     if (actual.count > 0 and (not report.equity_curve or report.equity_curve_len <= 0)
             and math.isfinite(report.metrics.equity.cagr)):
         if (receipt.actual_last_equity_valid != 1
@@ -9683,12 +9765,12 @@ class _MetricsOnlyRun:
                 if (receipt.actual_extent.count > 0
                         and (not report.equity_curve or report.equity_curve_len <= 0)
                         and math.isfinite(report.metrics.equity.cagr)):
-                    # With validated exported capital the shared helper reads
-                    # only these three endpoint fields. No first mark is inferred.
+                    # The receipt lacks the point's open profit. Start with
+                    # the balance after fees so the writer adds open_pl once.
                     self.annualization_endpoints = (
                         {"time_ms": receipt.actual_extent.first_time_ms},
                         {"time_ms": receipt.actual_extent.last_time_ms,
-                         "equity": receipt.actual_last_equity},
+                         "equity": capital + report.net_profit},
                     )
                     self.annualization_capital = capital
                 return self.result(settings_receipt)
@@ -9735,6 +9817,17 @@ class _MetricsOnlyRun:
             if self.failure is None and recovered is not None and recovered.route == 3:
                 raise _engine_invariant("the legacy metrics recovery requested another run")
         return self.result(recovered_settings)
+
+
+def _trade_start_ms(text):
+    try:
+        stamp = int(text)
+    except ValueError:
+        pass
+    else:
+        if _INT64_MIN <= stamp < 1 << 63:
+            return stamp
+    raise argparse.ArgumentTypeError(f"invalid int value: {text!r}")
 
 
 def _nonnegative_int64(text, description):

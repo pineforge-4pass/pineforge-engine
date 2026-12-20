@@ -20,7 +20,14 @@ public:
     std::vector<std::string> callback_ids;
     std::uint64_t a_incarnation = 0;
     std::uint64_t c_incarnation = 0;
+    std::uint64_t a_ordinal = 0, c_ordinal = 0;
     int flat_callbacks = 0;
+
+    void on_native_applied_event(const native_order::ExecutionAppliedEvent& event,
+                                 const NativeDecisionContext&) override {
+        if (event.request().label == "A") a_ordinal = event.request().call_ordinal;
+        if (event.request().label == "C") c_ordinal = event.request().call_ordinal;
+    }
 
     void on_source_bar(const Bar&) override {
         if (pine_bar_index() == 0) {
@@ -30,8 +37,8 @@ public:
             strategy_order("A", false, 2.0, 110.0, missing, "G", 1);
             strategy_order("C", true, 7.0, 80.0);
             after_placement = pending_rows(this);
-            if (const auto* row = find(after_placement, "A")) a_incarnation = row->incarnation;
-            if (const auto* row = find(after_placement, "C")) c_incarnation = row->incarnation;
+            a_incarnation = standing_place("A");
+            c_incarnation = standing_place("C");
         } else if (pine_bar_index() == 2) {
             if (physical_position().signed_units == 0.0) ++flat_callbacks;
             for (const auto& row : pending_rows(this)) callback_ids.emplace_back(row.id);
@@ -48,17 +55,27 @@ int main() {
     };
     IdentityProbe probe; probe.run(bars, 5, "1", "1");
     REQUIRE(probe.last_error().empty());
-    REQUIRE(probe.a_incarnation != 0);
-    REQUIRE(probe.c_incarnation != 0);
-    REQUIRE(probe.a_incarnation != probe.c_incarnation);
+    const auto* a = find(probe.after_placement, "A");
+    const auto* b = find(probe.after_placement, "B");
+    const auto* c = find(probe.after_placement, "C");
     REQUIRE(probe.after_placement.size() == 3);
-    REQUIRE(find(probe.after_placement, "A") != nullptr);
-    REQUIRE(find(probe.after_placement, "B") != nullptr);
-    REQUIRE(find(probe.after_placement, "C") != nullptr);
-    REQUIRE(find(probe.after_placement, "A")->oca_type == 1);
-    REQUIRE(std::strcmp(find(probe.after_placement, "A")->oca_name, "G") == 0);
-    REQUIRE(find(probe.after_placement, "A")->created_seq != 0);
-    REQUIRE(find(probe.after_placement, "C")->created_seq != 0);
+    REQUIRE(a != nullptr);
+    REQUIRE(b != nullptr);
+    REQUIRE(c != nullptr);
+    if (!a || !b || !c) return 1;
+    REQUIRE(a->is_long == 0 && a->limit_price == 110.0 && a->qty == 2.0);
+    REQUIRE(b->is_long == 1 && b->stop_price == 120.0 && b->qty == 1.0);
+    REQUIRE(c->is_long == 1 && c->limit_price == 80.0 && c->qty == 7.0);
+    REQUIRE(a->oca_type == 1 && std::strcmp(a->oca_name, "G") == 0);
+    REQUIRE(b->oca_type == 1 && std::strcmp(b->oca_name, "G") == 0);
+    REQUIRE(c->oca_type == 0 && c->oca_name[0] == '\0');
+    for (const auto& row : probe.after_placement) {
+        // Derived from the general path (no special case); no TradingView reading; probe P-LL-oca-identity filed
+        REQUIRE(row.incarnation == 0 && row.created_seq == 0);
+    }
+    REQUIRE(probe.a_incarnation != probe.c_incarnation);
+    REQUIRE(probe.a_ordinal != 0 && probe.a_ordinal == probe.a_incarnation);
+    REQUIRE(probe.c_ordinal != 0 && probe.c_ordinal == probe.c_incarnation);
     REQUIRE(probe.trade_count() == 1);
     REQUIRE(probe.get_trade(0).entry_id == "seed");
     REQUIRE(probe.get_trade(0).exit_id == "A");

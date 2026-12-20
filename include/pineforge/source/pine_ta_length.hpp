@@ -15,7 +15,7 @@
 // * A simple length is fixed for the whole run: TradingView answers exactly
 //   the const-length call (rec-simple: ta.rsi/ema/rma/atr, chart and a
 //   request.security("5") payload, 150/150 bars on BINANCE:BTCUSDT 15 and
-//   NYSE:F 15; win-qual: a sparse ta.lowest / ta.highestbars / ta.sma with a
+//   NYSE:US_EQ_B 15; win-qual: a sparse ta.lowest / ta.highestbars / ta.sma with a
 //   simple length equals the const one on 46/46 calls). FirstCallBound builds
 //   the fixed-length class from the arguments of the site's first execution.
 // * A series length re-windows every call: SeriesHighest, SeriesLowest,
@@ -63,9 +63,9 @@ int simple_ta_length(double value, const char* function, const char* argument);
 int simple_ta_length(int value, const char* function, const char* argument);
 int simple_ta_length(std::int64_t value, const char* function, const char* argument);
 
-// A number argument of the classes below as the double they take: an int or
-// int64 na (the integer sentinel, not a NaN) stays na.
-inline double ta_number(double value) { return value; }
+// A missing numeric argument reaches a TA call as a double NaN, including
+// either infinity or the integer na sentinel. The source value keeps its sign.
+inline double ta_number(double value) { return is_na(value) ? na<double>() : value; }
 inline double ta_number(int value) {
     return is_na(value) ? na<double>() : static_cast<double>(value);
 }
@@ -309,7 +309,7 @@ class HeldHistory {
 public:
     static constexpr std::size_t kChunk = 1024;
 
-    HeldHistory() : HeldHistory(window_cache_capacity()) {}
+    HeldHistory() : HeldHistory(WindowCacheScope::current()) {}
     explicit HeldHistory(WindowCacheCapacity cache)
         : values_(cache) {}
     bool empty() const { return count_ == 0; }
@@ -361,7 +361,7 @@ public:
     // TradingView compatibility value, not the default run policy.
     static constexpr long long kMaxBarsBack = 15000;
 
-    SeriesWindowExtreme() : SeriesWindowExtreme(window_cache_capacity()) {}
+    SeriesWindowExtreme() : SeriesWindowExtreme(WindowCacheScope::current()) {}
     explicit SeriesWindowExtreme(WindowCacheCapacity cache);
     struct Result {
         double value;     // na: warm-up, or no member
@@ -450,15 +450,12 @@ public:
     void observe_owned_storage(OwnedStorage& out) const noexcept;
 
 private:
-    void append(double src);
-    void replace_last(double src);
-    double history_at(std::size_t offset) const;
     double evaluate(double src, std::uint64_t length, double percentage, bool replace);
 
-    std::vector<double> history_;
+    WindowCacheCapacity cache_ = WindowCacheScope::current();
+    ::pineforge::detail::TaSamples history_{cache_};
     std::optional<ta::PercentileWindow> window_;
     std::size_t window_length_ = 0;
-    std::size_t next_ = 0;
     std::int64_t max_lookback_ = ::pineforge::detail::ta_lookback_limit();
 };
 
@@ -469,7 +466,7 @@ private:
 // whole run. TradingView accepts a series factor but never reads it again:
 // with factors 1, 1.75, 2, 4, 4.5 and 5.5 after a first bar at 3 the line and
 // direction equal ta.supertrend(3, 10) on 330/330 bars of BINANCE:BTCUSDT 15
-// and NYSE:F 15 (tv/val st-factor); a factor of 2 on bar 0 only reads as 2 on
+// and NYSE:US_EQ_B 15 (tv/val st-factor); a factor of 2 on bar 0 only reads as 2 on
 // 112/112 bars; an na first factor reads as na: the lower band sticks at 0 and
 // the answer alternates 0 / na with direction -1 / 1 once atr[1] is valid,
 // 120/120 (st-latch A and B). The warm-up is the reference's too: bar 0
@@ -514,13 +511,13 @@ private:
 // to keep length - 1 previous sources (or all that exist). With na, adjust
 // to length instead and insert nothing. Each step adds its two-sum error to
 // a separate double C. Emit (S + C) / length without folding C back into S.
-// Overflow and retained infinities use the fixed window's recovery rule.
+// If a running addition overflows, this call returns na from that bar on.
 // Recompute starts from the same pre-bar sum, correction, active count and
 // history even when the length changes. Copies retain that checkpoint;
 // storage detaches on mutation. Cache capacity controls residency only.
 class SeriesSma {
 public:
-    SeriesSma() : SeriesSma(window_cache_capacity()) {}
+    SeriesSma() : SeriesSma(WindowCacheScope::current()) {}
     explicit SeriesSma(WindowCacheCapacity cache) : history_(cache) {}
     // Copy even from an rvalue: the source's counts still name its history.
     SeriesSma(const SeriesSma&) = default;
@@ -532,15 +529,16 @@ public:
     }
 
 private:
+    friend class SeriesMathSum;
+    enum class Output { Mean, Sum, ReplaySum };
     std::uint64_t checked_length(double current_length) const;
     void ensure_capacity(std::size_t count);
-    double update(double source, std::uint64_t length, bool replace);
+    double update(double source, std::uint64_t length, bool replace, Output output = Output::Mean);
 
     struct Window {
         double sum = 0.0;
         double correction = 0.0;
         std::size_t count = 0;
-        bool exact_recovery = false;
     };
 
     ::pineforge::detail::WindowValues<double> history_;
@@ -585,32 +583,8 @@ private:
 // na on every call, as the two classes do. The length is taken as the int
 // the classes take; no length stops the run here.
 class PositionalLag {
-    // Newest first from head_, as ta::Change keeps its history. The ring
-    // grows as calls arrive, so a large length costs nothing before that
-    // many calls have been made.
-    std::vector<double> lag_slots_;
-    std::size_t head_ = 0;
-    std::size_t size_ = 0;
+    ::pineforge::detail::TaSamples lag_slots_;
     int length_;
-
-    std::size_t index(std::size_t offset) const noexcept {
-        const std::size_t position = head_ + offset;
-        return position < lag_slots_.size() ? position : position - lag_slots_.size();
-    }
-    // Room for one more slot while fewer than `keep` are held. Nothing
-    // changes if the allocation fails.
-    void ensure_room(std::size_t keep) {
-        if (size_ < lag_slots_.size() || size_ >= keep) return;
-        const std::size_t capacity = lag_slots_.size();
-        const std::size_t initial = keep < 8 ? keep : std::size_t{8};
-        const std::size_t missing = keep - capacity;
-        const std::size_t next =
-            capacity == 0 ? initial : capacity + (capacity < missing ? capacity : missing);
-        std::vector<double> grown(next);
-        for (std::size_t i = 0; i < size_; ++i) grown[i] = lag_slots_[index(i)];
-        lag_slots_.swap(grown);
-        head_ = 0;
-    }
 
 public:
     explicit PositionalLag(int length) : length_(length) {}
@@ -623,16 +597,11 @@ public:
     bool step(double src, bool advance, double& previous) {
         if (length_ < 0) return false;
         const std::size_t keep = static_cast<std::size_t>(length_) + 1;
-        if (advance || size_ == 0) {
-            ensure_room(keep);
-            head_ = head_ ? head_ - 1 : lag_slots_.size() - 1;
-            lag_slots_[head_] = src;
-            if (size_ < keep) ++size_;
-        } else {
-            lag_slots_[head_] = src;
-        }
-        if (size_ < keep) return false;
-        previous = lag_slots_[index(keep - 1)];
+        if (advance || lag_slots_.empty())
+            ::pineforge::detail::append_window_sample(lag_slots_, src, keep);
+        else lag_slots_.replace_back(src);
+        if (lag_slots_.size() < keep) return false;
+        previous = lag_slots_.front();
         return true;
     }
     void observe_owned_storage(OwnedStorage& out) const noexcept {
@@ -1278,24 +1247,15 @@ using PineFixedStoch = PineFixedLength<ta::Stoch>;
 using PineFixedWpr = PineFixedLength<ta::WPR>;
 using PineFixedDmi = PineFixedDmiLengths<PineDmiReference>;
 
-// ta.sma with a constant or input length. TradingView reads a quotient with a zero divisor
-// (positive or negative infinity) as na inside the average: it enters no window and the mean
-// of the earlier bars holds (recorded with an average of three bars over five such bars).
-// ta::SMA keeps an infinite source in its window, as IEEE addition does, so this call reads
-// such a source as na before it reaches ta::SMA. The series-length call (SeriesSma) is not
-// changed: no recording covers it.
+// ta.sma with a constant or input length. SMA itself skips missing sources.
 class PineFixedSma : public PineFixedLength<ta::SMA> {
-    static double finite_or_na(double source) {
-        return std::isfinite(source) ? source : na<double>();
-    }
-
 public:
     using PineFixedLength<ta::SMA>::PineFixedLength;
     double compute(double source) {
-        return PineFixedLength<ta::SMA>::compute(finite_or_na(source));
+        return PineFixedLength<ta::SMA>::compute(source);
     }
     double recompute(double source) {
-        return PineFixedLength<ta::SMA>::recompute(finite_or_na(source));
+        return PineFixedLength<ta::SMA>::recompute(source);
     }
 };
 

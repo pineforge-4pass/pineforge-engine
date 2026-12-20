@@ -160,6 +160,7 @@ def retained_input(directory, *, columns=5, count=8, outputs=True, metadata=True
         ("open_at_end", "bool", ""), ("entry_incarnation", "u64", ""),
         ("close_cause", "i64", ""), ("entry_id", "str", ""),
         ("exit_id", "str", ""), ("exit_comment", "str", ""),
+        ("entry_commission", "f64?", "account_ccy"),
     )
     records = [
         descriptor("E", (("time_ms", "i64", "unix_ms"), ("equity", "f64?", "account_ccy"),
@@ -189,7 +190,7 @@ def retained_input(directory, *, columns=5, count=8, outputs=True, metadata=True
             ["E", timestamp, 10000.0 + index, -0.0],
             ["T", index + 1, "long" if index % 2 else "short", timestamp, timestamp + 60000,
              100.0, 101.0, 2.0, pnl, pnl / 2.0, 4.0, -2.0, 0.25,
-             index, index + 1, index == count - 1, index + 1, 1, "entry", "exit", "closed"],
+             index, index + 1, index == count - 1, index + 1, 1, "entry", "exit", "closed", 0.125],
         ]
         if outputs:
             values = [(-0.0, None, 1e-300, 4294967295.0)[(slot + index) % 4]
@@ -231,13 +232,22 @@ def retained_input(directory, *, columns=5, count=8, outputs=True, metadata=True
                                  header=header, rows=rows, source=source)
 
 
+def reference_trade(fields, row):
+    """One trade row as the converter writes it: the first sixteen fields, then the
+    entry fee when the stored run carries that column last."""
+    trade = dict(zip(fields[:16], row[:16]))
+    if fields[-1] == "entry_commission":
+        trade["entry_commission"] = row[-1]
+    return trade
+
+
 def reference_report(case):
     """Small independent oracle from the input schema and presentation."""
     populations = {entry["type"]: [] for entry in case.header["records"]}
     for row in case.rows:
         populations[row[0]].append(row[1:])
     trade_fields = next(entry["fields"] for entry in case.header["records"] if entry["type"] == "T")
-    trades = [dict(zip(trade_fields[:16], row[:16])) for row in populations["T"]]
+    trades = [reference_trade(trade_fields, row) for row in populations["T"]]
     equity = [dict(zip(("time_ms", "equity", "open_profit"), row)) for row in populations["E"]]
     pnls = [trade["pnl"] for trade in trades]
     total, peak, drawdown = 0.0, 0.0, 0.0
@@ -245,16 +255,21 @@ def reference_report(case):
         total += pnl
         peak = max(peak, total)
         drawdown = min(drawdown, total - peak)
-    wins = sum(pnl > 0 for pnl in pnls)
-    summary = dict(total_trades=len(trades), wins=wins, losses=sum(pnl < 0 for pnl in pnls),
-                   win_rate_pct=round(wins / len(pnls) * 100.0 if pnls else 0.0, 4),
-                   net_pnl=total, avg_trade=total / len(pnls) if pnls else 0.0,
-                   best_trade=max(pnls) if pnls else 0.0,
-                   worst_trade=min(pnls) if pnls else 0.0, max_drawdown=drawdown)
+    closed = [row["pnl"] for row in trades if not row["open_at_end"]]
+    wins = sum(pnl > 0 for pnl in closed)
+    total = sum(closed, 0.0) - sum(row[20] for row in populations["T"] if row[14])
+    summary = dict(total_trades=len(closed), wins=wins, losses=sum(pnl < 0 for pnl in closed),
+                   win_rate_pct=round(wins / len(closed) * 100.0 if closed else 0.0, 4),
+                   net_pnl=total, avg_trade=total / len(closed) if closed else 0.0,
+                   best_trade=max(closed, default=0.0),
+                   worst_trade=min(closed, default=0.0), max_drawdown=drawdown)
     metrics = {}
     for name, selected in (("all", trades),
                            ("longs", [row for row in trades if row["side"] == "long"]),
                            ("shorts", [row for row in trades if row["side"] == "short"])):
+        paid = sum(populations["T"][row["n"] - 1][20] for row in selected if row["open_at_end"])
+        selected = [row for row in selected if not row["open_at_end"]]
+        net = sum((row["pnl"] for row in selected), 0.0) - paid
         streaks = []
         for positive in (True, False):
             streaks.append(max((len(list(group)) for sign, group in itertools.groupby(
@@ -264,6 +279,10 @@ def reference_report(case):
             num_trades=len(selected), num_wins=sum(row["pnl"] > 0 for row in selected),
             num_losses=sum(row["pnl"] < 0 for row in selected),
             num_even=sum(row["pnl"] == 0 for row in selected),
+            net_profit=net,
+            gross_loss=sum((-row["pnl"] for row in selected if row["pnl"] < 0), 0.0) + paid,
+            avg_trade=net / len(selected) if selected else None,
+            commission_paid=sum((row["commission"] for row in selected), 0.0) + paid,
             max_consecutive_wins=streaks[0], max_consecutive_losses=streaks[1])
     document = dict(engine="pineforge", summary=summary, trades=trades,
                     metrics=metrics, equity_curve=equity)

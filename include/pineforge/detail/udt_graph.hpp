@@ -117,6 +117,11 @@
 #include <memory>
 #include <type_traits>
 
+namespace pineforge::detail {
+struct ElementCharges;
+class ElementStore;
+}
+
 namespace pineforge::detail::o1 {
 
 // One generated descriptor per UDT schema. Only the numeric tag and the two
@@ -128,7 +133,31 @@ struct UdtType {
 };
 
 class UdtGraph {
+    friend class ::pineforge::detail::ElementStore;
 public:
+    // An escaped native reference must survive collect(), but reading an
+    // object must not create a durable root or advance the Store ID sequence.
+    // The links live in the charged native owner. The graph outlives every
+    // pin; no pin is needed for an edge held in another graph node.
+    class NativePin {
+        friend class UdtGraph;
+        Id id_;
+        NativePin* next_;
+        NativePin** previous_;
+    public:
+        NativePin(UdtGraph& graph, Id id) noexcept
+            : id_(id), next_(graph.pins_), previous_(&graph.pins_) {
+            if (next_) next_->previous_ = &next_;
+            graph.pins_ = this;
+        }
+        NativePin(const NativePin&) = delete;
+        NativePin& operator=(const NativePin&) = delete;
+        ~NativePin() {
+            *previous_ = next_;
+            if (next_) next_->previous_ = previous_;
+        }
+    };
+
     // Creates the control record. The Store is borrowed for the graph's life.
     explicit UdtGraph(Store&);
     UdtGraph(const UdtGraph&) = delete;
@@ -248,6 +277,11 @@ private:
 
     Store& store_;
     Id control_ = 0;
+    NativePin* pins_ = nullptr;
+    // Physical read/accounting state is not part of the graph digest.
+    std::weak_ptr<ElementCharges> element_charges_;
+    Id cached_edges_ = kNullId;
+    std::uint64_t edge_epoch_ = 0;
 };
 
 } // namespace pineforge::detail::o1

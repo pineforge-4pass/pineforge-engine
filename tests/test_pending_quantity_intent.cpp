@@ -15,6 +15,20 @@
 namespace prior_mirror {
 #include "fixtures/pending_quantity/c45_pending_order_mirror.hpp"
 }
+// The frozen v2 mirror (fixtures/pending_order_mirror/v2) is the whole 2.0.0
+// layout; every later live mirror keeps it as its prefix.
+#pragma push_macro("PF_PENDING_ORDER_STRUCT_VERSION")
+#pragma push_macro("PF_PENDING_ORDER_FIELD_COUNT")
+#pragma push_macro("PF_PENDING_ORDER_STR_CAP")
+#undef PF_PENDING_ORDER_STRUCT_VERSION
+#undef PF_PENDING_ORDER_FIELD_COUNT
+#undef PF_PENDING_ORDER_STR_CAP
+namespace frozen_v2 {
+#include "fixtures/pending_order_mirror/v2/pending_order_mirror.hpp"
+}
+#pragma pop_macro("PF_PENDING_ORDER_STR_CAP")
+#pragma pop_macro("PF_PENDING_ORDER_FIELD_COUNT")
+#pragma pop_macro("PF_PENDING_ORDER_STRUCT_VERSION")
 
 using namespace pineforge;
 using pineforge::source::PendingOrder;
@@ -126,6 +140,14 @@ static_assert(offsetof(pf_pending_order_v1_t, dormant_trail_leg_dead) == offseto
 static_assert(offsetof(pf_pending_order_v1_t, suppressed_close_consumed_ledger_qty) == offsetof(prior_mirror::pf_pending_order_v1_t, suppressed_close_consumed_ledger_qty), "legacy suppressed_close_consumed_ledger_qty offset");
 static_assert(offsetof(pf_pending_order_v1_t, suppressed_close_retired_ledger_qty) == offsetof(prior_mirror::pf_pending_order_v1_t, suppressed_close_retired_ledger_qty), "legacy suppressed_close_retired_ledger_qty offset");
 static_assert(offsetof(pf_pending_order_v1_t, short_seed_collision_role) == offsetof(prior_mirror::pf_pending_order_v1_t, short_seed_collision_role), "legacy short_seed_collision_role offset");
+#define PF_V2_FIELD(name) \
+    static_assert(offsetof(pf_pending_order_v1_t, name) == offsetof(frozen_v2::pf_pending_order_v1_t, name) \
+                      && sizeof(pf_pending_order_v1_t::name) == sizeof(frozen_v2::pf_pending_order_v1_t::name), \
+                  "live keeps the v2 offset and size of " #name);
+#include "fixtures/pending_order_mirror/v2/v2_fields.inc"
+#undef PF_V2_FIELD
+static_assert(sizeof(pf_pending_order_v1_t) >= sizeof(frozen_v2::pf_pending_order_v1_t),
+              "live fields append after the v2 layout");
 namespace pineforge {
 void fill_pending_order_mirror(const source::PendingOrder&, pf_pending_order_v1_t*);
 }
@@ -335,6 +357,24 @@ void legacy_mirror_prefix_and_new_facts() {
     CHECK(std::memcmp(prefix.data(),&out,sizeof(prior_mirror::pf_pending_order_v1_t)) == 0);
     for (size_t i=sizeof(prior_mirror::pf_pending_order_v1_t); i<prefix.size(); ++i)
         CHECK(prefix[i] == 0xA5);
+    // A caller compiled against the frozen v2 mirror gets exactly its bytes.
+    std::vector<unsigned char> v2_prefix(sizeof(out),0xA5);
+    CHECK(strategy_pending_order_get(&b,0,v2_prefix.data(),sizeof(frozen_v2::pf_pending_order_v1_t)) == 0);
+    CHECK(std::memcmp(v2_prefix.data(),&out,sizeof(frozen_v2::pf_pending_order_v1_t)) == 0);
+    for (size_t i=sizeof(frozen_v2::pf_pending_order_v1_t); i<v2_prefix.size(); ++i)
+        CHECK(v2_prefix[i] == 0xA5);
+    // The struct_version + size header is the smallest buffer served; one byte
+    // less is refused with nothing written.
+    const size_t header = offsetof(pf_pending_order_v1_t, size) + sizeof(out.size);
+    std::vector<unsigned char> head(sizeof(out),0xA5);
+    CHECK(strategy_pending_order_get(&b,0,head.data(),header) == 0);
+    CHECK(std::memcmp(head.data(),&out,header) == 0);
+    for (size_t i=header; i<head.size(); ++i)
+        CHECK(head[i] == 0xA5);
+    std::vector<unsigned char> short_head(sizeof(out),0xA5);
+    CHECK(strategy_pending_order_get(&b,0,short_head.data(),header - 1) == -1);
+    for (unsigned char byte : short_head)
+        CHECK(byte == 0xA5);
     PendingOrder plain{};
     fill_pending_order_mirror(plain,&out);
     CHECK(out.quantity_intent_kind == 0 && out.quantity_reservation_present == 0);

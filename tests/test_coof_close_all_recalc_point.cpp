@@ -115,20 +115,20 @@ int main() {
     // resting first limit sells one at 105. Its fill adds a 112 limit and
     // a market close. Both reach the high; the close takes both units at 124.
     bool ok = check("close competes with gained limit", true, true, 2,
-                    {{"first", 2, 105, 1}, {"__close__", 2, 124, 2}});
+                    {{"first", 2, 105, 1}, {"Close position order", 2, 124, 2}});
     // Without either sibling, the same 105 fill leaves two for the next
     // point, 124. No other exit can account for them.
     ok &= check("close alone after fill", true, false, 2,
-                {{"first", 2, 105, 1}, {"__close__", 2, 124, 2}});
+                {{"first", 2, 105, 1}, {"Close position order", 2, 124, 2}});
     // Without fill recalculation, bar 1's close arms the 105 limit. It
     // sells one on bar 2. Only the closing calculation can issue the market
     // close and add the 112 limit; the new leg is queued behind the close.
     // Bar 3 opens at 112 and the close takes both remaining units there.
     ok &= check("bar close with fill recalculation off", false, true, 2,
-                {{"first", 2, 105, 1}, {"__close__", 3, 112, 2}});
+                {{"first", 2, 105, 1}, {"Close position order", 3, 112, 2}});
     // The extra signal bar puts the entry fill at bar 0's open. Bar 1's
     // 99..101 reaches neither 60 nor 105: its only close_all is at its
     // close. All three sell at bar 2's open of 100 before the rise to 124.
-    ok &= check("bar close without a fill", true, true, 1, {{"__close__", 2, 100, 3}});
+    ok &= check("bar close without a fill", true, true, 1, {{"Close position order", 2, 100, 3}});
     return ok ? 0 : 1;
 }

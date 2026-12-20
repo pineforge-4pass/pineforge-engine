@@ -36,10 +36,15 @@ void near(double actual, double expected) {
 struct Host final : NativeStrategyHost {
     std::function<void(Host&)> beginning;
     std::function<void(Host&)> calculation;
+    std::function<void(Host&, const no::ExecutionAppliedEvent&)> applied;
     int calculations = 0;
     uint64_t sequence = 0;
 
     void on_native_run_begin() override { if (beginning) beginning(*this); }
+    void on_native_applied(const no::ExecutionAppliedEvent& event,
+                           const NativeDecisionContext&) override {
+        if (applied) applied(*this, event);
+    }
     void on_native_bar(const Bar&, const NativeDecisionContext&) override {
         ++calculations;
         if (calculation) calculation(*this);
@@ -124,6 +129,12 @@ std::vector<Event> events(const Host& h, const no::RequestHandle& handle) {
 std::vector<no::ExecutionAppliedEvent> fills(const Host& h, const no::RequestHandle& handle) {
     return events<no::ExecutionAppliedEvent>(h, handle);
 }
+std::vector<no::ExecutionAppliedEvent> parent_fills(const Host& h) {
+    std::vector<no::ExecutionAppliedEvent> result;
+    for (const auto& event : events<no::ExecutionAppliedEvent>(h))
+        if (event.request().label == "parent") result.push_back(event);
+    return result;
+}
 std::vector<no::CancelledEvent> cancellations(const Host& h, const no::RequestHandle& handle) {
     return events<no::CancelledEvent>(h, handle);
 }
@@ -144,7 +155,10 @@ void check_point_budget(const no::ExecutionAppliedEvent& event, double filled) {
     REQUIRE(before && after);
     CHECK(before->point_ordinal == event.cursor.point.ordinal);
     CHECK(after->point_ordinal == before->point_ordinal);
-    near(before->left, filled);
+    // rules :97,150. expectation corrected: C4 grant 2 -> 5, because
+    // only the fill is capped by the target. Three units go unfilled.
+    near(before->left, units_before(event));
+    near(before->left - units_after(event), filled);
     near(after->left, 0);
     near(event.filled_working, filled);
 }
@@ -190,29 +204,35 @@ void independent_reduce_budget(double sign) {
     Host h; start(h, sign > 0 ? "C3-long" : "C3-short");
     const auto seed = put(h, tx(sign * 5, "seed")); h.tick(0, 100);
     const auto cycle = opening_cycle(h, seed);
-    auto closing = reduce(5, "C3"); closing.capacity = no::PointBudget{2};
-    const auto handle = put(h, closing);
-    h.tick(1, 100); h.tick(2, 100); h.tick(3, 100);
+    const double closed[] = {2, 2, 1};
+    const double before[] = {5, 3, 1};
+    const double after[] = {3, 1, 0};
+    std::vector<no::ExecutionAppliedEvent> f;
+    for (int i = 0; i < 3; ++i) {
+        near(sign * h.physical_position().signed_units, before[i]);
+        const auto order = put(h, reduce(closed[i], "C3"));
+        h.tick(i + 1, 100);
+        near(sign * h.physical_position().signed_units, after[i]);
+        const auto rows = fills(h, order);
+        f.insert(f.end(), rows.begin(), rows.end());
+    }
+    REQUIRE(f.size() == 3);
+    const auto handle = f.front().handle();
     const auto bound = events<no::CloseBoundEvent>(h, handle);
     REQUIRE(bound.size() == 1);
     CHECK(bound[0].cycle == cycle);
     CHECK(bound[0].side == (sign > 0 ? no::Side::Long : no::Side::Short));
     CHECK(std::holds_alternative<no::UnboundBookClose>(bound[0].before));
     REQUIRE(std::holds_alternative<no::BookClose>(bound[0].after));
-    const auto f = fills(h, handle);
-    REQUIRE(f.size() == 3);
-    const double closed[] = {2, 2, 1};
-    const double before[] = {5, 3, 1};
-    const double after[] = {3, 1, 0};
     for (size_t i = 0; i < 3; ++i) {
         near(f[i].closed_units, closed[i]); CHECK(f[i].opened_units == 0);
-        near(units_before(f[i]), before[i]); near(units_after(f[i]), after[i]);
+        near(units_before(f[i]), closed[i]); near(units_after(f[i]), 0);
         check_point_budget(f[i], closed[i]);
-        CHECK(f[i].terminal == (i == 2));
+        CHECK(f[i].terminal);
         CHECK(std::holds_alternative<execution::Book>(f[i].scope));
         if (i < 2) {
             CHECK(f[i].cycle_before == cycle && f[i].cycle_after == cycle);
-            CHECK(!f[i].terminal_reason);
+            CHECK(f[i].terminal_reason == no::AppliedTerminalReason::WorkingUnitsSatisfied);
         }
     }
     CHECK(f[0].cursor.point.ordinal != f[1].cursor.point.ordinal);
@@ -233,7 +253,7 @@ void independent_reduce_budget(double sign) {
 void target_exhausted_remainder(double sign) {
     Host h; start(h, sign > 0 ? "C4-long" : "C4-short");
     put(h, tx(sign * 2, "seed")); h.tick(0, 100);
-    auto closing = reduce(5, "C4"); closing.capacity = no::PointBudget{2};
+    auto closing = reduce(5, "C4");
     const auto handle = put(h, closing);
     h.tick(1, 100);
     const auto f = fills(h, handle);
@@ -416,14 +436,18 @@ void parent_match_rejected_cascade(double sign) {
     finish(h);
 }
 
-void parent_no_effect_cascade(double sign) {
+void no_effect_cancels_close_without_creating_opening(double sign) {
     Host h; start(h, sign > 0 ? "O2-noeffect-long" : "O2-noeffect-short");
     const auto parent = put(h, reduce(1, "flat-parent"));
-    auto child_req = tx(sign, "child");
+    auto child_req = reduce(1, "child");
     child_req.owner = no::WaitForApplied{parent};
     const auto child = put(h, child_req);
+    h.applied = [&](Host& host, const no::ExecutionAppliedEvent& event) {
+        if (event.handle() == parent) put(host, tx(sign, "never-born"));
+    };
     h.tick(0, 100);
     const auto none = events<no::NoEffectEvent>(h, parent);
+    CHECK(events<no::AcceptedEvent>(h).size() == 2);
     REQUIRE(none.size() == 1);
     CHECK(std::holds_alternative<no::UnboundBookClose>(none[0].authority));
     one_cancel(h, child, no::CancelReason::OwnerGone, none[0].ordinal);
@@ -438,14 +462,14 @@ void partial_parent_oneshot_flatten(double sign) {
     Host h; start(h, sign > 0 ? "O3-long" : "O3-short");
     const auto a = put(h, tx(sign, "A")); h.tick(0, 100);
     const auto cycle = opening_cycle(h, a);
-    auto parent_req = tx(sign * 2, "parent"); parent_req.capacity = no::PointBudget{1};
+    auto parent_req = tx(sign, "parent");
     const auto parent = put(h, parent_req);
     auto child_req = flatten("oneshot"); child_req.owner = no::WaitForApplied{parent};
     const auto child = put(h, child_req);
     h.tick(1, 100);
     const auto pf = fills(h, parent), cf = fills(h, child);
     REQUIRE(pf.size() == 1 && cf.size() == 1);
-    near(pf[0].opened_units, sign); CHECK(!pf[0].terminal);
+    near(pf[0].opened_units, sign); CHECK(pf[0].terminal);
     CHECK(pf[0].cycle_after == cycle);
     CHECK(cf[0].terminal);
     REQUIRE(cf[0].terminal_reason);
@@ -460,23 +484,24 @@ void partial_parent_oneshot_flatten(double sign) {
     near(lot_of(h, a)->qty, 1);
     CHECK(lot_of(h, parent) == nullptr);
     near(h.physical_position().signed_units, sign);
+    const auto next = put(h, parent_req);
     h.tick(2, 100);
-    const auto later = fills(h, parent);
+    const auto later = parent_fills(h);
     REQUIRE(later.size() == 2);
     CHECK(later[1].terminal);
     near(later[1].opened_units, sign);
     CHECK(later[1].cycle_after == cycle);
     CHECK(fills(h, child).size() == 1);
     no_cancel(h, child);
-    REQUIRE(lot_of(h, a) && lot_of(h, parent));
-    near(lot_of(h, a)->qty, 1); near(lot_of(h, parent)->qty, 1);
+    REQUIRE(lot_of(h, a) && lot_of(h, next));
+    near(lot_of(h, a)->qty, 1); near(lot_of(h, next)->qty, 1);
     near(h.physical_position().signed_units, sign * 2);
     finish(h);
 }
 
 void replacement_keeps_predecessor_scope(double sign) {
     Host h; start(h, sign > 0 ? "O4-long" : "O4-short");
-    auto parent_req = tx(sign * 2, "parent"); parent_req.capacity = no::PointBudget{1};
+    auto parent_req = tx(sign, "parent");
     const auto parent = put(h, parent_req);
     auto child_req = reduce(1, "armed-child");
     child_req.owner = no::WaitForApplied{parent};
@@ -485,7 +510,7 @@ void replacement_keeps_predecessor_scope(double sign) {
     h.tick(0, 100);
     const auto first = fills(h, parent);
     REQUIRE(first.size() == 1);
-    CHECK(!first[0].terminal);
+    CHECK(first[0].terminal);
     const auto cycle = first[0].cycle_after;
     const auto armed = events<no::ArmedEvent>(h, child);
     REQUIRE(armed.size() == 1);
@@ -493,7 +518,9 @@ void replacement_keeps_predecessor_scope(double sign) {
     REQUIRE(opened);
     CHECK(opened->opening == parent && opened->cycle == cycle);
     CHECK(fills(h, child).empty());
-    const auto replaced = h.replace(parent, tx(sign, "successor"));
+    // Replacing the next entry with the same label cannot retarget the armed close.
+    const auto pending = put(h, parent_req);
+    const auto replaced = h.replace(pending, tx(sign, "successor"));
     REQUIRE(replaced.status == no::ReplaceStatus::Replaced);
     REQUIRE(replaced.successor);
     no_cancel(h, child);
@@ -517,16 +544,23 @@ void replacement_keeps_predecessor_scope(double sign) {
     finish(h);
 }
 
-void close_only_parent_arms_transaction(double sign) {
+void opening_is_born_in_close_callback(double sign) {
     Host h; start(h, sign > 0 ? "O5-long" : "O5-short");
     put(h, tx(sign, "seed")); h.tick(0, 100);
     const auto parent = put(h, flatten("close-only"));
     auto reduce_req = reduce(1, "closing-child");
     reduce_req.owner = no::WaitForApplied{parent};
     const auto closing = put(h, reduce_req);
-    auto tx_req = tx(sign, "transaction-child");
-    tx_req.owner = no::WaitForApplied{parent};
-    const auto opening = put(h, tx_req);
+    auto early = tx(sign, "too-early");
+    early.owner = no::WaitForApplied{parent};
+    const auto refused = h.submit(early);
+    CHECK(refused.status == no::SubmitStatus::Rejected);
+    CHECK(refused.reason == no::RequestRejectReason::InvalidOwner);
+    CHECK(!refused.handle);
+    no::RequestHandle opening{};
+    h.applied = [&](Host& host, const no::ExecutionAppliedEvent& event) {
+        if (event.handle() == parent) opening = put(host, tx(sign, "transaction-child"));
+    };
     h.tick(1, 100);
     const auto pf = fills(h, parent);
     REQUIRE(pf.size() == 1);
@@ -535,14 +569,17 @@ void close_only_parent_arms_transaction(double sign) {
     CHECK(*pf[0].terminal_reason == no::AppliedTerminalReason::Flattened);
     one_cancel(h, closing, no::CancelReason::UnsupportedRelation, pf[0].ordinal);
     REQUIRE(wait_authority(cancellations(h, closing)[0].prior_authority, parent));
-    const auto armed = events<no::ArmedEvent>(h, opening);
-    REQUIRE(armed.size() == 1);
-    REQUIRE(std::holds_alternative<no::ArmedTransaction>(armed[0].after));
-    const auto& after = std::get<no::ArmedTransaction>(armed[0].after);
-    CHECK(after.parent == parent && after.cause.ordinal == pf[0].ordinal);
+    const auto born = events<no::AcceptedEvent>(h, opening);
+    REQUIRE(born.size() == 1);
+    CHECK(born.front().ordinal > pf.front().ordinal);
+    CHECK(std::holds_alternative<no::Independent>(born.front().request().owner));
+    CHECK(events<no::ArmedEvent>(h, opening).empty());
+    CHECK(fills(h, opening).empty());
+    h.tick(2, 101);
     const auto of = fills(h, opening);
     REQUIRE(of.size() == 1);
-    CHECK(of[0].ordinal > armed[0].ordinal);
+    CHECK(of[0].ordinal > born.front().ordinal);
+    near(of[0].resolved_price, 101);
     near(of[0].opened_units, sign);
     CHECK(std::holds_alternative<execution::Book>(of[0].scope));
     no_cancel(h, opening);
@@ -553,10 +590,11 @@ void close_only_parent_arms_transaction(double sign) {
 
 void late_bind_rejects_event_size(double sign) {
     Host h; start(h, sign > 0 ? "O7-long" : "O7-short");
-    auto parent_req = tx(sign * 4, "parent"); parent_req.capacity = no::PointBudget{2};
+    auto parent_req = tx(sign * 2, "parent");
     const auto parent = put(h, parent_req);
-    h.tick(0, 100); h.tick(1, 100);
-    const auto pf = fills(h, parent);
+    h.tick(0, 100);
+    put(h, parent_req); h.tick(1, 100);
+    const auto pf = parent_fills(h);
     REQUIRE(pf.size() == 2);
     CHECK(pf[1].terminal);
     const auto cycle = pf[0].cycle_after;
@@ -586,7 +624,7 @@ void late_bind_rejects_event_size(double sign) {
 void event_child_never_resizes(double sign) {
     Host h; start(h, sign > 0 ? "O8-long" : "O8-short");
     put(h, tx(-sign * 3, "opposite")); h.tick(0, 100);
-    auto parent_req = tx(sign * 10, "parent"); parent_req.capacity = no::PointBudget{5};
+    auto parent_req = tx(sign * 5, "parent");
     const auto parent = put(h, parent_req);
     auto child_req = event_reduce("frozen");
     child_req.owner = no::WaitForApplied{parent};
@@ -596,7 +634,7 @@ void event_child_never_resizes(double sign) {
     const auto first = fills(h, parent);
     REQUIRE(first.size() == 1);
     near(first[0].closed_units, 3); near(first[0].opened_units, sign * 2);
-    CHECK(!first[0].terminal);
+    CHECK(first[0].terminal);
     const auto bound = events<no::QuantityBoundEvent>(h, child);
     REQUIRE(bound.size() == 1);
     CHECK(bound[0].source.ordinal == first[0].ordinal);
@@ -606,8 +644,9 @@ void event_child_never_resizes(double sign) {
     near(std::get<no::RemainingProjectionUnits>(bound[0].remaining).q, 2);
     CHECK(fills(h, child).empty());
     const auto cycle = first[0].cycle_after;
+    const auto next = put(h, parent_req);
     h.tick(2, 100);
-    const auto second = fills(h, parent);
+    const auto second = parent_fills(h);
     REQUIRE(second.size() == 2);
     CHECK(second[1].terminal);
     near(second[1].opened_units, sign * 5);
@@ -625,8 +664,8 @@ void event_child_never_resizes(double sign) {
     check_scope(cf[0], parent, cycle);
     no_cancel(h, child);
     CHECK(events<no::QuantityBoundEvent>(h, child).size() == 1);
-    REQUIRE(lot_of(h, parent));
-    near(lot_of(h, parent)->qty, 5);
+    REQUIRE(lot_of(h, next));
+    near(lot_of(h, next)->qty, 5);
     near(h.physical_position().signed_units, sign * 5);
     finish(h);
 }
@@ -635,7 +674,7 @@ void sibling_keeps_cycle_no_revival(double sign) {
     Host h; start(h, sign > 0 ? "O9-long" : "O9-short");
     const auto a = put(h, tx(sign, "A")); h.tick(0, 100);
     const auto cycle = opening_cycle(h, a);
-    auto parent_req = tx(sign * 2, "parent"); parent_req.capacity = no::PointBudget{1};
+    auto parent_req = tx(sign, "parent");
     const auto parent = put(h, parent_req);
     auto resting_req = reduce(1, "resting");
     resting_req.owner = no::WaitForApplied{parent};
@@ -646,7 +685,7 @@ void sibling_keeps_cycle_no_revival(double sign) {
     h.tick(1, 100);
     const auto pf = fills(h, parent), ff = fills(h, closer);
     REQUIRE(pf.size() == 1 && ff.size() == 1);
-    CHECK(!pf[0].terminal);
+    CHECK(pf[0].terminal);
     CHECK(pf[0].cycle_after == cycle);
     CHECK(ff[0].terminal);
     REQUIRE(ff[0].terminal_reason);
@@ -670,19 +709,24 @@ void sibling_keeps_cycle_no_revival(double sign) {
     REQUIRE(lot_of(h, a));
     CHECK(lot_of(h, parent) == nullptr);
     near(h.physical_position().signed_units, sign);
+    const auto next = put(h, parent_req);
     h.tick(2, 100);
-    const auto later = fills(h, parent);
+    const auto later = parent_fills(h);
     REQUIRE(later.size() == 2);
     CHECK(later[1].terminal);
     near(later[1].opened_units, sign);
     CHECK(later[1].cycle_after == cycle);
-    CHECK(later[1].definition->handle.incarnation == parent.incarnation);
+    // derived: src/native_order.cpp:5364
+    // expectation corrected: parent -> next, because the second submission gets a fresh incarnation.
+    CHECK(next.incarnation != parent.incarnation && later[1].definition->handle.incarnation == next.incarnation);
+    CHECK(later[0].definition->handle.incarnation == parent.incarnation);
+    CHECK(later[1].handle() == next);
     CHECK(fills(h, resting).empty());
     CHECK(cancellations(h, resting).size() == 1);
     CHECK(events<no::ArmedEvent>(h, resting).size() == 1);
     CHECK(h.cancel(resting).status == no::CancelStatus::NotWorking);
-    REQUIRE(lot_of(h, a) && lot_of(h, parent));
-    near(lot_of(h, a)->qty, 1); near(lot_of(h, parent)->qty, 1);
+    REQUIRE(lot_of(h, a) && lot_of(h, next));
+    near(lot_of(h, a)->qty, 1); near(lot_of(h, next)->qty, 1);
     near(h.physical_position().signed_units, sign * 2);
     h.tick(3, 100 + sign * 10);
     CHECK(fills(h, resting).empty());
@@ -728,18 +772,18 @@ int main() {
         run_case(sign > 0 ? "O2 long parent MatchRejected cascade"
                           : "O2 short parent MatchRejected cascade",
                  [&] { parent_match_rejected_cascade(sign); });
-        run_case(sign > 0 ? "O2 long parent NoEffect cascade"
-                          : "O2 short parent NoEffect cascade",
-                 [&] { parent_no_effect_cascade(sign); });
+        run_case(sign > 0 ? "no-effect parent never creates a long opening"
+                          : "no-effect parent never creates a short opening",
+                 [&] { no_effect_cancels_close_without_creating_opening(sign); });
         run_case(sign > 0 ? "O3 long partial parent oneshot Flatten"
                           : "O3 short partial parent oneshot Flatten",
                  [&] { partial_parent_oneshot_flatten(sign); });
         run_case(sign > 0 ? "O4 long predecessor scope after replace"
                           : "O4 short predecessor scope after replace",
                  [&] { replacement_keeps_predecessor_scope(sign); });
-        run_case(sign > 0 ? "O5 long close-only parent arms transaction"
-                          : "O5 short close-only parent arms transaction",
-                 [&] { close_only_parent_arms_transaction(sign); });
+        run_case(sign > 0 ? "long opening is born in the close callback"
+                          : "short opening is born in the close callback",
+                 [&] { opening_is_born_in_close_callback(sign); });
         run_case(sign > 0 ? "O7 long late Bind OwnerOpenedUnits"
                           : "O7 short late Bind OwnerOpenedUnits",
                  [&] { late_bind_rejects_event_size(sign); });

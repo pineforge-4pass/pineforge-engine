@@ -17,6 +17,8 @@ int main() {
     }
     auto batch = strategy_create(nullptr);
     assert(batch);
+    // This test's sizes assume a quantity step of 0.0001.
+    strategy_set_syminfo_metadata(batch, "qty_step", 0.0001);
     std::size_t required = 0;
     assert(strategy_capabilities_receipt(batch, nullptr, 0, &required, nullptr, 0) == PF_SETTINGS_BUFFER_TOO_SMALL);
     std::vector<char> receipt(required);
@@ -27,6 +29,8 @@ int main() {
     assert(expected.trades_len > 100);
     for (int warmup : {3, 30, 500}) {
         auto stream = strategy_create(nullptr);
+        // The same quantity step as the batch run: 0.0001.
+        strategy_set_syminfo_metadata(stream, "qty_step", 0.0001);
         assert(strategy_stream_begin(stream, bars.data(), warmup, "1", "1") == 0);
         for (int index = warmup; index < static_cast<int>(bars.size()); ++index) {
             assert(strategy_stream_push_bar(stream, &bars[index]) == 0);

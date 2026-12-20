@@ -6,8 +6,7 @@ callers keep the existing payload defaults: 64 KiB for position-tail pages,
 rows, and 2,730 complete 24-byte curve points. These read caches use
 `detail::ReadThroughCache`, with direct mapping and a read-only backing port.
 Owner writes retain their existing ordering and invalidate read tags before
-changing backing. The retained-sequence backing keeps its separate 64 KiB
-payload default for its shared resident-prefix/read-cache allocation.
+changing backing.
 
 These capacities change resident storage and backing traffic. They do not
 change retained history, identifier widths, command order, logical record
@@ -54,17 +53,9 @@ tail is still read from backing. Cache replacement never advances `base()`.
 Backing I/O, corrupt records, slab capacity and arena capacity keep their
 existing failures.
 
-The retained sequence index is derived from retained placements. Its
-constructor forwards one typed allowance to the command-backing factory,
-preserving the 512-byte geometry and two mandatory transaction slots.
-`PlacementTable` retains that typed value until lazy index construction.
-The factory derives complete payload pages once, then uses the same slab
-for both the initial disk prefix and the shared read cache after spill.
-Zero bypasses both phases. The arena branch disables the prefix and uses
-the selected read cache. The existing placement constructor with two byte
-arguments still accepts payload budgets, adding the exact shared line charge once.
-The first placement defers index creation; a later mutation or reader may
-build it. Configuration does not alter rebuilding or query ordering.
+The adapter used to build a sequence index on demand. Version 2.0.0
+removed it. The cache policy still reserves `retained_sequence_pages` with
+its 64 KiB payload default; the adapter allocates no pages for it.
 
 `ScratchCurveWindow` rounds its payload allowance down to complete 24-byte point pages.
 Backing misses adjacent to the previous lookup fill aligned blocks of up to 2,730 points; other backing misses read one point. Zero, a sub-point allowance and
@@ -99,14 +90,10 @@ metadata. These extra read caches preserve the pending-write contract but
 increase default residency. The host allowances include every read-line
 charge; the fixed pending batches are separate transaction workspace. They
 must be added when accounting for the complete store.
-The retained-sequence factory instead reuses one allocation for its initial
-prefix and subsequent read cache.
 
 Physical read observations are taken at `ExtFile::read`, successor-root
 file/slab reads, the position-tail file facade, and `read_scratch_points`.
-Raw-descriptor curve reads count actual `pread` attempts. Sequence-index
-tests use the factory's independent physical observer at the inner file/arena
-operation boundary; their cold-read proof counts completed backing reads.
+Raw-descriptor curve reads count actual `pread` attempts.
 Cache hit/miss counts and logical charged-I/O counts cannot establish that a
 cold read reached backing.
 Separate read-only cache statistics expose allocated payload and metadata;

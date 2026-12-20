@@ -18,8 +18,7 @@
 //            tape's own text;
 //   text_*   str_format with text arguments: quoting, kept placeholders and
 //            no re-substitution of an inserted text;
-//   mintick_*  the mintick mode, which generated code delegates to the engine,
-//            byte-identical to 8cf3be58 (pinned from that build).
+//   mintick_*  tick rounding and the number of displayed decimal places.
 //
 // With an argument the rows are also written, one "name<TAB>text" line each,
 // to that file: the lane runs it on macOS arm64 and on Linux x86-64 (Ubuntu,
@@ -29,6 +28,7 @@
 // the lane report records the first diagnostic and the rows the old
 // str_tostring answers differently. Source-free: the kernel-only profile
 // registers the row.
+#include "str_format_failure.hpp"
 #include <pineforge/na.hpp>
 #include <pineforge/str_utils.hpp>
 
@@ -111,8 +111,13 @@ void c6b_battery() {
     row("c6b_volume_trillion", str_tostring(1e12, "volume"), "1T");
     row("c6b_format_grouped", fmt1("{0}", 1234.56789), "1,234.568");
     row("c6b_nan", str_tostring(nan, "#.##"), "NaN");
-    row("c6b_positive_inf", str_tostring(inf, "#.##"), "Infinity");
-    row("c6b_negative_inf", str_tostring(-inf, "#.##"), "-Infinity");
+    // derived from the rule (TradingView reading I1, 2026-12-11); the old value had no TradingView reading
+    row("c6b_positive_inf", str_tostring(inf, "#.##"), "NaN");
+    // derived from the rule (TradingView reading I1, 2026-12-11); the old value had no TradingView reading
+    row("c6b_negative_inf", str_tostring(-inf, "#.##"), "NaN");
+    // O1: the negative division prints NaN in the default format.
+    const double close = 37.0;
+    row("negative_quotient_default", str_tostring(-1.0 / (close - close)), "NaN");
     row("c6b_nan_percent_pattern", str_tostring(nan, "#.##%"), "NaN");
 }
 
@@ -228,28 +233,98 @@ void text_rows() {
     row("text_missing", str_format("{0}", {}), "{0}");
     row("text_quoted", str_format("'{0}' {0}", {"a"}), "{0} a");
     row("text_quote_pair", str_format("it''s {0}", {"a"}), "it's a");
-    row("text_style_on_text", str_format("{0,number,#.##} and {1}", {"1.2345", "x"}),
-        "1.2345 and x");
+    // Recorded on TradingView (text reading).
+    row("text_style_on_text", format_failure([] {
+        str_format("{0,number,#.##} and {1}", {"1.2345", "x"});
+    }), "Error before the first bar: Cannot format given Object as a Number");
     row("text_no_resubstitution", str_format("{0}{1}", {"{1}", "x"}), "{1}x");
-    row("text_unclosed", str_format("a {0", {"x"}), "a {0");
-    row("text_not_an_index", str_format("{a} {0}", {"x"}), "{a} x");
+    // Recorded on TradingView (text reading).
+    row("text_unclosed", format_failure([] { str_format("a {0", {"x"}); }),
+        "Error before the first bar: Unmatched braces in the pattern.");
+    // Recorded on TradingView (text reading).
+    row("text_not_an_index", format_failure([] { str_format("{a} {0}", {"x"}); }),
+        "Error before the first bar: can't parse argument number: a");
     row("text_index_blanks", str_format("{ 0 }", {"x"}), "x");
-    row("text_huge_index", str_format("{123456789012345678901234567890}", {"x"}),
-        "{123456789012345678901234567890}");
+    // Measured: an overflowing argument number is a parse error.
+    row("values_index_overflow", format_failure([] {
+        str_format_values("{10000000000000000000}", {7});
+    }), "Error before the first bar: can't parse argument number: 10000000000000000000");
+    // expectation corrected: literal -> error, because this index also overflows.
+    row("text_huge_index", format_failure([] {
+        str_format("{123456789012345678901234567890}", {"x"});
+    }), "Error before the first bar: can't parse argument number: 123456789012345678901234567890");
+    // Derived: only the value of the digits counts, not the length of the token.
+    row("text_padded_index", str_format("{00000000000000000000001}:{2}", {"x", "y"}), "y:{2}");
+    row("text_last_index", str_format("{9223372036854775807}", {"x"}), "{9223372036854775807}");
+    row("text_first_overflow", format_failure([] {
+        str_format("{9223372036854775808}", {"x"});
+    }), "Error before the first bar: can't parse argument number: 9223372036854775808");
     row("values_mixed", str_format_values("{0}: {1,number,integer} ({2})",
                                           {"lots", 12345.5, false}), "lots: 12,346 (false)");
-    row("values_other_type", str_format_values("{0,date,short}", {1.5}), "{0,date,short}");
+    // Recorded on TradingView (text reading).
+    row("values_other_type", format_failure([] { str_format_values("{0,date,short}", {1.5}); }),
+        "Error before the first bar: Cannot format given Object as a Date");
     row("values_int_na", str_format_values("{0}", {na<int>()}), "NaN");
     row("values_unsigned_zero", str_format_values("{0}", {0u}), "0");
+    // 10^600 exceeds the double range. The product is positive infinity,
+    // so the numeric placeholder prints ∞ without a leading sign.
+    const double x = 1e300 * 1e300;
+    row("values_positive_overflow", fmt1("{0}", x), "∞");
 }
 
-// Pinned from 8cf3be58's str_tostring(value, "mintick", tick).
 void mintick_rows() {
+    // Measured: prices on the quarter grid and ties on either side of zero.
+    row("mintick_on_quarter", str_tostring(1.5, "mintick", 0.25), "1.50");
+    row("mintick_tie_even", str_tostring(1.375, "mintick", 0.25), "1.50");
+    row("mintick_tie_even_negative", str_tostring(-1.375, "mintick", 0.25), "-1.50");
+    row("mintick_tie_odd", str_tostring(1.125, "mintick", 0.25), "1.25");
+    row("mintick_tie_odd_negative", str_tostring(-1.125, "mintick", 0.25), "-1.25");
+
+    // Derived: neither a whole part nor a long run of zeros hides a fraction.
+    row("mintick_above_one", str_tostring(5, "mintick", 2.5), "5.0");
+    row("mintick_small_step", str_tostring(1e-16, "mintick", 1e-16), "0.0000000000000001");
+
+    // Derived: keep every place of the tick, even for zero and large prices.
+    // Half a tick rounds to a whole tick, away from zero in either direction.
+    struct Tick {
+        double step;
+        const char* one;
+        const char* zero;
+        const char* large;
+    };
+    const Tick ticks[] = {
+        {0.25,   "0.25",       "0.00",       "1000100.25"},
+        {0.125,  "0.125",      "0.000",      "1000100.125"},
+        {0.025,  "0.025",      "0.000",      "1000100.025"},
+        {0.5,    "0.5",        "0.0",        "1000100.5"},
+        {0.05,   "0.05",       "0.00",       "1000100.05"},
+        {0.1,    "0.1",        "0.0",        "1000100.1"},
+        {0.01,   "0.01",       "0.00",       "1000100.01"},
+        {1e-5,   "0.00001",    "0.00000",    "1000100.00001"},
+        {1,      "1",          "0",          "1000101"},
+        {5,      "5",          "0",          "1000105"},
+        {25,     "25",         "0",          "1000125"},
+        {1.0/32, "0.03125",    "0.00000",    "1000100.03125"},
+        {1.0/64, "0.015625",   "0.000000",   "1000100.015625"},
+        {1e-8,   "0.00000001", "0.00000000", "1000100.00000001"},
+    };
+    for (const auto& tick : ticks) {
+        const auto check = [&](const char* name, double price, const std::string& want) {
+            rows.push_back({std::string("mintick_") + tick.one + "_" + name,
+                            str_tostring(price, "mintick", tick.step), want});
+        };
+        check("on", tick.step, tick.one);
+        check("tie", tick.step / 2, tick.one);
+        check("negative_tie", -tick.step / 2, std::string("-") + tick.one);
+        check("zero", 0.0, tick.zero);
+        check("negative_zero", -0.0, std::string("-") + tick.zero);
+        check("large", 1'000'100 + tick.step, tick.large);
+    }
+
     row("mintick_basic", str_tostring(1.23456, "mintick", 0.01), "1.23");
     row("mintick_round_up", str_tostring(1.236, "mintick", 0.01), "1.24");
-    // The mode counts one decimal for a 0.25 tick (0.25 * 10 is not below
-    // one): kept byte-identical, see the lane report.
-    row("mintick_quarter", str_tostring(0.3, "mintick", 0.25), "0.2");
+    // expectation corrected: 0.2 -> 0.25, because a quarter needs two places.
+    row("mintick_quarter", str_tostring(0.3, "mintick", 0.25), "0.25");
     row("mintick_half", str_tostring(12345.678, "mintick", 0.5), "12345.5");
     row("mintick_negative", str_tostring(-2.345, "mintick", 0.01), "-2.35");
     row("mintick_negative_zero", str_tostring(-0.001, "mintick", 0.01), "-0.00");

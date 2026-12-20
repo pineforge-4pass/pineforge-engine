@@ -1,6 +1,7 @@
 #pragma once
 
 #include <pineforge/bar.hpp>
+#include <pineforge/detail/scratch_sequence.hpp>
 
 #include <array>
 #include <cstddef>
@@ -41,14 +42,14 @@ struct CsvRead {
 // Non-ASCII numeric spelling and blank records have named Encoding/Syntax
 // refusals; this is not the full Python int()/float()/DictReader input domain.
 //
-// One reusable field string and six column positions accompany one parsed Bar.
+// One scratch field window and six column positions accompany one parsed Bar.
 // There is no lexical byte cap; allocation and string-length failures propagate.
 // No line/file string, seeking, second read or owning stream.
 // csv_bytes is the actual octet count for this header/record, including its
 // delimiters and terminator. Only an Ok result is a validated observation.
 class CsvReader {
 public:
-    explicit CsvReader(std::istream& input) noexcept : input_(input) {}
+    explicit CsvReader(std::istream& input) : input_(input) {}
     CsvRead read_header();
     CsvRead next();
 
@@ -62,7 +63,8 @@ private:
     bool finish_line(int delimiter, CsvRead& result);
 
     std::istream& input_;
-    std::string field_;
+    ScratchSequence<char> field_;
+    static_assert(ScratchSequence<char>::resident_capacity() == CacheDefaults::record_window_bytes);
     std::array<std::uint64_t, 6> columns_{
         kNoColumn, kNoColumn, kNoColumn, kNoColumn, kNoColumn, kNoColumn};
     unsigned utf8_remaining_ = 0;

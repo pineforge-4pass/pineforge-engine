@@ -63,6 +63,7 @@ struct PfTrade {
     // ABI v3: 1 on the range-end close of a position still open after the
     // final bar (TradingView's deep-backtest accounting)
     open_at_end: i32,
+    entry_commission: f64,
 }
 
 // ── ABI v2 metrics PODs ──────────────────────────────────────────────
@@ -176,10 +177,10 @@ impl Default for PfReport {
 const PF_MAGNIFIER_ENDPOINTS: c_int = 3;
 
 // PfReport is CALLER-allocated: before any run, resolve `pf_abi_version`
-// via libloading and assert it returns 7 (PF_ABI_VERSION). This also enforces
-// the 1.16.0 module rebuild; differing report layouts can corrupt memory.
-// expectation corrected: 5 -> 7, because the public source-adapter placement
-// struct gains the exit's requested percentage.
+// via libloading and assert it returns 10 (PF_ABI_VERSION). Rebuild the
+// module for 2.0.0; PfTrade includes the trailing entry_commission field.
+// expectation corrected: 7 -> 10, because the order machine, native margin
+// notice and pending order mirror require a rebuild.
 
 // ── Safe wrapper ──────────────────────────────────────────────────────
 

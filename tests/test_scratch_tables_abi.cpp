@@ -35,9 +35,8 @@ pf_strategy_t handle(BacktestEngine& engine) { return static_cast<pf_strategy_t>
 
 pf_scratch_tables_v1 descriptor(std::uint32_t backend = PF_SCRATCH_TABLE_BOUNDED_MEMORY) {
     // q is reserved zero. De=40*3+11=131, Dc=40*4+13=173; both
-    // indexes=16*64=1024. Coh=1+96*5+17=498; Rank=1+60*6+19=380;
-    // Roots=16*7=112. Seven one-page spans give SLAB=7*4096=28672,
-    // with offsets [0,0,0,4096,8192,12288,16384,20480,24576].
+    // indexes=16*64=1024. Rank=1+60*6+19=380; Roots=16*7=112.
+    // U and B_U are copied with the descriptor but take no pages.
     return {static_cast<std::uint32_t>(sizeof(pf_scratch_tables_v1)), 1, backend, 0,
             0, 0, 3, 11, 4, 13, 5, 17, 6, 19, 7};
 }

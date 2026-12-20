@@ -64,6 +64,9 @@ def load_frozen_copy(prefix):
         return module
 
     modules = {"pf_sink": load("pf_sink")}
+    # The historical scanner still validates every column independently.
+    # Extend its descriptor for the entry share appended in ABI 9.
+    modules["pf_sink"]._FIXED["T"] += (("entry_commission", "f64?", "account_ccy"),)
     previous = sys.modules.get("pf_sink")
     sys.modules["pf_sink"] = modules["pf_sink"]
     try:
@@ -77,6 +80,15 @@ def load_frozen_copy(prefix):
     # after the temporary sys.modules binding is restored.
     modules["run_json"].pf_sink = modules["pf_sink"]
     modules["run_json"]._rjone_pf_sink = modules["pf_sink"]
+    frozen_trade = modules["run_json"]._sink_trade
+
+    def trade_with_entry_commission(record):
+        # The report now carries each trade's entry fee from the sink row.
+        trade = frozen_trade(record)
+        trade["entry_commission"] = record.as_dict()["entry_commission"]
+        return trade
+
+    modules["run_json"]._sink_trade = trade_with_entry_commission
     return modules["run_json"]
 
 
@@ -243,10 +255,11 @@ def assert_same(actual, expected):
 
 def set_report(report, rows):
     trades = [row for row in rows if row[0] == "T"]
-    report.total_trades = report.metrics.all.num_trades = len(trades)
+    report.total_trades = len(trades)
+    report.metrics.all.num_trades = sum(not row[15] for row in trades)
     report.input_bars_processed = report.script_bars_processed = sum(
         row[0] == "E" for row in rows)
-    report.net_profit = sum(row[8] for row in trades if row[8] is not None)
+    report.net_profit = sum(-row[21] if row[15] else row[8] for row in trades if row[8] is not None)
     report.metrics.equity.cagr, report.metrics.equity.calmar = 25., 2.
 
 

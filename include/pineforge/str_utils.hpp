@@ -1,9 +1,12 @@
 #pragma once
+#include <functional>
 #include <limits>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <vector>
 
+#include <pineforge/cache_policy.hpp>
 #include <pineforge/na.hpp>
 #include <pineforge/script_string.hpp>
 
@@ -53,21 +56,20 @@ struct ScriptStrFormatValue {
 // a number argument is rendered by `{i}` as the grouped "#,###.###" pattern
 // and by `{i,number,<style>}` in the style -- none (the same pattern),
 // `integer`, `percent` (x100, no fraction), `currency` ("$", two decimals,
-// grouped) or a decimal pattern (see str_tostring). A text argument is
-// inserted as it is whatever the placeholder's type and style. Text between
-// single quotes is literal and `''` is one quote. A placeholder whose index
-// is not a number, names no argument, or (for a number) has a type other
-// than `number` is kept as written; an unclosed `{` keeps the rest.
+// grouped) or a decimal pattern (see str_tostring). Text between single
+// quotes is literal and `''` is one quote. Missing arguments and unknown
+// formats for numeric values leave their placeholders intact. Nondecimal or
+// overflowing indices, unmatched braces and incompatible formats raise
+// pine_invalid_argument.
 std::string str_format_values(const std::string& fmt,
                               const std::vector<StrFormatValue>& args);
 
-// str_format_values with every argument a text: `{i}` and
-// `{i,number,<style>}` insert args[i] as it is, and quoting and the kept
-// placeholders follow the same rules. A number reaches it already rendered,
-// by str_tostring.
+// str_format_values with every argument a text: `{i}` inserts args[i] as is.
+// Use str_format_values for number formats.
 std::string str_format(const std::string& fmt,
                        const std::vector<std::string>& args);
 
+// An unmatched quote in the pattern raises pine_invalid_argument.
 std::string str_format_time(long long timestamp_ms,
                             const std::string& format,
                             const std::string& timezone);
@@ -83,10 +85,26 @@ std::string str_match(const std::string& source,
 std::vector<std::string> str_split(const std::string& source,
                                    const std::string& separator);
 
+// Views last for one callback. A window counts encoded bytes, not code
+// points. Split signals the last slice of each field, even an empty one.
+using TextVisitor = std::function<void(std::string_view)>;
+void visit_str_format_values(std::string_view fmt, const std::vector<StrFormatValue>& args,
+                             const TextVisitor& emit,
+                             std::size_t window = ScriptCachePolicy{}.string_chars);
+void visit_str_format(std::string_view fmt, const std::vector<std::string>& args,
+                      const TextVisitor& emit,
+                      std::size_t window = ScriptCachePolicy{}.string_chars);
+void visit_str_format_time(long long timestamp_ms, std::string_view format,
+                           const std::string& timezone, const TextVisitor& emit,
+                           std::size_t window = ScriptCachePolicy{}.string_chars);
+void visit_str_split(std::string_view source, std::string_view separator,
+                     const std::function<void(std::string_view, bool)>& emit,
+                     std::size_t window = ScriptCachePolicy{}.string_chars);
+
 // A number's text, from its shortest round-trip decimal spelling, every
-// scaling and rounding (half-up) done on those digits. NaN is "NaN", the
-// infinities "Infinity" and "-Infinity", and a value that rounds to zero has
-// no sign. format_mode:
+// scaling and rounding (half-up) done on those digits. Any non-finite
+// value prints as "NaN" in every format. Only tick rounding preserves
+// the sign of zero. format_mode:
 //   ""         up to ten fraction digits, trailing zeros dropped
 //              (0.1234567890123 -> "0.123456789", 1234.5 -> "1234.5")
 //   "percent"  up to two fraction digits and a "%": the value is not scaled
@@ -94,8 +112,8 @@ std::vector<std::string> str_split(const std::string& source,
 //   "volume"   up to two fraction digits of the value in thousands,
 //              millions, billions or trillions with a "K", "M", "B" or "T",
 //              none below a thousand (1005 -> "1.01K", 12.34 -> "12")
-//   "mintick"  the value rounded to `mintick` (> 0) with its decimals kept
-//              (1.2 at 0.01 -> "1.20"); a non-positive tick is the default
+//   "mintick"  nearest tick, ties away from zero, with all the tick's places
+//              (1.5 at 0.25 -> "1.50"); a non-positive tick is the default
 //   otherwise  a decimal pattern: '0' a required and '#' an optional
 //              fraction digit, ',' before the point groups by thousands,
 //              '%' scales by 100 (0.1234 at "#.##%" -> "12.34%")

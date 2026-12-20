@@ -20,6 +20,7 @@
  */
 
 #include <pineforge/bar.hpp>
+#include <pineforge/detail/feed_projection.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -27,6 +28,32 @@
 #include <vector>
 
 namespace pineforge {
+
+namespace detail {
+using AuxBars = FeedColumn<Bar>;
+using AuxOffsets = FeedColumn<std::size_t>;
+
+AuxBars copy_aux_bars(const Bar*, std::size_t, const std::string& timeframe,
+                      std::size_t bytes, const std::string& directory, ScratchIoPolicy io);
+std::uint64_t aux_digest(const AuxBars&, const AuxOffsets&, const AuxOffsets&);
+
+// Both inputs are ordered. Emit each completed pair once, including
+// the missing pair for every chart interval the walk skipped.
+class AuxRanges {
+public:
+    AuxRanges(std::size_t count, std::size_t bytes, const std::string& directory,
+              ScratchIoPolicy io)
+        : count_(count), starts_(count, bytes, directory, io),
+          ends_(count, bytes, directory, io) {}
+    void record(std::size_t chart, std::size_t row);
+    void finish(AuxOffsets& starts, AuxOffsets& ends);
+private:
+    void advance(std::size_t chart);
+    std::size_t count_, current_ = 0;
+    std::size_t begin_ = std::numeric_limits<std::size_t>::max(), end_ = begin_;
+    AuxOffsets::Builder starts_, ends_;
+};
+} // namespace detail
 
 class AuxFinerFeed {
 public:
@@ -53,10 +80,13 @@ public:
     // Copies `n` bars of `timeframe`. On a refusal the feed keeps what it
     // held. clear() drops the bars and the ranges.
     Refusal install(const Bar* bars, int n, const std::string& timeframe);
+    Refusal install(const Bar*, int, const std::string&, std::size_t,
+                    const std::string&, ScratchIoPolicy);
     void clear() noexcept;
 
     bool enabled() const noexcept { return !bars_.empty(); }
-    const std::vector<Bar>& bars() const noexcept { return bars_; }
+    const std::vector<Bar>& bars() const { return bars_.contiguous(); }
+    const detail::AuxBars& rows() const noexcept { return bars_; }
     const std::string& timeframe() const noexcept { return timeframe_; }
     int seconds() const noexcept { return seconds_; }
 
@@ -67,25 +97,25 @@ public:
     Refusal prepare_ranges(const Bar* chart_bars, int n_chart,
                            const std::string& chart_timeframe,
                            const std::string& coarser_timeframe);
+    Refusal prepare_ranges(const Bar*, int, const std::string&, const std::string&,
+                           std::size_t, const std::string&, ScratchIoPolicy);
     void clear_ranges() noexcept;
 
     // The slice [begin, end) of chart bar `chart_index`. False when the chart
     // bar holds no bar of this feed, or no range was prepared.
     bool slice(std::size_t chart_index, std::size_t& begin,
-               std::size_t& end) const noexcept;
+               std::size_t& end) const;
 
     // One word over the bars, the timeframe and the ranges, taken whenever
     // one of them is set (never while a run reads them).
     std::uint64_t digest() const noexcept { return digest_; }
 
 private:
-    void refresh_digest() noexcept;
-
-    std::vector<Bar> bars_;
+    detail::AuxBars bars_;
     std::string timeframe_;
     int seconds_ = 0;
-    std::vector<std::size_t> chart_begin_;
-    std::vector<std::size_t> chart_end_;
+    detail::AuxOffsets chart_begin_;
+    detail::AuxOffsets chart_end_;
     std::uint64_t digest_ = 1469598103934665603ULL;
 };
 

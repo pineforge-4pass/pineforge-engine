@@ -139,10 +139,11 @@ public:
             config.default_qty_type = static_cast<int>(QtyType::CASH);
             config.default_qty_value = scenario.new_qty * signal_price;
         }
+        config.margin_long = 0.0;
+        config.margin_short = 0.0;
         configure_pine_strategy(config);
         syminfo_mintick_ = 0.01;
         set_syminfo_metadata("qty_step", 0.25);
-        margin_call_enabled_ = false;
     }
 
     double signed_units() const noexcept {
@@ -246,10 +247,8 @@ Observed observe(const Scenario& spec, const std::vector<Bar>& bars, bool with_c
 
 void check_old_close(const Scenario& spec, const std::vector<Bar>& bars,
                      const Observed& got, bool with_close) {
-    // PineExecutionAdapter::close labels the frozen request "__close__" + id
-    // at src/source/pine_adapter.cpp:10756; the close-on-close batch uses
-    // that same label at src/source/pine_adapter.cpp:9932 and :9984.
-    const std::string close_marker = "__close__";
+    // strategy.close(old_id) closed the old lot before the reversal.
+    const std::string close_marker = "Close entry(s) order ";
     int old_rows = 0;
     for (const auto& trade : got.closed_trades) {
         // Identify the old entry by its entry time.

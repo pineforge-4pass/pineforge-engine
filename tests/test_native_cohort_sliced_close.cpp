@@ -1,27 +1,21 @@
-// R5 lane K-COHORT: a cohort close selects each opening on its roster once,
-// however many lots that opening's fills left.
-//
-// An entry capped at one unit a point (PointBudget) fills in slices, and each
-// slice books its own lot under the entry's one incarnation. A close bound to a
-// roster (BindCohort) listed that incarnation once per lot, the selected
-// settlement refuses a duplicate identity (InvalidCloseTarget), and the run
-// failed: "native settlement inspection failed". Every cohort run here is
-// judged against twins that close the same openings without a roster:
+// A cohort close selects each opening on its roster once. Entries with
+// the same label are separate orders and each owns a lot. Compare the
+// cohort against twins that close the same openings without a roster:
 //
 //   selected   BindOpenings over the roster's members -- the same selection,
 //              so every closed row, the book after and the fill equal the
 //              cohort run's bit for bit, and so do the events (one sibling's
 //              fate aside, see judge);
 //   per-entry  one BindOpening close per member, each taking that member's
-//              share -- the rows equal the cohort run's lot for lot. Its two
+//              share -- the rows equal the cohort run's lot for lot. Its
 //              tickets split exactly as the cohort's one only when the fees
 //              are binary-exact, so it runs under the per-unit fee, and under
 //              the percent fee only where the roster holds one opening.
 //
 // The shapes: long and short; the sliced entry alone, beside an entry outside
 // the roster, or with that entry enrolled; a full close and a partial one; the
-// entry filled whole in one slice (the control, which passed before the fix),
-// in three slices, or in two with the third still working at the close; no
+// entry filled whole, in three orders, or in two with the third still working
+// at the close; no
 // sibling, an OCA pair of roster closes under either group effect, or a
 // bracket on the second entry. The host's terms facts name each member once;
 // a read-only preview of the roster close is refused, as its execution is,
@@ -142,7 +136,7 @@ struct Outcome {
     bool completed = false;
     std::string error;
     NativeFailure failure{};
-    std::uint64_t a = 0, b = 0;           // the two entries' incarnations
+    std::vector<std::uint64_t> members;   // enrolled openings present at the close
     std::vector<Row> rows;
     std::vector<Lot> lots;                // the book the run ended with
     std::vector<Lot> at_close;            // the book the close was submitted against
@@ -229,9 +223,8 @@ Lot lot_of(const NativeOpenLot& lot) {
             lot.signed_units, lot.entry_commission, lot.entry_label};
 }
 
-// One run. Entry A is a limit at 100 for three units, one a print unless it
-// fills whole; entry B is a market order for two units that fills while A
-// waits above its limit, so the book reads A, B, A, A. Short mirrors every
+// Entry A buys three units at 100 in one order or three. Entry B is a
+// market order for two units, so the split book reads A, B, A, A. Short mirrors every
 // price about 100.
 Outcome run(const Shape& shape, Form form, const std::map<std::uint64_t, double>& shares = {},
             bool preview_only = false) {
@@ -264,12 +257,11 @@ Outcome run(const Shape& shape, Form form, const std::map<std::uint64_t, double>
         return result.handle;
     };
 
-    no::Request first{no::Transact{3 * s}, "A", ""};
+    no::Request first{no::Transact{shape.slices == Slices::Whole ? 3 * s : s}, "A", ""};
     first.trigger = no::Limit{100.0};
-    if (shape.slices != Slices::Whole) first.capacity = no::PointBudget{1.0};
     const auto a = put(first);
     if (!a) return out;
-    out.a = a->incarnation;
+    std::vector<no::RequestHandle> members{*a};
     // Every form keeps the same roster calls, so the twins differ in the
     // close's owner alone.
     const auto cohort = h.cohort_open();
@@ -279,8 +271,10 @@ Outcome run(const Shape& shape, Form form, const std::map<std::uint64_t, double>
     if (shape.others != Others::None) {
         b = put(no::Request{no::Transact{2 * s}, "B", ""});
         if (!b) return out;
-        out.b = b->incarnation;
-        if (shape.others == Others::Enrolled) h.cohort_add(cohort, *b);
+        if (shape.others == Others::Enrolled) {
+            h.cohort_add(cohort, *b);
+            members.push_back(*b);
+        }
         if (shape.sibling == Sibling::Bracket) {
             no::WaitForApplied wait;
             wait.parent = *b;
@@ -295,15 +289,22 @@ Outcome run(const Shape& shape, Form form, const std::map<std::uint64_t, double>
             if (!put(take) || !put(stop)) return out;
         }
     }
-    tick(104);                                           // B fills; A waits at its limit
-    tick(100);                                           // A: its second slice
-    if (shape.slices != Slices::TwoWorking) tick(100);   // A: its third slice
+    tick(104);
+    for (int part = 2; part <= 3; ++part) {
+        const bool pending = part == 3 && shape.slices == Slices::TwoWorking;
+        if (shape.slices != Slices::Whole) {
+            const auto next = put(first);
+            if (!next) return out;
+            h.cohort_add(cohort, *next);
+            if (!pending) members.push_back(*next);
+        }
+        if (!pending) tick(100);
+    }
 
     const auto book = h.native_open_lots(px(100));
     for (const auto& lot : book) out.at_close.push_back(lot_of(lot));
     const std::int64_t cycle = book.empty() ? 0 : book.front().cycle;
-    std::vector<no::RequestHandle> members{*a};
-    if (shape.others == Others::Enrolled) members.push_back(*b);
+    for (const auto& member : members) out.members.push_back(member.incarnation);
 
     std::vector<no::Owner> owners;
     if (form == Form::Cohort) owners.push_back(no::BindCohort{cohort});
@@ -427,8 +428,7 @@ void judge(const Shape& shape, bool show) {
 
     // The roster's members as the close saw them: each opening once, in
     // incarnation order, with every open unit of each.
-    std::vector<std::uint64_t> members{cohort.a};
-    if (shape.others == Others::Enrolled) members.push_back(cohort.b);
+    const auto& members = cohort.members;
     double exposure = 0;
     for (const auto& lot : cohort.at_close) {
         if (std::find(members.begin(), members.end(), lot.incarnation) != members.end())
@@ -481,6 +481,12 @@ void judge(const Shape& shape, bool show) {
         CHECK(xs && ys && xs->cycle == ys->cycle && xs->incarnations == ys->incarnations);
     }
     CHECK(cohort.group_cancels == selected.group_cancels);
+    // The winning price cancels its peer or defers the cut until that peer is sized.
+    CHECK(cohort.group_cancels == (shape.sibling == Sibling::OcaCancel ? 1u : 0u));
+    const auto adjustment = no::CommandEvent{no::DeferredGroupAdjustmentEvent{}}.index();
+    const auto cuts = shape.sibling == Sibling::OcaReduce ? 1 : 0;
+    CHECK(std::count(cohort.kinds.begin(), cohort.kinds.end(), adjustment) == cuts
+          && std::count(selected.kinds.begin(), selected.kinds.end(), adjustment) == cuts);
     // A roster is read at the match; a fixed selection expires with its
     // openings. So once a full close leaves a reduce-effect sibling live, the
     // selection's sibling is cancelled (OwnerGone) where the roster's keeps

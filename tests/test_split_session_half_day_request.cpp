@@ -9,18 +9,12 @@
 // The session is 0900-1130,1230-1530 on a 240-minute chart built from
 // 15-minute bars: three whole days, then a day that trades the morning only
 // (its ten bars, 09:00 to 11:15), then three whole days. The half day is told
-// by its missing bars alone; the session text does not know it. The symbol
-// kind is the engine's default one, "crypto": for it, as for "forex" and
-// "cfd", the engine does not end a day at an early close, so the half day's
-// daily bar completes when the next day's first bar arrives.
-//
-// The half day has one chart bar, the one that opens at 09:00. What the
-// engine does, and this test pins:
-//   - at that chart bar the request still returns the day before;
-//   - at the next day's first chart bar it returns the half day, whole.
-// This is the engine's behaviour as released, not a reading of TradingView:
-// none is on record for a half day on such a session. Move the pin only with
-// one.
+// by its missing bars alone; the session text does not know it and no dated
+// roster is supplied, so the day still closes at 15:30. Its last morning bar
+// ends at 11:30, short of that close, so no input of the half day completes
+// it: the half day's one chart bar still reads the day before, and the next
+// day's first input completes the half day, so the next day's first chart bar
+// reads the ten morning bars' volume.
 //
 // The feed is synthetic: the k-th bar of a day has volume 2^k and the day's
 // first bar also carries 2^(kDayBit + day), so a daily value says which day
@@ -166,7 +160,7 @@ int main() {
         std::printf("  run failed: %s\n", host.last_error().c_str());
     }
     CHECK(host.other_sites == 0);
-    // The premise: a symbol kind whose day the engine never closes early.
+    // This fixture uses the default symbol metadata.
     CHECK(host.symbol_kind() == "crypto");
 
     // The half day's one chart bar and the next day's first, by their opens.
@@ -203,6 +197,7 @@ int main() {
                 static_cast<unsigned long long>(next_bits & ((std::uint64_t{1} << kDayBit) - 1)));
 
     // At the half day's own chart bar the request still returns the day before.
+    // derived from the rule; the old value had no TradingView reading
     CHECK(half_read && (half_bits >> kDayBit) == (std::uint64_t{1} << (kHalfDay - 1)));
     // At the next day's first chart bar it returns the half day: its ten
     // morning bars and no other.

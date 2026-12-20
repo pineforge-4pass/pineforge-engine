@@ -258,6 +258,24 @@ void row17_already_typed_arming_overflow() {
         CHECK(run.code == "engine_invariant");
         CHECK(run.args == "{}");
         CHECK(run.report.trades_len == 0);
+        pf_native_state_v1 state{};
+        state.struct_size = sizeof(state);
+        CHECK(strategy_native_state_v1(run.script.host, &state) == PF_NATIVE_OK);
+        CHECK(state.lifecycle == PF_NATIVE_LIFECYCLE_FAILED);
+        CHECK(state.failure_code == PF_NATIVE_FAILURE_SETTLEMENT_FAILURE);
+        CHECK(state.failure_operation == PF_NATIVE_OPERATION_SETTLEMENT);
+        CHECK(state.failure_discriminator == 2); // NonrepresentableQuantity
+        CHECK(run.script.applied == 0);
+        std::uint64_t lots = 0;
+        CHECK(strategy_native_position_v1(run.script.host, nullptr, nullptr, &lots) == PF_NATIVE_OK);
+        CHECK(lots == 0);
+        pf_native_event_v1 events[64]{};
+        const int count = strategy_native_events_v1(run.script.host, 0, events, 64);
+        CHECK(count > 0 && count < 64);
+        for (int i = 0; i < count; ++i) {
+            CHECK(events[i].kind != PF_NATIVE_EVENT_APPLIED);
+            CHECK(events[i].kind != PF_NATIVE_EVENT_ARMED);
+        }
     }
 }
 

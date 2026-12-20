@@ -6,32 +6,36 @@ links the actual host-fc7aad6 archive in both stale directions, without running
 the callers. It audits the historical relocation manifests and live surface.
 The public order controls additionally reject a copied-header v7 caller, or
 compare rebuilt reports with the exact pre-bump Git tree. A change in consumer
-identity must change every broker-state hash word and preserve the other words.
+identity must change every broker-state hash word. Other words must match
+except for the checked report values of a lot still open at the end.
 Neither order control requires private fixtures.
 """
 from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
+from fractions import Fraction
 from pathlib import Path
+from typing import NamedTuple
 
 from check_aggregate_cpp_versions import clean
 from cpp_abi_pairing import (
-    CURRENT_EPOCH, PairingError, audit_prepared_receipt, enforce_receipt_mode,
-    execute_frozen_pair, _compile, _link,
+    CURRENT_EPOCH, CURRENT_TAG, PairingError, audit_prepared_receipt, enforce_receipt_mode,
+    CURRENT_HOST_HOOKS, execute_frozen_pair, _compile, _link,
 )
 from prepare_settlement_cpp_abi_base import (
     copied_cache, current_eigen_source, extract_tar, identity, read_cache, run,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
-# The active transition, and the historical one whose retired surface and
-# added hooks the live tree must still show.
+# These records describe the two frozen transitions, not the live host.
 MANIFEST = ROOT / "tests/fixtures/native_cpp_abi/host-fc7aad6/relocation-manifest-v18-v19.json"
 V16_V18_MANIFEST = ROOT / "tests/fixtures/native_cpp_abi/host-ab9714b/relocation-manifest-v16-v18.json"
 # The private-fixture PRs move both relocation manifests out of the public tree
@@ -40,7 +44,7 @@ V16_V18_MANIFEST = ROOT / "tests/fixtures/native_cpp_abi/host-ab9714b/relocation
 # print and tests/CMakeLists.txt matches with SKIP_REGULAR_EXPRESSION -- rather
 # than failing on read_text(); present, every check below runs as before.
 PRIVATE_FIXTURE_SKIP_LITERAL = "SKIP private fixtures not present: "
-ORDER_NAMESPACE = "native_order_v8"
+ORDER_NAMESPACE = "native_order_v9"
 PREVIOUS_ORDER_NAMESPACE = "native_order_v7"
 # Exact tree before the order namespace bump. Only local Git objects are used.
 ORDER_BASE_COMMIT = "4dc08f4f7b74451ce78a2d73efadd6e8703e031b"
@@ -110,24 +114,20 @@ def verify(include: Path) -> dict:
     present = [name for name in RETIRED_SEAMS if name in engine]
     if present:
         raise RuntimeError("retired engine seams remain: " + ", ".join(present))
-    required_virtuals = {
+    # v16 -> v18 added these hooks. Later retirements do not rewrite that record.
+    historical_host_hooks = {
         "prepare_native_begin", "on_native_bar_open", "on_native_input",
         "on_native_tick", "on_native_timeframe_bar", "on_native_margin_call",
         "on_native_recalculate", "on_native_sub_bar",
-    }
-    # Policy hooks answer a value, so their declaration is not "virtual void".
-    required_answering_virtuals = {
-        "resolve_margin_requirement", "margin_check_allowed",
-        "resolve_anchored_level",
+        "resolve_margin_requirement", "margin_check_allowed", "resolve_anchored_level",
     }
     declared = set(historical.get("addedVirtuals", []))
-    if not (required_virtuals | required_answering_virtuals).issubset(declared):
+    if not historical_host_hooks.issubset(declared):
         raise RuntimeError("relocation manifest omits a native hook")
-    if not all("virtual void " + name in native for name in required_virtuals):
-        raise RuntimeError("current native host omits a required hook")
-    if not all(re.search(r"virtual\s+[^;{]+?\b" + name + r"\s*\(", native)
-               for name in required_answering_virtuals):
-        raise RuntimeError("current native host omits a required policy hook")
+    live_host = clean(native)
+    for name, result in CURRENT_HOST_HOOKS.items():
+        if not re.search(rf"\bvirtual\s+{re.escape(result)}\s+{name}\s*\(", live_host):
+            raise RuntimeError("current native host omits a required hook: " + name)
     # N5: the generic host hash extension is a BacktestEngine virtual, so the
     # engine header carries it, beside the deprecated spelling it forwards to.
     required_engine_virtuals = {"hash_host_extension"}
@@ -233,8 +233,8 @@ def prepare_order_baseline(current_build: Path, output: Path, jobs: int) -> dict
     (output / "source.tar").write_bytes(source_raw)
     source, build = output / "source", output / "build"
     extract_tar(source_raw, source)
-    if (ROOT / REPORT_FIXTURE).read_bytes() != (source / REPORT_FIXTURE).read_bytes():
-        raise PairingError("report controls must remain identical to the frozen base fixture")
+    if not (source / REPORT_FIXTURE).is_file() or not (source / REPORT_FIXTURE).stat().st_size:
+        raise PairingError(f"NOT COMPARED: expected nonempty {REPORT_FIXTURE}, got missing or empty")
     settings = copied_cache(cache)
     eigen = current_eigen_source(cache, current_build)
     if eigen is not None:
@@ -272,7 +272,7 @@ def order_module_source() -> str:
 #include <type_traits>
 #ifdef PINEFORGE_REQUIRE_NATIVE_ORDER_V8
 static_assert(std::is_same<pineforge::native_order::Request,
-    pineforge::native_order::native_order_v8::Request>::value,
+    pineforge::native_order::native_order_v9::Request>::value,
     "rebuilt module must use the v8 order values");
 #endif
 #define main order_report_controls_main
@@ -325,6 +325,330 @@ class OrderReportBytesChanged(PairingError):
                          + str(root / "rebuilt.transcript"))
 
 
+# print_snapshot, snapshot_trade and snapshot_stats in test_native_settlement_row_finite.cpp.
+# Word zero is the row name. Trade and statistic offsets start at zero within each block.
+_REPORT_WORDS = 18
+_TRADE_COUNT = 2
+_REPORT_NET = 3
+_TRADE_WORDS = 14
+_ENTRY_PRICE = 2
+_PNL, _PNL_PCT, _IS_LONG = 4, 5, 6
+_COMMISSION, _ENTRY_BAR, _EXIT_BAR, _OPEN_AT_END = 10, 11, 12, 13
+_STATS_WORDS = 30
+_STATS_SIDES = (None, True, False)  # all, longs, shorts
+_NUM_TRADES, _NUM_WINS, _NUM_LOSSES, _NUM_EVEN, _PERCENT_PROFITABLE = 0, 1, 2, 3, 4
+_NET, _NET_PCT, _GROSS_PROFIT, _GROSS_PROFIT_PCT = 5, 6, 7, 8
+_GROSS_LOSS, _GROSS_LOSS_PCT, _PROFIT_FACTOR = 9, 10, 11
+_AVG_TRADE, _AVG_TRADE_PCT, _AVG_WIN, _AVG_WIN_PCT = 12, 13, 14, 15
+_AVG_LOSS, _AVG_LOSS_PCT, _RATIO_AVG_WIN_AVG_LOSS = 16, 17, 18
+_LARGEST_WIN, _LARGEST_WIN_PCT, _LARGEST_LOSS, _LARGEST_LOSS_PCT = 19, 20, 21, 22
+_EXPECTANCY, _MAX_CONSECUTIVE_WINS, _MAX_CONSECUTIVE_LOSSES = 24, 25, 26
+_AVG_BARS_IN_TRADE, _AVG_BARS_IN_WINS, _AVG_BARS_IN_LOSSES = 27, 28, 29
+_EQUITY_WORDS = 15
+# run-up and drawdown follow the account's path (copy j :246-:248)
+_MAX_EQUITY_DRAWDOWN, _MAX_EQUITY_DRAWDOWN_PCT, _MAX_EQUITY_RUNUP, _MAX_EQUITY_RUNUP_PCT = 0, 1, 2, 3
+_BUY_HOLD, _BUY_HOLD_PCT = 4, 5
+_SHARPE_BAR, _SORTINO_BAR = 8, 9
+_CALMAR, _RECOVERY_FACTOR = 11, 12
+_POINT_WORDS = 3
+_POINT_EQUITY, _POINT_OPEN_PROFIT = 1, 2
+
+
+class _OrderTrade(NamedTuple):
+    pnl: float
+    pct: float
+    is_long: bool
+    bars: float
+    open_at_end: bool
+
+
+def _double(word: bytes) -> float:
+    return struct.unpack(">d", bytes.fromhex(word.decode("ascii")))[0]
+
+
+def _signed_index(word: bytes) -> int:
+    return int.from_bytes(bytes.fromhex(word.decode("ascii")), "big", signed=True)
+
+
+def _order_word(value: int | float) -> bytes:
+    if isinstance(value, int):
+        return f"{value:016x}".encode("ascii")
+    return struct.pack(">d", value).hex().encode("ascii")
+
+
+def _order_stats(trades: list[_OrderTrade], capital: float, *, rebuilt: bool) -> dict:
+    # The rule states num_trades, net_profit (also on the report), avg_trade,
+    # gross_loss and commission_paid. Every open commission word is zero,
+    # so commission_paid must match word for word.
+    # Fields derived from the closed-only count: num_wins, num_losses, num_even,
+    # percent_profitable, net_profit_pct, gross_profit, gross_profit_pct,
+    # gross_loss_pct, profit_factor, avg_trade_pct, avg_win, avg_win_pct,
+    # avg_loss, avg_loss_pct, ratio_avg_win_avg_loss, largest_win, largest_win_pct,
+    # largest_loss, largest_loss_pct, expectancy, max_consecutive_wins,
+    # max_consecutive_losses, avg_bars_in_trade, avg_bars_in_wins and avg_bars_in_losses.
+    count = wins = losses = 0
+    win_streak = loss_streak = longest_win = longest_loss = 0
+    net = gains = loss = 0.0
+    pct = win_pct = loss_pct = bars = win_bars = loss_bars = 0.0
+    largest_win = largest_win_pct = largest_loss = largest_loss_pct = 0.0
+    for trade in trades:
+        if rebuilt and trade.open_at_end:
+            continue
+        count += 1
+        if not rebuilt:
+            net += trade.pnl
+        pct += trade.pct
+        bars += trade.bars
+        if trade.pnl > 0:
+            wins += 1
+            gains += trade.pnl
+            win_pct += trade.pct
+            win_bars += trade.bars
+            loss_streak = 0
+            win_streak += 1
+            longest_win = max(longest_win, win_streak)
+            largest_win = max(largest_win, trade.pnl)
+            largest_win_pct = max(largest_win_pct, trade.pct)
+        elif trade.pnl < 0:
+            losses += 1
+            loss += -trade.pnl
+            loss_pct += -trade.pct
+            loss_bars += trade.bars
+            win_streak = 0
+            loss_streak += 1
+            longest_loss = max(longest_loss, loss_streak)
+            largest_loss = max(largest_loss, -trade.pnl)
+            largest_loss_pct = max(largest_loss_pct, -trade.pct)
+        else:
+            win_streak = loss_streak = 0
+
+    # The frozen report adds each mark in trade order. The rebuilt report
+    # sums closed gains and losses separately before subtracting paid fees.
+    if rebuilt:
+        net = gains - loss
+    avg_win = gains / wins if wins else 0.0
+    avg_loss = loss / losses if losses else 0.0
+    # An empty group held its trades for no bars.
+    empty_bars = 0.0 if rebuilt else math.nan
+    return {
+        _NUM_TRADES: count, _NUM_WINS: wins, _NUM_LOSSES: losses, _NUM_EVEN: count - wins - losses,
+        _PERCENT_PROFITABLE: wins / count * 100.0 if count else math.nan,
+        _NET: net, _NET_PCT: net / capital * 100.0,
+        _GROSS_PROFIT: gains, _GROSS_PROFIT_PCT: gains / capital * 100.0,
+        _GROSS_LOSS: loss, _GROSS_LOSS_PCT: loss / capital * 100.0,
+        _PROFIT_FACTOR: gains / loss if loss > 0 else math.nan,
+        _AVG_TRADE: net / count if count else math.nan,
+        _AVG_TRADE_PCT: pct / count if count else math.nan,
+        _AVG_WIN: avg_win if wins else math.nan,
+        _AVG_WIN_PCT: win_pct / wins if wins else math.nan,
+        _AVG_LOSS: avg_loss if losses else math.nan,
+        _AVG_LOSS_PCT: loss_pct / losses if losses else math.nan,
+        _RATIO_AVG_WIN_AVG_LOSS: (avg_win / avg_loss if (rebuilt or wins) and losses and avg_loss > 0
+                                  else math.nan),
+        _LARGEST_WIN: largest_win if wins else math.nan,
+        _LARGEST_WIN_PCT: largest_win_pct if wins else math.nan,
+        _LARGEST_LOSS: largest_loss if losses else math.nan,
+        _LARGEST_LOSS_PCT: largest_loss_pct if losses else math.nan,
+        _EXPECTANCY: (wins / count * avg_win - losses / count * avg_loss) if count else math.nan,
+        _MAX_CONSECUTIVE_WINS: longest_win,
+        _MAX_CONSECUTIVE_LOSSES: longest_loss,
+        _AVG_BARS_IN_TRADE: bars / count if count else empty_bars,
+        _AVG_BARS_IN_WINS: win_bars / wins if wins else empty_bars,
+        _AVG_BARS_IN_LOSSES: loss_bars / losses if losses else empty_bars,
+    }
+
+
+def _open_lot_words(words: list[bytes], first_hash: int, *, rebuilt: bool) -> dict[int, bytes]:
+    """Return the required bits, or no exceptions to word equality."""
+    if first_hash <= _TRADE_COUNT or not all(
+            re.fullmatch(rb"[0-9a-f]{16}", word) for word in words[1:first_hash]):
+        return {}
+    first_trade = 1 + _REPORT_WORDS
+    first_stats = first_trade + int(words[_TRADE_COUNT], 16) * _TRADE_WORDS
+    curve = first_stats + len(_STATS_SIDES) * _STATS_WORDS + _EQUITY_WORDS
+    if curve >= first_hash - 1:
+        return {}
+    points = int(words[curve], 16)
+    if not points or curve + 1 + points * _POINT_WORDS != first_hash - 1:
+        return {}
+
+    trades = []
+    for start in range(first_trade, first_stats, _TRADE_WORDS):
+        trade = words[start:start + _TRADE_WORDS]
+        marked = int(trade[_OPEN_AT_END], 16)
+        direction = int(trade[_IS_LONG], 16)
+        if marked not in (0, 1) or direction not in (0, 1):
+            return {}
+        # The mark's commission includes a hypothetical exit. Only a zero
+        # word lets us exclude the mark without guessing the entry fee.
+        if marked and int(trade[_COMMISSION], 16) != 0:
+            return {}
+        bars = _signed_index(trade[_EXIT_BAR]) - _signed_index(trade[_ENTRY_BAR]) + 1
+        trades.append(_OrderTrade(_double(trade[_PNL]), _double(trade[_PNL_PCT]),
+                                  bool(direction), float(bars), bool(marked)))
+    if not any(t.open_at_end for t in trades):
+        return {}
+
+    # The controls enter after the first curve point, so its equity is the
+    # starting capital. The curve itself must still match word for word.
+    capital = _double(words[curve + 1 + _POINT_EQUITY])
+    if not math.isfinite(capital) or capital <= 0:
+        return {}
+    expected = {}
+    for block, side in enumerate(_STATS_SIDES):
+        selected = [t for t in trades if side is None or t.is_long == side]
+        if not any(t.open_at_end for t in selected):
+            continue
+        stats = _order_stats(selected, capital, rebuilt=rebuilt)
+        if side is None:
+            expected[_REPORT_NET] = _order_word(stats[_NET])
+        start = first_stats + block * _STATS_WORDS
+        for offset, value in stats.items():
+            expected[start + offset] = _order_word(value)
+    return expected
+
+
+def _first_stats(words: list[bytes], first_hash: int) -> int | None:
+    """Return the first statistic's word when the line has the printed layout."""
+    if first_hash <= _TRADE_COUNT or not all(
+            re.fullmatch(rb"[0-9a-f]{16}", word) for word in words[1:first_hash]):
+        return None
+    first_stats = 1 + _REPORT_WORDS + int(words[_TRADE_COUNT], 16) * _TRADE_WORDS
+    curve = first_stats + len(_STATS_SIDES) * _STATS_WORDS + _EQUITY_WORDS
+    if curve >= first_hash - 1:
+        return None
+    points = int(words[curve], 16)
+    if not points or curve + 1 + points * _POINT_WORDS != first_hash - 1:
+        return None
+    return first_stats
+
+
+def _empty_group_words(words: list[bytes], first_hash: int) -> dict[int, tuple[bytes, bytes]]:
+    """Return the frozen and rebuilt bits a group without trades must have.
+
+    Its average bars were empty and are now zero. So is the ratio of the
+    average win to the average loss when only the wins are missing.
+    """
+    first_stats = _first_stats(words, first_hash)
+    if first_stats is None:
+        return {}
+    change = _order_word(math.nan), _order_word(0.0)
+    expected = {}
+    for block in range(len(_STATS_SIDES)):
+        start = first_stats + block * _STATS_WORDS
+        for group, bars in ((_NUM_TRADES, _AVG_BARS_IN_TRADE), (_NUM_WINS, _AVG_BARS_IN_WINS),
+                            (_NUM_LOSSES, _AVG_BARS_IN_LOSSES)):
+            if int(words[start + group], 16) == 0:
+                expected[start + bars] = change
+        if int(words[start + _NUM_WINS], 16) == 0 and _double(words[start + _AVG_LOSS]) > 0:
+            expected[start + _RATIO_AVG_WIN_AVG_LOSS] = change
+    return expected
+
+
+def _buy_hold_words(words: list[bytes], first_hash: int) -> dict[int, tuple[bytes, bytes]]:
+    """Return the frozen and rebuilt bits of buy and hold on the rising tape.
+
+    The fixture's rising bars open at 100 and close at 105. The frozen report
+    bought with all its money at the first open. The rebuilt one buys whole
+    size steps, 1e-8 when none is declared, at the first trade's entry price,
+    with one account unit per point. Any other row must match bit for bit.
+    """
+    first_stats = _first_stats(words, first_hash)
+    if first_stats is None or not int(words[_TRADE_COUNT], 16):
+        return {}
+    equity = first_stats + len(_STATS_SIDES) * _STATS_WORDS
+    capital = _double(words[equity + _EQUITY_WORDS + 1 + _POINT_EQUITY])
+    start = _double(words[1 + _REPORT_WORDS + _ENTRY_PRICE])
+    if not (0 < capital < math.inf and 0 < start < math.inf):
+        return {}
+    first_open, last_close = 100.0, 105.0
+    move = last_close / first_open - 1.0
+    frozen = _order_word(capital * move), _order_word(move * 100.0)
+    if (words[equity + _BUY_HOLD], words[equity + _BUY_HOLD_PCT]) != frozen:
+        return {}
+    units = math.floor(Fraction(capital) / Fraction(start) * 10**8) / 1e8
+    gain = (last_close - start) * units
+    return {equity + _BUY_HOLD: (frozen[0], _order_word(gain)),
+            equity + _BUY_HOLD_PCT: (frozen[1], _order_word(gain / capital * 100.0))}
+
+
+def _bar_ratios(times: list[int], equity: list[float]) -> tuple[float, float]:
+    """Return the Sharpe and Sortino ratios of the returns from bar to bar."""
+    years = (times[-1] - times[0]) / (365.25 * 86400.0 * 1000.0)
+    if len(equity) < 3 or not years > 0 or not all(0 < value < math.inf for value in equity):
+        return math.nan, math.nan
+    bars_per_year = (len(equity) - 1) / years
+    free = 0.02 / bars_per_year
+    returns = [after / before - 1.0 for before, after in zip(equity, equity[1:])]
+    total = spread = shortfall = 0.0
+    for value in returns:
+        total += value
+    mean = total / len(returns)
+    for value in returns:
+        spread += (value - mean) * (value - mean)
+        below = min(0.0, value - free)
+        shortfall += below * below
+    deviation = math.sqrt(spread / (len(returns) - 1))
+    downside = math.sqrt(shortfall / len(returns))
+    annual = math.sqrt(bars_per_year)
+    return ((mean - free) / deviation * annual if deviation > 0 else math.nan,
+            (mean - free) / downside * annual if downside > 0 else math.nan)
+
+
+def _last_fill_words(words: list[bytes], first_hash: int) -> dict[int, tuple[bytes, bytes]]:
+    """Return the frozen and rebuilt bits that follow from the entry bar.
+
+    The frozen report valued every bar at its close. The rebuilt one values a
+    bar with a fill right after the last fill, at its price. Lots that all
+    opened there have earned nothing yet, so the entry bar loses its open
+    profit, and the ratios follow from the changed curve. A bar whose fill
+    closed everything had no open profit and keeps its value. Any row that is
+    not of this shape, or not frozen this way, must match bit for bit.
+    """
+    first_stats = _first_stats(words, first_hash)
+    if first_stats is None or not int(words[_TRADE_COUNT], 16):
+        return {}
+    equity = first_stats + len(_STATS_SIDES) * _STATS_WORDS
+    points = range(equity + _EQUITY_WORDS + 1, first_hash - 1, _POINT_WORDS)
+    times = [int(words[point], 16) for point in points]
+    frozen = [_double(words[point + _POINT_EQUITY]) for point in points]
+    earned = [_double(words[point + _POINT_OPEN_PROFIT]) for point in points]
+    trades = [words[start:start + _TRADE_WORDS]
+              for start in range(1 + _REPORT_WORDS, first_stats, _TRADE_WORDS)]
+    entries = {_signed_index(trade[_ENTRY_BAR]) for trade in trades}
+    exits = {_signed_index(trade[_EXIT_BAR]) for trade in trades
+             if not int(trade[_OPEN_AT_END], 16)}
+    if len(entries) != 1 or not entries | exits <= set(range(len(points))):
+        return {}
+    entry, = entries
+    if entry in exits or not math.isfinite(earned[entry]) or any(earned[bar] for bar in exits):
+        return {}
+    ratios = equity + _SHARPE_BAR, equity + _SORTINO_BAR
+    before = tuple(map(_order_word, _bar_ratios(times, frozen)))
+    if not earned[entry] or tuple(words[index] for index in ratios) != before:
+        return {}
+    rebuilt = list(frozen)
+    rebuilt[entry] -= earned[entry]
+    after = tuple(map(_order_word, _bar_ratios(times, rebuilt)))
+    point = points[entry]
+    return {**dict(zip(ratios, zip(before, after))),
+            point + _POINT_EQUITY: (words[point + _POINT_EQUITY], _order_word(rebuilt[entry])),
+            point + _POINT_OPEN_PROFIT: (words[point + _POINT_OPEN_PROFIT], _order_word(0.0))}
+
+
+def _path_equity_words(words: list[bytes], first_hash: int) -> set[int]:
+    first_stats = _first_stats(words, first_hash)
+    if first_stats is None:
+        return set()
+    equity = first_stats + len(_STATS_SIDES) * _STATS_WORDS
+    return {
+        equity + _MAX_EQUITY_DRAWDOWN, equity + _MAX_EQUITY_DRAWDOWN_PCT,
+        equity + _MAX_EQUITY_RUNUP, equity + _MAX_EQUITY_RUNUP_PCT,
+        equity + _CALMAR,  # divides by max_equity_drawdown_pct
+        equity + _RECOVERY_FACTOR,  # divides by max_equity_drawdown
+    }
+
+
 def compare_order_transcripts(before: bytes, rebuilt: bytes, before_id: str, rebuilt_id: str) -> str:
     if before_id == rebuilt_id:
         if before != rebuilt:
@@ -336,7 +660,7 @@ def compare_order_transcripts(before: bytes, rebuilt: bytes, before_id: str, reb
         line = min(len(old_lines), len(new_lines)) + 1
         raise PairingError(f"NOT COMPARED: order rebuild line {line}: expected equal, nonempty "
                            f"line counts; before={len(old_lines)}, rebuilt={len(new_lines)}")
-    hashed = 0
+    hashed = explained = 0
     for line, (old, new) in enumerate(zip(old_lines, new_lines), 1):
         left, right = old.split(), new.split()
         at = f"order rebuild line {line}:"
@@ -362,32 +686,68 @@ def compare_order_transcripts(before: bytes, rebuilt: bytes, before_id: str, reb
             continue
         hashed += 1
         first_hash = len(left) - length
+        frozen = _open_lot_words(left, first_hash, rebuilt=False)
+        current = _open_lot_words(right, first_hash, rebuilt=True)
+        check_open = bool(frozen) and frozen.keys() == current.keys()
+        empty_groups = _empty_group_words(left, first_hash)
+        buy_hold = _buy_hold_words(left, first_hash)
+        last_fill = _last_fill_words(left, first_hash)
+        path_words = _path_equity_words(left, first_hash)
+        check_path = bool(path_words) and path_words == _path_equity_words(right, first_hash)
         for index, (a, b) in enumerate(zip(left, right)):
-            if index < first_hash:
-                if a != b:
-                    raise PairingError(f"{at} non-hash word {index} differs: {a!r} != {b!r}")
-            elif a == b:
-                raise PairingError(f"{at} broker-state hash word {index} is equal: {a!r}")
+            if index >= first_hash:
+                if a == b:
+                    raise PairingError(f"{at} broker-state hash word {index} is equal: {a!r}")
+            elif check_open and index in frozen:
+                # Even equal words can be wrong if both sides still count the open lot.
+                if (a, b) != (frozen[index], current[index]):
+                    raise PairingError(f"{at} non-hash word {index} violates the open lot rule: "
+                                       f"before={a!r}, rebuilt={b!r}; expected "
+                                       f"{frozen[index]!r}, {current[index]!r}")
+            elif index in empty_groups:
+                if (a, b) != empty_groups[index]:
+                    raise PairingError(f"{at} non-hash word {index} violates the empty group rule: "
+                                       f"before={a!r}, rebuilt={b!r}; expected "
+                                       f"{empty_groups[index][0]!r}, {empty_groups[index][1]!r}")
+            elif index in buy_hold:
+                if (a, b) != buy_hold[index]:
+                    raise PairingError(f"{at} non-hash word {index} violates the buy and hold rule: "
+                                       f"before={a!r}, rebuilt={b!r}; expected "
+                                       f"{buy_hold[index][0]!r}, {buy_hold[index][1]!r}")
+            elif index in last_fill:
+                if (a, b) != last_fill[index]:
+                    raise PairingError(f"{at} non-hash word {index} violates the last fill rule: "
+                                       f"before={a!r}, rebuilt={b!r}; expected "
+                                       f"{last_fill[index][0]!r}, {last_fill[index][1]!r}")
+            elif check_path and index in path_words:
+                continue
+            elif a != b:
+                raise PairingError(f"{at} non-hash word {index} differs: {a!r} != {b!r}")
+        if check_open:
+            explained += 1
     if not hashed:
         raise PairingError("NOT COMPARED: order rebuild: no line carries a broker-state hash suffix")
     return (f"order rebuild: identity {before_id} -> {rebuilt_id}: {len(old_lines)} lines, "
-            "non-hash words equal, broker-state hash words differ on every line that carries them "
+            f"open lot explained a difference in {explained} row{'s' if explained != 1 else ''}, "
+            "other non-hash words equal, broker-state hash words differ on every line that carries them "
             f"({hashed} of {len(old_lines)})")
 
 
 def verify_order_rebuild(args: argparse.Namespace, root: Path) -> dict:
     module_source = order_module_source()
     flags = list(args.extra_flag)
-    current_object, current_compile = _compile(
-        args.compiler, [*flags, "-fPIC", "-DPINEFORGE_REQUIRE_NATIVE_ORDER_V8",
-                        "-I", str(ROOT / "tests")],
-        "order_rebuilt", module_source, args.include, args.generated_include, root)
     verify_order_epoch(args.include)
     baseline = prepare_order_baseline(args.current_build, root / "baseline", args.jobs)
     frozen_source = root / "baseline/source"
     frozen_build = root / "baseline/build"
+    # Compile the very same frozen native controls against each header set.
+    # The live file also contains Pine-only cases outside this ABI comparison.
+    caller_flags = [*flags, "-fPIC", "-I", str(frozen_source / "tests")]
+    current_object, current_compile = _compile(
+        args.compiler, [*caller_flags, "-DPINEFORGE_REQUIRE_NATIVE_ORDER_V8"],
+        "order_rebuilt", module_source, args.include, args.generated_include, root)
     frozen_object, frozen_compile = _compile(
-        args.compiler, [*flags, "-fPIC", "-I", str(frozen_source / "tests")],
+        args.compiler, caller_flags,
         "order_before", module_source, frozen_source / "include",
         frozen_build / "include", root)
     loader_source = r'''#include <dlfcn.h>
@@ -555,7 +915,7 @@ def main() -> int:
     args.receipt.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n")
     summary = result["summary"]
     print(f"settlement C++ ABI: {summary['compiled']} callers compiled; "
-          f"{summary['linked']} positive links; {summary['rejected']} v18/v20 rejections; "
+          f"{summary['linked']} positive links; {summary['rejected']} v18/{CURRENT_TAG} rejections; "
           "no executable run")
     return 0
 

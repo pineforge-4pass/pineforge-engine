@@ -1,0 +1,5 @@
+if(PINEFORGE_BUILD_SOURCE_LAYER)
+    list(APPEND TEST_SOURCES test_cache_default_bounds)
+    pineforge_add_unit_test(test_cache_default_bounds)
+    set_tests_properties(test_cache_default_bounds PROPERTIES LABELS "mem")
+endif()

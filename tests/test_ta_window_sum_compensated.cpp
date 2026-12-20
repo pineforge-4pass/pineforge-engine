@@ -46,7 +46,7 @@ struct Reference {
     }
 
     double bar(double x) {
-        if (!std::isnan(x)) {
+        if (std::isfinite(x)) {
             if (static_cast<int>(sources.size()) == length) {
                 add(-sources.front());
                 sources.pop_front();
@@ -139,39 +139,87 @@ void history(const char* name, double (*source)(int), int n) {
     }
 }
 
-// Infinity enters the window; NA does not. A retry of an exceptional bar
-// must restore its finite predecessor, even if the provisional sum overflowed.
+void evicted_square_sum_overflow() {
+    pineforge::ta::StdDev deviation(2);
+    pineforge::ta::BB bands(2, 1.0);
+    pineforge::ta::BBW width(2, 1.0);
+    for (double x : {1e154, 1e154, 1.0}) {
+        deviation.compute(x);
+        bands.compute(x);
+        width.compute(x);
+    }
+    const double sd = deviation.compute(3.0);
+    const auto bb = bands.compute(3.0);
+    const double bbw = width.compute(3.0);
+
+    // Each large square fits, but their sum overflows. The 1 evicts the
+    // first large value, then 3 evicts the second. For [1, 3], m = 4/2 = 2
+    // and sd = sqrt((1 + 9)/2 - 2*2) = 1. Bands are 2 +/- 1, width
+    // (3 - 1)/2 * 100 = 100.
+    if (sd != 1.0 || bb.middle != 2.0 || bb.upper != 3.0 || bb.lower != 1.0 || bbw != 100.0) {
+        std::fprintf(stderr, "FAIL evicted square sum overflow: got %.17g (%.17g,%.17g,%.17g) %.17g, want 1 (2,3,1) 100\n",
+                     sd, bb.middle, bb.upper, bb.lower, bbw);
+        ++failures;
+    }
+}
+
+// A non-finite source takes no slot. A sum of finite sources can still
+// overflow; replacing that bar must restore its finite predecessor.
 void exceptional() {
     const double inf = std::numeric_limits<double>::infinity();
     const double max = std::numeric_limits<double>::max();
     Outputs a(2, "infinities");
     a.check_bar(0, inf, missing);
-    a.check_bar(1, 4.0, inf);
-    // IEEE addition does not prescribe the payload/sign of infinity - infinity.
+    // derived from the rule (TradingView reading I1, 2026-12-11); the old value had no TradingView reading
+    a.check_bar(1, 4.0, missing);
+    // Neither infinity contributes to the warm-up, including on a replacement.
     const double sum = a.sum.recompute(-inf);
     const double mean = a.sma.recompute(-inf);
     if (!std::isnan(sum) || !std::isnan(mean)) {
-        std::fprintf(stderr, "opposite infinities did not give NaN\n");
+        std::fprintf(stderr, "expected an unseeded sum and mean after two missing inputs\n");
         ++failures;
     }
-    a.check_bar(1, 4.0, inf, true);
+    // derived from the rule (TradingView reading I1, 2026-12-11); the old value had no TradingView reading
+    a.check_bar(1, 4.0, missing, true);
     a.check_bar(2, 2.0, 6.0);
-    a.check_bar(2, missing, inf, true);
+    // derived from the rule (TradingView reading I1, 2026-12-11); the old value had no TradingView reading
+    a.check_bar(2, missing, missing, true);
     a.check_bar(2, -1.0, 3.0, true);
 
     Outputs negative(2, "negative infinity");
     negative.check_bar(0, -inf, missing);
-    negative.check_bar(1, 8.0, -inf);
-    negative.check_bar(2, missing, -inf);
+    // derived from the rule (TradingView reading I1, 2026-12-11); the old value had no TradingView reading
+    negative.check_bar(1, 8.0, missing);
+    // derived from the rule (TradingView reading I1, 2026-12-11); the old value had no TradingView reading
+    negative.check_bar(2, missing, missing);
     negative.check_bar(3, 4.0, 12.0);
 
     Outputs b(2, "overflow");
     b.check_bar(0, max, missing);
-    b.check_bar(1, max, inf);
+    // A replacement withdraws the provisional overflow. Once committed,
+    // the non-finite result persists, irrespective of the sign of its NaN.
+    // expectation corrected: inf, inf, 0, 0 -> na, because M + M overflows.
+    const auto check_overflow = [&](int bar, double source, bool replace = false) {
+        const double total = replace ? b.sum.recompute(source) : b.sum.compute(source);
+        const double average = replace ? b.sma.recompute(source) : b.sma.compute(source);
+        if (!std::isnan(total) || !std::isnan(average)) {
+            std::fprintf(stderr, "overflow bar=%d: got sum=%a, sma=%a, want na for both\n",
+                         bar, total, average);
+            ++failures;
+        }
+    };
+    check_overflow(1, max);
     b.check_bar(1, -max, 0.0, true);
-    b.check_bar(1, max, inf, true);
-    b.check_bar(2, -max, 0.0);
-    b.check_bar(3, max, 0.0);
+    check_overflow(1, max, true);
+    check_overflow(2, -max);
+    check_overflow(3, max);
+
+    pineforge::ta::StdDev deviation(2);
+    deviation.compute(0x1p512);
+    deviation.compute(4.0);
+    deviation.compute(0.0);
+    // derived from the rule (TradingView reading I1, 2026-12-11); the old value had no TradingView reading
+    check("evicted square", 2, 2, "stdev.recompute", deviation.recompute(2.0), 0.0);
 }
 
 } // namespace
@@ -179,6 +227,7 @@ void exceptional() {
 int main() {
     static_assert(std::numeric_limits<double>::is_iec559 &&
                   std::numeric_limits<double>::digits == 53);
+    evicted_square_sum_overflow();
     first_eviction();
     for (int length : {1, 2, 3, 5, 7, 14, 20, 200}) {
         history("pulses", pulse, length);

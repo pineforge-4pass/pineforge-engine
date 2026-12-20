@@ -1,4 +1,6 @@
 #include <pineforge/detail/run_quota.hpp>
+#include <pineforge/cache_policy.hpp>
+#include "quota_endpoints.hpp"
 #include <pineforge/owned_storage.hpp>
 #include "timezone.hpp"
 
@@ -524,8 +526,7 @@ QuotaMessage object_message(QuotaOpcode opcode, QuotaObject object, QuotaAmounts
 }
 
 std::mutex endpoints_mutex;
-using EndpointKey = std::tuple<std::uint64_t, std::uint64_t, std::uint64_t>;
-std::map<EndpointKey, std::weak_ptr<RunQuotaEndpoint>> endpoints;
+QuotaEndpoints<RunQuotaEndpoint> endpoints(CacheDefaults::endpoint_slots);
 std::shared_ptr<RunQuotaEndpoint> active_endpoint;
 
 }  // namespace
@@ -597,32 +598,37 @@ struct RunQuotaEndpoint {
     explicit RunQuotaEndpoint(const OwnedAllocator<RunQuotaEndpoint>& owner)
         : allocation(owner) {}
 
-    // Serialize the retained graph with protocol mutation, including allocation
-    // records and the refusal latch. No attachment, RPC or descriptor query.
+    // Serialize the ledger and refusal snapshot with protocol mutation.
+    // Identity claims can spill, so never issue one under the socket lock.
     void observe_owned_storage(OwnedStorage& out) const noexcept {
         struct PreserveErrno {
             int value;
             ~PreserveErrno() { errno = value; }
         } preserve_errno{errno};
         try {
-            std::lock_guard<std::mutex> lock(mutex);
             if (!out.visit(*this)) return;
-            allocation.observe_owned_storage(out);
-            if (!allocation.contains(this, sizeof(*this))) {
-                out.incomplete(OwnedStorageUnsupported::allocator);
-                out.incomplete(OwnedStorageUnsupported::scratch_quota_endpoint);
+            const bool claimed = allocation.claim_ledger(out);
+            std::shared_ptr<const QuotaSnapshot> snapshot;
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                if (claimed) allocation.observe_claimed_ledger(out);
+                if (!allocation.contains(this, sizeof(*this))) {
+                    out.incomplete(OwnedStorageUnsupported::allocator);
+                    out.incomplete(OwnedStorageUnsupported::scratch_quota_endpoint);
+                }
+                snapshot = refusal;
+                if (!snapshot) return;
+                if (!allocation.contains(snapshot.get(), sizeof(*snapshot))) {
+                    out.incomplete(OwnedStorageUnsupported::allocator);
+                    out.incomplete(OwnedStorageUnsupported::scratch_quota_endpoint);
+                }
             }
-            if (!refusal) return;
-            if (!allocation.contains(refusal.get(), sizeof(*refusal))) {
-                out.incomplete(OwnedStorageUnsupported::allocator);
-                out.incomplete(OwnedStorageUnsupported::scratch_quota_endpoint);
-            }
-            if (!out.visit(*refusal)) return;
+            if (!out.visit(*snapshot)) return;
             // The snapshot's inline RunFailureValue is inside its tracked request.
             // The failure's public hook adds only the external JSON ownership: a
             // factory-minted domain is counted once; an unknown control or foreign
             // pointee stays explicitly incomplete. No other flag is cleared here.
-            refusal->failure.observe_owned_storage(out);
+            snapshot->failure.observe_owned_storage(out);
         } catch (...) {
             // A failed mutex acquisition establishes no safe graph observation.
             // Keep noexcept and known lower bounds, without inventing a total.
@@ -842,12 +848,7 @@ RunQuota RunQuota::from_fd(int fd, QuotaRole role) {
                           static_cast<std::uint64_t>(metadata.st_dev),
                           static_cast<std::uint64_t>(metadata.st_ino)};
     std::lock_guard<std::mutex> lock(endpoints_mutex);
-    for (auto it = endpoints.begin(); it != endpoints.end();) {
-        if (it->second.expired()) it = endpoints.erase(it);
-        else ++it;
-    }
-    auto& cached = endpoints[key];
-    if (auto endpoint = cached.lock()) {
+    if (auto endpoint = endpoints.find(key)) {
         if (endpoint->role != role) {
             record_admission_diagnostic("attach_cached_role_mismatch fd=%d role=%" PRIu64 " cached_role=%" PRIu64
                                         " dev=%" PRIu64 " ino=%" PRIu64, fd, static_cast<std::uint64_t>(role),
@@ -858,6 +859,7 @@ RunQuota RunQuota::from_fd(int fd, QuotaRole role) {
         }
         return RunQuota(std::move(endpoint));
     }
+    auto* cached = endpoints.reserve(key);
     OwnedAllocator<RunQuotaEndpoint> allocation;
     auto endpoint = std::allocate_shared<RunQuotaEndpoint>(allocation, allocation);
     endpoint->fd = ::fcntl(fd, F_DUPFD_CLOEXEC, 3);
@@ -896,7 +898,7 @@ RunQuota RunQuota::from_fd(int fd, QuotaRole role) {
     endpoint->process = static_cast<std::uint64_t>(::getpid());
     endpoint->role = role;
     endpoint->exchange(QuotaMessage{});
-    cached = endpoint;
+    *cached = endpoint;
     return RunQuota(std::move(endpoint));
 #else
     record_admission_diagnostic("attach_platform_unsupported fd=%d role=%" PRIu64, fd, static_cast<std::uint64_t>(role));
@@ -917,6 +919,9 @@ RunQuota RunQuota::from_environment() {
     {
         std::lock_guard<std::mutex> lock(endpoints_mutex);
         active_endpoint = quota.endpoint_;
+        // Reattaching the environment socket can hit the cache without a
+        // reservation. Release expired clients and failed attachments too.
+        endpoints.prune();
     }
     quota.check();
     return quota;

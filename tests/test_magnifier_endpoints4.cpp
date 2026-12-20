@@ -11,7 +11,7 @@
 // lower bar's corners) unless internal::set_direct_endpoints(false) turns it
 // off. Three witnesses:
 //   1. Over randomized bars -- quarter ticks, random magnitudes and signs,
-//      every zero-length leg, legs closer than the dedup tolerance, ties,
+//      every zero-length leg, very short legs, ties,
 //      inverted bars, huge, tiny and subnormal prices, NaN and infinities in
 //      each field -- under both leg orders, the direct path, the general
 //      routine and the base routine (tests/magnifier_base_routine.hpp) give
@@ -52,6 +52,25 @@ namespace base = magnifier_base;
 
 Tally tally;
 #define CHECK(condition) OUTCOME_CHECK(tally, condition)
+
+void short_legs_keep_their_place() {
+    // Derived from rule 1 (machine play); no TradingView reading
+    // The high comes first. Halfway from the high to the low lies
+    // strictly after the high, so the entry cannot see that extreme.
+    const auto tiny = base::make_bar(7e-16, 8e-16, 0.0, 4e-16);
+    double position = 0.0;
+    CHECK(internal::first_touch_position(tiny, tiny.close, &position));
+    CHECK(position == 1.5);
+
+    // The first turn is a little under one trillionth of the path.
+    const auto narrow = base::make_bar(1.0, 1.0 + 0x1p-40, 0.0, 0.5);
+    const std::vector<double> expected{narrow.open, narrow.high, narrow.low, narrow.close};
+    for (const bool direct : {false, true}) {
+        internal::set_direct_endpoints(direct);
+        const auto path = sample_price_path(narrow, 4, MagnifierDistribution::ENDPOINTS);
+        CHECK(path == expected);
+    }
+}
 
 void four_samples_match_the_general_routine() {
     const std::vector<Bar> bars = base::sampler_bars();
@@ -124,7 +143,7 @@ BookRun run_book(const BookConfig& config, NativePathOrder order, bool direct) {
     run.counts = internal::endpoint_path_counts();
     internal::count_endpoint_paths(false);
     internal::set_direct_endpoints(true);
-    host.finish();
+    outcome_compare::finish(host);
     run.outcome = host.outcome;
     run.excursions = outcome_compare::excursion_digest(host, tape.bars.back().close);
     return run;
@@ -188,6 +207,7 @@ void runs_match_the_general_routine() {
 }  // namespace
 
 int main() {
+    short_legs_keep_their_place();
     four_samples_match_the_general_routine();
     runs_match_the_general_routine();
     if (tally.failures != 0) {

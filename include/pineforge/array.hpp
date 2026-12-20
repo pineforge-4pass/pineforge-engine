@@ -25,7 +25,9 @@
 #define PINEFORGE_ARRAY_HPP
 
 #include <pineforge/detail/o1_store.hpp>
+#include <pineforge/detail/element_store.hpp>
 #include <pineforge/na.hpp>
+#include <pineforge/script_string.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -34,8 +36,11 @@
 #include <exception>
 #include <initializer_list>
 #include <limits>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 
@@ -65,6 +70,44 @@ std::int64_t checked_index_double(double, std::uint64_t, const char*);
 o1::Id clone_bytes(const o1::Store&, o1::Id, o1::Store&);
 o1::Id store_string(o1::Store&, const std::string&);
 std::string load_string(const o1::Store&, o1::Id);
+
+// ScriptArray has a borrowed Store pointer in its published layout. Hold
+// one run per Store while any native array root survives the callback.
+// Nested store-owned cells and alias() do not take native references.
+class ArrayRuns {
+    struct Entry {
+        std::shared_ptr<void> run;
+        ElementStore* elements;
+        std::size_t roots;
+    };
+    inline static std::mutex mutex_;
+    inline static std::map<const o1::Store*, Entry> entries_;
+public:
+    static void retain(o1::Store& store) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto it = entries_.find(&store);
+        if (it != entries_.end()) {
+            ++it->second.roots;
+        } else if (auto* active = ElementStore::current(); active && &active->graph().store() == &store) {
+            if (auto run = active->run_owner())
+                entries_.emplace(&store, Entry{std::move(run), active, 1});
+        }
+    }
+    static ElementStore* find(const o1::Store& store) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto it = entries_.find(&store);
+        return it == entries_.end() ? nullptr : it->second.elements;
+    }
+    static void release(o1::Store& store) noexcept {
+        std::shared_ptr<void> last;
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto it = entries_.find(&store);
+        if (it != entries_.end() && !--it->second.roots) {
+            last = std::move(it->second.run);
+            entries_.erase(it);
+        }
+    }
+};
 
 inline void read_exact(const o1::Store& store, o1::Id id, std::uint64_t offset,
                        void* destination, std::size_t bytes) {
@@ -166,6 +209,57 @@ struct ElementCodec<std::string, void> {
 };
 
 template<class U> struct ElementCodec<ScriptArray<U>, void>;
+
+// A fixed array cell owns a registered edge in the run's graph. Slot moves
+// transfer that root, while clone takes a new root for the same child.
+// Existing scalar, string and child-array layouts do not use this adapter.
+template<class T>
+struct ElementCodec<T, std::enable_if_t<ElementSerialization<T>::enabled &&
+                                       !std::is_same_v<T, std::string>>> {
+    using Cell = o1::Id;
+    using Codec = ElementSerialization<T>;
+    static constexpr bool owns_objects = true;
+    static ElementStore& objects(const o1::Store& store) {
+        auto* active = ElementStore::current();
+        if (!active || &active->graph().store() != &store) active = ArrayRuns::find(store);
+        if (!active) invariant("array element requires the owning graph scope");
+        return *active;
+    }
+    static Cell encode(o1::Store& store, const T& value) {
+        auto& graph = objects(store);
+        if constexpr (uses_object_handle<T>) {
+            return graph.retain(Codec::handle(value));
+        } else {
+            auto tx = store.scope();
+            const auto leaf = graph.make({});
+            graph.write(leaf, value);
+            const auto root = graph.retain(leaf);
+            tx.commit();
+            return root;
+        }
+    }
+    static T decode(const o1::Store& store, Cell root) {
+        if (!root) return na<T>();
+        auto& graph = objects(store);
+        const auto child = graph.retained(root);
+        if constexpr (uses_object_handle<T>) return Codec::from_handle(child);
+        else return graph.read<T>(child);
+    }
+    static Cell clone(const o1::Store& source, Cell root, o1::Store& destination) {
+        if (!root) return root;
+        auto& graph = objects(source);
+        return objects(destination).retain(graph.retained(root));
+    }
+    static void destroy(o1::Store& store, Cell root) {
+        if (root) objects(store).release(root);
+    }
+    template<class Sink>
+    static void hash(const o1::Store& store, Cell root, Sink& sink) {
+        // Canonical hashing belongs to the same type specialization. Physical
+        // root IDs and cache placement must not replace logical field values.
+        Codec::hash(decode(store, root), sink);
+    }
+};
 
 } // namespace detail::script_array
 
@@ -290,7 +384,7 @@ class ScriptArray {
         write_header(h);
     }
 
-    detail::o1::Id clone_into(detail::o1::Store& destination) const {
+    detail::o1::Id clone_into(detail::o1::Store& destination, bool native_owner = false) const {
         ScriptArray result(destination);
         result.reserve(size());
         const auto n = size();
@@ -298,6 +392,7 @@ class ScriptArray {
             result.push_cell(Codec::clone(*store_, read_cell(i), destination));
         const auto id = result.id_;
         result.owner_ = false;
+        if (!native_owner) detail::script_array::ArrayRuns::release(destination);
         return id;
     }
 
@@ -312,6 +407,7 @@ class ScriptArray {
         if (!owner_ || store_ == nullptr || id_ == detail::o1::kNullId) return;
         try {
             destroy_tree(*store_, id_);
+            detail::script_array::ArrayRuns::release(*store_);
         } catch (...) {
             // A backing failure during destruction cannot produce a usable
             // partially released value.
@@ -324,7 +420,7 @@ class ScriptArray {
         if (store_ == nullptr) {
             if (other.store_ == nullptr) return;
             store_ = other.store_;
-            id_ = other.clone_into(*store_);
+            id_ = other.clone_into(*store_, true);
             owner_ = true;
             return;
         }
@@ -349,6 +445,7 @@ public:
     explicit ScriptArray(detail::o1::Store& store) : store_(&store), owner_(true) {
         id_ = store.create(sizeof(Header), alignof(Header));
         write_header({detail::script_array::kHeaderMagic, 0, 0, sizeof(Cell)});
+        detail::script_array::ArrayRuns::retain(store);
     }
 
     ScriptArray(detail::o1::Store& store, std::uint64_t count, const T& initial = na<T>())
@@ -372,7 +469,7 @@ public:
     ScriptArray(const ScriptArray& other) {
         if (other.store_ != nullptr) {
             store_ = other.store_;
-            id_ = other.clone_into(*store_);
+            id_ = other.clone_into(*store_, true);
             owner_ = true;
         }
     }
@@ -438,6 +535,18 @@ public:
 
     T get_i(std::int64_t index) const {
         return value_at(detail::script_array::checked(index, size(), "get", true));
+    }
+    // Unlike get_i(), this never materializes the owning element. The
+    // callback consumes its view before the next read and must not mutate
+    // the array or its backing store.
+    template<class Emit>
+    void visit_string_i(std::int64_t index, Emit&& emit) const {
+        static_assert(std::is_same_v<T, std::string>, "requires a string array");
+        const auto id = read_cell(detail::script_array::checked(index, size(), "get", true));
+        const auto count = id == detail::o1::kNullId ? 0 : store_->size(id);
+        detail::visit_script_bytes(count, [&](std::uint64_t offset, char* buffer, std::size_t n) {
+            detail::script_array::read_exact(*store_, id, offset, buffer, n);
+        }, std::forward<Emit>(emit));
     }
     void set_i(std::int64_t index, const T& value) {
         set_at(detail::script_array::checked(index, size(), "set", true), value);

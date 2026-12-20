@@ -5,18 +5,9 @@
 // `phase` (warm-up 1, realtime 2; a batch 0), for W = 1, T/2 and T-1, on the
 // chart timeframe and on an aggregated chart (1m input, 5m script).
 //
-// The stale carried case: on a FeedTolerant stream whose last warm-up bar has
-// an off-grid label, the first stream_advance_time dispatches a quiet carried
-// calculation for the calendar slot holding that label -- an open not after
-// the last bar the host published. The host skips it (the Pine host's rule),
-// so the stream counts more calculations than it has rows, does not fail, and
-// still records what a batch over the same bars (the carried flat bars
-// included) records.
-//
-// Negative controls, kept in this file: a host that keys a row to every
-// calculation the kernel counts breaks the equality on the row count, and a
-// host that states the real open for every calculation fails the stream at
-// the recorder's out-of-order refusal.
+// With an off-grid warm-up label, a clock advance must not revisit the
+// enclosing slot or add empty rows. Publishing every calculation is safe;
+// substituting a count for an opening time still breaks equality.
 //
 // Source-free: this TU runs in the kernel-only profile.
 #include "outputs_test_support.hpp"
@@ -215,43 +206,39 @@ NativeRunSpec tolerant_spec(const char* key) {
 struct StaleCase {
     std::vector<Bar> warmup;
     std::vector<std::int64_t> advances;
-    std::vector<Bar> batch;   // the warm-up bars and the three carried flat bars
 };
 
 StaleCase stale_case() {
     StaleCase c;
     c.warmup = make_bars(4, kStep);
     c.warmup[3].timestamp = kT0 + 3 * kStep + kMinute;
-    const double last = c.warmup[3].close;
     c.advances = {kT0 + 5 * kStep, kT0 + 6 * kStep, kT0 + 7 * kStep};
-    c.batch = c.warmup;
-    for (int k = 4; k <= 6; ++k) c.batch.push_back({last, last, last, last, 0.0, kT0 + k * kStep});
     return c;
 }
 
 void stale_carried() {
     const StaleCase c = stale_case();
     auto reference = make_host();
-    const Run batch = batch_run(*reference, tolerant_spec("outputs-d1-stale"), c.batch);
+    const Run batch = batch_run(*reference, tolerant_spec("outputs-d1-stale"), c.warmup);
     CHECK(batch.error.empty());
-    CHECK(batch.rows.bars == 7);
+    // Source: derived: rules :224, four warm-up bars plus zero empty bars.
+    CHECK(batch.rows.bars == 4);
     CHECK(reference->stale == 0);
 
     auto host = make_host();
     const Run stream = stream_run(*host, tolerant_spec("outputs-d1-stale"), c.warmup, 4, c.advances);
     CHECK(stream.error.empty());
-    // The trigger fired: the kernel dispatched a calculation the host did not
-    // publish, for the slot that holds the last warm-up label.
-    CHECK(host->stale == 1);
-    CHECK(stream.processed == 8);
-    CHECK(stream.rows.bars == 7);
-    CHECK(stream.processed > stream.rows.bars);
+    // Source: derived: rules :224, no stale re-open and no three quiet closes: 8 - 1 - 3 = 4.
+    CHECK(host->stale == 0);
+    CHECK(stream.processed == 4);
+    CHECK(stream.rows.bars == 4);
+    CHECK(stream.processed == stream.rows.bars);
     const std::string why = stream_mismatch(batch, stream);
     if (!why.empty()) std::fprintf(stderr, "  stale carried: %s\n", why.c_str());
     CHECK(why.empty());
 
     // Control: a host that keys a row to every calculation the kernel counts
-    // (keyed by the count). The equality fails on the row count.
+    // (keyed by the count). Only the keys should distinguish the rows.
     struct CountKeyed : OutputsHost {
         using OutputsHost::OutputsHost;
         Script inner;
@@ -271,17 +258,17 @@ void stale_carried() {
     const Run control_a = stream_run(counted, tolerant_spec("outputs-d1-stale"), c.warmup, 4, c.advances);
     const std::string why_a = stream_mismatch(batch, control_a);
     std::fprintf(stderr, "  control, rows keyed to the count: %s\n", why_a.c_str());
-    CHECK(why_a.rfind("row count 7 != 8", 0) == 0);
+    // Source: derived: rules :224, both have four rows; their opening times differ.
+    CHECK(why_a == "bar open times");
 
-    // A host that states the real open for every calculation is refused by
-    // the recorder at the stale calculation: the stream fails.
+    // Source: derived: rules :224, no stale calculation to publish out of order.
     auto every = make_host();
     every->skip_stale = false;
     const Run control_open = stream_run(*every, tolerant_spec("outputs-d1-stale"), c.warmup, 4, c.advances);
     std::fprintf(stderr, "  control, every calculation published: %s\n",
                  control_open.error.c_str());
-    CHECK(control_open.error.find("is before the last recorded bar") != std::string::npos);
-    CHECK(!stream_mismatch(batch, control_open).empty());
+    CHECK(control_open.error.empty());
+    CHECK(stream_mismatch(batch, control_open).empty());
 }
 
 }  // namespace

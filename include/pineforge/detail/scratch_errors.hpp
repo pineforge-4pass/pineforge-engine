@@ -18,9 +18,9 @@ enum class ScratchResource : std::uint32_t {
     erased_index,
     consumed_data,
     consumed_index,
-    cohort,
     exit_rank,
     successor_roots,
+    cohort,
     cohort_ids_total,
     cohort_orders_live,
 };

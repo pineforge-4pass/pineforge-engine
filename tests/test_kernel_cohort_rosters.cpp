@@ -37,9 +37,10 @@ template<class Rosters>
 std::uint64_t roster_fold(const Rosters& rosters) {
     full_fold::Fold fold;
     fold.u(rosters.size());
-    for (const no::CohortRoster& roster : rosters) {
+    for (const auto& roster : rosters) {
         full_fold::fold(fold, roster.handle);
-        full_fold::fold_vector(fold, roster.origins);
+        fold.u(roster.origins.size());
+        for (const auto& origin : roster.origins) full_fold::fold(fold, origin);
     }
     return fold.h;
 }
@@ -239,8 +240,9 @@ void many_distinct_and_recurring_handles() {
             "indexed live roster preserves its members");
 
     const auto expected = roster_fold(driver.reference.rosters);
+    // The hash borrows members in handle order, including empty rosters.
     global_allocation::refusing = true;
-    const auto actual = roster_fold(driver.core.cohorts());
+    const auto actual = roster_fold(driver.core.cohort_lookup());
     global_allocation::refusing = false;
     require(actual == expected, "logical hash walk needs no heap allocation or file I/O");
     no::WorkingRequestCore moved(std::move(driver.core));

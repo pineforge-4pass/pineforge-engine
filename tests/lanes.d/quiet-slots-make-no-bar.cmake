@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_quiet_slots_make_no_bar)
+pineforge_add_unit_test(test_quiet_slots_make_no_bar)

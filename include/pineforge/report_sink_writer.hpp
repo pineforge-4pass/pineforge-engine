@@ -3,8 +3,10 @@
 // Internal C++ declarations only. DESIGN.md revision 6,
 // section 3.7:782-901; C receipt mapping in section 6:1291-1317.
 #include <pineforge/report_sink.h>
+#include <pineforge/report_pages.hpp>
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -48,6 +50,11 @@ std::string f64(double value);
 /// backslash; encode U+0000..U+001F as lowercase \\u00xx. Other bytes remain
 /// raw UTF-8; a byte not starting a valid UTF-8 sequence becomes U+FFFD.
 std::string escaped_string(std::string_view utf8);
+void visit_escaped_string(std::string_view utf8, std::size_t window_bytes,
+                          const std::function<void(std::string_view)>& visit);
+
+using TradeFieldReader = std::function<void(report::TradeTextV1,
+    const std::function<void(std::string_view)>&)>;
 
 /// Checked 64 KiB buffered path/borrowed-fd writer, with opaque state.
 /// Every line is one compact JSON value plus LF, UTF-8 without BOM, at most
@@ -95,7 +102,7 @@ public:
     /// Emit T in exactly this field order (3.7:826): n,side,entry_time,
     /// exit_time,entry_price,exit_price,qty,pnl,pnl_pct,max_runup,max_drawdown,
     /// commission,entry_bar_index,exit_bar_index,open_at_end,entry_incarnation,
-    /// close_cause,entry_id,exit_id,exit_comment. n starts at 1; side is
+    /// close_cause,entry_id,exit_id,exit_comment,entry_commission. n starts at 1; side is
     /// "long"/"short" from trade.is_long, open_at_end is a JSON bool.
     /// Numeric trade fields come from pf_trade_t; extra fields are the
     /// existing runtime accessors' values. Strings are consumed by the call.
@@ -105,6 +112,9 @@ public:
                  std::uint64_t entry_incarnation, std::int64_t close_cause,
                  std::string_view entry_id, std::string_view exit_id,
                  std::string_view exit_comment);
+    void write_trade_fields(std::int64_t n, const pf_trade_t& trade,
+                            std::uint64_t entry_incarnation, std::int64_t close_cause,
+                            const TradeFieldReader& fields);
 
     /// Emit trailer,version,counts,sha256 in that key order, version=1
     /// (3.7:833-837). SHA-256 is FIPS 180-4 over every byte before the
@@ -135,6 +145,10 @@ public:
     // bytes of a present message, including embedded NULs.
     void write_v(const pf_output_event_v1_t& event, std::string_view message);
     void write_k(const double* values, std::int64_t count);
+    using ValueAt = std::function<double(std::size_t)>;
+    void write_o_from(std::int64_t row, std::int64_t open_ms, std::int64_t close_ms,
+                      const ValueAt& values, std::int64_t count);
+    void write_k_from(const ValueAt& values, std::int64_t count);
     void write_x(const pf_trace_entry_t& entry, std::string_view name);
     void write_h(std::uint64_t hash);
 

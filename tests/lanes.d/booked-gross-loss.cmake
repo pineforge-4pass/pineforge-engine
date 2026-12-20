@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_booked_gross_loss)
+pineforge_add_unit_test(test_booked_gross_loss)

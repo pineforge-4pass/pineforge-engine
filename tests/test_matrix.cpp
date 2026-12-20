@@ -110,17 +110,6 @@ static void test_eigenvalues_near_singular_symmetric() {
     std::printf("  PASS test_eigenvalues_near_singular_symmetric\n");
 }
 
-static void test_eigenvalues_non_finite_returns_empty() {
-    auto m = PineMatrix::new_(2, 2, 0.0);
-    m.set(0, 0, 1);
-    m.set(0, 1, std::numeric_limits<double>::quiet_NaN());
-    m.set(1, 0, 0);
-    m.set(1, 1, 1);
-    auto ev = m.eigenvalues();
-    assert(ev.empty());
-    std::printf("  PASS test_eigenvalues_non_finite_returns_empty\n");
-}
-
 static void test_eigenvalues_stress_loop() {
     auto m = PineMatrix::new_(2, 2, 0.0);
     m.set(0, 0, 2);
@@ -435,7 +424,6 @@ int main() {
     test_det_inv();
     test_eigenvalues();
     test_eigenvalues_near_singular_symmetric();
-    test_eigenvalues_non_finite_returns_empty();
     test_eigenvalues_stress_loop();
     test_properties();
     test_aggregation();

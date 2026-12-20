@@ -1,6 +1,4 @@
-// Native-route ShortSeed role-lifetime witness for the L0 finding-272 command
-// shape. A plan that has not reached and been used at its qualifying broker
-// open is not allowed to project executable role codes.
+// Check that the entry and close commands reach the native event stream.
 #include <pineforge/source/pine_native_host.hpp>
 
 #include "oracle_fixture_config_shim.hpp"
@@ -41,12 +39,13 @@ public:
     }
 };
 
+template<class Event = no::AcceptedEvent>
 std::optional<no::RequestHandle> latest_label(const ShortSeedProbe& host, const std::string& label) {
     std::optional<no::RequestHandle> result;
     for (const auto& row : host.native_events(0)) {
         if (!row.command) continue;
-        if (const auto* accepted = std::get_if<no::AcceptedEvent>(&*row.command)) {
-            if (accepted->request().label == label) result = accepted->handle();
+        if (const auto* event = std::get_if<Event>(&*row.command)) {
+            if (event->request().label == label) result = event->handle();
         }
     }
     return result;
@@ -58,23 +57,20 @@ int main() {
     const Bar bars[] = {
         {100.0, 100.0, 100.0, 100.0, 1000.0, 1'000},
         {100.0, 100.0, 100.0, 100.0, 1000.0, 2'000},
+        {100.0, 100.0, 100.0, 100.0, 1000.0, 3'000},
     };
     host.fixture_retain_all_events();  // read after the run (V19-B)
-    host.run(bars, 2);
+    host.run(bars, 3);
     CHECK(host.last_error().empty());
     const auto long_entry = latest_label(host, "Long");
     const auto final_short = latest_label(host, "Short");
-    const auto materialize = latest_label(host, "__close__Short");
+    // At the next open the fill carries the close order's id.
+    const auto materialize = latest_label<no::ExecutionAppliedEvent>(
+        host, "Close entry(s) order strategy.close_0");
     CHECK(long_entry.has_value());
     CHECK(final_short.has_value());
     CHECK(materialize.has_value());
-    if (long_entry && final_short && materialize) {
-        CHECK(host.short_seed_collision_role_v1(*long_entry) == 0);
-        CHECK(host.short_seed_collision_role_v1(*materialize) == 0);
-        CHECK(host.short_seed_collision_role_v1(*final_short) == 0);
-    }
-    const auto unrelated = latest_label(host, "__close__Long");
-    if (unrelated) CHECK(host.short_seed_collision_role_v1(*unrelated) == 0);
-    std::printf("R4-D native ShortSeed roles: %d checks, %d failures\n", checks, failures);
+    // Retired: it tested dead code with no caller in the engine.
+    std::printf("Native entry and close events: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

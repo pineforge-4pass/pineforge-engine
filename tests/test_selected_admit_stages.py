@@ -298,9 +298,13 @@ class SelectedStages(HelperCase):
             doc["calendar"] = calendar()
             doc["calendar"]["start_ms"] = str(BASE + 300001)
         process, doc = self.selected(product_fixture(), {"script_bars": 3}, mutate=unaligned)
-        self.assertEqual(process.returncode, 11)
-        self.assertEqual(doc["reason"], "boundary_unaligned")
-        self.assertTrue(all(s["bytes_read"] == "0" for s in doc["streams"]))
+        # derived: one start rule for every path (a start off the period grid runs from the first whole period after it)
+        self.assertEqual(process.returncode, 0)
+        self.assertEqual(doc["reason"], "none")
+        self.assertEqual(doc["state"]["script_bars"], "3")
+        self.assertEqual(doc["sink"]["bars"], "5")
+        self.assertEqual([int(s["bytes_read"]) for s in doc["streams"]],
+                         [len(data) for _, data in product_fixture()])
 
     def test_parse_and_order_precede_reservations(self):
         prefix = HEADER + b"0,11,13,9,12,101\n60000,21,23,19,22,102\n"

@@ -16,13 +16,12 @@
 // callback). One fact derived from the spec -- whether the chart aggregates
 // its input bars -- is taken once per run and kept with the consumer for the
 // host (run_aggregates_input_bars, the host cache of the host bookkeeping index cache).
-// The N-day partitions timeframe.change reads are the one thing here the host
-// cannot answer again per call: they are parked in the consumer's host-state
-// slot, which has no switch (TimeframeChangeState).
+// N-day partitions are cached in the consumer's host-state slot.
 // Not installed API.
 
 #include "../native_execution_consumer.hpp"
 #include "pine_intent_state.hpp"
+#include "multi_day_periods.hpp"
 
 #include <pineforge/timeframe.hpp>
 
@@ -36,8 +35,12 @@
 namespace pineforge::source {
 
 class PineExecutionAdapter;
+void fold_setting(BrokerStateHashSink&, const PineStrategyConfig&);
+void fold_setting(BrokerStateHashSink&, const StrategyOverrides&);
 
 namespace detail {
+
+void fold_setting(BrokerStateHashSink&, const PineIntentPayload&);
 
 // NativeStrategyHost::execution_consumer(), as the native consumer it is.
 inline NativeExecutionConsumer& run_consumer(const NativeStrategyHost& host) {
@@ -76,57 +79,63 @@ inline NativePhysicalPosition run_position(const NativeStrategyHost& host) {
 }
 
 // current_execution_point(), by reference: null where it answers nullopt.
-// Valid inside the callback that asked. The consumer's own frame, which the
-// kernel acts on whether or not the source layer is replaying a retained one.
+// Valid inside the callback that asked.
 inline const NativeCurrentPointView* live_callback_point(const NativeStrategyHost& host) {
     return run_consumer(host).current_point();
 }
 
-// The point the source layer reads at a callback: the retained point of the
-// row a selected run is replaying (selected_replay_point), else the live one.
-// With nothing replaying, as in every run with the selected window off, it is
-// live_callback_point's pointer itself.
 inline const NativeCurrentPointView* callback_point(const NativeStrategyHost& host) {
-    if (const NativeCurrentPointView* replayed = selected_replay_point(host)) return replayed;
     return live_callback_point(host);
 }
 
-// One N-day timeframe's partition of a run: `days` is N; a null `periods` is a
-// timeframe TradingView's rule yields no partition for, kept so that no later
-// call asks for it again.
+// A null source is also a cacheable answer.
 struct TimeframeChangePeriods {
-    int days = 0;
+    std::pair<std::size_t, int> key;  // series (chart 0, instrument feed i + 1), days
     std::shared_ptr<TimeframeAggregator::PeriodSource> periods;
+    std::size_t charge = 0;
+    std::uint64_t last_read = 0;
 };
 
 // The state's kind tag (identity only, never read for its value).
 inline const char kTimeframeChangeStateKind = 0;
 
-// timeframe.change's N-day partitions of the run `run` served by `owner`
-// (PineStrategyHost::tf_change), ascending in `days`. Each is planned on the
-// first call naming its timeframe and read, as it reads the run's bars, until
-// the consumer drops this state at the next run's begin.
-//
-// It is the consumer's mandatory NativeHostState, never the optional
-// NativeHostCache: planning walks the run's feeds, so a partition is state the
-// host keeps for the run, not a scan it repeats where no cache is held. The
-// slot has no switch, and the rows are one per N-day timeframe the script
-// names, however many: a ninth timeframe is kept like the first. Each
-// partition is of bounded memory (multi_day_periods.hpp), so what is held
-// follows the timeframes named and never the bars of the run. The consumer has
+// Keep recent N-day partitions for the current run. The consumer has
 // one such slot. In a selected run the capture state holds it
 // (PineIntentState, pine_intent_state.hpp) and this state is parked inside
 // that one (PineIntentState::timeframe_change); in every other run it is the
-// slot's own. Nothing here is hashed: a partition is derived from the run's
-// bars and the symbol's facts alone.
+// slot's own. A partition is derived from the run's bars and instrument
+// facts alone. The host folds only the caller's edits parked beside it.
 struct TimeframeChangeState : NativeHostState {
-    TimeframeChangeState(const NativeStrategyHost* owner_host, std::uint64_t native_run) noexcept
-        : NativeHostState(&kTimeframeChangeStateKind), owner(owner_host), run(native_run) {}
+    // The source allocates its walk on the first stamp read.
+    static constexpr auto generator = std::max(sizeof(multi_day_detail::Stamps),
+                                                sizeof(multi_day_detail::RescannedStamps));
+    TimeframeChangeState(const NativeStrategyHost* owner_host, std::uint64_t native_run,
+                         const CacheDefaults::LinkWindows& policy) noexcept
+        : NativeHostState(&kTimeframeChangeStateKind), owner(owner_host), run(native_run),
+          budget(policy.partition_cache_bytes) {}
 
     const NativeStrategyHost* owner = nullptr;
     std::uint64_t run = 0;
+    std::size_t budget;
+    std::size_t used = 0;
+    std::uint64_t reads = 0;
     std::vector<TimeframeChangePeriods> partitions;
+    std::size_t resident_bytes() const noexcept {
+        return used + partitions.capacity() * sizeof(TimeframeChangePeriods);
+    }
+    std::optional<PineReplayRiskConfig> initial_limits;
+    SettingEdits next;
 };
+
+// The outer exit still owns the slot after the running spec has gone.
+inline TimeframeChangeState* held_host_run(const NativeStrategyHost& host) noexcept {
+    auto* held = run_consumer(host).host_state();
+    if (held && held->kind() == &kPineIntentStateKind)
+        held = static_cast<PineIntentState*>(held)->timeframe_change.get();
+    if (!held || held->kind() != &kTimeframeChangeStateKind) return nullptr;
+    auto* state = static_cast<TimeframeChangeState*>(held);
+    return state->owner == &host ? state : nullptr;
+}
 
 // The timeframe.change state of the run `host` is running, parked for it on
 // the first call: null only when no run is running, where there is no run to
@@ -141,6 +150,7 @@ inline TimeframeChangeState* timeframe_change_state(const NativeStrategyHost& ho
     const NativeRunSpec* const spec = consumer.running() ? consumer.state_spec() : nullptr;
     if (spec == nullptr) return nullptr;
     const std::uint64_t run = spec->identity.run_number;
+    if (auto* state = held_host_run(host); state && state->run == run) return state;
     NativeHostState* const parked = consumer.host_state();
     // This run's capture state, when it holds the slot.
     PineIntentState* intents = nullptr;
@@ -148,13 +158,8 @@ inline TimeframeChangeState* timeframe_change_state(const NativeStrategyHost& ho
         intents = static_cast<PineIntentState*>(parked);
         if (intents->owner != &host || intents->run != run) intents = nullptr;
     }
-    NativeHostState* const held = intents != nullptr ? intents->timeframe_change.get() : parked;
-    if (held != nullptr && held->kind() == &kTimeframeChangeStateKind) {
-        TimeframeChangeState* const state = static_cast<TimeframeChangeState*>(held);
-        if (state->owner == &host && state->run == run) return state;
-    }
-    auto fresh = std::make_unique<TimeframeChangeState>(&host, run);
-    TimeframeChangeState* const state = fresh.get();
+    auto fresh = std::make_unique<TimeframeChangeState>(&host, run, consumer.link_windows());
+    auto* const state = fresh.get();
     if (intents != nullptr) {
         intents->timeframe_change = std::move(fresh);
     } else {
@@ -163,20 +168,60 @@ inline TimeframeChangeState* timeframe_change_state(const NativeStrategyHost& ho
     return state;
 }
 
-// The partition `state` keeps for the N-day timeframe of `days` days, null
-// where the rule yields none. The first call naming the timeframe plans it
-// with `plan` and keeps the answer, a null one included; every later call of
-// the run reads the kept row, so no call plans a partition the run already
-// asked for. It is planned before its row exists: a planning that throws
-// keeps nothing.
+// The caller owns the active plan through both stamp reads, including a
+// cache bypass. An oversize plan never forces other entries out.
 template <class Plan>
-TimeframeAggregator::PeriodSource* timeframe_change_periods(TimeframeChangeState& state, int days,
-                                                            Plan&& plan) {
-    const auto at = std::lower_bound(
-        state.partitions.begin(), state.partitions.end(), days,
-        [](const TimeframeChangePeriods& kept, int wanted) { return kept.days < wanted; });
-    if (at != state.partitions.end() && at->days == days) return at->periods.get();
-    return state.partitions.insert(at, TimeframeChangePeriods{days, plan()})->periods.get();
+std::shared_ptr<TimeframeAggregator::PeriodSource> timeframe_change_periods(
+        TimeframeChangeState& state, int days, Plan&& plan, std::size_t series = 0) {
+    auto& rows = state.partitions;
+    const auto key = std::make_pair(series, days);
+    // Keep the original binary search on a hit. Only a miss that needs
+    // space has to walk the directory to choose the oldest plan.
+    const auto position = [&] {
+        return std::lower_bound(rows.begin(), rows.end(), key,
+            [](const auto& row, const auto& wanted) { return row.key < wanted; });
+    };
+    const auto hit = position();
+    if (hit != rows.end() && hit->key == key) {
+        hit->last_read = ++state.reads;
+        return hit->periods;
+    }
+    auto periods = plan();
+    constexpr auto width = sizeof(TimeframeChangePeriods);
+    if (state.budget < width) return periods;
+    OwnedStorage observation;
+    if (periods) {
+        periods->observe_owned_storage(observation);
+        observation.metadata(TimeframeChangeState::generator);
+    }
+    const auto usage = observation.usage();
+    if (!usage.complete() || usage.resident_bytes() > state.budget - width) return periods;
+    const auto charge = static_cast<std::size_t>(usage.resident_bytes());
+    const auto free_bytes = state.budget - state.resident_bytes();
+    // During growth the old and new directory coexist. Otherwise reuse
+    // a slot by eviction, including for zero-cost null plans.
+    if (rows.size() == rows.capacity() && charge <= free_bytes
+        && rows.size() + 1 <= (free_bytes - charge) / width) {
+        try {
+            std::vector<TimeframeChangePeriods> grown;
+            grown.reserve(rows.size() + 1);
+            if (grown.capacity() > (free_bytes - charge) / width) return periods;
+            for (auto& row : rows) grown.push_back(std::move(row));
+            rows.swap(grown);
+        } catch (const std::bad_alloc&) {
+            return periods;
+        }
+    }
+    if (rows.capacity() > (state.budget - charge) / width) return periods;
+    while (rows.size() == rows.capacity() || state.resident_bytes() > state.budget - charge) {
+        const auto oldest = std::min_element(rows.begin(), rows.end(),
+            [](const auto& a, const auto& b) { return a.last_read < b.last_read; });
+        state.used -= oldest->charge;
+        rows.erase(oldest);
+    }
+    rows.insert(position(), TimeframeChangePeriods{key, periods, charge, ++state.reads});
+    state.used += charge;
+    return periods;
 }
 
 // The source layer's state parked with the consumer for one run (the
@@ -252,9 +297,8 @@ extern thread_local bool force_lower_tf_index_lookup_for_test;
 // requested evaluation, written the way internal::AmbientDayPartitionScope
 // writes it (the pump's block when it has one, the accessor otherwise) and
 // given back when the evaluation returns.
-// Nothing is written for a run without a partition, or for a site of another
-// symbol: both keep exactly the value in force, so the other symbol's day key
-// stays the nominal one whatever its clock.
+// A request for another symbol already scopes its own partition around
+// dispatch, so this scope must leave that value in force.
 class RequestedDayPartitionScope {
 public:
     RequestedDayPartitionScope(::pineforge::internal::RuntimeAmbient* block,

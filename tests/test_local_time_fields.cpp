@@ -138,6 +138,20 @@ void check_fields(const std::string& tz, int64_t bar_ms) {
     check_stamps(tz, {bar_ms});
 }
 
+void zone_abbreviation_storage() {
+    struct tm first{}, extended{}, cached{}, other{};
+    decompose_ms_local(60000, "Asia/Taipei", first);
+    decompose_ms_local(61000, "Asia/Taipei", extended);
+    decompose_ms_local(61000, "Asia/Taipei", cached);
+    decompose_ms_local(61000, "Europe/London", other);
+    ++checks;
+    if (!cached.tm_zone || first.tm_zone != cached.tm_zone || extended.tm_zone != cached.tm_zone
+        || first.tm_zone == other.tm_zone) {
+        std::fprintf(stderr, "FAIL first and extended reads must use the interval abbreviation\n");
+        ++failures;
+    }
+}
+
 // Under AddressSanitizer every libc call and every decomposition is instrumented
 // and the bulk sweeps (the UTC spellings, the corpus minutes, the calendar
 // paths: 20 M reads) would take many minutes, so there they read every 15th
@@ -389,6 +403,7 @@ void utc_calendar_paths() {
 
 int main() {
     long long transition_count = 0;
+    zone_abbreviation_storage();
     utc_spellings();
     every_transition_2000_to_2100(&transition_count);
     every_minute_of_the_corpus_feed();

@@ -2,14 +2,10 @@
 //
 // Every expected value below is derived by hand from the count's contract
 // (include/pineforge/selected_window_plan.hpp), the frozen planner semantics and
-// the native consumer's grouping and seal rules. The source adapter reads the
-// executed count instead (count_selected_executed_primary, from
-// PineScheduler::run_begin): the same count with E unchecked and unbounded, held
-// to this count's answers by fixture_executed_count_ignores_e below. The native
-// observed-counter equality on that route is ROUTES-PINE-TF-PREROLL in
-// test_selected_window_routes.cpp, not this file.
+// the native consumer's grouping and seal rules. Both counts skip a period
+// cut by T. The batch count reads the supplied rows regardless of the report end.
 //
-// Black box through the public call only: rows in, count out. The count reads
+// Black box through the counting calls: rows in, count out. The count reads
 // timestamps only, so the prices are inert. Clocks are UTC 24x7 except where a
 // row says otherwise, so the expected groups are plain hour/minute arithmetic
 // from kBase. One fixture needs the host's tzdata (America/New_York) and says so.
@@ -21,14 +17,13 @@
 // input that reaches the script interval's last traded close. A final window
 // group none of them seals adds nothing. 1m input unless stated.
 //
-// Every counting fixture also states the planner equality: the rows
+// The fixtures also state the planner equality: the rows
 // plan_selected_primary keeps (rows from its trim_index), counted here, give
 // that plan's fed_script_bars, for every pre-roll request from N = 0 through
-// past the available groups (the shortfall). One refusal is not constructed by
-// any fixture: a group holding rows on both sides of T cannot arise on aligned
-// admitted clocks, so CalendarUnsupported on start_ms is shared code only.
+// past the available groups (the shortfall).
 
 #include <pineforge/selected_window_plan.hpp>
+#include "../src/native_selected_epoch.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -121,7 +116,7 @@ SelectedRetainedCount count_of(const std::vector<Bar>& rows, const SelectedRetai
 
 SelectedRetainedCount executed_of(const std::vector<Bar>& rows,
                                   const SelectedRetainedRequest& request) {
-    return pineforge::count_selected_executed_primary(rows.data(), rows.size(), request);
+    return pineforge::count_selected_batch(rows.data(), rows.size(), request);
 }
 
 void expect_count(const SelectedRetainedCount& counted, std::uint64_t bars) {
@@ -500,25 +495,28 @@ void fixture_request_refusals() {
 }
 
 void fixture_boundary_refusals() {
-    scenario = "T and E must each be the nominal open of the native script interval";
+    scenario = "the bounded count skips the period cut by T and validates E";
     const std::vector<Bar> rows = full_six_hours();
     SelectedRetainedRequest request = six_hour_request();
     request.start_ms = kBase + 3 * kHour + kMin;
-    expect_refused(count_of(rows, request), SelectedPlanStatus::BoundaryUnaligned, "start_ms");
+    // derived: one start rule for every path (a start off the period grid runs from the first whole period after it)
+    expect_count(count_of(rows, request), 5);
 
     request = six_hour_request();
     request.end_ms = kBase + 6 * kHour + 5 * kMin;
     expect_refused(count_of(rows, request), SelectedPlanStatus::BoundaryUnaligned, "end_ms");
 
-    // T is checked before E.
+    // An off-grid T does not mask a bad feed end.
     request = six_hour_request();
     request.start_ms = kBase + 3 * kHour + kMin;
     request.end_ms = kBase + 6 * kHour + 5 * kMin;
-    expect_refused(count_of(rows, request), SelectedPlanStatus::BoundaryUnaligned, "start_ms");
+    // derived: one start rule for every path (a start off the period grid runs from the first whole period after it)
+    expect_refused(count_of(rows, request), SelectedPlanStatus::BoundaryUnaligned, "end_ms");
 
     // 240m: 03:00 is on the hour grid but not on the 4-hour grid.
     request = make_request(kBase + 3 * kHour, kBase + 8 * kHour, "1", "240");
-    expect_refused(count_of(rows, request), SelectedPlanStatus::BoundaryUnaligned, "start_ms");
+    // derived: one start rule for every path (a start off the period grid runs from the first whole period after it)
+    expect_count(count_of(rows, request), 0);  // The only later bucket is incomplete.
 }
 
 void fixture_row_refusals() {
@@ -542,14 +540,15 @@ void fixture_row_refusals() {
 }
 
 void fixture_executed_count_ignores_e() {
-    scenario = "the executed count reads T, the clock and the rows, never E";
+    scenario = "the batch count does not trim supplied rows at E";
     const std::vector<Bar> rows = full_six_hours();
     const SelectedRetainedRequest aligned = six_hour_request();
     // Where the retained count admits E, the two agree: 3 groups before T + 3 window groups.
     expect_count(count_of(rows, aligned), 6);
     expect_count(executed_of(rows, aligned), 6);
 
-    // E off the hourly grid: refused by the retained count, the same 6 executed.
+    // An off-grid E is refused by the retained count. The batch walk
+    // still counts all six groups.
     SelectedRetainedRequest unaligned = aligned;
     unaligned.end_ms = kBase + 6 * kHour + 5 * kMin;
     expect_refused(count_of(rows, unaligned), SelectedPlanStatus::BoundaryUnaligned, "end_ms");
@@ -575,15 +574,29 @@ void fixture_executed_count_ignores_e() {
     expect_refused(count_of(rows, unbounded), SelectedPlanStatus::RequestInvalid, "end_ms");
     expect_count(executed_of(rows, unbounded), 6);
 
-    // T, the rows and the array are checked exactly as by the retained count.
+    // expectation corrected: 6 -> 5, because even the post-T minutes of
+    // the 03:00 hour belong to the cut period. Three earlier hours and two later ones run.
     SelectedRetainedRequest off_grid_t = unaligned;
     off_grid_t.start_ms = kBase + 3 * kHour + kMin;
-    expect_refused(executed_of(rows, off_grid_t), SelectedPlanStatus::BoundaryUnaligned,
-                   "start_ms");
+    expect_count(executed_of(rows, off_grid_t), 5);
+    expect_count(executed_of(span(off_grid_t.start_ms, kBase + 4 * kHour, kMin), off_grid_t), 0);
+    expect_count(executed_of(span(kBase + 4 * kHour, kBase + 5 * kHour, kMin), off_grid_t), 1);
+
+    // The rows and array are checked exactly as by the retained count.
     expect_refused(executed_of(rows_at({kBase + 3 * kHour, kBase + kHour}), unaligned),
                    SelectedPlanStatus::RowsUnordered, "rows");
-    expect_refused(pineforge::count_selected_executed_primary(nullptr, 3, unaligned),
+    expect_refused(pineforge::count_selected_batch(nullptr, 3, unaligned),
                    SelectedPlanStatus::RequestInvalid, "rows");
+}
+
+void fixture_unbounded_count_checks_start() {
+    scenario = "an explicitly unbounded batch also skips the period cut by T";
+    // expectation corrected: BoundaryUnaligned -> 5 bars, because an unbounded
+    // end does not change which periods are whole at 03:01.
+    auto request = six_hour_request();
+    request.start_ms += kMin;
+    request.end_ms = std::numeric_limits<std::int64_t>::max();
+    expect_count(executed_of(full_six_hours(), request), 5);
 }
 
 }  // namespace
@@ -606,6 +619,7 @@ int main() {
     fixture_boundary_refusals();
     fixture_row_refusals();
     fixture_executed_count_ignores_e();
+    fixture_unbounded_count_checks_start();
     if (failures != 0) {
         std::fprintf(stderr, "test_selected_retained_count: %d check(s) failed\n", failures);
         return 1;

@@ -111,6 +111,23 @@ public:
 
     ZoneRestoreScope(const ZoneRestoreScope&) = delete;
     ZoneRestoreScope& operator=(const ZoneRestoreScope&) = delete;
+
+    // TZDIR is a run input, unlike TZ which guards switch during a run.
+    // Unset and empty both select the default tree. Outside an engine
+    // call, standalone calendar queries keep reading the environment.
+    static std::string_view database_root();
+    // Zero outside a run. A borrowed calendar is valid only under the
+    // same nonzero number, including across a nested run.
+    static std::uint64_t calendar_generation() noexcept;
+    static void forget_calendars() noexcept;
+#ifndef NDEBUG
+    static thread_local std::uint64_t calendar_lookups_for_test;
+#endif
+
+private:
+    const ZoneRestoreScope* previous_;
+    mutable std::optional<std::string> root_;
+    mutable std::uint64_t generation_ = 0;
 };
 
 // The environment lock with no zone switch, for a libc call that may read TZ

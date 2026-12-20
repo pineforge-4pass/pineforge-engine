@@ -240,8 +240,10 @@ def observe_runtime(stdout, exit_status):
         if not isinstance(summary, dict) or not isinstance(trades, list):
             raise ProbeError("success report is missing summary or trades")
         count = summary.get("total_trades")
-        if type(count) is not int or count < 0 or count != len(trades):
-            raise ProbeError("summary.total_trades must equal len(trades)")
+        closed = sum(not row.get("open_at_end", False) for row in trades if isinstance(row, dict))
+        if (type(count) is not int or count != closed
+                or any(not isinstance(row, dict) for row in trades)):
+            raise ProbeError("summary.total_trades must equal the closed trade count")
         return observation("completed", trade_count=count, exit_status=exit_status)
     except (ProbeError, UnicodeError) as error:
         return observation("driver_error", "driver_protocol_invalid", exit_status=exit_status,
@@ -340,7 +342,7 @@ def discover_probes(root, only):
 
 
 def compile_command(prefix, cpp, so):
-    # docker/entrypoint.sh:511-517, token for token; do not add or change flags.
+    # docker/entrypoint.sh:528-533, compiler arguments only; do not add or change flags.
     return [
         "g++", "-std=c++17", "-O2", "-ffp-contract=off", "-fPIC", "-shared",
         f"-I{prefix}/include", "-I/usr/include/eigen3", str(cpp),
@@ -350,7 +352,7 @@ def compile_command(prefix, cpp, so):
 
 
 def runtime_command(run_json, work, options, *, phase_fd=None):
-    # docker/entrypoint.sh:906-918 and :926-927, ordinary TRANSPILED=true route.
+    # docker/entrypoint.sh:923-935 and :943-944, ordinary TRANSPILED=true route.
     command = [
         sys.executable, str(run_json), "--so", str(work / "strategy.so"),
         "--ohlcv", str(work / "bars.csv"),

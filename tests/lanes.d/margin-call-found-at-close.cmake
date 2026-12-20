@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_margin_call_found_at_close)
+pineforge_add_unit_test(test_margin_call_found_at_close)

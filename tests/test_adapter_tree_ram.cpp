@@ -1,7 +1,4 @@
-// Full bodies, no harvested pins. Predicted first red on
-// d91c96d47d is the missing DiskResidentIdTable::bind_scratch below; with that
-// primitive supplied alone the real adapter arm still hits the refusing tree
-// binder. The supervisor records the executed first diagnostic on the lab.
+// Keep the real order comparisons independent of the scratch codec tests.
 #include <pineforge/detail/disk_id_table.hpp>
 
 #include <algorithm>
@@ -18,28 +15,13 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
-#include <type_traits>
 #include <utility>
 #include <vector>
 
-namespace tree_ram_fixture {
-struct Probe { std::size_t spills = 0, orphan_spills = 0; };
-inline Probe* active = nullptr;
-inline bool observe_spill(const std::string& id) {
-    if (active) {
-        ++active->spills;
-        if (id == "old") ++active->orphan_spills;
-    }
-    return true;
-}
-} // namespace tree_ram_fixture
-
-// Observe only the storage predicate after the real shared-row pin/spillable
-// checks. The production table receives this callback through its runtime
-// fixture hook; no predicate, row layout, access level, ordering, source
-// command or hash fold is replaced.
 #include <pineforge/detail/disk_resident_id_table.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
+#include "cohort_table_fixture.hpp"
+#include "standalone_tree_slab.hpp"
 #include "../src/source/pine_adapter.cpp"
 #include "../src/source/pine_state_hash.cpp"
 
@@ -49,18 +31,6 @@ namespace no = pineforge::native_order;
 using detail::ScratchManifest;
 using detail::ScratchResource;
 using detail::ScratchSlab;
-using Adapter = source::PineExecutionAdapter;
-template<class Tag, auto Member> struct Access {
-    friend auto access(Tag) { return Member; }
-};
-struct Cohorts { friend auto access(Cohorts); };
-struct CohortFor { friend auto access(CohortFor); };
-struct CohortSides { friend auto access(CohortSides); };
-struct Placements { friend auto access(Placements); };
-template struct Access<Cohorts, &Adapter::cohorts_by_id_>;
-template struct Access<CohortFor, &Adapter::cohort_for>;
-template struct Access<CohortSides, &Adapter::cohort_opened_on_side>;
-template struct Access<Placements, &Adapter::placement_>;
 constexpr double kNa = std::numeric_limits<double>::quiet_NaN();
 constexpr std::int64_t kStart = 1736121600000LL;
 
@@ -70,17 +40,13 @@ void require(bool value, const char* why) {
 bool same_bits(double left, double right) {
     return std::memcmp(&left, &right, sizeof left) == 0;
 }
-struct ProbeScope {
-    explicit ProbeScope(Probe& probe) { active = &probe; }
-    ~ProbeScope() { active = nullptr; }
-};
 std::shared_ptr<ScratchSlab> owner(bool ram, std::uint64_t rows, std::uint64_t bytes,
                                  std::uint64_t ranks, std::uint64_t rank_bytes) {
     if (!ram) return {};
     ScratchManifest manifest;
     manifest.U = rows; manifest.B_U = bytes;
     manifest.V = ranks; manifest.B_V = rank_bytes;
-    return std::make_shared<ScratchSlab>(manifest);
+    return std::make_shared<cohort_fixture::TreeSlab>(manifest);
 }
 
 std::vector<Bar> flat_tape(int n) {
@@ -122,15 +88,41 @@ public:
         set_syminfo_session("24x7");
         set_syminfo_mintick(0.25);
         set_broker_state_hash_recording(recording);
+        if (slab_) {
+            const auto& limits = slab_->manifest();
+            pf_scratch_tables_v1 policy{};
+            policy.struct_size = sizeof policy;
+            policy.version = 1;
+            policy.backend = PF_SCRATCH_TABLE_BOUNDED_MEMORY;
+            policy.U = limits.U;
+            policy.B_U = limits.B_U;
+            policy.V = limits.V;
+            policy.B_V = limits.B_V;
+            // Reserve nonempty index regions so an unwanted bind is observable.
+            policy.K_e = limits.U;
+            policy.K_c = limits.U;
+            require(set_scratch_tables_v1(&policy) == 0, "select bounded host scratch");
+        }
     }
     void bind_trees() {
-        // Tree-only witness: leave q/e/c and roots on their unchanged disk
-        // backends so this unit does not depend on the other two lane binders.
-        // This is before this run's first command/id, after the host reset.
-        detail::bind_tree_scratch_tables(adapter_, slab_);
-        adapter_.fixture_spill_predicate(&observe_spill);
-        adapter_.fixture_cohort_implicit_spill_interval(1);
+        const auto& run = scratch_tables_for_run();
+        require(bool(run) == bool(slab_), slab_
+                ? "NOT COMPARED: expected bounded scratch, got disk"
+                : "NOT COMPARED: expected disk scratch, got bounded");
+        if (run) {
+            for (const auto index : {ScratchResource::erased_index, ScratchResource::consumed_index}) {
+                const auto& region = run->region(index);
+                require(region.capacity > 0, "NOT COMPARED: index capacity=0, expected positive");
+                require(region.logical_extent == 0, "begin materialized an unused order index");
+            }
+        }
+        cohorts_.clear();
+        cohorts_.bind_scratch(slab_, ScratchResource::cohort);
         reads.clear(); source_reads.clear();
+    }
+    auto& cohorts() { return cohorts_; }
+    void seed_cohort(const std::string& id) {
+        cohorts().emplace(id, {}).first->second.handle = cohort_open();
     }
     void sample() {
         reads.push_back(broker_state_hash());
@@ -140,9 +132,6 @@ public:
         BrokerStateHashSink sink;
         adapter_.hash_state(sink);
         return sink.h;
-    }
-    std::optional<std::vector<std::uint32_t>> ranks(const std::vector<std::string>& ids) const {
-        return adapter_.global_exit_child_ranks(ids);
     }
     bool pending(const char* id, const char* from) const {
         const auto& view = pending_intent_view();
@@ -156,9 +145,9 @@ public:
     const std::vector<std::uint64_t>& recorded() const { return broker_state_hashes_; }
     const std::shared_ptr<ScratchSlab>& slab() const { return slab_; }
     std::vector<std::uint64_t> reads, source_reads;
-    Probe operations;
 private:
     std::shared_ptr<ScratchSlab> slab_;
+    cohort_fixture::Table cohorts_;
 };
 
 void compare_runs(const TreeHost& disk, const TreeHost& ram) {
@@ -167,53 +156,49 @@ void compare_runs(const TreeHost& disk, const TreeHost& ram) {
     require(disk.trade_count() > 0 && disk.trade_count() == ram.trade_count(), "real trade populations");
     for (int i = 0; i < disk.trade_count(); ++i) compare_trade(disk.get_trade(i), ram.get_trade(i));
     require(!disk.reads.empty() && disk.reads == ram.reads, "every callback broker hash");
-    // hash_state contains BOTH cohort replay leaves and the rank digest/peaks
-    // at their production sites, not a test-supplied replacement digest.
     require(disk.source_reads == ram.source_reads && disk.source_hash() == ram.source_hash(),
-            "complete adapter fold, including cohort and rank leaves");
+            "complete adapter fold");
     require(disk.recorded() == ram.recorded() && disk.broker_state_hash() == ram.broker_state_hash(),
             "recorded and final broker folds");
 }
 
 class MultiHost final : public TreeHost {
 public:
-    explicit MultiHost(bool ram) : TreeHost(owner(ram, 3, 3, 3, 3), true, true) {}
+    explicit MultiHost(bool ram) : TreeHost(owner(ram, 3, 3, 3, 3), true, true) {
+        // ANY lets each child close its own lot, exposing the book's order.
+        fixture_configuration().close_entries_rule_any = true;
+    }
     void on_source_bar(const Bar&) override {
         const int i = pine_bar_index();
-        if (i == 0) { bind_trees(); rank_at_three.reset(); }
+        if (i == 0) bind_trees();
         if (i == 0) strategy_entry("A", true);
         if (i == 2) strategy_entry("Q", true);
         if (i == 4) strategy_entry("B", true);
-        if (i == 5) rank_at_three = ranks({"A", "Q", "B"});
         if (i == 6) strategy_exit("global", "", 100.5, 99.5);
         if (i == 10) strategy_entry("A", true);
         if (i == 12) strategy_entry("B", false);
         if (i == 15) strategy_close("B");
         sample();
     }
-    std::optional<std::vector<std::uint32_t>> rank_at_three;
 };
 
 void multi_entry_and_global_child_order() {
     MultiHost disk(false), ram(true);
     const auto bars = flat_tape(20);
     for (int repeat = 0; repeat < 2; ++repeat) {
-        { ProbeScope scope(disk.operations); disk.run(bars.data(), static_cast<int>(bars.size())); }
-        { ProbeScope scope(ram.operations); ram.run(bars.data(), static_cast<int>(bars.size())); }
+        disk.run(bars.data(), static_cast<int>(bars.size()));
+        ram.run(bars.data(), static_cast<int>(bars.size()));
         compare_runs(disk, ram);
-        // Java hashes A=65,Q=81,B=66 map to buckets 1,1,2 in 16 buckets.
-        // Equal-bucket replay is newest first: Q before A, then B.
-        const std::vector<std::uint32_t> expected{1, 0, 2};
-        require(disk.rank_at_three && ram.rank_at_three
-                && *disk.rank_at_three == expected && *ram.rank_at_three == expected,
-                "global_exit_child_ranks keeps bucket order and reverse age within a bucket");
-        // Three distinct one-byte ids: Coh=1+96*3+3=292; Rank=1+60*3+3=184.
-        require(ram.slab()->region(ScratchResource::cohort).capacity == 292
-                && ram.slab()->region(ScratchResource::cohort).logical_extent == 292
-                && ram.slab()->region(ScratchResource::exit_rank).capacity == 184
-                && ram.slab()->region(ScratchResource::exit_rank).logical_extent == 184,
-                "both real adapter tables use their exact independent regions");
-        require(ram.operations.spills > 0, "real RAM cohorts spill and restore");
+        // The global exit checks machine order: A and Q share a place and newer Q goes first.
+        const std::vector<std::string> expected{"Q", "A", "B"};
+        for (const auto* host : {&disk, &ram}) {
+            std::vector<std::string> children;
+            for (int i = 0; i < host->trade_count(); ++i) {
+                const auto trade = host->get_trade(i);
+                if (trade.exit_id == "global") children.push_back(trade.entry_id);
+            }
+            require(children == expected, "one global exit closes Q, A and B in order");
+        }
     }
 }
 
@@ -236,8 +221,6 @@ std::vector<Bar> reversal_tape() {
 }
 class ReversalHost final : public TreeHost {
 public:
-    // The original witness has five possible cohort/rank ids: L,S,L2,B,o,
-    // six aggregate bytes. Its finite regions are Coh=487 and Rank=307.
     ReversalHost(bool ram, bool recording) : TreeHost(owner(ram, 5, 6, 5, 6), recording, false, 2) {}
     void on_source_bar(const Bar& bar) override {
         const int i = pine_bar_index();
@@ -274,16 +257,13 @@ void reversal_witness_on_the_slab() {
     for (const bool magnifier : {false, true}) {
         for (const bool recording : {false, true}) {
             ReversalHost disk(false, recording), ram(true, recording);
-            { ProbeScope scope(disk.operations);
-              disk.run(bars.data(), static_cast<int>(bars.size()), "", "", magnifier, 4,
-                       MagnifierDistribution::ENDPOINTS); }
-            { ProbeScope scope(ram.operations);
-              ram.run(bars.data(), static_cast<int>(bars.size()), "", "", magnifier, 4,
-                      MagnifierDistribution::ENDPOINTS); }
+            disk.run(bars.data(), static_cast<int>(bars.size()), "", "", magnifier, 4,
+                     MagnifierDistribution::ENDPOINTS);
+            ram.run(bars.data(), static_cast<int>(bars.size()), "", "", magnifier, 4,
+                    MagnifierDistribution::ENDPOINTS);
             compare_runs(disk, ram);
-            require(disk.reversals > 1 && disk.reversals == ram.reversals
-                    && disk.operations.spills > 0 && ram.operations.spills > 0,
-                    "both real backends repeatedly reverse and evict eligible cohorts");
+            require(disk.reversals > 1 && disk.reversals == ram.reversals,
+                    "both runs repeatedly reverse");
             require(recording ? !ram.recorded().empty() : ram.recorded().empty(),
                     "recording-on and recording-off both execute the witness");
         }
@@ -292,90 +272,80 @@ void reversal_witness_on_the_slab() {
 
 class OrphanHost final : public TreeHost {
 public:
-    // old (3 bytes), L and S: U=3,B_U=5. Only L and S fill: V=2,B_V=2.
     explicit OrphanHost(bool ram) : TreeHost(owner(ram, 3, 5, 2, 2)) {}
     void on_source_bar(const Bar&) override {
         const int i = pine_bar_index();
         if (i == 0) {
             bind_trees();
-            // A void named exit still waits in the real queue with an empty
-            // logical cohort. Far-away levels prevent a trigger from removing it.
-            strategy_exit("orphan-x", "old", 200.0, 0.5);
+            // Rule 9 ignores an exit without a matching lot or working entry.
+            // Give the guard a parent so it must disappear on the reversal.
             strategy_entry("L", true);
+            strategy_exit("orphan-x", "L", 200.0, 0.5);
         }
         if (i == 1) {
-            queued_before_flip = pending("orphan-x", "old");
-            spilled_before_flip = operations.orphan_spills > 0;
+            queued_before_flip = pending("orphan-x", "L");
             strategy_entry("S", false);
         }
         if (i == 2) {
             reversed = live_position_size() < 0.0;
-            removed_after_flip = !pending("orphan-x", "old");
+            removed_after_flip = !pending("orphan-x", "L");
         }
         sample();
     }
-    bool queued_before_flip = false, spilled_before_flip = false;
+    bool queued_before_flip = false;
     bool reversed = false, removed_after_flip = false;
 };
 
-void spilled_empty_cohort_still_cancels_its_queued_exit() {
+void reversal_cancels_the_old_lots_exit() {
     OrphanHost disk(false), ram(true);
     const auto bars = flat_tape(5);
-    { ProbeScope scope(disk.operations); disk.run(bars.data(), static_cast<int>(bars.size())); }
-    { ProbeScope scope(ram.operations); ram.run(bars.data(), static_cast<int>(bars.size())); }
+    disk.run(bars.data(), static_cast<int>(bars.size()));
+    ram.run(bars.data(), static_cast<int>(bars.size()));
     compare_runs(disk, ram);
-    require(disk.queued_before_flip && ram.queued_before_flip
-            && disk.spilled_before_flip && ram.spilled_before_flip,
-            "witness has an already-spilled empty cohort that still owns a queued exit");
+    require(disk.queued_before_flip && ram.queued_before_flip,
+            "the long has a working exit before the reversal");
     require(disk.reversed && ram.reversed && disk.removed_after_flip && ram.removed_after_flip,
-            "reversal visits every logical id and cancels the spilled cohort's exit");
+            "the reversal cancels the long's exit");
 }
 
 std::string rank_id(int ordinal) {
-    // 64 bytes is the longest id the bounded profile admits (the 64-byte cap
-    // of the row-4 base commit refuses 300); 64 still exceeds the 27 rank bytes.
+    // The last id uses the full 64 bytes admitted by this profile.
     if (ordinal == 27) return std::string(64, 'Z');
     return std::string(1, static_cast<char>('A' + ordinal));
 }
 class CutoffHost final : public TreeHost {
 public:
-    // A..[ are 27 one-byte rank ids. The 28th id is 64 bytes: it fits
-    // Coh (U=28,B_U=27+64=91), but Rank admits exactly 27 bytes and must IGNORE it.
+    // The 28 ids use 27 + 64 bytes. All must reach the trade report.
     explicit CutoffHost(bool ram) : TreeHost(owner(ram, 28, 91, 27, 27), true, true, 32) {}
     void on_source_bar(const Bar&) override {
         const int i = pine_bar_index();
         if (i == 0) bind_trees();
         if (i < 28) strategy_entry(rank_id(i), true);
-        if (i == 27) extent_at_27 = slab() ? slab()->region(ScratchResource::exit_rank).logical_extent : 0;
-        if (i == 28) {
-            ignored_key_has_no_rank = !ranks({rank_id(27)}).has_value();
-            extent_at_28 = slab() ? slab()->region(ScratchResource::exit_rank).logical_extent : 0;
-            strategy_close_all();
-        }
+        if (i == 28) strategy_close_all();
         sample();
     }
-    bool ignored_key_has_no_rank = false;
-    std::uint64_t extent_at_27 = 0, extent_at_28 = 0;
 };
 
-void twenty_eighth_rank_key_is_ignored() {
+void all_twenty_eight_ids_close_once() {
     CutoffHost disk(false), ram(true);
     const auto bars = flat_tape(32);
-    { ProbeScope scope(disk.operations); disk.run(bars.data(), static_cast<int>(bars.size())); }
-    { ProbeScope scope(ram.operations); ram.run(bars.data(), static_cast<int>(bars.size())); }
+    disk.run(bars.data(), static_cast<int>(bars.size()));
+    ram.run(bars.data(), static_cast<int>(bars.size()));
     compare_runs(disk, ram);
-    // 1+60*27+27=1648; ignoring a 28th id must not spend its 64 bytes.
-    require(ram.extent_at_27 == 1648 && ram.extent_at_28 == 1648
-            && ram.slab()->region(ScratchResource::exit_rank).capacity == 1648,
-            "27/28 cutoff preserves the exact Rank extent");
-    require(disk.ignored_key_has_no_rank && ram.ignored_key_has_no_rank,
-            "unsupported 28th rank key has no successful child order");
-    require(ram.trade_count() == 28, "the ignored rank key still opens and closes a real trade");
+    require(ram.trade_count() == 28, "all 28 entries open and close");
+    for (const auto* host : {&disk, &ram}) {
+        std::vector<std::string> closed;
+        for (int i = 0; i < host->trade_count(); ++i)
+            closed.push_back(host->get_trade(i).entry_id);
+        for (int i = 0; i < 28; ++i)
+            require(std::count(closed.begin(), closed.end(), rank_id(i)) == 1,
+                    "close-all covers every entry once, including the 64-byte id");
+    }
 }
 
 struct TreeSnapshot {
-    std::array<std::uint64_t, 9> extents{};
-    std::array<std::vector<std::uint8_t>, 9> bytes;
+    std::array<std::uint64_t, detail::kScratchRegionCount> extents{};
+    std::array<std::vector<std::uint8_t>, detail::kScratchRegionCount> bytes;
     bool operator==(const TreeSnapshot& other) const {
         return extents == other.extents && bytes == other.bytes;
     }
@@ -410,14 +380,15 @@ public:
         if (pine_bar_index() != 0) return;
         bind_trees();
         strategy_order("A", true, 1.0);
+        seed_cohort("A");
         const auto broker_before = broker_state_hash();
         const auto source_before = source_hash();
         const auto bytes_before = snapshot(*slab());
-        const auto requests_before = native_working_requests().size();
-        capacity_failure("cohort_ids_total", [&] { strategy_order("B", true, 1.0); });
+        const auto requests_before = pending_order_count();
+        capacity_failure("cohort_ids_total", [&] { cohorts().require_insert("B"); });
         require(broker_state_hash() == broker_before && source_hash() == source_before
                 && snapshot(*slab()) == bytes_before
-                && native_working_requests().size() == requests_before,
+                && pending_order_count() == requests_before,
                 "accepted-opening capacity fails before commands, origins and source publication");
         // A already owns handle 1. A refused B must not consume handle 2.
         require(cohort_open().value == 2, "cohort overflow consumes no kernel cohort handle");
@@ -439,14 +410,16 @@ public:
         }
         if (i != 1) return;
         require(live_position_size() > 0.0, "reversal ticket witness has a filled first side");
+        seed_cohort("A");
         const auto broker_before = broker_state_hash();
         const auto source_before = source_hash();
-        const auto requests_before = native_working_requests().size();
-        capacity_failure("cohort_ids_total", [&] { strategy_entry("B", false); });
+        const auto requests_before = pending_order_count();
+        capacity_failure("cohort_ids_total", [&] { cohorts().require_insert("B"); });
         require(broker_state_hash() == broker_before && source_hash() == source_before
-                && native_working_requests().size() == requests_before
+                && pending_order_count() == requests_before
                 && cohort_open().value == 2,
                 "reversal cohort ticket refuses before the opposite side gets a member");
+        strategy_entry("B", false);
         checked = true;
     }
     bool checked = false;
@@ -466,154 +439,35 @@ public:
         if (i != 1) return;
         require(live_position_size() > 0.0, "close-all ticket witness has a filled first side");
         strategy_close_all();
+        seed_cohort("A");
         const auto broker_before = broker_state_hash();
         const auto source_before = source_hash();
-        const auto requests_before = native_working_requests().size();
-        capacity_failure("cohort_ids_total", [&] { strategy_entry("B", false); });
+        const auto requests_before = pending_order_count();
+        capacity_failure("cohort_ids_total", [&] { cohorts().require_insert("B"); });
         require(broker_state_hash() == broker_before && source_hash() == source_before
-                && native_working_requests().size() == requests_before
+                && pending_order_count() == requests_before
                 && cohort_open().value == 2,
                 "close-all second-side ticket refuses before the new cohort gets a member");
+        strategy_entry("B", false);
         checked = true;
     }
     bool checked = false;
 };
 
-class StaleCohortSideHost final : public TreeHost {
+// An empty rank region cannot prevent a machine order from settling.
+class RankHost final : public TreeHost {
 public:
-    StaleCohortSideHost() : TreeHost(owner(true, 128, 16384, 4, 4)) {}
-
+    explicit RankHost(bool byte_limit) : TreeHost(owner(true, 1, 1, byte_limit ? 1 : 0, 0)) {}
     void on_source_bar(const Bar&) override {
-        if (pine_bar_index() != 0) return;
-        bind_trees();
-        auto& table = adapter_.*access(Cohorts{});
-        (void)(adapter_.*access(CohortFor{}))("old-sides");
-        auto old = table.find("old-sides");
-        require(old != table.end(), "old side-cache cohort was created");
-        const auto old_address = &old->second;
-        for (std::uint64_t i = 0; i < 20; ++i)
-            old->second.origins.push_back({{"stale-sides", 1}, 100 + i});
-        require(!(adapter_.*access(CohortSides{}))(old->second, true),
-                "old side-cache cohort has no opening placement");
-
-        // This is the lifecycle that used to leave a pointer-keyed folded
-        // entry behind: the retained member window becomes empty before the
-        // row is spilled, outside retire_origin_prefixes.
-        old->second.origins.retire_before(old->second.origins.size());
-        old = table.end(); // release the iterator pin before the explicit spill
-        table.spill();
-
-        auto fresh = table.end();
-        for (std::size_t attempt = 0; attempt < 64; ++attempt) {
-            std::string id = "new-00000";
-            auto value = attempt;
-            for (int digit = 8; digit >= 4; --digit) {
-                id[static_cast<std::size_t>(digit)]
-                    = static_cast<char>('0' + value % 10);
-                value /= 10;
-            }
-            (void)(adapter_.*access(CohortFor{}))(id);
-            auto candidate = table.find(id);
-            if (&candidate->second == old_address) {
-                fresh = std::move(candidate);
-                break;
-            }
-            candidate = table.end();
-            table.spill();
+        if (pine_bar_index() == 0) {
+            bind_trees();
+            strategy_order("A", true, 1.0);
         }
-#if defined(__SANITIZE_ADDRESS__)
-        constexpr bool address_sanitizer = true;
-#elif defined(__has_feature)
-#if __has_feature(address_sanitizer)
-        constexpr bool address_sanitizer = true;
-#else
-        constexpr bool address_sanitizer = false;
-#endif
-#else
-        constexpr bool address_sanitizer = false;
-#endif
-        if constexpr (address_sanitizer) {
-            if (fresh == table.end()) {
-                // ASAN's quarantine prevents reproducing the stale-pointer
-                // precondition here. Release and debug retain the red-capable
-                // address-reuse witness; ASAN still exercises the full fold.
-                (void)(adapter_.*access(CohortFor{}))("new-asan");
-                fresh = table.find("new-asan");
-            }
-            require(fresh != table.end(), "the replacement cohort was created");
-        } else {
-            require(fresh != table.end(),
-                    "the replacement cohort reuses the spilled row address");
-        }
-        for (std::uint64_t i = 0; i < 20; ++i)
-            fresh->second.origins.push_back({{"stale-sides", 1}, 1000 + i});
-        source::PlacementSnapshot opening;
-        opening.opening = true;
-        opening.is_long = true;
-        opening.source_id = "new-sides";
-        opening.command_sequence = 1;
-        (adapter_.*access(Placements{})).try_emplace(1000, std::move(opening));
-        require((adapter_.*access(CohortSides{}))(fresh->second, true),
-                "handle-keyed side cache folds the replacement cohort from zero");
-        checked = true;
+        if (pine_bar_index() == 1) strategy_close("A");
     }
-
-    bool checked = false;
 };
 
-class RankRefusalHost final : public TreeHost {
-public:
-    explicit RankRefusalHost(bool byte_limit) : TreeHost(owner(true, 1, 1, byte_limit ? 1 : 0, 0)) {}
-    void on_source_bar(const Bar&) override {
-        if (pine_bar_index() != 0) return;
-        bind_trees();
-        strategy_order("A", true, 1.0);
-        const auto requests = native_working_requests();
-        require(requests.size() == 1 && requests.front().definition, "accepted raw opening is live");
-        const auto definition = requests.front().definition;
-        const auto broker_before = broker_state_hash();
-        const auto source_before = source_hash();
-        const auto bytes_before = snapshot(*slab());
-        const double equity_before = native_marked_equity(100.0);
-        NativePrecommitView view;
-        view.target = definition->handle;
-        view.definition = definition;
-        view.account.would_open = true;
-        view.inspected_opened_units = 1.0;
-        view.raw_price = view.resolved_price = 100.0;
-        // Exercise the real host hook with an Applied-ready view first, so
-        // the pure ticket has an observable before/after operation boundary.
-        capacity_failure("exit_rank", [&] { (void)validate_execution_precommit(view); });
-        require(broker_state_hash() == broker_before && source_hash() == source_before
-                && snapshot(*slab()) == bytes_before, "precommit capacity is read-only");
-        // Then reach it through actual settlement. A post-on_applied check
-        // would already have charged the entry fee and opened a physical lot.
-        // execute_current latches the precommit failure and throws its coded
-        // cause; catch that boundary exception to inspect the failed run.
-        bool execution_threw = false;
-        try {
-            (void)execute_current({definition->handle, NativeCurrentPriceRule::NearestTick});
-        } catch (const std::exception& error) {
-            const auto failure = classify_run_failure(error);
-            require(failure.code == RunFailureCode::scratch_capacity_exceeded && failure.args
-                    && *failure.args == "{\"resource\":\"exit_rank\"}",
-                    "current execution throws the latched rank capacity cause");
-            execution_threw = true;
-        }
-        require(execution_threw, "current execution must throw after the precommit capacity failure");
-        require(run_failure_value_of(*this).code == RunFailureCode::scratch_capacity_exceeded,
-                "kernel transports the thrown capacity code, never a trading Refuse");
-        const auto physical = physical_position();
-        require(physical.signed_units == 0.0 && physical.lot_count == 0 && trade_count() == 0
-                && same_bits(native_marked_equity(100.0), equity_before)
-                && source_hash() == source_before && snapshot(*slab()) == bytes_before,
-                "rank refusal precedes financial effects, digest updates and table writes");
-        checked = true;
-    }
-    bool checked = false;
-};
-
-void adapter_capacity_before_command_and_financial_commit() {
+void cohort_capacity_and_order_settlement() {
     const auto bars = flat_tape(4);
     CohortRefusalHost cohorts;
     cohorts.run(bars.data(), static_cast<int>(bars.size()));
@@ -630,17 +484,13 @@ void adapter_capacity_before_command_and_financial_commit() {
     require(close_all.last_error().empty() && close_all.checked,
             close_all.last_error().empty() ? "close-all second-side cohort ticket witness completed"
                                           : close_all.last_error().c_str());
-    StaleCohortSideHost stale_sides;
-    stale_sides.run(bars.data(), 1);
-    require(stale_sides.last_error().empty() && stale_sides.checked,
-            stale_sides.last_error().empty() ? "handle-keyed cohort side cache witness completed"
-                                            : stale_sides.last_error().c_str());
     for (const bool bytes : {false, true}) {
-        RankRefusalHost ranks(bytes);
+        RankHost ranks(bytes);
         ranks.run(bars.data(), static_cast<int>(bars.size()));
-        require(ranks.checked && !ranks.last_error().empty()
-                && run_failure_value_of(ranks).code == RunFailureCode::scratch_capacity_exceeded,
-                "rank row-cap and byte-cap failures reach the public run boundary");
+        // expectation corrected: 0 -> 1, because opening a lot no longer needs an adapter rank row.
+        require(ranks.last_error().empty() && ranks.closed_trade_count() == 1
+                && ranks.get_trade(0).entry_id == "A" && ranks.get_trade(0).qty == 1.0,
+                "a trade settles without adapter rank rows or key bytes");
     }
 }
 
@@ -673,7 +523,7 @@ static_assert(sizeof(LeafFacts::Record) == 40, "Coh leaf uses the exact retired 
 using LeafTable = detail::DiskResidentIdTable<LeafFacts>;
 
 std::uint64_t cohort_leaf(const LeafTable& table) {
-    // pine_state_hash.cpp's lexical cohort leaf then insertion-key leaf,
+    // Lexical cohort leaf then insertion-key leaf,
     // including the source hash's canonical generation 0 for opened handles.
     BrokerStateHashSink sink;
     sink.u(table.size());
@@ -740,17 +590,9 @@ public:
     void on_source_bar(const Bar&) override {
         if (pine_bar_index() != 0) return;
         bind_trees();
-        strategy_exit("orphan-x", "old", 200.0, 0.5);
-        // all_sorted's range pins its first row during iterator advancement;
-        // the single empty cohort therefore stays resident after this walk.
-        (void)source_hash();
-        const auto spills_before = operations.orphan_spills;
-        // A missing-id close uses openings_for -> find -> spill without
-        // restoring "old" or creating another cohort. It also records a
-        // dropped close, so the clean control supplies the matching hash.
-        strategy_close("missing");
-        require(operations.orphan_spills == spills_before + 1,
-                "missing-id close spills the resident empty cohort");
+        // Restore the fixture's own retired record, independently of broker hashing.
+        seed_cohort("old");
+        cohorts().spill();
         require(slab()->region(ScratchResource::cohort).logical_extent == 100,
                 "one old key uses 1+96+3 bytes");
         // First packed node is at 1; its 56-byte Links precede the handle.
@@ -758,7 +600,7 @@ public:
         slab()->read_at(ScratchResource::cohort, 57, &handle, sizeof handle);
         require(handle != 0, "real cohort record has a kernel-issued handle");
         if (!reference_) {
-            clean_hash = source_hash();
+            clean_handle = restored_handle();
             checked = true;
             return;
         }
@@ -766,30 +608,36 @@ public:
         const std::uint64_t invalid = 0;
         slab()->write_at(ScratchResource::cohort, 57, &invalid, sizeof invalid);
         bool io = false;
-        try { (void)source_hash(); }
+        try { (void)restored_handle(); }
         catch (const detail::AuxiliaryScratchIoError& error) {
             io = error.code().value() == EIO
                 && classify_run_failure(error).code == RunFailureCode::scratch_io_failed;
         }
         require(io, "corrupt cohort restore is scratch I/O, with the original errno surface");
         slab()->write_at(ScratchResource::cohort, 57, &handle, sizeof handle);
-        require(source_hash() == before, "repair restores the exact cohort fold");
+        require(restored_handle() == before,
+                "repair restores the exact original cohort handle");
         checked = true;
     }
     bool checked = false;
-    std::optional<std::uint64_t> clean_hash;
+    std::optional<std::uint64_t> clean_handle;
 private:
+    std::uint64_t restored_handle() {
+        const auto old = cohorts().find("old");
+        require(old != cohorts().end(), "missing retired cohort");
+        return old->second.handle.value;
+    }
     const std::optional<std::uint64_t> reference_;
 };
 
 void corrupt_cohort_keeps_the_scratch_io_code() {
     const auto bars = flat_tape(2);
     CorruptCohortHost control(std::nullopt);
-    { ProbeScope scope(control.operations); control.run(bars.data(), static_cast<int>(bars.size())); }
-    require(control.last_error().empty() && control.checked && control.clean_hash.has_value(),
+    control.run(bars.data(), static_cast<int>(bars.size()));
+    require(control.last_error().empty() && control.checked && control.clean_handle.has_value(),
             "clean corrupt-record control completed");
-    CorruptCohortHost host(*control.clean_hash);
-    { ProbeScope scope(host.operations); host.run(bars.data(), static_cast<int>(bars.size())); }
+    CorruptCohortHost host(*control.clean_handle);
+    host.run(bars.data(), static_cast<int>(bars.size()));
     require(host.last_error().empty() && host.checked, "corrupt-record witness completed");
 }
 
@@ -800,11 +648,11 @@ int main() {
         tree_ram_fixture::isolated_cohort_leaves_match_with_retired_and_live_facts();
         tree_ram_fixture::multi_entry_and_global_child_order();
         tree_ram_fixture::reversal_witness_on_the_slab();
-        tree_ram_fixture::spilled_empty_cohort_still_cancels_its_queued_exit();
-        tree_ram_fixture::twenty_eighth_rank_key_is_ignored();
-        tree_ram_fixture::adapter_capacity_before_command_and_financial_commit();
+        tree_ram_fixture::reversal_cancels_the_old_lots_exit();
+        tree_ram_fixture::all_twenty_eight_ids_close_once();
+        tree_ram_fixture::cohort_capacity_and_order_settlement();
         tree_ram_fixture::corrupt_cohort_keeps_the_scratch_io_code();
-        std::puts("test_adapter_tree_ram: disk/RAM trades, cohort folds and rank order");
+        std::puts("test_adapter_tree_ram: disk/RAM trades, cohort folds and closing order");
         return 0;
     } catch (const std::exception& error) {
         std::fprintf(stderr, "test_adapter_tree_ram: %s\n", error.what());

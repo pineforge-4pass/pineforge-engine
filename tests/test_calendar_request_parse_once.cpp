@@ -273,8 +273,9 @@ bool same_values(const Bar& a, const Bar& b) {
         && a.volume == b.volume;
 }
 
-std::int64_t next_stamp(const std::vector<Bar>& tape, std::size_t i) {
-    return i + 1 < tape.size() ? tape[i + 1].timestamp : 0;
+std::optional<std::int64_t> next_stamp(const std::vector<Bar>& tape, std::size_t i) {
+    if (i + 1 < tape.size()) return tape[i + 1].timestamp;
+    return std::nullopt;
 }
 
 #if defined(__linux__)
@@ -297,7 +298,7 @@ std::size_t opens_while_fed(const Calendar& calendar, const std::vector<Bar>& ta
     watch.counted = 0;
     watch.counting = true;
     for (std::size_t i = 0; i < bars; ++i) {
-        (void)aggregator.feed(tape[i], next_stamp(tape, i), 0, input_tf, target_tf);
+        (void)aggregator.feed(tape[i], next_stamp(tape, i), std::nullopt, input_tf, target_tf);
     }
     watch.counting = false;
     return watch.counted;
@@ -350,7 +351,7 @@ void calendars_row(const std::vector<Bar>& tape) {
     for (std::size_t i = 0; i < tape.size(); ++i) {
         for (std::size_t c = 0; c < count; ++c) {
             const AggregatedBar out =
-                aggregators[c].feed(tape[i], next_stamp(tape, i), 0, input_tf, target_tf);
+                aggregators[c].feed(tape[i], next_stamp(tape, i), std::nullopt, input_tf, target_tf);
             if (out.is_complete) handed_over[c].push_back({i, out.sub_bar_count, out.bar});
         }
     }

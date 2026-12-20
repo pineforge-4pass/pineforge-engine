@@ -3,6 +3,7 @@
 #endif
 
 #include <pineforge/detail/scratch_arena.hpp>
+#include <pineforge/detail/scratch_file.hpp>
 #include "timezone.hpp"
 #include <algorithm>
 #include <cerrno>
@@ -529,6 +530,124 @@ void ScratchArena::write(Region& region, std::uint64_t offset,
         std::memcpy(static_cast<unsigned char*>(window.address) + inside, source + written, count);
         written += count;
     }
+}
+
+bool ScratchRun::fit_rows(Part& part, std::uint64_t bytes) noexcept {
+#if defined(__linux__) && defined(MFD_CLOEXEC)
+    const auto limit = share(budget_);
+    if (!bytes || bytes > limit) return false;
+    const auto page = static_cast<std::size_t>(::getpagesize());
+    const auto charge = (static_cast<std::size_t>(bytes) + page - 1) / page * page;
+    const auto old = part.row_bytes;
+    if (charge > limit - lines_.held * sizeof(Line) - split_bytes_ - (view_bytes_ - old))
+        return false;
+
+    if (charge > old) {
+        const int fd = old ? part.memory : ::memfd_create("rows", MFD_CLOEXEC);
+        if (fd < 0) return false;
+        // Secure both the address range and its pages before touching it.
+        // The two addresses on growth share the same physical prefix.
+        void* address = ::mmap(nullptr, charge, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        if (address == MAP_FAILED || ::fallocate(fd, 0, old, charge - old) != 0) {
+            if (address != MAP_FAILED) ::munmap(address, charge);
+            if (!old) ::close(fd);
+            return false;
+        }
+        auto* rows = static_cast<unsigned char*>(address);
+        if (old) {
+            ::munmap(part.rows, old);
+        } else {
+            if (!copy_resident(part, 0, rows, part.size)) {
+                ::munmap(rows, charge);
+                ::close(fd);
+                return false;
+            }
+            forget(part);
+            part.memory = fd;
+        }
+        part.rows = rows;
+    } else if (charge < old) {
+        if (::ftruncate(part.memory, charge) != 0) return false;
+        ::munmap(part.rows + charge, old - charge);
+    }
+    // Growth can expose the unused tail of the last retained page.
+    const auto tail = std::min<std::size_t>(bytes, old);
+    if (tail > part.size) std::memset(part.rows + part.size, 0, tail - part.size);
+    view_bytes_ = view_bytes_ - old + charge;
+    part.row_bytes = charge;
+    return true;
+#else
+    (void)part;
+    (void)bytes;
+    return false;
+#endif
+}
+
+void ScratchRun::release_rows(Part& part) noexcept {
+    ::munmap(part.rows, part.row_bytes);
+    ::close(part.memory);
+    view_bytes_ -= part.row_bytes;
+    part.rows = nullptr;
+    part.row_bytes = 0;
+    part.memory = -1;
+}
+
+void* ScratchRun::pin_mapping(Part& part, std::size_t bytes) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (bytes > part.size) throw ReportScratchIoError(EIO, "trade rows exceed scratch extent");
+    if (part.rows || (!file_ && fit_rows(part, part.size))) {
+        void* rows = ::mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, part.memory, 0);
+        if (rows != MAP_FAILED) return rows;
+        store_rows(part);
+    }
+    spill();
+    if (span(part, 0).length != part.reserved)
+        relocate(part, part.reserved, [&](auto at, auto* out, auto n) {
+            return copy_resident(part, at, out, n);
+        });
+    write_back(part);
+    forget(part);
+    part.mapped = true;
+    void* rows = ::mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, file_->fd_,
+                        static_cast<off_t>(part.base));
+    if (rows == MAP_FAILED) throw ReportScratchIoError(errno, "map trade rows");
+    return rows;
+}
+
+void* ScratchFile::map_report_rows(std::size_t bytes) const {
+    if (!arena_) {
+        if (shared_disk()) {
+            void* rows;
+            disk_io([&] { rows = disk_->run->pin_mapping(*disk_, bytes); });
+            return rows;
+        }
+        void* rows = ::mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd_, 0);
+        if (rows == MAP_FAILED) io_error(errno, "map trade rows");
+        return rows;
+    }
+    // Output owns its region until the caller frees the report. Chunks
+    // need not be adjacent in the arena. Replace only the virtual range
+    // reserved here; the arena's transfer windows remain independent.
+    const auto& arena = *arena_->impl_;
+    const std::lock_guard<std::mutex> lock(arena.mutex);
+    if (bytes > region_.size) arena_error(EIO, "trade rows exceed scratch extent");
+    validate_backing_size(arena.fd.value, arena.supplied_bytes, EIO, "trade row mapping");
+    auto* start = static_cast<unsigned char*>(::mmap(nullptr, bytes, PROT_NONE,
+        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    if (start == MAP_FAILED) arena_error(errno, "reserve trade rows");
+    for (std::size_t offset = 0; offset < bytes;) {
+        const auto chunk = region_.chunks[offset / ScratchArena::kChunkBytes];
+        const auto length = std::min(bytes - offset, static_cast<std::size_t>(ScratchArena::kChunkBytes));
+        const auto physical = static_cast<off_t>(chunk * ScratchArena::kChunkBytes);
+        if (::mmap(start + offset, length, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_SHARED,
+                   arena.fd.value, physical) == MAP_FAILED) {
+            const int error = errno;
+            ::munmap(start, bytes);
+            arena_error(error, "map trade rows");
+        }
+        offset += length;
+    }
+    return start;
 }
 
 void ScratchArena::read(const Region& region, std::uint64_t offset,

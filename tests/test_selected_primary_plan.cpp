@@ -714,13 +714,41 @@ void fixture_request_refusals() {
                    SelectedPlanStatus::RequestInvalid, "rows");
 }
 
+void fixture_bounded_hourly_start() {
+    scenario = "a cut first hour leaves no pre-roll in the bounded feed";
+    // expectation corrected: BoundaryUnaligned -> Ok, because only F and E must be chart opens.
+    // The hour beginning at minute 60 contains T = 61 and is omitted.
+    const auto rows = span(kHour, 5 * kHour, kHour);
+    const auto request = make_request(kHour + kMin, 5 * kHour, kHour, 1, "60", "60");
+    const auto plan = plan_of(rows, request);
+    CHECK(plan.status == SelectedPlanStatus::Ok);
+    CHECK(plan.supplied_input_bars == 4 && plan.supplied_script_bars == 3);
+    CHECK(plan.available_script_bars == 0 && plan.used_script_bars == 0 && plan.shortfall);
+    CHECK(plan.trim_index == 1 && plan.preroll_input_bars == 0);
+    CHECK(plan.fed_input_bars == 3 && plan.fed_script_bars == 3);
+    CHECK(plan.window_input_bars == 3 && plan.window_script_bars == 3);
+    CHECK(plan.fed_first_data_ms == 2 * kHour && plan.window_first_data_ms == 2 * kHour);
+}
+
 void fixture_boundary_refusals() {
-    scenario = "T, E and F must each be the nominal open of the native script interval";
+    scenario = "T may cut a period; E and F delimit the feed";
     const std::vector<Bar> rows = full_six_hours();
     SelectedPlanRequest request = full_six_hours_request(2);
     request.start_ms = kBase + 3 * kHour + kMin;
-    expect_refused(plan_of(rows, request), SelectedPlanStatus::BoundaryUnaligned, "start_ms", 0,
-                   kBase + 3 * kHour + kMin, kBase + 3 * kHour, kBase + 4 * kHour);
+    // derived: one start rule for every path (a start off the period grid runs from the first whole period after it)
+    const auto hourly = plan_of(rows, request);
+    CHECK(hourly.status == SelectedPlanStatus::Ok);
+    CHECK(hourly.option.empty() && hourly.bound == -1);
+    CHECK(hourly.supplied_input_bars == 360 && hourly.supplied_script_bars == 5);
+    CHECK(hourly.available_script_bars == 3 && hourly.used_script_bars == 2);
+    CHECK(hourly.trim_index == 60 && hourly.trimmed_script_bars == 1);
+    CHECK(hourly.fed_input_bars == 240 && hourly.fed_script_bars == 4);
+    CHECK(hourly.preroll_input_bars == 120 && hourly.window_input_bars == 120);
+    CHECK(hourly.window_script_bars == 2);
+    CHECK(hourly.preroll_first_bar_ms == kBase + kHour);
+    CHECK(hourly.preroll_last_bar_ms == kBase + 2 * kHour);
+    CHECK(hourly.window_first_data_ms == kBase + 4 * kHour);
+    CHECK(!hourly.shortfall && !hourly.complete_pending_preroll_at_horizon);
 
     request = full_six_hours_request(2);
     request.end_ms = kBase + 6 * kHour + 5 * kMin;
@@ -732,18 +760,25 @@ void fixture_boundary_refusals() {
     expect_refused(plan_of(rows, request), SelectedPlanStatus::BoundaryUnaligned, "fed_start_ms", 2,
                    kBase + kHour + kMin, kBase + kHour, kBase + 2 * kHour);
 
-    // T is checked before E and F.
+    // An unaligned T does not mask a bad feed end.
     request = full_six_hours_request(2);
     request.start_ms = kBase + 3 * kHour + kMin;
     request.end_ms = kBase + 6 * kHour + 5 * kMin;
-    const SelectedPrimaryPlan first = plan_of(rows, request);
-    CHECK(first.status == SelectedPlanStatus::BoundaryUnaligned);
-    CHECK(first.bound == 0);
+    // derived: one start rule for every path (a start off the period grid runs from the first whole period after it)
+    expect_refused(plan_of(rows, request), SelectedPlanStatus::BoundaryUnaligned, "end_ms", 1,
+                   request.end_ms, kBase + 6 * kHour, kBase + 7 * kHour);
 
     // 240m: 03:00 is on the hour grid but not on the 4-hour grid.
     request = make_request(kBase + 3 * kHour, kBase + 8 * kHour, kBase, 1, "1", "240");
-    expect_refused(plan_of(rows, request), SelectedPlanStatus::BoundaryUnaligned, "start_ms", 0,
-                   kBase + 3 * kHour, kBase, kBase + 4 * kHour);
+    // derived: one start rule for every path (a start off the period grid runs from the first whole period after it)
+    const auto four_hour = plan_of(rows, request);
+    CHECK(four_hour.status == SelectedPlanStatus::Ok);
+    CHECK(four_hour.option.empty() && four_hour.bound == -1);
+    CHECK(four_hour.available_script_bars == 0 && four_hour.shortfall);
+    CHECK(four_hour.trim_index == 240 && four_hour.fed_input_bars == 120);
+    CHECK(four_hour.preroll_input_bars == 0 && four_hour.window_input_bars == 120);
+    CHECK(four_hour.window_first_data_ms == kBase + 4 * kHour);
+    CHECK(four_hour.window_script_bars == 0);  // 04:00-08:00 never seals.
 }
 
 void fixture_row_refusals() {
@@ -791,6 +826,7 @@ int main() {
     fixture_same_non_utc_zone();
     fixture_clock_refusals();
     fixture_request_refusals();
+    fixture_bounded_hourly_start();
     fixture_boundary_refusals();
     fixture_row_refusals();
     if (failures != 0) {

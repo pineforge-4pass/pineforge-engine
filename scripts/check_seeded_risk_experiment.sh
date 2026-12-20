@@ -41,7 +41,13 @@ while IFS=$'\t' read -r p seed ndiff rb rs first when; do
        "corpus/validation/$p" --so-name strategy.so -o "$WORK/out/seeded/$p.csv" > "$WORK/out/seeded/$p.log" 2>&1) \
        || { echo "$p: seeded run failed"; exit 2; }
   pinned=$(awk -v f="validation/$p/engine_trades.csv" '$2==f {print $1}' "$WORK/src/scripts/corpus_parity_baseline.txt")
-  got=$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1]).read().encode()).hexdigest())' "$WORK/out/base/$p.csv")
+  got=$(python3 -c '
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from corpus_trades_identity import trades_digest
+print(trades_digest(Path(sys.argv[2]).read_text()))
+' "$WORK/src/scripts" "$WORK/out/base/$p.csv")
   line=$(N12_WIDTH=10 python3 "$FIX/n12_diff.py" "$WORK/out/base" "$WORK/out/seeded" "$p" | head -1)
   if [[ "$ndiff" == 0 ]]; then want="identical on all $rs rows"; else want="differ=$ndiff of $(( rb > rs ? rb : rs )) first_chronological_row=$first (Entry"; fi
   verdict=ok

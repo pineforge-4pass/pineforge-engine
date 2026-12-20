@@ -4,12 +4,15 @@
  */
 
 #include "engine_internal.hpp"
+#include "native_execution_consumer.hpp"
+#include "native_rows.hpp"
 #include "native_feed_period.hpp"
 #include <pineforge/cache_policy.hpp>
 #include <pineforge/run_failure.hpp>
 #include <pineforge/ta.hpp>
 
 #include <algorithm>
+#include <array>
 #include <limits>
 #include <stdexcept>
 #include <vector>
@@ -51,10 +54,10 @@ static int64_t native_feed_seconds(const std::string& tf) {
 // mechanism is venue-generic.
 //
 // TradingView's request.security(syminfo.tickerid, "D", close) on an intraday
-// chart of CME_MINI:ES1! returns the 15:00 CT settlement, on NASDAQ:AAPL the
+// chart of CME_MINI:ES1! returns the 15:00 CT settlement, on NASDAQ:US_EQ_A the
 // official closing print, on NSE:NIFTY the exchange's official OHLC -- values
 // no aggregation of the intraday feed produces (pinned 2026-09-04 by lab tv
-// limit-fill probes: 9/9 ES1!, 5/5 AAPL and 2/2 NIFTY fills equal the 1D
+// limit-fill probes: 9/9 ES1!, 5/5 US_EQ_A and 2/2 NIFTY fills equal the 1D
 // feed's close and none the last 15m close). The campaign holds those daily
 // bars; this path lets a completed daily bucket carry them while the
 // aggregator keeps deciding WHEN the bucket completes.
@@ -63,9 +66,9 @@ static int64_t native_feed_seconds(const std::string& tf) {
 // are BUILT FROM THOSE SAME NATIVE DAILY BARS -- o = the first session's
 // daily open, h / l = the daily extremes, c = the last session's daily close,
 // v = the sum -- never from the chart's intraday prints (pinned 2026-09-05 by
-// lab tv, wm-security-buckets: 1473/1473 qty-encoded reads on NYSE:F 15m and
+// lab tv, wm-security-buckets: 1473/1473 qty-encoded reads on NYSE:US_EQ_B 15m and
 // CME_MINI:ES1! 15m equal the native-1D-built period, 0 the 15m-built one;
-// synthetic NYSE:F week c 25.02 vs 25.01, another week o = h = 26.1751
+// synthetic NYSE:US_EQ_B week c 25.02 vs 25.01, another week o = h = 26.1751
 // vs 26.14 / 26.155, ES1! week c 5000.50 = Friday's settlement vs
 // the 15m print 4996.25). So a "W" / "M" evaluator with no feed of its own
 // derives its buckets from the installed daily feed, keyed exactly as its
@@ -113,6 +116,7 @@ bool BacktestEngine::set_native_security_feed(const std::string& timeframe,
     }
     if (n == 0) {
         if (existing != native_security_feeds_.end()) {
+            NativeExecutionConsumer::bound(*this).forget_subscription_feed(existing->tf);
             native_security_feeds_.erase(existing); native_security_feeds_changed_ = true;
         }
         clear_run_failure(*this);
@@ -137,6 +141,8 @@ bool BacktestEngine::set_native_security_feed(const std::string& timeframe,
     feed.seconds = seconds;
     feed.bars.assign(bars, bars + n);
     if (existing != native_security_feeds_.end()) {
+        // Release the installed spelling only after the new bars are ready.
+        NativeExecutionConsumer::bound(*this).forget_subscription_feed(existing->tf);
         *existing = std::move(feed); native_security_feeds_changed_ = true;
     } else {
         native_security_feeds_.push_back(std::move(feed)); native_security_feeds_changed_ = true;
@@ -145,6 +151,128 @@ bool BacktestEngine::set_native_security_feed(const std::string& timeframe,
     return true;
 }
 
+
+// Slices are built one site at a time, then read by all evaluators. The
+// evaluator owns the timestamp; only OHLCV is substituted. Keep the key in
+// the timestamp and use the former label word for two one-based row offsets.
+// Even a full slice (at most int n input bars) is only half full as a hash
+// table. Both the index and the prices use the same bounded row window.
+struct BacktestEngine::SecurityEvalState::Labels::Directory {
+    struct Row { std::array<std::uint32_t, 2> slots; Bar bar; };
+    static_assert(sizeof(Row) == sizeof(int64_t) + sizeof(Bar));
+    detail::NativeRows<Row> rows;
+    Directory(std::size_t bytes, const std::string& directory, ScratchIoPolicy io)
+        : rows(bytes, directory, io) {}
+
+    // Mix before reducing: clock labels are often multiples of a whole day.
+    static std::size_t bucket(int64_t label, std::size_t slots) {
+        auto key = static_cast<std::uint64_t>(label);
+        key = (key ^ (key >> 30)) * UINT64_C(0xbf58476d1ce4e5b9);
+        key = (key ^ (key >> 27)) * UINT64_C(0x94d049bb133111eb);
+        return (key ^ (key >> 31)) % slots;
+    }
+
+    std::pair<std::size_t, std::optional<Bar>> probe(const Labels& slice, int64_t label) const {
+        const auto slots = 2 * slice.size;
+        auto at = bucket(label, slots);
+        for (;;) {
+            const auto offset = rows[slice.begin + at / 2].slots[at % 2];
+            if (!offset) return {at, std::nullopt};
+            const auto price = rows[slice.begin + offset - 1].bar;
+            if (price.timestamp == label) return {at, price};
+            if (++at == slots) at = 0;
+        }
+    }
+
+    void index(const Labels& slice) {
+        // Build once in encounter order. A later print under the same
+        // label replaces the reference, without moving either price row.
+        for (std::size_t i = 0; i < slice.size; ++i) {
+            const auto at = probe(slice, rows[slice.begin + i].bar.timestamp).first;
+            const auto owner = slice.begin + at / 2;
+            auto row = rows[owner];
+            row.slots[at % 2] = static_cast<std::uint32_t>(i + 1);
+            rows.set(owner, row);
+        }
+    }
+};
+
+std::size_t BacktestEngine::SecurityEvalState::Labels::resident_bytes() const {
+    return directory ? directory->rows.capacity() * sizeof(Directory::Row) : 0;
+}
+
+std::size_t BacktestEngine::SecurityEvalState::Labels::lower_bound(int64_t label) const {
+    auto lo = begin, hi = begin + size;
+    if (!size) return lo;
+    // A dense fixed feed normally has the exact next label. Only a
+    // hole needs a successor search among the ordered price rows.
+    const auto [slot, hit] = directory->probe(*this, label);
+    if (hit) return begin + directory->rows[begin + slot / 2].slots[slot % 2] - 1;
+    if (label <= directory->rows[lo].bar.timestamp) return lo;
+    if (label > directory->rows[hi - 1].bar.timestamp) return hi;
+    while (lo < hi) {
+        const auto mid = lo + (hi - lo) / 2;
+        if (directory->rows[mid].bar.timestamp < label) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo;
+}
+
+void BacktestEngine::SecurityEvalState::Labels::put(int64_t label, const Bar& bar) {
+    auto price = bar;
+    price.timestamp = label;
+    directory->rows.push_back({{}, price});
+    ++size;
+}
+
+std::optional<Bar> BacktestEngine::SecurityEvalState::Labels::find(int64_t label) const {
+    if (!size) return std::nullopt;
+    return directory->probe(*this, label).second;
+}
+
+std::optional<AggregatedBar> BacktestEngine::next_native_fixed_security_bar(
+        SecurityEvalState& state, int64_t horizon_ms,
+        int64_t input_ms, std::optional<int64_t> next_input_ms) {
+    auto& clock = state.fixed_clock;
+    const auto& labels = state.native_bars_by_label;
+    while (clock.cursor_ms && *clock.cursor_ms < horizon_ms) {
+        if (!clock.observed_count) {
+            // Only fixed feeds use this ordered search: preparation proves
+            // label == stamp for each strictly increasing input. Search the
+            // prepared slice, which also respects the range-start cut.
+            const auto requested = daily_stamp_calendar_.empty() ? std::nullopt
+                : native_calendar::parse_timeframe(state.tf);
+            const auto cell = [&](int64_t ms) {
+                const auto bounds = requested ? dated_period(daily_stamp_calendar_, ms,
+                    *requested, syminfo_.timezone, syminfo_.session) : std::nullopt;
+                return bounds ? bounds->open : state.aggregator.bucket_open_ms(ms);
+            };
+            const auto at = labels.lower_bound(cell(*clock.cursor_ms));
+            // Leave the final cell to the regular clock, including a
+            // partial period, break, or clipped close at the horizon.
+            auto target = horizon_ms - 1;
+            if (at < labels.begin + labels.size)
+                target = std::min(target, labels.directory->rows[at].bar.timestamp);
+            if (requested) {
+                const auto& dates = daily_stamp_calendar_;
+                const auto after = std::upper_bound(dates.begin(), dates.end(), target,
+                    [](int64_t t, const auto& day) { return t < day.second; });
+                // A listed close jumps straight to the next listed open.
+                // Land just before it if the target lies in that gap.
+                if (after != dates.begin() && (after == dates.end() || target < after->first)
+                    && *clock.cursor_ms < (after - 1)->second)
+                    target = (after - 1)->second - 1;
+            }
+            *clock.cursor_ms = std::max(*clock.cursor_ms, cell(target));
+        }
+        auto completed = state.aggregator.next_fixed_completion(
+            clock, horizon_ms, input_ms, next_input_ms, &daily_stamp_calendar_);
+        if (!completed) break;
+        if (substitute_native_security_bar(state, completed->bar, completed->sub_bar_count > 0)
+            || completed->sub_bar_count > 0) return completed;
+    }
+    return std::nullopt;
+}
 
 void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars,
                                                    int n_input) {
@@ -159,7 +287,7 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_
     // chart timeframe: TradingView's request.security(tickerid, <the chart's
     // timeframe>, expr) is the chart series itself, and its "W" / "M" on a
     // daily chart are those daily bars aggregated -- never the auxiliary 1m
-    // slice re-aggregated (round 7 family M mechanism 4: on NYSE:F 1D the
+    // slice re-aggregated (round 7 family M mechanism 4: on NYSE:US_EQ_B 1D the
     // 1m aggregate can close at synthetic 25.005 while the chart closes at
     // 25.00, making a third-party strategy's "D" stochastic read K > D
     // where the chart's own values read K < D; the diagnostic probes
@@ -189,22 +317,27 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_
             if (active && !feeds.empty()) feeds.pop_back();
         }
     } implicit_chart_feed_guard{native_security_feeds_, pushed_chart_feed};
-    if (native_security_feeds_.empty()) {
-        for (auto& state : security_eval_states_) {
-            state.native_feed_index = -1;
-            state.native_bars_by_label.clear();
-            state.fixed_clock = FixedPeriodClock{};
-        }
-        return;
+    // Registration can precede the run's calendar. Apply it to every
+    // request, including those without a matching native feed.
+    for (auto& request : security_eval_states_) {
+        request.native_feed_index = -1;
+        request.native_bars_by_label.clear();
+        request.fixed_clock = FixedPeriodClock{};
+        apply_request_calendar(request.aggregator, request.tf);
     }
+
+    if (native_security_feeds_.empty()) return;
+    const detail::FeedColumn<Bar>* auxiliary = nullptr;
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
-    // The evaluators are fed the auxiliary slice on the split-feed path: the
-    // period's last chart bar is the last auxiliary bar.
     if (source_aux_security_feed_enabled()) {
-        source_aux_security_input_view(input_bars, n_input);
+        auxiliary = NativeExecutionConsumer::bound(*this).auxiliary_input();
+        if (!auxiliary) source_aux_security_input_view(input_bars, n_input);
     }
 #endif
     if (input_bars == nullptr || n_input < 0) n_input = 0;
+    const detail::FeedTimes input = auxiliary ? detail::FeedTimes(*auxiliary)
+                                              : detail::FeedTimes(input_bars);
+    if (auxiliary) n_input = static_cast<int>(auxiliary->size());
     // Per feed: its stamps and, per stamp, the period's trade instant -- the
     // last input bar before the next stamp (the stamp itself when no input
     // bar lies in the period, e.g. beyond the chart), whose session-day is
@@ -230,10 +363,10 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_
                 ? bars[k + 1].timestamp
                 : std::numeric_limits<int64_t>::max();
             int64_t last_in_period = stamp;
-            while (j < n_input && input_bars[j].timestamp < next) {
-                if (input_bars[j].timestamp >= stamp) {
-                    last_in_period = input_bars[j].timestamp;
-                }
+            while (j < n_input) {
+                const auto time = input[j];
+                if (time >= next) break;
+                if (time >= stamp) last_in_period = time;
                 ++j;
             }
             // The daily stamp with no next stamp: a given exchange calendar
@@ -257,14 +390,14 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_
     std::vector<int64_t> late_day_opens;
     for (std::size_t f = 0; f < native_security_feeds_.size(); ++f) {
         if (periods[f].key != internal::daily_feed_period) continue;
-        late_day_opens = native_late_day_opens(syminfo_.timezone, syminfo_.session,
-                                               periods[f].stamps, input_bars, n_input);
+        late_day_opens = internal::late_day_opens(syminfo_.timezone, syminfo_.session,
+                                                  periods[f].stamps, input, n_input);
         break;
     }
+    std::shared_ptr<SecurityEvalState::Labels::Directory> labels;
     for (auto& state : security_eval_states_) {
-        state.native_feed_index = -1;
-        state.native_bars_by_label.clear();
-        state.fixed_clock = FixedPeriodClock{};
+        // The feed index, labels and clock were reset above for every request.
+        // Resolve the requested unit and count before matching feeds.
         const auto requested_key = internal::native_feed_period(state.tf);
         if (!requested_key) continue;
         // Integer division used to erase a fractional HTF with ratio < 2.
@@ -279,7 +412,7 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_
                     if (np.key != requested_key) continue;
                     state.aggregator = TimeframeAggregator(
                         state.tf, state.evaluator_input_tf, syminfo_.timezone, syminfo_.session);
-                    state.aggregator.set_early_close_completes(session_template_knows_early_close());
+                    apply_request_calendar(state.aggregator, state.tf);
                     break;
                 }
             }
@@ -289,6 +422,11 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_
         if (!state.aggregator.is_active()) {
             continue;
         }
+        if (!labels) labels = std::make_shared<SecurityEvalState::Labels::Directory>(
+            NativeExecutionConsumer::bound(*this).host_windows().site_window_bytes,
+            report_scratch_directory(), scratch_io_policy_for_run());
+        state.native_bars_by_label.directory = labels;
+        state.native_bars_by_label.begin = labels->rows.size();
         // Before any label below is keyed: the grid an intraday evaluator
         // labels its buckets on starts from the late day opens (CALENDAR
         // and count-only aggregators ignore the call).
@@ -297,8 +435,15 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_
         // (OANDA's 17:00 stamp covers the 18:00 session, see
         // session_covered_instant_ms) labelled exactly as this state's
         // aggregator labels its own buckets.
-        auto label_of = [&](int64_t covered_ms) {
-            return state.aggregator.bar_label_ms(covered_ms);
+        const auto requested = daily_stamp_calendar_.empty() ? std::nullopt
+            : native_calendar::parse_timeframe(state.tf);
+        const auto scheduled = [&](int64_t stamp) {
+            return requested ? dated_period(daily_stamp_calendar_, stamp, *requested,
+                syminfo_.timezone, syminfo_.session) : std::nullopt;
+        };
+        const auto nominal_label = [&](int64_t stamp) {
+            return state.aggregator.bar_label_ms(session_covered_instant_ms(
+                stamp, syminfo_.timezone, syminfo_.session));
         };
         // (a) A feed of the requested timeframe itself: one native bar per
         // bucket, its stamps the evaluator's period partition (a calendar
@@ -321,18 +466,20 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_
             // Its official price belongs to that completion, even if its label is earlier.
             if (fixed_clock && diag_needs_aggregation_ && first_price_ms)
                 first_label_ms = state.aggregator.bucket_open_ms(*first_price_ms);
-            state.native_bars_by_label.reserve(bars.size());
             for (const Bar& bar : bars) {
-                const auto label = label_of(session_covered_instant_ms(
-                    bar.timestamp, syminfo_.timezone, syminfo_.session));
-                if (fixed_clock && bar.timestamp != label) {
+                // A shifted session changes the bucket key, but the feed
+                // may still stamp its bars on the nominal grid.
+                const auto bounds = scheduled(bar.timestamp);
+                const auto label = bounds ? bounds->open : nominal_label(bar.timestamp);
+                if (fixed_clock && bar.timestamp != label
+                    && (!bounds || bar.timestamp != nominal_label(bar.timestamp))) {
                     throw coded<std::runtime_error>(
                         RunFailureCode::security_feed_refused,
                         {{"reason", "native_feed_grid"}, {"requested_tf", state.tf}},
                         "native fixed-period bar is off the requested grid");
                 }
                 if (!first_label_ms || bar.timestamp >= *first_label_ms)
-                    state.native_bars_by_label[label] = bar;
+                    state.native_bars_by_label.put(label, bar);
             }
             break;
         }
@@ -343,7 +490,7 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_
         // stamps become this evaluator's period partition as well. A daily
         // bar belongs to the W/M period of its TRADE DATE -- the session-day
         // its last chart bar falls in, the aggregator's own group under the
-        // native partition (a 13:30Z-stamped NYSE:F bar is its session
+        // native partition (a 13:30Z-stamped NYSE:US_EQ_B bar is its session
         // date's week; a 22:00Z-stamped ES1! bar opens the 17:00 CT session
         // of the NEXT trading date, so Sunday's bar is Monday's and starts
         // the week; the Thu 07-03 17:00 stamp that runs through the
@@ -371,12 +518,13 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_
                 if (first_price_ms && day.timestamp < *first_price_ms) continue;
                 const int64_t covered = session_covered_instant_ms(
                     day.timestamp, syminfo_.timezone, syminfo_.session);
-                const int64_t key = state.aggregator.bucket_open_ms(covered);
+                const auto bounds = scheduled(day.timestamp);
+                const int64_t key = bounds ? bounds->open : state.aggregator.bucket_open_ms(covered);
                 if (!open || key != period_open) {
-                    if (open) state.native_bars_by_label[label] = bucket;
+                    if (open) state.native_bars_by_label.put(label, bucket);
                     open = true;
                     period_open = key;
-                    label = label_of(covered);
+                    label = bounds ? bounds->open : state.aggregator.bar_label_ms(covered);
                     bucket = day;
                     bucket.timestamp = label;
                     continue;
@@ -386,10 +534,14 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_
                 bucket.close = day.close;
                 bucket.volume += day.volume;
             }
-            if (open) state.native_bars_by_label[label] = bucket;
+            if (open) state.native_bars_by_label.put(label, bucket);
             state.native_feed_index = static_cast<int>(i);
             break;
         }
+    }
+    for (const auto& state : security_eval_states_) {
+        const auto& slice = state.native_bars_by_label;
+        if (slice.size) slice.directory->index(slice);
     }
 }
 
@@ -444,13 +596,17 @@ bool BacktestEngine::substitute_native_security_bar(SecurityEvalState& state,
     // host that resolves a bucket ahead of its completion hands the raw
     // timestamp of a bar inside it, the label only when that bar traded at
     // the period's day stamp. Both read one key.
-    const int64_t label = state.aggregator.bar_label_ms(bar.timestamp);
+    const auto requested = daily_stamp_calendar_.empty() ? std::nullopt
+        : native_calendar::parse_timeframe(state.tf);
+    const auto bounds = requested ? dated_period(daily_stamp_calendar_, bar.timestamp, *requested,
+        syminfo_.timezone, syminfo_.session) : std::nullopt;
+    const int64_t label = bounds ? bounds->open : state.aggregator.bar_label_ms(bar.timestamp);
     const auto found = state.native_bars_by_label.find(label);
-    if (found == state.native_bars_by_label.end()) {
+    if (!found) {
         if (count_miss) ++diag_native_security_misses_;
         return false;
     }
-    const Bar& native = found->second;
+    const Bar& native = *found;
     bar.open = native.open;
     bar.high = native.high;
     bar.low = native.low;
@@ -458,6 +614,36 @@ bool BacktestEngine::substitute_native_security_bar(SecurityEvalState& state,
     bar.volume = native.volume;
     ++diag_native_security_substitutions_;
     return true;
+}
+
+// The native instrument vocabulary distinguishes continuous quotes from
+// listed sessions. Compare it as ASCII without copying the run's string.
+bool BacktestEngine::calendar_knows_short_days() const noexcept {
+    const std::string_view kind = syminfo_.type;
+    const auto matches = [kind](std::string_view name) {
+        return std::equal(kind.begin(), kind.end(), name.begin(), name.end(), [](char c, char lower) {
+            return (c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c) == lower;
+        });
+    };
+    return !matches("forex") && !matches("cfd") && !matches("crypto");
+}
+
+bool BacktestEngine::feed_defines_sessions(const SessionDates& dates) const noexcept {
+    return dates.empty() && calendar_knows_short_days();
+}
+
+void BacktestEngine::apply_request_calendar(TimeframeAggregator& aggregator, const std::string& tf) const {
+    // Periods within a day end on the last accepted input. For whole days,
+    // also when given in minutes, and for longer periods a quote stream waits
+    // for the nominal close or next open. A request can be registered before
+    // its timeframe is checked, so an invalid one must not throw here.
+    const auto period = native_calendar::parse_timeframe(tf);
+    const bool day_in_minutes = period
+        && period->unit() == native_calendar::TimeframeUnit::Minute
+        && period->count() == kSecPerDay / 60;
+    const bool within_day = !day_in_minutes && !tf_is_daily_or_higher(tf);
+    aggregator.set_early_close_completes(
+        within_day || feed_defines_sessions(daily_stamp_calendar_));
 }
 
 }  // namespace pineforge

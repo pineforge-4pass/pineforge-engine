@@ -1,12 +1,16 @@
 #include <pineforge/series.hpp>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <new>
+#include <sys/resource.h>
 #include <sys/types.h>
+#include <sys/uio.h>
 #include <unistd.h>
+#include <vector>
 
 namespace window_fault {
 bool fail_allocation = false, fail_read = false, fail_write = false;
@@ -16,6 +20,7 @@ std::uint64_t reads = 0, writes = 0, allocation_faults = 0, io_faults = 0;
 
 extern "C" ssize_t __real_pread(int, void*, std::size_t, off_t);
 extern "C" ssize_t __real_pwrite(int, const void*, std::size_t, off_t);
+extern "C" ssize_t __real_pwritev(int, const struct iovec*, int, off_t);
 extern "C" void* __real__ZnwmRKSt9nothrow_t(std::size_t, const std::nothrow_t&) noexcept;
 
 extern "C" ssize_t __wrap_pread(int fd, void* data, std::size_t size, off_t offset) {
@@ -34,7 +39,9 @@ extern "C" ssize_t __wrap_pread(int fd, void* data, std::size_t size, off_t offs
     }
     return __real_pread(fd, data, size, offset);
 }
-extern "C" ssize_t __wrap_pwrite(int fd, const void* data, std::size_t size, off_t offset) {
+// Both write calls share one count and one set of faults.
+template<class Send>
+static ssize_t transfer(std::size_t size, Send send) {
     ++window_fault::writes;
     if (window_fault::fail_write) {
         window_fault::fail_write = false;
@@ -44,11 +51,28 @@ extern "C" ssize_t __wrap_pwrite(int fd, const void* data, std::size_t size, off
     }
     if (window_fault::partial_write) {
         window_fault::partial_write = false;
-        const auto transferred = __real_pwrite(fd, data, size / 2, offset);
+        const auto transferred = send(size / 2);
         window_fault::fail_write = transferred > 0;
         return transferred;
     }
-    return __real_pwrite(fd, data, size, offset);
+    return send(size);
+}
+extern "C" ssize_t __wrap_pwrite(int fd, const void* data, std::size_t size, off_t offset) {
+    return transfer(size, [&](std::size_t n) { return __real_pwrite(fd, data, n, offset); });
+}
+extern "C" ssize_t __wrap_pwritev(int fd, const struct iovec* data, int count, off_t offset) {
+    std::vector<iovec> spans(data, data + count);
+    std::size_t size = 0;
+    for (const auto& span : spans) size += span.iov_len;
+    return transfer(size, [&](std::size_t n) {
+        // Keep the first n bytes, ending inside a span or at its edge.
+        std::size_t used = 0;
+        for (; n; ++used) {
+            spans[used].iov_len = std::min(spans[used].iov_len, n);
+            n -= spans[used].iov_len;
+        }
+        return __real_pwritev(fd, spans.data(), static_cast<int>(used), offset);
+    });
 }
 extern "C" void* __wrap__ZnwmRKSt9nothrow_t(
         std::size_t size, const std::nothrow_t& tag) noexcept {
@@ -68,6 +92,25 @@ static void require(bool condition, const char* message) {
 }
 
 using Values = pineforge::detail::WindowValues<double>;
+
+static void resident_vector_push() {
+    pineforge::Series<std::vector<double>> x(1, {pineforge::WindowCacheCapacity::kKeepResident});
+    struct rlimit saved{};
+    require(::getrlimit(RLIMIT_NOFILE, &saved) == 0, "read descriptor limit");
+    const struct rlimit blocked{0, saved.rlim_max};
+    require(::setrlimit(RLIMIT_NOFILE, &blocked) == 0, "force EMFILE on file creation");
+    try {
+        x.push({5});
+    } catch (const pineforge::detail::AuxiliaryScratchIoError& error) {
+        require(error.code().value() == EMFILE, "unexpected scratch error during resident push");
+        require(false, "resident vector push tried to create scratch (EMFILE)");
+    }
+    require(::setrlimit(RLIMIT_NOFILE, &saved) == 0, "restore descriptor limit");
+    // A resident window needs no file. The first push fills its only slot
+    // without eviction, so the newest value at offset zero is the whole {5}.
+    require(x.size() == 1 && x[0] == std::vector<double>{5} && !x.cache_stats().scratch_backed,
+            "resident vector must occupy slot zero without backing");
+}
 
 static void allocation_bypass() {
     Values values(3 * Values::kChunk, 0.0, {1});
@@ -189,6 +232,7 @@ static void partial_io_failures() {
 }
 
 int main() {
+    resident_vector_push();
     allocation_bypass();
     backing_failures();
     checkpoint_clone_failure();

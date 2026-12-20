@@ -124,7 +124,6 @@ public:
         set_syminfo_mintick(0.25);
         set_syminfo_pointvalue(2);
         set_syminfo_metadata("qty_step", 0.25);
-        set_margin_call_enabled(false);
     }
     void entry(const char* id, bool buy, double limit = missing, double stop = missing) {
         strategy_entry(id, buy, limit, stop, operand(amount), "", "", 0, type(amount));

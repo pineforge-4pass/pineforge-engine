@@ -24,7 +24,7 @@ reads that day's daily close/EMA through a lookahead_on projection that sees
 the day's FINAL value; the partial day flipped the trend filter and TV's
 later entry never happened. The tape's last row is only
 the fallback for a metrics.json with no range. Under this (v2) behaviour
-every unmarked lane measured was clean: f-1d 10/10 engine-0 -> excellent,
+every unmarked lane measured was clean: us_eq_b-1d 10/10 engine-0 -> excellent,
 the session-breakout probe 110/110 at 100%, the 8 unmarked range-end ETH tapes unchanged.
 
 The same for every tape. The reference tape prints the range-end
@@ -123,7 +123,7 @@ def _write_metrics(path: Path, metrics: dict) -> None:
     path.write_text(json.dumps(metrics, indent=2), encoding="utf-8")
 
 
-# The date-only reference (ETH, AAPL 15, EURUSD): the range as dates.
+# The date-only reference (ETH, US_EQ_A 15, EURUSD): the range as dates.
 BROWSER_METRICS = {
     "strategy": "waranyutrkm-asian-box-breakout-eda-tuned",
     "symbol": "BINANCE:ETHUSDT.P", "interval": "15",
@@ -132,11 +132,11 @@ BROWSER_METRICS = {
     "deepBacktesting": True, "trades": 110,
 }
 
-# The recorded reference run (F, BTC, ES, NQ, XAU, NIFTY, AAPL 1D): the dates
+# The recorded reference run (US_EQ_B, BTC, ES, NQ, XAU, NIFTY, US_EQ_A 1D): the dates
 # plus the exact window sent, and the range TV returned.
 WS_METRICS_F_1D = {
     "validationEligible": True, "strategy": "orb-lite",
-    "symbol": "NYSE:F", "interval": "1D",
+    "symbol": "NYSE:US_EQ_B", "interval": "1D",
     "from": "2025-04-01", "to": "2026-05-01",
     "deepBacktesting": True, "tapeChannel": "ws-report-v1",
     "rangeProvenance": {
@@ -222,7 +222,7 @@ class MetricsRangeEndTests(unittest.TestCase):
                     (value, "metrics.json rangeProvenance.requestedRange.to"))
 
     def test_no_range(self) -> None:
-        self.assertIsNone(_tv_metrics_range_end_ms({"symbol": "NYSE:F", "interval": "1D"}))
+        self.assertIsNone(_tv_metrics_range_end_ms({"symbol": "NYSE:US_EQ_B", "interval": "1D"}))
         self.assertIsNone(_tv_metrics_range_end_ms({"to": "May 1, 2026"}))
         self.assertIsNone(_tv_metrics_range_end_ms({"rangeProvenance": {"requestedRange": {"to": "x"}}}))
         self.assertIsNone(_tv_metrics_range_end_ms(None))  # type: ignore[arg-type]
@@ -240,8 +240,8 @@ class MetricsRangeEndTests(unittest.TestCase):
             "CME_MINI:ES1! 15": _utc_ms(2026, 5, 1, 0, 0),
             "CME_MINI:NQ1! 15": _utc_ms(2026, 5, 1, 0, 0),
             "OANDA:XAUUSD 15": _utc_ms(2026, 5, 1, 0, 0),
-            "NYSE:F 15": _utc_ms(2026, 4, 30, 19, 45),
-            "NYSE:F 1D": _utc_ms(2026, 4, 30, 13, 30),
+            "NYSE:US_EQ_B 15": _utc_ms(2026, 4, 30, 19, 45),
+            "NYSE:US_EQ_B 1D": _utc_ms(2026, 4, 30, 13, 30),
             "CME_MINI:ES1! 1D": _utc_ms(2026, 4, 30, 22, 0),
             "OANDA:XAUUSD 1D": _utc_ms(2026, 4, 30, 21, 0),
             "NSE:NIFTY 15": _utc_ms(2026, 4, 30, 9, 45),
@@ -250,7 +250,7 @@ class MetricsRangeEndTests(unittest.TestCase):
         for lane, last_bar in returned_to.items():
             with self.subTest(lane=lane):
                 self.assertLessEqual(last_bar, RANGE_TO_MS)
-        # A CME 15m bar after `to` (00:15 UTC) and the NYSE:F 05-01 session
+        # A CME 15m bar after `to` (00:15 UTC) and the NYSE:US_EQ_B 05-01 session
         # bar (13:30 UTC, which exists on TV) are outside.
         self.assertGreater(_utc_ms(2026, 5, 1, 0, 15), RANGE_TO_MS)
         self.assertGreater(_utc_ms(2026, 5, 1, 13, 30), RANGE_TO_MS)
@@ -260,21 +260,21 @@ class CalendarProvenanceTests(unittest.TestCase):
     def test_range_provenance_members(self) -> None:
         new_range = {"from": _utc_ms(2025, 4, 1), "to": RANGE_TO_MS}
         old_range = {"from": _utc_ms(2025, 4, 2), "to": LAST_EXIT}
-        new_provenance = {"symbol": "NYSE:F", "returnedRange": new_range}
-        old_provenance = {"symbol": "NASDAQ:AAPL", "returnedRange": old_range}
+        new_provenance = {"symbol": "NYSE:US_EQ_B", "returnedRange": new_range}
+        old_provenance = {"symbol": "NASDAQ:US_EQ_A", "returnedRange": old_range}
         old_member = "wsProvenance"
         cases = [
-            ("new member", {"rangeProvenance": new_provenance}, "NYSE:F", new_range),
-            ("old member", {old_member: old_provenance}, "NASDAQ:AAPL", old_range),
+            ("new member", {"rangeProvenance": new_provenance}, "NYSE:US_EQ_B", new_range),
+            ("old member", {old_member: old_provenance}, "NASDAQ:US_EQ_A", old_range),
             ("both members", {"rangeProvenance": new_provenance, old_member: old_provenance},
-             "NYSE:F", new_range),
+             "NYSE:US_EQ_B", new_range),
             ("neither member", {}, None, None),
             ("empty new dict", {"rangeProvenance": {}, old_member: old_provenance}, None, None),
             ("neither member is a dict", {"rangeProvenance": [], old_member: "invalid"}, None, None),
         ]
         cases.extend(
             (f"new member {value!r}", {"rangeProvenance": value, old_member: old_provenance},
-             "NASDAQ:AAPL", old_range)
+             "NASDAQ:US_EQ_A", old_range)
             for value in (None, False, True, 0, "", "invalid", [], [1])
         )
         with tempfile.TemporaryDirectory() as tmp:
@@ -303,7 +303,7 @@ class CalendarExportTests(unittest.TestCase):
             root = Path(tmp)
             tape = root / "tape"
             tape.mkdir()
-            (tape / "metrics.json").write_bytes(b'{"symbol":"NASDAQ:AAPL","interval":"15"}\n')
+            (tape / "metrics.json").write_bytes(b'{"symbol":"NASDAQ:US_EQ_A","interval":"15"}\n')
             (tape / "strategy.pine").write_bytes(b"// Calendar probe\n")
             csv_path = tape / "tv_trades.csv"
             out = root / "calendar.json"
@@ -315,9 +315,9 @@ class CalendarExportTests(unittest.TestCase):
             csv_path.write_bytes(header + prefix + b"250102-1600\n")
             accepted = subprocess.run(command, capture_output=True, text=True)
             self.assertEqual(accepted.returncode, 0, accepted.stderr)
-            self.assertEqual(accepted.stdout, "NASDAQ:AAPL: 2 session days\n")
+            self.assertEqual(accepted.stdout, "NASDAQ:US_EQ_A: 2 session days\n")
             expected = (
-                b'{"schema":"pineforge-symbol-calendar/v1","symbol":"NASDAQ:AAPL",'
+                b'{"schema":"pineforge-symbol-calendar/v1","symbol":"NASDAQ:US_EQ_A",'
                 b'"source":{"tape":"tape","interval":"15","channel":null,"returnedRange":null,'
                 b'"tvTradesSha256":"769d2daffb53b4af2ca05f899b349c80b31e7dfa9420c8cdec805d9de5e12646",'
                 b'"pineSha256":"961312ab4d4a941c7ea3382b07732b654e3c987a003f65f36653db3e461fc871"},'
@@ -370,7 +370,7 @@ class LoadTvRangeEndTests(unittest.TestCase):
             self.assertEqual(_load_tv_range_end_ms(d, TZ8), TV_LAST_BAR)
 
     def test_ws_tape_bound_is_the_requested_to(self) -> None:
-        # NYSE:F daily: the range-end row (no Signal) lies on the final
+        # NYSE:US_EQ_B daily: the range-end row (no Signal) lies on the final
         # returned bar; requestedRange.to lies after it but before the
         # next session's open, keeping only the in-range bar.
         with tempfile.TemporaryDirectory() as tmp:
@@ -444,7 +444,7 @@ class HarnessAbiMirrorTests(unittest.TestCase):
 
     verify-engine-local.py runs every probe through run_strategy.py, so a
     guard left at the previous ABI is a RuntimeError on every slug rather
-    than a wrong number on one: the f-1d spark pre-check of the range-end
+    than a wrong number on one: the preliminary check of the range-end
     change (2026-09-02) failed all 64 probes with ".so reports 3, harness
     expects 2" because only the docker / tutorial / benchmark mirrors had
     been bumped. Pin the constant to PF_ABI_VERSION as the header declares
@@ -459,13 +459,12 @@ class HarnessAbiMirrorTests(unittest.TestCase):
         self.assertIsNotNone(m)
         assert m is not None
         self.assertEqual(EXPECTED_PF_ABI, int(m.group(1)))
-        # expectation corrected: 6 -> 7, because the public source-adapter
-        # placement struct gains the exit's requested percentage.
-        self.assertEqual(EXPECTED_PF_ABI, 7)
+        self.assertEqual(EXPECTED_PF_ABI, 10)
 
     def test_trade_mirror_ends_with_open_at_end(self) -> None:
         names = [name for name, _ in TradeC._fields_]
-        self.assertEqual(names[-3:], ["entry_bar_index", "exit_bar_index", "open_at_end"])
+        self.assertEqual(names[-4:], ["entry_bar_index", "exit_bar_index", "open_at_end",
+                                     "entry_commission"])
 
 
 class FeedBoundTests(unittest.TestCase):
@@ -517,7 +516,7 @@ class FeedBoundTests(unittest.TestCase):
             self.assertAlmostEqual(bars[n - 1].close, 2261.44)
 
     def test_daily_feed_keeps_the_bar_before_to_and_drops_the_one_after(self) -> None:
-        # NYSE:F 1D: the 04-30 13:30 UTC bar (TV's returnedRange.to, where
+        # NYSE:US_EQ_B 1D: the 04-30 13:30 UTC bar (TV's returnedRange.to, where
         # orb-lite's range-end row sits @ 12.08) is inside; a 05-01 13:30
         # session bar is not.
         with tempfile.TemporaryDirectory() as tmp:
@@ -1043,8 +1042,10 @@ class ServedRangeCutTests(unittest.TestCase):
         trades = [_trade(t, t + 4 * FIFTEEN_MIN, 2290.0, 2310.5, 0.1, open_at_end=False)
                   for t in entries]
         for inputs, written in (
-            (self.SERVED, ["2026-04-30 16:00", "2026-04-30 10:00", "2026-04-29 18:00"]),
-            ({}, ["2026-04-30 10:00"]),
+            # Source: derived: rules :251, 11:45 precedes noon but is inside the same UTC date.
+            (self.SERVED, ["2026-04-30 16:00", "2026-04-30 10:00", "2026-04-29 18:00",
+                           "2026-04-29 11:45"]),
+            ({}, ["2026-04-30 10:00", "2026-04-29 18:00", "2026-04-29 11:45"]),
         ):
             with self.subTest(served=bool(inputs)), tempfile.TemporaryDirectory() as tmp:
                 d = Path(tmp)
@@ -1052,13 +1053,10 @@ class ServedRangeCutTests(unittest.TestCase):
                 printed = _run_main(d, feed, out, trades)
                 self.assertEqual([r["Date and time"] for r in _csv_trades(out)
                                   if r["Type"] == "Entry long"], written)
-                # One run with the record: it moves the cut, not the engine's gate.
-                # expectation corrected: 1 -> 2 runs without it, because _tv_open_start opens
-                # the first run on the feed's first bar, and its entry before TV's first entry
-                # runs it again from the signal bar.
-                self.assertEqual(len(_FakeStrategy.calls), 1 if inputs else 2)
+                # Source: derived: rules :251, the list cut never restarts an identified run.
+                self.assertEqual(len(_FakeStrategy.calls), 1)
                 if inputs:
-                    self.assertIn("  served-range: entries written from 2026-04-29 12:00 UTC "
+                    self.assertIn("  served-range: entries written from 2026-04-29 00:00 UTC "
                                   "to 2026-05-01 00:00 UTC", printed)
                 else:
                     self.assertNotIn("served-range:", printed)
@@ -1444,14 +1442,11 @@ class ServedRangeGateTests(unittest.TestCase):
             d = Path(tmp)
             feed, out = self._reference(d, self.SERVED)
             printed = _run_main(d, feed, out, [])
-        self.assertEqual(_FakeStrategy.calls[0]["trade_start_time_ms"], self.RANGE_START,
-                         "trade_start_time_ms should open at the served range start")
-        start = run_strategy._fmt_utc_ms(self.RANGE_START)
-        report_start = run_strategy._fmt_utc_ms(self.SIGNAL_START)
-        report_end = run_strategy._fmt_utc_ms(self.FIRST_ENTRY)
+        # Source: derived: rules :251, first available open after Friday midnight is 14:30.
+        self.assertEqual(_FakeStrategy.calls[0]["trade_start_time_ms"], self.FRIDAY_OPEN)
+        start = run_strategy._fmt_utc_ms(self.FRIDAY_OPEN)
         self.assertIn(
-            f"  emit-window: start {start} = the first loaded bar at or after "
-            f"TV's served range start; entries reported from {report_start} to {report_end}",
+            f"  emit-window: start {start}; entries reported from 2025-02-07 00:00 UTC",
             printed)
         self.assertNotIn("may hide an order", printed)
 
@@ -1463,7 +1458,7 @@ class ServedRangeGateTests(unittest.TestCase):
             (None, self.FRIDAY_OPEN, [self.EARLY_ORDER_NOTICE]),
             # expectation corrected: SIGNAL_START -> RANGE_START, because _tv_open_start
             # opens the first run on the recorded first computed bar when it is loaded.
-            (self.RANGE_START, self.RANGE_START, [self.EARLY_ORDER_NOTICE]),
+            (self.RANGE_START, self.RANGE_START, []),
             (self.FRIDAY_OPEN, self.FRIDAY_OPEN, []),
         ):
             with self.subTest(first_computed=first_computed), \
@@ -1487,12 +1482,12 @@ class ServedRangeGateTests(unittest.TestCase):
             entries = [r["Date and time"] for r in _csv_trades(out)
                        if r["Type"] == "Entry long"]
         self.assertEqual([call["trade_start_time_ms"] for call in _FakeStrategy.calls],
-                         [self.RANGE_START], "expected one run from the served range start")
+                         [self.FRIDAY_OPEN], "expected one run from the first bar of the served day")
         entry_stamp = datetime.fromtimestamp(self.FRIDAY_CLOSE / 1000, tz=timezone.utc)
         self.assertEqual(entries, [entry_stamp.strftime("%Y-%m-%d %H:%M")])
 
-    # Harness guard, no TradingView side: the re-run from the signal bar is kept.
-    def test_first_computed_bar_gate_still_retries_from_signal_start(self) -> None:
+    # Source: derived: rules :251, an early entry does not reset the account at the signal bar.
+    def test_first_computed_bar_gate_keeps_the_recorded_run(self) -> None:
         early = _trade(self.FRIDAY_CLOSE, self.FIRST_ENTRY, 10.0, 10.0, 1.0,
                        open_at_end=False)
         with tempfile.TemporaryDirectory() as tmp:
@@ -1500,7 +1495,7 @@ class ServedRangeGateTests(unittest.TestCase):
             feed, out = self._reference(d, self.SERVED, first_computed_ms=self.FRIDAY_OPEN)
             _run_main(d, feed, out, [early])
         self.assertEqual([call["trade_start_time_ms"] for call in _FakeStrategy.calls],
-                         [self.FRIDAY_OPEN, self.SIGNAL_START])
+                         [self.FRIDAY_OPEN])
 
     # Harness guard, no TradingView side: the jailed command line.
     def test_jailed_command_uses_the_same_gate_start(self) -> None:
@@ -1508,7 +1503,9 @@ class ServedRangeGateTests(unittest.TestCase):
 
         # expectation corrected: SIGNAL_START -> FRIDAY_OPEN without a record, because both
         # runners open the first run with _tv_open_start and keep SIGNAL_START as the fallback.
-        for inputs, start, fallback in ((self.SERVED, self.RANGE_START, None),
+        # expectation corrected: RANGE_START -> FRIDAY_OPEN with a served range, because both
+        # start on the first loaded bar of the range's first UTC day (_tv_display_start).
+        for inputs, start, fallback in ((self.SERVED, self.FRIDAY_OPEN, None),
                                         ({}, self.FRIDAY_OPEN, self.SIGNAL_START)):
             with self.subTest(served=bool(inputs)), tempfile.TemporaryDirectory() as tmp:
                 d = Path(tmp)

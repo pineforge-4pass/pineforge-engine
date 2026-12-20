@@ -1,14 +1,8 @@
 // test_requested_ema_first_chart_bar -- a ta.ema inside request.security warms
 // up from the first bar of the requested series.
 //
-// On a run with a request feed attached, the adapter starts a requested series
-// whose timeframe is the chart's or coarser at the run's first chart bar: the
-// feed's earlier bars are never fed, and a requested bar already in progress
-// there is absent. Such a series has no bar before its first one, so a
-// ta.ema(x, length) inside the request follows TradingView's rule for the
-// first bars of a series: na for length - 1 requested bars, then the simple
-// average of the first length values, then the recursion. Seeding it with the
-// first requested bar's value answers a number where TradingView answers na.
+// A fixed EMA waits for its own requested closes. Eligible auxiliary
+// hours before the chart open count towards that lookback.
 //
 // The script each row stands for, on a 15-minute chart with a 1-minute
 // request feed:
@@ -19,8 +13,7 @@
 //                         lookahead = barmerge.lookahead_off)
 //
 // Invented bars. Every minute of one requested bar carries one price, so the
-// requested close is that price; the request feed also holds an earlier
-// session (or day) at another price, which the requested series never sees.
+// requested close is that price. The earlier feed carries 999.
 //
 // Rows, one per market type:
 //   session-bound   0930-1600 America/New_York, type stock, "60"
@@ -28,8 +21,7 @@
 //   24x7            UTC, type crypto, "240"
 // The CFD session trades 23 whole hours a day, so its daily break and its
 // weekend close move no requested bar: they only leave hours without one.
-// That row therefore reads 30 requested bars, across one daily break and the
-// weekend close, where the other two read seven.
+// That row checks 18 pre-chart hours and 30 later hours across both gaps.
 // The rule counts requested bars, so it is the same with lookahead on and has
 // no row of its own.
 
@@ -39,6 +31,7 @@
 #include <pineforge/pineforge.h>
 #include <pineforge/ta.hpp>
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -178,21 +171,20 @@ void test_session_bound_60() {
     std::printf("test_session_bound_60: %s\n", failures > before ? "FAIL" : "ok");
 }
 
-// The same expectation over `count` requested bars. Bar n closes at 10 * n.
-// ta.ema(close, 3) reads na on bars 1 and 2 and 20 on bar 3; from there, with
-// alpha = 0.5 and closes that rise by 10, each bar reads
-//   10 * (n - 2) + 0.5 * (10 * n - 10 * (n - 2)) = 10 * (n - 1),
-// every value an exact double. The first-value seed reads
-// 10 * (n - 1) + 10 / 2^(n - 1) instead: 10, 15, 22.5, 31.25, ...
+// Derived, not measured. expectation corrected: 10,20,30,... -> eighteen
+// closes of 999 then 10,20,30,..., because the chart starts at 18:00 UTC.
+// The first three hours seed 999. After n rising closes the recurrence
+// with alpha 1/2 gives 10*(n-1) + 1009/2^n.
 void check_warm_up_run(const RequestedEmaHarness& h, const char* row, std::size_t count) {
-    CHECK(h.closes.size() >= count, row, "the requested bars complete");
-    for (std::size_t i = 0; i < count && i < h.closes.size(); ++i) {
-        const double want_close = 10.0 * static_cast<double>(i + 1);
-        const double want_ema = i < 2 ? na<double>() : 10.0 * static_cast<double>(i);
-        // One requested bar per traded hour, none for a closed hour, and the
-        // first one is the run's own, never the 999 of the earlier feed bars.
+    constexpr std::size_t prior = 18;
+    CHECK(h.closes.size() >= prior + count, row, "pre-chart and later hours complete");
+    for (std::size_t i = 0; i < prior + count && i < h.closes.size(); ++i) {
+        const int n = static_cast<int>(i) + 1 - static_cast<int>(prior);
+        const double want_close = n <= 0 ? 999.0 : 10.0 * n;
+        const double want_ema = i < 2 ? na<double>() : n <= 0 ? 999.0
+            : 10.0 * (n - 1) + std::ldexp(1009.0, -n);
         CHECK(same_value(h.closes[i], want_close), row,
-              "one requested bar per traded hour from the run's first chart bar");
+              "one requested bar per traded hour from midnight");
         if (!same_value(h.emas[i], want_ema)) {
             std::printf("FAIL: %s: requested bar %zu: ta.ema(close, 3) reads %.17g, want %g "
                         "(na for 2 requested bars, then their simple average)\n",

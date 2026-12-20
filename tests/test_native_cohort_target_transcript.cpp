@@ -106,6 +106,7 @@ Outcome execute(Host& h, std::size_t budget, bool direct, std::uint64_t run_numb
     h.set_broker_state_hash_recording(true);
     std::vector<no::RequestHandle> closes;
     no::RequestHandle a, b;
+    std::vector<std::uint64_t> entries;
     no::CohortHandle a_cohort, b_cohort, both;
     const double sign = short_side ? -1 : 1;
     auto check = [&](Host& host) {
@@ -120,9 +121,7 @@ Outcome execute(Host& h, std::size_t budget, bool direct, std::uint64_t run_numb
     };
     h.calculation = [&](Host& host) {
         if (host.bars == 1) {
-            no::Request entry{no::Transact{3 * sign}, "sliced opening", "successor"};
-            entry.capacity = no::PointBudget{1};
-            // A point-budgeted market entry leaves multiple physical slices.
+            no::Request entry{no::Transact{sign}, "sliced opening", "successor"};
             a = put(host, entry);
             a_cohort = host.cohort_open();
             both = host.cohort_open();
@@ -146,6 +145,13 @@ Outcome execute(Host& h, std::size_t budget, bool direct, std::uint64_t run_numb
                 b = *changed.successor;
             }
             (void)apply(host, b);
+            entries.push_back(a.incarnation);
+            for (int i = 0; i < 2; ++i) {
+                const auto next = put(host, entry);
+                host.cohort_add(a_cohort, next);
+                host.cohort_add(both, next);
+                entries.push_back(next.incarnation);
+            }
             const auto cancelled = put(host, {no::Transact{sign}, "cancel before fill", ""});
             host.cohort_add(both, cancelled);
             require(host.cancel(cancelled).status == no::CancelStatus::Cancelled,
@@ -170,7 +176,7 @@ Outcome execute(Host& h, std::size_t budget, bool direct, std::uint64_t run_numb
         if (host.bars == 3) {
             const auto lots = host.native_open_lots(100);
             out.slices = std::count_if(lots.begin(), lots.end(), [&](const auto& lot) {
-                return lot.entry_incarnation == a.incarnation;
+                return std::find(entries.begin(), entries.end(), lot.entry_incarnation) != entries.end();
             });
             require(out.slices >= 2, "fixture never produced successor slices");
             // Hand arithmetic: A opened 3 units and this close requests 1.5,

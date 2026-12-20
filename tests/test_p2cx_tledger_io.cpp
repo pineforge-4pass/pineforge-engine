@@ -122,6 +122,11 @@ Counts closed_loop(Reader& host, const std::vector<Trade>& expected) {
 
 Counts bars_with_open_lot(int population, int bars_count, bool spilled) {
     Reader host;
+    // Measure the ledger's own windows. The run also lends its history
+    // budget to a shared scratch cache, which can absorb the entire spill.
+    auto policy = host.cache_policy_config();
+    policy.ta_history_pages = CacheCapacity{0};
+    host.set_cache_policy(policy);
     std::vector<Trade> expected;
     for (int i = 0; i < population; ++i) expected.push_back(row(i));
     Counts total;

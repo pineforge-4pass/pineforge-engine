@@ -91,10 +91,10 @@ int run_case(const Case& c) {
         ok = ok && t0.entry_id == "base" && t0.exit_id == "turn"
             && t0.is_long == c.seed_long && t0.qty == 1.0
             && t0.entry_bar_index == 1 && t0.exit_bar_index == 3
-            && t1.entry_id == "turn" && t1.exit_id == "__close__"
+            && t1.entry_id == "turn" && t1.exit_id == "Close position order"
             && t1.is_long == !c.seed_long && t1.qty == 1.0
             && t1.entry_bar_index == 3 && t1.exit_bar_index == 4
-            && t2.entry_id == "other" && t2.exit_id == "__close__"
+            && t2.entry_id == "other" && t2.exit_id == "Close position order"
             && t2.is_long == !c.seed_long && t2.qty == 1.0
             && t2.entry_bar_index == 3 && t2.exit_bar_index == 4;
     }

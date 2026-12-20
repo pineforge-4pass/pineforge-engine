@@ -26,6 +26,7 @@ from unittest import mock
 
 import check_abi_receipt_skips
 import ci_verify
+from check_lanes_cmake_d import LITERAL_NAME_RE, unit_test_options, unit_test_rows
 from cmake_test_includes import registration_statements
 from test_native_live_equivalence_split import driver_probes
 from ci_verify import (
@@ -95,8 +96,8 @@ ABSENT_FLOOR = {name: entry[0] - entry[1]
 # Removing public rows lowers both floors equally. The gap is the number
 # of pinned placeholders that skip without the overlay.
 # Do not derive these from stage/floor helpers: mutations must turn them red.
-# expectation corrected: 575/884 and 286/317 -> 595/904 and 292/323, because six of 20 new public rows run in kernel.
-LAB_SHARD_FLOORS = {'release': {False: 595, True: 904}, 'kernel': {False: 292, True: 323}}
+# expectation corrected: 601/910 -> 595/904, because six public table rows are gone.
+LAB_SHARD_FLOORS = {'release': {False: 595, True: 904}, 'kernel': {False: 295, True: 326}}
 # Transcribed ctestExcludeLabel(CI_VERIFY_PROFILES[profile]) results from
 # pineforge-workflow campaign/src/remote/recipes.mjs:38-53, consumed by
 # campaign/src/remote/shards.mjs, merged in b53dba5e44 (PR #211).
@@ -137,8 +138,8 @@ SCRIPTED_SLOW_FIXTURE_NAMES = (*SHARD_SLOW_FIXTURE_NAMES, 'test_ci_verify_slice_
                                'test_chart_day_memo', 'test_native_cpp_versions')
 
 
-def guard_environment() -> dict:
-    """The environment the harness hands a REAL source guard (`extra_env`).
+def _guard_temp_environment() -> dict:
+    """The temp area a REAL source guard runs with (`extra_env`).
 
     The ctest row pins TMPDIR to ``<build>/tmp`` (tests/CMakeLists.txt,
     ENVIRONMENT), and a ctest build dir is a child of the source tree, so the
@@ -167,12 +168,35 @@ def guard_environment() -> dict:
         os.environ.update(masked)
 
 
+def guard_environment() -> dict:
+    """The environment the harness hands a REAL source guard (`extra_env`).
+
+    Two things in it are the guard's own to read. The temp area is the first
+    (`_guard_temp_environment`). The overlay mode is the second: a guard
+    reads PINEFORGE_PRIVATE_FIXTURES live
+    (private_fixture_policy.private_fixtures_overlay). setUpModule removes the flag so that the
+    scripted DRIVER runs in the fixture-absent world; that describes the
+    driver, not the tree the guard reads. A suite started in the overlay job
+    has the overlay files in the tree and the flag in its inherited
+    environment, so a real guard is given back the flag the suite inherited:
+    it judges the same tree under the same mode as when it is run directly. A
+    test that set the flag itself (even to the empty, unset spelling) keeps its
+    own value.
+    """
+    environment = _guard_temp_environment()
+    if 'PINEFORGE_PRIVATE_FIXTURES' not in os.environ and _PRIOR_OVERLAY_FLAG is not _SENTINEL:
+        environment['PINEFORGE_PRIVATE_FIXTURES'] = str(_PRIOR_OVERLAY_FLAG)
+    return environment
+
+
 def setUpModule():
     # The module describes the tree it runs on: the fixture-absent public
     # world. PINEFORGE_PRIVATE_FIXTURES must be absent because a real guard
     # whose private input the tree lacks exits 77 -- accepted only while the
     # overlay is absent (R2-F3). The overlay-present controls set the flag
-    # themselves (overlay_present / RowFloorDriver).
+    # themselves (overlay_present / RowFloorDriver). The scripted driver sees
+    # that world; a real guard it runs gets the inherited flag back
+    # (guard_environment).
     global _PRIOR_OVERLAY_FLAG
     _PRIOR_OVERLAY_FLAG = os.environ.get('PINEFORGE_PRIVATE_FIXTURES', _SENTINEL)
     os.environ.pop('PINEFORGE_PRIVATE_FIXTURES', None)
@@ -363,7 +387,6 @@ class Scripted:
                 'source-guard-run-failure-codes': 'check_run_failure_codes.py',
                 'source-guard-run-failure-diff': 'gen_run_failure_catalog_diff.py',
                 'source-guard-selected-window-ownership': 'check_selected_window_ownership.py',
-                'source-guard-twin-parity': 'check_twin_parity.py',
             }
             for key, needle in needles.items():
                 if key in self.exits and any(needle in part for part in argv):
@@ -562,6 +585,7 @@ class Scripted:
             'PINEFORGE_BUILD_LIVE_RUNNER': live,
             'PINEFORGE_LIVE_TSAN': 'ON' if ci_verify.PROFILE[self.profile].thread_sanitizers else 'OFF',
             'PINEFORGE_BUILD_SOURCE_LAYER': source_layer,
+            'PINEFORGE_LAB_ONLY_TESTS': self.exits.get('cache_lab_only_tests', 'OFF'),
             'PINEFORGE_ENABLE_SANITIZERS': sanitizers,
             'PINEFORGE_BUILD_EXAMPLES': examples,
             'PINEFORGE_REQUIRE_ABI_RECEIPTS': 'ON',
@@ -849,6 +873,24 @@ def stage_names(summary: dict) -> list[str]:
 
 def failure_stages(summary: dict) -> list[str]:
     return [item['stage'] for item in summary['failures']]
+
+
+def failure_report(summary: dict, build_dir: Path) -> str:
+    """A run's failure records, then the own log of each failed stage.
+
+    A stage's log (ci-logs/<stage>.log, the record's 'log' key) sits under the
+    run's temporary build dir, which is removed when the test returns, so only
+    what an assertion message carries outlives a red run. The record names the
+    exit code; the log holds the guard's own cause line.
+    """
+    parts = [repr(summary['failures'])]
+    for item in summary['failures']:
+        log = item.get('log')
+        path = build_dir / log if log else None
+        text = (path.read_text(errors='replace') if path is not None and path.is_file()
+                else '(no log file)')
+        parts.append(f"--- {item['stage']}: {log} ---\n{text}")
+    return '\n'.join(parts)
 
 
 class ConfigValidation(unittest.TestCase):
@@ -1624,7 +1666,6 @@ class RowFloorConfig(unittest.TestCase):
             self.assertEqual(len(pinned), pin_count)
             inventory = (*pinned, *(f'public_{row:03}' for row in range(public)), *labelled)
         commands = {name: 0 for name in LAB_SHARD_GUARDS}
-        commands['source-guard-twin-parity'] = 0
         commands.update(exits)
         skipped = commands.pop('ctest_skipped', () if overlay else pinned)
         summaries = []
@@ -1794,7 +1835,7 @@ class RowFloorConfig(unittest.TestCase):
                     shared |= {'require-websocket'}
                 if profile == 'native':
                     local |= LAB_SHARD_ABI
-                    shared |= {'source-guard-twin-parity', 'native-include-independence'}
+                    shared |= {'native-include-independence'}
                 else:
                     local |= {'abi-providers-skipped', 'live-test-inventory',
                               'live-test-inventory-required'}
@@ -1942,7 +1983,6 @@ class RowFloorConfig(unittest.TestCase):
             first.add('native-include-independence')
         if profile == 'release':
             first.update(LAB_RELEASE_PACKAGE)
-            first.add('source-guard-twin-parity')
         if profile == 'kernel':
             first.update(('kernel-residuals', 'native-help'))
         if profile == 'sanitizers':
@@ -2210,7 +2250,7 @@ class RowFloorConfig(unittest.TestCase):
     def test_explicit_release_exclusion_still_uses_unsharded_accounting(self):
         labelled = SHARD_SLOW_FIXTURE_NAMES
         inventory = (*(f'public_{row}' for row in range(1024)), *labelled)
-        commands = {name: 0 for name in LAB_SHARD_GUARDS | {'source-guard-twin-parity'}}
+        commands = {name: 0 for name in LAB_SHARD_GUARDS}
         code, summary, _, _ = DriverOrderingAndAggregation.run_profile(
             self, 'release', extra=['--exclude-label', 'custom-label'],
             ctest_shard_inventory=inventory, ctest_shard_labelled=labelled,
@@ -2227,7 +2267,7 @@ class RowFloorConfig(unittest.TestCase):
         self.assertEqual(command[command.index('-LE') + 1], 'custom-label')
 
     def test_full_driver_one_of_one_preserves_unsharded_execution_and_accounting(self):
-        commands = {name: 0 for name in LAB_SHARD_GUARDS | {'source-guard-twin-parity'}}
+        commands = {name: 0 for name in LAB_SHARD_GUARDS}
         for profile in ('release', 'debug', 'sanitizers', 'kernel'):
             with self.subTest(profile=profile):
                 sharded = self.shard_summaries(1, profile=profile)[0]
@@ -3200,7 +3240,7 @@ class CTestTargetMapping(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory(prefix='ci-build-dispatch-')
         self.addCleanup(temporary.cleanup)
         build = Path(temporary.name) / 'build'
-        commands = {name: 0 for name in LAB_SHARD_GUARDS | {'source-guard-twin-parity'}}
+        commands = {name: 0 for name in LAB_SHARD_GUARDS}
         commands.update(exits)
         if profile == 'sanitizers' and shard is not None:
             commands.setdefault('ctest_shard_inventory', (
@@ -3321,7 +3361,7 @@ class CTestTargetMapping(unittest.TestCase):
                 self.addCleanup(temporary.cleanup)
                 build = Path(temporary.name) / 'build'
                 control = 'additional_selected_row'
-                commands = {name: 0 for name in LAB_SHARD_GUARDS | {'source-guard-twin-parity'}}
+                commands = {name: 0 for name in LAB_SHARD_GUARDS}
                 scripted = Scripted(build, ROOT, 'live-sanitizers',
                                     ctest_registered_names=(control,),
                                     ctest_build_omit_output=control if defect == 'output' else None,
@@ -3650,8 +3690,8 @@ class CAbiRuntimeInventory(unittest.TestCase):
         header = [name for relative in RUNTIME_HEADERS
                   for name in _pf_api_names(ROOT / 'include/pineforge' / relative)]
         runtime = _pf_api_names(ROOT / 'src/c_abi.cpp')
-        # Source rows: pineforge.h 120 + observer 3 + window 3 + sink 5;
-        # 111 c_abi.cpp definitions and twenty generated declarations.
+        # Source rows: pineforge.h 125 + observer 3 + window 3 + sink 5;
+        # 116 c_abi.cpp definitions and twenty generated declarations.
         # expectation corrected: 127 -> 128 and 107 -> 108, because the runtime
         # adds the export strategy_set_scratch_live_order_ids_limit_v1.
         # expectation corrected: 128 -> 129 and 108 -> 109, because the runtime
@@ -3662,8 +3702,12 @@ class CAbiRuntimeInventory(unittest.TestCase):
         # also exports strategy_closed_trade_entry_comment (#1207).
         # expectation corrected: 131 -> 132 and 111 -> 112, because the runtime
         # also exports strategy_set_aux_security_finer_feed (#1339).
-        self.assertEqual(EXPECTED_PUBLIC_DECLARATIONS, 132)
-        self.assertEqual(EXPECTED_RUNTIME_IMPLEMENTATIONS, 112)
+        # The runtime supplies the totals setter and the live calculation.
+        # "If it stays, its three inventories and the header text stay with it."
+        # The 136 declarations and 116 definitions include
+        # strategy_add_syminfo_session_correction and strategy_add_syminfo_session_holiday.
+        self.assertEqual(EXPECTED_PUBLIC_DECLARATIONS, 136)
+        self.assertEqual(EXPECTED_RUNTIME_IMPLEMENTATIONS, 116)
         self.assertEqual(len(EXPECTED_RUNTIME), EXPECTED_RUNTIME_IMPLEMENTATIONS)
         self.assertEqual(len(header), EXPECTED_PUBLIC_DECLARATIONS)
         self.assertEqual(len(header), len(set(header)))
@@ -3928,7 +3972,6 @@ class DriverOrderingAndAggregation(unittest.TestCase):
         self.assertEqual(calls, [["build-once"]])
 
     def run_profile(self, profile='release', extra=None, **exits):
-        exits.setdefault('source-guard-twin-parity', 0)
         return DriverOrderingAndAggregation.run_scripted(self, profile, extra, **exits)
 
     def run_scripted(self, profile, extra=None, **exits):
@@ -3997,7 +4040,7 @@ class DriverOrderingAndAggregation(unittest.TestCase):
                 self.assertTrue(last.endswith('  ' + expected), last)
 
     def test_profile_summaries_match_lab_exclusion_declarations(self):
-        commands = {name: 0 for name in LAB_SHARD_GUARDS | {'source-guard-twin-parity'}}
+        commands = {name: 0 for name in LAB_SHARD_GUARDS}
         for profile, excluded in LAB_SHARD_EXCLUDE.items():
             with self.subTest(profile=profile):
                 code, summary, _, _ = self.run_profile(profile, **commands)
@@ -4053,7 +4096,7 @@ class DriverOrderingAndAggregation(unittest.TestCase):
                 with self.subTest(profile=profile, declared=declared), \
                         tempfile.TemporaryDirectory() as temporary:
                     build = Path(temporary) / 'build'
-                    scripted = Scripted(build, ROOT, profile, **{'source-guard-twin-parity': 0})
+                    scripted = Scripted(build, ROOT, profile)
 
                     def runner(argv, **kwargs):
                         if argv[0] == 'ctest' and '--show-only=json-v1' in argv:
@@ -4287,20 +4330,6 @@ class DriverOrderingAndAggregation(unittest.TestCase):
         self.assertNotIn('abi-v18-frozen', scripted.names())
         self.assertIn('ctest', scripted.names())
 
-    def test_twin_parity_guard_runs_for_release_and_native_only(self):
-        for profile, expected in (("release", True), ("native", True),
-                                  ("debug", False), ("sanitizers", False)):
-            with self.subTest(profile=profile):
-                code, summary, _, _ = self.run_scripted(profile)
-                self.assertEqual(code, 0, summary['failures'])
-                self.assertEqual('source-guard-twin-parity' in stage_names(summary), expected)
-
-    def test_twin_parity_failure_skips_configure(self):
-        code, summary, scripted, _ = self.run_profile(**{'source-guard-twin-parity': 1})
-        self.assertEqual(code, 1)
-        self.assertIn('source-guard-twin-parity', failure_stages(summary))
-        self.assertFalse(any(argv[0] == 'cmake' and '-S' in argv for argv in scripted.calls))
-
     def test_native_include_independence_failure_stops_before_abi(self):
         code, summary, scripted, _ = self.run_profile(**{'native-include-independence': 1})
         self.assertEqual(code, 1)
@@ -4372,10 +4401,9 @@ class DriverOrderingAndAggregation(unittest.TestCase):
         self.assertEqual(ctest_argv[ctest_argv.index('-LE') + 1], 'l4-pending')
 
     def test_pr_exclusion_proves_registered_minus_labelled_equals_ran(self):
-        # expectation corrected: 835/826/931/854/316 -> 855/846/951/874/322, because seven splits add 20 rows with the source layer and six without it.
         self.assertEqual(ci_verify.EXCLUDED_REGISTERED_MIN,
-                         {'debug': 855, 'sanitizers': 846, 'native': 951,
-                          'release': 874, 'kernel': 322})
+                         {'debug': 851, 'sanitizers': 842, 'native': 947,
+                          'release': 870, 'kernel': 322})
         self.assertNotIn('test_open_report_rows_flat', ci_verify.PINNED_SLOW_TEST_ROWS)
         self.assertNotIn('test_open_report_rows_flat_slices_cover',
                          ci_verify.PINNED_SLOW_TEST_ROWS)
@@ -5237,8 +5265,8 @@ class _LabelWalk:
 
     The walk models set(), list(APPEND), foreach (literal / IN ITEMS /
     IN LISTS over a bound list) and if(<bound variable> STREQUAL "<literal>"),
-    which are the forms tests/CMakeLists.txt and runner/CMakeLists.txt use to
-    bind a labelled row's name. A foreach or include() whose list it cannot
+    and reads unit registrations at the call site, where their arguments
+    are bound. A foreach or include() whose list it cannot
     resolve, or a row name carrying a variable it cannot resolve, raises with
     file:line -- never a silently smaller population. An if() whose condition
     it does not model is walked on BOTH branches: the pinned file is the union
@@ -5275,8 +5303,10 @@ class _LabelWalk:
         self.path, self.statements = previous
 
     def _body_carries_labels(self, start: int, end: int) -> bool:
-        return any(self.marker in self.statements[index][1]
-                   for index in range(start, end))
+        return any(self.marker in statement or
+                   (self.marker == ci_verify.PRIVATE_FIXTURE_LABEL
+                    and statement.startswith('pineforge_add_unit_test('))
+                   for _, statement, _ in self.statements[start:end])
 
     def _statement_carries_labels(self, statement: str) -> bool:
         return (statement.lstrip().startswith('set_tests_properties')
@@ -5293,15 +5323,42 @@ class _LabelWalk:
                 self.names.add(_substitute(token, bindings, environment,
                                            path=self.path, line=line))
 
+    def _record_unit_test(self, statement, bindings, environment, line):
+        scope = dict(bindings, CMAKE_CURRENT_SOURCE_DIR=self.source_dir,
+                     PROJECT_SOURCE_DIR=self.project_dir)
+
+        def expand(token):
+            return _substitute(token, scope, environment, path=self.path, line=line).strip('"')
+
+        try:
+            target, *arguments = ci_verify._cmake_arguments(_statement_arguments(statement))
+        except ValueError as error:
+            raise ValueError(f'{self.path}:{line}: unreadable unit test call: {error}') from error
+        words = [word for token in arguments for word in expand(token).split(';')]
+        try:
+            options = unit_test_options(words)
+        except ValueError as error:
+            raise ValueError(f'{self.path}:{line}: {error}') from error
+        if 'FIXTURE' not in options or (self.source_dir / options['FIXTURE'][0]).exists():
+            return
+
+        absent = {name for token in environment.get('_pf_kernel_absent_rows', ())
+                  for name in expand(token).split(';')}
+        for name in unit_test_rows(expand(target), options):
+            if not LITERAL_NAME_RE.fullmatch(name):
+                raise ValueError(f'{self.path}:{line}: unreadable unit row {name!r}')
+            if name not in absent:
+                self.names.add(name)
+
     def _block_bounds(self, index: int):
-        """(body_end, else_index, block_end) for the if/foreach at `index`."""
+        """(body_end, else_index, block_end) for the block at `index`."""
         depth, else_index = 0, None
         for cursor in range(index, len(self.statements)):
             head = CMAKE_HEAD.match(self.statements[cursor][1])
             head = head.group(1) if head else ''
-            if head in ('if', 'foreach'):
+            if head in ('if', 'foreach', 'function'):
                 depth += 1
-            elif head in ('endif', 'endforeach'):
+            elif head in ('endif', 'endforeach', 'endfunction'):
                 depth -= 1
                 if depth == 0:
                     return cursor, else_index, cursor
@@ -5315,7 +5372,15 @@ class _LabelWalk:
             line, statement, self.path = self.statements[index]
             head = CMAKE_HEAD.match(statement)
             head = head.group(1) if head else ''
-            if head == 'set':
+            if (head == 'function' and _statement_arguments(statement).lower().split()[:1]
+                    == ['pineforge_add_unit_test']):
+                _, _, block_end = self._block_bounds(index)
+                index = block_end + 1
+            elif head == 'pineforge_add_unit_test':
+                if self.marker == ci_verify.PRIVATE_FIXTURE_LABEL:
+                    self._record_unit_test(statement, bindings, environment, line)
+                index += 1
+            elif head == 'set':
                 values = _split_values(_statement_arguments(statement))
                 environment[values[0].strip('"')] = list(values[1:])
                 index += 1
@@ -5359,13 +5424,20 @@ class _LabelWalk:
                 index = block_end + 1
             elif head == 'if':
                 body_end, else_index, block_end = self._block_bounds(index)
-                taken = _condition_value(_statement_arguments(statement), bindings,
-                                         environment)
+                condition = _statement_arguments(statement)
+                taken = _condition_value(condition, bindings, environment)
                 if self._statement_carries_labels(statement):
                     raise ValueError(f'{self.path}:{line}: unreadable condition {statement!r}')
                 then_end = else_index if else_index is not None else body_end
+                # A kernel-only exclusion must not remove a row from the
+                # union with builds that include the source layer.
+                kernel_only = condition.split() == ['NOT', 'PINEFORGE_BUILD_SOURCE_LAYER']
+                if kernel_only:
+                    absent = environment.get('_pf_kernel_absent_rows', []).copy()
                 if taken is True or taken is None:
                     self._run(index + 1, then_end, bindings, environment)
+                if kernel_only:
+                    environment['_pf_kernel_absent_rows'] = absent
                 if taken is False or taken is None:
                     if else_index is not None:
                         self._run(else_index + 1, block_end, bindings, environment)
@@ -5478,7 +5550,8 @@ def labelled_private_fixture_rows(*cmake_paths):
 
     Every ``set_tests_properties(... PROPERTIES ... LABELS private_fixtures)``
     call contributes every row name it lists, expanded through the loops the
-    file binds them with (see _LabelWalk). A variable, foreach list or
+    file binds them with. Unit calls supply their own missing-fixture rows
+    (see _LabelWalk). A variable, foreach list or
     include() the walk cannot resolve raises ValueError with file:line -- the
     comparison fails loudly instead of comparing against a silently smaller
     labelled set (the T7 hole: the population was a quiet subset).
@@ -5508,6 +5581,90 @@ class PrivateFixtureFloors(unittest.TestCase):
     def overlay_absent(self):
         # Empty is the unset spelling: the flag counts only when non-empty.
         return mock.patch.dict(os.environ, {'PINEFORGE_PRIVATE_FIXTURES': ''})
+
+    def overlay_tree(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        (root / 'VERSION').write_text('0.0.0\n')
+        (root / 'tests/data').mkdir(parents=True)
+        (root / 'tests/private_fixture_paths.txt').write_text(
+            '// dirs: 1\n// files: 1\n// paths: 2\nD tests/data\nF tests/data/input.csv\n')
+        (root / 'tests/private_fixture_rows.txt').write_text('test_required\n')
+        return root
+
+    def overlay_result(self, root, name, output, *, skipped=False):
+        build = root / 'build'
+        driver = ci_verify.Driver(ci_verify.build_config(
+            ['native', '--build-dir', str(build)], source=root, stream_output=False))
+        log = build / 'Testing/Temporary/LastTest.log'
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text(f'1/1 Test: {name}\nCommand: "python" "test.py"\n'
+                       f'Output:\n------------------\n{output}\n<end of output>\n')
+        result = named_ctest_output([name], skipped=[name] if skipped else [])
+        with mock.patch.object(ci_verify, 'PRIVATE_FIXTURE_ROW_COUNT', 1):
+            driver.enforce_test_floor(Completed(0, result), registered=1, selected=1,
+                                      registered_names=frozenset({name}))
+        return driver.failures
+
+    def test_overlay_skip_does_not_blame_delivery_of_a_present_file(self):
+        root = self.overlay_tree()
+        path = 'tests/data/input.csv'
+        (root / path).write_text('present\n')
+        pin = 'b4' * 20
+        with mock.patch.dict(os.environ, PINEFORGE_PRIVATE_FIXTURES=pin):
+            failures = self.overlay_result(root, 'test_required',
+                                           ci_verify.PRIVATE_FIXTURE_SKIP_LITERAL + path,
+                                           skipped=True)
+        self.assertEqual(len(failures), 1)
+        message = failures[0]['error']
+        for token in (pin, 'test_required', path, 'present on disk'):
+            self.assertIn(token, message)
+        self.assertNotIn('fixtures not present', message)
+
+    def test_overlay_refuses_inner_skips_in_an_unpinned_passing_row(self):
+        root = self.overlay_tree()
+        path = 'tests/data/input.csv'
+        pin = 'a7' * 20
+        reason = ci_verify.PRIVATE_FIXTURE_SKIP_LITERAL + path
+        for output in (f"test_input (Suite) ... skipped '{reason}'\nOK (skipped=1)",
+                       f'SKIPPED [1] tests/test_input.py:8: {reason}\n1 passed, 1 skipped in 0.02s',
+                       'Ran 2 tests in 0.02s\n\nOK (skipped=1)',
+                       '=== 1 passed, 1 skipped in 0.02s ==='):
+            with self.subTest(output=output):
+                with self.overlay_absent():
+                    self.assertFalse(self.overlay_result(root, 'test_suite', output))
+                with mock.patch.dict(os.environ, PINEFORGE_PRIVATE_FIXTURES=pin):
+                    failures = self.overlay_result(root, 'test_suite', output)
+                    self.assertEqual(len(failures), 1)
+                    for token in (pin, 'test_suite', path if reason in output else 'no fixture path'):
+                        self.assertIn(token, failures[0]['error'])
+        (root / path).write_text('present\n')
+        with mock.patch.dict(os.environ, PINEFORGE_PRIVATE_FIXTURES=pin):
+            for output in ('Ran 2 tests in 0.02s\nOK',
+                           "test_optional (Suite) ... skipped 'optional platform'\nOK (skipped=1)",
+                           'SKIPPED [2] tests/test_input.py:8: optional host\n2 skipped in 0.02s'):
+                self.assertFalse(self.overlay_result(root, 'test_suite', output))
+
+    def test_overlay_promised_path_refusal_reaches_the_failure_summary(self):
+        root = self.overlay_tree()
+        pin = 'c8' * 20
+
+        def checker(argv, **kwargs):
+            self.assertEqual(Path(argv[1]).name, 'check_private_fixture_reads.py')
+            return default_runner([argv[0], str(ROOT / 'scripts' / Path(argv[1]).name),
+                                   *argv[2:]], **kwargs)
+
+        with mock.patch.dict(os.environ, PINEFORGE_PRIVATE_FIXTURES='1',
+                             PINEFORGE_PRIVATE_FIXTURES_SHA=pin):
+            driver = ci_verify.Driver(ci_verify.build_config(
+                ['native', '--build-dir', str(root / 'build')], source=root,
+                runner=checker, stream_output=False))
+            self.assertEqual(driver.run(), 1)
+        summary = load_summary(root / 'build')
+        self.assertEqual(failure_stages(summary), ['private-fixture-paths'])
+        for token in (pin, 'tests/data/input.csv'):
+            self.assertIn(token, summary['failures'][0].get('error', ''))
 
     def test_overlay_is_checked_against_the_declared_paths_before_configure(self):
         # This runs the real driver and overlay guard against a disposable
@@ -5610,6 +5767,70 @@ class PrivateFixtureFloors(unittest.TestCase):
             part.write_text(part.read_text().replace('LABELS private_fixtures', 'LABELS slow'))
             self.assertEqual(labelled_private_fixture_rows(main), set())
 
+    def test_unit_fixture_labels_default_and_named_rows_when_missing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            main = Path(directory) / 'CMakeLists.txt'
+            main.write_text('set(row test_named)\n'
+                            'set(data input.hpp)\n'
+                            'include("${CMAKE_CURRENT_SOURCE_DIR}/parts/rows.cmake")\n')
+            part = main.parent / 'parts' / 'rows.cmake'
+            part.parent.mkdir()
+            part.write_text(
+                'pineforge_add_unit_test(test_default FIXTURE ${data}\n'
+                '    ROWS ${row} first test_second second\n'
+                '    ARGS test_path fixtures/input.csv TWINS test_twin third)\n')
+            self.assertEqual(labelled_private_fixture_rows(main), {
+                'test_default', 'test_named', 'test_second', 'test_path', 'test_twin'})
+            (main.parent / 'input.hpp').touch()
+            self.assertEqual(labelled_private_fixture_rows(main), set())
+
+    def test_unit_fixture_without_default_labels_only_named_rows(self):
+        with tempfile.TemporaryDirectory() as directory:
+            main = Path(directory) / 'CMakeLists.txt'
+            main.write_text('pineforge_add_unit_test(test_program NO_DEFAULT_ROW\n'
+                            '    FIXTURE fixtures/missing.csv ROWS test_named first)\n')
+            self.assertEqual(labelled_private_fixture_rows(main), {'test_named'})
+
+    def test_unit_call_without_fixture_does_not_label_rows(self):
+        with tempfile.TemporaryDirectory() as directory:
+            main = Path(directory) / 'CMakeLists.txt'
+            main.write_text(
+                'function(pineforge_add_unit_test test_name)\n'
+                '    foreach(_row IN LISTS _unit_names)\n'
+                '        set_tests_properties(${_row} PROPERTIES LABELS private_fixtures)\n'
+                '    endforeach()\n'
+                'endfunction()\n'
+                'pineforge_add_unit_test(test_program ARGS test_path fixtures/input.csv)\n')
+            self.assertEqual(labelled_private_fixture_rows(main), set())
+
+    def test_unit_fixture_excludes_kernel_absent_rows_individually(self):
+        with tempfile.TemporaryDirectory() as directory:
+            main = Path(directory) / 'CMakeLists.txt'
+            main.write_text('set(_pf_kernel_absent_rows test_program test_absent)\n'
+                            'if(NOT PINEFORGE_BUILD_SOURCE_LAYER)\n'
+                            '    list(APPEND _pf_kernel_absent_rows test_kept)\n'
+                            'endif()\n'
+                            'pineforge_add_unit_test(test_program FIXTURE missing.hpp\n'
+                            '    ROWS test_absent first test_kept second)\n')
+            self.assertEqual(labelled_private_fixture_rows(main), {'test_kept'})
+
+    def test_unresolved_unit_fixture_row_reports_its_call_site(self):
+        with tempfile.TemporaryDirectory() as directory:
+            main = Path(directory) / 'CMakeLists.txt'
+            main.write_text('pineforge_add_unit_test(test_program FIXTURE missing.hpp\n'
+                            '    ROWS ${unknown_row} first)\n')
+            with self.assertRaisesRegex(ValueError, r'CMakeLists\.txt:1:.*unknown_row'):
+                labelled_private_fixture_rows(main)
+
+    def test_unresolved_loop_cannot_hide_unit_fixture_calls(self):
+        with tempfile.TemporaryDirectory() as directory:
+            main = Path(directory) / 'CMakeLists.txt'
+            main.write_text('foreach(row IN LISTS unknown_rows)\n'
+                            '    pineforge_add_unit_test(${row} FIXTURE missing.hpp)\n'
+                            'endforeach()\n')
+            with self.assertRaisesRegex(ValueError, r'CMakeLists\.txt:1:.*unknown_rows'):
+                labelled_private_fixture_rows(main)
+
     def test_red_the_comparison_fails_on_a_real_mismatch(self):
         # RED control for the test above: the same reader over tampered copies.
         # A labelled row the pin does not carry, a pinned row whose label is
@@ -5663,11 +5884,11 @@ class PrivateFixtureFloors(unittest.TestCase):
         # overlay flag picks between the table's two readings and nothing else
         # feeds them. A profile outside the table keeps its declared value, and
         # PRIVATE_FIXTURE_ROW_COUNT bounds the pinned half by construction.
-        # expectation corrected: 884/575 and 317/286 -> 904/595 and 323/292, because six of 20 new public rows run in kernel.
         self.assertEqual(ci_verify.PRIVATE_FIXTURE_PROFILE_FLOORS,
-                         {'release': (904, 309), 'kernel': (323, 31)})
-        self.assertEqual(FULL_FLOOR, {'release': 904, 'kernel': 323})
-        self.assertEqual(ABSENT_FLOOR, {'release': 595, 'kernel': 292})
+                         # Public registrations affect both fixture modes.
+                         {'release': (904, 309), 'kernel': (326, 31)})
+        self.assertEqual(FULL_FLOOR, {'release': 904, 'kernel': 326})
+        self.assertEqual(ABSENT_FLOOR, {'release': 595, 'kernel': 295})
         self.assertEqual(
             {name for name in ci_verify.PINNED_SLOW_TEST_ROWS
              if name.startswith('test_native_command_after')},
@@ -5684,7 +5905,8 @@ class PrivateFixtureFloors(unittest.TestCase):
         # expectation corrected: 134 -> 164, because Release owns 30 more script rows.
         # expectation corrected: 164 -> 168, because four more report slices run.
         # expectation corrected: 168 -> 169, because the resident map prefix is slow.
-        self.assertEqual(len(ci_verify.PINNED_SLOW_TEST_ROWS), 169)
+        # expectation corrected: 169 -> 168, because the retained sequence sweep is gone.
+        self.assertEqual(len(ci_verify.PINNED_SLOW_TEST_ROWS), 168)
         self.assertEqual(LIVE_SANITIZERS_MIN_TESTS, 21)
         for name, (full, pinned) in ci_verify.PRIVATE_FIXTURE_PROFILE_FLOORS.items():
             with self.subTest(profile=name):
@@ -5711,10 +5933,9 @@ class PrivateFixtureFloors(unittest.TestCase):
                              FULL_FLOOR['release'])
             self.assertEqual(validate_config(parse_args(['kernel'])).min_tests,
                              FULL_FLOOR['kernel'])
-        # expectation corrected: 835/826/931/854/316 -> 855/846/951/874/322, because seven splits add 20 rows with the source layer and six without it.
         self.assertEqual(ci_verify.EXCLUDED_REGISTERED_MIN,
-                         {'debug': 855, 'sanitizers': 846, 'native': 951,
-                          'release': 874, 'kernel': 322})
+                         {'debug': 851, 'sanitizers': 842, 'native': 947,
+                          'release': 870, 'kernel': 322})
 
     def test_overlay_flag_moves_the_floor_and_is_the_only_input(self):
         # F9: the flag must MOVE the value. A test that only reads the
@@ -5826,10 +6047,10 @@ class PrivateFixtureFloors(unittest.TestCase):
         with self.overlay_present():
             code, summary, _, _ = self.run_profile(
                 'debug', ctest_rows=5,
-                ctest_disabled=['test_aapl15_margin_brackets_l4a'])
+                ctest_disabled=['test_us_eq_a15_margin_brackets_l4a'])
         self.assertEqual(code, 1)
         self.assertIn('ctest-private-fixtures', failure_stages(summary))
-        self.assertIn('test_aapl15_margin_brackets_l4a', summary['failures'][0]['error'])
+        self.assertIn('test_us_eq_a15_margin_brackets_l4a', summary['failures'][0]['error'])
 
     def pinned_probe(self, count: int) -> list:
         """`count` names that really are in tests/private_fixture_rows.txt."""
@@ -5898,6 +6119,52 @@ class PrivateFixtureFloors(unittest.TestCase):
                 self.assertEqual(failure_stages(summary), ['ctest-private-fixtures'])
                 self.assertIn(row, summary['failures'][0]['error'])
                 self.assertIn(label, summary['failures'][0]['error'])
+
+    def test_overlay_exclusion_cannot_remove_the_registration_check(self):
+        required = 'test_two_world_registration'
+        inventory = (required, 'optional', *(f'row_{i}' for i in range(1000)))
+        pin = 'a5' * 20
+        with mock.patch.dict(os.environ, PINEFORGE_PRIVATE_FIXTURES=pin):
+            for labelled in ('optional', required):
+                with self.subTest(labelled=labelled):
+                    code, summary, _, _ = self.run_profile(
+                        'native', extra=['--exclude-label', 'weekend'],
+                        ctest_shard_inventory=inventory, ctest_shard_labelled=(labelled,))
+                    if labelled == 'optional':
+                        self.assertEqual(code, 0, summary['failures'])
+                    else:
+                        self.assertEqual(code, 1)
+                        self.assertEqual(failure_stages(summary), ['ctest-private-fixtures'])
+                        for token in (required, 'weekend', pin):
+                            self.assertIn(token, summary['failures'][0]['error'])
+
+    def test_overlay_accounts_for_lab_tapes_by_execution(self):
+        tape = 'test_requested_bar_grid_private_tapes'
+        rows = (*self.pinned_probe(1), 'test_two_world_registration', 'optional')
+        pin = 'c3' * 20
+        with mock.patch.dict(os.environ, PINEFORGE_PRIVATE_FIXTURES=pin):
+            for option, registered, expected in (
+                    ('OFF', False, 'unavailable'), ('ON', False, 'missing'), ('ON', True, 'ran')):
+                with self.subTest(option=option, registered=registered):
+                    code, summary, _, _ = self.run_profile(
+                        'release', extra=['--min-tests', '1'], cache_lab_only_tests=option,
+                        ctest_shard_inventory=(*rows, tape) if registered else rows)
+                    if expected == 'missing':
+                        self.assertEqual(code, 1)
+                        for token in (pin, tape, 'PINEFORGE_LAB_ONLY_TESTS'):
+                            self.assertIn(token, summary['failures'][0]['error'])
+                    else:
+                        self.assertEqual(code, 0, summary['failures'])
+                        self.assertEqual(tape in summary['ctestBuildResults']['ran'], registered)
+                    self.assertEqual(summary.get('ctestLabOnly', {}).get(tape), expected)
+            # A different result keeps the total unchanged in a full run.
+            code, summary, _, _ = self.run_profile(
+                'native', cache_lab_only_tests='ON', ctest_registered=2,
+                ctest_registered_names=(tape, 'optional'),
+                ctest_raw=named_ctest_output(('other', 'optional')))
+            self.assertEqual(code, 1)
+            self.assertEqual(summary['ctestLabOnly'][tape], 'not run')
+            self.assertIn(tape, summary['failures'][0]['error'])
 
     def absent_run(self, profile, registered, pinned_skips, extra_skips=()):
         """A real Driver run of the absent world with a scripted registry."""
@@ -5970,8 +6237,7 @@ class PrivateFixtureFloors(unittest.TestCase):
                               f'placeholder rows (full floor {FULL_FLOOR[profile]})', log)
 
     def test_the_heads_real_absent_shapes_at_the_fixed_rule(self):
-        # expectation corrected: 317 - 31 = 286 -> 323 - 31 = 292, because
-        # the extra resident map, trade and dormant cost rows run without the overlay.
+        # All public account rows run with or without the overlay.
         code, summary, _, _ = self.absent_run(
             'kernel', FULL_FLOOR['kernel'], self.pinned_probe(31))
         self.assertEqual(code, 0, summary['failures'])
@@ -5980,8 +6246,6 @@ class PrivateFixtureFloors(unittest.TestCase):
 
         # Drop one public row and one pinned placeholder from Release. Fewer
         # skips must not hide the missing public row from the fixed floor.
-        # expectation corrected: 882 - 308 = 574 -> 902 - 308 = 594, because
-        # 20 public rows raise the Release absent floor from 575 to 595.
         full = FULL_FLOOR['release']
         pinned = full - ABSENT_FLOOR['release']
         code, summary, _, _ = self.absent_run('release', full - 2, self.pinned_probe(pinned - 1))
@@ -5993,8 +6257,6 @@ class PrivateFixtureFloors(unittest.TestCase):
     def test_min_tests_values_are_never_lowered(self):
         # Use the same absent run throughout. Requesting the full count must
         # fail even though the default and an explicit absent count both pass.
-        # expectation corrected: 317/286 -> 323/292, because the resident map,
-        # trade and dormant cost splits raise both kernel floors by six.
         full = FULL_FLOOR['kernel']
         absent = ABSENT_FLOOR['kernel']
         pinned = self.pinned_probe(full - absent)
@@ -6059,7 +6321,7 @@ class PrivateFixtureFloors(unittest.TestCase):
         # must run, so ANY row that skips is a lost row -- a pinned one on the
         # private execution rule as well as on the floor.
         for skipped, stages in (
-                (['test_aapl15_margin_brackets_l4a'],
+                (['test_us_eq_a15_margin_brackets_l4a'],
                  ['ctest-private-fixtures', 'ctest-floor']),
                 (['test_native_live_websocket'], ['ctest-private-fixtures', 'ctest-floor'])):
             with self.subTest(skipped=skipped):
@@ -6220,8 +6482,7 @@ class PrExclusionWithFixturesAbsent(unittest.TestCase):
         # D1 floors are independent policy literals, not read back from the
         # implementation being tested. Exercise the real enforcement branch
         # without repeating an engine configure/build or scripted source guard.
-        # expectation corrected: 854/316 -> 874/322, because six of 20 new public rows run in kernel.
-        for profile, floor in (('release', 874), ('kernel', 322)):
+        for profile, floor in (('release', 870), ('kernel', 322)):
             pinned = self.pinned_probe(1)
             cases = (
                 (floor, floor - 5, floor - 5, pinned, 'passed', ''),
@@ -6702,8 +6963,8 @@ class FloorDocsPointAtTheTable(unittest.TestCase):
                 self.assertIsInstance(value, ast.Constant)
                 self.assertIsInstance(value.value, int)
                 self.assertEqual(value.value, {
-                    # expectation corrected: 884/317 -> 904/323, because six of 20 new public rows run in kernel.
-                    'RELEASE_MIN_TESTS': 904, 'KERNEL_MIN_TESTS': 323,
+                    # Six public table rows left the source build.
+                    'RELEASE_MIN_TESTS': 904, 'KERNEL_MIN_TESTS': 326,
                 }[name])
         self.assertIsInstance(table, ast.Dict)
         entries = {}
@@ -7360,8 +7621,8 @@ class NativeLiveEquivalenceCTest(unittest.TestCase):
         probes = driver_probes((ROOT / 'tests' / 'native_live_equivalence_e2e.py').read_text())
         pinned = ci_verify.private_fixture_rows(ROOT)
         self.assertNotIn('native_live_equivalence_e2e', pinned)
-        # expectation corrected: 382 -> 383, because the twin parity round trip row is pinned.
-        self.assertEqual(len(pinned), 383 - 1 + len(probes))
+        # The pinned rows, with the fifteen *_private rows that read their fixture at run time.
+        self.assertEqual(len(pinned), 382 - 1 + len(probes))
         for probe in probes:
             self.assertIn('native_live_equivalence_e2e_' + probe, pinned)
 

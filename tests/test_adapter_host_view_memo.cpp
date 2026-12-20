@@ -1,22 +1,9 @@
-// R5 lane PERF-P23: the Pine adapter's host view against dynamic_cast's, run by
-// run.
-//
-// PineExecutionAdapter took dynamic_cast<PineStrategyHost*> of its bound host
-// at 25 sites, several of them every bar (the account-FX lookup, the
-// percent-commission sizing basis, the leg order). The lane memoises that
-// answer per thread, keyed by the host's address, the address of its complete
-// object and its dynamic type (pine_view in src/source/pine_adapter.cpp); the
-// adapter gains no member, because it is a by-value member of
-// PineStrategyHost. The memo has to answer as dynamic_cast did whichever host
-// asks, in whatever order. This witness runs two Pine host classes that reach
-// those sites on every bar -- percent-of-equity sizing under a percent
-// commission with pyramiding, over a staged account-FX series in batch --
-// alone as a batch and as a stream, as two live streams interleaved bar by bar, three
-// streams at once in a round robin, and rebuilt in turn in one block of
-// storage. Every run's trades, net profit and broker-state hash are pinned,
-// harvested at the lane's base fc7aad62 (PF_HOST_VIEW_MEMO_DUMP=1), and every
-// shared or rebuilt run must also equal its host class's run alone.
+// A host's trades and profit must be its own, even when another host uses
+// the same thread or takes its place in storage. Compare each stream to a
+// solo stream and each rebuilt host to a solo batch: only batches use the
+// series of account rates.
 #include <pineforge/source/pine_strategy_host.hpp>
+#include "native_event_rows_fixture.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -76,6 +63,7 @@ public:
         config.commission_type = static_cast<int>(CommissionType::PERCENT);
         config.commission_value = 0.1;
         configure_pine_strategy(config);
+        fixture_retain_all_events();
         syminfo_mintick_ = 0.01;
         // A staged series is batch-only (streaming refuses the setter
         // ingress); a streamed host reads the scalar through the same lookup.
@@ -111,6 +99,11 @@ public:
                       trades_.size(), static_cast<unsigned long long>(f.h), net_profit_sum_,
                       static_cast<unsigned long long>(broker_state_hash()));
         return std::string(text) + " error='" + last_error() + "'";
+    }
+
+    std::uint64_t broker_continuation() const {
+        return last_script_continuation_valid_ ? last_script_continuation_hash_
+                                               : execution_consumer().continuation_hash();
     }
 
 private:
@@ -160,12 +153,20 @@ struct Pinned {
     const char* fingerprint;
 };
 
+// expectation corrected: inline fingerprints -> main's fingerprints, no
+// TradingView reading; a sizing rule alone cannot supply the trade and broker hashes.
 #include "test_adapter_host_view_memo_data.hpp"
 
-std::vector<std::pair<std::string, std::string>> observed;
+struct Observation {
+    std::string run, fingerprint;
+    std::uint64_t events_digest, continuation, broker_continuation;
+};
+std::vector<Observation> observed;
 
-void record(const std::string& run, const std::string& fingerprint) {
-    observed.emplace_back(run, fingerprint);
+std::string record(const std::string& run, const ViewHost& host) {
+    observed.push_back({run, host.fingerprint(), event_rows::record(host.native_events(0)).digest,
+                        host.native_continuation_hash(), host.broker_continuation()});
+    return observed.back().fingerprint;
 }
 
 void solo_runs(const std::vector<Bar>& bars, std::string& batch_a, std::string& batch_b,
@@ -173,31 +174,27 @@ void solo_runs(const std::vector<Bar>& bars, std::string& batch_a, std::string& 
     {
         HostA a(true);
         batch(a, bars);
-        batch_a = a.fingerprint();
+        batch_a = record("batch/A", a);
     }
     {
         HostB b(true);
         batch(b, bars);
-        batch_b = b.fingerprint();
+        batch_b = record("batch/B", b);
     }
     {
         HostA a(false);
         CHECK(open_stream(a, bars));
         for (int i = kWarmup; i < kBars; ++i) CHECK(a.stream_push_bar(bars[i]));
         CHECK(a.stream_end(false));
-        stream_a = a.fingerprint();
+        stream_a = record("stream/A", a);
     }
     {
         HostB b(false);
         CHECK(open_stream(b, bars));
         for (int i = kWarmup; i < kBars; ++i) CHECK(b.stream_push_bar(bars[i]));
         CHECK(b.stream_end(false));
-        stream_b = b.fingerprint();
+        stream_b = record("stream/B", b);
     }
-    record("batch/A", batch_a);
-    record("batch/B", batch_b);
-    record("stream/A", stream_a);
-    record("stream/B", stream_b);
 }
 
 // Two live hosts of different types, their bars pushed alternately: every bar
@@ -214,8 +211,8 @@ void interleaved(const std::vector<Bar>& bars, const std::string& stream_a,
     }
     CHECK(a.stream_end(false));
     CHECK(b.stream_end(false));
-    record("interleaved/A", a.fingerprint());
-    record("interleaved/B", b.fingerprint());
+    record("interleaved/A", a);
+    record("interleaved/B", b);
     CHECK(a.fingerprint() == stream_a);
     CHECK(b.fingerprint() == stream_b);
 }
@@ -232,9 +229,9 @@ void round_robin(const std::vector<Bar>& bars, const std::string& stream_a,
         for (ViewHost* host : hosts) CHECK(host->stream_push_bar(bars[i]));
     }
     for (ViewHost* host : hosts) CHECK(host->stream_end(false));
-    record("round_robin/A1", a1.fingerprint());
-    record("round_robin/B", b.fingerprint());
-    record("round_robin/A2", a2.fingerprint());
+    record("round_robin/A1", a1);
+    record("round_robin/B", b);
+    record("round_robin/A2", a2);
     CHECK(a1.fingerprint() == stream_a);
     CHECK(b.fingerprint() == stream_b);
     CHECK(a2.fingerprint() == stream_a);
@@ -257,9 +254,8 @@ void rebuilt_in_place(const std::vector<Bar>& bars, const std::string& batch_a,
         }
         CHECK(static_cast<void*>(host) == storage);
         batch(*host, bars);
-        fingerprint = host->fingerprint();
+        fingerprint = record("rebuilt/" + std::to_string(round), *host);
         host->~ViewHost();
-        record("rebuilt/" + std::to_string(round), fingerprint);
         CHECK(fingerprint == (round % 2 == 0 ? batch_a : batch_b));
     }
     ::operator delete(storage, std::align_val_t{align});
@@ -281,21 +277,25 @@ int main() {
 
     if (std::getenv("PF_HOST_VIEW_MEMO_DUMP") != nullptr) {
         for (const auto& row : observed)
-            std::printf("    {\"%s\", \"%s\"},\n", row.first.c_str(), row.second.c_str());
+            std::printf("    {\"%s\", \"%s\"},\n", row.run.c_str(), row.fingerprint.c_str());
     }
     const std::size_t pinned = sizeof(kPinned) / sizeof(kPinned[0]);
     CHECK(observed.size() == pinned);
     for (std::size_t i = 0; i < observed.size() && i < pinned; ++i) {
-        const bool same = observed[i].first == kPinned[i].run
-            && observed[i].second == kPinned[i].fingerprint;
+        const auto& row = observed[i];
+        const bool same = row.run == kPinned[i].run && row.fingerprint == kPinned[i].fingerprint;
         if (!same) {
-            std::fprintf(stderr, "  %s\n    pinned:   %s: %s\n    observed: %s\n",
-                         observed[i].first.c_str(), kPinned[i].run, kPinned[i].fingerprint,
-                         observed[i].second.c_str());
+            std::fprintf(stderr, "  %s\n    pinned:   %s: %s\n    observed: %s"
+                         " events_digest=%016llx continuation=%016llx broker_continuation=%016llx\n",
+                         row.run.c_str(), kPinned[i].run, kPinned[i].fingerprint,
+                         row.fingerprint.c_str(), static_cast<unsigned long long>(row.events_digest),
+                         static_cast<unsigned long long>(row.continuation),
+                         static_cast<unsigned long long>(row.broker_continuation));
         }
         CHECK(same);
     }
-    std::printf("  %zu runs pinned; batch A %s\n", observed.size(), batch_a.c_str());
+    if (failed == 0)
+        std::printf("  %zu runs pinned; batch A %s\n", observed.size(), batch_a.c_str());
     std::printf("test_adapter_host_view_memo: %d passed, %d failed\n", passed, failed);
     return failed == 0 ? 0 : 1;
 }

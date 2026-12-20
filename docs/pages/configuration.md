@@ -110,6 +110,8 @@ Earlier bars **still execute user code** and warm TA / series state.
 Only order commands are ignored. Use this to leave room for indicators
 to stabilize before trades start.
 
+**Unfilled order cap.** The run parameter `max_unfilled_orders` (default 100000; set through `NativeRunSpec::max_unfilled_orders`, in C the `pf_native_run_spec_ext_v1` field under `PF_NATIVE_SPEC_EXT_MAX_UNFILLED_ORDERS`) caps the orders open in the book that have not filled any part: placing one more stops the run with the failure code `max_unfilled_orders_exceeded`, and a run at the cap exactly goes on. A Pine run takes it from its strategy overrides (`StrategyOverrides::max_unfilled_orders`, the record `set_strategy_override` installs), which the adapter carries into the run spec; unset, the run keeps 100000.
+
 ## Configuration is per-handle
 
 Configuration values stick to the **handle**, not the run. They apply

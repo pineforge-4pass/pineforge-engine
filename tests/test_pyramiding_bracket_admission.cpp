@@ -44,7 +44,7 @@ public:
         set_syminfo_timezone("Etc/UTC");
         set_syminfo_session("24x7");
         set_syminfo_mintick(tick);
-        if (step > 0.0) set_syminfo_metadata("qty_step", step);
+        set_syminfo_metadata("qty_step", step);
     }
 
     void replay(const std::vector<Bar>& bars) {
@@ -75,6 +75,10 @@ constexpr Book newer_first{42807.04, 42915.32, 42738.70, 0.23252, 0.23199, 0.232
 // Half the first entry is exactly one unit.
 constexpr Book partial{100.0, 104.0, 103.0, 2.0, 1.0, 1.0};
 constexpr double slice = 0.00000123456789;
+constexpr double fine_step = 1e-14;
+// Derived from rule 18 (docs/order-machine.md :632): a slice is 123456789 steps of 1e-14,
+// 123.456789 units of 1e-8 whose nearest whole number is 123, so each close fills 0.00000123.
+constexpr double slice_fill = 0.00000123;
 
 enum class Exit { Ticks, Neither, NamedStop, PartialClose, Percent };
 
@@ -171,7 +175,8 @@ void check_slot(const Book& book, Exit exit, bool is_long, bool any, double step
 
     const double closed = exit == Exit::Neither ? 0.0
         : half ? 1.0 : older ? book.first_qty : book.second_qty;
-    const double first_left = book.first_qty - (any ? 0.0 : closed) - slices * slice;
+    // expectation corrected: 0.00021512 -> 0.00021395, because each cut spends 123456789 steps.
+    const double first_left = std::round((book.first_qty - (any ? 0.0 : closed) - slices * slice) * 1e8) * 1e-8;
     const double second_left = book.second_qty - (any ? closed : 0.0);
     std::vector<Lot> want;
     if (first_left > 0.0) want.push_back({1, host.price(book.first), first_left});
@@ -181,7 +186,7 @@ void check_slot(const Book& book, Exit exit, bool is_long, bool any, double step
     if (closed > 0.0) {
         const auto trade = host.get_trade(0);
         const double fill = exit == Exit::PartialClose ? book.second : stop;
-        const std::string exit_id = exit == Exit::PartialClose ? "__close__A"
+        const std::string exit_id = exit == Exit::PartialClose ? "Close entry(s) order A"
             : exit == Exit::Percent ? "Half" : exit == Exit::NamedStop ? "Stop" : "Long exit";
         require(trade.is_long == is_long && trade.entry_bar_index == (any ? 2 : 1)
                 && trade.exit_bar_index == 3 && trade.exit_id == exit_id
@@ -191,7 +196,7 @@ void check_slot(const Book& book, Exit exit, bool is_long, bool any, double step
     for (int i = 0; i < slices; ++i) {
         const auto trade = host.get_trade(i + 1);
         require(trade.entry_bar_index == 1 && trade.exit_bar_index == 4 + i
-                && near(trade.exit_price, host.price(book.third)) && near(trade.qty, slice),
+                && near(trade.exit_price, host.price(book.third)) && near(trade.qty, slice_fill),
                 "missing partial fill " + std::to_string(i));
     }
     if (!half && exit != Exit::Neither) {
@@ -220,7 +225,7 @@ std::vector<Bar> hourly_bars() {
 
 class ReportHost final : public Host {
 public:
-    explicit ReportHost(int cap) : Host(cap, false, 0.0, 10000.0) {
+    explicit ReportHost(int cap) : Host(cap, false, 0.0001, 10000.0) {
         set_syminfo_metadata("chart_ema_na_warmup", 1.0);
     }
 
@@ -351,8 +356,8 @@ void row(const std::string& name, Check check) {
 }
 
 int main() {
-    for (double step : {0.0, 0.00001}) {
-        const std::string grid = step == 0.0 ? ", no quantity step" : ", declared quantity step";
+    for (double step : {fine_step, 0.00001}) {
+        const std::string grid = step == fine_step ? ", fine quantity step" : ", five-decimal step";
         for (bool is_long : {true, false}) {
             const std::string side = is_long ? "long" : "short";
             row(side + ", older stop first" + grid, [&] {
@@ -380,7 +385,7 @@ int main() {
     });
     // These closes all debit one record and cut the older of two surviving FIFO lots.
     row("newer stop then 256 unrounded partial closes", [] {
-        check_slot(newer_first, Exit::Ticks, true, false, 0.0, 256);
+        check_slot(newer_first, Exit::Ticks, true, false, fine_step, 256);
     });
     row("hourly bars, pyramiding 2", [] { check_report(2); });
     row("hourly bars, pyramiding 1", [] { check_report(1); });

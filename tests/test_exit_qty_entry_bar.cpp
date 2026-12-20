@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <iostream>
 #include <limits>
@@ -31,6 +32,7 @@ enum class Result { Pass, Fail, Invalid };
 struct BarClose {
     int index;
     double position;
+    std::size_t closed_trades;
     int working_pair_legs;
 };
 
@@ -53,9 +55,11 @@ public:
     void on_source_bar(const Bar& bar) override {
         const int index = pine_bar_index();
         int working = 0;
-        for (const auto& row : native_working_requests())
-            if (row.definition->request.label == "Pair") ++working;
-        closes.push_back({index, physical_position().signed_units, working});
+        link_.standing_orders([&](const auto& row) {
+            if (row.id == "Pair") ++working;
+            return true;
+        });
+        closes.push_back({index, physical_position().signed_units, closed_trade_count(), working});
         if (index != 0) return;
 
         strategy_entry("Long", true, na, na, entry_units);
@@ -88,7 +92,7 @@ Result check(const char* arm, Sizing sizing, double expected_closed) {
     const auto events = probe.native_events(0);
     const no::ExecutionAppliedEvent* entry = nullptr;
     const no::ExecutionAppliedEvent* exit = nullptr;
-    int fills = 0, entries = 0, limit_cancels = 0;
+    int fills = 0, entries = 0;
     for (const auto& row : events) {
         if (!row.command) continue;
         if (const auto* fill = std::get_if<no::ExecutionAppliedEvent>(&*row.command)) {
@@ -98,14 +102,6 @@ Result check(const char* arm, Sizing sizing, double expected_closed) {
             std::cout << arm << " fill " << fill->request().label << " bar=" << fill->interval_index()
                       << " price=" << fill->resolved_price << " opened=" << fill->opened_units
                       << " closed=" << fill->closed_units << '\n';
-        } else if (const auto* cancel = std::get_if<no::CancelledEvent>(&*row.command)) {
-            // A re-arm at the parent's open can retire an earlier limit. Count
-            // only a sibling that was on the book across the actual exit fill.
-            if (exit && cancel->request().label == "Pair"
-                && std::holds_alternative<no::Limit>(cancel->request().trigger)
-                && cancel->handle() != exit->handle()
-                && cancel->definition->birth.acceptance_ordinal < exit->ordinal
-                && exit->ordinal < cancel->ordinal) ++limit_cancels;
         }
     }
     if (!entry || entries != 1 || !std::holds_alternative<no::Market>(entry->request().trigger)
@@ -141,12 +137,16 @@ Result check(const char* arm, Sizing sizing, double expected_closed) {
     const double remaining = entry_units - expected_closed;
     require(closes[1].position == remaining && closes[2].position == remaining,
             "wrong remaining position on the stop bar or after the later limit crossing");
-    require(limit_cancels == 1 && closes[1].working_pair_legs == 0 && closes[2].working_pair_legs == 0,
+    // Derived from rule 11; the old value had no TradingView reading.
+    // The stop retires the limit, so crossing it cannot close a second trade.
+    require(closes[1].closed_trades == 1 && closes[2].closed_trades == 1,
+            "expected only the stop trade before and after the limit crossing");
+    require(closes[1].working_pair_legs == 0 && closes[2].working_pair_legs == 0,
             "the filled bracket must cancel its live limit sibling on the entry bar");
     std::cout << arm << (ok ? " PASS" : " FAIL") << ": trades=" << trades
               << " position@1,2=" << closes[1].position << ',' << closes[2].position
               << " working_pair@1,2=" << closes[1].working_pair_legs << ',' << closes[2].working_pair_legs
-              << " sibling_limit_cancels=" << limit_cancels << '\n';
+              << " trades@1,2=" << closes[1].closed_trades << ',' << closes[2].closed_trades << '\n';
     return ok ? Result::Pass : Result::Fail;
 }
 } // namespace

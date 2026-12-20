@@ -3,7 +3,7 @@
 //
 // The kernel's trailing stop is `best -/+ offset`, and when the offset is
 // spelled in ticks (native_order::TrailTicks) acceptance resolves it to
-// `ticks * NativeRunSpec::price_tick` (WorkingRequestCore::resolve_tick_spellings).
+// `trunc(ticks) * NativeRunSpec::price_tick` (WorkingRequestCore::resolve_tick_spellings).
 // Both steps are exact arithmetic on inexact numbers, and the subtraction can
 // land one binary64 ULP off the ladder point the count names:
 //
@@ -15,17 +15,10 @@
 // on. The mirror is a buy trail, whose stop lands one ULP ABOVE the point:
 // 11.39 + 5 * 0.01 = 11.440000000000001 against 11.44.
 //
-// This is not a quantization of the stop (design native-feature-parity.md
-// row B2: the trail stop and the running best stay on the raw path) and not a
-// tolerance in the comparison. It is the LEVEL: a stop `ticks` ticks from a
-// best that is itself a ladder point is the ladder point that many ticks
-// away, derived by index arithmetic the way every other ladder decision in
-// this kernel is (native_matching::grid_exact_index, R7's exactness ruling).
-// A sub-tick best, a fractional-tick offset and a run that declares no price
-// tick keep the raw subtraction they have always had.
+// A trail counts only whole ticks of offset. It drops the fraction, so less than one tick gives no distance.
 //
 // Measured by TradingView's own tape first: R5 lane E14
-// (tests/fixtures/trail_activation_tick_reach/e14-f-long-shallow-next, the
+// (tests/fixtures/trail_activation_tick_reach/e14-us_eq_b-long-shallow-next, the
 // seventh trade) is exactly the 11.44 / 5-tick case — TradingView books the
 // exit at 11.39 on the bar whose low is 11.39, the engine missed it by that
 // ULP and ran to the timeout. E14 pinned the row as a recorded divergence;
@@ -73,6 +66,7 @@ struct Outcome {
     std::size_t rows = 0;
     double exit_price = 0.0;
     double position = 0.0;
+    no::MatchCursor last_fill{};
     // The kernel's own readout of the live stop (NativeStrategyHost::trail_state),
     // taken at every calculation after the leg armed: the LEVEL under test.
     double level = std::numeric_limits<double>::quiet_NaN();
@@ -86,6 +80,9 @@ struct Driver {
 };
 
 void drive(Host& host, Driver& driver) {
+    host.notification = [&driver](Host&, const no::ExecutionAppliedEvent& fill) {
+        driver.out->last_fill = fill.cursor;
+    };
     host.calculation = [&driver](Host& h) {
         const Case& c = *driver.c;
         if (h.calculations == 1) put(h, tx(c.entry_units, "open"));
@@ -298,37 +295,35 @@ void d_an_observed_best_is_a_ladder_point_too() {
     exactly(out.level, kStop);
 }
 
-// ── off the ladder nothing moves ────────────────────────────────────────
-// Three shapes keep the raw subtraction, bit for bit: a best inside a tick
-// cell, an offset that is not a whole number of ticks, and a run that
-// declares no price tick at all. The first two are the sub-tick trails lane
-// E5's tapes are about; the third is the kernel with no ladder to name.
-void e_off_the_ladder_the_stop_stays_raw() {
+void e_fractional_levels_use_the_declared_tick() {
     Case sub_tick = sell_case(false);
     sub_tick.best_seed = 11.445;
     const auto inside_a_cell = run_batch("e16-sub-tick", sub_tick);
     report("sub-tick best 11.445", inside_a_cell);
     exactly(inside_a_cell.best, 11.445);
-    exactly(inside_a_cell.level, 11.445 - kTicks * 0.01);
+    exactly(inside_a_cell.level, 1139 * 0.01);
 
     Case half_tick = sell_case(false);
     half_tick.offset_ticks = 0.5;
-    // Half a tick under the seed is 11.435, which bar 2's own low would
-    // reach; hold the ride flat at the best instead so the level is read
-    // while the leg is still live.
     half_tick.bars[2] = bar_at(2, kBest, kBest, kBest, kBest);
     const auto fractional = run_batch("e16-half-tick", half_tick);
     report("half-tick offset", fractional);
-    exactly(fractional.best, kBest);
-    exactly(fractional.level, kBest - 0.5 * 0.01);
+    // derived from rule 12: an offset below one tick is no distance, and the round at the stop's price fills it.
+    // Bar 2 opens at the seed 11.44. The half tick truncates to zero,
+    // so the existing 11.44 price belongs to this open, before bar 3's 11.40.
+    CHECK(fractional.rows == 1);
+    exactly(fractional.exit_price, kBest);
+    CHECK(fractional.last_fill.point.interval_index == 2);
+    CHECK(fractional.last_fill.point.path_phase == NativePathPhase::Open);
 
     Case no_ladder = sell_case(false);
     no_ladder.price_tick = 0.0;
-    no_ladder.offset_ticks.reset();   // a tick spelling needs a positive tick
+    no_ladder.offset_ticks.reset();
     no_ladder.offset_price = kTicks * 0.01;
     const auto unticked = run_batch("e16-no-tick", no_ladder);
     report("no price tick declared", unticked);
     exactly(unticked.best, kBest);
+    // 11.38999999 -> raw subtraction, because there is no price ladder.
     exactly(unticked.level, kBest - kTicks * 0.01);
     CHECK(unticked.level != kStop);
 }
@@ -340,7 +335,7 @@ int main() {
     test("a buy trail's stop is the ladder point", b_buy_trails_stop_is_the_ladder_point);
     test("the price-spelled twin is the same level", c_the_price_spelled_twin_is_the_same_level);
     test("an observed best is a ladder point too", d_an_observed_best_is_a_ladder_point_too);
-    test("off the ladder the stop stays raw", e_off_the_ladder_the_stop_stays_raw);
+    test("fractional levels use the declared tick", e_fractional_levels_use_the_declared_tick);
     std::printf("\n%s native trail stop ladder: %d checks, %d failures\n",
                 failures == 0 ? "PASS" : "FAIL", checks, failures);
     return failures == 0 ? 0 : 1;

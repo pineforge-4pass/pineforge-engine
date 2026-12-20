@@ -187,13 +187,14 @@ def _statements(path: Path, text: str, *, mask_quotes: bool = False) -> list[Sta
     return statements
 
 
-def _fence_words(statement: Statement, *, limit: int | None = None) -> list[str]:
+def _fence_words(statement: Statement, *, limit: int | None = None,
+                 preserve_paths: bool = False) -> list[str]:
     """Parse CMake arguments, including embedded quotes and unquoted lists.
 
     Write destinations must be checked after argument parsing: a quoted or
     bracketed name is still a name, and an unquoted ';' adds another argument.
-    This parser is for fenced statements and ownership discovery only; the
-    lane-file command/property policy below remains unchanged.
+    Unit calls use this parser in both lanes and fences so that definitions
+    keep their embedded quotes.
     """
     body = statement.body
     words: list[str] = []
@@ -204,6 +205,7 @@ def _fence_words(statement: Statement, *, limit: int | None = None) -> list[str]
         if body[index].isspace():
             index += 1
             continue
+        start = index
         if body[index] in "()":
             words.append(body[index])
             index += 1
@@ -215,7 +217,7 @@ def _fence_words(statement: Statement, *, limit: int | None = None) -> list[str]
             # CMake ignores a newline immediately after a bracket opener.
             if raw.startswith("[") and value.startswith("\n"):
                 value = value[1:]
-            words.append(value)
+            words.append(raw if preserve_paths and _path_position(words) else value)
             index = literal.end()
             if (limit is None and index < len(body) and
                     not (body[index].isspace() or body[index] in "()")):
@@ -252,7 +254,7 @@ def _fence_words(statement: Statement, *, limit: int | None = None) -> list[str]
         if quoted:
             raise CheckFailure(f"{CMAKE}:{statement.line}: unterminated fence argument")
         if present:
-            words.append("".join(word))
+            words.append(body[start:index] if preserve_paths and _path_position(words) else "".join(word))
     return words if limit is None else words[:limit]
 
 
@@ -333,7 +335,7 @@ def _slice_count(source: Path) -> int:
 
 def _require_source(path: Path, line: int, name: str,
                     command: list[str] | None = None) -> None:
-    if not re.fullmatch(r"[A-Za-z0-9_.+-]+", name):
+    if not LITERAL_NAME_RE.fullmatch(name):
         raise CheckFailure(f"{path}:{line}: registered name {name!r} is not a literal")
     source = ROOT / "tests" / f"{name}.cpp"
     if source.is_file():
@@ -358,6 +360,80 @@ def _require_source(path: Path, line: int, name: str,
     expected = [program, "--slice", f"{index}/{count}"]
     if command != expected:
         raise CheckFailure(f"{path}:{line}: slice command must be {' '.join(expected)}")
+
+
+UNIT_PAIRS = ("ROWS", "ARGS", "TWINS")
+
+
+def _path_position(words: list[str]) -> bool:
+    for index in range(len(words) - 1, 0, -1):
+        keyword = words[index]
+        if keyword in ("NO_DEFAULT_ROW", "DEFINITIONS", "FIXTURE", *UNIT_PAIRS):
+            return keyword == "FIXTURE" or (keyword == "ARGS" and (len(words) - index) % 2 == 0)
+    return False
+
+
+def _unit_path(keyword: str, value: str) -> None:
+    if value.endswith(".hpp"):
+        if keyword == "FIXTURE" and re.fullmatch(r"[A-Za-z0-9_.+-]+\.hpp", value):
+            return
+    elif (re.fullmatch(r"fixtures(?:/[A-Za-z0-9_.+-]+)+", value)
+          and ".." not in value.split("/")):
+        return
+    raise ValueError(f"{keyword} path {value!r} is not a permitted literal path")
+
+
+def unit_test_options(arguments: list[str]) -> dict[str, list[str]]:
+    """Group the arguments after the program name, keeping each pair in order."""
+    groups: dict[str, list[str]] = {}
+    current = None
+    for word in arguments:
+        if word in ("NO_DEFAULT_ROW", "DEFINITIONS", "FIXTURE", *UNIT_PAIRS):
+            if word in groups:
+                raise ValueError(f"{word} given twice")
+            groups[word] = []
+            current = None if word == "NO_DEFAULT_ROW" else word
+        elif current is None:
+            raise ValueError(f"unknown word {word!r}")
+        else:
+            groups[current].append(word)
+    for keyword, values in groups.items():
+        if keyword == "FIXTURE":
+            if len(values) != 1:
+                raise ValueError("FIXTURE needs one path")
+            _unit_path(keyword, values[0])
+        if not values and keyword != "NO_DEFAULT_ROW":
+            raise ValueError(f"{keyword} needs values")
+        if keyword in UNIT_PAIRS and len(values) % 2:
+            raise ValueError(f"{keyword} needs pairs of row name and argument")
+        if keyword == "ARGS":
+            for path in values[1::2]:
+                _unit_path(keyword, path)
+    return groups
+
+
+def unit_test_rows(target: str, options: dict[str, list[str]]) -> list[str]:
+    rows = [] if "NO_DEFAULT_ROW" in options else [target]
+    for keyword in UNIT_PAIRS:
+        rows.extend(options.get(keyword, [])[::2])
+    return rows
+
+
+def _check_unit_options(options: dict[str, list[str]]) -> None:
+    for item in options.get("DEFINITIONS", ()):
+        macro, separator, value = item.partition("=")
+        if not separator or not re.fullmatch(r"[A-Z][A-Z0-9_]*", macro):
+            raise ValueError(f"invalid DEFINITIONS macro name in {item!r}")
+        if (not re.fullmatch(r'"\$\{CMAKE_CURRENT_SOURCE_DIR\}/fixtures(?:/[^/"$;\\]+)*"', value)
+                or ".." in value[1:-1].split("/")):
+            raise ValueError(f"DEFINITIONS value {value!r} must be a quoted path under tests/fixtures")
+    for keyword in UNIT_PAIRS:
+        values = options.get(keyword, [])
+        for row, argument in zip(values[::2], values[1::2]):
+            if not LITERAL_NAME_RE.fullmatch(row):
+                raise ValueError(f"{keyword} row name {row!r} is not a literal")
+            if not re.fullmatch(r'[^\s$;"()]+', argument):
+                raise ValueError(f"{keyword} argument must be one literal word, got {argument!r}")
 
 
 def _is_script_add_test(words: list[str]) -> bool:
@@ -398,9 +474,7 @@ def _check_lane(path: Path, owners: dict[str, dict[str, set[str]]]) -> None:
                 _require_source(path, statement.line, item)
             continue
         if name == "pineforge_add_unit_test":
-            if len(words) != 1:
-                raise CheckFailure(f"{path}:{statement.line}: pineforge_add_unit_test() needs one test name")
-            _require_source(path, statement.line, words[0])
+            _require_source(path, statement.line, _fence_words(statement)[0])
             continue
         if name == "add_test":
             if len(words) < 3 or words[0].upper() != "NAME":
@@ -532,11 +606,20 @@ def _check_include_loop(statements: list[Statement], fenced: bool) -> None:
         raise CheckFailure(f"{CMAKE}:{tail[3].line}: include loop does not include each lane file")
 
 
-def _declarations(statement: Statement, words: list[str]) -> list[tuple[str, str]]:
+def _declarations(statement: Statement, words: list[str], *,
+                  path: Path | None = None) -> list[tuple[str, str]]:
     """Return actual creators, not list inventory entries or property uses."""
     name = statement.name.lower()
-    if name == "pineforge_add_unit_test" and len(words) == 1:
-        return [("target", words[0]), ("test", words[0])]
+    if name == "pineforge_add_unit_test":
+        try:
+            if not words:
+                raise ValueError("needs one test name")
+            options = unit_test_options(words[1:])
+            if path is not None:
+                _check_unit_options(options)
+        except ValueError as error:
+            raise CheckFailure(f"{path or CMAKE}:{statement.line}: {name}() {error}") from error
+        return [("target", words[0])] + [("test", row) for row in unit_test_rows(words[0], options)]
     if name in ("add_library", "add_executable") and words:
         return [("target", words[0])]
     if name == "add_test" and len(words) >= 2 and words[0].upper() == "NAME":
@@ -546,10 +629,27 @@ def _declarations(statement: Statement, words: list[str]) -> list[tuple[str, str
 
 def _ownership(prefix: list[Statement], fences: list[Fence]) -> dict[str, dict[str, set[str]]]:
     owners: dict[str, dict[str, set[str]]] = {"target": {}, "test": {}}
+    keyword_names: set[tuple[str, str]] = set()
 
     def record(kind: str, value: str, lane: str) -> None:
         if LITERAL_NAME_RE.fullmatch(value):
             owners[kind].setdefault(value, set()).add(lane)
+
+    def discover(statement: Statement, path: Path | None = None) -> None:
+        # Only a unit call can declare further names after its first word.
+        name = statement.name.lower()
+        limit = None if name == "pineforge_add_unit_test" else (2 if name == "add_test" else 1)
+        words = _fence_words(statement, limit=limit, preserve_paths=name == "pineforge_add_unit_test")
+        keyword_call = name == "pineforge_add_unit_test" and len(words) > 1
+        for kind, value in _declarations(statement, words, path=path):
+            previous = owners[kind].get(value)
+            if previous and (keyword_call or (kind, value) in keyword_names):
+                raise CheckFailure(
+                    f"{path or CMAKE}:{statement.line}: {kind} {value!r} is created by "
+                    f"{', '.join(sorted(previous))}; cannot re-declare it")
+            if keyword_call:
+                keyword_names.add((kind, value))
+            record(kind, value, path.stem if path else "<main CMakeLists.txt>")
 
     # The existing main-file inventory also creates targets/tests through its
     # earlier registration loop; do not let a fence re-declare those names.
@@ -557,9 +657,7 @@ def _ownership(prefix: list[Statement], fences: list[Fence]) -> dict[str, dict[s
         words = _words(statement.body)
         name = statement.name.lower()
         if name in ("add_library", "add_executable", "pineforge_add_unit_test", "add_test"):
-            limit = 2 if name == "add_test" else 1
-            for kind, value in _declarations(statement, _fence_words(statement, limit=limit)):
-                record(kind, value, "<main CMakeLists.txt>")
+            discover(statement)
         inventory: list[str] = []
         if name == "set" and words and words[0] == "TEST_SOURCES":
             inventory = words[1:]
@@ -575,16 +673,13 @@ def _ownership(prefix: list[Statement], fences: list[Fence]) -> dict[str, dict[s
             raise CheckFailure(f"{path}: cannot read: {error}") from error
         for statement in statements:
             if statement.name.lower() in ("pineforge_add_unit_test", "add_test"):
-                # Discover just NAME/name. Do not impose the fence argument
-                # policy on an existing lane file's command payload.
-                limit = 2 if statement.name.lower() == "add_test" else 1
-                for kind, value in _declarations(statement, _fence_words(statement, limit=limit)):
-                    record(kind, value, path.stem)
+                discover(statement, path)
     # Discover every fence before checking writes, so changing fence order
     # cannot conceal a second lane's declaration.
     for fence in fences:
         for statement in fence.statements:
-            for kind, value in _declarations(statement, _fence_words(statement)):
+            words = _fence_words(statement, preserve_paths=statement.name.lower() == "pineforge_add_unit_test")
+            for kind, value in _declarations(statement, words, path=CMAKE):
                 if not LITERAL_NAME_RE.fullmatch(value):
                     raise CheckFailure(
                         f"{CMAKE}:{statement.line}: {kind} name {value!r} is not a literal")
@@ -724,12 +819,8 @@ def _check_fence(fence: Fence, owners: dict[str, dict[str, set[str]]]) -> None:
                 _require_source(CMAKE, statement.line, value)
                 _owned(statement, fence.lane, "target", value, owners)
         elif name == "pineforge_add_unit_test":
-            if len(words) != 1:
-                raise CheckFailure(
-                    f"{CMAKE}:{statement.line}: pineforge_add_unit_test() needs one test name")
             _require_source(CMAKE, statement.line, words[0])
             _owned(statement, fence.lane, "target", words[0], owners)
-            _owned(statement, fence.lane, "test", words[0], owners)
         elif name in ("add_library", "add_executable"):
             if any(word.upper() in ("ALIAS", "IMPORTED") for word in words[1:]):
                 raise CheckFailure(

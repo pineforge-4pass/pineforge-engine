@@ -1,31 +1,10 @@
-// R5 gap lane P5 (GAP-T1 / FP1): the market-if-touched geometry of
-// native_order::Limit{price, fill_through}, pinned from a bare host.
-//
-// A limit is two facts. The LEVEL gates when the request becomes executable:
-// the modeled path has to reach it (a crossing on a segment books the level
-// itself; a point already inside the region — a gap open — books that
-// print). The BOUND caps the resolved fill at the level after slippage. A
-// bounded limit (fill_through == false) has both; `fill_through` keeps the
-// gate and drops the bound, so slippage — or a host's own terms — may carry
-// the fill past the level. Every scenario below runs the same tape through
-// two hosts that differ only in the flag and compares the two outcomes:
-//
-//   crossing  : level 98 reached on the path       raw 98,    bounded 98,  through 98.5
-//   gap open  : open 97.75 already inside            raw 97.75, bounded 98,  through 98.25
-//   no touch  : low 98.25 never reaches the level    no fill either way
-//   zero slip : nothing to carry                     both 98, same book
-//   host terms: resolve_execution_terms answers 99   bounded InvalidTerms, through fills 99
-//
-// with the sell side mirrored around a 102 level. The tick is 0.25 and the
-// slippage two ticks, so every expected price is an exact binary64 and is
-// compared with ==. The flag is durable request state and is folded into the
-// continuation identity only when set, so hosts that book the same fill still
-// carry different identities.
+// A host can let slippage carry a fill through its limit.
 //
 // Nothing here reaches a source or compat header: this TU builds and runs in
 // the kernel-only profile.
 #include "native_current_fixture.hpp"
 
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <optional>
@@ -90,7 +69,7 @@ struct Side {
     Bar gap;           // opens one tick inside the region
     Bar untouched;     // extreme one tick short of the level
     double raw_gap;    // the gap open
-    double carried;    // level moved one slip (0.5) past itself
+    double carried;
     double gap_carried;
 };
 
@@ -166,10 +145,6 @@ void one_fill(const Outcome& out, const Side& side, double raw, double resolved,
     CHECK(out.lots[0].entry_label == "touch");
 }
 
-// 1. A crossing books the level as the modeled price. Bounded, the slipped
-//    fill is capped back at the level; fill-through carries it one slip past.
-//    The kernel's own default already knows the bound: the host is consulted
-//    with 98 under the bound and with 98.5 without it.
 void crossing_is_capped_or_carried() {
     for (const auto& side : kSides) {
         scenario = side.name;
@@ -179,33 +154,61 @@ void crossing_is_capped_or_carried() {
         one_fill(through, side, side.level, side.carried, no::NativeCandidatePriceKind::TriggerLevel);
         CHECK(bounded.consulted[0].default_resolved_price == side.level);
         CHECK(through.consulted[0].default_resolved_price == side.carried);
-        // The flag is durable request state while the request lives; the
-        // filled request leaves the price it booked in a different book.
-        // expectation corrected: continuation != -> ==, because v19 folds
-        // live state only (native-consumer/v9): the request filled away.
-        CHECK(bounded.continuation == through.continuation);
+        // The continuation carries the open lot's booked price.
+        CHECK(bounded.continuation != through.continuation);
         CHECK(bounded.broker != through.broker);
     }
 }
 
-// 2. A point already inside the region — the bar opens past the level — books
-//    the print itself, not the level, on both hosts. Slippage then carries the
-//    print one slip further: the bound catches it at the level, fill-through
-//    lets it settle 0.25 beyond.
 void gap_open_books_the_print() {
     for (const auto& side : kSides) {
         scenario = side.name;
         const Outcome bounded = run_side(side, side.gap, false, 2);
         const Outcome through = run_side(side, side.gap, true, 2);
-        one_fill(bounded, side, side.raw_gap, side.level, no::NativeCandidatePriceKind::PointPrice);
+        // derived from rule 13: limits have no slippage.
+        // expectation corrected: 98 -> 97.75 and 102 -> 102.25, because the better open sets both prices.
+        one_fill(bounded, side, side.raw_gap, side.raw_gap, no::NativeCandidatePriceKind::PointPrice);
         one_fill(through, side, side.raw_gap, side.gap_carried,
                  no::NativeCandidatePriceKind::PointPrice);
-        CHECK(bounded.consulted[0].default_resolved_price == side.level);
+        CHECK(bounded.consulted[0].default_resolved_price == side.raw_gap);
         CHECK(through.consulted[0].default_resolved_price == side.gap_carried);
-        // expectation corrected: continuation != -> ==, because v19 folds
-        // live state only; the two books differ (the broker-state hash).
-        CHECK(bounded.continuation == through.continuation);
+        CHECK(bounded.continuation != through.continuation);
         CHECK(bounded.broker != through.broker);
+    }
+}
+
+// Leave more room than the two ticks so the cap cannot hide a slipped quote.
+void better_open_with_slippage() {
+    struct Row {
+        const char* name;
+        double units;
+        no::Trigger trigger;
+        double call;
+        double open;
+        double expected;
+    };
+    const Row rows[] = {
+        {"buy limit", 1, no::Limit{100}, 101, 98, 98},
+        {"buy through", 1, no::Limit{100, true}, 101, 98, 98.5},
+        {"sell limit", -1, no::Limit{100}, 99, 102, 102},
+        {"sell through", -1, no::Limit{100, true}, 99, 102, 101.5},
+        {"armed buy limit", 1, no::StopLimit{98, 100}, 95, 98, 98},
+    };
+    auto setup = limit_spec("better-open", 2);
+    setup.close_execution = NativeCloseExecution::NextEligiblePoint;
+    for (const auto& row : rows) {
+        scenario = row.name;
+        Host host;
+        host.calculation = [&](Host& h) {
+            if (h.calculations == 1) put(h, {no::Transact{row.units}, "gap", "", row.trigger});
+        };
+        run(host, setup, {row.call, row.open});
+        completed(host);
+        const auto fills = events<no::ExecutionAppliedEvent>(host);
+        REQUIRE(fills.size() == 1);
+        CHECK(fills[0].cursor.point.path_phase == NativePathPhase::Open);
+        CHECK(fills[0].raw_price == row.open);
+        CHECK(fills[0].resolved_price == row.expected);
     }
 }
 
@@ -286,11 +289,206 @@ void host_terms_past_the_level() {
     }
 }
 
+// "A touch that isn't enough leaves no trace."
+void opening_needs_the_full_depth() {
+    for (const auto& side : kSides) {
+        LimitHost h;
+        h.set_syminfo_metadata("pricescale", 4);
+        h.units = side.units;
+        h.limit = no::Limit{side.level};
+        auto setup = limit_spec("opening-depth", 0);
+        setup.limit_fill_penetration_ticks = 2;
+        drive(h, setup, side.gap);
+        const auto fills = events<no::ExecutionAppliedEvent>(h);
+        REQUIRE(fills.size() == 1);
+        CHECK(fills[0].cursor.point.path_phase ==
+              (side.units > 0 ? NativePathPhase::Low : NativePathPhase::High));
+        CHECK(fills[0].resolved_price == side.level);
+    }
+}
+
+// "Everything counts in ticks, `floor(price / tick + 0.5)`, the fills too."
+void opening_uses_the_nearest_tick() {
+    LimitHost h;
+    h.set_syminfo_metadata("pricescale", 1);
+    h.units = 1;
+    h.limit = no::Limit{12};
+    auto setup = limit_spec("opening-tick", 0);
+    setup.price_tick = 1;
+    setup.price_grid = NativePriceGrid::QuantizeFillsAndTriggers;
+    setup.grid_rounding = NativeGridRounding::Directional;
+    drive(h, setup, ohlc(1, 10.8, 11, 10, 11));
+    const auto fills = events<no::ExecutionAppliedEvent>(h);
+    REQUIRE(fills.size() == 1);
+    // derived from the declared-tick rule: 10.8 is nearer to 11.
+    CHECK(fills[0].resolved_price == 11);
+}
+
+// "But if it lies hardly past a tick, it stands on that tick."
+void fractional_limit_waits_for_its_tick() {
+    LimitHost h;
+    h.set_syminfo_metadata("pricescale", 1);
+    h.units = 1;
+    h.limit = no::Limit{10.8};
+    auto setup = limit_spec("fractional-level", 0);
+    setup.price_tick = 1;
+    drive(h, setup, ohlc(1, 12, 13, 10.6, 12));
+    const auto crossed = events<no::ExecutionAppliedEvent>(h);
+    // derived from the declared-tick rule: low 11 does not reach limit 10.
+    CHECK(crossed.empty());
+    CHECK(h.native_working_requests().size() == 1);
+    // "Everything counts in ticks, `floor(price / tick + 0.5)`, the fills too."
+    LimitHost reached;
+    reached.set_syminfo_metadata("pricescale", 1);
+    reached.units = 1;
+    reached.limit = no::Limit{10.8};
+    drive(reached, setup, ohlc(1, 12, 13, 10.4, 12));
+    const auto fills = events<no::ExecutionAppliedEvent>(reached);
+    REQUIRE(fills.size() == 1);
+    // derived from the declared-tick rule: low 10 reaches limit 10.
+    CHECK(fills[0].resolved_price == 10);
+
+    // derived from the declared-tick rule: a tick alone sets the same level.
+    LimitHost raw;
+    raw.units = 1;
+    raw.limit = no::Limit{10.8};
+    drive(raw, setup, ohlc(1, 12, 13, 10.6, 12));
+    const auto unscaled = events<no::ExecutionAppliedEvent>(raw);
+    CHECK(unscaled.empty());
+    CHECK(raw.native_working_requests().size() == 1);
+    CHECK(events<no::MatchRejectedEvent>(raw).empty());
+}
+
+// Recorded on TradingView (2026-12-15): a level within the declared allowance stands on the tick.
+void declared_price_step_places_the_stop() {
+    struct Scaled : Host {
+        Scaled() { set_syminfo_metadata("pricescale", 4); }
+    } h;
+    auto s = limit_spec("declared-scale", 0);
+    h.calculation = [](Host& b) {
+        if (b.calculations == 1) put(b, {no::Transact{1}, "buy", "", no::Stop{10.0001}});
+    };
+    run(h, s, {9, 10.1});
+    completed(h);
+    const auto fills = events<no::ExecutionAppliedEvent>(h);
+    REQUIRE(fills.size() == 1);
+    CHECK(fills[0].resolved_price == 10);
+
+    // Synthetic control: 10.1 reaches 10, then the next bar reaches 10.25.
+    const auto unscaled = [&](double level, int bar, double expected) {
+        Host raw;
+        raw.calculation = [level](Host& b) {
+            if (b.calculations == 1) put(b, {no::Transact{1}, "buy", "", no::Stop{level}});
+        };
+        run(raw, s, {9, 10.1, 10.25});
+        completed(raw);
+        const auto stops = events<no::ExecutionAppliedEvent>(raw);
+        REQUIRE(stops.size() == 1);
+        CHECK(stops[0].interval_index() == bar);
+        CHECK(stops[0].resolved_price == expected);
+    };
+    constexpr double last = 10 + 1e-6;
+    unscaled(last, 1, 10);
+    // expectation corrected: 10 on bar 1 -> 10.25 on bar 2, because without a declared scale the engine counts in the tick's decimals (main's form for a tick without a declared scale).
+    unscaled(std::nextafter(last, 11.0), 2, 10.25);
+
+    // "But if it lies hardly past a tick, it stands on that tick."
+    // A move count alone also leaves the stop and opening raw.
+    Host pair;
+    pair.set_syminfo_metadata("minmove", 1);
+    s.price_tick = 1;
+    pair.calculation = [](Host& b) {
+        if (b.calculations == 1) put(b, {no::Transact{1}, "pair", "", no::StopLimit{10.005, 11}});
+    };
+    run(pair, s, {9, 10.1});
+    completed(pair);
+    const auto paired = events<no::ExecutionAppliedEvent>(pair);
+    REQUIRE(paired.size() == 1);
+    CHECK(paired[0].resolved_price == 10); // derived from the declared-tick rule
+}
+
+// "at its own price, if the price stands exactly n ticks beyond it;"
+void exact_depth_at_activation() {
+    Host host;
+    auto s = limit_spec("armed-depth", 1);
+    s.price_tick = 1;
+    s.limit_fill_penetration_ticks = 2;
+    host.calculation = [](Host& h) {
+        if (h.calculations == 1)
+            put(h, {no::Transact{1}, "armed", "", no::StopLimit{98, 100}});
+    };
+    REQUIRE(host.configure_native(s).status == NativeSetupStatus::Applied);
+    const Bar bars[]{ohlc(0, 95, 95, 95, 95), ohlc(1, 95, 103, 94, 102)};
+    host.run(bars, 2);
+    completed(host);
+    const auto fills = events<no::ExecutionAppliedEvent>(host);
+    REQUIRE(fills.size() == 1);
+    CHECK(fills[0].resolved_price == 100);
+    CHECK(fills[0].cursor.point.path_phase == NativePathPhase::High);
+}
+
+// Recorded on TradingView (2026-12-15): a jump to the chart close pays the close even at exact depth.
+void closing_jump_books_exact_depth() {
+    Host h;
+    auto s = limit_spec("closing-depth", 0);
+    s.input_tf = s.script_tf = "2";
+    s.price_tick = 1;
+    s.limit_fill_penetration_ticks = 2;
+    s.close_execution = NativeCloseExecution::NextEligiblePoint;
+    IntrabarPath::lower_tf lower;
+    lower.tf = "1";
+    lower.bars = {ohlc(0, 105, 106, 101, 102)};
+    s.intrabar.value = lower;
+    h.beginning = [](Host& b) {
+        put(b, {no::Transact{1}, "buy", "", no::Limit{100}});
+    };
+    REQUIRE(h.configure_native(s).status == NativeSetupStatus::Applied);
+    const auto chart = ohlc(0, 105, 106, 98, 98);
+    h.run(&chart, 1);
+    completed(h);
+    const auto fills = events<no::ExecutionAppliedEvent>(h);
+    REQUIRE(fills.size() == 1);
+    CHECK(fills[0].cursor.point.path_phase == NativePathPhase::Close);
+    CHECK(fills[0].raw_price == 98);
+    CHECK(fills[0].resolved_price == 98);
+}
+
+// "But if it lies hardly past a tick, it stands on that tick."
+// derived from the declared-tick rule: only 10.995 stays on 11.
+void placement_keeps_the_working_level() {
+    for (const double start : {10., 12.}) {
+        Host h;
+        h.set_syminfo_metadata("pricescale", 1);
+        auto s = limit_spec("placement-level", 0);
+        s.price_tick = 1;
+        s.close_execution = NativeCloseExecution::NextEligiblePoint;
+        h.calculation = [start](Host& b) {
+            if (b.calculations != 1) return;
+            put(b, {no::Transact{1}, "level", "", no::Limit{start == 10 ? 10.8 : 10.995}});
+        };
+        run(h, s, {start, 11});
+        completed(h);
+        const auto fills = events<no::ExecutionAppliedEvent>(h);
+        const std::size_t expected = start == 12;
+        CHECK(fills.size() == expected);
+        CHECK(h.native_working_requests().size() == 1 - expected);
+        for (const auto& fill : fills) CHECK(fill.resolved_price == 11);
+    }
+}
+
 }  // namespace
 
 int main() {
+    test("declared price step places the stop", declared_price_step_places_the_stop);
+    test("exact depth at activation", exact_depth_at_activation);
+    test("exact depth at the closing jump", closing_jump_books_exact_depth);
+    test("placement keeps the working level", placement_keeps_the_working_level);
+    test("fractional limit waits for its tick", fractional_limit_waits_for_its_tick);
     test("crossing-is-capped-or-carried", crossing_is_capped_or_carried);
+    test("opening depth", opening_needs_the_full_depth);
+    test("opening tick", opening_uses_the_nearest_tick);
     test("gap-open-books-the-print", gap_open_books_the_print);
+    test("better open with slippage", better_open_with_slippage);
     test("untouched-level-gates-both", untouched_level_gates_both);
     test("zero-slippage-books-the-level-on-both", zero_slippage_books_the_level_on_both);
     test("host-terms-past-the-level", host_terms_past_the_level);

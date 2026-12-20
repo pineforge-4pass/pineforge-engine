@@ -57,11 +57,11 @@ static void ccheck(const char* id, const char* name, int ok, const char* what) {
 static pf_bar_t g_b15[ACID_BARS];
 static pf_bar_t g_b5[ACID_FEED];
 
-static double ceil_tick(double p) { return ceil(p / ACID_TICK) * ACID_TICK; }
-static double buy_fill(double open) { return ceil_tick(open) + ACID_TICK; }
+// expectation corrected: 200.50 -> 200.25, because rules 1 and 13 round 200.10 to 200 before buy slippage.
+static double buy_fill(double open) { return (floor(open / ACID_TICK + 0.5) + 1) * ACID_TICK; }
 
 /* ── Records ────────────────────────────────────────────────────────── */
-enum { MAX_FILLS = 32, MAX_TFS = 128, MAX_RECALC = 32, MAX_CHECKS = 4096, MAX_REQS = 1024,
+enum { MAX_FILLS = 32, MAX_TFS = 128, MAX_RECALC = 32,
        MAX_CALLS = 8, MAX_LOT_SNAPS = 16, MAX_LOTS = 8, MAX_WSNAPS = 8, MAX_WROWS = 8,
        MAX_TAGGED = 16, MAX_REFUSALS = 16, MAX_ANCHORS = 8, MAX_TRAILS = 8, MAX_APPENDS = 4,
        MAX_XREP = 16 };
@@ -81,6 +81,10 @@ typedef struct { char id[40]; char word[48]; int same; } refusal_rec;
 typedef struct { int gi; int rc; pf_native_trail_state_v1 s; } trail_rec;
 typedef struct { char id[24]; uint32_t error; int32_t index; } append_rec;
 typedef struct { double units, avg, eq; uint64_t lots; int working; } snap_t;
+/* The margin call notice, copied inside on_margin_call: the id is borrowed for
+ * that callback only. */
+typedef struct { char id[32]; int64_t bar_time_ms; double units, fill_price, equity, required;
+                 uint64_t ticket; } margin_notice;
 
 typedef struct host_state {
     /* options */
@@ -101,11 +105,8 @@ typedef struct host_state {
     fill_rec fills[MAX_FILLS]; int nfills;
     tf_rec tfs[MAX_TFS]; int ntfs;
     recalc_rec recalcs[MAX_RECALC]; int nrecalcs;
-    pf_native_margin_view_v1 checks[MAX_CHECKS]; int nchecks;
-    pf_native_margin_view_v1 reqs[MAX_REQS]; int nreqs;
-    pf_native_margin_view_v1 callviews[MAX_CALLS]; int ncallviews;
-    pf_native_margin_call_v1 calls[MAX_CALLS]; int ncalls;
-    lots_snap lots_before, lots_after; int lots_before_taken;
+    margin_notice calls[MAX_CALLS]; int ncalls;
+    lots_snap lots_after;
     lots_snap lot_snaps[MAX_LOT_SNAPS]; int nlot_snaps;
     working_snap wsnaps[MAX_WSNAPS]; int nwsnaps;
     tagged_double liq[MAX_TAGGED]; int nliq;
@@ -270,7 +271,7 @@ static pf_native_request_v1 sized_req(double cash, uint32_t time, int reserve, c
     r.size_time = time;
     r.grid_policy = PF_NATIVE_GRID_SNAP;
     r.size_price = PF_NATIVE_SIZE_PRICE_RESOLVED;
-    r.reserve_percent_fee = (uint32_t)reserve;
+    r.skip_fee_reserve = !reserve;
     return r;
 }
 static pf_native_request_v1 leg_req(uint64_t* parent, uint32_t trigger, double offset, uint32_t rounding,
@@ -338,7 +339,7 @@ static void monday_open(host_state* st, const pf_bar_t* bar) {
         strategy_native_sized_units_v1(st->h, &r, px, 0.0, ACID_ACCOUNT_FX, &u);
         snprintf(st->sized[0].tag, sizeof st->sized[0].tag, "E1.reserve");
         st->sized[0].v = u;
-        r.reserve_percent_fee = 0;
+        r.skip_fee_reserve = 1;
         u = NAN;
         strategy_native_sized_units_v1(st->h, &r, px, 0.0, ACID_ACCOUNT_FX, &u);
         snprintf(st->sized[1].tag, sizeof st->sized[1].tag, "E1.no_reserve");
@@ -601,41 +602,20 @@ static int cb_timeframe_bar(void* user, const pf_bar_t* bar, uint32_t sub, uint3
                 && memcmp(&pulled, bar, sizeof pulled) == 0;
     return 0;
 }
-static int cb_margin_call(void* user, const pf_native_event_v1* e) {
+static void cb_margin_call(void* user, const pf_margin_call_event_v1* e) {
     host_state* st = (host_state*)user;
     if (st->ncalls < MAX_CALLS) {
-        pf_native_margin_call_v1* c = &st->calls[st->ncalls];
+        margin_notice* c = &st->calls[st->ncalls++];
         memset(c, 0, sizeof *c);
-        c->struct_size = (uint32_t)sizeof *c;
-        c->version = PF_NATIVE_API_VERSION;
-        if (strategy_native_margin_call_v1(st->h, e->ordinal, c) == PF_NATIVE_OK) {
-            ++st->ncalls;
-            take_lots(st, &st->lots_after, "CALLAFTER", c->mark);
-        }
+        snprintf(c->id, sizeof c->id, "%s", e->id ? e->id : "");
+        c->bar_time_ms = e->bar_time_ms;
+        c->units = e->units;
+        c->fill_price = e->fill_price;
+        c->equity = e->equity;
+        c->required = e->required;
+        c->ticket = e->ticket;
+        take_lots(st, &st->lots_after, "CALLAFTER", e->fill_price);
     }
-    return 0;
-}
-static int cb_margin_check(void* user, const pf_native_margin_view_v1* v, int32_t* allowed) {
-    host_state* st = (host_state*)user;
-    (void)allowed;
-    if (st->nchecks < MAX_CHECKS) st->checks[st->nchecks++] = *v;
-    return PF_NATIVE_ANSWER_DEFAULT;
-}
-static int cb_margin_requirement(void* user, const pf_native_margin_view_v1* v, pf_native_margin_decision_v1* out) {
-    host_state* st = (host_state*)user;
-    (void)out;
-    if (st->nreqs < MAX_REQS) st->reqs[st->nreqs++] = *v;
-    return PF_NATIVE_ANSWER_DEFAULT;
-}
-static int cb_margin_call_units(void* user, const pf_native_margin_view_v1* v, double* units) {
-    host_state* st = (host_state*)user;
-    (void)units;
-    if (st->ncallviews < MAX_CALLS) st->callviews[st->ncallviews++] = *v;
-    if (!st->lots_before_taken) {
-        take_lots(st, &st->lots_before, "CALLBEFORE", v->mark);
-        st->lots_before_taken = 1;
-    }
-    return PF_NATIVE_ANSWER_DEFAULT;
 }
 static int cb_anchored_level(void* user, const pf_native_anchored_level_view_v1* v, double* level) {
     host_state* st = (host_state*)user;
@@ -698,17 +678,11 @@ static pf_native_run_spec_ext_v1 ext_spec(const host_state* st) {
     e.calculation = PF_NATIVE_CALC_TRIGGER_BAR_CLOSE_AND_FILLS;
     e.max_recalculations_per_point = ACID_MAX_RECALCS;
     e.open_bar_view = PF_NATIVE_OPEN_BAR_VIEW_COMPLETE;
-    e.margin_sizing = PF_NATIVE_LIQUIDATION_SIZING_RESTORE_MINIMUM;
-    e.margin_check = PF_NATIVE_LIQUIDATION_PATH_ADVERSE_EXTREME;
     e.margin_initial_long = ACID_INITIAL_LONG;
     e.margin_initial_short = 0.0;                  /* the maintenance-only side */
     e.margin_has_maintenance_short = 1;
     e.margin_maintenance_short = ACID_MAINT_SHORT;
-    e.margin_shortfall_multiple = 1.0;
-    e.margin_equity_basis = PF_NATIVE_MARGIN_EQUITY_MARKED;
-    e.margin_level_base = PF_NATIVE_MARGIN_LEVEL_MARKED_EQUITY;
-    e.margin_liquidation_label = ACID_LIQ_LABEL;
-    e.margin_liquidation_comment = ACID_LIQ_COMMENT;
+    e.margin_shortfall_multiple = 4.0;             /* as the C++ half: four times the restore */
     e.subscriptions = g_subs;
     e.subscriptions_n = 2;
     e.subscription_sources = g_sources;
@@ -870,75 +844,14 @@ static void emit_run(host_state* st, run_out* ro) {
     snprintf(key, sizeof key, "%s.recalc.totals", p);
     cfield(key, "driven:%llu;skipped:%llu", (unsigned long long)ro->recalc_driven,
            (unsigned long long)ro->recalc_skipped);
-    {
-        int kinds[4] = {0, 0, 0, 0}, fx_n = 0, rq_n = 0;
-        uint64_t cd = ACID_FNV_OFFSET, rd = ACID_FNV_OFFSET;
-        for (i = 0; i < st->nchecks; ++i) {
-            const pf_native_margin_view_v1* q = &st->checks[i];
-            ++kinds[q->kind & 3u];
-            cd = acid_fnv_u64(cd, q->kind);
-            cd = acid_fnv_d(cd, q->signed_units);
-            cd = acid_fnv_d(cd, q->average_price);
-            cd = acid_fnv_u64(cd, q->lot_count);
-            cd = acid_fnv_d(cd, q->mark);
-            cd = acid_fnv_u64(cd, q->liquidation_resting ? 1u : 0u);
-            cd = acid_fnv_u64(cd, q->cursor_ordinal);
-            cd = acid_fnv_u64(cd, (uint64_t)q->cursor_effective_time_ms);
-            cd = acid_fnv_d(cd, q->cursor_t);
-            if (q->kind == PF_NATIVE_MARGIN_CHECK_FX_ROLL) {
-                cursor_str(cs, sizeof cs, q->cursor_ordinal, q->cursor_effective_time_ms, q->cursor_t,
-                           q->cursor_interval_index, q->cursor_provenance, q->cursor_path_phase);
-                snprintf(key, sizeof key, "%s.margin.fxroll.%02d", p, fx_n++);
-                cfield(key, "units:%s;avg:%s;lots:%llu;mark:%s;rest:%u;cur:%s", D(a, q->signed_units),
-                       D(b, q->average_price), (unsigned long long)q->lot_count, D(c, q->mark),
-                       q->liquidation_resting, cs);
-            }
-        }
-        snprintf(key, sizeof key, "%s.margin.checks", p);
-        cfield(key, "n:%d;bar_open:%d;after_applied:%d;calc:%d;fx_roll:%d;digest:%llu", st->nchecks, kinds[0],
-               kinds[1], kinds[2], kinds[3], (unsigned long long)cd);
-        for (i = 0; i < st->nreqs; ++i) {
-            const pf_native_margin_view_v1* v = &st->reqs[i];
-            rd = acid_fnv_u64(rd, v->kind);
-            rd = acid_fnv_d(rd, v->signed_units);
-            rd = acid_fnv_d(rd, v->mark);
-            rd = acid_fnv_d(rd, v->equity);
-            rd = acid_fnv_d(rd, v->required);
-            rd = acid_fnv_u64(rd, v->cursor_ordinal);
-            if (v->kind == PF_NATIVE_MARGIN_CHECK_FX_ROLL || v->required > v->equity) {
-                cursor_str(cs, sizeof cs, v->cursor_ordinal, v->cursor_effective_time_ms, v->cursor_t,
-                           v->cursor_interval_index, v->cursor_provenance, v->cursor_path_phase);
-                snprintf(key, sizeof key, "%s.margin.req.%02d", p, rq_n++);
-                cfield(key, "kind:%u;units:%s;mark:%s;eq:%s;req:%s;cur:%s", v->kind, D(a, v->signed_units),
-                       D(b, v->mark), D(c, v->equity), D(d, v->required), cs);
-            }
-        }
-        snprintf(key, sizeof key, "%s.margin.reqs", p);
-        cfield(key, "n:%d;digest:%llu", st->nreqs, (unsigned long long)rd);
-    }
-    for (i = 0; i < st->ncallviews; ++i) {
-        const pf_native_margin_view_v1* v = &st->callviews[i];
-        cursor_str(cs, sizeof cs, v->cursor_ordinal, v->cursor_effective_time_ms, v->cursor_t,
-                   v->cursor_interval_index, v->cursor_provenance, v->cursor_path_phase);
-        snprintf(key, sizeof key, "%s.margin.callview.%02d", p, i);
-        cfield(key, "units:%s;avg:%s;lots:%llu;mark:%s;eq:%s;req:%s;cur:%s", D(a, v->signed_units),
-               D(b, v->average_price), (unsigned long long)v->lot_count, D(c, v->mark), D(d, v->equity),
-               D(e, v->required), cs);
-    }
     for (i = 0; i < st->ncalls; ++i) {
-        const pf_native_margin_call_v1* x = &st->calls[i];
-        cursor_str(cs, sizeof cs, x->cursor_ordinal, x->cursor_effective_time_ms, x->cursor_t,
-                   x->cursor_interval_index, x->cursor_provenance, x->cursor_path_phase);
+        const margin_notice* x = &st->calls[i];
         snprintf(key, sizeof key, "%s.margin.call.%02d", p, i);
-        cfield(key, "ord:%llu;inc:%llu;app:%llu;side:%u;mark:%s;eq:%s;req:%s;liq:%s;u:%s;pb:%s;pa:%s;cur:%s",
-               (unsigned long long)x->ordinal, (unsigned long long)x->incarnation,
-               (unsigned long long)x->applied_ordinal, x->side, D(a, x->mark), D(b, x->equity), D(c, x->required),
-               D(d, x->liquidation_price), D(e, x->units), D(f, x->position_before), D(g, x->position_after), cs);
+        cfield(key, "id:%s;bar:%lld;u:%s;fp:%s;eq:%s;req:%s;tkt:%llu", x->id, (long long)x->bar_time_ms,
+               D(a, x->units), D(b, x->fill_price), D(c, x->equity), D(d, x->required),
+               (unsigned long long)x->ticket);
     }
-    if (st->ncalls > 0) {
-        emit_lots(p, "CALLBEFORE", &st->lots_before);
-        emit_lots(p, "CALLAFTER", &st->lots_after);
-    }
+    if (st->ncalls > 0) emit_lots(p, "CALLAFTER", &st->lots_after);
     for (i = 0; i < st->nliq; ++i) {
         snprintf(key, sizeof key, "%s.liq.%s", p, st->liq[i].tag);
         cfield(key, "%s", D(a, st->liq[i].v));
@@ -1080,9 +993,6 @@ static host_state* run_c(const char* tag, int stream, int magnify, int typed_con
     cb.on_margin_call = cb_margin_call;
     cb.on_recalculate = cb_recalculate;
     cb.on_sub_bar = cb_sub_bar;
-    cb.on_margin_requirement = cb_margin_requirement;
-    cb.on_margin_check = cb_margin_check;
-    cb.on_margin_call_units = cb_margin_call_units;
     cb.on_anchored_level = cb_anchored_level;
     st->h = strategy_native_host_create_v1(&cb);
     if (!st->h) {

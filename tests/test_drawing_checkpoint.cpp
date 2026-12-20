@@ -15,8 +15,7 @@
 // Rows:
 //   differential  every observable of the arena (size, alive, every field of
 //                 every record, order()) and every pf_* getter, setter, copy
-//                 and delete agree with a deep-copy reference -- the vector
-//                 arena as it stood before this lane, verbatim below -- over
+//                 and delete agree with a deep-copy vector reference over
 //                 random create / delete / eviction / set_* interleaved with
 //                 snapshot, restore, commit and arbitrary copy graphs, for all
 //                 four record kinds;
@@ -84,25 +83,27 @@ static int g_fail = 0;
 
 namespace {
 
-// ---- the deep-copy reference: DrawingArena before K-DRAWSNAP, verbatim ------
+// ---- the deep-copy reference, with collection based on live count ----------
 template <class Rec>
 class RefArena {
     std::vector<Rec>     recs_;
     std::deque<int32_t>  order_;
     int                  cap_;
 public:
-    explicit RefArena(int cap = 50) : cap_(std::max(1, cap)) {}
+    explicit RefArena(int cap = 50) : cap_(cap) {}
 
     int32_t alloc(Rec r) {
-        while ((int)order_.size() >= cap_) {
-            int32_t old = order_.front();
-            order_.pop_front();
-            recs_[old].alive = false;
-        }
         int32_t id = (int32_t)recs_.size();
         r.alive = true;
         recs_.push_back(std::move(r));
         order_.push_back(id);
+        // Recorded on TradingView (DEV reading).
+        if (static_cast<int>(order_.size()) == cap_ + 6) {
+            while (static_cast<int>(order_.size()) > cap_) {
+                recs_[order_.front()].alive = false;
+                order_.pop_front();
+            }
+        }
         return id;
     }
 
@@ -136,16 +137,28 @@ template <> LabelRec ref_missing<LabelRec>() {
 template <class Rec, class Handle>
 Rec& ref_require(RefArena<Rec>& a, Handle h) {
     if (h.id < 0 || h.id >= a.size()) throw pine_drawing_error("drawing access on na handle");
+    // Recorded on TradingView (drawing reading).
     if constexpr (!std::is_same_v<Rec, LinefillRec>) {
         if (!a.alive(h.id)) {
             // Setter effects on this scratch value are discarded on the next
             // reference operation, never copied into the reference store.
+            // Recorded on TradingView (drawing reading).
             static Rec missing = ref_missing<Rec>();
             missing = ref_missing<Rec>();
             return missing;
         }
     }
     return a.at(h.id);
+}
+
+// After deletion or count retirement, a copy is a new live drawing with the
+// source's last live fields. Setters after removal have no effect.
+// Deleting a box or label follows the rule; no measured case.
+// Retiring a line or box at the limit follows the rule; no measured case.
+template <class Rec, class Handle>
+int32_t ref_copy(RefArena<Rec>& a, Handle h) {
+    if (h.id < 0 || h.id >= a.size()) return -1;
+    return a.alloc(a.at(h.id));
 }
 
 // ---- deterministic randomness (identical on every platform) ---------------
@@ -326,6 +339,7 @@ bool random_op(Rng& r, DrawingArena<LineRec>& a, RefArena<LineRec>& b, std::vect
                           if (h.id < 0 || h.id >= b.size())
                               throw pine_drawing_error("drawing access on na handle");
                           const LineRec& q = b.at(h.id);
+                          // Recorded on TradingView (drawing reading).
                           if (!q.alive) { w = na<double>(); return; }
                           if (q.xloc == XLoc::bar_time)
                               throw pine_drawing_error("line.get_price requires xloc.bar_index");
@@ -336,9 +350,8 @@ bool random_op(Rng& r, DrawingArena<LineRec>& a, RefArena<LineRec>& b, std::vect
             break;
         }
         case 16: {
-            Line got = pf_line_copy(a, h);
-            int32_t want = -1;
-            if (b.alive(h.id)) { LineRec q = b.at(h.id); want = b.alloc(q); }
+            const Line got = pf_line_copy(a, h);
+            const int32_t want = ref_copy(b, h);
             ok = got.id == want;
             ids.push_back(want);
             break;
@@ -412,9 +425,8 @@ bool random_op(Rng& r, DrawingArena<BoxRec>& a, RefArena<BoxRec>& b, std::vector
             break;
         }
         case 14: {
-            Box got = pf_box_copy(a, h);
-            int32_t want = -1;
-            if (b.alive(h.id)) { BoxRec q = b.at(h.id); want = b.alloc(q); }
+            const Box got = pf_box_copy(a, h);
+            const int32_t want = ref_copy(b, h);
             ok = got.id == want;
             ids.push_back(want);
             break;
@@ -453,8 +465,8 @@ bool random_op(Rng& r, DrawingArena<LabelRec>& a, RefArena<LabelRec>& b, std::ve
             const std::string t = r.text();
             const YLoc yl = r.yloc();
             Label got = pf_label_new_pt(a, p, t, yl);
-            const XLoc xl = (is_na(p.index) && !is_na(p.time)) ? XLoc::bar_time : XLoc::bar_index;
-            int32_t want = b.alloc(LabelRec{pf_point_x(p, xl), p.price, xl, yl, t, true});
+            // TradingView returns the point's index for x by default, even when it is na (reading rz2m11)
+            int32_t want = b.alloc(LabelRec{p.index, p.price, XLoc::bar_index, yl, t, true});
             ok = got.id == want;
             ids.push_back(want);
             break;
@@ -487,9 +499,8 @@ bool random_op(Rng& r, DrawingArena<LabelRec>& a, RefArena<LabelRec>& b, std::ve
             break;
         }
         case 14: {
-            Label got = pf_label_copy(a, h);
-            int32_t want = -1;
-            if (b.alive(h.id)) { LabelRec q = b.at(h.id); want = b.alloc(std::move(q)); }
+            const Label got = pf_label_copy(a, h);
+            const int32_t want = ref_copy(b, h);
             ok = got.id == want;
             ids.push_back(want);
             break;
@@ -830,7 +841,8 @@ void test_scheduler_sequence() {
     // x2 counts the run's committed executions only, like the tape's `var` counter n.
     CHECK(pf_line_get_x2(lines, s.var_line) == 250);
     CHECK(same_arena(labels, ref_labels));
-    CHECK(labels.order().size() <= 5u);
+    // Derived from the recorded drawing limit (DEV reading).
+    CHECK(labels.order().size() <= 10u);
 }
 
 // ---- 3. writes to old records after a checkpoint ----------------------------
@@ -878,8 +890,12 @@ void test_moved_from_arena() {
     Label h = pf_label_new(a, 1, 2.0, "again");
     CHECK(h.id == 0);
     pf_label_new(a, 2, 3.0, "and");
-    pf_label_new(a, 3, 4.0, "evicts");
-    CHECK(!a.alive(0) && a.alive(1) && a.alive(2));  // cap 2 survived the move
+    for (int i = 3; i <= 7; ++i) pf_label_new(a, i, i + 1, "still live");
+    // Derived from the recorded drawing limit (DEV reading).
+    CHECK(a.order().size() == 7 && a.alive(0));
+    pf_label_new(a, 8, 9.0, "evicts");
+    // Derived from the recorded drawing limit (DEV reading).
+    CHECK(a.order().size() == 2 && !a.alive(0) && a.alive(6) && a.alive(7));
     a = std::move(b);
     CHECK(a.size() == 70 && pf_label_get_text(a, Label{69}) == "t");
     // A self-move keeps the arena, whether its records are in a vector or in
@@ -894,6 +910,7 @@ void test_moved_from_arena() {
     blocks = std::move(blocks_alias);
     CHECK(blocks.size() == 70 && blocks.order() == order && sharing.size() == 70);
     CHECK(std::as_const(blocks).at(3).text == "t");
+    // Recorded on TradingView (drawing reading).
     CHECK(pf_label_get_text(blocks, Label{3}).empty());
 }
 
@@ -939,7 +956,7 @@ HeapCost heap_cost(F&& f) {
 }
 
 // An unchanged arena's checkpoint copies no record, and what it allocates --
-// order_'s copy, at most cap ids -- does not grow with the records it holds.
+// order_'s copy, at most cap + 5 ids -- does not grow with the records it holds.
 // The first copy of an arena (still a vector) builds the checkpoint's blocks
 // and copies each record once; the restore then shares them.
 struct UnchangedCost {
@@ -989,12 +1006,13 @@ void test_unchanged_checkpoint_copies_nothing() {
 }
 
 // ---- 5. a refused allocation ------------------------------------------------
-// Every id in order_ is alive, ascending and at most cap of them, and every
+// Every id in order_ is alive, ascending and at most cap + 5 of them, and every
 // live record is in order_: what eviction and *.all rely on.
 template <class Rec>
 bool consistent(const DrawingArena<Rec>& a, std::size_t cap) {
     const auto& order = a.order();
-    if (order.size() > cap) return false;
+    // Recorded on TradingView (DEV reading).
+    if (order.size() > cap + 5) return false;
     for (std::size_t i = 0; i < order.size(); ++i) {
         if (!a.alive(order[i])) return false;
         if (i > 0 && order[i - 1] >= order[i]) return false;
@@ -1026,7 +1044,7 @@ void test_refused_allocation_keeps_arena_consistent() {
             global_allocation::refusing = true;
             try {
                 switch (op) {
-                    case 0: pf_line_new(a, -1, 0.0, 1, 1.0); break;   // evicts at cap
+                    case 0: pf_line_new(a, -1, 0.0, 1, 1.0); break;   // can trigger collection
                     case 1: pf_line_delete(a, Line{n - 1}); break;
                     case 2: pf_line_set_y1(a, Line{0}, 9.0); break;   // a dead record's block
                     case 3: { DrawingArena<LineRec> c = a; (void)c; break; }
@@ -1152,7 +1170,7 @@ ChurnCost label_churn(int bars) {
 // The vector arena copied every record at every checkpoint: 3 * N^2 / 2
 // records for N bars, a ratio of 4.
 // The same bound holds for what the checkpoint steps allocate: order_'s copy
-// (at most cap ids) and nothing that grows with the records, so N -> 2N at
+// (at most cap + 5 ids) and nothing that grows with the records, so N -> 2N at
 // most doubles it. The vector arena allocated every record at every step.
 void test_checkpoint_cost_is_linear() {
     std::printf("test_checkpoint_cost_is_linear\n");

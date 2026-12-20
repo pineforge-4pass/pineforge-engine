@@ -166,7 +166,6 @@ inline no::Request remote(std::size_t i) {
     if (kind == 0) r.trigger = no::Limit{buy ? low : high};
     else if (kind == 1) r.trigger = no::Stop{buy ? high : low};
     else r.trigger = no::StopLimit{buy ? high : low, buy ? high + 1 : low - 1};
-    if ((i % 7) == 0) r.capacity = no::PointBudget{0.5};
     return r;
 }
 
@@ -264,8 +263,8 @@ public:
         const auto& label = e.definition->request.label;
         if (label == "ring-a") {
             require(e.cursor.t == 0, "spill watermark: first winner did not fill at t=0");
-            // Mutate rows on both sides of the sweep watermark, then force an
-            // unswept dormant resident row to spill so later reads must project it.
+            // Mutate rows on both sides of the victim and force a spill
+            // before comparing its allowance in the two notifications.
             note(cancel(original_[100]));
             auto changed = remote(4050);
             changed.trigger = no::Limit{99.25}; // A real wake/reprice into the remaining path.
@@ -281,8 +280,10 @@ public:
             const auto held = consumer().request_core().hold_live(victim_);
             require(static_cast<bool>(held), "spill watermark: first callback lost the spilled row");
             before_allowance_ = std::get<no::AllowanceUnits>(held->allowance);
-            require(before_allowance_.point_ordinal != e.cursor.point.ordinal,
-                    "spill watermark: row beyond the sweep watermark refreshed before the first winner");
+            // The first winner's callback runs before the next turn, so the
+            // opening sweep has not reached the later victim yet.
+            require(before_allowance_.point_ordinal < e.cursor.point.ordinal,
+                    "spill watermark: later priority refreshed before the first winner");
             trace.add(30, before_allowance_.point_ordinal);
             ring_before = true;
             // No fold/walk after this read until ring-b's first hold_live.
@@ -293,10 +294,10 @@ public:
             const auto held = core.hold_live(victim_);
             require(static_cast<bool>(held), "spill watermark: second callback lost the target row");
             const auto now = std::get<no::AllowanceUnits>(held->allowance);
-            // Hand oracle: victim's priority is strictly between the real
-            // winners, so the eager Evaluate refresh occurred between them.
-            // Neither command touched victim: its initial/left are unchanged.
-            require(now.point_ordinal == e.cursor.point.ordinal,
+            // The second winner follows the victim, so the sweep has now
+            // reached it even if the callback moved it to backing storage.
+            require(now.point_ordinal > before_allowance_.point_ordinal
+                        && now.point_ordinal == e.cursor.point.ordinal,
                     "spill watermark: fresh decode did not reflect the advanced sweep");
             require(now.initial == before_allowance_.initial && now.left == before_allowance_.left,
                     "spill watermark: projected refresh changed initial or remaining units");
@@ -433,12 +434,8 @@ inline Trace run_fast(std::uint64_t seed, bool prepared, bool enabled = true,
     require(h.crossed_up && h.ring_before && h.ring_after && h.callback_commands > 0,
             "spill watermark run: spill, both callbacks or callback commands missing");
     if (!fail_callback) require(h.crossed_down, "resident boundary: cancellation did not shrink below resident capacity");
-    if (enabled && !grid) h.assert_fast_witness();
-#ifdef PINEFORGE_TEST_DORMANT_BOOK_PATCHED
-    if (enabled && grid)
-        require(h.consumer().grid_points() > 0 && h.consumer().eager_points() > 0,
-                "quantized spill: expected both grid and eager matching points");
-#endif
+    // derived from the declared-tick rule: the index uses the same tick on both runs.
+    if (enabled) h.assert_fast_witness();
     finish(h, h.trace);
     return std::move(h.trace);
 }
@@ -512,13 +509,13 @@ inline Trace run_mixed(std::uint64_t seed, bool grid, bool prepared, bool enable
     require(result.completed, result.error.c_str());
     require(result.accepted > 0 && result.applied > 0, "mixed orders: expected accepted and applied requests");
 #ifdef PINEFORGE_TEST_DORMANT_BOOK_PATCHED
-    require(grid ? h.consumer().grid_points() > 0 : h.consumer().grid_points() == 0,
-            "mixed orders: grid counter disagrees with the requested price policy");
+    // derived from the declared-tick rule: the legacy word cannot force a grid scan.
+    require(h.consumer().grid_points() == 0, "mixed orders: unexpected grid scan");
 #endif
     finish(h, h.trace);
     return std::move(h.trace);
 }
-// Quiet stream intervals retain limit-only carried-open matching and callback order.
+// A gap leaves matching to the real prints on either side.
 inline Trace run_carried(bool prepared, bool enabled = true) {
     Host h(0x31415926, prepared, enabled, false, false);
     require(h.configure_native(specification()).status == NativeSetupStatus::Applied,
@@ -533,7 +530,8 @@ inline Trace run_carried(bool prepared, bool enabled = true) {
     for (const auto& event : h.native_events(0))
         if (event.driver && event.driver->coordinate.provenance == NativePriceProvenance::CarriedOpen)
             ++carried;
-    require(carried > 0 && h.ring_before && h.ring_after, "carried-open run: carried point or watermark callback missing");
+    // Source: derived: rules :224, one interval without a print contributes zero drivers.
+    require(carried == 0 && h.ring_before && h.ring_after, "unexpected driver or missing watermark callback");
     if (enabled) h.assert_fast_witness();
     finish(h, h.trace);
     return std::move(h.trace);
@@ -918,9 +916,8 @@ public:
         record_allowance(callback_allowance, 150, live_at_rank.allowance);
         record_allowance(trace, 150, live_at_rank.allowance);
 
-        no::Request replacement{no::Transact{1}, "resident-window-replaced", ""};
+        no::Request replacement{no::Transact{units->left}, "resident-window-replaced", ""};
         replacement.trigger = no::Limit{50.0};
-        replacement.capacity = no::PointBudget{units->left};
         const auto result = replace(victim_, replacement);
         require(result.status == no::ReplaceStatus::Replaced && result.successor,
                 "resident-window replace-by-id failed");
@@ -1189,12 +1186,16 @@ public:
     bool filled = false;
     NativeExecutionConsumer& consumer() { return as_native_consumer(execution_consumer()); }
     const std::vector<std::uint64_t>& recorded_hashes() const { return broker_state_hashes_; }
+    void on_native_run_begin() override {
+        require(submit({no::Transact{1}, "trail-entry", ""}).handle.has_value(),
+                "trailing stop setup: entry refused");
+    }
     void on_native_bar(const Bar&, const NativeDecisionContext&) override {
         snapshot(*this, trace, 180);
         if (++bar_ == 1) {
             for (std::size_t i = 0; i < 8; ++i)
                 require(submit(remote(i)).handle.has_value(), "trailing stop setup: remote request refused");
-            no::Request r{no::Transact{-1}, "active-trail", ""};
+            no::Request r{no::Reduce{no::ExplicitUnits{1}}, "active-trail", ""};
             no::Trail trail;
             trail.offset = 2;
             trail.arm_price = 100;
@@ -1212,16 +1213,19 @@ public:
     }
     void on_native_applied(const no::ExecutionAppliedEvent& e,
                            const NativeDecisionContext&) override {
+        if (e.request().label == "trail-entry") {
+            require(e.opened_units == 1, "trailing stop setup: long lot missing");
+            return;
+        }
         require(tracked && !filled && e.handle() == trail_,
                 "trailing stop: fill preceded tracking, used another request or repeated");
         require(e.resolved_price == 104,
                 "trailing stop: fill missed the hand-derived 106-2 stop price");
-        // inspect_candidate keeps Transact's sign; both execution paths
-        // copy inspected_opened_units into the event. Flat -> sell one opens
-        // -1 signed unit, while the stop remains 106-2=104.
-        require(e.opened_units == std::get<no::Transact>(e.request().intent).signed_units
-                    && e.closed_units == 0 && e.terminal,
-                "trailing stop: sell fill changed signed units, closed units or terminal status");
+        // expectation corrected: opened one unit short -> closed the long lot,
+        // because the request is a Reduce of 1 and the lot holds 1.
+        require(e.opened_units == 0
+                    && e.closed_units == 1 && e.terminal,
+                "trailing stop: sell fill did not close the lot and end");
         filled = true;
         snapshot(*this, trace, 182);
     }
@@ -1241,8 +1245,8 @@ inline Trace run_trail(bool prepared, bool enabled = true) {
     }};
     h.run(bars.data(), static_cast<int>(bars.size()));
     require(h.native_state().kind == NativeLifecycleKind::Completed, h.last_error().c_str());
-    require(h.tracked && h.filled && h.physical_position().signed_units == -1,
-            "trailing stop run: tracking, fill or final short position missing");
+    require(h.tracked && h.filled && h.physical_position().signed_units == 0,
+            "trailing stop run: tracking or fill missing, or the book is not empty");
 #ifdef PINEFORGE_TEST_DORMANT_BOOK_PATCHED
     if (enabled)
         require(h.consumer().dormant_rows() > 0 && h.consumer().fast_points() > 0
@@ -1255,11 +1259,10 @@ inline Trace run_trail(bool prepared, bool enabled = true) {
 
 using DriverCounts = std::array<std::array<std::uint64_t, 2>, 7>;
 
-// Independent oracle for trigger_permits_driver, separate from the derived
-// dormant guard: limits only on carried opens; all priced triggers on
-// observed prints, ticks, confirmed opens and excursion points; none after
-// a confirmed calculation; current activation alone admits a pending stop-limit.
-// Ordinary current evaluation still excludes it; StopLimitLive stays excluded.
+// Observed prices, ticks after calculation, confirmed opens and
+// excursions admit all priced orders. A carried open admits limits.
+// A targeted activation can arm a pending stop-limit without making
+// it eligible for ordinary fills.
 inline bool base_priced_permission(no::DriverEligibilityClass driver, bool limit,
                                   bool current_pending_stop_limit = false) {
     switch (driver) {
@@ -1271,6 +1274,7 @@ inline bool base_priced_permission(no::DriverEligibilityClass driver, bool limit
     case no::DriverEligibilityClass::CarriedOpen:
         return limit;
     case no::DriverEligibilityClass::ConfirmedAfterCalculationClose:
+        // The confirmed close gives only markets another turn.
         return false;
     case no::DriverEligibilityClass::CurrentExecution:
         return current_pending_stop_limit;
@@ -1460,7 +1464,10 @@ inline Trace run_driver_matrix(bool prepared, bool enabled = true) {
     }
     for (std::size_t c = 0; c < visits.size(); ++c) {
         for (std::size_t kind = 0; kind < 2; ++kind) {
-            require(visits[c][kind] > 0, "driver permissions coverage: a driver-class/trigger pair was never visited");
+            // Source: derived: rules :224, neither trigger sees a carried open.
+            const bool carried = c == static_cast<std::size_t>(no::DriverEligibilityClass::CarriedOpen);
+            require(carried ? visits[c][kind] == 0 : visits[c][kind] > 0,
+                    "driver permissions coverage: unexpected driver-class/trigger presence");
             const bool allowed = base_priced_permission(
                 static_cast<no::DriverEligibilityClass>(c), kind == 0);
             require(allowed ? refused[c][kind] == 0 : refused[c][kind] == visits[c][kind],

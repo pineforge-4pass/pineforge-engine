@@ -13,9 +13,9 @@ unchanged.
 from __future__ import annotations
 import os as _pf_os
 
-_pf_private_fixture = _pf_os.path.join(_pf_os.path.dirname(_pf_os.path.dirname(_pf_os.path.abspath(__file__))), "tests", "fixtures", "symbol_calendar", "xc-cal-aapl15", "calendar.json")
+_pf_private_fixture = _pf_os.path.join(_pf_os.path.dirname(_pf_os.path.dirname(_pf_os.path.abspath(__file__))), "tests", "fixtures", "symbol_calendar", "xc-cal-us_eq_a15", "calendar.json")
 if not _pf_os.path.exists(_pf_private_fixture):
-    print("SKIP private fixtures not present: tests/fixtures/symbol_calendar/xc-cal-aapl15/calendar.json")
+    print("SKIP private fixtures not present: tests/fixtures/symbol_calendar/xc-cal-us_eq_a15/calendar.json")
     raise SystemExit(77)
 
 import hashlib
@@ -47,8 +47,8 @@ class TapeTests(unittest.TestCase):
     def test_the_fixtures_calendars_are_their_tapes(self) -> None:
         for slug, symbol, days in (("xc-cal-xau15", "OANDA:XAUUSD", 1308),
                                    ("xc-cal-eurusd15-full", "OANDA:EURUSD", 1308),
-                                   ("xc-cal-aapl15", "NASDAQ:AAPL", 275),
-                                   ("xc-cal-f15", "NYSE:F", 275),
+                                   ("xc-cal-us_eq_a15", "NASDAQ:US_EQ_A", 275),
+                                   ("xc-cal-us_eq_b15", "NYSE:US_EQ_B", 275),
                                    ("xc-cal-nifty15", "NSE:NIFTY", 270)):
             with self.subTest(slug=slug):
                 tape = FIXTURES / slug

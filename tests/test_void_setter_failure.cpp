@@ -343,9 +343,7 @@ void selected_quote_refusal_keeps_run_clean() {
     // Match the source-run fixture of test_selected_quote_seal: 61 minute
     // inputs, a 15-minute chart, magnification, and a window over the whole feed.
     // The native-module wrapper cannot drive this shape: it rejects magnification.
-    // expectation corrected: 4 input bars -> 61 input bars, because this control
-    // now uses the magnified source fixture. Callback counts are checked against
-    // the engine's chart-bar count and an independent fresh handle.
+    // Compare callbacks with the chart-bar count and an independent fresh handle.
     std::vector<Bar> bars;
     bars.reserve(61);
     for (int i = 0; i <= 60; ++i) {
@@ -843,6 +841,7 @@ void invalid_values() {
         const char* args;
     };
     const NumericCase rows[] = {
+        // 1e-8 -> refusal, because a declared symbol tick must be positive.
         {strategy_set_syminfo_mintick, 0.0, "price tick", "0", "{\"field\":\"price_tick\"}"},
         {strategy_set_syminfo_mintick, -0.01, "price tick", "-0.01", "{\"field\":\"price_tick\"}"},
         {strategy_set_syminfo_mintick, std::numeric_limits<double>::quiet_NaN(),

@@ -1,22 +1,6 @@
-// test_security_range_start_na_warmup — pins the opt-in HTF warmup flag.
-//
-// The engine run flag ``security_range_start_na_warmup`` (carried through the
-// existing syminfo_metadata channel as an epoch-ms range start) makes every
-// ``request.security`` series:
-//   (a) start aggregation at the range start (drop pre-range input bars);
-//   (b) na-warm its embedded ``ta.ema`` per TradingView's *built-in* semantics
-//       — na until ``length`` HTF bars accumulate, then seed with the SMA of
-//       those first ``length`` values, then recurse; and
-//   (c) expose plain security expressions (here the completed HTF close) only
-//       from the first COMPLETED HTF bar at/after the range start.
-//
-// This fixture drives one HTF ("60" aggregated from "15") request.security with
-// an embedded ta.ema(close, 3) end-to-end through the engine and asserts the
-// exact per-completed-bar sequences with the flag on and off. Only the cut
-// changes: the extra close in the untrimmed run participates in its seed.
-//
-// Without the cut, hour zero would enter the seed in the flag-on run too.
-//
+// The stated data date excludes the previous evening's hourly close.
+// Without an origin that close contributes to the three-bar EMA seed.
+// Both runs use the same chart prices and the same requested warmup.
 // The rows whose expectation was corrected for #1380 are instances of the
 // requested ta.ema warm-up measured on TradingView with owned scripts
 // (2026-12-07): na until the length-th requested close, then their mean (see
@@ -78,15 +62,14 @@ public:
 
 // 8 hours of 15m bars (4 bars/hour). Hour k's four bars all carry close
 // hour_close[k], so the aggregated hourly close is unambiguously hour_close[k].
-// Hour 0 (ts 0..2.7e6) lies BEFORE the range start (3.6e6) and is dropped when
-// the flag is on. Hour 7 never completes (no following bar), matching the
-// aggregator's boundary-flush rule.
+// Start at 23:00 so hour 0 is the only hourly open on the preceding date.
+// The declared run must drop it, regardless of the stated hour.
 static std::vector<Bar> make_feed() {
     const double hour_close[8] = {999.0, 10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0};
     std::vector<Bar> bars;
     for (int h = 0; h < 8; ++h) {
         for (int q = 0; q < 4; ++q) {
-            int64_t ts = static_cast<int64_t>(h) * 3600000
+            int64_t ts = static_cast<int64_t>(23 + h) * 3600000
                        + static_cast<int64_t>(q) * 900000;
             double c = hour_close[h];
             bars.push_back(Bar{c, c, c, c, 100.0, ts});
@@ -95,8 +78,9 @@ static std::vector<Bar> make_feed() {
     return bars;
 }
 
-// range start = start of hour 1 (drops hour 0).
-static const double kRangeStartMs = 3600000.0;
+// The next midnight is hour 1. Keep the original seven-close and
+// eight-close seed checks on either side of the date boundary.
+static const double kRangeStartMs = 24 * 3600000.0;
 
 void test_flag_on_na_warm_and_trim() {
     RangeStartWarmupHarness strat;

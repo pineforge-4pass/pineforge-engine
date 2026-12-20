@@ -18,6 +18,7 @@ from pathlib import Path
 import re
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -58,6 +59,7 @@ def trade_fixture():
             "max_drawdown": -0. if index == 4 else .00000051,
             "qty": qty,
             "commission": .123456789,
+            "entry_commission": .05,
             "entry_bar_index": minute,
             "exit_bar_index": minute + 1,
             "open_at_end": index == 4,
@@ -81,6 +83,9 @@ class HarnessLibrary(SinkLibrary):
         self.engine_view, self.sizes = [], []
         super().__init__(pnls=tuple(trade["pnl"] for trade in trades),
                          fault=fault, bad_field=bad_field)
+        if trades and "cumulative_pnl" in trades[0]:
+            self.strategy_set_trade_totals_fd_v1 = self.export(
+                "strategy_set_trade_totals_fd_v1", self.install_totals)
         for name in ("strategy_set_trace_enabled",
                      "strategy_set_broker_state_hash_recording",
                      "strategy_set_trade_start_time"):
@@ -111,6 +116,10 @@ class HarnessLibrary(SinkLibrary):
             self.sizes.append(os.path.getsize(self.path))
         super().free(state)
 
+    def install_totals(self, state, fd):
+        self.totals_fd = fd
+        return 0
+
     def receipt(self, state, pointer):
         result = super().receipt(state, pointer)
         # Independent engine-side expectation from the fixture feed, not a
@@ -125,6 +134,9 @@ class HarnessLibrary(SinkLibrary):
         native_trades = (rs.TradeC * len(self.trades))()
         rows = []
         for index, trade in enumerate(self.trades):
+            if hasattr(self, "totals_fd"):
+                os.write(self.totals_fd, struct.pack(
+                    "=dQ", trade["cumulative_pnl"], trade["closes_before_entry"]))
             for field, _ctype in rs.TradeC._fields_:
                 setattr(native_trades[index], field, trade[field])
             sink_trade = dict(trade, n=index + 1,
@@ -268,6 +280,27 @@ def test_fixture_sink_csv_equals_array_bytes(tmp_path, monkeypatch, empty, windo
     assert library.calls.index("report_free") < library.calls.index("strategy_free")
 
 
+@pytest.mark.parametrize("streamed", [False, True])
+def test_csv_keeps_the_last_dollar_after_cancellation(tmp_path, monkeypatch, streamed):
+    monkeypatch.setenv(rs.REPORT_SINK_ENV, str(int(streamed)))
+    trades = trade_fixture()[:3]
+    gain = float(2**53)
+    for i, (pnl, total) in enumerate(((gain, gain), (-gain, 0.0), (1.0, 1.0))):
+        trades[i].update(pnl=pnl, cumulative_pnl=total, closes_before_entry=i)
+    source = bars.csv_file(tmp_path, count=8)
+    report = strategy(HarnessLibrary(trades)).run(source)
+    try:
+        path = tmp_path / "trades.csv"
+        rs.write_engine_trades_csv(report["trades"], path)
+        with path.open(newline="") as stream:
+            rows = list(csv.DictReader(stream))
+        assert [r["Cumulative PnL"] for r in rows if r["Trade #"] == "3"] == [
+            "1.000000", "1.000000"]
+    finally:
+        if streamed:
+            report.close()
+
+
 def test_sink_csv_is_forward_only_and_keeps_the_legacy_cells(tmp_path, monkeypatch):
     monkeypatch.setenv("PINEFORGE_REPORT_SINK", "1")
     source = bars.csv_file(tmp_path, count=8)
@@ -321,6 +354,54 @@ def invoke_main(tmp_path, monkeypatch, library, output, *, extra=()):
         "--no-trim-output", "--output", str(output), *extra,
     ])
     return rs.main()
+
+
+def _lot_part(price, profit, total, *, fee=2, marked=False, second=False):
+    trade = trade_fixture()[0]
+    # Whole amounts still require floating point tokens in the trade stream.
+    entry, qty = (105.0, 1.0) if second else (100.0, 2.0)
+    price, profit, fee = float(price), float(profit), float(fee)
+    paid = fee if second else fee / 2
+    trade.update(entry_price=entry, exit_price=price, qty=qty, pnl=profit,
+                 pnl_pct=100 * profit / (entry * qty), entry_commission=paid,
+                 commission=paid + fee, open_at_end=marked, close_cause=6 if marked else 1,
+                 entry_incarnation=2 if second else 1, entry_bar_index=3 if second else 1,
+                 exit_bar_index=4 if price == 106 else 2)
+    trade["entry_time"] = bars.T0 + trade["entry_bar_index"] * 60000
+    trade["exit_time"] = bars.T0 + trade["exit_bar_index"] * 60000
+    if total is not None:
+        trade.update(cumulative_pnl=total, closes_before_entry=int(second))
+    return trade
+
+
+@pytest.mark.parametrize("streamed", [False, True], ids=["arrays", "sink"])
+@pytest.mark.parametrize("trades,expected", [
+    # Buy four at 100. Selling two at 105 earns 7, but the other two still carry 1.
+    pytest.param([_lot_part(105, 7, 6)], [(7, 6)], id="partial"),
+    pytest.param([_lot_part(105, 7, 6), _lot_part(106, 9, 16)],
+                 [(9, 16), (7, 6)], id="remainder"),
+    # Buy one more at 105. Each mark adds only its own profit to 7 - 1 - 2.
+    pytest.param([_lot_part(105, 7, 6), _lot_part(106, 9, 13, marked=True),
+                  _lot_part(106, -3, 1, marked=True, second=True)],
+                 [(-3, 1), (9, 13), (7, 6)], id="two-open-lots"),
+    pytest.param([_lot_part(105, 10, 10, fee=0), _lot_part(106, 12, 22, fee=0)],
+                 [(12, 22), (10, 10)], id="no-fees"),
+    pytest.param([_lot_part(105, 7, None)], [(7, 7)], id="legacy-library"),
+])
+def test_trade_csv_accounts_for_fees_on_open_lots(
+        tmp_path, monkeypatch, capsys, streamed, trades, expected):
+    monkeypatch.setenv(rs.REPORT_SINK_ENV, str(int(streamed)))
+    path = tmp_path / "trades.csv"
+    library = HarnessLibrary(trades)
+    assert invoke_main(tmp_path, monkeypatch, library, path) == 0
+    assert bool(library.installed) == streamed
+    with path.open(newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    assert [(r["Net PnL"], r["Cumulative PnL"]) for r in rows] == [
+        (f"{profit:.6f}", f"{total:.6f}") for profit, total in expected for _ in range(2)]
+    notices = [line for line in capsys.readouterr().out.splitlines()
+               if "Cumulative PnL" in line and "sum" in line]
+    assert len(notices) == int("cumulative_pnl" not in trades[0])
 
 
 # The canary's one machine-greppable line, exactly as the sweep will grep it.
@@ -515,12 +596,12 @@ def test_cli_rerun_uses_fresh_sinks_and_closes_both(
     monkeypatch.setattr(rs, "_load_tv_entry_span",
                         lambda *_args: (bars.T0 + 240000, bars.T0 + 300000))
     monkeypatch.setattr(rs, "_apply_range_end_regime", lambda *_args: "fixture")
-    monkeypatch.setattr(rs, "_tv_first_bar", lambda *_args: (bars.T0, "fixture"))
+    # A recorded first bar fixes the start. Leave the probe without a range
+    # so the early entry in the first run triggers the signal-bar retry.
     def window(feed, first, last, interval, tv_first=None, *, tv_served_range_ms=None):
+        assert tv_first is None and tv_served_range_ms is None
         return rs.TvEntryWindow(
-            bars.T0 if tv_first is not None else bars.T0 + 180000,
-            last, bars.T0 + 120000, first, first, first - interval,
-            tv_first)
+            bars.T0 + 180000, last, bars.T0 + 120000, first, first, first - interval)
     monkeypatch.setattr(rs, "_tv_entry_emit_window", window)
     monkeypatch.setattr(rs, "_describe_tv_entry_window", lambda *_args: "fixture")
     source = bars.csv_file(tmp_path, count=8)

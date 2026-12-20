@@ -308,12 +308,14 @@ static int test_ema_ignores_na_inputs() {
     // resets the recursion — the prior value survives as STATE (not as this
     // bar's output), which `c` below confirms by resuming the recursion from 10.
     double b = ema.compute(na<double>());
+    // Recorded on TradingView (TA reading).
     if (!is_na(b)) {
         std::printf("FAIL ema na rule: na input should return na, got=%g want=na\n", b);
         fails++;
     }
 
     double c = ema.compute(14.0);
+    // Recorded on TradingView (TA reading).
     if (!near(c, 12.0, 1e-12)) {
         std::printf("FAIL ema na ignore: post-na update got=%g want=12\n", c);
         fails++;

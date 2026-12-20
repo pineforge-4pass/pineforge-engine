@@ -1,7 +1,7 @@
-// Observe the real adapter, including its callers, before the static archive
-// is searched. Only the existing work macro is overridden.
+// Feed the adapter's exposure fold with actual machine openings.
 #include <pineforge/source/pine_strategy_host.hpp>
 #include "../src/source/pine_cohort_exposure.hpp"
+#include "order_link_replay.hpp"
 
 #include <array>
 #include <cmath>
@@ -16,10 +16,6 @@
 #include <vector>
 
 namespace exposure_work_fixture {
-struct Site {
-    const char* name;
-    std::uint64_t calls = 0;
-};
 struct Work {
     const void* owner = nullptr;
     std::uint64_t run = 0;
@@ -28,18 +24,6 @@ struct Work {
     std::uint64_t step_events = 0, window_events = 0, row_events = 0;
     std::uint64_t window = 0, max_window = 0, max_rows = 0;
     std::uint64_t path_b = 0, abandoned = 0;
-    std::array<Site, 10> sites{{
-        {"cohort_exposure_site_short_seed_context_is_live"},
-        {"cohort_exposure_site_reconcile_exit_reservations_after_margin"},
-        {"cohort_exposure_site_place_entry"},
-        {"cohort_exposure_site_withdraw_unplaced_cap_adds"},
-        {"cohort_exposure_site_schedule_tv_money_long_margin_before_trail"},
-        {"cohort_exposure_site_fill_pooc_close_exits"},
-        {"cohort_exposure_site_on_applied_opening"},
-        {"cohort_exposure_site_on_applied_held"},
-        {"cohort_exposure_site_on_applied_margin_revival"},
-        {"cohort_exposure_site_PendingIntentView_copy_v1"}
-    }};
 };
 inline Work* active = nullptr;
 
@@ -70,10 +54,6 @@ void observe(const char* site, const void* owner, std::uint64_t run,
         ++work.row_events;
     } else if (std::strcmp(site, "cohort_exposure_path_b") == 0) work.path_b += count;
     else if (std::strcmp(site, "cohort_exposure_b_abandoned") == 0) work.abandoned += count;
-    else {
-        for (auto& group : work.sites)
-            if (std::strcmp(site, group.name) == 0) group.calls += count;
-    }
 }
 } // namespace exposure_work_fixture
 
@@ -81,6 +61,7 @@ void observe(const char* site, const void* owner, std::uint64_t run,
     ::exposure_work_fixture::observe(site, owner, run, count)
 #include "../src/source/pine_adapter.cpp"
 #undef PINEFORGE_LOOKUP_INDEX_WORK
+#include "cohort_table_fixture.hpp"
 
 namespace exposure_work_fixture {
 using namespace pineforge;
@@ -94,6 +75,10 @@ int failures = 0;
 
 constexpr std::array<int, 3> sizes{{128, 256, 512}};
 constexpr double na = std::numeric_limits<double>::quiet_NaN();
+
+template<class Tag, auto Member> struct Access { friend auto access(Tag) { return Member; } };
+struct Exposure { friend auto access(Exposure); };
+template struct Access<Exposure, &source::PineExecutionAdapter::cohort_exposure_for>;
 
 class OpeningHost final : public source::PineStrategyHost {
 public:
@@ -113,6 +98,31 @@ public:
 
     void on_source_bar(const Bar&) override {
         const int bar = pine_bar_index();
+        const auto& run = source::OrderLinkTest::active(link_);
+        const auto& s = run.machine.state();
+        CHECK(s.lots.size() == run.held.size() && run.entry_lots.size() == s.lots.size());
+        CHECK(s.lots.size() <= static_cast<std::size_t>(entries_));
+        CHECK(s.seen.size() == (reused_ && !s.lots.empty() ? 1u : s.lots.size()));
+        CHECK(s.seen_at.size() == s.seen.size());
+        // Drive the exposure fold directly for each new machine opening.
+        // Use only actual lot tickets; a repeated calculation adds no row.
+        auto& table = cohorts_;
+        while (opened < s.lots.size()) {
+            const auto& lot = s.lots[opened];
+            CHECK(lot.id == (reused_ ? "entry" : "entry-" + std::to_string(opened)));
+            CHECK(s.seen_at.at(lot.id) == (reused_ ? 0u : opened));
+            CHECK(lot.steps * run.market.step == 1.0);
+            auto row = table.emplace(lot.id, {}).first;
+            auto& facts = row->second;
+            if (!facts.handle.value) facts.handle.value = lot.number;
+            facts.origins.push_back({{"exposure", 1}, lot.number});
+            facts.live_units_by_origin.emplace(lot.number, lot.steps * run.market.step);
+            table.refresh_held(row);
+            ++opened;
+            const double units = adapter_.source_unclosed_qty_for(lot.id);
+            CHECK(units == (reused_ ? double(opened) : 1.0));
+            CHECK((adapter_.*access(Exposure{}))(facts) == units);
+        }
         // A fill callback may revisit this bar. Issue exactly once per bar.
         if (bar == last_bar_ || bar >= entries_) return;
         last_bar_ = bar;
@@ -123,6 +133,7 @@ public:
 
     const void* adapter_identity() const noexcept { return &adapter_; }
     int issued() const noexcept { return issued_; }
+    std::size_t opened = 0;
 
     void hash_host_extension(BrokerStateHashSink& sink) const override {
         source::PineStrategyHost::hash_host_extension(sink);
@@ -132,6 +143,7 @@ public:
     }
 
 private:
+    cohort_fixture::Table cohorts_;
     int entries_, last_bar_ = -1, issued_ = 0;
     bool reused_;
 };
@@ -151,6 +163,7 @@ Work measure(int entries, bool reused) {
     CHECK(host.native_state().kind == NativeLifecycleKind::Completed);
     CHECK(host.issued() == entries);
     CHECK(host.live_position_size() == static_cast<double>(entries));
+    CHECK(host.opened == static_cast<std::size_t>(entries) && work.calls == host.opened);
     CHECK(work.identity_ok && work.have_run);
     CHECK(work.calls > 0 && work.steps > 0);
     CHECK(work.step_events == work.calls);
@@ -194,17 +207,16 @@ std::vector<Baseline> read_baseline(const char* path) {
     return rows;
 }
 
-std::uint64_t legacy_reused_steps(std::uint64_t n) {
-    return 2 * n * (n + 1) * (n + 2) / 3;
+std::uint64_t reused_steps(std::uint64_t n) {
+    // One direct fold after each opening, visiting its entire growing roster.
+    return n * (n + 1) / 2;
 }
 
 void calibrate(const std::array<Work, 3>& work) {
     for (std::size_t i = 0; i < sizes.size(); ++i) {
-        const auto expected = legacy_reused_steps(sizes[i]);
+        const auto expected = reused_steps(sizes[i]);
         const auto actual = work[i].steps;
-        const auto delta = actual > expected ? actual - expected : expected - actual;
-        CHECK(actual >= static_cast<std::uint64_t>(sizes[i]) * (sizes[i] + 1) / 2);
-        CHECK(delta * 100 <= expected);
+        CHECK(actual == expected);
         CHECK(work[i].compact);
         std::printf("exposure-calibration %d actual=%llu expected=%llu compact=%d\n",
             sizes[i], static_cast<unsigned long long>(actual),
@@ -219,13 +231,16 @@ void compare_baseline(const std::vector<Baseline>& baseline,
         for (const auto& row : baseline) {
             if (row.shape != shape || row.entries != sizes[i]) continue;
             ++matches;
-            CHECK(work[i].calls == row.calls);
+            if (work[i].calls != row.calls) {
+                std::fprintf(stderr, "NOT COMPARED %s %d: baseline calls=%llu direct folds=%llu\n",
+                             shape, sizes[i], static_cast<unsigned long long>(row.calls),
+                             static_cast<unsigned long long>(work[i].calls));
+                ++failures;
+                continue;
+            }
             CHECK(work[i].steps <= row.steps);
             if (row.shape == "reused") {
-                const auto expected = legacy_reused_steps(row.entries);
-                const auto delta = row.steps > expected
-                    ? row.steps - expected : expected - row.steps;
-                CHECK(delta * 100 <= expected);
+                CHECK(row.steps == reused_steps(row.entries));
             }
         }
         CHECK(matches == 1);
@@ -236,20 +251,17 @@ void reused_growth(const std::array<Work, 3>& work) {
     for (std::size_t i = 0; i < sizes.size(); ++i) {
         const std::uint64_t n = sizes[i];
         CHECK(work[i].compact);
-        CHECK(work[i].steps >= n * (n + 1) / 2);
-        CHECK(work[i].steps <= 8 * n * n);
+        CHECK(work[i].steps == reused_steps(n));
         if (i) CHECK(work[i].steps <= 5 * work[i - 1].steps);
     }
 }
 
 void distinct_guard(const std::array<Work, 3>& work) {
     for (std::size_t i = 0; i < sizes.size(); ++i) {
-        // An exposed distinct id has one position and one row; pending
-        // or emptied cohorts may have zero. The frozen selector visits
-        // a contributing row twice, including its final unsuccessful scan.
+        // One held lot per id, one contributing row per fold.
         CHECK(work[i].singleton);
         CHECK(work[i].max_window == 1 && work[i].max_rows == 1);
-        CHECK(work[i].steps <= 2 * work[i].calls);
+        CHECK(work[i].steps == work[i].calls);
         if (i) CHECK(work[i].steps <= 5 * work[i - 1].steps);
     }
 }
@@ -330,16 +342,9 @@ int caller_groups() {
     for (const int entries : {256, 512}) {
         const auto work = measure(entries, true);
         if (failures) return 1;
-        std::uint64_t attributed = 0;
-        for (const auto& group : work.sites) attributed += group.calls;
-        if (!attributed) {
-            std::puts("SKIP cohort exposure caller groups: overlay events are absent");
-            return 0;
-        }
-        CHECK(work.sites[7].calls > 0); // Held-cohort loop on opening Applied.
-        for (const auto& group : work.sites)
-            std::printf("exposure-site reused %d %s %llu\n", entries, group.name,
-                        static_cast<unsigned long long>(group.calls));
+        CHECK(work.calls == static_cast<std::uint64_t>(entries));
+        std::printf("exposure-site reused %d opening_fold %llu\n", entries,
+                    static_cast<unsigned long long>(work.calls));
     }
     return failures == 0 ? 0 : 1;
 }

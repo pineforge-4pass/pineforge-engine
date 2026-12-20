@@ -1,8 +1,7 @@
 // Exercise unreachable resting orders through the existing core and host APIs.
 // This test needs no new engine interface.
 //
-// The ordinary row tests the narrower, independently sound bulk-refresh gate:
-// an entry-only spilled book cannot contain a BookClose to refresh. The
+// A closing round cannot refresh a priced entry in a spilled book. The
 // allocation counter observes the real blob decodes, and value/receipt/token
 // checks forbid replacing the operation with an unconditional no-op.
 //
@@ -104,14 +103,19 @@ void empty_authority_refresh_does_no_decode() {
     REQUIRE(run.core.book_spilled());
     REQUIRE(run.core.live().size() == kPopulation);
     // An abandoned preparation may change the epoch, so take the baseline
-    // after preparing. A bulk refresh itself must leave this token valid.
+    // after preparing. An ineligible refresh must leave this token valid.
     auto pending = run.core.prepare_cancel(run.handles.front(), run.ordinal);
     const std::uint64_t before = ff::core_value(run.core);
     const std::uint64_t first = run.ordinal + 10;
-    const no::PositionIdentity long7 = no::PositionNonflat{7, no::Side::Long};
+    no::TargetObservation observation;
+    observation.current_position = no::PositionNonflat{7, no::Side::Long};
+    const auto target = run.core.live().front().handle();
     const std::size_t allocations_before = global_allocation::allocations;
-    for (std::uint64_t point = first; point != first + 3; ++point)
-        run.core.refresh_point_allowances(point, long7);
+    for (std::uint64_t point = first; point != first + 3; ++point) {
+        auto context = print_at(point);
+        context.driver_class = no::DriverEligibilityClass::ConfirmedAfterCalculationClose;
+        CHECK(!run.core.refresh_allowance(target, context, observation));
+    }
     const std::size_t decodes = global_allocation::allocations - allocations_before;
     if (decodes != 0)
         std::fprintf(stderr, "unreachable book allowance refresh: entry-only book allocated %zu times; expected 0\n",
@@ -132,8 +136,7 @@ void empty_authority_refresh_does_no_decode() {
 }
 
 // Independent oracle: a refresh changes only a matching bound BookClose's
-// allowance. Every close here has 1 unit remaining and a 1/4-unit point
-// budget, so min(1, 1/4) = 1/4 for both initial and left. No production
+// allowance. Every close here requests a quarter unit. No production
 // evaluated_allowance helper computes the expected value.
 void refresh_and_compare(Core& run, std::uint64_t point,
                          const no::PositionIdentity& position) {
@@ -148,7 +151,12 @@ void refresh_and_compare(Core& run, std::uint64_t point,
     }
     const std::size_t history = run.core.history_end();
     const std::uint64_t ordinal = run.core.last_ordinal();
-    run.core.refresh_point_allowances(point, position);
+    no::TargetObservation observation;
+    observation.current_position = position;
+    for (const auto& row : expected) {
+        if (std::holds_alternative<no::BookClose>(row.authority))
+            run.core.refresh_allowance(row.handle(), print_at(point), observation);
+    }
     CHECK(run.core.history_end() == history);
     CHECK(run.core.last_ordinal() == ordinal);
     std::size_t index = 0;
@@ -166,8 +174,7 @@ void real_closes_are_not_skipped() {
     const no::PositionIdentity long8 = no::PositionNonflat{8, no::Side::Long};
     // A close in each tier, with entries between them. Binding the last row
     // then adding a row spills an actual BookClose, not an unbound request.
-    no::Request close{no::Reduce{no::ExplicitUnits{1.0}}, "close", ""};
-    close.capacity = no::PointBudget{0.25};
+    no::Request close{no::Reduce{no::ExplicitUnits{0.25}}, "close", ""};
     close.trigger = no::Limit{10000.0};
     const auto resident = run.add(close);
     run.bind(resident, long7);
@@ -329,18 +336,27 @@ void property_transcript(std::uint64_t seed) {
             REQUIRE(result.status == no::CancelStatus::Cancelled);
         }
         const auto rows = std::vector<no::LiveRequest>(run.core.live());
-        const auto handle = rows[static_cast<std::size_t>(rng.next() % rows.size())].handle();
+        const auto& prior = rows[static_cast<std::size_t>(rng.next() % rows.size())];
+        const auto handle = prior.handle();
         no::ReplaceOptions options;
         options.keep_handle = rng.next() % 2 != 0;
-        const auto result = run.core.replace(handle, far_limit(run.incarnation), 0,
+        const auto next = far_limit(run.incarnation);
+        const auto* before = std::get_if<no::Transact>(&prior.request().intent);
+        const auto after = std::get<no::Transact>(next.intent).signed_units;
+        const auto result = run.core.replace(handle, next, 0,
                                              run.incarnation, run.ordinal,
                                              std::nullopt, options);
-        REQUIRE(result.status == no::ReplaceStatus::Replaced);
+        const bool opposite = before && before->signed_units * after < 0;
+        REQUIRE(result.status == (opposite ? no::ReplaceStatus::ReplaceRejected : no::ReplaceStatus::Replaced));
+        REQUIRE(result.successor.has_value() == !opposite);
+        if (opposite) {
+            const auto* retained = run.core.find_live(handle);
+            REQUIRE(retained && ff::value(*retained) == ff::value(prior));
+        }
         // The first phase has no BookClose at all. Later, positive authorities
         // are repeatedly created, spilled, rewritten, promoted and retired.
         if (step == 8 || step == 24) {
-            no::Request close{no::Reduce{no::ExplicitUnits{1.0}}, "property-close", ""};
-            close.capacity = no::PointBudget{0.25};
+            no::Request close{no::Reduce{no::ExplicitUnits{0.25}}, "property-close", ""};
             const auto bound = run.add(close);
             run.bind(bound, long7);
         }

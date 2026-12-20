@@ -143,6 +143,7 @@ public:
     }
 
     std::uint64_t broker_state_hash_projection() const override {
+        // The last projection for a bar includes any rewrite of the stored row.
         return broker_state_hash_from_execution_hash(kProbeExecutionHash);
     }
 
@@ -325,7 +326,7 @@ constexpr Expected kExpected[] = {
 };
 #undef P7_EXPECTED
 
-// The first observation that moved, so a failing lookup names the point.
+// Report every differing observation with its index.
 void same_values(const char* scenario, const char* what, const std::vector<std::uint64_t>& got,
                  const std::uint64_t* want, std::size_t want_len) {
     CHECK(got.size() == want_len);
@@ -335,7 +336,6 @@ void same_values(const char* scenario, const char* what, const std::vector<std::
                          static_cast<unsigned long long>(got[i]),
                          static_cast<unsigned long long>(want[i]));
             CHECK(got[i] == want[i]);
-            return;
         }
     }
 }
@@ -361,6 +361,10 @@ void same_run(const Observed& got, const Expected& want, bool recording) {
         CHECK(got.rows.empty());
     }
     same_values(scenario, "read", got.reads, want.reads, want.reads_len);
+    if (got.final_hash != want.final_hash)
+        std::fprintf(stderr, "%s final_hash: observed %llu, pinned %llu\n", scenario,
+                     static_cast<unsigned long long>(got.final_hash),
+                     static_cast<unsigned long long>(want.final_hash));
     CHECK(got.final_hash == want.final_hash);
     same_trades(scenario, got.trades, want);
 }

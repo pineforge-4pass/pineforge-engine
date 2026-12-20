@@ -355,18 +355,21 @@ def _prepare(case, directory, harness_paths, corpus_commit=None):
                 tv_served_range_ms=served_range)
             report_window = (window.report_start_ms, window.end_ms)
             trade_start = window.start_ms
-            if window.tv_first_bar_ms is not None:
-                signal = _strategy._tv_entry_emit_window(
-                    stamps, span[0], span[1], interval).start_ms
-                if stamps and signal - interval > stamps[0]:
-                    signal_start = signal
-            elif served_range is None:
+            display = _strategy._tv_display_start(case.directory, params, served_range)
+            if display is not None and served_range is None:
+                # As run_strategy.main(): the list starts with the recorded range.
+                report_window = (display, window.end_ms)
+            if first is not None or display is not None:
+                # As run_strategy.main(): earlier entries affect later trades,
+                # so a recorded boundary starts the run and nothing replays.
+                origin = first[0] if first is not None else display
+                trade_start = next((ts for ts in stamps if ts >= origin), origin)
+            else:
                 # As run_strategy.main(): a limit or stop entry can rest many bars
                 # before TV's first fill, so the first run trades from the first
                 # loaded bar TradingView is known to have computed and keeps the
                 # signal-bar start as its fallback (_tv_open_start).
-                opened = _strategy._tv_open_start(
-                    stamps, window, None if first is None else first[0], interval)
+                opened = _strategy._tv_open_start(stamps, window, None, interval)
                 if opened is not None:
                     trade_start, signal_start = opened.start_ms, window.start_ms
 
@@ -780,7 +783,8 @@ def _check_report(report, raw_trades, prepared):
         raise _Refusal(f"case report differs from prepared inputs: {prepared.case_id}")
     if (report.get("applied_inputs") != prepared.inputs
             or report.get("applied_overrides") != prepared.overrides
-            or report.get("summary", {}).get("total_trades") != len(raw_trades)):
+            or report.get("summary", {}).get("total_trades")
+            != sum(not trade.get("open_at_end") for trade in raw_trades)):
         raise _Refusal(f"case report differs from prepared inputs: {prepared.case_id}")
     actual = report.get("input", {})
     if actual.get("ohlcv") != str(prepared.chart):

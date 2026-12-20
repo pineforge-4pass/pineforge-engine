@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""Shared, compiler-backed controls for the frozen v18 / live v20 C++ boundary.
+"""Link checks for the live C++ library and earlier callers.
 
-The ABI checks deliberately compile callers against the headers that name each
-epoch, then link them only.  A caller binary is never executed: a successful
+The frozen v18 pairs use complete headers. The previous release check needs
+only a member declaration. A caller binary is never executed: a successful
 link proves an accepted pair and a failed link must name the other epoch's
 ``BacktestEngine::broker_state_hash`` symbol.  This keeps the test tied to the
 real archives instead of a manifest that merely describes an intended pair.
 """
 from __future__ import annotations
 
+import argparse
 from dataclasses import dataclass
 import hashlib
 import json
@@ -29,11 +30,25 @@ from prepare_settlement_cpp_abi_base import (
 ROOT = Path(__file__).resolve().parents[1]
 V16_EPOCH = "engine_script_run_v16"
 V18_EPOCH = "engine_script_run_v18"
-V20_EPOCH = "engine_script_run_v20"
-# The live epoch, and the frozen provider every receipt-gated pair links
-# against in both directions (tests/fixtures/native_cpp_abi/host-fc7aad6).
-CURRENT_EPOCH = V20_EPOCH
+CURRENT_EPOCH = "engine_script_run_v23"
+CURRENT_TAG = CURRENT_EPOCH.rsplit("_", 1)[-1]
+PREVIOUS_RELEASE_EPOCH = "engine_script_run_v21"
+# The receipt-gated pairs still use the frozen v18 provider in both directions.
 ACTIVE_FROZEN_ROLE = "v18-frozen"
+
+# Settlement hooks required of CURRENT_EPOCH, independent of the virtuals
+# stored when the frozen providers were built.
+CURRENT_HOST_HOOKS = {
+    "prepare_native_begin": "void",
+    "on_native_bar_open": "void",
+    "on_native_input": "void",
+    "on_native_tick": "void",
+    "on_native_timeframe_bar": "void",
+    "on_native_recalculate": "void",
+    "on_native_sub_bar": "void",
+    "on_margin_call": "void",
+    "resolve_anchored_level": "std::optional<double>",
+}
 
 
 class PairingError(RuntimeError):
@@ -139,7 +154,7 @@ def load_frozen_v16(receipt_path: Path, destination: Path) -> FrozenProvider:
 def audit_prepared_receipt(receipt_path: Path, label: str) -> dict:
     """Consume every historical CMake receipt with artifact-byte evidence.
 
-    Only host-fc7aad6 is the active v18/v20 pairing provider.  The older
+    Only host-fc7aad6 is the active frozen v18 pairing provider.  The older
     receipts remain historical input evidence, so accepting a CMake argument
     without reading its archive and header bytes would make the CTest command
     line misleading again.
@@ -169,6 +184,22 @@ def audit_prepared_receipt(receipt_path: Path, label: str) -> dict:
         "archiveSha256": sha256(archive),
         "headersSha256": sha256(headers),
     }
+
+
+def _epoch_caller(epoch: str) -> str:
+    # Including engine.hpp would select the live epoch for both callers.
+    return f'''#include <stdint.h>
+namespace pineforge {{ inline namespace {epoch} {{
+class BacktestEngine {{
+public:
+    uint64_t broker_state_hash() const;
+}};
+}} }}
+int main() {{
+    pineforge::BacktestEngine engine;
+    return static_cast<int>(engine.broker_state_hash());
+}}
+'''
 
 
 def _source(epoch: str, kind: str) -> str:
@@ -263,7 +294,7 @@ def execute_frozen_pair(*, compiler: str, extra_flags: Iterable[str], current_li
     """
     frozen_epoch = PROVIDERS[frozen_role]["engine_epoch"]
     frozen_tag = frozen_epoch.rsplit("_", 1)[-1]
-    current_tag = CURRENT_EPOCH.rsplit("_", 1)[-1]
+    current_tag = CURRENT_TAG
     current_library = current_library.resolve()
     current_include = current_include.resolve()
     generated_include = generated_include.resolve()
@@ -363,3 +394,30 @@ def run_synthetic_pair(compiler: str) -> list[str]:
             return expectation
 
         return [link_header("v16", "accept"), link_header("v17", "reject")]
+
+
+def check_engine_epoch() -> None:
+    """Require the built library to accept the live caller and reject the previous one."""
+    parser = argparse.ArgumentParser(description=check_engine_epoch.__doc__)
+    parser.add_argument("--compiler", required=True)
+    parser.add_argument("--library", type=Path, required=True)
+    parser.add_argument("--include", type=Path, required=True)
+    parser.add_argument("--generated-include", type=Path, required=True)
+    parser.add_argument("--extra-flag", action="append", default=[])
+    args = parser.parse_args()
+    live = epoch_from_headers(args.include)
+    with tempfile.TemporaryDirectory(prefix="engine-epoch-", dir=Path.cwd()) as directory:
+        root = Path(directory)
+        for name, epoch, expected in (("live", live, "accept"),
+                                      ("previous", PREVIOUS_RELEASE_EPOCH, "reject")):
+            obj, _ = _compile(args.compiler, args.extra_flag, name, _epoch_caller(epoch),
+                              args.include, args.generated_include, root)
+            _link(args.compiler, args.extra_flag, name, obj, args.library,
+                  expected, epoch, live, root)
+
+
+if __name__ == "__main__":
+    try:
+        check_engine_epoch()
+    except PairingError as error:
+        raise SystemExit(str(error))

@@ -3,10 +3,9 @@
 // The report's trade statistics as src/engine_metrics.cpp
 // computed them at 3fc010a8b (the lane's base commit), before lane L7a moved
 // the loop body into TradeStatsAccumulator::fold() and the tail into
-// finish(). Transcribed verbatim into this namespace; only the function and
-// helper names differ.
+// finish(). Net now uses the two independent totals in this reference.
 //
-// tests/test_report_sink_metrics.cpp compares every field of the engine's
+// tests/test_trade_stats_accumulator.cpp compares every field of the engine's
 // accumulator against this reference on fixed edge rows and on random rows,
 // for all three TradeFilters, with a byte comparison of pf_trade_stats_t.
 //
@@ -32,10 +31,11 @@ inline bool match(const TradeC& t, TradeFilter f) {
 
 }  // namespace
 
-// Verbatim body of src/engine_metrics.cpp:122-200 at 3fc010a8b.
+// Independent array reference, including the report's positive loss sign.
 inline pf_trade_stats_t compute_trade_stats(const TradeC* trades, int n,
                                             TradeFilter filter, double initial_capital) {
     pf_trade_stats_t s{};
+    double entry_fees = 0.0;
     double pct_sum = 0.0, win_pct_sum = 0.0, loss_pct_sum = 0.0;
     double bars_sum = 0.0, win_bars_sum = 0.0, loss_bars_sum = 0.0;
     int streak_w = 0, streak_l = 0;
@@ -45,8 +45,11 @@ inline pf_trade_stats_t compute_trade_stats(const TradeC* trades, int n,
     for (int i = 0; i < n; ++i) {
         const TradeC& t = trades[i];
         if (!match(t, filter)) continue;
+        if (t.open_at_end) {
+            entry_fees += t.entry_commission;
+            continue;
+        }
         ++s.num_trades;
-        s.net_profit += t.pnl;
         s.commission_paid += t.commission;
         pct_sum += t.pnl_pct;
         // TV counts bars-in-trade inclusively of the entry bar (TV=9 vs the
@@ -84,6 +87,10 @@ inline pf_trade_stats_t compute_trade_stats(const TradeC* trades, int n,
         }
     }
 
+    const double closed_loss = s.gross_loss;
+    s.net_profit = s.gross_profit - closed_loss - entry_fees;
+    s.gross_loss += entry_fees;
+    s.commission_paid += entry_fees;
     const bool cap_ok = initial_capital > 0.0;
     s.net_profit_pct   = cap_ok ? s.net_profit   / initial_capital * 100.0 : kNaN;
     s.gross_profit_pct = cap_ok ? s.gross_profit / initial_capital * 100.0 : kNaN;
@@ -95,11 +102,11 @@ inline pf_trade_stats_t compute_trade_stats(const TradeC* trades, int n,
     s.avg_trade_pct = s.num_trades > 0 ? pct_sum / s.num_trades : kNaN;
     s.avg_win       = s.num_wins   > 0 ? s.gross_profit / s.num_wins : kNaN;
     s.avg_win_pct   = s.num_wins   > 0 ? win_pct_sum / s.num_wins : kNaN;
-    s.avg_loss      = s.num_losses > 0 ? s.gross_loss / s.num_losses : kNaN;
+    s.avg_loss      = s.num_losses > 0 ? closed_loss / s.num_losses : kNaN;
     s.avg_loss_pct  = s.num_losses > 0 ? loss_pct_sum / s.num_losses : kNaN;
-    s.ratio_avg_win_avg_loss =
-        (s.num_wins > 0 && s.num_losses > 0 && s.avg_loss > 0.0)
-            ? s.avg_win / s.avg_loss : kNaN;
+    // expectation corrected: NaN -> 0, because losses alone give a zero numerator.
+    s.ratio_avg_win_avg_loss = s.avg_loss > 0.0
+        ? (s.num_wins ? s.avg_win : 0.0) / s.avg_loss : kNaN;
     s.largest_win      = s.num_wins   > 0 ? largest_win      : kNaN;
     s.largest_win_pct  = s.num_wins   > 0 ? largest_win_pct  : kNaN;
     s.largest_loss     = s.num_losses > 0 ? largest_loss     : kNaN;
@@ -108,9 +115,10 @@ inline pf_trade_stats_t compute_trade_stats(const TradeC* trades, int n,
         ? ((double)s.num_wins / s.num_trades) * (s.num_wins > 0 ? s.avg_win : 0.0)
           - ((double)s.num_losses / s.num_trades) * (s.num_losses > 0 ? s.avg_loss : 0.0)
         : kNaN;
-    s.avg_bars_in_trade  = s.num_trades > 0 ? bars_sum / s.num_trades : kNaN;
-    s.avg_bars_in_wins   = s.num_wins   > 0 ? win_bars_sum / s.num_wins : kNaN;
-    s.avg_bars_in_losses = s.num_losses > 0 ? loss_bars_sum / s.num_losses : kNaN;
+    // expectation corrected: NaN -> 0, because an empty group has zero average bars.
+    s.avg_bars_in_trade  = s.num_trades > 0 ? bars_sum / s.num_trades : 0.0;
+    s.avg_bars_in_wins   = s.num_wins   > 0 ? win_bars_sum / s.num_wins : 0.0;
+    s.avg_bars_in_losses = s.num_losses > 0 ? loss_bars_sum / s.num_losses : 0.0;
     return s;
 }
 

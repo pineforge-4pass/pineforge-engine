@@ -106,9 +106,9 @@ int run_case(const Case& c) {
     bool ok = near(script.pos_after, dir) && near(script.pos_final, 0.0);
     const bool old_long = !c.target_is_long;
     const std::vector<ExpectedTrade> expected = {
-        {"Old", "__close__Old", old_long, 1.0},
+        {"Old", "Close entry(s) order Old", old_long, 1.0},
         {"Extra", "New", old_long, 1.0},
-        {"New", "__close__", c.target_is_long, 1.0},
+        {"New", "Close position order", c.target_is_long, 1.0},
     };
     if (c.check_trades) {
         ok = ok && script.closed_trade_count() == expected.size();

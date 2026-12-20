@@ -63,15 +63,15 @@ void effective_data_and_refusals() {
     missing_close.close_ms.pop_back();
     assert(native_instrument_feed_view(missing_close, nullptr).close_count == 5);
     assert(views::native_instrument_feeds_digest({missing_close}, {})
-           == pineforge::native_run_spec_v3::native_instrument_feeds_digest({missing_close}));
+           == pineforge::native_run_spec_v4::native_instrument_feeds_digest({missing_close}));
 
     auto logical = spec_for(lent);
     const auto reference = spec_for(owned);
     assert(views::normalize_native_run_spec(logical, context));
     assert(views::native_instrument_feeds_digest(logical.instrument_feeds, context)
-           == pineforge::native_run_spec_v3::native_instrument_feeds_digest(reference.instrument_feeds));
+           == pineforge::native_run_spec_v4::native_instrument_feeds_digest(reference.instrument_feeds));
     assert(views::native_run_spec_digest(logical, context)
-           == pineforge::native_run_spec_v3::native_run_spec_digest(reference));
+           == pineforge::native_run_spec_v4::native_run_spec_digest(reference));
     assert(views::validate_native_timeframe_subscriptions(
         logical.subscriptions, logical.input_tf, false, logical.auxiliary_feed,
         logical.instrument_feeds, context));
@@ -109,7 +109,7 @@ void effective_data_and_refusals() {
     const auto nan_descriptor = borrowed(nan_twin);
     const NativeInstrumentFeedView* nan_slots[] = {&nan_descriptor};
     assert(views::native_instrument_feeds_digest({lent}, {nan_slots, 1})
-           == pineforge::native_run_spec_v3::native_instrument_feeds_digest({owned}));
+           == pineforge::native_run_spec_v4::native_instrument_feeds_digest({owned}));
 }
 
 class HashHost : public InstrumentHost {
@@ -224,10 +224,10 @@ void lower_context_and_exception_atomicity() {
     {
         VectorSource source(chart, destroyed);
         assert(views::native_intrabar_path_digest(lent.intrabar, &source)
-               == pineforge::native_run_spec_v3::native_intrabar_path_digest(spec.intrabar));
+               == pineforge::native_run_spec_v4::native_intrabar_path_digest(spec.intrabar));
         const NativeBarViews context{nullptr, 0, &source};
         assert(views::native_run_spec_digest(lent, context)
-               == pineforge::native_run_spec_v3::native_run_spec_digest(spec));
+               == pineforge::native_run_spec_v4::native_run_spec_digest(spec));
     }
     assert(destroyed == 1);
     HashHost host;

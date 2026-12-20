@@ -6,7 +6,7 @@
 // (retire_history stops ahead of it), so every event and every group-effect key
 // committed after the head stays in the window: J grows with the chain, and the
 // chain's resolution built a vector of every prior id. These fixtures reach
-// exactly that population -- N group effects folded into one waiting child --
+// exactly that population -- N group effects folded into one deferred order --
 // assert it (window length, key count, chain length), and then require what the
 // rows ask for:
 //   E03  the journal window keeps a fixed resident part (newest events) and
@@ -93,6 +93,22 @@ no::Request limit(double units, double price, const char* label = "") {
     no::Request request{no::Transact{units}, label, ""};
     request.trigger = no::Limit{price};
     return request;
+}
+
+// A priced opening joins the group at placement. Its waiting child
+// receives only the units the opening actually buys after the cuts.
+no::Request deferred_parent(std::uint64_t group) {
+    no::Request request{no::HostSized{no::HostSizedKind::Open, no::Side::Long}, "parent", ""};
+    request.trigger = no::Limit{50.0};
+    request.group = no::Member{group, 2, no::GroupEffect::Reduce};
+    return request;
+}
+
+no::TermsResolvedInput terms_for(double units) {
+    no::TermsResolvedInput input;
+    input.raw_price = input.default_resolved_price = input.terms.resolved_price = 100;
+    input.terms.units = units;
+    return input;
 }
 
 no::EvaluationContext evaluation_at(std::uint64_t point) {
@@ -202,10 +218,8 @@ struct ChainResult {
     std::uint64_t digest = 0;       // fold of every committed event, in order
 };
 
-// N group effects, one per source fill, are folded into the child waiting on
-// `parent`: its pending chain is N long, and the journal is pinned at its
-// head while every later event stays in the window. Then the parent fills and
-// the chain is resolved -- once prepared and abandoned, then for real.
+// N group effects pin the journal until the parent gets its size.
+// Prepare and abandon the resolution, then commit it and arm the child.
 ChainResult run_chain(std::size_t population, bool direct) {
     ChainResult result;
     // Oracles, reserved before the heap is watched so that they never count.
@@ -230,11 +244,9 @@ ChainResult run_chain(std::size_t population, bool direct) {
         const no::PositionIdentity flat = no::PositionFlat{};
         const no::PositionIdentity long_book = no::PositionNonflat{1, no::Side::Long};
 
-        no::Request parent_request = limit(kParentUnits, 50.0, "parent");
-        const no::RequestHandle parent = b.submit(parent_request);
+        const no::RequestHandle parent = b.submit(deferred_parent(7));
         no::Request child_request{no::Reduce{no::OwnerOpenedUnits{}}, "child", ""};
         child_request.owner = no::WaitForApplied{parent};
-        child_request.group = no::Member{7, 2, no::GroupEffect::Reduce};
         const no::RequestHandle child = b.submit(child_request);
         sync();
 
@@ -246,7 +258,7 @@ ChainResult run_chain(std::size_t population, bool direct) {
             source.group = no::Member{7, 1, no::GroupEffect::Reduce};
             const no::RequestHandle filler = b.submit(source);
             last_cause = b.fill(filler, delta, i == 0 ? flat : long_book, long_book);
-            b.effect(last_cause, child, direct);
+            b.effect(last_cause, parent, direct);
             links.push_back(b.core.last_ordinal());
             causes.push_back(last_cause.ordinal);
             sum += delta;
@@ -258,7 +270,7 @@ ChainResult run_chain(std::size_t population, bool direct) {
         }
 
         // The population: the chain, the pinned window, the keys.
-        const no::LiveRequest* waiting = b.core.find_live(child);
+        const no::LiveRequest* waiting = b.core.find_live(parent);
         REQUIRE(waiting != nullptr);
         const no::PendingDeferred pending = std::get<no::PendingDeferred>(waiting->pending);
         REQUIRE(pending.count == population);              // E04: chain length
@@ -283,7 +295,7 @@ ChainResult run_chain(std::size_t population, bool direct) {
             REQUIRE(receipt != nullptr);
             const auto* deferred = std::get_if<no::DeferredGroupAdjustmentEvent>(receipt);
             REQUIRE(deferred != nullptr);
-            CHECK(deferred->ordinal == links[i] && deferred->recipient == child);
+            CHECK(deferred->ordinal == links[i] && deferred->recipient == parent);
         }
         const no::CommandEvent* newest = b.core.event_at(no::EventId{b.run, links.back()});
         REQUIRE(newest != nullptr && ordinal_of(*newest) == links.back());
@@ -303,7 +315,7 @@ ChainResult run_chain(std::size_t population, bool direct) {
         for (std::size_t index = b.core.group_effect_receipt_base();
              index < b.core.group_effect_receipt_count(); ++index) {
             const auto key = b.core.group_effect_receipt(index);
-            if (!(key.recipient == child && key.effect == no::GroupEffect::Reduce
+            if (!(key.recipient == parent && key.effect == no::GroupEffect::Reduce
                   && key.cause.ordinal == causes[index] && key.outcome_ordinal == links[index]
                   && key.cause.run == b.run)) {
                 ++mismatches;
@@ -311,19 +323,12 @@ ChainResult run_chain(std::size_t population, bool direct) {
         }
         CHECK(mismatches == 0);
         // A replayed cause finds its key.
-        const auto replay = b.core.prepare_group_effect(last_cause, child, b.ord);
+        const auto replay = b.core.prepare_group_effect(last_cause, parent, b.ord);
         REQUIRE(std::holds_alternative<no::NoChange>(replay));
         CHECK(std::get<no::NoChange>(replay).reason == no::NoChangeReason::AlreadyApplied);
 
-        // Resolution. The parent fills; its fill arms the child and spends the
-        // chain.
-        const no::EventId parent_fill = b.fill(parent, kParentUnits, long_book, long_book);
-        sync();
-        no::OpeningObservation opening;
-        opening.queried_opening = parent;
-        opening.queried_cycle = 1;
-        opening.current_position = long_book;
-        opening.has_live_matching_lot = true;
+        const auto context = evaluation_at(b.ord + 1);
+        const auto terms = terms_for(kParentUnits);
         const std::size_t before_end = b.core.history_end();
         const std::size_t keys_before = b.core.group_effect_receipt_count();
         peak_bytes = global_allocation::live_bytes;
@@ -331,17 +336,38 @@ ChainResult run_chain(std::size_t population, bool direct) {
         global_allocation::on_recorded = observe_peak;
         {
             // E04 and the rollback row: prepare the whole resolution, abandon it.
-            auto abandoned = b.core.prepare_owner_applied(parent_fill, child, opening, b.ord);
+            auto abandoned = b.core.prepare_terms(parent, context, terms, b.ord);
             REQUIRE(std::holds_alternative<no::PreparedMutation>(abandoned));
         }
         global_allocation::on_recorded = nullptr;
         result.prepare_peak = peak_bytes - baseline;
         CHECK(b.core.history_end() == before_end);          // no partial journal row
         CHECK(b.core.group_effect_receipt_count() == keys_before);
-        const no::LiveRequest* still_waiting = b.core.find_live(child);
+        const no::LiveRequest* still_waiting = b.core.find_live(parent);
         REQUIRE(still_waiting != nullptr);
         CHECK(std::get<no::PendingDeferred>(still_waiting->pending).count == population);
 
+        if (direct) {
+            auto resolved = b.core.apply_terms(parent, context, terms, b.ord);
+            REQUIRE(std::holds_alternative<no::Installed>(resolved));
+            b.ord += std::get<no::Installed>(resolved).events.count;
+        } else {
+            b.install(b.core.prepare_terms(parent, context, terms, b.ord));
+        }
+        const auto* sized = std::get_if<no::TermsResolvedEvent>(&b.core.history_at(before_end));
+        REQUIRE(sized != nullptr);
+        CHECK(sized->input.terms.units == kParentUnits);
+        CHECK(sized->pending_total == sum);
+        CHECK(sized->effective_deduction == sum);
+        CHECK(std::get<no::RemainingProjectionUnits>(sized->remaining_after).q == kParentUnits - sum);
+        const no::EventId parent_fill = b.fill(parent, kParentUnits - sum, long_book, long_book);
+        sync();
+        no::OpeningObservation opening;
+        opening.queried_opening = parent;
+        opening.queried_cycle = 1;
+        opening.current_position = long_book;
+        opening.has_live_matching_lot = true;
+        const auto arm_start = b.core.history_end();
         if (direct) {
             auto resolved = b.core.apply_owner_applied(parent_fill, child, opening, b.ord);
             REQUIRE(std::holds_alternative<no::Installed>(resolved));
@@ -350,11 +376,12 @@ ChainResult run_chain(std::size_t population, bool direct) {
             b.install(b.core.prepare_owner_applied(parent_fill, child, opening, b.ord));
         }
         sync();
-        const auto* bound = std::get_if<no::QuantityBoundEvent>(&b.core.history_at(before_end));
+        const auto* bound = std::get_if<no::QuantityBoundEvent>(&b.core.history_at(arm_start));
         REQUIRE(bound != nullptr);
-        CHECK(bound->source_units == kParentUnits);
-        CHECK(bound->pending_total == sum);
-        CHECK(bound->effective_deduction == sum);
+        // expectation corrected: sum -> 0, because a waiting exit has not joined the group.
+        CHECK(bound->source_units == kParentUnits - sum);
+        CHECK(bound->pending_total == 0);
+        CHECK(bound->effective_deduction == 0);
         CHECK(std::get<no::RemainingProjectionUnits>(bound->remaining).q == kParentUnits - sum);
         const no::LiveRequest* armed = b.core.find_live(child);
         REQUIRE(armed != nullptr);
@@ -426,16 +453,13 @@ void kinds_round_trip() {
         // A fill, a kernel margin call and a risk event.
         (void) b.fill(c, 2.0, i == 0 ? no::PositionIdentity{no::PositionFlat{}} : long_book,
                       long_book);
-        no::MarginCallEvent margin;
+        no::MarginCallReceipt margin;
         margin.definition = kernel;
         margin.applied = no::EventId{b.run, 1};
-        margin.mark = 99.0;
-        margin.equity = 1000.0;
-        margin.required = 500.0;
-        margin.liquidation_price = 90.0;
-        margin.units = 1.0;
-        margin.position_before = 2.0;
-        margin.position_after = 1.0;
+        margin.call.equity = 1000.0;
+        margin.call.required = 500.0;
+        margin.call.fill_price = 99.0;
+        margin.call.units = 1.0;
         b.install(b.core.prepare_margin_call(margin, b.ord));
         no::NativeRiskEvent risk;
         risk.kind = no::RiskLimitKind::MaxFillsPerDay;
@@ -483,10 +507,9 @@ void receipt_log_survives_a_drain() {
     std::vector<std::uint64_t> causes;      // cause ordinal of each key, by absolute index
     std::vector<std::uint64_t> outcomes;    // outcome ordinal of each key
     for (std::uint64_t group = 1; group <= 2; ++group) {
-        const no::RequestHandle parent = b.submit(limit(1000.0, 50.0, "parent"));
+        const no::RequestHandle parent = b.submit(deferred_parent(group));
         no::Request child_request{no::Reduce{no::OwnerOpenedUnits{}}, "child", ""};
         child_request.owner = no::WaitForApplied{parent};
-        child_request.group = no::Member{group, 2, no::GroupEffect::Reduce};
         const no::RequestHandle child = b.submit(child_request);
         no::EventId last_cause;
         for (std::size_t i = 0; i != kLinks; ++i) {
@@ -494,7 +517,7 @@ void receipt_log_survives_a_drain() {
             source.group = no::Member{group, 1, no::GroupEffect::Reduce};
             const no::RequestHandle filler = b.submit(source);
             last_cause = b.fill(filler, 0.5, long_book, long_book);
-            b.effect(last_cause, child, false);
+            b.effect(last_cause, parent, false);
             causes.push_back(last_cause.ordinal);
             outcomes.push_back(b.core.last_ordinal());
         }
@@ -505,18 +528,18 @@ void receipt_log_survives_a_drain() {
         std::size_t mismatches = 0;
         for (std::size_t index = base; index != b.core.group_effect_receipt_count(); ++index) {
             const auto key = b.core.group_effect_receipt(index);
-            if (!(key.recipient == child && key.effect == no::GroupEffect::Reduce
+            if (!(key.recipient == parent && key.effect == no::GroupEffect::Reduce
                   && key.cause.ordinal == causes[index] && key.outcome_ordinal == outcomes[index])) {
                 ++mismatches;
             }
         }
         CHECK(mismatches == 0);
-        const auto replay = b.core.prepare_group_effect(last_cause, child, b.ord);
+        const auto replay = b.core.prepare_group_effect(last_cause, parent, b.ord);
         REQUIRE(std::holds_alternative<no::NoChange>(replay));
         CHECK(std::get<no::NoChange>(replay).reason == no::NoChangeReason::AlreadyApplied);
-        // The parent fills, its fill arms the child and spends the chain; then
-        // the window drains and every key goes with it.
-        const no::EventId parent_fill = b.fill(parent, 1000.0, long_book, long_book);
+        // Each source filled half a unit before the parent's size was known.
+        b.install(b.core.prepare_terms(parent, evaluation_at(b.ord + 1), terms_for(1000.0), b.ord));
+        const no::EventId parent_fill = b.fill(parent, 1000.0 - 0.5 * kLinks, long_book, long_book);
         no::OpeningObservation opening;
         opening.queried_opening = parent;
         opening.queried_cycle = 1;

@@ -78,7 +78,6 @@ public:
         pyramiding_ = 0;
         process_orders_on_close_ = true;
         calc_on_order_fills_ = true;
-        margin_call_enabled_ = false;
     }
 
     bool coof = true;
@@ -202,7 +201,6 @@ public:
         pyramiding_ = 0;
         process_orders_on_close_ = true;
         calc_on_order_fills_ = true;
-        margin_call_enabled_ = false;
     }
 
     double observed_size = 0.0;

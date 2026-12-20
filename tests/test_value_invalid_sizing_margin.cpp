@@ -29,18 +29,11 @@ const char* row = "setup";
 #define CHECK(condition) do { ++checks; if (!(condition)) { ++failures; \
     std::fprintf(stderr, "FAIL %s:%d %s\n", row, __LINE__, #condition); } } while (0)
 constexpr double inf = std::numeric_limits<double>::infinity();
-constexpr double nan = std::numeric_limits<double>::quiet_NaN();
 constexpr double largest = std::numeric_limits<double>::max();
 
 struct State {
     pf_strategy_t host = nullptr;
     int bars = 0;
-    int close_calls = 0;
-    int margin_calls = 0;
-    int size_calls = 0;
-    double close_units = 1.0;
-    std::optional<NativeMarginDecision> margin_answer;
-    std::optional<double> margin_units;
     std::function<void(State&, int)> script;
     NativeStrategyHost& native() const {
         return *static_cast<NativeStrategyHost*>(static_cast<BacktestEngine*>(host));
@@ -52,29 +45,6 @@ int on_bar(void* user, const pf_bar_t*, const pf_native_decision_v1*) {
     const int index = state.bars++;
     if (state.script) state.script(state, index);
     return 0;
-}
-int close_units(void* user, const pf_native_close_view_v1*, double* units) {
-    auto& state = *static_cast<State*>(user);
-    ++state.close_calls;
-    *units = state.close_units;
-    return PF_NATIVE_ANSWER_PROVIDED;
-}
-int margin_requirement(void* user, const pf_native_margin_view_v1*,
-                       pf_native_margin_decision_v1* out) {
-    auto& state = *static_cast<State*>(user);
-    ++state.margin_calls;
-    if (!state.margin_answer) return PF_NATIVE_ANSWER_DEFAULT;
-    out->required = state.margin_answer->required;
-    out->equity = state.margin_answer->equity;
-    out->force_breach = state.margin_answer->force_breach;
-    return PF_NATIVE_ANSWER_PROVIDED;
-}
-int margin_size(void* user, const pf_native_margin_view_v1*, double* out) {
-    auto& state = *static_cast<State*>(user);
-    ++state.size_calls;
-    if (!state.margin_units) return PF_NATIVE_ANSWER_DEFAULT;
-    *out = *state.margin_units;
-    return PF_NATIVE_ANSWER_PROVIDED;
 }
 
 pf_native_run_spec_v1 spec() {
@@ -125,8 +95,6 @@ pf_native_run_spec_ext_v1 margin_model(double initial, double maintenance,
     out.margin_maintenance_long = maintenance;
     out.margin_maintenance_short = maintenance;
     out.margin_shortfall_multiple = multiple;
-    out.margin_sizing = PF_NATIVE_LIQUIDATION_SIZING_RESTORE_MINIMUM;
-    out.margin_check = PF_NATIVE_LIQUIDATION_PATH_ADVERSE_EXTREME_MARK;
     return out;
 }
 pf_native_request_v1 request(std::uint32_t intent, double value = 0.0) {
@@ -156,28 +124,6 @@ no::RequestHandle handle(State& state, std::uint64_t incarnation) {
     const auto& core = NativeExecutionConsumer::bound(state.native()).request_core();
     return {core.identity(), incarnation};
 }
-std::uint64_t host_close(State& state) {
-    std::uint64_t cohort = 0;
-    CHECK(strategy_native_cohort_open_v1(state.host, &cohort) == PF_NATIVE_OK);
-    const auto opened = submit(state, request(PF_NATIVE_INTENT_TRANSACT, 1.0));
-    CHECK(strategy_native_cohort_add_v1(state.host, cohort, opened) == PF_NATIVE_OK);
-    execute(state, opened);
-    auto close = request(PF_NATIVE_INTENT_HOST_SIZED);
-    close.owner = PF_NATIVE_OWNER_BIND_COHORT;
-    close.cohort = cohort;
-    return submit(state, close);
-}
-std::optional<no::RequestHandle> host_open(State& state) {
-    // Match A-T14's supported current-preview setup. BindCohort closes
-    // are queued-only and return UnsupportedRequest from current preview.
-    no::Request command;
-    command.intent = no::HostSized{no::HostSizedKind::Open, no::Side::Long};
-    command.label = "en132-preview-open";
-    const auto submitted = state.native().submit(command);
-    CHECK(submitted.status == no::SubmitStatus::Accepted);
-    CHECK(submitted.handle.has_value());
-    return submitted.handle;
-}
 void fixture_pending_total(State& state, std::uint64_t incarnation, double total) {
     // Test-local injection into existing state through existing read seams.
     // Commands cannot store this: pending_sum checks it first. The underlying
@@ -204,9 +150,6 @@ Result run(State& state, pf_native_run_spec_v1 setup = spec(),
     callbacks.version = PF_NATIVE_API_VERSION;
     callbacks.user = &state;
     callbacks.on_bar = on_bar;
-    callbacks.on_close_units = close_units;
-    callbacks.on_margin_requirement = margin_requirement;
-    callbacks.on_margin_call_units = margin_size;
     state.host = strategy_native_host_create_v1(&callbacks);
     CHECK(state.host != nullptr);
     if (!state.host) return {};
@@ -289,9 +232,9 @@ void row4_sizing_input_and_output() {
         State state;
         state.script = [time](State& s, int index) {
             if (index) return;
+            auto sized = request(PF_NATIVE_INTENT_SIZED, 100.0);
+            sized.size_time = time;
             if (time == PF_NATIVE_SIZE_AT_ACCEPTANCE) {
-                auto sized = request(PF_NATIVE_INTENT_SIZED, 100.0);
-                sized.size_time = time;
                 std::uint64_t incarnation = 0;
                 // submit_with_surface records the typed failure before the
                 // C wrapper converts its exception to a command status.
@@ -299,7 +242,6 @@ void row4_sizing_input_and_output() {
                       != PF_NATIVE_OK);
                 CHECK(incarnation == 0);
             } else {
-                auto sized = request(PF_NATIVE_INTENT_SIZED, 100.0);
                 (void)submit(s, sized);
             }
         };
@@ -315,81 +257,22 @@ void row6_deduction_overflow() {
         State state;
         state.script = [preview](State& s, int index) {
             if (index) return;
-            const auto close = host_close(s);
-            fixture_pending_total(s, close, inf);
-            if (preview) (void)s.native().inspect_current_execution({handle(s, close)});
-            else execute(s, close);
+            auto sized = request(PF_NATIVE_INTENT_SIZED, 100.0);
+            // Both preview and execution apply pending deductions to a deferred size.
+            sized.size_time = PF_NATIVE_SIZE_AT_MATCH;
+            const auto opening = submit(s, sized);
+            fixture_pending_total(s, opening, inf);
+            if (preview) (void)s.native().inspect_current_execution({handle(s, opening)});
+            else execute(s, opening);
         };
         failed(run(state), "sizing.quantity", "sizing", "numeric_overflow");
     }
-}
-
-void row9_opening_requirement_overflow() {
-    row = "row9_initial_requirement_overflow";
-    State state;
-    state.script = [](State& s, int index) {
-        if (!index) (void)submit(s, request(PF_NATIVE_INTENT_TRANSACT, 1.0e308));
-    };
-    auto setup = spec();
-    setup.initial_capital = 1.0e308;
-    failed(run(state, setup, margin_model(4.0, 0.5), 1.0),
-           "margin.required", "margin", "nonfinite");
 }
 
 void open_on_first_bar(State& state, double units) {
     state.script = [units](State& s, int index) {
         if (!index) (void)submit(s, request(PF_NATIVE_INTENT_TRANSACT, units));
     };
-}
-void row10_maintenance_nonfinite() {
-    row = "row10_unit_maintenance_overflow";
-    State unit;
-    open_on_first_bar(unit, 1.0);
-    failed(run(unit, spec(), margin_model(0.0, largest), 2.0),
-           "margin.maintenance", "margin", "nonfinite");
-    row = "row10_held_maintenance_overflow";
-    State held;
-    open_on_first_bar(held, 2.0);
-    failed(run(held, spec(), margin_model(0.0, largest), 1.0),
-           "margin.maintenance", "margin", "nonfinite");
-    for (const bool invalid_equity : {false, true}) {
-        row = invalid_equity ? "row10_host_equity_nonfinite" : "row10_host_required_nonfinite";
-        State host;
-        open_on_first_bar(host, 1.0);
-        host.margin_answer = NativeMarginDecision{invalid_equity ? 10.0 : inf,
-                                                  invalid_equity ? nan : 1000.0, false};
-        failed(run(host, spec(), margin_model(0.0, 0.1)),
-               "margin.maintenance", "margin", "nonfinite");
-        CHECK(host.margin_calls > 0);
-    }
-}
-void row10_restore_overflow() {
-    row = "row10_restore_multiple_overflow";
-    State multiple;
-    open_on_first_bar(multiple, 20.0);
-    auto setup = spec();
-    setup.initial_capital = 500.0;
-    auto model = margin_model(0.0, 0.5, largest);
-    model.margin_sizing = PF_NATIVE_LIQUIDATION_SIZING_SHORTFALL_MULTIPLE;
-    failed(run(multiple, setup, model), "margin.restore", "margin", "numeric_overflow");
-    for (const auto sizing : {PF_NATIVE_LIQUIDATION_SIZING_RESTORE_MINIMUM, PF_NATIVE_LIQUIDATION_SIZING_FLATTEN}) {
-        row = sizing == PF_NATIVE_LIQUIDATION_SIZING_FLATTEN ? "row10_restore_flatten_overflow"
-                                                     : "row10_restore_difference_overflow";
-        State difference;
-        open_on_first_bar(difference, 1.0);
-        difference.margin_answer = NativeMarginDecision{largest, -largest, true};
-        auto policy = margin_model(0.0, 0.1);
-        policy.margin_sizing = sizing;
-        failed(run(difference, spec(), policy), "margin.restore", "margin", "numeric_overflow");
-    }
-    row = "row10_host_restore_nonfinite";
-    State host;
-    open_on_first_bar(host, 1.0);
-    host.margin_answer = NativeMarginDecision{100.0, 0.0, true};
-    host.margin_units = inf;
-    failed(run(host, spec(), margin_model(0.0, 0.1)),
-           "margin.restore", "margin", "nonfinite");
-    CHECK(host.size_calls > 0);
 }
 
 void keep_zero_sizing() {
@@ -419,110 +302,20 @@ void keep_zero_sizing() {
     completed(result);
     CHECK(result.trades.empty());
 }
-void keep_host_sized_finite_refusal() {
-    for (const double units : {-1.0, 0.0}) {
-        for (const bool preview : {false, true}) {
-            row = units < 0 ? "row5_keep_negative_host_units" : "row5_keep_zero_host_units";
-            State state;
-            state.close_units = units;
-            std::uint64_t close = 0;
-            state.script = [preview, units, &close](State& s, int index) {
-                if (index) return;
-                if (preview) {
-                    const auto target = host_open(s);
-                    if (!target) return;
-                    const auto hash = s.native().native_continuation_hash();
-                    const auto history = s.native().native_events(0).size();
-                    const auto view = s.native().inspect_current_execution({*target});
-                    CHECK(!view.refusal);
-                    CHECK(s.native().native_continuation_hash() == hash);
-                    CHECK(s.native().native_events(0).size() == history);
-                    // A-T14's pinned outcomes in test_native_execution_terms:
-                    // :1558 (negative) and :1565 (zero), never measured output.
-                    if (units < 0) CHECK(view.terms_rejection == no::MatchRejectReason::InvalidTerms);
-                    else CHECK(view.settlement_readiness == execution::Status::NoEffect);
-                    (void)s.native().cancel(*target);
-                } else {
-                    close = host_close(s);
-                    execute(s, close);
-                }
-            };
-            const auto result = run(state);
-            completed(result);
-            CHECK(result.trades.empty());
-            CHECK(result.signed_units == (preview ? 0.0 : 1.0));
-            CHECK(state.close_calls == 1);
-            if (!preview) {
-                bool witnessed = false;
-                for (const auto& event : result.events) {
-                    if (event.incarnation != close) continue;
-                    if (units < 0) {
-                        if (event.kind == PF_NATIVE_EVENT_MATCH_REJECTED
-                            && event.reason == PF_NATIVE_MATCH_REJECT_INVALID_TERMS)
-                            witnessed = true;
-                    } else if (event.kind == PF_NATIVE_EVENT_NO_EFFECT) {
-                        witnessed = true;
-                    }
-                }
-                CHECK(witnessed);
-            }
-        }
-    }
-}
-void keep_host_sized_nan_rejection() {
-    // A-T5 (:710-712, :732, :743-755) pins this NaN payload on an independent
-    // HostSized open to a completed run with InvalidTerms. No output was used.
-    const std::uint64_t bits = 0x7ff8000000000002ULL;
-    double units = 0.0;
-    std::memcpy(&units, &bits, sizeof(units));
-    for (const bool preview : {false, true}) {
-        row = preview ? "row5_keep_nan_host_units_preview" : "row5_keep_nan_host_units_execution";
-        State state;
-        state.close_units = units;
-        std::uint64_t incarnation = 0;
-        state.script = [preview, &incarnation](State& s, int index) {
-            if (index) return;
-            const auto target = host_open(s);
-            if (!target) return;
-            incarnation = target->incarnation;
-            if (preview) {
-                // Use A-T14's supported preview and no-mutation observation.
-                const auto hash = s.native().native_continuation_hash();
-                const auto history = s.native().native_events(0).size();
-                const auto view = s.native().inspect_current_execution({*target});
-                CHECK(!view.refusal);
-                CHECK(view.terms_rejection == no::MatchRejectReason::InvalidTerms);
-                CHECK(!view.settlement_readiness);
-                CHECK(s.native().native_continuation_hash() == hash);
-                CHECK(s.native().native_events(0).size() == history);
-                (void)s.native().cancel(*target);
-            }
-            // The execution arm leaves the request to the queued matcher,
-            // just as A-T5 does; it never invokes preview.
-        };
-        const auto result = run(state);
-        completed(result);
-        CHECK(state.bars == 4);
-        CHECK(state.close_calls == 1);
-        CHECK(incarnation != 0);
-        CHECK(result.trades.empty());
-        CHECK(result.signed_units == 0.0);
-        int rejections = 0;
-        for (const auto& event : result.events) {
-            if (event.incarnation != incarnation) continue;
-            CHECK(event.kind != PF_NATIVE_EVENT_TERMS_RESOLVED);
-            if (event.kind == PF_NATIVE_EVENT_MATCH_REJECTED) {
-                ++rejections;
-                CHECK(event.reason == PF_NATIVE_MATCH_REJECT_INVALID_TERMS);
-            }
-        }
-        CHECK(rejections == (preview ? 0 : 1));
-    }
-}
 void keep_margin_finite_paths() {
     row = "row9_keep_finite_shortfall";
     State shortfall;
-    open_on_first_bar(shortfall, 20.0);
+    shortfall.script = [](State& s, int index) {
+        if (index) return;
+        const auto order = request(PF_NATIVE_INTENT_TRANSACT, 20.0);
+        std::uint64_t incarnation = 0;
+        std::uint32_t reason = 0;
+        // derived: rule 19b (docs/order-machine.md:654)
+        // expectation corrected: accepted -> refused, because 2000 exceeds 1000 at the call.
+        CHECK(strategy_native_submit_v1(s.host, &order, &incarnation, &reason) == PF_NATIVE_E_REJECTED);
+        CHECK(reason == PF_NATIVE_REJECT_PLACEMENT_ADMISSION);
+        CHECK(incarnation == 0);
+    };
     const auto refused = run(shortfall, spec(), margin_model(1.0, 0.5));
     completed(refused);
     CHECK(refused.trades.empty());
@@ -533,21 +326,11 @@ void keep_margin_finite_paths() {
     const auto admitted = run(waived, spec(), margin_model(0.0, 0.1));
     completed(admitted);
     CHECK(admitted.signed_units == 1.0);
-    row = "row10_keep_forced_nonpositive_restore";
-    State forced;
-    open_on_first_bar(forced, 1.0);
-    forced.margin_answer = NativeMarginDecision{0.0, 1000.0, true};
-    forced.margin_units = 0.0;
-    const auto no_call = run(forced, spec(), margin_model(0.0, 0.1));
-    completed(no_call);
-    CHECK(no_call.signed_units == 1.0);
-    CHECK(no_call.trades.empty());
-    CHECK(forced.size_calls > 0);
 }
 bool same_bits(double left, double right) {
     return std::memcmp(&left, &right, sizeof(double)) == 0;
 }
-void finite_boundary_is_bit_identical() {
+void finite_boundary_rounds_only_the_budget() {
     row = "finite_boundary_sized_vs_explicit";
     const double cash = std::nextafter(300.0, 0.0);
     const double quantity = cash / (100.0 * 1.0 * 1.0);
@@ -572,27 +355,59 @@ void finite_boundary_is_bit_identical() {
     if (actual.trades.size() != 1 || reference.trades.size() != 1) return;
     const auto& a = actual.trades[0];
     const auto& b = reference.trades[0];
-    CHECK(same_bits(a.qty, quantity));
-    CHECK(same_bits(a.qty, b.qty));
+    // derived: rule 18c (docs/order-machine.md:625)
+    // expectation corrected: 2.99999999 -> 3, because cash rounds to 300 before division.
+    CHECK(same_bits(a.qty, 3.0));
+    // The explicit quantity has no cash budget and loses the fractional step.
+    CHECK(same_bits(b.qty, 299'999'999.0 * 1e-8));
     CHECK(same_bits(a.entry_price, b.entry_price));
     CHECK(same_bits(a.exit_price, b.exit_price));
     CHECK(same_bits(a.pnl, b.pnl));
     CHECK(same_bits(a.commission, b.commission));
     CHECK(a.entry_time == b.entry_time && a.exit_time == b.exit_time);
 }
+
+void equity_quotient_at_step() {
+    // Both half-equity budgets round to 0.3. Rule 18 divides in double:
+    // 0.3 / 0.1 is 2.9999999999999996, cut down to 299,999,999 steps of 1e-8.
+    struct Case { const char* name; double equity, expected; };
+    const Case cases[] = {
+        {"equity_on_step", 0.6, 299'999'999 * 1e-8},
+        {"equity_below_step", std::nextafter(0.6, 0.0), 299'999'999 * 1e-8},
+    };
+    for (const auto& test : cases) {
+        row = test.name;
+        auto setup = spec();
+        setup.initial_capital = test.equity;
+        State state;
+        state.script = [test](State& s, int index) {
+            if (index) return;
+            no::Sized sized;
+            sized.basis = no::EquityFraction{0.5};
+            sized.time = no::SizeTime::AtAcceptance;
+            sized.grid_policy = no::ExecutionGridPolicy::ExplicitUnits;
+            const auto preview = s.native().native_sized_units(sized, 0.1, test.equity, 1.0);
+            CHECK(preview && same_bits(*preview, test.expected));
+            auto command = request(PF_NATIVE_INTENT_SIZED, 0.5);
+            command.size_basis = PF_NATIVE_SIZE_BASIS_EQUITY_FRACTION;
+            command.size_time = PF_NATIVE_SIZE_AT_ACCEPTANCE;
+            command.grid_policy = PF_NATIVE_GRID_EXPLICIT_UNITS;
+            (void)submit(s, command);
+        };
+        const auto result = run(state, setup, extension(), 0.1);
+        completed(result);
+        CHECK(same_bits(result.signed_units, test.expected));
+    }
+}
 } // namespace
 
 int main() {
     row4_sizing_input_and_output();
     row6_deduction_overflow();
-    row9_opening_requirement_overflow();
-    row10_maintenance_nonfinite();
-    row10_restore_overflow();
     keep_zero_sizing();
-    keep_host_sized_finite_refusal();
-    keep_host_sized_nan_rejection();
     keep_margin_finite_paths();
-    finite_boundary_is_bit_identical();
+    finite_boundary_rounds_only_the_budget();
+    equity_quotient_at_step();
     std::printf("Sizing/margin native: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

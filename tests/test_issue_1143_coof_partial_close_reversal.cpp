@@ -84,14 +84,14 @@ public:
 };
 
 std::vector<ExpectedTrade> expected_trades_for(const Case& c) {
-    const char* first_exit = c.control_no_close ? "turn" : "__close__base";
+    const char* first_exit = c.control_no_close ? "turn" : "Close entry(s) order base";
     std::vector<ExpectedTrade> expected;
     expected.push_back({"base", first_exit, c.long_first, 1.0, 1, 4});
     expected.push_back({"extra", "turn", c.long_first, 1.0, 1, 4});
     if (!c.two_lots_only) {
         expected.push_back({"extra", "turn", c.long_first, 1.0, 1, 4});
     }
-    expected.push_back({"turn", "__close__", !c.long_first, 1.0, 4, 7});
+    expected.push_back({"turn", "Close position order", !c.long_first, 1.0, 4, 7});
     return expected;
 }
 

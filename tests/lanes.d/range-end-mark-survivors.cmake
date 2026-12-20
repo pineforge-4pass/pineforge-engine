@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_range_end_mark_survivors)
+pineforge_add_unit_test(test_range_end_mark_survivors)

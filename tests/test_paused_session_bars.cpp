@@ -1,0 +1,350 @@
+#include <pineforge/native_calendar.hpp>
+#include <pineforge/session_time.hpp>
+#include <pineforge/source/pine_strategy_host.hpp>
+#include <pineforge/timeframe.hpp>
+#include "native_current_fixture.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <iostream>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace {
+using namespace pineforge;
+namespace nc = pineforge::native_calendar;
+using Time = std::int64_t;
+constexpr Time minute = 60'000;
+constexpr Time day = 1440 * minute;
+constexpr Time stamp(int hhmm) {
+    return 5 * day + (hhmm / 100 * 60 + hhmm % 100) * minute;
+}
+
+constexpr auto paused = "0930-1130E0925-1131S1300-1500E1300-1501";
+constexpr auto restart = "0930-1130E0925-1131,1300-1500E1300-1501";
+constexpr auto continuous = "0930-1500E0925-1501";
+
+struct Cell {
+    Time open, end;
+};
+using Cells = std::vector<Cell>;
+
+// S counts only trading minutes. A full bar stops at the break; an unfinished
+// bar keeps its morning open and takes its remaining minutes after the break.
+const Cells width45{{stamp(930), stamp(1015)}, {stamp(1015), stamp(1100)},
+                    {stamp(1100), stamp(1315)}, {stamp(1315), stamp(1400)},
+                    {stamp(1400), stamp(1445)}, {stamp(1445), stamp(1501)}};
+const Cells width75{{stamp(930), stamp(1045)}, {stamp(1045), stamp(1330)},
+                    {stamp(1330), stamp(1445)}, {stamp(1445), stamp(1501)}};
+const Cells width90{{stamp(930), stamp(1100)}, {stamp(1100), stamp(1400)},
+                    {stamp(1400), stamp(1501)}};
+const Cells width180{{stamp(930), stamp(1400)}, {stamp(1400), stamp(1501)}};
+
+// A comma starts a fresh count. The extra minute extends the last bar only.
+Cells controls(int width, bool split) {
+    Cells result;
+    const auto window = [&](Time first, Time end) {
+        for (Time t = first; t < end; t += width * minute) {
+            const Time next = t + width * minute;
+            result.push_back({t, next < end ? next : end + minute});
+        }
+    };
+    if (split) {
+        window(stamp(930), stamp(1130));
+        window(stamp(1300), stamp(1500));
+    } else {
+        window(stamp(930), stamp(1500));
+    }
+    return result;
+}
+
+bool grid(const char* hours, int width, const Cells& cells) {
+    const auto tf = std::to_string(width);
+    const auto calendar = nc::parse_session(hours, "UTC");
+    const auto frame = nc::parse_timeframe(tf);
+    if (!calendar || !frame) {
+        std::cerr << "NOT COMPARED " << hours << ' ' << tf << " expected calendar/frame 1/1 got "
+                  << bool(calendar) << '/' << bool(frame) << '\n';
+        return false;
+    }
+    for (std::size_t i = 0; i < cells.size(); ++i) {
+        const auto [open, end] = cells[i];
+        const auto next = i + 1 < cells.size() ? cells[i + 1].open : stamp(930) + day;
+        for (Time t = open; t < end && t < stamp(1500); t += 5 * minute) {
+            if (std::string_view(hours) != continuous && t >= stamp(1130) && t < stamp(1300)) continue;
+            const auto interval = nc::interval_containing(*calendar, *frame, t);
+            const auto key = nc::period_key(*calendar, *frame, t);
+            if (!interval || !key) {
+                std::cerr << "NOT COMPARED " << hours << ' ' << tf << " at " << t
+                          << " expected interval/key 1/1 got " << bool(interval) << '/' << bool(key) << '\n';
+                return false;
+            }
+            const Time start = session_intraday_bucket_open_ms(t, width * 60, "UTC", hours);
+            const Time finish = session_intraday_bucket_end_ms(t, width * 60, "UTC", hours);
+            const Time read = timeframe_time_close(t, tf, "", "", "5", "UTC", hours);
+            if (start == open && finish == end && read == end && *key == open
+                && interval->open_ms == open && interval->last_traded_close_ms == end
+                && interval->next_period_open_ms == end && interval->next_input_open_ms == next) continue;
+            std::cerr << "FAIL " << hours << ' ' << tf << " at " << t << " expected "
+                      << open << '-' << end << " next " << next << " got grid " << start << '-'
+                      << finish << " time_close " << read << " key " << *key << " interval "
+                      << interval->open_ms << '-' << interval->last_traded_close_ms << " next "
+                      << interval->next_period_open_ms << '/' << interval->next_input_open_ms << '\n';
+            return false;
+        }
+    }
+    return true;
+}
+
+void observe240() {
+    std::vector<Time> opens;
+    for (const auto& child : controls(15, true)) {
+        const Time label = session_intraday_bucket_open_ms(child.open, 240 * 60, "UTC", paused);
+        if (opens.empty() || label != opens.back()) opens.push_back(label);
+    }
+    std::cout << "240 observed bars=" << opens.size() << " opens (minutes from midnight):";
+    for (const auto open : opens) std::cout << ' ' << (open - stamp(0)) / minute;
+    std::cout << '\n';
+}
+
+std::vector<Bar> inputs(int width, bool split) {
+    std::vector<Bar> bars;
+    for (const auto& child : controls(width, split)) {
+        const double price = 100.0 + bars.size();
+        bars.push_back({price, price, price, price, 1, child.open});
+    }
+    return bars;
+}
+
+struct Chart final : source::PineStrategyHost {
+    struct Read {
+        Time open, end, previous, next, projected_end;
+    };
+    std::vector<Read> reads;
+    int announced = 0;
+    void on_source_bar(const Bar& bar) override {
+        if (reads.empty()) announced = pine_last_bar_index() + 1;
+        const auto offset = [&](int back, bool close) {
+            return pine_time_offset(bar.timestamp, 0, "", "", "", back, close);
+        };
+        reads.push_back({bar.timestamp, time_close(), offset(1, false), offset(-1, false),
+                         offset(0, true)});
+    }
+};
+
+bool chart(const char* hours, int width, const Cells& cells) {
+    const auto tf = std::to_string(width);
+    Chart host;
+    host.set_syminfo_timezone("UTC");
+    host.set_syminfo_session(hours);
+    if (!host.set_symbol_calendar({{stamp(930), stamp(1501)}})) {
+        std::cerr << "NOT COMPARED " << hours << ' ' << tf << " expected one listed day got none\n";
+        return false;
+    }
+    const auto bars = inputs(15, std::string_view(hours) != continuous);
+    host.run(bars.data(), static_cast<int>(bars.size()), "15", tf);
+    if (!host.last_error().empty() || host.reads.size() != cells.size()) {
+        std::cerr << "NOT COMPARED " << hours << ' ' << tf << " expected " << cells.size()
+                  << " chart bars without error got " << host.reads.size() << " error="
+                  << host.last_error() << '\n';
+        return false;
+    }
+    // The first calculation already knows the day's size, including a
+    // last bar made from just the 14:45 input.
+    const bool counted = host.announced == static_cast<int>(cells.size());
+    if (!counted)
+        std::cerr << "FAIL " << hours << ' ' << tf << " expected " << cells.size()
+                  << " bars, announced " << host.announced << '\n';
+    for (std::size_t i = 0; i < cells.size(); ++i) {
+        const auto& read = host.reads[i];
+        const auto [open, end] = cells[i];
+        if (read.open != open || read.end != end || read.projected_end != end) {
+            std::cerr << "FAIL " << hours << ' ' << tf << " expected chart " << open << '-' << end
+                      << " got " << read.open << '-' << read.end << " projected end "
+                      << read.projected_end << '\n';
+            return false;
+        }
+        if (i && (host.reads[i - 1].next != open || read.previous != cells[i - 1].open)) {
+            std::cerr << "FAIL " << hours << ' ' << tf << " expected adjacent opens "
+                      << cells[i - 1].open << '/' << open << " got " << read.previous
+                      << '/' << host.reads[i - 1].next << '\n';
+            return false;
+        }
+    }
+    return counted;
+}
+
+struct Stream final : NativeStrategyHost {
+    std::vector<Bar> confirmed;
+    void on_native_bar(const Bar& bar, const NativeDecisionContext&) override {
+        confirmed.push_back(bar);
+    }
+};
+
+bool live(int width, Cell crossing, Time prior, bool by_trade) {
+    const auto tf = std::to_string(width);
+    const auto label = tf + (by_trade ? " trade" : " clock");
+    auto spec = r4_test::spec("paused-session");
+    spec.input_tf = spec.script_tf = tf;
+    spec.session = paused;
+    const Bar warmup{100, 100, 100, 100, 1, prior - day};
+    Stream host;
+    if (host.configure_native(spec).status != NativeSetupStatus::Applied
+        || !host.stream_begin(&warmup, 1, tf, tf) || host.confirmed.size() != 1
+        || !host.stream_push_tick({crossing.open, 1, 101, 1})
+        || !host.stream_advance_time(stamp(1200))
+        || !host.stream_push_tick({stamp(1300), 2, 102, 2})
+        || !host.stream_advance_time(crossing.end - 1)) {
+        std::cerr << "NOT COMPARED " << label << " expected warmup and two prints without error got "
+                  << host.confirmed.size() << " bars error=" << host.last_error() << '\n';
+        return false;
+    }
+    const auto before = host.confirmed.size();
+    const bool delivered = by_trade ? host.stream_push_tick({crossing.end, 3, 103, 4})
+                                    : host.stream_advance_time(crossing.end);
+    if (!delivered || !host.stream_end(false)) {
+        std::cerr << "NOT COMPARED " << label << " expected delivery at " << crossing.end
+                  << " and stream end got " << host.last_error() << '\n';
+        return false;
+    }
+    if (before != 1 || host.confirmed.size() != 2) {
+        std::cerr << "FAIL " << label << " expected 1 bar before and 2 at " << crossing.end
+                  << " got " << before << '/' << host.confirmed.size() << '\n';
+        return false;
+    }
+    const auto& bar = host.confirmed.back();
+    if (bar.timestamp == crossing.open && bar.open == 101 && bar.close == 102 && bar.volume == 3)
+        return true;
+    std::cerr << "FAIL " << label << " expected " << crossing.open << " 101/102 volume 3 got "
+              << bar.timestamp << ' ' << bar.open << '/' << bar.close << " volume " << bar.volume << '\n';
+    return false;
+}
+
+struct Value {
+    Bar bar{};
+    Time end = 0;
+};
+
+struct Requests final : source::PineStrategyHost {
+    struct Sites {
+        Value fixed, selected;
+    };
+    struct Read {
+        Time chart = 0;
+        std::array<Sites, 2> modes;
+    } current;
+    std::vector<Read> reads;
+    std::array<std::optional<source::PineRuntimeSecurityCursor>, 2> cursors;
+    std::string tf;
+
+    explicit Requests(int width) : tf(std::to_string(width)) {
+        attach_pine_execution_adapter();
+        configure_pine_strategy(source::PineStrategyConfig{});
+    }
+    void configure_security_evaluators() override {
+        security_eval_states_.clear();
+        register_security_eval(0, tf, input_tf_, false, false);
+        register_security_eval(1, tf, input_tf_, true, false);
+    }
+    void evaluate_security(int id, const Bar& bar, bool) override {
+        current.modes.at(id).fixed = {bar, time_close()};
+    }
+    void on_source_bar(const Bar& bar) override {
+        const auto i = static_cast<std::uint64_t>(reads.size());
+        for (bool ahead : {false, true}) {
+            auto& cursor = cursors[ahead];
+            if (!cursor) cursor.emplace(make_runtime_security_cursor(tf, ahead, false, false));
+            cursor->feed({bar, i, i + 1}, [&](const Bar& value, bool) {
+                source::PineRuntimeSecurityScope scope(*this, *cursor);
+                current.modes[ahead].selected = {value, time_close()};
+            }, [] {});
+        }
+        current.chart = bar.timestamp;
+        reads.push_back(current);
+    }
+};
+
+bool request(int width, Cell crossing) {
+    const auto bars = inputs(15, true);
+    Requests host(width);
+    host.set_syminfo_timezone("UTC");
+    host.set_syminfo_session(paused);
+    host.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
+    const auto label = "15->" + host.tf;
+    if (!host.last_error().empty() || host.reads.size() != bars.size()) {
+        std::cerr << "NOT COMPARED " << label << " expected " << bars.size()
+                  << " chart reads without error got " << host.reads.size() << " error="
+                  << host.last_error() << '\n';
+        return false;
+    }
+    // The final price first appears on the first child with lookahead,
+    // otherwise on the last child. The preceding chart bars cannot see it.
+    const Time last = crossing.end - 15 * minute;
+    const auto final = std::find_if(bars.begin(), bars.end(), [last](const Bar& bar) {
+        return bar.timestamp == last;
+    });
+    if (final == bars.end()) {
+        std::cerr << "NOT COMPARED " << label << " expected child at " << last << " got none\n";
+        return false;
+    }
+    bool ok = true;
+    for (std::size_t i = 0; i < bars.size(); ++i) {
+        const auto& read = host.reads[i];
+        if (read.chart != bars[i].timestamp) {
+            std::cerr << "NOT COMPARED " << label << " expected chart " << bars[i].timestamp
+                      << " got " << read.chart << '\n';
+            return false;
+        }
+        if (read.chart > last) continue;
+        for (bool ahead : {false, true}) {
+            const Time first = ahead ? crossing.open : last;
+            const auto& sites = read.modes[ahead];
+            for (const auto* value : {&sites.fixed, &sites.selected}) {
+                const auto& bar = value->bar;
+                const bool visible = bar.timestamp == crossing.open;
+                if (read.chart < first && !visible && bar.close != final->close) continue;
+                if (read.chart >= first && visible && value->end == crossing.end
+                    && bar.volume == width / 15 && bar.close == final->close) continue;
+                std::cerr << "FAIL " << label << (ahead ? " on" : " off")
+                          << (value == &sites.fixed ? " fixed" : " runtime")
+                          << " at " << read.chart << " expected " << crossing.open << '-' << crossing.end
+                          << " first at " << first << " children " << width / 15
+                          << " close " << final->close << " got "
+                          << bar.timestamp << '-' << value->end << " children " << bar.volume
+                          << " close " << bar.close << '\n';
+                ok = false;
+            }
+        }
+    }
+    return ok;
+}
+
+bool across_break(int width, const Cells& cells, std::size_t index) {
+    const auto crossing = cells[index];
+    bool ok = request(width, crossing);
+    ok &= chart(paused, width, cells);
+    for (bool trade : {false, true}) ok &= live(width, crossing, cells.back().open, trade);
+    return ok;
+}
+
+}  // namespace
+
+int main() {
+    bool ok = grid(paused, 45, width45);
+    ok &= grid(paused, 90, width90);
+    ok &= grid(paused, 180, width180);
+    observe240();
+    for (int width : {5, 15, 30, 60}) ok &= grid(paused, width, controls(width, true));
+    for (int width : {5, 15, 30, 45, 60, 75, 90, 180}) {
+        ok &= grid(restart, width, controls(width, true));
+        ok &= grid(continuous, width, controls(width, false));
+    }
+    ok &= across_break(45, width45, 2);
+    ok &= across_break(75, width75, 1);
+    ok &= across_break(90, width90, 1);
+    ok &= across_break(180, width180, 0);
+    return ok ? 0 : 1;
+}

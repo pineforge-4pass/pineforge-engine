@@ -102,7 +102,7 @@ namespace {
 class Probe : public pineforge::source::PineStrategyHost {
 public:
     Probe(double pct, double capital, double qty_step,
-          double commission_pct, bool enable_mc) {
+          double commission_pct) {
         initial_capital_ = capital;
         default_qty_type_ = QtyType::PERCENT_OF_EQUITY;
         default_qty_value_ = pct;
@@ -112,7 +112,6 @@ public:
         margin_short_ = 100.0;
         qty_step_ = qty_step;
         process_orders_on_close_ = false;
-        margin_call_enabled_ = enable_mc;
     }
     // 'L' = default long entry, 'S' = default short entry,
     // 'X' = default long entry + a protective strategy.exit bracket bound to
@@ -143,12 +142,11 @@ public:
 // 102 > close 100). For a short that price is FAVORABLE, but the frozen-qty
 // notional 100*102 = 10200 exceeds equity 10000 by far more than one lot
 // (qty_step 0 -> only the float guard). margin_short_ == 100. The entry is
-// silently dropped; margin calls are disabled so the pre-fix engine would
-// simply HOLD the 100-lot short here.
+// silently dropped.
 void test_short_true_flat_above_lot_gap_rejected() {
     std::printf("-- RED-4: short true-flat above-lot gap rejected --\n");
     Probe eng(/*pct=*/100.0, /*capital=*/10000.0, /*qty_step=*/0.0,
-              /*commission_pct=*/0.0, /*enable_mc=*/false);
+              /*commission_pct=*/0.0);
     eng.script = "S..";
     std::vector<Bar> bars = {
         mk_bar(1000, 100, 100, 100, 100),   // S placed: frozen 100, eq 10000
@@ -162,14 +160,14 @@ void test_short_true_flat_above_lot_gap_rejected() {
 }
 
 // RED-6. The rejection must emit NO rows AT ALL — including the entry-bar
-// "Margin call" trim rows the pre-fix engine produced. Margin calls ENABLED:
-// pre-fix the short fills 10@120 and the finite-price cascade trims it on the
+// "Margin call" trim rows the pre-fix engine produced.
+// Pre-fix the short fills 10@120 and the finite-price cascade trims it on the
 // entry bar (high 125), emitting a Margin-call row. Post-fix the entry is
 // dropped before the fill, so process_margin_call sees FLAT and does nothing.
 void test_rejected_short_emits_no_margin_call_rows() {
     std::printf("-- RED-6: rejected short emits no rows incl. margin trim --\n");
     Probe eng(/*pct=*/100.0, /*capital=*/1000.0, /*qty_step=*/1.0,
-              /*commission_pct=*/0.0, /*enable_mc=*/true);
+              /*commission_pct=*/0.0);
     eng.script = "S.";
     std::vector<Bar> bars = {
         mk_bar(1000, 100, 100, 100, 100),   // S placed: frozen 10, eq 1000
@@ -189,7 +187,7 @@ void test_rejected_short_emits_no_margin_call_rows() {
 void test_sub_lot_positive_shortfall_rejected() {
     std::printf("-- RED-5: sub-lot positive shortfall rejects --\n");
     Probe eng(/*pct=*/100.0, /*capital=*/10000.0, /*qty_step=*/1.0,
-              /*commission_pct=*/0.0, /*enable_mc=*/true);
+              /*commission_pct=*/0.0);
     eng.script = "L..";
     std::vector<Bar> bars = {
         mk_bar(1000, 100,   100,   100,   100),     // frozen floor(100)=100
@@ -210,7 +208,7 @@ void test_sub_lot_positive_shortfall_rejected() {
 void test_dangling_exit_bracket_is_inert() {
     std::printf("-- GREEN-B: dangling exit bracket on a flat-dropped entry --\n");
     Probe eng(/*pct=*/100.0, /*capital=*/10000.0, /*qty_step=*/0.0,
-              /*commission_pct=*/0.0, /*enable_mc=*/false);
+              /*commission_pct=*/0.0);
     eng.script = "X..";
     std::vector<Bar> bars = {
         mk_bar(1000, 100, 100, 100, 100),   // L + LX(stop 80) armed
@@ -232,7 +230,7 @@ void test_dangling_exit_bracket_is_inert() {
 void test_commissioned_all_in_gap_rejected() {
     std::printf("-- RED-7: commissioned all-in gap over equity rejected --\n");
     Probe eng(/*pct=*/100.0, /*capital=*/1000.0, /*qty_step=*/1.0,
-              /*commission_pct=*/10.0, /*enable_mc=*/true);
+              /*commission_pct=*/10.0);
     eng.script = "L.";
     std::vector<Bar> bars = {
         mk_bar(1000, 100, 100, 100, 100),   // frozen floor(1000/1.1/100)=9
@@ -252,7 +250,7 @@ void test_commissioned_all_in_gap_rejected() {
 void test_commissioned_fee_only_shortfall_fills_then_trims() {
     std::printf("-- GREEN-C: commissioned fee-only shortfall fills then trims --\n");
     Probe eng(/*pct=*/100.0, /*capital=*/1000.0, /*qty_step=*/1.0,
-              /*commission_pct=*/10.0, /*enable_mc=*/true);
+              /*commission_pct=*/10.0);
     eng.script = "L.";
     std::vector<Bar> bars = {
         mk_bar(1000, 100, 100, 100, 100),   // frozen floor(1000/1.1/100)=9
@@ -266,26 +264,26 @@ void test_commissioned_fee_only_shortfall_fills_then_trims() {
     CHECK_NEAR(eng.position_size(), 8.0, 1e-9);
 }
 
-// GREEN-D. pct=99 twin of RED-3's arithmetic — the flag is set ONLY at exactly
-// 100%, so pct=99 is never gap-rejected: the entry FILLS. frozen
-// floor(1000*0.99/100)=9; the 120 fill is over budget by restore 0.6667, which
-// floors sub-lot (qty_step 1), so the broker closes one whole contract and the
-// position holds 8. That floor-zero lot is the generic TV rule and carries no
-// side or commission conditioning — this is the commission-free LONG shape.
+// At 99% of equity the close sets the entry size to nine units. At the
+// higher open they cost 9 x 120 = 1080, more than the 1000 available.
+// The whole entry is refused at the fill, so there is nothing to trim.
 void test_pct99_twin_fills() {
     std::printf("-- GREEN-D: pct=99 twin fills (rule requires exactly 100) --\n");
     Probe eng(/*pct=*/99.0, /*capital=*/1000.0, /*qty_step=*/1.0,
-              /*commission_pct=*/0.0, /*enable_mc=*/true);
+              /*commission_pct=*/0.0);
     eng.script = "L.";
     std::vector<Bar> bars = {
         mk_bar(1000, 100, 100, 100, 100),   // frozen floor(9.9)=9
         mk_bar(2000, 120, 125,  80, 110),   // over budget, sub-lot restore
     };
     eng.run(bars.data(), (int)bars.size());
-    CHECK(eng.position_side_ == PositionSide::LONG);   // NOT gap-rejected
-    CHECK_NEAR(eng.position_size(), 8.0, 1e-9);
-    CHECK(eng.trade_count() == 1);
-    CHECK(eng.exit_comment(0) == std::string("Margin call"));
+    // Recorded on TradingView at 99% of equity. The open of 120 exceeds
+    // the price limit of 1000 / 9. Position and trade expectation corrected:
+    // long 8, one margin call -> flat, no trades, because 9 x 120 exceeds 1000.
+    // The whole opening is refused at the fill, leaving nothing to trim.
+    CHECK(eng.position_side_ == PositionSide::FLAT);
+    CHECK_NEAR(eng.position_size(), 0.0, 1e-9);
+    CHECK(eng.trade_count() == 0);
 }
 
 // GREEN-E. Gap-DOWN true-flat all-in: notional 100*98 = 9800 < equity 10000,
@@ -294,7 +292,7 @@ void test_pct99_twin_fills() {
 void test_gap_down_true_flat_fills() {
     std::printf("-- GREEN-E: gap-down true-flat fills with frozen qty --\n");
     Probe eng(/*pct=*/100.0, /*capital=*/10000.0, /*qty_step=*/0.0,
-              /*commission_pct=*/0.0, /*enable_mc=*/false);
+              /*commission_pct=*/0.0);
     eng.script = "L..";
     std::vector<Bar> bars = {
         mk_bar(1000, 100, 100, 100, 100),   // frozen 100

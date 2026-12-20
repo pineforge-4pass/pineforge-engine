@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_native_stop_limit_at_leg_end)
+pineforge_add_unit_test(test_native_stop_limit_at_leg_end)

@@ -187,7 +187,6 @@ inline void fold(Fold& f, const no::Trigger& trigger) {
 }
 inline void fold(Fold& f, const no::Capacity& capacity) {
     f.u(capacity.index());
-    if (const auto* budget = std::get_if<no::PointBudget>(&capacity)) f.d(budget->units);
 }
 inline void fold(Fold& f, const no::Owner& owner) {
     f.u(owner.index());
@@ -342,6 +341,10 @@ inline void fold(Fold& f, const no::LiveRequest& live) {
     fold_optional_double(f, live.sizing_units);
     fold_optional_double(f, live.sizing_scope);
     fold_optional_double(f, live.sizing_price);
+    if (live.opening_fx) {
+        f.u(no::LiveRequest::format_version);
+        f.d(*live.opening_fx);
+    }
 }
 
 // ---- events ---------------------------------------------------------------
@@ -448,10 +451,10 @@ inline void fold_payload(Fold& f, const no::TermsResolvedEvent& e) {
     fold_vector(f, e.prior_adjustment_ids); f.d(e.pending_total); f.d(e.effective_deduction);
     fold(f, e.remaining_before); fold(f, e.remaining_after); fold(f, e.allowance_after);
 }
-inline void fold_payload(Fold& f, const no::MarginCallEvent& e) {
-    f.u(e.ordinal); fold(f, e.definition); fold(f, e.applied); fold(f, e.cursor); f.e(e.side);
-    f.d(e.mark); f.d(e.equity); f.d(e.required); f.d(e.liquidation_price); f.d(e.units);
-    f.d(e.position_before); f.d(e.position_after);
+inline void fold_payload(Fold& f, const no::MarginCallReceipt& e) {
+    f.u(e.ordinal); fold(f, e.definition); fold(f, e.applied); fold(f, e.cursor);
+    f.s(e.call.id); f.i(e.call.bar_time_ms); f.d(e.call.units); f.d(e.call.fill_price);
+    f.d(e.call.equity); f.d(e.call.required); f.u(e.call.ticket);
 }
 inline void fold_payload(Fold& f, const no::NativeRiskEvent& e) {
     f.u(e.ordinal); f.e(e.kind); f.d(e.limit); f.d(e.observed); f.i(e.day_ordinal);
@@ -503,8 +506,10 @@ inline std::uint64_t core_value(const no::WorkingRequestCore& core) {
         f.e(receipt.effect);
         f.u(receipt.outcome_ordinal);
     }
-    f.u(core.issued_incarnations().size());
-    for (const auto& range : core.issued_incarnations()) {
+    const auto issued = core.issued_incarnations();
+    f.u(issued.size());
+    for (std::size_t i = 0; i < issued.size(); ++i) {
+        const auto range = issued[i];
         f.u(range.first);
         f.u(range.second);
     }
@@ -562,8 +567,10 @@ public:
             f.u(receipt.outcome_ordinal);
         }
         receipts_ = core.group_effect_receipt_count();
-        f.u(core.issued_incarnations().size());
-        for (const auto& range : core.issued_incarnations()) {
+        const auto issued = core.issued_incarnations();
+        f.u(issued.size());
+        for (std::size_t i = 0; i < issued.size(); ++i) {
+            const auto range = issued[i];
             f.u(range.first);
             f.u(range.second);
         }

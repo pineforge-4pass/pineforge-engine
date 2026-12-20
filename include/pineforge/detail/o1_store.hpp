@@ -214,6 +214,10 @@ class Store {
   // empty (create_empty) and its page size must equal Shape::page_bytes.
   static std::unique_ptr<Store> open(const Shape&, ScratchBacking&);
 
+  // Resume a committed backing with the same Shape. The owner must retain
+  // the next unissued id: released ids cannot be recovered from live keys.
+  static std::unique_ptr<Store> reopen(const Shape&, ScratchBacking&, Id next_id);
+
   // Object lifecycle. `bytes` is the initial logical size; `align` is a power of two.
   // Exceeding a nonzero max_live_objects throws ScratchCapacityError (cohort)
   // before any mutation. For direct create(), an open Tx stays usable. Through

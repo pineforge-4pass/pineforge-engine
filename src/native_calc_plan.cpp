@@ -28,14 +28,14 @@ constexpr std::uint64_t fold_word(std::uint64_t accumulator, std::uint64_t word)
 }  // namespace
 
 Plan plan_schedule(const State& before, std::uint32_t cadence, const Event* events,
-                   std::size_t count, const BarClock& clock, bool want_points) {
+                   std::size_t count, const BarClock& clock, bool want_points,
+                   std::size_t bytes, const std::string& directory, ScratchIoPolicy io) {
     Plan plan;
     plan.after = before;
     const auto refused = [&](Status why) {
         plan.status = why;
         plan.count = 0;
         plan.after = before;
-        plan.points.clear();
         return plan;
     };
     if ((cadence & ~kCadenceMask) != 0 || (cadence & kCadenceBarClose) == 0) {
@@ -45,14 +45,17 @@ Plan plan_schedule(const State& before, std::uint32_t cadence, const Event* even
 
     State s = before;
     std::uint64_t planned = 0;
-    std::vector<Point> rows;
+    std::shared_ptr<detail::NativeRows<Point>> rows;
 
-    // Whether the timebase holds time boundaries at an instant. A clock with no
-    // slot there says nothing against it, so such an instant keeps the bounded
-    // rules; only a slot that says it is unbounded lifts them.
-    const auto has_boundaries = [&clock](std::int64_t instant) {
-        Slot slot;
-        return !clock(instant, slot) || slot.bounded;
+    // A later event cannot change the end of a bar that is already open.
+    // Zero represents both a raw label and a timed close at the epoch.
+    // Only a bar already open before the epoch can have the latter end.
+    const auto timed_close_due = [&](std::int64_t at) {
+        if (!s.bar_open || at < s.open_end_ms) return false;
+        if (s.open_end_ms != 0) return true;
+        Slot previous;
+        return s.has_prev_event && s.prev_event_ms < 0
+            && clock(s.prev_event_ms, previous) && previous.bounded;
     };
 
     for (std::size_t index = 0; index < count; ++index) {
@@ -87,7 +90,8 @@ Plan plan_schedule(const State& before, std::uint32_t cadence, const Event* even
                 point.at_ms = position_ms;
                 point.phase = phase;
                 point.finality = finality;
-                rows.push_back(point);
+                if (!rows) rows = std::make_shared<detail::NativeRows<Point>>(bytes, directory, io);
+                rows->push_back(point);
             }
             ++planned;
             ++calc;
@@ -115,52 +119,29 @@ Plan plan_schedule(const State& before, std::uint32_t cadence, const Event* even
             s.last_bar_key = s.has_last_key ? s.last_bar_key + 1 : 0;
             s.has_last_key = true;
             s.bar_open = true;
-            if (slot.bounded) {
-                s.open_end_ms = slot.end_ms;
-                s.cursor_ms = slot.next_open_ms;
-            } else {
-                s.open_end_ms = 0;
-            }
+            s.open_end_ms = slot.bounded ? slot.end_ms : 0;
             s.calc_in_bar = 0;
             return true;
         };
 
-        // Time reaching the end of the open bar closes it before the event's own
-        // payload is applied, and ends its lifecycle: whatever the event does
-        // next belongs to a bar opened after it. A timebase without time
-        // boundaries keeps no end: its bars close on data alone.
-        if (s.bar_open && at >= s.open_end_ms && has_boundaries(at)) {
-            if (!emit(Phase::Pre, s.open_end_ms, s.last_bar_key, s.calc_in_bar,
-                      Finality::Confirmed)) {
-                return refused(failure);
-            }
+        const auto close_bar = [&](Phase phase, std::int64_t end) -> bool {
+            if (!emit(phase, end, s.last_bar_key, s.calc_in_bar, Finality::Confirmed))
+                return false;
             s.bar_open = false;
             s.open_end_ms = 0;
             s.calc_in_bar = 0;
-        }
+            return true;
+        };
 
-        // Quiet intervals the event passes over: each one that ends by the event
-        // and that the timebase says yields a bar is a bar lifecycle of its own,
-        // opened and closed by time alone. Closed time yields none, and neither
-        // does a timebase without time boundaries.
-        while (s.has_last_key && !s.bar_open) {
-            Slot slot;
-            if (!clock(s.cursor_ms, slot)) break;
-            if (!slot.bounded) break;
-            if (slot.end_ms > at || slot.next_open_ms <= s.cursor_ms) break;
-            if (slot.tradable) {
-                if (s.last_bar_key == kMaxOrdinal) return refused(Status::BarKeyExhausted);
-                ++s.last_bar_key;
-                if (!emit(Phase::Pre, slot.end_ms, s.last_bar_key, 0, Finality::Confirmed)) {
-                    return refused(failure);
-                }
-            }
-            s.cursor_ms = slot.next_open_ms;
-        }
+        if (timed_close_due(at) && !close_bar(Phase::Pre, s.open_end_ms))
+            return refused(failure);
+
+        // Elapsed time can close the open bar. Only data opens another.
+        if (!s.bar_open && event.kind != EventKind::AdvanceTime && !open_bar())
+            return refused(failure);
 
         switch (event.kind) {
         case EventKind::Tick:
-            if (!s.bar_open && !open_bar()) return refused(failure);
             if ((cadence & kCadenceTick) != 0) {
                 if (!emit(Phase::Post, at, s.last_bar_key, s.calc_in_bar,
                           Finality::Provisional)) {
@@ -171,13 +152,7 @@ Plan plan_schedule(const State& before, std::uint32_t cadence, const Event* even
             break;
         case EventKind::WarmupBar:
         case EventKind::Bar:
-            if (!s.bar_open && !open_bar()) return refused(failure);
-            if (!emit(Phase::Post, at, s.last_bar_key, s.calc_in_bar, Finality::Confirmed)) {
-                return refused(failure);
-            }
-            s.bar_open = false;
-            s.open_end_ms = 0;
-            s.calc_in_bar = 0;
+            if (!close_bar(Phase::Post, at)) return refused(failure);
             break;
         case EventKind::AdvanceTime:
             if (s.bar_open && (cadence & kCadenceAdvanceTime) != 0) {
@@ -198,7 +173,7 @@ Plan plan_schedule(const State& before, std::uint32_t cadence, const Event* even
     plan.status = Status::Ok;
     plan.count = planned;
     plan.after = s;
-    plan.points = std::move(rows);
+    plan.points = detail::PublishedRows<Point>(std::move(rows));
     return plan;
 }
 
@@ -219,7 +194,7 @@ std::uint64_t combine(std::uint64_t legacy, std::uint64_t group) noexcept {
 }  // namespace pineforge::native_calc
 
 namespace pineforge {
-inline namespace engine_script_run_v20 {
+inline namespace engine_script_run_v23 {
 
 // The consumer's schedule group. It is opt-in and per run: the group belongs to
 // the run generation it was enabled in (the high-water the next begin must
@@ -251,9 +226,6 @@ bool NativeExecutionConsumer::calc_slot_at(std::int64_t at_ms, native_calc::Slot
         calendar_, script_tf_, day_label_origin(at_ms), calendar_memo_);
     if (!interval) return false;
     slot.end_ms = interval->next_period_open_ms;
-    slot.next_open_ms = interval->next_input_open_ms;
-    slot.tradable = interval->last_traded_close_ms > interval->eligible_open_ms
-        && native_calendar::in_session(calendar_, interval->eligible_open_ms, calendar_memo_);
     return true;
 }
 
@@ -269,7 +241,9 @@ native_calc::Plan NativeExecutionConsumer::calc_schedule_plan(
         return calc_slot_at(at_ms, slot);
     };
     return native_calc::plan_schedule(calc_group_->state, cadence, events, count, clock,
-                                      want_points);
+                                      want_points, host_windows().output_chunk_bytes,
+                                      downcast_host_ ? report_scratch_directory(*downcast_host_) : std::string{},
+                                      scratch_io_policy_for_run());
 }
 
 native_calc::Plan NativeExecutionConsumer::calc_schedule_apply(
@@ -285,5 +259,5 @@ std::uint64_t NativeExecutionConsumer::calc_continuation_hash() const noexcept {
     return native_calc::combine(legacy, native_calc::digest(calc_group_->state));
 }
 
-}  // inline namespace engine_script_run_v20
+}  // inline namespace engine_script_run_v23
 }  // namespace pineforge

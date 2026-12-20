@@ -136,6 +136,7 @@ void randomized_books_match_the_full_rescan() {
                 config.calc_on_fills = (variant & 1) != 0;
                 config.quantize = (variant & 2) != 0;
                 compare(config, totals);
+                if (failures) return;
             }
         }
     }
@@ -191,11 +192,19 @@ void the_core_finds_exactly_the_handles_it_holds() {
             const no::RequestHandle target_handle = size > 0 && rng.percent(70)
                 ? core.live()[static_cast<std::size_t>(rng.below(static_cast<int>(size)))].handle()
                 : issued[static_cast<std::size_t>(rng.below(static_cast<int>(issued.size())))];
-            const bool live = walk(target_handle) != nullptr;
+            const auto* prior = walk(target_handle);
+            const bool live = prior != nullptr;
             if ((grow && op < 85) || (!grow && op < 30)) {
-                const auto replaced = core.replace(target_handle, request(), 1000 + step,
+                const auto next = request();
+                const double before = live ? std::get<no::Transact>(prior->request().intent).signed_units : 0;
+                const double after = std::get<no::Transact>(next.intent).signed_units;
+                const auto replaced = core.replace(target_handle, next, 1000 + step,
                                                    incarnation, ordinal);
-                CHECK((replaced.status == no::ReplaceStatus::Replaced) == live);
+                const auto expected = !live ? no::ReplaceStatus::NotWorking
+                    : before * after < 0 ? no::ReplaceStatus::ReplaceRejected : no::ReplaceStatus::Replaced;
+                CHECK(replaced.status == expected);
+                CHECK((walk(target_handle) != nullptr) == (before * after < 0));
+                CHECK(replaced.successor.has_value() == (before * after > 0));
                 if (replaced.successor) issued.push_back(*replaced.successor);
             } else {
                 const auto cancelled = core.cancel(target_handle, ordinal);

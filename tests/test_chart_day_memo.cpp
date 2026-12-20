@@ -605,16 +605,7 @@ void day_ledger_runs() {
 // keep before anything is planted, so a layout that drifts from the index's
 // fails there instead of writing over another member.
 struct LookupIndexLayout final : source::detail::PineRunCache {
-    struct CohortSides {
-        std::size_t folded = 0;
-        bool opened_long = false;
-        bool opened_short = false;
-    };
     std::uint64_t answers = 0;
-    std::unordered_map<const void*, CohortSides> cohort_sides;
-    std::uint64_t erased_seen = 0;
-    std::uint64_t folded_high = 0;
-    std::size_t rows_folded = 0;
     std::vector<std::uint64_t> unbound;
     std::array<std::unordered_map<std::uint64_t, std::vector<std::uint64_t>>, 3> legs_by_origin;
     std::unordered_map<std::int32_t, std::vector<std::uint64_t>> immediate_closes_by_bar;

@@ -21,8 +21,8 @@
 // has fl(C + x) == U), so K-ULP2's charge never meets this rule; every dust
 // case checks that, and that the dust is at most one ulp of U.
 //
-// Every completing case is one terminal fill of the request: closed units and
-// filled_working equal to U, remaining_after 0. The C++ cases run on the
+// These sums characterize the raw inputs. Host admission cuts the openings
+// and close independently; a Transact can then cross the book. The C++ cases run on the
 // request core's staged and direct paths, which must agree bit for bit, hashes
 // included.
 //
@@ -66,6 +66,7 @@
 // failing check. Source-free: the kernel-only profile registers the row.
 #include "../src/engine_internal.hpp"
 #include "../src/native_execution_consumer.hpp"
+#include "native_admitted_sizes.hpp"
 
 #include <pineforge/native_c_api.h>
 #include <pineforge/native_host.hpp>
@@ -381,27 +382,64 @@ void print_outcome(const char* path, const Outcome& o) {
     for (double lot : o.lots) std::printf("         lot %a\n", lot);
 }
 
-// The outcome every exact-sum close must reach: one terminal fill of U, the
-// whole lots as rows adding up to U, every other lot untouched.
-void judge(const Case& c, const Split& s, const Outcome& o) {
+// derived from rule 18 and the 1e-8 unit
+// Reuse the independent FIFO walk on the quantities actually admitted.
+// A Reduce stops at its scope. A Transact spends its entire signed amount.
+struct Expected {
+    Split split;
+    double closed, opened, filled, position, unfilled;
+};
+
+// expectation corrected: sums of doubles -> sums of steps, because each
+// order is cut separately before the book spends it. The original binary
+// sums above still describe the inputs that used to leave dust.
+Expected expected_fill(const Case& c) {
+    const auto count = [](double raw) {
+        // Recover the integer from the already truncated fixture value.
+        return std::llround(native_size_fixture::booked(raw) * 1e8);
+    };
+    const auto members = members_of(c);
+    Split split;
+    const auto asked = count(c.units);
+    long long closed = 0, held = 0;
+    for (std::size_t i = 0; i < c.lots.size(); ++i) {
+        const auto lot = count(c.lots[i]);
+        const auto available = members[i] ? lot : 0;
+        const auto cut = c.close == Close::Flatten ? available : std::min(available, asked - closed);
+        if (cut) split.rows.push_back(cut * 1e-8);
+        if (cut < lot) split.survivors.push_back((lot - cut) * 1e-8);
+        closed += cut;
+        held += lot - cut;
+    }
+    const auto filled = c.close == Close::Transact ? asked : closed;
+    const auto excess = filled - closed;
+    if (excess) split.survivors.push_back(excess * 1e-8);
+    const double side = c.long_book ? 1 : -1;
+    return {std::move(split), closed * 1e-8, -side * excess * 1e-8,
+            filled * 1e-8, side * (held - excess) * 1e-8, std::max(0LL, asked - filled) * 1e-8};
+}
+
+void judge(const Case& c, const Outcome& o) {
+    const auto expected = expected_fill(c);
     CHECK(o.completed);
     CHECK(o.failure_code == 0);
     CHECK(o.working == 0);
     CHECK(o.fills.size() == 1);
     if (o.fills.size() == 1) {
         const Fill& f = o.fills.front();
-        CHECK(f.closed == c.units);
-        CHECK(f.opened == 0.0);
-        CHECK(f.filled_working == c.units);
+        // derived from rule 18 and the 1e-8 unit
+        CHECK(f.closed == expected.closed);
+        CHECK(f.opened == expected.opened);
+        CHECK(f.filled_working == expected.filled);
         CHECK(f.terminal);
-        CHECK(f.remaining_after == 0.0);
+        CHECK(f.remaining_after == expected.unfilled);
     }
-    CHECK(o.rows == s.rows);
-    CHECK(fold(o.rows) == c.units);
-    CHECK(o.lots == s.survivors);
+    // derived from rule 18 and the 1e-8 unit
+    CHECK(o.rows == expected.split.rows);
+    CHECK(fold(o.rows) == fold(expected.split.rows));
+    CHECK(o.lots == expected.split.survivors);
     for (double lot : o.lots) CHECK(lot > 0.0);
-    const double held = fold(s.survivors);
-    CHECK(o.signed_units == (c.long_book ? held : -held));
+    CHECK(o.signed_units == expected.position);
 }
 
 // The members through the lot the request ends in, whole: the rows an
@@ -427,8 +465,8 @@ void run_cpp_case(const Case& c, bool expect_dust) {
     const Outcome direct = run_cpp(c, true);
     print_outcome("staged", staged);
     print_outcome("direct", direct);
-    judge(c, s, staged);
-    judge(c, s, direct);
+    judge(c, staged);
+    judge(c, direct);
     CHECK(staged == direct);
 }
 
@@ -441,14 +479,16 @@ void run_current_case(const Case& c) {
         Host* host = nullptr;
         const Outcome o = run_cpp(c, direct, &host);
         print_outcome(direct ? "direct" : "staged", o);
-        judge(c, s, o);
+        judge(c, o);
         CHECK(host && !host->current_threw_ && host->current_);
         if (host && host->current_) {
             const auto* e = std::get_if<no::ExecutionAppliedEvent>(&*host->current_);
             CHECK(e != nullptr);
             if (e) {
-                CHECK(e->closed_units == c.units);
-                CHECK(e->filled_working == c.units);
+                // derived from rule 18 and the 1e-8 unit
+                const auto expected = expected_fill(c);
+                CHECK(e->closed_units == expected.closed);
+                CHECK(e->filled_working == expected.filled);
                 CHECK(e->terminal);
             }
         }
@@ -458,6 +498,8 @@ void run_current_case(const Case& c) {
 // Flatten closes every lot whole with or without the rule.
 void run_flatten_control(const Case& c) {
     scenario = c.name;
+    // derived from rule 18 and the 1e-8 unit
+    const auto expected = expected_fill(c);
     const Outcome staged = run_cpp(c, false);
     const Outcome direct = run_cpp(c, true);
     std::printf("%s: Flatten of %zu lots\n", c.name, c.lots.size());
@@ -469,10 +511,10 @@ void run_flatten_control(const Case& c) {
         CHECK(o->working == 0);
         CHECK(o->fills.size() == 1);
         if (o->fills.size() == 1) {
-            CHECK(o->fills.front().closed == fold(c.lots));
+            CHECK(o->fills.front().closed == expected.closed);
             CHECK(o->fills.front().terminal);
         }
-        CHECK(o->rows == c.lots);
+        CHECK(o->rows == expected.split.rows);
         CHECK(o->lots.empty());
         CHECK(o->signed_units == 0.0);
     }
@@ -500,8 +542,8 @@ void run_one_lot_control(const Case& c) {
                 static_cast<unsigned long long>(counts.fused[settle]),
                 static_cast<unsigned long long>(counts.staged[settle]));
     CHECK(counts.fused[settle] > 0);
-    judge(c, s, fused);
-    judge(c, s, staged);
+    judge(c, fused);
+    judge(c, staged);
     CHECK(fused == staged);
 }
 
@@ -628,17 +670,18 @@ void run_c_case(const Case& c) {
                     f.closed_units, f.opened_units, f.filled_working, f.terminal);
     }
 
-    const double held = fold(s.survivors);
+    // derived from rule 18 and the 1e-8 unit
+    const auto expected = expected_fill(c);
     CHECK(h.error == 0);
     CHECK(rc == PF_NATIVE_OK);
     CHECK(state.lifecycle == PF_NATIVE_LIFECYCLE_COMPLETED);
-    CHECK(lots == s.survivors.size());
-    CHECK(signed_units == (c.long_book ? held : -held));
+    CHECK(lots == expected.split.survivors.size());
+    CHECK(signed_units == expected.position);
     CHECK(h.fills.size() == 1);
     if (h.fills.size() == 1) {
-        CHECK(h.fills.front().closed_units == c.units);
-        CHECK(h.fills.front().opened_units == 0.0);
-        CHECK(h.fills.front().filled_working == c.units);
+        CHECK(h.fills.front().closed_units == expected.closed);
+        CHECK(h.fills.front().opened_units == expected.opened);
+        CHECK(h.fills.front().filled_working == expected.filled);
         CHECK(h.fills.front().terminal == 1);
     }
     strategy_native_host_free(h.host);
@@ -822,8 +865,8 @@ void run_battery() {
         const int failures_before = failures;
         const Outcome staged = run_cpp(c, false);
         const Outcome direct = run_cpp(c, true);
-        judge(c, s, staged);
-        judge(c, s, direct);
+        judge(c, staged);
+        judge(c, direct);
         CHECK(staged == direct);
         if (failures != failures_before) {
             ++failed_books;
@@ -847,24 +890,35 @@ void run_battery() {
 
 void run_genuine_case(const Case& c) {
     scenario = c.name;
-    const Outcome staged = run_cpp(c, false);
-    const Outcome direct = run_cpp(c, true);
+    Host* staged_host = nullptr;
+    Host* direct_host = nullptr;
+    const Outcome staged = run_cpp(c, false, &staged_host);
+    const Outcome direct = run_cpp(c, true, &direct_host);
     std::printf("%s: U=%a\n", c.name, c.units);
     print_outcome("staged", staged);
     print_outcome("direct", direct);
-    // The request is refused, typed, and the run goes on (R5 lane K-ULP4).
+    // expectation corrected: callback failure -> one rejected opening, because
+    // only the last lot exceeds the count. The full roster never forms.
+    const std::vector<double> kept(c.lots.begin(), c.lots.end() - 1);
+    for (const Host* host : {staged_host, direct_host}) {
+        CHECK(host && host->last_error().empty());
+        int rejected = 0;
+        for (const auto& row : host->native_events(0)) {
+            if (!row.command) continue;
+            if (const auto* r = std::get_if<no::RejectedEvent>(&*row.command)) {
+                CHECK(r->reason == no::RequestRejectReason::InvalidQuantity);
+                ++rejected;
+            }
+        }
+        CHECK(rejected == 1);
+    }
     for (const Outcome* o : {&staged, &direct}) {
-        CHECK(o->completed);
-        CHECK(o->failure_code == 0);
+        CHECK(o->completed && o->failure_code == 0 && o->working == 0);
         CHECK(o->discriminator == 0);
-        CHECK(o->lots == c.lots);
+        CHECK(o->lots == kept && o->signed_units == fold(kept));
         CHECK(o->rows.empty());
         CHECK(o->fills.empty());
-        CHECK(o->working == 0);
-        CHECK(o->rejections.size() == 1);
-        CHECK(!o->rejections.empty()
-              && o->rejections.front()
-                     == static_cast<unsigned>(no::MatchRejectReason::UnrepresentableQuantity));
+        CHECK(o->rejections.empty());
     }
     CHECK(staged == direct);
 }
@@ -924,9 +978,7 @@ int main() {
     run_one_lot_control({"one-lot-control", {a}, a, Close::Reduce});
     run_battery();
 
-    // A reduction that cannot move the position (order_action::plan), a rest
-    // below half an ulp of its lot (the survivor 2^60 - 1 is not a binary64),
-    // and a rest a whole lot cannot decrement (2^60 - 1025 is not one either).
+    // The opening overflows with zero, one or two orders ahead of it.
     const double big = std::ldexp(1.0, 60);
     run_genuine_case({"genuine-plan", {big}, 1.0, Close::Reduce, true, {}, false, 1.0, 0.25});
     run_genuine_case({"genuine-survivor", {1024.0, big}, 1025.0, Close::Reduce, true, {}, false,

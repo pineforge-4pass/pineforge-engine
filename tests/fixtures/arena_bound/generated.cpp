@@ -22,7 +22,7 @@ no::Request resting_request() {
     return request;
 }
 
-class ArenaBoundStrategy final : public pineforge::source::PineStrategyHost {
+class ArenaBoundStrategy : public pineforge::source::PineStrategyHost {
 public:
     ArenaBoundStrategy() {
         fixture_config_.initial_capital = 1.0e12;
@@ -116,10 +116,45 @@ private:
     std::uint64_t replacements_ = 0;
     std::uint64_t peak_lots_ = 0;
 };
+
+// Use the same run and report entry points, but drive the native dependency
+// queue directly. No Pine order or exit needs to allocate a command page.
+class DependencyStrategy final : public ArenaBoundStrategy {
+public:
+    void on_source_bar(const pineforge::Bar&) override {
+        if (pine_bar_index() == 0) {
+            no::Request request{no::Transact{1.0}, "", ""};
+            const auto parent = put(request);
+            request.intent = no::Reduce{no::ExplicitUnits{1.0}};
+            request.owner = no::WaitForApplied{parent};
+            const auto child = put(request);
+            request.owner = no::WaitForApplied{child};
+            const int grandchildren = get_input_int("grandchildren", 0);
+            for (int i = 0; i < grandchildren; ++i) put(request);
+
+            // Cancel before matching. Retiring the child queues all its
+            // waiting descendants together, while their edges are still live.
+            if (cancel(parent).status != no::CancelStatus::Cancelled
+                || !native_working_requests().empty())
+                throw std::runtime_error("native dependency chain did not drain");
+        }
+    }
+
+private:
+    no::RequestHandle put(const no::Request& request) {
+        const auto result = submit(request);
+        if (result.status != no::SubmitStatus::Accepted || !result.handle)
+            throw std::runtime_error("native dependency request was not accepted");
+        return *result.handle;
+    }
+};
 } // namespace
 
 extern "C" {
 void* strategy_create(const char*) { return new ArenaBoundStrategy(); }
+void* arena_bound_dependency_create(const char*) {
+    return static_cast<ArenaBoundStrategy*>(new DependencyStrategy());
+}
 void strategy_free(void* state) { delete static_cast<ArenaBoundStrategy*>(state); }
 void report_free(pineforge::ReportC* report) {
     pineforge::BacktestEngine::free_report(report);

@@ -5,7 +5,7 @@
  * Targets the lines the existing test_timeframe.cpp / test_calendar_aggregation_wm.cpp
  * never exercise:
  *
- *   - tf_change(): the prev_ms==0 / curr_ms==0 first-bar arm, the calendar-period
+ *   - tf_change(): either endpoint at the epoch, the calendar-period
  *     branch (D/W/M via crosses_boundary), the intraday seconds-bucket branch,
  *     and the secs<=0 guard.
  *   - crosses_boundary(CalendarPeriod::NONE) -> always false.
@@ -57,13 +57,34 @@ static constexpr int64_t THU_2024_02_01_00 = 1706745600000LL; // 2024-02-01 00:0
 
 // ─── tf_change ───────────────────────────────────────────────────────────────
 
-static void test_tf_change_first_bar_arm() {
-    std::printf("test_tf_change_first_bar_arm\n");
-    // prev_ms == 0 -> first-bar semantics: never a change (line 183).
-    CHECK(tf_change(0, MON_2024_01_15_00, "D") == false);
-    CHECK(tf_change(0, TUE_2024_01_16_00, "60") == false);
-    // curr_ms == 0 also short-circuits to false.
-    CHECK(tf_change(MON_2024_01_15_00, 0, "D") == false);
+static void test_tf_change_at_epoch() {
+    // expectation corrected: false -> true, because both timestamps are real bar opens.
+    CHECK(tf_change(0, MON_2024_01_15_00, "D"));
+    CHECK(tf_change(0, TUE_2024_01_16_00, "60"));
+    CHECK(tf_change(MON_2024_01_15_00, 0, "D"));
+    CHECK(tf_change(-60000, 0, "D"));
+    CHECK(tf_change(0, 60000, "1"));
+    CHECK(!tf_change(0, 60000, "D"));
+}
+
+static void test_epoch_completion_hints() {
+    const Bar last = make_bar(1, 1, 1, 1, 1, -120000);
+    TimeframeAggregator hourly("60", "1");
+    auto without_close = hourly;
+    CHECK(!without_close.feed(last, 60000).is_complete);
+    CHECK(hourly.feed(last, 60000, 0).is_complete);
+    TimeframeAggregator midnight("60", "1");
+    CHECK(midnight.feed(last, 0, 60000).is_complete);
+
+    // A successor in the next session ends a short day at the observed horizon.
+    TimeframeAggregator listed("60", "15", "UTC", "0000-2300");
+    const Bar early = make_bar(1, 1, 1, 1, 1, -7200000);
+    FixedPeriodClock clock;
+    clock.cursor_ms = early.timestamp;
+    listed.observe_fixed(clock, early);
+    auto unknown = clock;
+    CHECK(!listed.next_fixed_completion(unknown, -6300000));
+    CHECK(listed.next_fixed_completion(clock, -6300000, early.timestamp, 0));
 }
 
 static void test_tf_change_calendar_daily() {
@@ -181,7 +202,8 @@ static void test_passthrough_fallback_target_finer_than_input() {
 int main() {
     std::printf("=== TimeframeAggregator Extra Coverage Tests ===\n\n");
 
-    test_tf_change_first_bar_arm();
+    test_tf_change_at_epoch();
+    test_epoch_completion_hints();
     test_tf_change_calendar_daily();
     test_tf_change_calendar_weekly();
     test_tf_change_calendar_monthly();

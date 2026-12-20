@@ -271,25 +271,26 @@ def source(qty, entry=128, exit_price=136, fee=1):
             "pnl": gross - commission, "commission": commission,
             "max_runup": max(0.0, max(0.0, gross) - entry_fee),
             "max_drawdown": max(0.0, max(0.0, -gross) + entry_fee),
-            "pnl_pct": ((gross - commission) / float(entry * qty)) * 100.0}
+            # The entry fee is part of the cost; the exit fee reduces profit only.
+            "pnl_pct": ((gross - commission) / (float(entry * qty) + entry_fee)) * 100.0}
 
 
 def nondyadic_source(qty, entry, exit_price):
     """Independent binary64 oracle; no report value or rounding seeds it."""
     qty = float(qty)
-    pointvalue, fx, fee = 1.0, 1.0, 0.07
-    entry_commission = fee * qty
-    exit_commission = fee * qty
-    # engine_orders.cpp:102-104: subtract, multiply left to right, then
-    # subtract the sum of the two fees. A full close retains its entry fee.
-    gross = (exit_price - entry) * qty * pointvalue * fx
-    pnl = gross
-    pnl -= entry_commission + exit_commission
-    entry_cost = entry * qty * pointvalue * fx
+    pointvalue, fx = 1.0, 1.0
+    # Rule 17: round size times the per-contract fee once per ticket, to ten significant digits.
+    entry_commission = exit_commission = 7 * qty / 100
+    bought, sold = round(entry * 10), round(exit_price * 10)
+    # Keep the tick products for profit and subtract the tickets in settlement order.
+    pnl = (sold * 0.1 - bought * 0.1) * qty * pointvalue * fx - entry_commission - exit_commission
+    # The flat bars move by whole tenths; both money extrema include the entry ticket.
+    move_cents = (sold - bought) * 10
+    entry_cost = entry * qty * pointvalue * fx + entry_commission
     return {"qty": qty, "entry_price": entry, "exit_price": exit_price,
             "pnl": pnl, "commission": entry_commission + exit_commission,
-            "max_runup": max(0.0, max(0.0, gross) - entry_commission),
-            "max_drawdown": max(0.0, max(0.0, -gross) + entry_commission),
+            "max_runup": max(0, move_cents - 7) * qty / 100,
+            "max_drawdown": (max(0, -move_cents) + 7) * qty / 100,
             "pnl_pct": (pnl / entry_cost) * 100.0}
 
 
@@ -324,8 +325,18 @@ def sources(shape):
     return [source(4, fee=fee), source(2, fee=fee)]
 
 
+def signed_net(results):
+    gains = losses = 0.0
+    for result in results:
+        if result > 0:
+            gains += result
+        else:
+            losses += result
+    return gains + losses
+
+
 def assert_exact(document, shape, *, capital=10000.0):
-    """C1 independent scenario oracle AND settlement-operand fold; no tolerance."""
+    """Independent settlement operands and final row balances; no tolerance."""
     expected = sources(shape)
     same(document["replay"]["initial_capital"], capital)
     same(document["replay"]["pointvalue"], 1.0)
@@ -368,11 +379,13 @@ def assert_exact(document, shape, *, capital=10000.0):
     for rows in parents.values():
         assert {row["slice_count"] for row in rows} == {len(rows)}
         assert sorted(row["slice_index"] for row in rows) == list(range(len(rows)))
-    # Two independent folds: expected schedule operands and real retained R10.
-    reference, replayed = [0.0], [0.0]
-    for index, wanted in enumerate(expected):
-        reference.append(reference[-1] + wanted["pnl"])
-        replayed.append(replayed[-1] + originals[index][0])
+    # In these schedules the splits are exact. Compare the independently
+    # priced closes with the reported slices at every physical boundary.
+    reference, replayed = [], []
+    for cutoff in range(len(expected) + 1):
+        reference.append(signed_net(row["pnl"] for row in expected[:cutoff]))
+        replayed.append(signed_net(row["pnl"] for row in document["trades"]
+                                   if not row["open_at_end"] and row["settlement_index"] < cutoff))
         same(replayed[-1], reference[-1])
     same(document["replay"]["net_profit_sum"], reference[-1])
     same(document["replay"]["net_profit_sum"], replayed[-1])
@@ -408,15 +421,22 @@ def assert_q_schedule(document, shape, *, selected_anchor=False):
         "sealed": [2, 6, 10, 14, 18, 22, 27, 27, 34, 38, 42],
     }[shape]
     points = document["equity_curve"]
+    # Live input makes no bar for a minute without trades. The stream of
+    # two_groups trades in minute 3 only, after its three warmup bars.
+    # expectation corrected: 8 -> 4 points, because minutes 4 to 7 have no bar.
+    counts = {"sealed": 46, "nondyadic": 9, "two_groups": 4}
     expected_minutes = list(range(0, 60, 15)) if shape == "quote" else list(
-        range(46 if shape == "sealed" else 9 if shape == "nondyadic" else 8))
+        range(counts.get(shape, 8)))
     if shape == "quote":
         expected_minutes[-1] = 60  # Quote retimes the minute-45 completed mark.
     if selected_anchor:
         expected_minutes.insert(0, 0)
         assert points[0]["equity_basis"] == "anchor"
-    assert [point["time_ms"] for point in points] == [
-        START + minute * MINUTE for minute in expected_minutes]
+    minutes = [(point["time_ms"] - START) / MINUTE for point in points]
+    assert minutes == expected_minutes, f"{shape}: points at {minutes}, expected {expected_minutes}"
+    # In these fixtures each filled leg costs the same per unit.
+    # A closed row shows both legs; an open row already shows just the entry.
+    trades = document["trades"]
     for index, point in enumerate(points):
         if point["equity_basis"] == "anchor":
             assert selected_anchor and index == 0, "only the synthetic first point is an anchor"
@@ -427,17 +447,28 @@ def assert_q_schedule(document, shape, *, selected_anchor=False):
         assert point["equity_basis"] == (
             "terminal_quote" if terminal and shape == "quote"
             else "range_end" if terminal else "kernel_open")
-        term = ((144.0 - 128.0) - (1.0 + 1.0)) if terminal else 0.0
-        if terminal and shape == "nondyadic":
-            term = nondyadic_source(1, 103.7, 104.9)["pnl"]
-        if terminal and shape == "quote":
-            term = ((128.0 - 128.0) - (1.0 + 1.0)) + term
+        # Derived from rule 15 and rule 17 (machine play); no TradingView reading
+        slot = index - int(selected_anchor)
+        held = [row for row in trades if row["entry_bar_index"] <= slot
+                and (row["open_at_end"] or slot < row["exit_bar_index"])]
+        paid = sum(row["commission"] if row["open_at_end"] else row["commission"] / 2
+                   for row in held)
+        # expectation corrected: 16 -> 0 for the quote, because only the
+        # ordinary tape reaches 144. A quote dates the point without repricing it.
+        gross = 144.0 - 128.0 if terminal and shape == "ordinary" else 0.0
+        if shape == "nondyadic" and held:
+            mark = (1007, 1007, 1009, 1017, 1019, 1029, 1027, 1037, 1049)[bar] * .1
+            units = held[0]["qty"]
+            entry = round(held[0]["entry_price"] * 10) * .1
+            gross = (mark - (units * entry) / units) * units
         if shape == "cancellation":
             large = float(1 << 54)
-            two_lot_average = (1.0 + large) / 2.0
             if bar == 2:
-                term = (large - two_lot_average) * 2.0
+                gross = (large - (1.0 + large) / 2) * 2
             if bar == 3:
-                three_lot_average = ((two_lot_average * 2.0) + (large * 2.0)) / 3.0
-                term = ((large * 2.0) - three_lot_average) * 3.0
+                mark = large * 2.0
+                gross = (mark - (1.0 + large + mark) / 3) * 3
+        term = gross - paid
+        if terminal and shape == "quote":
+            term = -2. + term
         same(point["equity_term"], term)

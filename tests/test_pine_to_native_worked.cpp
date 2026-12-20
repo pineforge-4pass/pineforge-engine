@@ -14,8 +14,7 @@
 //
 //   * configure_native answers Applied for the spec steps 1-2 build;
 //   * no request is refused, at submission or at a match;
-//   * the entry is Sized by cash with the fee reserved, so it buys
-//     default_qty_value / (price * (1 + commission_value / 100)) units;
+//   * the cash entry spends the full budget and pays commission separately;
 //   * three tapes close by take-profit, trail and stop respectively; the
 //     take-profit's siblings are withdrawn as CancelReason::OwnerGone;
 //   * armed levels use the Pine block's profit, loss, trail_points and
@@ -243,20 +242,20 @@ int main() {
     check(host.trade_count() >= 1, "the entry closes");
     if (host.trade_count() >= 1) {
         const pineforge::Trade& t = host.get_trade(0);
-        const double units = PF_P2N_PINE_CASH / (kSignalClose * (1.0 + fee));
+        // expectation corrected: 2500 / 101.101 -> 24.75247524, because
+        // cash buys 2500 / 101 units cut down to whole steps of 1e-8.
+        const double units = std::floor(PF_P2N_PINE_CASH / kSignalClose * 1e8) * 1e-8;
         const double take_profit = kSignalClose + PF_P2N_PINE_PROFIT_TICKS * spec.price_tick;
         const double commission = fee * t.qty * (t.entry_price + t.exit_price) *
                                   spec.point_value * spec.account_fx;
         std::printf("trade 0: %s qty=%.6f entry=%.4f exit=%.4f commission=%.6f exit_id=%s\n",
                     t.is_long ? "long" : "short", t.qty, t.entry_price, t.exit_price,
                     t.commission, t.exit_id.c_str());
-        std::printf("expected: qty=%.6f = %g / (%g * (1 + %g %%)), exit=%.4f, commission=%.6f\n",
-                    units, PF_P2N_PINE_CASH, kSignalClose, PF_P2N_PINE_COMMISSION_PERCENT,
-                    take_profit, commission);
+        std::printf("expected: qty=%.6f = %g / %g, exit=%.4f, commission=%.6f\n",
+                    units, PF_P2N_PINE_CASH, kSignalClose, take_profit, commission);
         check(t.is_long, "the entry is long");
         check(near(t.entry_price, kSignalClose), "the entry fills at the price it was sized at");
-        check(near(t.qty, units),
-              "qty == default_qty_value / (price * (1 + commission_value / 100))");
+        check(near(t.qty, units), "cash buys whole steps at the sizing price");
         check(t.exit_id == "tp", "the take-profit leg closes it (exit_id tp)");
         check(near(t.exit_price, take_profit), "at the entry plus `profit` ticks");
         check(near(t.commission, commission),

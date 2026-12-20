@@ -95,7 +95,7 @@
 #endif
 
 namespace pineforge {
-inline namespace engine_script_run_v20 {
+inline namespace engine_script_run_v23 {
 int native_set_execution_observer_v1(BacktestEngine*, const pf_execution_observer_v1*) noexcept;
 }
 }
@@ -311,6 +311,13 @@ public:
     pineforge::metrics::ScratchCurveRegion probe_scratch() const {
         return report_sink_equity_scratch_region();
     }
+    // The descriptor and new[] census measures the standalone disk backend:
+    // one file per store and no shared page cache. Enter the same native
+    // batch consumer before the public wrapper installs its ScratchRun.
+    // The resident proof below exercises that wrapper and its shared file.
+    void run_file_census(const std::vector<Bar>& feed) {
+        execution_consumer().run_simple(*this, feed.data(), static_cast<int>(feed.size()));
+    }
 };
 
 static_assert(sizeof(CurveProbe::Facts) == 5 * sizeof(double) + sizeof(std::int64_t),
@@ -372,7 +379,7 @@ void install(BacktestEngine& host, const std::string& path, const char* scratch_
 }
 
 void run_tape(CurveProbe& host, const std::vector<Bar>& feed) {
-    host.run(feed.data(), static_cast<int>(feed.size()));
+    host.run_file_census(feed);
     require(host.last_error().empty() && host.last_run_status() == 0,
             "fixture run failed: " + host.last_error());
     require(host.probe_calculations == static_cast<std::int64_t>(feed.size()),
@@ -710,7 +717,8 @@ struct ScratchBytes {
 // Include every new unlinked regular file, not just directory entries or the
 // published curve descriptor. Synchronize delayed allocation before st_blocks;
 // do not truncate/preallocate the file to manufacture the expected disk cost.
-ScratchBytes scratch_bytes(const std::vector<AnonymousFile>& external) {
+ScratchBytes scratch_bytes(const std::vector<AnonymousFile>& external,
+                           const pineforge::detail::ScratchFile* curve) {
     const auto files = anonymous_files();
     for (const auto& prior : external)
         require(std::any_of(files.begin(), files.end(),
@@ -725,7 +733,14 @@ ScratchBytes scratch_bytes(const std::vector<AnonymousFile>& external) {
                     && status.st_size >= 0 && status.st_blocks >= 0,
                 "cannot census unlinked scratch allocation");
         ++result.files;
-        result.logical += static_cast<std::uint64_t>(status.st_size);
+        // This flat run's curve is the growing extent at the end of the
+        // run file. Its offset includes space reserved for other stores.
+        require(curve && file.descriptor == curve->descriptor(),
+                "resident proof found an unexpected scratch backing");
+        const auto bytes = curve->storage_bytes();
+        require(static_cast<std::uint64_t>(status.st_size) == curve->mapping_offset() + bytes,
+                "run file does not end at the curve's logical extent");
+        result.logical += bytes;
         // POSIX st_blocks units are 512 bytes, independent of st_blksize.
         result.allocated += static_cast<std::uint64_t>(status.st_blocks) * 512U;
     }
@@ -879,7 +894,7 @@ void resident_child(std::int64_t bars, bool after_full, int channel) {
             - static_cast<std::int64_t>(pineforge::kReportSinkHeldEquityPoints);
         require(prefix.byte_offset == 0 && prefix.point_count == finalized_points && prefix.scratch,
                 "sink scratch does not cover every finalized execution point");
-        const auto before_fill = scratch_bytes(external);
+        const auto before_fill = scratch_bytes(external, prefix.scratch);
         require(before_fill.files == 1
                     && before_fill.logical == static_cast<std::uint64_t>(finalized_points)
                         * sizeof(pf_equity_point_t),
@@ -907,7 +922,7 @@ void resident_child(std::int64_t bars, bool after_full, int channel) {
                         && result.diagnostics.count_e == bars
                         && result.diagnostics.trade_at_start == 0,
                     "sink annualization diagnostics do not describe the idle population");
-            result.scratch = scratch_bytes(external);
+            result.scratch = scratch_bytes(external, prefix.scratch);
             require(result.scratch.files == 1
                         && result.scratch.logical == static_cast<std::uint64_t>(bars)
                             * sizeof(pf_equity_point_t)
@@ -921,7 +936,7 @@ void resident_child(std::int64_t bars, bool after_full, int channel) {
             require(std::memcmp(&first.report.metrics, &second.report.metrics,
                                 sizeof(pf_metrics_t)) == 0,
                     "repeated replay changed metric bytes");
-            const auto replay_scratch = scratch_bytes(external);
+            const auto replay_scratch = scratch_bytes(external, prefix.scratch);
             require(replay_scratch.files == result.scratch.files
                         && replay_scratch.logical == result.scratch.logical
                         && replay_scratch.allocated == result.scratch.allocated
@@ -935,7 +950,7 @@ void resident_child(std::int64_t bars, bool after_full, int channel) {
         result.facts = host->probe_facts();
         result.broker_hash = host->broker_state_hash();
         host.reset();
-        require(scratch_bytes(external).files == 0 && result.arrays.live_bytes == 0,
+        require(scratch_bytes(external, nullptr).files == 0 && result.arrays.live_bytes == 0,
                 "cleanup retained unlinked scratch or report arrays");
         std::vector<Bar>().swap(feed);
         root.remove_all();
@@ -1592,7 +1607,7 @@ void scratch_failure(const TestRoot& root, const std::string& name,
     const std::string path = root.out() + "/" + name + ".ndjson";
     install(host, path, scratch_dir.c_str());
     try {
-        host.run(feed.data(), static_cast<int>(feed.size()));
+        host.run_file_census(feed);
     } catch (const std::exception& error) {
         // A native host records a run failure (strategy_get_last_error_code);
         // run() does not throw it.

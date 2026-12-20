@@ -2,11 +2,21 @@
 
 #include <pineforge/execution_observer.h>
 #include <pineforge/selected_window.h>
+#include <pineforge/selected_window_plan.hpp>
 
 #include <cstdint>
 
 namespace pineforge {
-inline namespace engine_script_run_v20 {
+inline namespace selected_window_plan_v1 {
+
+// A selected batch already owns its inputs. Count its callbacks using the
+// admitted start for pre-roll, without requiring a grid-aligned feed plan.
+SelectedRetainedCount count_selected_batch(const Bar* rows, std::size_t count,
+                                            const SelectedRetainedRequest& request);
+
+}  // inline namespace selected_window_plan_v1
+
+inline namespace engine_script_run_v23 {
 
 // The numbers pf_execution_observation_v1 carries (execution_observer.h), named
 // once for the lifecycle that writes them. The phase is the generation's own;
@@ -83,5 +93,5 @@ struct NativeSelectedEpoch {
     }
 };
 
-}  // inline namespace engine_script_run_v20
+}  // inline namespace engine_script_run_v23
 }  // namespace pineforge

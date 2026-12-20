@@ -39,9 +39,12 @@ void allocation_bypass() {
         return *predicted.handle;
     };
     no::Request deferred{no::HostSized{no::HostSizedKind::Open, no::Side::Long}, "d", ""};
+    // Only priced orders join a group. Keep the recipient below the fill.
+    deferred.trigger = no::Limit{90.0};
     deferred.group = no::Member{44, 2, no::GroupEffect::Reduce};
     const auto target = submit(deferred);
     no::Request request{no::Transact{0.25}, "s", ""};
+    request.trigger = no::Limit{100.0};
     request.group = no::Member{44, 1, no::GroupEffect::Reduce};
     const auto source = submit(request);
     no::EvaluationContext context;

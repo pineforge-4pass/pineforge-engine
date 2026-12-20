@@ -123,8 +123,16 @@ class ExportListTests(unittest.TestCase):
         # also exports strategy_closed_trade_entry_comment (#1207).
         # expectation corrected: 131 -> 132 and 111 -> 112, because the runtime
         # also exports strategy_set_aux_security_finer_feed (#1339).
-        self.assertEqual(len(runtime), 132)
-        self.assertEqual(len(implemented_names), 112)
+        # "If it stays, its three inventories and the header text stay with it."
+        # The session correction and session holiday setters add two more
+        # declarations to pineforge.h and two more definitions to c_abi.cpp.
+        self.assertEqual(len(runtime), 136)
+        self.assertEqual(len(implemented_names), 116)
+        self.assertIn(["strategy_set_trade_totals_fd_v1", "pineforge.h", "yes"], runtime)
+        self.assertIn(["strategy_stream_push_calculation", "pineforge.h", "yes"], runtime)
+        self.assertIn(
+            ["strategy_add_syminfo_session_correction", "pineforge.h", "yes"], runtime)
+        self.assertIn(["strategy_add_syminfo_session_holiday", "pineforge.h", "yes"], runtime)
         self.assertIn(
             ["strategy_stream_engine_layout_version", "pineforge.h", "yes"],
             runtime,
@@ -146,7 +154,8 @@ class ExportListTests(unittest.TestCase):
         yes_count = sum(row[2] == "yes" for row in runtime)
         # expectation corrected: 111 -> 112, because c_abi.cpp implements
         # strategy_set_aux_security_finer_feed (#1339).
-        self.assertEqual(yes_count, 112)
+        # Each runtime definition gets one yes row.
+        self.assertEqual(yes_count, 116)
         self.assertEqual(yes_count, len(implemented_names))
         for symbol, header, _ in runtime + native:
             with self.subTest(symbol=symbol, header=header):
@@ -154,10 +163,11 @@ class ExportListTests(unittest.TestCase):
 
         native_names = source_symbols(include_dir / "native_c_api.h")
         native_implementations = source_symbols(ROOT / "src" / "native_c_host.cpp")
-        # expectation corrected: 43 -> 44 (both counts), because the native C API
-        # adds the export strategy_native_events_dropped_v1.
-        self.assertEqual(len(native_names), 44)
-        self.assertEqual(len(native_implementations), 44)
+        # expectation corrected: 44 -> 43 (both counts), because on_margin_call
+        # replaces strategy_native_margin_call_v1 (CHANGELOG.md:112,
+        # docs/pages/abi-stability.md:232).
+        self.assertEqual(len(native_names), 43)
+        self.assertEqual(len(native_implementations), 43)
         self.assertEqual(set(native_names), set(native_implementations))
         self.assertTrue(set(native_names).isdisjoint(implemented))
         self.assertEqual(native, sorted(

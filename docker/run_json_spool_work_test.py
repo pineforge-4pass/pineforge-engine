@@ -107,10 +107,15 @@ def _joined(parts):
     return result
 
 
-def _trade_text(row):
+def _trade_text(row, **extra):
     fields = tuple(field[0] for field in pf_sink._T[:16])
-    return json.dumps(dict(zip(fields, row[1:17])),
+    return json.dumps(dict(zip(fields, row[1:17]), **extra),
                       separators=(",", ":"), allow_nan=False).encode("ascii")
+
+
+def _sink_trade_text(row):
+    # The report now carries each trade's entry fee from the sink row.
+    return _trade_text(row, entry_commission=row[-1])
 
 
 def _run(sink, library, report, monkeypatch, *, old=False, work=None, **kwargs):
@@ -267,10 +272,33 @@ def test_trade_spool_boundary_bytes(tmp_path, monkeypatch, count):
         assert len(json.loads(outcome.report)["trades"]) == count
 
 
+def test_trade_spool_reuses_encoder_across_flushes(tmp_path, monkeypatch):
+    # Starting a new batch must not rebuild the encoder or change the row bytes.
+    trades = [_trade(i + 1, pnl=-0.0 if i % 2 else 1e-7)
+              for i in range(run_json._STREAM_BATCH_RECORDS + 1)]
+    expected = b",".join(map(_sink_trade_text, trades))
+    initialize = json.JSONEncoder.__init__
+    setups = 0
+
+    def observed(self, *args, **kwargs):
+        nonlocal setups
+        setups += 1
+        initialize(self, *args, **kwargs)
+
+    with _sink_case(tmp_path, [_point(0), *trades]) as (sink, library, report):
+        with monkeypatch.context() as patch:
+            patch.setattr(json.JSONEncoder, "__init__", observed)
+            sink.verify(library, 1, report)
+        spool = sink._trades_spool.file
+        spool.seek(0)
+        assert spool.read().encode("ascii") == expected
+        assert setups <= 1
+
+
 @pytest.mark.parametrize("count", (511, 512, 513, 1024, 4097))
 def test_trade_spool_joins_replace_row_writes(tmp_path, monkeypatch, count):
     trades = [_trade(i + 1) for i in range(count)]
-    expected_chunks = _joined([(_trade_text(row), 1) for row in trades])
+    expected_chunks = _joined([(_sink_trade_text(row), 1) for row in trades])
     with _sink_case(tmp_path, [_point(0), *trades]) as (sink, library, report):
         control = _ColumnWork()
         expected, _, before = _run(
@@ -993,7 +1021,7 @@ def test_deferred_spool_failure_keeps_report_refusal_precedence(
             report.metrics.all.profit_factor = float("inf")
 
         if tag == "T":
-            pieces = [_trade_text(row) for row in rows if row[0] == "T"]
+            pieces = [_sink_trade_text(row) for row in rows if row[0] == "T"]
         else:
             pieces = [json.dumps(
                 dict(zip(("time_ms", "equity", "open_profit"), row[1:])),
@@ -1057,7 +1085,7 @@ def test_fused_short_write_has_the_same_failure_envelope(
             rows.append(_point(index))
         if index < counts["T"]:
             rows.append(_trade(index + 1))
-    parts = ([_trade_text(row) for row in rows if row[0] == "T"] if tag == "T"
+    parts = ([_sink_trade_text(row) for row in rows if row[0] == "T"] if tag == "T"
              else [reference._bulk_equity_ascii(reference._bulk_equity(
                  ordinary.encoded(row))) for row in rows if row[0] == "E"])
     size = sum(map(len, parts)) + len(parts) - 1

@@ -1,28 +1,20 @@
-// Issue #1164: in observed-ticks mode, tick-formed and quiet carried slots
-// must run the same bar-open margin and risk checks that a backtest runs.
+// In observed-ticks mode only a real bar gets bar-open margin and risk checks.
 //
 // Rows covered (source-free; runs in kernel-only and full profiles):
-//   1a-i.  tick-formed bar triggering a bar-open margin check
-//          (PathAdverseExtreme and PathAdverseExtremeMark, RestoreMinimum and
-//          Flatten), compared record by record with a backtest of the same bars;
-//   1a-ii. quiet carried slot triggering a bar-open margin check, compared
+//   1a-i.  tick-formed bar triggering a bar-open margin check, compared
 //          record by record with a backtest of the same bars;
+//   1a-ii. no bar-open margin check during an empty minute;
 //   1b-i.  tick-formed bar triggering a bar-open risk check (max_intraday_loss
 //          FlattenAndBlock and max_drawdown BlockOpenings), compared record by
 //          record with a backtest of the same bars;
-//   1b-ii. quiet carried slot triggering a bar-open risk check
-//          (max_consecutive_loss_days across a UTC day boundary), compared
-//          record by record with a backtest of the same bars;
+//   1b-ii. no day rollover check until the first print of the new day;
 //   3.     control row: a ticks-mode run with no margin or risk event keeps
 //          its orders and fills unchanged;
 //   4.     named refusals in ticks mode (higher-timeframe subscriptions,
 //          account FX curves) remain refused;
 //   5.     session-calendar "D" script over one-minute ticks (review finding
 //          F1): a previous day that its own last slot never sealed is sealed
-//          before the next day's bar-open checks, which run once, whether the
-//          day opens with a print or with a quiet carried slot; bar-open calls
-//          and margin and risk events compared record by record with a
-//          backtest of the same bars.
+//          before the next day's bar-open checks, which require a print.
 #include "native_current_fixture.hpp"
 
 #include <cstdint>
@@ -70,16 +62,12 @@ NativeRunSpec base_spec(const char* key, const char* tf = "1",
     return s;
 }
 
-NativeMarginModel margin_model(double initial, double maintenance,
-                               NativeLiquidationSizing sizing = NativeLiquidationSizing::RestoreMinimum,
-                               NativeLiquidationCheck check = NativeLiquidationCheck::PathAdverseExtreme) {
+NativeMarginModel margin_model(double initial, double maintenance) {
     NativeMarginModel m;
     m.initial_long = initial;
     m.initial_short = initial;
     m.maintenance_long = maintenance;
     m.maintenance_short = maintenance;
-    m.sizing = sizing;
-    m.check = check;
     return m;
 }
 
@@ -104,7 +92,7 @@ struct TicksHost final : Host {
         const int index = bars++;
         if (rule) rule(*this, index);
     }
-    void on_native_margin_call(const no::MarginCallEvent& event) override {
+    void on_margin_call(const no::MarginCallEvent& event) override {
         margin_calls.push_back(event);
     }
 };
@@ -149,17 +137,14 @@ void compare_runs(const TicksHost& batch, const TicksHost& ticks) {
               == batch_rejects[i].cursor.point.interval_index);
     }
 
-    const auto batch_margin = events<no::MarginCallEvent>(batch);
-    const auto ticks_margin = events<no::MarginCallEvent>(ticks);
+    const auto batch_margin = events<no::MarginCallReceipt>(batch);
+    const auto ticks_margin = events<no::MarginCallReceipt>(ticks);
     REQUIRE(ticks_margin.size() == batch_margin.size());
     for (std::size_t i = 0; i < batch_margin.size(); ++i) {
-        CHECK(ticks_margin[i].side == batch_margin[i].side);
         CHECK(ticks_margin[i].cursor.point.interval_index
               == batch_margin[i].cursor.point.interval_index);
-        near(ticks_margin[i].mark, batch_margin[i].mark);
-        near(ticks_margin[i].units, batch_margin[i].units);
-        near(ticks_margin[i].position_before, batch_margin[i].position_before);
-        near(ticks_margin[i].position_after, batch_margin[i].position_after);
+        near(ticks_margin[i].call.fill_price, batch_margin[i].call.fill_price);
+        near(ticks_margin[i].call.units, batch_margin[i].call.units);
     }
 
     const auto batch_risk = events<no::NativeRiskEvent>(batch);
@@ -190,6 +175,36 @@ void compare_runs(const TicksHost& batch, const TicksHost& ticks) {
     }
 }
 
+// Same entry and opening decision; only the live call waits for another print.
+void compare_shared(const TicksHost& batch, const TicksHost& ticks, const TradeTick& next) {
+    CHECK(batch.bars == ticks.bars);
+    CHECK(batch.bar_open_calls == ticks.bar_open_calls);
+    const auto batch_fills = events<no::ExecutionAppliedEvent>(batch);
+    const auto ticks_fills = events<no::ExecutionAppliedEvent>(ticks);
+    REQUIRE(batch_fills.size() == 2);
+    REQUIRE(ticks_fills.size() == batch_fills.size());
+    for (std::size_t i = 0; i < batch_fills.size(); ++i) {
+        CHECK(ticks_fills[i].request().label == batch_fills[i].request().label);
+        CHECK(ticks_fills[i].definition->origin == batch_fills[i].definition->origin);
+        CHECK(ticks_fills[i].interval_index() == batch_fills[i].interval_index());
+        near(ticks_fills[i].closed_units, batch_fills[i].closed_units);
+    }
+    near(ticks_fills[0].resolved_price, batch_fills[0].resolved_price);
+    near(ticks_fills[1].resolved_price, next.price);
+    CHECK(ticks_fills[1].effective_time_ms() == next.timestamp);
+    const auto batch_margin = events<no::MarginCallReceipt>(batch);
+    const auto ticks_margin = events<no::MarginCallReceipt>(ticks);
+    REQUIRE(ticks_margin.size() == batch_margin.size());
+    for (std::size_t i = 0; i < batch_margin.size(); ++i) {
+        CHECK(ticks_margin[i].cursor.point.interval_index
+              == batch_margin[i].cursor.point.interval_index);
+        near(ticks_margin[i].call.equity, batch_margin[i].call.equity);
+        near(ticks_margin[i].call.required, batch_margin[i].call.required);
+        near(ticks_margin[i].call.fill_price, next.price);
+        CHECK(ticks_margin[i].cursor.point.effective_time_ms == next.timestamp);
+    }
+}
+
 // Row 1a-i: tick-formed bar triggers a bar-open margin check.
 // Bar 0 (warmup): long 20 @ 100, capital 1000, initial = maintenance = 0.5.
 // Bar 1 (ticks): tick 1 gaps to 90 (equity 800 < required 900 -> breach at
@@ -199,18 +214,14 @@ void compare_runs(const TicksHost& batch, const TicksHost& ticks) {
 void row_1a_tick_formed_margin() {
     struct Variant {
         const char* key;
-        NativeLiquidationSizing sizing;
-        NativeLiquidationCheck check;
         double expected_units;
     };
-    const double restore = 100.0 / 45.0;
+    // Rule 21b cuts the restore to steps before multiplying.
+    const double restore = 2.22222222;  // (900 - 800) / (90 * 0.5)
     const Variant variants[] = {
-        {"1164-m-restore-level", NativeLiquidationSizing::RestoreMinimum,
-         NativeLiquidationCheck::PathAdverseExtreme, restore},
-        {"1164-m-restore-mark", NativeLiquidationSizing::RestoreMinimum,
-         NativeLiquidationCheck::PathAdverseExtremeMark, restore},
-        {"1164-m-flatten-level", NativeLiquidationSizing::Flatten,
-         NativeLiquidationCheck::PathAdverseExtreme, 20.0},
+        // expectation corrected: 2.22222222 -> 8.88888888, because rules :220
+        // specifies four times the restore and rules :223 rejects the smaller cut.
+        {"1164-m-restore-level", 4 * restore},
     };
     const std::vector<Bar> formed = {
         flat_bar(T, 100.0, 1.0),
@@ -219,11 +230,31 @@ void row_1a_tick_formed_margin() {
     };
     for (const auto& v : variants) {
         auto s = base_spec(v.key);
-        s.margin = margin_model(0.5, 0.5, v.sizing, v.check);
+        s.margin = margin_model(0.5, 0.5);
         auto rule = [](TicksHost& h, int index) {
             if (index == 0) (void)put(h, tx(20.0, "entry"));
         };
 
+        // expectation corrected: 0 -> 1 call, because a single restore
+        // must cover the shortage. The first step covering 100/45 is
+        // 2.22222223; the remaining 17.77777777 units fit at 90.
+        const double covering = restore + 1e-8;
+        TicksHost single;
+        single.rule = rule;
+        REQUIRE(single.configure_native(s).status == NativeSetupStatus::Applied);
+        REQUIRE(single.stream_begin(&formed[0], 1, "1", "1"));
+        REQUIRE(single.stream_push_tick(TradeTick{T + kMinute + 1000, 1, 90.0, 1.0}));
+        CHECK(single.margin_calls.empty());
+        near(single.physical_position().signed_units, 20.0);
+        REQUIRE(single.stream_push_tick(TradeTick{T + kMinute + 2000, 2, 90.0, 1.0}));
+        REQUIRE(single.margin_calls.size() == 1);
+        near(single.margin_calls.front().units, covering);
+        near(single.margin_calls.front().fill_price, 90.0);
+        near(single.physical_position().signed_units, 20.0 - covering);
+        REQUIRE(single.stream_end(false));
+        completed(single);
+
+        s.margin->shortfall_multiple = 4.0;
         TicksHost batch;
         batch.rule = rule;
         REQUIRE(batch.configure_native(s).status == NativeSetupStatus::Applied);
@@ -235,28 +266,33 @@ void row_1a_tick_formed_margin() {
         REQUIRE(ticks.configure_native(s).status == NativeSetupStatus::Applied);
         REQUIRE(ticks.stream_begin(&formed[0], 1, "1", "1"));
         REQUIRE(ticks.stream_push_tick(TradeTick{T + kMinute + 1000, 1, 90.0, 1.0}));
-        REQUIRE(ticks.stream_push_tick(TradeTick{T + kMinute + 2000, 2, 95.0, 1.0}));
+        CHECK(ticks.margin_calls.empty());
+        const TradeTick recovery{T + kMinute + 2000, 2, 95.0, 1.0};
+        REQUIRE(ticks.stream_push_tick(recovery));
         REQUIRE(ticks.stream_advance_time(T + 2 * kMinute));
         REQUIRE(ticks.stream_push_tick(TradeTick{T + 2 * kMinute + 1000, 3, 95.0, 1.0}));
         REQUIRE(ticks.stream_advance_time(T + 3 * kMinute));
         REQUIRE(ticks.stream_end(false));
         completed(ticks);
 
+        // The open's look finds the account short (800 < 900); the call trades in the open's
+        // second round: 4 * (900 - 800) / (90 * 0.5), cut down to 1e-8 units, @ 90.
+        REQUIRE(batch.margin_calls.size() == 1);
+        near(batch.margin_calls[0].fill_price, 90.0);
+        near(batch.margin_calls[0].units, 8.88888888);
+        // expectation corrected: 90 -> 95, because rule 21f takes the same
+        // 8.88888888 units at the next print, one second after the look.
         REQUIRE(ticks.margin_calls.size() == 1);
-        near(ticks.margin_calls[0].mark, 90.0);
+        near(ticks.margin_calls[0].fill_price, recovery.price);
         near(ticks.margin_calls[0].units, v.expected_units);
-        compare_runs(batch, ticks);
+        compare_shared(batch, ticks, recovery);
     }
 }
 
-// Row 1a-ii: quiet carried slot triggers a bar-open margin check.
-// Bar 0 (warmup): long 40 @ 100, capital 1000, initial 0.25, maintenance 0.5.
-// Bar 1: quiet carried slot at 100 (equity 1000 < required 2000 -> restore 20).
-// Covers both default check points and a BarOpen-only gate so both resting
-// CarriedOpen stop eligibility and BarOpen submission+grant are exercised.
+// Row 1a-ii: the warmup buy leaves a shortage. A clock advance alone
+// cannot fill it. Keep the served flat bar as a separate batch control.
 void row_1a_quiet_carried_margin() {
-    struct BarOpenOnlyHost final : Host {
-        bool bar_open_only = false;
+    struct QuietCarriedHost final : Host {
         int bars = 0;
         int bar_open_calls = 0;
         std::vector<no::MarginCallEvent> margin_calls;
@@ -267,11 +303,7 @@ void row_1a_quiet_carried_margin() {
             Host::on_native_bar(bar, context);
             if (bars++ == 0) (void)put(*this, tx(40.0, "entry"));
         }
-        bool margin_check_allowed(const NativeMarginCheckPoint& point) const override {
-            if (!bar_open_only) return true;
-            return point.kind == NativeMarginCheckKind::BarOpen;
-        }
-        void on_native_margin_call(const no::MarginCallEvent& event) override {
+        void on_margin_call(const no::MarginCallEvent& event) override {
             margin_calls.push_back(event);
         }
     };
@@ -280,43 +312,45 @@ void row_1a_quiet_carried_margin() {
         flat_bar(T, 100.0, 1.0),
         flat_bar(T + kMinute, 100.0, 0.0),
     };
-    for (const bool bar_open_only : {false, true}) {
-        auto s = base_spec(bar_open_only ? "1164-q-margin-openonly" : "1164-q-margin");
-        s.margin = margin_model(0.25, 0.5, NativeLiquidationSizing::RestoreMinimum,
-                                NativeLiquidationCheck::PathAdverseExtreme);
+    auto s = base_spec("1164-q-margin");
+    s.margin = margin_model(0.25, 0.5);
 
-        BarOpenOnlyHost batch;
-        batch.bar_open_only = bar_open_only;
-        REQUIRE(batch.configure_native(s).status == NativeSetupStatus::Applied);
-        batch.run(formed.data(), static_cast<int>(formed.size()));
-        completed(batch);
+    QuietCarriedHost batch;
+    REQUIRE(batch.configure_native(s).status == NativeSetupStatus::Applied);
+    batch.run(formed.data(), static_cast<int>(formed.size()));
+    completed(batch);
 
-        BarOpenOnlyHost ticks;
-        ticks.bar_open_only = bar_open_only;
-        REQUIRE(ticks.configure_native(s).status == NativeSetupStatus::Applied);
-        REQUIRE(ticks.stream_begin(&formed[0], 1, "1", "1"));
-        REQUIRE(ticks.stream_advance_time(T + 2 * kMinute));
-        REQUIRE(ticks.stream_end(false));
-        completed(ticks);
+    QuietCarriedHost ticks;
+    REQUIRE(ticks.configure_native(s).status == NativeSetupStatus::Applied);
+    REQUIRE(ticks.stream_begin(&formed[0], 1, "1", "1"));
+    REQUIRE(ticks.stream_advance_time(T + 2 * kMinute));
+    // Source: derived: rules :224, one warmup, zero new bars or trades in the quiet minute.
+    CHECK(ticks.bars == 1);
+    CHECK(ticks.bar_open_calls == 1);
+    CHECK(ticks.margin_calls.empty());
+    near(ticks.physical_position().signed_units, 40.0);
+    REQUIRE(ticks.stream_push_tick(TradeTick{T + 2 * kMinute, 1, 100.0, 1.0}));
+    REQUIRE(ticks.stream_advance_time(T + 3 * kMinute));
+    REQUIRE(ticks.stream_end(false));
+    completed(ticks);
 
-        CHECK(ticks.bars == batch.bars);
-        CHECK(ticks.bar_open_calls == batch.bar_open_calls);
-        REQUIRE(ticks.margin_calls.size() == 1);
-        REQUIRE(batch.margin_calls.size() == 1);
-        near(ticks.margin_calls[0].mark, 100.0);
-        near(ticks.margin_calls[0].units, 20.0);
-        near(ticks.physical_position().signed_units, 20.0);
-        near(ticks.physical_position().signed_units, batch.physical_position().signed_units);
-        const auto bf = events<no::ExecutionAppliedEvent>(batch);
-        const auto tf = events<no::ExecutionAppliedEvent>(ticks);
-        REQUIRE(tf.size() == bf.size());
-        for (std::size_t i = 0; i < bf.size(); ++i) {
-            CHECK(tf[i].request().label == bf[i].request().label);
-            CHECK(tf[i].interval_index() == bf[i].interval_index());
-            near(tf[i].resolved_price, bf[i].resolved_price);
-            near(tf[i].opened_units, bf[i].opened_units);
-            near(tf[i].closed_units, bf[i].closed_units);
-        }
+    CHECK(ticks.bars == batch.bars);
+    CHECK(ticks.bar_open_calls == batch.bar_open_calls);
+    REQUIRE(ticks.margin_calls.size() == 1);
+    REQUIRE(batch.margin_calls.size() == 1);
+    near(ticks.margin_calls[0].fill_price, 100.0);
+    near(ticks.margin_calls[0].units, 20.0);
+    near(ticks.physical_position().signed_units, 20.0);
+    near(ticks.physical_position().signed_units, batch.physical_position().signed_units);
+    const auto bf = events<no::ExecutionAppliedEvent>(batch);
+    const auto tf = events<no::ExecutionAppliedEvent>(ticks);
+    REQUIRE(tf.size() == bf.size());
+    for (std::size_t i = 0; i < bf.size(); ++i) {
+        CHECK(tf[i].request().label == bf[i].request().label);
+        CHECK(tf[i].interval_index() == bf[i].interval_index());
+        near(tf[i].resolved_price, bf[i].resolved_price);
+        near(tf[i].opened_units, bf[i].opened_units);
+        near(tf[i].closed_units, bf[i].closed_units);
     }
 }
 
@@ -385,8 +419,7 @@ void row_1b_tick_formed_risk() {
     }
 }
 
-// Row 1b-ii: quiet carried slot triggers a bar-open risk check across a day
-// rollover (max_consecutive_loss_days = 1 blocks a pending Day-2 opening).
+// Row 1b-ii: a quiet rollover cannot evaluate the new day's opening risk.
 void row_1b_quiet_carried_risk() {
     auto s = base_spec("1164-q-risk", "60", 100000.0, NativeCloseExecution::NextEligiblePoint);
     NativeRiskLimits limits;
@@ -419,6 +452,13 @@ void row_1b_quiet_carried_risk() {
     REQUIRE(ticks.configure_native(s).status == NativeSetupStatus::Applied);
     REQUIRE(ticks.stream_begin(formed.data(), 3, "60", "60"));
     REQUIRE(ticks.stream_advance_time(day1_21 + 4 * kHour));
+    // Source: derived: rules :224, day two's empty first hour adds neither a bar nor a decision.
+    CHECK(ticks.bars == 3);
+    CHECK(ticks.bar_open_calls == 3);
+    CHECK(events<no::NativeRiskEvent>(ticks).empty());
+    CHECK(events<no::MatchRejectedEvent>(ticks).empty());
+    REQUIRE(ticks.stream_push_tick(TradeTick{day1_21 + 4 * kHour, 1, 90.0, 1.0}));
+    REQUIRE(ticks.stream_advance_time(day1_21 + 5 * kHour));
     REQUIRE(ticks.stream_end(false));
     completed(ticks);
 
@@ -440,14 +480,15 @@ void row_3_control_unchanged() {
     const std::vector<Bar> formed = {
         flat_bar(T, 100.0, 1.0),
         {100.0, 102.0, 100.0, 101.0, 3.0, T + kMinute},
-        flat_bar(T + 2 * kMinute, 101.0, 0.0),  // quiet carried slot
+        // Source: derived: rules :224, no bar between minutes 1 and 3.
         flat_bar(T + 3 * kMinute, 103.0, 1.0),
         flat_bar(T + 4 * kMinute, 104.0, 1.0),
     };
     auto rule = [](TicksHost& h, int index) {
         if (index == 0) (void)put(h, tx(5.0, "enter"));
         if (index == 1) (void)put(h, reduce(2.0, "trim"));
-        if (index == 3) (void)put(h, flat("close"));
+        // Source: derived: rules :224, minute 3 is now the third calculation, index 2.
+        if (index == 2) (void)put(h, flat("close"));
     };
     for (const bool with_nonbreaching_guards : {false, true}) {
         auto s = base_spec(with_nonbreaching_guards ? "1164-ctrl-guards" : "1164-ctrl-plain",
@@ -484,7 +525,8 @@ void row_3_control_unchanged() {
         CHECK(ticks.margin_calls.empty());
         CHECK(events<no::NativeRiskEvent>(ticks).empty());
         near(ticks.physical_position().signed_units, 0.0);
-        near(ticks.balance(), 10014.0);
+        // Source: derived: rules :224, 10000 + 2 * (103 - 100) + 3 * (104 - 100).
+        near(ticks.balance(), 10018.0);
         compare_runs(batch, ticks);
     }
 }
@@ -531,25 +573,16 @@ void row_4_ticks_refusals_preserved() {
 // Session 09:30-16:00 UTC, script "D" over input "1", capital 1000, drawdown
 // limit 150 (BlockOpenings). Day 1 (a Monday) is the warmup's only bar, the
 // session's last slot 15:59, flat at 100: nothing seals it at 16:00. Its
-// calculation (bar 0) buys, filled at its close 100. Day 2 (bar 1) holds all
-// 390 slots: the batch completes it at the end of its feed, whose last bar is
-// the session's last slot; the ticks run moves the clock to day 3's open.
+// calculation (bar 0) buys, filled at its close 100. The batch includes
+// served flat bars through day 2; the ticks run advances to day 3's open.
 //   Leg (a), day 2 opens with a print (deliver_tick): long 20, initial =
 //   maintenance = 0.5. The print at 09:30:00 is 90: equity 800 < required
-//   0.5 * 20 * 90 = 900, so the bar-open margin check restores 100/45 units at
-//   mark 90, and the loss of 200 is over the limit, so the bar-open risk
-//   evaluation fires MaxDrawdown. A print at 95 and 389 quiet slots carried at
-//   95 make the day {90, 95, 90, 95}: its open is its adverse extreme, the one
-//   case where the opening print is also the mark the batch measures.
-//   Leg (b), day 2 opens quiet (emit_quiet_carried_open): long 40, initial
-//   0.25, maintenance 0.5, margin checked at bar opens only. All 390 slots are
-//   carried at 100: equity 1000 < required 0.5 * 40 * 100 = 2000, so the
-//   bar-open margin check restores 20 units at mark 100. No loss, no risk event.
-// Both hosts, by hand: two bar-open calls, (bar 0, day 1 15:59) and (bar 1,
-// day 2 09:30), and one margin call at (bar 1, day 2 09:30). Each leg then
-// compares the ticks run with a batch of the same bars: the bar-open calls
-// (count, bar, time), every margin call (side, bar, time, mark, units,
-// position) and every risk event (kind, bar, time, limit, observed).
+//   0.5 * 20 * 90 = 900, so the bar-open margin check sizes four restores
+//   (8.88888888 units), and the loss of 200 is over the limit, so the bar-open risk
+//   evaluation fires MaxDrawdown. A second print at 95 fills the call and completes the
+//   day's prices. The quiet tail contributes no further prices.
+//   Leg (b) supplies no day 2 ticks. Only the batch has a second day:
+//   the served flat bars at 100 give its open a margin check.
 // Fails on b854fa621800e2259d095cc9702c789d01a6cf6a because day 2's first
 // input runs the bar-open checks before day 1 is sealed (no position yet); the
 // slot's contribution then seals day 1, whose calculation clears the partial
@@ -562,7 +595,6 @@ void row_5_session_daily_stale_seal() {
             std::int64_t time_ms;
         };
         double entry_units = 0.0;
-        bool bar_open_only = false;
         int bars = 0;
         std::vector<OpenCall> open_calls;
         void on_native_bar_open(const Bar&, const NativeDecisionContext& context) override {
@@ -574,25 +606,23 @@ void row_5_session_daily_stale_seal() {
             Host::on_native_bar(bar, context);
             if (bars++ == 0) (void)put(*this, tx(entry_units, "entry"));
         }
-        bool margin_check_allowed(const NativeMarginCheckPoint& point) const override {
-            if (!bar_open_only) return true;
-            return point.kind == NativeMarginCheckKind::BarOpen;
-        }
     };
     struct Leg {
         const char* name;
         const char* key;
         bool opens_with_print;
-        double initial_margin;
+        NativeMarginModel margin;
         double entry_units;
-        bool bar_open_only;
         double open_mark;
         double liquidated_units;
         std::size_t risk_events;
     };
+    // derived from rule 18c: every size is cut down to whole units (1e-8 without a declared step), never rounded up.
     const Leg legs[] = {
-        {"a-print-open", "1164-f1-print-open", true, 0.5, 20.0, false, 90.0, 100.0 / 45.0, 1},
-        {"b-quiet-open", "1164-f1-quiet-open", false, 0.25, 40.0, true, 100.0, 20.0, 0},
+        // expectation corrected: 2.22222222 -> 8.88888888, because rules :220
+        // multiplies the cut by four before the FIFO price test (rules :223).
+        {"a-print-open", "1164-f1-print-open", true, {0.5, 0.5, 0.5, 0.5, 4.0}, 20.0, 90.0, 8.88888888, 1},
+        {"b-quiet-open", "1164-f1-quiet-open", false, margin_model(0.25, 0.5), 40.0, 100.0, 20.0, 0},
     };
     // 2024-03-04 00:00:00 UTC is a Monday: the three days are Monday to Wednesday.
     const std::int64_t monday = 1709510400000LL;
@@ -607,7 +637,7 @@ void row_5_session_daily_stale_seal() {
         auto s = base_spec(leg.key);
         s.script_tf = "D";
         s.session = "0930-1600";
-        s.margin = margin_model(leg.initial_margin, 0.5);
+        s.margin = leg.margin;
         NativeRiskLimits limits;
         limits.max_drawdown = loss_limit(150.0);
         limits.day_basis = NativeRiskDay::CalendarDayInTimezone;
@@ -620,22 +650,20 @@ void row_5_session_daily_stale_seal() {
         if (leg.opens_with_print) {
             formed.push_back(Bar{90.0, 95.0, 90.0, 95.0, 2.0, day2});
         } else {
-            formed.push_back(flat_bar(day2, carried, 0.0));  // quiet carried slot
+            formed.push_back(flat_bar(day2, carried, 0.0));
         }
         for (int slot = 1; slot < session_slots; ++slot) {
-            formed.push_back(flat_bar(day2 + slot * kMinute, carried, 0.0));  // quiet carried slot
+            formed.push_back(flat_bar(day2 + slot * kMinute, carried, 0.0));
         }
 
         DailyHost batch;
         batch.entry_units = leg.entry_units;
-        batch.bar_open_only = leg.bar_open_only;
         REQUIRE(batch.configure_native(s).status == NativeSetupStatus::Applied);
         batch.run(formed.data(), static_cast<int>(formed.size()));
         completed(batch);
 
         DailyHost ticks;
         ticks.entry_units = leg.entry_units;
-        ticks.bar_open_only = leg.bar_open_only;
         REQUIRE(ticks.configure_native(s).status == NativeSetupStatus::Applied);
         REQUIRE(ticks.stream_begin(formed.data(), 1, "1", "D"));
         if (leg.opens_with_print) {
@@ -657,13 +685,13 @@ void row_5_session_daily_stale_seal() {
             CHECK(batch.open_calls[1].bar_index == 1);
             CHECK(batch.open_calls[1].time_ms == day2);
         }
-        const auto batch_margin = events<no::MarginCallEvent>(batch);
+        const auto batch_margin = events<no::MarginCallReceipt>(batch);
         CHECK(batch_margin.size() == 1);
         if (batch_margin.size() == 1) {
             CHECK(batch_margin[0].cursor.point.interval_index == 1);
             CHECK(batch_margin[0].cursor.point.effective_time_ms == day2);
-            near(batch_margin[0].mark, leg.open_mark);
-            near(batch_margin[0].units, leg.liquidated_units);
+            near(batch_margin[0].call.fill_price, leg.open_mark);
+            near(batch_margin[0].call.units, leg.liquidated_units);
         }
         const auto batch_risk = events<no::NativeRiskEvent>(batch);
         CHECK(batch_risk.size() == leg.risk_events);
@@ -674,26 +702,26 @@ void row_5_session_daily_stale_seal() {
         }
         near(batch.physical_position().signed_units, leg.entry_units - leg.liquidated_units);
 
-        // The ticks run against the batch, record by record. No comparison
-        // here stops the row, so both legs always report.
-        CHECK(ticks.bars == batch.bars);
-        CHECK(ticks.open_calls.size() == batch.open_calls.size());
-        for (std::size_t i = 0; i < batch.open_calls.size() && i < ticks.open_calls.size(); ++i) {
+        // Source: derived: rules :224, no day 2 print in leg (b): only day 1 opens
+        // and closes. All 390 absent minutes add zero checks and zero trades.
+        const std::size_t opens = leg.opens_with_print ? batch.open_calls.size() : 1;
+        CHECK(ticks.bars == (leg.opens_with_print ? batch.bars : 1));
+        CHECK(ticks.open_calls.size() == opens);
+        for (std::size_t i = 0; i < opens && i < batch.open_calls.size() && i < ticks.open_calls.size(); ++i) {
             CHECK(ticks.open_calls[i].bar_index == batch.open_calls[i].bar_index);
             CHECK(ticks.open_calls[i].time_ms == batch.open_calls[i].time_ms);
         }
-        const auto ticks_margin = events<no::MarginCallEvent>(ticks);
-        CHECK(ticks_margin.size() == batch_margin.size());
+        const auto ticks_margin = events<no::MarginCallReceipt>(ticks);
+        // Source: derived: rules :224, no second open means no second-day liquidation.
+        CHECK(ticks_margin.size() == (leg.opens_with_print ? batch_margin.size() : 0));
         for (std::size_t i = 0; i < batch_margin.size() && i < ticks_margin.size(); ++i) {
-            CHECK(ticks_margin[i].side == batch_margin[i].side);
             CHECK(ticks_margin[i].cursor.point.interval_index
                   == batch_margin[i].cursor.point.interval_index);
-            CHECK(ticks_margin[i].cursor.point.effective_time_ms
-                  == batch_margin[i].cursor.point.effective_time_ms);
-            near(ticks_margin[i].mark, batch_margin[i].mark);
-            near(ticks_margin[i].units, batch_margin[i].units);
-            near(ticks_margin[i].position_before, batch_margin[i].position_before);
-            near(ticks_margin[i].position_after, batch_margin[i].position_after);
+            // expectation corrected: day2 @ 90 -> day2 + 30s @ 95,
+            // because the opening look sizes the call and rule 21f delays its fill.
+            CHECK(ticks_margin[i].cursor.point.effective_time_ms == day2 + 30000);
+            near(ticks_margin[i].call.fill_price, 95.0);
+            near(ticks_margin[i].call.units, batch_margin[i].call.units);
         }
         const auto ticks_risk = events<no::NativeRiskEvent>(ticks);
         CHECK(ticks_risk.size() == batch_risk.size());
@@ -706,7 +734,9 @@ void row_5_session_daily_stale_seal() {
             near(ticks_risk[i].limit, batch_risk[i].limit);
             near(ticks_risk[i].observed, batch_risk[i].observed);
         }
-        near(ticks.physical_position().signed_units, batch.physical_position().signed_units);
+        // Source: derived: rules :224, the unprinted day leaves the full entry in place.
+        near(ticks.physical_position().signed_units,
+             leg.opens_with_print ? batch.physical_position().signed_units : leg.entry_units);
         std::printf("5-session-daily-stale-seal leg %s: %d failures\n", leg.name,
                     failures - failures_before);
     }

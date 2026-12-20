@@ -88,7 +88,10 @@ struct ReportInput {
         report.script_tf_ratio = 1;
         report.equity_curve = equity.empty() ? nullptr : equity.data();
         report.equity_curve_len = static_cast<std::int64_t>(equity.size());
+        report.metrics.equity.open_pl = equity.empty() ? 0.0 : equity.back().open_profit;
     }
+
+    double marked_equity() const { return 1000 + report.net_profit + report.metrics.equity.open_pl; }
 };
 
 void equivalence_and_open_boundary() {
@@ -97,9 +100,10 @@ void equivalence_and_open_boundary() {
     Json applied;
     for (std::size_t input = 0; input < 16; ++input) {
         ReportInput current(input, input % 3 != 1, input + 1);
-        const auto delta = stream.update(current.report, "seeded", input, 9000 + input);
-        full.update(current.report, "seeded", input, 9000 + input);
-        assert(native_report_document(current.report, "seeded", input, 9000 + input).dump() == full.full_json());
+        const double equity = current.marked_equity();
+        const auto delta = stream.update(current.report, "seeded", input, 9000 + input, equity);
+        full.update(current.report, "seeded", input, 9000 + input, equity);
+        assert(native_report_document(current.report, "seeded", input, 9000 + input, equity).dump() == full.full_json());
         assert(full.full_json() == full.json());
         apply_delta_for_test(applied, parse_json(delta));
         assert(applied.dump() == full.json());
@@ -120,13 +124,14 @@ void revised_last_closed_trade() {
         ReportDeltas stream(retain_document);
         ReportInput current(3, true, 4);
         Json applied;
-        apply_delta_for_test(applied, parse_json(stream.update(current.report, "revision", 1, 100)));
-        assert(applied.dump() == native_report_document(current.report, "revision", 1, 100).dump());
+        const double equity = current.marked_equity();
+        apply_delta_for_test(applied, parse_json(stream.update(current.report, "revision", 1, 100, equity)));
+        assert(applied.dump() == native_report_document(current.report, "revision", 1, 100, equity).dump());
         current.trades[2].max_runup += 17.25;
-        const auto delta = parse_json(stream.update(current.report, "revision", 2, 101));
+        const auto delta = parse_json(stream.update(current.report, "revision", 2, 101, equity));
         assert(delta.at("arrays").at("closed_trades").at("offset").integer<std::size_t>() == 2);
         apply_delta_for_test(applied, delta);
-        assert(applied.dump() == native_report_document(current.report, "revision", 2, 101).dump());
+        assert(applied.dump() == native_report_document(current.report, "revision", 2, 101, equity).dump());
         assert(applied.at("closed_trades").items[2].at("max_runup").real() == 21.25);
         if (retain_document) assert(stream.json() == applied.dump());
     }
@@ -287,9 +292,35 @@ void growth_is_linear() {
     }
 }
 
+void account_after_sale() {
+    // Two units bought at 100 were last sampled at 102, then both sold at 99.
+    ReportInput current(1, false, 1);
+    current.equity.front() = {0, 1004, 4};
+    auto& sale = current.trades.front();
+    sale.qty = 2;
+    sale.exit_price = 99;
+    sale.commission = 0;
+    sale.pnl = current.report.net_profit = -2;
+    sale.pnl_pct = -1;
+    ReportDeltas full(true), legacy(true);
+    full.update(current.report, "sale", 1, 100, current.marked_equity());
+    const auto result = parse_json(full.full_json());
+    assert(result.at("equity").real() == 998);
+    assert(result.at("open_profit").real() == 0);
+    const auto& sample = result.at("report").at("equity_curve").items.at(0);
+    assert(sample.at("equity").real() == 1004 && sample.at("open_profit").real() == 4);
+
+    // Without starting capital only the change in open profit can be applied.
+    legacy.update(current.report, "sale", 1, 100);
+    const auto prior = parse_json(legacy.full_json());
+    assert(prior.at("equity").real() == 1000);
+    assert(prior.at("open_profit").real() == 0);
+}
+
 } // namespace
 
 int main() {
+    account_after_sale();
     equivalence_and_open_boundary();
     revised_last_closed_trade();
     closed_prefix_regression_is_refused();

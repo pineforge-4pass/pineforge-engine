@@ -117,11 +117,15 @@ int main() {
         require(h.set_scratch_tables_v1(&tables) == 0, "capacity run bounded scratch policy refused");
         NativeRunSpec s;
         s.identity = {"c3-dormant-capacity", 1};
+        // This run deliberately exceeds the default 100,000 tickets.
+        s.max_unfilled_orders = bars_count;
         s.input_tf = "5"; s.script_tf = "5";
         s.tickerid = "TEST:DORMANT"; s.timezone = "UTC"; s.session = "24x7";
         s.slot_label_policy = NativeSlotLabelPolicy::FeedTolerant;
         s.initial_capital = 1.0e9; s.point_value = 1; s.account_fx = 1;
         s.report_policy = NativeReportPolicy::HostRecorded;
+        // Each bar adds one order and none of them trade.
+        s.max_unfilled_orders = bars_count;
         require(h.configure_native(s).status == NativeSetupStatus::Applied,
                 "capacity run configuration refused");
         std::vector<Bar> bars(bars_count);

@@ -63,7 +63,6 @@ public:
         set_syminfo_mintick(config.tick);
         process_orders_on_close_ = config.pooc;
         calc_on_order_fills_ = config.coof;
-        set_margin_call_enabled(true);
         if (config.provider) {
             const int64_t times[] = {1000};
             const double rates[] = {1};

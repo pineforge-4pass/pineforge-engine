@@ -14,6 +14,7 @@
 // derived by the kernel and never stated by a caller.
 
 #include <pineforge/native_calc_point.hpp>
+#include "native_rows.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -28,13 +29,8 @@ struct Slot {
     /// Exclusive end: the nominal open of the next interval, the value the
     /// consumer's sealing path compares time against.
     std::int64_t end_ms = 0;
-    /// Where the lookup of the interval after this one starts, skipping closed
-    /// time. Must lie after the instant that was looked up for the walk to move.
-    std::int64_t next_open_ms = 0;
-    /// Whether a quiet interval here yields a carry-forward bar.
-    bool tradable = false;
     /// False for a timebase without time boundaries (a raw-label partition,
-    /// whose bars close on data alone): the other three fields then mean nothing.
+    /// whose bars close on data alone): end_ms then means nothing.
     bool bounded = true;
 };
 
@@ -60,13 +56,10 @@ struct State {
     bool bar_open = false;
     std::int64_t open_end_ms = 0;
     std::uint64_t calc_in_bar = 0;
-    /// Where the next quiet interval is looked up: the interval after the last
-    /// bar lifecycle's. Meaningful once has_last_key is set.
-    std::int64_t cursor_ms = 0;
 
     auto tie() const noexcept {
         return std::tie(trace_first, has_prev_event, prev_event_ms, has_last_key,
-                        last_bar_key, bar_open, open_end_ms, calc_in_bar, cursor_ms);
+                        last_bar_key, bar_open, open_end_ms, calc_in_bar);
     }
 };
 
@@ -77,14 +70,16 @@ struct Plan {
     /// Calculations planned; counted even when the points are not collected.
     std::uint64_t count = 0;
     State after;
-    std::vector<Point> points;
+    detail::PublishedRows<Point> points;
 };
 
 /// Derives the calculations `events` make an instance with `cadence` perform,
 /// starting from `before`, over the timeline `clock` answers for. Collects the
 /// points only when asked; the count is exact either way.
 Plan plan_schedule(const State& before, std::uint32_t cadence, const Event* events,
-                   std::size_t count, const BarClock& clock, bool want_points);
+                   std::size_t count, const BarClock& clock, bool want_points,
+                   std::size_t bytes = CacheDefaults::NativeWindows{}.output_chunk_bytes,
+                   const std::string& directory = {}, ScratchIoPolicy io = {});
 
 /// A word that changes whenever any field of the State does.
 std::uint64_t digest(const State& state) noexcept;

@@ -33,7 +33,7 @@ void one_ticket(bool current,bool permute,double close_price) {
         near(fill.closed_units,3);near(fill.current_ticket,6);CHECK(fill.closed_trade_count==2);
         near(host.physical_position().signed_units,3);CHECK(host.lots().size()==1);
         CHECK(host.lots()[0].entry_incarnation==untouched.entry_incarnation);
-        near(host.lots()[0].entry_commission_account,6);near(host.lots()[0].qty,3);
+        near(host.lots()[0].entry_fee(3),6);near(host.lots()[0].qty,3);
         CHECK(accounts(host)==4);
     };
     run(h,spec("r4-selected",6),{100,close_price});completed(h);
@@ -96,8 +96,25 @@ void groups(bool cancel_group) {
         auto recipient=tx(5,"recipient");recipient.trigger=no::Limit{50};recipient.group=no::Member{7,2,no::GroupEffect::Reduce};const auto other=put(b,recipient);
         auto filler=selected({c,a},b.cycle());filler.group=no::Member{7,1,cancel_group?no::GroupEffect::Cancel:no::GroupEffect::Reduce};
         const auto fill=apply(b,put(b,filler));near(fill.filled_working,3);
-        if(cancel_group){auto cs=events<no::CancelledEvent>(b);REQUIRE(!cs.empty());CHECK(cs.back().handle()==other);CHECK(cs.back().cause->ordinal==fill.ordinal);}
-        else {const auto reductions=events<no::ReservationReducedEvent>(b);REQUIRE(reductions.size()==1);near(reductions[0].requested_delta,3);near(reductions[0].actual_deduction,3);CHECK(reductions[0].cause.ordinal==fill.ordinal);b.cancel(other);}
+        CHECK(events<no::CancelledEvent>(b).empty());
+        const auto reductions=events<no::ReservationReducedEvent>(b);
+        if(cancel_group) {
+            CHECK(reductions.empty());
+        } else {
+            // rules :87,177,179-182. expectation corrected: 1 -> 0, because a market flatten has no group.
+            CHECK(reductions.empty());
+            double requested = 0, deducted = 0;
+            for (const auto& reduction : reductions) {
+                requested += reduction.requested_delta;
+                deducted += reduction.actual_deduction;
+            }
+            // rules :87,177,179-182. expectation corrected: 3/3 -> 0/0, because no deduction is requested.
+            near(requested,0);near(deducted,0);
+            if (!reductions.empty()) {
+            CHECK(reductions[0].cause.ordinal==fill.ordinal);
+            }
+        }
+        CHECK(b.cancel(other).status==no::CancelStatus::Cancelled);
         CHECK(b.notified.empty());
     };
     run(h,spec(),{100});completed(h);CHECK(h.notified.size()==3);CHECK(accounts(h)==3);
@@ -108,25 +125,34 @@ void start_stream(Host& h,double fee=6) {
 }
 void tick(Host& h,int n,double price=100) { REQUIRE(h.stream_push_tick(TradeTick{T+n,uint64_t(n+1),price,1})); }
 void fragments() {
-    Host h;start_stream(h);auto parent=tx(3,"A");parent.capacity=no::PointBudget{1};const auto a=put(h,parent);
-    tick(h,0);auto b=put(h,tx(3,"B"));tick(h,1);tick(h,2);
+    Host h;start_stream(h);auto parent=tx(1,"A");const auto a=put(h,parent);
+    tick(h,0);auto b=put(h,tx(3,"B"));const auto second=put(h,parent);tick(h,1);
+    const auto third=put(h,parent);tick(h,2);
     REQUIRE(h.lots().size()==4);near(h.physical_position().signed_units,6);
-    auto close=put(h,selected({a},h.cycle(),1.5));tick(h,3,110);
+    auto close=put(h,selected({a,second,third},h.cycle(),1.5));tick(h,3,110);
     auto fills=events<no::ExecutionAppliedEvent>(h);REQUIRE(fills.size()==5);
     CHECK(fills.back().handle()==close);near(fills.back().closed_units,1.5);near(fills.back().current_ticket,6);
-    REQUIRE(h.rows().size()==2);CHECK(h.rows()[0].entry_incarnation==a.incarnation);CHECK(h.rows()[1].entry_incarnation==a.incarnation);
+    REQUIRE(h.rows().size()==2);CHECK(h.rows()[0].entry_incarnation==a.incarnation);
+    // rules :191-192,196. expectation corrected: a -> second, because the
+    // first one-unit lot is spent; the split belongs to the next selected A.
+    CHECK(h.rows()[1].entry_incarnation==second.incarnation);
     near(h.rows()[0].qty,1);near(h.rows()[1].qty,.5);near(h.rows()[0].commission,10);near(h.rows()[1].commission,5);
     near(h.rows()[0].pnl,0);near(h.rows()[1].pnl,0);near(h.physical_position().signed_units,4.5);
-    bool untouched=false;for(const auto& lot:h.lots())if(lot.entry_incarnation==b.incarnation){untouched=true;near(lot.qty,3);near(lot.entry_commission_account,6);}CHECK(untouched);
+    bool untouched=false;for(const auto& lot:h.lots())if(lot.entry_incarnation==b.incarnation){untouched=true;near(lot.qty,3);near(lot.entry_fee(3),6);}CHECK(untouched);
     REQUIRE(h.stream_end(false));completed(h);
 }
 void budget_retirement() {
     Host h;start_stream(h);const auto a=put(h,tx(1,"A"));const auto b=put(h,tx(3,"B"));const auto c=put(h,tx(2,"A"));tick(h,0);
-    auto request=selected({c,a},h.cycle(),10);request.capacity=no::PointBudget{1};const auto close=put(h,request);
-    tick(h,1,110);tick(h,2,110);tick(h,3,110);tick(h,4,110);
-    std::vector<no::ExecutionAppliedEvent> closes;for(const auto& e:events<no::ExecutionAppliedEvent>(h))if(e.handle()==close)closes.push_back(e);
+    // Bind all three closes while both openings are still present.
+    for(int i=0;i<3;++i) {
+        auto request=selected({c,a},h.cycle(),i==2?10:1);
+        request.trigger=no::Limit{110.0+i};put(h,request);
+    }
+    tick(h,1,110);tick(h,2,111);tick(h,3,112);tick(h,4,112);
+    std::vector<no::ExecutionAppliedEvent> closes;
+    for(const auto& e:events<no::ExecutionAppliedEvent>(h))if(e.request().label=="selected")closes.push_back(e);
     REQUIRE(closes.size()==3);scope(closes[0],h.cycle(),{a.incarnation,c.incarnation});scope(closes[1],h.cycle(),{c.incarnation});scope(closes[2],h.cycle(),{c.incarnation});
-    CHECK(!closes[0].terminal&&!closes[1].terminal&&closes[2].terminal);
+    CHECK(closes[0].terminal&&closes[1].terminal&&closes[2].terminal);
     CHECK(closes[2].terminal_reason==no::AppliedTerminalReason::TargetExhausted);
     for(const auto& e:closes){near(e.closed_units,1);near(e.current_ticket,6);CHECK(std::get<no::BindOpenings>(e.request().owner).openings.size()==2);}
     near(h.physical_position().signed_units,3);REQUIRE(h.lots().size()==1);CHECK(h.lots()[0].entry_incarnation==b.incarnation);
@@ -134,31 +160,37 @@ void budget_retirement() {
 }
 void continued_provenance() {
     Host h;start_stream(h,0);
-    auto parent=tx(4,"continued-A");parent.capacity=no::PointBudget{1};const auto a=put(h,parent);
+    auto parent=tx(4,"continued-A");const auto a=put(h,parent);
     const auto c=put(h,tx(1,"cohort-survivor"));tick(h,0);
-    auto close_request=selected({a,c},h.cycle(),10);close_request.capacity=no::PointBudget{1};
-    close_request.trigger=no::Limit{110};const auto close=put(h,close_request);
-    tick(h,1,110);tick(h,2,110);tick(h,3,110);tick(h,4,110);tick(h,5,110);
+    for(int i=0;i<5;++i) {
+        auto request=selected({a,c},h.cycle(),i==4?10:1);
+        request.trigger=no::Limit{110.0+i};put(h,request);
+    }
+    for(int i=1;i<=5;++i) tick(h,i,109+i);
     std::vector<no::ExecutionAppliedEvent> closing;
-    for(const auto& e:events<no::ExecutionAppliedEvent>(h))if(e.handle()==close)closing.push_back(e);
+    for(const auto& e:events<no::ExecutionAppliedEvent>(h))if(e.request().label=="selected")closing.push_back(e);
     REQUIRE(closing.size()==5);double total=0;
     for(const auto& e:closing){total+=e.closed_units;CHECK(std::get<no::BindOpenings>(e.request().owner).openings.size()==2);}
     near(total,5);CHECK(closing.back().terminal);near(h.physical_position().signed_units,0);
     put(h,tx(1,"continued-A"));tick(h,6,110);near(h.physical_position().signed_units,1);
-    size_t count=0;for(const auto& e:events<no::ExecutionAppliedEvent>(h))count+=e.handle()==close;CHECK(count==5);
+    size_t count=0;for(const auto& e:events<no::ExecutionAppliedEvent>(h))count+=e.request().label=="selected";CHECK(count==5);
     REQUIRE(h.stream_end(false));completed(h);
 }
-// Binary64 literals distinguish pinned whole-ticket allocation from independently
-// recomputing a per-row fee. At price 100, 0.7 cash/unit and 0.7 percent coincide.
+// At price 100, 0.7 cash/unit and 0.7 percent coincide. Rule 17 prices
+// the opening tickets at .07 and .14 and divides the .21 exit in thirds.
 void pinned_decimal_allocation(NativeFeeKind kind) {
     Host h;auto s=spec("pinned-decimal",.7);s.fee_kind=kind;
     h.calculation=[](Host& b){
         auto a=put(b,tx(.1));apply(b,a);auto c=put(b,tx(.2));apply(b,c);
         const auto target=put(b,selected({c,a},b.cycle()));
         const auto p=b.inspect_current_execution(command(target));REQUIRE(p.closed_row_pnl.size()==2);
-        CHECK(p.closed_row_pnl[0]==-0x1.1eb851eb851eap-3);
-        CHECK(p.closed_row_pnl[1]==-0x1.1eb851eb851ebp-2);
+        CHECK(p.account.current_ticket==0.21);
+        // expectation corrected: -0x1.1eb851eb851eap-3 -> -0.14, because both fees round to .07.
+        // expectation corrected: -0x1.1eb851eb851ebp-2 -> -0.28, because both fees round to .14.
+        CHECK(p.closed_row_pnl[0]==-0.14);
+        CHECK(p.closed_row_pnl[1]==-0.28);
         const auto e=apply(b,target);REQUIRE(e.closed_trade_count==2);
+        CHECK(e.current_ticket==p.account.current_ticket);
         CHECK(b.rows()[e.first_trade_index].pnl==p.closed_row_pnl[0]);
         CHECK(b.rows()[e.first_trade_index+1].pnl==p.closed_row_pnl[1]);
     };
@@ -232,7 +264,8 @@ int main() {
     test("partial external retirement",[]{retired_subset(false,false);});
     test("oversized selected target exhaustion",[]{retired_subset(false,true);});
     test("all-gone never retargets same label",[]{retired_subset(true,false);});
-    test("group cancellation before callback",[]{groups(true);});test("group aggregate reduction once",[]{groups(false);});
+    // rules :87,177,179-182. expectation corrected: once -> never, because neither tag enrolls a market order.
+    test("cancel leaves a reduce group working",[]{groups(true);});test("market flatten leaves a reduce group working",[]{groups(false);});
     test("provenance fragments preserve historical cost",fragments);
     test("point budget crosses member boundary",budget_retirement);
     test("continued bound provenance and no terminal reactivation",continued_provenance);

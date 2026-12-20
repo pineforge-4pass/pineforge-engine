@@ -19,6 +19,7 @@
 #include <stdexcept>
 #include <optional>
 #include <functional>
+#include <type_traits>
 #include <pineforge/execution_consumer.hpp>
 #include "na.hpp"
 #include "bar.hpp"
@@ -30,6 +31,9 @@
 #include "execution_projection.hpp"
 #include "execution_reverse_to.hpp"
 #include "position_close_obligation.hpp"
+#include "order_action.hpp"
+#include "price_grid.hpp"
+#include "order_money.hpp"
 #include "order_cancellation.hpp"
 #include "leg_activation.hpp"
 #include "exit_leg_lifecycle.hpp"
@@ -51,6 +55,9 @@
 #include <pineforge/report_pages.hpp>
 #include <pineforge/metrics_fold.hpp>
 #include <pineforge/report_sink_writer.hpp>
+#include <pineforge/detail/diagnostic_input.hpp>
+#include <pineforge/detail/output_column.hpp>
+#include <pineforge/detail/pinned_bytes.hpp>
 #include <pineforge/detail/scratch_slab.hpp>
 #include <pineforge/runtime_context.hpp>
 #include <pineforge/run_failure.hpp>
@@ -61,8 +68,24 @@
 #define PINEFORGE_HAS_NATIVE_LIVE_V1 1
 #define PINEFORGE_HAS_EQUITY_METRICS_FOLD_V1 1
 namespace pineforge {
+namespace detail {
+struct StagedLot;
+class TraceNames {
+    struct State;
+    std::shared_ptr<State> state_;
+    std::size_t count_ = 0;
+public:
+    void clear() noexcept { state_.reset(); count_ = 0; }
+    std::size_t size() const noexcept { return count_; }
+    std::size_t resident_bytes() const noexcept;
+    std::int32_t intern(const std::string&, std::size_t, const std::string&, const ScratchIoPolicy&);
+    std::string_view view(std::size_t) const;
+    std::string operator[](std::size_t i) const { return std::string(view(i)); }
+};
+} // namespace detail
 struct CacheCapacity;
 struct CacheDefaults;
+struct TradeCachePolicy;
 namespace metrics { struct ScratchCurveRegion; }
 enum class PositionSide { FLAT, LONG, SHORT };
 namespace report_sink { class ScratchCurveWriter; }
@@ -86,11 +109,80 @@ struct StreamOrderAction {
     size_t closed_trade_index = static_cast<size_t>(-1); // engine-private provenance
 };
 
+namespace detail {
+class StreamActions {
+    struct State;
+    std::shared_ptr<State> state_;
+    std::size_t count_ = 0;
+    State& edit();
+public:
+    void prepare(std::size_t extra, std::size_t bytes, const std::string&, const ScratchIoPolicy&);
+    void reserve(std::size_t count);
+    void push_back(const StreamOrderAction&);
+    std::optional<std::size_t> exit_trade(std::size_t) const;
+    void comment(std::size_t, const std::string&);
+    // A null label reuses the action's existing comment extent.
+    void order_id(std::size_t, const std::string* label);
+    std::size_t size() const noexcept { return count_; }
+    std::size_t resident_bytes() const noexcept;
+    void clear() noexcept { count_ = 0; state_.reset(); }
+    pf_stream_order_action_t view(std::size_t) const;
+    const StreamOrderAction& at(std::size_t) const;
+    const StreamOrderAction& front() const { return at(0); }
+    bool empty() const noexcept { return !count_; }
+    StreamOrderAction operator[](std::size_t) const;
+    struct Iterator {
+        const StreamActions* owner;
+        std::size_t index;
+        StreamOrderAction operator*() const { return (*owner)[index]; }
+        Iterator& operator++() { ++index; return *this; }
+        bool operator!=(const Iterator& other) const { return index != other.index; }
+    };
+    Iterator begin() const { return {this,0}; }
+    Iterator end() const { return {this,count_}; }
+};
+static_assert(sizeof(StreamActions) == sizeof(std::vector<StreamOrderAction>));
+}
+
 // Forward declaration of an internal enum used by some BacktestEngine
 // method signatures. The full definition lives in src/engine_internal.hpp
 // (private to libruntime); only the underlying-type pin is needed here.
 namespace internal {
 enum class DualEntryStopPathWinner : int;
+
+inline double nearest_grid_price(double price, double tick) noexcept {
+    if (std::isnan(price) || tick <= 0.0) return price;
+    return decimal_tick_price(std::floor(price / tick + 0.5), tick);
+}
+
+inline double return_percent(double amount, double cost, double missing) noexcept {
+    return cost == 0.0 ? missing : amount / cost * 100.0 + 0.0;
+}
+
+inline double accounting_price(double price, double tick) noexcept {
+    if (!std::isfinite(price) || !std::isfinite(tick) || !(tick > 0.0)) return price;
+    const double count = std::floor(price / tick + 0.5);
+    const double product = count * tick;
+    if (price == product || price == decimal_tick_price(count, tick)) return product;
+    return price;
+}
+
+// A preview takes a copy. Both it and the book visit rows in ledger order.
+struct ProfitSums {
+    double gains = 0.0;
+    double losses = 0.0;
+
+    static ProfitSums from_result(double pnl) noexcept {
+        ProfitSums sums;
+        sums.add(pnl);
+        return sums;
+    }
+    void add(double pnl) noexcept { (pnl > 0.0 ? gains : losses) += pnl; }
+    double net() const noexcept { return gains + losses; }
+    bool finite() const noexcept {
+        return std::isfinite(gains) && std::isfinite(losses) && std::isfinite(net());
+    }
+};
 }
 
 // ────────────────────────────────────────────────────────────────────
@@ -153,7 +245,7 @@ enum class OpenedLotFillPoint : std::uint8_t {
 struct PyramidEntry {
     double price;
     int64_t time;
-    double qty;
+    double qty = 0.0;
     std::string entry_id;
     int entry_bar_index = -1;
     std::string entry_comment;
@@ -168,15 +260,8 @@ struct PyramidEntry {
     // them. Both default false (nothing declared masks nothing).
     bool skip_entry_bar_high = false;
     bool skip_entry_bar_low = false;
-    // Entry-leg commission in account currency at this slice's actual fill
-    // boundary. Percentage commission depends on quote->account FX, so an
-    // effective-time provider must not retroactively reprice this already-paid
-    // fee when a later rate becomes active. Partial realization allocates this
-    // paid cost proportionally and leaves only the unconsumed cost on the lot,
-    // independently of the current fee schedule. NaN is reserved for legacy/
-    // synthetic injection; every production entry path captures a real quote.
-    double entry_commission_account =
-        std::numeric_limits<double>::quiet_NaN();
+    // This lot's rounded share of the opening order's fee in account currency.
+    double entry_commission_account = 0.0;
     // Monotonic per-run identity of the request record object whose broker fill
     // created this physical lot. Unlike Pine's user-visible entry_id, an
     // incarnation is never reused by same-id replacements or later calls.
@@ -184,14 +269,35 @@ struct PyramidEntry {
     // same physical-entry provenance. Zero is reserved for legacy/test-only
     // synthetic lots that were not created by a request record.
     uint64_t entry_incarnation = 0;
-    // The lot's extremes exactly as sampled, in price units x quantity, for a
-    // lot whose carried pair (max_runup, max_drawdown) a host has re-expressed
-    // in other units. NaN while the carried pair is itself the sampled one: a
-    // host that re-expresses the carried pair first copies it here. Once set,
-    // the sampler, a partial close and the closing row keep it beside the
-    // carried pair; the per-trade percent reads read it.
+    // Percentages sampled by the lot owner, independent of the cash
+    // extremes and the quantity remaining. NaN means no separate sample.
     double sampled_max_runup = std::numeric_limits<double>::quiet_NaN();
     double sampled_max_drawdown = std::numeric_limits<double>::quiet_NaN();
+    // Number of rows already closed when this lot entered, even on a tie.
+    uint64_t closes_before_entry = 0;
+    // A directly assigned unit price describes one unit. Booking supplies
+    // the entire lot's count, which stays fixed as qty falls.
+    double entry_commission_count = order_action::scaled_quantity_count(1.0);
+
+    void set_entry_commission(order_action::CommissionBasis ticket) {
+        const auto basis = ticket.portion(qty);
+        entry_commission_account = basis.amount;
+        entry_commission_count = basis.count;
+    }
+
+    double unit_fee() const {
+        return entry_fee(1);
+    }
+
+    double entry_fee(double part) const {
+        if (part <= 0.0) return 0.0;
+        return order_action::commission_share({entry_commission_account, entry_commission_count}, part);
+    }
+
+    void scale_excursions(double share) noexcept {
+        max_runup *= share;
+        max_drawdown *= share;
+    }
 };
 
 struct Trade {
@@ -209,21 +315,14 @@ struct Trade {
     std::string entry_comment;
     std::string exit_comment;
     std::string exit_id;
-    // True when this trade's exit fill came from a REAL strategy.exit
-    // bracket leg (stop/limit/trail/profit/loss), as opposed to a
-    // strategy.close/close_all market close, a reversal-driven close, a
-    // margin-call slice, or an intraday-cap close. The kernel never sets it:
-    // its one writer is the Pine adapter, which labels the rows an exit-leg
-    // fill closed (source::PineStrategyHost::adapter_label_bracket_trades). A
-    // bare host's bracket leg reads BRACKET through close_cause below instead,
-    // which the kernel records when the leg's owner armed it.
-    // ABI v4 task 9: closed_trade_close_cause() reads this to distinguish
-    // BRACKET (2) from SCRIPT (1), after the row's recorded close_cause, which
-    // a margin-call or intraday-cap row carries instead.
+    // The order link marks each trade closed by a bracket leg as it settles
+    // the fill. For a native bracket the fill carries its own close_cause.
+    // closed_trade_close_cause() uses this mark only when the row has no
+    // recorded cause and is not a range-end mark.
     bool exit_from_bracket = false;
     double max_runup = 0.0;
     double max_drawdown = 0.0;
-    double commission = 0.0;
+    double commission = 0.0; // Fees paid on this row; entry share only while open.
     // Physical-entry provenance copied from PyramidEntry. This is deliberately
     // separate from entry_id: Pine permits user-visible IDs to be reused.
     uint64_t entry_incarnation = 0;
@@ -240,14 +339,100 @@ struct Trade {
     // leaves closed_trade_close_cause() to the generic facts above
     // (open_at_end, exit_from_bracket).
     execution::CloseCause close_cause = execution::CloseCause::Unspecified;
-    // The row's run-up and drawdown built from its lot's sampled extremes
-    // (PyramidEntry::sampled_max_runup) by the same terms as max_runup and
-    // max_drawdown. NaN when the lot had no such copy, so the row's own
-    // magnitudes are already on that basis. No C ABI struct or report carries
-    // them; the per-trade percent reads read them.
+    // The lot's percentage extremes through this slice's exit.
+    // NaN when the lot has no separate samples.
     double sampled_max_runup = std::numeric_limits<double>::quiet_NaN();
     double sampled_max_drawdown = std::numeric_limits<double>::quiet_NaN();
+    // A transaction and a directed close can have the same label and
+    // cause. Keep the sender's intent even when FIFO takes another lot.
+    enum class ExitIntent : std::uint8_t { Unspecified, Transact, CloseEntry, ClosePosition };
+    ExitIntent exit_intent = ExitIntent::Unspecified;
+    // A partial close owns just its share of each fee.
+    double entry_commission = 0.0;
+    double exit_commission = 0.0; // Estimated at the mark for an open row.
+    // Report facts only. A mark adds its own profit to the closed balance.
+    double cumulative_pnl = 0.0;
+    uint64_t closes_before_entry = 0;
 };
+
+namespace detail {
+// The vector owns one side-table entry. Reallocation moves its strings
+// without changing the total. Recount only after copying or compacting.
+class LotBook final : public std::vector<PyramidEntry>, private TextOwner {
+    using Lots = std::vector<PyramidEntry>;
+    static std::size_t bytes(const PyramidEntry& lot) noexcept {
+        return string_bytes(lot.entry_id) + string_bytes(lot.entry_comment);
+    }
+    void recount() noexcept {
+        std::size_t total = 0;
+        for (const auto& lot : *this) total += bytes(lot);
+        set_text_bytes(total);
+    }
+public:
+    LotBook() = default;
+    LotBook(const LotBook& other) : Lots(other), TextOwner() { recount(); }
+    LotBook(LotBook&&) noexcept = default;
+    LotBook& operator=(const LotBook& other) {
+        if (this != &other) *this = Lots(other);
+        return *this;
+    }
+    LotBook& operator=(LotBook&&) noexcept = default;
+    LotBook& operator=(Lots lots) noexcept {
+        Lots::operator=(std::move(lots));
+        recount();
+        return *this;
+    }
+    void push_back(PyramidEntry lot) {
+        Lots::push_back(std::move(lot));
+        add_text_bytes(bytes(back()));
+    }
+    void clear() noexcept {
+        Lots::clear();
+        set_text_bytes(0);
+    }
+    void resize(std::size_t n) {
+        Lots::resize(n);
+        recount();
+    }
+    iterator erase(const_iterator first, const_iterator last) {
+        const auto next = Lots::erase(first, last);
+        recount();
+        return next;
+    }
+    iterator erase(const_iterator at) { return erase(at, at + 1); }
+    void swap(Lots& other) noexcept {
+        Lots::swap(other);
+        recount();
+    }
+    void swap(LotBook& other) noexcept {
+        swap(static_cast<Lots&>(other));
+        other.recount();
+    }
+};
+
+// An engine slot owns the decoded strings until eviction or handoff. A
+// caller receives only the aggregate, with no key or charge attached.
+struct TradeSlot final : private TextOwner {
+    Trade row;
+    template<class Decode>
+    TradeSlot(std::in_place_t, Decode decode) : row{} {
+        decode(row);
+        refresh();
+    }
+    explicit TradeSlot(Trade value) noexcept : row(std::move(value)) { refresh(); }
+    TradeSlot(const TradeSlot& other) : TradeSlot(other.row) {}
+    TradeSlot(TradeSlot&&) noexcept = default;
+    TradeSlot& operator=(const TradeSlot& other) {
+        if (this != &other) *this = TradeSlot(other.row);
+        return *this;
+    }
+    TradeSlot& operator=(TradeSlot&&) noexcept = default;
+    void refresh() noexcept {
+        set_text_bytes(string_bytes(row.entry_id) + string_bytes(row.entry_comment)
+                     + string_bytes(row.exit_id) + string_bytes(row.exit_comment));
+    }
+};
+} // namespace detail
 
 struct TradeC {
     int64_t entry_time;
@@ -267,6 +452,7 @@ struct TradeC {
     int32_t entry_bar_index;
     int32_t exit_bar_index;
     int32_t open_at_end;         // ABI v3: 1 on the range-end close row (pineforge.h)
+    double entry_commission;     // ABI 9: paid share, excluding any modeled exit
 };
 
 struct SecurityDiagC {
@@ -316,7 +502,7 @@ struct ReportC {
     // or no calls were made. ``trace_names`` is a flat name table — each
     // ``TraceEntryC.name_id`` indexes into it. Pointers in ``trace_names``
     // are stable C-strings owned by the live ``BacktestEngine`` instance
-    // (its ``trace_names_`` vector); they remain valid until ``strategy_free``.
+    // (its trace dictionary); they remain valid until ``strategy_free``.
     TraceEntryC* trace;
     int trace_len;
     const char** trace_names;
@@ -329,8 +515,8 @@ struct ReportC {
     int64_t   broker_state_hash_len;
 };
 
-// Same words/values as docs/design/o1-report-contract.md in o1w-contract.
-// The envelope lane owns the versioned provider API and its eligibility gate.
+// Each report mode uses the corresponding value from the C API.
+// The provider decides which modes are available.
 // O1 report envelope v1. Data and method declarations do not advertise
 // runtime support; ReportC retains the layout introduced in ABI 4.
 enum class ReportMode : std::uint32_t {
@@ -389,7 +575,7 @@ static_assert(sizeof(ReportEnvelopeV1) == sizeof(pf_report_envelope_v1),
 
 // Reopened here so the row source and the engine it borrows live in the same
 // ABI epoch (the inline namespace is the same one that holds BacktestEngine).
-inline namespace engine_script_run_v20 {
+inline namespace engine_script_run_v23 {
 class BacktestEngine;
 
 // O1 R12: the terminal range-end row source.
@@ -401,11 +587,8 @@ class BacktestEngine;
 // account FX and retained answer through the same builder a full close uses.
 // Resident storage is constant in P: no row array and no per-lot string copy.
 //
-// materialize() is the legacy borrowed-pointer boundary. Only the C accessors
-// that hand out a string pointer (materialize_report_trade and its callers)
-// need a row that outlives the call; it keeps exactly those rows, as
-// the old vector did, and is documented non-flat. Report construction, folds
-// and sink emission never call it.
+// materialize() lends a C++ result until the next row read. C text accessors
+// keep their separate result slots in TradeLedger::report_text.
 class OpenReportRowSource {
 public:
     OpenReportRowSource() = default;
@@ -417,22 +600,24 @@ public:
     void clear() noexcept;
     void begin(double mark_price, std::int64_t mark_time_ms, int interval_index,
                double account_fx, bool was_long, std::size_t count);
-    // The exact left fold append_open_position_report_rows returned.
+    // The net of the terminal rows, separate from booked profit.
     void set_pnl(double pnl) noexcept { pnl_ = pnl; }
     bool empty() const noexcept { return size() == 0; }
-    std::size_t size() const noexcept { return present_ ? count_ : synthetic_.size(); }
-    double pnl() const noexcept { return pnl_; }
+    std::size_t size() const noexcept { return count_; }
+    double pnl() const noexcept;
     // One detached row, built exactly as the range-end append builds it.
     Trade row(std::size_t index) const;
-    // Legacy borrowed-pointer materialization, for the C string accessors and
-    // for tests that seed a row with no live lot.
+    // Same borrow interval as materialize_report_trade().
     const Trade& materialize(std::size_t index) const;
     const Trade& operator[](std::size_t index) const { return materialize(index); }
     // Reference-oracle seeding only: a synthetic report row with no live lot.
     // Production writers pin a terminal mark instead; the two never coexist
     // because begin() replaces the generation.
-    void push_back(const Trade& row) { synthetic_.push_back(row); pnl_ += row.pnl; }
-    void push_back(Trade&& row) { pnl_ += row.pnl; synthetic_.push_back(std::move(row)); }
+    void push_back(const Trade& row);
+    void push_back(Trade&& row) { push_back(row); }
+    void set_trade_view_cache_bytes(std::size_t bytes);
+    std::size_t synthetic_cache_bytes() const;
+    std::size_t resident_views() const noexcept { return materialized_.size(); }
     class const_iterator {
     public:
         using iterator_category = std::forward_iterator_tag;
@@ -458,48 +643,50 @@ public:
     const_iterator begin() const { return const_iterator(this, 0); }
     const_iterator end() const { return const_iterator(this, size()); }
 private:
+    friend class NativeExecutionConsumer;
     struct OwnedExcursions;
+    void retain_survivors(const detail::StagedLot* lots, std::size_t count);
+    // Numeric folds don't need to present the entry text.
+    template<class Visit>
+    void visit_marks(Visit visit) const {
+        for (std::size_t i = 0; i < count_; ++i) visit(marked_row(i));
+    }
+    Trade marked_row(std::size_t index) const;
     Trade build_row(std::size_t index, bool consult_excursion_hook) const;
     const BacktestEngine* owner_ = nullptr;
     bool present_ = false;
     bool was_long_ = false;
+    int interval_index_ = 0;
     double mark_price_ = 0.0;
     std::int64_t mark_time_ms_ = 0;
-    int interval_index_ = 0;
+    double entry_fees_ = 0.0;
     double account_fx_ = 1.0;
     std::size_t count_ = 0;
     double pnl_ = 0.0;
-    // Published generations share immutable report facts, not continuation
-    // state. Only a host-owned excursion needs this external numeric store.
+    // Each marked lot keeps the excursions it had when the range ended.
     std::shared_ptr<const OwnedExcursions> excursions_;
-    // A deque gives every retained row a stable address, so a reference a C
-    // accessor handed out survives the next row's materialization, as a
-    // reference into the old vector did.
-    mutable std::deque<Trade> materialized_;
-    // Reference-oracle rows with no live lot (tests only; production leaves
-    // this empty).
-    std::vector<Trade> synthetic_;
+    // Reuse a single detached result, including for sparse reads.
+    mutable std::deque<detail::TradeSlot> materialized_;
+    struct Synthetic;
+    std::shared_ptr<Synthetic> synthetic_;
+    std::size_t view_bytes_ = TradeLedger::kDefaultMaterializedCacheBytes;
+    static_assert(sizeof(synthetic_) + sizeof(view_bytes_) == sizeof(std::vector<Trade>));
     friend class BacktestEngine;
     void release() noexcept;
 };
-}  // inline namespace engine_script_run_v20
+}  // inline namespace engine_script_run_v23
 
 using ExitLegLifecycle = exit_legs::Lifecycle;
 
 // default_qty_type constants (matches TradingView)
 enum class QtyType { FIXED = 0, PERCENT_OF_EQUITY = 1, CASH = 2 };
 
-// commission_type constants
-enum class CommissionType { PERCENT = 0, CASH_PER_ORDER = 1, CASH_PER_CONTRACT = 2 };
-
 // A tick size that depends on the price (issue #1189), for any market:
 // ascending price thresholds, the tick below each, and the tick at and above
 // the last. `ticks` holds one entry more than `thresholds`. Band i is every
 // price below thresholds[i] that no earlier band holds, and the last band is
 // every price at or above the last threshold, so a price equal to a threshold
-// belongs to the band above it. Empty (the default) means no table: the
-// instrument has its one tick, as before. Source-blind: which price picks the
-// band a script reads is a front end's rule, never this struct's.
+// belongs to the band above it. An empty table leaves the scalar tick in force.
 struct PriceTickTable {
     std::vector<double> thresholds;
     std::vector<double> ticks;
@@ -525,18 +712,6 @@ struct PriceTickTable {
         }
         return finest;
     }
-    // Whether every tick is a whole multiple of the finest one, so that one
-    // grid holds every band's prices.
-    bool on_finest_grid() const noexcept {
-        const double finest = finest_tick();
-        if (!(finest > 0.0)) return ticks.empty();
-        for (const double tick : ticks) {
-            const double ratio = tick / finest;
-            const double whole = std::floor(ratio + 0.5);
-            if (whole < 1.0 || std::abs(ratio - whole) > 1e-9 * whole) return false;
-        }
-        return true;
-    }
     // Folds the table into a state hash sink (its `s`, `u` and `d`). An empty
     // table folds nothing, so a run without one hashes as it did before.
     template <class Sink> void hash_into(Sink& sink) const {
@@ -549,8 +724,8 @@ struct PriceTickTable {
     }
 };
 
-// Pine user enum → str.tostring (field payloads). Transpiler enforces enum decl before
-// input.enum; this clamps the index so bad values never read past the table.
+// The chart clock reads local trading hours from session. The session kind
+// describes which hours the host selected without changing the clock.
 struct SymInfo {
     std::string ticker = "UNKNOWN";
     std::string tickerid = "UNKNOWN";
@@ -561,37 +736,18 @@ struct SymInfo {
     std::string session = "24x7";
     std::string volumetype = "base";
     std::string description = "";
+    std::string country;
+    SessionCorrections session_corrections;
+    SessionHolidays session_holidays;
     double mintick = 0.01;
     double pointvalue = 1.0;
-    // Per-instrument quantity step (syminfo.* "qty_step", the smallest tradable
-    // lot increment, e.g. 0.0004 for BINANCE:ETHUSDT.P). A declared qty_step, or
-    // a finite mincontract > 0 while no qty_step is declared, sets the grid.
-    // 0 = disabled (the engine default): no quantization, corpus instruments
-    // stay byte-identical. A host that sizes in lots declares it as the run
-    // spec's quantity_grid, where admission requires on-grid units and the
-    // kernel's liquidation floors an off-grid slice onto it.
+    // A declared quantity step takes precedence over a minimum contract.
+    // Zero leaves the run to use the machine unit.
     double qty_step = 0.0;
-    // The instrument's price-banded tick table (issue #1189). Empty (the
-    // default) means none: `mintick` is the instrument's one tick and every
-    // run is the run it was before this member existed. With a table, the
-    // kernel rounds a price with the tick of the band that holds it
-    // (BacktestEngine::round_to_mintick), and `mintick` is the one tick a
-    // front end stages for its own single-value readers. Last member, so the
-    // offsets of the members above are the ones they had.
-    PriceTickTable tick_table;
-    // The finest price increment of the instrument: `mintick` without a
-    // table, the table's smallest tick with one.
+    PriceTickTable tick_table;  // Optional rounding bands leave the declared tick unchanged.
+    std::string session_kind = "regular";
     double finest_tick() const noexcept {
         return tick_table.empty() ? mintick : tick_table.finest_tick();
-    }
-    // How many finest increments `mintick` spans: exactly 1 without a table.
-    double tick_scale() const noexcept {
-        if (tick_table.empty()) return 1.0;
-        const double finest = tick_table.finest_tick();
-        if (!(finest > 0.0) || !(mintick > 0.0)) return 1.0;
-        const double ratio = mintick / finest;
-        const double whole = std::floor(ratio + 0.5);
-        return whole >= 1.0 && std::abs(ratio - whole) <= 1e-9 * whole ? whole : ratio;
     }
 };
 
@@ -604,7 +760,7 @@ using InputsMap = std::unordered_map<std::string, std::string>;
 // v6 adds explicit owner-bound exit-leg activation and Pine placement evidence.
 // Version the mangled class name so older headers' member offsets/vtable cannot
 // silently bind out-of-line members of this different object layout.
-inline namespace engine_script_run_v20 {
+inline namespace engine_script_run_v23 {
 // The fold broker_state_hash() is built on: FNV-1a over a canonical byte
 // spelling of each value (-0.0 folds as 0.0, every NaN as one quiet NaN, a
 // string as its length then its bytes). It is a public, complete type because
@@ -627,12 +783,45 @@ public:
         if (v != v) v = std::numeric_limits<double>::quiet_NaN();
         bytes(&v, sizeof v);
     }
+    void commission(order_action::CommissionBasis basis, double held) {
+        // Keep the unit charge in the existing hash slot. Mix in the difference
+        // between the original basis and the one these two facts imply. They
+        // cancel for an intact lot whose unit charge reproduces the ticket.
+        const double unit = order_action::commission_share(basis, 1.0);
+        d(unit);
+        const auto implied = order_action::commission_basis(unit * held, held);
+        BrokerStateHashSink original, reconstructed;
+        original.d(basis.amount); original.d(basis.count);
+        reconstructed.d(implied.amount); reconstructed.d(implied.count);
+        h ^= original.h ^ reconstructed.h;
+    }
     void i(int64_t v) { bytes(&v, sizeof v); }
     void u(uint64_t v) { bytes(&v, sizeof v); }
     void b(bool v) { const unsigned char c = v ? 1 : 0; bytes(&c, 1); }
     void s(std::string_view v) { u(v.size()); bytes(v.data(), v.size()); }
     template <class K> auto s(const K& key) -> decltype(void(key.string())) { s(key.string()); }
 };
+
+// The host can publish accepted writes on exit and use them at the next
+// start. Fold the arguments that will be installed, never a callback address.
+using SettingEdits = std::vector<std::function<void(BrokerStateHashSink*)>>;
+inline void fold_setting(BrokerStateHashSink& f, const std::string& value) { f.s(value); }
+inline void fold_setting(BrokerStateHashSink& f, double value) { f.d(value); }
+template<class T, std::enable_if_t<std::is_integral_v<T>, int> = 0>
+void fold_setting(BrokerStateHashSink& f, T value) { f.i(value); }
+template<class A, class B>
+void fold_setting(BrokerStateHashSink& f, const std::pair<A, B>& value) {
+    fold_setting(f, value.first);
+    fold_setting(f, value.second);
+}
+template<class T>
+void fold_setting(BrokerStateHashSink& f, const std::vector<T>& values) {
+    f.u(values.size());
+    for (const auto& value : values) fold_setting(f, value);
+}
+inline void fold_setting(BrokerStateHashSink& f, const PriceTickTable& table) {
+    table.hash_into(f);
+}
 // Optional frontend projection interface retained for source compatibility.
 // Broker dispatch itself is virtual on BacktestEngine and never discovers a
 // host kind with RTTI.
@@ -640,6 +829,14 @@ class BrokerStateHashProvider {
 public:
     virtual ~BrokerStateHashProvider() = default;
     virtual std::uint64_t broker_state_hash_projection() const = 0;
+};
+// A front end can restrict the calculation events delivered by its feed.
+// The ordinary closing event belongs to every schedule.
+class StreamCalculationSchedule {
+public:
+    virtual ~StreamCalculationSchedule() = default;
+    virtual bool accepts_running_calculation() = 0;
+    virtual void finish_stream_prices(const Bar&) = 0;
 };
 class BacktestEngine {
 protected:
@@ -702,7 +899,7 @@ protected:
     // reversal gets a new nonzero id; same-direction pyramid adds retain it.
     int64_t position_cycle_seq_ = 0;
     int64_t next_position_cycle_seq_ = 1;
-    std::vector<PyramidEntry> pyramid_entries_;  // individual entries for trade reporting
+    detail::LotBook pyramid_entries_;  // individual entries for trade reporting
 
     // --- Strategy parameters (set from strategy() declaration) ---
     double initial_capital_ = 1000000.0;
@@ -711,13 +908,12 @@ protected:
     CommissionType commission_type_ = CommissionType::PERCENT;
     double commission_value_ = 0.0;
     int slippage_ = 0;              // slippage in ticks
-    double syminfo_mintick_ = 0.01; // tick size for slippage calculation
-    // Per-instrument lot-size step (the instrument's quantity increment).
-    // 0 = disabled (default; corpus no-op). Fed via the syminfo_metadata channel
-    // ("qty_step", or a finite "mincontract" > 0 while no qty_step is declared)
-    // or the SymInfo struct on the explicit run() path. The kernel's own readers
-    // are the apply_*qty_step floors below; a host that sizes in lots declares
-    // the step as the run spec's quantity_grid (the source host projects it).
+    // @broker-state end
+    // Ordered sum of the remaining entry charges, derived from the hashed
+    // lots. Use the former tick's reserved double to preserve reader offsets.
+    double open_entry_fee_total_ = 0.0;
+    // @broker-state begin
+    // Quantity declaration from metadata or the current run's symbol.
     double qty_step_ = 0.0;
     // Account-currency FX multiplier for every quote->account money path:
     // equity is denominated in the account currency and a position's notional
@@ -791,6 +987,8 @@ protected:
     int64_t get_input_int64(const std::string& key, int64_t default_val) const;
     bool get_input_bool(const std::string& key, bool default_val) const;
     std::string get_input_string(const std::string& key, const std::string& default_val) const;
+    void visit_input_string(const std::string& key, std::string_view default_val,
+            const std::function<void(std::string_view)>& emit, std::size_t window) const;
 
     // syminfo.* fundamental/exchange metadata that has no OHLCV source.
     // Returns the value injected via ``set_syminfo_metadata`` for ``key``,
@@ -801,17 +999,14 @@ protected:
         return it != syminfo_metadata_.end() ? it->second : na<double>();
     }
 
+    order_machine::RunGrid symbol_grid(double tick, double step) const {
+        return order_machine::fill_run_grid(tick, step, get_syminfo_metadata("pricescale"),
+                                            get_syminfo_metadata("minmove"));
+    }
+
     // --- Runtime state ---
     Bar current_bar_;
     int bar_index_ = 0;
-    // Timestamp of the input bar that FOLLOWS the one being fed to the
-    // request.security evaluators; 0 = unknown (streams, the feed's last
-    // bar). A historical run holds its whole feed, and the calendar
-    // aggregator uses the hint to finalize a D/W/M bucket on the period's
-    // actual last chart bar -- early closes and exchange holidays included
-    // (TimeframeAggregator::feed(bar, next_input_ms)). Set by whoever pumps
-    // the evaluators, for each bar it feeds; never for a stream's live input.
-    int64_t security_next_input_ms_ = 0;
     uint64_t next_order_incarnation_ = 1;
     // Transient companion for trail exits: the trail's best (peak) price at
     // fill time, a pre-fill favorable excursion of the closing trade that
@@ -831,43 +1026,30 @@ protected:
     // R12: the source stores only the terminal mark; see OpenReportRowSource.
     OpenReportRowSource range_end_trades_{this};
 
-    // Best favorable price is updated by the physical open/add helpers for
-    // every host. Source policy may consume the same value through
-    // inheritance, while the public C observer uses the virtual projection.
-    double trail_best_price_ = std::numeric_limits<double>::quiet_NaN();
-
     // Generic synchronous close obligation. Pine quota/cause/beneficiary
     // state remains exclusively in the compatibility facade above.
     broker::PositionCloseObligation position_close_obligation_;
 
     // --- Cached trade metrics (updated incrementally by record_close_trade) ---
+    // Signed account postings and their net. The ledger keeps the row shares.
     double net_profit_sum_ = 0.0;
-    // Conservative absolute roundoff accumulated by additions to the cached
-    // net-profit sum. This is numerical provenance only: reported PnL and
-    // equity continue to use the unchanged sum above. Infinity means a
-    // narrower margin comparison cannot be justified from this history.
-    double net_profit_roundoff_bound_ = 0.0;
-    // The net value whose additions this bound tracked. Direct/synthetic or
-    // future restore writes without matching provenance cannot narrow the
-    // established margin comparison; the next trade makes them unbounded.
-    double net_profit_roundoff_value_ = 0.0;
     double gross_profit_sum_ = 0.0;
     double gross_loss_sum_ = 0.0;
     int win_trades_count_ = 0;
     int loss_trades_count_ = 0;
 
     // --- Equity extremes for max_drawdown / max_runup ---
-    double max_equity_ = 0.0;    // peak equity for drawdown
+    double max_equity_ = 0.0;    // peak at lot changes and losing halts
     double max_drawdown_ = 0.0;  // maximum drawdown (positive number)
     double max_runup_ = 0.0;     // maximum runup (positive number)
-    double min_equity_ = 0.0;    // trough equity for runup
+    double min_equity_ = 0.0;    // low at lot changes and profitable halts
 
     // --- Per-script-bar equity curve (metrics + pf_report_t exposure) ---
     // SUMMARY_ONLY uses exactly one editable point; the fixed prefix lives
     // outside the broker-state region below.
     std::vector<pf_equity_point_t> equity_curve_;
     int64_t bars_in_market_ = 0;     // script bars with an open position at close
-    double first_bar_open_ = std::numeric_limits<double>::quiet_NaN();  // buy&hold basis
+    double first_bar_open_ = std::numeric_limits<double>::quiet_NaN();  // fallback until a fill
 
     // --- Per-script-bar broker-state hash recording (ABI v4 live-runtime
     // surface, task 6). Default off: empty vector, empty report array,
@@ -887,9 +1069,7 @@ protected:
     // @broker-state end
 
     // Output-only O1W state, deliberately outside the broker-state region.
-    // Like equity_curve_, it never supplies an execution decision. The
-    // derived broker-prefix helper restores the ALREADY HASHED four extrema;
-    // it adds no broker leaf and changes no existing hash domain.
+    // Like equity_curve_, it never supplies an execution decision.
     ReportMode pending_equity_report_mode_ = ReportMode::FULL;
     ReportMode active_equity_report_mode_ = ReportMode::FULL;
     metrics::EquityMetricsFold summary_equity_fold_;
@@ -897,7 +1077,13 @@ protected:
     mutable bool summary_equity_snapshot_valid_ = false;
     mutable bool summary_equity_ratios_ready_ = false;
     std::optional<metrics::EquityRatioResult> summary_equity_ratios_;
-    double summary_broker_equity_prefix_[4]{};
+    // Strategies can read both percentage records during a calculation.
+    // @broker-state begin
+    double max_runup_pct_ = 0.0;
+    double max_drawdown_pct_ = 0.0;
+    // @broker-state end
+    double window_low_ = std::numeric_limits<double>::infinity();
+    double window_peak_ = 0.0;
 
     // Output-only streaming-ratio state, like the summary fold above: no broker decision
     // reads it and report policy must not change continuation hashes. The
@@ -992,20 +1178,6 @@ public:
     }
 
 protected:
-    // Consumer terminal/range-end integration calls this BEFORE its legacy
-    // full-array refold. No history is reread. The prefix excludes the held
-    // point, including when a host just rewrote last_equity_point().
-    bool refold_summary_equity_tail() {
-        if (active_equity_report_mode_ != ReportMode::SUMMARY_ONLY
-            && !metrics_streaming_.no_curve) return false;
-        max_equity_ = summary_broker_equity_prefix_[0];
-        min_equity_ = summary_broker_equity_prefix_[1];
-        max_drawdown_ = summary_broker_equity_prefix_[2];
-        max_runup_ = summary_broker_equity_prefix_[3];
-        if (!equity_curve_.empty()) fold_equity_extreme(equity_curve_.back().equity);
-        return true;
-    }
-
     // Host-installed excursion capability (RULING A48).  Transient run
     // wiring, not durable broker state: reset_run_state clears it and the
     // consumer reinstalls it once per run when the host declares ownership.
@@ -1047,7 +1219,7 @@ protected:
         execution::CloseScope scope) const;
     // The same inspection at an explicit account-currency rate: the resulting
     // notional and the quoted charges convert at `fx` and no clock is read.
-    // inspect_native_settlement_scoped() is this at the presented clock's rate.
+    // inspect_native_settlement_scoped() uses the active bar's opening rate.
     execution::SettlementInspection inspect_native_settlement_scoped_at(
         const execution::Action& action, const execution::Fill& fill,
         execution::CloseScope scope, double fx) const;
@@ -1060,24 +1232,10 @@ protected:
         const execution::Action& action,
         const execution::Fill& fill,
         const execution::SelectedOpeningSet& selection) const;
-    // The selected inspection at an explicit account-currency rate, as
-    // inspect_native_settlement_scoped_at is the scoped one.
-    execution::SettlementInspection inspect_native_settlement_selected_at(
-        const execution::Action& action,
-        const execution::Fill& fill,
-        const execution::SelectedOpeningSet& selection, double fx) const;
     execution::Result settle_native_execution_selected_at(
         const execution::Action& action,
         const execution::Fill& fill,
         const execution::PhysicalExecutionContext& context,
-        const execution::SelectedOpeningSet& selection);
-    // Source lifecycle coordinator: current_bar_/fold context, source-day
-    // preflight, selected commit, then observation of its committed close rows.
-    // Empty lifecycle is valid. Do not fold selection into LifecycleEffects.
-    execution::Result settle_execution_selected_with_lifecycle(
-        const execution::Action& action,
-        const execution::Fill& fill,
-        const execution::LifecycleEffects& lifecycle,
         const execution::SelectedOpeningSet& selection);
     // --- Additive non-applying account/effect projection ---
     execution::AccountEffectProjection project_native_settlement_v1(
@@ -1086,7 +1244,7 @@ protected:
     // The same projection at an explicit account-currency rate: its rows, its
     // quoted charges, its notional and its marked equity convert at `fx`, and
     // no clock is read. project_native_settlement_v1() is this at the
-    // presented clock's rate.
+    // active chart bar's opening rate.
     execution::AccountEffectProjection project_native_settlement_at(
         const execution::Action& action,
         const execution::Fill& fill, double fx) const;
@@ -1100,8 +1258,8 @@ protected:
         const execution::SelectedOpeningSet& selection) const;
     // Opposite-book reversal to an exact signed exposure. Unlike Transact,
     // the opening is not a remainder of transaction units minus held units.
-    // These synchronous extensions share the settlement owner and do not
-    // introduce a queued native request or saved commit authority.
+    // These calls only quote the reversal. Submit a native_order::ReverseTo
+    // request for execution by the order machine.
     execution::SettlementInspection inspect_native_reversal_v1(
         const execution::ReverseTo& reversal,
         const execution::Fill& fill) const;
@@ -1112,35 +1270,25 @@ protected:
     execution::AccountEffectProjection project_native_reversal_v1(
         const execution::ReverseTo& reversal,
         const execution::Fill& fill) const;
-    execution::Result settle_native_reversal_at_v1(
-        const execution::ReverseTo& reversal,
-        const execution::Fill& fill,
-        const execution::PhysicalExecutionContext& context);
-    // Source reversal coordinator with current chart context and source days.
-    execution::Result settle_reversal_with_lifecycle_v1(
-        const execution::ReverseTo& reversal,
-        const execution::Fill& fill,
-        const execution::LifecycleEffects& lifecycle);
-    // Native account value: realized balance plus marked physical lots minus
+    // Native account value: realized balance plus the marked position minus
     // their remaining paid entry costs, for every fee type. No Pine sizing or
     // end-of-range reporting convention participates in this value.
     double marked_equity(double price) const;
     // The same value at an explicit account-currency rate, and its only
-    // implementation: marked_equity(price) is this at the presented clock's
-    // rate, a margin check point calls it at its own cursor's rate.
+    // implementation: marked_equity(price) and margin checks both use
+    // the opening quote of the chart bar they are marking.
     double marked_equity_at(double price, double fx) const;
 
     // --- Fill rounding helpers ---
     // Nearest-tick rounding, floor(price / mintick + 0.5) * mintick with NO
     // epsilon: a tie goes where the binary quotient puts it, never to a
-    // decimal half-up rule (ADR-0001 Section B, `round_to_mintick`; the
-    // instrument's ladder is its declared tick).
+    // decimal half-up rule.
     //
-    // Calibration record (finding-446): TradingView's NASDAQ:AAPL and
+    // Calibration record (finding-446): TradingView's NASDAQ:US_EQ_A and
     // OANDA:EURUSD series carry sub-tick prints (x.xx5 and a few 4-dp
     // values), and every fill taken at one of those RAW BAR PRICES is
     // exactly this function of it: 24,582 /
-    // 24,582 half-cent AAPL closes (22,122 rounded up, 2,460 rounded DOWN
+    // 24,582 half-cent US_EQ_A closes (22,122 rounded up, 2,460 rounded DOWN
     // because the binary quotient lands just under the midpoint —
     // synthetic 35.035 / 0.01 = 3503.4999999999995 -> 35.03, while
     // 25.005 / 0.01 = 2500.5 -> 25.01) and 142,938 / 142,938 EURUSD
@@ -1152,17 +1300,22 @@ protected:
     // the code reads as the census formula it was fitted to.
     // Money is not rounded here at all: ten-significant-digit money is the
     // source adapter's own arithmetic, and the kernel's money is exact.
-    // With a price-banded tick table (SymInfo::tick_table, issue #1189) the
-    // tick is the one of the band that holds the price being rounded; with
-    // none it is the run's one tick and the arithmetic is the line it was.
+    // Issue 1189: select the band before rounding, even at a band boundary.
     double price_tick_at(double price) const {
-        return syminfo_.tick_table.empty() ? syminfo_mintick_
+        return syminfo_.tick_table.empty() ? syminfo_.mintick
                                            : syminfo_.tick_table.tick_at(price);
     }
+    double accounting_price(double price) const {
+        return internal::accounting_price(price, syminfo_.mintick);
+    }
+    // Mark the open book on the declared tick, independently of price bands.
+    double position_mark(double price) const {
+        return order_action::nearest_tick(price, syminfo_.mintick, 0).mark;
+    }
+    double calculation_mark(double chart_price) const;
+    double chart_close_mark() const { return calculation_mark(current_bar_.close); }
     double round_to_mintick(double price) const {
-        const double tick = price_tick_at(price);
-        if (std::isnan(price) || tick <= 0.0) return price;
-        return std::floor(price / tick + 0.5) * tick;
+        return order_action::nearest_tick(price, price_tick_at(price), 0).mark;
     }
 
     // A fill taken AT A RAW BAR PRICE — a market fill at a bar point (the
@@ -1175,7 +1328,7 @@ protected:
     // (native_matching::grid_round_directional, src/native_matching.hpp) is
     // reserved for COMPUTED stop / limit LEVELS that fall between ticks;
     // applying it to a raw bar price was the finding-432/446 defect (sells
-    // floored, buys ceiled — 43 AAPL slugs off by one tick). The result is
+    // floored, buys ceiled — 43 US_EQ_A slugs off by one tick). The result is
     // on-tick, so the matcher's directional snap downstream is an identity
     // on it (its ladder-exactness test absorbs the n*tick/tick FP residue).
     double bar_fill_price(double raw_bar_price) const {
@@ -1189,14 +1342,11 @@ protected:
     // (14.04 vs k*0.01 = 14.040000000000001 would not). Non-decimal ticks
     // fall back to k*mintick.
     //
-    // No production code calls it. Testing a resting stop / limit against
-    // the bar quantized to the tick is TradingView's per-order-kind rule,
-    // and the Pine adapter owns it (its tick rules in
-    // src/source/pine_adapter.cpp; ADR-0001's `price_grid` native-only
-    // ruling), while a native host declares its ladder through the run
-    // spec's price grid. It stays because the twin-parity-frozen
-    // test_stop_tick_rounding_l4d pins it. Calibration record
-    // (NYSE:F 1D tapes; synthetic prices here): sell-stops
+    // The Pine adapter tests resting stops and limits against bar prices
+    // rounded to the tick. A native host declares the price grid in its
+    // run specification. This helper preserves the rounding used by
+    // the existing comparison. Calibration record
+    // (NYSE:US_EQ_B 1D tapes; synthetic prices here): sell-stops
     // 25.04624 / 25.0451 / 25.0449 /
     // 25.045 skip a bar (low 25.045 -> 25.05) and fill later at 25.04 while
     // 25.3449 fills at a low of 25.3448 -> 25.34; buy-stops fill on the high
@@ -1207,68 +1357,19 @@ protected:
     // quantization is the broker's. Trail legs, stop-limit entries and the
     // after-close / fill-recalculation cursors were not pinned and stay raw.
     double tick_grid_price(double price) const {
-        const double tick = price_tick_at(price);
-        if (std::isnan(price) || tick <= 0.0) return price;
-        const double k = std::floor(price / tick + 0.5);
-        const double inv = 1.0 / tick;
-        const double inv_int = std::floor(inv + 0.5);
-        if (inv_int > 0.0 && std::abs(inv - inv_int) <= 1e-6 * inv_int) {
-            return k / inv_int;
-        }
-        return k * tick;
+        return internal::nearest_grid_price(price, price_tick_at(price));
     }
-    // A level on the instrument's PRICE GRID: multiples of 1 / pricescale,
-    // pricescale = 10^(the tick's decimals). A level within
-    // kLevelGridBandPoints / pricescale^2 of a grid price IS that grid
-    // price, materialized as k / pricescale — the double the decimal literal
-    // parses to, bit-for-bit equal to tick_grid_price's output — which
-    // absorbs the residue a level computed as avg_price +/- k * mintick
-    // carries (9.99 + 0.05 = 10.040000000000001); a level outside the band
-    // is returned untouched. A binary tick (1/128 = 0.0078125) resolves to a
-    // 7-decimal grid whose band is 1e-16: effectively untouched; a tick with
-    // no short decimal expansion has no grid and is untouched.
-    //
-    // No production code calls it. Storing a resting level on the grid is
-    // TradingView's rule, and the Pine adapter owns it (its own copy,
-    // source_level_on_price_grid, src/source/pine_adapter.cpp; ADR-0001's
-    // `price_grid` native-only ruling). It stays because the
-    // twin-parity-frozen test_level_grid_snap_l4d pins it. Calibration
-    // record (round 8 family T, 40 `lab tv` sensor tapes on NYSE:F /
-    // CME_MINI:ES1! / OANDA:EURUSD 15m, 2026-09-05): the band is 1e-6 on a
-    // 2-decimal symbol (tick 0.01; synthetic 25.040001 IS 25.04, inclusive;
-    // 25.0400011 is not and fills at 25.05), same on ES1! (tick 0.25, pricescale 100) and
-    // 1e-12 on EURUSD (pricescale 1e5); comparing the raw level against the
-    // tick-quantized bar instead cost 148 of the 179 exit-time mismatches of
-    // the F@15 lane.
-    static constexpr double kLevelGridBandPoints = 0.01;  // x 1/pricescale
+    // The tick's decimal places describe its spelling, never its grid.
     int price_grid_decimals() const {
-        if (syminfo_mintick_ <= 0.0) return -1;
-        double scaled = syminfo_mintick_;
-        for (int n = 0; n <= 10; ++n) {
-            const double k = std::floor(scaled + 0.5);
-            if (k >= 1.0 && std::abs(scaled - k) <= 1e-6 * k) return n;
-            scaled *= 10.0;
-        }
-        return -1;
+        if (!internal::PriceGrid{syminfo_.mintick}.active()) return -1;
+        const int places = order_action::SizeDecimal(syminfo_.mintick).decimal_places();
+        return places <= 10 ? places : -1;
     }
     double level_on_price_grid(double level) const {
-        if (std::isnan(level) || !std::isfinite(level)) return level;
-        const int n = price_grid_decimals();
-        if (n < 0) return level;
-        double pricescale = 1.0;
-        for (int i = 0; i < n; ++i) pricescale *= 10.0;
-        // Points as level / pointsize (pointsize = 1 / pricescale as a
-        // double): of the candidate arithmetics this is the one that
-        // reproduces every tape at the band's FP boundary (EURUSD
-        // synthetic levels near 2.00000 and ES 5000.00 illustrate the bands;
-        // F 25.04 + 8e-7 snaps, while + 1.2e-6 does not).
-        const double pointsize = 1.0 / pricescale;
-        const double p = level / pointsize;
-        const double k = std::floor(p + 0.5);
-        if (std::abs(p - k) <= kLevelGridBandPoints / pricescale) {
-            return k / pricescale;
-        }
-        return level;
+        const auto grid = symbol_grid(syminfo_.mintick, qty_step_);
+        const auto prices = grid.prices.grid(grid.tick);
+        const double band = internal::PriceGrid::band_points / grid.prices.scale;
+        return prices.nearby(level, band * ((1.0 / grid.prices.scale) / prices.step()));
     }
     // --- Commission helper ---
     // PERCENT commission is a % of the order's notional value. The notional
@@ -1280,7 +1381,7 @@ protected:
     // trader configures "$20 per contract" in their own currency), so they
     // are untouched.
     double calc_commission(double fill_price, double qty) const {
-        // Only a percentage converts, so only it reads the presented clock.
+        // Only a percentage needs the active bar's opening quote.
         return calc_commission_at(fill_price, qty,
                                   commission_type_ == CommissionType::PERCENT
                                       ? active_account_currency_fx() : 1.0);
@@ -1288,65 +1389,47 @@ protected:
     // calc_commission at an explicit account-currency rate `fx`: what a row
     // that converts at a rate of its own charges.
     double calc_commission_at(double fill_price, double qty, double fx) const {
-        switch (commission_type_) {
-            case CommissionType::PERCENT:
-                return fill_price * qty * syminfo_.pointvalue
-                       * fx
-                       * (commission_value_ / 100.0);
-            case CommissionType::CASH_PER_ORDER:
-                return commission_value_;
-            case CommissionType::CASH_PER_CONTRACT:
-                return commission_value_ * qty;
-        }
-        return 0.0;
+        return order_action::fill_commission(commission_type_, commission_value_, fill_price,
+                                             syminfo_.pointvalue, fx, qty);
     }
 
-    // Read the paid entry fee for a still-open pyramid slice. Production entry
-    // paths always initialize the snapshot. The fallback keeps hand-constructed
-    // PyramidEntry fixtures source-compatible without weakening real lifecycle
-    // behavior.
+    double execution_commission_at(double price, double units, double fx) const {
+        // A percentage fee follows the signed price, as the account books it:
+        // a fill below zero is credited.
+        return calc_commission_at(price, units, fx);
+    }
+
+    // Quote the entire order before dividing it among the trades.
+    double execution_ticket(const execution::Fill& fill, double units, double fx) const;
+
     double open_entry_commission(const PyramidEntry& pe) const {
-        return std::isfinite(pe.entry_commission_account)
-            ? pe.entry_commission_account
-            : calc_commission(pe.price, pe.qty);
+        return allocated_entry_commission(pe, pe.qty);
+    }
+
+    // Add paid entry charges in book order.
+    double open_entry_fees(const std::vector<PyramidEntry>& lots) const {
+        double paid = 0.0;
+        for (const auto& lot : lots) paid += open_entry_commission(lot);
+        return paid;
     }
 
     double allocated_entry_commission(const PyramidEntry& pe, double units) const {
-        if (units <= 0.0) return 0.0;
-        const double paid = open_entry_commission(pe);
-        return units >= pe.qty ? paid : paid * (units / pe.qty);
+        return pe.entry_fee(units);
     }
 
     void snapshot_entry_commission(PyramidEntry& pe) const {
-        pe.entry_commission_account = calc_commission(pe.price, pe.qty);
+        pe.set_entry_commission(order_action::commission_basis(calc_commission(pe.price, pe.qty), pe.qty));
     }
 
     // --- Lot-increment floors ---
-    // Floor a quantity to the instrument's lot increment (qty_step_). A
-    // quotient that is only binary64 residue below an integer is treated as
-    // that integer (a 1e-6-of-a-step tolerance), so an on-grid request such
-    // as 1 / 0.00001 does not lose a whole lot because the quotient
-    // materializes as 99999.999999..., while a genuinely off-grid request
-    // still floors. When the floor would be a no-op the original double is
-    // returned, so the tolerance never increases a requested quantity;
-    // qty_step_ == 0 (the corpus default) leaves every quantity untouched,
-    // and a quantity may floor to zero (no floor-to-one-step fallback).
-    //
-    // No production code calls either floor: the Pine adapter sizes and
-    // floors its own lots (src/source/pine_adapter.cpp, measured by
-    // test_adapter_sizing_relower), and a native host sizes with Sized /
-    // native_sized_units over the run spec's quantity_grid. They stay
-    // because twin-parity-frozen suites pin them
-    // (test_qty_step_epsilon_floor_l4b, the frozen-size oracle rows).
-    // Calibration record: the floor-not-round rule was verified row-for-row
-    // on TradingView's DCA / safety-order quantities (baseOrderSize/close).
+    // Count whole steps from the decimal request.
     double apply_qty_step(double qty) const {
         if (qty_step_ <= 0.0 || !std::isfinite(qty) || qty <= 0.0) return qty;
-        double floored = std::floor(qty / qty_step_ + 1e-6) * qty_step_;
-        return floored < qty ? floored : qty;
+        const double steps = order_action::asked_step_count(qty, qty_step_);
+        return order_action::step_units(steps, qty_step_);
     }
 
-    // The same floor for a percent-derived exit leg: 50% of an on-grid
+    // A separate floor for a percent-derived exit leg: 50% of an on-grid
     // position is often exactly on-grid in real numbers but lands one ulp
     // below the grid ratio in doubles (2.7051/0.0001 = 27050.999999…), and a
     // plain floor would knock such a leg a FULL step down; the tolerance
@@ -1362,53 +1445,62 @@ protected:
     // such rows); the exact-fraction bracket probe's 30%-of-1 legs pin the no-op.
     double apply_exit_qty_step(double qty) const {
         if (qty_step_ <= 0.0 || !std::isfinite(qty) || qty <= 0.0) return qty;
-        double floored = std::floor(qty / qty_step_ + 1e-6) * qty_step_;
+        const double floored = order_action::step_units(std::floor(qty / qty_step_ + 1e-6), qty_step_);
         return floored < qty ? floored : qty;
     }
 
-    // The basis of a default-sized request is the request's own: SizeTime says
-    // WHEN it resolves (AtMatch / AtAcceptance) and SizePrice says WHICH price
-    // it converts at (Resolved / Signal / SignalOnTick), so this class freezes
-    // no sizing of its own (ADR-0001 rule 5).
-    // When a forced liquidation is tested is the spec's NativeLiquidationCheck;
-    // this class keeps no intrabar-liquidation rule of its own.
+    // Native cash and equity orders convert to units once at the call.
+    // The kernel checks those units at placement for both timing tags.
+    // The order machine checks maintenance.
     // What a script-visible position accessor reads around a close is decided
     // by NativeCloseExecution, not by a freeze in this class.
     // --- Strategy variable accessors ---
-    double net_profit() const { return net_profit_sum_; }
-    double gross_profit() const { return gross_profit_sum_; }
-    double gross_loss() const { return gross_loss_sum_; }
-    double current_equity() const { return initial_capital_ + net_profit_sum_; }
-
-    double max_runup_percent() const {
-        return (initial_capital_ > 0.0) ? (max_runup_ / initial_capital_) * 100.0 : 0.0;
+    internal::ProfitSums closed_profit_sums() const noexcept {
+        return {gross_profit_sum_, gross_loss_sum_};
     }
+    void set_closed_profit_sums(internal::ProfitSums sums) noexcept {
+        gross_profit_sum_ = sums.gains;
+        gross_loss_sum_ = sums.losses;
+        net_profit_sum_ = sums.net();
+    }
+    void add_closed_profit(double pnl);
+    auto trade_list_fold() const { return trades_.percent_fold(); }
+    double net_profit() const { return net_profit_sum_; }
+    double gross_profit() const { return report_closed_profit_sums().gains; }
+    double gross_loss() const {
+        // Booked losses are signed and already include each released entry fee.
+        return open_entry_fees(pyramid_entries_) - closed_profit_sums().losses;
+    }
+    double current_equity() const { return initial_capital_ + net_profit(); }
+
+    double max_runup_percent() const { return max_runup_pct_; }
     double grossprofit_percent() const {
-        return (initial_capital_ > 0.0) ? (gross_profit_sum_ / initial_capital_) * 100.0 : 0.0;
+        return (initial_capital_ > 0.0) ? (gross_profit() / initial_capital_) * 100.0 : 0.0;
     }
     double grossloss_percent() const {
-        return (initial_capital_ > 0.0) ? (gross_loss_sum_ / initial_capital_) * 100.0 : 0.0;
+        return (initial_capital_ > 0.0) ? (gross_loss() / initial_capital_) * 100.0 : 0.0;
     }
     double avg_trade() const {
         int n = (int)trades_.size();
-        return (n > 0) ? (net_profit_sum_ / (double)n) : 0.0;
+        return (n > 0) ? (report_closed_profit_sums().net() / (double)n) : 0.0;
     }
+    const auto& trade_percent_totals() const { return trades_.percent_fold(); }
     double avg_trade_percent() const {
         // Includes sealed rows and excludes report-only range-end marks.
-        const auto& fold = trades_.percent_fold();
+        const auto& fold = trade_percent_totals();
         return fold.all_count > 0
             ? fold.all_sum / static_cast<double>(fold.all_count)
             : 0.0;
     }
     double avg_winning_trade() const {
-        return (win_trades_count_ > 0) ? (gross_profit_sum_ / (double)win_trades_count_) : 0.0;
+        return (win_trades_count_ > 0) ? (gross_profit() / (double)win_trades_count_) : 0.0;
     }
     double avg_losing_trade() const {
-        return (loss_trades_count_ > 0) ? (gross_loss_sum_ / (double)loss_trades_count_) : 0.0;
+        return (loss_trades_count_ > 0) ? (-report_closed_profit_sums().losses / (double)loss_trades_count_) : 0.0;
     }
     double avg_winning_trade_percent() const {
         if (win_trades_count_ <= 0) return 0.0;
-        const auto& fold = trades_.percent_fold();
+        const auto& fold = trade_percent_totals();
         // Membership follows the money P&L, not the percentage's sign.
         const auto count = fold.win_count;
         const auto sum = fold.win_sum;
@@ -1417,7 +1509,7 @@ protected:
     }
     double avg_losing_trade_percent() const {
         if (loss_trades_count_ <= 0) return 0.0;
-        const auto& fold = trades_.percent_fold();
+        const auto& fold = trade_percent_totals();
         // Keep the sign of the stored losing percentages.
         const auto count = fold.loss_count;
         const auto sum = fold.loss_sum;
@@ -1429,25 +1521,38 @@ protected:
         return std::abs(position_qty_ * position_entry_price_) * syminfo_.pointvalue;
     }
 
-    // Mark-to-market open profit in account currency. The point-value
-    // multiplier keeps this consistent with realized PnL
-    // (build_close_trade_with_costs)
-    // so equity = capital + net_profit + open_profit stays in one unit.
+    // The average already weights the booked prices. It need not be on
+    // the tick grid. Only the new mark goes onto the tick.
+    double position_profit_at(PositionSide side, double average, double qty,
+                              double price, double fx) const {
+        if (side == PositionSide::FLAT) return 0.0;
+        return order_machine::position_profit(average, position_mark(price),
+            side == PositionSide::SHORT ? -qty : qty, syminfo_.pointvalue, fx);
+    }
+
+    // Gross open profit. Paid entry fees belong to the account, once.
     double open_profit(double current_price) const {
         if (position_side_ == PositionSide::FLAT) return 0.0;
         return open_profit_at(current_price, active_account_currency_fx());
     }
     // open_profit at an explicit account-currency rate `fx`.
     double open_profit_at(double current_price, double fx) const {
-        if (position_side_ == PositionSide::FLAT) return 0.0;
-        double diff = (position_side_ == PositionSide::LONG)
-            ? (current_price - position_entry_price_)
-            : (position_entry_price_ - current_price);
-        // Account-currency, matching build_close_trade_with_costs /
-        // open_trade_profit —
-        // callers combine this with initial_capital_ + net_profit_sum_ (both
-        // account-currency) to get total equity. fx=1.0 is a no-op.
-        return diff * position_qty_ * syminfo_.pointvalue * fx;
+        return position_profit_at(position_side_, position_entry_price_, position_qty_,
+                                  current_price, fx);
+    }
+
+    // The account carries the entry fees on the remaining units.
+    double net_open_profit(double gross) const {
+        return gross - open_entry_fee_total_;
+    }
+
+    pf_equity_point_t sample_equity_point(int64_t script_bar_ts);
+    double terminal_open_profit() const;
+
+    void mark_range_end_equity(const pf_equity_point_t& last, report::EquityBasis basis) const {
+        // The terminal trade rows are quotes, not settlements.
+        if (report_replay_state())
+            amend_report_replay_point(last.time_ms, basis, net_open_profit(last.open_profit));
     }
 
     int count_wintrades() const { return win_trades_count_; }
@@ -1464,6 +1569,13 @@ protected:
     // (test_chart_timezone, test_intraday_rollover_chart_tz_l4a).
     struct BarTime {
         int year, month, dayofmonth, hour, minute, second, dayofweek, weekofyear;
+
+        static BarTime from_tm(const std::tm& fields) {
+            // As in strftime %W, the first Monday starts week one.
+            const int week = (fields.tm_yday + 7 - ((fields.tm_wday + 6) % 7)) / 7;
+            return {fields.tm_year + 1900, fields.tm_mon + 1, fields.tm_mday,
+                    fields.tm_hour, fields.tm_min, fields.tm_sec, fields.tm_wday + 1, week};
+        }
     };
 
     // Single-entry memo: generated scripts commonly read several time
@@ -1479,15 +1591,7 @@ protected:
         time_t secs = (time_t)(current_bar_.timestamp / 1000);
         struct tm tm_buf;
         gmtime_r(&secs, &tm_buf);
-        BarTime bt;
-        bt.year = tm_buf.tm_year + 1900;
-        bt.month = tm_buf.tm_mon + 1;
-        bt.dayofmonth = tm_buf.tm_mday;
-        bt.hour = tm_buf.tm_hour;
-        bt.minute = tm_buf.tm_min;
-        bt.second = tm_buf.tm_sec;
-        bt.dayofweek = tm_buf.tm_wday + 1;
-        bt.weekofyear = (tm_buf.tm_yday + 7 - ((tm_buf.tm_wday + 6) % 7)) / 7;
+        const BarTime bt = BarTime::from_tm(tm_buf);
         bar_time_memo_ts_ = current_bar_.timestamp;
         bar_time_memo_ = bt;
         return bt;
@@ -1568,7 +1672,7 @@ protected:
     StreamInputMode stream_input_mode_ = StreamInputMode::UNSET;
     bool stream_observe_actions_ = false;
     uint64_t stream_action_sequence_ = 0;
-    std::vector<StreamOrderAction> stream_order_actions_;
+    detail::StreamActions stream_order_actions_;
 
     // --- request.security state ---
     struct SecurityEvalState {
@@ -1576,6 +1680,7 @@ protected:
         std::string tf;
         TimeframeAggregator aggregator;
         Bar current_bar{};
+        // Inputs observed for the current bucket, independent of history writes.
         int current_sub_bar_count = 0;
         int64_t feed_count = 0;
         int64_t eval_complete_count = 0;
@@ -1597,7 +1702,17 @@ protected:
         // partition (TimeframeAggregator::set_native_periods): the bucket's
         // span, label and completion bar are the native bar's own.
         int native_feed_index = -1;
-        std::unordered_map<int64_t, Bar> native_bars_by_label;
+        struct Labels {
+            struct Directory;
+            std::shared_ptr<Directory> directory;
+            std::size_t begin = 0, size = 0;
+            void clear() noexcept { directory.reset(); begin = size = 0; }
+            void put(int64_t label, const Bar&);
+            std::optional<Bar> find(int64_t label) const;
+            std::size_t count(int64_t label) const { return find(label).has_value(); }
+            std::size_t resident_bytes() const;
+            std::size_t lower_bound(int64_t label) const;
+        } native_bars_by_label;
         // Registration cadence, retained even when the legacy integer ratio
         // chose passthrough. Native preparation can then distinguish e.g.
         // a strictly coarser fractional ratio from an equal/finer request.
@@ -1632,11 +1747,8 @@ protected:
     // read TradingView's trade-date daily bars (timeframe.hpp). Empty on a
     // run without the feed or on a calendar chart: every rule nominal.
     NativeDayPartition chart_day_partition_;
-    // Trading days {open, close} of an exchange calendar a front end hands
-    // over, sorted and disjoint. When given, a "D" feed's final stamp (no
-    // next stamp) takes its trade instant from the listed day that holds it
-    // (calendar_trade_instant), in the request partition and in the chart's.
-    // Empty: every rule as before.
+    // Scheduled trading days {open, exclusive close}, sorted and disjoint.
+    // They date requests and distinguish a closed day from a missing print.
     std::vector<std::pair<int64_t, int64_t>> daily_stamp_calendar_;
 
     // --- Runtime trace state ---
@@ -1644,19 +1756,17 @@ protected:
     // pay zero cost; the validator flips it on per-strategy when it needs
     // engine-internal per-bar values for TV cross-referencing.
     //
-    // ``trace_buffer_`` is a flat vector of POD records (no string allocs
+    // ``trace_buffer_`` is a sequence of POD records (no string allocs
     // per call); each entry holds a ``name_id`` indexing into
     // ``trace_names_``, which is the unique-name table built by
-    // ``intern_trace_name``. A first-time name pays one ``unordered_map``
-    // insert + ``string`` push_back; subsequent calls with the same name
-    // are a single map lookup.
+    // ``intern_trace_name``. Short labels may hit the bounded front index.
     bool trace_enabled_ = false;
 
     // Live-runtime surface (ABI v4). All default off/zero; historical runs are
     // byte-identical when untouched (tests/test_live_flags_off_identity.cpp).
     int last_run_status_ = 0;               // 0 completed, 1 NOT_COMPLETED (abort)
 
-    // Cooperative abort (spec §3.5): set from any thread via request_abort();
+    // Cooperative abort: set from any thread via request_abort();
     // consumed by the run in progress at the top of each bar-loop iteration
     // via check_abort(), which unwinds the run with AbortRequested. Cleared
     // at every run() entry, so a request made while idle is a no-op.
@@ -1690,8 +1800,8 @@ protected:
         if (abort_requested_.load(std::memory_order_relaxed)) throw AbortRequested{};
     }
 
-    std::vector<TraceEntryC> trace_buffer_;
-    std::vector<std::string> trace_names_;
+    detail::OutputColumn<TraceEntryC> trace_buffer_;
+    detail::TraceNames trace_names_;
     std::unordered_map<std::string, int32_t> trace_name_index_;
 
     int32_t intern_trace_name(const std::string& name);
@@ -1731,14 +1841,27 @@ protected:
     // native bar of a completed bucket where a feed serves the timeframe,
     // and dispatch the completed bucket. Publication at the last contributing
     // input is the consumer's; a source host composes its own step.
-    void feed_security_eval_state(SecurityEvalState&, const Bar& input_bar, bool confirmed = false);
+    void feed_security_eval_state(SecurityEvalState&, const Bar& input_bar, bool confirmed = false,
+                                  std::optional<int64_t> next = std::nullopt);
     // An auxiliary series resolves intervals in the timeframe of its own
     // contributing bars, independently of the primary input's timeframe.
     void feed_security_eval_state(SecurityEvalState& state, const Bar& input_bar,
-                                  const std::string& feed_tf, bool confirmed = false);
+                                  const std::string& feed_tf, bool confirmed = false,
+                                  std::optional<int64_t> next = std::nullopt);
+    // A subscription takes both completed prices in order and evaluates
+    // each at delivery. A direct feed evaluates them immediately.
+    AggregatedBar aggregate_security_input(SecurityEvalState&, const Bar&,
+                                            const std::string& feed_tf, bool confirmed,
+                                            std::optional<int64_t> next);
+    AggregatedBar aggregate_request_input(TimeframeAggregator& aggregator,
+        const Bar& bar, const std::string& input, const std::string& target,
+        std::optional<int64_t> next, std::optional<int64_t> caller_close,
+        bool confirmed, const SessionDates& dates,
+        const std::string& timezone, const std::string& session);
     bool native_fixed_security_clock(const SecurityEvalState&) const;
     std::optional<AggregatedBar> next_native_fixed_security_bar(
-        SecurityEvalState&, int64_t horizon_ms, int64_t input_ms = 0, int64_t next_input_ms = 0);
+        SecurityEvalState&, int64_t horizon_ms, int64_t input_ms = 0,
+        std::optional<int64_t> next_input_ms = std::nullopt);
     bool hash_fixed_security_clocks(BrokerStateHashSink&) const noexcept;
 
     // A new batch run (including stream_begin's historical warmup) starts a
@@ -1768,6 +1891,8 @@ protected:
     virtual SecurityEvalAmbient security_eval_ambient(const SecurityEvalState&) const {
         return {};
     }
+    void evaluate_security_completion(SecurityEvalState&, const Bar&, int input_count,
+                                      SecurityEvalAmbient);
 
     // Generated-state transaction hooks for calc_on_order_fills. Snapshot is
     // called once before the broker walks a historical bar; restore precedes
@@ -1784,31 +1909,47 @@ protected:
 
     virtual void finalize_bar() {}
 
-    // --- Equity extremes update (called after each on_bar) ---
-    // NOTE: the dd/runup walk in src/engine_metrics.cpp (compute_equity_stats)
-    // MUST mirror this trough-reset logic; keep in lockstep. The fold is one
-    // per script calculation and the kernel performs it under EVERY report
-    // policy (native_execution_consumer.cpp): these scalars measure the run,
-    // not the report. A policy that also records the curve folds and appends
-    // at one instant, so a re-walk of the curve through fold_equity_extreme
-    // reproduces the scalars bit for bit (scheduler_record_range_end uses it).
-    void fold_equity_extreme(double eq) {
-        if (eq > max_equity_) {
-            max_equity_ = eq;
-            min_equity_ = eq;  // reset trough on new peak
-        }
-        if (eq < min_equity_) {
-            min_equity_ = eq;
-        }
-        double dd = max_equity_ - eq;
-        if (dd > max_drawdown_) max_drawdown_ = dd;
-        double ru = eq - min_equity_;
-        if (ru > max_runup_) max_runup_ = ru;
+    // Settled results already include both charges on the units sold.
+    // Deduct only the opening charges still carried by the remaining lots.
+    static double closed_money(double settled_balance, double outstanding) {
+        return settled_balance - outstanding;
     }
-    void update_equity_extremes() {
-        fold_report_equity_extreme(initial_capital_ + net_profit_sum_ + open_profit(current_bar_.close));
+    metrics::EquityExtremes equity_extremes() const {
+        return {max_runup_, max_drawdown_, max_runup_pct_, max_drawdown_pct_};
+    }
+    void keep_extremes(const metrics::EquityExtremes& best) {
+        max_runup_ = best.runup;
+        max_drawdown_ = best.drawdown;
+        max_runup_pct_ = best.runup_pct;
+        max_drawdown_pct_ = best.drawdown_pct;
+    }
+    void observe_equity(double settled_balance, double outstanding, double open) {
+        const double closed = closed_money(settled_balance, outstanding);
+        auto best = equity_extremes();
+        best.halt(closed, open, min_equity_, max_equity_);
+        keep_extremes(best);
+        if (std::isfinite(window_low_))
+            report_sink_state_.equity_prefix.halt(closed, open, window_low_, window_peak_);
+    }
+    void observe_lot(double settled_balance, double outstanding, double open) {
+        // The source account can be a whole round ahead of the host ledger.
+        // Keep its own operands, including the charge on the surviving units.
+        auto marks = curve_marks();
+        marks.lot_equity = settled_balance + (open - outstanding);
+        marks.lot_open = open;
+        marks.pending = true;
+        set_curve_marks(marks);
+        const double closed = closed_money(settled_balance, outstanding);
+        auto best = equity_extremes();
+        best.settle(closed, open, min_equity_, max_equity_);
+        keep_extremes(best);
+        if (std::isfinite(window_low_))
+            report_sink_state_.equity_prefix.settle(closed, open, window_low_, window_peak_);
+    }
 
-        // --- Update max_contracts_held_* running peaks ---
+    // Only opening or adding a lot can raise a position peak. Sample the
+    // resulting book before another fill can reduce it, even at the same price.
+    void update_equity_extremes() {
         double abs_qty = std::abs(position_qty_);
         if (position_side_ != PositionSide::FLAT) {
             if (abs_qty > max_contracts_held_all_) max_contracts_held_all_ = abs_qty;
@@ -1828,6 +1969,16 @@ protected:
         return metrics::equity_month_key(time_ms, chart_timezone_);
     }
 
+    // One pending lot and the preceding point's independent closing mark.
+    struct CurveMarks {
+        double lot_equity = 0, lot_open = 0;
+        double closing_equity = 0;
+        bool pending = false, sampled_lot = false;
+    };
+    CurveMarks curve_marks() const;
+    void set_curve_marks(const CurveMarks& marks) const;
+    const double* closing_equity() const;
+
     // Record one equity point per SCRIPT bar. ``script_bar_ts`` must be the
     // script-bar open timestamp captured BEFORE dispatch — current_bar_.timestamp
     // is overwritten by the magnifier sub-bar walk (engine_run.cpp), which would
@@ -1840,23 +1991,12 @@ protected:
             || metrics_streaming_.no_curve;
         if (summary ? equity_curve_.empty() : prepare_equity_point())
             first_bar_open_ = current_bar_.open;
-        pf_equity_point_t p;
-        p.time_ms = script_bar_ts;
-        p.open_profit = open_profit(current_bar_.close);
-        p.equity = initial_capital_ + net_profit_sum_ + p.open_profit;
+        const auto p = sample_equity_point(script_bar_ts);
         if (summary) {
             if (!equity_curve_.empty()) {
                 const auto& held = equity_curve_.back();
                 summary_equity_fold_.replace_last(
                     held, report_equity_month_key(held.time_ms));
-                auto& prefix = summary_broker_equity_prefix_;
-                const double eq = held.equity;
-                if (eq > prefix[0]) prefix[0] = prefix[1] = eq;
-                if (eq < prefix[1]) prefix[1] = eq;
-                const double dd = prefix[0] - eq;
-                if (dd > prefix[2]) prefix[2] = dd;
-                const double ru = eq - prefix[1];
-                if (ru > prefix[3]) prefix[3] = ru;
             }
             summary_equity_fold_.fold(
                 p, report_equity_month_key(p.time_ms),
@@ -1881,6 +2021,17 @@ protected:
     }
 
     // --- Trade history accessors (for strategy.closedtrades.*) ---
+    std::optional<std::size_t> closed_trade_index(int index) const {
+        if (index >= 0 && static_cast<std::size_t>(index) < trades_.size())
+            return static_cast<std::size_t>(index);
+        trades_.check_not_released();
+        return std::nullopt;
+    }
+    const PyramidEntry* open_trade_lot(int index) const {
+        if (position_side_ == PositionSide::FLAT || index < 0
+            || static_cast<std::size_t>(index) >= pyramid_entries_.size()) return nullptr;
+        return &pyramid_entries_[static_cast<std::size_t>(index)];
+    }
     double closed_trade_profit(int index) const {
         if (index >= 0 && index < (int)trades_.size())
             return trades_.pnl_at(index);
@@ -1982,6 +2133,11 @@ protected:
     int open_trade_entry_bar_index(int idx) const;
     std::string open_trade_entry_comment(int idx) const;
     std::string open_trade_entry_id(int idx) const;
+    void visit_open_trade_entry(int idx, report::TradeTextV1 field,
+            const std::function<void(std::string_view)>& emit, std::size_t window) const;
+    std::unique_ptr<report::TradeSourceV1> closed_text_source() const {
+        return trades_.retained_trade_source();
+    }
     double open_trade_entry_price(int idx) const;
     int64_t open_trade_entry_time(int idx) const;
     double open_trade_size(int idx) const;
@@ -1995,9 +2151,7 @@ protected:
         return pyramid_entries_.back().entry_id;
     }
 
-    double max_drawdown_percent() const {
-        return (initial_capital_ > 0.0) ? (max_drawdown_ / initial_capital_) * 100.0 : 0.0;
-    }
+    double max_drawdown_percent() const { return max_drawdown_pct_; }
 
 protected:
     execution::Result settle_with_context_scoped(
@@ -2066,11 +2220,12 @@ protected:
         const NativeSettlementStage& stage,
         const execution::LifecycleEffects& lifecycle,
         const NativeSettlementRows& rows);
+    template<class AfterLot>
     execution::Result commit_prepared_native_settlement_stage(
         NativeSettlementStage& stage, const execution::Fill& fill,
         const execution::LifecycleEffects& lifecycle,
         const execution::PhysicalExecutionContext& context,
-        NativeSettlementRows& rows);
+        NativeSettlementRows& rows, AfterLot after_lot);
     execution::Result settle_source_staged_execution(
         NativeSettlementStage& stage, const execution::Fill& fill,
         const execution::LifecycleEffects& lifecycle,
@@ -2090,17 +2245,18 @@ protected:
     void append_quoted_lot(PyramidEntry lot, double total_qty, double average_price);
     // Opens a new position cycle with `lot` as its only lot: a fresh cycle
     // id, the per-position state reset, and the stream observation recorded.
-    void open_quoted_position(PositionSide requested, PyramidEntry lot);
+    void open_quoted_position(PositionSide requested, PyramidEntry lot, double average_price,
+                              double fx = 1.0);
+    void record_first_fill(double price, double fx);
+    const metrics::FirstFill* first_fill() const;
 
-    void record_close_trade(Trade trade);
+    void record_close_trade(Trade trade, double booked_profit, double outstanding,
+                            const std::string& order_id);
     void validate_close_trade_counters(const Trade* rows, size_t count) const;
-    // Quote one resolved execution's current charges, a percent schedule at
-    // the account-currency rate `fx` its stage converts at. Entry costs on the
-    // closed rows are historical allocations. Returns close shares in FIFO
-    // order followed by the opening share (zero when there is no opening).
-    std::vector<double> quote_execution_commissions(
-        const std::vector<double>& closed_units, double opening_units,
-        const execution::Fill& fill, double fx) const;
+    // Quote the ticket and retain the count of all booked units.
+    order_action::CommissionBasis quote_execution_commissions(
+        const execution::Fill& fill, double fx, const double* closed_units, size_t count,
+        double opening_units, const char* units_site, const char* ticket_site) const;
     // The Trade row a close of ``close_qty`` of ``pe`` at ``fill_price`` on
     // the current bar would record (pnl, pnl_pct, commission, excursions, bar
     // indexes), without its bookkeeping: the settlement builds it here and
@@ -2127,6 +2283,7 @@ protected:
     // survive it. Called at the top of every
     // run() loop entrypoint. See tests/test_handle_reuse_reset.cpp.
     void reset_run_state();
+    // Raw curve lookup. A broker point supplies its chart opening time.
     double account_currency_fx_at(int64_t timestamp_ms) const;
     double active_account_currency_fx() const;
     // The host's rate independently of the broker's units for this run.
@@ -2135,10 +2292,10 @@ protected:
     // mark, restore the 1.0 fallback and return false.
     bool install_account_currency_fx_scalar(double rate) noexcept;
 
-    // Native HTF feed routing (engine_aux_security.cpp): per-state label maps
-    // built after the evaluators' aggregators exist for this run, and the
-    // substitution a completed bucket applies. Returns whether `bar` was
-    // replaced by its native sibling.
+    // Only listed sessions can imply a short day without a dated close.
+    bool calendar_knows_short_days() const noexcept;
+    bool feed_defines_sessions(const SessionDates& dates) const noexcept;
+    void apply_request_calendar(TimeframeAggregator&, const std::string& tf) const;
     void prepare_native_security_feeds(const Bar* input_bars, int n_input);
     void prepare_native_security_feeds(const Bar*, int, std::optional<int64_t> first_price_ms);
     void prepare_chart_day_partition(const Bar* input_bars, int n_input);
@@ -2156,14 +2313,20 @@ protected:
 
     void stream_observe_entry(const PyramidEntry& pe);
     virtual void source_stream_entry_comment(const PyramidEntry&, std::string&) const;
-    void stream_observe_exit(size_t trade_index);
+    void present_report_entry_comment(Trade& trade) const;
+    void stream_observe_exit(size_t trade_index, const std::string& order_id);
     void stream_refresh_action_metadata(size_t first_action, size_t first_trade);
 
     // fill_report helpers (defined in engine_report.cpp).
     void fill_trades_section(ReportC* out) const;
+    void fill_account_trades(ReportC* out) const;
+    double report_net_after_entries(double closed) const;
+    void account_unmarked_entries(pf_metrics_t& blocks) const;
+    // The report already includes paid entries before any presenter or
+    // equity fold, including report modes that need no presentation.
     virtual void present_report(ReportC*) const {}
     // Host declaration, not an override detector: true covers the engine's
-    // empty presenter and is inherited by native subclasses. Any host that
+    // default presenter and is inherited by native subclasses. Any host that
     // overrides present_report MUST also override this hook: return false
     // until its exact bounded-state adapter supports non-FULL capture.
     // Eligibility must be known before begin; inheriting true does not prove
@@ -2174,6 +2337,46 @@ protected:
     void fill_trace_section(ReportC* out) const;
 
     void guard_native_mutation(const char* operation);
+    SettingEdits* pending_settings();
+    void install_instrument_metadata(const std::string& key, double value);
+    bool accepts_account_currency_fx() const {
+        return stream_phase_ != StreamPhase::REALTIME && !stream_warmup_mode_;
+    }
+
+    template<class Install, class... Values>
+    auto write_setting(const char* name, Install install, Values&&... values) {
+        auto* edits = pending_settings();
+        if (!edits) return install(std::forward<Values>(values)...);
+        edits->emplace_back([name, install, values...](BrokerStateHashSink* sink) {
+            if (sink) {
+                sink->s(name);
+                (fold_setting(*sink, values), ...);
+            } else if constexpr (std::is_same_v<decltype(install(values...)), bool>) {
+                if (!install(values...)) throw std::runtime_error("could not install setting");
+            } else {
+                install(values...);
+            }
+        });
+        if constexpr (std::is_same_v<decltype(install(values...)), bool>) return true;
+    }
+
+    template<class T, class Value>
+    void assign_setting(const char* name, T& field, Value&& value) {
+        write_setting(name, [&field](auto&& next) {
+            field = std::forward<decltype(next)>(next);
+        }, std::forward<Value>(value));
+    }
+
+    // A successful write either installed this value or copied it into
+    // the run's edit list. Reading the live map cannot confirm a queued edit.
+    bool write_input(const std::string& key, const std::string& value) {
+        guard_native_mutation("set_input");
+        return write_setting("set_input", [this](const auto& k, const auto& v) {
+            auto& stored = inputs_[k];
+            stored = v;
+            return stored == v;
+        }, key, value);
+    }
 
     struct ExecutionConsumerSlot {
         bool native = false;
@@ -2280,9 +2483,8 @@ public:
     // Execute confirmed historical bars, then keep this exact instance alive
     // for realtime trade updates. The warmup feed must contain at least one
     // complete input-timeframe bar. Normalized ticks begin at or after the next
-    // input bar's open; in-session gaps are materialized as zero-volume
-    // carry-forward bars when a later tick or stream_advance_time() crosses
-    // their close boundary. Configured out-of-session intervals are skipped.
+    // input bar's open. A later tick or stream_advance_time() can close the
+    // forming bar. Intervals without ticks produce no bars.
     bool stream_begin(const Bar* warmup_bars, int n_warmup,
                       const std::string& input_tf,
                       const std::string& script_tf = "");
@@ -2291,7 +2493,10 @@ public:
     // bars are rejected rather than padded. Closed-session gaps may be skipped.
     bool stream_push_bar(const Bar& bar);
     bool stream_push_tick(const TradeTick& tick);
+    // A live calculation happened at this price and time; the standing book is evaluated over the prices since the previous one.
+    bool stream_push_calculation(double price, int64_t timestamp_ms);
     bool stream_push_ticks(const TradeTick* ticks, int n);
+    bool stream_push_c_ticks(const pf_trade_tick_t* ticks, int n);
     bool stream_advance_time(int64_t timestamp_ms);
     // End the stream. A trailing script bar whose session has closed by the
     // calendar is completed, as a batch run completes it at its end, when the
@@ -2301,6 +2506,9 @@ public:
     bool stream_end(bool finalize_partial_input_bar = false);
     bool stream_is_realtime() const { return stream_phase_ == StreamPhase::REALTIME; }
     int stream_order_actions_len() const { return static_cast<int>(stream_order_actions_.size()); }
+    pf_stream_order_action_t stream_order_action_view(std::size_t i) const {
+        return stream_order_actions_.view(i);
+    }
     const StreamOrderAction& stream_order_action_at(int i) const {
         return stream_order_actions_.at(static_cast<size_t>(i));
     }
@@ -2312,8 +2520,8 @@ public:
     // Install an effective-time FX curve (account-currency units per one unit
     // of symbol quote currency). Points are copied and must have strictly
     // increasing epoch-ms timestamps plus positive finite rates. The latest
-    // point whose timestamp is <= the current broker event is active. Passing
-    // n=0 clears the curve and restores the scalar metadata fallback.
+    // point at or before a chart open applies through that bar's close.
+    // Passing n=0 clears the curve and restores the scalar metadata fallback.
     bool set_account_currency_fx_series(const int64_t* timestamps_ms,
                                         const double* rates, int n);
 
@@ -2324,8 +2532,8 @@ public:
     // 1.0 included: an explicit 1.0 is host data, the default 1.0 is not.
     // Any other value restores the 1.0 fallback, clears the mark and returns
     // false. Run configuration, like the curve: false and nothing changed once
-    // a stream's warmup has begun. The "account_currency_fx" key of
-    // set_syminfo_metadata installs through the same rule.
+    // a stream's warmup has begun. The "account_currency_fx" metadata key
+    // uses the same rate validation when the host installs the value.
     bool set_account_currency_fx_scalar(double rate);
     // Whether the host supplied the rate supplied_account_currency_fx_at(at_ms)
     // answers: an explicit scalar, or a curve point effective at or before
@@ -2377,20 +2585,11 @@ public:
     }
     // A range-end row is rebuilt from its terminal lot mark on every value read.
     Trade get_report_trade(int i) const {
-        const int n_closed = (int)trades_.size();
-        if (i < n_closed) return trades_[static_cast<std::size_t>(i)];
-        trades_.check_not_released();
-        return range_end_trades_.row(static_cast<std::size_t>(i - n_closed));
+        return presented_closed_trade(static_cast<std::size_t>(i));
     }
-    // The C string ABI borrows rows until the next run, stream call or release.
-    // Asking for that storage explicitly materializes the requested
-    // row. Ordinary report/value readers never enter this compatibility path.
-    const Trade& materialize_report_trade(int i) const {
-        const int n_closed = static_cast<int>(trades_.size());
-        if (i < n_closed) return trades_.materialize(static_cast<std::size_t>(i));
-        trades_.check_not_released();
-        return range_end_trades_.materialize(static_cast<std::size_t>(i - n_closed));
-    }
+    // A borrowed report row lasts until the next ledger read. C strings
+    // are published separately until the next run or handle destruction.
+    const Trade& materialize_report_trade(int i) const;
     // Why a report row closed, from the row's own recorded facts; the report
     // index form below adds the row-space bounds. Kept together so a caller
     // holding a row value does not need a reference into the row space.
@@ -2416,6 +2615,8 @@ public:
     int eventrades() const { return eventrades_count_; }
 
     void fill_report(ReportC* out) const;
+    // Peak numeric rows held by the writer of a live, engine-owned report.
+    static std::size_t report_trade_resident_rows(const ReportC& report) noexcept;
     static void free_report(ReportC* report);
 
     // O1 report envelope v1 (include/pineforge/report_mode.h). Select before
@@ -2458,20 +2659,21 @@ public:
     // strategy_get_last_error().
     const std::string& last_error() const { return last_error_; }
 
-    // Per-input override (title -> serialized value). Must be set before run()
-    // so get_input_*() lookups pick up the TV-tester value rather than the
-    // Pine default.
+    // Per-input override (title -> serialized value). A source host holds
+    // inputs, overrides and instrument facts for the whole run, including
+    // stream warmup and gaps between pushes. Plain writes during that time
+    // apply in call order at exit, before the next run. Reads see only the
+    // current run's settings until then. Native mutation guards still apply.
     void set_input(const std::string& key, const std::string& value) {
-        guard_native_mutation("set_input");
-        inputs_[key] = value;
+        (void)write_input(key, value);
     }
     void clear_inputs() {
         guard_native_mutation("clear_inputs");
-        inputs_.clear();
+        write_setting("clear_inputs", [this] { inputs_.clear(); });
     }
     void set_trade_start_time(int64_t timestamp_ms) {
         guard_native_mutation("set_trade_start_time");
-        trade_start_time_ = timestamp_ms;
+        assign_setting("trade_start_time", trade_start_time_, timestamp_ms);
     }
 
     // Set the chart's display timezone. Stored in a dedicated slot so it
@@ -2489,7 +2691,7 @@ public:
     // than TV and produced ~9% trade-count divergence (TV 773, engine 714
     // before this fix; ~778 after).
     //
-    // TV semantics (Pine v6 reference docs):
+    // The time expression determines which timezone to use:
     //   * Bare variable ``hour`` / ``minute`` / ``dayofweek``: exchange
     //     timezone (``syminfo.timezone``). Already correct via
     //     ``_decompose_bar_time()``'s hardcoded ``gmtime_r``, which
@@ -2503,7 +2705,7 @@ public:
     //     argument, unchanged by this fix.
     void set_chart_timezone(const std::string& tz) {
         guard_native_mutation("set_chart_timezone");
-        chart_timezone_ = tz;
+        assign_setting("chart_timezone", chart_timezone_, tz);
     }
     const std::string& chart_timezone() const { return chart_timezone_; }
 
@@ -2518,11 +2720,11 @@ public:
     // the existing crypto-on-shifted-chart contract therefore remains intact.
     void set_syminfo_timezone(const std::string& tz) {
         guard_native_mutation("set_syminfo_timezone");
-        syminfo_.timezone = tz;
+        assign_setting("instrument_timezone", syminfo_.timezone, tz);
     }
     void set_syminfo_session(const std::string& s) {
         guard_native_mutation("set_syminfo_session");
-        syminfo_.session = s;
+        assign_setting("session", syminfo_.session, s);
     }
     // ``syminfo.type`` ("crypto" default; "forex" / "stock" / "futures" /
     // "index" / "fund" / "cfd" per TradingView). Scripts branch on it for
@@ -2532,45 +2734,50 @@ public:
     // stop/target 10x too tight (finding 454). Empty is ignored.
     void set_syminfo_type(const std::string& t) {
         guard_native_mutation("set_syminfo_type");
-        if (!t.empty()) syminfo_.type = t;
+        if (!t.empty()) assign_setting("instrument_type", syminfo_.type, t);
     }
-    /// Whether TradingView's session template for this symbol carries the
-    /// exchange's early closes and holidays, so a D/W/M request.security
-    /// bucket completes on a shortened session's actual last chart bar
-    /// (TimeframeAggregator::set_early_close_completes): exchange-listed
-    /// kinds (stock, futures, index, fund, dr, ...) yes -- NYSE:F's 12:45 ET
-    /// half-day bar and CME's 11:45 CT early-close bar are pinned; the OTC
-    /// quote streams -- forex, cfd, crypto -- no: their period ends at the
-    /// nominal close and a session ending early completes lazily on the
-    /// next period's first bar (OANDA:XAUUSD 15m, lab tv oanda pin, ledger
-    /// log-20260905t034240z-30be11fe). syminfo.type comes from the harness
-    /// (strategy_set_syminfo_type <- PINEFORGE_VERIFY_SYMTYPE); the
-    /// constructor default "crypto" keeps an untyped run on the lazy rule.
-    bool session_template_knows_early_close() const;
-    // Generic string-field injection for the remaining OHLCV-less syminfo
-    // members (ticker / tickerid / currency / basecurrency / description /
-    // volumetype / type). Unknown keys and empty values are ignored; returns
-    // true when a field was set.
-    // "session_legs" takes "leg" when the comma-separated ranges of the
-    // session are separate sessions and "day" (the default) when they make one
-    // trading day; any other value is refused. It goes on to the virtual
-    // set_syminfo_metadata as 1 or 0, for a source layer to keep.
+    // Unknown keys, empty values and invalid session settings leave the previous value in place. A key the kernel keeps no member for goes to the host (set_host_symbol_string).
     bool set_syminfo_string(const std::string& key, const std::string& value) {
         guard_native_mutation("set_syminfo_string");
         if (value.empty()) return false;
-        if (key == "type") { syminfo_.type = value; return true; }
-        if (key == "ticker") { syminfo_.ticker = value; return true; }
-        if (key == "tickerid") { syminfo_.tickerid = value; return true; }
-        if (key == "currency") { syminfo_.currency = value; return true; }
-        if (key == "basecurrency") { syminfo_.basecurrency = value; return true; }
-        if (key == "description") { syminfo_.description = value; return true; }
-        if (key == "volumetype") { syminfo_.volumetype = value; return true; }
-        if (key == "session_legs") {
-            if (value != "leg" && value != "day") return false;
-            set_syminfo_metadata(key, value == "leg" ? 1.0 : 0.0);
+        using Code = DiagnosticCode;
+        switch (detail::input_code(key)) {
+        case Code::kind: assign_setting("instrument_type", syminfo_.type, value); return true;
+        case Code::symbol_name: assign_setting("ticker", syminfo_.ticker, value); return true;
+        case Code::symbol_id: assign_setting("tickerid", syminfo_.tickerid, value); return true;
+        case Code::denomination: assign_setting("currency", syminfo_.currency, value); return true;
+        case Code::base_denomination: assign_setting("basecurrency", syminfo_.basecurrency, value); return true;
+        case Code::summary: assign_setting("description", syminfo_.description, value); return true;
+        case Code::country: assign_setting("country", syminfo_.country, value); return true;
+        case Code::quantity_kind: assign_setting("volumetype", syminfo_.volumetype, value); return true;
+        case Code::session_kind:
+            if (value != "regular" && value != "extended") return false;
+            assign_setting("session_kind", syminfo_.session_kind, value);
+            return true;
+        case Code::session_mode: {  // Fallback when a break cannot be resolved.
+            const auto mode = detail::input_code(value);
+            if (mode != Code::per_range && mode != Code::per_date) return false;
+            set_syminfo_metadata(key, mode == Code::per_range ? 1.0 : 0.0);
             return true;
         }
-        return false;
+        default: return set_host_symbol_string(key, value);
+        }
+    }
+    bool add_session_correction(std::int32_t date, const char* session) {
+        guard_native_mutation("add_session_correction");
+        if (!session || !valid_session_date(date)) return false;
+        write_setting("session_correction", [this](std::int32_t day, const std::string& hours) {
+            syminfo_.session_corrections.emplace_back(day, hours);
+        }, date, std::string(session));
+        return true;
+    }
+    bool add_session_holiday(std::int32_t date) {
+        guard_native_mutation("add_session_holiday");
+        if (!valid_session_date(date)) return false;
+        write_setting("session_holiday", [this](std::int32_t day) {
+            syminfo_.session_holidays.push_back(day);
+        }, date);
+        return true;
     }
     // Runtime syminfo injection (by design — the engine stores no instrument
     // metadata of its own; the harness supplies it per run). mintick drives the
@@ -2586,16 +2793,14 @@ public:
             throw coded<std::invalid_argument>(RunFailureCode::symbol_metadata_rejected,
                 {{"field", "price_tick"}},
                 "price tick must be positive, got " + std::to_string(m));
-        syminfo_.mintick = m;
-        syminfo_mintick_ = m;
+        assign_setting("mintick", syminfo_.mintick, m);
     }
     // An optional price-banded tick table (issue #1189), for any market:
     // `threshold_count` ascending thresholds and `threshold_count + 1` ticks,
     // the tick below each threshold and then the tick at and above the last
-    // (PriceTickTable). round_to_mintick and tick_grid_price then round a
-    // price with the tick of the band that holds it; every other reader of
-    // the one tick keeps it. A count of zero removes the table. A table that
-    // cannot be read is refused whole and the one already held stays.
+    // (PriceTickTable). Installing it does not change the declared tick.
+    // A count of zero removes the table. An invalid table is refused whole
+    // and the one already held stays.
     [[noreturn]] static void refuse_price_tick_table(const std::string& why) {
         throw coded<std::invalid_argument>(RunFailureCode::symbol_metadata_rejected,
             {{"field", "price_tick_table"}}, "price tick table: " + why);
@@ -2604,7 +2809,7 @@ public:
                               int threshold_count) {
         guard_native_mutation("set_price_tick_table");
         if (threshold_count == 0) {
-            syminfo_.tick_table = PriceTickTable{};
+            assign_setting("tick_table", syminfo_.tick_table, PriceTickTable{});
             return;
         }
         if (threshold_count < 0)
@@ -2631,7 +2836,7 @@ public:
         PriceTickTable table;
         table.thresholds.assign(thresholds, thresholds + threshold_count);
         table.ticks.assign(ticks, ticks + threshold_count + 1);
-        syminfo_.tick_table = std::move(table);
+        assign_setting("tick_table", syminfo_.tick_table, std::move(table));
     }
     const PriceTickTable& price_tick_table() const { return syminfo_.tick_table; }
     void set_syminfo_pointvalue(double pv) {
@@ -2640,7 +2845,7 @@ public:
             throw coded<std::invalid_argument>(RunFailureCode::symbol_metadata_rejected,
                 {{"field", "point_value"}},
                 "point value must be positive, got " + std::to_string(pv));
-        syminfo_.pointvalue = pv;
+        assign_setting("pointvalue", syminfo_.pointvalue, pv);
     }
 
     virtual void set_syminfo_metadata(const std::string& key, double value);
@@ -2688,10 +2893,10 @@ public:
             throw coded<std::invalid_argument>(RunFailureCode::setting_rejected,
                 {{"input", "path_order"}, {"reason", "invalid_enum_option"}},
                 "path_order must be 0, 1 or 2, got " + std::to_string(mode));
-        path_order_mode_ = mode;
+        assign_setting("path_order", path_order_mode_, mode);
     }
 
-    // Live runtime G1 (spec §3.4): a deterministic, order-independent
+    // Compute a deterministic, order-independent
     // FNV-1a 64 hash over every piece of broker state that decides the next
     // bar's fills (position, book, pyramid lots, trail scalars, cycle/
     // intraday/risk latches, frozen sizing, equity sums). Two engines with
@@ -2712,11 +2917,11 @@ public:
     // (position_entry_price_; 0 when flat -- the engine keeps 0 there, the
     // C ABI reports NaN when flat), its cycle id (position_cycle_seq_; 0
     // when flat, a fresh nonzero id per open/reversal, kept across
-    // same-direction adds) and the trail extreme the exit trail legs ride
-    // (trail_best_price_; NaN until a position fills).
+    // same-direction adds) and the common best price of started trails
+    // (NaN if none have started or their best prices differ).
     double position_avg_price() const { return position_entry_price_; }
     int64_t position_cycle_seq() const { return position_cycle_seq_; }
-    double trail_best_price() const { return trail_best_price_; }
+    double trail_best_price() const { return observe_trail_best_price_v1(); }
     // ABI v4 live-runtime surface (task 9): public forwarders for the C
     // ABI, which -- being extern "C" free functions -- cannot reach the
     // protected signed_position_size() / current_equity() above.
@@ -2733,13 +2938,13 @@ public:
         if (position_side_ == PositionSide::SHORT) return -position_qty_;
         return 0.0;
     }
-    // The live-runtime observation seam (ABI v4, spec 3.6): read-only views
+    // Live observers get read-only views
     // of the arbitration this run's last bar decided, of the resting-order
     // book in force for the next bar and of the engine-computed derived
     // values of one resting order. Every one is a pure const read, so a run
-    // is byte-identical whether or not a caller reads it. The kernel's own
-    // answer is "not available" (0 / -1 / NaN): the host that owns the book
-    // overrides them, and the C surface documents what each value means
+    // is byte-identical whether or not a caller reads it. The kernel reads
+    // the trail best from its book. The other observers return 0 or -1
+    // unless the host overrides them. The C surface documents each value
     // (strategy_last_bar_dual_entry_path, strategy_pending_orders_len,
     // strategy_pending_order_get, strategy_pending_order_fill_qty,
     // strategy_pending_order_level_resolved,
@@ -2754,7 +2959,7 @@ public:
     virtual int observe_pending_effective_levels(int index, double* stop,
                                                  double* limit,
                                                  double* trail_activation) const;
-    virtual double observe_trail_best_price_v1() const; virtual bool set_symbol_feed_borrowed(const std::string&, const std::string&, const Bar*, const int64_t*, int) { guard_native_mutation("set_symbol_feed_borrowed"); return false; }
+    virtual double observe_trail_best_price_v1() const; virtual bool set_symbol_feed_borrowed(const std::string&, const std::string&, const Bar*, const int64_t*, int) { guard_native_mutation("set_symbol_feed_borrowed"); return false; } virtual bool set_host_symbol_string(const std::string&, const std::string&) { return false; }  // a chart symbol string the kernel keeps no member for; a host that keeps it overrides
     double live_current_equity() const { return current_equity(); }
     // ABI v4 live-runtime surface (task 9): total SCRIPT bars dispatched by
     // the most recent run() (mirrors pf_report_t::script_bars_processed,
@@ -2809,7 +3014,7 @@ public:
     // Both directions are pinned in tests/test_native_report_truth.cpp.
     void set_broker_state_hash_recording(bool on) {
         guard_native_mutation("set_broker_state_hash_recording");
-        broker_state_hash_recording_ = on;
+        assign_setting("broker_state_hash_recording", broker_state_hash_recording_, on);
     }
 
     // Toggle volume-weighted per-sub-bar sampling of the intrabar path (see
@@ -2817,7 +3022,7 @@ public:
     // enabled.
     void set_magnifier_volume_weighted(bool on) {
         guard_native_mutation("set_magnifier_volume_weighted");
-        magnifier_volume_weighted_ = on;
+        assign_setting("magnifier_volume_weighted", magnifier_volume_weighted_, on);
     }
 
     // --- Runtime trace API ---
@@ -2827,7 +3032,7 @@ public:
     // per-bar values it wants to cross-reference against TradingView.
     void set_trace_enabled(bool on) {
         guard_native_mutation("set_trace_enabled");
-        trace_enabled_ = on;
+        assign_setting("trace", trace_enabled_, on);
     }
     bool trace_enabled() const { return trace_enabled_; }
 
@@ -2852,7 +3057,7 @@ public:
     void trace(const std::string& name, bool value)  { trace(name, value ? 1.0 : 0.0); }
     void trace(const std::string& name, int value)   { trace(name, static_cast<double>(value)); }
 
-    // --- Recorded outputs (docs/outputs.md) ---
+    // --- Recorded outputs ---
     // Named slots of doubles kept per bar, values kept once per run, and
     // events with an optional text, written by a generated module or a C++
     // host and read through the strategy_outputs_* C exports. Off until a
@@ -2896,6 +3101,9 @@ public:
                             int64_t* written) const;
     int output_events_len() const { return static_cast<int>(output_events_.size()); }
     const OutputEvent* output_event_at(int index) const;
+    // Borrowed until mutation; the text view includes any embedded zeroes.
+    bool output_event_view(int index, OutputEvent& fields, std::string_view& text) const;
+    std::size_t output_event_resident_bytes() const noexcept;
     // Drops the queued events; rows, ordinals and the sequence stay.
     void output_events_clear();
     int output_constants_count() const { return outputs_enabled_ ? outputs_constants_ : 0; }
@@ -2938,16 +3146,27 @@ private:
     int outputs_constants_ = 0;
     bool outputs_declared_ = false;
     bool output_run_begun_ = false;
-    std::vector<double> output_series_;          // row-major, rows x slots; NaN unwritten
+    detail::OutputColumn<double> output_series_; // row-major, rows x slots; NaN unwritten
     std::vector<int64_t> output_open_ms_;
     std::vector<int64_t> output_close_ms_;
-    std::vector<OutputEvent> output_events_;     // since the run began or the last clear
+    struct RecordedEvents {
+        struct State;
+        std::shared_ptr<State> state;
+        std::size_t count = 0;
+        std::size_t size() const noexcept { return count; }
+        bool empty() const noexcept { return !count; }
+        void clear() noexcept { state.reset(); count = 0; }
+        State& edit(const BacktestEngine& engine);
+        void append(const BacktestEngine&, const OutputEvent&, std::string_view);
+        void rollback(const BacktestEngine&, uint64_t sequence);
+    } output_events_;
+    static_assert(sizeof(RecordedEvents) == sizeof(std::vector<OutputEvent>));
     uint64_t output_sequence_ = 0;               // the last sequence issued
     uint64_t output_row_seq_base_ = 0;           // its value when the last row opened
     uint64_t output_cleared_sequence_ = 0;       // the highest sequence a clear dropped
-    std::vector<uint32_t> output_ordinals_;      // per output, within the last row
-    std::vector<double> output_constants_;
-    std::vector<uint8_t> output_constant_written_;
+    detail::OutputColumn<uint32_t> output_ordinals_; // per output, within the last row
+    detail::OutputColumn<double> output_constants_;
+    detail::OutputColumn<uint8_t> output_constant_written_;
 
 private:
     // The run spec's quantity tolerance (NativeRunSpec::quantity_tolerance),
@@ -2981,6 +3200,7 @@ private:
     struct ReportSinkState {
         bool enabled = false;
         bool trade_history_streamable = false;
+        int trade_totals_fd = -1; // borrowed report companion, indexed by global row
         std::string path, run_id, scratch_dir;
         int fd = -1; // borrowed stream; -1 selects the owned path writer
         std::uint64_t fd_device = 0;
@@ -2995,20 +3215,15 @@ private:
         bool equity_tail_stored = false; // scratch includes the held tail
         pf_report_sink_receipt_v1 receipt{};
         pf_report_sink_summary_v1 summary{}; // report output, shares the sink hash waiver
-        // Derived report-tail prefix, in max/min/drawdown/runup order. The
-        // resulting extrema already have their broker-state folds; this
-        // reconstructible prefix shares report_sink_state_'s output waiver.
-        double equity_prefix[4]{};
+        // The selected execution prefix is independent of curve retention.
+        metrics::EquityExtremes equity_prefix;
         // Report cursor only, covered by report_sink_state_'s existing
         // broker-hash waiver. No execution decision reads it; copies reset it.
         std::int64_t output_base = 0;
         // Selected report validation only, under report_sink_state_'s output
         // waiver. Released FINAL points are latched here, never broker inputs.
         std::unique_ptr<report::SelectedReportStream> selected_equity_stream;
-        // Independent full-run reference for selected tail refolds, including
-        // observations outside [T, E) that the selected scratch must omit.
-        // Always present so test/module and library NDEBUG settings agree on
-        // the C++ layout; only Debug updates/reads these report-only values.
+        // The four reserved report words now hold CurveMarks (engine_report.cpp).
         double selected_released_extremes[4]{};
         ReportSinkState();
         ~ReportSinkState();
@@ -3054,6 +3269,13 @@ private:
     void compute_report_sink_trade_metrics(ReportC* out,
                                            const TradeC* open_rows, int count) const;
     void write_report_sink_trades(const TradeC* open_rows, int count) const;
+    // Each open row starts with closed profits less
+    // the entry fees of all lots still open at the end. Add only this
+    // row's profit, which already includes its own entry fee.
+    double total_at_mark(double pnl) const {
+        return trade_list_fold().pnl_sum - range_end_trades_.entry_fees_ + pnl;
+    }
+    void write_trade_total(std::size_t index, const Trade& trade, double presented_pnl) const;
     void fill_report_sink_metrics_section(ReportC* out) const;
     template<class Write> void report_sink_record(Write write) const;
     bool stream_report_sink_trace(const std::string& name, const TraceEntryC& entry);
@@ -3105,10 +3327,21 @@ public:
     void set_cache_policy(const CacheDefaults& policy);
     const CacheDefaults& cache_policy_config() const;
     const CacheDefaults& cache_policy_for_run() const;
+    void set_trade_cache_policy(const TradeCachePolicy& policy);
+    const TradeCachePolicy& trade_cache_policy_for_run() const;
     void set_scratch_io_policy(const ScratchIoPolicy& policy);
     int set_scratch_io_policy_v1(const pf_scratch_io_policy_v1* descriptor);
     const ScratchIoPolicy& scratch_io_policy_config() const;
     const ScratchIoPolicy& scratch_io_policy_for_run() const;
+
+    // Gross result of a lot at an explicit mark and rate. Hosts replacing
+    // a previous mark in a budget use the same arithmetic as settlement.
+    double lot_profit(double entry, double mark, double units, bool is_long, double fx) const {
+        const double start = accounting_price(entry);
+        const double end = accounting_price(mark);
+        return order_machine::position_profit(start, end, is_long ? units : -units,
+                                              syminfo_.pointvalue, fx);
+    }
 
     // The additive C ABI delegates here; receipt queries never bind a consumer.
     int set_report_sink_v1(const pf_report_sink_v1* sink);
@@ -3117,7 +3350,8 @@ public:
     int report_sink_summary_v1(pf_report_sink_summary_v1* out) const noexcept;
     int report_sink_diagnostics_v1(pf_report_sink_diagnostics_v1* out) const noexcept;
     int set_report_replay_v1(const char* path, const char* run_id);
-    double raw_net_profit_sum() const noexcept { return net_profit_sum_; }
+    int set_trade_totals_fd_v1(int fd);
+    double raw_net_profit_sum() const noexcept { return net_profit(); }
     double report_pointvalue() const noexcept;
     // Codegen opts in only for modules that do not read closedtrades.*.
     // L6B1 still retains every row; L8c consumes this policy at sealing.
@@ -3152,6 +3386,21 @@ protected:
         return scratch_table_run_.slab;
     }
 
+    // Reports and actions read a detached row. The report space includes
+    // terminal marks so a host can display both on the same bar coordinates.
+    virtual Trade presented_closed_trade(std::size_t index) const {
+        if (index < trades_.size()) return trades_.at(index);
+        trades_.check_not_released();
+        return range_end_trades_.marked_row(index - trades_.size());
+    }
+
+    // A host with its own execution path supplies its halt marks there.
+    virtual void observe_native_halt(double price, double fx) {
+        if (position_side_ == PositionSide::FLAT) return;
+        observe_equity(current_equity(), open_entry_fee_total_,
+                       open_profit_at(price, fx));
+    }
+
     // In-place closed-trade text comparisons (see TradeLedger::*_matches): an
     // invalid index compares as the empty string, as the owning getters return.
     bool closed_trade_entry_id_equals(int idx, std::string_view rhs) const {
@@ -3181,7 +3430,6 @@ protected:
     metrics::ScratchCurveRegion report_sink_equity_scratch_region() const;
     void store_equity_point(const pf_equity_point_t& point);
     bool prepare_equity_point(); // release the prior point; true for the first
-    void fold_report_equity_extreme(double equity);
     void refold_equity_tail();
     void present_report_equity_tail(ReportC* out) const;
     struct TradePercentPrefix {
@@ -3205,9 +3453,12 @@ protected:
     void fold_trade_percent_prefix(const Trade& trade);
     // The streaming owner clears this prefix with the run's closed rows.
     void reset_trade_percent_prefix();
-    // A sink hook receives only range-end rows. Re-summing an edited tail
-    // starts with this closed-row left fold, never a separately summed tail.
-    double report_closed_net_profit() const;
+    // Keep the sealed prefix strictly booked. Deduct the current open
+    // entries once, after resuming both signed totals.
+    internal::ProfitSums report_closed_profit_sums() const;
+    double report_closed_net_profit() const {
+        return report_net_after_entries(net_profit_sum_);
+    }
 
     // Set by every change of native_security_feeds_ (an install, a
     // replacement or a removal, through set_native_security_feed or the
@@ -3237,10 +3488,10 @@ private:
                                 const std::string& name, double value);
     static void fold_row_leaf(report_sequence::SequenceWitness& witness,
                               std::int64_t row, std::int64_t open_ms,
-                              std::int64_t close_ms, const double* values,
+                              std::int64_t close_ms, const detail::OutputColumn<double>& values,
                               std::int64_t count);
     static void fold_event_leaf(report_sequence::SequenceWitness& witness,
-                                const OutputEvent& event);
+                                const OutputEvent& event, std::string_view message);
     report_sequence::ReportMode optional_report_mode_ =
         report_sequence::ReportMode::LegacyArrays;
     // The sink writers and fill_report are const; the witness is the only
@@ -3265,8 +3516,6 @@ public:
     // an evaluator never invalidates the registry a native pump is visiting.
     RuntimeContextService& runtime_contexts() noexcept { return runtime_contexts_; }
     const RuntimeContextService& runtime_contexts() const noexcept { return runtime_contexts_; }
-    bool runtime_context_early_close_completes() const;
-
 private:
     static std::optional<std::int64_t> default_output_series_limit() noexcept;
     // Recorder admission only, outside execution state and its hashes, like
@@ -3291,7 +3540,7 @@ public:
 
 inline constexpr std::size_t kReportSinkHeldEquityPoints = 1;
 
-} // inline namespace engine_script_run_v20
+} // inline namespace engine_script_run_v23
 } // namespace pineforge
 
 // Optional metrics C entry points, implemented in engine_report.cpp and

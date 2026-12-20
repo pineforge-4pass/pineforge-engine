@@ -1,4 +1,7 @@
 // Count script bodies independently of broker instructions and FIFO trade rows.
+// A leg that trades ends with one calculation, however many orders filled on it.
+// The closing calculation stands for the last leg. A reply at an opening
+// or extreme can fill at that point before the next leg starts.
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include <algorithm>
@@ -62,7 +65,7 @@ struct Run {
 
 // A body: destination phase (None for the ordinary close), open lots, closed rows.
 using Body = std::tuple<Phase, std::size_t, int>;
-// A fill: destination phase, order id, booked price. Includes opening fills.
+// A fill: point or crossing phase, order id, booked price.
 using Fill = std::tuple<Phase, std::string, double>;
 // A closed row: FIFO entry bar and price, exit id and price, quantity.
 using Row = std::tuple<int, double, std::string, double, double>;
@@ -82,7 +85,7 @@ public:
 
     void on_source_bar(const Bar&) override {
         const auto point = current_execution_point().value();
-        const bool fill = point.quote_kind == NativeCurrentQuoteKind::ExecutionAnchor;
+        const bool fill = point.decision.coordinate.path_phase != Phase::None;
         const int i = pine_bar_index();
         const auto lots = physical_position().lot_count;
         if (!fill && i < touch) {
@@ -173,8 +176,9 @@ bool check(const char* name, Run r) {
         bodies.emplace_back(r.up(), 0, 1);
         break;
     case Shape::Refill:
+        // Derived from version 5 rule 1; the earlier phase was not measured.
         fill(Phase::Open, "E", 0); fill(Phase::Open, "second", 0);
-        bodies = {{Phase::Open, 1, 0}, {Phase::Open, 2, 0}};
+        bodies = {{Phase::Open, 1, 0}, {r.up(), 2, 0}};
         left = 2;
         break;
     case Shape::SamePrice:
@@ -194,13 +198,15 @@ bool check(const char* name, Run r) {
         break;
     case Shape::Mixed:
         fill(r.up(), "B", 4); fill(r.up(), "X", 8);
-        bodies = {{r.up(), 2, 0}, {r.up(), 1, 1}};
+        // Derived from the rule above, not measured.
+        bodies.emplace_back(r.up(), 1, 1);
         row(1, 0, "X", 8, 1);
         left = 1;
         break;
     case Shape::LimitAndStop:
         fill(r.up(), "E", 4); fill(r.up(), "B", 8);
-        bodies = {{r.up(), 1, 0}, {r.up(), 1, 1}};
+        // Derived from the rule above, not measured.
+        bodies.emplace_back(r.up(), 1, 1);
         row(touch, 4, "B", 8, 1);
         left = 1;
         break;
@@ -230,10 +236,10 @@ bool check(const char* name, Run r) {
             fill(phase, "X", 8);
             if (r.shape == Shape::Three) row(5, -2, "X", 8, 1);
             else row(newer, -4, "X", 8, 1);
-            bodies.emplace_back(phase, 0, rows.size());
+            if (!third) bodies.emplace_back(phase, 0, rows.size());
             if (r.shape == Shape::Waypoint) {
-                fill(phase, "R", 10);
-                bodies.emplace_back(phase, 1, rows.size());
+                // Derived from version 5 rule 1; the earlier phase was not measured.
+                fill(r.up(), "R", 10);
                 left = 1;
             }
         }
@@ -243,10 +249,9 @@ bool check(const char* name, Run r) {
     // Measured in TradingView (captures of 2026-12-03): when a bar's last fill is a single-leg
     // limit exit placed on that bar and filled in the bar's final segment, no close-time
     // calculation follows it; when the same exit fills at the bar's second extreme, one still
-    // does. Third's last target fills on the return to the close, so no ordinary close follows.
-    // The captures measured the long side only, so the short side keeps its ordinary close.
-    if (r.shape != Shape::Third || !r.buy)
-        bodies.emplace_back(Phase::None, left, rows.size()); // ordinary close
+    // does. Third's last target fills on the return to the close, so one calculation covers both.
+    // The short capture showed the same close runs as the long capture.
+    bodies.emplace_back(Phase::None, left, rows.size()); // the closing calculation
     const auto position = host.physical_position();
     bool ok = host.last_error().empty() && host.fills == fills && host.bodies == bodies
         && host.asked == (r.shape == Shape::Waypoint) && position.lot_count == left

@@ -39,8 +39,8 @@ def trade_engine(data: bytes, version: str) -> bytes:
     trade = re.search(rb'(?m)^\["T",[^\n]*\n', data)
     assert trade is not None
     row = json.loads(trade[0])
-    assert row[0] == "T" and len(row) == 21
-    row[-1] = json.dumps({"engine": version}, separators=(",", ":"))
+    assert row[0] == "T" and len(row) == 22
+    row[20] = json.dumps({"engine": version}, separators=(",", ":"))
     line = json.dumps(row, separators=(",", ":")).encode("ascii") + b"\n"
     return seal_sink(data[:trade.start()] + line + data[trade.end():])
 

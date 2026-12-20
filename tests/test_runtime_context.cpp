@@ -865,7 +865,8 @@ void multi_day_generator_answers_copy_restart_and_release_census() {
                     check_same_storage(external_storage(one, two), external_storage(two, one, moved));
                 }
                 for (std::size_t i = 0; i < chart.size(); ++i) {
-                    const auto next = i + 1 < chart.size() ? chart[i + 1].timestamp : 0;
+                    std::optional<std::int64_t> next;
+                    if (i + 1 < chart.size()) next = chart[i + 1].timestamp;
                     const auto expected = reference.feed(chart[i], next);
                     const auto a = one.feed(chart[i], next);
                     const auto b = two.feed(chart[i], next);
@@ -1624,17 +1625,17 @@ void scratch_slab_and_custom_descendants_stay_incomplete() {
         AllocationCensus census;
         {
             detail::ScratchManifest manifest;
-            manifest.U = count;
+            manifest.R = count;
             auto slab = std::make_shared<detail::ScratchSlab>(manifest);
             detail::ScratchFile one, two;
             one.set_directory(directory);
             two.set_directory(directory);
-            one.bind_scratch(slab, ScratchResource::cohort);
-            two.bind_scratch(slab, ScratchResource::cohort);
+            one.bind_scratch(slab, ScratchResource::successor_roots);
+            two.bind_scratch(slab, ScratchResource::successor_roots);
             const auto shared = slab.use_count();
             const std::array<unsigned char, 5> image{{7, 31, 53, 17, 2}};
             one.write(count, image.data(), image.size());
-            const auto before = slab->region(ScratchResource::cohort).logical_extent;
+            const auto before = slab->region(ScratchResource::successor_roots).logical_extent;
             const auto observed = external_storage(one, two, one);
             CHECK(!observed.complete());
             CHECK(observed.unsupported
@@ -1644,15 +1645,15 @@ void scratch_slab_and_custom_descendants_stay_incomplete() {
             CHECK(observed.resident_bytes() < global_allocation::live_bytes);
             CHECK(observed.backing_bytes == 0);
             CHECK(slab.use_count() == shared);
-            CHECK(slab->region(ScratchResource::cohort).logical_extent == before);
+            CHECK(slab->region(ScratchResource::successor_roots).logical_extent == before);
             std::array<unsigned char, 5> received{};
             two.read(count, received.data(), received.size());
             CHECK(received == image);
             one.clear(); // deliberately retains the shared slab binding
             CHECK(!external_storage(one).complete());
             CHECK(slab.use_count() == shared);
-            one.bind_scratch({}, ScratchResource::cohort);
-            two.bind_scratch({}, ScratchResource::cohort);
+            one.bind_scratch({}, ScratchResource::successor_roots);
+            two.bind_scratch({}, ScratchResource::successor_roots);
             slab.reset();
             check_plain_scratch_census(0, one, two);
 

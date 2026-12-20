@@ -35,7 +35,7 @@ fields from the writer and the sink request:
 | `schema` | Format identifier `"pf-report-sink"` (`src/report_sink_writer.cpp:228`, `docker/pf_sink.py:179`). |
 | `version` | Wire version `1` (`src/report_sink_writer.cpp:228`, `docker/pf_sink.py:181`). |
 | `run_id` | Caller identifier from `--run-id`, default empty, passed to the native sink descriptor (`docker/run_json.py:5641`, `docker/run_json.py:6923`, `src/report_sink_writer.cpp:229`). |
-| `engine` | Compiled `PINEFORGE_VERSION_STRING` (`src/report_sink_writer.cpp:230`); the reader validates it as a string (`docker/pf_sink.py:183`). |
+| `engine` | Compiled `PINEFORGE_VERSION_STRING` (`src/report_sink_writer.cpp:263`); the reader validates it as a string (`docker/pf_sink.py:183`). |
 | `records` | Ordered descriptors for record kinds enabled in that run (`src/report_sink_writer.cpp:231`, `docker/pf_sink.py:188`). |
 | `records[].type` | One-character record kind (`src/report_sink_writer.cpp:237`, `docker/pf_sink.py:190`). |
 | `records[].fields` | Positional column names (`src/report_sink_writer.cpp:245`, `docker/pf_sink.py:205`). |
@@ -102,7 +102,7 @@ version string, and the header's `run_id` and `engine` as written. Capture
 passes a fixed `--run-id` and verifies it was preserved, recording
 `run_id_deterministic: true`. Readers must treat `run_id` as opaque and
 must not depend on that particular value. The tests freeze `time.time`
-inside their own harness (`tests/test_run_json_sink_fd.py:1271`); there is
+inside their own harness (`tests/test_run_json_sink_fd.py:1280`); there is
 no fixed-clock CLI option in `run_json.py`, so this direct subprocess leaves
 the clock unchanged. Its elapsed time is stdout metadata, outside the sink.
 

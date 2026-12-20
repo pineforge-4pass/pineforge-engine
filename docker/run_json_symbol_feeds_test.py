@@ -26,7 +26,8 @@ ETH = {"ticker": "ETHUSDT", "tickerid": "BINANCE:ETHUSDT", "type": "crypto",
        "currency": "USDT", "basecurrency": "ETH", "mintick": 0.01, "pointvalue": 1.0,
        "mincontract": 0.0001, "session": "24x7", "timezone": "UTC", "country": None}
 ETH_FACTS = [(b"canonical", b"BINANCE:ETHUSDT"), (b"type", b"crypto"), (b"timezone", b"UTC"),
-             (b"session", b"24x7"), (b"currency", b"USDT"), (b"mintick", b"0.01")]
+             (b"session", b"24x7"), (b"currency", b"USDT"), (b"mintick", b"0.01"),
+             (b"pointvalue", b"1.0")]
 
 
 class FakeLib:
@@ -97,7 +98,8 @@ def test_facts_then_feeds_keyed_by_the_exact_string_and_canonical_timeframe(tmp_
     facts = [c for c in lib.calls if c[0] == "strategy_set_symbol_facts"]
     assert facts == [("strategy_set_symbol_facts", ST, b"BINANCE:ETHUSDT", f, v)
                      for f, v in ETH_FACTS]
-    assert [c[0] for c in lib.calls] == ["strategy_set_symbol_facts"] * 6 \
+    # expectation corrected: 6 -> 7, because the supplied point value is also installed.
+    assert [c[0] for c in lib.calls] == ["strategy_set_symbol_facts"] * 7 \
         + ["strategy_set_symbol_feed"] * 2
     (_, k1, tf1, rows1, close1, n1), (_, k2, tf2, rows2, close2, n2) = feed_calls(lib)
     assert (k1, tf1, n1, k2, tf2, n2) == (b"BINANCE:ETHUSDT", b"240", 3,
@@ -114,7 +116,7 @@ def test_record_names_what_was_installed(tmp_path):
     assert rec["canonicalization"] == "pf-symbol-feed-barc-close-le-v1"
     assert eth["facts"] == {"canonical": "BINANCE:ETHUSDT", "type": "crypto",
                             "timezone": "UTC", "session": "24x7", "currency": "USDT",
-                            "mintick": 0.01}
+                            "mintick": 0.01, "pointvalue": 1.0}
     assert sorted(eth["feeds"]) == ["1D", "240"]
     assert eth["feeds"]["240"]["bars"] == 3
     assert (eth["feeds"]["240"]["first_ts"], eth["feeds"]["240"]["last_ts"]) == (T0, T0 + 2 * H4)
@@ -131,6 +133,63 @@ def test_a_wrapped_syminfo_is_read_like_a_flat_one(tmp_path):
     flat = run_json.load_symbol_feeds(eth_index(tmp_path))[0]["facts"]
     wrapped = run_json.load_symbol_feeds(eth_index(tmp_path, {"syminfo": ETH}))[0]["facts"]
     assert flat == wrapped
+
+
+def test_requested_hours_and_chart_kind_are_independent(tmp_path):
+    lib = fake_lib(FEED_SETTERS + ("strategy_set_syminfo_session", "strategy_set_syminfo_string"))
+    chart = tmp_path / "chart.json"
+    chart.write_text(json.dumps({"session": "24x7", "session_kind": "extended"}))
+    applied = run_json.apply_syminfo(lib, ST, chart)
+    assert applied["session_kind"] == "extended"
+    assert ("strategy_set_syminfo_session", ST, b"24x7") in lib.calls
+    assert ("strategy_set_syminfo_string", ST, b"session_kind", b"extended") in lib.calls
+
+    path = index(tmp_path, {
+        "SYN:A": {"syminfo": {"session": "regular", "trading_hours": "1700-1600"},
+                  "feeds": {"D": "a.csv"}},
+        "SYN:B": {"syminfo": {"session": "24x7"}, "feeds": {"D": "b.csv"}},
+    }, {"a.csv": csv_text(bars(T0, DAY, 2)), "b.csv": csv_text(bars(T0, DAY, 2))})
+    symbols = run_json.load_symbol_feeds(path)
+    run_json.install_symbol_feeds(lib, ST, symbols)
+    assert [c[2:] for c in lib.calls if c[0] == "strategy_set_symbol_facts"] == [
+        (b"SYN:A", b"session", b"regular"), (b"SYN:A", b"trading_hours", b"1700-1600"),
+        (b"SYN:B", b"session", b"24x7")]
+    recorded = run_json.symbol_feeds_record(symbols)["symbols"]
+    assert recorded["SYN:A"]["facts"] == {"session": "regular", "trading_hours": "1700-1600"}
+
+
+def test_invalid_chart_kind_is_refused_before_setting_hours(tmp_path):
+    lib = fake_lib(("strategy_set_syminfo_session", "strategy_set_syminfo_string"))
+    chart = tmp_path / "chart.json"
+    chart.write_text(json.dumps({"session": "24x7", "session_kind": "overnight"}))
+    with pytest.raises(run_json.SyminfoError, match=r"syminfo\.session_kind"):
+        run_json.apply_syminfo(lib, ST, chart)
+    assert not lib.calls
+
+
+def test_point_value_is_installed_only_for_the_symbol_that_supplied_it(tmp_path):
+    lib = fake_lib()
+    path = index(tmp_path, {
+        "SYN:A": {"syminfo": {"pointvalue": 7.25}, "feeds": {"D": "a.csv"}},
+        "SYN:B": {"syminfo": {"mintick": 0.25}, "feeds": {"D": "b.csv"}},
+    }, {"a.csv": csv_text(bars(T0, DAY, 2)), "b.csv": csv_text(bars(T0, DAY, 2))})
+    symbols = run_json.load_symbol_feeds(path)
+    run_json.install_symbol_feeds(lib, ST, symbols)
+    assert [c[2:] for c in lib.calls if c[0] == "strategy_set_symbol_facts"] == [
+        (b"SYN:A", b"pointvalue", b"7.25"), (b"SYN:B", b"mintick", b"0.25")]
+    recorded = run_json.symbol_feeds_record(symbols)["symbols"]
+    assert recorded["SYN:A"]["facts"] == {"pointvalue": 7.25}
+    assert "pointvalue" not in recorded["SYN:B"]["facts"]
+
+
+@pytest.mark.parametrize("value", [0, -2, math.inf, "2.5", False])
+def test_invalid_requested_point_value_names_the_field(tmp_path, value):
+    path = index(tmp_path, {"SYN:A": {"syminfo": {"pointvalue": value}}})
+    with pytest.raises(run_json.RunFailure) as exc:
+        run_json.load_symbol_feeds(path)
+    assert exc.value.code == "symbol_metadata_rejected"
+    assert exc.value.code_args == {"field": "point_value"}
+    assert "syminfo.pointvalue must be a positive finite number" in str(exc.value)
 
 
 def test_time_close_column_gives_each_close(tmp_path):
@@ -171,6 +230,73 @@ def test_prefix_and_suffix_are_part_of_the_key(tmp_path):
                                                b"BINANCE:ETHUSDT.P"]
 
 
+def listings_index(tmp_path):
+    # Two listings of one ticker; each names the first as the ticker's pro_name listing.
+    return index(tmp_path, {
+        "SYN:LISTING": {"syminfo": {"tickerid": "SYN:LISTING", "pro_name": "SYN:LISTING"},
+                        "feeds": {"D": "a.csv"}},
+        "ALT:LISTING": {"syminfo": {"tickerid": "ALT:LISTING", "pro_name": "SYN:LISTING"},
+                        "feeds": {"D": "b.csv"}},
+    }, {"a.csv": csv_text(bars(T0, DAY, 2)), "b.csv": csv_text(bars(T0, DAY, 2, base=500.0))})
+
+
+def test_pro_name_is_installed_for_each_listing_and_the_chart(tmp_path):
+    # A bare ticker in its listing's own letter case reads the listing whose
+    # pro_name is its own key: each listing's pro_name goes in as a fact, the
+    # chart's through the string setter.
+    lib = fake_lib(FEED_SETTERS + ("strategy_set_syminfo_string",))
+    chart = tmp_path / "chart.json"
+    chart.write_text(json.dumps({"pro_name": "SYN:LISTING"}))
+    applied = run_json.apply_syminfo(lib, ST, chart)
+    assert applied["pro_name"] == "SYN:LISTING"
+    assert ("strategy_set_syminfo_string", ST, b"pro_name", b"SYN:LISTING") in lib.calls
+    symbols = run_json.load_symbol_feeds(listings_index(tmp_path))
+    run_json.install_symbol_feeds(lib, ST, symbols)
+    assert [c[2:] for c in lib.calls if c[0] == "strategy_set_symbol_facts"] == [
+        (b"SYN:LISTING", b"canonical", b"SYN:LISTING"),
+        (b"SYN:LISTING", b"pro_name", b"SYN:LISTING"),
+        (b"ALT:LISTING", b"canonical", b"ALT:LISTING"),
+        (b"ALT:LISTING", b"pro_name", b"SYN:LISTING")]
+    recorded = run_json.symbol_feeds_record(symbols)["symbols"]
+    assert recorded["ALT:LISTING"]["facts"] == {"canonical": "ALT:LISTING",
+                                                "pro_name": "SYN:LISTING"}
+
+
+def test_an_index_entry_without_pro_name_installs_none(tmp_path):
+    # pro_name is optional: an entry without it gets the same fact calls as
+    # before and no pro_name fact, even when its tickerid is its own key.
+    lib = fake_lib()
+    symbols = run_json.load_symbol_feeds(index(tmp_path, {
+        "SYN:LISTING": {"syminfo": {"tickerid": "SYN:LISTING", "type": "index"},
+                        "feeds": {"D": "a.csv"}},
+    }, {"a.csv": csv_text(bars(T0, DAY, 2))}))
+    run_json.install_symbol_feeds(lib, ST, symbols)
+    assert [c[2:] for c in lib.calls if c[0] == "strategy_set_symbol_facts"] == [
+        (b"SYN:LISTING", b"canonical", b"SYN:LISTING"), (b"SYN:LISTING", b"type", b"index")]
+    recorded = run_json.symbol_feeds_record(symbols)["symbols"]
+    assert recorded["SYN:LISTING"]["facts"] == {"canonical": "SYN:LISTING", "type": "index"}
+
+
+def test_the_chart_tickerid_is_set_and_recorded(tmp_path):
+    # The chart's own tickerid reaches the engine through the string setter, so
+    # a chart that is its ticker's pro_name listing reads its own bare ticker as
+    # the chart. A chart syminfo without it, or with it empty, sets none.
+    lib = fake_lib(("strategy_set_syminfo_string",))
+    chart = tmp_path / "chart.json"
+    chart.write_text(json.dumps({"tickerid": "SYN:LISTING", "pro_name": "SYN:LISTING"}))
+    applied = run_json.apply_syminfo(lib, ST, chart)
+    assert [c[2:] for c in lib.calls if c[0] == "strategy_set_syminfo_string"] == [
+        (b"tickerid", b"SYN:LISTING"), (b"pro_name", b"SYN:LISTING")]
+    assert applied == {"tickerid": "SYN:LISTING", "pro_name": "SYN:LISTING"}
+    for without in ({"pro_name": "SYN:LISTING"}, {"tickerid": "", "pro_name": "SYN:LISTING"}):
+        lib = fake_lib(("strategy_set_syminfo_string",))
+        chart.write_text(json.dumps(without))
+        applied = run_json.apply_syminfo(lib, ST, chart)
+        assert [c[2:] for c in lib.calls if c[0] == "strategy_set_syminfo_string"] == [
+            (b"pro_name", b"SYN:LISTING")]
+        assert applied == {"pro_name": "SYN:LISTING"}
+
+
 GOOD = csv_text(bars(T0, H4, 2))
 
 
@@ -205,10 +331,12 @@ GOOD = csv_text(bars(T0, H4, 2))
      "syminfo must be an object"),
     ({"E": {"syminfo": {"session": 5}, "feeds": {"240": "f.csv"}}}, {"f.csv": GOOD},
      "syminfo.session must be a non-empty string"),
+    ({"E": {"syminfo": {"trading_hours": 5}, "feeds": {"240": "f.csv"}}}, {"f.csv": GOOD},
+     "syminfo.trading_hours must be a non-empty string"),
 ], ids=["4h", "60m", "D-and-1D", "unknown-entry-key", "feeds-list", "empty-symbol",
         "control-char", "empty-path", "missing-file", "missing-column", "not-a-number",
         "infinite-price", "negative-volume", "decreasing", "wrong-timeframe", "mintick-zero",
-        "mintick-string", "syminfo-list", "session-number"])
+        "mintick-string", "syminfo-list", "session-number", "trading-hours-number"])
 def test_bad_index_or_feed_is_refused_by_name(tmp_path, symbols, files, message):
     with pytest.raises(run_json.SymbolFeedsError, match=None) as e:
         run_json.load_symbol_feeds(index(tmp_path, symbols, files))
@@ -329,6 +457,31 @@ def test_main_bench_installs_feeds_on_every_state(harness, tmp_path):
     assert status == 0
     assert count(lib, "strategy_create") == count(lib, "strategy_free") == states
     assert count(lib, "strategy_set_symbol_feed") == 2 * states
+
+
+def test_main_installs_every_pro_name_before_the_run(harness, tmp_path):
+    # End to end on another listing's chart: a script requesting the bare
+    # ticker "LISTING" reads the bars of the listing whose pro_name is its own
+    # key, so the harness installs those bars, every listing's pro_name and the
+    # chart's pro_name before the run. The engine's own reading of the bare
+    # ticker through these calls is test_symbol_spelling_resolve's.
+    chart = tmp_path / "chart.json"
+    chart.write_text(json.dumps({"pro_name": "SYN:LISTING"}))
+    lib = fake_lib(FEED_SETTERS + ("strategy_set_syminfo_string",))
+    status, out = harness(lib, "--syminfo", str(chart),
+                          "--symbol-feeds", str(listings_index(tmp_path)))
+    assert status == 0
+    before_run = lib.calls[:[c[0] for c in lib.calls].index("run_backtest_full")]
+    assert ("strategy_set_syminfo_string", ST, b"pro_name", b"SYN:LISTING") in before_run
+    assert [c[2:] for c in before_run
+            if c[0] == "strategy_set_symbol_facts" and c[3] == b"pro_name"] == [
+        (b"SYN:LISTING", b"pro_name", b"SYN:LISTING"), (b"ALT:LISTING", b"pro_name", b"SYN:LISTING")]
+    assert [(c[2], c[3], c[6]) for c in before_run if c[0] == "strategy_set_symbol_feed"] == [
+        (b"SYN:LISTING", b"1D", 2), (b"ALT:LISTING", b"1D", 2)]
+    rep = report_of(out)
+    assert rep["applied_runtime"]["syminfo"]["pro_name"] == "SYN:LISTING"
+    assert rep["applied_runtime"]["symbol_feeds"]["symbols"]["SYN:LISTING"]["facts"]["pro_name"] \
+        == "SYN:LISTING"
 
 
 def test_main_refuses_a_bad_index_with_one_structured_line_before_any_state(harness, tmp_path):
