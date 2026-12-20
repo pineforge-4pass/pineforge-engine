@@ -760,8 +760,8 @@ cleanup as the genuine-retry witness, including cleanup on the skip path.
 
 Each probe row keeps the `private_fixtures` label and `SKIP_RETURN_CODE 77`.
 `tests/private_fixture_rows.txt` retains the parent pin; `ci_verify.py` expands
-it into all eight row names after checking the 382-entry raw pin
-count, giving 389 effective labelled names. The cover row has no private label.
+it into all eight row names after checking the 385-entry raw pin
+count, giving 392 effective labelled names. The cover row has no private label.
 Live profiles select the runner directory, so the label hides none of these
 rows from either sanitizer profile or the native profile's `slow` exclusion.
 Direct CTest records missing prerequisites as a skip. Both live sanitizer
