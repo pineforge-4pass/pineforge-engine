@@ -2,7 +2,7 @@
 // when the private fixtures are absent (removed by the private-fixture PRs). The count also
 // covers the PR 1b batch, whose rows runner/CMakeLists.txt registers the same way.
 // manifest: l44/pr1-manifest.tsv sha256 9a2727d455c1b470d515665428e2c6e090a22ac07f87255d1ca9c20d5528bd62
-// rows: 377
+// rows: 382
 capabilities_equivalence_clock_flags
 capabilities_equivalence_close
 checked_settings_e2e
@@ -156,6 +156,7 @@ test_int29_rule_compositions
 test_int30_rule_compositions
 test_intraday_cap_tv_tapes
 test_intraday_loss_open_fill_tape
+test_issue_1142_week_on_daily_final
 test_kernel_trail_stop_replica
 test_ki62_same_id_cover
 test_l10ab_same_bar_reentry_exit_level
@@ -227,6 +228,7 @@ test_native_instrument_feed
 test_native_live_observer_exit_order
 test_native_margin_hooks_twin
 test_native_margin_post_fill_path
+test_native_match_hash_witness
 test_native_oracle_day_key_l2
 test_native_oracle_reversal_same_bar_tx_l2
 test_native_oracle_stop_snapshot_full_l2
@@ -248,9 +250,11 @@ test_oracle_day_key
 test_oracle_reversal_same_bar_tx
 test_oracle_stop_snapshot
 test_order_calculations_private
+test_order_link_book
 test_order_link_default_size_private
 test_order_link_margin_private
 test_order_link_programs_private
+test_order_machine
 test_order_words_examples_private
 test_pending_entry_trail_tapes
 test_pending_order_v1_canary
@@ -305,6 +309,7 @@ test_security_multi_day_buckets_tapes
 test_series_origin_tailh_tape
 test_session_calendar_extra
 test_session_day_anchors
+test_session_day_edge_flags
 test_session_day_facts_adapter
 test_session_islastbar_aggregation
 test_session_predicates
