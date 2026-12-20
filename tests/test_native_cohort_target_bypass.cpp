@@ -8,6 +8,7 @@
 #include <pineforge/cache_policy.hpp>
 #include <pineforge/detail/scratch_errors.hpp>
 #include <cerrno>
+#include <new>
 #include <sys/syscall.h>
 #include <unistd.h>
 
@@ -89,10 +90,32 @@ void allocation_bypass() {
         const auto p = populate(host, 6, true);
         const auto request = live(host, p.closes.front());
         const auto expected = reference(host, request);
-        Probe::cold(host.consumer());
 #ifdef PINEFORGE_HAS_COHORT_OPENING_INDEX
-        // A fresh consumer has never reserved an index. The only allocation
-        // before fallback is the optional reserve; fail it exactly once.
+        // A fill that starts a position reads each cohort close's side, and
+        // that read can build the index. Invalidation keeps its capacity, so
+        // the reserve allocates nothing and a fault lands on a required
+        // allocation: that one is not optional and leaves the read.
+        Probe::cold(host.consumer());
+        const auto kept_before = global_allocation::refused;
+        bool required_fault = false;
+        global_allocation::fail_after = 0;
+        try {
+            (void)Probe::read(host.consumer(), host, request);
+        } catch (const std::bad_alloc&) {
+            required_fault = true;
+        } catch (...) {
+            global_allocation::fail_after = std::numeric_limits<std::size_t>::max();
+            throw;
+        }
+        global_allocation::fail_after = std::numeric_limits<std::size_t>::max();
+        require(required_fault && global_allocation::refused == kept_before + 1,
+                "a required allocation fault did not leave the read");
+        require(same(Probe::read(host.consumer(), host, request), expected),
+                "the read after a required allocation fault changed the target");
+
+        // Release the capacity: the optional reserve is the only allocation
+        // before fallback again; fail it exactly once.
+        Probe::release(host.consumer());
         const auto refused_before = global_allocation::refused;
         global_allocation::fail_after = 0;
         no::TargetObservation actual;
@@ -107,6 +130,7 @@ void allocation_bypass() {
                 "optional allocation fault did not fire");
         require(!Probe::valid(host.consumer()), "failed allocation published an index");
 #else
+        Probe::cold(host.consumer());
         // No optional allocation exists on the base; still run the full
         // target equality. The fault is a fixed-header extension check.
         const auto actual = Probe::read(host.consumer(), host, request);

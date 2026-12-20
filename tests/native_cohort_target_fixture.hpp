@@ -57,6 +57,14 @@ struct NativeExecutionConsumerProbe {
 #endif
         cold(c);
     }
+    // Invalidation keeps the index's fixed capacity. Return it, so the
+    // next read has to reserve the optional index again.
+    static void release(NativeExecutionConsumer& c) {
+        cold(c);
+#ifdef PINEFORGE_HAS_COHORT_OPENING_INDEX
+        decltype(c.cohort_opening_index_){}.swap(c.cohort_opening_index_);
+#endif
+    }
     static bool valid(const NativeExecutionConsumer& c) {
 #ifdef PINEFORGE_HAS_COHORT_OPENING_INDEX
         return c.cohort_opening_index_current();
