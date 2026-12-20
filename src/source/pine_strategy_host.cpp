@@ -4217,8 +4217,10 @@ void source::PineStrategyHost::SessionFlags::update_extended_session_day(
             return false;
         const auto later = std::upper_bound(opening, bars.end(), stamp,
             [](std::int64_t ms, const Bar& bar) { return ms < bar.timestamp; });
+        // More bars before the next session mean the feed continues through
+        // the break, even on overnight markets with no post-market flag.
         return later != opening && later[-1].timestamp == stamp
-            && (later == bars.end() || !same_day(later->timestamp) || !post(later->timestamp));
+            && (later == bars.end() || !day->holds(later->timestamp) || pre(later->timestamp));
     };
     if (!regular && closing_print(at)) {
         last = last_regular = true;

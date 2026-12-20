@@ -540,17 +540,19 @@ void PineScheduler::input(
     // end. A cursor boundary completes the predecessor, not this input's bar.
     const bool calling_bar_complete = context.completes_script_interval
         || (retained_input && input_script_cursor && flags.complete != 0U && flags.boundary == 0U);
-    // Defer only until the older callback runs. Keep this input's completion on replay.
-    const bool boundary = flags.boundary != 0U
-        && prior_input_script_open_ms_ != std::numeric_limits<std::int64_t>::min()
+    // A clipped close can already have published its last child while
+    // the chart callback still waits for the next open to seal the bar.
+    const bool boundary = prior_input_script_open_ms_ != std::numeric_limits<std::int64_t>::min()
         && prior_input_script_open_ms_ != context.script_interval.open_ms
+        && (flags.boundary != 0U || awaiting_legacy_script_open_ms_ == prior_input_script_open_ms_)
         && (!current_script_bar_valid_ || current_script_bar_.timestamp < prior_input_script_open_ms_);
     if (host.scheduler_feed_security_input(bar, next_input_ms, calling_bar_complete, boundary)) {
         deferred_boundary_input_.bar = bar;
         deferred_boundary_input_.next_input_ms = next_input_ms.value_or(0);
         deferred_boundary_input_.prior_script_open_ms = prior_input_script_open_ms_;
         deferred_boundary_input_.calling_bar_complete = calling_bar_complete;
-        deferred_boundary_input_.all_security_states = false;
+        // Only a boundary completion needs to publish the prior child again.
+        deferred_boundary_input_.all_security_states = flags.boundary == 0U;
         deferred_boundary_input_.active = true;
         capture_deferred_callers(
             deferred_boundary_input_, prior_input_script_open_ms_);
