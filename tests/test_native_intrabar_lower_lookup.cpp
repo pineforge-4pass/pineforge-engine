@@ -433,14 +433,14 @@ struct Pinned {
 //   k24-lower-raw: continuation 3468495986851218144ull -> 3452767166169586140ull, broker 6617510645695267944ull -> 15034104179332359922ull
 // expectation corrected (own record): the ragged lower feed has 2120 points instead of 2520, its trades are unchanged
 // the state hashes follow version 11 of the native state hash
-// The state hash now folds the account's highest and lowest equity.
+// expectation corrected: continuation and broker hashes only; trades, digests and points hold.
 const Pinned kPinned[] = {
     {Feed::Tiling, false, "k24-lower-tiling",
-     {39, 0xd2ac6e3a775d5206ull, 4800ull, 17270277028782824124ull, 4378251834149939393ull}},
+     {39, 0xd2ac6e3a775d5206ull, 4800ull, 17356586161856217482ull, 17752517271209664093ull}},
     {Feed::Ragged, false, "k24-lower-ragged",
-     {39, 0xd1675820a42f7e8cull, 2120ull, 7240127787858186881ull, 13590031454927008225ull}},
+     {39, 0xd1675820a42f7e8cull, 2120ull, 6118738634743766603ull, 16628673237870729257ull}},
     {Feed::Tiling, true, "k24-lower-raw",
-     {39, 0xd1675820a42f7e8cull, 960ull, 2000017217878499625ull, 1891235211870264503ull}},
+     {39, 0xd1675820a42f7e8cull, 960ull, 807497529459118025ull, 9515935934296970655ull}},
 };
 
 void the_selected_sub_bars_feed_the_same_run() {

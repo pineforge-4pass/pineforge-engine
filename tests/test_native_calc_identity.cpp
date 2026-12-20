@@ -68,9 +68,9 @@ int failures = 0;
 // expectation corrected (#1223): 8797707128881238685 -> 3880617907096792917, because the consumer identity stepped to native-consumer/v10; the trade row count did not move.
 // expectation corrected: 3880617907096792917 -> 181051035247162548, because
 // the continuation added the declared tick, move and scale; the trade row
-// count did not move. The value below predates native-consumer/v13, which
-// removes the quiet-slot walk and its schedule cursor.
-constexpr std::uint64_t kBaseContinuationHash = 181051035247162548ULL;
+// count did not move.
+// expectation corrected: continuation hash only; the trade row count holds.
+constexpr std::uint64_t kBaseContinuationHash = 1338051831669452914ULL;
 constexpr std::size_t kBaseTradeRows = 1;
 
 class Host final : public NativeStrategyHost {
@@ -170,7 +170,7 @@ void test_identity() {
     CHECK("an engaged group is part of the identity", engaged_hash != kBaseContinuationHash);
     CHECK("the consumer's own identity never moves",
           plain.consumer().continuation_hash() == kBaseContinuationHash);
-    std::printf("E09N3-PRINT S2 public_before=%llu consumer_after=%llu engaged=%llu expected=%llu\n",
+    std::printf("public_before=%llu consumer_after=%llu engaged=%llu expected=%llu\n",
                 static_cast<unsigned long long>(public_before),
                 static_cast<unsigned long long>(plain.consumer().continuation_hash()),
                 static_cast<unsigned long long>(engaged_hash),

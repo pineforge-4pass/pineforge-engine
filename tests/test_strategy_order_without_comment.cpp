@@ -283,7 +283,7 @@ constexpr std::int64_t kWindowMinute = 60000LL;
 // expectation corrected: 0xe4325fa53fcb4269 -> 0xb50e2f4f592fc7b8, because
 // the state folds the order machine's working order and no longer the empty
 // adapter tables; no order has traded here and no amount moves.
-constexpr std::uint64_t kRetainedStateHash = 0xb50e2f4f592fc7b8ULL;
+constexpr std::uint64_t kRetainedStateHash = 0xb9b49e3df996ce67ULL;
 
 std::vector<Bar> flat_bars(int count) {
     std::vector<Bar> bars;

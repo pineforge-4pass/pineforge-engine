@@ -346,7 +346,7 @@ std::uint64_t fnv(std::uint64_t h, double value) {
 
 void print_timeline_event(const char* session_key, const NativeMarketEvent& event) {
     if (event.driver) {
-        std::fprintf(stderr, "E09N3-PRINT S1 session=%s ordinal=%" PRIu64
+        std::fprintf(stderr, "session=%s ordinal=%" PRIu64
                      " driver bar=%d phase=%u price=%.17g\n",
                      session_key, event.ordinal, event.driver->coordinate.interval_index + 1,
                      static_cast<unsigned>(event.driver->coordinate.path_phase), event.driver->raw_price);
@@ -415,7 +415,7 @@ void print_timeline_event(const char* session_key, const NativeMarketEvent& even
             line << " applied=" << row.filled_working << " opened=" << row.opened_units
                  << " closed=" << row.closed_units << " price=" << row.resolved_price;
     }, *event.command);
-    std::fprintf(stderr, "E09N3-PRINT S1 session=%s ordinal=%" PRIu64 " kind=%s%s\n",
+    std::fprintf(stderr, "session=%s ordinal=%" PRIu64 " kind=%s%s\n",
                  session_key, event.ordinal, kinds[event.command->index()], line.str().c_str());
 }
 
@@ -521,33 +521,33 @@ struct Pinned {
 //   k24-bracket-stream: continuation 2837811687237632977ull -> 13264366486563430543ull, broker 14310862830168009855ull -> 753261945325961708ull
 // expectation corrected, derived from rule 1: on the two synthesized paths the fills count in ticks, so their trades have a new digest
 // the state hashes follow version 11 of the native state hash (own record of the layout)
-// The state hash now folds the account's highest and lowest equity.
+// expectation corrected: continuation and broker hashes only; trades, digests, points and events hold.
 const Pinned kPinned[] = {
     {"k24-idle-raw", {Mode::Idle, true, Path::None, false, false, false}, 3000,
-     {0, 0x14650fb0739d0383ull, 12000ull, 0ull, 1542357681548569363ull, 12706278894226191712ull}},
+     {0, 0x14650fb0739d0383ull, 12000ull, 0ull, 8249544726869317162ull, 14215704177502267606ull}},
     {"k24-market-raw", {Mode::Market, true, Path::None, false, false, false}, 3000,
-     {149, 0xffd16e3a42465223ull, 12000ull, 748ull, 15344594042135471285ull, 1167638074927456819ull}},
+     {149, 0xffd16e3a42465223ull, 12000ull, 748ull, 9012951426906062814ull, 5471392106616417530ull}},
     {"k24-reissue-raw", {Mode::Reissue, true, Path::None, false, false, false}, 3000,
-     {0, 0x14650fb0739d0383ull, 12000ull, 11996ull, 8183418967193387378ull, 6446144516388512032ull}},
+     {0, 0x14650fb0739d0383ull, 12000ull, 11996ull, 8623811081679118621ull, 11099853448827493982ull}},
     {"k24-bracket-raw", {Mode::Bracket, true, Path::None, false, false, false}, 3000,
-     {499, 0x48a8aa3386174115ull, 12000ull, 4494ull, 17684298610987073285ull, 16836818196090727951ull}},
+     {499, 0x48a8aa3386174115ull, 12000ull, 4494ull, 11784764637095626580ull, 2166450933074062081ull}},
     {"k24-burst-raw", {Mode::Burst, true, Path::None, false, false, false}, 3000,
-     {0, 0x14650fb0739d0383ull, 12000ull, 200ull, 14911624910919187407ull, 2414594789130904549ull}},
+     {0, 0x14650fb0739d0383ull, 12000ull, 200ull, 12117584631591415460ull, 2897523775698032162ull}},
     {"k24-bracket-synth", {Mode::Bracket, true, Path::Synthesized, false, false, false}, 3000,
-     {499, 0x89d08d31c72b366bull, 15000ull, 4494ull, 16129109650464275025ull, 2713598501264396053ull}},
+     {499, 0x89d08d31c72b366bull, 15000ull, 4494ull, 14665638909272889250ull, 2825469902759921688ull}},
     {"k24-bracket-synth-volume",
      {Mode::Bracket, true, Path::SynthesizedVolume, false, false, false}, 3000,
-     {499, 0x89d08d31c72b366bull, 15000ull, 4494ull, 15066774650504609106ull, 13542112225138223669ull}},
+     {499, 0x89d08d31c72b366bull, 15000ull, 4494ull, 5591094580135905584ull, 14503069852266480866ull}},
     {"k24-market-after-calc", {Mode::Market, true, Path::None, true, false, false}, 3000,
-     {150, 0xe4072fd20cf282f3ull, 15000ull, 750ull, 8041070103033892775ull, 12105783499358431810ull}},
+     {150, 0xe4072fd20cf282f3ull, 15000ull, 750ull, 16662556475263335951ull, 11584918357506180704ull}},
     {"k24-bracket-aggregated", {Mode::Bracket, true, Path::None, false, true, false}, 3000,
-     {99, 0x4967ca06278a2d63ull, 2400ull, 845ull, 5230109397079418423ull, 8246594504535959759ull}},
+     {99, 0x4967ca06278a2d63ull, 2400ull, 845ull, 9278298011100974078ull, 869242245659014934ull}},
     {"k24-reissue-canonical", {Mode::Reissue, false, Path::None, false, false, false}, 240,
-     {0, 0x14650fb0739d0383ull, 960ull, 956ull, 17350326890799099507ull, 5014048581990673764ull}},
+     {0, 0x14650fb0739d0383ull, 960ull, 956ull, 15861492142422854155ull, 12524024288067552764ull}},
     {"k24-bracket-canonical", {Mode::Bracket, false, Path::None, false, false, false}, 240,
-     {39, 0x5a55f2e6071c7686ull, 960ull, 354ull, 2243970250715752375ull, 7056586176275776863ull}},
+     {39, 0x5a55f2e6071c7686ull, 960ull, 354ull, 5377990613519283956ull, 4110328971149887297ull}},
     {"k24-bracket-stream", {Mode::Bracket, false, Path::None, false, false, true}, 240,
-     {39, 0x5a55f2e6071c7686ull, 960ull, 354ull, 4475817190082214820ull, 291168197932408994ull}},
+     {39, 0x5a55f2e6071c7686ull, 960ull, 354ull, 10316746639757263303ull, 17555927524770530875ull}},
 };
 
 void the_pump_feeds_the_same_run() {

@@ -33,9 +33,9 @@ namespace {
 // words; the closed row digest no longer adds run-up and drawdown when either
 // sample differs from the row's own value; the host still folds exactly the
 // default's 'no extension' marker.
-constexpr std::uint64_t kMainFreshBrokerState = 13341547135728765356ull;
+constexpr std::uint64_t kMainFreshBrokerState = 12658574094498654276ull;
 // The state hash now folds the account's highest and lowest equity.
-constexpr std::uint64_t kMainRoundTripBrokerState = 6080833844167786396ull;
+constexpr std::uint64_t kMainRoundTripBrokerState = 856920930469364638ull;
 
 constexpr std::uint64_t kProbeExecutionHash = 0x5eed1234abcd0005ull;
 

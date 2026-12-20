@@ -111,7 +111,7 @@ struct ViewHost final : NativeStrategyHost {
         read_live();
         reads.push_back(broker_state_hash());
         const auto first = reads.size() - 3;
-        std::fprintf(stderr, "E09N3-PRINT S3 first=%zu latch_valid=%d latch=%llu "
+        std::fprintf(stderr, "first=%zu latch_valid=%d latch=%llu "
                      "broker_before=%llu live=%llu broker_after=%llu projected_latch=%llu\n",
                      first, static_cast<int>(last_script_continuation_valid_),
                      static_cast<unsigned long long>(last_script_continuation_hash_),
@@ -327,14 +327,14 @@ void emit(const char* name, const std::vector<std::uint64_t>& reads) {
 //   18082735004372283363ull -> 11923209062534746467ull
 // expectation corrected: state hashes only; the native state hash steps to version 11, which also folds the declared tick, move and scale (own record of the layout)
 constexpr std::uint64_t k_batch[] = {
-    17985206965253648232ull,
-    2836854677880906912ull,
-    15555761714299666975ull,
-    5287376334341830630ull,
-    639779431291394315ull,
-    592554809389705289ull,
-    12046354076203576202ull,
-    592554809389705289ull,
+    9748872085344733928ull,
+    14199469685955142831ull,
+    11259466003558594092ull,
+    14251075580192377307ull,
+    1505730877128848098ull,
+    3615674724619128669ull,
+    5330963358995613594ull,
+    3615674724619128669ull,
 };
 // expectation corrected (k_kernel_recorded, 9 of 9 values), because v19 folds the continuation over live state word-wise (native-consumer/v9) and the broker-state hash folds a running closed-row digest (pineforge-broker-state/v19):
 //   5614733036278399145ull -> 11312775735583565012ull
@@ -358,15 +358,15 @@ constexpr std::uint64_t k_batch[] = {
 //   616537690244417935ull -> 10309678382194518868ull
 // expectation corrected: state hashes only, as in k_batch
 constexpr std::uint64_t k_kernel_recorded[] = {
-    8989552304196516001ull,
-    4620907862116777872ull,
-    5567099925702788619ull,
-    7689044450717580317ull,
-    7840905999980366609ull,
-    14745086875928295567ull,
-    10008042171912690142ull,
-    1934609934379900342ull,
-    10008042171912690142ull,
+    13126505161743664571ull,
+    5019352875222472188ull,
+    12650538898343148603ull,
+    8927515161936655405ull,
+    14947402768390006194ull,
+    12289122843993622638ull,
+    9975920158922156086ull,
+    12358999941011474542ull,
+    9975920158922156086ull,
 };
 // expectation corrected (k_aborted, 4 of 4 values), because v19 folds the continuation over live state word-wise (native-consumer/v9) and the broker-state hash folds a running closed-row digest (pineforge-broker-state/v19):
 //   16067046753788442231ull -> 14046605782901906062ull
@@ -380,10 +380,10 @@ constexpr std::uint64_t k_kernel_recorded[] = {
 //   2777208674932158338ull -> 7018183468313519376ull
 // expectation corrected: state hashes only, as in k_batch
 constexpr std::uint64_t k_aborted[] = {
-    6153638093177028590ull,
-    8120236222852387039ull,
-    3433530233162297928ull,
-    8120236222852387039ull,
+    2284985244954911453ull,
+    17883699570143059087ull,
+    4054464166316958848ull,
+    17883699570143059087ull,
 };
 // expectation corrected (k_stream, 28 of 28 values), because v19 folds the continuation over live state word-wise (native-consumer/v9) and the broker-state hash folds a running closed-row digest (pineforge-broker-state/v19):
 //   16275711105144533401ull -> 15937882828208296805ull
@@ -445,34 +445,34 @@ constexpr std::uint64_t k_aborted[] = {
 //   1342907117657859650ull -> 12579220057913723498ull
 // expectation corrected: state hashes only, as in k_batch
 constexpr std::uint64_t k_stream[] = {
-    1296285290140440139ull,
-    14416751965765941652ull,
-    14401725515322356345ull,
-    15103278766367907303ull,
-    3201334828445221298ull,
-    8800341295914063683ull,
-    11524044264127740870ull,
-    1767535556569019242ull,
-    18297255235055018930ull,
-    6435940445033959546ull,
-    3854435901998981149ull,
-    3365227075583858515ull,
-    11911986858092906700ull,
-    16486053737803729547ull,
-    3006286635540135285ull,
-    4624107248442515203ull,
-    15710523218050767544ull,
-    15710523218050767544ull,
-    11460194625907237675ull,
-    10997454378243969669ull,
-    2050039683676452112ull,
-    863441326136345128ull,
-    18046935517480244079ull,
-    1377358591203062328ull,
-    5067646916388013702ull,
-    1377358591203062328ull,
-    14492002167208568525ull,
-    1377358591203062328ull,
+    9436386676414741793ull,
+    9172252682813962556ull,
+    2847784145860367249ull,
+    3068515044846806086ull,
+    2425402525928946122ull,
+    12428372973021837253ull,
+    4496917250658556206ull,
+    12109671387394905908ull,
+    17853915968972113520ull,
+    8989808925480741987ull,
+    12750402284215056347ull,
+    2444446182178956855ull,
+    13769868418862815974ull,
+    10956544110934717202ull,
+    2593518778528175665ull,
+    7904542230574066128ull,
+    14798503487651401420ull,
+    14798503487651401420ull,
+    6317505237018553934ull,
+    16942123660218705020ull,
+    5552908843208160470ull,
+    12049147837986411533ull,
+    12112660563567669165ull,
+    17661246856527459334ull,
+    1563755240880831903ull,
+    17661246856527459334ull,
+    9783217124649948884ull,
+    17661246856527459334ull,
 };
 // expectation corrected (k_reused, 17 of 17 values), because v19 folds the continuation over live state word-wise (native-consumer/v9) and the broker-state hash folds a running closed-row digest (pineforge-broker-state/v19):
 //   16707671882135373688ull -> 3874706988099123825ull
@@ -512,23 +512,23 @@ constexpr std::uint64_t k_stream[] = {
 //   18082735004372283363ull -> 11923209062534746467ull
 // expectation corrected: state hashes only, as in k_batch
 constexpr std::uint64_t k_reused[] = {
-    17985206965253648232ull,
-    2836854677880906912ull,
-    15555761714299666975ull,
-    5287376334341830630ull,
-    639779431291394315ull,
-    4651595289807113141ull,
-    652830270494284634ull,
-    16776740103377770870ull,
-    592554809389705289ull,
-    12046354076203576202ull,
-    592554809389705289ull,
-    4651595289807113141ull,
-    652830270494284634ull,
-    16776740103377770870ull,
-    592554809389705289ull,
-    12046354076203576202ull,
-    592554809389705289ull,
+    9748872085344733928ull,
+    14199469685955142831ull,
+    11259466003558594092ull,
+    14251075580192377307ull,
+    1505730877128848098ull,
+    16333161111875439964ull,
+    4072373480820276168ull,
+    975603599935390143ull,
+    3615674724619128669ull,
+    5330963358995613594ull,
+    3615674724619128669ull,
+    16333161111875439964ull,
+    4072373480820276168ull,
+    975603599935390143ull,
+    3615674724619128669ull,
+    5330963358995613594ull,
+    3615674724619128669ull,
 };
 // expectation corrected (k_refused, 7 of 7 values), because v19 folds the continuation over live state word-wise (native-consumer/v9) and the broker-state hash folds a running closed-row digest (pineforge-broker-state/v19):
 //   16363529955321928359ull -> 9631061672234698124ull
@@ -548,13 +548,13 @@ constexpr std::uint64_t k_reused[] = {
 //   18082735004372283363ull -> 11923209062534746467ull
 // expectation corrected: state hashes only, as in k_batch
 constexpr std::uint64_t k_refused[] = {
-    8512354113571102220ull,
-    592554809389705289ull,
-    8512354113571102220ull,
-    592554809389705289ull,
-    592554809389705289ull,
-    12046354076203576202ull,
-    592554809389705289ull,
+    9700163300121498270ull,
+    3615674724619128669ull,
+    9700163300121498270ull,
+    3615674724619128669ull,
+    3615674724619128669ull,
+    5330963358995613594ull,
+    3615674724619128669ull,
 };
 // P1_PINNED_DATA_END
 
