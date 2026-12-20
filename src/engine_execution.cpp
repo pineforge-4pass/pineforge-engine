@@ -200,7 +200,10 @@ double declared_step(const IExecutionConsumer* consumer) {
     return spec ? spec->quantity_grid.value_or(0.0) : 0.0;
 }
 
-order_machine::Machine::Action machine_action(const execution::Action& action) {
+order_machine::Machine::Action machine_action(const execution::Action& action, double held) {
+    // Cap the reduction before the allocator converts the request to steps.
+    if (const auto* reduce = std::get_if<order_action::Reduce>(&action))
+        return order_action::Reduce{std::min(reduce->units, held)};
     return std::visit([](auto request) -> order_machine::Machine::Action { return request; }, action);
 }
 
@@ -341,7 +344,7 @@ bool BacktestEngine::NativeSettlementStage::OneLot::stage(
     incoming = transact && transact->signed_units < 0.0
         ? PositionSide::SHORT : PositionSide::LONG;
     was_long = engine.position_side_ == PositionSide::LONG;
-    if (!compact_allocation(*this, engine, machine_action(action), lots, selection.held,
+    if (!compact_allocation(*this, engine, machine_action(action, selection.held), lots, selection.held,
             declared_step(engine.execution_consumer_slot_.ptr.get()), engine.native_quantity_tolerance_))
         return false;
     return finish(engine, fill, quote_fx);
@@ -770,7 +773,7 @@ void BacktestEngine::stage_native_settlement(
 
     stage.prepare(*this, stage.flatten && !stage.scoped ? 0 : pyramid_entries_.size(),
                   stage.closes ? pyramid_entries_.size() : 0);
-    if (const auto status = allocate_closes(stage, machine_action(action), signed_held,
+    if (const auto status = allocate_closes(stage, machine_action(action, selection.held), signed_held,
             pyramid_entries_, settlement_unit(*this), declared_step(execution_consumer_slot_.ptr.get()),
             native_quantity_tolerance_, book_or_opening, ids ? &*ids : nullptr, stage.opening);
             status != Status::Applied) {
