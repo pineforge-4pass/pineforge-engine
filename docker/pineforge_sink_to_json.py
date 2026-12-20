@@ -823,7 +823,11 @@ def _output_metadata(source, sink, diagnostics):
 
 
 def _trade(row):
-    return dict(zip(row.fields[:16], row.values[:16]))
+    trade = dict(zip(row.fields[:16], row.values[:16]))
+    # ABI 9 appends the entry fee after the sink-only close details.
+    if row.fields[-1] == "entry_commission":
+        trade["entry_commission"] = row.values[-1]
+    return trade
 
 
 def _event(record, outputs):
