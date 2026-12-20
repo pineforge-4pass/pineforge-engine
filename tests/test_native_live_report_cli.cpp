@@ -1412,8 +1412,9 @@ void event_retention_option(Fixture& fixture) {
 // execution. The entry fee comes out of equity when the entry fills, even
 // while the lot is still open. Open profit stays gross
 // (docs/order-machine.md:853-854).
+// The curve takes equity at the last fill of a bar.
 constexpr const char* kDefaultEquityExportSha256 =
-    "f76286840004372141eb6b2dc55bcae7e1f902db58dd2b6175f17b8d1c0ca213";
+    "f313c9122f24390bfe6d9ebac50553d6e1e480805ff142b0ac75074459f6d0ad";
 
 // With no retention option, 1000 seeded inputs take the run past cursor 512.
 // The fold and stdout lines are spooled, but the engine keeps the curve in
