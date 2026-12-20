@@ -69,7 +69,7 @@ def generated_rows(count):
         yield ["T", index + 1, "long" if index % 2 else "short", timestamp,
                timestamp + 60000, 100.0, 101.0, 2.0, pnl, pnl / 2.0, 4.0, -2.0,
                0.25, index, index + 1, index == count - 1, index + 1, 1,
-               str(index) + "e" * 512, str(index) + "x" * 256, "c" * 128]
+               str(index) + "e" * 512, str(index) + "x" * 256, "c" * 128, 0.125]
         yield ["O", index, timestamp, timestamp + 60000, float(index), float(index % 4294967296)]
         yield ["V", index + 1, 1, index, timestamp, timestamp + 60000, 0, index % 3,
                1, pnl, format(index, "016x"), f"row {index} 漢"]
@@ -276,11 +276,27 @@ def fill_metric_counts(stats, pnls):
     stats.max_consecutive_losses = max((n for sign, n in runs if sign == -1), default=0)
 
 
+def fill_trade_metrics(report, trades):
+    """Count closes only, but charge the entry fees of lots still open."""
+    for name in ("all", "longs", "shorts"):
+        stats = getattr(report.metrics, name)
+        selected = [t for t in trades if name == "all" or (name == "longs") == bool(t.is_long)]
+        chosen = [t.pnl for t in selected if not t.open_at_end]
+        fill_metric_counts(stats, chosen)
+        paid = sum(t.entry_commission for t in selected if t.open_at_end)
+        losses = sum(-p for p in chosen if p < 0)
+        stats.net_profit = sum(p for p in chosen if p > 0) - losses - paid
+        stats.gross_loss = losses + paid
+        stats.commission_paid = sum(t.commission for t in selected if not t.open_at_end) + paid
+        stats.avg_trade = stats.net_profit / len(chosen) if chosen else float("nan")
+    report.net_profit = report.metrics.all.net_profit
+
+
 def synthetic(tmp_path, pnls=(13.25, -4.5, 0.0, -0.0, 2.0), *, outputs=False):
     report = run_json.ReportC()
     trades = (run_json.TradeC * len(pnls))()
     curve = (run_json.EquityPointC * (len(pnls) + 3))()
-    rows, cumulative = [], 0.0
+    rows = []
     for index, pnl in enumerate(pnls):
         trade = trades[index]
         trade.entry_time = 1700000000000 + index * 60000
@@ -291,12 +307,13 @@ def synthetic(tmp_path, pnls=(13.25, -4.5, 0.0, -0.0, 2.0), *, outputs=False):
         trade.max_runup, trade.max_drawdown, trade.commission = 3.0 + index, -2.0 - index, 0.25
         trade.entry_bar_index, trade.exit_bar_index = index, index + 2
         trade.open_at_end = int(index == len(pnls) - 1)
-        cumulative += pnl  # deliberately not Python's version-dependent sum()
+        trade.entry_commission = 0.125
         rows.append(["T", index + 1, "long" if trade.is_long else "short", trade.entry_time,
                      trade.exit_time, trade.entry_price, trade.exit_price, trade.qty, trade.pnl,
                      trade.pnl_pct, trade.max_runup, trade.max_drawdown, trade.commission,
                      trade.entry_bar_index, trade.exit_bar_index, bool(trade.open_at_end),
-                     index + 17, index % 4, f"entry {index} 漢", f"exit {index}", 'quote"\n'])
+                     index + 17, index % 4, f"entry {index} 漢", f"exit {index}", 'quote"\n',
+                     trade.entry_commission])
     for index, point in enumerate(curve):
         point.time_ms = 1700000000000 + (index // 2) * 60000  # repeat times are legal
         point.equity = 10000.0 + index
@@ -304,7 +321,7 @@ def synthetic(tmp_path, pnls=(13.25, -4.5, 0.0, -0.0, 2.0), *, outputs=False):
         # E before T proves that report order is obtained through replay.
         rows.insert(index, ["E", point.time_ms, finite(point.equity), point.open_profit])
     report.total_trades, report.trades, report.trades_len = len(pnls), trades, len(pnls)
-    report.net_profit, report.input_bars_processed = cumulative, len(curve) * 5
+    report.input_bars_processed = len(curve) * 5
     report.script_bars_processed = len(curve)
     report.equity_curve, report.equity_curve_len = curve, len(curve)
     report.bar_magnifier_enabled = 1
@@ -313,9 +330,7 @@ def synthetic(tmp_path, pnls=(13.25, -4.5, 0.0, -0.0, 2.0), *, outputs=False):
         for field_index, (name_, ctype) in enumerate(stats._fields_):
             if ctype is ctypes.c_double:
                 setattr(stats, name_, float(field_index + group_index) / 8.0)
-        chosen = [pnl for index, pnl in enumerate(pnls)
-                  if name == "all" or (name == "longs") == (index % 2 == 0)]
-        fill_metric_counts(stats, chosen)
+    fill_trade_metrics(report, trades)
     for index, (name, _) in enumerate(report.metrics.equity._fields_):
         setattr(report.metrics.equity, name, float(index) / 16.0 if index % 2 else float("nan"))
     runtime = {"input_tf": "1", "script_tf": "5", "input_tf_seconds": 60,
@@ -371,7 +386,7 @@ def diagnostics(result):
 
 @pytest.mark.parametrize("outputs", [False, True])
 @pytest.mark.parametrize("pnls", [(), (0.0,), (-0.0, 0.0),
-    (13.25, -4.5, 0.0, -0.0, 2.0), (1e16, 1.0, -1e16)])
+    (13.25, -4.5, 0.0, -0.0, 2.0), (1e16, 1.0, -1e16), (1e16, -1e16, 1.0)])
 def test_clean_same_synthetic_report_is_byte_equal(tmp_path, outputs, pnls):
     sink, metadata, expected = synthetic(tmp_path, pnls, outputs=outputs)
     before = {path.name: path.read_bytes() for path in tmp_path.iterdir()}
@@ -383,6 +398,33 @@ def test_clean_same_synthetic_report_is_byte_equal(tmp_path, outputs, pnls):
     assert lines[-1]["metadata_drops"] == 0
     assert lines[-1]["billing"] == "normal" and lines[-1]["sink_verified"] is True
     assert before == {path.name: path.read_bytes() for path in tmp_path.iterdir()}
+
+
+def test_paid_open_entry_conversion(tmp_path):
+    sink, metadata = tmp_path / "case.sink", tmp_path / "stdout.json"
+    rows = [
+        ["T", 1, "long", 0, 1, 100., 108., 1., 6., 6., 8., 0., 2.,
+         0, 1, False, 1, 1, "first", "exit", "", 1.],
+        ["T", 2, "short", 2, 3, 100., 96., 1., 2., 2., 4., 0., 2.,
+         2, 3, True, 2, 6, "second", "", "", 1.],
+    ]
+    write_stream(sink, fixtures.header(outputs=False), rows)
+    metadata.write_bytes(b"{}")
+    result = invoke(sink, metadata)
+    assert result.returncode == 0, result.stderr.decode()
+    report = json.loads(result.stdout)
+    summary = report["summary"]
+    assert len(report["trades"]) == 2
+    assert summary["total_trades"] == summary["wins"] == 1
+    assert summary["losses"] == 0 and summary["win_rate_pct"] == 100
+    assert summary["net_pnl"] == summary["avg_trade"] == 5
+    all_trades = report["metrics"]["all"]
+    assert all_trades["num_trades"] == 1
+    assert all_trades["net_profit"] == all_trades["avg_trade"] == 5
+    assert all_trades["commission_paid"] == 3 and all_trades["gross_loss"] == 1
+    assert report["metrics"]["longs"]["net_profit"] == 6
+    assert report["metrics"]["shorts"]["num_trades"] == 0
+    assert report["metrics"]["shorts"]["net_profit"] == -1
 
 
 def refold(lines):

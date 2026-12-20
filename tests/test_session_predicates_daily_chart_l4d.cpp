@@ -183,6 +183,16 @@ void test_xauusd_1d_feed_every_bar_is_market() {
         CHECK(s.raw_ismarket == false);
         CHECK(s.ismarket != s.raw_ismarket);
     }
+    // Both spellings of a daily chart keep the supplied bars and stamps.
+    for (const char* chart : {"D", "1D"}) {
+        SessionProbeEngine same;
+        same.set_syminfo_session(kXauSession);
+        same.set_syminfo_timezone(kNyTz);
+        same.run(bars.data(), (int)bars.size(), "", chart);
+        check_every_bar_is_the_session(same, bars.size());
+        for (size_t i = 0; i < same.seen.size() && i < bars.size(); ++i)
+            CHECK(same.seen[i].ts == bars[i].timestamp);
+    }
 }
 
 void test_xauusd_1d_feed_explicit_1D_spelling() {
@@ -308,6 +318,8 @@ void test_xauusd_1d_stream_realtime_bar() {
     std::printf("test_xauusd_1d_stream_realtime_bar\n");
     SessionProbeEngine eng;
     eng.set_syminfo_session(kXauSession);
+    // This feed starts its day at the 17:00 break, before the first trade.
+    eng.set_syminfo_metadata("day_starts_before_first_trade", 1.0);
     eng.set_syminfo_timezone(kNyTz);
     const auto warmup = daily_bars(kMon_1700_ET, 4);  // Mon..Thu
     const bool began = eng.stream_begin(warmup.data(), (int)warmup.size(), "D", "D");

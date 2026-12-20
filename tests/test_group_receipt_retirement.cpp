@@ -154,6 +154,7 @@ struct Fixture {
             result.recipients.push_back(submit(std::move(request)));
         }
         no::Request request{no::Transact{1}, "filler", ""};
+        request.trigger = no::Limit{100};
         request.group = no::Member{group, 1, effect_kind};
         result.cause = fill(submit(std::move(request)), 1);
         REQUIRE(core.group_recipients(result.cause) == result.recipients);
@@ -290,21 +291,83 @@ void a_prepared_effect_cannot_restore_a_retired_cause() {
     CHECK(f.core.find_live(drain.recipients[0]) != nullptr);
 }
 
+// Exercise pending addition after the first cause retires. These quantities
+// belong to the request journal; they exceed the physical book's step count.
+void pending_addition(bool direct, bool overflow) {
+    Fixture f;
+    no::Request order{no::HostSized{no::HostSizedKind::Open, no::Side::Long}, "priced", ""};
+    order.trigger = no::Limit{50};
+    order.group = no::Member{1, 2, no::GroupEffect::Reduce};
+    const auto recipient = f.submit(order);
+    const auto fill = [&](double units) {
+        no::Request peer{no::Transact{units}, "peer", ""};
+        peer.trigger = no::Limit{100};
+        peer.group = no::Member{1, 1, no::GroupEffect::Reduce};
+        const auto cause = f.fill(f.submit(peer), units);
+        REQUIRE(f.core.group_recipients(cause) == std::vector<no::RequestHandle>{recipient});
+        return cause;
+    };
+    const double first = overflow ? std::numeric_limits<double>::max() : 0x1p60;
+    const auto cause = fill(first);
+    f.effect(cause, recipient, direct);
+    const auto head = std::get<no::DeferredGroupAdjustmentEvent>(f.core.history().back());
+    CHECK(head.cause == cause && head.deferred_delta == first);
+    CHECK(head.pending_after.total == first && head.pending_after.count == 1);
+    REQUIRE(f.core.retire_history(std::numeric_limits<std::uint64_t>::max()) > 0);
+    CHECK(f.core.retired_through() == head.ordinal - 1);
+    const auto next = fill(overflow ? first : 1.0);
+    if (overflow) {
+        const auto check_error = [&](const auto& result) {
+            const auto* error = std::get_if<no::PreparationError>(&result);
+            REQUIRE(error);
+            CHECK(error->code == no::CoreFailure::UnrepresentableReservation);
+            CHECK(error->cause == next && error->target == recipient);
+        };
+        if (direct) check_error(f.core.apply_group_effect(next, recipient, f.ord));
+        else check_error(f.core.prepare_group_effect(next, recipient, f.ord));
+        CHECK(f.core.group_effect_receipt_count() == 1);
+        CHECK(f.core.last_ordinal() == next.ordinal);
+        return;
+    }
+    f.effect(next, recipient, direct);
+    const auto delta = std::get<no::DeferredGroupAdjustmentEvent>(f.core.history().back());
+    CHECK(delta.cause == next && delta.deferred_delta == 0 && !delta.previous_pending_receipt);
+    const auto& before = std::get<no::PendingDeferred>(delta.pending_before);
+    CHECK(before.total == first && before.count == 1 && before.tail_receipt.ordinal == head.ordinal);
+    CHECK(delta.pending_after.total == first && delta.pending_after.count == 1);
+    CHECK(delta.pending_after.tail_receipt == before.tail_receipt);
+    no::EvaluationContext evaluation;
+    evaluation.cursor.point.ordinal = f.ord + 1;
+    no::TermsResolvedInput input;
+    input.raw_price = input.default_resolved_price = input.terms.resolved_price = 50;
+    input.terms.units = 1;
+    const auto start = f.core.history_end();
+    f.install(f.core.prepare_terms(recipient, evaluation, input, f.ord));
+    const auto terms = std::get<no::TermsResolvedEvent>(f.core.history_at(start));
+    CHECK(terms.pending_total == first && terms.effective_deduction == 1);
+    CHECK(terms.prior_adjustment_ids == std::vector<no::EventId>{before.tail_receipt});
+    CHECK(std::get<no::CancelledEvent>(f.core.history().back()).reason == no::CancelReason::Group);
+}
+
 std::vector<double> deferred_chain(bool retire, bool direct) {
     Fixture f;
     no::Request parent_request{no::Transact{4}, "parent", ""};
     parent_request.trigger = no::Limit{50};
     const auto parent = f.submit(std::move(parent_request));
     std::vector<no::RequestHandle> children;
+    // Waiting children are not group members. Keep the recipients priced
+    // and working, and resolve their size from the parent's later fill.
     for (std::int64_t cohort : {2, 3}) {
-        no::Request request{no::Reduce{no::OwnerOpenedUnits{}}, "child", ""};
-        request.owner = no::WaitForApplied{parent};
+        no::Request request{no::HostSized{no::HostSizedKind::Open, no::Side::Long}, "child", ""};
+        request.trigger = no::Limit{50};
         request.group = no::Member{1, cohort, no::GroupEffect::Reduce};
         children.push_back(f.submit(std::move(request)));
     }
     no::Request filler{no::Transact{1}, "filler", ""};
+    filler.trigger = no::Limit{100};
     filler.group = no::Member{1, 1, no::GroupEffect::Reduce};
     const auto cause = f.fill(f.submit(std::move(filler)), 1);
+    REQUIRE(f.core.group_recipients(cause) == children);
     for (const auto& child : children) f.effect(cause, child, direct);
     std::uint64_t head = 0;
     for (const auto& event : f.core.history()) {
@@ -323,17 +386,19 @@ std::vector<double> deferred_chain(bool retire, bool direct) {
         retired_index_is_rejected(f.core, 0);
     }
     const auto applied = f.fill(parent, 4);
+    const auto* opening = std::get_if<no::ExecutionAppliedEvent>(f.core.event_at(applied));
+    REQUIRE(opening != nullptr);
+    no::EvaluationContext evaluation;
+    evaluation.cursor = opening->cursor;
+    no::TermsResolvedInput input;
+    input.raw_price = input.default_resolved_price = input.terms.resolved_price = 50;
+    input.terms.units = opening->opened_units;
     std::vector<double> answer;
     for (const auto& child : children) {
-        no::OpeningObservation opening;
-        opening.queried_opening = parent;
-        opening.queried_cycle = 1;
-        opening.current_position = no::PositionNonflat{1, no::Side::Long};
-        opening.has_live_matching_lot = true;
         const auto start = f.core.history_end();
-        f.install(f.core.prepare_owner_applied(applied, child, opening, f.ord));
+        f.install(f.core.prepare_terms(child, evaluation, input, f.ord));
         for (auto index = start; index < f.core.history_end(); ++index) {
-            if (const auto* bound = std::get_if<no::QuantityBoundEvent>(&f.core.history_at(index))) {
+            if (const auto* bound = std::get_if<no::TermsResolvedEvent>(&f.core.history_at(index))) {
                 CHECK(bound->prior_adjustment_ids.size() == 1);
                 answer.push_back(bound->pending_total);
                 answer.push_back(bound->effective_deduction);
@@ -395,6 +460,7 @@ ConsumerRun consumer_run(const k3_book::BookConfig& config, bool window,
                     REQUIRE(submit(sibling).status == no::SubmitStatus::Accepted);
                 }
                 no::Request filler{no::Transact{1}, "l19b-filler", ""};
+                filler.trigger = no::Stop{1.0};
                 filler.group = no::Member{group, 3, effect};
                 REQUIRE(submit(filler).status == no::SubmitStatus::Accepted);
             }
@@ -410,6 +476,11 @@ ConsumerRun consumer_run(const k3_book::BookConfig& config, bool window,
     REQUIRE(host.configure_native(spec).status == NativeSetupStatus::Applied);
     host.run(tape.bars.data(), static_cast<int>(tape.bars.size()));
     host.finish();
+    // A run that stops early must name its error before the check fails.
+    if (!host.outcome.completed || !host.outcome.error.empty())
+        std::fprintf(stderr, "stopped run: window=%d direct=%d every_point=%d bars=%zu failure=%d error=%s\n",
+                     window, direct, every_point, host.outcome.trace.size(),
+                     static_cast<int>(host.native_state().failure.code), host.outcome.error.c_str());
     REQUIRE(host.outcome.completed);
     REQUIRE(host.outcome.error.empty());
     const auto& core = consumer.request_core();
@@ -452,6 +523,8 @@ int main() {
                 receipt_window(effect, direct);
             }
             CHECK(deferred_chain(true, direct) == deferred_chain(false, direct));
+            pending_addition(direct, false);
+            pending_addition(direct, true);
         }
         a_retained_prepared_cause_survives_an_older_retirement();
         const auto small = live_heap_after_drains(64);

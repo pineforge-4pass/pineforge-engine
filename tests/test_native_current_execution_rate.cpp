@@ -4,14 +4,7 @@
  *
  * A current execution (NativeStrategyHost::execute_current) settles at its own
  * cursor: its terms, inspection, admission, preview and settlement convert at
- * that instant's account-currency rate. Until this lane the kernel got there
- * by presenting the cursor as the engine's bar clock --
- * NativeExecutionConsumer::consume_matched_request wrote
- * current_bar_.timestamp -- and R5 lane F3 made execute_current save the
- * frame's clock around the call and restore it, so the host got its clock
- * back afterwards. E21's ruling for a host command is to thread the rate and
- * never write the clock, which F3 could not do without opening
- * engine_execution.cpp. Now the rate is threaded: the execution's cursor rate
+ * the rate at the open of that cursor's chart bar. The execution's rate
  * rides the terms facts (active_fx), the inspection
  * (inspect_native_*_at), the preview and settlement contexts
  * (PhysicalExecutionContext::account_fx, from which the one-lot and staged
@@ -20,21 +13,17 @@
  * its own instant, and a current execution presents nothing.
  *
  * 1. In a bar-open frame (the clock at the bar's open) the command executes
- *    at the decision floor, a bar later, across an FX step. The execution's
- *    own terms hook now sees the frame's clock with the execution's rate in
- *    its facts (before: the cursor's clock); the new lot's fee is taken at
- *    the stepped rate and the host's clock, rate and marked equity after the
- *    call are the frame's -- both as before.
- * 2. A current close in the same frame books its row at the execution's rate:
- *    P&L, fees and the excursion columns, the same numbers the presented
- *    clock gave.
+ *    at the decision floor, across an FX step. The execution's
+ *    terms hook and the new lot's fee both use the opening rate. The
+ *    command leaves the host's clock alone.
+ * 2. A current close in the same frame books P&L, fees and excursions at
+ *    the opening rate too.
  * 3. The kernel sources: execute_current names no clock;
  *    consume_matched_request writes it only when it is matching a driver
  *    point; the candidate inspection and the sized-basis resolution read no
  *    clock; the settle and preview entries take their rate from the context.
- * The byte-identity of the whole change is the pinned rows of every other
- * FX suite (test_native_margin_fx_clock, test_native_bare_host_contracts,
- * test_affordability_fx, test_adapter_range_end_fx) and the corpus.
+ * The execution timestamp stays on the receipt even when the rate lookup
+ * belongs to the preceding chart interval.
  */
 
 #include <cmath>
@@ -189,13 +178,14 @@ void the_execution_converts_at_its_cursor_and_presents_nothing() {
                 host.equity_before, host.equity_after);
     CHECK(host.clock_before == kT0 + 2 * kMinute);
     CHECK(host.executed_at == kT0 + 3 * kMinute);
-    // The execution's own hook: the frame's clock, the execution's rate.
+    // Execution at +3 still belongs to the bar that opened at +2.
     CHECK(host.hook_calls >= 1);
     CHECK(host.hook_clock == kT0 + 2 * kMinute);
-    CHECK(host.hook_fx == 2.5);
-    CHECK(host.hook_fx_instant == kT0 + 3 * kMinute);
-    // After the call: the frame's clock, rate and marked equity, less the new
-    // unit's fee -- 0.1 % of 110 at the stepped rate, 0.11 x 2.5.
+    // expectation corrected: 2.5 -> 1, because rule 17 turns money at the rate of the bar's open.
+    CHECK(host.hook_fx == 1.0);
+    // expectation corrected: +3 -> +2, because rule 17 turns money at the rate of the bar's open.
+    CHECK(host.hook_fx_instant == kT0 + 2 * kMinute);
+    // The new unit costs 110 * 0.001 * 1 = 0.11 in fees.
     CHECK(host.clock_after == host.clock_before);
     CHECK(host.fx_after == 1.0);
     CHECK(std::abs(host.equity_before - 1148.5) < 1e-9);
@@ -203,14 +193,45 @@ void the_execution_converts_at_its_cursor_and_presents_nothing() {
     for (const NativeOpenLot& lot : host.native_open_lots(110.0)) {
         if (lot.entry_label != "mkt") continue;
         found = true;
-        CHECK(lot.entry_time_ms == kT0 + 3 * kMinute);
-        CHECK(std::abs(lot.entry_commission - 0.275) < 1e-12);
+        // expectation corrected: minute 3 -> 2, because the trade uses the historical bar open.
+        CHECK(lot.entry_time_ms == kT0 + 2 * kMinute);
+        // expectation corrected: 0.275 -> 0.11, because rule 17 turns money at the rate of the bar's open.
+        CHECK(std::abs(lot.entry_commission - 0.11) < 1e-12);
         CHECK(std::abs(host.equity_after - (host.equity_before - lot.entry_commission)) < 1e-9);
     }
     CHECK(found);
 }
 
-void a_current_close_books_its_row_at_the_execution_rate() {
+void staged_series_prices_a_current_close_at_its_interval_open() {
+    Host host;
+    host.flatten = true;
+    auto spec = spec_for("staged-close-rate");
+    spec.fee_value = 1.0;
+    CHECK(host.configure_native(spec).status == NativeSetupStatus::Applied);
+    const std::int64_t times[] = {kT0 + 2 * kMinute, kT0 + 3 * kMinute};
+    const double rates[] = {2.0, 2.5};
+    CHECK(host.set_account_currency_fx_series(times, rates, 2));
+    const auto bars = tape();
+    host.run(bars.data(), static_cast<int>(bars.size()));
+    CHECK(host.native_state().kind == NativeLifecycleKind::Completed);
+    CHECK(host.executed && host.executed_at == times[1]);
+    // expectation corrected: +3 at 2.5 -> +2 at 2, because rule 17 turns money at the rate of the bar's open.
+    CHECK(host.hook_calls > 0 && host.hook_fx_instant == times[0]);
+    CHECK(host.hook_fx == rates[0]);
+    CHECK(host.trades_.size() == 1);
+    if (host.trades_.size() != 1) return;
+    const Trade& row = host.trades_[0];
+    // expectation corrected: times[1] -> times[0], because the trade precedes the delivery floor.
+    CHECK(row.exit_time == times[0]);
+    // Entry: 15 * 100 * 1% * 1 = 15. Exit: 15 * 110 * 1% * 2 = 33.
+    // The +2 bar earns 15 * (110 - 100) * 2 = 300 before fees.
+    // expectation corrected: 56.25 -> 48, because rule 17 turns money at the rate of the bar's open.
+    CHECK(row.commission == 15.0 + 33.0);
+    // expectation corrected: 318.75 -> 252, because rule 17 turns money at the rate of the bar's open.
+    CHECK(row.pnl == 300.0 - row.commission);
+}
+
+void a_current_close_books_its_row_at_the_opening_rate() {
     Host host;
     host.flatten = true;
     run(host, "b-adapter-rate-close");
@@ -218,23 +239,26 @@ void a_current_close_books_its_row_at_the_execution_rate() {
     CHECK(host.trades_.size() == 1);
     if (host.trades_.size() != 1) return;
     const Trade& row = host.trades_[0];
-    // 15 bought at 100 (fee 1.5 at 1.0), sold at 110 at +3 min at 2.5:
-    // P&L (110 - 100) x 15 x 2.5 = 375, less 1.5 and the exit fee
-    // 110 x 15 x 2.5 x 0.1 % = 4.125.
-    const double exit_fee = 110.0 * 15.0 * 1.0 * 2.5 * (0.1 / 100.0);
-    const double pnl = (110.0 - 100.0) * 15.0 * 1.0 * 2.5 - (1.5 + exit_fee);
+    // Both bars opened at 1. Entry fee = 100 * 15 * 0.001 = 1.5.
+    // Exit fee = 110 * 15 * 0.001 = 1.65. Gross = 10 * 15 = 150.
+    // expectation corrected: 4.125 -> 1.65, because rule 17 turns money at the rate of the bar's open.
+    const double exit_fee = 110.0 * 15.0 * (0.1 / 100.0);
+    // expectation corrected: 369.375 -> 146.85, because rule 17 turns money at the rate of the bar's open.
+    const double pnl = (110.0 - 100.0) * 15.0 - (1.5 + exit_fee);
     std::printf("  current close: exit at %+lld min @%.2f, pnl %.9f (want %.9f), commission"
                 " %.9f (want %.9f), runup %.9f\n",
                 static_cast<long long>((row.exit_time - kT0) / kMinute), row.exit_price, row.pnl,
                 pnl, row.commission, 1.5 + exit_fee, row.max_runup);
-    CHECK(row.exit_time == kT0 + 3 * kMinute);
+    // expectation corrected: minute 3 -> 2, because the trade uses the historical bar open.
+    CHECK(row.exit_time == kT0 + 2 * kMinute);
     CHECK(row.exit_price == 110.0);
     CHECK(std::abs(row.pnl - pnl) < 1e-9);
     CHECK(std::abs(row.commission - (1.5 + exit_fee)) < 1e-12);
-    CHECK(std::abs(row.pnl_pct - pnl / (100.0 * 15.0 * 2.5) * 100.0) < 1e-9);
-    // The favorable excursion is the move to the fill, at the row's rate, less
-    // the entry fee: 150 x 2.5 - 1.5.
-    CHECK(std::abs(row.max_runup - (150.0 * 2.5 - 1.5)) < 1e-9);
+    // expectation corrected: 9.79% -> 146.85 / 1501.5 × 100, because the base includes the 1.5 entry fee on 15 at 100 (lines 240–245).
+    CHECK(std::abs(row.pnl_pct - pnl / (100.0 * 15.0 + 1.5) * 100.0) < 1e-9);
+    // The favorable excursion is the gross move less the paid entry fee.
+    // expectation corrected: 373.5 -> 148.5, because rule 17 turns money at the rate of the bar's open.
+    CHECK(std::abs(row.max_runup - (150.0 - 1.5)) < 1e-9);
     CHECK(host.clock_after == host.clock_before);
 }
 
@@ -321,6 +345,11 @@ void the_kernel_threads_the_rate() {
         }
         CHECK(writes == 1);
         CHECK(guarded);
+        // Reversals share the candidate's execution rate with every other
+        // order, including when the allocation is rebuilt after admission.
+        CHECK(body.find("ctx.account_fx=execution_fx;") != std::string::npos);
+        CHECK(body.find("stage_fill(engine,*delivery,candidate.physical,candidate.fill,execution_fx)")
+              != std::string::npos);
     }
     // The candidate inspection and the sized basis read no clock.
     for (const char* head : {"NativeExecutionConsumer::inspect_candidate(",
@@ -337,7 +366,6 @@ void the_kernel_threads_the_rate() {
     }
     // The settle and preview entries take their rate from the context.
     for (const char* head : {"BacktestEngine::settle_with_membership(",
-                             "BacktestEngine::settle_native_reversal_at_v1(",
                              "BacktestEngine::NativeSettlementStage::OneLot::preview_keeping("}) {
         const auto found = definitions_of(engine_execution, head);
         CHECK(!found.empty());
@@ -366,8 +394,10 @@ void test(const char* name, void (*fn)()) {
 int main() {
     test("a current execution converts at its cursor and presents no clock",
          the_execution_converts_at_its_cursor_and_presents_nothing);
-    test("a current close books its row at the execution's rate",
-         a_current_close_books_its_row_at_the_execution_rate);
+    test("a current close books its row at the opening rate",
+         a_current_close_books_its_row_at_the_opening_rate);
+    test("a staged series prices a current close at its interval open",
+         staged_series_prices_a_current_close_at_its_interval_open);
     test("the kernel threads the rate", the_kernel_threads_the_rate);
     std::printf("R5 B-ADAPTER current execution rate: %d checks, %d failures\n", checks,
                 failures);

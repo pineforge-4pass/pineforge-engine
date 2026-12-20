@@ -38,7 +38,6 @@ public:
         default_qty_value_ = 1.0;
         commission_value_ = 0.0;
         pyramiding_ = 10;
-        margin_call_enabled_ = false;
     }
 
     void on_source_bar(const Bar&) override {

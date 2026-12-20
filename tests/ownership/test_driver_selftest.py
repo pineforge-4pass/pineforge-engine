@@ -199,8 +199,10 @@ def test_runtime_reader_accepts_one_typed_failure():
 
 def test_runtime_reader_accepts_completed_report():
     actual = runtime_line({
-        "engine": "pineforge", "summary": {"total_trades": 1}, "trades": [{"qty": 1.0}],
+        "engine": "pineforge", "summary": {"total_trades": 1},
+        "trades": [{"qty": 1.0}, {"qty": 1.0, "open_at_end": True}],
     }, 0)
+    assert actual["trade_count"] == 1
     wanted = expectation(outcome="completed", code=None, args={}, min_trades=1, label="control")
     assert compare(wanted, actual)["pass"] is True
 
@@ -289,6 +291,7 @@ def test_compile_command_matches_entrypoint_flags_verbatim(tmp_path):
     entrypoint = (driver.ROOT / "docker" / "entrypoint.sh").read_text(encoding="utf-8")
     start = entrypoint.index("\ng++ ") + 1
     block = entrypoint[start:entrypoint.index("||", start)].replace("\\\n", " ")
+    block = block.rstrip().removesuffix(" >&2")
     expected = [token.replace("${PREFIX}", str(prefix)).replace("${SRC}", str(cpp))
                 .replace("${SO}", str(so)) for token in shlex.split(block)]
     assert driver.compile_command(prefix, cpp, so) == expected

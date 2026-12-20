@@ -4,7 +4,6 @@
 
 #include <pineforge/engine.hpp>
 #include <pineforge/run_failure.hpp>
-#include <pineforge/source/pine_adapter.hpp>
 
 #include <algorithm>
 #include <array>
@@ -102,12 +101,18 @@ void PositionTailSpill::append(const Trade& trade) {
     std::memcpy(footer.data() + 8, &trade.qty, 8);
     std::memcpy(footer.data() + 16, &trade.entry_incarnation, 8);
     footer[24] = trade.is_long ? 1 : 0;
-    footer[25] = trade.exit_id == kMarginCallLabel ? 1 : 0;
+    footer[25] = trade.close_cause == execution::CloseCause::Liquidation ? 1 : 0;
     std::memcpy(footer.data() + 26, &id_size, 4);
     state_->cache.invalidate();
-    state_->write(state_->end, trade.entry_id.data(), length);
-    state_->write(state_->end + length, footer.data(), footer.size());
-    // Publish only after both writes. A failed append leaves the logical
+    // Pack the last piece and footer in the existing transfer page. Even
+    // a long identifier has just one final partial write.
+    const auto tail = std::min(length, state_->transfer.size() - footer.size());
+    const auto prefix = length - tail;
+    if (prefix) state_->write(state_->end, trade.entry_id.data(), prefix);
+    std::memcpy(state_->transfer.data(), trade.entry_id.data() + prefix, tail);
+    std::memcpy(state_->transfer.data() + tail, footer.data(), footer.size());
+    state_->write(state_->end + prefix, state_->transfer.data(), tail + footer.size());
+    // Publish only after all writes. A failed append leaves the logical
     // end intact, so the caller never drops the row whose write failed.
     state_->end += static_cast<std::uint64_t>(length) + kFooterBytes;
     ++state_->rows;

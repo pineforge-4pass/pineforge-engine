@@ -27,8 +27,15 @@ namespace {
 // 10013208167264848130, because v19 folds the broker-state domain
 // pineforge-broker-state/v19 and the closed rows as (count, running digest);
 // the host still folds exactly the default's "no extension" marker.
-constexpr std::uint64_t kMainFreshBrokerState = 11586397687161007292ull;
-constexpr std::uint64_t kMainRoundTripBrokerState = 10013208167264848130ull;
+// expectation corrected: 11586397687161007292 -> 13341547135728765356 and
+// 10013208167264848130 -> 10434666942015078147, because v20 folds the broker-state
+// domain pineforge-broker-state/v21 and no longer the two net profit roundoff
+// words; the closed row digest no longer adds run-up and drawdown when either
+// sample differs from the row's own value; the host still folds exactly the
+// default's 'no extension' marker.
+constexpr std::uint64_t kMainFreshBrokerState = 13341547135728765356ull;
+// The state hash now folds the account's highest and lowest equity.
+constexpr std::uint64_t kMainRoundTripBrokerState = 6080833844167786396ull;
 
 constexpr std::uint64_t kProbeExecutionHash = 0x5eed1234abcd0005ull;
 
@@ -171,7 +178,12 @@ void default_fold_is_unchanged() {
     run_feed(ran, extension_spec("n5-hash-extension"), feed(60));
     completed(ran);
     CHECK(ran.rows().size() == 1);
-    CHECK(ran.broker_state_from(kProbeExecutionHash) == kMainRoundTripBrokerState);
+    const auto broker = ran.broker_state_from(kProbeExecutionHash);
+    if (broker != kMainRoundTripBrokerState)
+        std::fprintf(stderr, "round trip broker: observed %llu, pinned %llu\n",
+                     static_cast<unsigned long long>(broker),
+                     static_cast<unsigned long long>(kMainRoundTripBrokerState));
+    CHECK(broker == kMainRoundTripBrokerState);
     CHECK(ran.broker_state_from(kProbeExecutionHash)
           != fresh.broker_state_from(kProbeExecutionHash));
 }

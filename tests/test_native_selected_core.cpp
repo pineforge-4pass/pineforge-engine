@@ -209,8 +209,6 @@ void canonical_admission_and_invalid_attempts() {
     reject(invalid, context, RequestRejectReason::InvalidOwner);
     invalid.intent = Reduce{OwnerOpenedUnits{}};
     reject(invalid, context, RequestRejectReason::InvalidQuantityBasis);
-    invalid = request; invalid.intent = Flatten{}; invalid.capacity = PointBudget{1};
-    reject(invalid, context, RequestRejectReason::InvalidCapacity);
     malformed = context; malformed.surface = CommandSurface::MarketOnly;
     reject(request, malformed, RequestRejectReason::InvalidOwner);
 
@@ -270,48 +268,64 @@ void exact_observations_and_scope() {
     auto fresh = fixture.proposal(context, retired, 1, {20});
     invalid = fresh; invalid.scope = SelectedExposure{7, {10, 20}};
     error_is(fixture.core.prepare_execution(target, invalid, fixture.ordinal), CoreFailure::InvalidScope);
+    const auto* live = fixture.core.find_live(target);
+    REQUIRE(live);
+    CHECK(std::get<OpeningsClose>(live->authority).openings.size() == 2);
     const auto applied = fixture.fill(target, fresh, retired);
     CHECK(std::get<SelectedExposure>(applied.scope).incarnations == std::vector<uint64_t>{20});
     CHECK(std::get<BindOpenings>(applied.request().owner).openings.size() == 2);
-    CHECK(std::get<OpeningsClose>(fixture.core.find_live(target)->authority).openings.size() == 2);
+    // "A close consumes its order even when the selected lots supply less than requested."
+    CHECK(!fixture.core.find_live(target));
 }
 
 void partial_budgets_fragments_and_exhaustion() {
     Fixture fixture;
-    auto request = selected(); request.capacity = PointBudget{2};
+    // Separate cuts reduce the outstanding selection without retiring it.
+    auto request = selected();
+    // A market call names a group without joining it (rules :179).
+    request.trigger = Limit{110};
+    request.group = Member{1, 1, GroupEffect::Reduce};
     const auto target = fixture.put(request);
     auto before = observed({10, 20});
-    auto context = fixture.evaluate(target, before);
-    auto applied = fixture.fill(target, fixture.proposal(context, before, 2, {20, 10}), before, 2);
-    CHECK(!applied.terminal);
+    auto cut = selected(2);
+    cut.trigger = Limit{110};
+    cut.group = Member{1, 2, GroupEffect::Reduce};
+    const auto take = [&](const TargetObservation& after, std::size_t rows) {
+        const auto order = fixture.put(cut);
+        const auto context = fixture.evaluate(order, before);
+        const auto event = fixture.fill(order, fixture.proposal(context, before, 2, {20, 10}), after, rows);
+        fixture.mutation(fixture.core.prepare_group_effect({run, event.ordinal}, target, fixture.ordinal));
+        CHECK(event.terminal);
+        CHECK(std::get<AllowanceUnits>(event.allowance_after).left == 0);
+        CHECK(std::holds_alternative<NoChange>(fixture.core.prepare_execution(
+            order, fixture.proposal(context, before, 1), fixture.ordinal)));
+        return event;
+    };
+    auto applied = take(before, 2);
     CHECK(applied.closed_units == 2 && applied.filled_working == 2);
     CHECK(applied.current_ticket == 6 && applied.closed_trade_count == 2);
     CHECK(std::get<SelectedExposure>(applied.scope).incarnations == (std::vector<uint64_t>{10, 20}));
     CHECK(std::get<RemainingUnits>(fixture.core.find_live(target)->remaining).q == 7);
-    CHECK(std::get<AllowanceUnits>(fixture.core.find_live(target)->allowance).left == 0);
-    CHECK(std::holds_alternative<NoChange>(fixture.core.prepare_execution(
-        target, fixture.proposal(context, before, 1), fixture.ordinal)));
 
     // All fragments of 10 retire, while 20 keeps the cohort alive.
-    context = fixture.evaluate(target, before);
     auto only20 = observed({20});
-    applied = fixture.fill(target, fixture.proposal(context, before, 2), only20);
-    CHECK(!applied.terminal);
+    applied = take(only20, 1);
     CHECK(std::get<RemainingUnits>(fixture.core.find_live(target)->remaining).q == 5);
     CHECK(std::holds_alternative<NoChange>(fixture.core.prepare_bound_expiry(
         {run, applied.ordinal}, target, only20, fixture.ordinal)));
 
     // A continued fragment under the original 10 provenance is authorized
     // again; no permanent per-member tombstone is introduced.
-    context = fixture.evaluate(target, before);
-    applied = fixture.fill(target, fixture.proposal(context, before, 2), only20);
-    CHECK(!applied.terminal);
+    applied = take(only20, 1);
     CHECK(std::get<RemainingUnits>(fixture.core.find_live(target)->remaining).q == 3);
-    context = fixture.evaluate(target, only20);
+    auto context = fixture.evaluate(target, only20);
     applied = fixture.fill(target, fixture.proposal(context, only20, 1, {20}), observed({}));
     CHECK(applied.terminal);
     CHECK(applied.terminal_reason == AppliedTerminalReason::TargetExhausted);
+    // expectation corrected: 0 -> 2, because the last lot supplied only one
+    // of the three outstanding units. Only the allowance is exhausted.
     CHECK(std::get<RemainingProjectionUnits>(applied.remaining_after).q == 2);
+    CHECK(std::get<AllowanceUnits>(applied.allowance_after).left == 0);
     CHECK(!fixture.core.find_live(target));
     CHECK(std::holds_alternative<NoChange>(fixture.core.prepare_evaluation(
         target, point(fixture.ordinal++), before, fixture.ordinal)));
@@ -377,14 +391,13 @@ void expiry_and_post_observation_validation() {
 
 void replacement_and_parent_lifetime() {
     Fixture fixture;
-    auto request = selected(); request.trigger = Stop{105}; request.capacity = PointBudget{2};
+    auto request = selected(7); request.trigger = Stop{105};
     request.group = Member{9, 2, GroupEffect::Reduce};
     const auto target = fixture.put(request);
     const auto before = observed({10, 20});
     const auto context = fixture.evaluate(target, before);
     fixture.mutation(fixture.core.prepare_trigger(target, ActivateStop{context.cursor, 104},
                                                   context.driver_class, fixture.ordinal));
-    fixture.fill(target, fixture.proposal(context, before, 2), before);
     const auto definition = fixture.core.find_live(target)->definition;
     const auto predecessor_incarnation = fixture.incarnation;
     auto invalid = selected(5, {handle(20), handle(30)});
@@ -397,7 +410,7 @@ void replacement_and_parent_lifetime() {
     CHECK(fixture.incarnation == predecessor_incarnation);
     CHECK(fixture.core.find_live(target)->definition == definition);
     CHECK(std::holds_alternative<StopActive>(fixture.core.find_live(target)->trigger_state));
-    CHECK(std::get<AllowanceUnits>(fixture.core.find_live(target)->allowance).left == 0);
+    CHECK(std::get<AllowanceUnits>(fixture.core.find_live(target)->allowance).left == 7);
     CHECK(std::get<RemainingUnits>(fixture.core.find_live(target)->remaining).q == 7);
     CHECK(std::get<Member>(fixture.core.find_live(target)->request().group).group == 9);
     CHECK(std::get<BindOpenings>(std::get<ReplaceRejectedEvent>(fixture.core.history().back())
@@ -427,11 +440,9 @@ void replacement_and_parent_lifetime() {
     CHECK(std::holds_alternative<NoChange>(fixture.core.prepare_parent_terminal(
         {run, fixture.ordinal - 1}, successor, fixture.ordinal)));
 
-    // A real opening request remains working after a partial fragment; its
-    // successor may close its predecessor's already-open physical exposure.
+    // A replacement may select the exposure of an earlier entry with the same label.
     Fixture parent;
-    Request opening{Transact{8}, "same-label", ""};
-    opening.capacity = PointBudget{2};
+    Request opening{Transact{2}, "same-label", ""};
     const auto parent_handle = parent.put(opening);
     const auto parent_context = parent.evaluate(parent_handle, before);
     auto parent_proposal = parent.proposal(parent_context, before, 0);
@@ -439,15 +450,17 @@ void replacement_and_parent_lifetime() {
     parent_proposal.scope = ex::Book{};
     parent_proposal.inspected_opened_units = 2;
     parent.fill(parent_handle, parent_proposal, before, 0);
+    const auto pending = parent.put(opening);
     auto bound_parent = selected(5, {parent_handle, handle(10)});
     const auto parent_observation = observed({10, parent_handle.incarnation}, {parent_handle.incarnation, 10});
-    auto replacement = parent.core.prepare_replace(parent_handle, bound_parent, command(parent_observation),
+    auto replacement = parent.core.prepare_replace(pending, bound_parent, command(parent_observation),
                                                     parent.incarnation, parent.ordinal);
     REQUIRE(replacement.predicted().successor);
     const auto replacement_handle = *replacement.predicted().successor;
     REQUIRE(std::holds_alternative<CommandInstalled<ReplaceResult>>(
         parent.core.install_replace(std::move(replacement))));
     CHECK(!parent.core.find_live(parent_handle));
+    CHECK(!parent.core.find_live(pending));
     CHECK(std::get<OpeningsClose>(parent.core.find_live(replacement_handle)->authority).openings ==
           (std::vector<RequestHandle>{handle(10), parent_handle}));
 }
@@ -455,10 +468,12 @@ void replacement_and_parent_lifetime() {
 void aggregate_groups() {
     for (const auto effect : {GroupEffect::Reduce, GroupEffect::Cancel}) {
         Fixture fixture;
-        auto filler_request = selected(10); filler_request.capacity = PointBudget{3};
+        auto filler_request = selected(10);
+        filler_request.trigger = Limit{110};
         filler_request.group = Member{1, 1, effect};
         const auto filler = fixture.put(filler_request);
         auto recipient_request = selected(8); recipient_request.group = Member{1, 2, effect};
+        recipient_request.trigger = Limit{120};
         const auto recipient = fixture.put(recipient_request);
         auto same_cohort = recipient_request; same_cohort.group = Member{1, 1, effect};
         const auto excluded = fixture.put(same_cohort);
@@ -469,13 +484,11 @@ void aggregate_groups() {
         const auto waiting = fixture.put(wait_request);
         const auto before = observed({10, 20});
         const auto context = fixture.evaluate(filler, before);
-        auto event = fixture.fill(filler, fixture.proposal(context, before, 3), before, 3);
+        auto event = fixture.fill(filler, fixture.proposal(context, before, 3), observed({}), 3);
         const EventId cause{run, event.ordinal};
         CHECK(event.filled_working == 3);
         auto recipients = fixture.core.group_recipients(cause);
-        if (effect == GroupEffect::Cancel) {
-            CHECK(recipients.empty());  // Nonterminal fill cannot cancel.
-        } else {
+        if (effect == GroupEffect::Reduce) {
             CHECK(recipients == (std::vector<RequestHandle>{recipient, flatten}));
             fixture.mutation(fixture.core.prepare_group_effect(cause, recipient, fixture.ordinal));
             CHECK(std::get<RemainingUnits>(fixture.core.find_live(recipient)->remaining).q == 5);
@@ -488,28 +501,26 @@ void aggregate_groups() {
         }
         CHECK(std::get<RemainingUnits>(fixture.core.find_live(excluded)->remaining).q == 8);
         CHECK(std::holds_alternative<Wait>(fixture.core.find_live(waiting)->authority));
-        const auto next = fixture.evaluate(filler, before);
-        event = fixture.fill(filler, fixture.proposal(next, before, 2), observed({}), 2);
         CHECK(event.terminal_reason == AppliedTerminalReason::TargetExhausted);
-        const EventId terminal{run, event.ordinal};
         if (effect == GroupEffect::Cancel) {
-            recipients = fixture.core.group_recipients(terminal);
             CHECK(recipients == (std::vector<RequestHandle>{recipient, flatten}));
             for (const auto& member : recipients) {
-                fixture.mutation(fixture.core.prepare_group_effect(terminal, member, fixture.ordinal));
+                fixture.mutation(fixture.core.prepare_group_effect(cause, member, fixture.ordinal));
             }
             CHECK(!fixture.core.find_live(recipient));
         }
         // Only explicit terminal dependency processing affects this waiter.
         CHECK(fixture.core.find_live(waiting));
-        fixture.mutation(fixture.core.prepare_parent_terminal(terminal, waiting, fixture.ordinal));
+        fixture.mutation(fixture.core.prepare_parent_terminal(cause, waiting, fixture.ordinal));
         CHECK(!fixture.core.find_live(waiting));
     }
 
     Fixture fixture;
     auto source = selected(3); source.group = Member{2, 1, GroupEffect::Reduce};
+    source.trigger = Limit{110};
     const auto filler = fixture.put(source);
     auto small = selected(2); small.group = Member{2, 2, GroupEffect::Reduce};
+    small.trigger = Limit{120};
     const auto recipient = fixture.put(small);
     const auto before = observed({10, 20});
     const auto context = fixture.evaluate(filler, before);
@@ -547,10 +558,16 @@ void current_guard_and_price_domain() {
         proposal.resolved_price = price;
         CHECK(std::holds_alternative<PreparedExecution>(fixture.core.prepare_execution(
             target, proposal, fixture.ordinal)));
-        proposal.cursor.point.provenance = pineforge::NativePriceProvenance::ObservedPrint;
-        error_is(fixture.core.prepare_execution(target, proposal, fixture.ordinal), CoreFailure::InvalidProposal);
-        proposal.cursor = context.cursor;
     }
+    proposal.cursor.point.provenance = pineforge::NativePriceProvenance::ObservedPrint;
+    proposal.resolved_price = 0.0;
+    CHECK(std::holds_alternative<PreparedExecution>(fixture.core.prepare_execution(
+        target, proposal, fixture.ordinal)));
+    proposal.resolved_price = -1.0;
+    // expectation corrected: InvalidProposal -> prepared, because rule 18c allows fills at negative prices with a size in the call.
+    CHECK(std::holds_alternative<PreparedExecution>(fixture.core.prepare_execution(
+        target, proposal, fixture.ordinal)));
+    proposal.cursor = context.cursor;
     proposal.resolved_price = std::numeric_limits<double>::infinity();
     error_is(fixture.core.prepare_execution(target, proposal, fixture.ordinal), CoreFailure::InvalidProposal);
     proposal.resolved_price = -1;
@@ -559,10 +576,9 @@ void current_guard_and_price_domain() {
     CHECK(event.provenance() == static_cast<uint8_t>(pineforge::NativePriceProvenance::CurrentExecution));
     CHECK(event.terminal_reason == AppliedTerminalReason::TargetExhausted);
 
-    for (int mode = 0; mode < 3; ++mode) {
+    for (int mode = 1; mode < 3; ++mode) {
         Fixture rejected;
         auto request = selected();
-        if (mode == 0) request.capacity = PointBudget{1};
         if (mode == 1) request.trigger = Limit{110};
         if (mode == 2) request.trigger = Stop{105};
         const auto unsupported = rejected.put(request);
@@ -594,7 +610,8 @@ void permutations_and_immutable_receipts() {
         CHECK(applied.closed_trade_count == 1);
         CHECK(applied.definition == definition);
         CHECK(std::get<BindOpenings>(request.owner).openings == members);
-        const auto cancellation = fixture.core.cancel(target, fixture.ordinal);
+        const auto pending = fixture.put(request, target_observation);
+        const auto cancellation = fixture.core.cancel(pending, fixture.ordinal);
         CHECK(cancellation.status == CancelStatus::Cancelled);
         CHECK(std::get<BindOpenings>(applied.request().owner).openings.size() == 3);
         CHECK(std::get<OpeningsClose>(std::get<CancelledEvent>(fixture.core.history().back())

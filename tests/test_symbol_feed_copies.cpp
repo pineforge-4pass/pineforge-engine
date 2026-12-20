@@ -37,9 +37,21 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <new>
 #include <string>
 #include <vector>
+
+namespace pineforge::source {
+struct ReportSinkEquityTestAccess {
+    static auto digest(const PineStrategyHost& host) {
+        return host.calculate_symbol_data_digest();
+    }
+    static const auto& feeds(const PineStrategyHost& host) { return host.symbol_feeds_; }
+    static bool lent(const PineStrategyHost& host) { return host.symbol_feeds_lent_; }
+    static void restore(PineStrategyHost& host) { host.restore_symbol_feeds(); }
+};
+}
 
 namespace live_heap {
 
@@ -548,7 +560,76 @@ void rerun_after_a_begin_failure() {
 
 }  // namespace
 
-int main() {
+namespace {
+using Access = source::ReportSinkEquityTestAccess;
+
+void lent_digest() {
+    scenario = "same digest while the run spec owns the rows";
+    struct Idle final : source::PineStrategyHost {
+        void on_source_bar(const Bar&) override {}
+    } host;
+    host.set_syminfo_timezone("UTC");
+    host.set_syminfo_session("24x7");
+    const auto bars = make_chart();
+    const auto close = bars.front().timestamp + kMinute;
+    CHECK(host.set_symbol_feed(kKey, "1", bars.data(), &close, 1));
+    const auto held = Access::digest(host);
+    host.run(bars.data(), static_cast<int>(bars.size()), "1", "1", false);
+    CHECK(host.last_error().empty());
+    CHECK(Access::lent(host));
+    CHECK(Access::digest(host) == held);
+}
+
+template<class T>
+bool equal_bytes(const std::vector<T>& a, const std::vector<T>& b) {
+    return a.size() == b.size() && (a.empty() || !std::memcmp(a.data(), b.data(), a.size() * sizeof(T)));
+}
+
+void restored_feeds() {
+    scenario = "foreign delivery and restore leave both copies intact";
+    OneSite host;
+    prime(host);
+    const auto chart = make_chart();
+    std::vector<std::int64_t> closes;
+    std::vector<double> values;
+    for (const auto& bar : chart) {
+        closes.push_back(bar.timestamp + kMinute);
+        values.push_back(-bar.close);
+    }
+    CHECK(host.set_symbol_feed(kKey, "1", chart.data(), closes.data(), kChartBars));
+    CHECK(host.set_symbol_feed_column(kKey, "1", "x", values.data(), kChartBars));
+    const auto before = Access::feeds(host);
+    CHECK(run(host, chart));
+    CHECK(host.rows.size() == chart.size());
+    CHECK(Access::lent(host));
+    Access::restore(host);
+    CHECK(!Access::lent(host));
+    const auto* spec = host.native_state().spec;
+    CHECK(spec != nullptr);
+    if (!spec) return;
+    for (const auto* feeds : {&Access::feeds(host), &spec->instrument_feeds}) {
+        CHECK(feeds->size() == 1 && before.size() == 1);
+        if (feeds->size() != 1 || before.size() != 1) continue;
+        const auto& a = before.front();
+        const auto& b = feeds->front();
+        CHECK(a.instrument == b.instrument && a.tf == b.tf);
+        CHECK(equal_bytes(a.bars, b.bars) && equal_bytes(a.close_ms, b.close_ms));
+        CHECK(a.columns.size() == 1 && b.columns.size() == 1);
+        if (a.columns.size() == 1 && b.columns.size() == 1) {
+            CHECK(a.columns[0].name == b.columns[0].name);
+            CHECK(equal_bytes(a.columns[0].values, b.columns[0].values));
+        }
+    }
+}
+}
+
+int main(int argc, char** argv) {
+    if (argc == 2) {
+        if (std::strcmp(argv[1], "digest") == 0) lent_digest();
+        else if (std::strcmp(argv[1], "restore") == 0) restored_feeds();
+        else return 1;
+        return failures == 0 ? 0 : 1;
+    }
     install_and_run();
     inert_intrabar_path();
     rerun_after_a_door();

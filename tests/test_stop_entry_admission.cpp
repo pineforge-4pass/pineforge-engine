@@ -178,7 +178,6 @@ public:
         pyramiding_ = 0;
         slippage_ = 0;
         process_orders_on_close_ = false;
-        set_margin_call_enabled(false);
     }
     // The Pine body, called with bar_index_ on every bar.
     std::function<void(Probe&, int)> script;
@@ -213,7 +212,6 @@ public:
         for (const auto& p : placements) if (p.first == bar) return true;
         return false;
     }
-    void enable_margin_call() { set_margin_call_enabled(true); }
     void use_default_percent(double pct) {
         default_qty_type_ = QtyType::PERCENT_OF_EQUITY;
         default_qty_value_ = pct;
@@ -639,7 +637,6 @@ void test_fresh_touch_once_fill_costed_at_level() {
 void test_fresh_touch_once_margin_call_slices() {
     std::printf("-- synthetic fresh touch once margin call slices --\n");
     Probe p(2000.5, 100.0, 0.01, 1.0);
-    p.enable_margin_call();
     p.script = [&](Probe& e, int bar) {
         if (bar == BSeed) {
             e.entry_stop("S", false, 19.81, std::floor(e.equity() / 19.81),

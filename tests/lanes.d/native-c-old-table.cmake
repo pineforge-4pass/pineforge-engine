@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_native_c_old_table)
+pineforge_add_unit_test(test_native_c_old_table)

@@ -121,6 +121,7 @@ if bar_index == 2
         f"FAIL: summaries differ; docker={raw['summary']}, ctypes={host_summary}")
     for index, (actual, host) in enumerate(zip(container["trades"], native["trades"])):
         expected_trade = {k: v for k, v in host.items()
-                          if k not in ("entry_id", "exit_id", "exit_comment", "close_cause")}
+                          if k not in ("entry_id", "exit_id", "exit_comment", "close_cause",
+                                       "entry_commission")}
         assert actual == expected_trade, (
             f"FAIL: trade {index} differs; docker={actual}, ctypes={expected_trade}")

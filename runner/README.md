@@ -16,11 +16,10 @@ execution, SQLite journaling, recovery and HTTP delivery run in C++.
 
 Both hand-written C++ strategies and `pineforge-codegen-oss` output can expose
 the same strategy C ABI. The new additive native stream API is version 1;
-rebuild strategy libraries against this engine's ABI 7 before using the runner.
-A library stamped 6 or older is refused at the ABI check, and a matching library without
+rebuild strategy libraries against this engine's ABI 8 before using the runner.
+A library stamped 7 or older is refused at the ABI check, and a matching library without
 the native stream extension is refused before execution.
-<!-- expectation corrected: 6 -> 7, because the public source-adapter placement
-struct gains the exit's requested percentage. -->
+<!-- expectation corrected: 7 -> 8, because the old host-sized intent is rejected. -->
 The engine and runner are Apache-2.0. The separately distributed compiler
 retains its own source-available/commercial terms.
 
@@ -411,8 +410,9 @@ flags do not change it.
 Every scalar and array of `pf_report_t` is exported under `report`, including
 metrics, diagnostics, traces, equity points and broker hashes. Finite binary64
 numbers use 17 significant digits; undefined values are the strings `NaN`,
-`Infinity` or `-Infinity`, not omitted fields. `equity` and `open_profit` are
-the last cumulative equity point (null only when there are no points).
+`Infinity` or `-Infinity`, not omitted fields. `equity` and `open_profit` value
+the account at the latest price, even when the last curve point uses a fill
+price. Both are null when there are no points.
 `closed_trades` contains actual closed rows; `report.trades` also includes the
 engine's hypothetical range-end rows (`open_at_end=1`). Those rows and their
 range-end fees match a batch report at the same cursor; they never enqueue

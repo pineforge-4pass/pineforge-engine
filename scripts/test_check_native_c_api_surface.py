@@ -100,6 +100,33 @@ class SurfaceGuardTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("cancel_gone", err)
 
+    def test_a_declaration_over_two_lines_is_read_whole(self) -> None:
+        # The second line of each declaration opens with a type and a
+        # function-pointer parameter: neither `void` nor `bool` is a member.
+        host = (
+            "class NativeStrategyHost : public BacktestEngine {\n"
+            "public:\n"
+            "    NativeCurrentExecutionPreview visit_current_execution_profits("
+            "const NativeCurrentExecution&,\n"
+            "        void* context, void (*visit)(void*, const double*, std::size_t)) const;\n"
+            "    bool native_visit_events(uint64_t after_ordinal, void* context,\n"
+            "                             bool (*visit)(void*, const NativeMarketEvent&)) const;\n"
+            "    friend class NativeExecutionConsumer;\n"
+            "};\n")
+        self.assertEqual(guard.host_members(host),
+                         {"visit_current_execution_profits", "native_visit_events"})
+        # A real member without a row is still reported, however many lines it takes.
+        self.host.write_text(
+            HOST_TEXT.replace("    NativeStrategyHost();",
+                              "    NativeStrategyHost();\n"
+                              "    bool brand_new_capability(void* context,\n"
+                              "                              bool (*visit)(void*)) const;", 1),
+            encoding="utf-8")
+        code, err = self.run_guard()
+        self.assertEqual(code, 1)
+        self.assertIn("members with neither a C spelling nor an exclusion: "
+                      "brand_new_capability\n", err)
+
     # --- the 1.0 C boundary ---
     # A declaration can close a gap using a suffixed or prefixed spelling.
 
@@ -318,14 +345,15 @@ class EnumTwinGuardTests(unittest.TestCase):
         self.assertEqual(code, 0, err)
 
     def test_an_appended_kernel_enumerator_without_a_c_name_fails(self) -> None:
-        # The audit's R12 mutation: a kind appended after the last one (FxRoll
-        # then, IntrabarSample since R5 lane PAR-MARGIN).
-        self.edit("native_host.hpp", "    IntrabarSample = 4,\n};",
-                  "    IntrabarSample = 4,\n    Unnamed = 5,\n};")
+        # The audit's R12 mutation: a kind appended after the last one. It ran
+        # on NativeMarginCheckKind until the margin interface was removed;
+        # NativeLifecycleKind, five explicit kinds 0..4 as that one had, carries it.
+        self.edit("native_host.hpp", "    Failed = 4,\n};",
+                  "    Failed = 4,\n    Unnamed = 5,\n};")
         code, err = self.run_guard()
         self.assertEqual(code, 1)
-        self.assertIn("NativeMarginCheckKind::Unnamed (5) has no C name in "
-                      "pf_native_margin_check_kind_e", err)
+        self.assertIn("NativeLifecycleKind::Unnamed (5) has no C name in "
+                      "pf_native_lifecycle_e", err)
 
     def test_an_implicit_enumerator_appended_without_a_c_name_fails(self) -> None:
         self.edit("native_order.hpp", "    TrailTrigger = 3,\n};", "    TrailTrigger = 3,\n    Later,\n};")
@@ -336,11 +364,11 @@ class EnumTwinGuardTests(unittest.TestCase):
     def test_an_inserted_kernel_enumerator_fails(self) -> None:
         # Inserted before the last two: the C names now spell shifted values,
         # and the last one's has no C name at all.
-        self.edit("native_host.hpp", "    Calculation = 2,\n    FxRoll = 3,\n    IntrabarSample = 4,",
-                  "    Calculation = 2,\n    Inserted = 3,\n    FxRoll = 4,\n    IntrabarSample = 5,")
+        self.edit("native_host.hpp", "    Running = 2,\n    Completed = 3,\n    Failed = 4,",
+                  "    Running = 2,\n    Inserted = 3,\n    Completed = 4,\n    Failed = 5,")
         code, err = self.run_guard()
         self.assertEqual(code, 1)
-        self.assertIn("NativeMarginCheckKind::IntrabarSample (5) has no C name", err)
+        self.assertIn("NativeLifecycleKind::Failed (5) has no C name", err)
 
     def test_a_c_name_for_no_kernel_value_fails(self) -> None:
         self.edit("native_c_api.h", "    PF_NATIVE_ORIGIN_KERNEL_RISK        = 2  ",

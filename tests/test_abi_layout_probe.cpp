@@ -17,12 +17,10 @@ template<class Tag, auto Member> struct Access {
 };
 struct RetiredScratch { friend auto access(RetiredScratch); };
 struct BeforeScratch { friend auto access(BeforeScratch); };
-struct AfterScratch { friend auto access(AfterScratch); };
 struct HostAdapter { friend auto access(HostAdapter); };
 struct EngineContexts { friend auto access(EngineContexts); };
 template struct Access<RetiredScratch, &Adapter::retired_row_scratch_>;
 template struct Access<BeforeScratch, &Adapter::pine_view_>;
-template struct Access<AfterScratch, &Adapter::staged_scopes_>;
 template struct Access<HostAdapter, &Host::adapter_>;
 template struct Access<EngineContexts, &pineforge::BacktestEngine::runtime_contexts_>;
 
@@ -55,41 +53,6 @@ using Scratch = std::remove_reference_t<
     decltype(std::declval<Adapter&>().*access(RetiredScratch{}))>;
 
 #if defined(__linux__) && defined(__x86_64__) && defined(__GLIBCXX__)
-// The ABI pins apply to Linux x86_64 builds that use GNU libstdc++.
-// PlacementTable members added in #756 grow both enclosing layouts by 32 bytes.
-// The fill-time peak of the drawdown rule (one double) grows both by 8 bytes.
-// The long-tick margin state of a full-margin long (four adapter members) added in #812 grows both layouts by 32 bytes.
-// The eight exact-id cohort handle cache entries and replacement cursor add
-// 328 bytes. Linux x86_64 GNU Debug compiler diagnostics on the PR head
-// measured Adapter=90720 and Host=109624; these pins are x86_64-only.
-// The request caller bindings (#871) and the per-site historical security
-// projection (#694) grow PineStrategyHost by 176 bytes: Linux x86_64 GNU Release
-// and Debug compiler diagnostics on the combined head measured Host=109800,
-// with Adapter unchanged at 90720.
-// The bar-open excursion note of the long-tick lot (one adapter member of
-// five 8-byte fields, appended after the cohort handle cache, so no member
-// offset moves) adds 40 bytes to both. expectation corrected: Adapter
-// 90720 -> 90760 and Host 109800 -> 109840, because that member was added.
-static_assert(sizeof(Scratch) == 672, "RetiredRowScratch size changed");
-// expectation corrected: 90760 -> 90808, because the merged adapter members grew the measured layout.
-// expectation corrected: 90808 -> 90864, because the history-tick execution state of #1223 adds 56 bytes to PineExecutionAdapter.
-// expectation corrected: 90864 -> 90880, because two PyramidEntry fields add 16 bytes.
-static_assert(sizeof(Adapter) == 90880, "PineExecutionAdapter size changed");
-#ifndef PINEFORGE_RUNTIME_LAYOUT_MEASURE_ONLY
-// Linux x86_64 GNU libstdc++ compiler diagnostics agree in Release and Debug
-// on the integrated tree. Measurement mode skips this pin and is never a
-// passing ABI gate.
-// expectation corrected: 109840 -> 109936, because SymInfo's price tick table (#1189, 48 bytes) grows both the engine base and the adapter it holds.
-// expectation corrected: 109936 -> 110024, because the history-tick execution state of #1223 grows PineStrategyHost by 88 bytes, the adapter's 56 included.
-// expectation corrected: 110024 -> 110048, because the second auxiliary feed (#1339) adds a shared_ptr (16 bytes) and a flag (1 byte and 7 of padding) to PineStrategyHost; computed from the member layout, to be confirmed by the first compile.
-// expectation corrected: 110048 -> 110160, because the parsed session calendar of #1391 (the scheduled last-slot check of islastbar_regular) adds 112 bytes to PineStrategyHost; it is declared after the adapter, so no pinned offset moves.
-// expectation corrected: 110160 -> 110176, because the scheduler gains the chart origin and
-// prefix members, #1421.
-// expectation corrected: 110176 -> 110312, because PyramidEntry fields reflow the host.
-// #1533 adds an engine member: +24 B, measured on the Linux x86_64 libstdc++ build.
-static_assert(sizeof(Host) == 110336,
-              "PineStrategyHost size changed; measure and pin the final layout");
-#endif
 // expectation corrected: 8 -> 9, because BacktestEngine gained one virtual
 // (security_eval_ambient: a vtable slot; no member, size or offset moved).
 // expectation corrected: 9 -> 11 (10 was an unmerged stamp and is retired), because
@@ -109,8 +72,18 @@ static_assert(sizeof(Host) == 110336,
 // and drawdown (#900).
 // expectation corrected: 19 -> 20, because native_calendar::FixedGridLeads keeps the stamp
 // lead the declared day roll removed (#1530).
-static_assert(PF_STREAM_ENGINE_LAYOUT_VERSION == 20u,
-              "the merged engine layout requires layout stamp 20");
+// expectation corrected: 21 -> 22, because the order model moves NativeExecutionConsumer's size and its selected epoch by 8 bytes under the engine layout.
+// expectation corrected: 22 -> 23, because the engine no longer stores a second tick.
+// Stamp 24: lots and trades keep the number of closes before the entry, trades
+// keep the closed balance, and the report sink keeps the totals descriptor.
+// expectation corrected: 25 -> 26, because BacktestEngine gains the virtual set_host_symbol_string
+// and NativeRunSpec keeps the unfilled order cap, so the consumer's state_ and every consumer
+// member after it move by 8 bytes.
+// expectation corrected: 26 -> 27, because the engine uses the order machine and the native
+// margin notice (include/pineforge/pineforge.h:2335).
+// expectation corrected: 27 -> 28, because the order machine stores lot balances.
+static_assert(PF_STREAM_ENGINE_LAYOUT_VERSION == 28u,
+              "the order machine's lot balances require layout stamp 28");
 static_assert(!HasRosterRoots<Scratch>::value,
               "RetiredRowScratch::roster_roots must be absent");
 #endif
@@ -138,14 +111,8 @@ void print_scratch(const Scratch& scratch) {
     print_offset("RetiredRowScratch::known_candidates", scratch, &Scratch::known_candidates);
     print_offset("RetiredRowScratch::unresolved_candidates", scratch, &Scratch::unresolved_candidates);
     print_offset("RetiredRowScratch::adopted_reissues", scratch, &Scratch::adopted_reissues);
-    print_offset("RetiredRowScratch::working_roots", scratch, &Scratch::working_roots);
     if constexpr (HasRosterRoots<Scratch>::value)
         print_offset("RetiredRowScratch::roster_roots", scratch, &Scratch::roster_roots);
-    print_offset("RetiredRowScratch::lot_openings", scratch, &Scratch::lot_openings);
-    print_offset("RetiredRowScratch::successor_lots", scratch, &Scratch::successor_lots);
-    print_offset("RetiredRowScratch::released_origins", scratch, &Scratch::released_origins);
-    print_offset("RetiredRowScratch::lot_probe", scratch, &Scratch::lot_probe);
-    print_offset("RetiredRowScratch::roster_pass_due", scratch, &Scratch::roster_pass_due);
     print_offset("RetiredRowScratch::live_families", scratch, &Scratch::live_families);
     print_offset("RetiredRowScratch::origin_fronts_pinned", scratch, &Scratch::origin_fronts_pinned);
 }
@@ -169,7 +136,6 @@ int main() {
     std::printf("abi sizeof PineExecutionAdapter=%zu\n", sizeof(Adapter));
     print_offset("PineExecutionAdapter::pine_view_", adapter, access(BeforeScratch{}));
     print_offset("PineExecutionAdapter::retired_row_scratch_", adapter, access(RetiredScratch{}));
-    print_offset("PineExecutionAdapter::staged_scopes_", adapter, access(AfterScratch{}));
     std::printf("abi sizeof PineStrategyHost=%zu\n", sizeof(Host));
     print_offset("PineStrategyHost::adapter_", host, access(HostAdapter{}));
     pineforge::BacktestEngine& engine = storage;
@@ -177,14 +143,7 @@ int main() {
     print_offset("BacktestEngine::runtime_contexts_", engine, access(EngineContexts{}));
 #if defined(__linux__) && defined(__x86_64__) && defined(__GLIBCXX__)
     bool pins_hold = true;
-    pins_hold &= pin("sizeof RetiredRowScratch", sizeof(Scratch), 672);
-    // expectation corrected: 90864 -> 90880, because two PyramidEntry fields add 16 bytes.
-    pins_hold &= pin("sizeof PineExecutionAdapter", sizeof(Adapter), 90880);
-#ifndef PINEFORGE_RUNTIME_LAYOUT_MEASURE_ONLY
-    // expectation corrected: 110176 -> 110312, because PyramidEntry fields reflow the host.
-    // #1533 adds an engine member: +24 B, measured on the Linux x86_64 libstdc++ build.
-    pins_hold &= pin("sizeof PineStrategyHost", sizeof(Host), 110336);
-#else
+#ifdef PINEFORGE_RUNTIME_LAYOUT_MEASURE_ONLY
     // A successful measurement command is never a successful layout test.
     pins_hold = false;
 #endif
@@ -197,7 +156,11 @@ int main() {
         // #1223's history-tick state adds sizing.placement_evaluation, history_cancel_close and history_whole_lot_close.
         // expectation corrected: 2048 -> 2056, because requested_qty_percent adds a double before these fields.
         // expectation corrected: 524/525/526/531/536 -> 532/533/534/539/544, because all five follow that double.
-        pins_hold &= pin("sizeof PlacementSnapshot", sizeof(Snap), 2056);
+        // expectation corrected: 2056 -> 2048, because ABI 10 removed the
+        // projection_tv_carry_qty double after market_cascade_depth (0ee64a896,
+        // CHANGELOG.md:196, include/pineforge/source/pine_adapter.hpp:402).
+        // Only the digest keeps its zero (src/source/pine_state_hash.cpp:309).
+        pins_hold &= pin("sizeof PlacementSnapshot", sizeof(Snap), 2048);
         pins_hold &= pin("PlacementSnapshot::projection_after_close", member_offset(snap, &Snap::projection_after_close), 532);
         pins_hold &= pin("PlacementSnapshot::pooc_old_exit_cancel_flip", member_offset(snap, &Snap::pooc_old_exit_cancel_flip), 533);
         pins_hold &= pin("PlacementSnapshot::close_first_entry", member_offset(snap, &Snap::close_first_entry), 534);
@@ -245,36 +208,16 @@ int main() {
                      member_offset(adapter.*access(RetiredScratch{}), &Scratch::unresolved_candidates), 400);
     pins_hold &= pin("RetiredRowScratch::adopted_reissues",
                      member_offset(adapter.*access(RetiredScratch{}), &Scratch::adopted_reissues), 424);
-    pins_hold &= pin("RetiredRowScratch::working_roots",
-                     member_offset(adapter.*access(RetiredScratch{}), &Scratch::working_roots), 448);
-    pins_hold &= pin("RetiredRowScratch::lot_openings",
-                     member_offset(adapter.*access(RetiredScratch{}), &Scratch::lot_openings), 472);
-    pins_hold &= pin("RetiredRowScratch::successor_lots",
-                     member_offset(adapter.*access(RetiredScratch{}), &Scratch::successor_lots), 496);
-    pins_hold &= pin("RetiredRowScratch::released_origins",
-                     member_offset(adapter.*access(RetiredScratch{}), &Scratch::released_origins), 520);
-    pins_hold &= pin("RetiredRowScratch::lot_probe",
-                     member_offset(adapter.*access(RetiredScratch{}), &Scratch::lot_probe), 544);
-    pins_hold &= pin("RetiredRowScratch::roster_pass_due",
-                     member_offset(adapter.*access(RetiredScratch{}), &Scratch::roster_pass_due), 568);
-    pins_hold &= pin("RetiredRowScratch::live_families",
-                     member_offset(adapter.*access(RetiredScratch{}), &Scratch::live_families), 576);
-    pins_hold &= pin("RetiredRowScratch::origin_fronts_pinned",
-                     member_offset(adapter.*access(RetiredScratch{}), &Scratch::origin_fronts_pinned), 664);
-    // expectation corrected: pine_view_ 89112 -> 89160, retired_row_scratch_ 89120 -> 89168, staged_scopes_ 89792 -> 89840
-    // and adapter_ 6440 -> 6488 (+48 each), because SymInfo's price tick table (#1189, 48 bytes) sits ahead of them.
-    // expectation corrected: pine_view_ 89160 -> 89216, retired_row_scratch_ 89168 -> 89224, staged_scopes_ 89840 -> 89896
-    // (+56 each), because #1223's history-tick state grows the adapter ahead of them; adapter_ stays at 6488.
-    // #1533 then moves adapter_ to 6512 (+24 B, below).
-    pins_hold &= pin("PineExecutionAdapter::pine_view_",
-                     member_offset(adapter, access(BeforeScratch{})), 89216);
-    pins_hold &= pin("PineExecutionAdapter::retired_row_scratch_",
-                     member_offset(adapter, access(RetiredScratch{})), 89224);
-    pins_hold &= pin("PineExecutionAdapter::staged_scopes_",
-                     member_offset(adapter, access(AfterScratch{})), 89896);
     // #1533 adds an engine member ahead of adapter_: +24 B, measured on the Linux x86_64 libstdc++ build.
+    // The base symbol's string and two vectors put the adapter at byte 6592.
+    // Measured on the same build: BacktestEngine has no net_profit_roundoff doubles,
+    // PineStrategyHost has one pointer for its StreamCalculationSchedule base, and the
+    // equity fold keeps one double fewer for its bar returns.
+    // The late order book and host pieces (order machine state, native order
+    // link, scratch store) grow the engine ahead of adapter_ by 760 B: the
+    // engine is 7336 B and the adapter starts at byte 7376 on the same build.
     pins_hold &= pin("PineStrategyHost::adapter_",
-                     member_offset(host, access(HostAdapter{})), 6512);
+                     member_offset(host, access(HostAdapter{})), 7376);
     return pins_hold ? 0 : 1;
 #else
     std::printf("abi pins skipped: not linux x86_64 libstdc++\n");

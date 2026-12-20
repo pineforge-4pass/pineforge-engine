@@ -59,9 +59,9 @@ class CensusEvidence(unittest.TestCase):
         self.assertEqual(census.owner(copied), ("L3", False))
         subscription = (
             "std::vector<long, std::allocator<long> >::_M_fill_assign(unsigned long, long const&) "
-            "(vector.tcc:278) <- pineforge::engine_script_run_v20::NativeExecutionConsumer::"
-            "begin_timeframe_subscriptions(pineforge::engine_script_run_v20::BacktestEngine&, "
-            "pineforge::native_run_spec_v3::NativeRunSpec const&, pineforge::Bar const*, int, bool) "
+            "(vector.tcc:278) <- pineforge::engine_script_run_v23::NativeExecutionConsumer::"
+            "begin_timeframe_subscriptions(pineforge::engine_script_run_v23::BacktestEngine&, "
+            "pineforge::native_run_spec_v4::NativeRunSpec const&, pineforge::Bar const*, int, bool) "
             "(src/native_execution_consumer.cpp:9313)")
         self.assertEqual(census.owner(subscription), ("L19i (or L3/L4)", False))
         self.assertEqual(census.owner("something_else (pine_adapter.cpp)"),
@@ -69,25 +69,25 @@ class CensusEvidence(unittest.TestCase):
 
     def test_demangled_push_functions_and_element_types_name_known_lanes(self):
         command_event = "std::variant<" + ", ".join(
-            "pineforge::native_order_v8::" + name for name in (
+            "pineforge::native_order_v9::" + name for name in (
                 "AcceptedEvent", "RejectedEvent", "ReplacedEvent", "ReplaceRejectedEvent",
                 "CancelledEvent", "NotWorkingEvent", "InvalidHandleEvent", "NoEffectEvent",
                 "MatchRejectedEvent", "ExecutionAppliedEvent", "CloseBoundEvent", "ActivatedEvent",
                 "ReservationReducedEvent", "DeferredGroupAdjustmentEvent", "QuantityBoundEvent",
-                "ArmedEvent", "TermsResolvedEvent", "MarginCallEvent", "NativeRiskEvent")) + ">"
+                "ArmedEvent", "TermsResolvedEvent", "MarginCallReceipt", "NativeRiskEvent")) + ">"
         frames = (
-            ("L19a", "pineforge::native_order_v8::WorkingRequestCore::index_committed("
+            ("L19a", "pineforge::native_order_v9::WorkingRequestCore::index_committed("
              + command_event + " const&) (src/native_order.cpp:1206)"),
-            ("L19b", "std::vector<pineforge::native_order_v8::WorkingRequestCore::ReceiptKey, "
-             "std::allocator<pineforge::native_order_v8::WorkingRequestCore::ReceiptKey> >::"
+            ("L19b", "std::vector<pineforge::native_order_v9::WorkingRequestCore::ReceiptKey, "
+             "std::allocator<pineforge::native_order_v9::WorkingRequestCore::ReceiptKey> >::"
              "_M_realloc_insert<>(__gnu_cxx::__normal_iterator<"
-             "pineforge::native_order_v8::WorkingRequestCore::ReceiptKey*, "
-             "std::vector<pineforge::native_order_v8::WorkingRequestCore::ReceiptKey> >) (vector.tcc:453)"),
-            ("L19c", "std::vector<pineforge::native_order_v8::CohortReceipt, "
-             "std::allocator<pineforge::native_order_v8::CohortReceipt> >::"
+             "pineforge::native_order_v9::WorkingRequestCore::ReceiptKey*, "
+             "std::vector<pineforge::native_order_v9::WorkingRequestCore::ReceiptKey> >) (vector.tcc:453)"),
+            ("L19c", "std::vector<pineforge::native_order_v9::CohortReceipt, "
+             "std::allocator<pineforge::native_order_v9::CohortReceipt> >::"
              "_M_default_append(unsigned long) (vector.tcc:627)"),
             ("L19d", "pineforge::source::OriginRoster::push_back("
-             "pineforge::native_order_v8::RequestHandle const&) (include/pineforge/source/pine_adapter.hpp:945)"),
+             "pineforge::native_order_v9::RequestHandle const&) (include/pineforge/source/pine_adapter.hpp:945)"),
             ("L19e", "pineforge::admission::market_admission_v2::Journal::append("
              "std::variant<pineforge::admission::market_admission_v2::CommandEvent, "
              "pineforge::admission::market_admission_v2::ReviewEvent, "
@@ -97,11 +97,8 @@ class CensusEvidence(unittest.TestCase):
             ("L19h", "pineforge::source::BracketRoster::put(std::vector<unsigned char, "
              "std::allocator<unsigned char> >&, unsigned long&, unsigned long) "
              "(include/pineforge/source/pine_adapter.hpp:1025)"),
-            ("L19l", "pineforge::source::PineExecutionAdapter::note_exit_rank_key("
-             "std::__cxx11::basic_string<char> const&) (src/source/pine_adapter.cpp:6386)"),
-            ("L19l", "pineforge::source::PlacementTable::fold_sequence("
-             "pineforge::detail::IdPairStore<unsigned long>&, "
-             "pineforge::source::PlacementSnapshot const&) (include/pineforge/source/pine_adapter.hpp:864)"),
+            ("L19l", "pineforge::detail::IdPairStore<unsigned long>::lookup("
+             "std::basic_string_view<char, std::char_traits<char> >) const"),
             ("L19k", "pineforge::source::tradingview_multi_day_stamps("
              "int, pineforge::Bar const*, int, bool, std::vector<pineforge::Bar> const&, "
              "std::__cxx11::basic_string<char> const&, std::__cxx11::basic_string<char> const&, "
@@ -120,25 +117,25 @@ class CensusEvidence(unittest.TestCase):
             ("L7b/L17b", "pineforge::metrics::compute_equity_stats(pf_equity_point_s const*, long, "
              "double, std::__cxx11::basic_string<char> const&, double, double, long, double, long) "
              "(src/engine_metrics.cpp:301)"),
-            ("L8a/L8c/L18", "pineforge::engine_script_run_v20::NativeExecutionConsumer::closed_rows_digest("
+            ("L8a/L8c/L18", "pineforge::engine_script_run_v23::NativeExecutionConsumer::closed_rows_digest("
              "std::vector<pineforge::Trade, std::allocator<pineforge::Trade> > const&) const "
              "(src/native_execution_consumer.cpp:11789)"),
             ("L8a/L8c/L18", "pineforge::source::PineExecutionAdapter::set_exit_phase(unsigned long, "
              "unsigned char) (src/source/pine_adapter.cpp:6484)"),
-            ("L6b-1/L6b-2/L17a", "pineforge::engine_script_run_v20::BacktestEngine::record_equity_point(long) "
+            ("L6b-1/L6b-2/L17a", "pineforge::engine_script_run_v23::BacktestEngine::record_equity_point(long) "
              "(include/pineforge/engine.hpp:1386)"),
-            ("L6b-3", "pineforge::engine_script_run_v20::NativeExecutionConsumer::record_script_report_point("
-             "pineforge::engine_script_run_v20::BacktestEngine&, long) const "
+            ("L6b-3", "pineforge::engine_script_run_v23::NativeExecutionConsumer::record_script_report_point("
+             "pineforge::engine_script_run_v23::BacktestEngine&, long) const "
              "(src/native_execution_consumer.cpp:8852)"),
             ("L6b-3", "pineforge::source::PineStrategyHost::scheduler_record_broker_hash() "
              "(src/source/pine_strategy_host.cpp:2794)"),
-            ("L6b-3", "pineforge::engine_script_run_v20::BacktestEngine::output_bar(long, long) "
+            ("L6b-3", "pineforge::engine_script_run_v23::BacktestEngine::output_bar(long, long) "
              "(src/engine_report.cpp:445)"),
-            ("L6b-3", "pineforge::engine_script_run_v20::BacktestEngine::record_output_event(int, double, "
+            ("L6b-3", "pineforge::engine_script_run_v23::BacktestEngine::record_output_event(int, double, "
              "std::__cxx11::basic_string<char> const*) (src/engine_report.cpp:517)"),
-            ("L6b-3", "pineforge::engine_script_run_v20::BacktestEngine::trace("
+            ("L6b-3", "pineforge::engine_script_run_v23::BacktestEngine::trace("
              "std::__cxx11::basic_string<char> const&, double) (src/engine_report.cpp:37)"),
-            ("L9a/L9s/L17a", "pineforge::engine_script_run_v20::BacktestEngine::fill_metrics_section("
+            ("L9a/L9s/L17a", "pineforge::engine_script_run_v23::BacktestEngine::fill_metrics_section("
              "pineforge::ReportC*) const (src/engine_report.cpp:196)"),
         )
         for lane, frame in frames:
@@ -150,24 +147,9 @@ class CensusEvidence(unittest.TestCase):
                 self.assertFalse(row["admitted"])
                 self.assertEqual(row["bytes_per_unit"], 8.0)
 
-    def test_unfolded_vector_is_distinguished_from_placement_nodes_and_id_minima(self):
-        push = ("pineforge::source::PlacementTable::try_emplace<"
-                "pineforge::source::PlacementSnapshot const&>(unsigned long, "
-                "pineforge::source::PlacementSnapshot const&) (include/pineforge/source/pine_adapter.hpp:772)")
-        vector = "std::vector<unsigned long, std::allocator<unsigned long> >::_M_realloc_insert<unsigned long const&>()"
+    def test_placement_snapshots_are_not_id_stores(self):
         node = "std::make_unique<pineforge::source::PlacementSnapshot, pineforge::source::PlacementSnapshot const&>()"
-        self.assertEqual(census.owner(vector + " <- " + push), ("L19h", False))
-        self.assertEqual(census.owner(node + " <- " + push), ("L19j", False))
-        self.assertEqual(census.owner("pineforge::source::PlacementTable::fold_sequence("
-                         "pineforge::detail::IdPairStore<unsigned long>&, "
-                         "pineforge::source::PlacementSnapshot const&)"), ("L19l", False))
-        applied = ("pineforge::source::PineExecutionAdapter::on_applied("
-                   "pineforge::native_order_v8::ExecutionAppliedEvent const&, "
-                   "pineforge::native_driver_v5::NativeDecisionContext const&)")
-        id_node = ("std::__detail::_Hash_node<std::pair<std::__cxx11::basic_string<char> const, "
-                   "long>, true>::_Hash_node() <- " + applied)
-        self.assertEqual(census.owner(id_node), ("L19l", False))
-        self.assertEqual(census.owner(id_node.replace(", long>", ", unsigned long>")), ("L19j", False))
+        self.assertEqual(census.owner(node), ("L19j", False))
 
     def test_no_stack_or_unexpanded_tree_cannot_pass(self):
         for text in ("", massif("", 40),

@@ -136,6 +136,9 @@ inline Output run(no::TailWindowConfig windows) {
     constexpr auto links = no::WorkingRequestCore::kInlineAdjustmentIds + 1;
     for (std::size_t cycle = 0; cycle != cycles; ++cycle) {
         no::Request deferred{no::HostSized{no::HostSizedKind::Open, no::Side::Long}, "deferred", ""};
+        // Only priced orders join the reduction group. Use the same print
+        // for both limits as for the fill and the deferred terms below.
+        deferred.trigger = no::Limit{100.0};
         deferred.group = no::Member{44, 2, no::GroupEffect::Reduce};
         const auto target = driver.submit(deferred);
         std::vector<std::uint64_t> expected;
@@ -143,6 +146,7 @@ inline Output run(no::TailWindowConfig windows) {
         for (std::size_t i = 0; i != links; ++i) {
             const double units = i % 3 == 0 ? 0.1 : i % 3 == 1 ? 0.2 : 0.3;
             no::Request request{no::Transact{units}, "source", ""};
+            request.trigger = deferred.trigger;
             request.group = no::Member{44, 1, no::GroupEffect::Reduce};
             const auto source = driver.submit(request);
             const auto cause = driver.fill(source, units);

@@ -29,12 +29,8 @@
 // the declared order (`NativeExecutionConsumer`'s own resolution). Only the
 // excursion columns move.
 //
-// R5 lane H-THIN (E19): the Pine host no longer owns lot excursions; the
-// kernel's sampler (NativeExecutionConsumer::apply_excursion) samples every
-// point of the path it walks, in the order the run declares, so rows 1-3 now
-// read the kernel's numbers, which are these. The former row 4 reached the
-// host's margin-call prefix walk directly with owner facts; that walk left the
-// source layer with the model, so the row went with it.
+// OrderLink walks each bar in the order the kernel supplies and copies the
+// account's excursions to the closed trades checked below.
 #include <pineforge/engine.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
@@ -161,18 +157,10 @@ int main() {
     run_bracket("auto-long-take-profit", 0, kLowFirstBar, true,
                 99.00, 112.00, kNaN, 100.00, 112.00, 12.00, 10.00);
 
-    // 5. R5 lane F7 (audit M25): the source layer ASKS the kernel for the leg
-    //    order instead of keeping copies of the rule. Rows 1-4 pin that the
-    //    forced orders reach the adapter; this pins where the answer comes
-    //    from: pine_adapter.cpp restates the open-proximity comparison
-    //    nowhere -- the flat dual-stop observer asks too, since R5 INT24
-    //    (expectation corrected: its own `<=` tie rule, counted here as 1,
-    //    named the long entry on a tie bar whose short entry the run filled
-    //    first) -- names no private path-order helper, and
-    //    pine_path_resolve.cpp no longer carries the overload that read the
-    //    sampler's thread-local override, nor the trail-tick using-declarations
-    //    nothing in it has used since N10 deleted the trail machinery.
-#if defined(PINEFORGE_F7_ADAPTER_FILE) && defined(PINEFORGE_F7_PATH_RESOLVE_FILE)
+    // The adapter must not copy the proximity rule or choose its own tie
+    // break. OrderLink::bar asks the run's consumer for the leg order,
+    // without calling the automatic rule or importing Pine helpers.
+#if defined(PINEFORGE_F7_ADAPTER_FILE) && defined(PINEFORGE_F7_ORDER_LINK_FILE)
     {
         const auto read = [](const char* path) {
             std::string out;
@@ -201,13 +189,13 @@ int main() {
             return n;
         };
         const std::string adapter = read(PINEFORGE_F7_ADAPTER_FILE);
-        const std::string resolve = read(PINEFORGE_F7_PATH_RESOLVE_FILE);
-        CHECK(!adapter.empty() && !resolve.empty());
+        const std::string order_link = read(PINEFORGE_F7_ORDER_LINK_FILE);
+        CHECK(!adapter.empty() && !order_link.empty());
         const int restated = count(adapter, ".open) < std::abs(");
         const int observer_tie = count(adapter, ".open) <= std::abs(");
         const int helper = count(adapter, "source_path_high_first(");
-        const int override_reader = count(resolve, "bar_path_uses_high_first(")
-            + count(resolve, "using compat::pine::");
+        const int override_reader = count(order_link, "bar_path_uses_high_first(")
+            + count(order_link, "using compat::pine::");
         std::printf("source-layer path order: restated=%d observer-tie=%d helper=%d "
                     "override-reader=%d (want 0 0 0 0)\n",
                     restated, observer_tie, helper, override_reader);
@@ -217,7 +205,7 @@ int main() {
         CHECK(override_reader == 0);
     }
 #else
-    std::printf("PINEFORGE_F7_ADAPTER_FILE / PINEFORGE_F7_PATH_RESOLVE_FILE undefined\n");
+    std::printf("PINEFORGE_F7_ADAPTER_FILE / PINEFORGE_F7_ORDER_LINK_FILE undefined\n");
     CHECK(false);
 #endif
 

@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_requested_bar_after_gap)
+pineforge_add_unit_test(test_requested_bar_after_gap)

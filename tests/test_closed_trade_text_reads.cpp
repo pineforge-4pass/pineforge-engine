@@ -17,6 +17,7 @@
 #include <cstring>
 #include <exception>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -406,6 +407,48 @@ void warm(TradeLedger& ledger, Size rows) {
         (void)ledger.entry_id_at(i);
     }
 }
+
+void numeric_scan_defers_text() {
+    constexpr Size count = 200;
+    TradeLedger ledger(count + TradeLedger::kResidentRows);
+    ledger.set_scratch_directory(".");
+    auto row = tiny_trade();
+    for (Size i = 0; i < count; ++i) {
+        row.entry_id = std::to_string(i);
+        row.pnl = static_cast<double>(i);
+        row.qty = row.pnl + 1;
+        ledger.push_back(row);
+    }
+    // Displace both windows: 64 descriptors and exactly one payload tail.
+    Trade padding{};
+    padding.entry_id.assign(TradeLedger::kRecordBytes, 'p');
+    for (Size i = 0; i < TradeLedger::kResidentRows; ++i) ledger.push_back(padding);
+    REQUIRE(ledger.resident_base() == count);
+
+    for (Size i = 0; i < count; ++i) {
+        EXPECT(ledger.pnl_at(i) == static_cast<double>(i));
+        EXPECT(ledger.qty_at(i) == static_cast<double>(i + 1));
+    }
+    const auto numbers = ledger.read_cache_stats();
+    EXPECT(numbers.descriptor_read_count == count);
+    EXPECT(numbers.string_read_count == 0);
+    EXPECT(ledger.cache_size() == count);
+    const auto bytes = ledger.cache_resident_bytes();
+
+    ledger.seal(count);
+    EXPECT(ledger.entry_id_at(123) == "123");
+    const auto first = ledger.read_cache_stats();
+    EXPECT(first.string_read_count == 4);
+    EXPECT(first.string_read_bytes == 6); // "123", "c", "d", "x"
+    EXPECT(ledger.exit_id_equals(123, "x"));
+    EXPECT(ledger.read(123).exit_comment == "d");
+    const auto repeat = ledger.read_cache_stats();
+    EXPECT(repeat.string_read_count == first.string_read_count);
+    EXPECT(repeat.descriptor_read_count == count);
+    EXPECT(ledger.cache_size() == count);
+    EXPECT(ledger.cache_resident_bytes() == bytes);
+}
+
 template<Field F> constexpr View short_literal() {
     if constexpr (F == Field::EntryId) return "entry-short";
     if constexpr (F == Field::ExitId) return "exit--short";
@@ -901,7 +944,8 @@ void mutations_and_counts() {
     empty.ledger().set_scratch_directory(".");
     auto wide = first;
     wide.exit_comment.assign(kChunk + 1, 'w');
-    // Fresh file-backed payload setup must allocate before append commits.
+    // A run owns a new extent on first append, even with no page cache.
+    const detail::ScratchRun::Scope scratch(std::make_shared<detail::ScratchRun>(0));
     fails_allocation([&] { empty.ledger().push_back(wide); });
     exact_count(empty.ledger(), 0);
     empty.ledger().push_back(wide);
@@ -1400,6 +1444,7 @@ template<class Action> void run(const char* label, Action action) {
 
 int main() {
     run("controls", controls);
+    run("numeric scan defers text", numeric_scan_defers_text);
     run("entry id", field_workloads<Field::EntryId>);
     run("exit id", field_workloads<Field::ExitId>);
     run("entry comment", field_workloads<Field::EntryComment>);

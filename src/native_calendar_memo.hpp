@@ -64,10 +64,13 @@
 // whatever days they asked (retained_days, retained_span_capacity).
 
 #include <pineforge/native_calendar.hpp>
+#include <pineforge/timeframe.hpp>
 
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <pineforge/cache_policy.hpp>
+#include <pineforge/detail/native_rows.hpp>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -75,8 +78,49 @@
 namespace pineforge::native_calendar {
 inline namespace native_calendar_v2 {
 
+// Borrow the parsed calendar for repeated reads on the calling thread.
+const SessionCalendar* kept_calendar(std::string_view session, std::string_view timezone);
+// Lend an owner's binding to the existing calendar helpers for this
+// call. Only views of the owner's actual strings can use the binding.
+class CalendarUse {
+public:
+    CalendarUse(internal::CalendarBinding&, const std::string& session,
+                const std::string& zone) noexcept;
+    ~CalendarUse();
+    CalendarUse(const CalendarUse&) = delete;
+    CalendarUse& operator=(const CalendarUse&) = delete;
+    static internal::CalendarBinding* for_zone(std::string_view) noexcept;
+private:
+    friend const SessionCalendar* kept_calendar(std::string_view, std::string_view);
+    CalendarUse* previous_;
+    internal::CalendarBinding& binding_;
+    std::string_view session_, zone_;
+};
+std::size_t interval_day_bytes(const SessionCalendar&);
+std::size_t argument_window_bytes(const std::string&, const std::string&, std::int64_t);
+
+// The same window tokens serve strict calendars and callers that also
+// accept overflowing clocks or ignore an unreadable entry.
+struct WindowText {
+    struct Range {
+        int open, close, anchor, extended_open, extended_close;
+        char separator;
+        int start_day_offset, end_day_offset;
+    };
+    detail::NativeRows<Range> windows{CacheDefaults::NativeWindows{}.calendar_window_bytes, {}, {}};
+    std::uint8_t mask = 0;
+    std::string invalid_entry;
+};
+bool read_windows(std::string_view text, WindowText& result);
+const SessionCalendar& schedule_at(const SessionCalendar& calendar, int64_t ms);
+const SessionCalendar& schedule_at(const SessionCalendar& calendar, int64_t ms, int64_t& until);
+// The first instant at which this offset may change. No proven
+// interval means the caller must use the ordinary lookup again.
+int64_t offset_until(const SessionCalendar&, int64_t ms) noexcept;
+
 // Borrow the thread's cached calendar for multiple windows with a restricted weekday mask, else null.
-const SessionCalendar* window_mask_calendar(std::string_view session, std::string_view timezone);
+const SessionCalendar* window_mask_calendar(std::string_view session, std::string_view timezone,
+                                            int64_t ms);
 
 // Whether any window in the origin-to-origin cycle extends onto the following civil date.
 inline bool extends_past_midnight(const SessionCalendar& calendar) noexcept {
@@ -166,6 +210,48 @@ std::optional<NativeInterval> interval_containing(const SessionCalendar& calenda
                                                   int64_t ms,
                                                   SessionDayMemo& memo);
 
+// A period opening at T is whole. If T cuts a period, every input
+// contributing to it belongs to the cut, including those after T.
+inline bool in_partial_start_period(const std::optional<NativeInterval>& period,
+                                    std::int64_t start_ms, std::int64_t stamp) noexcept {
+    return period && period->open_ms < start_ms
+        && period->open_ms <= stamp && stamp < period->next_period_open_ms;
+}
+
+// A smaller bar belongs to the interval holding its last traded instant.
+inline auto lower_owner(const SessionCalendar& calendar, const Timeframe& parent,
+                        const NativeInterval& slot, SessionDayMemo& memo) {
+    return interval_containing(calendar, parent, slot.last_traded_close_ms - 1, memo);
+}
+
+inline bool can_straddle(const Timeframe& input, const Timeframe& chart) {
+    return input.is_fixed() && chart.is_fixed()
+        && compatibility(input, chart).pairing == TimeframePairing::IndivisibleFixed;
+}
+
+// Aligned input opens already identify their chart interval. When the
+// clocks do not divide, use the same owner as the smaller bar's walk.
+inline auto chart_for_input(const SessionCalendar& calendar, const Timeframe& chart,
+                            const Timeframe& input, int64_t stamp, SessionDayMemo& memo) {
+    if (can_straddle(input, chart)) {
+        const auto cell = interval_containing(calendar, input, stamp, memo);
+        if (cell && cell->last_traded_close_ms > cell->eligible_open_ms)
+            return lower_owner(calendar, chart, *cell, memo);
+    }
+    return interval_containing(calendar, chart, stamp, memo);
+}
+
+// A crossing bar starts before the boundary but trades into its new owner.
+inline int64_t lower_cut(const SessionCalendar& calendar, const Timeframe& parent,
+                         const Timeframe& input, int64_t boundary, SessionDayMemo& memo) {
+    if (!can_straddle(input, parent)) return boundary;
+    const auto cell = interval_containing(calendar, input, boundary, memo);
+    if (!cell || cell->eligible_open_ms >= boundary || cell->last_traded_close_ms <= boundary)
+        return boundary;
+    const auto owner = lower_owner(calendar, parent, *cell, memo);
+    return owner && owner->open_ms >= boundary ? cell->eligible_open_ms : boundary;
+}
+
 // Value for value what session_day_at(calendar, ms) answers.
 std::optional<NativeSessionDay> session_day_at(const SessionCalendar& calendar,
                                                int64_t ms,
@@ -193,15 +279,12 @@ bool utc_calendar(const SessionCalendar& calendar, SessionDayMemo& memo);
 // libc (native_calendar.cpp, "Certified session-day cycles"). nullopt
 // otherwise -- the zone alone decided that, and nothing was resolved -- and
 // when no session day holds `ms`. A grid lead relative to the stamp still
-// uses exact lookup. A stamp lead is reported separately: a fixed cell uses
-// the earlier origin and the hour before the next trading cycle may need
-// that next cycle's spans.
+// uses exact lookup.
 struct CycleCertificate {
     int64_t origin_ms = 0;
     int64_t next_origin_ms = 0;
     int64_t ordinal = 0;
     std::vector<std::pair<int64_t, int64_t>> spans;
-    int64_t stamp_lead_ms = 0;
 };
 std::optional<CycleCertificate> cycle_certificate(const SessionCalendar& calendar,
                                                   int64_t ms,

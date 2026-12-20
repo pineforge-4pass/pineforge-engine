@@ -210,7 +210,6 @@ void submission_rules() {
 
     no::Request sized_open{no::HostSized{no::HostSizedKind::Open, no::Side::Long}, "", ""};
     sized_open.trigger = no::Stop{101.0};
-    sized_open.capacity = no::PointBudget{2.0};
     sized_open.group = no::Member{9, 1, no::GroupEffect::Reduce};
     const auto accepted_open = fixture.submit(sized_open);
     CHECK(accepted_open.status == no::SubmitStatus::Accepted);
@@ -256,23 +255,30 @@ void submission_rules() {
     reverse_group.group = no::Member{10, 1, no::GroupEffect::Reduce};
     CHECK(fixture.submit(reverse_group).reason == no::RequestRejectReason::InvalidGroup);
 
-    no::Request reverse_budget{no::ReverseTo{1.0}, "", ""};
-    reverse_budget.capacity = no::PointBudget{1.0};
-    CHECK(fixture.submit(reverse_budget).reason == no::RequestRejectReason::InvalidCapacity);
-
     no::Request reverse_bound{no::ReverseTo{1.0}, "", ""};
     reverse_bound.owner = no::BindOpening{{fixture.run, 1}, 1};
     CHECK(fixture.submit(reverse_bound).reason == no::RequestRejectReason::InvalidOwner);
 
-    no::Request reverse{no::ReverseTo{-1.0}, "", ""};
-    reverse.trigger = no::Trail{1.0, std::nullopt};
-    CHECK(fixture.submit(reverse).status == no::SubmitStatus::Accepted);
+    const no::OrderIntent openings[] = {
+        no::ReverseTo{-1.0}, no::Transact{-1.0},
+        no::Sized{no::Side::Short, no::CashValue{100.0}},
+        no::HostSized{no::HostSizedKind::Open, no::Side::Short}
+    };
+    for (const auto& intent : openings) {
+        no::Request trail{intent, "", "", no::Trail{1.0, std::nullopt}};
+        const auto submitted = fixture.submit(trail);
+        CHECK(submitted.status == no::SubmitStatus::Rejected);
+        CHECK(submitted.reason == no::RequestRejectReason::InvalidTrigger);
+        const auto replacement = fixture.core.replace(*replaceable_result.handle, trail, 0,
+                                                       fixture.incarnation, fixture.ordinal);
+        CHECK(replacement.status == no::ReplaceStatus::ReplaceRejected);
+        CHECK(replacement.reason == no::RequestRejectReason::InvalidTrigger);
+    }
 }
 
 void deferred_allowance_and_binding() {
     Fixture host("deferred-allowance");
     no::Request request{no::HostSized{no::HostSizedKind::Open, no::Side::Long}, "host", ""};
-    request.capacity = no::PointBudget{2.0};
     const auto submitted = host.submit(request);
     REQUIRE(submitted.handle);
     const auto eval = host.evaluate(*submitted.handle, flat_book());
@@ -308,11 +314,16 @@ void deferred_allowance_and_binding() {
     CHECK(std::get<no::RemainingUnits>(bound->remaining).q == 5.0);
     const auto* host_allowance = std::get_if<no::AllowanceUnits>(&bound->allowance);
     REQUIRE(host_allowance);
-    CHECK(host_allowance->initial == 2.0 && host_allowance->left == 2.0);
+    // rules :150,152. expectation corrected: 2 -> 5, because the whole
+    // resolved quantity is available at this point; there is no point cap.
+    CHECK(host_allowance->initial == 5.0 && host_allowance->left == 5.0);
+    const auto* granted = std::get_if<no::AllowanceUnits>(&receipt.allowance_after);
+    REQUIRE(granted);
+    CHECK(granted->point_ordinal == eval.cursor.point.ordinal);
+    CHECK(granted->initial == host_allowance->initial && granted->left == host_allowance->left);
 
     Fixture explicit_request("explicit-allowance");
     no::Request explicit_open{no::Transact{5.0}, "explicit", ""};
-    explicit_open.capacity = no::PointBudget{2.0};
     const auto explicit_submitted = explicit_request.submit(explicit_open);
     REQUIRE(explicit_submitted.handle);
     const auto explicit_eval = explicit_request.evaluate(*explicit_submitted.handle, flat_book(),
@@ -333,7 +344,8 @@ void deferred_allowance_and_binding() {
     const auto* after_price_only = host.core.find_live(*submitted.handle);
     REQUIRE(after_price_only);
     CHECK(std::get<no::RemainingUnits>(after_price_only->remaining).q == 5.0);
-    CHECK(std::get<no::AllowanceUnits>(after_price_only->allowance).left == 2.0);
+    // rules :150,152. expectation corrected: 2 -> 5, because repricing spends no units.
+    CHECK(std::get<no::AllowanceUnits>(after_price_only->allowance).left == 5.0);
 }
 
 void zero_paths_and_rejections() {
@@ -385,8 +397,12 @@ struct PendingGroup {
 
     PendingGroup() : a{}, b{} {
         no::Request first{no::Transact{0.1}, "a", ""};
+        // Only standing prices join a group (rules :179-180). The first
+        // buy fills at 100 while the second still awaits its terms.
+        first.trigger = no::Limit{100.0};
         first.group = no::Member{44, 1, no::GroupEffect::Reduce};
         no::Request second{no::HostSized{no::HostSizedKind::Open, no::Side::Long}, "b", ""};
+        second.trigger = no::Limit{99.0};
         second.group = no::Member{44, 2, no::GroupEffect::Reduce};
         const auto a_result = fixture.submit(first);
         const auto b_result = fixture.submit(second);
@@ -621,33 +637,31 @@ void plan_keyed_accounting_and_shape_validation() {
     const auto host = whole_close.submit(sized);
     REQUIRE(host.handle);
     const auto host_context = whole_close.evaluate(*host.handle, flat_book());
+    // Derived from rule 7 (machine play); no TradingView reading
     whole_close.install_mutation(whole_close.core.prepare_terms(
-        *host.handle, host_context, terms(100.0, 1.0, no::OpeningShape::CloseOpposite),
+        *host.handle, host_context, terms(100.0, 10.0, no::OpeningShape::CloseOpposite),
         whole_close.ordinal));
     const auto* bound = whole_close.core.find_live(*host.handle);
     REQUIRE(bound);
     auto flatten = proposal_at(host_context, no::ExecutionPlan{ex::Flatten{}}, 10.0, 0.0,
                                no::PositionNonflat{1, no::Side::Short});
     const auto flattened = whole_close.apply(*host.handle, flatten, flat_book());
+    // Kept at the earlier value: no TradingView reading yet.
     CHECK(flattened.filled_working == 10.0);
+    // Derived from rule 13; the old value had no TradingView reading
     CHECK(flattened.filled_working
-          > std::get<no::RemainingProjectionUnits>(flattened.remaining_before).q);
+          == std::get<no::RemainingProjectionUnits>(flattened.remaining_before).q);
     CHECK(flattened.terminal_reason == no::AppliedTerminalReason::WorkingUnitsSatisfied);
     REQUIRE(std::holds_alternative<no::RemainingProjectionUnits>(flattened.remaining_after));
     CHECK(std::get<no::RemainingProjectionUnits>(flattened.remaining_after).q == 0.0);
 
     Fixture budget("budget-shape");
     no::Request budget_request{no::HostSized{no::HostSizedKind::Open, no::Side::Long}, "budget", ""};
-    budget_request.capacity = no::PointBudget{2.0};
     const auto budget_host = budget.submit(budget_request);
     REQUIRE(budget_host.handle);
     const auto budget_context = budget.evaluate(*budget_host.handle, flat_book());
-    check_error(budget.core.prepare_terms(
-                    *budget_host.handle, budget_context,
-                    terms(100.0, 3.0, no::OpeningShape::ReverseTo), budget.ordinal),
-                no::CoreFailure::InvalidProposal);
     budget.install_mutation(budget.core.prepare_terms(
-        *budget_host.handle, budget_context, terms(100.0, 3.0), budget.ordinal));
+        *budget_host.handle, budget_context, terms(100.0, 2.0), budget.ordinal));
     auto budget_transact = proposal_at(budget_context, no::ExecutionPlan{no::Transact{2.0}}, 0.0, 2.0);
     REQUIRE(std::holds_alternative<no::PreparedExecution>(
         budget.core.prepare_execution(*budget_host.handle, budget_transact, budget.ordinal)));
@@ -681,6 +695,35 @@ void plan_keyed_accounting_and_shape_validation() {
                 no::CoreFailure::InvalidProposal);
 }
 
+void a_whole_close_cannot_exceed_its_grant() {
+    no::Sized sized;
+    sized.basis = no::CashValue{100.0};
+    sized.time = no::SizeTime::AtMatch;
+    const no::OrderIntent sources[] = {
+        sized, no::HostSized{no::HostSizedKind::Open, no::Side::Long}
+    };
+    for (const auto& source : sources) {
+        Fixture fixture("sized-flatten");
+        const auto order = fixture.submit(no::Request{source, "whole", ""});
+        REQUIRE(order.handle);
+        const auto context = fixture.evaluate(*order.handle, nonflat_book(1, no::Side::Short));
+        fixture.install_mutation(fixture.core.prepare_terms(
+            *order.handle, context, terms(100.0, 1.0, no::OpeningShape::CloseOpposite),
+            fixture.ordinal));
+        const auto flatten = proposal_at(context, ex::Flatten{}, 10.0, 0.0,
+                                         no::PositionNonflat{1, no::Side::Short});
+        // The inspected amount exceeds the grant for either sizing source.
+        check_error(fixture.core.check_execution(*order.handle, flatten, fixture.ordinal),
+                    no::CoreFailure::InvalidProposal);
+        check_error(fixture.core.prepare_execution(*order.handle, flatten, fixture.ordinal),
+                    no::CoreFailure::InvalidProposal);
+        const auto* live = fixture.core.find_live(*order.handle);
+        REQUIRE(live);
+        CHECK(std::get<no::RemainingUnits>(live->remaining).q == 1.0);
+        CHECK(std::get<no::AllowanceUnits>(live->allowance).left == 1.0);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -691,6 +734,7 @@ int main() {
         authenticated_deduction_and_terminals();
         numeric_absorption_and_chain_authentication();
         plan_keyed_accounting_and_shape_validation();
+        a_whole_close_cannot_exceed_its_grant();
     } catch (const std::exception& error) {
         ++failures;
         std::printf("FAIL exception: %s\n", error.what());

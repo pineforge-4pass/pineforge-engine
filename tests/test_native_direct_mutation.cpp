@@ -343,11 +343,15 @@ private:
 
     no::Side side() { return rng_.percent(50) ? no::Side::Long : no::Side::Short; }
 
-    no::Trigger trigger(bool anchored) {
+    no::Trigger trigger(bool anchored, const no::OrderIntent& intent) {
+        const auto* host = std::get_if<no::HostSized>(&intent);
+        const bool closing = std::holds_alternative<no::Reduce>(intent)
+            || std::holds_alternative<no::Flatten>(intent)
+            || (host && host->kind == no::HostSizedKind::Close);
         const int pick = rng_.below(100);
         if (anchored) {
             if (pick < 40) return no::Limit{0.0, rng_.percent(10)};
-            if (pick < 75) return no::Stop{0.0};
+            if (pick < 75 || !closing) return no::Stop{0.0};
             no::Trail trail;
             trail.offset = rng_.quarter(0, 8);
             if (rng_.percent(50)) trail.arm_price = 0.0;
@@ -356,7 +360,7 @@ private:
         if (pick < 20) return no::Market{};
         if (pick < 45) return no::Limit{rng_.quarter(360, 440), rng_.percent(10)};
         if (pick < 65) return no::Stop{rng_.quarter(360, 440)};
-        if (pick < 77) {
+        if (pick < 77 || !closing) {
             const double stop = rng_.quarter(360, 440);
             return no::StopLimit{stop, stop + rng_.quarter(-8, 8)};
         }
@@ -444,7 +448,7 @@ private:
             r.owner = no::BindCohort{staged_.cohorts()[static_cast<std::size_t>(
                     rng_.below(static_cast<int>(staged_.cohorts().size())))].handle};
         }
-        r.trigger = trigger(anchored);
+        r.trigger = trigger(anchored, r.intent);
         if (anchored) {
             no::FromOwnerFill from;
             from.offset = rng_.quarter(-12, 12);
@@ -452,7 +456,6 @@ private:
             from.rounding = static_cast<no::NativeAnchorRounding>(rng_.below(3));
             r.anchor = from;
         }
-        if (rng_.percent(12)) r.capacity = no::PointBudget{rng_.percent(90) ? 1.0 : 0.3};
         if (rng_.percent(30)) {
             no::Member member;
             member.group = static_cast<std::uint64_t>(rng_.between(rng_.percent(3) ? 0 : 1, 3));
@@ -1103,7 +1106,7 @@ private:
     }
 
     void margin_call() {
-        no::MarginCallEvent event;
+        no::MarginCallReceipt event;
         if (!kernel_definitions_.empty() && rng_.percent(85)) {
             event.definition = kernel_definitions_[static_cast<std::size_t>(
                     rng_.below(static_cast<int>(kernel_definitions_.size())))];
@@ -1112,14 +1115,13 @@ private:
         }
         event.applied = any_applied();
         event.cursor = cursor();
-        event.side = side();
-        event.mark = rng_.quarter(380, 420);
-        event.equity = 1000.0;
-        event.required = 500.0;
-        event.liquidation_price = event.mark - 10.0;
-        event.units = 1.0;
-        event.position_before = 2.0;
-        event.position_after = 1.0;
+        // The notice has no side; the draw stays so the random sequence of the
+        // differential run matches the one before the notice lost that member.
+        (void)side();
+        event.call.fill_price = rng_.quarter(380, 420);
+        event.call.equity = 1000.0;
+        event.call.required = 500.0;
+        event.call.units = 1.0;
         const std::uint64_t ordinal = next_ordinal();
         step("margin_call",
              [&](no::WorkingRequestCore& core) {
@@ -1448,7 +1450,6 @@ void run_fused() {
         config.margin = (index % 3) == 0;
         config.drive = (index % 6) == 5 ? l2_fused::Drive::Stream : l2_fused::Drive::Batch;
         config.owns_excursions = (index % 7) == 3;
-        config.flatten_liquidations = (index % 8) == 5;
         TracedFusedHost direct(config, true);
         TracedFusedHost staged(config, false);
         const auto a = l2_fused::run(direct, config);
@@ -1813,8 +1814,6 @@ NativeRunSpec script_spec(const ScriptConfig& config, const std::vector<Bar>& mi
         model.initial_short = 0.5;
         model.maintenance_long = 0.5;
         model.maintenance_short = 0.5;
-        model.sizing = config.seed % 2 == 0 ? NativeLiquidationSizing::Flatten
-                                            : NativeLiquidationSizing::RestoreMinimum;
         spec.margin = model;
     }
     if (config.risk) {

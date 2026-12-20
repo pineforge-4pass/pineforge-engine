@@ -1,17 +1,5 @@
-// #1518: a margin call and a refused opposite entry at one open must not put the
-// short's once-sent stop to sleep.
-//
-// A short at 100 percent of equity is sent with its exit on the first bar and
-// fills 3 units at 100 on the second. The exit has a stop at 110 and a
-// trail_points activation at 95 that no price reaches. The third bar opens at
-// 102, short of the stop. The fourth bar opens at 112, past it, where what a
-// margin call left of the short is margined again with room to spare, so no
-// further call comes to the stop's help.
-//
-// Rows:
-//   margin_call_then_gap: the third bar's open margin-calls one unit;
-//   margin_call_and_refused_turn: the same, and the long signalled on the second
-//     bar is refused at that open.
+// A short sends its stop once. One margin call buys back a unit. The
+// remaining two close through the stop or an admitted closing transaction.
 #include <pineforge/bar.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
@@ -19,7 +7,6 @@
 #include <cstdint>
 #include <cstdio>
 #include <limits>
-#include <string>
 
 namespace {
 using namespace pineforge;
@@ -29,24 +16,26 @@ constexpr double kStop = 110;
 constexpr double kTrailPoints = 500;
 constexpr double kCapital = 301;
 constexpr double kUnits = 3;
+constexpr double kCallPrice = 102;
 constexpr double kGapOpen = 112;
 constexpr std::int64_t kBarMs = 900'000;
 
+enum class Turn { None, AtOpen, AtClose };
+
 struct ExitRow {
     const char* name;
-    bool long_signal;     // strategy.entry long on the fill bar
-    double margin_short;  // 0: the short is never margin-called
-    bool stop_fills;
+    Turn turn;
 };
 
 const ExitRow kRows[] = {
-    // The issue's reported TradingView trade list (2026-12-08): after a margin call the stop
-    // fills the rest at the gap open. Invented bars; derived from the measured rule; not
-    // measured: the numbers.
-    {"margin_call_then_gap", false, 100, true},
-    // The issue's reported TradingView trade list (2026-12-08), with the opposite signal it had on
-    // the entry bar. Invented bars; derived from the measured rule; not measured: the numbers.
-    {"margin_call_and_refused_turn", true, 100, true},
+    // #1518, TradingView: one call at the open, then the stop. Expected green on the base.
+    {"margin_call_then_gap", Turn::None},
+    // #1518, TradingView: the refused turn at that open leaves the stop active. Expected green on the base.
+    {"margin_call_and_refused_turn", Turn::AtOpen},
+    // Derived on invented bars. After the call, equity is 301 - 2 + 2 = 301.
+    // At 200% margin the three-unit opening needs 3 * 99 * 2 = 594.
+    // expectation corrected: whole refusal -> close only, because money is short at submit.
+    {"intrabar_call_then_refused_close_turn", Turn::AtClose},
 };
 
 class Host final : public source::PineStrategyHost {
@@ -58,11 +47,13 @@ public:
         config.default_qty_type = static_cast<int>(QtyType::PERCENT_OF_EQUITY);
         config.default_qty_value = 100.0;
         config.pyramiding = 1;
-        config.margin_long = 100.0;
-        config.margin_short = row.margin_short;
-        config.process_orders_on_close = false;
+        // The higher margin prices the opening out at the close.
+        config.margin_long = row.turn == Turn::AtClose ? 200.0 : 100.0;
+        config.margin_short = 100.0;
+        config.process_orders_on_close = row.turn == Turn::AtClose;
         config.calc_on_order_fills = false;
         configure_pine_strategy(config);
+        set_syminfo_string("tickerid", "AAA:XXX");
         set_syminfo_mintick(0.01);
         set_syminfo_metadata("qty_step", 1.0);
     }
@@ -73,55 +64,82 @@ public:
             strategy_entry("S", false);
             strategy_exit("X", "S", kNaN, kStop, kTrailPoints);
         }
-        if (index == 1 && row_.long_signal) strategy_entry("L", true);
+        if (index == 1 && row_.turn != Turn::None) {
+            trades_before_turn = trade_count();
+            units_before_turn = signed_position_size();
+            strategy_entry("L", true);
+            // Read the transaction while it is working, before the closing round.
+            const auto& orders = source_pending_view();
+            if (orders.size() == 1 && orders.front().id == "L" && orders.front().is_long)
+                buy_units = orders.front().frozen_market_transaction_units;
+        }
         if (index == 3) position_on_gap_bar = signed_position_size();
     }
 
     double position_on_gap_bar = kNaN;
+    int trades_before_turn = -1;
+    double units_before_turn = kNaN;
+    double buy_units = kNaN;
 
 private:
     const ExitRow& row_;
 };
 
 int check_row(const ExitRow& row) {
+    const bool at_close = row.turn == Turn::AtClose;
     const Bar bars[] = {
         {100, 100, 100, 100, 1.0, kBarMs},
-        {100, 100, 99, 99, 1.0, 2 * kBarMs},
-        {102, 102, 99, 99, 1.0, 3 * kBarMs},
+        {100, at_close ? kCallPrice : 100, 99, 99, 1.0, 2 * kBarMs},
+        {kCallPrice, kCallPrice, 99, 99, 1.0, 3 * kBarMs},
         {kGapOpen, kGapOpen, 111, 111, 1.0, 4 * kBarMs},
         {111, 111, 111, 111, 1.0, 5 * kBarMs},
     };
     Host host(row);
     host.run(bars, 5, "15", "15");
     if (!host.last_error().empty() || std::isnan(host.position_on_gap_bar)) {
-        std::fprintf(stderr, "ROW %s NOT COMPARED: error '%s'\n", row.name,
-                     host.last_error().c_str());
+        std::fprintf(stderr, "ROW %s NOT COMPARED: expected no error and a position on the gap "
+                     "bar; got error '%s', position %g\n", row.name,
+                     host.last_error().c_str(), host.position_on_gap_bar);
         return 1;
     }
 
+    if (at_close) {
+        if (host.trades_before_turn != 1 || host.units_before_turn != -(kUnits - 1)) {
+            std::fprintf(stderr, "ROW %s NOT COMPARED: expected one trade and -2 units before "
+                         "the turn; got %d and %g\n",
+                         row.name, host.trades_before_turn, host.units_before_turn);
+            return 1;
+        }
+        if (host.buy_units != kUnits - 1) {
+            std::fprintf(stderr, "ROW %s FAIL: expected one buy of two units, got %g units\n",
+                         row.name, host.buy_units);
+            return 1;
+        }
+    }
+
+    const int call_bar = at_close ? 1 : 2;
+    const int exit_bar = at_close ? 1 : 3;
+    const char* exit_id = at_close ? "L" : "X";
+    const double exit_price = at_close ? bars[1].close : kGapOpen;
     const int trades = host.trade_count();
-    double closed = 0;
-    bool ok = row.stop_fills ? trades >= 2 : trades == 0;
-    for (int i = 0; i < trades; ++i) {
-        const Trade trade = host.get_trade(i);
-        closed += trade.qty;
-        const bool margin_call = trade.exit_comment == "Margin call" && trade.exit_bar_index == 2;
-        const bool stop = trade.exit_id == "X" && trade.exit_from_bracket
-            && trade.exit_bar_index == 3 && std::fabs(trade.exit_price - kGapOpen) <= 1e-9;
-        ok = ok && !trade.is_long && (i == trades - 1 ? stop : margin_call);
+    if (trades == 2) {
+        const Trade call = host.get_trade(0), exit = host.get_trade(1);
+        if (!call.is_long && call.entry_id == "S" && call.exit_comment == "Margin call"
+            && call.exit_bar_index == call_bar && call.qty == 1 && call.exit_price == kCallPrice
+            && !exit.is_long && exit.entry_id == "S" && exit.exit_id == exit_id && exit.exit_from_bracket == !at_close
+            && exit.exit_bar_index == exit_bar && exit.qty == kUnits - 1 && exit.exit_price == exit_price
+            && host.position_on_gap_bar == 0) {
+            std::printf("ROW %s PASS\n", row.name);
+            return 0;
+        }
+    } else {
+        std::fprintf(stderr, "ROW %s NOT COMPARED: expected two closed trades, got %d\n",
+                     row.name, trades);
+        return 1;
     }
-    // Filled: the margin calls and the stop add up to the entry. Held: all of it is still short.
-    ok = ok && std::fabs(closed - (row.stop_fills ? kUnits : 0.0)) <= 1e-9
-        && std::fabs(host.position_on_gap_bar - (row.stop_fills ? 0.0 : -kUnits)) <= 1e-9;
-    if (ok) {
-        std::printf("ROW %s PASS\n", row.name);
-        return 0;
-    }
-    std::fprintf(stderr, "ROW %s FAIL: expected %s; trades=%d position on the gap bar=%g\n",
-                 row.name,
-                 row.stop_fills ? "margin calls on bar 2, then X filling the rest on bar 3 at 112"
-                                : "no closed trade and the whole short still held",
-                 trades, host.position_on_gap_bar);
+    std::fprintf(stderr, "ROW %s FAIL: expected one unit called at %g on bar %d, "
+                 "then %s closing two at %g on bar %d; trades=%d, position=%g (expected 0)\n",
+                 row.name, kCallPrice, call_bar, exit_id, exit_price, exit_bar, trades, host.position_on_gap_bar);
     for (int i = 0; i < trades; ++i) {
         const Trade trade = host.get_trade(i);
         std::fprintf(stderr, "  trade %d: qty %g bar %d price %.4f id '%s' comment '%s'\n", i,

@@ -21,7 +21,6 @@
 #include <pineforge/engine.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 #include "oracle_fixture_config_shim.hpp"
-#include "l4b_pending_projection_shim.hpp"
 
 using namespace pineforge;
 
@@ -62,8 +61,7 @@ static Bar mk_bar(int64_t ts, double o, double h, double l, double c) {
 namespace {
 
 // Scripted stock-shaped probe: whole-share lots (qty_step 1), zero
-// commission, 1x margin both sides, margin-call emulation OFF so the sizing
-// basis and the fill-time admission arms are the only mechanisms in play.
+// commission, 1x margin on both sides.
 // The feed is deliberately NOT on-tick — that is the point of the file.
 class Probe : public pineforge::source::PineStrategyHost {
 public:
@@ -79,34 +77,30 @@ public:
         process_orders_on_close_ = false;
         slippage_ = slippage_ticks;
         set_syminfo_mintick(mintick);
-        margin_call_enabled_ = false;
     }
     // 'L' = default-sized long entry, 'S' = default-sized short entry,
-    // 'C' = close all, '.' = nothing. Every placement also records the
-    // frozen basis / qty the broker snapshot took on that bar.
+    // 'C' = close all, '.' = nothing. Each next open is the signal's
+    // rounded close, so the actual entry shows the slipped sizing price.
     std::string script;
     std::vector<double> basis_buy, basis_sell, frozen_qty;
     void on_source_bar(const Bar& /*bar*/) override {
         if (bar_index_ < 0 || bar_index_ >= (int)script.size()) return;
+        const char prior = bar_index_ ? script[bar_index_ - 1] : '.';
+        if (prior == 'L' || prior == 'S') {
+            CHECK(open_trade_entry_id(0) == (prior == 'L' ? "L" : "S"));
+            const double fill = open_trade_entry_price(0);
+            // The untraded side is the same mark with opposite slippage.
+            // derived from the rule; the old value had no TradingView reading
+            const double spread = 2.0 * slippage_ * syminfo_mintick_;
+            basis_buy.push_back(prior == 'L' ? fill : fill + spread);
+            basis_sell.push_back(prior == 'S' ? fill : fill - spread);
+            frozen_qty.push_back(std::abs(open_trade_size(0)));
+        }
         const char a = script[bar_index_];
         if (a == 'L' || a == 'S') {
             const bool is_long = a == 'L';
             const char* id = is_long ? "L" : "S";
             strategy_entry(id, is_long);
-            for (const auto& row : source_pending_view()) {
-                if (row.id != id) continue;
-                if (is_long) basis_buy.push_back(row.default_stop_sizing_price);
-                else basis_sell.push_back(row.default_stop_sizing_price);
-                // The opposite directional basis is a public tick projection
-                // of this source callback; only the placed side's quantity is
-                // read from the adapter's immutable pending projection.
-                const double opposite = nearest(nearest(current_bar_.close)
-                    + (is_long ? -1.0 : 1.0) * slippage_ * syminfo_mintick_);
-                if (is_long) basis_sell.push_back(opposite);
-                else basis_buy.push_back(opposite);
-                frozen_qty.push_back(row.frozen_default_qty);
-                break;
-            }
             return;
         }
         switch (a) {
@@ -197,8 +191,10 @@ void test_sub_penny_reversal_admitted_on_float_guard_arm() {
     std::vector<Bar> bars = {
         mk_bar(1000, 64.00, 64.25, 63.50, 64.00),
         mk_bar(2000, 64.00, 64.10, 63.50, 64.025),
-        mk_bar(3000, 64.03, 64.20, 63.90, 64.10),
-        mk_bar(4000, 64.10, 64.20, 64.05, 64.10),
+        // Keep the 640300 admission tie. The rise to 64.10 comes at
+        // the closing fill, so the full short reaches that order.
+        mk_bar(3000, 64.03, 64.03, 63.90, 64.03),
+        mk_bar(4000, 64.03, 64.03, 63.90, 64.03),
         mk_bar(5000, 64.10, 64.20, 64.05, 64.10),
     };
     eng.run(bars.data(), (int)bars.size());

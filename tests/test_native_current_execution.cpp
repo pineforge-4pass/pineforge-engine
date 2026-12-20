@@ -1,4 +1,4 @@
-// R4-A literal current-execution acceptance. ABI caller programs are separate
+// Literal current-execution acceptance. ABI caller programs are separate
 // link-only fixtures; this executable deliberately exercises native behavior.
 #include "native_current_fixture.hpp"
 using namespace r4_test;
@@ -13,7 +13,7 @@ static_assert(int(NativePriceProvenance::PartialFinalized)==6);
 static_assert(int(NativePriceProvenance::Calculation)==7);
 static_assert(int(NativePriceProvenance::CurrentExecution)==8);
 static_assert(int(no::DriverEligibilityClass::CurrentExecution)==6);
-static_assert(std::is_same_v<NativeStrategyHost,pineforge::engine_script_run_v20::NativeStrategyHost>);
+static_assert(std::is_same_v<NativeStrategyHost,pineforge::engine_script_run_v23::NativeStrategyHost>);
 static_assert(std::variant_size_v<no::ExecutionScope> == 3);
 static_assert(std::variant_size_v<ex::CloseScope> == 2);
 
@@ -36,11 +36,11 @@ void immediate_and_target_only() {
         queued=put(b,tx(7,"unrelated-market"));
         auto limit=tx(9,"unrelated-limit");limit.trigger=no::Limit{101};put(b,limit);
         auto stop=tx(9,"unrelated-stop");stop.trigger=no::Stop{99};const auto stop_h=put(b,stop);
-        auto trail=tx(-9,"unrelated-trail");trail.trigger=no::Trail{1,99};const auto trail_h=put(b,trail);
         const auto a=put(b,tx(4));
         auto child=reduce(1,"activated-child");child.owner=no::WaitForApplied{a};const auto child_h=put(b,child);
         near(b.physical_position().signed_units,0);
         const auto e=apply(b,a);near(b.physical_position().signed_units,4);
+        auto trail=reduce(9,"unrelated-trail");trail.trigger=no::Trail{1,99};const auto trail_h=put(b,trail);
         CHECK(e.opened_units==4 && e.terminal);CHECK(accounts(b)==1);
         CHECK(e.cursor.point.provenance==NativePriceProvenance::CurrentExecution);
         CHECK(e.cursor.point.ordinal>e.birth().acceptance_ordinal);
@@ -74,8 +74,6 @@ void cutoff_and_shapes() {
         CHECK(rule_preview.refusal==NativeCurrentRefusal::UnsupportedRequest);CHECK(!rule_preview.settlement_readiness);b.cancel(bad_rule);
         auto priced=tx(1);priced.trigger=no::Limit{50};const auto p=put(b,priced);
         refusal(b,p,NativeCurrentRefusal::UnsupportedRequest);b.cancel(p);
-        auto budget=tx(2);budget.capacity=no::PointBudget{1};const auto q=put(b,budget);
-        refusal(b,q,NativeCurrentRefusal::UnsupportedRequest);b.cancel(q);
         auto parent=tx(1);parent.trigger=no::Limit{50};const auto parent_h=put(b,parent);
         auto wait=reduce(1);wait.owner=no::WaitForApplied{parent_h};const auto w=put(b,wait);
         refusal(b,w,NativeCurrentRefusal::UnreadyOwner);b.cancel(w);b.cancel(parent_h);
@@ -142,12 +140,55 @@ void ordinary_anchor() {
     h.calculation=[](Host& b){put(b,tx(2));};
     h.notification=[](Host& b,const no::ExecutionAppliedEvent& e){
         auto frame=b.current_execution_point();REQUIRE(frame);
-        CHECK(frame->quote_kind==NativeCurrentQuoteKind::ExecutionAnchor);near(frame->price,100.24);
-        if(e.opened_units>0)near(apply(b,put(b,reduce(1))).resolved_price,100.04);
-        else if(b.physical_position().signed_units>0)near(apply(b,put(b,flat())).resolved_price,100.04);
+        // derived from the declared-tick rule: 100.04 rounds to 100 before slippage.
+        CHECK(frame->quote_kind==NativeCurrentQuoteKind::ExecutionAnchor);near(frame->price,100.2);
+        if(e.opened_units>0)near(apply(b,put(b,reduce(1))).resolved_price,100);
+        else if(b.physical_position().signed_units>0)near(apply(b,put(b,flat())).resolved_price,100);
     };
     run(h,s,{100.04});completed(h);CHECK(h.notified.size()==3);
 }
+// The ordinary and synchronous buys use the same opening quote.
+void one_tick_basis() {
+    for (auto grid : {NativePriceGrid::None, NativePriceGrid::QuantizeFillsAndTriggers}) {
+        Host h;
+        h.set_syminfo_metadata("pricescale", 1);
+        auto setup = spec("one-tick-basis");
+        setup.price_tick = 1;
+        setup.price_grid = grid;
+        setup.grid_rounding = NativeGridRounding::Directional;
+        setup.slippage_ticks = 1;
+        h.beginning = [](Host& b) { put(b, tx(1, "first")); };
+        // derived from the declared-tick rule: 10 plus one tick.
+        const double expected = 11;
+        h.calculation = [expected](Host& b) {
+            const auto first = events<no::ExecutionAppliedEvent>(b);
+            REQUIRE(first.size() == 1);
+            CHECK(first.front().resolved_price == expected);
+            CHECK(apply(b, put(b, tx(1, "second"))).resolved_price == expected);
+        };
+        run(h, setup, {10.2});
+        completed(h);
+        CHECK(h.physical_position().signed_units == 2);
+    }
+}
+
+void opening_fee_is_paid_at_the_fill() {
+    Host h;
+    auto setup = spec("covered-opening", 1);
+    setup.initial_capital = 100;
+    setup.initial_margin_fraction = 1;
+    h.calculation = [](Host& b) {
+        // expectation corrected: 0 units and 100 equity -> 1 and 99, because
+        // 100 covers the stated unit exactly. The fill then charges the fee.
+        const auto fill = apply(b, put(b, tx(1)));
+        CHECK(fill.opened_units == 1 && fill.current_ticket == 1);
+        CHECK(b.physical_position().signed_units == 1);
+        CHECK(b.native_marked_equity(100) == 99);
+    };
+    run(h, setup, {100});
+    completed(h);
+}
+
 void ordinary_anchor_before_floor(bool interior,bool forward) {
     Host h;auto s=spec();s.price_tick=.1;s.slippage_ticks=2;
     no::RequestHandle opening,unrelated;
@@ -173,6 +214,8 @@ void ordinary_anchor_before_floor(bool interior,bool forward) {
     };
     auto current_close=[&](Host& b,const no::Request& request){
         const auto target=put(b,request);
+        const auto accepted=events<no::AcceptedEvent>(b).back();
+        REQUIRE(accepted.handle()==target);
         const auto floor=b.native_decision_floor();
         const auto before=b.native_continuation_hash();
         const auto preview=b.inspect_current_execution(command(target));
@@ -183,6 +226,7 @@ void ordinary_anchor_before_floor(bool interior,bool forward) {
         expected_notifications.push_back(applied.ordinal);
         CHECK(applied.cursor.point.provenance==NativePriceProvenance::CurrentExecution);
         CHECK(applied.cursor.point.ordinal>applied.birth().acceptance_ordinal);
+        CHECK(applied.birth()==accepted.birth());
         CHECK(applied.birth().decision_time_lower_bound==floor);
         CHECK(applied.effective_time_ms()>=applied.birth().decision_time_lower_bound);
         CHECK(applied.effective_time_ms()>=floor);
@@ -241,39 +285,110 @@ void nonpositive(double tick,double expected) {
         apply(b,put(b,tx(1)));auto close=put(b,flat());
         auto preview=b.inspect_current_execution(command(close));CHECK(preview.settlement_readiness==ex::Status::Applied);
         near(apply(b,close).resolved_price,expected);near(b.physical_position().signed_units,0);
-        auto rejected=b.execute_current(command(put(b,tx(-1))));
-        REQUIRE(std::holds_alternative<no::MatchRejectedEvent>(rejected));
-        CHECK(std::get<no::MatchRejectedEvent>(rejected).reason==no::MatchRejectReason::NonpositivePrice);
-        CHECK(accounts(b)==2);
+        // "With a size in the call the order fills at such prices"
+        const auto opened=apply(b,put(b,tx(-1)));
+        CHECK(opened.opened_units==-1);
+        CHECK(opened.resolved_price==expected);
+        CHECK(accounts(b)==3);
         put(b,tx(-1,"ordinary-nonpositive"));
     };
-    run(h,s,{1});completed(h);CHECK(events<no::MatchRejectedEvent>(h).size()==2);CHECK(h.notified.size()==2);
+    run(h,s,{1});completed(h);
+    const auto fills=events<no::ExecutionAppliedEvent>(h);
+    REQUIRE(fills.size()==4);CHECK(h.notified.size()==4);
+    CHECK(fills.back().resolved_price==expected);CHECK(h.physical_position().signed_units==-2);
 }
 void rounded_zero() {
     Host h;auto s=spec();s.price_tick=1;
     h.calculation=[](Host& b){
-        apply(b,put(b,tx(1)));const auto target=put(b,flat());
+        // "With a size in the call the order fills at such prices"
+        // derived from the declared-tick rule: 0.4 is nearer zero.
+        CHECK(apply(b, put(b, tx(1))).resolved_price == 0);
+        const auto target=put(b,flat());
         auto p=b.inspect_current_execution(command(target,NativeCurrentPriceRule::NearestTick));
         CHECK(p.settlement_readiness==ex::Status::Applied);
         near(apply(b,target,NativeCurrentPriceRule::NearestTick).resolved_price,0);
-        auto result=b.execute_current(command(put(b,tx(1)),NativeCurrentPriceRule::NearestTick));
-        REQUIRE(std::holds_alternative<no::MatchRejectedEvent>(result));
-        CHECK(std::get<no::MatchRejectedEvent>(result).reason==no::MatchRejectReason::NonpositivePrice);
+        const auto opened=apply(b,put(b,tx(1)),NativeCurrentPriceRule::NearestTick);
+        CHECK(opened.resolved_price==0);CHECK(opened.opened_units==1);
     };
-    run(h,s,{.4});completed(h);CHECK(accounts(h)==2);CHECK(h.rows().size()==1);
+    run(h,s,{.4});completed(h);CHECK(accounts(h)==3);CHECK(h.rows().size()==1);
 }
+void limit_uses_funds_at_the_call() {
+    Host unfunded;
+    auto tight = spec("first-funding");
+    tight.initial_capital = 98;
+    tight.initial_margin_fraction = 1;
+    unfunded.calculation = [](Host& h) {
+        if (h.calculations != 1) return;
+        auto sale = tx(-.5, "other");
+        sale.trigger = no::Stop{90};
+        sale.group = no::Member{1, 1, no::GroupEffect::Cancel};
+        const auto stop = put(h, sale);
+        auto buy = tx(1, "limit");
+        buy.trigger = no::Limit{96};
+        buy.group = no::Member{1, 2, no::GroupEffect::Cancel};
+        const auto result = h.submit(buy);
+        CHECK(result.status == no::SubmitStatus::Rejected);
+        CHECK(result.reason == no::RequestRejectReason::PlacementAdmission);
+        CHECK(!result.handle);
+        const auto working = h.native_working_requests();
+        REQUIRE(working.size() == 1);
+        CHECK(working.front().definition->handle == stop);
+    };
+    REQUIRE(unfunded.configure_native(tight).status == NativeSetupStatus::Applied);
+    const Bar crossing[] = {{100, 100, 100, 100, 1, T}, {95, 101, 90, 98, 1, T+60000}};
+    unfunded.run(crossing, 2);
+    completed(unfunded);
+    // expectation corrected: 1 -> -0.5, because the refused buy leaves the sell stop working.
+    CHECK(unfunded.physical_position().signed_units == -0.5);
+    CHECK(events<no::MatchRejectedEvent>(unfunded).empty());
+    CHECK(events<no::CancelledEvent>(unfunded).empty());
+
+    Host h;
+    auto s = spec("interior-limit");
+    s.initial_capital = 190;
+    s.initial_margin_fraction = 1;
+    s.close_execution = NativeCloseExecution::NextEligiblePoint;
+    h.calculation = [](Host& b) {
+        if (b.calculations != 1) return;
+        put(b, tx(1, "before"));
+        put(b, {no::Transact{1}, "inside", "", no::Limit{96}});
+    };
+    REQUIRE(h.configure_native(s).status == NativeSetupStatus::Applied);
+    const Bar bars[] = {{100, 100, 100, 100, 1, T}, {100, 101, 95, 98, 1, T+60000}};
+    h.run(bars, 2);
+    completed(h);
+    // expectation corrected: 1 unit and a refusal -> 2 units, because both
+    // calls see a flat book and the limit gets no second test inside the bar.
+    const auto fills = events<no::ExecutionAppliedEvent>(h);
+    REQUIRE(fills.size() == 2);
+    CHECK(fills.front().resolved_price == 100);
+    CHECK(fills.back().request().label == "inside" && fills.back().resolved_price == 96);
+    CHECK(h.physical_position().signed_units == 2);
+    CHECK(events<no::MatchRejectedEvent>(h).empty());
+}
+
 void initial_margin(double capital,bool equality) {
     Host h;auto s=spec();s.initial_capital=capital;s.initial_margin_fraction=1;
     h.calculation=[&](Host& b){
         b.poison_source();apply(b,put(b,tx(1)));const auto before=b.balance();
         CHECK(b.source_pnl()==std::numeric_limits<double>::max());
-        auto target=put(b,tx(-3));auto preview=b.inspect_current_execution(command(target));
-        CHECK(preview.settlement_readiness==ex::Status::Applied); // admission is a separate decision
-        auto result=b.execute_current(command(target));
-        if(equality){REQUIRE(std::holds_alternative<no::ExecutionAppliedEvent>(result));near(b.physical_position().signed_units,-2);CHECK(b.source_pnl()==std::numeric_limits<double>::max());}
-        else {REQUIRE(std::holds_alternative<no::MatchRejectedEvent>(result));
-            CHECK(std::get<no::MatchRejectedEvent>(result).reason==no::MatchRejectReason::InitialMargin);
-            near(b.physical_position().signed_units,1);near(b.balance(),before);CHECK(b.rows().empty());}
+        if (!equality) {
+            // expectation corrected: fill refusal -> placement refusal, because
+            // the two short units already cost 200 at the call.
+            expect_placement_refusal(b, tx(-3));
+            CHECK(events<no::MatchRejectedEvent>(b).empty());
+            near(b.physical_position().signed_units,1);
+            near(b.balance(),before);
+            CHECK(b.rows().empty());
+            return;
+        }
+        const auto target = put(b, tx(-3));
+        const auto preview = b.inspect_current_execution(command(target));
+        CHECK(preview.settlement_readiness == ex::Status::Applied);
+        const auto result = b.execute_current(command(target));
+        REQUIRE(std::holds_alternative<no::ExecutionAppliedEvent>(result));
+        near(b.physical_position().signed_units,-2);
+        CHECK(b.source_pnl()==std::numeric_limits<double>::max());
     };
     run(h,s,{100});completed(h);CHECK(h.notified.size()==size_t(equality?2:1));
 }
@@ -293,14 +408,17 @@ void preview_boundaries(int which) {
             auto result=b.execute_current(command(target));CHECK(std::holds_alternative<no::NoEffectEvent>(result));}
         if(which==1){CHECK(preview.settlement_readiness==ex::Status::Applied);
             CHECK(preview.account.status==ex::Status::InvalidAccounting);CHECK(preview.closed_row_pnl.empty());preflight=true;throw std::runtime_error("source-preflight-first");}
+        // Both checks add the finite gain to DBL_MAX; the sum overflows.
         if(which==2){CHECK(preview.settlement_readiness==ex::Status::InvalidAccounting);
-            CHECK(preview.account.status==ex::Status::Applied);CHECK(preview.closed_row_pnl.empty());b.cancel(target);}
+            CHECK(preview.account.status==ex::Status::InvalidAccounting);CHECK(preview.closed_row_pnl.empty());b.cancel(target);}
         if(which==3){CHECK(preview.settlement_readiness==ex::Status::Applied);
             CHECK(preview.account.status==ex::Status::Applied);REQUIRE(preview.closed_row_pnl.size()==1);
             near(preview.closed_row_pnl[0],100);preflight=true;throw std::runtime_error("source-preflight-first");}
         returned=true;
     };
-    run(h,s,{which==2?std::numeric_limits<double>::max()/2:100});
+    // One ULP at DBL_MAX: unlike 100 it changes the sum, and unlike
+    // DBL_MAX / 2 it still has a finite count of 0.01 ticks (rule 1).
+    run(h,s,{which==2?0x1p971:100});
     if(which==1||which==3){CHECK(preflight&&!returned);CHECK(h.native_state().kind==NativeLifecycleKind::Failed);
         CHECK(h.native_state().failure.code==NativeFailureCode::CallbackException);CHECK(h.last_error().find("source-preflight-first")!=std::string::npos);}
     else completed(h);
@@ -322,7 +440,7 @@ void failure_boundaries(int which) {
     // expectation corrected (which==2): the physical commit's notification was
     // not delivered, the end-of-callback projection check failing the run first
     // -> it is delivered, and the run fails at the pump's end (Input, ordinal 0),
-    // because v19 compares the projection per pump (V19-C). An in-callback
+    // because the projection is compared per pump. An in-callback
     // execution still compares first (which==0): its own precondition.
     if(which==2){CHECK(h.native_state().failure.code==NativeFailureCode::ProjectionMismatch);
         CHECK(h.native_state().failure.operation==NativeFailureOperation::Input);
@@ -335,21 +453,30 @@ void failure_boundaries(int which) {
 }
 }
 int main() {
+    test("limit uses funds at the call", limit_uses_funds_at_the_call);
     test("synchronous target only and preview nonauthority",immediate_and_target_only);
     test("phase/handle/shape/replacement",cutoff_and_shapes);
     test("FIFO and exact callback cutoff",[]{fifo_cutoff_lifetime(false);});
     test("forward FIFO event lifetime",[]{fifo_cutoff_lifetime(true);});
     test("140 explicit executions",unbounded_explicit);
-    test("AsPresented inherited quote",[]{prices(NativeCurrentPriceRule::AsPresented,100.24);});
+    // derived from the declared-tick rule: two ticks above 100.
+    test("AsPresented inherited quote",[]{prices(NativeCurrentPriceRule::AsPresented,100.2);});
+    test("one tick basis",one_tick_basis);
+    test("opening fee reduces available funds",opening_fee_is_paid_at_the_fill);
     test("NearestTick inherited quote",[]{prices(NativeCurrentPriceRule::NearestTick,100.2);});
     test("ordinary execution anchor",ordinary_anchor);
     test("modeled-open current floor and nested anchor",[]{ordinary_anchor_before_floor(false,false);});
     test("OHLC-interior current floor and nested anchor",[]{ordinary_anchor_before_floor(true,false);});
     test("realtime modeled-open current floor and nested anchor",[]{ordinary_anchor_before_floor(false,true);});
     test("realtime OHLC-interior current floor and nested anchor",[]{ordinary_anchor_before_floor(true,true);});
-    test("zero pure close",[]{nonpositive(1,0);});test("negative pure close",[]{nonpositive(2,-1);});
+    // "With a size in the call the order fills at such prices"
+    test("zero pure close",[]{nonpositive(1,0);});
+    // derived from the declared-tick rule: 1 rounds up to 2, then the sale loses one tick.
+    test("half-tick pure close",[]{nonpositive(2,0);});
+    // One rounds to zero on a three-unit tick, then the sale loses one tick.
+    test("negative pure close",[]{nonpositive(3,-3);});
     test("round-to-zero pure close",rounded_zero);
-    test("initial margin crossing rejection",[]{initial_margin(199,false);});
+    test("initial margin refuses the turn at the call",[]{initial_margin(199,false);});
     test("initial margin equality",[]{initial_margin(200,true);});
     for(int i=0;i<4;++i)test("readiness/account/source-order discriminator",[=]{preview_boundaries(i);});
     for(int i=0;i<4;++i)test("pre/post physical failure and discard",[=]{failure_boundaries(i);});

@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_calendar_resolution_count)
+pineforge_add_unit_test(test_calendar_resolution_count)

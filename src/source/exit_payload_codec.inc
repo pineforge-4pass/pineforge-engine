@@ -167,7 +167,7 @@ void encode_payload(PayloadWriter& w, const native_order::RequestHandle& v) {
 #define PAYLOAD_MEMBERS(Type, ...) \
     void encode_payload(PayloadWriter& w, const Type& v) { __VA_ARGS__ }
 #define M(field) w.member(#field, v.field);
-PAYLOAD_MEMBERS(native_order::Transact, M(signed_units))
+PAYLOAD_MEMBERS(native_order::Transact, M(signed_units) M(roundoff))
 PAYLOAD_MEMBERS(native_order::ReverseTo, M(signed_units))
 PAYLOAD_MEMBERS(native_order::HostSized, M(kind) M(side))
 PAYLOAD_MEMBERS(native_order::CashValue, M(cash))
@@ -181,7 +181,6 @@ PAYLOAD_MEMBERS(native_order::Stop, M(price))
 PAYLOAD_MEMBERS(native_order::StopLimit, M(stop) M(limit))
 PAYLOAD_MEMBERS(native_order::TrailTicks, M(ticks))
 PAYLOAD_MEMBERS(native_order::Trail, M(offset) M(arm_price) M(ticks) M(best_seed))
-PAYLOAD_MEMBERS(native_order::PointBudget, M(units))
 PAYLOAD_MEMBERS(native_order::WaitForApplied, M(parent) M(visibility) M(first_match) M(scope))
 PAYLOAD_MEMBERS(native_order::BindOpening, M(opening) M(cycle))
 PAYLOAD_MEMBERS(native_order::CohortHandle, M(value))
@@ -198,8 +197,14 @@ void encode_payload(PayloadWriter& w, const native_order::BindOpenings& v) {
         if (w.status == ScratchStatus::ok) w.member("opening", handle);
     }
 }
+PAYLOAD_MEMBERS(native_order::Request::FillPointPriority,
+    M(open) M(path))
+PAYLOAD_MEMBERS(native_order::PathPoint, M(interval_index) M(sub_index) M(slot))
 PAYLOAD_MEMBERS(native_order::Request,
-    M(intent) M(label) M(comment) M(trigger) M(capacity) M(owner) M(group) M(anchor))
+    M(intent) M(label) M(comment) M(trigger) M(capacity) M(owner) M(group) M(anchor)
+    M(fill_priority)
+    if (v.call_ordinal) M(call_ordinal)
+    if (v.destination) w.member("destination", *v.destination);)
 
 void encode_payload(PayloadWriter& w, const OrderBirth& v) {
     w.member("cause", v.cause()); w.member("bar", v.bar()); w.member("timestamp", v.timestamp());
@@ -260,21 +265,23 @@ PAYLOAD_MEMBERS(PlacementSnapshot,
     if (!std::isnan(v.requested_qty_percent)) { M(requested_qty_percent) }
     M(is_long) M(immediately)
     M(opening) M(filled_exit) M(deferred_cohort) M(reservation_deferred_to_pending_entry)
-    M(void_issue) M(void_global_issue) M(pending_bound_exit) M(closing_loss_reentry)
+    M(void_issue) M(void_global_issue) M(pending_bound_exit)
     M(per_entry_origin) M(per_entry_units)
     M(crosses_zero) M(follow_up_fill) M(waypoint_margin_call) M(fixed_exit_reservation)
     M(frozen_market_instruction) M(frozen_market_own_units) M(frozen_market_transaction_units)
     M(frozen_market_targeted_close) M(frozen_market_target_was_long)
     M(direction_gate) M(affordability_policy_active) M(affordability_close_only)
-    M(rounded_signal_cost_close_only) M(affordability_keep_mc_close_surplus)
+    M(rounded_signal_cost_close_only)
     M(reverse_to) M(replaced_opening) M(replacement_predecessor_market) M(terms_priced_reverse)
-    M(frozen_reversal_transaction) M(placement_cycle) M(sequential_group) M(sequential_rank)
+    M(frozen_reversal_transaction) w.member("placement_cycle", v.placement_cycle());
+    if (v.opening_at_placement < 0) { M(opening_at_placement) }
+    M(sequential_group) M(sequential_rank)
     M(has_full_entry_bracket) M(paired_reversal_parent) M(preserved_by_close_all)
     M(preserved_close_all_bar) M(bracket_origin) M(fresh_origin_bypass) M(source_sequence) M(command_ordinal)
     M(placement_open_epoch) M(command_sequence) M(close_callsite_token) M(close_batch_calls)
-    M(close_first_id) M(close_first_target) M(close_first_ledger_consumed)
-    M(close_first_carry_valid) M(close_first_carry_qty) M(close_retire_ledger_whole)
-    M(close_pending_later_qty) M(placement_script_open_ms) M(placement_sub_open_ms)
+    M(close_first_id) M(send_close) M(short_margin_per_price_unit)
+    M(send_close_equity) M(close_retire_ledger_whole)
+    M(long_margin_per_price_unit) M(placement_script_open_ms) M(placement_sub_open_ms)
     M(projection_created_bar) M(projection_created_bar_pinned) M(projection_position_side)
     M(projection_after_close) M(pooc_old_exit_cancel_flip) M(close_first_entry) M(signal_price_refused)
     M(projection_over_pyramiding) M(projection_opposite_market_predecessor) M(coplaced_stop_over_pyramiding)
@@ -284,7 +291,7 @@ PAYLOAD_MEMBERS(PlacementSnapshot,
     M(projection_predecessor_market) M(projection_predecessor_exit)
     M(projection_created_during_coof) M(projection_coof_at_terminal) M(projection_coof_mid_bar)
     M(forced_execution_price) M(forced_waypoint_print) M(coof_open_stop_next_waypoint)
-    M(projection_tv_carry_qty) M(projection_default_stop_equity)
+    M(projection_default_stop_equity)
     M(projection_default_stop_signal_close) M(projection_explicit_equity)
     M(projection_explicit_signal_close) M(projection_affordability_equity)
     M(projection_affordability_signal_price) M(projection_affordability_held_qty)

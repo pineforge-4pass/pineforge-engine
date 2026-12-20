@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_pkm_counts_measure)
+pineforge_add_unit_test(test_pkm_counts_measure)

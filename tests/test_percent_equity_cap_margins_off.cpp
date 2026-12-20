@@ -65,7 +65,6 @@ public:
         commission_type_ = CommissionType::PERCENT;
         commission_value_ = 0.0;
         slippage_ = 0;
-        margin_call_enabled_ = false;
     }
 
     void on_source_bar(const Bar&) override {
@@ -166,7 +165,6 @@ public:
         commission_type_ = row.type;
         commission_value_ = row.value;
         slippage_ = 0;
-        margin_call_enabled_ = false;
     }
 
     void on_source_bar(const Bar&) override {

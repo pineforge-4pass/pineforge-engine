@@ -19,16 +19,26 @@
  */
 
 #include <pineforge/engine.hpp>
+#include <pineforge/order_action.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
 namespace pineforge {
 namespace internal {
+
+std::vector<int64_t> late_day_opens(const std::string&, const std::string&,
+                                    const std::vector<int64_t>&, detail::FeedTimes, int);
+
+// Trading date of the period boundary used by crosses_boundary (Monday for weeks).
+int64_t session_period_key(int64_t ms, const std::string& tz, const std::string& session,
+                           CalendarPeriod period);
 
 // Build the chart partition from ordered calendar days, given as open and
 // exclusive close. The caller supplies a nonempty calendar.
@@ -37,31 +47,40 @@ void build_calendar_day_partition(
     const std::vector<std::pair<int64_t, int64_t>>& days,
     std::size_t projection_cache_bytes, const std::string& scratch_directory);
 
-// Shared quantity-comparison epsilons. Both values are unchanged from the
-// bare literals they replaced — they exist purely to name the magic numbers
-// the order/fill mechanics use when deciding whether a residual quantity is
-// effectively zero.
-//
-//   kQtyEpsilon    — general partial-exit / position-quantity slack (1e-10).
-//   kOcaQtyEpsilon — tighter slack used by OCA residual-qty bookkeeping
-//                    (reduce_oca_group / OCA fully-filled check) (1e-12).
-inline constexpr double kQtyEpsilon = 1e-10;
-inline constexpr double kOcaQtyEpsilon = 1e-12;
+// A transaction spends the booked close first. Whole steps already
+// account for the entire order. In continuous units the low part of the
+// sum belongs to the opening after the opposite book has been consumed.
+inline double transaction_opening(order_action::Transact flow, double closed,
+                                  double step) noexcept {
+    const double units = std::abs(flow.signed_units);
+    if (closed == 0.0) return units;
+    const double rest = std::max(0.0, order_action::StepBalance::difference(units, closed, step));
+    return step > 0 ? rest : flow.opening_magnitude(rest);
+}
 
-// Additional named comparison thresholds. Values are byte-identical to the
-// bare literals they replace — naming them prevents accidental "harmonizing".
-//
-//   kFullPercentEps  — qty_percent >= 100 - eps means "full (100%) exit".
-//   kFullQtyEps      — qty-domain "is this a full exit" slack: qty within
-//                      1e-9 of the open position counts as full. Same value
-//                      as kFullPercentEps by coincidence, conceptually
-//                      distinct — do not merge.
-//   kSegmentDenomEps — degenerate path-segment denominator guard.
-//   kPathTimeEps     — magnifier t-value dedupe tolerance.
-inline constexpr double kFullPercentEps  = 1e-9;
-inline constexpr double kFullQtyEps      = 1e-9;
-inline constexpr double kSegmentDenomEps = 1e-15;
-inline constexpr double kPathTimeEps     = 1e-12;
+struct QuantityBalance {
+    double deducted;
+    double left;
+};
+
+// Adjacent step counts can print as the same balance. Absorb a debit
+// only if subtracting it directly also leaves the balance unchanged.
+inline double working_remainder(double before, double amount, double step) noexcept {
+    const double counted = order_action::StepBalance::difference(before, amount, step);
+    return counted == before ? before - amount : counted;
+}
+
+// A plan can take at most what earlier plans left. The same
+// capped subtraction applies to a grant, a working order and a group cut.
+inline std::optional<QuantityBalance> balance_after(double before, double requested,
+                                                    double step) noexcept {
+    if (!std::isfinite(before) || before < 0.0 || !std::isfinite(requested) || requested < 0.0)
+        return std::nullopt;
+    const double amount = std::min(before, requested);
+    const double left = working_remainder(before, amount, step);
+    if (!(left >= 0.0 && left <= before)) return std::nullopt;
+    return QuantityBalance{left == before ? 0.0 : amount, left};
+}
 
 // Among flat pending opposite ENTRY stop-only orders, which stop price is touched
 // first on the synthesized OHLC path (exactly one long + one short, both touched).
@@ -184,8 +203,8 @@ std::vector<Bar> synthesize_lower_tf_bars(const Bar& input_bar,
 // The fused-capable entries, as the counts index them: the inspection
 // (inspect_with_membership, inspect_native_reversal_v1), the projection
 // (project_with_membership, project_native_reversal_v1), the precommit
-// preview (both preview_native_settlement_commit) and the settlement
-// (settle_with_membership, settle_native_reversal_at_v1).
+// preview and settlement. Native orders use the allocated stage's inspect,
+// preview and commit paths; direct actions settle through settle_with_membership.
 enum class SettlementEntry : int { Inspect = 0, Project = 1, Preview = 2, Settle = 3 };
 inline constexpr int kSettlementEntries = 4;
 
@@ -203,6 +222,31 @@ SettlementPathCounts settlement_path_counts() noexcept;
 // Numeric values shared by settlement close rows and range-end mark rows
 // (defined beside the row builder in engine_orders.cpp).
 bool closed_row_all_finite(const Trade& trade) noexcept;
+
+// The row's P&L is net of both fees. Only its entry share belongs in the
+// cost, and that share is already in account currency, even for a split lot.
+inline double closed_trade_return_percent(const Trade& row, double point_value,
+                                          double fx, double missing = 0.0) noexcept {
+    const double entry_value = row.entry_price * row.qty * point_value * fx;
+    return return_percent(row.pnl, entry_value + row.entry_commission, missing);
+}
+
+// READ-running-1215: a closed row shows the account's result at its
+// close. Add its profit to the signed sum, then deduct the entry fees
+// still held, including the share left after a partial close.
+template<class Fold>
+void set_close_total(Trade& row, Fold& prefix, double outstanding) {
+    prefix.add(row.pnl, row.pnl_pct);
+    row.cumulative_pnl = prefix.pnl_sum - outstanding;
+}
+
+// Only the detached report row gets the caller's display text.
+inline void set_report_text(Trade& row, const std::string& entry_comment,
+                            std::string exit_id, std::string exit_comment) {
+    row.entry_comment = entry_comment;
+    row.exit_id = std::move(exit_id);
+    row.exit_comment = std::move(exit_comment);
+}
 
 // ── Report metrics (defined in engine_report.cpp) ──
 // Project one resident ledger row at a time on the sink path. Sink OFF keeps
@@ -223,6 +267,7 @@ inline TradeC report_trade_row(const Trade& t) {
     row.entry_bar_index = t.entry_bar_index;
     row.exit_bar_index = t.exit_bar_index;
     row.open_at_end = t.open_at_end ? 1 : 0;
+    row.entry_commission = t.entry_commission;
     return row;
 }
 
@@ -245,7 +290,7 @@ void compute_report_metrics(pf_metrics_t& result,
                             double first_bar_open, double last_close,
                             int64_t bars_in_market);
 // The same four blocks with the equity block's observation count stated
-// (metrics::compute_equity_stats' final parameter): the denominator of
+// separately from the path result: the denominator of
 // time_in_market_pct and nothing else. The signature above is this one with
 // observation_count = equity_len, so every ordinary report computes exactly what
 // it computed. A selected-window capture is its window anchor followed by M
@@ -258,7 +303,11 @@ void compute_report_metrics(pf_metrics_t& result,
                             double net_profit, double initial_capital,
                             const std::string& chart_timezone,
                             double first_bar_open, double last_close,
-                            int64_t bars_in_market, int64_t observation_count);
+                            int64_t bars_in_market, int64_t observation_count,
+                            const metrics::EquityExtremes* path = nullptr,
+                            std::size_t trade_window = 0,
+                            const double* closing_equity = nullptr,
+                            const metrics::FirstFill* fill = nullptr);
 
 
 }  // namespace internal

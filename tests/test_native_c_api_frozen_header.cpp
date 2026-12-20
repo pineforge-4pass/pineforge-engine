@@ -1,15 +1,15 @@
 // test_native_c_api_frozen_header.cpp — the frozen-header pairing for the
 // L13 C API.
 //
-// The include below is the whole point: tests/fixtures/native_c_api/v1 holds
+// The include below is the whole point: tests/fixtures/native_c_api/v2 holds
 // a byte-for-byte copy of <pineforge/native_c_api.h> at PF_NATIVE_API_VERSION
-// 1. It defines the header guard before pulling in <pineforge/pineforge.h>,
+// 2. It defines the header guard before pulling in <pineforge/pineforge.h>,
 // so the live header is skipped and every declaration, POD layout and size
 // constant in this translation unit is the FROZEN one. It is then linked
 // against the current runtime.
 //
 // The evidence is behavioural, not a size literal: a frozen caller sends the
-// v1 `struct_size` it was compiled with, and the current runtime must still
+// v2 `struct_size` it was compiled with, and the current runtime must still
 // accept it. The live header has appended deliberately additive tails since
 // (the request, the spec extension, the callback table and the working-row
 // readout), each publishing the earlier length as a `*_SIZE` constant the
@@ -20,8 +20,13 @@
 //
 // Everything here is written to the C subset the frozen header declares; the
 // file is C++ only so ctest can link one executable without a second C target.
+//
+// fixtures/native_c_api/v1 stays frozen as history and is no longer included:
+// the runtime now refuses a version-1 struct (PF_NATIVE_E_STRUCT), while the
+// v1 base LENGTHS (the *_V1_BASE_SIZE constants) are still accepted at version
+// 2. The two rows at the end of main() pin both.
 
-#include "fixtures/native_c_api/v1/native_c_api.h"
+#include "fixtures/native_c_api/v2/native_c_api.h"
 
 #include <cstddef>
 #include <cstdio>
@@ -50,7 +55,7 @@ static_assert(offsetof(pf_native_event_v1, struct_size) == 0, "event size prefix
 static_assert(offsetof(pf_native_decision_v1, struct_size) == 0, "decision size prefix moved");
 static_assert(offsetof(pf_native_applied_v1, struct_size) == 0, "applied size prefix moved");
 static_assert(offsetof(pf_native_run_spec_ext_v1, struct_size) == 0, "ext size prefix moved");
-static_assert(PF_NATIVE_API_VERSION == 1, "the frozen fixture is v1");
+static_assert(PF_NATIVE_API_VERSION == 2, "the frozen fixture is v2");
 
 struct FrozenState {
     pf_strategy_t host = nullptr;
@@ -65,13 +70,15 @@ struct FrozenState {
     int working_refused = 0;
     int working_overrun = 0;
     int working_fields = 0;
+    int working_base_refused = 0;
+    int working_base_overrun = 0;
     int rest_cancelled = 0;
 };
 
-// A frozen working row with a guard band behind it. pf_native_working_v1 grew
-// an additive tail (trail_has_arm_price, reserved1) after this header froze, so
-// the frozen sizeof is the runtime's PF_NATIVE_WORKING_V1_BASE_SIZE: the
-// runtime must serve it and write no byte past it.
+// A frozen working row with a guard band behind it: the runtime must serve the
+// frozen sizeof and write no byte past it. The same band guards a read at the
+// v1 base length (PF_NATIVE_WORKING_V1_BASE_SIZE, still published at version
+// 2): it must be served too, with nothing written past that length.
 struct GuardedWorkingRow {
     pf_native_working_v1 row;
     unsigned char guard[32];
@@ -91,6 +98,17 @@ void read_frozen_working_rows(FrozenState* state) {
         if (rc == PF_NATIVE_E_STRUCT) state->working_refused = 1;
         for (unsigned char byte : guarded.guard) {
             if (byte != kGuardByte) state->working_overrun = 1;
+        }
+        GuardedWorkingRow base;
+        std::memset(&base, kGuardByte, sizeof(base));
+        std::memset(&base.row, 0, PF_NATIVE_WORKING_V1_BASE_SIZE);
+        base.row.struct_size = static_cast<uint32_t>(PF_NATIVE_WORKING_V1_BASE_SIZE);
+        if (strategy_native_working_get_v1(state->host, index, &base.row) != PF_NATIVE_OK) {
+            state->working_base_refused = 1;
+        }
+        const unsigned char* base_bytes = reinterpret_cast<const unsigned char*>(&base);
+        for (size_t at = PF_NATIVE_WORKING_V1_BASE_SIZE; at < sizeof(base); ++at) {
+            if (base_bytes[at] != kGuardByte) state->working_base_overrun = 1;
         }
         if (rc != PF_NATIVE_OK || guarded.row.incarnation != state->resting) continue;
         state->working_found = 1;
@@ -246,6 +264,10 @@ int main() {
           "(the readout's base length is no longer served)");
     check(state.working_overrun == 0,
           "the current runtime wrote past the frozen caller's working row");
+    check(state.working_base_refused == 0,
+          "the current runtime refused a working row read at the v1 base length (version 2)");
+    check(state.working_base_overrun == 0,
+          "the current runtime wrote past a working row read at the v1 base length");
     check(state.working_found == 1, "the frozen reader did not find its resting request");
     check(state.working_fields == 1,
           "the frozen reader's working row does not describe its resting limit");
@@ -263,33 +285,63 @@ int main() {
     check(run_state.lifecycle == PF_NATIVE_LIFECYCLE_COMPLETED,
           "the frozen reader saw a lifecycle other than Completed");
 
-    // The frozen caller's own pf_native_run_spec_ext_v1 is the BASE layout:
-    // the live header has appended L9's risk tail since. The runtime publishes
-    // both lengths, so this struct_size must still be accepted — that is what
-    // "additive" means here, and a second host proves it without disturbing
-    // the completed run above.
-    FrozenState ext_state;
-    pf_native_callbacks_v1 ext_table;
-    std::memset(&ext_table, 0, sizeof(ext_table));
-    ext_table.struct_size = static_cast<uint32_t>(sizeof(ext_table));
-    ext_table.version = PF_NATIVE_API_VERSION;
-    ext_table.user = &ext_state;
-    ext_state.host = strategy_native_host_create_v1(&ext_table);
-    check(ext_state.host != nullptr, "the current runtime refused a second frozen table");
-    if (ext_state.host) {
+    // Two more hosts configure the spec extension at the frozen caller's own
+    // sizeof and at the v1 base length (PF_NATIVE_RUN_SPEC_EXT_V1_BASE_SIZE),
+    // both at version 2. The runtime publishes both lengths, so both must be
+    // accepted — that is what "additive" means here — without disturbing the
+    // completed run above.
+    const uint32_t ext_sizes[2] = {static_cast<uint32_t>(sizeof(pf_native_run_spec_ext_v1)),
+                                   static_cast<uint32_t>(PF_NATIVE_RUN_SPEC_EXT_V1_BASE_SIZE)};
+    for (uint32_t ext_size : ext_sizes) {
+        FrozenState ext_state;
+        pf_native_callbacks_v1 ext_table;
+        std::memset(&ext_table, 0, sizeof(ext_table));
+        ext_table.struct_size = static_cast<uint32_t>(sizeof(ext_table));
+        ext_table.version = PF_NATIVE_API_VERSION;
+        ext_table.user = &ext_state;
+        ext_state.host = strategy_native_host_create_v1(&ext_table);
+        check(ext_state.host != nullptr, "the current runtime refused a second frozen table");
+        if (!ext_state.host) continue;
         pf_native_run_spec_v1 ext_spec = frozen_spec();
         pf_native_run_spec_ext_v1 ext;
         std::memset(&ext, 0, sizeof(ext));
-        ext.struct_size = static_cast<uint32_t>(sizeof(ext));
+        ext.struct_size = ext_size;
         ext.version = PF_NATIVE_API_VERSION;
         ext.present_mask = PF_NATIVE_SPEC_EXT_REPORT;
         ext.report_policy = 1u;  // KernelRecorded
         check(strategy_configure_native_ext_v1(ext_state.host, &ext_spec, &ext) == PF_NATIVE_OK,
-              "the current runtime refused the frozen spec extension (the tail is not additive)");
+              ext_size == sizeof(pf_native_run_spec_ext_v1)
+                  ? "the current runtime refused the frozen spec extension"
+                  : "the current runtime refused the spec extension at the v1 base length (version 2)");
         check(strategy_native_run_v1(ext_state.host, bars, n, nullptr) == PF_NATIVE_OK,
               "the frozen extended run did not complete");
         strategy_native_host_free(ext_state.host);
     }
+
+    // The callback table: at the v1 base length with version 2 it is accepted;
+    // a full table that still says version 1 is a v1 caller, which the runtime
+    // detects and refuses (PF_NATIVE_E_STRUCT; create answers NULL).
+    pf_native_callbacks_v1 base_table;
+    std::memset(&base_table, 0, sizeof(base_table));
+    base_table.struct_size = static_cast<uint32_t>(PF_NATIVE_CALLBACKS_V1_BASE_SIZE);
+    base_table.version = PF_NATIVE_API_VERSION;
+    check(pf_native_validate_callbacks_v1(&base_table, nullptr) == PF_NATIVE_OK,
+          "the header refused a callback table at the v1 base length (version 2)");
+    pf_strategy_t base_host = strategy_native_host_create_v1(&base_table);
+    check(base_host != nullptr,
+          "the current runtime refused a callback table at the v1 base length (version 2)");
+    if (base_host) strategy_native_host_free(base_host);
+
+    const uint32_t kVersion1 = 1u;  // the frozen v1 fixture's PF_NATIVE_API_VERSION
+    pf_native_callbacks_v1 v1_table;
+    std::memset(&v1_table, 0, sizeof(v1_table));
+    v1_table.struct_size = static_cast<uint32_t>(sizeof(v1_table));
+    v1_table.version = kVersion1;
+    check(pf_native_validate_callbacks_v1(&v1_table, nullptr) == PF_NATIVE_E_STRUCT,
+          "the header did not refuse a version-1 callback table");
+    pf_strategy_t v1_host = strategy_native_host_create_v1(&v1_table);
+    check(v1_host == nullptr, "the current runtime accepted a version-1 callback table");
+    if (v1_host) strategy_native_host_free(v1_host);
 
     pf_native_event_v1 events[16];
     std::memset(events, 0, sizeof(events));

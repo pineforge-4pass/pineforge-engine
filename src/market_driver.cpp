@@ -13,41 +13,30 @@ inline namespace native_driver_v5 {
 
 namespace {
 
-// The legacy batch route deliberately admitted price-domain values that the
-// native market model normally refuses. Keep the ordinary native predicate
-// below strict; this exact legacy shape is available only through the hashed
-// run-spec tolerance and only for a batch-style preflight.
-bool legacy_batch_bar_structurally_valid(const Bar& bar) noexcept {
+bool finite_bar_prices_and_shape(const Bar& bar) noexcept {
     if (!std::isfinite(bar.open)) return false;
     if (!std::isfinite(bar.high)) return false;
     if (!std::isfinite(bar.low)) return false;
     if (!std::isfinite(bar.close)) return false;
     if (bar.low > std::min(bar.open, bar.close)) return false;
     if (bar.high < std::max(bar.open, bar.close)) return false;
-    return std::isnan(bar.volume) || (std::isfinite(bar.volume) && bar.volume >= 0.0);
+    return true;
 }
 
-bool legacy_stream_warmup_bar_structurally_valid(const Bar& bar) noexcept {
-    if (!std::isfinite(bar.open) || bar.open < 0.0) return false;
-    if (!std::isfinite(bar.high) || bar.high < 0.0) return false;
-    if (!std::isfinite(bar.low) || bar.low < 0.0) return false;
-    if (!std::isfinite(bar.close) || bar.close < 0.0) return false;
-    if (bar.low > std::min(bar.open, bar.close)) return false;
-    if (bar.high < std::max(bar.open, bar.close)) return false;
+bool valid_volume(const Bar& bar) noexcept {
     return std::isfinite(bar.volume) && bar.volume >= 0.0;
 }
 
 bool preflight_bar_structurally_valid(const NativeRunSpec& spec, const Bar& bar,
                                       NativeInputPolicy policy) noexcept {
+    if (native_feed_accepts_signed_prices(spec.legacy_tolerance)) {
+        return finite_bar_prices_and_shape(bar)
+            && (valid_volume(bar) || (policy == NativeInputPolicy::Batch && std::isnan(bar.volume)));
+    }
     if (policy == NativeInputPolicy::StreamWarmup
         && native_feed_tolerance_enabled(
             spec.legacy_tolerance, NativeFeedTolerance::WarmupNonNegativeOHLC)) {
-        return legacy_stream_warmup_bar_structurally_valid(bar);
-    }
-    if (policy == NativeInputPolicy::Batch
-        && native_feed_tolerance_enabled(
-            spec.legacy_tolerance, NativeFeedTolerance::BatchStructuralBars)) {
-        return legacy_batch_bar_structurally_valid(bar);
+        return finite_bar_prices_and_shape(bar) && bar.low >= 0.0 && valid_volume(bar);
     }
     return native_bar_structurally_valid(bar);
 }
@@ -64,14 +53,14 @@ bool timestamp_delta_overflows(std::int64_t previous, std::int64_t current) noex
 }  // namespace
 
 bool native_bar_structurally_valid(const Bar& bar) noexcept {
-    if (!std::isfinite(bar.open) || bar.open <= 0.0) return false;
-    if (!std::isfinite(bar.high) || bar.high <= 0.0) return false;
-    if (!std::isfinite(bar.low) || bar.low <= 0.0) return false;
-    if (!std::isfinite(bar.close) || bar.close <= 0.0) return false;
-    if (bar.low > std::min(bar.open, bar.close)) return false;
-    if (bar.high < std::max(bar.open, bar.close)) return false;
-    if (!std::isfinite(bar.volume) || bar.volume < 0.0) return false;
-    return true;
+    // Once the shape is valid, the low bounds all four prices.
+    return finite_bar_prices_and_shape(bar) && bar.low > 0.0 && valid_volume(bar);
+}
+
+bool native_live_bar_structurally_valid(const NativeRunSpec& spec, const Bar& bar) noexcept {
+    return finite_bar_prices_and_shape(bar)
+        && (native_feed_accepts_signed_prices(spec.legacy_tolerance) || bar.low > 0.0)
+        && valid_volume(bar);
 }
 
 NativeInputPreflightResult preflight_native_inputs(

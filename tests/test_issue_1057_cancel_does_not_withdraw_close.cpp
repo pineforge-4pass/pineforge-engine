@@ -101,8 +101,8 @@ int run_case(const Case& c) {
         actual_exit_bar = t0.exit_bar_index;
         ok = ok && t0.entry_id == "base" && t0.qty == 1.0
             && t0.exit_bar_index == expected_exit_bar
-            && (c.cancel_entry_control ? t0.exit_id == "__close__"
-                                       : t0.exit_id == "__close__base");
+            && (c.cancel_entry_control ? t0.exit_id == "Close position order"
+                                       : t0.exit_id == "Close entry(s) order base");
     }
     std::printf("%s %s: after_pos=%g (expected %g) exit_bar=%d (expected %d)\n",
                 ok ? "PASS" : "FAIL", c.name, host.after_pos, expected_after,

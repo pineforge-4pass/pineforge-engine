@@ -36,12 +36,10 @@ Trace switched(bool enabled, bool prepared) {
     return std::move(h.trace);
 }
 
-// Bind a close before spilling and inspect it in a callback before a stale
-// allowance can be refreshed by an Evaluate winner. All entries share one limit:
-// their wake order follows priority, with the spilled entry waking last.
-// The signal fills only half its units, leaving no resident vacancy for the
-// pre-notification bound-expiry drain to promote the spilled close into.
-// Fixture sizes and behavior are layout estimates from source, not measured.
+// Keep 4095 waiting buys older than both closes. At the gap the dormant
+// index wakes higher buy limits first, but the lower signal limit fills
+// first. Its full fill frees one slot: checking the second bound close
+// for expiry spills the first again before the callback.
 class SpilledCloseHost final : public NativeStrategyHost {
 public:
     SpilledCloseHost(bool prepared, bool enabled) {
@@ -64,11 +62,8 @@ public:
     void on_native_bar(const Bar&, const NativeDecisionContext&) override {
         if (++bar_ == 1) {
             for (std::size_t i = 0; i < resident - 1; ++i) {
-                no::Request entry{no::Transact{i == 0 ? 2.0 : 1.0},
-                    i == 0 ? "spilled-close-signal" : "spilled-close-entry", ""};
+                no::Request entry{no::Transact{1.0}, "spilled-close-entry", ""};
                 entry.trigger = no::Limit{99};
-                // min(remaining 2, budget 1) fills 1 and keeps 1 live.
-                if (i == 0) entry.capacity = no::PointBudget{1};
                 entries_.push_back(put(entry));
             }
             closes_[0] = put(close_request("spilled-close-first"));
@@ -77,8 +72,11 @@ public:
             const auto first = core.hold_live(closes_[0]);
             require(first && std::holds_alternative<no::BookClose>(first->authority),
                     "spilled-close first close was not bound before spilling");
-            // Eager spills the bound close; dormant spills the last entry.
-            // The quiet third bar binds the new tail close without filling.
+            // Eager spills the first close and then the signal. Dormant
+            // spills the last two buys, which wake ahead of the signal.
+            no::Request signal{no::Transact{1.0}, "spilled-close-signal", ""};
+            signal.trigger = no::Limit{98.5};
+            put(signal);
             closes_[1] = put(close_request("spilled-close-tail"));
             require(core.live_size() > resident && core.book_spilled(),
                     "spilled-close population did not exceed kBookMax");
@@ -92,10 +90,11 @@ public:
         require(physical_position().signed_units == 3,
                 "spilled-close signal did not add one unit to two");
         const auto& core = consumer().request_core();
-        const auto* remaining = std::get_if<no::RemainingProjectionUnits>(&e.remaining_after);
-        require(!e.terminal && remaining && remaining->q == 1
+        const auto tail = core.hold_live(entries_.back());
+        const auto* remaining = tail ? std::get_if<no::RemainingUnits>(&tail->remaining) : nullptr;
+        require(e.terminal && remaining && remaining->q == 1
                     && core.live_size() == resident + 1,
-                "spilled-close partial signal left a resident vacancy");
+                "spilled-close signal did not leave the expected working orders");
         std::array<no::Allowance, 2> allowances{};
         for (std::size_t i = 0; i < closes_.size(); ++i) {
             const auto reads = core.book_lookup_reads().rows;
@@ -107,20 +106,18 @@ public:
                     "spilled-close comparison bound to the wrong cycle or side");
             if (core.book_lookup_reads().rows > reads) ++spilled_book_closes;
             const auto* units = std::get_if<no::AllowanceUnits>(&held->allowance);
-            // Independent arithmetic: min(remaining 1, point budget 1/4) = 1/4.
-            // Neither unreachable sell limit can spend any of that budget.
+            // Neither unreachable sell limit can spend its quarter unit.
             require(units && units->initial == 0.25 && units->left == 0.25,
                     "spilled-close allowance quantity differs from hand arithmetic");
+            require(units->point_ordinal == bound.binding_cursor.point.ordinal
+                        && units->point_ordinal < e.cursor.point.ordinal,
+                    "spilled-close allowance was refreshed before comparison");
             allowances[i] = held->allowance;
         }
         dormant_rows_at_comparison = consumer().dormant_rows();
         fast_points_at_comparison = consumer().fast_points();
         wakes_at_comparison = consumer().wakes_by_price();
-        // Before any cancellation, both runs still have a spilled BookClose.
-        // Skipping allowance refresh can leave eager at Q < P, while dormant has
-        // refreshed both resident closes at P before the entry wake spilled the tail.
-        // Bound-expiry checking can swap the two closes without refreshing
-        // allowances; the partial signal keeps the resident book full.
+        // Record both binding allowances before cancelling any waiting buy.
         trace.add(160, e.cursor.point.ordinal);
         trace.add(161, std::min(std::get<no::AllowanceUnits>(allowances[0]).point_ordinal,
                                 std::get<no::AllowanceUnits>(allowances[1]).point_ordinal));
@@ -129,18 +126,16 @@ public:
         trace.add(170, native_continuation_hash());
         trace.add(171, broker_state_hash());
         saw_signal = true;
-        // Observe first, then cancel every entry, including the signal's
-        // remaining unit, so this row needs only the one partial gap fill.
-        for (std::size_t i = 0; i < entries_.size(); ++i)
-            require(cancel(entries_[i]).status == no::CancelStatus::Cancelled,
-                    "spilled-close entry cancellation refused");
+        // Only one limit trades per turn. The buys at 99 are still working.
+        for (const auto& entry : entries_)
+            require(cancel(entry).status == no::CancelStatus::Cancelled,
+                    "spilled-close cancellation answer differs");
     }
 
 private:
     static no::Request close_request(const char* label) {
-        no::Request close{no::Reduce{no::ExplicitUnits{1}}, label, ""};
+        no::Request close{no::Reduce{no::ExplicitUnits{0.25}}, label, ""};
         close.trigger = no::Limit{1000};
-        close.capacity = no::PointBudget{0.25};
         return close;
     }
     no::RequestHandle put(const no::Request& request) {
@@ -167,8 +162,10 @@ Trace switched_spilled_close(bool prepared, bool enabled) {
     h.run(bars.data(), static_cast<int>(bars.size()));
     require(h.native_state().kind == NativeLifecycleKind::Completed, h.last_error().c_str());
     require(h.saw_signal, "spilled-close comparison callback did not run");
-    require(h.spilled_book_closes > 0,
-            "spilled-close comparison had no spilled BookClose");
+    const auto spill_message = std::string("spilled-close comparison: switch ")
+        + (enabled ? "on" : "off") + (prepared ? ", prepared: " : ", unprepared: ")
+        + std::to_string(h.spilled_book_closes) + " of 2 BookClose rows on disk";
+    require(h.spilled_book_closes > 0, spill_message.c_str());
     if (enabled) {
         require(h.dormant_rows_at_comparison > 0, "enabled spilled-close run had no dormant rows at comparison");
         require(h.fast_points_at_comparison > 0, "enabled spilled-close run took no fast point before comparison");

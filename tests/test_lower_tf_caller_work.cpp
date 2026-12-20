@@ -180,13 +180,14 @@ void lower_tf_caller_work_controls() {
     // chart caller, the input caller and the first slot of the group.
     assert(fine.insertions > 0 && fine.insertions <= 3 * chart_bars);
 
-    // Chart bars: every ordered search belongs to the first one. Twice the
-    // chart bars add their rows and not one search.
+    // expectation corrected: twice the inserts -> one more per chart,
+    // because both lengths share one stretch of chart and input ids.
+    // Only the first slot of each new group needs an insertion.
     const Work longer = measure("1", 240, 2 * chart_bars);
-    if (longer.lookups != fine.lookups || longer.insertions != 2 * fine.insertions)
+    if (longer.lookups != fine.lookups || longer.insertions != fine.insertions + chart_bars)
         print_work("8 against 16 chart bars", fine, longer);
     assert(longer.lookups == fine.lookups);
-    assert(longer.insertions == 2 * fine.insertions);
+    assert(longer.insertions == fine.insertions + chart_bars);
 
     // Real input bars of the requested timeframe: one delivery per input bar,
     // and the same ceiling whether a chart bar holds 16 or 240 of them.

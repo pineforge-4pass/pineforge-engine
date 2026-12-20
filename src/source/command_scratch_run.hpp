@@ -8,6 +8,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <tuple>
 
@@ -36,12 +37,12 @@ struct ExitCommentBook {
 
 struct CommandScratchRun {
     ExitCommentBook exit_comments;
-    // Consecutive closed rows from limit fills at one opening print, from
-    // the applied receipts. Indices are global even after a ledger seal.
-    struct OpenLimitFills {
-        std::uint64_t point = 0;
-        std::size_t first = 0, end = 0;
-    } open_limits;
+    // A withdrawal frees earlier slot and close claims. The orders keep
+    // their original command ordinals and can still execute.
+    std::uint64_t claims_released_through = 0;
+    // A pending close has taken these orders out of matching. They can
+    // still be withdrawn by name during the calculation that placed it.
+    std::set<SourceId> reserved_orders;
 };
 
 } // namespace pineforge::source::detail

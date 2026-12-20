@@ -83,6 +83,7 @@ import sys
 from pathlib import Path
 
 import ci_verify
+from check_lanes_cmake_d import UNIT_PAIRS, unit_test_options
 from check_private_fixture_reads import (Unparseable, is_removed, load_removed,
                                          strip_comments)
 
@@ -115,6 +116,10 @@ TOTALS = {'absent_only': 0, 'overlay_only': 0}
 
 class Unreadable(Exception):
     pass
+
+
+class _FunctionReturn(Exception):
+    """Leave the current function even from a nested branch or loop."""
 
 
 def fail(message: str) -> None:
@@ -553,7 +558,11 @@ class Machine:
         scope.vars['ARGN'] = values[len(parameters):]
         for position, value in enumerate(values):
             scope.vars[f'ARGV{position}'] = [value]
-        scope.run(start, end)
+        scope.in_function = True
+        try:
+            scope.run(start, end)
+        except _FunctionReturn:
+            return
 
     def reaches_source_layer(self, entry) -> bool:
         """The live include-closure walk tests/CMakeLists.txt defines, with the
@@ -737,6 +746,25 @@ class Machine:
                 else:
                     raise Unreadable(f'{self.path}:{line}: while never ended')
                 index = block_end + 1
+            elif head == 'cmake_parse_arguments':
+                signature = [word.strip('"') for word in split_values(arguments(statement))]
+                if (signature != ['PARSE_ARGV', '1', '_pf_unit', 'NO_DEFAULT_ROW', 'FIXTURE',
+                                  'DEFINITIONS;ROWS;ARGS;TWINS'] or 'ARGV' not in self.vars):
+                    raise Unreadable(f'{self.path}:{line}: unmodelled {statement}')
+                try:
+                    options = unit_test_options(self.vars['ARGV'][1:])
+                except ValueError as error:
+                    raise Unreadable(f'{self.path}:{line}: {error}') from error
+                self.vars['_pf_unit_NO_DEFAULT_ROW'] = ['ON' if 'NO_DEFAULT_ROW' in options else 'OFF']
+                if 'FIXTURE' in options:
+                    self.vars['_pf_unit_FIXTURE'] = options['FIXTURE']
+                else:
+                    self.vars.pop('_pf_unit_FIXTURE', None)
+                for keyword in ('DEFINITIONS', *UNIT_PAIRS):
+                    self.vars['_pf_unit_' + keyword] = options.get(keyword, [])
+                self.vars.pop('_pf_unit_UNPARSED_ARGUMENTS', None)
+                self.vars.pop('_pf_unit_KEYWORDS_MISSING_VALUES', None)
+                index += 1
             elif head == 'set':
                 values = split_values(arguments(statement))
                 name = values[0]
@@ -770,7 +798,7 @@ class Machine:
                     current = self.vars.get(target, [])
                     self.vars[target] = [v for v in current if v not in remove]
                 elif operation == 'LENGTH':
-                    values2 = self.vars.get(values[1], [])
+                    values2 = self.vars.get(self.substitute(values[1]), [])
                     self.vars[values[2]] = [str(len(values2))]
                 elif operation == 'SUBLIST':
                     source = self.vars.get(values[1], [])
@@ -778,13 +806,13 @@ class Machine:
                     chunk = source[offset:offset + count] if count >= 0 else source[offset:]
                     self.vars[values[4]] = list(chunk)
                 elif operation == 'GET':
-                    source = self.vars.get(values[1], [])
+                    source = self.vars.get(self.substitute(values[1]), [])
                     self.vars[values[3]] = [source[int(self.substitute(values[2]))]]
                 elif operation == 'POP_FRONT':
                     # CMake SETS each out-var (it does not append), unsetting
                     # a surplus one; with no out-var exactly one element is
                     # removed. The popped sequence is recorded either way.
-                    target = values[1]
+                    target = self.substitute(values[1])
                     current = list(self.vars.get(target, []))
                     out_vars = values[2:]
                     popped = current[:len(out_vars) if out_vars else 1]
@@ -918,6 +946,7 @@ class Machine:
                 sub.globals = self.globals
                 sub.targets = self.targets
                 sub.rows = self.rows
+                sub.twins = self.twins
                 sub.functions = self.functions
                 sub.run()
                 index += 1
@@ -1011,9 +1040,8 @@ class Machine:
                     self.vars.pop(token.strip('"'), None)
                 index += 1
             elif head == 'return':
-                # Helpers using return() retain dedicated models above; the
-                # interpreted unit-test helper has none. A reached return()
-                # therefore stops a file walk, which this sweep refuses.
+                if getattr(self, 'in_function', False) and not arguments(statement).strip():
+                    raise _FunctionReturn
                 raise Unreadable(
                     f'{self.path}:{line}: return() at file scope stops a real '
                     f'configure and this sweep does not model that')

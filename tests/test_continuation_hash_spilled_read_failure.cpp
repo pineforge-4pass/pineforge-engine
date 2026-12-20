@@ -6,25 +6,18 @@
 // and std::terminate ended the process. The run must instead end failed with
 // the typed scratch failure the rest of the release uses, scratch_io_failed.
 //
-// Fault injection is the seam test_disk_id_table uses: the scratch files are
-// unlinked regular files this process holds open (file mode, no arena), and
-// truncating one to zero bytes makes every later positional read of it short,
-// which ScratchFile reports as EIO. The files the book's first spill opens are
-// found as the descriptors that appear across the submit that makes it (the
-// 4,097th live row; kBookMax = 4,096 in src/native_order.cpp). Only those
-// descriptors are touched: the test opens no path and follows no file name.
+// Observe the first spill through the live book and its isolated run backing.
+// Truncation forces a real short positional read without damaging other stores.
 //
 // The run: bar 1 places 4,200 resting buy limits (the book spills); bar 2's
 // callback truncates the book's spill files and then asks the kernel for the
 // continuation hash, whose walk of the book meets the failed read.
 //
-// Source-free, and only the public NativeStrategyHost API of the previous
-// epoch, so this TU compiles against the unfixed head; there the hash's
-// noexcept ends the process with std::terminate (the row fails by abort).
+// Source-free. The public hash call remains the reader under test.
+#include "book_spill_fixture.hpp"
 #include <pineforge/native_host.hpp>
 #include <pineforge/run_failure.hpp>
 
-#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -32,7 +25,6 @@
 #include <string>
 #include <vector>
 
-#include <sys/stat.h>
 #include <unistd.h>
 
 namespace {
@@ -56,21 +48,6 @@ int checks = 0;
 constexpr std::size_t kResidentRows = 4096;
 constexpr std::size_t kRows = 4200;
 
-// The unlinked regular files among this process's low descriptors: the
-// scratch files (mkstemp, then unlink) the kernel holds open.
-std::vector<int> unlinked_descriptors() {
-    std::vector<int> found;
-    const long limit = ::sysconf(_SC_OPEN_MAX);
-    const long end = limit > 0 ? std::min(limit, 4096L) : 1024L;
-    for (int fd = 3; fd < end; ++fd) {
-        struct stat status{};
-        if (::fstat(fd, &status) == 0 && S_ISREG(status.st_mode) && status.st_nlink == 0) {
-            found.push_back(fd);
-        }
-    }
-    return found;
-}
-
 no::Request limit_buy(double price) {
     no::Request request{no::Transact{1.0}, "rest", ""};
     request.trigger = no::Limit{price};
@@ -88,19 +65,13 @@ public:
     void on_native_bar(const Bar&, const NativeDecisionContext&) override {
         ++bar_;
         if (bar_ == 1) {
-            std::vector<int> before;
             for (std::size_t i = 0; i != kRows; ++i) {
-                if (i == kResidentRows) before = unlinked_descriptors();
-                if (!submit(limit_buy(50.0 - static_cast<double>(i % 100) * 0.25)).handle) {
-                    ++rejected;
-                }
-                if (i == kResidentRows) {
-                    for (const int fd : unlinked_descriptors()) {
-                        if (std::find(before.begin(), before.end(), fd) == before.end()) {
-                            spill_files.push_back(fd);
-                        }
-                    }
-                }
+                const auto place = [&] {
+                    if (!submit(limit_buy(50.0 - static_cast<double>(i % 100) * 0.25)).handle)
+                        ++rejected;
+                };
+                if (i == kResidentRows) spill_files = book_spill_fixture::capture(*this, place);
+                else place();
             }
             book = native_working_requests().size();
             return;

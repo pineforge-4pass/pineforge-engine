@@ -69,7 +69,8 @@ import struct
 import sys
 from pathlib import Path
 
-from check_lanes_cmake_d import _words
+from check_lanes_cmake_d import (UNIT_PAIRS, CheckFailure, _fence_words, _words,
+                                 unit_test_options, unit_test_rows)
 from cmake_test_includes import registration_statements
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -171,6 +172,8 @@ def list_value(lists, name):
 def _condition(body, root, lists, targets, unit=None):
     """Kernel Release configuration. None means this condition is not modelled."""
     body = ' '.join(body.split())
+    if unit and body == 'ARGC GREATER 1 AND DEFINED _pf_unit_FIXTURE':
+        return False  # register_unit handles the fixture branch directly.
     if body == 'CMAKE_SYSTEM_NAME STREQUAL "Linux" OR APPLE':
         return sys.platform.startswith('linux') or sys.platform == 'darwin'
     if re.search(r'\bOR\b|[()]', body):
@@ -207,8 +210,12 @@ def _condition(body, root, lists, targets, unit=None):
             value = (_condition(f'EXISTS "{paths[0]}"', root, lists, targets)
                      if len(paths) == 1 and paths[0].startswith(
                          ('${PROJECT_SOURCE_DIR}/', '${CMAKE_CURRENT_SOURCE_DIR}/')) else None)
-        elif m := re.fullmatch(r'([\w.-]+) IN_LIST _pf_kernel_absent_rows', term):
-            value = (m[1] in (list_value(lists, '_pf_source_bound_private_rows') or ()) or
+        elif m := re.fullmatch(r'([\w.+-]+) IN_LIST _pf_kernel_absent_rows', term):
+            # The real loop is evaluated by reachability; a fragment may
+            # supply a literal list instead.
+            absent = lists.get('_pf_kernel_absent_rows')
+            value = ((isinstance(absent, list) and m[1] in absent) or
+                     m[1] in (list_value(lists, '_pf_source_bound_private_rows') or ()) or
                      reaches_source_layer(root / 'tests' / (m[1] + '.cpp')))
         elif term == '_pf_source_bound_tests':
             value = bool(list_value(lists, term))
@@ -299,11 +306,25 @@ def registrations(root: Path, *, modules=None):
     loops = []
     unit_loop_seen = False
 
-    def register_unit(target, source, line):
+    def register_unit(target, source, line, arguments=()):
         if not re.fullmatch(r'[\w.+-]+', target):
             raise ShapeError(f'{source}:{line}: unsupported unit target {target!r}')
+        try:
+            options = unit_test_options(arguments)
+        except ValueError as error:
+            raise ShapeError(f'{source}:{line}: {target}: {error}') from error
         if target in direct:
             return
+        fixture_rows = None
+        if 'FIXTURE' in options:
+            fixture_rows = {row for row in unit_test_rows(target, options)
+                            if not _condition(f'{row} IN_LIST _pf_kernel_absent_rows', root, lists, built)}
+            if not fixture_rows or not (root / 'tests' / options['FIXTURE'][0]).exists():
+                built[target] = False
+                if fixture_rows:
+                    declared.setdefault('${CMAKE_COMMAND}', set()).update(fixture_rows)
+                    commands.setdefault('${CMAKE_COMMAND}', set()).update(fixture_rows)
+                return
         filename = target + '.cpp'
         if not (root / 'tests' / filename).is_file():
             built[target] = False
@@ -314,9 +335,17 @@ def registrations(root: Path, *, modules=None):
         built[target] = True
         targets[target] = [filename]
         rows = commands.setdefault(target, set())
-        if unit_parameter is None:  # Standalone fragments use the usual primary.
+        if fixture_rows is not None:
+            rows.update(fixture_rows)
+            return
+        for keyword in UNIT_PAIRS:
+            for row in options.get(keyword, [])[::2]:
+                rows.update(row_names(row, source, line))
+        if unit_parameter is None and 'NO_DEFAULT_ROW' not in options:
             rows.add(target)
-        for conditions, row in unit_rules:
+        for conditions, row, default in unit_rules:
+            if default and 'NO_DEFAULT_ROW' in options:
+                continue
             if selected(conditions, root, lists, built, unit=(unit_parameter, target)):
                 row = row.replace('${' + unit_parameter + '}', target)
                 if not re.fullmatch(r'[\w.+-]+', row):
@@ -365,7 +394,15 @@ def registrations(root: Path, *, modules=None):
                 if (function == 'pineforge_add_unit_test' and name == 'add_test'
                         and len(words) >= 4 and words[:3:2] == ['NAME', 'COMMAND']
                         and words[3] == '${' + unit_parameter + '}'):
-                    unit_rules.append((guards, words[1]))
+                    # The pair loop gets its names from each call, not the template.
+                    if words[1] == '${_row}' and words[4:] in (
+                            ['${_argument}'], ['${CMAKE_CURRENT_SOURCE_DIR}/${_argument}']):
+                        continue
+                    default = len(words) == 4 and words[1] == words[3]
+                    if (default and guards and guards[-1][2] and
+                            guards[-1][1].body.strip() == 'ARGC EQUAL 1 OR NOT _pf_unit_NO_DEFAULT_ROW'):
+                        guards = guards[:-1]  # register_unit applies this option.
+                    unit_rules.append((guards, words[1], default))
                 continue
             if name == 'foreach':
                 loops.append(words)
@@ -435,15 +472,16 @@ def registrations(root: Path, *, modules=None):
                     # Only consumers need a decidable value. A later set() can replace it.
                     lists[key] = ShapeError(f'{source}:{cmd.line}: cannot determine {key}: {error}')
             elif name == 'pineforge_add_unit_test' and selected(guards, root, lists, built):
-                if words == ['${test_name}']:  # The TEST_SOURCES registration loop.
+                words = _fence_words(cmd)
+                if words[:1] == ['${test_name}']:  # The TEST_SOURCES registration loop.
                     if not loops or loops[-1] not in (['test_name', '${TEST_SOURCES}'],
                                                       ['test_name', 'IN', 'LISTS', 'TEST_SOURCES']):
                         raise ShapeError(f'{source}:{cmd.line}: unsupported unit loop')
                     unit_loop_seen = True
                     for target in list_value(lists, 'TEST_SOURCES') or []:
-                        register_unit(target, source, cmd.line)
-                elif len(words) == 1 and re.fullmatch(r'[\w.+-]+', words[0]):
-                    register_unit(words[0], source, cmd.line)
+                        register_unit(target, source, cmd.line, words[1:])
+                elif words and re.fullmatch(r'[\w.+-]+', words[0]):
+                    register_unit(words[0], source, cmd.line, words[1:])
                 else:
                     raise ShapeError(f'{source}:{cmd.line}: unsupported unit target {cmd.body!r}')
             elif (name == 'add_library' and words[1:2] == ['MODULE']
@@ -515,7 +553,7 @@ def registrations(root: Path, *, modules=None):
                     declared.setdefault(owner, set()).update(names)
                     if enabled:
                         commands.setdefault(owner, set()).update(names)
-    except ValueError as error:
+    except (CheckFailure, ValueError) as error:
         raise ShapeError(str(error)) from error
     if loops or function:
         raise ShapeError(f'{cmake}: unterminated registration loop or function')

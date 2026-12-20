@@ -179,6 +179,9 @@ public:
                         if (event->wd == configured_watch_) ++configured_feed_creations_;
                         if (event->wd == default_watch_) ++default_feed_creations_;
                     }
+                    // A configured run must not spill its shared file into TMPDIR either.
+                    if (name.rfind("pineforge-run-", 0) == 0 && configured_watch_ != default_watch_)
+                        CHECK(event->wd != default_watch_);
                 }
                 offset += sizeof(inotify_event) + event->len;
             }
@@ -263,6 +266,8 @@ Input make_input(std::size_t calendar_rows, std::size_t tape_rows) {
 
 class ProjectionHost final : public source::PineStrategyHost {
 public:
+    using BacktestEngine::report_scratch_directory;
+
     ProjectionHost() {
         set_syminfo_timezone("UTC");
         set_syminfo_session("24x7");
@@ -346,6 +351,13 @@ void configured_directory_case() {
                                         static_cast<int>(input.daily.size())));
     CHECK(host.set_recorded_series("tape", input.tape_opens.data(), input.tape_values.data(),
                                    static_cast<int>(input.tape_opens.size())));
+    // Standalone builders each own a file. During run() the three columns
+    // instead share the run's scratch storage, which may stay resident.
+    NativeDayPartition standalone;
+    require(build_native_day_partition(standalone, "UTC", "24x7", input.stamps,
+                input.daily.data(), static_cast<int>(input.daily.size()), host.report_scratch_directory()),
+            "configured calendar projection build failed");
+    check_calendar(standalone, input);
     host.run(input.daily.data(), static_cast<int>(input.daily.size()), "360", "360",
              false, 4, MagnifierDistribution::ENDPOINTS);
     CHECK(host.last_error().empty());
@@ -355,6 +367,9 @@ void configured_directory_case() {
     // each spill: the row counts above are one past their derived page sizes.
     CHECK(watch.configured_feed_creations() == 4);
     CHECK(watch.default_feed_creations() == 0);
+    const auto& calendar = host.calendar();
+    for (const auto* column : {&calendar.trade_day, &calendar.week_open, &calendar.month_open})
+        CHECK(dynamic_cast<const detail::ScratchFeedReader<std::int64_t>*>(column->reader().get()));
     check_tape(host, input);
     check_calendar(host.calendar(), input);
 }

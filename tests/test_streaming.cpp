@@ -167,18 +167,14 @@ void test_partial_mtf_aggregator_survives_handoff() {
     CHECK(near(strategy.bars[1].volume, 5.0));
 }
 
-void test_clock_materializes_quiet_bars() {
+void test_clock_skips_quiet_slots() {
     CaptureStrategy strategy;
     const Bar warmup[] = {flat_bar(42.0, 0, 3.0)};
     CHECK(strategy.stream_begin(warmup, 1, "1", "1"));
     CHECK(strategy.stream_advance_time(240'000));
 
-    CHECK(strategy.bars.size() == 4);
-    for (std::size_t i = 1; i < strategy.bars.size(); ++i) {
-        CHECK(near(strategy.bars[i].open, 42.0));
-        CHECK(near(strategy.bars[i].close, 42.0));
-        CHECK(near(strategy.bars[i].volume, 0.0));
-    }
+    // Source: derived: rules :224, 4 - 3 minutes without prints = the warmup alone.
+    CHECK(strategy.bars.size() == 1);
 }
 
 void test_clock_skips_out_of_session_intervals() {
@@ -395,7 +391,7 @@ int main() {
     test_position_pending_order_and_equity_continue();
     test_raw_tick_gap_fill_uses_observed_price_and_time();
     test_partial_mtf_aggregator_survives_handoff();
-    test_clock_materializes_quiet_bars();
+    test_clock_skips_quiet_slots();
     test_clock_skips_out_of_session_intervals();
     test_rejects_replayed_or_out_of_order_ticks();
     test_confirmed_bars_match_batch_and_recovery();

@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_equity_percent_nonpositive_base)
+pineforge_add_unit_test(test_equity_percent_nonpositive_base)

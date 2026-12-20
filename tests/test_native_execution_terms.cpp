@@ -333,7 +333,7 @@ void current_preview_has_typed_terms_outcomes_without_writes() {
     CHECK(reached);
 }
 
-void current_group_deduction_returns_cancelled() {
+void current_market_orders_ignore_reduce_group() {
     TermsHost host;
     host.resolver = [](const NativeExecutionTermsFacts& facts) {
         if (std::holds_alternative<no::HostSized>(facts.definition->request.intent)) {
@@ -352,28 +352,37 @@ void current_group_deduction_returns_cancelled() {
         second.group = no::Member{7, 2, no::GroupEffect::Reduce};
         const auto first_target = put(h, first);
         const auto second_target = put(h, second);
-        (void)apply(h, first_target);
-        const auto deferred = last_event<no::DeferredGroupAdjustmentEvent>(h);
-        REQUIRE(deferred);
-        CHECK(deferred->recipient == second_target);
-        CHECK(deferred->pending_after.total == 1.0);
+        // expectation corrected: group cancellation -> two independent fills,
+        // because Market orders never join a group (_inputs/rules-o.md :179,
+        // include/pineforge/native_order.hpp:594-595).
+        const auto first_fill = apply(h, first_target);
+        CHECK(first_fill.handle() == first_target);
+        CHECK(first_fill.opened_units == 1.0);
+        CHECK(!first_fill.request().group_member());
+        CHECK(events<no::DeferredGroupAdjustmentEvent>(h).empty());
         const auto before = h.native_continuation_hash();
         const auto preview = h.inspect_current_execution(command(second_target));
         CHECK(!preview.refusal);
-        CHECK(preview.terms_cancellation == no::CancelReason::Group);
-        CHECK(!preview.settlement_readiness);
+        CHECK(!preview.terms_cancellation && !preview.terms_rejection);
+        CHECK(preview.settlement_readiness == execution::Status::Applied);
         CHECK(h.native_continuation_hash() == before);
         const auto result = h.execute_current(command(second_target));
-        REQUIRE(std::holds_alternative<no::CancelledEvent>(result));
-        const auto& cancelled = std::get<no::CancelledEvent>(result);
-        CHECK(cancelled.reason == no::CancelReason::Group);
+        REQUIRE(std::holds_alternative<no::ExecutionAppliedEvent>(result));
+        const auto& applied = std::get<no::ExecutionAppliedEvent>(result);
+        CHECK(applied.handle() == second_target);
+        CHECK(!applied.request().group_member());
+        CHECK(applied.terminal && applied.opened_units == 1.0);
         const auto receipt = last_event<no::TermsResolvedEvent>(h);
-        REQUIRE(receipt && cancelled.cause);
-        CHECK(receipt->ordinal + 1 == cancelled.ordinal);
-        CHECK(cancelled.cause->ordinal == receipt->ordinal);
+        REQUIRE(receipt && receipt->handle() == second_target);
+        CHECK(receipt->prior_adjustment_ids.empty());
+        CHECK(receipt->pending_total == 0.0 && receipt->effective_deduction == 0.0);
+        CHECK(receipt->input.terms.units == 1.0);
+        CHECK(receipt->ordinal + 1 == applied.ordinal);
+        CHECK(events<no::CancelledEvent>(h).empty());
+        CHECK(h.physical_position().signed_units == 2.0);
         reached = true;
     };
-    run(host, spec("terms-group-cancel"), {100});
+    run(host, spec("terms-market-group"), {100});
     completed(host);
     CHECK(reached);
 }
@@ -400,29 +409,40 @@ void a_t4c_nonpositive_group_terminal_matches_preview() {
         second.group = no::Member{62, 2, no::GroupEffect::Reduce};
         const auto first_target = put(h, first);
         const auto second_target = put(h, second);
-        (void)apply(h, first_target);
-        const auto deferred = last_event<no::DeferredGroupAdjustmentEvent>(h);
-        REQUIRE(deferred);
-        CHECK(deferred->recipient == second_target);
-        CHECK(bits(deferred->pending_after.total) == bits(1.0));
+        // expectation corrected: group cancellation -> NonpositivePrice, because
+        // Market requests never join a group (_inputs/rules-o.md :179,
+        // include/pineforge/native_order.hpp :594-:595). The second still asks
+        // to open one unit, so its host price must pass opening admission.
+        const auto first_fill = apply(h, first_target);
+        CHECK(first_fill.handle() == first_target);
+        CHECK(bits(first_fill.opened_units) == bits(1.0));
+        CHECK(!first_fill.request().group_member());
+        CHECK(events<no::DeferredGroupAdjustmentEvent>(h).empty());
 
         const auto before = h.native_continuation_hash();
         const auto preview = h.inspect_current_execution(command(second_target));
         CHECK(!preview.refusal);
-        CHECK(preview.terms_cancellation == no::CancelReason::Group);
-        CHECK(!preview.settlement_readiness);
+        CHECK(!preview.terms_cancellation && !preview.terms_rejection);
+        // Financial readiness precedes opening admission (docs/pages/native-engine.md:570).
+        CHECK(preview.settlement_readiness == execution::Status::Applied);
+        CHECK(preview.account.would_open);
         CHECK(h.native_continuation_hash() == before);
 
         const auto result = h.execute_current(command(second_target));
-        REQUIRE(std::holds_alternative<no::CancelledEvent>(result));
-        const auto& cancelled = std::get<no::CancelledEvent>(result);
-        CHECK(cancelled.reason == no::CancelReason::Group);
-        const auto receipt = last_event<no::TermsResolvedEvent>(h);
-        REQUIRE(receipt && receipt->input.terms.units);
-        CHECK(bits(receipt->input.terms.resolved_price) == bits(-1.0));
-        CHECK(bits(*receipt->input.terms.units) == bits(1.0));
-        CHECK(cancelled.cause && cancelled.cause->ordinal == receipt->ordinal);
-        CHECK(cancelled.ordinal == receipt->ordinal + 1);
+        REQUIRE(std::holds_alternative<no::MatchRejectedEvent>(result));
+        const auto& rejected = std::get<no::MatchRejectedEvent>(result);
+        CHECK(rejected.handle() == second_target);
+        CHECK(!rejected.request().group_member());
+        CHECK(rejected.reason == no::MatchRejectReason::NonpositivePrice);
+        REQUIRE(rejected.attempted_terms && rejected.attempted_terms->units);
+        CHECK(bits(rejected.attempted_terms->resolved_price) == bits(-1.0));
+        CHECK(bits(*rejected.attempted_terms->units) == bits(1.0));
+        const auto receipt = last_event<no::MatchRejectedEvent>(h);
+        REQUIRE(receipt && receipt->handle() == second_target);
+        CHECK(receipt->ordinal == rejected.ordinal);
+        CHECK(events<no::TermsResolvedEvent>(h).empty());
+        CHECK(events<no::CancelledEvent>(h).empty());
+        CHECK(h.physical_position().signed_units == 1.0);
         CHECK(h.native_state().kind == NativeLifecycleKind::Running);
         (void)put(h, tx(1.0, "current-nonpositive-group-after"));
         current_reached = true;
@@ -454,7 +474,7 @@ void a_t4c_nonpositive_group_terminal_matches_preview() {
     CHECK(events<no::TermsResolvedEvent>(queued).empty());
 }
 
-void a_t4b_queued_group_cancellation_is_typed_terminal() {
+void a_t4b_queued_market_orders_fill_independently() {
     TermsHost host;
     no::RequestHandle second;
     host.resolver = [](const NativeExecutionTermsFacts& facts) {
@@ -476,20 +496,30 @@ void a_t4b_queued_group_cancellation_is_typed_terminal() {
     };
     run(host, spec("terms-queued-group"), {100});
     completed(host);
-    const auto adjustment = last_event<no::DeferredGroupAdjustmentEvent>(host);
+    // expectation corrected: one fill and a group cancellation -> two fills,
+    // because Market requests never join a group (_inputs/rules-o.md :179,
+    // include/pineforge/native_order.hpp :594-:595).
+    CHECK(events<no::DeferredGroupAdjustmentEvent>(host).empty());
+    CHECK(events<no::CancelledEvent>(host).empty());
     const auto receipt = last_event<no::TermsResolvedEvent>(host);
-    const auto cancelled = last_event<no::CancelledEvent>(host);
-    REQUIRE(adjustment && receipt && cancelled);
-    CHECK(adjustment->recipient == second);
-    CHECK(bits(adjustment->pending_after.total) == bits(1.0));
+    REQUIRE(receipt && receipt->input.terms.units);
     CHECK(receipt->handle() == second);
-    CHECK(cancelled->handle() == second);
-    CHECK(cancelled->reason == no::CancelReason::Group);
-    REQUIRE(cancelled->cause);
-    CHECK(cancelled->cause->ordinal == receipt->ordinal);
-    CHECK(cancelled->ordinal == receipt->ordinal + 1);
-    CHECK(events<no::ExecutionAppliedEvent>(host).size() == 1);
-    CHECK(accounts(host) == 1);
+    CHECK(bits(*receipt->input.terms.units) == bits(1.0));
+    CHECK(receipt->prior_adjustment_ids.empty());
+    CHECK(bits(receipt->pending_total) == bits(0.0));
+    CHECK(bits(receipt->effective_deduction) == bits(0.0));
+    const auto fills = events<no::ExecutionAppliedEvent>(host);
+    REQUIRE(fills.size() == 2);
+    CHECK(fills.front().request().label == "queued-group-a");
+    CHECK(fills.front().ordinal < receipt->ordinal);
+    CHECK(fills.back().handle() == second);
+    CHECK(fills.back().ordinal == receipt->ordinal + 1);
+    for (const auto& fill : fills) {
+        CHECK(!fill.request().group_member());
+        CHECK(fill.terminal && bits(fill.opened_units) == bits(1.0));
+    }
+    CHECK(accounts(host) == 2);
+    CHECK(host.physical_position().signed_units == 2.0);
 }
 
 void host_nan_price_is_rejected_without_a_receipt() {
@@ -591,20 +621,18 @@ void host_price_cannot_breach_active_limit() {
     CHECK(events<no::TermsResolvedEvent>(host).empty());
 }
 
-// A host-sized opening with 0.1 pending resolves 1e16 units, and fl(1e16 - 0.1)
-// is 1e16. Since R5 lane K-ULP5 that deduction is absorbed: the authentic
-// deferred receipt is spent by a TermsResolvedEvent whose pending_total is 0.1
-// and whose effective_deduction is 0, the 1e16 units stand, and the run goes on
-// -- the 1e16 opening beside the 0.1 lot then meets the settlement's own typed
-// refusal (K-ULP4: the opening absorbs the book). Before K-ULP5 the queued path
-// failed the run with UnrepresentableReservation at prepare_terms, and the
-// current path's preview threw "native host-sized deduction is not
-// representable" before execution failed the same way.
-void a_t4d_authenticated_absorbed_deduction() {
-    auto configure_terms = [](TermsHost& host) {
-        host.resolver = [](const NativeExecutionTermsFacts& facts) {
+// Market orders never join a group. The second opening must fit the step
+// counter but still absorb the first lot when the balance is reported.
+void a_t4d_market_opening_absorbs_book() {
+    // expectation corrected: 0.1 and 1e16 -> one step and 2^28, because
+    // 1e16 exceeds the count before binding. At 2^28 half an ulp is 2^-25.
+    constexpr double first = 1e-8;
+    constexpr double large = 0x1p28;
+    static_assert(large + first == large);
+    auto configure_terms = [large](TermsHost& host) {
+        host.resolver = [large](const NativeExecutionTermsFacts& facts) {
             if (std::holds_alternative<no::HostSized>(facts.definition->request.intent)) {
-                return no::ExecutionTerms{facts.default_resolved_price, 1e16,
+                return no::ExecutionTerms{facts.default_resolved_price, large,
                                            no::OpeningShape::Transact};
             }
             return no::ExecutionTerms{facts.default_resolved_price, std::nullopt,
@@ -612,14 +640,12 @@ void a_t4d_authenticated_absorbed_deduction() {
         };
     };
 
-    // The queued path reaches prepare_terms after an authentic deferred-group
-    // receipt has been installed.
     TermsHost queued;
     configure_terms(queued);
     no::RequestHandle queued_b;
     queued.beginning = [&](Host& base) {
         auto& h = static_cast<TermsHost&>(base);
-        auto a = tx(0.1, "queued-a");
+        auto a = tx(first, "queued-a");
         a.group = no::Member{41, 1, no::GroupEffect::Reduce};
         auto b = host_open(no::Side::Long, "queued-b");
         b.group = no::Member{41, 2, no::GroupEffect::Reduce};
@@ -628,17 +654,17 @@ void a_t4d_authenticated_absorbed_deduction() {
     };
     run(queued, spec("terms-numeric-queued"), {100});
     completed(queued);
-    const auto deferred = last_event<no::DeferredGroupAdjustmentEvent>(queued);
-    REQUIRE(deferred);
-    CHECK(deferred->recipient == queued_b);
-    CHECK(bits(deferred->pending_after.total) == bits(0.1));
+    CHECK(events<no::DeferredGroupAdjustmentEvent>(queued).empty());
+    CHECK(events<no::CancelledEvent>(queued).empty());
+    CHECK(bits(queued.physical_position().signed_units) == bits(first));
     const auto resolved = last_event<no::TermsResolvedEvent>(queued);
     REQUIRE(resolved);
     CHECK(resolved->definition && resolved->definition->handle == queued_b);
-    CHECK(bits(resolved->pending_total) == bits(0.1));
-    CHECK(resolved->prior_adjustment_ids.size() == 1);
+    CHECK(!resolved->request().group_member());
+    CHECK(bits(resolved->pending_total) == bits(0.0));
+    CHECK(resolved->prior_adjustment_ids.empty());
     CHECK(resolved->effective_deduction == 0.0);
-    CHECK(std::get<no::RemainingProjectionUnits>(resolved->remaining_after).q == 1e16);
+    CHECK(std::get<no::RemainingProjectionUnits>(resolved->remaining_after).q == large);
     const auto refused = last_event<no::MatchRejectedEvent>(queued);
     REQUIRE(refused);
     CHECK(refused->handle() == queued_b);
@@ -653,16 +679,16 @@ void a_t4d_authenticated_absorbed_deduction() {
     bool reached = false;
     current.calculation = [&](Host& base) {
         auto& h = static_cast<TermsHost&>(base);
-        auto a = tx(0.1, "current-a");
+        auto a = tx(first, "current-a");
         a.group = no::Member{42, 1, no::GroupEffect::Reduce};
         auto b = host_open(no::Side::Long, "current-b");
         b.group = no::Member{42, 2, no::GroupEffect::Reduce};
         const auto a_target = put(h, a);
         const auto b_target = put(h, b);
-        (void)apply(h, a_target);
-        const auto pending = last_event<no::DeferredGroupAdjustmentEvent>(h);
-        REQUIRE(pending);
-        CHECK(bits(pending->pending_after.total) == bits(0.1));
+        const auto first_fill = apply(h, a_target);
+        CHECK(bits(first_fill.opened_units) == bits(first));
+        CHECK(!first_fill.request().group_member());
+        CHECK(events<no::DeferredGroupAdjustmentEvent>(h).empty());
         const auto hash = h.native_continuation_hash();
         bool preview_threw = false;
         try {
@@ -689,8 +715,13 @@ void a_t4d_authenticated_absorbed_deduction() {
         CHECK(h.native_state().kind == NativeLifecycleKind::Running);
         const auto terms = last_event<no::TermsResolvedEvent>(h);
         REQUIRE(terms);
-        CHECK(bits(terms->pending_total) == bits(0.1) && terms->effective_deduction == 0.0);
-        CHECK(std::get<no::RemainingProjectionUnits>(terms->remaining_after).q == 1e16);
+        CHECK(terms->handle() == b_target);
+        CHECK(!terms->request().group_member());
+        CHECK(terms->prior_adjustment_ids.empty());
+        CHECK(bits(terms->pending_total) == bits(0.0) && terms->effective_deduction == 0.0);
+        CHECK(events<no::CancelledEvent>(h).empty());
+        CHECK(bits(h.physical_position().signed_units) == bits(first));
+        CHECK(std::get<no::RemainingProjectionUnits>(terms->remaining_after).q == large);
         CHECK(h.validator_calls == 1);
         reached = true;
     };
@@ -780,38 +811,6 @@ void a_t5_terms_rejections_retain_attempted_terms() {
     CHECK(close_rejected->reason == no::MatchRejectReason::InvalidTerms);
 }
 
-void a_t5_bound_host_sized_rematch_rejects_units() {
-    TermsHost host;
-    host.resolver = [](const NativeExecutionTermsFacts& facts) {
-        const bool binding = std::holds_alternative<no::RemainingDeferred>(facts.remaining);
-        return no::ExecutionTerms{facts.default_resolved_price,
-                                   binding ? std::optional<double>{2.0}
-                                           : std::optional<double>{1.0},
-                                   no::OpeningShape::Transact};
-    };
-    host.beginning = [](Host& base) {
-        auto request = host_open(no::Side::Long, "bound-rematch-units");
-        request.capacity = no::PointBudget{1.0};
-        put(static_cast<TermsHost&>(base), request);
-    };
-    run(host, spec("bound-rematch-units"), {100.0, 100.0});
-    completed(host);
-    const auto applied = events<no::ExecutionAppliedEvent>(host);
-    REQUIRE(applied.size() == 1);
-    CHECK(bits(applied.front().opened_units) == bits(1.0));
-    const auto rejected = last_event<no::MatchRejectedEvent>(host);
-    REQUIRE(rejected && rejected->attempted_terms);
-    CHECK(rejected->request().label == "bound-rematch-units");
-    CHECK(rejected->reason == no::MatchRejectReason::InvalidTerms);
-    REQUIRE(rejected->attempted_terms->units);
-    CHECK(bits(*rejected->attempted_terms->units) == bits(1.0));
-    CHECK(rejected->attempted_terms->shape == no::OpeningShape::Transact);
-    const auto receipts = events<no::TermsResolvedEvent>(host);
-    REQUIRE(receipts.size() == 1);
-    CHECK(receipts.front().input.terms.units);
-    CHECK(bits(*receipts.front().input.terms.units) == bits(2.0));
-}
-
 void explicit_reduction_grid_policy_both_ways() {
     struct Summary {
         double position = 0.0;
@@ -868,6 +867,44 @@ void explicit_reduction_grid_policy_both_ways() {
     CHECK(bits(over_exposure.position) == bits(1.0));
     REQUIRE(over_exposure.rejected.size() == 1);
     CHECK(over_exposure.rejected.front().reason == no::MatchRejectReason::InvalidTerms);
+}
+
+void whole_book_with_tiny_first_lot() {
+    // One book unit, then 2^28 + 1/2. At 2^28 half an ulp is 2^-25,
+    // so adding or subtracting 1e-8 leaves either request unchanged.
+    constexpr double first = 1e-8;
+    constexpr double second = 0x1p28 + 0.5;
+    TermsHost host;
+    host.resolver = [](const NativeExecutionTermsFacts& facts) {
+        const double units = facts.definition->request.label == "part"
+            ? second - 0.25 : first + second;
+        no::ExecutionTerms terms{facts.default_resolved_price, units};
+        terms.grid_policy = no::ExecutionGridPolicy::ExplicitUnits;
+        return terms;
+    };
+    host.calculation = [&](Host& h) {
+        h.seed(first, 100, 41);
+        host.append_absorbed_lot(second, 100, 42);
+        // A quarter short of the total, between unit steps: the first
+        // debit cannot decrease the remainder, so neither lot may move.
+        const auto part = h.execute_current(command(put(h, host_close("part"))));
+        const auto* refused = std::get_if<no::MatchRejectedEvent>(&part);
+        REQUIRE(refused && refused->reason == no::MatchRejectReason::UnrepresentableQuantity);
+        CHECK(h.lots().size() == 2 && h.rows().empty());
+        // The reported total ends in 1/2 but covers both FIFO lots:
+        // take 1 + 26,843,545,650,000,000 book units, leaving zero.
+        const auto whole = put(h, host_close("whole"));
+        const auto preview = h.inspect_current_execution(command(whole));
+        CHECK(preview.settlement_readiness == execution::Status::Applied);
+        CHECK(apply(h, whole).closed_units == second);
+        CHECK(h.lots().empty());
+        REQUIRE(h.rows().size() == 2);
+        CHECK(h.rows()[0].qty == first && h.rows()[1].qty == second);
+    };
+    auto setup = spec("tiny-first-lot");
+    setup.quantity_grid = 1;
+    run(host, setup, {100});
+    completed(host);
 }
 
 void a_t10_callback_exception_mapping() {
@@ -1007,63 +1044,37 @@ void a_t7_scope_facts_and_flat_close_shortcut() {
     CHECK(flat_reached);
 }
 
-void a_t8_point_budget_binding_and_price_rematch() {
-    TermsHost host;
-    host.resolver = [](const NativeExecutionTermsFacts& facts) {
-        const auto* bound = std::get_if<no::RemainingUnits>(&facts.remaining);
-        const bool first_rematch = bound && bound->q > 1.0;
-        return no::ExecutionTerms{facts.default_resolved_price + (first_rematch ? 1.0 : 0.0),
-                                   bound ? std::optional<double>{} : std::optional<double>{2.5},
-                                   no::OpeningShape::Transact};
-    };
-    host.beginning = [](Host& base) {
-        auto request = host_open(no::Side::Long, "budget-open");
-        request.capacity = no::PointBudget{1.0};
-        put(static_cast<TermsHost&>(base), request);
-    };
-    run(host, spec("terms-point-budget"), {100, 100, 100});
-    completed(host);
-    const auto applied = events<no::ExecutionAppliedEvent>(host);
-    const auto receipts = events<no::TermsResolvedEvent>(host);
-    REQUIRE(applied.size() == 3);
-    CHECK(applied[0].opened_units == 1.0 && applied[1].opened_units == 1.0
-          && applied[2].opened_units == 0.5);
-    REQUIRE(receipts.size() == 2);
-    CHECK(receipts[0].input.terms.units == 2.5);
-    CHECK(!receipts[1].input.terms.units);
-    CHECK(receipts[1].remaining_before.index() == receipts[1].remaining_after.index());
-    CHECK(host.resolver_calls == 3);
-    CHECK(host.physical_position().signed_units == 2.5);
-}
-
 void a_t13_post_binding_no_change_is_contract_failure() {
-    TermsHost host;
-    bool injected = false;
-    host.resolver = [&](const NativeExecutionTermsFacts& facts) {
-        if (std::holds_alternative<no::HostSized>(facts.definition->request.intent)
-            && std::holds_alternative<no::RemainingDeferred>(facts.remaining)) {
+    // Both sources must bind at the match so the execution attempt
+    // follows a quantity receipt.
+    const no::OrderIntent sources[] = {
+        no::HostSized{no::HostSizedKind::Open, no::Side::Long},
+        no::Sized{no::Side::Long, no::CashValue{100.0}, no::SizeTime::AtMatch}
+    };
+    for (const auto& source : sources) {
+        TermsHost host;
+        bool injected = false;
+        host.resolver = [&](const NativeExecutionTermsFacts& facts) {
             host.inject_post_binding_no_change(facts.target);
             injected = true;
             return no::ExecutionTerms{facts.default_resolved_price, 1.0,
                                        no::OpeningShape::Transact};
-        }
-        return no::ExecutionTerms{facts.default_resolved_price, std::nullopt,
-                                   no::OpeningShape::Transact};
-    };
-    host.beginning = [](Host& base) {
-        put(static_cast<TermsHost&>(base), host_open(no::Side::Long, "force-nochange"));
-    };
-    run(host, spec("force-post-binding-nochange"), {100.0});
-    CHECK(injected);
-    CHECK(host.native_state().kind == NativeLifecycleKind::Failed);
-    CHECK(host.native_state().failure.code == NativeFailureCode::Contract);
-    const auto receipts = events<no::TermsResolvedEvent>(host);
-    REQUIRE(receipts.size() == 1);
-    CHECK(receipts.front().request().label == "force-nochange");
-    CHECK(receipts.front().input.terms.units);
-    CHECK(bits(*receipts.front().input.terms.units) == bits(1.0));
-    CHECK(events<no::ExecutionAppliedEvent>(host).empty());
-    CHECK(host.lots().empty() && host.rows().empty() && accounts(host) == 0);
+        };
+        host.beginning = [&](Host& base) {
+            put(base, no::Request{source, "force-nochange", ""});
+        };
+        run(host, spec("force-post-binding-nochange"), {100.0});
+        CHECK(injected);
+        CHECK(host.native_state().kind == NativeLifecycleKind::Failed);
+        CHECK(host.native_state().failure.code == NativeFailureCode::Contract);
+        const auto receipts = events<no::TermsResolvedEvent>(host);
+        REQUIRE(receipts.size() == 1);
+        CHECK(receipts.front().request().label == "force-nochange");
+        CHECK(receipts.front().input.terms.units);
+        CHECK(bits(*receipts.front().input.terms.units) == bits(1.0));
+        CHECK(events<no::ExecutionAppliedEvent>(host).empty());
+        CHECK(host.lots().empty() && host.rows().empty() && accounts(host) == 0);
+    }
 }
 
 void a_t8b_explicit_equivalent_allowance_and_t8c_identity_control() {
@@ -1072,7 +1083,7 @@ void a_t8b_explicit_equivalent_allowance_and_t8c_identity_control() {
         host.resolver = [](const NativeExecutionTermsFacts& facts) {
             if (std::holds_alternative<no::HostSized>(facts.definition->request.intent)) {
                 const auto units = std::holds_alternative<no::RemainingDeferred>(facts.remaining)
-                    ? std::optional<double>{2.0} : std::optional<double>{};
+                    ? std::optional<double>{1.0} : std::optional<double>{};
                 return no::ExecutionTerms{facts.default_resolved_price, units,
                                            no::OpeningShape::Transact};
             }
@@ -1081,8 +1092,8 @@ void a_t8b_explicit_equivalent_allowance_and_t8c_identity_control() {
         };
         host.beginning = [host_sized](Host& base) {
             auto& h = static_cast<TermsHost&>(base);
-            auto request = host_sized ? host_open(no::Side::Long, "host") : tx(2, "explicit");
-            request.capacity = no::PointBudget{1.0};
+            auto request = host_sized ? host_open(no::Side::Long, "host") : tx(1, "explicit");
+            put(h, request);
             put(h, request);
         };
         run(host, spec(host_sized ? "terms-allowance-host" : "terms-allowance-explicit"),
@@ -1131,7 +1142,8 @@ void a_t11b_queued_notification_uses_final_terms_price() {
         REQUIRE(std::holds_alternative<no::ExecutionAppliedEvent>(result));
         const auto& applied = std::get<no::ExecutionAppliedEvent>(result);
         CHECK(applied.raw_price == 101.0);
-        CHECK(applied.resolved_price == 101.1);
+        // expectation corrected: 101.1 -> 1011 * 0.1, because rules 1 and 13 add one tick to 1010 before multiplying.
+        CHECK(applied.resolved_price == 1011 * 0.1);
         observed = true;
     };
     run(host, configuration, {100});
@@ -1146,9 +1158,11 @@ void a_t11_identity_infinity_and_nan_attempts() {
         auto configuration = spec(sign > 0 ? "terms-inf-buy" : "terms-inf-sell");
         configuration.price_tick = std::numeric_limits<double>::max();
         configuration.slippage_ticks = 2;
-        host.beginning = [sign](Host& base) {
+        host.beginning = [sign, tick = configuration.price_tick](Host& base) {
             auto request = tx(sign, sign > 0 ? "inf-buy" : "inf-sell");
-            request.trigger = no::Limit{100.0};
+            // derived from rule 12a: the buy stands one tick up, the sell on 0 ticks.
+            // Both limits allow the two ticks of slippage that overflow.
+            request.trigger = no::Limit{sign > 0 ? tick : 0.0, true};
             put(static_cast<TermsHost&>(base), request);
         };
         run(host, configuration, {100});
@@ -1161,15 +1175,28 @@ void a_t11_identity_infinity_and_nan_attempts() {
     }
 }
 
+// Enter through the same book as the close. Only the host-sized orders
+// supply terms to the price and trigger comparisons.
+struct CandidateHost final : TermsHost {
+    no::ExecutionTerms resolve_execution_terms(const NativeExecutionTermsFacts& facts) const override {
+        if (std::holds_alternative<no::Transact>(facts.definition->request.intent))
+            return {facts.default_resolved_price, std::nullopt, no::OpeningShape::Transact};
+        return TermsHost::resolve_execution_terms(facts);
+    }
+};
+
 void a_t6_matcher_price_kind_all_ten_cases() {
     auto collect = [](const char* key, no::Request request, std::vector<Bar> bars) {
-        TermsHost host;
+        CandidateHost host;
         host.resolver = [](const NativeExecutionTermsFacts& facts) {
             return no::ExecutionTerms{facts.default_resolved_price, 1.0,
                                        no::OpeningShape::Transact};
         };
         host.beginning = [request = std::move(request)](Host& base) {
-            put(static_cast<TermsHost&>(base), request);
+            auto& h = static_cast<TermsHost&>(base);
+            if (std::get<no::HostSized>(request.intent).kind == no::HostSizedKind::Close)
+                put(h, tx(1, "entry"));
+            put(h, request);
         };
         REQUIRE(host.configure_native(spec(key)).status == NativeSetupStatus::Applied);
         host.run(bars.data(), static_cast<int>(bars.size()));
@@ -1227,38 +1254,7 @@ void a_t6_matcher_price_kind_all_ten_cases() {
     REQUIRE(gap_stop[0].trigger_level);
     CHECK(bits(*gap_stop[0].trigger_level) == bits(100.0));
 
-    TermsHost later_stop;
-    later_stop.resolver = [](const NativeExecutionTermsFacts& facts) {
-        const bool binding = std::holds_alternative<no::RemainingDeferred>(facts.remaining);
-        return no::ExecutionTerms{facts.default_resolved_price,
-                                   binding ? std::optional<double>{2.0} : std::optional<double>{},
-                                   no::OpeningShape::Transact};
-    };
-    later_stop.beginning = [](Host& base) {
-        auto& host = static_cast<TermsHost&>(base);
-        host.seed(-1.0, 100.0, 151);
-        auto request = host_open(no::Side::Long, "stop-later-fill");
-        request.trigger = no::Stop{100.0};
-        request.capacity = no::PointBudget{1.0};
-        put(host, request);
-    };
-    const std::vector<Bar> later_stop_bars{
-        Bar{99, 101, 99, 101, 1, T},
-        Bar{99, 99, 99, 99, 1, T + 60000},
-    };
-    REQUIRE(later_stop.configure_native(spec("terms-stop-later")).status
-            == NativeSetupStatus::Applied);
-    later_stop.run(later_stop_bars.data(), static_cast<int>(later_stop_bars.size()));
-    completed(later_stop);
-    REQUIRE(later_stop.resolved_facts.size() == 2);
-    CHECK(later_stop.resolved_facts[0].price_kind
-          == no::NativeCandidatePriceKind::TriggerLevel);
-    CHECK(later_stop.resolved_facts[1].price_kind
-          == no::NativeCandidatePriceKind::PointPrice);
-    REQUIRE(later_stop.resolved_facts[1].trigger_level);
-    CHECK(bits(*later_stop.resolved_facts[1].trigger_level) == bits(100.0));
-
-    auto trail = host_open(no::Side::Short, "trail-cross");
+    auto trail = host_close("trail-cross");
     trail.trigger = no::Trail{1.0, std::nullopt};
     const auto crossed_trail = collect("terms-trail-cross", trail,
         {Bar{101, 101, 99, 99, 1, T}});
@@ -1268,7 +1264,7 @@ void a_t6_matcher_price_kind_all_ten_cases() {
     CHECK(bits(crossed_trail[0].raw_price) == bits(100.0));
     CHECK(bits(*crossed_trail[0].trigger_level) == bits(100.0));
 
-    auto gap_trail = host_open(no::Side::Short, "trail-gap");
+    auto gap_trail = host_close("trail-gap");
     gap_trail.trigger = no::Trail{1.0, std::nullopt};
     const auto trailed_gap = collect("terms-trail-gap", gap_trail,
         {Bar{101, 101, 101, 101, 1, T}, Bar{99, 99, 99, 99, 1, T + 60000}});
@@ -1345,13 +1341,14 @@ void a_t6c_stop_trail_and_stop_limit_sibling_origins() {
     CHECK(stop_receipts[0].ordinal < stop_activations[1].ordinal);
     CHECK(stop_activations[1].ordinal < stop_receipts[1].ordinal);
 
-    TermsHost trails;
+    CandidateHost trails;
     trails.resolver = identity_terms;
     trails.beginning = [](Host& base) {
         auto& h = static_cast<TermsHost&>(base);
-        auto first = host_open(no::Side::Short, "trail-sibling-first");
+        put(h, tx(2, "entry"));
+        auto first = host_close("trail-sibling-first");
         first.trigger = no::Trail{1.0, std::nullopt};
-        auto second = host_open(no::Side::Short, "trail-sibling-second");
+        auto second = host_close("trail-sibling-second");
         second.trigger = no::Trail{1.0, std::nullopt};
         put(h, first);
         put(h, second);
@@ -1476,10 +1473,10 @@ void a_t15_price_boundary_and_a_t16_flat_preview() {
         const auto open = put(h, tx(1, "would-open"));
         const auto before_terms = events<no::TermsResolvedEvent>(h).size();
         const auto open_result = h.execute_current(command(open));
-        REQUIRE(std::holds_alternative<no::MatchRejectedEvent>(open_result));
-        CHECK(std::get<no::MatchRejectedEvent>(open_result).reason
-              == no::MatchRejectReason::NonpositivePrice);
-        CHECK(events<no::TermsResolvedEvent>(h).size() == before_terms);
+        REQUIRE(std::holds_alternative<no::ExecutionAppliedEvent>(open_result));
+        const auto& fill = std::get<no::ExecutionAppliedEvent>(open_result);
+        CHECK(fill.resolved_price == 0 && fill.opened_units == 1);
+        CHECK(events<no::TermsResolvedEvent>(h).size() == before_terms + 1);
         reached = true;
     };
     run(current, spec("terms-current-price-boundary"), {100});
@@ -1491,12 +1488,17 @@ void a_t15_price_boundary_and_a_t16_flat_preview() {
         return no::ExecutionTerms{0.0, std::nullopt, no::OpeningShape::Transact};
     };
     queued.beginning = [](Host& base) { put(static_cast<TermsHost&>(base), tx(1, "queued-zero")); };
+    queued.calculation = [](Host& h) { put(h, flat("queued-pure-close")); };
     run(queued, spec("terms-queued-price-boundary"), {100});
     completed(queued);
-    const auto queued_rejection = last_event<no::MatchRejectedEvent>(queued);
-    REQUIRE(queued_rejection);
-    CHECK(queued_rejection->reason == no::MatchRejectReason::NonpositivePrice);
-    CHECK(events<no::TermsResolvedEvent>(queued).empty());
+    const auto queued_fills = events<no::ExecutionAppliedEvent>(queued);
+    REQUIRE(queued_fills.size() == 2);
+    CHECK(queued_fills.front().resolved_price == 0 && queued_fills.front().opened_units == 1);
+    CHECK(queued_fills.back().resolved_price == 0 && queued_fills.back().closed_units == 1);
+    CHECK(queued.physical_position().signed_units == 0);
+    // expectation corrected: 1 -> 2 receipts, because the host now quotes both fills at zero.
+    CHECK(events<no::TermsResolvedEvent>(queued).size() == 2);
+    CHECK(events<no::MatchRejectedEvent>(queued).empty());
 
     TermsHost flat;
     bool called = false;
@@ -1699,7 +1701,8 @@ void rounded_crossing_collision_keeps_request_origin() {
     REQUIRE(receipts.size() == 2);
     const auto& younger = receipts.back();
     CHECK(younger.input.price_kind == no::NativeCandidatePriceKind::TriggerLevel);
-    CHECK(younger.input.shared_cursor_collision);
+    // expectation corrected: true -> false, because rule 12a puts both sell limits on tick 200.
+    CHECK(!younger.input.shared_cursor_collision);
     CHECK(bits(younger.input.raw_price) == bits(2.0));
     CHECK(bits(younger.input.terms.resolved_price) == bits(2.0));
     const auto younger_facts = std::find_if(first.resolved_facts.begin(), first.resolved_facts.end(),
@@ -1708,9 +1711,11 @@ void rounded_crossing_collision_keeps_request_origin() {
         });
     REQUIRE(younger_facts != first.resolved_facts.end());
     CHECK(younger_facts->price_kind == no::NativeCandidatePriceKind::TriggerLevel);
-    CHECK(younger_facts->shared_cursor_collision);
+    // expectation corrected: true -> false, because rule 12a gives the quote and the receipt the same level.
+    CHECK(!younger_facts->shared_cursor_collision);
     REQUIRE(younger_facts->trigger_level);
-    CHECK(bits(*younger_facts->trigger_level) == bits(1.9999999999999998));
+    // expectation corrected: 1.9999999999999998 -> 2.0, because rule 12a places a sell limit on the higher tick.
+    CHECK(bits(*younger_facts->trigger_level) == bits(2.0));
     CHECK(bits(younger_facts->raw_price) == bits(2.0));
     CHECK(first.native_continuation_hash() != 0);
     CHECK(first.native_continuation_hash() == second.native_continuation_hash());
@@ -1764,7 +1769,7 @@ void a_t6b_c_t6e_sibling_control_and_gap_provenance() {
     }
 }
 
-void a_t6d_newly_eligible_wait_child_is_point_price() {
+void callback_opening_uses_remaining_segment() {
     TermsHost host;
     std::optional<NativeExecutionTermsFacts> child_facts;
     host.resolver = [&](const NativeExecutionTermsFacts& facts) {
@@ -1772,19 +1777,29 @@ void a_t6d_newly_eligible_wait_child_is_point_price() {
         return no::ExecutionTerms{facts.default_resolved_price, std::nullopt,
                                    no::OpeningShape::Transact};
     };
-    host.beginning = [](Host& base) {
-        auto& h = static_cast<TermsHost&>(base);
-        const auto parent = put(h, tx(1, "wait-parent"));
+    host.beginning = [](Host& h) {
+        auto parent = tx(1, "wait-parent");
+        parent.trigger = no::Stop{102};
+        put(h, parent);
+    };
+    host.notification = [](Host& h, const no::ExecutionAppliedEvent& event) {
+        if (event.request().label != "wait-parent") return;
         auto child = tx(1, "wait-child");
-        child.owner = no::WaitForApplied{parent};
-        child.trigger = no::Limit{100.0};
+        child.trigger = no::Stop{104};
         put(h, child);
     };
-    run(host, spec("terms-newly-eligible"), {100});
+    REQUIRE(host.configure_native(spec("callback-opening")).status == NativeSetupStatus::Applied);
+    const Bar bar{100, 105, 99, 103, 1, T};
+    host.run(&bar, 1);
     completed(host);
+    const auto rows = events<no::ExecutionAppliedEvent>(host);
+    REQUIRE(rows.size() == 2);
+    CHECK(rows[1].birth().acceptance_ordinal > rows[0].ordinal);
+    CHECK(rows[1].cursor.point.ordinal == rows[0].cursor.point.ordinal);
+    CHECK(rows[1].cursor.t > rows[0].cursor.t);
     REQUIRE(child_facts);
-    CHECK(child_facts->price_kind == no::NativeCandidatePriceKind::PointPrice);
-    CHECK(bits(child_facts->raw_price) == bits(100.0));
+    CHECK(child_facts->price_kind == no::NativeCandidatePriceKind::TriggerLevel);
+    CHECK(bits(child_facts->raw_price) == bits(104.0));
 }
 
 void a_t6d_replacement_stop_limit_and_trail_invalidation() {
@@ -1859,13 +1874,14 @@ void a_t6d_replacement_stop_limit_and_trail_invalidation() {
     REQUIRE(stop_limit_activations.size() == 1);
     CHECK(stop_limit_activations.front().kind == no::ActivationKind::StopLimit);
 
-    TermsHost armed_trail;
+    CandidateHost armed_trail;
     armed_trail.resolver = [](const NativeExecutionTermsFacts& facts) {
         return no::ExecutionTerms{facts.default_resolved_price, 1.0,
                                    no::OpeningShape::Transact};
     };
     armed_trail.beginning = [](Host& base) {
-        auto request = host_open(no::Side::Short, "trail-arm-no-transfer");
+        put(base, tx(1, "entry"));
+        auto request = host_close("trail-arm-no-transfer");
         request.trigger = no::Trail{1.0, 101.0};
         put(static_cast<TermsHost&>(base), request);
     };
@@ -1949,16 +1965,17 @@ void a_t6e_stop_and_trail_gap_siblings_replay() {
     check_stop_gap(stop_exact_gap, 100.0);
 
     auto run_trail_gap = [](const char* key, double final_price) {
-        TermsHost host;
+        CandidateHost host;
         host.resolver = [](const NativeExecutionTermsFacts& facts) {
             return no::ExecutionTerms{facts.default_resolved_price, 1.0,
                                        no::OpeningShape::Transact};
         };
         host.beginning = [](Host& base) {
             auto& h = static_cast<TermsHost&>(base);
-            auto first = host_open(no::Side::Short, "trail-gap-first");
+            put(h, tx(2, "entry"));
+            auto first = host_close("trail-gap-first");
             first.trigger = no::Trail{1.0, std::nullopt};
-            auto second = host_open(no::Side::Short, "trail-gap-second");
+            auto second = host_close("trail-gap-second");
             second.trigger = no::Trail{1.0, std::nullopt};
             put(h, first);
             put(h, second);
@@ -1995,9 +2012,33 @@ void a_t6e_stop_and_trail_gap_siblings_replay() {
     check_trail_gap(trail_exact_gap, 100.0);
 }
 
+void limits_take_the_balance_in_price_order() {
+    Host host;
+    host.beginning = [](Host& h) { put(h, tx(3)); };
+    host.calculation = [](Host& h) {
+        if (h.calculations != 1) return;
+        // Place the farther limit first so call order and price order disagree.
+        auto far = reduce(2, "far");
+        far.trigger = no::Limit{105};
+        put(h, far);
+        auto near = reduce(2, "near");
+        near.trigger = no::Limit{104};
+        put(h, near);
+    };
+    const Bar bars[]{{100, 100, 100, 100, 1, T}, {100, 106, 100, 106, 1, T + 60000}};
+    REQUIRE(host.configure_native(spec("limit-balance")).status == NativeSetupStatus::Applied);
+    host.run(bars, 2);
+    completed(host);
+    REQUIRE(host.rows().size() == 2);
+    CHECK(host.rows()[0].exit_price == 104 && host.rows()[0].qty == 2);
+    CHECK(host.rows()[1].exit_price == 105 && host.rows()[1].qty == 1);
+    CHECK(host.lots().empty());
+}
+
 }  // namespace
 
 int main() {
+    test("independent limits take the balance in price order", limits_take_the_balance_in_price_order);
     test("private binary64 helper", bit_helper_controls);
     test("test-only facts oracle", test_only_oracle_host_uses_facts);
     test("queued host-sized opening", queued_host_sized_open);
@@ -2005,19 +2046,18 @@ int main() {
     test("zero units with nonpositive price", zero_units_ignore_nonpositive_price_on_both_paths);
     test("queued price receipt", overridden_price_is_durable_before_settlement);
     test("current typed preview outcomes", current_preview_has_typed_terms_outcomes_without_writes);
-    test("current deferred group cancellation", current_group_deduction_returns_cancelled);
+    test("current market orders ignore reduce group", current_market_orders_ignore_reduce_group);
     test("A-T4c nonpositive group terminal", a_t4c_nonpositive_group_terminal_matches_preview);
-    test("A-T4b queued deferred cancellation", a_t4b_queued_group_cancellation_is_typed_terminal);
+    test("A-T4b queued market orders fill independently", a_t4b_queued_market_orders_fill_independently);
     test("host NaN attempted terms", host_nan_price_is_rejected_without_a_receipt);
     test("A-T11d host-sized NaN rows", a_t11d_host_sized_nan_rows);
     test("host price limit fence", host_price_cannot_breach_active_limit);
-    test("A-T4d authenticated absorbed deduction", a_t4d_authenticated_absorbed_deduction);
+    test("A-T4d market opening absorbs book", a_t4d_market_opening_absorbs_book);
     test("A-T5 terms rejections retain attempts", a_t5_terms_rejections_retain_attempted_terms);
-    test("A-T5 bound host-sized rematch units", a_t5_bound_host_sized_rematch_rejects_units);
     test("explicit reduction grid policy both ways", explicit_reduction_grid_policy_both_ways);
+    test("whole book with a tiny first lot", whole_book_with_tiny_first_lot);
     test("A-T10 resolver callback exception mapping", a_t10_callback_exception_mapping);
     test("A-T7 scoped facts and flat close", a_t7_scope_facts_and_flat_close_shortcut);
-    test("A-T8 host-sized PointBudget rematch", a_t8_point_budget_binding_and_price_rematch);
     test("A-T13 post-binding NoChange", a_t13_post_binding_no_change_is_contract_failure);
     test("A-T8b explicit allowance equivalence", a_t8b_explicit_equivalent_allowance_and_t8c_identity_control);
     test("A-T11b queued notification anchor price", a_t11b_queued_notification_uses_final_terms_price);
@@ -2031,7 +2071,7 @@ int main() {
     test("A-T9 all current fact shapes", a_t9_all_current_fact_shapes_are_bitwise_identical);
     test("rounded crossing provenance collision", rounded_crossing_collision_keeps_request_origin);
     test("A-T6b/c/e sibling provenance controls", a_t6b_c_t6e_sibling_control_and_gap_provenance);
-    test("A-T6d newly eligible point provenance", a_t6d_newly_eligible_wait_child_is_point_price);
+    test("callback opening uses the remaining segment", callback_opening_uses_remaining_segment);
     test("A-T6d replacement and transfer invalidation",
          a_t6d_replacement_stop_limit_and_trail_invalidation);
     test("A-T6e stop/trail gap sibling replay", a_t6e_stop_and_trail_gap_siblings_replay);

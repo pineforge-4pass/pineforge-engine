@@ -13,7 +13,7 @@
 #include <vector>
 
 namespace pineforge {
-inline namespace engine_script_run_v20 {
+inline namespace engine_script_run_v23 {
 struct NativeExecutionConsumerProbe {
     static double decimal_sum(double step, int64_t units) {
         NativeExecutionConsumer::TickVolume volume;
@@ -151,10 +151,9 @@ void integer_overflow_and_quiet_slot() {
     begin(quiet, 0.1);
     push(quiet, {0.1, 0.2});
     CHECK(quiet.stream_advance_time(180000));
-    CHECK(quiet.bars.size() == 2);
+    // Source: derived: rules :224, 2 - 1 empty slot = one bar with the two prints.
+    CHECK(quiet.bars.size() == 1);
     CHECK(quiet.bars[0].volume == 0.3);
-    CHECK(quiet.bars[1].volume == 0.0);
-    CHECK(quiet.bars[1].open == 100 && quiet.bars[1].close == 100);
 }
 
 void correctly_rounded_large_units() {
@@ -273,7 +272,7 @@ int main() {
     };
     run_case("decimal and pinned 3423.186", small_decimal_and_pinned_volume);
     run_case("compensated off-grid and absent/nondecimal steps", compensated_fallbacks);
-    run_case("int64 overflow and quiet carried bar", integer_overflow_and_quiet_slot);
+    run_case("int64 overflow and quiet slot", integer_overflow_and_quiet_slot);
     run_case("correct rounding through 22 decimal places", correctly_rounded_large_units);
     run_case("atomic forming and partial overflow preflight", preflight_is_atomic);
     run_case("tick bars equal decimal oracle and chunk/replay hashes", tick_bars_equal_decimal_oracle_and_replay);

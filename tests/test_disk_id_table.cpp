@@ -16,6 +16,7 @@
 #include <map>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <sys/stat.h>
 #include <sys/resource.h>
 #include <system_error>
@@ -131,6 +132,76 @@ int descriptor(std::uint64_t bytes) {
     throw std::runtime_error("find anonymous table descriptor");
 }
 
+void ordered_append_shape() {
+    using Offset = Table::Offset;
+    // The anonymous file starts with a null byte, then seven link words,
+    // the value and the key, packed without padding between records.
+    struct Row {
+        Offset left, right, parent, next, key_size, height, reserved;
+        std::int64_t value;
+        char key[8];
+    };
+    static_assert(sizeof(Row) == 72);
+    const auto key = [](std::int64_t i) { return std::to_string(10000000 + i); };
+    const auto add = [&](Table& table, int i) {
+        require(table.insert(key(i), i).second, "insert distinct shape key");
+    };
+    const auto shape = [&](const Table& table, int fd) {
+        std::vector<Row> rows(table.size());
+        const auto bytes = rows.size() * sizeof(Row);
+        require(table.file_bytes() == 1 + bytes && ::pread(fd, rows.data(), bytes, 1) == ssize_t(bytes),
+                "read complete id tree");
+        const auto root = std::find_if(rows.begin(), rows.end(), [](const Row& r) { return !r.parent; });
+        require(root != rows.end(), "id tree has a root");
+        const Offset start = 1 + (root - rows.begin()) * sizeof(Row);
+        // Preorder identifies the root and both subtrees of a strict BST.
+        std::vector<std::pair<std::int64_t, Offset>> result;
+        std::vector<bool> seen(rows.size());
+        const auto walk = [&](auto& self, Offset at, Offset parent,
+                              std::int64_t low, std::int64_t high) -> Offset {
+            if (!at) return 0;
+            const auto i = (at - 1) / sizeof(Row);
+            require(i < rows.size() && (at - 1) % sizeof(Row) == 0 && !seen[i],
+                    "child link names a distinct record");
+            seen[i] = true;
+            const auto& row = rows[i];
+            require(row.parent == parent, "child points back to its parent");
+            require(low < row.value && row.value < high && row.key_size == sizeof row.key
+                    && std::string_view(row.key, sizeof row.key) == key(row.value), "ordered id bounds");
+            result.emplace_back(row.value, row.height);
+            const auto left = self(self, row.left, at, low, row.value);
+            const auto right = self(self, row.right, at, row.value, high);
+            require(row.height == 1 + std::max(left, right), "height from both child subtrees");
+            require(left <= right + 1 && right <= left + 1, "AVL balance");
+            return row.height;
+        };
+        walk(walk, start, 0, -1, 10000);
+        require(result.size() == rows.size(), "one root reaches every record");
+        require(table.find(key(root->value)) == start, "root key reachable through table search");
+        return result;
+    };
+
+    Table fast, ordinary;
+    // 4,2 drops the increasing stride before the first rebalance. Adding
+    // 6 gives the same root 4 and leaves 2,6 as the first ascending turn.
+    for (int i : {4, 2, 6}) add(ordinary, i);
+    const int reference = descriptor(ordinary.file_bytes());
+    int actual = -1;
+    for (int i = 1; i <= 1100; ++i) {
+        add(fast, 2 * i);
+        if (i == 1) actual = descriptor(fast.file_bytes());
+        const auto current = shape(fast, actual);
+        if (i < 3) continue;
+        if (i > 3) add(ordinary, 2 * i);
+        require(current == shape(ordinary, reference), "ordered and ordinary tree shape and heights");
+    }
+    for (int i : {1, 2199, 1023, 3, 1025, 17}) {
+        add(fast, i);
+        add(ordinary, i);
+        require(shape(fast, actual) == shape(ordinary, reference), "mixed insert shape and heights");
+    }
+}
+
 struct FileLimit {
     struct rlimit previous{};
     using Handler = void (*)(int);
@@ -194,6 +265,7 @@ void file_ownership_and_failures() {
 
 int main() {
     try {
+        ordered_append_shape();
         insert_find_recur_and_folds();
         flat_heap();
         file_ownership_and_failures();

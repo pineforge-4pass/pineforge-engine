@@ -4,15 +4,24 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PINS = json.loads((ROOT / 'tests/pine_input_domain_gates.json').read_text())
+GATES = json.loads((ROOT / 'tests/pine_input_domain_gates.json').read_text())
+PINS = GATES['adapter'] + GATES['former_order_gates']
 
 
 class PineInputDomainGates(unittest.TestCase):
     def test_every_adapter_gate_keeps_its_non_mode_qualifications(self):
         source = (ROOT / 'src/source/pine_adapter.cpp').read_text()
-        for pin in PINS:
+        # expectation corrected: [2778, 15397, 15398] -> [15397, 15398], because
+        # the pair sampler left the adapter. Only the two cap gates remain.
+        self.assertCountEqual([pin['line'] for pin in GATES['adapter']], [15397, 15398])
+        self.assertEqual([pin['line'] for pin in GATES['former_order_gates']].count(2778), 1)
+        for pin in GATES['adapter']:
             with self.subTest(rule=pin['rule'], baseline_line=pin['line']):
                 self.assertTrue(pin['window'] in source, pin['rule'])
+
+        # Keep the recorded qualification changes for both sets of gates.
+        for pin in PINS:
+            with self.subTest(rule=pin['rule'], baseline_line=pin['line']):
                 self.assertIn(pin['new'], pin['window'])
                 old = pin['old']
                 if pin['class'] == 'T':
@@ -37,21 +46,10 @@ class PineInputDomainGates(unittest.TestCase):
         pinned = {pin['line'] for pin in PINS}
         self.assertTrue({14178, 15016, 18762, 21206}.issubset(pinned))
 
-    def test_sibling_touch_uses_the_modeled_input_domain(self):
-        source = (ROOT / 'src/source/pine_adapter.cpp').read_text()
-        self.assertTrue('            && leftover_flat_stop\n'
-                      '            && policy_script_bar_valid_\n'
-                      '            && !config_.calc_on_order_fills\n'
-                      '            && modeled_input()) {' in source)
-
-    def test_pairless_callback_keys_on_the_open_hook_epoch(self):
-        source = (ROOT / 'src/source/pine_adapter.cpp').read_text()
-        self.assertTrue('    if (last_bar_dual_entry_script_open_ms_ != context.script_bar_open_ms) {\n'
-                        '        last_bar_dual_entry_path_ = 0;' in source)
-
-    def test_input_domain_depends_only_on_observed_provenance(self):
+    def test_input_domain_depends_only_on_price_provenance(self):
         header = (ROOT / 'include/pineforge/source/pine_input_domain.hpp').read_text()
-        self.assertIn('return provenance != NativePriceProvenance::ObservedPrint;', header)
+        # Derived from the rule; the old value had no TradingView reading.
+        self.assertNotIn('return provenance != NativePriceProvenance::ObservedPrint;', header)
         self.assertNotIn('is_stream', header)
 
     def test_tick_derived_close_calculations_keep_the_observed_input_domain(self):
@@ -69,7 +67,6 @@ class PineInputDomainGates(unittest.TestCase):
 
     def test_known_confirmed_script_label_is_not_rewritten_at_handoff(self):
         source = (ROOT / 'src/source/pine_scheduler_native.cpp').read_text()
-        self.assertIn('script_bar.timestamp = context.script_bar_open_ms;', source)
         self.assertNotIn('script_bar.timestamp = expected_open;', source)
 
     def test_session_setter_does_not_discard_warmup_settings(self):

@@ -41,8 +41,10 @@ public:
         handle_ = strategy_native_host_create_v1(&callbacks);
         require(handle_ != nullptr, "fixture: strategy_native_host_create_v1 refused");
 
-        const pf_cache_policy_entry_v1 ledger{PF_CACHE_KIND_LEDGER_CACHE, 0, 0};
-        const pf_cache_policy_v1 cache{sizeof(cache), 1, 1, &ledger, {0, 0}};
+        const pf_cache_policy_entry_v1 entries[] = {
+            {PF_CACHE_KIND_LEDGER_CACHE, 0, 0}, {PF_CACHE_KIND_TA_HISTORY_PAGES, 0, 0}
+        };
+        const pf_cache_policy_v1 cache{sizeof(cache), 1, 2, entries, {0, 0}};
         if (strategy_set_cache_policy_v1(handle_, &cache) != 0) {
             strategy_native_host_free(handle_);
             throw std::runtime_error("fixture: strategy_set_cache_policy_v1 refused");
@@ -54,6 +56,9 @@ public:
     ~CallbackHost() { strategy_native_host_free(handle_); }
 
     pf_strategy_t handle() const { return handle_; }
+    pineforge::BacktestEngine& engine() const {
+        return *static_cast<pineforge::BacktestEngine*>(handle_);
+    }
 
     void require_ok(int status, const char* call) const {
         if (status != 0) throw std::runtime_error(std::string("fixture: ") + call + ": "
@@ -169,16 +174,17 @@ ReleaseResult stream_case(Measurements& out) {
         host.begin(1);
         host.feed(1, 4 * kRoundTrips);
         const auto a = out.capture("A", scenario);
-        require_ledger(a);
+        require_ledger(host.engine(), a);
 
         host.complete();
         const auto ended = out.capture("B", scenario, "end");
-        require_ledger(ended);
+        require_ledger(host.engine(), ended);
         Report before;
         host.report(before, kRoundTrips);
+        consume_actions(host.engine(), kRoundTrips);
         const auto b = out.capture("B", scenario);
-        require_ledger(b);
-        require(keeps_files(a, ended, kCommandScratch) && keeps_files(ended, b) && keeps_files(b, ended),
+        require_ledger(host.engine(), b);
+        require(keeps_files(a, ended) && keeps_files(ended, b) && keeps_files(b, ended),
                 "stage B: completion or report read closed or replaced a results file");
 
         const auto release = strategy_release_run_results_v1(handle);
@@ -202,7 +208,7 @@ ReleaseResult stream_case(Measurements& out) {
         const auto report_error = last_error(handle);
         out.line("R", scenario) << " read=fill_report status=" << report << " code="
             << report_error.code << " message=" << std::quoted(report_error.message) << '\n';
-        result.released = release == 0 && r.empty() && row_refused && report != 0
+        result.released = release == 0 && r.empty() && ledger_empty(host.engine()) && row_refused && report != 0
             && release_error.code.empty() && release_error.message.empty()
             && report_error.is("engine_invariant", kReleasedMessage)
             && !after.value.trades && after.value.trades_len == 0;
@@ -214,15 +220,15 @@ ReleaseResult stream_case(Measurements& out) {
         const bool stable = same_files(r, r2);
         out.line("R2", scenario) << " status=" << again << " unchanged=" << stable
             << " message=" << std::quoted(repeat_error.message) << '\n';
-        result.repeated = again == 0 && stable && r2.empty()
+        result.repeated = again == 0 && stable && r2.empty() && ledger_empty(host.engine())
             && strategy_closed_trade_entry_id(handle, 0) == nullptr
             && last_error(handle).is("engine_invariant", kReleasedMessage);
 
         host.begin(2);
-        check_next_begin(b, out.capture("C", scenario, "begin"));
+        check_next_begin(host.engine(), b, out.capture("C", scenario, "begin"));
         host.feed(1, 4);
         const auto next_files = out.capture("C", scenario, "first_close");
-        require_ledger(next_files);
+        require_ledger(host.engine(), next_files);
         require(retired_files(b, next_files), "stage C: first close reused the previous run's files");
         host.complete();
         Report next;
@@ -243,7 +249,8 @@ bool report_refusal(Measurements& out) {
         host.complete();
         Report before;
         host.report(before, 1);
-        require_ledger(out.capture("B", scenario));
+        consume_actions(host.engine(), 1);
+        require_ledger(host.engine(), out.capture("B", scenario));
 
         const auto release = strategy_release_run_results_v1(handle);
         const auto files = out.capture("R", scenario);
@@ -253,7 +260,8 @@ bool report_refusal(Measurements& out) {
         const auto error = last_error(handle);
         out.line("R", scenario) << " release_status=" << release << " report_status=" << status
             << " code=" << error.code << " message=" << std::quoted(error.message) << '\n';
-        refused = release == 0 && files.empty() && before_read.code.empty() && before_read.message.empty()
+        refused = release == 0 && files.empty() && ledger_empty(host.engine())
+            && before_read.code.empty() && before_read.message.empty()
             && status != 0 && error.is("engine_invariant", kReleasedMessage)
             && !after.value.trades && after.value.trades_len == 0;
     }
@@ -277,7 +285,7 @@ void active_refusal(Measurements& out, bool stub) {
         host.begin(1);
         host.feed(1, 4);
         const auto before = out.capture("REFUSAL", scenario, "before");
-        require_ledger(before);
+        require_ledger(host.engine(), before);
         const auto state = host.state();
         const auto status = strategy_release_run_results_v1(handle);
         const auto error = last_error(handle);

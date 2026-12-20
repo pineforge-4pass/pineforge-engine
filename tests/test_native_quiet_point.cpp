@@ -1,13 +1,7 @@
-// R5 lane D2-A (PQ1): a driver point with nothing live, matched in front of
-// match_path, against match_path itself, bit for bit.
+// Compare the same driver points with and without empty order collection.
 //
-// NativeExecutionConsumer::match_quiet_point takes match_path's
-// no-live-request branch before the call: it makes every test match_path
-// makes before that branch -- a failed run, a CurrentExecution point, no spec,
-// an FX-roll margin check that could act -- and hands the point to match_path
-// whole if any one holds; otherwise it opens the point's epoch and, on a
-// segment, applies the excursion to the open position, which is all
-// match_path would have done. Three witnesses:
+// A quiet point still opens a budget, sets the rate and marks the position.
+// Only a reply after the closing calculation reuses its tick. Four witnesses:
 //
 //   1. Randomized runs with the short-cut on and off
 //      (NativeExecutionConsumer::set_quiet_point_match), each configuration on
@@ -22,15 +16,12 @@
 //      (fee forms, account FX, a stepping FX curve under the margin model,
 //      stream driving, host-owned excursions).
 //   2. The count: on a host that places nothing, every driver point the run
-//      records is quiet and is matched by the short-cut (quiet_points() equals
-//      the run's driver-point events), and by match_path with it off
+//      records skips collection with the short-cut on (quiet_points() equals
+//      the run's driver-point events), and runs collection with it off
 //      (quiet_points() is zero); the randomized runs take it too.
-//   3. The decline: a run whose staged FX curve meets a margin model is
-//      offered an FX-roll check at every point, so the short-cut takes none.
-//
-// Fail-before: at the lane's base the consumer has no set_quiet_point_match,
-// so this TU does not compile there (the lane report records the first
-// diagnostic).
+//   3. A margin model with a changing rate still has quiet points.
+//   4. After one buy the host sends nothing. A waiting margin call still
+//      gets its turn at the next open, even if the new rate covers the debt.
 //
 // Source-free: this TU runs in the kernel-only profile.
 #include "../src/native_execution_consumer.hpp"
@@ -89,6 +80,33 @@ public:
     }
 };
 
+// Keep the fixture's trade, equity and event comparisons, but let only the
+// account trade after the first buy. No random replies or refusals.
+class MarginHost final : public l2_fused::FusedHost {
+public:
+    using FusedHost::FusedHost;
+    std::vector<native_order::MarginCallEvent> calls;
+
+    void on_native_bar(const Bar& bar, const NativeDecisionContext& at) override {
+        last_close_ = bar.close;
+        if (at.coordinate.interval_index == 0) {
+            const auto buy = submit({native_order::Transact{10}, "buy", ""});
+            CHECK(buy.status == native_order::SubmitStatus::Accepted);
+        }
+        outcome.trace.push_back(native_continuation_hash());
+    }
+    void on_native_applied(const native_order::ExecutionAppliedEvent&,
+                           const NativeDecisionContext&) override {
+        outcome.trace.push_back(native_continuation_hash());
+    }
+    NativePrecommitVerdict validate_execution_precommit(const NativePrecommitView&) const override {
+        return NativePrecommitVerdict::Admit;
+    }
+    void on_margin_call(const native_order::MarginCallEvent& call) override {
+        calls.push_back(call);
+    }
+};
+
 enum class Recalc { Default, EveryModeledPoint };
 
 struct BookRun {
@@ -111,7 +129,7 @@ BookRun run_book(const BookConfig& config, Recalc recalc, Switches switches) {
         return run;
     }
     host.run(tape.bars.data(), static_cast<int>(tape.bars.size()));
-    host.finish();
+    outcome_compare::finish(host);
     run.outcome = host.outcome;
     run.excursions = outcome_compare::excursion_digest(host, tape.bars.back().close);
     run.quiet = quiet_points(host);
@@ -165,13 +183,9 @@ void fused_hosts_match_the_full_path() {
         const auto full = outcome_compare::run_fused(full_host, config, outcome_compare::as_is);
         if (!outcome_compare::same(tally, quick, full)) outcome_compare::describe(config, "");
         CHECK(quiet_points(full_host) == 0);
-        const bool fx_roll_checks = config.fx == l2_fused::Fx::Curve && config.margin;
-        if (fx_roll_checks) {
-            // Witness 3: every point is offered the FX-roll check.
-            CHECK(quiet_points(quick_host) == 0);
-        } else {
-            CHECK(quiet_points(quick_host) > 0);
-        }
+        // expectation corrected: 0 -> >0 for margin with a curve, because
+        // only a waiting call needs matching, not the rate change itself.
+        CHECK(quiet_points(quick_host) > 0);
         quiet_total += static_cast<long>(quiet_points(quick_host));
         ++runs;
     }
@@ -216,12 +230,67 @@ void idle_runs_are_all_quiet() {
     std::printf("idle runs: %d configurations, every driver point quiet\n", runs);
 }
 
+void waiting_margin_matches_the_full_path() {
+    constexpr auto start = l2_fused::kT0;
+    constexpr auto step = 5 * l2_fused::kMinute;
+    const Bar bars[] = {{100, 100, 100, 100, 1, start},
+                        {100, 100, 100, 100, 1, start + step},
+                        {90, 90, 80, 80, 1, start + 2 * step},
+                        {79, 79, 79, 79, 1, start + 3 * step}};
+    const NativeFxCurve curve{{start, start + step, start + 2 * step, start + 3 * step},
+                              {1, 1.125, 1.5, 1.25}};
+    // At 80 the ten units need 600 against 900 - 50 - 300 = 550.
+    // Each unit sold frees 60 but costs 50. The low and close leave a
+    // shortage of 30, so another sale is due at the next open.
+    l2_fused::Config config;
+    config.margin = true;
+    config.fx = l2_fused::Fx::Curve;
+    config.fee_kind = NativeFeeKind::CashPerExecution;
+    config.fee_value = 50;
+    auto spec = l2_fused::make_spec(config, {});
+    spec.quantity_grid = 1;
+    MarginHost quick(config), full(config);
+    for (auto* host : {&quick, &full}) {
+        apply(*host, {host == &quick, true});
+        CHECK(host->configure_native(spec).status == NativeSetupStatus::Applied);
+        CHECK(host->configure_native_fx_curve(curve).status == NativeSetupStatus::Applied);
+        host->run(bars, 4);
+        outcome_compare::finish(*host);
+        CHECK(host->outcome.completed);
+    }
+    CHECK(quiet_points(quick) > 0);
+    CHECK(quiet_points(full) == 0);
+    const auto n = quick.calls.size();
+    const auto& q = quick.outcome;
+    const auto& f = full.outcome;
+    const bool aligned = n > 0 && n == full.calls.size() && q.trades > 0 && q.trades == f.trades
+        && q.events > 0 && q.events == f.events;
+    CHECK(aligned);
+    if (!aligned) {
+        std::fprintf(stderr, "NOT COMPARED: expected equal nonzero counts (quick/full): "
+                     "calls %zu/%zu, trades %d/%d, events %zu/%zu\n",
+                     n, full.calls.size(), q.trades, f.trades, q.events, f.events);
+        return;
+    }
+    for (std::size_t i = 0; i < n; ++i) {
+        const auto& a = quick.calls[i];
+        const auto& b = full.calls[i];
+        CHECK(a.units == b.units);
+        CHECK(a.fill_price == b.fill_price);
+        CHECK(a.bar_time_ms == b.bar_time_ms);
+    }
+    CHECK(full.calls.back().bar_time_ms == bars[3].timestamp);
+    CHECK(full.calls.back().fill_price == bars[3].open);
+    outcome_compare::same(tally, q, f);
+}
+
 }  // namespace
 
 int main() {
     books_match_the_full_path();
     fused_hosts_match_the_full_path();
     idle_runs_are_all_quiet();
+    waiting_margin_matches_the_full_path();
     if (tally.failures != 0) {
         std::fprintf(stderr, "test_native_quiet_point: %d failure(s) in %ld checks\n",
                      tally.failures, tally.checks);

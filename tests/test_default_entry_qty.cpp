@@ -37,12 +37,13 @@ void check_budget(double units, double budget, double unit_cost, double step) {
     const double tolerance = 1e-9 * std::max(1.0, std::abs(budget));
     const double spent = units * unit_cost;
     assert(spent <= budget + tolerance);
-    if (step > 0.0) {
-        assert(std::abs(units / step - std::round(units / step)) < 1e-8);
-        assert((units + step) * unit_cost > budget - tolerance);
-    } else {
-        assert(std::abs(spent - budget) <= tolerance);
-    }
+    // For these positive budgets, the sixth digit is five places below
+    // the leading digit of the uncut quotient (1737.375 -> cents, for example).
+    const double grid = step > 0.0 ? step : std::clamp(
+        std::pow(10.0, std::floor(std::log10(budget / unit_cost)) - 5), 1e-8, 1.0);
+    const double count = std::round(units / grid);
+    assert(std::abs(units - count * grid) <= std::numeric_limits<double>::epsilon() * units);
+    assert((units + grid) * unit_cost > budget - tolerance);
 }
 
 class QueryHost final : public PineStrategyHost {
@@ -128,15 +129,15 @@ public:
                 // NaN/zero money queries as zero. Negative money queries use
                 // a signed grid quantity; check its budget, grid membership
                 // and maximality independently of the production lot floor.
-                // expectation corrected: raw quotient -> signed grid quantity,
-                // because negative prices use the source lot-floor policy.
                 if (inputs_.fx_curve || inputs_.seed_position
                     || (inputs_.type == QtyType::FIXED && inputs_.step != 0.0)
                     || (inputs_.type != QtyType::FIXED && inputs_.fee != 0.0
                         && inputs_.fee_type != CommissionType::PERCENT)) continue;
                 const double units = view.default_entry_qty(price);
                 if (inputs_.type == QtyType::FIXED) {
-                    assert(units == inputs_.value);
+                    // expectation corrected: 1737.375 -> 1737.37, because
+                    // the fixed size loses the last 0.005 even at an invalid price.
+                    assert(units == (inputs_.value == 1737.375 ? 173'737'000'000 * 1e-8 : inputs_.value));
                 } else if (std::isfinite(price) && price < 0.0) {
                     const double equity = native_marked_equity(bar.close);
                     const double budget = inputs_.type == QtyType::CASH
@@ -267,19 +268,21 @@ void check_negative_grid_queries() {
 
 class TickRoundingQueryHost final : public PineStrategyHost {
 public:
-    TickRoundingQueryHost(QtyType type, double capital, double value, double price)
+    TickRoundingQueryHost(QtyType type, double capital, double value, double price,
+                          CommissionType fee_type = CommissionType::PERCENT,
+                          double fee = 0.0, double step = 0.0001, double point_value = 1.0)
         : capital_(capital), price_(price) {
         source::PineStrategyConfig config;
         config.initial_capital = capital;
         config.default_qty_type = static_cast<int>(type);
         config.default_qty_value = value;
-        config.commission_type = static_cast<int>(CommissionType::PERCENT);
-        config.commission_value = 0.0;
+        config.commission_type = static_cast<int>(fee_type);
+        config.commission_value = fee;
         configure_pine_strategy(config);
         set_syminfo_mintick(0.01);
-        set_syminfo_pointvalue(1.0);
+        set_syminfo_pointvalue(point_value);
         account_currency_fx_ = 1.0;
-        qty_step_ = 0.0001;
+        qty_step_ = step;
     }
 
     int calculations = 0;
@@ -313,7 +316,91 @@ private:
     double price_;
 };
 
+void check_percentage_budget_rounding() {
+    TickRoundingQueryHost host(QtyType::CASH, 4000000000.0, 1000000001.625, 2,
+                               CommissionType::CASH_PER_ORDER, 1, 0);
+    const auto feed = bars();
+    host.run(feed.data(), 1);
+    assert(host.last_error().empty() && host.calculations == 1);
+    // Derived from rule 18 (machine play); no TradingView reading
+    assert(host.answer == 500000001.0);
+
+    // Half the equity is 1000000001.625. Subtract the fee before rounding.
+    const auto quantity = [&](CommissionType kind, double fee, double step) {
+        TickRoundingQueryHost host(QtyType::PERCENT_OF_EQUITY, 2000000003.25,
+                                   50, 1, kind, fee, step);
+        host.run(feed.data(), 1);
+        assert(host.last_error().empty() && host.calculations == 1);
+        return host.answer;
+    };
+    // expectation corrected: 1000000000 -> 1000000001, because 1000000000.5 rounds up.
+    assert(quantity(CommissionType::CASH_PER_ORDER, 1.125, 1) == 1000000001);
+    assert(quantity(CommissionType::CASH_PER_CONTRACT, 1, 1) == 500000001);
+    assert(quantity(CommissionType::PERCENT, 0, 0) == 1000000002);
+
+    // expectation corrected: 50, 25 -> 12, -12 at +0.01, because the tickets
+    // leave +0.125 and -0.125. Cut 12.5 by magnitude; a negative price flips the sign.
+    for (double price : {-0.01, 0.01}) {
+        for (double ticket : {1000000001.5, 1000000001.75}) {
+            TickRoundingQueryHost query(QtyType::PERCENT_OF_EQUITY, 1000000001.625, 100, price,
+                                        CommissionType::CASH_PER_ORDER, ticket, 1);
+            query.run(feed.data(), 1);
+            assert(query.last_error().empty() && query.calculations == 1);
+            const double units = ticket == 1000000001.5 ? 12 : -12;
+            assert(query.answer == (price > 0 ? units : -units));
+        }
+    }
+}
+
+void check_fee_inclusive_unit_cost() {
+    const auto feed = bars();
+    TickRoundingQueryHost per_unit(QtyType::PERCENT_OF_EQUITY, 2.8,
+                                  50, 0.10, CommissionType::CASH_PER_CONTRACT, 0.60, 1);
+    TickRoundingQueryHost percent(QtyType::PERCENT_OF_EQUITY, 1000000001.4,
+                                 100, 1000000000, CommissionType::PERCENT, 0.00000014, 0);
+    TickRoundingQueryHost converted(QtyType::PERCENT_OF_EQUITY, 1,
+                                   100, 0.50, CommissionType::PERCENT, 0.00000004, 1, 2);
+    per_unit.run(feed.data(), 1);
+    percent.run(feed.data(), 1);
+    converted.run(feed.data(), 1);
+    assert(per_unit.last_error().empty() && per_unit.calculations == 1);
+    assert(percent.last_error().empty() && percent.calculations == 1);
+    assert(converted.last_error().empty() && converted.calculations == 1);
+    // Derived from rule 18b; no TradingView reading of these numbers
+    assert(per_unit.answer == 2);
+    assert(percent.answer == 1);
+    // The order and quote both use the declared point value in the price.
+    assert(converted.answer == 1);
+}
+
+void check_chart_open_cost() {
+    TickRoundingQueryHost host(QtyType::PERCENT_OF_EQUITY, 2000000003.25,
+                               50, 1, CommissionType::CASH_PER_CONTRACT, 1, 1);
+    constexpr std::int64_t start = 1736121600000LL;
+    const std::int64_t times[] = {start, start + 60000};
+    const double rates[] = {1.0, 2.0};
+    const bool installed = host.set_account_currency_fx_series(times, rates, 2);
+    assert(installed);
+    const Bar feed[] = {{1, 1, 1, 1, 1, start}, {1, 1, 1, 1, 1, start + 60000},
+                        {1, 1, 1, 1, 1, start + 120000}};
+    host.run(feed, 3, "1", "3", true, 4, MagnifierDistribution::ENDPOINTS);
+    assert(host.last_error().empty() && host.calculations == 1);
+    // Derived from rule 18 (machine play); no TradingView reading
+    assert(host.answer == 500000001);
+}
+
 void check_tick_rounding_queries() {
+    // derived from recorded rule 18 (machine play)
+    // The last digits round up to a budget of 10000 before division.
+    const auto feed = bars();
+    for (double step : {0.0, 0.25}) {
+        TickRoundingQueryHost host(QtyType::CASH, 40000, 9999.9999996, 100,
+                                   CommissionType::PERCENT, 0.0, step);
+        host.run(feed.data(), 1);
+        assert(host.last_error().empty() && host.calculations == 1);
+        assert(host.answer == 100.0);
+    }
+
     // Tick 0.01 and quantity step 0.0001 with budget 10000:
     // - Cash 10000 and percent_of_equity 25% of 40000 both yield 10000.
     // - Half-tick 1204.395 rounds to 1204.40 -> 10000 / 1204.40 = 8.302889... -> 8.3028.
@@ -345,7 +432,6 @@ void check_tick_rounding_queries() {
         {"fixed_ignores_off_tick_1204_391", QtyType::FIXED, 100000.0, 7.0, 1204.391, 7.0},
         {"fixed_ignores_negative_neg_1204_395", QtyType::FIXED, 100000.0, 7.0, -1204.395, 7.0},
     };
-    const auto feed = bars();
     for (const auto& row : rows) {
         TickRoundingQueryHost host(row.type, row.capital, row.value, row.price);
         host.run(feed.data(), 1);
@@ -463,6 +549,9 @@ void check_query(const Inputs& inputs) {
 int main() {
     check_negative_grid_queries();
     check_tick_rounding_queries();
+    check_percentage_budget_rounding();
+    check_fee_inclusive_unit_cost();
+    check_chart_open_cost();
     check_half_tick_entry_orders();
     for (const auto type : {QtyType::FIXED, QtyType::CASH, QtyType::PERCENT_OF_EQUITY}) {
         for (const double fx : {0.8, 1.6}) {

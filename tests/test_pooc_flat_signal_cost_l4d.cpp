@@ -31,6 +31,7 @@ class FlatClose : public pineforge::source::PineStrategyHost {
 public:
     bool children, long_entry;
     double frozen = qnan;
+    int pending_entry = -1;
     FlatClose(double capital, double step, double tick, bool brackets, bool is_long = true)
         : children(brackets), long_entry(is_long) {
         initial_capital_ = capital;
@@ -47,9 +48,19 @@ public:
     }
     void on_source_bar(const Bar&) override {
         if (bar_index_ == 0) {
-            strategy_entry(long_entry ? "L" : "S", long_entry);
+            const char* id = long_entry ? "L" : "S";
+            strategy_entry(id, long_entry);
+            pending_entry = 0;
             for (const auto& order : pending_orders_) {
-                if (order.type == OrderType::MARKET) frozen = order.frozen_default_qty;
+                if (order.id != id) continue;
+                ++pending_entry;
+                // Rule 18: from flat the whole transaction is the entry's default
+                // size, made at the call, and the view shows it.
+                // expectation corrected: NaN -> the frozen transaction units.
+                const auto* transaction = order.pine_frozen_market_instruction.transaction();
+                CHECK(transaction && order.qty == transaction->transaction_units);
+                if (order.type == OrderType::MARKET && transaction)
+                    frozen = transaction->transaction_units;
             }
             if (children) {
                 strategy_exit("LX", "L", qnan, qnan, 1000.0, 1000.0);
@@ -75,7 +86,11 @@ void test_terminal_close_cost_with_child_brackets() {
                 FlatClose engine(3026704.995997007 + extra, 0.00001, 0.01, children, is_long);
                 engine.run(bars.data(), static_cast<int>(bars.size()));
                 const bool admitted = extra < 0.0 || extra >= 0.000004;
-                CHECK(near(engine.frozen, extra < 0.0 ? 28.46772 : 28.46773));
+                // Derived from the rule; the old value had no TradingView reading.
+                // From flat an unfunded entry has no closing part to keep.
+                CHECK(engine.pending_entry == (admitted ? 1 : 0));
+                if (admitted) CHECK(near(engine.frozen, extra < 0.0 ? 28.46772 : 28.46773));
+                else CHECK(std::isnan(engine.frozen));
                 CHECK(engine.entered() == admitted);
             }
         }
@@ -90,7 +105,11 @@ void test_close_cost_at_another_lot_and_price_scale() {
     for (double extra : {-0.0001, 0.0001}) {
         FlatClose engine(1033087.5 + extra, 0.01, 0.001, false);
         engine.run(bars.data(), static_cast<int>(bars.size()));
-        CHECK(near(engine.frozen, 300.0));
+        // Derived from the rule; the old value had no TradingView reading.
+        // Only the positive offset covers the rounded cost.
+        CHECK(engine.pending_entry == (extra > 0.0 ? 1 : 0));
+        if (extra > 0.0) CHECK(near(engine.frozen, 300.0));
+        else CHECK(std::isnan(engine.frozen));
         CHECK(engine.entered() == (extra > 0.0));
     }
     // The fractional 300.02 lot is a lower-rounded-cost boundary and admits

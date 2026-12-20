@@ -16,13 +16,18 @@
 // filled_working equal to the units, remaining_after 0. The C++ cases run on
 // the staged path and on the direct one, which must agree bit for bit.
 //
+// The original up/down names describe the inputs before admission. With
+// whole 1e-8 units those crossings recombine exactly; sized-up-after-cut
+// exercises the one-ulp excess on the quantities actually traded.
+//
 //   up-explicit     short c = fl(800/80.25) - 5 met by Transact{+fl(1990/84.5)}
-//   up-sized        the same short met by Sized{Long, CashValue{1990}} at 84.5
+//   up-sized        the same short met by 1990 cash at 84.5 (2355029585 units of 1e-8)
+//   sized-up-after-cut  1351 cash at 84.5 against that short (1598816568 units of 1e-8)
 //   down-explicit   short 2.896242212933992 met by Transact{+15.864594529433946}
 //   exact-control   the short c met by Transact{+fl(1990/85.25)}, which
 //                   recombines exactly (it passed before the fix)
-//   host-sized      HostSized{Open, Long}, the host answering the up units with
-//                   the Transact shape
+//   host-sized      HostSized{Open, Long}, the host sizing the same 1990 cash
+//                   at the resolved price with the Transact shape
 //   two-lot-up      two short lots whose own sum rounds, met by a crossing
 //   two-lot-down    Transact that rounds up / down (the chain settlement)
 //   mirrored-up     the up case from long to short
@@ -75,16 +80,38 @@ struct Case {
     double units;              // what the crossing request trades
     Cross cross = Cross::Explicit;
     bool buys = true;          // the cross buys (the book is short) or sells
+    std::vector<std::uint64_t> lot_counts;
+    std::uint64_t cross_count; // Whole units of 1e-8, including the host's answer.
+    double cash = 0.0;         // Cash basis for either sizing path.
 };
 
-// The book a crossing leaves, as the settlement computes it: the lots close
-// whole in FIFO order and the opening is the units minus the closed sum.
+// derived from rule 18 and the 1e-8 unit
+Case admitted(Case c) {
+    for (std::size_t i = 0; i < c.lots.size(); ++i)
+        c.lots[i] = c.lot_counts.at(i) * 1e-8;
+    c.units = c.cross_count * 1e-8;
+    return c;
+}
+
+// Keep the binary arithmetic controls separate from the booked quantities.
 double closed_of(const Case& c) {
     double closed = 0.0;
     for (double lot : c.lots) closed += lot;
     return closed;
 }
 double opened_of(const Case& c) { return c.units - closed_of(c); }
+
+// Rule 18: subtract whole lots from the order before reporting either
+// side of the crossing. Each remaining step is worth 1e-8 units.
+std::uint64_t closed_steps(const Case& c) {
+    std::uint64_t count = 0;
+    for (auto lot : c.lot_counts) count += lot;
+    return count;
+}
+
+double booked_opening(const Case& c) {
+    return (c.cross_count - closed_steps(c)) * 1e-8;
+}
 
 const char* recombination(const Case& c) {
     const double sum = closed_of(c) + opened_of(c);
@@ -167,7 +194,7 @@ public:
         } else if (case_.cross == Cross::Sized) {
             no::Sized sized;
             sized.side = side;
-            sized.basis = no::CashValue{1990.0};
+            sized.basis = no::CashValue{case_.cash};
             no::Request cross{sized, "cross", ""};
             submit(cross);
         } else {
@@ -180,8 +207,10 @@ public:
             const NativeExecutionTermsFacts& facts) const override {
         no::ExecutionTerms terms{facts.default_resolved_price, std::nullopt,
                                  no::OpeningShape::Transact};
-        if (std::holds_alternative<no::HostSized>(facts.definition->request.intent)) {
-            terms.units = case_.units;
+        if (const auto* host = std::get_if<no::HostSized>(&facts.definition->request.intent)) {
+            const no::Sized sized{*host->side, no::CashValue{case_.cash}, no::SizeTime::AtMatch};
+            const double price = facts.default_resolved_price;
+            terms.units = native_sized_units(sized, price, native_marked_equity(price), facts.active_fx);
         }
         return terms;
     }
@@ -239,7 +268,7 @@ void print_outcome(const char* path, const Outcome& o) {
 
 // The outcome every crossing case must reach.
 void judge(const Case& c, const Outcome& o) {
-    const double opened = opened_of(c);
+    const double opened = booked_opening(c);
     CHECK(o.completed);
     CHECK(o.failure_code == 0);
     CHECK(o.lots == 1);
@@ -249,7 +278,7 @@ void judge(const Case& c, const Outcome& o) {
     CHECK(o.fills.size() == 1);
     if (o.fills.size() != 1) return;
     const Fill& f = o.fills.front();
-    CHECK(f.closed == closed_of(c));
+    CHECK(f.closed == closed_steps(c) * 1e-8);
     CHECK(f.opened == (c.buys ? opened : -opened));
     CHECK(f.filled_working == c.units);
     CHECK(f.terminal);
@@ -265,13 +294,15 @@ void print_case(const Case& c) {
 
 void run_cpp_case(const Case& c) {
     scenario = c.name;
-    print_case(c);
+    // derived from rule 18 and the 1e-8 unit
+    const Case expected = admitted(c);
+    print_case(expected);
     const Outcome staged = run_cpp(c, false);
     const Outcome direct = run_cpp(c, true);
     print_outcome("staged", staged);
     print_outcome("direct", direct);
-    judge(c, staged);
-    judge(c, direct);
+    judge(expected, staged);
+    judge(expected, direct);
     CHECK(staged == direct);
 }
 
@@ -385,7 +416,9 @@ void run_c_case(const Case& c) {
                     f.closed_units, f.opened_units, f.filled_working, f.terminal);
     }
 
-    const double opened = opened_of(c);
+    // derived from rule 18 and the 1e-8 unit
+    const Case expected = admitted(c);
+    const double opened = booked_opening(expected);
     CHECK(s.error == 0);
     CHECK(rc == PF_NATIVE_OK);
     CHECK(state.lifecycle == PF_NATIVE_LIFECYCLE_COMPLETED);
@@ -393,8 +426,9 @@ void run_c_case(const Case& c) {
     CHECK(signed_units == (c.buys ? opened : -opened));
     CHECK(s.fills.size() == 1);
     if (s.fills.size() == 1) {
-        CHECK(s.fills.front().closed_units == closed_of(c));
-        CHECK(s.fills.front().filled_working == c.units);
+        // derived from rule 18 and the 1e-8 unit
+        CHECK(s.fills.front().closed_units == closed_steps(expected) * 1e-8);
+        CHECK(s.fills.front().filled_working == expected.units);
         CHECK(s.fills.front().terminal == 1);
     }
     strategy_native_host_free(s.host);
@@ -408,18 +442,42 @@ int main() {
     const double c_up = 800.0 / 80.25 - 5.0;
     const double u_up = 1990.0 / kPrice;
     const std::vector<Case> cpp_cases = {
-        {"up-explicit", {c_up}, u_up, Cross::Explicit, true},
-        {"up-sized", {c_up}, u_up, Cross::Sized, true},
-        {"down-explicit", {2.896242212933992}, 15.864594529433946, Cross::Explicit, true},
-        {"exact-control", {c_up}, 1990.0 / 85.25, Cross::Explicit, true},
-        {"host-sized", {c_up}, u_up, Cross::HostSized, true},
+        // derived from rule 18 and the 1e-8 unit
+        {"up-explicit", {c_up}, u_up, Cross::Explicit, true,
+         {496'884'735}, 2'355'029'585},
+        // derived from rule 18c: every size is cut down to whole units (1e-8 without a declared step), never rounded up.
+        // expectation corrected: 23.550295857988164 -> 23.55029585, because 1990 / 84.5 buys 2355029585 units.
+        {"up-sized", {c_up}, u_up, Cross::Sized, true,
+         {496'884'735}, 2'355'029'585, 1990.0},
+        // derived from rule 18 and the 1e-8 unit
+        {"down-explicit", {2.896242212933992}, 15.864594529433946, Cross::Explicit, true,
+         {289'624'221}, 1'586'459'452},
+        // derived from rule 18 and the 1e-8 unit
+        {"exact-control", {c_up}, 1990.0 / 85.25, Cross::Explicit, true,
+         {496'884'735}, 2'334'310'850},
+        // expectation corrected: 23.550295857988164 -> 23.55029585, because
+        // rule 18c cuts the host's 1990 / 84.5 to whole steps as well.
+        {"host-sized", {c_up}, u_up, Cross::HostSized, true,
+         {496'884'735}, 2'355'029'585, 1990.0},
         // Lots of 100 and 133 (103 and 100) cash at 84.5: their closed sum
         // rounds, and so does the crossing that follows it.
-        {"two-lot-up", {100.0 / kPrice, 133.0 / kPrice}, 2946.0 / kPrice, Cross::Explicit, true},
-        {"two-lot-down", {103.0 / kPrice, 100.0 / kPrice}, 882.0 / kPrice, Cross::Explicit, true},
-        {"mirrored-up", {c_up}, u_up, Cross::Explicit, false},
+        // derived from rule 18 and the 1e-8 unit
+        {"two-lot-up", {100.0 / kPrice, 133.0 / kPrice}, 2946.0 / kPrice, Cross::Explicit, true,
+         {118'343'195, 157'396'449}, 3'486'390'532},
+        // derived from rule 18 and the 1e-8 unit
+        {"two-lot-down", {103.0 / kPrice, 100.0 / kPrice}, 882.0 / kPrice, Cross::Explicit, true,
+         {121'893'491, 118'343'195}, 1'043'786'982},
+        // derived from rule 18 and the 1e-8 unit
+        {"mirrored-up", {c_up}, u_up, Cross::Explicit, false,
+         {496'884'735}, 2'355'029'585},
+        // 1351 / 84.5 buys 15.98816568; adding the close back gives 15.988165680000002.
+        {"sized-up-after-cut", {c_up}, 1351.0 / kPrice, Cross::Sized, true,
+         {496'884'735}, 1'598'816'568, 1351.0},
     };
     for (const auto& c : cpp_cases) run_cpp_case(c);
+    CHECK(std::string(recombination(admitted(cpp_cases[1]))) == "exact");
+    const auto up = admitted(cpp_cases.back());
+    CHECK(closed_of(up) + opened_of(up) == std::nextafter(up.units, up.units + 1.0));
     // The two-lot cases are the chain's arithmetic, not the one lot's: the
     // closed part is itself a rounded sum.
     CHECK(closed_of(cpp_cases[5]) - cpp_cases[5].lots[0] != cpp_cases[5].lots[1]
@@ -431,8 +489,12 @@ int main() {
     CHECK(std::string(recombination(cpp_cases[6])) == "one ulp BELOW");
 
     const std::vector<Case> c_cases = {
-        {"c-host-up", {c_up}, u_up, Cross::Explicit, true},
-        {"c-host-down", {2.896242212933992}, 15.864594529433946, Cross::Explicit, true},
+        // derived from rule 18 and the 1e-8 unit
+        {"c-host-up", {c_up}, u_up, Cross::Explicit, true,
+         {496'884'735}, 2'355'029'585},
+        // derived from rule 18 and the 1e-8 unit
+        {"c-host-down", {2.896242212933992}, 15.864594529433946, Cross::Explicit, true,
+         {289'624'221}, 1'586'459'452},
     };
     for (const auto& c : c_cases) run_c_case(c);
 

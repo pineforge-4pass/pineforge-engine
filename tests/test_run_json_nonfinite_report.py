@@ -105,13 +105,12 @@ def compounded_cagr(span_ms, capital, final_equity):
 
 
 def max_drawdown_pct(equities):
-    """The kernel's max_equity_drawdown_pct over equity marks: the largest drop below the running
-    peak, as a percent of the peak in effect when it was hit; 0.0 for marks that never fall."""
-    peak, worst, percent = equities[0], 0.0, 0.0
+    """Keep the steepest percentage drop; the single-dip cases use their starting peak."""
+    peak, percent = equities[0], 0.0
     for equity in equities:
         peak = max(peak, equity)
-        if peak - equity > worst:
-            worst, percent = peak - equity, (peak - equity) / peak * 100.0
+        if peak > 0:
+            percent = max(percent, (peak - equity) / peak * 100.0)
     return percent
 
 
@@ -136,8 +135,9 @@ def kernel_equity_metrics(form, span_ms, capital, final_equity, dip=None):
 def metrics_of(cagr, calmar=None):
     """The report's metric blocks as build_report_dict hands them to the annualization writer,
     reduced to what it may read: the kernel's net_profit_pct (a defined number under a positive
-    capital), cagr and calmar (None: the defined absence of a curve that never falls)."""
-    return {"all": {"net_profit_pct": 0.0}, "equity": {"cagr": cagr, "calmar": calmar}}
+    capital), zero open profit, cagr and calmar (None for a curve that never falls)."""
+    return {"all": {"net_profit_pct": 0.0},
+            "equity": {"cagr": cagr, "calmar": calmar, "open_pl": 0.0}}
 
 
 def wire_document(marks, equity_metrics, entry_bars=(1,), positive_capital=True, **options):
@@ -849,6 +849,17 @@ def test_the_window_anchor_is_the_initial_capital_whatever_the_trades():
     plain = wire_document(marks, metrics, entry_bars=(0,))
     assert plain["metrics"]["equity"]["calmar"] == metrics["calmar"]
     assert "annualization" not in plain["diagnostics"]
+
+    # Guard: a drop from zero and a rise ending below zero both give numeric zero.
+    marks = ((selected.T, 0.0, 0.0), (selected.T + ONE_DAY_MS, -5.0, 0.0),
+             (selected.T + 2 * ONE_DAY_MS, -3.0, 0.0))
+    metrics = kernel_equity_metrics(None, 2 * ONE_DAY_MS, 0.0, -3.0, dip=-5.0)
+    metrics.update(max_equity_drawdown=5.0, max_equity_drawdown_pct=0.0,
+                   max_equity_runup=2.0, max_equity_runup_pct=0.0)
+    wire = wire_document(marks, metrics, positive_capital=False, window_anchor=True)
+    for field in ("max_equity_drawdown_pct", "max_equity_runup_pct"):
+        percent = wire["metrics"]["equity"][field]
+        assert type(percent) in (int, float) and percent == 0.0
 
 
 @pytest.mark.parametrize("days", (1, 2, 7, 30, 100, 300))

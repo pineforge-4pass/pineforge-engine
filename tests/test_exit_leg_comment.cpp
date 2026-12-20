@@ -15,12 +15,13 @@ using namespace pineforge;
 constexpr double na_price = std::numeric_limits<double>::quiet_NaN();
 constexpr double entry_price = 100.0;
 constexpr std::int64_t minute = 60000;
-constexpr std::int64_t chart_time(int index) { return 1704067200000LL + index * 3 * minute; }
+// Source: derived: rules :251, keep chart bar 0 in pre-roll and put bar 1 at 00:00 UTC.
+constexpr std::int64_t chart_time(int index) { return 1704067200000LL + (index - 1) * 3 * minute; }
 constexpr char entry_id[] = "Entry";
 constexpr char exit_id[] = "Bracket";
 
 enum class Leg { Limit, Stop, Trail };
-enum class Mode { Chart, Magnifier, Stream, Replay, ReplayMagnifier };
+enum class Mode { Chart, Magnifier, Stream, Selected, SelectedMagnifier };
 
 struct Exit {
     std::string common;
@@ -51,15 +52,17 @@ template<class Host>
 void place_leg_comments(Host& h, const Exit& x, long) { place(h, x); }
 
 class Strategy final : public source::PineStrategyHost {
-    bool buy_, replay_;
+    bool buy_, selected_;
     Exit exit_;
 public:
     const double units;
     int exit_calls = 0;
     std::int64_t exit_called_at = -1;
+    std::vector<std::string> fill_comments;
+    std::optional<std::string> script_comment;
 
-    Strategy(bool buy, bool variant, bool replay, const Exit& exit)
-        : buy_(buy), replay_(replay), exit_(exit), units(variant ? 3.5 : 2.) {
+    Strategy(bool buy, bool variant, bool selected, const Exit& exit)
+        : buy_(buy), selected_(selected), exit_(exit), units(variant ? 3.5 : 2.) {
         attach_pine_execution_adapter();
         source::PineStrategyConfig config;
         config.pyramiding = variant ? 3 : 1;
@@ -68,10 +71,18 @@ public:
         set_syminfo_metadata("qty_step", variant ? 0.5 : 1.);
     }
 
+    void on_native_applied_event(const native_order::ExecutionAppliedEvent& fill,
+                                 const NativeDecisionContext&) override {
+        if (fill.request().label == exit_id)
+            fill_comments.push_back(fill.request().comment);
+    }
+
     void on_source_bar(const Bar& bar) override {
+        if (!script_comment && closed_trade_count() == 1)
+            script_comment = closed_trade_exit_comment(0);
         if (bar.timestamp == chart_time(1))
             strategy_entry(entry_id, buy_, na_price, na_price, units);
-        if (bar.timestamp != chart_time(replay_ ? 1 : 2)) return;
+        if (bar.timestamp != chart_time(selected_ ? 1 : 2)) return;
         ++exit_calls;
         exit_called_at = bar.timestamp;
         if (exit_.profit || exit_.loss || exit_.trailing)
@@ -130,15 +141,15 @@ const char* mode_name(Mode m) {
     case Mode::Chart: return "chart";
     case Mode::Magnifier: return "magnifier";
     case Mode::Stream: return "stream";
-    case Mode::Replay: return "replay";
-    case Mode::ReplayMagnifier: return "replay-magnifier";
+    case Mode::Selected: return "selected";
+    case Mode::SelectedMagnifier: return "selected-magnifier";
     }
     return "";
 }
 
 bool run_row(const char* rule, Leg leg, bool buy, bool variant, Mode mode, Exit exit,
              const std::string& expected) {
-    const bool replay = mode == Mode::Replay || mode == Mode::ReplayMagnifier;
+    const bool selected = mode == Mode::Selected || mode == Mode::SelectedMagnifier;
     const double distance = variant ? 12. : 8.;
     const double side = buy ? 1. : -1.;
     const double favorable = entry_price + side * distance;
@@ -154,10 +165,11 @@ bool run_row(const char* rule, Leg leg, bool buy, bool variant, Mode mode, Exit 
         + (leg == Leg::Limit ? "limit/" : leg == Leg::Stop ? "stop/" : "trail/")
         + (variant ? "variant/" : "original/") + mode_name(mode);
     const auto bars = prices(leg, buy, distance, variant);
-    Strategy host(buy, variant, replay, exit);
+    Strategy host(buy, variant, selected, exit);
     auto* handle = static_cast<BacktestEngine*>(&host);
-    const pf_selected_window_config_v1 window{sizeof window, 1, chart_time(2), chart_time(6)};
-    if (replay)
+    // Start with the call, so the pending entry and bracket both belong to the window.
+    const pf_selected_window_config_v1 window{sizeof window, 1, chart_time(1), chart_time(6)};
+    if (selected)
         require_equal(row, "set window", strategy_set_selected_window_v1(handle, &window), 0);
 
     if (mode == Mode::Stream) {
@@ -167,24 +179,23 @@ bool run_row(const char* rule, Leg leg, bool buy, bool variant, Mode mode, Exit 
             require_equal(row, "stream_push_bar", host.stream_push_bar(bars[i]), true);
         require_equal(row, "stream_end", host.stream_end(), true);
     } else {
-        const bool magnify = mode == Mode::Magnifier || mode == Mode::ReplayMagnifier;
+        const bool magnify = mode == Mode::Magnifier || mode == Mode::SelectedMagnifier;
         host.run(bars.data(), static_cast<int>(bars.size()), "1", "3", magnify);
     }
     require_equal(row, "run error", host.last_error(), "");
     require_equal(row, "exit calls", host.exit_calls, 1);
-    require_equal(row, "exit called at", host.exit_called_at, chart_time(replay ? 1 : 2));
+    require_equal(row, "exit called at", host.exit_called_at, chart_time(selected ? 1 : 2));
     require_equal(row, "closed trades", host.closed_trade_count(), 1U);
     const Trade t = host.closed_trade(0);
-    if (replay) {
-        // The setter only makes selection pending. This getter succeeds only
-        // for an admitted, completed selected generation. The exit was issued
-        // before start_ms and never reissued on or after it.
+    if (selected) {
+        // expectation corrected: 2 earlier and 4 inside -> 1 earlier and 5 inside,
+        // because the window starts one chart bar sooner (derived, not measured).
         pf_selected_window_counts_v1 counts{};
         counts.struct_size = sizeof counts;
         counts.version = 1;
         require_equal(row, "selected counts status", strategy_selected_window_counts_v1(handle, &counts), 0);
-        require_equal(row, "pre-roll script bars", counts.preroll_script_bars, 2U);
-        require_equal(row, "window script bars", counts.window_script_bars, 4U);
+        require_equal(row, "pre-roll script bars", counts.preroll_script_bars, 1U);
+        require_equal(row, "window script bars", counts.window_script_bars, 5U);
         require_in_interval(row, "selected fill time", t.exit_time, window.start_ms, window.end_ms);
         std::cout << "PASS " << row << "/admitted pre-roll=" << counts.preroll_script_bars
                   << " window=" << counts.window_script_bars << " start=" << window.start_ms
@@ -199,13 +210,17 @@ bool run_row(const char* rule, Leg leg, bool buy, bool variant, Mode mode, Exit 
     require_equal(row, "exit price", t.exit_price, expected_fill);
     require_in_interval(row, "exit bar", t.exit_time, chart_time(fill_bar), chart_time(fill_bar + 1));
     require_equal(row, "quantity", t.qty, host.units);
-    if (t.exit_comment != expected) {
-        std::cout << "FAIL " << row << " exit_comment actual=" << std::quoted(t.exit_comment)
-                  << " expected=" << std::quoted(expected) << '\n';
-        return false;
-    }
-    std::cout << "PASS " << row << " exit_comment=" << std::quoted(t.exit_comment) << '\n';
-    return true;
+    require_equal(row, "exit fills", host.fill_comments.size(), 1U);
+    require_equal(row, "script read", host.script_comment.has_value(), true);
+    const auto& fill = host.fill_comments.front();
+    const auto& script = *host.script_comment;
+    const bool ok = fill == expected && t.exit_comment == expected && script == expected;
+    std::cout << (ok ? "PASS " : "FAIL ") << row
+              << " fill.comment=" << std::quoted(fill)
+              << " trade.exit_comment=" << std::quoted(t.exit_comment)
+              << " closedtrades.exit_comment()=" << std::quoted(script)
+              << " expected=" << std::quoted(expected) << '\n';
+    return ok;
 }
 
 bool pending_leg_comment_hash() {
@@ -269,7 +284,8 @@ int main() try {
     int failed = 0;
     for (bool variant : {false, true}) {
         for (bool buy : {true, false}) {
-            for (Mode mode : {Mode::Chart, Mode::Magnifier, Mode::Stream, Mode::Replay, Mode::ReplayMagnifier}) {
+            for (Mode mode : {Mode::Chart, Mode::Magnifier, Mode::Stream,
+                              Mode::Selected, Mode::SelectedMagnifier}) {
                 const auto check = [&](const char* rule, Leg leg, const std::string& common,
                                        std::optional<std::string> profit, std::optional<std::string> loss,
                                        std::optional<std::string> trailing, const char* expected) {
@@ -281,16 +297,32 @@ int main() try {
                     check("per-leg", leg, "", "TP", "SL", std::nullopt, text);
                     // The filled leg's comment takes precedence over the common one; measured on TradingView with owned scripts (2026-12-04).
                     check("precedence", leg, "X", "TP", "SL", std::nullopt, text);
-                    // The same precedence with a supplied empty operand: it is still given.
+                    // expectation corrected: "" -> "X", because the general comment wins.
+                    // Recorded on TradingView (exit label reading).
+                    // Recorded on TradingView (empty exit leg comment reading).
                     check("precedence-empty", leg, "X", leg == Leg::Limit ? "" : "TP",
-                          leg == Leg::Stop ? "" : "SL", std::nullopt, "");
+                          leg == Leg::Stop ? "" : "SL", std::nullopt, "X");
+                    // Recorded on TradingView (exit label reading).
+                    check("empty-to-id", leg, "", "", "", std::nullopt, exit_id);
                     // With only a common comment, either leg prints it; measured on TradingView with owned scripts (2026-12-04).
+                    // Recorded on TradingView (exit label reading).
                     check("common", leg, "X", std::nullopt, std::nullopt, std::nullopt, "X");
                 }
                 // With only a profit comment, the stop prints the exit id; measured on TradingView with owned scripts (2026-12-04).
+                // Recorded on TradingView (exit label reading).
                 check("profit-only", Leg::Stop, "", "TP", std::nullopt, std::nullopt, exit_id);
                 // The trailing leg prints its own comment when it fills; measured on TradingView with owned scripts (2026-12-04).
                 check("trailing", Leg::Trail, "", std::nullopt, "SL", "TR", "TR");
+                // The trailing stop must never borrow the plain stop's comment.
+                // Recorded on TradingView (exit label reading).
+                check("precedence-empty", Leg::Trail, "X", std::nullopt, "SL", "", "X");
+                // Recorded on TradingView (exit label reading).
+                check("empty-to-id", Leg::Trail, "", std::nullopt, "SL", "", exit_id);
+                // Recorded on TradingView (exit label reading).
+                check("omitted-to-id", Leg::Trail, "", std::nullopt, "SL", std::nullopt, exit_id);
+                check("precedence", Leg::Trail, "X", std::nullopt, "SL", "TR", "TR");
+                // Recorded on TradingView (exit label reading).
+                check("common", Leg::Trail, "X", std::nullopt, "SL", std::nullopt, "X");
             }
         }
     }

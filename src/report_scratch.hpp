@@ -144,14 +144,5 @@ private:
     std::unique_ptr<State> state_;
 };
 
-// Debug reference for L6b-2: replay the committed scratch prefix and optionally
-// its still-editable held point, with the engine's initial-capital seed.
-// Does not mutate the engine's four extrema or the held point. Kept callable
-// in Release too so the same independent array comparison runs in both proofs.
-void check_scratch_equity_extremes(const metrics::ScratchCurveRegion& prefix,
-                                   const pf_equity_point_t* held,
-                                   double initial_capital,
-                                   const double (&expected)[4]);
-
 } // namespace report_sink
 } // namespace pineforge

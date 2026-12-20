@@ -40,7 +40,6 @@ enum class QuietHook : std::uint8_t {
     DelayedRelease,          // release_delayed_orders at the open: nothing delayed
     L4cPriority,             // update_l4c_priority at the open: no pair to rank
     OpenMarketAdmission,     // apply_open_market_admission: no entry of the prior bar
-    OpenMarketableSells,     // defer_open_marketable_sells: no marketable stop-entry pair
     GappedBracketReaccept,   // reaccept_gapped_bracket_behind_same_id_add: no market add
     DualEntryPath,           // on_bar_open's flat two-stop arbitration: no touched pair
     CoofTail,                // flush_coof_tail at the open: nothing staged
@@ -53,15 +52,12 @@ enum class QuietHook : std::uint8_t {
     DeclinedReversalAtOpen,  // declined_reversal_at_open: no reversal entry
     IntradayLossClose,       // submit_intraday_loss_close at the open: no loss rule
     IntradayLossPath,        // schedule_intraday_loss_path at the open: no loss rule
-    PreopenMarginSlice,      // schedule_preopen_margin_slice: no default-percent opening
     BracketLegs,             // flush_pending_bracket_legs at publication: nothing staged
     PendingCloses,           // flush_pending_closes at publication: no close batch
     PendingEntries,          // flush_pending_entries at publication: nothing queued
     RelativeExits,           // anchor_relative_exits at publication: none queued
     PoocLimitEntryFills,     // flush_pooc_marketable_limit_entry_fills: no entry of this bar
     PoocExitFills,           // flush_pooc_marketable_exit_fills: no exit leg of this bar
-    DeferredSellAdmission,   // admit_deferred_open_marketable_sells: none deferred
-    ThrottledReopens,        // rearm_throttled_reopens at the close: none throttled
     TerminalExplicitMarket,  // apply_terminal_explicit_market_policy: no entry pair
     CloseMarginCheckpoints,  // on_bar_close's short checkpoints: out of scope
     Count,

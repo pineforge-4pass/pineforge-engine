@@ -2,7 +2,7 @@
 
 #include <pineforge/bar.hpp>
 #include <pineforge/native_bar_views.hpp>
-
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -21,8 +21,8 @@ namespace pineforge::source {
 /// magnified tapes (tests/fixtures/magnifier_intrabars).
 std::string tradingview_intrabar_timeframe(std::string_view chart_tf);
 
-// Input coverage and body observations have different owners. Admission can
-// describe the available path even if the strategy never starts.
+// Admission counts occupied lower slots before the script runs. Quiet
+// intervals within a magnified chart bar add no points or missing time.
 struct HistoryTickCoverage {
     std::optional<std::int64_t> chart_open_ms, chart_end_ms, available_from_ms,
         available_to_ms, missing_from_ms, missing_to_ms;
@@ -45,20 +45,20 @@ std::string history_tick_coverage_json(const std::vector<HistoryTickCoverage>&);
 /// `timezone`), as bars for IntrabarPath::lower_tf on the input's own grid.
 ///
 /// TradingView's intrabars are the symbol's regular bars at the table's
-/// timeframe. Fixed slots count from the session open except on `1800-1700`,
-/// which counts from 17:00 but trades from 18:00, and `0930-1200,1300-1600`,
-/// which counts from 09:00 but opens its first bar at 09:30. Slots are cut at
+/// timeframe. Fixed slots count from the session open and restart after a comma.
+/// `1800-1700` counts from 17:00 but trades from 18:00; `0930-1200A0900U1300-1600`
+/// counts from 09:00 but opens its first bar at 09:30. Slots are cut at
 /// the session close and owned by the chart bar that holds their LAST minute,
 /// so on a 15-minute chart a 2-minute intrabar across a boundary belongs to the later
 /// bar. A chart bar's path is its own open, its owned intrabars (each open a
 /// discrete point, then its extremes and close), then its own close. Here
 /// that is:
-///   - a one-price bar at the chart bar's open, stamped at its first input,
-///     when its first intrabar starts before it (the straddler);
-///   - each owned intrabar, stamped at its first input bar -- the straddler
-///     one millisecond after the open bar, inside the chart bar that owns it;
-///   - a one-price bar at the chart bar's close, stamped at its last input,
-///     when its last input belongs to a later chart bar's intrabar.
+///   - a one-price chart open at its first input, if the first owned
+///     intrabar straddles that input and opens at a different price;
+///   - owned intrabars at their first inputs, with the straddler stamped at
+///     the chart's first input or one millisecond after a separate open;
+///   - a one-price chart close at its last input, if that input belongs to
+///     a later slot and its close differs from the last owned slot's close.
 ///
 /// The input bars come back unchanged when the table's intrabar is the input
 /// timeframe itself (a 10-minute chart on 1-minute bars), cannot be built
@@ -78,5 +78,21 @@ std::unique_ptr<NativeLowerPathSource> make_magnifier_path_source(
     const Bar* bars, int n, const std::string& input_tf,
     const std::string& script_tf, const std::string& session,
     const std::string& timezone);
+
+// The given chart columns share one ordered set of open times. They
+// supply the same boundary prints to the path builder and the script.
+using ChartLookup = std::function<std::optional<Bar>(std::int64_t)>;
+std::vector<HistoryTickCoverage> history_tick_window(
+    const Bar* input, int n, const std::string& input_tf, const std::string& script_tf,
+    const std::string& session, const std::string& timezone, bool magnified,
+    const ChartLookup& lookup);
+std::vector<HistoryTickCoverage> history_tick_window(
+    const Bar* input, int n, const std::string& input_tf, const std::string& script_tf,
+    const std::string& session, const std::string& timezone, bool magnified,
+    const ChartLookup& lookup, const std::vector<Bar>& chart_only);
+std::unique_ptr<NativeLowerPathSource> make_magnifier_path_source(
+    const Bar* bars, int n, const std::string& input_tf,
+    const std::string& script_tf, const std::string& session,
+    const std::string& timezone, const ChartLookup& lookup);
 
 }  // namespace pineforge::source

@@ -133,14 +133,24 @@ bool check(const char* name, const std::vector<Bar>& bars, bool buy, bool at_clo
               << slices.size() << ", reports " << host.report_trade_count()
               << '/' << slices.size() << '\n';
     bool ok = counts;
+    double close_fill = na;
+    double expected_close_fill = na;
+    double edited_level = na;
     for (int i = 0; i < static_cast<int>(slices.size()); ++i) {
         const auto& slice = slices[i];
         const int entry = orders.at(slice.entry).bar + (at_close ? 0 : 1);
         const auto [exit, level] = touch(
             bars, orders.at(slice.bracket).bar + 1, last,
             price(slice.bracket), edit);
+        const bool fills_at_edited_close = at_close && exit == edit && level == bars[exit].close;
+        if (fills_at_edited_close) {
+            const double basis = price(slice.bracket);
+            expected_close_fill = level;
+            edited_level = basis + (level < basis ? -1.0 : 1.0) * 30000 * tick;
+        }
         if (i >= host.trade_count()) continue;
         const auto trade = host.get_trade(i);
+        if (fills_at_edited_close) close_fill = trade.exit_price;
         const bool match = trade.entry_bar_index == entry - first
             && trade.exit_bar_index == exit - first && trade.is_long == buy
             && trade.entry_time == bars[entry].timestamp
@@ -159,10 +169,14 @@ bool check(const char* name, const std::vector<Bar>& bars, bool buy, bool at_clo
                   << '\n';
         ok &= match;
     }
-    std::printf("%s %s %s closed=%d/%zu reports=%d/%zu %s\n",
+    std::printf("%s %s %s closed=%d/%zu reports=%d/%zu",
                 ok ? "PASS" : "FAIL", name, buy ? "long" : "short",
                 host.trade_count(), slices.size(), host.report_trade_count(),
-                slices.size(), host.last_error().c_str());
+                slices.size());
+    if (!std::isnan(expected_close_fill))
+        std::printf(" close-fill=%.2f/%.2f edited-level=%.2f",
+                    close_fill, expected_close_fill, edited_level);
+    std::printf(" %s\n", host.last_error().c_str());
     return ok;
 }
 
@@ -182,15 +196,57 @@ bool control(const std::vector<Bar>& bars) {
               << changed.last_error() << "', expected both empty\n";
     if (!ready) return false;
 
-    const bool differs = baseline.trade_count() != changed.trade_count();
-    std::cerr << (differs ? "  " : "  NOT COMPARED: ")
+    const bool match = baseline.trade_count() == 1 && changed.trade_count() == 0;
+    std::cerr << (match ? "  " : "  NOT COMPARED: ")
               << "control closed " << baseline.trade_count() << "/1 and "
-              << changed.trade_count() << "/0, result differs " << differs
-              << "/1\n";
+              << changed.trade_count() << "/0\n";
     std::printf("%s control baseline=%d changed=%d\n",
-                differs ? "PASS" : "FAIL", baseline.trade_count(),
+                match ? "PASS" : "FAIL", baseline.trade_count(),
                 changed.trade_count());
-    return baseline.trade_count() == 1 && changed.trade_count() == 0 && differs;
+    return match;
+}
+
+// #1483 follow-up: a long's newly marketable limit fills at the editing bar's close,
+// whether it equals the close or sits two ticks below; the unedited far limit stays open.
+// measured on TradingView with owned scripts (2026-12-10); the bars are invented.
+bool check_close_limit(int ticks_below, bool edit) {
+    class LimitBook final : public source::PineStrategyHost {
+    public:
+        LimitBook(int offset, bool edit) : offset_(offset), edit_(edit) {
+            attach_pine_execution_adapter();
+            source::PineStrategyConfig config;
+            config.process_orders_on_close = true;
+            configure_pine_strategy(config);
+            set_syminfo_mintick(0.25);
+        }
+        void on_source_bar(const Bar& bar) override {
+            if (pine_bar_index() == 0) strategy_entry("L", true, na, na, 1);
+            if (pine_bar_index() == 1) strategy_exit("X", "L", 96, na);
+            if (pine_bar_index() == 3 && edit_) strategy_exit("X", "L", bar.close - offset_ * 0.25, na);
+        }
+    private:
+        int offset_;
+        bool edit_;
+    } host(ticks_below, edit);
+    const Bar bars[] = {{70, 71, 69, 70, 10, first_hour}, {71, 73, 70, 72, 10, first_hour + hour},
+        {72, 74, 71, 73, 10, first_hour + 2 * hour}, {73, 77, 72, 76, 10, first_hour + 3 * hour},
+        {74, 75, 72, 73, 10, first_hour + 4 * hour}};
+    host.run(bars, 5, "60", "60");
+    const int expected_closed = edit ? 1 : 0;
+    if (!host.last_error().empty() || host.report_trade_count() != 1 || host.trade_count() != expected_closed) {
+        std::cerr << "close limit NOT COMPARED: error '" << host.last_error() << "' expected ''; rows "
+                  << host.report_trade_count() << " expected 1; closed " << host.trade_count()
+                  << " expected " << expected_closed << '\n';
+        return false;
+    }
+    const auto t = host.get_report_trade(0);
+    const bool match = t.entry_id == "L" && t.is_long && t.qty == 1 && t.entry_bar_index == 0
+        && t.entry_price == 70 && (edit ? !t.open_at_end && t.exit_id == "X"
+                                          && t.exit_bar_index == 3 && t.exit_price == 76 : t.open_at_end);
+    std::cerr << (match ? "PASS" : "FAIL") << " close limit edit=" << edit << " ticks=" << ticks_below
+              << ": open " << t.open_at_end << " exit " << t.exit_bar_index << '@' << t.exit_price
+              << (edit ? "; expected X on 3@76\n" : "; expected open\n");
+    return match;
 }
 } // namespace
 
@@ -198,13 +254,17 @@ int main() {
     const auto bars = hourly_bars();
     if (bars.size() != bar_count) throw std::runtime_error("incomplete invented bars");
     bool ok = true;
+    // On the edit bar only, separate the close from the 700 level by two ticks.
+    // expectation corrected: 700 -> 699.98, because the edited exit fills at the close (result :267).
+    auto edit_bars = bars;
+    edit_bars[5].close -= 2 * tick;
     for (bool buy : {true, false}) {
         ok &= check("two closes", bars, buy, true, 2, {{1, 1}, {3, 1}}, 6,
                     {{0, 0, 1}, {1, 1, 1}});
         ok &= check("three closes", bars, buy, true, 3,
                     {{1, 1}, {2, 1}, {3, 1}}, 6,
                     {{0, 1, 1}, {1, 0, 1}, {2, 2, 1}});
-        ok &= check("only newer edit marketable", bars, buy, true, 2,
+        ok &= check("only newer edit marketable", edit_bars, buy, true, 2,
                     {{1, 1}, {2, 1}}, 6,
                     {{0, 1, 1}, {1, 0, 1}}, 5);
         ok &= check("bracket outlives FIFO lot", bars, buy, true, 3,
@@ -217,5 +277,8 @@ int main() {
                 {{1, 1}, {3, 1}}, 6,
                 {{0, 0, 1}, {1, 1, 1}});
     ok &= control(bars);
+    ok &= check_close_limit(2, true);
+    ok &= check_close_limit(0, true);
+    ok &= check_close_limit(0, false);
     return ok ? 0 : 1;
 }

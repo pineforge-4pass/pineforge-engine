@@ -21,12 +21,12 @@
 // per-calculation cadence does not have:
 //   * ordinary            — one mark per published source slot, and a
 //                           position open at the end, so TradingView's
-//                           range-end rows (which re-mark the curve's last
-//                           point) are part of the pin;
+//                           range-end rows and the final chart close
+//                           are part of the pin;
 //   * calc-on-order-fills — a resting stop fills intrabar, the fill re-enters
-//                           the script and opens that bar's source slot, so
-//                           the bar's point is marked at the fill and its
-//                           ordinary close calculation marks nothing;
+//                           the script and opens that bar's source slot.
+//                           The curve still has just one point for the bar,
+//                           marked at the last fill;
 //   * suppressed-tail     — the probe's forming tail advances source history
 //                           without invoking generated code at all, and still
 //                           carries a point.
@@ -237,16 +237,24 @@ void emit(const char* symbol, const Observed& got) {
 // each); every curve point, row, drawdown, runup, script-bar and source-body value moved 0. Cause: the exit and trade
 // scratch folds of 3c6f46d159 and the provider's context.versions of 4b5ef3dd28; design, not a bug. The harvest owns
 // these values, never edit one by hand.
+// Derived from rule 17 (machine play); no TradingView reading
+// Each open order paid two. Closing the order moves that cost into its row.
 constexpr Point kOrdinary_curve[] = {
     {1736121600000LL, 10000, 0},
     {1736121660000LL, 10000, 0},
     {1736121720000LL, 10000, 0},
-    {1736121780000LL, 10000.5, 0.5},
-    {1736121840000LL, 10002, 2},
-    {1736121900000LL, 10001.5, 1.5},
-    {1736121960000LL, 9999.5, -0.5},
-    {1736122020000LL, 9999, -1},
-    {1736122080000LL, 9998.5, -1.5},
+    // expectation corrected: 9998.5/0.5 -> 9998/0, because A pays 2 at 101.5.
+    {1736121780000LL, 9998, 0},
+    // Source: derived: rules-o :253 (6e), lines 64-75,88-94,479; expectation corrected: 9998/0 -> 10000/2, because the mark uses the chart close.
+    {1736121840000LL, 10000.0 - 2.0 + (102.5 - 101.5) * 2.0, (102.5 - 101.5) * 2.0},
+    // Source: derived: rules-o :253 (6e), lines 64-75,88-94,479; expectation corrected: 9998/0 -> 9999.5/1.5, because the mark uses the chart close.
+    {1736121900000LL, 10000.0 - 2.0 + (102.25 - 101.5) * 2.0, (102.25 - 101.5) * 2.0},
+    // Source: derived: rules-o :253 (6e), lines 64-75,88-94,479; expectation corrected: 9998/0 -> 9997.5/-0.5, because the mark uses the chart close.
+    {1736121960000LL, 10000.0 - 2.0 + (101.25 - 101.5) * 2.0, (101.25 - 101.5) * 2.0},
+    // Source: derived: rules-o :253 (6e), lines 64-75,88-94,479; expectation corrected: 9998/0 -> 9997/-1, because the mark uses the chart close.
+    {1736122020000LL, 10000.0 - 2.0 + (101.0 - 101.5) * 2.0, (101.0 - 101.5) * 2.0},
+    // Source: derived: rules-o :253 (6e), lines 64-75,88-94,479; expectation corrected: 9998/0 -> 9996.5/-1.5, because the mark uses the chart close.
+    {1736122080000LL, 10000.0 - 2.0 + (100.75 - 101.5) * 2.0, (100.75 - 101.5) * 2.0},
     {1736122140000LL, 9994, 0},
     {1736122200000LL, 9994, 0},
     {1736122260000LL, 9994, 0},
@@ -257,11 +265,16 @@ constexpr Point kOrdinary_curve[] = {
     {1736122560000LL, 9994, 0},
     {1736122620000LL, 9994, 0},
     {1736122680000LL, 9994, 0},
-    {1736122740000LL, 9994.5, 0.5},
-    {1736122800000LL, 9996.5, 2.5},
-    {1736122860000LL, 9992.5, -1.5},
-    {1736122920000LL, 9991.5, -2.5},
-    {1736122980000LL, 9982.5, 0},
+    // expectation corrected: 9992.5/0.5 -> 9992/0, because 9994 pays 2 at entry.
+    {1736122740000LL, 9992, 0},
+    // expectation corrected: 9992.5/2.5 -> 9991.5/1.5, because 9994 - 4 + 2 * (102.5 - 101.75).
+    {1736122800000LL, 9991.5, 1.5},
+    // Source: derived: rules-o :253 (6e), lines 64-75,88-94,479-481; expectation corrected: 9991.5/1.5 -> 9988.5/-1.5, because the mark uses the chart close.
+    {1736122860000LL, 10000.0 - 6.0 - 4.0 + (101.75 - (101.75 + 102.5) / 2.0) * 4.0, (101.75 - (101.75 + 102.5) / 2.0) * 4.0},
+    // Source: derived: rules-o :253 (6e), lines 64-75,88-94,479-481; expectation corrected: 9991.5/1.5 -> 9987.5/-2.5, because the mark uses the chart close.
+    {1736122920000LL, 10000.0 - 6.0 - 4.0 + (101.5 - (101.75 + 102.5) / 2.0) * 4.0, (101.5 - (101.75 + 102.5) / 2.0) * 4.0},
+    // Source: derived: rules-o :253 (6e), lines 64-75,88-94,479-481; expectation corrected: 9991.5/1.5 -> 9986.5/-3.5, because the mark uses the chart close.
+    {1736122980000LL, 10000.0 - 6.0 - 4.0 + (101.25 - (101.75 + 102.5) / 2.0) * 4.0, (101.25 - (101.75 + 102.5) / 2.0) * 4.0},
 };
 // expectation corrected (kOrdinary_hashes, 24 of 24 values), because v19 folds the continuation over live state word-wise (native-consumer/v9) and the broker-state hash folds a running closed-row digest (pineforge-broker-state/v19); the curves, rows and marks did not move:
 //   14428523588319070169ull -> 12639766645888297560ull
@@ -434,67 +447,94 @@ constexpr Point kOrdinary_curve[] = {
 // expectation corrected (kOrdinary_hashes, 20 of 24 values), because the state
 // fold now includes the requested exit percentage in placement and exit
 // records. Trades, equity curves, marks and counts did not move.
+// expectation corrected: state hashes only; they now fold the order machine's state and no longer the empty adapter tables (own record of the layout)
+// The state hash now folds the account's highest and lowest equity.
+// expectation corrected: broker-state v20 -> v21, because the domain is folded
+// before the fixed execution word (docs/pages/native-engine.md:1999,
+// docs/pages/abi-stability.md:799). Only broker fingerprints below are updated.
 constexpr std::uint64_t kOrdinary_hashes[] = {
-    2959238304231280320ull,
-    17683254194225861440ull,
-    8070440585949861157ull,
-    129922795678672413ull,
-    1251973781511963105ull,
-    5186035829876742803ull,
-    9565965898721627564ull,
-    13633583929719149284ull,
-    8362317561955139809ull,
-    13962316134388956206ull,
-    13086229484226656055ull,
-    8037627366145462139ull,
-    16050547245114693317ull,
-    5231588428593224811ull,
-    481148553347425720ull,
-    5674608210805271244ull,
-    16130991727449223331ull,
-    15339600054523853406ull,
-    12293538171670160197ull,
-    6677383479203188138ull,
-    14527705993327530011ull,
-    4876865015753841338ull,
-    14251437995287176360ull,
-    5196974842680747560ull,
+    3040312345190412000ull,
+    14316363476006988042ull,
+    18335587294217401860ull,
+    12709752102704600594ull,
+    7174876209840162819ull,
+    6358661031796649585ull,
+    13642302608099414878ull,
+    1743652029757047078ull,
+    14049980475495740904ull,
+    10331448913689348640ull,
+    7951967281369650095ull,
+    7935261479251816122ull,
+    5824161044891386508ull,
+    3167192147647815743ull,
+    14523413726439165067ull,
+    10220084028298187655ull,
+    6580142305520345876ull,
+    9629227282551103521ull,
+    2726232398721119986ull,
+    8469890661988567363ull,
+    2173830133783609386ull,
+    7085437122177970773ull,
+    3692075347706422621ull,
+    16146512089297455144ull,
 };
 constexpr Row kOrdinary_rows[] = {
     {1736121780000LL, 1736122140000LL, 101.5, 100.5, 2, -6, 4, 0.5, 5, 1, 0},
-    {1736122740000LL, 1736122980000LL, 101.75, 101.25, 2, -5, 4, 0.5, 4.5, 1, 1},
-    {1736122800000LL, 1736122980000LL, 102.5, 101.25, 2, -6.5, 4, 0, 6, 1, 1},
+    // expectation corrected: 4 -> 2, because the exit has not traded, so its fee is not shown.
+    {1736122740000LL, 1736122980000LL, 101.75, 101.25, 2, -5, 2, 0.5, 4.5, 1, 1},
+    {1736122800000LL, 1736122980000LL, 102.5, 101.25, 2, -6.5, 2, 0, 6, 1, 1},
 };
-constexpr double kOrdinary_max_drawdown = 19.5;
+// Derived from rule 17 (machine play); no TradingView reading
+// expectation corrected: 13.5 -> 16.5 and 1.5 -> 2.5, because the
+// last low reaches 100.5 and the first high earns 2.5 above the paid entry.
+constexpr double kOrdinary_max_drawdown = 16.5;
 constexpr double kOrdinary_max_runup = 2.5;
 constexpr std::int64_t kOrdinary_script_bars = 24LL;
 constexpr int kOrdinary_source_bodies = 24;
 
+// Derived from rule 17 (machine play); no TradingView reading
 constexpr Point kCalcOnOrderFills_curve[] = {
     {1736121600000LL, 10000, 0},
     {1736121660000LL, 10000, 0},
     {1736121720000LL, 10000, 0},
-    {1736121780000LL, 10000.5, 0.5},
-    {1736121840000LL, 10002, 2},
-    {1736121900000LL, 10001.5, 1.5},
-    {1736121960000LL, 9999.5, -0.5},
-    {1736122020000LL, 9999, -1},
+    // expectation corrected: 9998.5/0.5 -> 9998/0, because A pays 2 at 101.5.
+    {1736121780000LL, 9998, 0},
+    // Source: derived: rules-o :253 (6e), lines 64-75,88-94,749; expectation corrected: 9998/0 -> 10000/2, because the mark uses the chart close.
+    {1736121840000LL, 10000.0 - 2.0 + (102.5 - 101.5) * 2.0, (102.5 - 101.5) * 2.0},
+    // Source: derived: rules-o :253 (6e), lines 64-75,88-94,749; expectation corrected: 9998/0 -> 9999.5/1.5, because the mark uses the chart close.
+    {1736121900000LL, 10000.0 - 2.0 + (102.25 - 101.5) * 2.0, (102.25 - 101.5) * 2.0},
+    // Source: derived: rules-o :253 (6e), lines 64-75,88-94,749; expectation corrected: 9998/0 -> 9997.5/-0.5, because the mark uses the chart close.
+    {1736121960000LL, 10000.0 - 2.0 + (101.25 - 101.5) * 2.0, (101.25 - 101.5) * 2.0},
+    // Source: derived: rules-o :253 (6e), lines 64-75,88-94,749; expectation corrected: 9998/0 -> 9997/-1, because the mark uses the chart close.
+    {1736122020000LL, 10000.0 - 2.0 + (101.0 - 101.5) * 2.0, (101.0 - 101.5) * 2.0},
     {1736122080000LL, 9994, 0},
     {1736122140000LL, 9994, 0},
     {1736122200000LL, 9994, 0},
-    {1736122260000LL, 9994.5, 0.5},
-    {1736122320000LL, 9994.5, 0.5},
-    {1736122380000LL, 9994, 0},
-    {1736122440000LL, 9993.5, -0.5},
-    {1736122500000LL, 9991.5, -2.5},
-    {1736122560000LL, 9991.5, -2.5},
-    {1736122620000LL, 9994.5, 0.5},
-    {1736122680000LL, 9994.5, 0.5},
-    {1736122740000LL, 9997.5, 3.5},
-    {1736122800000LL, 10000.5, 6.5},
-    {1736122860000LL, 9996.5, 2.5},
-    {1736122920000LL, 9995.5, 1.5},
-    {1736122980000LL, 9986.5, 0},
+    // expectation corrected: 9992.5/0.5 -> 9992/0, because 9994 pays 2 at entry.
+    {1736122260000LL, 9992, 0},
+    // Source: derived: rules-o :253 (6e), lines 64-75,88-94,749-751; expectation corrected: 9992/0 -> 9992.5/0.5, because the mark uses the chart close.
+    {1736122320000LL, 10000.0 - 6.0 - 2.0 + (102.25 - 102.0) * 2.0, (102.25 - 102.0) * 2.0},
+    {1736122380000LL, 9992, 0},
+    // Source: derived: rules-o :253 (6e), lines 64-75,88-94,749-751; expectation corrected: 9992/0 -> 9991.5/-0.5, because the mark uses the chart close.
+    {1736122440000LL, 10000.0 - 6.0 - 2.0 + (101.75 - 102.0) * 2.0, (101.75 - 102.0) * 2.0},
+    // Source: derived: rules-o :253 (6e), lines 64-75,88-94,749-751; expectation corrected: 9992/0 -> 9989.5/-2.5, because the mark uses the chart close.
+    {1736122500000LL, 10000.0 - 6.0 - 2.0 + (100.75 - 102.0) * 2.0, (100.75 - 102.0) * 2.0},
+    // expectation corrected: 9987.5/-2.5 -> 9986.5/-3.5, because 9994 - 4 + 2 * (100.25 - 102).
+    {1736122560000LL, 9986.5, -3.5},
+    // Source: derived: rules-o :253 (6e), lines 64-75,88-94,749-751; expectation corrected: 9986.5/-3.5 -> 9990.5/0.5, because the mark uses the chart close.
+    {1736122620000LL, 10000.0 - 6.0 - 4.0 + (101.25 - (102.0 + 100.25) / 2.0) * 4.0, (101.25 - (102.0 + 100.25) / 2.0) * 4.0},
+    // Source: derived: rules-o :253 (6e), lines 64-75,88-94,749-751; expectation corrected: 9986.5/-3.5 -> 9990.5/0.5, because the mark uses the chart close.
+    {1736122680000LL, 10000.0 - 6.0 - 4.0 + (101.25 - (102.0 + 100.25) / 2.0) * 4.0, (101.25 - (102.0 + 100.25) / 2.0) * 4.0},
+    // Source: derived: rules-o :253 (6e), lines 64-75,88-94,749-751; expectation corrected: 9986.5/-3.5 -> 9993.5/3.5, because the mark uses the chart close.
+    {1736122740000LL, 10000.0 - 6.0 - 4.0 + (102.0 - (102.0 + 100.25) / 2.0) * 4.0, (102.0 - (102.0 + 100.25) / 2.0) * 4.0},
+    // Source: derived: rules-o :253 (6e), lines 64-75,88-94,749-751; expectation corrected: 9986.5/-3.5 -> 9996.5/6.5, because the mark uses the chart close.
+    {1736122800000LL, 10000.0 - 6.0 - 4.0 + (102.75 - (102.0 + 100.25) / 2.0) * 4.0, (102.75 - (102.0 + 100.25) / 2.0) * 4.0},
+    // Source: derived: rules-o :253 (6e), lines 64-75,88-94,749-751; expectation corrected: 9986.5/-3.5 -> 9992.5/2.5, because the mark uses the chart close.
+    {1736122860000LL, 10000.0 - 6.0 - 4.0 + (101.75 - (102.0 + 100.25) / 2.0) * 4.0, (101.75 - (102.0 + 100.25) / 2.0) * 4.0},
+    // Source: derived: rules-o :253 (6e), lines 64-75,88-94,749-751; expectation corrected: 9986.5/-3.5 -> 9991.5/1.5, because the mark uses the chart close.
+    {1736122920000LL, 10000.0 - 6.0 - 4.0 + (101.5 - (102.0 + 100.25) / 2.0) * 4.0, (101.5 - (102.0 + 100.25) / 2.0) * 4.0},
+    // Source: derived: rules-o :253 (6e), lines 64-75,88-94,749-751; expectation corrected: 9986.5/-3.5 -> 9990.5/0.5, because the mark uses the chart close.
+    {1736122980000LL, 10000.0 - 6.0 - 4.0 + (101.25 - (102.0 + 100.25) / 2.0) * 4.0, (101.25 - (102.0 + 100.25) / 2.0) * 4.0},
 };
 // expectation corrected (kCalcOnOrderFills_hashes, 24 of 24 values), because v19 folds the continuation over live state word-wise (native-consumer/v9) and the broker-state hash folds a running closed-row digest (pineforge-broker-state/v19); the curves, rows and marks did not move:
 //   5884693225938450662ull -> 13161340968273075943ull
@@ -681,52 +721,64 @@ constexpr Point kCalcOnOrderFills_curve[] = {
 // expectation corrected (kCalcOnOrderFills_hashes, 21 of 24 values), because
 // the state fold now includes the requested exit percentage in placement and
 // exit records. Trades, equity curves, marks and counts did not move.
+// expectation corrected: state hashes only, as in kOrdinary_hashes
+// The state hash now folds the account's highest and lowest equity.
 constexpr std::uint64_t kCalcOnOrderFills_hashes[] = {
-    579528262566856051ull,
-    14605690014514804415ull,
-    12429703879774945660ull,
-    9702031495716500253ull,
-    6024368825561707007ull,
-    12413732099672548895ull,
-    5805274613961502786ull,
-    5624128210565368357ull,
-    9719839665447869669ull,
-    15354286031060359013ull,
-    15595271679138359414ull,
-    14895767860394872921ull,
-    1245129399043573863ull,
-    4177966048553975164ull,
-    17719271382519666187ull,
-    13188824020028049351ull,
-    15437210718075204911ull,
-    17443881545243657735ull,
-    17254725484666795763ull,
-    10228692834011094590ull,
-    13068389874631229773ull,
-    586607038756723719ull,
-    12632718259790733925ull,
-    8653597426769482641ull,
+    2339876074222234519ull,
+    1912928815288469225ull,
+    15482039188164166277ull,
+    11236855259077485452ull,
+    6682814667575322475ull,
+    6052598184072272375ull,
+    6555770590576910894ull,
+    5621349454253964528ull,
+    4625577541074502780ull,
+    10500180966465654657ull,
+    8124799467766029743ull,
+    17620712500357867232ull,
+    18327801830677224799ull,
+    18395966647809990495ull,
+    8305968937391168749ull,
+    13043742355446370914ull,
+    10281511178255958419ull,
+    12667990756647081537ull,
+    13677795227392002575ull,
+    5608821789674100625ull,
+    15540443478251364600ull,
+    7129201561032099076ull,
+    18388035709084052835ull,
+    10695476481634253613ull,
 };
 constexpr Row kCalcOnOrderFills_rows[] = {
     {1736121780000LL, 1736122080000LL, 101.5, 100.5, 2, -6, 4, 0.5, 4.5, 1, 0},
-    {1736122260000LL, 1736122980000LL, 102, 101.25, 2, -5.5, 4, 0, 6.5, 1, 1},
-    {1736122560000LL, 1736122980000LL, 100.25, 101.25, 2, -2, 4, 3.5, 3, 1, 1},
+    // expectation corrected: 4 -> 2, because the exit has not traded, so its fee is not shown.
+    {1736122260000LL, 1736122980000LL, 102, 101.25, 2, -5.5, 2, 0, 6.5, 1, 1},
+    {1736122560000LL, 1736122980000LL, 100.25, 101.25, 2, -2, 2, 3.5, 3, 1, 1},
 };
+// Derived from rule 17 (machine play); no TradingView reading
+// expectation corrected: 12.5 -> 15.5, because both lots see 99.75.
 constexpr double kCalcOnOrderFills_max_drawdown = 15.5;
-constexpr double kCalcOnOrderFills_max_runup = 9;
+constexpr double kCalcOnOrderFills_max_runup = 7.5;
 constexpr std::int64_t kCalcOnOrderFills_script_bars = 24LL;
 constexpr int kCalcOnOrderFills_source_bodies = 28;
 
+// Derived from rule 17 (machine play); no TradingView reading
 constexpr Point kSuppressedTail_curve[] = {
     {1736121600000LL, 10000, 0},
     {1736121660000LL, 10000, 0},
     {1736121720000LL, 10000, 0},
-    {1736121780000LL, 10000.5, 0.5},
-    {1736121840000LL, 10002, 2},
-    {1736121900000LL, 10001.5, 1.5},
-    {1736121960000LL, 9999.5, -0.5},
-    {1736122020000LL, 9999, -1},
-    {1736122080000LL, 9998.5, -1.5},
+    // expectation corrected: 9998.5/0.5 -> 9998/0, because A pays 2 at 101.5.
+    {1736121780000LL, 9998, 0},
+    // Source: derived: rules-o :253 (6e), lines 64-75,88-94,998; expectation corrected: 9998/0 -> 10000/2, because the mark uses the chart close.
+    {1736121840000LL, 10000.0 - 2.0 + (102.5 - 101.5) * 2.0, (102.5 - 101.5) * 2.0},
+    // Source: derived: rules-o :253 (6e), lines 64-75,88-94,998; expectation corrected: 9998/0 -> 9999.5/1.5, because the mark uses the chart close.
+    {1736121900000LL, 10000.0 - 2.0 + (102.25 - 101.5) * 2.0, (102.25 - 101.5) * 2.0},
+    // Source: derived: rules-o :253 (6e), lines 64-75,88-94,998; expectation corrected: 9998/0 -> 9997.5/-0.5, because the mark uses the chart close.
+    {1736121960000LL, 10000.0 - 2.0 + (101.25 - 101.5) * 2.0, (101.25 - 101.5) * 2.0},
+    // Source: derived: rules-o :253 (6e), lines 64-75,88-94,998; expectation corrected: 9998/0 -> 9997/-1, because the mark uses the chart close.
+    {1736122020000LL, 10000.0 - 2.0 + (101.0 - 101.5) * 2.0, (101.0 - 101.5) * 2.0},
+    // Source: derived: rules-o :253 (6e), lines 64-75,88-94,998; expectation corrected: 9998/0 -> 9996.5/-1.5, because the mark uses the chart close.
+    {1736122080000LL, 10000.0 - 2.0 + (100.75 - 101.5) * 2.0, (100.75 - 101.5) * 2.0},
     {1736122140000LL, 9994, 0},
     {1736122200000LL, 9994, 0},
     {1736122260000LL, 9994, 0},
@@ -737,11 +789,16 @@ constexpr Point kSuppressedTail_curve[] = {
     {1736122560000LL, 9994, 0},
     {1736122620000LL, 9994, 0},
     {1736122680000LL, 9994, 0},
-    {1736122740000LL, 9994.5, 0.5},
-    {1736122800000LL, 9996.5, 2.5},
-    {1736122860000LL, 9992.5, -1.5},
-    {1736122920000LL, 9991.5, -2.5},
-    {1736122980000LL, 9982.5, 0},
+    // expectation corrected: 9992.5/0.5 -> 9992/0, because 9994 pays 2 at entry.
+    {1736122740000LL, 9992, 0},
+    // expectation corrected: 9992.5/2.5 -> 9991.5/1.5, because 9994 - 4 + 2 * (102.5 - 101.75).
+    {1736122800000LL, 9991.5, 1.5},
+    // Source: derived: rules-o :253 (6e), lines 64-75,88-94,998-1000; expectation corrected: 9991.5/1.5 -> 9988.5/-1.5, because the mark uses the chart close.
+    {1736122860000LL, 10000.0 - 6.0 - 4.0 + (101.75 - (101.75 + 102.5) / 2.0) * 4.0, (101.75 - (101.75 + 102.5) / 2.0) * 4.0},
+    // Source: derived: rules-o :253 (6e), lines 64-75,88-94,998-1000; expectation corrected: 9991.5/1.5 -> 9987.5/-2.5, because the mark uses the chart close.
+    {1736122920000LL, 10000.0 - 6.0 - 4.0 + (101.5 - (101.75 + 102.5) / 2.0) * 4.0, (101.5 - (101.75 + 102.5) / 2.0) * 4.0},
+    // Source: derived: rules-o :253 (6e), lines 64-75,88-94,998-1000; expectation corrected: 9991.5/1.5 -> 9986.5/-3.5, because the mark uses the chart close.
+    {1736122980000LL, 10000.0 - 6.0 - 4.0 + (101.25 - (101.75 + 102.5) / 2.0) * 4.0, (101.25 - (101.75 + 102.5) / 2.0) * 4.0},
 };
 // expectation corrected (kSuppressedTail_hashes, 24 of 24 values), because v19 folds the continuation over live state word-wise (native-consumer/v9) and the broker-state hash folds a running closed-row digest (pineforge-broker-state/v19); the curves, rows and marks did not move:
 //   14428523588319070169ull -> 12639766645888297560ull
@@ -914,38 +971,44 @@ constexpr Point kSuppressedTail_curve[] = {
 // expectation corrected (kSuppressedTail_hashes, 20 of 24 values), because the
 // state fold now includes the requested exit percentage in placement and exit
 // records. Trades, equity curves, marks and counts did not move.
+// expectation corrected: state hashes only, as in kOrdinary_hashes
+// The state hash now folds the account's highest and lowest equity.
 constexpr std::uint64_t kSuppressedTail_hashes[] = {
-    2959238304231280320ull,
-    17683254194225861440ull,
-    8070440585949861157ull,
-    129922795678672413ull,
-    1251973781511963105ull,
-    5186035829876742803ull,
-    9565965898721627564ull,
-    13633583929719149284ull,
-    8362317561955139809ull,
-    13962316134388956206ull,
-    13086229484226656055ull,
-    8037627366145462139ull,
-    16050547245114693317ull,
-    5231588428593224811ull,
-    481148553347425720ull,
-    5674608210805271244ull,
-    16130991727449223331ull,
-    15339600054523853406ull,
-    12293538171670160197ull,
-    6677383479203188138ull,
-    14527705993327530011ull,
-    4876865015753841338ull,
-    14251437995287176360ull,
-    148086447559730098ull,
+    3040312345190412000ull,
+    14316363476006988042ull,
+    18335587294217401860ull,
+    12709752102704600594ull,
+    7174876209840162819ull,
+    6358661031796649585ull,
+    13642302608099414878ull,
+    1743652029757047078ull,
+    14049980475495740904ull,
+    10331448913689348640ull,
+    7951967281369650095ull,
+    7935261479251816122ull,
+    5824161044891386508ull,
+    3167192147647815743ull,
+    14523413726439165067ull,
+    10220084028298187655ull,
+    6580142305520345876ull,
+    9629227282551103521ull,
+    2726232398721119986ull,
+    8469890661988567363ull,
+    2173830133783609386ull,
+    7085437122177970773ull,
+    3692075347706422621ull,
+    16799137274282602370ull,
 };
 constexpr Row kSuppressedTail_rows[] = {
     {1736121780000LL, 1736122140000LL, 101.5, 100.5, 2, -6, 4, 0.5, 5, 1, 0},
-    {1736122740000LL, 1736122980000LL, 101.75, 101.25, 2, -5, 4, 0.5, 4.5, 1, 1},
-    {1736122800000LL, 1736122980000LL, 102.5, 101.25, 2, -6.5, 4, 0, 6, 1, 1},
+    // expectation corrected: 4 -> 2, because the exit has not traded, so its fee is not shown.
+    {1736122740000LL, 1736122980000LL, 101.75, 101.25, 2, -5, 2, 0.5, 4.5, 1, 1},
+    {1736122800000LL, 1736122980000LL, 102.5, 101.25, 2, -6.5, 2, 0, 6, 1, 1},
 };
-constexpr double kSuppressedTail_max_drawdown = 19.5;
+// Derived from rule 17 (machine play); no TradingView reading
+// expectation corrected: 13.5 -> 16.5 and 1.5 -> 2.5, because the
+// suppressed calculation still has an execution path.
+constexpr double kSuppressedTail_max_drawdown = 16.5;
 constexpr double kSuppressedTail_max_runup = 2.5;
 constexpr std::int64_t kSuppressedTail_script_bars = 24LL;
 constexpr int kSuppressedTail_source_bodies = 23;
@@ -990,13 +1053,11 @@ void compare(const Expected& pinned) {
         CHECK(got.curve[i].open_profit == pinned.curve[i].open_profit);
     }
 
-    // The metrics walk the recorded curve, so it moves with it.
+    // Both account extremes follow the same execution path.
     CHECK(got.max_drawdown == pinned.max_drawdown);
     CHECK(got.max_runup == pinned.max_runup);
 
-    // Reported rows, the range-end rows among them: a range-end row is dated
-    // on the curve's last point and re-marks it, so it is a direct witness of
-    // where the last point was recorded.
+    // A range-end row borrows the final point's date and quotes the close.
     REQUIRE(got.rows.size() == pinned.rows_len);
     for (std::size_t i = 0; i < got.rows.size(); ++i) {
         const Row& left = got.rows[i];

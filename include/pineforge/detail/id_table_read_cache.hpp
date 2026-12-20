@@ -36,8 +36,8 @@ namespace pineforge::detail {
 // The legacy byte constructor keeps its 4 KiB geometry and 64 KiB ceiling.
 // Default capacity is zero, with no allocation. Only the adapter opts its
 // four tables in: 64/64/32/32 KiB (pair data+index together), 192 KiB of page
-// bytes per adapter. ReadThroughCache owns every tag and payload line in one
-// optional allocation: lines * ReadThroughCache::line_bytes(line_bytes).
+// bytes per adapter. ReadThroughCache owns optional pieces up to
+// lines * ReadThroughCache::line_bytes(line_bytes).
 // A 4 KiB stack transfer buffer is separate; wider policies lazily allocate
 // one optional line-sized transfer buffer. Either allocation may bypass.
 // One adapter owns each cache; no sharing across threads or per-id directory.
@@ -66,6 +66,11 @@ public:
     explicit IdTableReadCache(Policy policy) { set_capacity(policy); }
     explicit IdTableReadCache(CacheCapacity capacity)
         : IdTableReadCache(policy_for_capacity(capacity)) {}
+    bool enabled() const noexcept { return slots_ != 0; }
+    std::size_t resident_bytes() const noexcept {
+        return (cache_ ? static_cast<std::size_t>(cache_->stats().current_bytes) : 0)
+            + (wide_workspace_ ? line_bytes_ : 0);
+    }
     void set_cache_capacity(CacheCapacity capacity) {
         set_capacity(policy_for_capacity(capacity));
     }
@@ -158,9 +163,22 @@ public:
         }
         // A translated key must remain ordered for tail invalidation.
         if ((offset + length - 1) / line_bytes_ > kMaximum - file_shift(file)
-            || !prepare()) {
+            || !prepare(page_key(file, offset / line_bytes_))) {
             source.read(offset, destination, length);
             return;
+        }
+        // Preflight every piece needed by this logical read before copying
+        // anything. A refusal must forward the original span exactly once.
+        const auto last = (offset + length - 1) / line_bytes_;
+        for (auto page = offset / line_bytes_; page < last;) {
+            const auto slot = cache_->mapped(page_key(file, page));
+            const auto left = std::min(slots_ - slot, ReadThroughCache::step - slot % ReadThroughCache::step);
+            if (left > last - page) break;
+            page += left;
+            if (!prepare(page_key(file, page))) {
+                source.read(offset, destination, length);
+                return;
+            }
         }
         context_.source = &source;
         context_.read = [](const void* owner, std::uint64_t at, void* bytes, std::size_t size) {
@@ -218,12 +236,13 @@ private:
             return {ScratchStatus::io_error, 0, false, nullptr};
         }
     }
-    bool prepare() const noexcept {
-        if (cache_) return true;
-        // Acquire the shared block before get(), so an allocation failure can
-        // use the ORIGINAL read span (not a speculative page fill). A later
-        // logical read retries; the shared instance itself never sees ENOMEM.
-        prepared_.reset(::operator new(capacity_bytes_, std::nothrow));
+    bool prepare(ReadThroughCacheKey key) const noexcept {
+        if (cache_) return cache_->acquire(cache_->mapped(key));
+        // Own the first piece until any mandatory wide workspace is ready.
+        // The core consumes it once; subsequent pieces are independent.
+        const auto first = key.page_number % slots_;
+        const auto count = std::min(ReadThroughCache::step, slots_ - (first - first % ReadThroughCache::step));
+        prepared_.reset(::operator new(count * ReadThroughCache::line_bytes(line_bytes_), std::nothrow));
         if (!prepared_) return false;
         if (line_bytes_ > kPageBytes) {
             wide_workspace_.reset(new (std::nothrow) std::byte[line_bytes_]);
@@ -238,13 +257,14 @@ private:
         const ReadThroughCacheBacking backing{&context_, &backing_read, nullptr};
         const ReadThroughCacheAllocator allocator{
             &prepared_,
-            [](void* storage, std::size_t) noexcept -> void* {
-                return static_cast<Storage*>(storage)->release();
+            [](void* storage, std::size_t bytes) noexcept -> void* {
+                auto& first_piece = *static_cast<Storage*>(storage);
+                return first_piece ? first_piece.release() : ::operator new(bytes, std::nothrow);
             },
             [](void*, void* bytes, std::size_t) noexcept { ::operator delete(bytes); }
         };
         cache_.emplace(policy, backing, allocator);
-        return true;
+        return cache_->acquire(cache_->mapped(key));
     }
     void read_cached(std::uint64_t logical_end, unsigned file, std::uint64_t offset,
                      void* destination, std::size_t length, std::byte* workspace) const {

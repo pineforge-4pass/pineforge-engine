@@ -241,19 +241,19 @@ std::string header_line() {
         "{\"type\":\"T\",\"fields\":[\"n\",\"side\",\"entry_time\",\"exit_time\",\"entry_price\","
         "\"exit_price\",\"qty\",\"pnl\",\"pnl_pct\",\"max_runup\",\"max_drawdown\",\"commission\","
         "\"entry_bar_index\",\"exit_bar_index\",\"open_at_end\",\"entry_incarnation\","
-        "\"close_cause\",\"entry_id\",\"exit_id\",\"exit_comment\"],"
+        "\"close_cause\",\"entry_id\",\"exit_id\",\"exit_comment\",\"entry_commission\"],"
         "\"types\":[\"i64\",\"str\",\"i64\",\"i64\",\"f64?\",\"f64?\",\"f64?\",\"f64?\",\"f64?\","
-        "\"f64?\",\"f64?\",\"f64?\",\"i64\",\"i64\",\"bool\",\"u64\",\"i64\",\"str\",\"str\",\"str\"],"
+        "\"f64?\",\"f64?\",\"f64?\",\"i64\",\"i64\",\"bool\",\"u64\",\"i64\",\"str\",\"str\",\"str\",\"f64?\"],"
         "\"units\":[\"\",\"\",\"unix_ms\",\"unix_ms\",\"quote_ccy\",\"quote_ccy\",\"qty\","
         "\"account_ccy\",\"percent\",\"account_ccy\",\"account_ccy\",\"account_ccy\","
-        "\"script_bar\",\"script_bar\",\"\",\"\",\"\",\"\",\"\",\"\"]}]}\n";
+        "\"script_bar\",\"script_bar\",\"\",\"\",\"\",\"\",\"\",\"\",\"account_ccy\"]}]}\n";
 }
 
 // The zero long trade the rows write as T 1, with entry_incarnation 1 and
 // close_cause 0: every f64 is 0.0, both bar indices 0, open_at_end false.
 std::string trade_line(const std::string& entry_id) {
     return "[\"T\",1,\"long\",0,0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0,0,false,1,0,\"" + entry_id
-        + "\",\"\",\"\"]\n";
+        + "\",\"\",\"\",0.0]\n";
 }
 
 std::string trailer_line(std::size_t rows, const std::string& digest, std::size_t trades = 1) {

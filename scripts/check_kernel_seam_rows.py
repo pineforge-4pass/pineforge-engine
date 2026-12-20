@@ -50,14 +50,11 @@ only spelled qualified: `Trade::time`, `PyramidEntry::qty`.
 The excursion writers
 ---------------------
 A row's two excursion fields, `max_runup` and `max_drawdown`, are held to more
-than a row. ADR-0001 rules that the kernel's sampler books every lot's run-up
-and drawdown, with three narrow exceptions in the source layer: the re-cut of a
-global exit's `Trade` rows, one margin-call booking that sets one
-`PyramidEntry`'s two extremes, and the account-currency re-expression of the
-open lots' carried extremes at a factor change, which leaves the lots' never
-re-expressed copy untouched. All of them write a field of the same name, and a
-row's first cell matches a field by its name alone, so a further writer would
-pass under the rows these have. EXCURSION_WRITERS therefore names the
+than a row. ADR-0001 names the order link as the one place where the source
+layer books a fill. It updates surviving lots before a calculation or fill
+notification. A closed trade gets its extremes from ordinary booking or from
+the booking of a matched group of children. A row's first cell matches a field
+by its name alone, so it cannot distinguish the writers. EXCURSION_WRITERS names the
 functions per row struct that may write them, and the gate fails on
 
 * a write of either field, in the forms read below, through one of the
@@ -102,11 +99,7 @@ each of these passes it unseen:
   `std::swap`, `std::tie(...) =`, `memcpy`;
 * a whole-row assignment or copy (`lot = other`);
 * a pointer-to-member write (`lot.*field = v`) and a structured binding;
-* for a `Trade`, a write into the row's serialized image: the `header[13]` and
-  `header[14]` words of the re-cut, by which its rows reach the kernel's
-  ledger (`scratch_trade_scalars` in src/source/pine_strategy_host.cpp writes
-  a row's two extremes from them, `scratch_scalar(header[13], row.max_runup)`,
-  a by-reference write this check does not see);
+* for a `Trade`, a write into the row's serialized image;
 * a macro defined outside the source trees;
 * a file of any other suffix: `.inc`, `.ipp`, `.inl`
   (`src/source/exit_payload_codec.inc` is one);
@@ -166,17 +159,14 @@ MUTATE = (r"(?:\.|->)\s*(?:push_back|emplace_back|emplace|insert|erase|clear|ass
 
 #: A row's excursion fields, and the source-layer functions per row struct that
 #: may write them, each a (file, qualified name) pair: the narrow exceptions
-#: ADR-0001 rules (the module docstring, "The excursion writers"). An entry and
+#: in ADR-0001 (the module docstring, "The excursion writers"). An entry and
 #: the ADR-0001 row that names its function change together, by hand: nothing
 #: here reads the ADR for these names.
 EXCURSION_FIELDS = ("max_runup", "max_drawdown")
 EXCURSION_WRITERS = {
-    "PyramidEntry": (("src/source/pine_adapter.cpp",
-                      "PineExecutionAdapter::submit_long_tick_margin_units"),
-                     ("src/source/pine_strategy_host.cpp",
-                      "source::PineStrategyHost::carry_lot_excursions_to_bar_factor")),
-    "Trade": (("src/source/pine_strategy_host.cpp",
-               "source::PineStrategyHost::order_global_exit_children"),),
+    "PyramidEntry": (("src/source/order_link.cpp", "OrderLink::Run::update_open_excursions"),),
+    "Trade": (("src/source/order_link.cpp", "OrderLink::Run::book_fill"),
+              ("src/source/order_link_book.cpp", "OrderLink::Run::book_children")),
 }
 #: The kernel's own containers of its rows, by the row struct each holds.
 ROW_CONTAINERS = {"trades_": "Trade", "pyramid_entries_": "PyramidEntry"}

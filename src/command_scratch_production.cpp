@@ -235,15 +235,24 @@ class CommandScratchFile final : public ScratchBacking {
 public:
     CommandScratchFile(std::size_t size, ScratchIoObserver observer)
         : ScratchBacking(ScratchBackingKind::disk, size, observer) {
-        const char* selected = tz_util::environment_value("PINEFORGE_COMMAND_SCRATCH_DIR");
+        const auto run = ScratchRun::current();
         std::string refusal;
-        int directory_error = 0;
-        std::string path = resolve_scratch_directory(selected ? selected : "", refusal,
-                                                     directory_error);
-        if (path.empty())
-            throw coded<std::system_error>(RunFailureCode::scratch_io_failed, {},
-                std::system_error(directory_error, std::generic_category(),
-                    scratch_with_detail("command scratch create", refusal.c_str(), directory_error)));
+        std::string path;
+        if (!run || !run->has_directory()) {
+            const char* selected = tz_util::environment_value("PINEFORGE_COMMAND_SCRATCH_DIR");
+            int directory_error = 0;
+            path = resolve_scratch_directory(selected ? selected : "", refusal, directory_error);
+            if (path.empty())
+                throw coded<std::system_error>(RunFailureCode::scratch_io_failed, {},
+                    std::system_error(directory_error, std::generic_category(),
+                        scratch_with_detail("command scratch create", refusal.c_str(), directory_error)));
+        }
+        if (run) {
+            run_file_.emplace(ScratchFile::IoRaiser::auxiliary);
+            run_file_->set_directory(path);
+            run_file_->open("pineforge-command");
+            return;
+        }
         const auto create_message = scratch_create_message("command scratch create", path, refusal);
         if (path.back() != '/') path += '/';
         path += "pineforge-command-XXXXXX";
@@ -294,6 +303,7 @@ public:
     }
 
     ~CommandScratchFile() noexcept override {
+        if (run_file_) return;
         // Retrying close after EINTR could close a descriptor reused by another
         // thread on hosts where the first close already released it.
         const int result = ::close(fd_);
@@ -307,6 +317,12 @@ protected:
         if (id >= extent_) return ScratchStatus::not_found;
         off_t offset, end;
         if (!page_offsets(id, offset, end)) return ScratchStatus::programming_error;
+        if (run_file_) {
+            try {
+                run_file_->read(offset, destination.data, destination.size);
+                return ScratchStatus::ok;
+            } catch (...) { return ScratchStatus::io_error; }
+        }
         std::size_t transferred = 0;
         while (transferred < destination.size) {
             const auto chunk = std::min(destination.size - transferred,
@@ -328,6 +344,16 @@ protected:
         if (!page_offsets(id, offset, end)) return ScratchStatus::programming_error;
         // CachedScratchBacking has already checked its local logical byte
         // budget and selected a real spill before reaching this disk hook.
+        if (run_file_) {
+            try {
+                if (id >= extent_) {
+                    run_file_->ensure_positional_size(end);
+                    extent_ = id + 1;
+                }
+                run_file_->write(offset, source.data, source.size);
+                return ScratchStatus::ok;
+            } catch (...) { return ScratchStatus::io_error; }
+        }
         if (!quota_) return write_disk_page(id, source, offset, end, nullptr);
         try {
             ScratchFileQuota::Growth reservation(*quota_, static_cast<std::uint64_t>(end));
@@ -342,7 +368,9 @@ protected:
     }
 
     ScratchStatus do_sync(ScratchDurability durability) noexcept override {
-        if (durability == ScratchDurability::buffered) return ScratchStatus::ok;
+        // Only an independent backing exposes the explicit durability API.
+        if (run_file_ || ScratchRun::installed() || durability == ScratchDurability::buffered)
+            return ScratchStatus::ok;
         int result;
         do {
 #if defined(__APPLE__)
@@ -399,6 +427,7 @@ private:
     }
 
     int fd_ = -1;
+    std::optional<ScratchFile> run_file_;
     std::uint64_t extent_ = 0;
     std::unique_ptr<ScratchFileQuota> quota_;
 };

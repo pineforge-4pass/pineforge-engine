@@ -17,10 +17,8 @@
 // and the C entry points had no exception barrier, so a query after the run
 // unwound through C.
 //
-// Fault injection is test_continuation_hash_spilled_read_failure's: the
-// book's first spill opens unlinked scratch files this process holds, found
-// as the descriptors that appear across the submit that makes it, and
-// truncating them makes every later read short (EIO). The test opens no path.
+// Use the continuation test's isolated first-spill backing. The book owns
+// the file after the submit, so both mid-run and post-run faults are real.
 //
 // The run: bar 1 places 4,200 resting buy limits (the book spills). Rows:
 //   default            the last bar's callback truncates the spill files and
@@ -41,8 +39,7 @@
 //                      answers 0, and the handle's failure record names
 //                      scratch_io_failed.
 //
-// Only the public NativeStrategyHost API and the public C API of the previous
-// epoch, so this TU compiles against the unfixed head; there the default and
+// Exercise the native and C entry points. On the unfixed head the default and
 // the swallowed row fail at c7e3cc256, the base-projection row answers the
 // hash, and the C entry points let the typed failure unwind out of C.
 //
@@ -54,6 +51,7 @@
 // Each twin row is its own executable (the dedicated scratch matching fixture:
 // file names every row after a source of its own), built from this body with
 // PINEFORGE_B1_TWIN_FLAG set to the flag the row stands for.
+#include "book_spill_fixture.hpp"
 #include <pineforge/pineforge.h>
 #include <pineforge/native_host.hpp>
 #include <pineforge/run_failure.hpp>
@@ -61,7 +59,6 @@
 #include <pineforge/source/pine_strategy_host.hpp>
 #endif
 
-#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -70,7 +67,6 @@
 #include <string>
 #include <vector>
 
-#include <sys/stat.h>
 #include <unistd.h>
 
 namespace {
@@ -96,21 +92,6 @@ constexpr std::size_t kRows = 4200;
 constexpr int kBars = 3;
 
 enum class Mode { Hash, Swallowed, BaseProjection, CEntry };
-
-// The unlinked regular files among this process's low descriptors: the
-// scratch files (mkstemp, then unlink) the kernel holds open.
-std::vector<int> unlinked_descriptors() {
-    std::vector<int> found;
-    const long limit = ::sysconf(_SC_OPEN_MAX);
-    const long end = limit > 0 ? std::min(limit, 4096L) : 1024L;
-    for (int fd = 3; fd < end; ++fd) {
-        struct stat status{};
-        if (::fstat(fd, &status) == 0 && S_ISREG(status.st_mode) && status.st_nlink == 0) {
-            found.push_back(fd);
-        }
-    }
-    return found;
-}
 
 no::Request limit_buy(double price) {
     no::Request request{no::Transact{1.0}, "rest", ""};
@@ -140,19 +121,13 @@ public:
     void on_native_bar(const Bar&, const NativeDecisionContext&) override {
         ++bar_;
         if (bar_ == 1) {
-            std::vector<int> before;
             for (std::size_t i = 0; i != kRows; ++i) {
-                if (i == kResidentRows) before = unlinked_descriptors();
-                if (!submit(limit_buy(50.0 - static_cast<double>(i % 100) * 0.25)).handle) {
-                    ++rejected;
-                }
-                if (i == kResidentRows) {
-                    for (const int fd : unlinked_descriptors()) {
-                        if (std::find(before.begin(), before.end(), fd) == before.end()) {
-                            spill_files.push_back(fd);
-                        }
-                    }
-                }
+                const auto place = [&] {
+                    if (!submit(limit_buy(50.0 - static_cast<double>(i % 100) * 0.25)).handle)
+                        ++rejected;
+                };
+                if (i == kResidentRows) spill_files = book_spill_fixture::capture(*this, place);
+                else place();
             }
             book = native_working_requests().size();
             return;
@@ -244,10 +219,9 @@ void check_failure_code(const Host& host) {
 // records the value.
 //
 // The run: four script bars on the chart timeframe. Bar 1 places kResidentRows
-// resting strategy.order limits (the book's resident bound, so the journal
+// resting native limits (the book's resident bound, so the journal
 // has paged already); bar 2 places the rest, and the 4,097th live row is the
-// book's first spill: its files are the unlinked descriptors that appear
-// across bar 2's order calls. At the fault bar the script truncates them,
+// book's first spill. The script truncates its backing at the fault bar,
 // then:
 //   Projection  (bar 3) the script asks broker_state_hash() with no script
 //               point latched: the Pine projection folds. Fixed, the call
@@ -306,13 +280,8 @@ public:
             return;
         }
         if (bar_ == 2) {
-            const std::vector<int> before = unlinked_descriptors();
-            for (std::size_t i = kResidentRows; i != kRows; ++i) place(i);
-            for (const int fd : unlinked_descriptors()) {
-                if (std::find(before.begin(), before.end(), fd) == before.end()) {
-                    spill_files.push_back(fd);
-                }
-            }
+            spill_files = book_spill_fixture::capture(*this, [&] { place(kResidentRows); });
+            for (std::size_t i = kResidentRows + 1; i != kRows; ++i) place(i);
             return;
         }
         if (bar_ != (mode_ == PineMode::Capture ? kPineBars : kPineBars - 1)) return;
@@ -335,8 +304,9 @@ public:
 
 private:
     void place(std::size_t i) {
-        strategy_order("rest" + std::to_string(i), true, 1.0,
-                       50.0 - static_cast<double>(i % 100) * 0.25);
+        // The hash readers belong to the Pine host, but the spill belongs
+        // to its native request book. Pine orders stay in the link.
+        CHECK(submit(limit_buy(50.0 - static_cast<double>(i % 100) * 0.25)).handle.has_value());
     }
 
     PineMode mode_;
@@ -355,9 +325,8 @@ void run_pine(PineMode mode, const char* name) {
         }
         host.run(bars.data(), static_cast<int>(bars.size()));
         // Setup: every order rests, the book spilled during bar 2's orders
-        // (if no descriptor appeared across them, the row fails here, and
-        // does not test a site it never reached), and the fault bar's script
-        // truncated the spill files with nothing latched.
+        // (the book's spill transition supplied a real backing), and the
+        // fault bar's script truncated it with nothing latched.
         CHECK(host.book == kRows);
         CHECK(!host.spill_files.empty());
         CHECK(host.injected);

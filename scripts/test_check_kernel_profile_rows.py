@@ -33,7 +33,7 @@ DAY_KEY_GUARD = ('if(NOT test_native_oracle_day_key_l2 IN_LIST '
                  '/oracle/test_oracle_day_key.cpp")')
 COOF_GUARD = ('if(NOT test_adapter_coof_relower IN_LIST _pf_kernel_absent_rows '
               'AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/magnifier_intrabars'
-              '/mi-ltf-f-1D/meta.json")')
+              '/mi-ltf-us_eq_b-1D/meta.json")')
 
 
 def run_sweep(source: Path) -> tuple[int, str]:
@@ -131,9 +131,9 @@ class KernelProfileRows(unittest.TestCase):
             self.assertEqual(text.count(COOF_GUARD), 1)
             text = text.replace(COOF_GUARD, 'if(EXISTS "'
                 '${CMAKE_CURRENT_SOURCE_DIR}/fixtures/magnifier_intrabars'
-                '/mi-ltf-f-1D/meta.json")', 1)
+                '/mi-ltf-us_eq_b-1D/meta.json")', 1)
             start = text.index('if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/fixtures'
-                               '/magnifier_intrabars/mi-ltf-f-1D/meta.json")')
+                               '/magnifier_intrabars/mi-ltf-us_eq_b-1D/meta.json")')
             end = text.index('\nendif()', start)
             target.write_text(text[:end] + text[end + len('\nendif()'):])
             code, out = run_sweep(target)
@@ -154,6 +154,57 @@ class KernelProfileRows(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn('the private-row pin names test_native_oracle_day_key_l2, '
                       'and no guarded private block registers it', out)
+
+    def test_keyword_unit_counts_the_guarded_program(self):
+        lines = '''if(EXISTS "kw_alpha.cpp" AND NOT test_kw_alpha IN_LIST _pf_kernel_absent_rows)
+    pineforge_add_unit_test(test_kw_alpha
+        NO_DEFAULT_ROW ROWS kw_alpha_one first TWINS kw_alpha_two second)
+elseif(NOT test_kw_alpha IN_LIST _pf_kernel_absent_rows)
+    add_test(NAME test_kw_alpha COMMAND ${CMAKE_COMMAND} -E echo "SKIP private fixtures not present: kw_alpha")
+endif()
+'''.splitlines()
+        counts = sweep.check_blocks(lines, ['test_kw_alpha'], Path('kw.cmake'), {'test_kw_alpha'})
+        self.assertEqual(['test_kw_alpha'], counts['release_registered'])
+        self.assertEqual(['test_kw_alpha'], counts['kernel_absent'])
+        self.assertEqual([], counts['unmatched'])
+
+    def test_fixture_call_guards_pinned_rows_in_a_lane(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / 'CMakeLists.txt'
+            lanes = source.parent / 'lanes.d'
+            lanes.mkdir()
+            (lanes / 'kw.cmake').write_text('''pineforge_add_unit_test(test_kw_fixture
+    FIXTURE fixtures/kw_data/rows.tsv NO_DEFAULT_ROW
+    ARGS test_kw_read fixtures/kw_data/rows.tsv TWINS test_kw_skip third)
+''')
+            (source.parent / 'test_kw_fixture.cpp').write_text('// Source present.\n')
+            lines = '''file(GLOB LANE_CMAKE CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/lanes.d/*.cmake")
+list(SORT LANE_CMAKE)
+foreach(lane_file IN LISTS LANE_CMAKE)
+    include("${lane_file}")
+endforeach()
+'''.splitlines()
+            source.write_text('\n'.join(lines))
+            counts = sweep.check_blocks(lines, ['test_kw_read', 'test_kw_skip'], source,
+                                        {'test_kw_skip'})
+            self.assertEqual([], counts['unmatched'])
+            self.assertEqual(['test_kw_read', 'test_kw_skip'], counts['release_registered'])
+            self.assertEqual(['test_kw_read'], counts['kernel_registered'])
+            self.assertEqual(['test_kw_skip'], counts['kernel_absent'])
+
+    def test_args_alias_under_an_explicit_fixture_guard_uses_the_program_source(self):
+        lines = '''if(NOT test_kw_read IN_LIST _pf_kernel_absent_rows AND EXISTS "made_up_data.hpp")
+    pineforge_add_unit_test(test_kw_args NO_DEFAULT_ROW ARGS test_kw_read fixtures/kw_data.tsv)
+elseif(NOT test_kw_read IN_LIST _pf_kernel_absent_rows)
+    add_test(NAME test_kw_read COMMAND ${CMAKE_COMMAND} -E echo "SKIP private fixtures not present: tests/made_up_data.hpp")
+endif()
+'''.splitlines()
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / 'CMakeLists.txt'
+            (source.parent / 'test_kw_args.cpp').touch()
+            counts = sweep.check_blocks(lines, ['test_kw_read'], source, set())
+            self.assertEqual(['test_kw_read'], counts['kernel_registered'])
+            self.assertEqual([], counts['unmatched'])
 
     def test_a_missing_tu_is_counted_in_neither_profile(self):
         # A TU the tree does not have says nothing about the row: it is

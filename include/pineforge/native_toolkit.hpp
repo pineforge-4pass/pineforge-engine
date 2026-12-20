@@ -8,11 +8,15 @@
 
 #include <pineforge/native_host.hpp>
 #include <pineforge/native_order.hpp>
+#include <pineforge/order_machine.hpp>
 
 #include <cstddef>
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <string>
+#include <string_view>
+#include <type_traits>
 #include <utility>
 
 namespace pineforge::native_toolkit {
@@ -302,22 +306,48 @@ struct OrderBookCancel {
 // exactly the live requests whose Request::label is that text (and
 // NativeRequestField::Comment does the same for the comment) in one call,
 // walking the live book once. The trade is the usual one: the predicate
-// keeps nothing in step and reads the truth the kernel already holds; this
-// book is O(log n) to a handle and survives the request's own terminal
-// states only as the key it forgets.
+// keeps nothing in step and reads the truth the kernel already holds.
+//
+// A finished order stays known until its key is cancelled, reused or
+// forgotten. The journal never sees the key. Store the binding in the
+// order cache whenever equal keys have exactly the same bytes.
 template <class Key>
 class OrderBook {
+    struct BuiltinCodec {
+        static constexpr bool enabled = std::is_same_v<Key, std::string>
+            || std::is_same_v<Key, std::string_view>
+            || (std::is_integral_v<Key> && std::has_unique_object_representations_v<Key>);
+
+        static std::string_view encode(std::string_view key) noexcept { return key; }
+        template<class Integer, std::enable_if_t<std::is_integral_v<Integer>, int> = 0>
+        static std::string_view encode(const Integer& key) noexcept {
+            return {reinterpret_cast<const char*>(&key), sizeof(key)};
+        }
+    };
+
+    // A host codec takes precedence. Its bytes must agree exactly with
+    // ordered key equivalence and are borrowed only for this operation.
+    // SessionKey::from_host additionally needs a stable const string
+    // reference for the full handle lifetime.
+    using Codec = std::conditional_t<OrderKeyCodec<Key>::enabled, OrderKeyCodec<Key>, BuiltinCodec>;
 public:
     explicit OrderBook(NativeStrategyHost& host) noexcept : host_(&host) {}
 
     std::optional<native_order::RequestHandle> handle(const Key& key) const {
-        const auto found = entries_.find(key);
-        if (found == entries_.end()) return std::nullopt;
-        return found->second.handle;
+        const auto found = lookup(key);
+        if (!found) return std::nullopt;
+        return found->handle;
     }
-    bool contains(const Key& key) const { return entries_.find(key) != entries_.end(); }
-    std::size_t size() const noexcept { return entries_.size(); }
-    bool empty() const noexcept { return entries_.empty(); }
+    bool contains(const Key& key) const { return lookup(key).has_value(); }
+    std::size_t size() const noexcept {
+        if constexpr (Codec::enabled) return entries_ ? entries_->size() : 0;
+        else return entries_.size();
+    }
+    bool empty() const noexcept { return !size(); }
+    template<class C = Codec, std::enable_if_t<C::enabled, int> = 0>
+    order_machine::storage::Usage storage_usage() const noexcept {
+        return entries_ ? entries_->pool()->usage() : order_machine::storage::Usage{};
+    }
 
     // Replaces the key's request while it is still working, otherwise submits
     // a fresh one under that key. A replacement the host rejects leaves the
@@ -349,13 +379,13 @@ public:
             const Key& key, const native_order::Request& request,
             native_order::ReplaceOptions options = {}) {
         OrderBookOutcome outcome;
-        const auto found = entries_.find(key);
-        if (found != entries_.end()) {
-            if (found->second.pending_until_armed || working(found->second.handle)) {
-                const auto result = host_->replace(found->second.handle, request, options);
+        const auto found = lookup(key);
+        if (found) {
+            if (found->pending_until_armed || working(found->handle)) {
+                const auto result = host_->replace(found->handle, request, options);
                 outcome.replace = result;
                 if (result.status == native_order::ReplaceStatus::Replaced && result.successor) {
-                    found->second = Entry{*result.successor, pending_until_armed(request)};
+                    store(key, Entry{*result.successor, pending_until_armed(request)});
                     outcome.action = OrderBookAction::Replaced;
                     return outcome;
                 }
@@ -364,7 +394,7 @@ public:
                     return outcome;
                 }
             }
-            entries_.erase(found);
+            forget(key);
         }
         const auto submitted = host_->submit(request);
         outcome.submit = submitted;
@@ -372,7 +402,7 @@ public:
             outcome.action = OrderBookAction::SubmitRejected;
             return outcome;
         }
-        entries_.emplace(key, Entry{*submitted.handle, pending_until_armed(request)});
+        store(key, Entry{*submitted.handle, pending_until_armed(request)});
         outcome.action = OrderBookAction::SubmitAccepted;
         return outcome;
     }
@@ -391,24 +421,46 @@ public:
     // commands, same book state.
     OrderBookCancel cancel_outcome(const Key& key) {
         OrderBookCancel outcome;
-        const auto found = entries_.find(key);
-        if (found == entries_.end()) return outcome;
+        const auto found = lookup(key);
+        if (!found) return outcome;
         outcome.known = true;
-        const auto target = found->second;
-        entries_.erase(found);
+        const auto target = *found;
+        forget(key);
         if (!target.pending_until_armed && !working(target.handle)) return outcome;
         outcome.result = host_->cancel(target.handle);
         return outcome;
     }
 
     // Drops the key without commanding the host.
-    void forget(const Key& key) { entries_.erase(key); }
+    void forget(const Key& key) {
+        if constexpr (Codec::enabled) {
+            if (entries_) entries_->erase({0, std::string_view(Codec::encode(key))});
+        } else entries_.erase(key);
+    }
 
 private:
     struct Entry {
         native_order::RequestHandle handle;
         bool pending_until_armed = false;
     };
+
+    std::optional<Entry> lookup(const Key& key) const {
+        if constexpr (Codec::enabled) {
+            if (!entries_) return {};
+            return entries_->find({0, std::string_view(Codec::encode(key))});
+        } else {
+            const auto it = entries_.find(key);
+            if (it == entries_.end()) return {};
+            return it->second;
+        }
+    }
+    void store(const Key& key, Entry entry) {
+        if constexpr (Codec::enabled) {
+            if (!entries_) entries_.emplace(order_machine::storage::make_pool(
+                host_->cache_policy_for_run().order_cache_bytes));
+            entries_->set({0, std::string_view(Codec::encode(key))}, entry);
+        } else entries_.insert_or_assign(key, entry);
+    }
 
     static bool pending_until_armed(const native_order::Request& request) noexcept {
         const auto* wait = std::get_if<native_order::WaitForApplied>(&request.owner);
@@ -417,14 +469,12 @@ private:
     }
 
     bool working(const native_order::RequestHandle& target) const {
-        for (const auto& row : host_->native_working_requests()) {
-            if (row.definition && row.definition->handle == target) return true;
-        }
-        return false;
+        return host_->native_working_request(target).has_value();
     }
 
     NativeStrategyHost* host_ = nullptr;
-    std::map<Key, Entry> entries_;
+    std::conditional_t<Codec::enabled, std::optional<order_machine::storage::Index<Entry>>,
+                       std::map<Key, Entry>> entries_;
 };
 
 }  // inline namespace native_toolkit_v1

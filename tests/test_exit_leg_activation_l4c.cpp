@@ -1,4 +1,5 @@
 #include "l4c_native_route_guard.hpp"
+#include "../src/source/order_link_run.hpp"
 #define PineStrategyHost PineNativeHost
 #define signed_position_size live_position_size
 #include "oracle_fixture_config_shim.hpp"
@@ -7,13 +8,22 @@
 #include <pineforge/pending_order_mirror.hpp>
 
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <limits>
+#include <optional>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 using namespace pineforge;
 using namespace pineforge::compat::pine;
+
+namespace pineforge::source {
+struct OrderLinkTest {
+    static const auto& run(const OrderLink& link) { return *link.run_; }
+};
+}
 
 namespace {
 int checks = 0;
@@ -51,29 +61,6 @@ void activation_bounds_contract() {
     rejected = false;
     try { activation.bind({1, 1, -1}); } catch (const std::invalid_argument&) { rejected = true; }
     CHECK(rejected);
-}
-
-void policy_contract() {
-    ExitActivationContext context{7, 2, 2, 1, 100, true, true, false, false,
-                                  false, true, true, 0, false, false, 0, 9};
-    ExitActivationRequest request{false, true, false, true};
-    request.birth_reach = HistoricalBirthReach::ExtremeWaypoints;
-    const auto stop = select_exit_activation(request, 105, na, context);
-    CHECK(stop.evidence().has_value());
-    CHECK(stop.holds_stop());
-    CHECK(!stop.holds_limit());
-    CHECK(stop.resolve(7, 2).stop_first_bar == 3);
-    const auto limit = select_exit_activation(request, na, 95, context);
-    CHECK(limit.evidence().has_value());
-    CHECK(!limit.holds_stop());
-    CHECK(!limit.holds_limit());
-    CHECK(limit.resolve(7, 2).limit_first_bar == 2);
-    context.cursor_price = 110;
-    const auto continuation = select_exit_activation(request, na, 105, context);
-    CHECK(continuation.evidence().has_value());
-    CHECK(continuation.continues_at_later_open());
-    CHECK(continuation.evidence()->limit_continuation.has_value());
-    CHECK(continuation.evidence()->limit_continuation->observed_fill_sequence == 9);
 }
 
 class Route final : public pineforge::source::PineStrategyHost {
@@ -115,12 +102,158 @@ void public_projection_contract() {
         if (route.trade_count() == 1) CHECK(route.get_trade(0).exit_id == "X");
     }
 }
+
+const pineforge::source::L4cPendingOrder* find_exit(
+        const std::vector<pineforge::source::L4cPendingOrder>& orders) {
+    for (const auto& order : orders)
+        if (order.id == "X") return &order;
+    return nullptr;
+}
+
+// The mirror has no activation receipt. Match the working stop to the
+// first lot's native opening, even after a partial close or a second add.
+class BracketHost : public pineforge::source::PineStrategyHost {
+protected:
+    const auto& book() const { return source::OrderLinkTest::run(link_).machine; }
+
+    const order_machine::Exit* first_exit() const {
+        if (book().lots().empty()) return nullptr;
+        for (const auto& exit : book().lots().front().exits)
+            if (exit.terms.key == "X" && exit.scope.id == "A") return &exit;
+        return nullptr;
+    }
+
+    void check_bound(std::int64_t cycle, int first_bar) const {
+        const auto* x = first_exit();
+        CHECK(x && x->number && !x->asleep && x->made > 0);
+        const auto lots = native_open_lots(na);
+        CHECK(x && !lots.empty() && lots.front().entry_label == "A"
+              && source::OrderLinkTest::run(link_).openings.find(book().lots().front().number)
+                     == lots.front().entry_incarnation);
+        CHECK(!lots.empty() && lots.front().cycle == cycle && cycle > 0);
+        CHECK(!lots.empty() && lots.front().entry_bar_index == first_bar);
+        CHECK(x && x->work.size() == 2 && x->work[1].kind == order_machine::Price::Stop
+              && x->work[1].place && x->work[1].steps == x->made && x->work[1].level == 90);
+    }
+};
+
+class RetainedExit final : public BracketHost {
+public:
+    RetainedExit() {
+        initial_capital_ = 100000;
+        commission_value_ = 0;
+        margin_long_ = margin_short_ = 0;
+        pyramiding_ = 10;
+    }
+    void on_source_bar(const Bar&) override {
+        if (bar_index_ == 0) {
+            strategy_exit("X", "A", 120, 90);
+            // With no A the call is nothing. Once A is pending the exit
+            // waits for its opening, still without a lot (rules :105).
+            CHECK(!find_exit(l4c_pending_orders()) && book().cover().empty());
+            strategy_order("A", true, 1);
+            strategy_exit("X", "A", 120, 90);
+            const auto* x = find_exit(l4c_pending_orders());
+            CHECK(x && !x->leg_activation.bounds());
+            CHECK(book().cover().size() == 1 && book().cover().front().waiting && !first_exit());
+        }
+        if (bar_index_ == 1) {
+            check_bound(position_cycle_seq(), bar_index_);
+        }
+    }
+};
+
+class BracketBook final : public BracketHost {
+public:
+    BracketBook() {
+        initial_capital_ = 100000;
+        commission_value_ = 0;
+        margin_long_ = margin_short_ = 0;
+        pyramiding_ = 10;
+    }
+    void on_source_bar(const Bar&) override {
+        if (bar_index_ == 0) strategy_order("A", true, 1);
+        if (bar_index_ == 1) {
+            strategy_exit("X", "A", 120, 90);
+            cycle_ = position_cycle_seq();
+            check_bound(cycle_, 1);
+            const auto* x = find_exit(l4c_pending_orders());
+            CHECK(x && !x->pine_exit_activation.evidence());
+            strategy_order("A", true, 1);
+        }
+        if (bar_index_ == 2) {
+            CHECK(physical_position().signed_units == 2 && position_cycle_seq() == cycle_);
+            strategy_close("A", "", 0.5);
+        }
+        if (bar_index_ == 3) {
+            CHECK(physical_position().signed_units == 1.5 && position_cycle_seq() == cycle_);
+            const auto* old = first_exit();
+            CHECK(old && old->cover && old->number && old->work.size() == 2);
+            const auto before = old ? old->cover : 0;
+            const auto reservation = old ? old->number : 0;
+            const auto stop = old && old->work.size() == 2 ? old->work[1].place : 0;
+            CHECK(book().cover().size() == 1 && book().cover().front().number == before);
+            strategy_exit("X", "A", 120, 90);
+            // A new call replaces the one cover. Its identical stop keeps
+            // the old lot reservation and queue place (rules :121-122).
+            const auto* x = first_exit();
+            CHECK(x && x->cover != before && book().cover().size() == 1
+                  && book().cover().front().number == x->cover && x->number == reservation);
+            CHECK(x && x->work.size() == 2 && x->work[1].place == stop);
+            check_bound(cycle_, 1);
+            strategy_cancel("X");
+            CHECK(!first_exit() && book().cover().empty());
+            strategy_exit("X", "A", 120, 90);
+            x = first_exit();
+            CHECK(x && x->number != reservation && x->work.size() == 2 && x->work[1].place != stop);
+        }
+    }
+private:
+    std::int64_t cycle_ = 0;
+};
+
+// Ported from tests/test_exit_leg_activation.cpp:309.
+void native_values_and_connected_constraints() {
+    ExitLegActivation activation;
+    activation.bind({7, 3, 5});
+    bool refused = false;
+    try { activation.bind({0, 1, 1}); } catch (const std::invalid_argument&) { refused = true; }
+    CHECK(refused && activation.bounds().has_value() && activation.bounds()->position_cycle == 7);
+    const Bar bars[] = {{100,100,100,100,1,0}, {100,100,100,100,1,60000},
+                        {100,100,100,100,1,120000}, {100,100,100,100,1,180000}};
+    RetainedExit retained;
+    retained.run(bars, 2);
+    CHECK(retained.last_error().empty());
+    BracketBook book;
+    book.run(bars, 4);
+    CHECK(book.last_error().empty());
+}
+
+// Ported from tests/test_exit_leg_activation.cpp:347.
+void original_policy_evidence_survives_new_owner_side() {
+    bool invalid = false;
+    try { (void)PineExitActivationPolicy({1, 1, 0, 100, 110, na, std::nullopt}); }
+    catch (const std::invalid_argument&) { invalid = true; }
+    CHECK(invalid);
+    PineExitActivationPolicy policy({1, 1, 1, 100, 110, na, std::nullopt});
+    // expectation corrected: held -> ready, because the round collects
+    // all reached stops, including a stop past its level (rules :150).
+    CHECK(!policy.holds_stop() && !policy.holds_limit());
+    CHECK(policy.evidence()->position_cycle == 1 && policy.evidence()->stop_level == 110);
+    PineExitActivationPolicy recross({1, 1, 1, 110, na, 105,
+        compat::pine::LimitContinuation{compat::pine::LimitContinuationCause::FirstHighRecross, 9}});
+    CHECK(!recross.holds_limit());
+    PineExitActivationPolicy later({1, 1, 1, 110, na, 105,
+        compat::pine::LimitContinuation{compat::pine::LimitContinuationCause::LaterSameOpen, 9}});
+    CHECK(!later.holds_limit());
+}
 } // namespace
 
 int main() {
     activation_bounds_contract();
-    policy_contract();
     public_projection_contract();
+    native_values_and_connected_constraints();
+    original_policy_evidence_survives_new_owner_side();
     std::printf("exit leg activation: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

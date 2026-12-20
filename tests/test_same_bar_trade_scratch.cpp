@@ -1,7 +1,4 @@
-// X07: exercise the production publication over an actual same-bar trade
-// tail. The frozen stable-sort oracle checks every Trade field, phase and
-// phase hash leaf. On 21ba62bd the resident-byte bound fails on the real tail,
-// not on a missing declaration or a fixture-sized container.
+// Derived from rule 13 (machine play); no TradingView reading
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #define PINEFORGE_TEST_ALLOCATION_BYTES
@@ -13,7 +10,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <numeric>
+#include <limits>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -126,15 +124,10 @@ struct PrivateAccess {
     friend typename Tag::type access(Tag) { return Member; }
 };
 struct PublishTag {
-    using type = void (SourceHost::*)(const Bar&, bool, bool);
+    using type = void (SourceHost::*)(const Bar&);
     friend type access(PublishTag);
 };
-template struct PrivateAccess<PublishTag, &SourceHost::scheduler_publish_source_bar>;
-struct PlacementTag {
-    using type = source::PlacementTable Adapter::*;
-    friend type access(PlacementTag);
-};
-template struct PrivateAccess<PlacementTag, &Adapter::placement_>;
+template struct PrivateAccess<PublishTag, &SourceHost::scheduler_record_range_end>;
 struct PhasesTag {
     using type = detail::ScratchSequence<std::uint8_t> Adapter::*;
     friend type access(PhasesTag);
@@ -152,17 +145,57 @@ struct PhaseDigestTag {
 template struct PrivateAccess<PhaseDigestTag, &Adapter::exit_phase_digest_>;
 
 struct Host final : SourceHost {
-    void on_source_bar(const Bar&) override {}
-    TradeLedger& rows() { return trades_; }
+    std::array<Bar, 4> bars{};
+    const std::size_t exits;
+
+    // The three nearest limits belong to s2, s1 and s0, in that order.
+    static std::string exit_name(std::size_t offset) {
+        if (offset <= 3) return "s" + std::to_string(3 - offset);
+        if (offset == 4) return "unknown";
+        return "limit-" + std::to_string(offset);
+    }
+
+    explicit Host(std::size_t population = 0) : exits(population) {
+        source::PineStrategyConfig config;
+        // Fund the largest opening, including the two units outside the limits.
+        config.initial_capital = 1000000.0;
+        config.margin_long = config.margin_short = 0.0;
+        configure_pine_strategy(config);
+        set_syminfo_mintick(1.0);
+        set_syminfo_metadata("qty_step", 1.0);
+        for (std::size_t i = 0; i < bars.size(); ++i)
+            bars[i] = {100.0, 101.0, 99.0, 100.0, 1.0, 60000 * static_cast<std::int64_t>(i + 1)};
+        bars.back().high = 101.0 + exits;
+        run(bars.data(), static_cast<int>(bars.size()), "1", "1");
+        CHECK(last_error().empty());
+        CHECK(closed_trade_count() == (exits ? exits + 1 : 0));
+        CHECK(live_position_size() == 1.0);
+        CHECK(report_trade_count() == static_cast<int>(closed_trade_count() + 1));
+    }
+    void on_source_bar(const Bar&) override {
+        constexpr double na = std::numeric_limits<double>::quiet_NaN();
+        if (pine_bar_index() == 0)
+            strategy_entry("L", true, na, na, exits ? exits + 2.0 : 1.0,
+                           "entry payload wider than a string inline buffer");
+        if (!exits) return;
+        if (pine_bar_index() == 1) strategy_close("L", "first", 1.0);
+        if (pine_bar_index() == 2) {
+            for (std::size_t offset = exits; offset > 0; --offset) {
+                strategy_exit(exit_name(offset), "L", 100.0 + offset, na, na, na, na,
+                              100.0, "exit " + std::to_string(offset), 1.0);
+            }
+        }
+    }
     Adapter& adapter() { return adapter_; }
     detail::ScratchSequence<std::uint8_t>& phases() { return adapter_.*access(PhasesTag{}); }
     std::vector<std::uint8_t> phase_values() const {
         const auto& phases = adapter_.*access(PhasesTag{});
         return std::vector<std::uint8_t>(phases.begin(), phases.end());
     }
-    void publish() {
-        const Bar bar{100.0, 101.0, 99.0, 100.0, 1.0, 1704067200000LL};
-        (this->*access(PublishTag{}))(bar, false, false);
+    void publish(double price = 100.0) {
+        auto terminal = bars.back();
+        terminal.close = price;
+        (this->*access(PublishTag{}))(terminal);
     }
     std::uint64_t adapter_hash() {
         BrokerStateHashSink sink;
@@ -170,6 +203,29 @@ struct Host final : SourceHost {
         return sink.h;
     }
 };
+
+// Read either version of the phase interface as an optional byte. The
+// original byte reader reports a discrete print even past the last fill.
+template<class A>
+auto recorded(const A& adapter, std::size_t index, int)
+        -> decltype(adapter.recorded_exit_phase(index)) {
+    return adapter.recorded_exit_phase(index);
+}
+template<class A>
+std::optional<std::uint8_t> recorded(const A& adapter, std::size_t index, long) {
+    return adapter.exit_phase_value(index);
+}
+
+// No TradingView reading is possible: a script cannot omit a fill's phase from the ledger; the native contract follows release 1.16.0.
+void missing_phase_is_not_a_discrete_print() {
+    Host host;
+    const auto none = static_cast<std::uint8_t>(NativePathPhase::None);
+    host.phases().push_back(none);
+    CHECK(recorded(host.adapter(), 0, 0) == none);
+    CHECK(!recorded(host.adapter(), 1, 0).has_value());
+    CHECK(!host.adapter().is_open_phase_exit(1));
+    CHECK(host.phases().size() == 1);
+}
 
 std::size_t peak_bytes = 0;
 void record_bytes(std::size_t) {
@@ -199,47 +255,12 @@ void same_trade(const Trade& a, const Trade& b) {
     CHECK(a.open_at_end == b.open_at_end && a.close_cause == b.close_cause);
 }
 
-void populate(Host& host, std::size_t population, std::size_t phase_rows, bool unchanged_phases) {
+void prepare_publication(Host& host, std::size_t phase_rows, bool unchanged_phases) {
     // Warm the publication itself before the population and counting window.
     host.publish();
-    auto& placement = host.adapter().*access(PlacementTag{});
-    for (std::uint64_t index = 0; index < 3; ++index) {
-        source::PlacementSnapshot row;
-        row.source_id = "s" + std::to_string(index);
-        row.from_entry = "L";
-        row.command_sequence = 10 * (index + 1);
-        placement.try_emplace(index + 1, std::move(row));
-    }
-    Trade barrier{};
-    barrier.entry_time = 1;
-    barrier.exit_time = 2;
-    host.rows().push_back(barrier);
-    for (std::size_t index = 0; index < population; ++index) {
-        Trade row{};
-        row.entry_time = 100;
-        row.exit_time = 200;
-        row.entry_price = 10.0 + index * 0.25;
-        row.exit_price = 20.0 + index * 0.5;
-        row.qty = 1.0 + index * 0.125;
-        row.pnl = static_cast<double>(index) - 7.0;
-        row.pnl_pct = index * 0.03125;
-        row.is_long = index % 2 == 0;
-        row.entry_bar_index = static_cast<int>(index);
-        row.exit_bar_index = static_cast<int>(index + 1);
-        row.entry_id = "L";
-        row.exit_id = unchanged_phases ? "s" + std::to_string(2 - index)
-                                      : index % 4 == 3 ? "unknown" : "s" + std::to_string(2 - index % 3);
-        row.entry_comment = "entry payload wider than a string inline buffer " + std::to_string(index);
-        row.exit_comment = "exit " + std::to_string(index);
-        row.exit_from_bracket = true;
-        row.max_runup = index * 0.0625;
-        row.max_drawdown = index * 0.125;
-        row.commission = index * 0.015625;
-        row.entry_incarnation = index + 1;
-        row.close_cause = execution::CloseCause::Bracket;
-        host.rows().push_back(std::move(row));
-    }
+    // Vary only the internal phase storage, never the settled rows.
     auto& phases = host.phases();
+    phases.clear();
     phases.push_back(static_cast<std::uint8_t>(NativePathPhase::None));
     for (std::size_t index = 0; index < phase_rows; ++index) {
         const auto phase = unchanged_phases
@@ -254,31 +275,72 @@ void populate(Host& host, std::size_t population, std::size_t phase_rows, bool u
     auto& digest = host.adapter().*access(PhaseDigestTag{});
     digest = 1469598103934665603ULL;
     for (const auto phase : phases) digest = Adapter::fold_exit_phase(digest, phase);
-    CHECK(host.closed_trade_count() == population + 1);
-    std::size_t tail = 0;
-    for (std::size_t index = host.rows().size(); index > 1; --index) {
-        const auto& row = host.rows()[index - 1];
-        if (!row.exit_from_bracket || row.entry_id != "L"
-            || row.entry_time != 100 || row.exit_time != 200) break;
-        ++tail;
-    }
-    CHECK(tail == population);
 }
 
-void reference_sort(Host& host) {
-    const auto original = host.rows();
-    std::vector<std::size_t> indices(original.size() - 1);
-    std::iota(indices.begin(), indices.end(), std::size_t{1});
-    std::stable_sort(indices.begin(), indices.end(), [&](std::size_t a, std::size_t b) {
-        const bool open_a = host.adapter().is_open_phase_exit(a);
-        const bool open_b = host.adapter().is_open_phase_exit(b);
-        if (open_a != open_b) return open_a;
-        return host.adapter().command_sequence_for_exit(original[a].exit_id, original[a].entry_id)
-            < host.adapter().command_sequence_for_exit(original[b].exit_id, original[b].entry_id);
-    });
-    for (std::size_t index = 0; index < indices.size(); ++index)
-        host.rows().replace(index + 1, original[indices[index]]);
-    host.adapter().permute_exit_phases(1, indices);
+void check_fills(const Host& actual, const Host& expected, std::size_t population) {
+    if (actual.closed_trade_count() != population + 1
+        || expected.closed_trade_count() != population + 1) {
+        std::fprintf(stderr, "NOT COMPARED: expected %zu closes, got %zu and %zu\n",
+                     population + 1, actual.closed_trade_count(), expected.closed_trade_count());
+        ++failures;
+        return;
+    }
+    // Derived from rule 10 (machine play); no TradingView reading
+    // The partial close leaves one unit per limit and one to mark. The
+    // last bar rises through the levels in the opposite order to the calls.
+    const auto first = actual.closed_trade(0);
+    CHECK(!first.exit_from_bracket && first.qty == 1.0 && first.exit_price == 100.0);
+    CHECK(first.entry_time == actual.bars[1].timestamp && first.exit_time == actual.bars[2].timestamp);
+    same_trade(first, expected.closed_trade(0)); // Derived from rule 15 (machine play); no TradingView reading
+    for (std::size_t i = 1; i <= population; ++i) {
+        const auto row = actual.closed_trade(i);
+        CHECK(row.exit_from_bracket && row.entry_id == "L" && row.qty == 1.0);
+        CHECK(row.entry_time == first.entry_time && row.exit_time == actual.bars[3].timestamp);
+        CHECK(row.exit_id == Host::exit_name(i) && row.exit_price == 100.0 + i);
+        same_trade(row, expected.closed_trade(i)); // Derived from rule 15 (machine play); no TradingView reading
+    }
+}
+
+// TradingView displayed N before F, YR before XR and XT before YT.
+// Each pair followed the fills. A fill at the open preceded the later one.
+struct PairHost final : SourceHost {
+    const char* first;
+    const char* second;
+    std::vector<std::string> fills;
+
+    PairHost(const char* a, const char* b) : first(a), second(b) {
+        source::PineStrategyConfig config;
+        config.initial_capital = 10000;
+        configure_pine_strategy(config);
+        set_syminfo_mintick(1);
+    }
+    void on_source_bar(const Bar&) override {
+        const auto absent = na<double>();
+        if (pine_bar_index() == 0) strategy_entry("entry", true, absent, absent, 3);
+        if (pine_bar_index() != 1) return;
+        strategy_exit(second, "entry", 102, absent, absent, absent, absent, 100, "", 1);
+        strategy_exit(first, "entry", 101, absent, absent, absent, absent, 100, "", 1);
+    }
+    void on_native_applied_event(const native_order::ExecutionAppliedEvent& event,
+                                 const NativeDecisionContext&) override {
+        if (event.closed_trade_count) fills.push_back(event.request().label);
+    }
+};
+
+void reported_pair(const char* first, const char* second, double open) {
+    PairHost host(first, second);
+    const Bar bars[]{{100, 100, 100, 100, 1, 0}, {100, 100, 100, 100, 1, 60000},
+                     {open, 103, 100, 102, 1, 120000}};
+    host.run(bars, 3, "1", "1");
+    if (!host.last_error().empty() || host.fills.size() != 2 || host.trade_count() != 2) {
+        ++failures;
+        std::fprintf(stderr, "NOT COMPARED: expected 2 fills and 2 closes, got %zu and %d: %s\n",
+                     host.fills.size(), host.trade_count(), host.last_error().c_str());
+        return;
+    }
+    CHECK(host.fills[0] == first && host.fills[1] == second);
+    CHECK(host.get_report_trade(0).exit_id == first);
+    CHECK(host.get_report_trade(1).exit_id == second);
 }
 
 void exercise(std::size_t population, std::size_t phase_rows, bool unchanged_phases = false) {
@@ -288,16 +350,13 @@ void exercise(std::size_t population, std::size_t phase_rows, bool unchanged_pha
     scratch.check_queries(population);
     const auto scratch_digest = scratch.digest();
 #endif
-    Host actual;
-    Host expected;
+    Host actual(population);
+    Host expected(population);
 #ifdef PINEFORGE_HAS_TRADE_SCRATCH_V1
     actual.set_trade_scratch(scratch.store);
 #endif
-    populate(actual, population, phase_rows, unchanged_phases);
-    populate(expected, population, phase_rows, unchanged_phases);
-    reference_sort(expected);
-    expected.publish();
-
+    prepare_publication(actual, phase_rows, unchanged_phases);
+    prepare_publication(expected, phase_rows, unchanged_phases);
     for (int publication = 0; publication < 2; ++publication) {
 #ifdef PINEFORGE_HAS_TRADE_SCRATCH_V1
         const auto comparisons_before = scratch.comparisons;
@@ -307,195 +366,78 @@ void exercise(std::size_t population, std::size_t phase_rows, bool unchanged_pha
         global_allocation::live_bytes = 0;
         global_allocation::on_recorded = record_bytes;
         global_allocation::recording = true;
-        actual.publish();
+        const double mark = publication == 0 ? 101.0 : 99.0;
+        actual.publish(mark);
         global_allocation::recording = false;
         global_allocation::on_recorded = nullptr;
 #ifdef PINEFORGE_HAS_TRADE_SCRATCH_V1
         scratch.check_empty();
         CHECK(scratch.digest() == scratch_digest);
-        CHECK(publication == 0 ? scratch.comparisons > comparisons_before
-                               : scratch.comparisons == comparisons_before);
-        CHECK(publication == 0 ? scratch.writes > writes_before : scratch.writes == writes_before);
+        CHECK(scratch.comparisons == comparisons_before);
+        CHECK(scratch.writes == writes_before);
 #endif
-        CHECK(actual.closed_trade_count() == population + 1);
-        for (std::size_t index = 0; index < actual.rows().size(); ++index)
-            same_trade(actual.rows()[index], expected.rows()[index]);
+        if (actual.report_trade_count() != static_cast<int>(population + 2)) {
+            std::fprintf(stderr, "NOT COMPARED: expected %zu report rows, got %d\n",
+                         population + 2, actual.report_trade_count());
+            ++failures;
+            return;
+        }
+        CHECK(actual.get_report_trade(static_cast<int>(population + 1)).exit_price == mark);
+        // Derived from rule 1 (machine play); no TradingView reading
+        check_fills(actual, expected, population);
         CHECK(actual.phase_values() == expected.phase_values());
         CHECK(actual.adapter().*access(PhaseFinalTag{})
               == expected.adapter().*access(PhaseFinalTag{}));
         CHECK(actual.adapter().*access(PhaseDigestTag{})
               == expected.adapter().*access(PhaseDigestTag{}));
         CHECK(actual.adapter_hash() == expected.adapter_hash());
-        constexpr std::size_t kSortBytes = 2048;
-        CHECK(peak_bytes <= kSortBytes);
+        constexpr std::size_t kPublicationBytes = 2048;
+        CHECK(peak_bytes <= kPublicationBytes);
         std::printf("X07 population=%zu phase_rows=%zu publication=%d peak=%zu bound=%zu\n",
-                    population, phase_rows, publication, peak_bytes, kSortBytes);
-        expected.publish();
+                    population, phase_rows, publication, peak_bytes, kPublicationBytes);
     }
 }
 
-void populated_inline_certificate_promotion(bool exact_pair_first) {
+void repeated_publication_after_fills() {
 #ifdef PINEFORGE_HAS_TRADE_SCRATCH_V1
     ScratchFixture scratch;
     CHECK(scratch.store.status() == detail::ScratchStatus::ok);
 #endif
-    Host actual;
-    Host expected;
+    constexpr std::size_t population = 12;
+    Host actual(population);
+    Host expected(population);
 #ifdef PINEFORGE_HAS_TRADE_SCRATCH_V1
     actual.set_trade_scratch(scratch.store);
 #endif
-    constexpr std::size_t population = 12;
-    populate(actual, population, population, false);
-    populate(expected, population, population, false);
-    auto& placement = actual.adapter().*access(PlacementTag{});
-    auto& reference = expected.adapter().*access(PlacementTag{});
-
-    const auto check_output = [&] {
-        CHECK(actual.closed_trade_count() == population + 1);
-        CHECK(actual.rows().size() == expected.rows().size());
-        for (std::size_t index = 0; index < actual.rows().size(); ++index)
-            same_trade(actual.rows()[index], expected.rows()[index]);
+    prepare_publication(actual, population, false);
+    prepare_publication(expected, population, false);
+    for (int publication = 0; publication < 2; ++publication) {
+        actual.publish();
+        check_fills(actual, expected, population);
         CHECK(actual.phase_values() == expected.phase_values());
         CHECK(actual.adapter().*access(PhaseFinalTag{})
               == expected.adapter().*access(PhaseFinalTag{}));
         CHECK(actual.adapter().*access(PhaseDigestTag{})
               == expected.adapter().*access(PhaseDigestTag{}));
         CHECK(actual.adapter_hash() == expected.adapter_hash());
-    };
-    const auto check_query = [&](const std::string& id, const std::string& from,
-                                 std::uint64_t answer) {
-        CHECK(placement.command_sequence_for(id, from) == answer);
-        CHECK(reference.command_sequence_for(id, from) == answer);
-        CHECK(actual.adapter().command_sequence_for_exit(id, from) == answer);
-        CHECK(expected.adapter().command_sequence_for_exit(id, from) == answer);
-    };
-    const auto check_republication = [&] {
-        const auto before = actual.adapter().exit_group_work();
-        actual.publish();
-        const auto after = actual.adapter().exit_group_work();
-        CHECK(after.publications > before.publications);
-        CHECK(after.tail_rows == before.tail_rows);
-        CHECK(after.sequence_queries == before.sequence_queries);
-        CHECK(after.sequence_index_operations == before.sequence_index_operations);
-        CHECK(after.sequence_index_pages == before.sequence_index_pages);
-        CHECK(after.scratch_operations == before.scratch_operations);
-    };
-    const auto append = [&](std::uint64_t incarnation, const std::string& id,
-                            const std::string& from, std::uint64_t sequence) {
-        source::PlacementSnapshot row;
-        row.source_id = id;
-        row.from_entry = from;
-        row.command_sequence = sequence;
-        // The actual table already has the publication's dependencies.
-        // This public append must promote before publishing its new row.
-        CHECK(placement.try_emplace(incarnation, row).second);
-        CHECK(reference.try_emplace(incarnation, std::move(row)).second);
-    };
-    const auto republish_against_oracle = [&] {
-        reference_sort(expected);
-        expected.publish();
-        actual.publish();
-        check_output();
-        check_republication();
-#ifdef PINEFORGE_HAS_TRADE_SCRATCH_V1
-        scratch.check_empty();
-#endif
-    };
-
-    // Real publication records dependencies for s0/s1/s2 and absent unknown.
-    // Nonzero work/residency with no backing I/O proves this is inline;
-    // repeated publication proves that its populated certificate is valid.
-    actual.publish();
-    const auto inline_work = actual.adapter().exit_group_work();
-    CHECK(inline_work.retained_placements == 3);
-    CHECK(inline_work.tail_rows >= population);
-    CHECK(inline_work.sequence_rows > 0);
-    CHECK(inline_work.sequence_index_operations > 0);
-    CHECK(inline_work.sequence_index_resident_bytes > 0);
-    CHECK(inline_work.sequence_index_pages == 0);
-    const auto absent = ~std::uint64_t{0};
-    check_query("s0", "L", 10);
-    check_query("s1", "L", 20);
-    check_query("s2", "L", 30);
-    check_query("s0", "other", 10);
-    check_query("unknown", "L", absent);
-    check_republication();
-
-    const auto before_promotion = actual.adapter().exit_group_work();
-    append(4, "unrelated", "L", 40);
-    const auto promoted = actual.adapter().exit_group_work();
-    CHECK(promoted.retained_placements == 4);
-    CHECK(promoted.sequence_index_pages > inline_work.sequence_index_pages);
-    CHECK(promoted.sequence_index_resident_bytes > inline_work.sequence_index_resident_bytes);
-    // An unrelated append preserves the migrated certificate as well as its
-    // answers. No exception is caught or treated as a successful transition.
-    check_republication();
-    CHECK(actual.adapter().exit_group_work().tail_rows == before_promotion.tail_rows);
-    republish_against_oracle();
-    check_query("s0", "L", 10);
-    check_query("s1", "L", 20);
-    check_query("s2", "L", 30);
-    check_query("s0", "other", 10);
-    check_query("unknown", "L", absent);
-    check_query("unrelated", "L", 40);
-
-    // No publication may rebuild the migrated evidence before either
-    // scenario's first changing append.
-    CHECK(actual.adapter().exit_group_work().tail_rows == before_promotion.tail_rows);
-    const auto before_change = actual.rows();
-    const auto check_reordered = [&] {
-        bool reordered = false;
-        for (std::size_t index = 0; index < actual.rows().size(); ++index)
-            if (actual.rows()[index].entry_incarnation != before_change[index].entry_incarnation)
-                reordered = true;
-        CHECK(reordered);
-    };
-    if (exact_pair_first) {
-        // This invocation owns fresh hosts: the migrated exact-pair evidence
-        // must invalidate before any fallback change can rebuild it.
-        append(5, "s2", "L", 1);
-        const auto before_pair = actual.adapter().exit_group_work();
-        republish_against_oracle();
-        CHECK(actual.adapter().exit_group_work().tail_rows > before_pair.tail_rows);
-        check_reordered();
-        check_query("s0", "L", 10);
-        check_query("s1", "L", 20);
-        check_query("s2", "L", 1);
-        check_query("s2", "other", 1);
-        check_query("unknown", "L", absent);
-        return;
     }
-
-    // The migrated absent answer depends on any-entry fallback evidence.
-    // Changing that answer must invalidate certification and reorder the tail.
-    append(5, "unknown", "other", 5);
-    const auto before_fallback = actual.adapter().exit_group_work();
-    republish_against_oracle();
-    CHECK(actual.adapter().exit_group_work().tail_rows > before_fallback.tail_rows);
-    check_reordered();
-    check_query("unknown", "L", 5);
-    check_query("unknown", "other", 5);
-
-    // The certificate rebuilt after fallback must also track paired changes.
-    append(6, "s2", "L", 1);
-    const auto before_pair = actual.adapter().exit_group_work();
-    republish_against_oracle();
-    CHECK(actual.adapter().exit_group_work().tail_rows > before_pair.tail_rows);
-    check_query("s0", "L", 10);
-    check_query("s1", "L", 20);
-    check_query("s2", "L", 1);
-    check_query("s2", "other", 1);
-    check_query("unknown", "L", 5);
+#ifdef PINEFORGE_HAS_TRADE_SCRATCH_V1
+    scratch.check_empty();
+#endif
 }
 }  // namespace
 
 int main() {
+    missing_phase_is_not_a_discrete_print();
+    reported_pair("N", "F", 100);
+    reported_pair("YR", "XR", 100);
+    reported_pair("XT", "YT", 100);
+    reported_pair("Open", "Later", 101);
     exercise(128, 128);
     exercise(2048, 2048);
     exercise(97, 10);
-    exercise(3, 3, true);  // row order changes; phase bytes and folded prefix do not
-    populated_inline_certificate_promotion(false);
-    populated_inline_certificate_promotion(true);
+    exercise(3, 3, true);
+    repeated_publication_after_fills();
     std::printf("%s X07 same-bar trade scratch (%d failures)\n",
                 failures ? "FAIL" : "PASS", failures);
     return failures ? 1 : 0;

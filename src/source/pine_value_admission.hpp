@@ -10,9 +10,32 @@
 
 #include <pineforge/run_failure.hpp>
 
+#include <charconv>
 #include <stdexcept>
+#include <string>
 
 namespace pineforge::source {
+
+// Only bare minute counts have a one-day ceiling. A suffix selects another unit.
+inline void require_security_timeframe(const std::string& tf, const char* function) {
+    int minutes = 0;
+    const auto end = tf.data() + tf.size();
+    const auto parsed = std::from_chars(tf.data(), end, minutes);
+    if (parsed.ec == std::errc{} && parsed.ptr == end && minutes > 24 * 60)
+        throw coded<std::runtime_error>(
+            RunFailureCode::pine_invalid_argument,
+            {{"function", std::string("request.") + function}, {"argument", "RE10061"},
+             {"rule", "unsupported_combination"}},
+            "Invalid value of the 'timeframe' argument ('" + tf + "') in the '" + function + "' function.");
+}
+
+inline void require_order_id(const std::string& id, const char* function, const char* code) {
+    if (id.empty())
+        throw coded<std::runtime_error>(
+            RunFailureCode::pine_invalid_argument,
+            {{"function", function}, {"argument", code}, {"rule", "unsupported_combination"}},
+            run_error_bar_prefix() + "The '" + function + "' call requires a non-empty 'id'.");
+}
 
 enum class StrategyValueReason { nonfinite, invalid_unicode, numeric_overflow };
 

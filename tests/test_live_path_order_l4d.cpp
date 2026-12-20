@@ -163,11 +163,11 @@ int dual_entry_winner_stream_after_pairless_bar() {
     s.set_path_order(1);  // HIGH_FIRST -> LongFirst, as in dual_entry_winner_probe(1)
     if (!s.stream_begin(warmup.data(), (int)warmup.size(), "1", "1")) return -98;
     if (s.last_bar_dual_entry_path() != 1) return -99;  // sanity: warmup's touch bar decided LongFirst
-    // No ticks for the next input bar: advance the stream clock past its
-    // boundary so stream_finalize_until synthesizes a zero-volume
-    // carry-forward bar and dispatches it via stream_dispatch_script_bar --
-    // a pairless bar (no strategy_entry calls, no fresh arbitration).
     if (!s.stream_advance_time(180'000)) return -97;
+    // Source: derived: rules :224, no new bar yet, so the warmup winner is still last.
+    CHECK(s.last_bar_dual_entry_path() == 1);
+    // A real pairless bar exercises the per-bar reset.
+    if (!s.stream_push_tick({180'001, 1, 100, 1}) || !s.stream_advance_time(240'000)) return -96;
     const int result = s.last_bar_dual_entry_path();
     s.stream_end(false);
     return result;

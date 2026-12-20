@@ -21,7 +21,7 @@ inline ScratchManifest default_scratch_manifest(std::uint64_t bars) {
         0, 0, // K_q/B_q retained in the descriptor; the q store is removed.
         262144, 25165824,
         32768, 4227072,
-        65536, 4194304,
+        0, 0, // The retired table keeps its descriptor fields but owns no bytes.
         27, 6912,
         2 * bars,
     };

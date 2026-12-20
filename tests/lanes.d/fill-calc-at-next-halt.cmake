@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_fill_calc_at_next_halt)
+pineforge_add_unit_test(test_fill_calc_at_next_halt)

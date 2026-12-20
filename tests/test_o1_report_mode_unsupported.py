@@ -60,8 +60,8 @@ def main() -> None:
         full = subprocess.run(command, capture_output=True, text=True, env=environment)
         require(full.returncode == 0, f"legacy control failed: {full.stdout}\n{full.stderr}")
         report = document(full.stdout)
-        require(report["summary"]["total_trades"] == expected["trades"],
-                "control must actually produce three logical trades")
+        require(report["summary"]["total_trades"] == expected["trades"] - 1,
+                "control must close the two reversed positions")
         require(len(report["trades"]) == expected["trades"], "control must return every trade row")
         require(len(report["equity_curve"]) == expected["equity_points"],
                 "control must return eight equity points")

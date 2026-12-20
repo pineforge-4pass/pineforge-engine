@@ -31,7 +31,7 @@
  *   B. LOW-first bar with the same deficit at the high -> the trail fills
  *      BEFORE the extreme on the path -> no slice (fail-closed chronology
  *      is preserved, the hook is not simply switched on for trails).
- *   C. Emulator off -> nothing fires.
+ *   C. At zero margin the trail takes the full short.
  *   D. Arming pin: an EXPLICIT trail_offset=0 arms from the placement close
  *      exactly like an OMITTED trail_offset (round 10 family AC); the #148
  *      retro-arm is closed by the family-Z restart at the command layer.
@@ -113,19 +113,17 @@ static int margin_call_rows(const MCEngine& eng) {
 // tape's own trail-exit price.
 class TrailChronologyShortProbe : public MCEngine {
 public:
-    explicit TrailChronologyShortProbe(bool disable_mc = false,
+    explicit TrailChronologyShortProbe(double margin = 100.0,
                                        double trail_offset = 0.0)
         : trail_offset_(trail_offset) {
         initial_capital_ = 8330.26;
         default_qty_type_ = QtyType::FIXED;
         commission_type_ = CommissionType::PERCENT;
         commission_value_ = 0.0;
-        margin_long_ = 100.0;
-        margin_short_ = 100.0;
+        margin_long_ = margin_short_ = margin;
         process_orders_on_close_ = false;
         qty_step_ = 0.0001;
         syminfo_mintick_ = 0.01;
-        if (disable_mc) set_margin_call_enabled(false);
     }
 
     void on_source_bar(const Bar& /*bar*/) override {
@@ -203,13 +201,13 @@ static void test_trail_exit_before_extreme_stays_quiet() {
     CHECK(near(eng.position_size(), 0.0));
 }
 
-// ---- C: emulator off -> nothing fires -------------------------------------
+// ---- C: zero margin leaves the full size for the trail --------------------
 
 static void test_trail_chronology_disabled_emulator_stays_quiet() {
     std::printf("test_trail_chronology_disabled_emulator_stays_quiet\n");
     std::vector<Bar> bars = seed_bars(tape_event_bar());
 
-    TrailChronologyShortProbe eng(/*disable_mc=*/true);
+    TrailChronologyShortProbe eng(/*margin=*/0.0);
     eng.run(bars.data(), (int)bars.size());
 
     CHECK(eng.trade_count() == 1);
@@ -241,7 +239,7 @@ static void test_zero_offset_arms_from_the_placement_close_like_omitted() {
 
     // Explicit zero: armed at the placement close 3810, the open 3830 gaps
     // through the level -> the open print, bar 2.
-    TrailChronologyShortProbe explicit_zero(/*disable_mc=*/false,
+    TrailChronologyShortProbe explicit_zero(/*margin=*/100.0,
                                             /*trail_offset=*/0.0);
     explicit_zero.run(bars.data(), (int)bars.size());
     CHECK(explicit_zero.trade_count() == 1);
@@ -253,7 +251,7 @@ static void test_zero_offset_arms_from_the_placement_close_like_omitted() {
 
     // Omitted offset: the carried extreme keeps the activation armed, so
     // the exit fills at bar 2's open.
-    TrailChronologyShortProbe omitted(/*disable_mc=*/false,
+    TrailChronologyShortProbe omitted(/*margin=*/100.0,
                                       /*trail_offset=*/kNaN);
     omitted.run(bars.data(), (int)bars.size());
     CHECK(omitted.trade_count() == 1);

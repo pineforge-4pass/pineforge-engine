@@ -3,6 +3,7 @@
 #include "../src/native_cohort_target_work.hpp"
 #include "native_cohort_target_fixture.hpp"
 
+#include <pineforge/cache_policy.hpp>
 #include <sys/syscall.h>
 #include <unistd.h>
 
@@ -31,6 +32,11 @@ using namespace cohort_target_test;
 
 void isolated(std::size_t requested, bool successors, unsigned seed) {
     Host h;
+    // Keep the root cache and the index at their production sizes. Bypass
+    // the shared scratch pages below them for both pread measurements.
+    CacheDefaults caches;
+    caches.ta_history_pages = {};
+    h.set_cache_policy(caches);
     std::size_t exercised = 0;
     h.calculation = [&](Host& host) {
         const auto population = populate(host, requested, successors, seed);

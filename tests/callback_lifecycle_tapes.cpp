@@ -10,10 +10,6 @@
 // the test binds one tape's entry points by prefix. The headers the generated
 // files include are included here first; their #pragma once makes the
 // includes inside the namespaces no-ops.
-//
-// The module also exports the rule switches (src/compat/pine/callback_lifecycle_rules.hpp)
-// of its own library copy, so the test can clear each rule in turn. Test
-// code only: nothing here is part of the library.
 
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <pineforge/ta.hpp>
@@ -44,24 +40,5 @@
 #include <type_traits>
 #include <unordered_map>
 #include <vector>
-
-#include "compat/pine/callback_lifecycle_rules.hpp"
-
-extern "C" {
-
-// Sets one rule switch (rule = PineCallbackLifecycleRule's value); returns its new state,
-// or -1 for an unknown rule.
-int callback_lifecycle_tapes_set_rule(int rule, int on) {
-    using namespace pineforge::source::detail;
-    if (rule < 0 || rule >= kPineCallbackLifecycleRuleCount) return -1;
-    set_pine_callback_lifecycle_rule(static_cast<PineCallbackLifecycleRule>(rule), on != 0);
-    return pine_callback_lifecycle_rule(static_cast<PineCallbackLifecycleRule>(rule)) ? 1 : 0;
-}
-
-int callback_lifecycle_tapes_rule_count(void) {
-    return pineforge::source::detail::kPineCallbackLifecycleRuleCount;
-}
-
-}  // extern "C"
 
 #include "callback_lifecycle_tapes.inc"

@@ -330,6 +330,22 @@ class RetiredTestSourcesTests(unittest.TestCase):
             self.assertIn('from=PINEFORGE_DOC_REVERT_BASE', result.stdout)
             self.assertIn(f'{PREFIX}FAIL tests/test_alpha.cpp:', result.stdout)
 
+    def test_keyword_unit_restores_only_the_program_source(self) -> None:
+        scripts_dir = str(Path(__file__).resolve().parent)
+        if scripts_dir not in sys.path:
+            sys.path.append(scripts_dir)
+        import check_retired_test_sources
+
+        cmake = '''set(TEST_SOURCES test_kw_alpha test_kw_row test_kw_twin)
+list(REMOVE_ITEM TEST_SOURCES test_kw_alpha test_kw_row test_kw_twin)
+pineforge_add_unit_test(test_kw_alpha NO_DEFAULT_ROW
+    DEFINITIONS KW_ALPHA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures"
+    ROWS test_kw_row first TWINS test_kw_twin second)
+'''
+        retired, registered = check_retired_test_sources.evaluate_test_sources(cmake)
+        self.assertEqual({'test_kw_alpha'}, registered)
+        self.assertEqual({'test_kw_row', 'test_kw_twin'}, retired)
+
     def test_p1_real_cmake_retires_strategy_oca_and_keeps_live_twin(self) -> None:
         real_cmake = (ROOT / 'tests/CMakeLists.txt').read_text(encoding='utf-8')
         scripts_dir = str(Path(__file__).resolve().parent)
@@ -338,13 +354,13 @@ class RetiredTestSourcesTests(unittest.TestCase):
         import check_retired_test_sources
 
         retired, registered = check_retired_test_sources.evaluate_test_sources(real_cmake)
-        self.assertIn('test_strategy_oca', retired)
-        self.assertNotIn('test_strategy_oca', registered)
-        self.assertNotIn('test_strategy_oca_l4c', retired)
-        self.assertIn('test_strategy_oca_l4c', registered)
+        self.assertIn('test_pyramiding_count_partial_drain', retired)
+        self.assertNotIn('test_pyramiding_count_partial_drain', registered)
+        self.assertNotIn('test_pyramiding_count_partial_drain_l4d', retired)
+        self.assertIn('test_pyramiding_count_partial_drain_l4d', registered)
         self.assertEqual(
-            check_retired_test_sources.live_twins('test_strategy_oca', registered),
-            ['tests/test_strategy_oca_l4c.cpp'],
+            check_retired_test_sources.live_twins('test_pyramiding_count_partial_drain', registered),
+            ['tests/test_pyramiding_count_partial_drain_l4d.cpp'],
         )
         self.assertNotIn('test_timeframe', retired)
         self.assertIn('test_timeframe', registered)
@@ -355,22 +371,22 @@ class RetiredTestSourcesTests(unittest.TestCase):
         self.assertIn('test_native_reversal_contract', retired)
 
         seed_extra = {
-            'tests/test_strategy_oca.cpp': BASE_CPP,
-            'tests/test_strategy_oca_l4c.cpp': BASE_CPP,
+            'tests/test_pyramiding_count_partial_drain.cpp': BASE_CPP,
+            'tests/test_pyramiding_count_partial_drain_l4d.cpp': BASE_CPP,
         }
-        with self.subTest(target='retired-strategy-oca'):
+        with self.subTest(target='retired-pyramiding-count-partial-drain'):
             repo, base = self.make_repo(cmake_text=real_cmake, files=seed_extra)
-            self.append_row(repo / 'tests/test_strategy_oca.cpp')
-            head = self.commit_all(repo, 'Add row to retired strategy_oca')
+            self.append_row(repo / 'tests/test_pyramiding_count_partial_drain.cpp')
+            head = self.commit_all(repo, 'Add row to retired pyramiding_count_partial_drain')
             result = self.run_guard(repo, self.pr_env(repo, base, head))
             self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-            self.assertIn(f'{PREFIX}FAIL tests/test_strategy_oca.cpp:', result.stdout)
-            self.assertIn('tests/test_strategy_oca_l4c.cpp', result.stdout)
+            self.assertIn(f'{PREFIX}FAIL tests/test_pyramiding_count_partial_drain.cpp:', result.stdout)
+            self.assertIn('tests/test_pyramiding_count_partial_drain_l4d.cpp', result.stdout)
 
-        with self.subTest(target='live-strategy-oca-l4c'):
+        with self.subTest(target='live-pyramiding-count-partial-drain-l4d'):
             repo, base = self.make_repo(cmake_text=real_cmake, files=seed_extra)
-            self.append_row(repo / 'tests/test_strategy_oca_l4c.cpp')
-            head = self.commit_all(repo, 'Add row to live strategy_oca_l4c')
+            self.append_row(repo / 'tests/test_pyramiding_count_partial_drain_l4d.cpp')
+            head = self.commit_all(repo, 'Add row to live pyramiding_count_partial_drain_l4d')
             result = self.run_guard(repo, self.pr_env(repo, base, head))
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn(f'{PREFIX}OK', result.stdout.splitlines())

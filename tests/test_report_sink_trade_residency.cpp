@@ -18,6 +18,7 @@
 
 #include <pineforge/detail/scratch_arena.hpp>
 #include <pineforge/native_host.hpp>
+#include <pineforge/order_machine.hpp>
 #include <pineforge/report_sink.h>
 #include <pineforge/report_sink_writer.hpp>
 #include <pineforge/trade_ledger.hpp>
@@ -70,6 +71,38 @@ std::size_t above(std::size_t value, std::size_t control) {
 
 void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
+}
+
+bool check_order_storage() {
+    // Like a reversal, bind the new ticket before removing the previous
+    // one. At most two keys and one projected lot with a three-byte id
+    // coexist. Six inserts fill 3/4 of the initial eight buckets; twenty
+    // more need no extra space. A zero-byte allocation returns the end.
+    order_machine::ProjectedBook book;
+    order_machine::storage::Index<order_machine::Ticket> openings(book.pool());
+    std::uint64_t first = 0;
+    for (order_machine::Ticket i = 1; i <= 26; ++i) {
+        book.clear();
+        book.push_back({std::to_string(100 + i), 1, i});
+        openings.set(i, i);
+        if (i > 1)
+            require(openings.erase(i - 1), "rebuild lost the previous opening");
+        require(openings.at(i) == i && book.front().id == std::to_string(100 + i),
+                "reused order storage changed a live row");
+        if (i == 6) first = book.pool()->allocate(0);
+    }
+    const auto last = book.pool()->allocate(0);
+    std::printf("order storage: six=%llu twenty_six=%llu\n",
+                static_cast<unsigned long long>(first), static_cast<unsigned long long>(last));
+    // Reusing a removed slot must not rename the surviving lot or a snapshot.
+    book.push_back({"old", 1, 27});
+    const auto saved = book;
+    book.set_steps(0, 0);
+    book.remove_spent();
+    book.push_back({"new", 1, 28});
+    require(saved.front().id == "126" && book.front().id == "old" && book.back().id == "new",
+            "recycled projected name aliased a live lot or saved book");
+    return first && last == first;
 }
 
 struct Directory {
@@ -268,6 +301,7 @@ struct ReportOwner {
 struct Sample {
     std::size_t peak = 0;
     std::size_t live = 0;
+    std::size_t scratch = 0;
     std::size_t resident_rows = 0;
     std::size_t cache_bytes = 0;
     std::size_t checkpoints = 0;
@@ -347,6 +381,15 @@ Sample run_sample(const Directory& directory, int population, bool produce_trade
     if (capture) capture->finish();
     require(host.last_run_status() == 0 && host.last_error().empty(),
             "sink residency run failed");
+    // Printed, not judged: the scratch pool's part of the live heap. Observe
+    // it outside the allocation window so the census is not charged.
+    OwnedStorage storage;
+    const auto scratch = NativeExecutionConsumer::bound(host).scratch_run();
+    require(bool(scratch), "NOT COMPARED: expected a scratch pool, found none");
+    scratch->observe(storage);
+    require(storage.usage().complete() && storage.usage().resident_bytes() <= result.live,
+            "NOT COMPARED: scratch census incomplete or larger than live heap");
+    result.scratch = storage.usage().resident_bytes();
     require(result.receipt.complete == 1 && result.summary.complete == 1,
             "sink did not publish a complete receipt and summary");
     require(result.receipt.count_t == static_cast<std::int64_t>(
@@ -526,14 +569,21 @@ Excess run_population(const Directory& directory, int population) {
     // Print the four samples before judging them, so a failure names the sizes.
     const auto describe = [&](const char* label, const Sample& sample) {
         std::printf("report sink residency sample: trades=%d %s peak=%zu live=%zu "
-                    "resident_rows=%zu cache_bytes=%zu slack=%zu\n",
+                    "resident_rows=%zu cache_bytes=%zu scratch=%zu slack=%zu\n",
                     population, label, sample.peak, sample.live, sample.resident_rows,
-                    sample.cache_bytes, kHeapSlack);
+                    sample.cache_bytes, sample.scratch, kHeapSlack);
     };
     describe("path_control", path_control);
     describe("fd_control", fd_control);
     describe("path_trades", path_trades);
     describe("fd_trades", fd_trades);
+
+    // One open lot at a time needs little order storage: the run may not
+    // stand above the report that follows it.
+    require(path_trades.peak - path_trades.live <= kHeapSlack,
+            "path sink released more order storage than one open lot needs");
+    require(fd_trades.peak - fd_trades.live <= kHeapSlack,
+            "fd sink released more order storage than one open lot needs");
 
     // Above its control a sink run holds at most the declared cache cap.
     const std::size_t bound = kSinkCacheCapBytes + kHeapSlack;
@@ -597,11 +647,28 @@ int main() {
         // past the cap means the excess over each population's own control
         // agrees across the two.
         std::vector<Excess> excess;
+        bool failed = !check_order_storage();
+        if (failed)
+            std::fprintf(stderr, "retired opening slots or projected names accumulated\n");
         for (const int population : {100000, 250000, 1000000}) {
-            const auto item = run_population(directory, population);
-            if (static_cast<std::size_t>(population) > ledger_oracle::default_cache_rows())
-                excess.push_back(item);
+            // Measure every size even after one fails. The larger runs tell
+            // a fixed amount from memory that grows with the trades.
+            try {
+                const auto item = run_population(directory, population);
+                if (static_cast<std::size_t>(population) > ledger_oracle::default_cache_rows())
+                    excess.push_back(item);
+            } catch (const std::exception& error) {
+                global_allocation::recording = false;
+                global_allocation::on_recorded = nullptr;
+                active_window = nullptr;
+                std::fprintf(stderr, "trades=%d: %s\n", population, error.what());
+                for (const char* name : {"path-control.ndjson", "fd-control.ndjson",
+                                         "path-trades.ndjson", "fd-trades.ndjson"})
+                    ::unlink(directory.file(name).c_str());
+                failed = true;
+            }
         }
+        if (failed) return 1;
         require(excess.size() == 2, "two populations must pass the cache's rows");
         const auto spread = [&](std::size_t Excess::*member) {
             std::size_t low = excess.front().*member, high = low;

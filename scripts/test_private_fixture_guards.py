@@ -51,15 +51,15 @@ PROBE_SOURCES = Path(os.environ.get("PF_GUARD_PROBES") or (REPO / "scripts"))
 # probe's own "SKIP private fixtures not present: ..." line.
 PROBES = {
     "test_symbol_calendar.py": (
-        "tests/fixtures/symbol_calendar/xc-cal-aapl15/calendar.json",
+        "tests/fixtures/symbol_calendar/xc-cal-us_eq_a15/calendar.json",
         {"schema": "pineforge-symbol-calendar/v1", "sessions": []},
     ),
     "test_run_strategy_mincontract.py": (
-        "tests/fixtures/syminfo_mincontract/aapl-15/meta.json",
-        {"symbol": "NASDAQ:AAPL", "interval": "15"},
+        "tests/fixtures/syminfo_mincontract/mincontract_case_a-15/meta.json",
+        {"symbol": "mincontract_case_a", "interval": "15"},
     ),
     "test_run_strategy_magnifier.py": (
-        "tests/fixtures/magnifier_intrabars/mi-ltf-f-1D/meta.json",
+        "tests/fixtures/magnifier_intrabars/mi-ltf-us_eq_b-1D/meta.json",
         {"symbol": "BINANCE:ETHUSDT.P", "interval": "1"},
     ),
     "test_run_strategy_emit_window.py": (

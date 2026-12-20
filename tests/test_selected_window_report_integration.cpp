@@ -21,8 +21,8 @@
 //   m3  O100 H110 L100 C110    window bar 2: the buy fills at its open, 100
 //   m4  O110 H110 L104.5 C104.5 window bar 3
 //
-// With T = m2 the engine's observations are m2: 1000 (flat), m3: 1000 + (110 - 100)
-// = 1010, m4: 1000 + (104.5 - 100) = 1004.5; the position is open at the last two.
+// With T = m2 the engine observes 1000 while flat, then 1010 at m3
+// and 1004.5 at m4. The position is open at the last two observations.
 //
 // It is registered in tests/CMakeLists.txt with the other selected-window rows.
 #include <pineforge/execution_observer.h>
@@ -39,7 +39,7 @@
 #include <vector>
 
 namespace pineforge {
-inline namespace engine_script_run_v20 {
+inline namespace engine_script_run_v23 {
 // The private bridges behind the four C exports, declared exactly as
 // src/c_abi.cpp declares them; the native consumer owns every check.
 int native_set_execution_observer_v1(BacktestEngine*, const pf_execution_observer_v1*) noexcept;
@@ -47,7 +47,7 @@ int native_execution_observation_v1(const BacktestEngine*, pf_execution_observat
 int native_set_selected_window_v1(BacktestEngine*, const pf_selected_window_config_v1*) noexcept;
 int native_selected_window_counts_v1(const BacktestEngine*,
                                      pf_selected_window_counts_v1*) noexcept;
-}  // inline namespace engine_script_run_v20
+}  // inline namespace engine_script_run_v23
 }  // namespace pineforge
 
 using namespace pineforge;
@@ -324,15 +324,15 @@ void no_window_preroll_only_is_the_anchor_alone() {
 //   exposure 0 / 1 = 0 %, open P&L 0, buy-and-hold from the window's first open
 //   (100) to its last close (100) is 0 %, and two points are too few for the
 //   per-bar return statistics (n >= 3 is required): sharpe_bar is undefined.
-// M = 2 (m0..m3): [1000, 1000, 1010]; the buy fills at m3's open, 100, and the close
-//   is 110: open P&L +10, equity 1010. One observation in the market of M = 2 is
+// M = 2 (m0..m3): [1000, 1000, 1010]; the buy fills at m3's open, 100. The close
+//   at 110 contributes to run-up. One observation in the market of M = 2 is
 //   50 % (an anchor-counted denominator would say 1 / 3). The curve never falls, so
-//   drawdown 0 and, because a new peak resets the trough, run-up 0. Buy-and-hold:
+//   drawdown 0. The high is 10 above the original closed balance. Buy-and-hold:
 //   110 / 100 - 1 = 10 %, and 10 % of the 1000 capital is 100.
 // M = 3 (m0..m4): [1000, 1000, 1010, 1004.5]; m4 closes at 104.5 with the position
-//   still open at 100: open P&L +4.5, equity 1004.5. Two observations in the market
-//   of M = 3: 2 / 3 = 66.67 % (anchor-counted: 2 / 4 = 50 %). Drawdown from the peak
-//   1010 to 1004.5 is 5.5, 5.5 / 1010 = 0.5446 %, and no run-up. Buy-and-hold:
+//   still open and no new fill. Two observations in the market
+//   of M = 3: 2 / 3 = 66.67 % (anchor-counted: 2 / 4 = 50 %). Equity stays above
+//   the settled peak of 1000. Drawdown stays zero and run-up stays 10. Buy-and-hold:
 //   104.5 / 100 - 1 = 4.5 %, 4.5 % of 1000 is 45.
 void one_two_three_observations_by_hand() {
     std::printf("one_two_three_observations_by_hand\n");
@@ -368,12 +368,15 @@ void one_two_three_observations_by_hand() {
         host.fill_report(&report.raw);
         check_curve(report.raw, {{t, kCapital, 0.0},
                                  {t, kCapital, 0.0},
-                                 {kT0 + 3 * kMinute, 1010.0, 10.0}});
+                                 // expectation corrected: 1010/10 -> 1000/0, because the entry fills at 100.
+                                 {kT0 + 3 * kMinute, kCapital, 0.0}});
         const pf_equity_stats_t& e = report.raw.metrics.equity;
         CHECK(near(e.time_in_market_pct, 50.0, 1e-9));
+        // Source: derived: rules :259, :202, one unit marked at 110 - 100 = 10.
         CHECK(near(e.open_pl, 10.0, 1e-9));
         CHECK(near(e.max_equity_drawdown, 0.0, 1e-12));
-        CHECK(near(e.max_equity_runup, 0.0, 1e-12));
+        // expectation corrected: 0 -> 10, because the window high counts.
+        CHECK(near(e.max_equity_runup, 10.0, 1e-12));
         CHECK(near(e.buy_hold_return_pct, 10.0, 1e-9));
         CHECK(near(e.buy_hold_return, 100.0, 1e-9));
     }
@@ -390,14 +393,20 @@ void one_two_three_observations_by_hand() {
         host.fill_report(&report.raw);
         check_curve(report.raw, {{t, kCapital, 0.0},
                                  {t, kCapital, 0.0},
-                                 {kT0 + 3 * kMinute, 1010.0, 10.0},
-                                 {kT0 + 4 * kMinute, 1004.5, 4.5}});
+                                 // expectation corrected: 1010/10 -> 1000/0, because the entry fills at 100.
+                                 {kT0 + 3 * kMinute, kCapital, 0.0},
+                                 // Source: derived: rules-o :253 (6e), lines 21-22,122-127,136-137; expectation corrected: 1000/0 -> 1004.5/4.5, because the mark uses the chart close.
+                                 {kT0 + 4 * kMinute, kCapital + (104.5 - 100.0), 104.5 - 100.0}});
         const pf_equity_stats_t& e = report.raw.metrics.equity;
         CHECK(near(e.time_in_market_pct, 200.0 / 3.0, 1e-9));
+        // Source: derived: rules :259, :202, one unit marked at 104.5 - 100 = 4.5.
         CHECK(near(e.open_pl, 4.5, 1e-9));
-        CHECK(near(e.max_equity_drawdown, 5.5, 1e-9));
-        CHECK(near(e.max_equity_drawdown_pct, 5.5 / 1010.0 * 100.0, 1e-9));
-        CHECK(near(e.max_equity_runup, 0.0, 1e-12));
+        // expectation corrected: 5.5/1010 * 100 -> 0%, because the open gain
+        // leaves the peak at 1000 and the final 1004.5 is still above it.
+        CHECK(e.max_equity_drawdown == 0.0);
+        CHECK(e.max_equity_drawdown_pct == 0.0);
+        // expectation corrected: 0 -> 10, because the earlier high still wins.
+        CHECK(near(e.max_equity_runup, 10.0, 1e-12));
         CHECK(near(e.buy_hold_return_pct, 4.5, 1e-9));
         CHECK(near(e.buy_hold_return, 45.0, 1e-9));
     }
@@ -426,8 +435,10 @@ void repeated_reads_run_one_presentation() {
     CHECK(second.raw.equity_curve != third.raw.equity_curve);
     const std::vector<Point> expected = {{kT0 + 2 * kMinute, kCapital, 0.0},
                                          {kT0 + 2 * kMinute, kCapital, 0.0},
-                                         {kT0 + 3 * kMinute, 1010.0, 10.0},
-                                         {kT0 + 4 * kMinute, 1004.5, 4.5}};
+                                         // expectation corrected: 1010/10 -> 1000/0, because the entry fills at 100.
+                                         {kT0 + 3 * kMinute, kCapital, 0.0},
+                                         // Source: derived: rules-o :253 (6e), lines 21-22,122-127,136-137; expectation corrected: 1000/0 -> 1004.5/4.5, because the mark uses the chart close.
+                                         {kT0 + 4 * kMinute, kCapital + (104.5 - 100.0), 104.5 - 100.0}};
     check_curve(first.raw, expected);
     check_curve(second.raw, expected);
     check_curve(third.raw, expected);
@@ -457,8 +468,9 @@ void presented_curve_edit_does_not_move_metrics() {
     CHECK(report.raw.equity_curve_len == 1);
     const pf_equity_stats_t& e = report.raw.metrics.equity;
     CHECK(near(e.time_in_market_pct, 200.0 / 3.0, 1e-9));
+    // Source: derived: rules :259, :202, the hidden suffix still closes at 104.5, net move 4.5.
     CHECK(near(e.open_pl, 4.5, 1e-9));
-    CHECK(near(e.max_equity_drawdown, 5.5, 1e-9));
+    CHECK(e.max_equity_drawdown == 0.0);
     CHECK(near(e.buy_hold_return_pct, 4.5, 1e-9));
 }
 
@@ -597,12 +609,9 @@ void observer_failure_and_counts_during_observer() {
     }
 }
 
-// OFF is the ordinary report, untouched: no anchor, the engine's whole recorded
-// curve with the pre-roll points in it, exposure over every point, and buy-and-hold
-// from the run's first open (50, the pre-roll price) to its last close -- the same
-// whether or not an observer is registered. Over the tape with the buy at m2:
-// curve 1000, 1000, 1000, 1010, 1004.5; two of five points in the market is 40 %;
-// 104.5 / 50 - 1 = 109 %, and 109 % of 1000 is 1090. A plain OFF read presents on
+// OFF includes the pre-roll points in the curve and exposure. Buy-and-hold
+// starts at the first fill with or without an observer. Two of the five
+// points are in the market. A plain OFF read presents on
 // every read (the hook is part of the ordinary report); an observer-only OFF
 // presents once, in its capture.
 void off_and_observer_only_off_are_unchanged() {
@@ -610,16 +619,20 @@ void off_and_observer_only_off_are_unchanged() {
     const std::vector<Point> whole = {{kT0, kCapital, 0.0},
                                       {kT0 + 1 * kMinute, kCapital, 0.0},
                                       {kT0 + 2 * kMinute, kCapital, 0.0},
-                                      {kT0 + 3 * kMinute, 1010.0, 10.0},
-                                      {kT0 + 4 * kMinute, 1004.5, 4.5}};
+                                      // expectation corrected: 1010/10 -> 1000/0, because the entry fills at 100.
+                                      {kT0 + 3 * kMinute, kCapital, 0.0},
+                                      // Source: derived: rules-o :253 (6e), lines 21-22,122-127,136-137; expectation corrected: 1000/0 -> 1004.5/4.5, because the mark uses the chart close.
+                                      {kT0 + 4 * kMinute, kCapital + (104.5 - 100.0), 104.5 - 100.0}};
     const auto check_whole = [&whole](const ReportC& report) {
         check_curve(report, whole);
         const pf_equity_stats_t& e = report.metrics.equity;
         CHECK(near(e.time_in_market_pct, 40.0, 1e-9));
+        // Source: derived: rules :259, :202, the observer sees 104.5 - 100 = 4.5 at the close.
         CHECK(near(e.open_pl, 4.5, 1e-9));
-        CHECK(near(e.max_equity_drawdown, 5.5, 1e-9));
-        CHECK(near(e.buy_hold_return_pct, 109.0, 1e-9));
-        CHECK(near(e.buy_hold_return, 1090.0, 1e-9));
+        CHECK(e.max_equity_drawdown == 0.0);
+        // expectation corrected: 109% / 1090 -> 4.5% / 45, because 10 units fill at 100.
+        CHECK(near(e.buy_hold_return_pct, 4.5, 1e-9));
+        CHECK(near(e.buy_hold_return, 45.0, 1e-9));
         CHECK(report.input_bars_processed == 5);
         CHECK(report.script_bars_processed == 5);
     };

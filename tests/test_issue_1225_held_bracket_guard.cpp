@@ -14,12 +14,18 @@ constexpr double missing = std::numeric_limits<double>::quiet_NaN();
 constexpr std::int64_t start = 1704067200000LL;
 constexpr std::int64_t step = 900000LL;
 
-// Issue #1225, as measured on TradingView with owned scripts: an exit bracket for a held entry,
-// re-placed on each bar after the entry calls, is still working at the open where the script
-// flips with two market entries, and its stop is through that open; the flip ends flat. With
-// the stop not reached, the bracket never fills (the control). How the filled bracket is
-// booked, a placement before the entry calls and the control's final position are separate
-// cases and are not pinned here.
+// Issue #1225:
+// Not measured on TradingView in this shape (fixed one unit, orders not processed on close).
+// ShortAfterEntries: The nearest reading (2026-12-02) sized the order by percent of equity.
+// LongAfterEntries and LongControl:
+// The nearest readings (2026-12-04) had orders processed on close.
+//
+// An exit bracket for a held entry, re-placed on each bar after the entry calls,
+// is still working at the open where the script flips with two market entries,
+// and its stop is through that open; the flip ends flat. With the stop not
+// reached, the bracket never fills (the control). How the filled bracket is
+// booked, a placement before the entry calls and the control's final position
+// are separate cases and are not pinned here.
 enum class Row { LongAfterEntries, LongControl, ShortAfterEntries };
 
 class Script final : public source::PineStrategyHost {

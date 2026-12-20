@@ -1,5 +1,5 @@
 #include "native_startup.hpp"
-#include "report.hpp"
+#include "live_report_document_oracle.hpp"
 #include <pineforge/native_calendar.hpp>
 #include <dlfcn.h>
 #include <fstream>
@@ -189,6 +189,11 @@ int main(int argc, char** argv) {
         if (const auto* message = error(state); message && *message)
             throw std::runtime_error(message);
         if (export_actions(state, argv[4])) throw std::runtime_error("oracle action export failed");
+        const auto* host = dynamic_cast<const pineforge::NativeStrategyHost*>(
+            static_cast<const pineforge::BacktestEngine*>(state));
+        if (!host) throw std::runtime_error("batch oracle requires a native account");
+        // Keep the account value separate from the complete report on stdout.
+        std::cerr << report_number(batch_report_equity(report, *host)).dump() << '\n';
         std::cout << native_report_json(report).dump() << '\n';
         release(&report);
         destroy(state);

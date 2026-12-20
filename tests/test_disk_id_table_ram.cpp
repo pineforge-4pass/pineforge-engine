@@ -4,6 +4,7 @@
 #include <pineforge/detail/disk_id_table.hpp>
 #include <pineforge/detail/disk_resident_id_table.hpp>
 #include <pineforge/detail/scratch_defaults.hpp>
+#include "standalone_tree_slab.hpp"
 
 #include <array>
 #include <cstddef>
@@ -20,7 +21,7 @@ namespace {
 using namespace pineforge;
 using detail::ScratchManifest;
 using detail::ScratchResource;
-using detail::ScratchSlab;
+using ScratchSlab = cohort_fixture::TreeSlab;
 
 void require(bool value, const char* why) {
     if (!value) throw std::runtime_error(why);
@@ -36,8 +37,8 @@ using Table = detail::DiskIdTable<Record>;
 Record value(std::uint64_t n) { return {{{n, n + 1, n + 2, n + 3, n + 4}}}; }
 
 struct Snapshot {
-    std::array<std::uint64_t, 9> extents{};
-    std::array<std::vector<std::uint8_t>, 9> bytes;
+    std::array<std::uint64_t, detail::kScratchRegionCount> extents{};
+    std::array<std::vector<std::uint8_t>, detail::kScratchRegionCount> bytes;
     bool operator==(const Snapshot& other) const {
         return extents == other.extents && bytes == other.bytes;
     }
@@ -321,7 +322,10 @@ void resident_lookup_and_implicit_spill_work() {
 
     // No disk open can succeed. Misses and hits on the resident directory
     // must remain noexcept and must not try to read the index.
-    auto slab = std::make_shared<ScratchSlab>(detail::default_scratch_manifest(0));
+    ScratchManifest manifest{};
+    manifest.U = 1;
+    manifest.B_U = 8;
+    auto slab = std::make_shared<ScratchSlab>(manifest);
     LiveTable memory;
     memory.set_directory("/dev/null/no-resident-lookup");
     memory.bind_scratch(slab, ScratchResource::cohort);
@@ -449,7 +453,9 @@ void capacity_text(const char* resource, const std::string& expected, F&& operat
 }
 
 void resident_cap_is_active_only_and_read_only() {
-    auto manifest = detail::default_scratch_manifest(0);
+    ScratchManifest manifest{};
+    manifest.U = 65536;
+    manifest.B_U = 4194304;
     auto slab = std::make_shared<ScratchSlab>(manifest, 4096);
     LiveTable table;
     table.bind_scratch(slab, ScratchResource::cohort);
@@ -512,6 +518,7 @@ void resident_cap_is_active_only_and_read_only() {
 void cohort_and_rank_refusal_text_uses_manifest() {
     auto manifest = detail::default_scratch_manifest(0);
     manifest.U = 1;
+    manifest.B_U = 1;
     auto slab = std::make_shared<ScratchSlab>(manifest);
     Table table;
     table.bind_scratch(slab, ScratchResource::cohort);

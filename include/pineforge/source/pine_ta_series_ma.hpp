@@ -320,7 +320,8 @@ struct LinregWindow {
     using Arguments = NoArguments;
     static constexpr bool kRecordsNa = true;
     static void build(std::optional<Fixed>& out, int length, const Arguments&,
-                      WindowCacheCapacity) {
+                      WindowCacheCapacity cache) {
+        const WindowCacheScope scope(cache);
         out.emplace(length);
     }
     // The offset only shifts the answer of its own call; an earlier sample's
@@ -373,7 +374,7 @@ struct BbwWindow {
 // `length` sources that were not na, weighted 1 (oldest) to `length`.
 class SeriesWma {
 public:
-    SeriesWma() : SeriesWma(window_cache_capacity()) {}
+    SeriesWma() : SeriesWma(WindowCacheScope::current()) {}
     explicit SeriesWma(WindowCacheCapacity cache) : window_(cache) {}
     double compute(double source, double current_length) {
         return call(source, current_length, false);
@@ -408,7 +409,7 @@ private:
 // last place.
 class SeriesVwma {
 public:
-    SeriesVwma() : SeriesVwma(window_cache_capacity()) {}
+    SeriesVwma() : SeriesVwma(WindowCacheScope::current()) {}
     explicit SeriesVwma(WindowCacheCapacity cache) : product_(cache), volume_(cache) {}
     double compute(double source, double volume, double current_length) {
         return call(source, volume, current_length, false);
@@ -449,7 +450,7 @@ private:
 // that changes the length does.
 class SeriesAlma {
 public:
-    SeriesAlma() : SeriesAlma(window_cache_capacity()) {}
+    SeriesAlma() : SeriesAlma(WindowCacheScope::current()) {}
     explicit SeriesAlma(WindowCacheCapacity cache) : window_(cache) {}
     double compute(double source, double offset, double sigma, double current_length) {
         return call(source, offset, sigma, false, current_length, false);
@@ -492,7 +493,7 @@ private:
 // calls. The offset is the call's own and is read on every call.
 class SeriesLinreg {
 public:
-    SeriesLinreg() : SeriesLinreg(window_cache_capacity()) {}
+    SeriesLinreg() : SeriesLinreg(WindowCacheScope::current()) {}
     explicit SeriesLinreg(WindowCacheCapacity cache) : window_(cache) {}
     double compute(double source, double offset, double current_length) {
         return call(source, offset, current_length, false);
@@ -525,7 +526,7 @@ private:
 // does.
 class SeriesBb {
 public:
-    SeriesBb() : SeriesBb(window_cache_capacity()) {}
+    SeriesBb() : SeriesBb(WindowCacheScope::current()) {}
     explicit SeriesBb(WindowCacheCapacity cache) : window_(cache) {}
     ta::BBResult compute(double source, double mult, double current_length) {
         return call(source, mult, current_length, false);
@@ -556,7 +557,7 @@ private:
 // mult.
 class SeriesBbw {
 public:
-    SeriesBbw() : SeriesBbw(window_cache_capacity()) {}
+    SeriesBbw() : SeriesBbw(WindowCacheScope::current()) {}
     explicit SeriesBbw(WindowCacheCapacity cache) : window_(cache) {}
     double compute(double source, double mult, double current_length) {
         return call(source, mult, current_length, false);

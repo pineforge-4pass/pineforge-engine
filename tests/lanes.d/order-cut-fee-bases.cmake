@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_order_cut_fee_bases)
+pineforge_add_unit_test(test_order_cut_fee_bases)

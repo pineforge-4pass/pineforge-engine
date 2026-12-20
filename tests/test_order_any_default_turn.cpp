@@ -66,9 +66,10 @@ public:
         config.default_qty_value = 1.0;
         config.close_entries_rule_any = true;
         config.pyramiding = 2;
+        config.margin_long = 0.0;
+        config.margin_short = 0.0;
         configure_pine_strategy(config);
         syminfo_mintick_ = 0.01;
-        margin_call_enabled_ = false;
     }
 
     void on_source_bar(const Bar&) override {
@@ -134,10 +135,11 @@ public:
         config.default_qty_value = spec.default_qty;
         config.close_entries_rule_any = true;
         config.pyramiding = 2;
+        config.margin_long = 0.0;
+        config.margin_short = 0.0;
         configure_pine_strategy(config);
         syminfo_mintick_ = 0.01;
         if (spec.quantity_step > 0.0) set_syminfo_metadata("qty_step", spec.quantity_step);
-        margin_call_enabled_ = false;
     }
 
     double position_before_turn = kNaN;

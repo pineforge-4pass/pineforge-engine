@@ -53,6 +53,7 @@ class pf_trade_t(ctypes.Structure):
         ("entry_bar_index", ctypes.c_int32),    # ABI v2
         ("exit_bar_index",  ctypes.c_int32),    # ABI v2
         ("open_at_end",     ctypes.c_int32),    # ABI v3: range-end close row
+        ("entry_commission", ctypes.c_double),  # paid entry share
     ]
 
 class pf_trade_stats_t(ctypes.Structure):
@@ -188,12 +189,11 @@ itself. Open it with `ctypes.CDLL`:
 lib = ctypes.CDLL("./my_strategy.so")
 
 # ABI guard — pf_report_t is CALLER-allocated, so running an old .so
-# against a different report layout can corrupt memory. ABI 7 also requires
-# a 1.16.0 module rebuild while retaining the layout introduced in ABI 4.
+# against a different report layout can corrupt memory.
 # Verify the .so's module compatibility version before any run:
-# expectation corrected: 6 -> 7, because the public source-adapter placement
-# struct gains the exit's requested percentage.
-EXPECTED_PF_ABI = 7   # PF_ABI_VERSION in <pineforge/pineforge.h> from v1.16.0;
+# expectation corrected: 9 -> 10, because the order machine, native margin
+# notice and pending order mirror require PF_ABI_VERSION 10.
+EXPECTED_PF_ABI = 10  # PF_ABI_VERSION in <pineforge/pineforge.h>;
                       # a v0.13.1 .so answers 3 and needs that release's mirror
 try:
     lib.pf_abi_version.restype = ctypes.c_int

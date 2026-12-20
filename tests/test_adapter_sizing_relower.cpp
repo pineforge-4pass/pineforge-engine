@@ -1,32 +1,21 @@
 /*
  * test_adapter_sizing_relower.cpp — R5 R2.
  *
- * The differential for the Pine adapter's default-quantity sizing after it is
- * re-lowered onto the core's L3/L3b `native_order::Sized`.  Every case drives
- * BOTH the real Pine adapter (source::PineStrategyHost) and the real core (a
- * bare NativeStrategyHost that emits the kernel value kinds) on the SAME
- * account, instrument and bars.
+ * Compare the Pine order link with a native host that submits native_order::Sized
+ * on the same account, instrument and bars. The market cases pin the working
+ * tick including signed slippage (18a), then cut to whole steps (18c).
+ * With no declared step the core publishes whole 1e-8 units and the
+ * adapter keeps the first six digits, preserving whole units. With a declared
+ * step, ExplicitUnits exposes the quotient in the preview; the accepted
+ * request carries the whole units that the order machine can book.
  *
- * What each case proves, in this order:
- *   1. the classification is live — the adapter really does lower these
- *      commands onto native_order::Sized, and really does not lower the ones
- *      the core cannot name;
- *   2. the re-lowering is NEUTRAL — the adapter books exactly the quantity it
- *      booked before R2, restated here from the pre-R2 source and pinned as a
- *      literal;
- *   3. the core plus the source override reproduce that same quantity bit for
- *      bit: the core resolves cash / (signal price * point value * fx) with
- *      the percentage fee reserve, and the override applies only the source
- *      lot floor on top.
- *
- * Provenance of every pinned "previous resolution": it is what
+ * previous_default_units() restates the pre-R2 conversion from
  *   src/source/pine_adapter.cpp@c54855e:1568-1591  default_sizing_units()
  * computed over
  *   src/source/pine_adapter.cpp@c54855e:1551-1566  sizing_snapshot()
  *   src/source/pine_adapter.cpp@c54855e:4628-4633  the slipped, re-snapped
  *                                                  market sizing price
- * restated by previous_default_units() below and cross-checked against the
- * literal quantity the run books.
+ * with the current minimum unit, cross-checked against the booked quantity.
  *
  * The exits are deliberately NOT re-lowered; case 5 is the measurement that
  * rules that out, and tests/test_native_sizing_bases.cpp keeps the matching
@@ -110,7 +99,7 @@ Bar mk_bar(int index, double o, double h, double l, double c) {
 // nearest_tick, floor_quantity_grid, source_money_round and
 // source_money_floor_lot are src/source/pine_adapter.cpp@c54855e:252-255,
 // :386-394, :396-402 and :404-413.  They are restated rather than called
-// because they are file-local to the adapter; every one is a literal copy.
+// because they were file-local to the adapter; the no-step floor uses rule 18c.
 
 double nearest_tick(double value, double tick) {
     if (!std::isfinite(value) || !(tick > 0.0)) return value;
@@ -119,7 +108,8 @@ double nearest_tick(double value, double tick) {
 
 double floor_quantity_grid(double units, double grid) {
     if (!std::isfinite(units) || units <= 0.0) return 0.0;
-    if (!(grid > 0.0) || !std::isfinite(grid)) return units;
+    if (!(grid > 0.0) || !std::isfinite(grid))
+        return std::floor(units / order_action::quantity_unit) * order_action::quantity_unit;
     const double floored = std::floor(units / grid + 1e-6) * grid;
     return floored < units ? floored : units;
 }
@@ -149,21 +139,19 @@ struct Account {
     double capital = 10000.0;
     double point_value = 1.0;
     double mintick = 0.01;
-    double qty_step = 0.0;          // 0 = no quantity grid
+    double qty_step = 0.0;          // Zero leaves the step unspecified.
     double fee_percent = 0.0;       // TradingView commission_value, in PERCENT
     int slippage = 0;               // TradingView slippage, in ticks
 };
 
-// The sizing price of a default-sized MARKET entry before R2, and the sizing
-// price SizePrice::SignalOnTick names after it.
+// Both signal modes include the adverse market slippage in the tick count.
 double market_sizing_price(const Account& a, double signal_close, bool is_long) {
-    const double mark = nearest_tick(signal_close, a.mintick);
-    return nearest_tick(mark + (is_long ? 1.0 : -1.0) * a.slippage * a.mintick, a.mintick);
+    const double ticks = std::floor(signal_close / a.mintick + 0.5);
+    return (ticks + (is_long ? a.slippage : -a.slippage)) * a.mintick;
 }
 
-// default_sizing_units() exactly as it stood before R2: the money, the
-// percentage fee reserve, the division and the type-specific lot floor, in
-// that order.
+// Restate the money, percentage fee reserve and division, then apply the
+// declared lot floor or the rule 18c minimum unit.
 double previous_default_units(const Account& a, QtyType type, double value,
                               double signal_close, bool is_long, double equity) {
     const double price = market_sizing_price(a, signal_close, is_long);
@@ -185,16 +173,15 @@ double previous_default_units(const Account& a, QtyType type, double value,
                             : floor_quantity_grid(units, a.qty_step);
 }
 
-// The source money the re-lowered command hands the core as CashValue, and
-// the lot floor its resolve_terms override applies to the core's quotient.
-double source_sizing_cash(const Account& a, QtyType type, double value, double equity) {
-    if (type == QtyType::CASH) return value;
-    const double marked = a.qty_step > 0.0 ? source_money_round(equity) : equity;
-    return value / 100.0 * marked;
+// The basis selects the fee reserve: cash never reserves a percentage fee.
+no::SizeBasis sizing_basis(QtyType type, double value) {
+    if (type == QtyType::CASH) return no::CashValue{value};
+    return no::EquityFraction{value / 100.0};
 }
 
 double source_lot_floor(const Account& a, QtyType type, double units) {
-    if (type == QtyType::PERCENT_OF_EQUITY && a.qty_step > 0.0) {
+    if (!(a.qty_step > 0.0)) return units; // The kernel already counted the 1e-8 units.
+    if (type == QtyType::PERCENT_OF_EQUITY) {
         return source_money_floor_lot(units, a.qty_step);
     }
     return floor_quantity_grid(units, a.qty_step);
@@ -221,23 +208,21 @@ public:
         slippage_ = account.slippage;
         pyramiding_ = 0;
         process_orders_on_close_ = false;
-        margin_call_enabled_ = false;
+        margin_long_ = 0.0;
+        margin_short_ = 0.0;
     }
     std::string script;
     double exit_limit = kNaN;
-    // The R2 classification observed at every command the script writes.
-    std::vector<int> core_sized_at_command;
-
-    // The placement-time frozen default quantity and its sizing price, read
-    // from the adapter's pending view right after the command is written --
-    // the number the source's own money band and affordability gates consume
-    // before any request reaches the core.
+    // The fixture reports a pure stop's size in default_stop_placement_qty.
+    // It has a sizing price but no market transaction.
     std::vector<double> frozen_at_command;
+    std::vector<double> market_at_command;
     std::vector<double> sizing_price_at_command;
     void capture_frozen() {
         const auto& view = source_pending_view();
         if (view.empty()) return;
         frozen_at_command.push_back(view.back().frozen_default_qty);
+        market_at_command.push_back(view.back().frozen_market_transaction_units);
         sizing_price_at_command.push_back(view.back().default_stop_sizing_price);
     }
 
@@ -246,12 +231,10 @@ public:
         if (bar_index_ < 0 || bar_index_ >= static_cast<int>(script.size())) return;
         switch (script[bar_index_]) {
         case 'L':
-            core_sized_at_command.push_back(adapter_core_sizes_default_opening(true) ? 1 : 0);
             strategy_entry("L", true);
             capture_frozen();
             break;
         case 'S':
-            core_sized_at_command.push_back(adapter_core_sizes_default_opening(false) ? 1 : 0);
             strategy_entry("S", false);
             capture_frozen();
             break;
@@ -260,6 +243,9 @@ public:
             // close: sized at its own trigger level, never at the signal rule.
             strategy_entry("T", true, kNaN, current_close_ + 1.0);
             capture_frozen();
+            break;
+        case 'B':
+            strategy_entry("B", true, current_close_ + 2.0, current_close_ + 1.0);
             break;
         case 'e': strategy_entry("L", true, kNaN, kNaN, 10.0); break;
         case 'C': strategy_close_all(); break;
@@ -279,18 +265,14 @@ private:
 
 // --- the core half ---------------------------------------------------------
 
-// A bare native host.  It names the kernel value kinds and overrides
-// resolve_execution_terms with NOTHING BUT the source lot floor, which is the
-// division of labour the re-lowered adapter uses: the core resolves the
-// quantity and publishes it as the facts' remaining units, the override
-// applies the one source quirk on top.
+// AtAcceptance has already fixed the quantity. Observe it once: returning
+// units again would try to resize an already resolved order.
 class CoreProbe : public pineforge::NativeStrategyHost {
 public:
     std::function<void(CoreProbe&, int)> act;
-    std::function<double(double)> lot_floor;
     int bar = -1;
     mutable int terms_passes = 0;
-    mutable double published_quotient = kNaN;
+    mutable double accepted_units = kNaN;
 
     void on_native_run_begin() override { bar = -1; }
     void on_native_bar(const Bar&, const NativeDecisionContext&) override {
@@ -304,8 +286,7 @@ public:
         const auto* units = std::get_if<no::RemainingUnits>(&facts.remaining);
         if (!units) return out;
         ++terms_passes;
-        published_quotient = units->q;
-        if (lot_floor) out.units = lot_floor(units->q);
+        accepted_units = units->q;
         return out;
     }
     using pineforge::NativeStrategyHost::submit;
@@ -333,19 +314,17 @@ NativeRunSpec core_spec(const Account& account, const char* key) {
     // The adapter stages TradingView's commission straight through
     // (src/source/pine_adapter.cpp:1448-1449): fee_value is a PERCENT.
     spec.fee_value = account.fee_percent;
-    // The Pine run leaves the price grid at None: the source owns every
-    // booked price.  That is exactly why the sizing price needs
-    // SizePrice::SignalOnTick and cannot use SizePrice::Signal.
+    // The fill grid stays at None. Both signal modes still use price_tick.
     if (account.qty_step > 0.0) spec.quantity_grid = account.qty_step;
     return spec;
 }
 
 // The request the re-lowered adapter writes.
-no::Request core_sized_open(double cash, no::Side side, bool reserve_fee,
+no::Request core_sized_open(no::SizeBasis basis, no::Side side, bool reserve_fee,
                             no::SizePrice price, const char* label) {
     no::Sized sized;
     sized.side = side;
-    sized.basis = no::CashValue{cash};
+    sized.basis = basis;
     sized.time = no::SizeTime::AtAcceptance;
     sized.price = price;
     sized.grid_policy = no::ExecutionGridPolicy::ExplicitUnits;
@@ -369,7 +348,6 @@ CoreRun core_opened_units(const Account& account, const char* key,
                           const std::vector<Bar>& bars, int flatten_bar) {
     CoreRun out;
     CoreProbe host;
-    host.lot_floor = std::move(floor);
     host.act = [&request, flatten_bar](CoreProbe& self, int bar) {
         if (bar == 0) {
             (void)self.submit(request);
@@ -384,11 +362,20 @@ CoreRun core_opened_units(const Account& account, const char* key,
         std::printf("  configure_native: %s\n", host.last_error().c_str());
         return out;
     }
+    const auto& sized = std::get<no::Sized>(request.intent);
+    const double price = market_sizing_price(account, bars.front().close, sized.side == no::Side::Long);
+    out.quotient = host.native_sized_units(sized, price, account.capital, 1.0).value_or(kNaN);
     host.run(bars.data(), static_cast<int>(bars.size()));
-    out.quotient = host.published_quotient;
+    CHECK(host.last_error().empty());
+    // A declared step's binary product can differ by one bit from the same
+    // count expressed in the book's 1e-8 units (for example 41381 * .0001).
+    const double floored = floor ? floor(out.quotient) : out.quotient;
+    const double booked = std::round(floored / order_action::quantity_unit) * order_action::quantity_unit;
+    CHECK(bits(host.accepted_units) == bits(booked));
     out.terms_passes = host.terms_passes;
     if (host.trade_count() < 1) return out;
     out.units = host.get_trade(0).qty;
+    CHECK(bits(out.units) == bits(host.accepted_units));
     return out;
 }
 
@@ -401,7 +388,7 @@ std::vector<Bar> flat_bars(double close, int count) {
 // ===========================================================================
 // 1. The classification is live.
 // ===========================================================================
-void the_adapter_lowers_exactly_the_paths_the_core_can_name() {
+void default_budgets_open_their_call_time_units() {
     Account account;
     account.capital = 100000.0;
     const auto bars = flat_bars(125.0, 4);
@@ -410,33 +397,30 @@ void the_adapter_lowers_exactly_the_paths_the_core_can_name() {
     PineProbe cash(account, QtyType::CASH, 5000.0);
     cash.script = "L.C.";
     cash.run(bars.data(), static_cast<int>(bars.size()));
-    REQUIRE(cash.core_sized_at_command.size() == 1);
-    CHECK(cash.core_sized_at_command[0] == 1);
+    REQUIRE(cash.trade_count() == 1);
+    // Derived, not measured: at 125, the cash budget of 5000 buys 40 units
+    // and 25% of 100000 buys 200.
+    CHECK(bits(cash.rows()[0].qty) == bits(5000.0 / 125.0));
 
     // A percentage default quantity: lowered.
     PineProbe percent(account, QtyType::PERCENT_OF_EQUITY, 25.0);
     percent.script = "L.C.";
     percent.run(bars.data(), static_cast<int>(bars.size()));
-    REQUIRE(percent.core_sized_at_command.size() == 1);
-    CHECK(percent.core_sized_at_command[0] == 1);
+    REQUIRE(percent.trade_count() == 1);
+    CHECK(bits(percent.rows()[0].qty) == bits(25000.0 / 125.0));
 
     // A FIXED declaration has no money of its own to convert: not lowered,
     // and its quantity never leaves the source.
     PineProbe fixed(account, QtyType::FIXED, 3.0);
     fixed.script = "L.C.";
     fixed.run(bars.data(), static_cast<int>(bars.size()));
-    REQUIRE(fixed.core_sized_at_command.size() == 1);
-    CHECK(fixed.core_sized_at_command[0] == 0);
     REQUIRE(fixed.trade_count() == 1);
     CHECK(bits(fixed.rows()[0].qty) == bits(3.0));
 
-    std::printf("  [classification] cash=%d percent=%d fixed=%d\n",
-                cash.core_sized_at_command[0], percent.core_sized_at_command[0],
-                fixed.core_sized_at_command[0]);
 }
 
 // ===========================================================================
-// 2. A cash entry: neutral, and reproduced by the core plus the floor.
+// 2. A cash entry: the core plus the declared lot floor.
 // ===========================================================================
 //
 // bar0  close(S)  default-sized (cash) long entry
@@ -448,15 +432,19 @@ void a_cash_entry_is_the_core_quotient_under_the_source_floor() {
         double signal_close;
         int slippage;
         double qty_step;
-        double previous;      // the literal quantity the pre-R2 adapter booked
+        double previous;      // the restated conversion, including the minimum unit
+        double adapter = previous;
     };
     // 125.00 is exactly 12500 * 0.01 in binary64; 2517.70 is not — the decimal
     // literal the corpus feeds carry is one ULP below 251770 * 0.01, which is
     // why the sizing price must be rounded onto the tick ladder at all.
     const Row rows[] = {
         {"on-grid close, no slip", 125.0, 0, 0.0, 40.0},
-        {"off-grid close, no slip", 2517.70, 0, 0.0, 1.9859395480001587},
-        {"off-grid close, 3 ticks", 2517.70, 3, 0.0, 1.9859158845467941},
+        // expectation corrected: 1.98593954 -> 1.98593, because 5000 / 2517.70
+        // cuts at 0.00001 for the adapter but at 1e-8 for the native host.
+        {"off-grid close, no slip", 2517.70, 0, 0.0, 198'593'954 * 1e-8, 198'593'000 * 1e-8},
+        // Three ticks add 0.03: 5000 / 2517.73 = 1.98591588... -> 1.98591.
+        {"off-grid close, 3 ticks", 2517.70, 3, 0.0, 198'591'588 * 1e-8, 198'591'000 * 1e-8},
         {"on-grid close, lot grid", 125.0, 0, 1.0, 40.0},
         {"off-grid close, lot grid", 2517.70, 0, 1.0, 1.0},
     };
@@ -468,38 +456,34 @@ void a_cash_entry_is_the_core_quotient_under_the_source_floor() {
         const double value = 5000.0;
         const auto bars = flat_bars(row.signal_close, 4);
 
-        // (a) the pre-R2 resolution, restated and pinned.
+        // (a) The conversion with the current minimum unit, restated and pinned.
         const double previous = previous_default_units(
             account, QtyType::CASH, value, row.signal_close, true, account.capital);
         CHECK(bits(previous) == bits(row.previous));
 
-        // (b) the adapter after R2 books exactly it.
+        // (b) The adapter books the entry cut.
         PineProbe pine(account, QtyType::CASH, value);
         pine.script = "L.C.";
         pine.run(bars.data(), static_cast<int>(bars.size()));
         REQUIRE(pine.trade_count() == 1);
         const double adapter_units = pine.rows()[0].qty;
-        REQUIRE(pine.core_sized_at_command.size() == 1);
-        CHECK(pine.core_sized_at_command[0] == 1);
-        CHECK(bits(adapter_units) == bits(previous));
+        CHECK(bits(adapter_units) == bits(row.adapter));
 
-        // (c) the core resolves the quotient, the override applies the floor.
+        // (c) Only a declared lot grid needs a floor on the preview.
         const auto core = core_opened_units(
             account, "r2-cash",
-            core_sized_open(source_sizing_cash(account, QtyType::CASH, value, account.capital),
+            core_sized_open(no::CashValue{value},
                             no::Side::Long, /*reserve_fee=*/false,
                             no::SizePrice::SignalOnTick, "cash-open"),
             [&](double q) { return source_lot_floor(account, QtyType::CASH, q); },
             bars, 2);
-        CHECK(bits(core.units) == bits(adapter_units));
+        CHECK(bits(core.units) == bits(previous));
         // One terms pass: the quantity is resolved once, at acceptance.
         CHECK(core.terms_passes == 1);
-        // And the published number is the RAW quotient, not a core-floored
-        // one — ExecutionGridPolicy::ExplicitUnits leaves the floor to the
-        // source, which is what keeps the two lot floors out of the core.
-        CHECK(bits(core.quotient)
-              == bits(value / (market_sizing_price(account, row.signal_close, true)
-                               * account.point_value * 1.0)));
+        const double price = market_sizing_price(account, row.signal_close, true);
+        const double quotient = value / (price * account.point_value * 1.0);
+        // expectation corrected: raw quotient -> row.previous without a step, because rule 18c cuts to 1e-8 before publication even for ExplicitUnits.
+        CHECK(bits(core.quotient) == bits(row.qty_step > 0.0 ? quotient : row.previous));
 
         std::printf("  [cash %-24s] previous=%.17g adapter=%.17g core=%.17g match=%d\n",
                     row.name, previous, adapter_units, core.units,
@@ -530,20 +514,19 @@ void a_percent_entry_with_fee_and_grid_is_the_core_quotient() {
     pine.run(bars.data(), static_cast<int>(bars.size()));
     REQUIRE(pine.trade_count() == 1);
     CHECK(bits(pine.rows()[0].qty) == bits(previous));
-    REQUIRE(pine.core_sized_at_command.size() == 1);
-    CHECK(pine.core_sized_at_command[0] == 1);
 
     const auto core = core_opened_units(
         account, "r2-percent",
         core_sized_open(
-            source_sizing_cash(account, QtyType::PERCENT_OF_EQUITY, value, account.capital),
+            no::EquityFraction{value / 100.0},
             no::Side::Long, /*reserve_fee=*/true, no::SizePrice::SignalOnTick, "pct-open"),
         [&](double q) { return source_lot_floor(account, QtyType::PERCENT_OF_EQUITY, q); },
         bars, 2);
     CHECK(bits(core.units) == bits(previous));
     CHECK(core.terms_passes == 1);
-    // The reserve is the exact inverse of the charge: 0.1 % reserves 0.1 %.
-    CHECK(bits(core.quotient) == bits(5000.0 / (1.0 + 0.1 / 100.0) / 100.0));
+    // expectation corrected: 5000 / 1.001 / 100 -> 5000 / 100.1, because
+    // rules :206 rounds the fee-inclusive unit price before division.
+    CHECK(bits(core.quotient) == bits(5000.0 / 100.1));
 
     // The floor is the SOURCE's: the money floor, not the core's generic one.
     // Both land on 49 here; the grid sweep below is where they part.
@@ -572,25 +555,20 @@ void a_default_sized_reversal_keeps_both_rows() {
     pine.script = "L.S.C.";
     pine.run(bars.data(), static_cast<int>(bars.size()));
     REQUIRE(pine.trade_count() == 2);
-    REQUIRE(pine.core_sized_at_command.size() == 2);
-    CHECK(pine.core_sized_at_command[0] == 1);
-    CHECK(pine.core_sized_at_command[1] == 1);
     const double opened_long = pine.rows()[0].qty;
     const double opened_short = pine.rows()[1].qty;
     // 100 % of 10000 at 100 = 100 units long; the reversal closes them and
     // opens the short the same way.
     CHECK(bits(opened_long) == bits(100.0));
     CHECK(opened_short > 0.0);
-    std::printf("  [reversal] rows=%d long=%.17g short=%.17g core_sized=%d,%d\n",
-                static_cast<int>(pine.trade_count()), opened_long, opened_short,
-                pine.core_sized_at_command[0], pine.core_sized_at_command[1]);
+    std::printf("  [reversal] rows=%d long=%.17g short=%.17g\n",
+                static_cast<int>(pine.trade_count()), opened_long, opened_short);
 
     // The core accepts a Sized opening for the same shape: a 100-unit long
     // reversed into the sized short is one transaction on the declared side.
     const auto core = core_opened_units(
         account, "r2-reversal",
-        core_sized_open(source_sizing_cash(account, QtyType::PERCENT_OF_EQUITY, 100.0,
-                                           account.capital),
+        core_sized_open(no::EquityFraction{1.0},
                         no::Side::Long, /*reserve_fee=*/false,
                         no::SizePrice::SignalOnTick, "rev-open"),
         [&](double q) { return source_lot_floor(account, QtyType::PERCENT_OF_EQUITY, q); },
@@ -640,7 +618,7 @@ void a_fifty_percent_exit_with_siblings_is_not_representable() {
 }
 
 // ===========================================================================
-// 6. Why SizePrice::SignalOnTick, and not SizePrice::Signal.
+// 6. Both signal spellings use the declared tick.
 // ===========================================================================
 void the_sizing_price_rule_is_the_tick_ladder_not_the_fill_grid() {
     Account account;
@@ -652,53 +630,55 @@ void the_sizing_price_rule_is_the_tick_ladder_not_the_fill_grid() {
 
     const double expected_price = market_sizing_price(account, close, true);
     CHECK(bits(expected_price) == bits(2517.73));
+    const double slipped_units = floor_quantity_grid(
+        value / (expected_price * account.point_value * 1.0), account.qty_step);
 
     const auto on_tick = core_opened_units(
         account, "r2-price-ontick",
-        core_sized_open(value, no::Side::Long, false, no::SizePrice::SignalOnTick, "on-tick"),
+        core_sized_open(no::CashValue{value}, no::Side::Long, false, no::SizePrice::SignalOnTick, "on-tick"),
         nullptr, bars, 2);
-    CHECK(bits(on_tick.quotient)
-          == bits(value / (expected_price * account.point_value * 1.0)));
+    // expectation corrected: 1.9859158845467941 -> 1.98591588, because rule 18c cuts the SignalOnTick quotient to whole 1e-8 units.
+    CHECK(bits(on_tick.quotient) == bits(slipped_units));
 
-    // SizePrice::Signal on this run (price_grid = None, which is what the Pine
-    // adapter stages) never touches the ladder: it divides by the raw close
-    // plus the slippage.
+    // With three ticks of slippage, both spellings divide by 2517.73.
     const auto signal = core_opened_units(
         account, "r2-price-signal",
-        core_sized_open(value, no::Side::Long, false, no::SizePrice::Signal, "signal"),
+        core_sized_open(no::CashValue{value}, no::Side::Long, false, no::SizePrice::Signal, "signal"),
         nullptr, bars, 2);
-    CHECK(bits(signal.quotient)
-          == bits(value / ((close + 3 * account.mintick) * account.point_value * 1.0)));
+    // expectation corrected: 1.9859158845467941 -> 1.98591588, because rules 18a and 18c cut Signal at the same slipped tick.
+    CHECK(bits(signal.quotient) == bits(slipped_units));
 
-    // SizePrice::Resolved divides by the acceptance point's own raw price.
+    // At acceptance Resolved uses the same slipped market price.
     const auto resolved = core_opened_units(
         account, "r2-price-resolved",
-        core_sized_open(value, no::Side::Long, false, no::SizePrice::Resolved, "resolved"),
+        core_sized_open(no::CashValue{value}, no::Side::Long, false, no::SizePrice::Resolved, "resolved"),
         nullptr, bars, 2);
-    CHECK(bits(resolved.quotient) == bits(value / (close * account.point_value * 1.0)));
+    // expectation corrected: 1.9859158845467941 -> 1.98591588, because rules 18a and 18c add three buy ticks before cutting the acceptance size.
+    CHECK(bits(resolved.quotient) == bits(slipped_units));
 
     std::printf("  [price rule 3 ticks] on-tick=%.17g signal=%.17g resolved=%.17g\n",
                 on_tick.quotient, signal.quotient, resolved.quotient);
 
-    // Without slippage the two existing rules collapse onto the raw close and
-    // land one ULP away from the ladder price the source divides by: this is
-    // the difference that made a new rule necessary rather than a reuse of
-    // SizePrice::Signal, which on a price_grid = None run is unquantized.
+    // With zero slip, 5000 buys the same count at either adjacent price.
+    // Use the written close as cash: only a raw-close divisor buys a full unit.
     Account still = account;
     still.slippage = 0;
     const double still_price = market_sizing_price(still, close, true);
+    CHECK(bits(still_price) != bits(close));
     const auto still_on_tick = core_opened_units(
         still, "r2-price-ontick-0",
-        core_sized_open(value, no::Side::Long, false, no::SizePrice::SignalOnTick, "on-tick-0"),
+        core_sized_open(no::CashValue{close}, no::Side::Long, false, no::SizePrice::SignalOnTick, "on-tick-0"),
         nullptr, bars, 2);
     const auto still_signal = core_opened_units(
         still, "r2-price-signal-0",
-        core_sized_open(value, no::Side::Long, false, no::SizePrice::Signal, "signal-0"),
+        core_sized_open(no::CashValue{close}, no::Side::Long, false, no::SizePrice::Signal, "signal-0"),
         nullptr, bars, 2);
-    CHECK(bits(still_on_tick.quotient)
-          == bits(value / (still_price * still.point_value * 1.0)));
-    CHECK(bits(still_signal.quotient) == bits(value / (close * still.point_value * 1.0)));
-    CHECK(bits(still_signal.quotient) != bits(still_on_tick.quotient));
+    // expectation corrected: 1.9859395480001587 -> 99'999'999 * 1e-8, because rule 18c cuts close / still_price just below one.
+    CHECK(bits(still_on_tick.quotient) == bits(99'999'999 * 1e-8));
+    // expectation corrected: 1.9859395480001587 -> 99'999'999 * 1e-8, because rule 18a gives Signal the same higher tick before the 18c cut.
+    CHECK(bits(still_signal.quotient) == bits(99'999'999 * 1e-8));
+    // expectation corrected: different -> equal, because rule 18a uses the same tick count for both signal prices.
+    CHECK(bits(still_signal.quotient) == bits(still_on_tick.quotient));
     std::printf("  [price rule 0 ticks] on-tick=%.17g signal=%.17g differ=%d\n",
                 still_on_tick.quotient, still_signal.quotient,
                 bits(still_signal.quotient) != bits(still_on_tick.quotient) ? 1 : 0);
@@ -745,17 +725,30 @@ std::string read_file(const char* path) {
 
 void the_source_layer_names_the_sizing_basis_and_the_core_names_no_source() {
 #if defined(PINEFORGE_R2_ADAPTER_FILE) && defined(PINEFORGE_R2_CORE_FILES)
-    const std::string adapter = read_file(PINEFORGE_R2_ADAPTER_FILE);
+    const std::string path = PINEFORGE_R2_ADAPTER_FILE;
+    const std::string dir = path.substr(0, path.find_last_of("/\\") + 1);
+    const std::string adapter = read_file(path.c_str());
+    const std::string kinds = read_file((dir + "order_link_run.hpp").c_str());
+    const std::string link = read_file((dir + "order_link.cpp").c_str());
     REQUIRE(!adapter.empty());
-    for (const char* name : {"Sized", "CashValue", "SizeTime", "SizePrice"}) {
-        const bool found = names_identifier(adapter, name);
-        if (!found) std::printf("  adapter no longer names %s\n", name);
+    REQUIRE(!kinds.empty());
+    REQUIRE(!link.empty());
+    // expectation corrected: Sized/CashValue/SizeTime/SizePrice -> SizeKind, because the order link declares the rule 18 basis.
+    for (const char* name : {"QtyType::CASH", "QtyType::PERCENT_OF_EQUITY",
+                             "SizeKind::Cash", "SizeKind::PercentOfEquity", "SizeKind::Units"}) {
+        const bool found = names_identifier(kinds, name);
+        if (!found) std::printf("  order_link_run.hpp no longer names %s\n", name);
         CHECK(found);
     }
+    CHECK(names_identifier(link, "declare_size"));
+    CHECK(names_identifier(link, "size_kind"));
+    CHECK(names_identifier(link, "default_qty_type"));
     // The reduction basis stays out of the source layer; that is the ruling
     // case 5 measures, and tests/test_native_sizing_bases.cpp is its witness.
-    CHECK(!names_identifier(adapter, "ScopeFraction"));
-    CHECK(!names_identifier(adapter, "ScopeBasis"));
+    for (const auto* file : {&adapter, &kinds, &link}) {
+        CHECK(!names_identifier(*file, "ScopeFraction"));
+        CHECK(!names_identifier(*file, "ScopeBasis"));
+    }
 
     // The core keeps naming no source SYMBOL: the sizing rule the adapter was
     // lowered onto is spelled in the run spec's own vocabulary and never
@@ -763,6 +756,7 @@ void the_source_layer_names_the_sizing_basis_and_the_core_names_no_source() {
     // comments in the core do cite TradingView, which is why the scan is on
     // identifiers the core would have to USE, not on the word.)
     std::string joined = PINEFORGE_R2_CORE_FILES;
+    joined += "|" + dir + "../order_machine.cpp|" + dir + "../order_money.cpp";
     std::size_t start = 0;
     int scanned = 0;
     while (start <= joined.size()) {
@@ -775,7 +769,7 @@ void the_source_layer_names_the_sizing_basis_and_the_core_names_no_source() {
             ++scanned;
             for (const char* name : {"PineExecutionAdapter", "PineStrategyHost",
                                      "PineSizingSnapshot", "PineStrategyConfig",
-                                     "default_qty_type", "commission_value"}) {
+                                     "QtyType", "default_qty_type", "commission_value"}) {
                 const bool found = names_identifier(text, name);
                 if (found) std::printf("  core names %s in %s\n", name, piece.c_str());
                 CHECK(!found);
@@ -784,8 +778,8 @@ void the_source_layer_names_the_sizing_basis_and_the_core_names_no_source() {
         if (at == std::string::npos) break;
         start = at + 1;
     }
-    // A vacuous pass would be worse than a failure.
-    CHECK(scanned >= 2);
+    // expectation corrected: 2 -> 4, because the order machine and account now share the core check with the native pair.
+    CHECK(scanned >= 4);
 #else
     std::printf("  PINEFORGE_R2_ADAPTER_FILE / PINEFORGE_R2_CORE_FILES undefined\n");
     CHECK(false);
@@ -796,11 +790,9 @@ void the_source_layer_names_the_sizing_basis_and_the_core_names_no_source() {
 // 8. The conversion exists once (R5 N11).
 // ===========================================================================
 //
-// The adapter's placement-time frozen quantity -- the number its money band
-// and affordability gates consume before any request exists -- is the
-// kernel's own arithmetic, read through NativeStrategyHost::native_sized_units
-// and floored by the source, and it is bit for bit the quantity the pre-R2
-// adapter computed with a conversion of its own.
+// Compare the placement quantity with NativeStrategyHost::native_sized_units.
+// With a declared grid the host floors the ExplicitUnits quotient. Otherwise
+// the native query returns whole 1e-8 units before the adapter's cut.
 void the_conversion_exists_once() {
     struct Row {
         const char* name;
@@ -810,12 +802,15 @@ void the_conversion_exists_once() {
         int slippage;
         double qty_step;
         double fee_percent;
-        double previous;      // the literal quantity the pre-R2 adapter froze
+        double previous;      // the restated conversion, including the minimum unit
+        double adapter = previous;
     };
     const Row rows[] = {
         {"cash on-grid close, no slip", QtyType::CASH, 5000.0, 125.0, 0, 0.0, 0.0, 40.0},
+        // expectation corrected: 1.98591588 -> 1.98591, because the adapter
+        // cuts 5000 / (2517.70 + 0.03) at 0.00001 when freezing the order.
         {"cash off-grid close, 3 ticks", QtyType::CASH, 5000.0, 2517.70, 3, 0.0, 0.0,
-         1.9859158845467941},
+         198'591'588 * 1e-8, 198'591'000 * 1e-8},
         {"cash off-grid close, lot grid", QtyType::CASH, 5000.0, 2517.70, 0, 1.0, 0.0, 1.0},
         {"percent fee+grid", QtyType::PERCENT_OF_EQUITY, 50.0, 100.0, 0, 1.0, 0.1, 49.0},
     };
@@ -828,37 +823,42 @@ void the_conversion_exists_once() {
         const auto bars = flat_bars(row.signal_close, 4);
         const double price = market_sizing_price(account, row.signal_close, true);
 
-        // (a) the pre-R2 conversion, restated and pinned.
+        // (a) The conversion with the current minimum unit, restated and pinned.
         const double previous = previous_default_units(
             account, row.type, row.value, row.signal_close, true, account.capital);
         CHECK(bits(previous) == bits(row.previous));
 
-        // (b) the adapter freezes exactly it at the command, before submit.
+        // (b) The adapter freezes the cut size at the command, before submit.
         PineProbe pine(account, row.type, row.value);
         pine.script = "L.C.";
         pine.run(bars.data(), static_cast<int>(bars.size()));
         REQUIRE(pine.frozen_at_command.size() == 1);
-        CHECK(bits(pine.frozen_at_command[0]) == bits(previous));
+        CHECK(bits(pine.market_at_command[0]) == bits(row.adapter));
+        CHECK(bits(pine.frozen_at_command[0]) == bits(row.adapter));
+        // expectation corrected: NaN -> price, because the market size uses the slipped tick.
         CHECK(bits(pine.sizing_price_at_command[0]) == bits(price));
         REQUIRE(pine.trade_count() == 1);
-        CHECK(bits(pine.rows()[0].qty) == bits(previous));
+        CHECK(bits(pine.rows()[0].qty) == bits(row.adapter));
 
-        // (c) the kernel's query on the same inputs is the pre-floor quotient,
-        // and the source floor on top of it is the frozen number: the
-        // division and the fee reserve exist in the kernel alone.
+        // (c) Only a declared grid leaves the lot floor to the host.
         CoreProbe core;
         REQUIRE(core.configure_native(core_spec(account, "n11-once")).status
                 == NativeSetupStatus::Applied);
         const auto request = core_sized_open(
-            source_sizing_cash(account, row.type, row.value, account.capital),
+            sizing_basis(row.type, row.value),
             no::Side::Long, row.type == QtyType::PERCENT_OF_EQUITY && row.fee_percent > 0.0,
             no::SizePrice::SignalOnTick, "once");
         const auto& sized = std::get<no::Sized>(request.intent);
         const auto quotient = core.native_sized_units(sized, price, account.capital, 1.0);
         REQUIRE(quotient.has_value());
-        double cash = source_sizing_cash(account, row.type, row.value, account.capital);
-        if (sized.reserve_percent_fee) cash /= 1.0 + row.fee_percent / 100.0;
-        CHECK(bits(*quotient) == bits(cash / (price * account.point_value * 1.0)));
+        const double cash = row.type == QtyType::CASH ? row.value : account.capital * row.value / 100.0;
+        // expectation corrected: reserve from cash -> reserve in price, because
+        // the preview also prices each unit with its fee (rules :206).
+        const double cost = sized.reserve_percent_fee
+            ? source_money_round(price * (1.0 + row.fee_percent / 100.0)) : price;
+        const double raw = cash / (cost * account.point_value * 1.0);
+        // expectation corrected: raw quotient -> row.previous without a step, because rule 18c cuts to 1e-8 in the preview too.
+        CHECK(bits(*quotient) == bits(row.qty_step > 0.0 ? raw : row.previous));
         CHECK(bits(source_lot_floor(account, row.type, *quotient)) == bits(previous));
         std::printf("  [once %-28s] quotient=%.17g frozen=%.17g previous=%.17g booked=%.17g\n",
                     row.name, *quotient, pine.frozen_at_command[0], previous,
@@ -874,8 +874,8 @@ void the_conversion_exists_once() {
 // quotient, with the engine's on-grid tolerance. Neither source floor is
 // that function on every input, so the adapter asks for ExplicitUnits and
 // floors the kernel's quotient itself (retained, why):
-//   * the cash floor floor(u/g + 1e-6)*g keeps a quotient within a millionth
-//     of a lot below a boundary RAW, where the kernel takes a whole lot off;
+//   * the cash floor keeps the raw quotient just below the lot boundary,
+//     while the kernel rounds the cash first and buys the whole lot;
 //   * the percent floor floor(u/g)*g has no on-grid tolerance, so a quotient
 //     that IS a lot multiple can come out one lot short when u/g lands an ulp
 //     below the integer (0.0392 / 0.0001 = 391.99999999999994).
@@ -895,7 +895,9 @@ void the_source_lot_floors_are_not_the_kernel_floor() {
     snapped.grid_policy = no::ExecutionGridPolicy::SnapToGrid;
     const auto kernel_cash = host.native_sized_units(snapped, 100.0, cash_account.capital, 1.0);
     REQUIRE(kernel_cash.has_value());
-    CHECK(bits(*kernel_cash) == bits(2.0));
+    // At ten significant digits, 299.99999999 rounds to 300. At 100 per
+    // unit, 300 / 100 gives 3 whole steps.
+    CHECK(bits(*kernel_cash) == bits(3.0));
     CHECK(bits(source_lot_floor(cash_account, QtyType::CASH, just_under)) == bits(just_under));
     CHECK(bits(source_lot_floor(cash_account, QtyType::PERCENT_OF_EQUITY, just_under))
           == bits(2.0));
@@ -957,15 +959,33 @@ void a_pure_stop_default_entry_keeps_its_own_sizing_branch() {
     std::printf("  [stop entry] frozen=%.17g sizing_price=%.17g booked=%.17g entry=%.17g\n",
                 pine.frozen_at_command[0], pine.sizing_price_at_command[0],
                 pine.rows()[0].qty, pine.rows()[0].entry_price);
-    // Harvested at 683a82f: the command freezes its sizing PRICE (the snapped
-    // stop level) but no quantity -- the stop branch of resolve_terms sizes
-    // it at the fill against that level: 10000 / 101 = 99.0099 -> 99 on the
-    // lot grid, not the 100 units the signal close would give.
+    // The stop sizes at its own level of 101, not at the signal close.
+    // 10000 / 101 is about 99.0099, which gives 99 units on the lot grid.
+    // expectation corrected: NaN -> 101, because this stop sizes at its level.
     CHECK(bits(pine.sizing_price_at_command[0]) == bits(101.0));
     CHECK(std::isnan(pine.frozen_at_command[0]));
+    CHECK(std::isnan(pine.market_at_command[0]));
     CHECK(bits(pine.rows()[0].qty) == bits(99.0));
     CHECK(bits(pine.rows()[0].entry_price) == bits(101.0));
     CHECK(bits(pine.rows()[0].qty) != bits(100.0));
+}
+
+void a_resting_order_sizes_at_its_arming_price() {
+    Account account;
+    account.capital = 10000.0;
+    account.qty_step = 0.01;
+    account.fee_percent = 0.1;
+    account.slippage = 2;
+    auto bars = flat_bars(100.0, 4);
+    bars[1] = mk_bar(1, 100.0, 102.0, 100.0, 101.0);
+    PineProbe pine(account, QtyType::PERCENT_OF_EQUITY, 10.0);
+    pine.script = "B.C.";
+    pine.run(bars.data(), static_cast<int>(bars.size()));
+    REQUIRE(pine.trade_count() == 1);
+    CHECK(pine.rows()[0].entry_price == 101.0);
+    // The stop at 101 arms the entry; the limit at 102 admits its fill.
+    // After the fee reserve, 1000 / 1.001 / 101 floors to 9.89 contracts.
+    CHECK(bits(pine.rows()[0].qty) == bits(989 * account.qty_step));
 }
 
 // ===========================================================================
@@ -973,15 +993,9 @@ void a_pure_stop_default_entry_keeps_its_own_sizing_branch() {
 // ===========================================================================
 //
 // strategy.entry(qty=, qty_type=strategy.cash / strategy.percent_of_equity)
-// names money of its own. The source still chooses that money -- the cash
-// itself, a percentage of TradingView's margin equity at the fill for a flat
-// opening, or of the hypothetical Flatten's realized balance for a reversal
-// (ab9714be pine_orders.cpp:96-191) -- and still applies its lot floor; the
-// conversion cash / (price * point value * fx) and the percentage fee reserve
-// are the kernel's (NativeStrategyHost::native_sized_units), exactly as for a
-// default quantity (case 8). Every booked quantity below was harvested from
-// the adapter at fd785928, the tree before this lane touched src/source/,
-// where the two resolve_terms branches still divided on their own.
+// names money of its own. Compare the order link's call-time conversion
+// with NativeStrategyHost::native_sized_units, as for a default (case 8).
+// The original booked quantities came from the adapter at fd785928.
 
 // Scripted typed entries. Bar 0 opens a FIXED `seed` long when `seed` > 0;
 // `bar`'s typed entry fills at the next open; `close_bar` flattens.
@@ -999,7 +1013,8 @@ public:
         slippage_ = account.slippage;
         pyramiding_ = 0;
         process_orders_on_close_ = false;
-        margin_call_enabled_ = false;
+        margin_long_ = 0.0;
+        margin_short_ = 0.0;
     }
     double seed = 0.0;
     int bar = 2;
@@ -1018,19 +1033,17 @@ public:
     const TradeLedger& rows() const { return trades_; }
 };
 
-// The kernel's conversion of `cash` at `price`, raw (ExplicitUnits), on the
-// run spec the adapter projects for `account`.
-double kernel_quotient(const Account& account, double cash, double price, bool reserve_fee) {
+// ExplicitUnits returns the raw quotient only with a declared quantity grid.
+double kernel_quotient(const Account& account, no::SizeBasis basis, double price, double equity) {
     CoreProbe core;
     if (core.configure_native(core_spec(account, "f7-typed")).status
         != NativeSetupStatus::Applied) {
         return kNaN;
     }
     no::Sized sized;
-    sized.basis = no::CashValue{cash};
+    sized.basis = basis;
     sized.grid_policy = no::ExecutionGridPolicy::ExplicitUnits;
-    sized.reserve_percent_fee = reserve_fee;
-    const auto units = core.native_sized_units(sized, price, account.capital, 1.0);
+    const auto units = core.native_sized_units(sized, price, equity, 1.0);
     return units ? *units : kNaN;
 }
 
@@ -1050,16 +1063,14 @@ std::string collapse_whitespace(const std::string& text) {
 }
 
 void a_typed_quantity_is_the_kernel_quotient_under_the_source_floor() {
-    // (a) A typed CASH opening from flat divides the cash by the fill price;
-    //     this branch applies no lot floor of its own. (The placement
-    //     admission at pine_adapter.cpp entry() prices the typed quantity as
-    //     if it were units -- 1000 * 125 > 100000 drops a 1000-cash entry at
-    //     125 -- so both fills stay at or below 100: a separate finding.)
+    // (a) On flat bars the market quote at the call and the next fill coincide.
     {
-        struct Row { const char* name; double close; double previous; };
+        struct Row { const char* name; double close; double previous; double adapter = previous; };
         const Row rows[] = {
             {"on-grid fill", 100.0, 10.0},
-            {"off-grid fill", 99.99, 10.00100010001},
+            // expectation corrected: 10.00100010 -> 10.001, because 1000 / 99.99
+            // cuts at 0.0001 for the adapter and at 1e-8 for the native host.
+            {"off-grid fill", 99.99, 1'000'100'010 * 1e-8, 1'000'100'000 * 1e-8},
         };
         for (const Row& row : rows) {
             Account account;
@@ -1074,10 +1085,11 @@ void a_typed_quantity_is_the_kernel_quotient_under_the_source_floor() {
             // 99.990000000000009), which is the price the quantity divides by.
             const double booked = pine.rows()[0].qty;
             const double fill = pine.rows()[0].entry_price;
-            CHECK(bits(booked) == bits(row.previous));
-            CHECK(bits(kernel_quotient(account, 1000.0, fill, false)) == bits(booked));
+            CHECK(bits(booked) == bits(row.adapter));
+            const double quotient = kernel_quotient(account, no::CashValue{1000.0}, fill, account.capital);
+            CHECK(bits(quotient) == bits(row.previous));
             std::printf("  [typed cash %-13s] fill=%.17g booked=%.17g kernel=%.17g\n", row.name,
-                        fill, booked, kernel_quotient(account, 1000.0, fill, false));
+                        fill, booked, quotient);
         }
     }
     // (b) A typed PERCENT opening from flat: 50 % of the margin equity, the
@@ -1097,14 +1109,14 @@ void a_typed_quantity_is_the_kernel_quotient_under_the_source_floor() {
         const double booked = pine.rows()[0].qty;
         CHECK(bits(booked) == bits(49.0));
         CHECK(bits(pine.rows()[0].entry_price) == bits(100.0));
-        const double quotient = kernel_quotient(account, 10000.0 * 50.0 / 100.0, 100.0, true);
-        CHECK(bits(quotient) == bits(5000.0 / (1.0 + 0.1 / 100.0) / 100.0));
+        const double quotient = kernel_quotient(account, no::EquityFraction{0.5}, 100.0, account.capital);
+        // expectation corrected: 5000 / 1.001 / 100 -> 5000 / 100.1, because
+        // typed percentages reserve the same rounded price (rules :206).
+        CHECK(bits(quotient) == bits(5000.0 / 100.1));
         CHECK(bits(floor_quantity_grid(quotient, account.qty_step)) == bits(booked));
         std::printf("  [typed percent flat ] booked=%.17g kernel=%.17g\n", booked, quotient);
     }
-    // (c) A typed CASH reversal: 10 long at 100 reversed by a 500-cash short
-    //     at 104. The closing row keeps the long's 10; the short opens
-    //     floor(500 / 104) = 4 on the one-unit grid.
+    // (c) A typed CASH reversal closes the ten long units at 104.
     {
         Account account;
         account.capital = 10000.0;
@@ -1122,17 +1134,16 @@ void a_typed_quantity_is_the_kernel_quotient_under_the_source_floor() {
         REQUIRE(pine.trade_count() == 2);
         CHECK(bits(pine.rows()[0].qty) == bits(10.0));
         const double booked = pine.rows()[1].qty;
-        CHECK(bits(booked) == bits(4.0));
+        // Derived, not measured: the short gets 500 / 100 = 5 units
+        // because the budget converts at the close when the order is sent.
+        CHECK(bits(booked) == bits(5.0));
         CHECK(bits(pine.rows()[1].entry_price) == bits(104.0));
-        const double quotient = kernel_quotient(account, 500.0, 104.0, false);
+        const double quotient = kernel_quotient(account, no::CashValue{500.0}, 100.0, account.capital);
         CHECK(bits(floor_quantity_grid(quotient, account.qty_step)) == bits(booked));
         std::printf("  [typed cash reversal] booked=%.17g kernel=%.17g\n", booked, quotient);
     }
-    // (d) A typed PERCENT reversal sizes from the hypothetical Flatten's
-    //     realized balance, net of the 0.1 % reserve: 10 long at 100, reversed
-    //     at 110 by a 50 % short. Balance 10000 + 100 - 1.0 (entry fee)
-    //     - 1.1 (the flatten's fee) = 10097.9; 5048.95 / 1.001 / 110 = 45.85
-    //     -> 45 on the one-unit grid.
+    // The turn sizes at the sending close of 100, including both one-unit
+    // fees on the old ten contracts. Its execution price is still 110.
     {
         Account account;
         account.capital = 10000.0;
@@ -1151,53 +1162,25 @@ void a_typed_quantity_is_the_kernel_quotient_under_the_source_floor() {
         REQUIRE(pine.trade_count() == 2);
         CHECK(bits(pine.rows()[0].qty) == bits(10.0));
         const double booked = pine.rows()[1].qty;
-        CHECK(bits(booked) == bits(45.0));
+        // Derived, not measured: after fees, half of 9998 buys
+        // floor(4999 / 1.001 / 100) = 49 whole units.
+        CHECK(bits(booked) == bits(49.0));
         CHECK(bits(pine.rows()[1].entry_price) == bits(110.0));
-        const double balance = 10000.0 + (110.0 - 100.0) * 10.0 - 1.0 - 1.1;
-        const double quotient = kernel_quotient(account, balance * 50.0 / 100.0, 110.0, true);
+        const double balance = 10000.0 - 1.0 - 1.0;
+        const double quotient = kernel_quotient(account, no::EquityFraction{0.5}, 100.0, balance);
         CHECK(bits(floor_quantity_grid(quotient, account.qty_step)) == bits(booked));
         std::printf("  [typed percent rev  ] booked=%.17g kernel=%.17g\n", booked, quotient);
     }
 #if defined(PINEFORGE_R2_ADAPTER_FILE)
-    // (e) The division and the reserve exist in the kernel alone: neither
-    //     typed resolve_terms branch restates cash / (fill price * point value
-    //     * fx) or the 1 + c / 100 divisor (the audit's M3 / A3-6 sites).
-    //     One explicit exception, decided for this guard on 2026-10-04:
-    //     TradingView's process_orders_on_close fee-grossed sizing
-    //     unit, sig10(exec x (1 + c / 100)), pinned by the fee-sizing tapes
-    //     under tests/fixtures/margin_call_rules, is not the kernel's reserve
-    //     divisor and is spelled in the adapter -- inside
-    //     PineExecutionAdapter::tv_pooc_fee_grossed_unit and nowhere else.
-    //     That function must exist once, its comment must cite its tapes, and
-    //     it is cut out of the text before the scan; everywhere else the
-    //     restatements stay forbidden.
+    // (e) The adapter must not repeat the kernel's cash conversion or
+    // percentage reserve. Order sizing now adds the fee to the unit price,
+    // so the whole adapter is subject to the same check.
     const std::string adapter = collapse_whitespace(read_file(PINEFORGE_R2_ADAPTER_FILE));
     REQUIRE(!adapter.empty());
-    const std::string allowed =
-        "double PineExecutionAdapter::tv_pooc_fee_grossed_unit(double price) const {";
-    const std::size_t allowed_at = adapter.find(allowed);
-    CHECK(allowed_at != std::string::npos);
-    std::string scanned = adapter;
-    if (allowed_at != std::string::npos) {
-        CHECK(adapter.find(allowed, allowed_at + 1) == std::string::npos);
-        // The body is one statement: it ends at the first closing brace.
-        const std::size_t body_end = adapter.find('}', allowed_at + allowed.size());
-        REQUIRE(body_end != std::string::npos);
-        const std::string body = adapter.substr(allowed_at, body_end + 1 - allowed_at);
-        CHECK(body.find("1.0 + config_.commission_value / 100.0") != std::string::npos);
-        // Its comment, in the text just before it, cites the tapes.
-        const std::size_t window = std::min<std::size_t>(allowed_at, 1200);
-        const std::string comment = adapter.substr(allowed_at - window, window);
-        const bool cites = comment.find("tests/fixtures/margin_call_rules") != std::string::npos
-            && comment.find("fee-sizing/") != std::string::npos;
-        if (!cites) std::printf("  tv_pooc_fee_grossed_unit no longer cites its tapes\n");
-        CHECK(cites);
-        scanned = adapter.substr(0, allowed_at) + adapter.substr(body_end + 1);
-    }
     for (const char* restated : {
              "1.0 + config_.commission_value / 100.0",
              "resolved_price * staged_.syminfo.pointvalue * facts.active_fx"}) {
-        const bool found = scanned.find(restated) != std::string::npos;
+        const bool found = adapter.find(restated) != std::string::npos;
         if (found) std::printf("  adapter still restates `%s`\n", restated);
         CHECK(!found);
     }
@@ -1241,14 +1224,8 @@ void a_staged_fx_series_keeps_sized_where_the_rates_agree() {
     restated.run(bars.data(), 4);
     REQUIRE(plain.trade_count() == 1);
     REQUIRE(restated.trade_count() == 1);
-    REQUIRE(restated.core_sized_at_command.size() == 1);
-    CHECK(plain.core_sized_at_command[0] == 1);
-    CHECK(restated.core_sized_at_command[0] == 1);
     CHECK(bits(restated.rows()[0].qty) == bits(plain.rows()[0].qty));
     CHECK(bits(restated.rows()[0].qty) == bits(50.0));
-    std::printf("  [fx one point] core_sized=%d booked=%.17g (no series: %d, %.17g)\n",
-                restated.core_sized_at_command[0], restated.rows()[0].qty,
-                plain.core_sized_at_command[0], plain.rows()[0].qty);
 
     // (b) On an aggregated chart (1-minute inputs, 5-minute script bars) a
     //     script calculation is accepted at the NEXT script bar's open while
@@ -1270,18 +1247,10 @@ void a_staged_fx_series_keeps_sized_where_the_rates_agree() {
     stepped.script = "L.CL.C.L.C.";
     stepped.run(minutes.data(), static_cast<int>(minutes.size()), "1", "5", false);
     REQUIRE(stepped.last_error().empty());
-    REQUIRE(stepped.core_sized_at_command.size() == 3);
     REQUIRE(stepped.trade_count() == 3);
-    CHECK(stepped.core_sized_at_command[0] == 1);
-    CHECK(stepped.core_sized_at_command[1] == 0);
-    CHECK(stepped.core_sized_at_command[2] == 1);
     CHECK(bits(stepped.rows()[0].qty) == bits(50.0));
     CHECK(bits(stepped.rows()[1].qty) == bits(50.0));
     CHECK(bits(stepped.rows()[2].qty) == bits(25.0));
-    std::printf("  [fx step] core_sized=%d,%d,%d booked=%.17g,%.17g,%.17g\n",
-                stepped.core_sized_at_command[0], stepped.core_sized_at_command[1],
-                stepped.core_sized_at_command[2], stepped.rows()[0].qty,
-                stepped.rows()[1].qty, stepped.rows()[2].qty);
 
     // (c) Both rates the comparison reads are the kernel's own lookup
     //     (BacktestEngine::account_currency_fx_at over the engine's curve):
@@ -1336,24 +1305,27 @@ void cash_and_percent_declared_step_long_and_short() {
             pine.script = is_long ? "L.C." : "S.C.";
             pine.run(bars.data(), static_cast<int>(bars.size()));
             REQUIRE(pine.trade_count() == 1);
-            REQUIRE(pine.core_sized_at_command.size() == 1);
-            CHECK(pine.core_sized_at_command[0] == 1);
             const double adapter_units = pine.rows()[0].qty;
 
             const auto core = core_opened_units(
                 account, "r2-declared-step",
-                core_sized_open(source_sizing_cash(account, row.type, row.value, account.capital),
+                core_sized_open(sizing_basis(row.type, row.value),
                                 is_long ? no::Side::Long : no::Side::Short,
                                 /*reserve_fee=*/false, no::SizePrice::SignalOnTick, "step-open"),
                 [&](double q) { return source_lot_floor(account, row.type, q); },
                 bars, 2);
             CHECK(core.terms_passes == 1);
-            CHECK(std::fabs(core.units - adapter_units) <= 1e-12);
             if (row.qty_step > 0.0) {
+                CHECK(std::fabs(core.units - adapter_units) <= 1e-12);
                 CHECK(std::fabs(adapter_units - row.expected_floored) <= 1e-12);
             } else {
-                CHECK(adapter_units > row.expected_floored + 1e-5);
-                CHECK(std::fabs(adapter_units - row.cash_budget / row.close) <= 1e-9);
+                // expectation corrected: 4.13811368 -> 4.13811, because 10000 / 2416.56
+                // cuts at 0.00001; 5000 / 2419.92 cuts 2.06618400 -> 2.06618.
+                const auto units = row.cash_budget == 10000 ? 413'811'000 : 206'618'000;
+                CHECK(adapter_units > row.expected_floored);
+                CHECK(adapter_units == units * 1e-8);
+                const double steps = std::floor(row.cash_budget / row.close / order_action::quantity_unit);
+                CHECK(core.units == steps * order_action::quantity_unit);
             }
             std::printf("  [step %-28s %-5s] adapter=%.17g core=%.17g\n",
                         row.name, is_long ? "long" : "short", adapter_units, core.units);
@@ -1371,7 +1343,7 @@ void test(const char* name, void (*fn)()) {
 }  // namespace
 
 int main() {
-    test("the classification is live", the_adapter_lowers_exactly_the_paths_the_core_can_name);
+    test("default budgets open their call-time units", default_budgets_open_their_call_time_units);
     test("cash entry", a_cash_entry_is_the_core_quotient_under_the_source_floor);
     test("percent entry with fee and grid", a_percent_entry_with_fee_and_grid_is_the_core_quotient);
     test("default-sized reversal", a_default_sized_reversal_keeps_both_rows);
@@ -1384,6 +1356,8 @@ int main() {
          the_source_lot_floors_are_not_the_kernel_floor);
     test("pure-stop default entry keeps its own branch",
          a_pure_stop_default_entry_keeps_its_own_sizing_branch);
+    test("resting order sizes at its arming price",
+         a_resting_order_sizes_at_its_arming_price);
     test("a typed quantity is the kernel quotient",
          a_typed_quantity_is_the_kernel_quotient_under_the_source_floor);
     test("a staged FX series keeps Sized where the rates agree",

@@ -93,11 +93,11 @@ void test_margin_is_visible_before_script_actions() {
             CHECK(engine.boundary_closed == 2);
             CHECK(engine.rows().size() == (action == Action::HOLD ? 3u : 4u));
             if (engine.rows().size() < 3) continue;
-            CHECK(engine.rows()[0].exit_id == "__margin_call__");
+            CHECK(engine.rows()[0].exit_id == "Close position order");
             CHECK(engine.rows()[0].exit_time == 2000);
             CHECK(near(engine.rows()[0].qty, 3685.72));
             CHECK(near(engine.rows()[0].exit_price, 1.12282));
-            CHECK(engine.rows()[1].exit_id == "__margin_call__");
+            CHECK(engine.rows()[1].exit_id == "Close position order");
             CHECK(engine.rows()[1].exit_time == 4000);
             CHECK(near(engine.rows()[1].qty, 3743.64));
             CHECK(near(engine.rows()[1].exit_price, 1.12516));
@@ -185,7 +185,7 @@ void test_margin_excursion_samples_only_the_traversed_prefix() {
     CHECK(engine.rows().size() == 2);
     if (engine.rows().size() == 2) {
         const auto& margin = engine.rows()[0];
-        CHECK(margin.exit_id == "__margin_call__");
+        CHECK(margin.exit_id == "Close position order");
         CHECK(margin.exit_time == 2000);
         CHECK(near(margin.qty, 8.34992));
         CHECK(near(margin.exit_price, 71777.0));
@@ -203,7 +203,7 @@ void test_margin_excursion_samples_only_the_traversed_prefix() {
     later_low.run(high_first.data(), static_cast<int>(high_first.size()));
     CHECK(later_low.rows().size() == 2);
     if (later_low.rows().size() == 2) {
-        CHECK(later_low.rows()[0].exit_id == "__margin_call__");
+        CHECK(later_low.rows()[0].exit_id == "Close position order");
         CHECK(near(later_low.rows()[0].exit_price, 69000.0));
         CHECK(near(later_low.rows()[0].max_runup, 0.0));
         CHECK(later_low.rows()[1].max_runup > 0.0);

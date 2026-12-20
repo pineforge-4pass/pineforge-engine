@@ -11,6 +11,19 @@
 
 namespace {
 
+// The quantity step each case's values assume; a case with no row declares none.
+struct CaseStep {
+    const char* name;
+    double step;
+};
+constexpr CaseStep case_steps[] = {
+    {"pooc_slipped_short", 0.0001},
+    {"slipped_short", 0.0001},
+    {"all_in_reversal", 0.25},
+    {"whole_all_in_reversal", 1.0},
+    {"daily_close", 0.0001},
+};
+
 bool same(double expected, double actual) {
     if (std::isnan(expected) && std::isnan(actual)) return true;
     std::uint64_t expected_bits = 0;
@@ -95,14 +108,17 @@ bool same_trade(const pf_trade_t& expected, const pf_trade_t& actual) {
 
 int expected_batch_trades() {
     const std::string name = PINEFORGE_SECURITY_CASE;
+    // These are the engine's own batch counts on the generated bars. No case declares a quantity
+    // step, so an opening sized as a percent of equity keeps its first six digits, cut down, and
+    // its rounded cost stays within equity: the strategies keep trading.
     if (name == "htf5_close") return 1308;
     if (name == "htf15_sma_pooc") return 204;
     if (name == "htf60_close") return 109;
     if (name == "daily_close") return 51;
     if (name == "heikinashi5") return 1154;
     // expectation corrected (#1192: a run that declares nothing is a chart-only window, so the requested
-    // ta.ema warms up as TradingView's; the batch run's first trade waits for the first EMA value, and later
-    // sizes follow the equity): 21 -> 20.
+    // ta.ema warms up from the chart's own start; the batch run's first trade waits for the first EMA
+    // value, and later sizes follow the equity): 21 -> 20.
     if (name == "htf60_ema_gaps") return 20;
     if (name == "period_previous") return 3030;
     return -1;
@@ -153,8 +169,11 @@ int main(int argc, char** argv) {
         if (fractional_sizing || whole_sizing) {
             strategy_set_syminfo_mintick(strategy, 0.01);
             strategy_set_syminfo_pointvalue(strategy, 1.0);
-            strategy_set_syminfo_metadata(strategy, "qty_step", whole_sizing ? 1.0
-                : (case_name == "all_in_reversal" ? 0.25 : 0.0001));
+        }
+        for (const CaseStep& row : case_steps) {
+            if (case_name != row.name) continue;
+            strategy_set_syminfo_metadata(strategy, "qty_step", row.step);
+            break;
         }
     }
     pf_report_t expected{};

@@ -86,7 +86,7 @@ private:
 
 bool held_lot_closed_by_its_close(const Scenario& s, const Trade& trade) {
     return trade.entry_id == s.held_id
-        && trade.exit_id == std::string("__close__") + s.held_id
+        && trade.exit_id == std::string("Close entry(s) order ") + s.held_id
         && trade.is_long == s.held_long && std::abs(trade.qty - 1.0) < 1e-9
         && trade.exit_time == at(3);
 }

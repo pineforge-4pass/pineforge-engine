@@ -20,7 +20,8 @@ namespace report { class TradeSourceV1; }
 
 // The 1.11 public layout change updates the shared engine epoch once.
 // This SIDE source deliberately does not perform a separate local bump.
-inline namespace engine_script_run_v20 {
+inline namespace engine_script_run_v23 {
+class BacktestEngine;
 
 // Exact global row space. base() is the publication/fold boundary; an
 // unsealed exit-time group can have arbitrary length and cannot be retired.
@@ -45,14 +46,14 @@ public:
     // The fixed descriptor width is part of the ledger I/O contract. The
     // implementation asserts it against State::Record after that private
     // storage type is complete.
-    static constexpr size_type kRecordBytes = 184;
+    static constexpr size_type kRecordBytes = 216;
     static constexpr size_type kResidentRows = 64;
     // ledger_cache_max_bytes bounds optional hot storage. Each entry contains a
-    // 184-byte numeric/extent record, a global key and generation/flags,
+    // 216-byte numeric/extent record, a global key and generation/flags,
     // and exactly 128 inline string bytes (all four strings combined).
     // String validity, short-ID length and replacement rank share the generation
     // word; no separate replacement directory exists. On 64-bit targets:
-    // 184 + 16 + 128 = 328 bytes, with no additional alignment padding.
+    // 216 + 16 + 128 = 360 bytes, with no additional alignment padding.
     // Byte allowances include both entries and the private page directory.
     // No per-entry heap allocation or growing offset/string directory.
     static constexpr size_type kCacheStringBytes = 128;
@@ -62,6 +63,7 @@ public:
     static constexpr size_type kCacheWays = 4;
     // Provisional source candidate; measurement/disposition must freeze it.
     static constexpr size_type kDefaultLedgerCacheMaxBytes = 67108864;
+    static constexpr size_type kDefaultMaterializedCacheBytes = 64 * 1024;
     // Existing explicit row-setting geometry/range, not the default byte cap.
     static constexpr size_type kDefaultCacheRows = 65536;
     static constexpr size_type kMaxCacheRows = 1048576;
@@ -155,7 +157,7 @@ public:
     // Accounted storage: sizeof(TradeLedger)+sizeof(State)+rows*kLedgerEntryBytes
     // + ceil(rows/256)*sizeof(void*). Excludes allocator overhead, scratch/OS pages,
     // configured directory strings, returned owning Trades and the explicit
-    // legacy materialize() map. Validates the same row range as the setter.
+    // materialize() cache. Validates the same row range as the setter.
     static size_type resident_cache_bytes(size_type rows);
     // Actual allocation: fixed base + ceil(cache_rows()/256) owning pointers
     // after first read + min(256,cache_rows()-256*p)*kLedgerEntryBytes per page p.
@@ -234,9 +236,6 @@ public:
     double qty_at(size_type global) const;
     double max_runup_at(size_type global) const;
     double max_drawdown_at(size_type global) const;
-    // Trade::sampled_max_runup / sampled_max_drawdown: NaN when the row has none.
-    double sampled_max_runup_at(size_type global) const;
-    double sampled_max_drawdown_at(size_type global) const;
     bool is_long_at(size_type global) const;
     std::string entry_comment_at(size_type global) const;
     std::string exit_comment_at(size_type global) const;
@@ -262,6 +261,8 @@ public:
     /// Append at the logical global end (3.4:613-616).
     void push_back(const Trade& trade);
     void push_back(Trade&& trade);
+    // Keep the fees still held at this close for later amendments.
+    void push_back(const Trade& trade, double outstanding);
 
     // A rewind can cross the resident window, but not the published base.
     void resize(size_type global_end);
@@ -274,10 +275,27 @@ public:
     // Independent cursors may interleave and retain the returned values.
     bool previous(size_type& cursor, Trade& value) const;
 
-    // Explicit legacy borrowed-pointer materialization. Only the C string
-    // ABI uses this non-flat compatibility boundary; execution, folds and
-    // report streaming must use read()/visit() instead.
+    // Set before appending. Evict the oldest copy first. Zero or a row
+    // larger than the allowance uses only the current result slot.
+    void set_materialized_cache_bytes(size_type bytes);
+    // A borrowed row is valid until the next ledger read. Copy it or use
+    // read() to keep it longer. Execution and reports use owning reads.
     const Trade& materialize(size_type global) const;
+
+    // Published C strings live until the next run, independently of eviction.
+    enum class ReportText { EntryId, EntryComment, ExitId, ExitComment };
+    // A presentation is either a constant or a prefix and a slice of one
+    // ledger field. All views name static text, never a temporary row.
+    struct TextProjection {
+        ReportText field;
+        std::string_view prefix{};
+        size_type skip = 0;
+        bool literal = false;
+        std::string_view empty_prefix{};
+    };
+    using ProjectText = TextProjection (*)(const TradeLedger&, size_type, ReportText);
+    void set_text_projection(ProjectText project);
+    static const char* report_text(const BacktestEngine& engine, int index, ReportText field);
 
     // Publication still requires a sink and streamable policy, returned
     // applied notifications, finalized phase/money folds and old exit times.
@@ -303,11 +321,28 @@ public:
 
 private:
     friend class BacktestEngine;
+    friend class NativeExecutionConsumer;
+    friend class NativeStrategyHost;
     friend struct detail::TradeLedgerStorageProbe;
+    struct SealFields {
+        std::int64_t exit_time;
+        std::uint64_t entry_incarnation;
+    };
+    SealFields seal_fields(size_type global) const;
+
+    // A prospective close needs the same numeric bits but owns no ledger
+    // offsets. Its text still belongs to the live lot and the current fill.
+    using StagedRecord = std::array<std::byte, kRecordBytes>;
+    static StagedRecord stage_numeric(const Trade& row) noexcept;
+    static Trade read_staged_numeric(const StagedRecord& bytes);
     struct PercentFold {
+        // Keep the signed list sum with the ordered percentage sums so a
+        // seal or a rewind preserves the exact sequence of additions.
+        double pnl_sum = 0.0;
         double all_sum = 0.0, win_sum = 0.0, loss_sum = 0.0;
         size_type all_count = 0, win_count = 0, loss_count = 0;
         void add(double pnl, double pct) noexcept {
+            pnl_sum += pnl;
             all_sum += pct;
             ++all_count;
             if (pnl > 0.0) { win_sum += pct; ++win_count; }
@@ -315,6 +350,7 @@ private:
         }
     };
     const PercentFold& percent_fold() const;
+    void rebuild_close_totals(size_type first_row);
 
     // Run-begin policy and non-public storage census; neither changes this
     // installed object's layout or the logical trade/hash representation.
@@ -346,5 +382,5 @@ private:
     std::unique_ptr<State> state_;
 };
 
-} // inline namespace engine_script_run_v20
+} // inline namespace engine_script_run_v23
 } // namespace pineforge

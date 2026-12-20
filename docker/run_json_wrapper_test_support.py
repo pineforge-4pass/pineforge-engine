@@ -102,7 +102,7 @@ def _reference_field(value, wire_type):
     raise pf_sink.SinkFormatError("unknown wire type")
 
 
-def _reference_parse(line):
+def _reference_parse(line, **_hooks):
     """Original version-1 parser, including its unconditional lexical walk."""
     if not line.endswith(b"\n"):
         raise pf_sink.SinkFormatError("line does not end with LF")

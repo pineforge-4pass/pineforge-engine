@@ -19,55 +19,6 @@ int failures = 0;
 #define CHECK(value) do { ++checks; if (!(value)) { ++failures; std::fprintf(stderr, "FAIL %d: %s\n", __LINE__, #value); } } while (0)
 constexpr double na = std::numeric_limits<double>::quiet_NaN();
 
-void policy_routes() {
-    ExitActivationContext context;
-    context.cycle = 7;
-    context.bar_index = 3;
-    context.position_open_bar = 3;
-    context.direction = 1;
-    context.cursor_price = 100;
-    context.fill_recalc = true;
-    context.scheduler = true;
-    context.after_first_open_fill = true;
-    context.current_fill = 11;
-    ExitActivationRequest request{false, true, false, true};
-    // The legacy LaterSameOpen route is born by a later fill callback; the
-    // restored selector consumes that causal reach instead of inferring it
-    // from the raw from_fill bit alone.
-    request.birth_reach = HistoricalBirthReach::ExtremeWaypoints;
-    CHECK(context.cycle == 7);
-    CHECK(context.position_open_bar == context.bar_index);
-    CHECK(request.full_quantity);
-    CHECK(request.has_from_entry);
-    CHECK(!request.requested_trailing);
-    const auto held_stop = select_exit_activation(request, 105, na, context);
-    CHECK(held_stop.evidence().has_value());
-    CHECK(held_stop.holds_stop());
-    CHECK(!held_stop.holds_limit());
-    const auto bounds = held_stop.resolve(7, 3);
-    CHECK(bounds.position_cycle == 7);
-    CHECK(bounds.stop_first_bar == 4);
-    CHECK(bounds.limit_first_bar == 3);
-
-    const auto held_limit = select_exit_activation(request, na, 95, context);
-    CHECK(held_limit.evidence().has_value());
-    CHECK(!held_limit.holds_stop());
-    CHECK(!held_limit.holds_limit());
-    CHECK(held_limit.resolve(7, 3).limit_first_bar == 3);
-
-    context.cursor_price = 110;
-    context.recalc_leg = 0;
-    const auto continuation = select_exit_activation(request, na, 105, context);
-    CHECK(continuation.evidence().has_value());
-    CHECK(continuation.continues_at_later_open());
-    CHECK(!continuation.holds_limit());
-    CHECK(continuation.evidence()->limit_continuation.has_value());
-
-    context.fill_recalc = false;
-    const auto inactive = select_exit_activation(request, 105, 95, context);
-    CHECK(!inactive.evidence().has_value());
-}
-
 class Route final : public pineforge::source::PineStrategyHost {
 public:
     Route(bool long_side, bool stop_leg) : long_side_(long_side), stop_leg_(stop_leg) {
@@ -118,7 +69,6 @@ void public_routes() {
 } // namespace
 
 int main() {
-    policy_routes();
     public_routes();
     std::printf("native activation routes: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

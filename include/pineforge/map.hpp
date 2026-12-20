@@ -19,6 +19,7 @@
 #include <memory>
 #include <mutex>
 #include <new>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -89,40 +90,26 @@ inline constexpr bool is_pine_map_snapshot_value_v =
      MapReferenceValue<PineMapBare<T>>::value);
 
 template <typename Key, bool = std::is_floating_point_v<PineMapBare<Key>>>
-struct PineMapKeyEqual {
-    bool operator()(const Key& lhs, const Key& rhs) const
-        noexcept(noexcept(lhs == rhs)) {
-        return lhs == rhs;
-    }
+struct MapKeyIdentityAndStorage {
+    using Identity = Key;
+    static const Key& identity(const Key& key) noexcept { return key; }
+    static const Key& stored(const Key& key) noexcept { return key; }
 };
 
+// Pine has one missing float key. NaN does not equal itself, so use an empty
+// optional for its hash and equality, and one quiet NaN in the stored keys.
 template <typename Key>
-struct PineMapKeyEqual<Key, true> {
-    bool operator()(Key lhs, Key rhs) const noexcept {
-        return (std::isnan(lhs) && std::isnan(rhs)) || lhs == rhs;
-    }
-};
+struct MapKeyIdentityAndStorage<Key, true> {
+    using Float = PineMapBare<Key>;
+    using Identity = std::optional<Float>;
 
-template <typename Key, bool = std::is_floating_point_v<PineMapBare<Key>>>
-struct PineMapKeyHash {
-    std::size_t operator()(const Key& key) const
-        noexcept(noexcept(std::hash<Key>{}(key))) {
-        return std::hash<Key>{}(key);
+    static Identity identity(Float key) noexcept {
+        if (std::isnan(key)) return std::nullopt;
+        return key;
     }
-};
 
-template <typename Key>
-struct PineMapKeyHash<Key, true> {
-    std::size_t operator()(Key key) const noexcept {
-        if (std::isnan(key)) {
-            // All Pine na float keys compare as one key, irrespective of the
-            // NaN payload supplied by a consumer.
-            return static_cast<std::size_t>(UINT64_C(0x9e3779b97f4a7c15));
-        }
-        // KeyEqual considers -0.0 and +0.0 equal.  Hash the canonical form so
-        // the unordered-map equality/hash contract remains explicit.
-        if (key == static_cast<Key>(0)) key = static_cast<Key>(0);
-        return std::hash<Key>{}(key);
+    static Float stored(Float key) noexcept {
+        return identity(key).value_or(std::numeric_limits<Float>::quiet_NaN());
     }
 };
 
@@ -137,72 +124,14 @@ struct PineMapKeyHash<Key, true> {
 // Payload types.  A string (key or value) of up to kMapInlineBytes is held in
 // its slot; a longer one is one immutable store object, written once and never
 // changed while any map, snapshot or enumeration can still read it. Reference
-// counts live beside the bytes in the Store. A trivially copyable value is
-// held in its slot as bytes. Any other
-// value (a handle to a collection or to another map) is a handle of a few
-// words that the map keeps in a heap table indexed by slot: the payload behind
-// such a handle belongs to its own container. Store objects keep their declared
+// counts live beside the bytes in the Store. The entry slot holds inline
+// values directly. Other values use an ElementSlots plane indexed by the
+// very same slot, with a charged owning fallback. Store objects keep their declared
 // bounds, but materialize data chunks only when a write reaches them; an
 // unmaterialized chunk reads as zero.
 
 inline constexpr const char* kMapStoreTransferError = "map store transfer is short";
 inline constexpr const char* kMapSequenceRangeError = "map sequence index out of range";
-
-// One store plus its backing.  Maps created while a holder is current share it;
-// the store is not thread-safe, so every map operation holds the mutex.
-struct MapStoreHolder {
-    MapStoreHolder() : MapStoreHolder(make_script_scratch_backing()) {}
-    explicit MapStoreHolder(std::unique_ptr<ScratchBacking> supplied,
-                            const o1::Shape& shape = {})
-        : backing(std::move(supplied)),
-          owned_store(o1::Store::open(shape, *backing)),
-          store(owned_store.get()) {}
-    explicit MapStoreHolder(o1::Store& borrowed) noexcept : store(&borrowed) {}
-    MapStoreHolder(const MapStoreHolder&) = delete;
-    MapStoreHolder& operator=(const MapStoreHolder&) = delete;
-
-    std::unique_ptr<ScratchBacking> backing; // declared first: destroyed last
-    std::unique_ptr<o1::Store> owned_store;
-    o1::Store* store;
-    std::recursive_mutex mutex;
-};
-
-inline std::shared_ptr<MapStoreHolder>& map_store_slot() {
-    static thread_local std::shared_ptr<MapStoreHolder> slot;
-    return slot;
-}
-
-// The store a map created now binds to: the one a MapStoreScope made current,
-// else the calling thread's own, opened when the first map needs it and closed
-// with the last map, snapshot or enumeration that still reads it (so a thread
-// that runs one script after another does not carry the spilled bytes of the
-// last into the next).
-inline std::shared_ptr<MapStoreHolder> map_current_store() {
-    if (auto& scoped = map_store_slot()) return scoped;
-    static thread_local std::weak_ptr<MapStoreHolder> ambient;
-    std::shared_ptr<MapStoreHolder> holder = ambient.lock();
-    if (!holder) {
-        holder = std::make_shared<MapStoreHolder>();
-        ambient = holder;
-    }
-    return holder;
-}
-
-// Makes `holder` the store of every map created on this thread while the scope
-// lives, so a run can own the store its script state lives in.
-class MapStoreScope {
-public:
-    explicit MapStoreScope(std::shared_ptr<MapStoreHolder> holder)
-        : previous_(map_store_slot()) {
-        map_store_slot() = std::move(holder);
-    }
-    MapStoreScope(const MapStoreScope&) = delete;
-    MapStoreScope& operator=(const MapStoreScope&) = delete;
-    ~MapStoreScope() { map_store_slot() = std::move(previous_); }
-
-private:
-    std::shared_ptr<MapStoreHolder> previous_;
-};
 
 inline constexpr std::size_t kMapInlineBytes = 24;
 
@@ -256,6 +185,8 @@ inline constexpr bool is_map_string_v = std::is_same_v<PineMapBare<T>, std::stri
 template <typename T>
 inline constexpr bool is_map_inline_v =
     !is_map_string_v<T> && !MapExternalCodec<PineMapBare<T>>::enabled &&
+    (MapReferenceValue<PineMapBare<T>>::value ||
+     !ElementSlots<PineMapBare<T>>::uses_store()) &&
     std::is_trivially_copyable_v<PineMapBare<T>> &&
     std::is_default_constructible_v<PineMapBare<T>>;
 
@@ -396,6 +327,26 @@ template <typename T>
         return rep;
     }
 }
+
+template <typename T>
+struct MapVisitor {
+    template<class Emit>
+    static void visit(const std::shared_ptr<MapStoreHolder>& holder,
+                      const MapRepOf<T>& rep, Emit&& emit) {
+        auto& store = *holder->store;
+        if constexpr (is_map_string_v<T>) {
+            visit_script_bytes(rep.length, [&](std::uint64_t offset, char* dst, std::size_t n) {
+                if (rep.length <= kMapInlineBytes)
+                    std::memcpy(dst, rep.inline_bytes + offset, n);
+                else if (store.read(rep.external, sizeof(std::uint64_t) + offset, dst, n) != n)
+                    map_invariant_error<std::runtime_error>(kMapStoreTransferError);
+            }, emit);
+        } else {
+            const auto value = map_decode<T>(store, rep, holder);
+            emit(value);
+        }
+    }
+};
 
 template <typename T>
 void map_retain(o1::Store& store, const MapRepOf<T>& rep) {
@@ -546,15 +497,29 @@ public:
     [[nodiscard]] const_iterator begin() const noexcept { return const_iterator(this, 0); }
     [[nodiscard]] const_iterator end() const noexcept { return const_iterator(this, count_); }
 
-    [[nodiscard]] Elem at(std::size_t index) const {
-        if (index >= count_) map_invariant_error<std::runtime_error>(kMapSequenceRangeError);
-        std::lock_guard<std::recursive_mutex> lock(image_->holder->mutex);
+private:
+    Rep read_rep(std::size_t index) const {
         Rep rep{};
         if (image_->holder->store->read(image_->id, index * sizeof(Rep), &rep, sizeof(Rep)) !=
             sizeof(Rep)) {
             map_invariant_error<std::runtime_error>(kMapStoreTransferError);
         }
-        return map_decode<Elem>(*image_->holder->store, rep, image_->holder);
+        return rep;
+    }
+public:
+    [[nodiscard]] Elem at(std::size_t index) const {
+        if (index >= count_) map_invariant_error<std::runtime_error>(kMapSequenceRangeError);
+        std::lock_guard<std::recursive_mutex> lock(image_->holder->mutex);
+        return map_decode<Elem>(*image_->holder->store, read_rep(index), image_->holder);
+    }
+    // Borrow one element (or one chunk of a std::string) per callback.
+    template<class Emit>
+    void visit(Emit&& emit) const {
+        if (empty()) return;
+        std::lock_guard<std::recursive_mutex> lock(image_->holder->mutex);
+        for (std::size_t i = 0; i < count_; ++i)
+            MapVisitor<Elem>::visit(image_->holder, read_rep(i),
+                                    [&](const auto& value) { emit(i, value); });
     }
     [[nodiscard]] Elem operator[](std::size_t index) const { return at(index); }
     [[nodiscard]] Elem front() const { return at(0); }
@@ -637,6 +602,7 @@ public:
 
 private:
     using StoreId = detail::o1::Id;
+    using KeyPolicy = detail::MapKeyIdentityAndStorage<Key>;
     using KeyRep = detail::MapRepOf<Key>;
     using ValueRep = detail::MapRepOf<Value>;
     static_assert(std::is_trivially_copyable_v<KeyRep> &&
@@ -651,8 +617,7 @@ public:
 
 private:
 
-    // A value that is neither a string nor trivially copyable (a handle) is
-    // kept whole in a heap table indexed by slot.
+    // Only the slot number goes in the read cache for these values.
     static constexpr bool kHeapValue =
         !detail::is_map_string_v<Value> && !detail::is_map_inline_v<Value> &&
         !detail::MapExternalCodec<detail::PineMapBare<Value>>::enabled;
@@ -693,7 +658,7 @@ private:
         ReadCache read_cache;
         // Keep 64-bit slot addressing without growing the fixed ReadCache layout.
         std::array<std::uint32_t, ReadCache::capacity> read_cache_slot_high{};
-        std::vector<Value> heap_values;  // used only when kHeapValue
+        std::optional<detail::ElementSlots<Value>> heap_values;
 
         Storage() = default;
         Storage(const Storage&) = delete;
@@ -792,6 +757,7 @@ public:
         auto storage = std::make_shared<Storage>();
         storage->holder = detail::map_current_store();
         std::lock_guard<std::recursive_mutex> lock(storage->holder->mutex);
+        if constexpr (kHeapValue) storage->heap_values.emplace(storage->holder->elements());
         auto tx = storage->store().scope();
         create_objects(*storage, maximum);
         tx.commit();
@@ -833,11 +799,34 @@ public:
         const std::uint64_t slot = found.slot - 1;
         if constexpr (kHeapValue) {
             record_cache(storage, hash, slot, found.key, ValueRep{});
-            return storage.heap_values[slot];
+            return storage.heap_values->get(slot);
         } else {
             const ValueRep rep = load_value_rep(storage, slot);
             record_cache(storage, hash, slot, found.key, rep);
             return detail::map_decode<Value>(storage.store(), rep, storage.holder);
+        }
+    }
+
+    // Callbacks borrow a value only for the call and must not mutate this
+    // map. std::string is delivered as consecutive byte views.
+    template<class Emit>
+    bool visit_value(const Key& key, Emit&& emit) const {
+        auto& storage = require_storage();
+        std::lock_guard<std::recursive_mutex> lock(storage.holder->mutex);
+        const auto found = locate(storage, load_header(storage), key, hash_key(key));
+        if (!found.slot) return false;
+        visit_slot(storage, found.slot - 1, emit);
+        return true;
+    }
+
+    template<class Emit>
+    void visit_values(Emit&& emit) const {
+        auto& storage = require_storage();
+        std::lock_guard<std::recursive_mutex> lock(storage.holder->mutex);
+        std::uint64_t at = load_header(storage).head;
+        for (std::size_t i = 0; at; ++i) {
+            visit_slot(storage, at - 1, [&](const auto& value) { emit(i, value); });
+            at = load_links(storage, at - 1).next;
         }
     }
 
@@ -890,7 +879,7 @@ public:
         header.free_head = slot + 1;
         header.count -= 1;
         save_header(storage, header);
-        if constexpr (kHeapValue) storage.heap_values[slot] = Value{};
+        if constexpr (kHeapValue) storage.heap_values->erase(slot);
         tx.commit();
         return previous;
     }
@@ -930,8 +919,14 @@ public:
         const auto header = load_header(storage);
         sink.u(header.count);
         for (std::uint64_t at = header.head; at != 0;) {
-            hash_key_value(sink, read_key(storage, at - 1));
-            hash_value(sink, read_value(storage, at - 1));
+            {
+                detail::ScriptCacheCharge pin;
+                hash_key_value(sink, read_key(storage, at - 1, pin));
+            }
+            {
+                detail::ScriptCacheCharge pin;
+                hash_value(sink, read_value(storage, at - 1, &pin));
+            }
             at = load_links(storage, at - 1).next;
         }
         // Keep the default map's canonical fold byte-identical. An explicit
@@ -953,7 +948,7 @@ public:
         release_entries(storage, header);
         header.count = header.head = header.tail = header.high_water = header.free_head = 0;
         save_header(storage, header);
-        storage.heap_values.clear();
+        if constexpr (kHeapValue) storage.heap_values->clear();
         tx.commit();
     }
 
@@ -977,7 +972,8 @@ public:
         const detail::MapHeader target_header = load_header(target);
         std::uint64_t new_keys = 0;
         for (std::uint64_t at = source_header.head; at != 0;) {
-            const Key key = read_key(from, at - 1);
+            detail::ScriptCacheCharge key_pin;
+            const Key key = read_key(from, at - 1, key_pin);
             if (locate(target, target_header, key, hash_key(key)).slot == 0) {
                 ++new_keys;
                 if (target_header.max_pairs != 0 &&
@@ -993,8 +989,9 @@ public:
 
         auto tx = target.store().scope();
         for (std::uint64_t at = source_header.head; at != 0;) {
-            const Key key = read_key(from, at - 1);
-            (void)put_locked(target, key, read_value(from, at - 1));
+            detail::ScriptCacheCharge key_pin, value_pin, previous_pin;
+            const Key key = read_key(from, at - 1, key_pin);
+            (void)put_locked(target, key, read_value(from, at - 1, &value_pin), &previous_pin);
             at = load_links(from, at - 1).next;
         }
         tx.commit();
@@ -1025,12 +1022,16 @@ public:
         std::lock_guard<std::recursive_mutex> lock(storage.holder->mutex);
         const detail::MapHeader header = load_header(storage);
         if constexpr (kHeapValue) {
+            auto pin = storage.holder->elements().pin();
             std::vector<Value> result;
             result.reserve(header.count);
             for (std::uint64_t at = header.head; at != 0;) {
-                result.push_back(storage.heap_values[at - 1]);
+                storage.heap_values->visit(at - 1, [&](const Value& value) {
+                    result.push_back(value);
+                });
                 at = load_links(storage, at - 1).next;
             }
+            pin.account(result);
             return result;
         } else {
             auto tx = storage.store().scope();
@@ -1064,7 +1065,7 @@ public:
                    kHeaderBytes + static_cast<std::uint64_t>(header.high_water) * kSlotBytes);
         rebuild_index(*storage, header);
         retain_entries(*storage, header);
-        if constexpr (kHeapValue) storage->heap_values = source.heap_values;
+        if constexpr (kHeapValue) storage->heap_values.emplace(*source.heap_values);
         tx.commit();
         return PineMap(std::move(storage));
     }
@@ -1288,7 +1289,8 @@ private:
     }
 
     static std::uint64_t hash_key(const Key& key) {
-        return static_cast<std::uint64_t>(detail::PineMapKeyHash<Key>{}(key));
+        return static_cast<std::uint64_t>(
+            std::hash<typename KeyPolicy::Identity>{}(KeyPolicy::identity(key)));
     }
 
     static std::uint64_t bucket_of(std::uint64_t hash, std::uint32_t bits) noexcept {
@@ -1302,7 +1304,7 @@ private:
             return detail::map_decode<Key>(store, rep) == key;
         } else {
             (void)store;
-            return detail::PineMapKeyEqual<Key>{}(rep, key);
+            return KeyPolicy::identity(rep) == KeyPolicy::identity(key);
         }
     }
 
@@ -1329,7 +1331,7 @@ private:
             const auto cache_index = &entry - storage.read_cache.entries.data();
             const std::uint64_t slot =
                 (std::uint64_t{storage.read_cache_slot_high[cache_index]} << 32) | entry.slot;
-            return storage.heap_values[slot];
+            return storage.heap_values->get(slot);
         } else {
             return detail::map_decode<Value>(storage.store(), entry.value, storage.holder);
         }
@@ -1343,21 +1345,37 @@ private:
         storage.read_cache.record(hash, static_cast<std::uint32_t>(slot), key, value);
     }
 
-    static Key read_key(Storage& storage, std::uint64_t slot) {
-        return detail::map_decode<Key>(storage.store(), load_key_rep(storage, slot), storage.holder);
+    static Key read_key(Storage& storage, std::uint64_t slot, detail::ScriptCacheCharge& pin) {
+        const auto rep = load_key_rep(storage, slot);
+        if constexpr (detail::is_map_string_v<Key>)
+            pin.pin(detail::script_cache_slot(), rep.length);
+        return detail::map_decode<Key>(storage.store(), rep, storage.holder);
     }
 
-    static Value read_value(Storage& storage, std::uint64_t slot) {
+    static Value read_value(Storage& storage, std::uint64_t slot,
+                            detail::ScriptCacheCharge* pin = nullptr) {
         if constexpr (kHeapValue) {
-            return storage.heap_values[slot];
+            return storage.heap_values->get(slot);
         } else {
-            return detail::map_decode<Value>(storage.store(), load_value_rep(storage, slot), storage.holder);
+            const auto rep = load_value_rep(storage, slot);
+            if constexpr (detail::is_map_string_v<Value>) {
+                if (pin) pin->pin(detail::script_cache_slot(), rep.length);
+            }
+            return detail::map_decode<Value>(storage.store(), rep, storage.holder);
         }
     }
 
+    template<class Emit>
+    static void visit_slot(Storage& storage, std::uint64_t slot, Emit&& emit) {
+        if constexpr (kHeapValue)
+            storage.heap_values->visit(slot, std::forward<Emit>(emit));
+        else
+            detail::MapVisitor<Value>::visit(storage.holder, load_value_rep(storage, slot), emit);
+    }
+
     static void set_heap_value(Storage& storage, std::uint64_t slot, Value&& value) {
-        if (slot >= storage.heap_values.size()) storage.heap_values.resize(slot + 1);
-        storage.heap_values[slot] = std::move(value);
+        if (slot >= storage.heap_values->size()) storage.heap_values->resize(slot + 1);
+        storage.heap_values->set(slot, value);
     }
 
     // Walks the key's bucket.  A bucket entry counts only if it names a slot
@@ -1402,13 +1420,14 @@ private:
         return found;
     }
 
-    static Value put_locked(Storage& storage, const Key& key, Value value) {
+    static Value put_locked(Storage& storage, const Key& key, Value value,
+                            detail::ScriptCacheCharge* previous_pin = nullptr) {
         detail::MapHeader before = load_header(storage);
         const std::uint64_t hash = hash_key(key);
         Located found = locate(storage, before, key, hash);
         if (found.slot != 0) {
             const std::uint64_t slot = found.slot - 1;
-            Value previous = read_value(storage, slot);
+            Value previous = read_value(storage, slot, previous_pin);
             if constexpr (kHeapValue) {
                 set_heap_value(storage, slot, std::move(value));
             } else {
@@ -1430,7 +1449,7 @@ private:
 
         // Encode payloads inside the caller's transaction before linking the
         // new slot. An allocation or I/O error rolls these objects back too.
-        const KeyRep key_rep = detail::map_encode<Key>(storage.store(), key);
+        const KeyRep key_rep = detail::map_encode<Key>(storage.store(), KeyPolicy::stored(key));
         const ValueRep value_rep = detail::map_encode<Value>(storage.store(), value);
         detail::MapHeader after = before;
         std::uint64_t slot = 0;

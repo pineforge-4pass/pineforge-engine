@@ -22,6 +22,15 @@ inline double finite_value(double value, const char* field, const char* prefix =
     return value;
 }
 
+// Enter one row's result, in report order, and return the checked net. The
+// batch and the live report add through this one function: the same rows give
+// the same last bit only when both keep the same two signed totals.
+template<class Sums>
+inline double add_profit(Sums& sums, double pnl) {
+    sums.add(pnl);
+    return finite_value(sums.net(), "summary.net_pnl");
+}
+
 // An instant the platform's calendar cannot express (a failed local-time
 // lookup) is an invalid report timestamp, never a key read from a zeroed value.
 inline void throw_unrepresentable_time(const char* field) {
@@ -44,6 +53,7 @@ inline void validate_trade(const Trade& trade) {
     PF_FINITE_TRADE(max_runup);
     PF_FINITE_TRADE(max_drawdown);
     PF_FINITE_TRADE(commission);
+    PF_FINITE_TRADE(entry_commission);
 #undef PF_FINITE_TRADE
 }
 

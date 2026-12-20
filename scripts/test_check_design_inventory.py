@@ -422,6 +422,44 @@ class MustNotFire(unittest.TestCase):
 
 
 class SelectedRegistrations(unittest.TestCase):
+    def test_keyword_units_supply_only_their_registered_rows(self):
+        fragment = '''pineforge_add_unit_test(test_kw_alpha NO_DEFAULT_ROW
+    DEFINITIONS KW_ALPHA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/kw_alpha"
+    ROWS kw_alpha_one first kw_alpha_two second TWINS kw_alpha_twin third)
+pineforge_add_unit_test(test_kw_beta TWINS kw_beta_twin fourth)
+'''
+        with tree(design(), cmake=UNIT_HELPER + 'set(TEST_SOURCES)\n' + INCLUDES, extra={
+                'tests/lanes.d/kw.cmake': fragment,
+                'tests/test_kw_alpha.cpp': KERNEL_TU,
+                'tests/test_kw_beta.cpp': KERNEL_TU}) as made:
+            _, targets, commands, _, missing = guard.registrations(made.root)
+            self.assertEqual([], missing)
+            self.assertEqual({
+                'test_kw_alpha.cpp': {'kw_alpha_one', 'kw_alpha_two', 'kw_alpha_twin'},
+                'test_kw_beta.cpp': {'test_kw_beta', 'kw_beta_twin'},
+            }, guard.kernel_unit_rows(made.root, targets, commands))
+
+    def test_fixture_stand_ins_are_not_unit_witnesses(self):
+        fragment = '''pineforge_add_unit_test(test_kw_fixture FIXTURE made_up_data.hpp
+    ROWS kw_fixture_one first ARGS kw_arg_one fixtures/data.tsv
+    TWINS kw_fixture_two second kw_fixture_excluded third)
+'''
+        cmake = (UNIT_HELPER + 'set(TEST_SOURCES)\n'
+                 'set(_pf_kernel_absent_rows kw_fixture_excluded)\n' + INCLUDES)
+        with tree(design(), cmake=cmake, extra={
+                'tests/lanes.d/kw.cmake': fragment,
+                'tests/test_kw_fixture.cpp': KERNEL_TU}) as made:
+            names = {'test_kw_fixture', 'kw_fixture_one', 'kw_arg_one', 'kw_fixture_two'}
+            _, targets, commands, _, missing = guard.registrations(made.root)
+            self.assertEqual([], missing)
+            self.assertEqual({}, targets)
+            self.assertEqual(names, commands['${CMAKE_COMMAND}'])
+            (made.root / 'tests/made_up_data.hpp').touch()
+            _, targets, commands, _, missing = guard.registrations(made.root)
+            self.assertEqual([], missing)
+            self.assertEqual({'test_kw_fixture.cpp': names},
+                             guard.kernel_unit_rows(made.root, targets, commands))
+
     def test_explicit_unit_registration_after_the_source_list_loop(self):
         cmake = (UNIT_HELPER + FILTER_HELPER
                  + 'set(TEST_SOURCES test_kernel_one test_via_local test_adapter_one)\n'

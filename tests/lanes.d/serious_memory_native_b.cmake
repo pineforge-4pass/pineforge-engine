@@ -1,0 +1,3 @@
+list(APPEND TEST_SOURCES test_serious_memory_native_b)
+pineforge_add_unit_test(test_serious_memory_native_b)
+set_tests_properties(test_serious_memory_native_b PROPERTIES LABELS "mem;LAB-DISKSCRATCH")

@@ -83,6 +83,13 @@ public:
     double average() const { return position_entry_price_; }
     double net() const { return net_profit_sum_; }
     double marked(double price) const { return marked_equity(price); }
+    double quote(double price, double qty) const { return calc_commission_at(price, qty, 1.0); }
+    double paid(const PyramidEntry& lot) const { return open_entry_commission(lot); }
+    execution::AccountEffectProjection project_opening(double units, double price) {
+        initial_capital_ = 0.125;
+        return project_native_settlement_v1(order_action::Transact{units},
+            execution::Fill{price, "entry", "", 100, 0.0});
+    }
     int64_t cycle() const { return position_cycle_seq_; }
     const auto& lots() const { return pyramid_entries_; }
     const auto& rows() const { return trades_; }
@@ -213,14 +220,14 @@ void historical_costs_are_not_repriced() {
     Book b;
     b.fee(CommissionType::PERCENT,1);
     CHECK(b.settle(order_action::Transact{2},100).status==execution::Status::Applied);
-    CHECK(b.lots()[0].entry_commission_account==2);
+    CHECK(b.lots()[0].entry_fee(2)==2);
     near(b.marked(100),9998);
     b.fx(2);
     CHECK(b.settle(order_action::Reduce{1},100).status==execution::Status::Applied);
     CHECK(b.rows().size()==1);
     if(!b.rows().empty()) near(b.rows()[0].commission,3); // entry1 at FX1 + exit2 at FX2
     near(b.net(),-3);
-    if(!b.lots().empty()) near(b.lots()[0].entry_commission_account,1);
+    if(!b.lots().empty()) near(b.lots()[0].entry_fee(2),2);
     near(b.marked(100),9996);
 
     Book ticket;
@@ -229,7 +236,7 @@ void historical_costs_are_not_repriced() {
     near(ticket.marked(100),9994);
     CHECK(ticket.settle(order_action::Reduce{1},100).status==execution::Status::Applied);
     if(!ticket.rows().empty()) near(ticket.rows()[0].commission,8); // allocated entry2 + this exit6
-    if(!ticket.lots().empty()) near(ticket.lots()[0].entry_commission_account,4);
+    if(!ticket.lots().empty()) near(ticket.lots()[0].entry_fee(3),6);
     near(ticket.marked(100),9988);
     CHECK(ticket.settle(execution::Flatten{},100).status==execution::Status::Applied);
     near(ticket.net(),-18); // one entry ticket6 plus two exit tickets6 each
@@ -315,7 +322,7 @@ void quoted_fee_overrides_unsuitable_modeled_rate() {
     CHECK(opened.closed_units==0 && opened.opened_units==2);
     CHECK(inf.position()==2 && inf.lots().size()==1);
     if(!inf.lots().empty()) {
-        near(inf.lots()[0].entry_commission_account,7);
+        near(inf.lots()[0].entry_fee(2),7);
         CHECK(inf.lots()[0].entry_id=="Q" && inf.lots()[0].qty==2);
         CHECK(inf.lots()[0].entry_incarnation==70);
     }
@@ -378,7 +385,7 @@ void zero_fee_waiver_and_rebate() {
     CHECK(r.status==execution::Status::Applied);
     CHECK(rebate.lots().size()==1);
     if(!rebate.lots().empty()) {
-        near(rebate.lots()[0].entry_commission_account,-5);
+        near(rebate.lots()[0].entry_fee(2),-5);
         CHECK(rebate.lots()[0].entry_id=="R");
     }
     near(rebate.marked(100), 10005);
@@ -402,6 +409,33 @@ void zero_fee_waiver_and_rebate() {
     near(rebate.marked(100),10005);
 }
 
+void first_opening_uses_the_weighted_mark() {
+    Book book;
+    const auto quote = book.project_opening(3, 0.1);
+    CHECK(quote.status == execution::Status::Applied);
+    // Derived from rule 17 (machine play); no TradingView reading
+    CHECK(quote.marked_equity == 0.125 + (0.1 - (3 * 0.1) / 3) * 3);
+    CHECK(book.settle(order_action::Transact{3}, 0.1).status == execution::Status::Applied);
+    CHECK(quote.marked_equity == book.marked(0.1));
+}
+
+void unsupported_fee_has_no_quote() {
+    Book book;
+    book.fee(static_cast<CommissionType>(3), 1);
+    // Derived from the general path (no special case); no TradingView reading; internal: no visible output
+    CHECK(std::isnan(book.quote(100, 2)));
+}
+
+void missing_payment_does_not_use_the_current_schedule() {
+    Book book;
+    book.fee(CommissionType::CASH_PER_ORDER, 7);
+    PyramidEntry lot{100, 1000, 2, "seed"};
+    // Derived from the general path (no special case); no TradingView reading; internal: no visible output
+    CHECK(book.paid(lot) == 0);
+    lot.entry_commission_account = std::numeric_limits<double>::quiet_NaN();
+    CHECK(std::isnan(book.paid(lot)));
+}
+
 void native_percent_fee_uses_absolute_resolved_notional() {
     Book native;
     native.fee(CommissionType::PERCENT, 1.0);
@@ -409,7 +443,7 @@ void native_percent_fee_uses_absolute_resolved_notional() {
                                       "NEG", 84);
     CHECK(opened.status==execution::Status::Applied);
     CHECK(native.lots().size()==1);
-    if(!native.lots().empty()) near(native.lots()[0].entry_commission_account,2);
+    if(!native.lots().empty()) near(native.lots()[0].entry_fee(2),2);
     near(native.marked(-100),9998);
 
     const auto flat = native.settle(execution::Flatten{}, -100, "NEG-X", 85);
@@ -429,7 +463,7 @@ void quote_split_does_not_reprice_entry_costs() {
     near(mark0, 10000);
     CHECK(b.settle(order_action::Transact{4},100,"E",90,8).status==execution::Status::Applied);
     CHECK(b.lots().size()==1);
-    if(!b.lots().empty()) near(b.lots()[0].entry_commission_account,8);
+    if(!b.lots().empty()) near(b.lots()[0].entry_fee(4),8);
     near(b.marked(100),9992);
     near(mark0 - b.marked(100),8);
 
@@ -446,7 +480,7 @@ void quote_split_does_not_reprice_entry_costs() {
         near(b.rows()[0].pnl,-16);
     }
     if(!b.lots().empty()) {
-        near(b.lots()[0].entry_commission_account,4); // residue of the one ticket
+        near(b.lots()[0].entry_fee(2),4); // two units of the six
         CHECK(b.lots()[0].entry_id=="F" && b.lots()[0].entry_incarnation==91);
         CHECK(b.lots()[0].qty==2 && b.lots()[0].price==100);
         CHECK(b.lots()[0].entry_comment=="native");
@@ -487,8 +521,8 @@ void quote_split_across_closed_lots() {
     CHECK(split.settle(order_action::Transact{2},100,"B",41,6).status==execution::Status::Applied);
     CHECK(split.lots().size()==2 && split.position()==3);
     if(split.lots().size()==2) {
-        near(split.lots()[0].entry_commission_account,6);
-        near(split.lots()[1].entry_commission_account,6);
+        near(split.lots()[0].entry_fee(1),6);
+        near(split.lots()[1].entry_fee(2),6);
     }
     near(split.marked(100),9988);
     const double before = split.marked(100);
@@ -517,13 +551,34 @@ void quote_split_across_closed_lots() {
     }
 }
 
+void equal_units_bear_equal_ticket_shares() {
+    // Recorded on TradingView (2026-12-15): round each ticket share separately, derived numbers
+    // A unit gets one third whether it closes first, closes last or opens.
+    for (double charge : {1.0, -1.0}) {
+        for (int closed : {1, 2, 3}) {
+            Book book;
+            book.seed(std::vector<double>(closed, 1.0));
+            const auto result = book.settle(order_action::Transact{-3}, 100, "turn", 99, charge);
+            CHECK(result.status == execution::Status::Applied);
+            CHECK(result.current_ticket == charge);
+            CHECK(book.rows().size() == static_cast<std::size_t>(closed));
+            for (std::size_t i = 0; i < book.rows().size(); ++i)
+                CHECK(book.rows()[i].commission == charge * 0.3333333333);
+            CHECK(book.lots().size() == (closed < 3 ? 1u : 0u));
+            if (!book.lots().empty())
+                CHECK(book.paid(book.lots().front()) ==
+                      charge * (closed == 1 ? 0.6666666667 : 0.3333333333));
+        }
+    }
+}
+
 void quantity_quoted_fees_are_not_tickets() {
     Book per;
     per.fee(CommissionType::CASH_PER_CONTRACT, 2);
     const double mark0 = per.marked(100);
     CHECK(per.settle(order_action::Transact{3},100,"C",60).status==execution::Status::Applied);
     CHECK(per.lots().size()==1);
-    if(!per.lots().empty()) near(per.lots()[0].entry_commission_account,6);
+    if(!per.lots().empty()) near(per.lots()[0].entry_fee(3),6);
     near(per.marked(100),9994);
     near(mark0 - per.marked(100),6);
     const auto cross = per.settle(order_action::Transact{-5},100,"X",61);
@@ -531,7 +586,7 @@ void quantity_quoted_fees_are_not_tickets() {
     CHECK(cross.closed_units==3 && cross.opened_units==-2);
     CHECK(per.position()==-2 && per.lots().size()==1 && per.rows().size()==1);
     if(!per.rows().empty()) near(per.rows()[0].commission,12); // allocated 6 + exit 3*2
-    if(!per.lots().empty()) near(per.lots()[0].entry_commission_account,4); // open 2*2
+    if(!per.lots().empty()) near(per.lots()[0].entry_fee(2),4); // open 2*2
     near(per.marked(100),9984); // 10000-12-4; close+open quantity quotes, not one ticket
 }
 
@@ -704,9 +759,13 @@ int main() {
     transact_same_side_and_reduce_cannot_flip();
     quoted_fee_overrides_unsuitable_modeled_rate();
     zero_fee_waiver_and_rebate();
+    first_opening_uses_the_weighted_mark();
+    unsupported_fee_has_no_quote();
+    missing_payment_does_not_use_the_current_schedule();
     native_percent_fee_uses_absolute_resolved_notional();
     quote_split_does_not_reprice_entry_costs();
     quote_split_across_closed_lots();
+    equal_units_bear_equal_ticket_shares();
     quantity_quoted_fees_are_not_tickets();
     quoted_no_effect_and_nonfinite_are_refused();
     finite_zero_and_negative_prices();

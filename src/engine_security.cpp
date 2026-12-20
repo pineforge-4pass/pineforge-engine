@@ -36,9 +36,6 @@ std::vector<Bar> runtime_subdivide(const Bar& bar, RuntimeSubdivision subdivisio
     return internal::synthesize_lower_tf_bars(bar, subdivision.ratio, subdivision.seconds);
 }
 
-bool BacktestEngine::runtime_context_early_close_completes() const {
-    return session_template_knows_early_close();
-}
 // Internal to native_calendar.cpp and declared by this one caller: see its definition there.
 namespace native_calendar { inline namespace native_calendar_v2 { void forget_interval_days() noexcept; } }
 // --- register_security_eval ---
@@ -61,30 +58,10 @@ void BacktestEngine::register_security_eval(int sec_id, const std::string& reque
             state.aggregator = TimeframeAggregator(requested_tf, evaluator_input_tf,
                 syminfo_.timezone, syminfo_.session);
         }
-        // ratio <= 0: passthrough (same or finer timeframe)
-        state.aggregator.set_early_close_completes(
-            session_template_knows_early_close());
     }
+    apply_request_calendar(state.aggregator, requested_tf);
     security_eval_states_.push_back(std::move(state));
 }
-
-// Whether an early close (a session-day ending before its template's end)
-// completes a calendar period. Keyed by the instrument class in
-// SymInfo::type -- the vocabulary the frozen C ABI's strategy_set_syminfo_type
-// fixes ("stock" / "futures" / "index" / "fund" vs the continuous-session
-// OTC classes "forex" / "cfd" / "crypto"), so the rule is the kernel's own
-// market-structure classification, not a source-language one (the source-runtime extraction
-// ruling, ADR-0001). OTC classes never close a day early: their session
-// template has no holiday knowledge, so the period completes on the next
-// session's first bar instead (the OANDA pins in timeframe.hpp).
-bool BacktestEngine::session_template_knows_early_close() const {
-    std::string kind = syminfo_.type;
-    for (char& c : kind) {
-        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-    }
-    return kind != "forex" && kind != "cfd" && kind != "crypto";
-}
-
 
 void BacktestEngine::dispatch_security_eval(SecurityEvalState& state,
                                             const Bar& bar, bool publish,
@@ -116,113 +93,104 @@ bool BacktestEngine::native_fixed_security_clock(const SecurityEvalState& state)
     return chart_seconds > 0 && requested > chart_seconds && requested % chart_seconds != 0;
 }
 
-std::optional<AggregatedBar> BacktestEngine::next_native_fixed_security_bar(
-        SecurityEvalState& state, int64_t horizon_ms,
-        int64_t input_ms, int64_t next_input_ms) {
-    while (auto completed = state.aggregator.next_fixed_completion(
-               state.fixed_clock, horizon_ms, input_ms, next_input_ms)) {
-        const bool native = substitute_native_security_bar(
-            state, completed->bar, completed->sub_bar_count > 0);
-        if (native || completed->sub_bar_count > 0) return completed;
-        // An unobserved period with no authoritative row has no payload.
-    }
-    return std::nullopt;
+void BacktestEngine::feed_security_eval_state(
+        SecurityEvalState& state, const Bar& input_bar, bool confirmed, std::optional<int64_t> next) {
+    feed_security_eval_state(state, input_bar,
+        security_input_tf_.empty() ? input_tf_ : security_input_tf_, confirmed, next);
 }
 
-void BacktestEngine::feed_security_eval_state(
-        SecurityEvalState& state, const Bar& input_bar, bool confirmed) {
-    feed_security_eval_state(state, input_bar,
-        security_input_tf_.empty() ? input_tf_ : security_input_tf_, confirmed);
+AggregatedBar BacktestEngine::aggregate_request_input(TimeframeAggregator& aggregator,
+        const Bar& bar, const std::string& input, const std::string& target,
+        std::optional<int64_t> next, std::optional<int64_t> caller_close,
+        bool confirmed, const SessionDates& dates,
+        const std::string& timezone, const std::string& session) {
+    if (!dates.empty() && aggregator.is_active()) {
+        const auto requested = native_calendar::parse_timeframe(target);
+        const auto period = requested
+            ? dated_period(dates, bar.timestamp, *requested, timezone, session) : std::nullopt;
+        if (period) {
+            const auto step = native_calendar::parse_timeframe(input);
+            const auto child = step
+                ? dated_period(dates, bar.timestamp, *step, timezone, session) : std::nullopt;
+            if (child) {
+                // The caller may close beyond its final print. Do not spend
+                // that close while another input before it is still to come.
+                auto horizon = caller_close ? std::max(child->close, *caller_close) : child->close;
+                const auto* day = dated_session(dates, bar.timestamp);
+                if (day && day->second == period->close && child->close < day->second
+                    && day->second - child->close < child->close - child->open
+                    && (!next || *next >= day->second)) {
+                    // This was the last whole slot. A print in the clipped
+                    // slot, when present, must be included before closing.
+                    horizon = std::max(horizon, day->second);
+                }
+                if (next && *next > bar.timestamp) {
+                    horizon = std::min(horizon, *next);
+                    // A raw input off the regular grid can still belong to
+                    // this period. Include it before publishing the close.
+                    if (horizon >= period->close && (!day || *next < day->second)) {
+                        const auto after = dated_period(dates, *next, *requested, timezone, session);
+                        if (after && after->open == period->open) horizon = bar.timestamp;
+                    }
+                }
+                return aggregator.feed(bar, *period, horizon);
+            }
+        }
+    }
+    if (aggregator.calendar_period() == CalendarPeriod::NONE)
+        return aggregator.feed(bar, next, caller_close, NativeCloseConfirmation{confirmed});
+    return aggregator.feed(bar, next, caller_close, input, target,
+        aggregator.native_period_confirmation(target, input, confirmed));
 }
 
 void BacktestEngine::feed_security_eval_state(
         SecurityEvalState& state, const Bar& input_bar, const std::string& feed_tf,
-        bool confirmed) {
-    // The next input bar's timestamp (0 when unknown) lets a calendar
-    // bucket complete on the period's actual last input bar -- see
-    // security_next_input_ms_.
-    AggregatedBar ab = state.aggregator.feed(
-        input_bar, security_next_input_ms_, 0, feed_tf, state.tf,
-        state.aggregator.native_period_confirmation(state.tf, feed_tf, confirmed));
-    if (ab.current_reached_end && feed_tf == input_tf_ && feed_tf == script_tf_) {
+        bool confirmed, std::optional<int64_t> next) {
+    const auto result = aggregate_security_input(state, input_bar, feed_tf, confirmed, next);
+    if (result.earlier_completion)
+        evaluate_security_completion(state, result.earlier_completion->bar,
+                                     result.earlier_completion->sub_bar_count,
+                                     security_eval_ambient(state));
+    if (result.is_complete)
+        evaluate_security_completion(state, result.bar, result.sub_bar_count,
+                                     security_eval_ambient(state));
+}
+
+void BacktestEngine::evaluate_security_completion(
+        SecurityEvalState& state, const Bar& bucket, int input_count, SecurityEvalAmbient asked) {
+    state.current_bar = bucket;
+    state.current_sub_bar_count = input_count;
+    const auto index = state.eval_complete_count++;
+    const auto scope = AmbientEmaSeedingScope::raise(
+        NativeExecutionConsumer::bound(*this).pump_ambient(), asked.ema_na_warmup);
+    dispatch_security_eval(state, bucket, true, index);
+}
+
+AggregatedBar BacktestEngine::aggregate_security_input(
+        SecurityEvalState& state, const Bar& input_bar, const std::string& feed_tf,
+        bool confirmed, std::optional<int64_t> next) {
+    // An input on a finer feed cannot confirm the chart's own end.
+    if (confirmed && state.aggregator.supports_fixed_completion())
+        confirmed = script_tf_seconds_ > 0
+            && (feed_tf == script_tf_ || internal::tf_to_clock_seconds(feed_tf) == script_tf_seconds_);
+    // A known successor can identify the last input of a short session.
+    AggregatedBar ab = aggregate_request_input(state.aggregator, input_bar, feed_tf, state.tf,
+        next, std::nullopt, confirmed, daily_stamp_calendar_, syminfo_.timezone, syminfo_.session);
+    // The consumer owns the chart pairing, including for a native host
+    // without a source adapter. Only a primary chart input closes both.
+    if (ab.current_reached_end && feed_tf == security_input_tf_
+        && !NativeExecutionConsumer::bound(*this).aggregates_input()) {
         ab = state.aggregator.complete_boundary_input(ab);
     }
     state.feed_count++;
-    const auto evaluate = [&](Bar& bucket, int input_count) {
-        // The aggregator decided WHEN the bucket completes; a native feed for
-        // this timeframe decides WHAT it closed at (the settlement / official
-        // print).
-        substitute_native_security_bar(state, bucket);
-        state.current_bar = bucket;
-        state.current_sub_bar_count = input_count;
-        state.eval_complete_count++;
-        // The host's ambient settings for this evaluation
-        // (security_eval_ambient; none by default), on the pump's runtime
-        // block when it has one. The EMA seeding default is raised only: with
-        // no answer the value in force stands, and a scope that already holds
-        // it raised is never lowered.
-        RuntimeAmbient* const ambient = NativeExecutionConsumer::bound(*this).pump_ambient();
-        const SecurityEvalAmbient asked = security_eval_ambient(state);
-        const bool ema_na_warmup_in_force =
-            ambient ? ambient->ema_na_warmup : ta::ema_na_warmup_flag();
-        AmbientEmaSeedingScope seeding_scope(
-            ambient, ema_na_warmup_in_force || asked.ema_na_warmup);
-        dispatch_security_eval(state, bucket, true, state.eval_complete_count - 1);
-    };
-    if (ab.earlier_completion) {
-        auto& earlier = *ab.earlier_completion;
-        evaluate(earlier.bar, earlier.sub_bar_count);
-    }
+    if (ab.earlier_completion) substitute_native_security_bar(state, ab.earlier_completion->bar);
     if (ab.is_complete) {
-        evaluate(ab.bar, ab.sub_bar_count);
+        substitute_native_security_bar(state, ab.bar);
     } else {
         state.current_bar = ab.bar;
         state.current_sub_bar_count = ab.sub_bar_count;
     }
-    // An input bar that opens its intraday bucket can also end it: the
-    // bucket's earlier slots hold no bar and this bar's end reaches the
-    // bucket's end. The aggregator's real-end rule runs only on a merge, and
-    // an input that first closes the previous, lazily held bucket returns
-    // that bucket, so this one is finalized here, as one more completed
-    // bar on the same input (#1423). Requests of a day or longer (D, W, M,
-    // "1440") keep their own rules. Only an input that is the script's own
-    // bar (as wide as it) ends a chart bar here; on a chart aggregated from
-    // finer inputs, or a run that declares no script timeframe, the bucket
-    // keeps its lazy seal at the next input. The session-day's close caps the
-    // end of its last bucket, as the boundary writer caps it: a close off the
-    // bucket grid falls inside that bucket's grid cell, so the next bucket's
-    // open cannot show that this bar reaches it (#1466).
-    const int64_t width = internal::tf_to_clock_seconds(feed_tf) * int64_t{1000};
-    const int own_bucket_seconds = internal::tf_to_clock_seconds(state.tf);
-    const auto input_ends = [&] {
-        const int64_t input_end = input_bar.timestamp + width;
-        if (state.aggregator.bucket_open_ms(input_end)
-                != state.aggregator.bucket_open_ms(input_bar.timestamp)) {
-            return true;
-        }
-        const int64_t grid_close = internal::aggregate_grid_close_ms(
-            input_bar.timestamp, own_bucket_seconds, syminfo_.timezone, syminfo_.session);
-        return input_bar.timestamp < grid_close && input_end >= grid_close;
-    };
-    if (confirmed && width > 0 && own_bucket_seconds > 0 && own_bucket_seconds < kSecPerDay
-        && script_tf_seconds_ > 0 && width == int64_t{script_tf_seconds_} * 1000
-        && state.aggregator.has_pending_partial() && input_ends()) {
-        AggregatedBar own = state.aggregator.complete_pending_partial();
-        if (own.is_complete) {
-            state.current_sub_bar_count = own.sub_bar_count;
-            substitute_native_security_bar(state, own.bar);
-            state.current_bar = own.bar;
-            state.eval_complete_count++;
-            RuntimeAmbient* const ambient = NativeExecutionConsumer::bound(*this).pump_ambient();
-            const SecurityEvalAmbient asked = security_eval_ambient(state);
-            const bool ema_na_warmup_in_force =
-                ambient ? ambient->ema_na_warmup : ta::ema_na_warmup_flag();
-            AmbientEmaSeedingScope seeding_scope(
-                ambient, ema_na_warmup_in_force || asked.ema_na_warmup);
-            dispatch_security_eval(state, own.bar, true,
-                                   state.eval_complete_count - 1);
-        }
-    }
+    return ab;
 }
 
 }  // namespace pineforge

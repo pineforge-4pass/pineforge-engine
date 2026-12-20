@@ -5,7 +5,8 @@
 // driven twice: once through NativeStrategyHost directly, once through the C
 // API in test_native_c_api.c. Closed trades, the physical position and the
 // whole recorded event history must be identical, for a market entry and for
-// a kernel-sized (L3) one. The pure-C behaviour suite runs after them.
+// kernel-sized entries with explicit and default sizing. The pure-C behaviour
+// suite runs after them.
 //
 // Nothing here reaches a source or compat header: this is a kernel test and
 // builds in the kernel-only profile.
@@ -14,7 +15,6 @@
 
 #include <pineforge/native_host.hpp>
 
-#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -104,12 +104,10 @@ private:
     int calculations_ = 0;
 };
 
-void collect_cpp(TwinHost& host, pf_twin_result& out) {
+void collect_cpp(pineforge::NativeStrategyHost& host, pf_twin_result& out,
+                 const pf_bar_t* bars, int n) {
     std::memset(&out, 0, sizeof(out));
 
-    const pf_bar_t* bars = pf_twin_bars(nullptr);
-    int n = 0;
-    pf_twin_bars(&n);
     host.run(reinterpret_cast<const pineforge::Bar*>(bars), n);
     out.completed =
         host.native_state().kind == pineforge::NativeLifecycleKind::Completed ? 1 : 0;
@@ -558,7 +556,8 @@ void compare_pyramid(const pf_twin_result& c, const pf_twin_result& cpp) {
               && A.lots[1].entry_incarnation < A.lots[2].entry_incarnation, "A: incarnations grow");
         check(std::strcmp(B.lots[0].entry_label, "L2") == 0 && same(B.lots[0].signed_units, 1.5),
               "B: L2's remainder");
-        check(same(B.lots[0].entry_commission, PF_TWIN_PYRAMID_FEE * 0.75), "B: fee share follows units");
+        // Rule 17: L2 keeps 1.5 of 2 units, so its share is 2 * 1.5 / 2 = 1.5 exactly.
+        check(same(B.lots[0].entry_commission, 1.5), "B: fee share follows units");
         check(B.lots[0].entry_incarnation == A.lots[1].entry_incarnation, "B: L2 keeps its incarnation");
         check(B.lots[1].entry_incarnation == A.lots[2].entry_incarnation, "B: L3 keeps its incarnation");
         check(B.lots[0].cycle == A.lots[0].cycle, "B: same cycle");
@@ -568,11 +567,9 @@ void compare_pyramid(const pf_twin_result& c, const pf_twin_result& cpp) {
               && std::strcmp(C.lots[0].entry_comment, "flip") == 0, "C: the reversal's identity");
         check(C.lots[0].cycle == A.lots[0].cycle + 1, "C: a new cycle");
         check(C.lots[0].entry_incarnation > B.lots[1].entry_incarnation, "C: a later incarnation");
-        // The reversal (2.5 closed + 1 opened = 3.5 units) split its one ticket
-        // by units: the short lot carries 1 / 3.5 of it.
-        check(same(C.lots[0].entry_commission, PF_TWIN_PYRAMID_FEE * (1.0 / 3.5))
-              || std::abs(C.lots[0].entry_commission - PF_TWIN_PYRAMID_FEE * (1.0 / 3.5)) < 1e-12,
-              "C: the reversal's ticket share");
+        // expectation corrected: 2 * 1 / (2.5 + 1) -> 0.5714285714, because rule 17
+        // rounds the new short's share of the reversal ticket to ten significant digits.
+        check(same(C.lots[0].entry_commission, 0.5714285714), "C: the reversal's ticket share");
         check(same(C.lots[0].unrealized_pnl,
                    (C.lots[0].entry_price - C.lots[0].mark) * 1.0 - C.lots[0].entry_commission),
               "C: fee-net short pnl at the mark");
@@ -628,8 +625,51 @@ void run_twin(const char* arm, bool sized, int (*c_arm)(pf_twin_result*)) {
         fail("configure_native refused the twin specification", host.last_error());
         return;
     }
-    collect_cpp(host, from_cpp);
+    int n;
+    const auto* bars = pf_twin_bars(&n);
+    collect_cpp(host, from_cpp, bars, n);
     compare(arm, from_c, from_cpp);
+}
+
+void run_sizing_defaults_twin(const char* label, pineforge::NativeFeeKind kind,
+                              double fee, double expected_units) {
+    class DefaultSizedHost final : public pineforge::NativeStrategyHost {
+        void on_native_bar(const pineforge::Bar&, const pineforge::NativeDecisionContext& at) override {
+            no::Request request;
+            if (at.coordinate.interval_index == 0) {
+                no::Sized sized;
+                sized.basis = no::EquityFraction{0.5};
+                request.intent = sized;
+            } else if (at.coordinate.interval_index == 1) {
+                request.intent = no::Flatten{};
+            } else {
+                return;
+            }
+            check(submit(request).status == no::SubmitStatus::Accepted,
+                  "sizing defaults: C++ command refused");
+        }
+    } host;
+    const pf_bar_t bars[] = {
+        {100, 100, 100, 100, 1, 0},
+        {125, 125, 125, 125, 1, 300000},
+        {130, 130, 130, 130, 1, 600000},
+    };
+    pf_twin_result from_c{}, from_cpp{};
+    check(pf_twin_run_c_sizing_defaults(&from_c, bars, 3, static_cast<uint32_t>(kind), fee) == 0,
+          "sizing defaults: C command refused");
+    auto spec = twin_spec();
+    spec.fee_kind = kind;
+    spec.fee_value = fee;
+    spec.quantity_grid = 1.0;
+    if (host.configure_native(spec).status != pineforge::NativeSetupStatus::Applied) {
+        fail("configure_native refused the sizing defaults twin", host.last_error());
+        return;
+    }
+    collect_cpp(host, from_cpp, bars, 3);
+    compare(label, from_c, from_cpp);
+
+    check(same(from_c.trades[0].entry_price, 125.0), "sizing defaults: expected a gap fill");
+    check(same(from_c.trades[0].qty, expected_units), "wrong size at acceptance", label);
 }
 
 }  // namespace
@@ -637,6 +677,11 @@ void run_twin(const char* arm, bool sized, int (*c_arm)(pf_twin_result*)) {
 int main() {
     run_twin("market", false, &pf_twin_run_c_market);
     run_twin("sized", true, &pf_twin_run_c_sized);
+    // Half of 10000 buys 50 units at 100 before fees. Keep the size through the gap to 125.
+    // floor(5000 / 101) = 49, floor(5000 / (100 + 4)) = 48, floor((5000 - 250) / 100) = 47.
+    run_sizing_defaults_twin("percent", pineforge::NativeFeeKind::Percent, 1, 49);
+    run_sizing_defaults_twin("per unit", pineforge::NativeFeeKind::CashPerUnit, 4, 48);
+    run_sizing_defaults_twin("per order", pineforge::NativeFeeKind::CashPerExecution, 250, 47);
     run_pyramid_twin();
     run_cancel_where_twin();
 

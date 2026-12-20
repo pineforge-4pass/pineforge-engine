@@ -306,7 +306,7 @@ MIN_IDENTIFIER_LENGTH = 3
 ARCHIVE_IDENTIFIER = re.compile(
     r"(?<![A-Za-z0-9_])[A-Za-z_][A-Za-z0-9_]{%d,}(?![A-Za-z0-9_])"
     % (MIN_IDENTIFIER_LENGTH - 1))
-BACKTICKED = re.compile(r"`([^`]+)`")
+BACKTICKED = re.compile(r"``(.*?)``|`([^`]+)`")
 
 # How to write a copy of the archive without its debug information, in the
 # order the checker tries them. All three keep the archive an archive and keep
@@ -410,6 +410,10 @@ DEBUG_ONLY_MARK = "absent under NDEBUG"
 def ruled_entries(adr_text: str) -> Ruled:
     """The first column of every table row in the ADR's residual section.
 
+    Single backticks enclose a token with whitespace trimmed. Double backticks
+    preserve single backticks and drop one padding space at each end if both
+    ends have one.
+
     A backticked token that is a plain identifier is ruled by name; a token with
     spaces or punctuation is a ruled text, and it rules exactly that text (a
     text is covered only by a row that spells all of it -- R5 lane
@@ -434,8 +438,10 @@ def ruled_entries(adr_text: str) -> Ruled:
         first = cells[1]
         scoped = len(cells) > 2 and HEADER_ONLY_MARK in cells[2]
         debug = len(cells) > 2 and DEBUG_ONLY_MARK in cells[2]
-        for token in BACKTICKED.findall(first):
-            token = token.strip()
+        for double, single in BACKTICKED.findall(first):
+            if double.startswith(" ") and double.endswith(" "):
+                double = double[1:-1]
+            token = double or single.strip()
             if "/" in token:
                 continue
             if IDENTIFIER.fullmatch(token):
@@ -1441,6 +1447,9 @@ def check(archive: Path, adr: Path = ADR, *, evidence_dir: Path | None = None,
             "findings": [finding.__dict__ for finding in findings]}, indent=2) + "\n")
     for finding in findings:
         print("check_kernel_residuals: " + str(finding), file=sys.stderr)
+    if findings:
+        print(f"PINVALUE test_kernel_residuals: nm={len(nm_lines)} strings={len(strings_lines)}",
+              file=sys.stderr)
     verdict = "FAIL" if findings else "OK"
     print(f"kernel residuals: {archive.name}: linkable surface = "
           f"{len(nm_lines)} nm -C lines and {len(strings_lines)} strings -a lines "

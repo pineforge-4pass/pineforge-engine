@@ -185,6 +185,52 @@ void test_hourly_over_quarter_hour() {
     }
 }
 
+void test_split_session_late_open_interval() {
+    scenario = "split session hourly intervals follow the daily open";
+    const auto regular = utc_ms(2024, 1, 2, 9, 30);
+    const auto late = utc_ms(2024, 1, 3, 10, 15);
+    auto bars = quarter_hour_bars(9);
+    for (int i = 0; i < 2; ++i) bars[i].timestamp = regular + i * kQuarter;
+    for (int i = 0; i < 7; ++i) bars[i + 2].timestamp = late + i * kQuarter;
+    const Bar daily[] = {hand_aggregate(bars, 0, 2, regular), hand_aggregate(bars, 2, 7, late)};
+
+    NativeRunSpec spec = base_spec("15", "15", "split-session-interval");
+    spec.session = "0930-1200,1300-1600";
+    NativeTimeframeSubscription hourly;
+    hourly.tf = "60";
+    spec.subscriptions.push_back(hourly);
+    SeriesHost host;
+    CHECK(host.configure_native(spec).status == NativeSetupStatus::Applied);
+    CHECK(host.set_native_security_feed("D", daily, 2));
+    host.run(bars.data(), static_cast<int>(bars.size()), "15", "15", false, 4,
+             MagnifierDistribution::ENDPOINTS);
+    CHECK(host.last_error().empty());
+    CHECK(host.deliveries.size() == 3);
+    if (host.deliveries.size() != 3) return;
+
+    // The regular first hour starts at the open. The late day starts
+    // a full hour at its own stamp, then trades only until the break.
+    const auto& first = host.deliveries[0];
+    CHECK(first.bar.timestamp == regular);
+    CHECK(first.context.interval.open_ms == regular);
+    CHECK(first.context.interval.next_period_open_ms == utc_ms(2024, 1, 2, 10, 30));
+
+    const auto& shifted = host.deliveries[1];
+    check_bucket(shifted.bar, hand_aggregate(bars, 2, 4, late), "late first hour");
+    CHECK(shifted.context.interval.open_ms == shifted.bar.timestamp);
+    CHECK(shifted.context.interval.eligible_open_ms == late);
+    CHECK(shifted.context.interval.last_traded_close_ms == late + kHour);
+    CHECK(shifted.context.interval.next_period_open_ms == late + kHour);
+    CHECK(shifted.context.interval.next_input_open_ms == late + kHour);
+
+    const auto& before_break = host.deliveries[2];
+    CHECK(before_break.bar.timestamp == late + kHour);
+    CHECK(before_break.context.interval.open_ms == before_break.bar.timestamp);
+    CHECK(before_break.context.interval.last_traded_close_ms == utc_ms(2024, 1, 3, 12));
+    CHECK(before_break.context.interval.next_period_open_ms == utc_ms(2024, 1, 3, 12));
+    CHECK(before_break.context.interval.next_input_open_ms == utc_ms(2024, 1, 3, 13));
+}
+
 // ---- 2. lookahead_on: the same buckets on each group's first bar ----------
 
 void test_hourly_lookahead() {
@@ -1343,7 +1389,7 @@ struct ExchangeDayRoute {
     int aux;           // auxiliary feed the series is built from, minutes; 0: the input
     int early_close;   // minute of day the middle session-day stops at
     const char* type;  // instrument class of the run spec
-    bool exchange;     // whether that class's session template knows early closes
+    bool exchange;     // expected delivery at the last accepted input of a short day
 };
 
 // Replays `bars` (and `aux`, when the route names an auxiliary feed) and holds
@@ -1480,20 +1526,18 @@ void test_fixed_period_exchange_early_close() {
     // A 60-minute input bar that opens at 12:30 is accepted to 13:30, past the
     // period's nominal end: the period completes on it without the law.
     check_exchange_day_series({60, 60, 0, 13 * 60, "stock", true});
-    // The law is the instrument class's, not one spelling of it.
     check_exchange_day_series({30, 30, 0, 13 * 60, "futures", true});
 }
 
-// The gate: an OTC quote stream has no holiday template. Its period keeps its
-// nominal end and is delivered by the next accepted input, never by the last
-// input of the short day.
+// The same undated short session ends on its last accepted input for each type.
 void test_fixed_period_early_close_gate() {
+    // derived from the rule (TradingView readings W2 + W3, 2026-12-11); the old value had no TradingView reading
     for (const char* type : {"crypto", "forex", "cfd"}) {
         for (int early_close : {13 * 60, 12 * 60 + 30}) {
-            check_exchange_day_series({30, 30, 0, early_close, type, false});
-            check_exchange_day_series({30, 5, 0, early_close, type, false});
-            check_exchange_day_series({60, 5, 0, early_close, type, false});
-            check_exchange_day_series({30, 30, 5, early_close, type, false});
+            check_exchange_day_series({30, 30, 0, early_close, type, true});
+            check_exchange_day_series({30, 5, 0, early_close, type, true});
+            check_exchange_day_series({60, 5, 0, early_close, type, true});
+            check_exchange_day_series({30, 30, 5, early_close, type, true});
         }
     }
 }
@@ -1873,6 +1917,13 @@ void test_fixed_period_auxiliary_prefix_own_close() {
     const auto& delivery = host.deliveries.front();
     check_bucket(delivery.bar, authoritative, "auxiliary prefix payload");
     CHECK(delivery.bar.timestamp == 1704199800000LL);  // 12:50 UTC
+    const auto& interval = delivery.context.interval;
+    CHECK(interval.open_ms == delivery.bar.timestamp);
+    CHECK(interval.eligible_open_ms == delivery.bar.timestamp);
+    const auto end = utc_ms(2024, 1, 2, 14, 15);
+    CHECK(interval.last_traded_close_ms == end);
+    CHECK(interval.next_period_open_ms == end);
+    CHECK(interval.next_input_open_ms == end);
     CHECK(delivery.context.delivered_at_ms == 1704202200000LL);  // 13:30 UTC
     CHECK(delivery.context.completion == NativeCompletionKind::Confirmed);
 }
@@ -1881,12 +1932,14 @@ void test_fixed_period_gap_input_does_not_confirm() {
     scenario = "fixed-period gap input reveals a bucket it did not contribute to";
     const Bar bars[] = {
         {100, 101, 99, 100, 1, utc_ms(2024, 1, 2, 15, 0)},
-        {110, 111, 109, 110, 1, utc_ms(2024, 1, 2, 16, 30)},
+        {105, 106, 104, 105, 1, utc_ms(2024, 1, 2, 15, 30)},
+        {110, 111, 109, 110, 1, utc_ms(2024, 1, 2, 17, 0)},
     };
     const Bar authoritative{200, 201, 199, 200, 2, utc_ms(2024, 1, 2, 15, 0)};
     NativeRunSpec spec = base_spec("30", "30", "native-fixed-gap-input");
     spec.type = "stock";
-    spec.session = "0930-1600,1800-2000";
+    // derived from the separator rule (U joins): one grid from 09:30.
+    spec.session = "0930-1600U1800-2000";
     NativeTimeframeSubscription series;
     series.tf = "110";
     series.authoritative_bars = {authoritative};
@@ -1896,20 +1949,21 @@ void test_fixed_period_gap_input_does_not_confirm() {
     const auto setup = host.configure_native(spec);
     CHECK(setup.status == NativeSetupStatus::Applied);
     if (setup.status != NativeSetupStatus::Applied) return;
-    host.run(bars, 2, "30", "30", false, 4, MagnifierDistribution::ENDPOINTS);
+    host.run(bars, 3, "30", "30", false, 4, MagnifierDistribution::ENDPOINTS);
     CHECK(host.last_error().empty());
     CHECK(host.native_state().kind == NativeLifecycleKind::Completed);
     CHECK(host.deliveries.size() == 1);
     if (host.deliveries.size() != 1) return;
 
-    // Three 110-minute steps from 09:30 put this bucket at 15:00.
-    // Trading ends at 16:00; the 16:30 input is wholly in the gap.
+    // 09:30 + 3 * 110 minutes = 15:00. The 15:30 input reaches the break
+    // at 16:00, but the cell runs to 16:50. Only the 17:00 label reveals it.
     const auto& delivery = host.deliveries.front();
     check_bucket(delivery.bar, authoritative, "gap-input payload");
     CHECK(delivery.context.interval.open_ms == 1704207600000LL);  // 15:00 UTC
     CHECK(delivery.context.interval.last_traded_close_ms == 1704211200000LL);  // 16:00 UTC
     CHECK(delivery.context.interval.next_period_open_ms == 1704214200000LL);  // 16:50 UTC
-    CHECK(delivery.context.delivered_at_ms == 1704213000000LL);  // 16:30 UTC
+    // expectation corrected: 16:30 -> 17:00, because a cell of joined windows runs on over the break.
+    CHECK(delivery.context.delivered_at_ms == 1704214800000LL);  // 17:00 UTC
     CHECK(delivery.context.completion == NativeCompletionKind::LazyComplete);
 }
 
@@ -1962,7 +2016,8 @@ void check_fixed_period_reopen_input(NativeSlotLabelPolicy label_policy,
     const Bar authoritative{200, 201, 199, 200, 2, utc_ms(2024, 1, 2, 17, 0)};
     NativeRunSpec spec = base_spec("60", "60", "native-fixed-reopen-input");
     spec.type = "stock";
-    spec.session = "0930-1600,1700-2000";
+    // derived from the separator rule (U joins): one grid from 09:30.
+    spec.session = "0930-1600U1700-2000";
     spec.slot_label_policy = label_policy;
     NativeTimeframeSubscription series;
     series.tf = "75";
@@ -2007,7 +2062,8 @@ void test_fixed_period_reopen_input() {
     };
     NativeRunSpec spec = base_spec("60", "60", "native-fixed-slot-break");
     spec.type = "stock";
-    spec.session = "0930-1000,1010-1600";
+    // derived from the separator rule (U joins): one grid from 09:30.
+    spec.session = "0930-1000U1010-1600";
     spec.slot_label_policy = NativeSlotLabelPolicy::FeedTolerant;
     NativeTimeframeSubscription series;
     // Use a coarser fixed bucket; its grid open is 09:30, but the fixed
@@ -2035,7 +2091,8 @@ void test_fixed_period_reopen_input() {
 NativeRunSpec clipped_session_subscription_spec() {
     NativeRunSpec spec = base_spec("60", "60", "native-fixed-clipped-input");
     spec.type = "stock";
-    spec.session = "0930-1600,1700-2000";
+    // derived from the separator rule (U joins): one grid from 09:30.
+    spec.session = "0930-1600U1700-2000";
     NativeTimeframeSubscription series;
     series.tf = "75";
     series.authoritative_bars = {
@@ -2449,6 +2506,7 @@ int main(int argc, char** argv) {
         return 2;
     }
     test_hourly_over_quarter_hour();
+    test_split_session_late_open_interval();
     test_hourly_lookahead();
     test_same_timeframe_instances();
     test_gaps_clears_between_deliveries();

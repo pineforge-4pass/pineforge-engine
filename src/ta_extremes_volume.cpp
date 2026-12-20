@@ -62,19 +62,19 @@ namespace ta {
 // [0, length). Every-bar callers get the positional window; an na input is
 // written and POISONS the ring: the answer is the extremum over the members
 // newer than the newest na slot (na on the na bar itself), and na while the
-// window has not formed — pinned 2026-09-04 on NYSE:F 1D (every-bar
+// window has not formed — pinned 2026-09-04 on NYSE:US_EQ_B 1D (every-bar
 // ta.lowest / ta.highest over `bar_index % 4 == 0 ? na : low`, 20/20: equal
 // on the bar after each gap, a single live member). Conditional callers
 // (inside an ``if`` that does not run every bar) keep stale values in the
 // slots they did not rewrite, read never-written slots as 0, and are na iff
-// bar_index < length - 1 — pinned 2026-09-03 on NYSE:F 1D (cadence-7 39/39,
+// bar_index < length - 1 — pinned 2026-09-03 on NYSE:US_EQ_B 1D (cadence-7 39/39,
 // cadence-9 30/30 entry sizes) and 2026-09-04 on BTCUSDT / XAUUSD 1D
 // (cadence 13, every source kind 13/13).
 // The slots are read through a cached extremum with an implied bar: a src
 // that strictly beats the cache takes it without reading the slots (aged or
 // not); otherwise an aged-out cache (by bars, not calls) rescans the slots
 // oldest first and re-caches (best, bar - k_best); otherwise the cache is
-// kept, leaving aliased stale slots unread — pinned 2026-09-04 on NYSE:F 1D
+// kept, leaving aliased stale slots unread — pinned 2026-09-04 on NYSE:US_EQ_B 1D
 // (8 tapes 696/696: t382 `m = bar_index % 49; m < 4 or 37 <= m < 47 or
 // m == 48`, ta.lowest(low, 10) -> synthetic bars 48..51 keep 25.00 over bar 3's
 // aliased 24.00, bar 52 rescans to 24.00), BINANCE:ETHUSDT.P 15 (82/82) and
@@ -211,7 +211,7 @@ ExtremeRing::Result ExtremeRing::update(double src, bool advance, bool want_max)
         // call: the na write POISONS the cache -- (na, b) -- so the call
         // answers na and the next valid call restarts from its own src
         // below, whatever the cache held and however young it was (pinned
-        // 2026-09-04 on NYSE:F 1D, every-bar `x = bar_index % 4 == 0 ? na :
+        // 2026-09-04 on NYSE:US_EQ_B 1D, every-bar `x = bar_index % 4 == 0 ? na :
         // low`: ta.lowest(x, 5) == ta.highest(x, 5) on the bar after each na
         // bar, 20/20 -- a synthetic bar 9 answers 25.00, where the untouched
         // 3-bar-old cache would have said 24.00; and on OANDA:XAUUSD 15 the
@@ -279,6 +279,30 @@ double Lowest::recompute(double src) {
     return ring_.update(src, /*advance=*/false, /*want_max=*/false).value;
 }
 
+namespace {
+
+// A left neighbour can tie the pivot, but every right neighbour must
+// confirm the turn. High and low differ only in the direction of order.
+template<class Better>
+double confirmed_pivot(const detail::TaSamples& window, int left, int right, Better better) {
+    const auto at = static_cast<std::size_t>(left);
+    const auto total = at + static_cast<std::size_t>(right) + 1;
+    if (window.size() < total) return na<double>();
+    const double pivot = window[at];
+    if (is_na(pivot)) return na<double>();
+
+    // Missing values in the left warmup do not compete with the pivot.
+    for (std::size_t i = 0; i < at; ++i) {
+        if (!is_na(window[i]) && better(window[i], pivot)) return na<double>();
+    }
+    for (std::size_t i = at + 1; i < total; ++i) {
+        if (is_na(window[i]) || !better(pivot, window[i])) return na<double>();
+    }
+    return pivot;
+}
+
+}  // namespace
+
 // --- PivotHigh ---
 
 PivotHigh::PivotHigh(int left_bars, int right_bars)
@@ -297,16 +321,6 @@ double PivotHigh::compute(double src) {
         buffer_.pop_front();
     }
 
-    if (static_cast<long long>(buffer_.size()) < total) {
-        return na<double>();
-    }
-
-    // The pivot candidate is at index left_bars_ (0-indexed)
-    double pivot = buffer_[left_bars_];
-    if (is_na(pivot)) {
-        return na<double>();
-    }
-
     // Pivot candidate rules (validated against TradingView's `ta.pivothigh`
     // semantics by exporting per-bar pivot_high values from a TV indicator
     // and diffing against this engine).
@@ -320,19 +334,7 @@ double PivotHigh::compute(double src) {
     // While the flat-top continues to the right, no pivot has yet been
     // confirmed; the pivot is reported only on the bar AFTER the
     // flat-top finishes.
-    for (int i = 0; i < left_bars_; i++) {
-        if (!is_na(buffer_[i]) && buffer_[i] > pivot) {
-            return na<double>();
-        }
-    }
-
-    for (long long i = static_cast<long long>(left_bars_) + 1; i < total; i++) {
-        if (is_na(buffer_[i]) || buffer_[i] >= pivot) {
-            return na<double>();
-        }
-    }
-
-    return pivot;
+    return confirmed_pivot(buffer_, left_bars_, right_bars_, std::greater<double>{});
 }
 
 // --- PivotLow ---
@@ -353,33 +355,7 @@ double PivotLow::compute(double src) {
         buffer_.pop_front();
     }
 
-    if (static_cast<long long>(buffer_.size()) < total) {
-        return na<double>();
-    }
-
-    // The pivot candidate is at index left_bars_ (0-indexed)
-    double pivot = buffer_[left_bars_];
-    if (is_na(pivot)) {
-        return na<double>();
-    }
-
-    // Mirror of PivotHigh — see that function's comment for the TV-empirical
-    // rule rationale. LEFT non-strict (equal lows on left allowed, an na left
-    // bar does not compete), RIGHT strict (equal lows on right invalidate).
-    // Pivot lows confirm exactly one bar after each flat-bottom run.
-    for (int i = 0; i < left_bars_; i++) {
-        if (!is_na(buffer_[i]) && buffer_[i] < pivot) {
-            return na<double>();
-        }
-    }
-
-    for (long long i = static_cast<long long>(left_bars_) + 1; i < total; i++) {
-        if (is_na(buffer_[i]) || buffer_[i] <= pivot) {
-            return na<double>();
-        }
-    }
-
-    return pivot;
+    return confirmed_pivot(buffer_, left_bars_, right_bars_, std::less<double>{});
 }
 
 // --- Cum (Cumulative Sum) ---
@@ -444,41 +420,24 @@ double AllTimeMin::compute(double src) {
 
 Median::Median(int length)
     : length_(length),
-      scratch_(length > 0 ? static_cast<std::size_t>(length) : 0) {}
+      scratch_(length > 0 ? static_cast<std::size_t>(length) : 0, detail::ta_share(2, 1)) {}
 
 double Median::calculate() {
     const int n = static_cast<int>(buffer_.size());
     if (n <= 0) return na<double>();
 
-    std::copy(buffer_.begin(), buffer_.end(), scratch_.begin());
-    auto first = scratch_.begin();
-    auto last = first + n;
-
-    // Keep signed zero on the sort path: +0 and -0 compare equal but
-    // carry different result bits.
-    bool preserve_sort = false;
-    for (int i = 0; i < n; ++i) {
-        if (scratch_[i] == 0.0) {
-            preserve_sort = true;
-            break;
-        }
-    }
-    if (preserve_sort) {
-        std::sort(first, last);
-    } else if (n % 2 == 1) {
-        const int middle = n / 2;
-        std::nth_element(first, first + middle, last);
-        return scratch_[middle];
-    } else {
-        const int lower_index = n / 2 - 1;
-        const int upper_index = n / 2;
-        std::nth_element(first, first + lower_index, last);
-        const double lower = scratch_[lower_index];
-        std::nth_element(first, first + upper_index, last);
-        const double upper = scratch_[upper_index];
-        return (lower + upper) / 2.0;
-    }
-
+#ifdef PINEFORGE_READ_COUNTERS
+    detail::read_counters::Scan scan("median.copy");
+#endif
+    for (int i = 0; i < n; ++i) scratch_.write(i, buffer_[i]);
+    // Keep the same sort and input order: the sign of a tied zero is visible.
+#ifdef PINEFORGE_READ_COUNTERS
+    scan.phase("median.sort");
+#endif
+    scratch_.sort(std::less<double>{});
+#ifdef PINEFORGE_READ_COUNTERS
+    scan.phase("median.select");
+#endif
     if (n % 2 == 1) {
         return scratch_[n / 2];
     }
@@ -578,12 +537,6 @@ double NVI::compute(double close, double volume) {
     saved_prev_volume_ = prev_volume_;
     saved_bar_count_ = bar_count_;
     if (is_na(close) || is_na(volume)) return na<double>();
-    if (bar_count_ == 0) {
-        prev_close_ = close;
-        prev_volume_ = volume;
-        bar_count_ = 1;
-        return nvi_;
-    }
     if (volume < prev_volume_ && prev_close_ != 0.0) {
         nvi_ += (close - prev_close_) / prev_close_ * nvi_;
     }
@@ -600,12 +553,6 @@ double PVI::compute(double close, double volume) {
     saved_prev_volume_ = prev_volume_;
     saved_bar_count_ = bar_count_;
     if (is_na(close) || is_na(volume)) return na<double>();
-    if (bar_count_ == 0) {
-        prev_close_ = close;
-        prev_volume_ = volume;
-        bar_count_ = 1;
-        return pvi_;
-    }
     if (volume > prev_volume_ && prev_close_ != 0.0) {
         pvi_ += (close - prev_close_) / prev_close_ * pvi_;
     }
@@ -634,7 +581,6 @@ double WAD::compute(double high, double low, double close) {
     saved_wad_ = wad_;
     saved_prev_close_ = prev_close_;
     if (is_na(high) || is_na(low) || is_na(close)) return na<double>();
-    if (is_na(prev_close_)) { prev_close_ = close; return 0.0; }
     double true_high = std::max(high, prev_close_);
     double true_low = std::min(low, prev_close_);
     double gain = 0.0;
@@ -678,10 +624,15 @@ double III::compute(double high, double low, double close, double volume) {
 // own daily bar). Earlier the engine treated VWAP as a single chart-wide
 // cumulator, which produced values that drifted from TV by ~30% on
 // intra-day bars; then it reset on UTC-day boundaries, which is right for
-// the crypto corpus only. The tz-less overloads keep that UTC keying; the
-// tz/session overloads key on session_day_index, which is the identical
-// integer division for tz="UTC" + no session. `anchor_day_` is initialised
-// lazily on the first non-NA bar.
+// the crypto corpus only. A timestamp uses the bound input day or UTC; the
+// tz/session overloads key on the bar's trading date where a day on file
+// holds the bar (internal::TradingCalendarScope::held_in_force: the served
+// daily feed, then the symbol calendar), so the sums restart on the first bar
+// of the trading day, the evening reopen of a session that opens the evening
+// before. A bar no day on file holds keys on session_day_index plus the
+// session's trading-date shift (one constant per session, so those bars keep
+// their boundaries), which is the identical integer division for tz="UTC" + no
+// session. `anchor_day_` is initialised lazily on the first non-NA bar.
 void VWAP::roll_anchor(int64_t day) {
     if (anchor_day_ == std::numeric_limits<int64_t>::min()) {
         anchor_day_ = day;
@@ -699,7 +650,7 @@ double VWAP::compute(double src, double volume, int64_t timestamp_ms) {
     saved_cum_pv_sq_ = cum_pv_sq_;
     saved_anchor_day_ = anchor_day_;
     if (is_na(src) || is_na(volume)) return na<double>();
-    roll_anchor(timestamp_ms / kMsPerDay);
+    roll_anchor(internal::TradingCalendarScope::input_date(timestamp_ms).value_or(timestamp_ms / kMsPerDay - (timestamp_ms % kMsPerDay < 0)));
     cum_pv_ += src * volume;
     cum_pv_sq_ += src * src * volume;
     cum_vol_ += volume;
@@ -714,7 +665,12 @@ double VWAP::compute(double src, double volume, int64_t timestamp_ms,
     saved_cum_pv_sq_ = cum_pv_sq_;
     saved_anchor_day_ = anchor_day_;
     if (is_na(src) || is_na(volume)) return na<double>();
-    roll_anchor(session_day_index(timestamp_ms, tz, session));
+    // A bar no day on file holds counts its session day on the trading-date
+    // count: the session's shift is one constant, so its own boundaries stay.
+    const auto trading_date = internal::TradingCalendarScope::held_in_force(timestamp_ms, tz, session);
+    roll_anchor(trading_date ? *trading_date
+                             : session_day_index(timestamp_ms, tz, session)
+                                   + internal::session_trading_date_shift_days(session));
     cum_pv_ += src * volume;
     cum_pv_sq_ += src * src * volume;
     cum_vol_ += volume;
@@ -722,43 +678,27 @@ double VWAP::compute(double src, double volume, int64_t timestamp_ms,
     return cum_pv_ / cum_vol_;
 }
 
-VWAPBandsResult VWAP::compute_bands(double src, double volume, int64_t timestamp_ms, double stdev_mult,
-                                    const std::string& tz, const std::string& session) {
-    saved_cum_pv_ = cum_pv_;
-    saved_cum_vol_ = cum_vol_;
-    saved_cum_pv_sq_ = cum_pv_sq_;
-    saved_anchor_day_ = anchor_day_;
-    if (is_na(src) || is_na(volume)) return {na<double>(), na<double>(), na<double>()};
-    roll_anchor(session_day_index(timestamp_ms, tz, session));
-    cum_pv_ += src * volume;
-    cum_pv_sq_ += src * src * volume;
-    cum_vol_ += volume;
-    if (cum_vol_ == 0.0) return {na<double>(), na<double>(), na<double>()};
-    double mean = cum_pv_ / cum_vol_;
-    double variance = cum_pv_sq_ / cum_vol_ - mean * mean;
+namespace {
+VWAPBandsResult vwap_bands(double src, double volume, double mean,
+                           double sum_sq, double weight, double stdev_mult) {
+    if (is_na(src) || is_na(volume) || weight == 0.0) return {mean, mean, mean};
+    double variance = sum_sq / weight - mean * mean;
     if (variance < 0.0) variance = 0.0;  // guard against floating-point underflow
     double stdev = std::sqrt(variance);
     double band_offset = stdev_mult * stdev;
     return {mean, mean + band_offset, mean - band_offset};
 }
+}  // namespace
+
+VWAPBandsResult VWAP::compute_bands(double src, double volume, int64_t timestamp_ms, double stdev_mult,
+                                    const std::string& tz, const std::string& session) {
+    const double mean = compute(src, volume, timestamp_ms, tz, session);
+    return vwap_bands(src, volume, mean, cum_pv_sq_, cum_vol_, stdev_mult);
+}
 
 VWAPBandsResult VWAP::compute_bands(double src, double volume, int64_t timestamp_ms, double stdev_mult) {
-    saved_cum_pv_ = cum_pv_;
-    saved_cum_vol_ = cum_vol_;
-    saved_cum_pv_sq_ = cum_pv_sq_;
-    saved_anchor_day_ = anchor_day_;
-    if (is_na(src) || is_na(volume)) return {na<double>(), na<double>(), na<double>()};
-    roll_anchor(timestamp_ms / kMsPerDay);
-    cum_pv_ += src * volume;
-    cum_pv_sq_ += src * src * volume;
-    cum_vol_ += volume;
-    if (cum_vol_ == 0.0) return {na<double>(), na<double>(), na<double>()};
-    double mean = cum_pv_ / cum_vol_;
-    double variance = cum_pv_sq_ / cum_vol_ - mean * mean;
-    if (variance < 0.0) variance = 0.0;  // guard against floating-point underflow
-    double stdev = std::sqrt(variance);
-    double band_offset = stdev_mult * stdev;
-    return {mean, mean + band_offset, mean - band_offset};
+    const double mean = compute(src, volume, timestamp_ms);
+    return vwap_bands(src, volume, mean, cum_pv_sq_, cum_vol_, stdev_mult);
 }
 
 // --- Anchored VWAP ---
@@ -792,18 +732,13 @@ double AnchoredVWAP::compute(double src, double volume, bool anchor) {
 
 VWAPBandsResult AnchoredVWAP::compute_bands(double src, double volume, bool anchor,
                                             double stdev_mult) {
-    if (!accumulate(src, volume, anchor)) return {na<double>(), na<double>(), na<double>()};
-    double mean = cum_pv_ / cum_vol_;
-    double variance = cum_pv_sq_ / cum_vol_ - mean * mean;
-    if (variance < 0.0) variance = 0.0;  // guard against floating-point underflow
-    double stdev = std::sqrt(variance);
-    double band_offset = stdev_mult * stdev;
-    return {mean, mean + band_offset, mean - band_offset};
+    const double mean = compute(src, volume, anchor);
+    return vwap_bands(src, volume, mean, cum_pv_sq_, cum_vol_, stdev_mult);
 }
 
 // --- Mode ---
 Mode::Mode(int length)
-    : length_(length), counts_(mode_table_capacity(length)) {}
+    : length_(length), counts_(mode_table_capacity(length), detail::ta_share(2, 1)) {}
 
 void Mode::add_count(double value) {
     if (counts_.empty()) return;
@@ -812,10 +747,11 @@ void Mode::add_count(double value) {
     std::size_t slot = std::hash<double>{}(value) % slot_count;
     std::size_t first_deleted = slot_count;
     for (std::size_t probe = 0; probe < slot_count; ++probe) {
-        CountEntry& entry = counts_[slot];
+        auto entry = counts_[slot];
         if (entry.state == 1) {
             if (entry.value == value) {
                 ++entry.count;
+                counts_.write(slot, entry);
                 return;
             }
         } else if (entry.state == 2) {
@@ -823,10 +759,7 @@ void Mode::add_count(double value) {
         } else {
             const std::size_t target =
                 first_deleted == slot_count ? slot : first_deleted;
-            CountEntry& inserted = counts_[target];
-            inserted.value = value;
-            inserted.count = 1;
-            inserted.state = 1;
+            counts_.write(target, {value, 1, 1});
             return;
         }
         slot = slot + 1 == slot_count ? 0 : slot + 1;
@@ -835,10 +768,7 @@ void Mode::add_count(double value) {
     // The table has more than twice the number of slots a valid window can
     // hold. This branch is only a defensive reuse of a deleted slot.
     if (first_deleted != slot_count) {
-        CountEntry& inserted = counts_[first_deleted];
-        inserted.value = value;
-        inserted.count = 1;
-        inserted.state = 1;
+        counts_.write(first_deleted, {value, 1, 1});
     }
 }
 
@@ -848,10 +778,11 @@ void Mode::remove_count(double value) {
     const std::size_t slot_count = counts_.size();
     std::size_t slot = std::hash<double>{}(value) % slot_count;
     for (std::size_t probe = 0; probe < slot_count; ++probe) {
-        CountEntry& entry = counts_[slot];
+        auto entry = counts_[slot];
         if (entry.state == 0) return;
         if (entry.state == 1 && entry.value == value) {
             if (--entry.count == 0) entry.state = 2;
+            counts_.write(slot, entry);
             return;
         }
         slot = slot + 1 == slot_count ? 0 : slot + 1;
@@ -861,7 +792,8 @@ void Mode::remove_count(double value) {
 double Mode::current_mode() const {
     int max_count = 0;
     double mode_val = na<double>();
-    for (const CountEntry& entry : counts_) {
+    for (std::size_t i = 0; i < counts_.size(); ++i) {
+        const auto entry = counts_[i];
         if (entry.state != 1) continue;
         if (entry.count > max_count
             || (entry.count == max_count
@@ -871,15 +803,13 @@ double Mode::current_mode() const {
         }
     }
 
-    // std::unordered_map keeps the first key representation for equal +0/-0
-    // values. Recover that representation from the oldest-to-newest window
-    // order while retaining the numeric tie rule above.
-    if (!is_na(mode_val) && mode_val == 0.0) {
-        for (double value : buffer_) {
-            if (value == 0.0) return value;
-        }
+    // The count table picks the key, the live window supplies its first
+    // representative. The original insertion may have aged out.
+    for (double sample : buffer_) {
+        if (sample == mode_val) return sample;
     }
-    return mode_val;
+    throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
+                                  "mode key missing from sample window");
 }
 
 double Mode::compute(double src) {
@@ -891,7 +821,7 @@ double Mode::compute(double src) {
 }
 
 // --- Range ---
-double Range::Calls::sample(double src, bool advance) {
+double Range::sample(double src, bool advance) {
     const double h = highest_.sample(src, length_, length_, advance, true).value;
     const double l = lowest_.sample(src, length_, length_, advance, false).value;
     if (is_na(h) || is_na(l)) return na<double>();
@@ -899,57 +829,21 @@ double Range::Calls::sample(double src, bool advance) {
 }
 
 double Range::compute(double src) {
-    if (auto* calls = state_.calls()) return calls->sample(src, true);
-    auto& bars = state_.bars();
-    const double h = bars.highest.compute(src);
-    const double l = bars.lowest.compute(src);
-    if (is_na(h) || is_na(l)) return na<double>();
-    return h - l;
+    return sample(src, true);
 }
 
 // --- PivotHigh ---
-// Recompute mirrors compute(): LEFT non-strict (`>` rejects), RIGHT strict
-// (`>=` rejects). Both must stay in lockstep — a delta here would surface as
-// `recompute != compute` in test_pivothigh_recompute_matches_compute.
 double PivotHigh::recompute(double src) {
     if (buffer_.empty()) return compute(src);
-    buffer_.back() = src;
-
-    const long long total = static_cast<long long>(left_bars_) + right_bars_ + 1;
-    if (static_cast<long long>(buffer_.size()) < total) return na<double>();
-
-    double pivot = buffer_[left_bars_];
-    if (is_na(pivot)) return na<double>();
-
-    for (int i = 0; i < left_bars_; i++) {
-        if (!is_na(buffer_[i]) && buffer_[i] > pivot) return na<double>();
-    }
-    for (long long i = static_cast<long long>(left_bars_) + 1; i < total; i++) {
-        if (is_na(buffer_[i]) || buffer_[i] >= pivot) return na<double>();
-    }
-    return pivot;
+    buffer_.replace_back(src);
+    return confirmed_pivot(buffer_, left_bars_, right_bars_, std::greater<double>{});
 }
 
 // --- PivotLow ---
-// Recompute mirrors compute(): LEFT non-strict (`<` rejects), RIGHT strict
-// (`<=` rejects). See PivotHigh::recompute() comment for invariant rationale.
 double PivotLow::recompute(double src) {
     if (buffer_.empty()) return compute(src);
-    buffer_.back() = src;
-
-    const long long total = static_cast<long long>(left_bars_) + right_bars_ + 1;
-    if (static_cast<long long>(buffer_.size()) < total) return na<double>();
-
-    double pivot = buffer_[left_bars_];
-    if (is_na(pivot)) return na<double>();
-
-    for (int i = 0; i < left_bars_; i++) {
-        if (!is_na(buffer_[i]) && buffer_[i] < pivot) return na<double>();
-    }
-    for (long long i = static_cast<long long>(left_bars_) + 1; i < total; i++) {
-        if (is_na(buffer_[i]) || buffer_[i] <= pivot) return na<double>();
-    }
-    return pivot;
+    buffer_.replace_back(src);
+    return confirmed_pivot(buffer_, left_bars_, right_bars_, std::less<double>{});
 }
 
 // --- Cum ---
@@ -1100,12 +994,7 @@ double Mode::recompute(double src) {
 
 // --- Range ---
 double Range::recompute(double src) {
-    if (auto* calls = state_.calls()) return calls->sample(src, false);
-    auto& bars = state_.bars();
-    const double h = bars.highest.recompute(src);
-    const double l = bars.lowest.recompute(src);
-    if (is_na(h) || is_na(l)) return na<double>();
-    return h - l;
+    return sample(src, false);
 }
 
 } // namespace ta
@@ -1114,7 +1003,7 @@ double Range::recompute(double src) {
 namespace pineforge::detail {
 
 ExtremeCallWindow::ExtremeCallWindow(std::size_t keep, WindowCacheCapacity cache)
-    : keep_(keep), values_(cache), bars_(cache) {}
+    : keep_(keep), values_(ta_share(2, 0, cache)), bars_(ta_share(2, 1, cache)) {}
 
 std::size_t ExtremeCallWindow::slot(long long position) const {
     const auto size = static_cast<long long>(values_.size());
@@ -1128,12 +1017,8 @@ void ExtremeCallWindow::store(long long position, double value, long long bar) {
     if (static_cast<std::uint64_t>(position) >= size && (!keep_ || size <= keep_)) {
         auto grown = size ? 2 * size : decltype(values_)::kChunk;
         if (keep_ && grown > keep_) grown = keep_ + 1;
-        decltype(values_) values(grown, 0.0, values_.cache_capacity());
-        decltype(bars_) bars(grown, 0, bars_.cache_capacity());
-        for (std::size_t i = 0; i < size; ++i) {
-            values.write(i, values_.read(i));
-            bars.write(i, bars_.read(i));
-        }
+        auto values = values_.grown(grown, 0.0);
+        auto bars = bars_.grown(grown, 0);
         values_ = std::move(values);
         bars_ = std::move(bars);
     }
@@ -1176,6 +1061,7 @@ ExtremeCallWindow::Result ExtremeCallWindow::sample(double src, long long length
         long long best_at = call;
         for (long long i = call - length + 1; i <= call; ++i) {
             const double v = values_.read(slot(i));
+            // On a tie, replace the earlier extreme with this one.
             if (is_na(best) || (want_max ? v >= best : v <= best)) {
                 best = v;
                 best_at = i;
@@ -1190,6 +1076,7 @@ ExtremeCallWindow::Result ExtremeCallWindow::sample(double src, long long length
         state_.value = src;
         state_.value_at = call;
         state_.bar = bar;
+    // Only a present input can replace the cached extreme.
     } else if (!is_na(src)
                && (is_na(state_.value)
                    || (want_max ? src >= state_.value : src <= state_.value))) {
@@ -1233,7 +1120,7 @@ WindowCacheStats ExtremeCallWindow::cache_stats() const {
 }
 
 SeriesCallWindow::SeriesCallWindow(std::size_t keep, WindowCacheCapacity cache)
-    : keep_(keep), values_(cache), bars_(cache) {}
+    : keep_(keep), values_(ta_share(2, 0, cache)), bars_(ta_share(2, 1, cache)) {}
 
 std::size_t SeriesCallWindow::slot(long long position) const {
     const auto size = static_cast<long long>(values_.size());
@@ -1247,12 +1134,8 @@ void SeriesCallWindow::store(long long position, double value, long long bar) {
     if (static_cast<std::uint64_t>(position) >= size && (!keep_ || size <= keep_)) {
         auto grown = size ? 2 * size : decltype(values_)::kChunk;
         if (keep_ && grown > keep_) grown = keep_ + 1;
-        decltype(values_) values(grown, 0.0, values_.cache_capacity());
-        decltype(bars_) bars(grown, 0, bars_.cache_capacity());
-        for (std::size_t i = 0; i < size; ++i) {
-            values.write(i, values_.read(i));
-            bars.write(i, bars_.read(i));
-        }
+        auto values = values_.grown(grown, 0.0);
+        auto bars = bars_.grown(grown, 0);
         values_ = std::move(values);
         bars_ = std::move(bars);
     }
@@ -1287,6 +1170,7 @@ SeriesCallWindow::Result SeriesCallWindow::sample(double src, long long length, 
     const auto first = std::max(0LL, state_.count - length);
     const auto cached_at = state_.value_at;
     const auto consider = [&](long long i, double v) {
+        // For equal extremes, keep the one with the later call index.
         if (state_.value_at < 0 || (want_max ? v > state_.value : v < state_.value)
             || (v == state_.value && i > state_.value_at)) {
             state_.value_at = i;

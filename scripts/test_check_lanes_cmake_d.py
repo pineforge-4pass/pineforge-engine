@@ -656,6 +656,109 @@ class FenceControls(CMakeControls):
         self.assertIn(str(self.cmake), output)
         self.assertIn(reason, output)
 
+    def test_keyword_rows_belong_to_their_lane_and_fence(self) -> None:
+        self.sources('test_kw_alpha', 'test_kw_beta')
+        self.write_lane(self.OWNER, '''pineforge_add_unit_test(test_kw_alpha
+    DEFINITIONS KW_ALPHA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures"
+                KW_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/kw_alpha/data"
+    ROWS kw_alpha_one --one kw_alpha_two 2/2
+    TWINS kw_alpha_three third)
+set_tests_properties(test_kw_alpha kw_alpha_one kw_alpha_two kw_alpha_three PROPERTIES LABELS slow)
+''')
+        self.assert_tail_passes(self.fence('''pineforge_add_unit_test(test_kw_beta
+    NO_DEFAULT_ROW DEFINITIONS KW_BETA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/kw_beta"
+    TWINS kw_beta_one first kw_beta_two second
+    ROWS kw_beta_three third)
+set_tests_properties(kw_beta_one kw_beta_two kw_beta_three PROPERTIES LABELS slow)
+target_compile_options(test_kw_beta PRIVATE -UNDEBUG)
+'''))
+
+    def test_keyword_unit_refusals_in_lanes_and_fences(self) -> None:
+        self.sources('test_kw_alpha')
+        for arguments, reason in (
+                ('test_kw_alpha ROWS ${kw_row} first', 'ROWS row name'),
+                ('test_kw_missing NO_DEFAULT_ROW', 'has no tests/test_kw_missing.cpp'),
+                ('test_kw_alpha TWINS kw_twin ${kw_case}', 'TWINS argument must be one literal word'),
+                ('test_kw_alpha ROWS kw_row "two words"', 'ROWS argument must be one literal word'),
+                ('test_kw_alpha DEFINITIONS bad="${CMAKE_CURRENT_SOURCE_DIR}/fixtures"', 'macro name'),
+                ('test_kw_alpha DEFINITIONS KW_DIR="${CMAKE_CURRENT_SOURCE_DIR}/other"', 'tests/fixtures'),
+                ('test_kw_alpha DEFINITIONS KW_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/../other"',
+                 'tests/fixtures'),
+                ('test_kw_alpha ROWS kw_row', 'ROWS needs pairs'),
+                ('test_kw_alpha TWINS kw_twin first kw_extra', 'TWINS needs pairs'),
+                ('test_kw_alpha NO_DEFAULT_ROW UNKNOWN', 'unknown word'),
+                ('test_kw_alpha ROWS kw_one first ROWS kw_two second', 'ROWS given twice'),
+                ('test_kw_alpha NO_DEFAULT_ROW NO_DEFAULT_ROW', 'NO_DEFAULT_ROW given twice'),
+                ('test_kw_alpha DEFINITIONS TWINS kw_twin first', 'DEFINITIONS needs values'),
+                ('test_kw_alpha TWINS', 'TWINS needs values')):
+            call = f'pineforge_add_unit_test({arguments})\n'
+            for fenced in (False, True):
+                with self.subTest(arguments=arguments, fenced=fenced):
+                    self.write_lane(self.OWNER, '' if fenced else call)
+                    self.cmake.write_text(INCLUDE_LOOP + (self.fence(call) if fenced else ''))
+                    result = self.run_checker()
+                    self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+                    self.assertIn(reason, result.stderr)
+
+    def test_fixture_and_path_rows_are_owned_with_or_without_data(self) -> None:
+        self.sources('test_kw_fixture', 'test_kw_args', 'test_kw_header')
+        for call, names in (
+                ('test_kw_fixture FIXTURE fixtures/kw+data/rows.tsv ROWS kw_fixture_one first',
+                 'test_kw_fixture kw_fixture_one'),
+                ('test_kw_args ARGS kw_arg_one fixtures/one.tsv kw_arg_two fixtures/sub/two.tsv',
+                 'test_kw_args kw_arg_one kw_arg_two'),
+                ('test_kw_header FIXTURE made_up_data.hpp NO_DEFAULT_ROW ARGS kw_arg_file fixtures/x.tsv',
+                 'kw_arg_file')):
+            with self.subTest(call=call):
+                self.write_lane(self.OWNER, f'pineforge_add_unit_test({call})\n'
+                                f'set_tests_properties({names} PROPERTIES LABELS slow)\n')
+                self.assert_tail_passes('')
+
+    def test_fixture_and_args_path_refusals(self) -> None:
+        self.sources('test_kw_fixture')
+        for arguments, reason in (
+                ('FIXTURE fixtures/${kw_file}', 'FIXTURE path'),
+                ('ARGS kw_arg_one fixtures/${kw_file}', 'ARGS path'),
+                ('FIXTURE src/x.tsv', 'FIXTURE path'),
+                ('ARGS kw_arg_one src/x.tsv', 'ARGS path'),
+                ('FIXTURE fixtures/../x.tsv', 'FIXTURE path'),
+                ('ARGS kw_arg_one /abs/x.tsv', 'ARGS path'),
+                ('FIXTURE fixtures//x.tsv', 'FIXTURE path'),
+                ('FIXTURE fixtures/x/', 'FIXTURE path'),
+                ('FIXTURE "fixtures/x.tsv"', 'FIXTURE path'),
+                ('FIXTURE sub/made_up_data.hpp', 'FIXTURE path'),
+                ('FIXTURE ../made_up_data.hpp', 'FIXTURE path'),
+                ('FIXTURE fixtures/made_up_data.hpp', 'FIXTURE path'),
+                ('ARGS kw_arg_one made_up_data.hpp', 'ARGS path'),
+                ('ARGS kw_arg_one fixtures/made_up_data.hpp', 'ARGS path'),
+                ('ARGS ${kw_row} fixtures/x.tsv', 'ARGS row name'),
+                ('ARGS kw_arg_one fixtures/x.tsv kw_arg_two', 'ARGS needs pairs'),
+                ('FIXTURE fixtures/x.tsv FIXTURE made_up_data.hpp', 'FIXTURE given twice'),
+                ('FIXTURE fixtures/x.tsv fixtures/y.tsv', 'FIXTURE needs one path'),
+                ('FIXTURE', 'FIXTURE needs one path')):
+            with self.subTest(arguments=arguments):
+                self.write_lane(self.OWNER, f'pineforge_add_unit_test(test_kw_fixture {arguments})\n')
+                result = self.run_checker()
+                self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+                self.assertIn(reason, result.stderr)
+
+    def test_keyword_unit_without_default_owns_only_explicit_rows(self) -> None:
+        self.sources('test_kw_alpha')
+        self.write_lane(self.OWNER, 'pineforge_add_unit_test(test_kw_alpha NO_DEFAULT_ROW '
+                        'ROWS kw_alpha_one first)\n'
+                        'set_tests_properties(test_kw_alpha PROPERTIES LABELS slow)\n')
+        result = self.run_checker()
+        self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+        self.assertIn("test 'test_kw_alpha' is not owned", result.stderr)
+
+    def test_keyword_twin_cannot_be_registered_in_a_second_lane(self) -> None:
+        self.sources('test_kw_alpha', 'test_kw_beta')
+        self.write_lane(self.OWNER, 'pineforge_add_unit_test(test_kw_alpha TWINS kw_shared first)\n')
+        self.write_lane(self.OTHER, 'pineforge_add_unit_test(test_kw_beta ROWS kw_shared second)\n')
+        result = self.run_checker()
+        self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+        self.assertIn("test 'kw_shared' is created by", result.stderr)
+
     def test_real_cmake_has_no_retired_fence_markers(self) -> None:
         real_cmake = ROOT / 'tests' / 'CMakeLists.txt'
         lane_files = sorted(

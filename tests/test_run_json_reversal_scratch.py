@@ -61,8 +61,7 @@ def require_fresh_derived():
 
 def run_probe(module, artifacts):
     reference = PROBE / "engine_trades.csv"
-    for path in (module, reference, PROBE / "strategy.pine", PROBE / "generated.cpp",
-                 PROBE / "inputs.json"):
+    for path in (module, reference, PROBE / "strategy.pine", PROBE / "generated.cpp"):
         assert path.is_file(), f"required E2E input is missing: {path}"
     frozen_reference = reference.read_bytes()
     expected = trade_rows(reference)
@@ -76,7 +75,8 @@ def run_probe(module, artifacts):
     def launch_run_json(generated_cpp, ohlcv, *, inputs, overrides, input_tf,
                         script_tf, bar_magnifier, magnifier_samples,
                         magnifier_dist, magnifier_volume_weighted,
-                        trade_start_ms, chart_tz, syminfo, image=None):
+                        trade_start_ms, chart_tz, syminfo, image=None,
+                        metadata_warning_state=None):
         # The corpus runner has already normalized these knobs and trimmed
         # the input feed. No engine export or report producer is substituted.
         assert Path(generated_cpp).resolve() == PROBE / "generated.cpp"

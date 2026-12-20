@@ -30,9 +30,8 @@
 //    must match.
 // 2. Directed scenarios, one mechanism each: a tie between a re-priced
 //    request and one placed before its re-price (the re-priced one ranks
-//    newest); a reversal placed before the re-price in the same callback (the
-//    kept binding is not the book's any more, so the leg binds to the new
-//    book with a CloseBoundEvent, exactly as a successor does); a book the
+//    newest); a reversal placed before the re-price in the same callback
+//    (both exits expire when the original position goes); a book the
 //    fill leaves unchanged (no CloseBoundEvent at all); children kept by a
 //    parent re-priced with keep_handle (a plain replace ends them); a trail's
 //    arm ordinal (kept by keep_handle, zeroed by a retaining successor); a
@@ -121,6 +120,22 @@ NativeRunSpec spec_for(const Config& config, const k3_book::Tape& tape) {
 }
 
 // ---- what a run shows, host-slot for host-slot -----------------------------
+// Diagnostic values only. A deferred size or an event without a price
+// has no number to report; the folds below still decide equality.
+struct Detail {
+    int slot = -1;
+    double units = NAN;
+    double price = NAN;
+    std::int64_t time = 0;
+    std::uint64_t ordinal = 0;
+    int kind = -1;
+};
+
+Detail fill_detail(int slot, const no::ExecutionAppliedEvent& event) {
+    return {slot, event.closed_units + event.opened_units, event.resolved_price,
+            event.effective_time_ms(), event.ordinal};
+}
+
 struct Record {
     std::vector<std::uint64_t> fills;      // one word per fill
     std::vector<std::uint64_t> events;     // one word per terminal/trigger event
@@ -128,6 +143,7 @@ struct Record {
     std::vector<std::uint64_t> answers;    // replace statuses
     std::vector<std::uint64_t> trades;     // one word per closed trade
     std::vector<std::uint64_t> trades_no_incarnation;
+    std::vector<Detail> fill_rows, event_rows, trade_entries, trade_exits;
     std::vector<std::uint64_t> hashes;     // continuation per bar (paths only)
     std::uint64_t broker = 0;
     std::string error;
@@ -234,6 +250,13 @@ public:
         f.i(event.cycle_before);
         f.i(event.cycle_after);
         record.fills.push_back(f.h);
+        record.fill_rows.push_back(fill_detail(slot, event));
+        // A close can book several trades; its label need not be unique.
+        for (std::size_t i = 0; i < event.closed_trade_count; ++i) {
+            const auto index = event.first_trade_index + i;
+            if (index >= record.trade_exits.size()) record.trade_exits.resize(index + 1);
+            record.trade_exits[index] = record.fill_rows.back();
+        }
         // A fill that shares its cursor with a re-priced request's fill.
         const bool repriced = slot >= 0 && slots_[static_cast<std::size_t>(slot)].repriced;
         if (last_fill_ && last_fill_->interval == event.cursor.point.interval_index
@@ -275,7 +298,11 @@ public:
     }
 
     int slot_of(const no::RequestHandle& handle) const {
-        const auto found = by_incarnation_.find(handle.incarnation);
+        return slot_of(handle.incarnation);
+    }
+
+    int slot_of(std::uint64_t incarnation) const {
+        const auto found = by_incarnation_.find(incarnation);
         return found == by_incarnation_.end() ? -1 : found->second;
     }
 
@@ -542,6 +569,17 @@ private:
     int bar_ = 0;
 };
 
+void describe(Detail& row, const no::Request& request) {
+    if (const auto* tx = std::get_if<no::Transact>(&request.intent)) row.units = tx->signed_units;
+    if (const auto* reduce = std::get_if<no::Reduce>(&request.intent)) {
+        if (const auto* q = std::get_if<no::ExplicitUnits>(&reduce->size)) row.units = q->units;
+    }
+    if (const auto* limit = std::get_if<no::Limit>(&request.trigger)) row.price = limit->price;
+    if (const auto* stop = std::get_if<no::Stop>(&request.trigger)) row.price = stop->price;
+    if (const auto* trail = std::get_if<no::Trail>(&request.trigger))
+        row.price = trail->arm_price.value_or(NAN);
+}
+
 // The journal's terminal and trigger events, each mapped to the host's slot:
 // what the run decided. Handles, ordinals and the CloseBoundEvents (which is
 // what keep_binding saves) are left out; the rest must agree.
@@ -560,12 +598,38 @@ void read_journal(const ReissueHost& host, Record& record) {
         if (const auto* track = std::get_if<no::TrailTrack>(&s)) f.d(track->best);
         if (const auto* active = std::get_if<no::TrailActive>(&s)) f.d(active->best_at_trigger);
     };
+    std::int64_t time = 0;
     for (const auto& row : rows) {
+        if (row.driver) time = row.driver->coordinate.effective_time_ms;
         if (row.kind != NativeEventKind::Command || !row.command) continue;
         full_fold::Fold f;
         bool keep = true;
+        Detail detail;
         std::visit([&](const auto& event) {
             using E = std::decay_t<decltype(event)>;
+            detail.ordinal = event.ordinal;
+            detail.time = time;
+            if constexpr (std::is_same_v<E, no::ReplacedEvent>) {
+                detail.slot = host.slot_of(event.successor());
+                detail.time = event.successor_birth().decision_time_lower_bound;
+                describe(detail, event.successor_request());
+            } else if constexpr (std::is_same_v<E, no::ReplaceRejectedEvent>) {
+                detail.slot = host.slot_of(event.target());
+                detail.time = event.decision_time_ms;
+                describe(detail, event.attempted);
+            } else if constexpr (std::is_same_v<E, no::RejectedEvent>) {
+                detail.time = event.decision_time_ms;
+                describe(detail, event.request);
+            } else if constexpr (std::is_same_v<E, no::NotWorkingEvent>
+                                 || std::is_same_v<E, no::InvalidHandleEvent>) {
+                detail.slot = host.slot_of(event.target);
+                if (event.attempted) describe(detail, *event.attempted);
+            } else if constexpr (std::is_same_v<E, no::NativeRiskEvent>) {
+                detail.time = event.cursor.point.effective_time_ms;
+            } else if (event.definition) {
+                detail.slot = host.slot_of(event.definition->handle);
+                describe(detail, event.definition->request);
+            }
             f.u(row.command->index());
             f.u(event.ordinal);
             if constexpr (std::is_same_v<E, no::CloseBoundEvent>) {
@@ -573,21 +637,27 @@ void read_journal(const ReissueHost& host, Record& record) {
                 ++record.close_bound;
                 if (event.definition && event.definition->kept_binding) ++record.close_bound_kept;
             } else if constexpr (std::is_same_v<E, no::AcceptedEvent>) {
+                detail.time = event.birth().decision_time_lower_bound;
                 f.i(host.slot_of(event.handle()));
             } else if constexpr (std::is_same_v<E, no::ReplacedEvent>) {
                 f.i(host.slot_of(event.successor()));
                 if (event.successor_definition->kept_binding) ++record.kept_definitions;
             } else if constexpr (std::is_same_v<E, no::CancelledEvent>) {
+                if (event.decision_time_ms) detail.time = event.decision_time_ms;
                 f.i(host.slot_of(event.handle()));
                 f.e(event.reason);
             } else if constexpr (std::is_same_v<E, no::NoEffectEvent>) {
+                detail.time = event.cursor.point.effective_time_ms;
                 f.i(host.slot_of(event.handle()));
                 cursor(f, event.cursor);
             } else if constexpr (std::is_same_v<E, no::MatchRejectedEvent>) {
+                detail.time = event.cursor.point.effective_time_ms;
                 f.i(host.slot_of(event.handle()));
                 f.e(event.reason);
                 cursor(f, event.cursor);
             } else if constexpr (std::is_same_v<E, no::ActivatedEvent>) {
+                detail.time = event.cursor.point.effective_time_ms;
+                detail.price = event.reached_price;
                 f.i(host.slot_of(event.definition->handle));
                 f.e(event.kind);
                 state(f, event.before);
@@ -598,20 +668,30 @@ void read_journal(const ReissueHost& host, Record& record) {
                 f.i(host.slot_of(event.definition->handle));
                 f.u(event.after.index());
             } else if constexpr (std::is_same_v<E, no::ReservationReducedEvent>) {
+                detail.slot = host.slot_of(event.recipient);
+                detail.units = event.actual_deduction;
                 f.i(host.slot_of(event.recipient));
                 f.d(event.requested_delta);
                 f.d(event.actual_deduction);
             } else if constexpr (std::is_same_v<E, no::DeferredGroupAdjustmentEvent>) {
+                detail.slot = host.slot_of(event.recipient);
+                detail.units = event.deferred_delta;
                 f.i(host.slot_of(event.recipient));
                 f.d(event.deferred_delta);
             } else if constexpr (std::is_same_v<E, no::ExecutionAppliedEvent>) {
+                detail = fill_detail(detail.slot, event);
+                time = detail.time;
                 f.i(host.slot_of(event.handle()));
                 f.d(event.resolved_price);
                 cursor(f, event.cursor);
             } else if constexpr (std::is_same_v<E, no::TermsResolvedEvent>) {
+                detail.time = event.cursor.point.effective_time_ms;
+                detail.price = event.input.terms.resolved_price;
+                if (event.input.terms.units) detail.units = *event.input.terms.units;
                 f.i(host.slot_of(event.handle()));
                 cursor(f, event.cursor);
             } else if constexpr (std::is_same_v<E, no::QuantityBoundEvent>) {
+                detail.units = event.source_units;
                 f.i(host.slot_of(event.definition->handle));
                 f.d(event.source_units);
             } else {
@@ -619,13 +699,24 @@ void read_journal(const ReissueHost& host, Record& record) {
                 // risk rows: the kind alone.
             }
         }, *row.command);
-        if (keep) record.events.push_back(f.h);
+        if (keep) {
+            detail.kind = static_cast<int>(row.command->index());
+            record.event_rows.push_back(detail);
+            record.events.push_back(f.h);
+        }
     }
 }
 
 void read_trades(const ReissueHost& host, Record& record) {
+    record.trade_exits.resize(host.trade_count());
     for (int index = 0; index < host.trade_count(); ++index) {
         const Trade& trade = host.get_trade(index);
+        record.trade_entries.push_back({host.slot_of(trade.entry_incarnation), trade.qty,
+                                        trade.entry_price, trade.entry_time});
+        auto& detail = record.trade_exits[index];
+        detail.units = trade.qty;
+        detail.price = trade.exit_price;
+        detail.time = trade.exit_time;
         full_fold::Fold f;
         f.i(trade.entry_time);
         f.i(trade.exit_time);
@@ -671,6 +762,37 @@ bool same_run(const Record& a, const Record& b, bool incarnations) {
                          : a.trades_no_incarnation == b.trades_no_incarnation);
 }
 
+void show_differences(const Record& a, const char* left, const Record& b, const char* right,
+                      bool incarnations) {
+    const auto first = [&](const char* what, const auto& x, const auto& y,
+                           const std::vector<Detail>& xs, const std::vector<Detail>& ys) {
+        const auto diff = std::mismatch(x.begin(), x.end(), y.begin(), y.end());
+        if (diff.first == x.end() && diff.second == y.end()) return;
+        const auto index = static_cast<std::size_t>(diff.first - x.begin());
+        const auto print = [&](const char* side, const std::vector<Detail>& rows) {
+            std::fprintf(stderr, "    %s[%zu] %s: ", what, index, side);
+            if (index == rows.size()) {
+                std::fprintf(stderr, "<end>\n");
+                return;
+            }
+            const auto& row = rows[index];
+            if (row.kind >= 0) std::fprintf(stderr, "kind=%d ", row.kind);
+            if (row.ordinal)
+                std::fprintf(stderr, "ordinal=%llu ", static_cast<unsigned long long>(row.ordinal));
+            std::fprintf(stderr, "slot=%d units=%.17g price=%.17g time=%lld\n",
+                         row.slot, row.units, row.price, static_cast<long long>(row.time));
+        };
+        print(left, xs);
+        print(right, ys);
+    };
+    first("fill", a.fills, b.fills, a.fill_rows, b.fill_rows);
+    first("event", a.events, b.events, a.event_rows, b.event_rows);
+    const auto& x = incarnations ? a.trades : a.trades_no_incarnation;
+    const auto& y = incarnations ? b.trades : b.trades_no_incarnation;
+    first("trade entry", x, y, a.trade_entries, b.trade_entries);
+    first("trade exit", x, y, a.trade_exits, b.trade_exits);
+}
+
 void run_differential() {
     long runs = 0, fills = 0, trades = 0, in_place = 0, ties = 0, kept = 0;
     long bound_default = 0, bound_kept = 0, bound_changed = 0, reversals = 0;
@@ -698,6 +820,7 @@ void run_differential() {
                 if (!paths) {
                     std::fprintf(stderr, "  seed=%llu pass=%d %s: direct != staged\n",
                                  static_cast<unsigned long long>(seed), pass, mode_name(mode));
+                    show_differences(direct, "direct", staged, "staged", true);
                 }
                 if (mode == Mode::Replace) {
                     reference = direct;
@@ -726,6 +849,7 @@ void run_differential() {
                                            : direct.trades_no_incarnation
                                                  == reference.trades_no_incarnation,
                                  direct.error.c_str(), reference.error.c_str());
+                    show_differences(direct, mode_name(mode), reference, "replace", pass == 0);
                 }
                 if (keeps_handle(mode)) {
                     in_place += direct.repriced_in_place;
@@ -802,6 +926,7 @@ public:
     explicit StepHost(Step step) : step_(std::move(step)) {}
     std::vector<std::string> fills;
     std::map<std::string, no::RequestHandle> handles;
+    std::function<void(StepHost&, const no::ExecutionAppliedEvent&)> after_fill;
     int bar = 0;
     void on_native_bar(const Bar&, const NativeDecisionContext&) override { step_(*this, bar++); }
     void on_native_applied(const no::ExecutionAppliedEvent& event,
@@ -810,6 +935,7 @@ public:
         std::snprintf(text, sizeof text, "%s@%.2f:%g", event.request().label.c_str(),
                       event.resolved_price, event.closed_units + event.opened_units);
         fills.emplace_back(text);
+        if (after_fill) after_fill(*this, event);
     }
     no::ReplaceResult reprice(const std::string& name, no::Request request,
                               no::ReplaceOptions options) {
@@ -898,13 +1024,8 @@ void directed() {
     CHECK(filled(*tie_kept, "b"));
     CHECK(!filled(*tie_kept, "a"));
 
-    // (b) A reversal placed before the re-price in the same callback. The
-    // exit was bound to the long book; at bar 2 a market reversal to short is
-    // placed first, then the exit is re-priced with keep_binding. At bar 3's
-    // open the reversal fills first (it is older), so the book the exit would
-    // bind to is the short one: the carried binding is not the book's, and the
-    // exit binds to the new book with a CloseBoundEvent -- where a plain
-    // successor binds too -- and closes the short at its level.
+    // (b) A resting exit binds before the market order trades. The reversal
+    // ends its long position before a limit can trade on the new short.
     const auto rev_tape = tape_of({{100, 100.5, 99.5, 100}, {100, 100.5, 99.5, 100},
                                    {100, 100.5, 99.5, 100}, {100, 100.5, 99, 99.5},
                                    {99.5, 100, 98.5, 99}, {99, 99.5, 98.5, 99}});
@@ -918,7 +1039,6 @@ void directed() {
                 no::ReplaceOptions options;
                 options.keep_binding = keep;
                 options.keep_handle = keep;
-                // A buy limit that closes the short at 99.
                 (void)host.reprice("x", limit_exit("x", 99.0, 0), options);
             }
         });
@@ -927,9 +1047,27 @@ void directed() {
     const auto rev_kept = reversal(true);
     CHECK(rev_plain->fills == rev_kept->fills);
     CHECK(rev_plain->trade_count() == rev_kept->trade_count());
-    CHECK(rev_kept->count(kCloseBound) == rev_plain->count(kCloseBound));
-    CHECK(std::find(rev_kept->fills.begin(), rev_kept->fills.end(), std::string("x@99.00:1"))
-          != rev_kept->fills.end());
+    // expectation corrected: equal receipts -> two / one, because the
+    // successor binds to the same long book and a carried binding is silent.
+    CHECK(rev_plain->count(kCloseBound) == 2);
+    CHECK(rev_kept->count(kCloseBound) == 1);
+    for (const auto* host : {rev_plain.get(), rev_kept.get()}) {
+        CHECK(!filled(*host, "x"));
+        CHECK(host->physical_position().signed_units == -1);
+        std::uint64_t flip = 0;
+        int expired = 0;
+        for (const auto& event : host->core().history()) {
+            if (const auto* fill = std::get_if<no::ExecutionAppliedEvent>(&event)) {
+                if (fill->handle() == host->handles.at("flip")) flip = fill->ordinal;
+            } else if (const auto* end = std::get_if<no::CancelledEvent>(&event)) {
+                if (end->handle() != host->handles.at("x")) continue;
+                CHECK(end->reason == no::CancelReason::OwnerGone);
+                CHECK(flip && end->cause && end->cause->ordinal == flip);
+                ++expired;
+            }
+        }
+        CHECK(expired == 1);
+    }
 
     // (c) A book the bars leave alone: an exit bound to the long book,
     // re-priced every bar with keep_binding, never binds again -- one
@@ -1034,8 +1172,11 @@ void directed() {
             options.keep_handle = true;
             const auto result = host.reprice("x", limit_exit("x", 111.0, 0), options);
             CHECK(result.successor && result.successor->incarnation == 2);
-            const auto& live = *host.core().find_live(*result.successor);
-            CHECK(live.priority() == 3);
+            if (!result.successor) return;
+            const auto* live = host.core().find_live(*result.successor);
+            CHECK(live);
+            if (!live) return;
+            CHECK(live->priority() == 3);
             const no::RequestHandle taken{host.handles.at("x").run, 3};
             CHECK(host.cancel(taken).status == no::CancelStatus::NotWorking);
             const auto cohort = host.cohort_open();
@@ -1048,10 +1189,33 @@ void directed() {
     });
     CHECK(numbers->core().issued_incarnations().size() == 2);
 
-    std::printf("directed: tie %zu fills, reversal %zu fills (%ld CloseBound each), calm "
+    // (g) Both stops were collected at 99. The first fill moves the second
+    // stop to 98. Only the rest of the leg can reach its new definition.
+    const auto stops = tape_of({{100, 100, 100, 100}, {100, 101, 97, 100}});
+    const std::vector<std::string> expected{"long@100.00:2", "a@99.00:1", "b@98.00:1"};
+    for (bool keep : {false, true}) {
+        const auto host = run_steps(stops, [keep](StepHost& h, int bar) {
+            if (bar != 0) return;
+            h.place("long", no::Request{no::Transact{2.0}, "long", ""});
+            for (const char* name : {"a", "b"})
+                h.place(name, no::Request{no::Reduce{no::ExplicitUnits{1.0}}, name, "", no::Stop{99}});
+            h.after_fill = [keep](StepHost& step, const no::ExecutionAppliedEvent& event) {
+                if (event.request().label != "a") return;
+                no::ReplaceOptions options;
+                options.keep_handle = keep;
+                const auto result = step.reprice("b",
+                    no::Request{no::Reduce{no::ExplicitUnits{1.0}}, "b", "", no::Stop{98}}, options);
+                CHECK(result.status == no::ReplaceStatus::Replaced);
+            };
+        });
+        CHECK(host->fills == expected);
+    }
+
+    std::printf("directed: tie %zu fills, reversal %zu fills (%ld / %ld CloseBound), calm "
                 "%ld / %ld CloseBound, children %s under keep_handle, trail arm ordinal %llu "
                 "kept vs 0\n",
-                tie_kept->fills.size(), rev_kept->fills.size(), rev_kept->count(kCloseBound),
+                tie_kept->fills.size(), rev_kept->fills.size(),
+                rev_plain->count(kCloseBound), rev_kept->count(kCloseBound),
                 calm_plain->count(kCloseBound), calm_kept->count(kCloseBound),
                 kept_take ? "kept" : "lost",
                 static_cast<unsigned long long>(kept_state ? kept_state->activation_ordinal : 0));

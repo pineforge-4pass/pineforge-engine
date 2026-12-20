@@ -123,8 +123,8 @@ void read_feed(const char* name, const Example& example, const char* tf, const c
     TimeframeAggregator aggregator(tf, "15", kZone, session);
     std::vector<Bucket> got;
     for (std::size_t i = 0; i < example.inputs.size(); ++i) {
-        const std::int64_t next =
-            i + 1 < example.inputs.size() ? example.inputs[i + 1].timestamp : 0;
+        std::optional<std::int64_t> next;
+        if (i + 1 < example.inputs.size()) next = example.inputs[i + 1].timestamp;
         const auto step = aggregator.feed(example.inputs[i], next);
         if (step.is_complete) got.push_back({step.bar.timestamp, step.sub_bar_count});
     }

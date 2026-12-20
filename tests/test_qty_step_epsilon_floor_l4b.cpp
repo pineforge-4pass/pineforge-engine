@@ -105,7 +105,8 @@ public:
         syminfo_mintick_ = 0.01;
         commission_value_ = 0.0;
         slippage_ = 0;
-        margin_call_enabled_ = false;
+        margin_long_ = 0.0;
+        margin_short_ = 0.0;
     }
 
     void on_source_bar(const Bar&) override {

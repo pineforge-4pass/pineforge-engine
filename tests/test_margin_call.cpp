@@ -24,8 +24,7 @@
  *   D. A LEVERAGED long (margin_long = 50 => 2x) IS liquidated when price falls
  *      far enough; the forced exit fills at the bar's adverse extreme (LOW).
  *
- *   E. The margin-call emulator can be switched off (set_margin_call_enabled
- *      false); the underwater short is then held with no forced exit.
+ *   E. A zero short margin rate leaves the underwater short open.
  */
 
 #include <cassert>
@@ -120,8 +119,7 @@ protected:
 
 class ShortLiqProbe : public MCEngine {
 public:
-    bool disable_mc_ = false;
-    explicit ShortLiqProbe(bool disable_mc = false, double qty_step = 0.0,
+    explicit ShortLiqProbe(double short_rate = 100.0, double qty_step = 0.0,
                            double account_fx = 1.0,
                            double initial_capital = 1000.0) {
         initial_capital_ = initial_capital;
@@ -129,12 +127,10 @@ public:
         default_qty_value_ = 100.0;          // size the short at 100% of equity
         commission_type_ = CommissionType::PERCENT;
         commission_value_ = 0.0;
-        margin_short_ = 100.0;               // 1x, default TV margin
+        margin_short_ = short_rate;
         process_orders_on_close_ = true;     // market entry fills at bar close
-        disable_mc_ = disable_mc;
         qty_step_ = qty_step;                // 0 = no lot quantization
         account_currency_fx_ = account_fx;
-        if (disable_mc_) set_margin_call_enabled(false);
     }
     void on_source_bar(const Bar& /*bar*/) override {
         if (bar_index_ == 0) {
@@ -187,16 +183,18 @@ static void test_margin_liquidation_price_formula() {
 
     // Re-run only the entry bar (no adverse move yet) and read the formula
     // before any liquidation: short 10 @ 100, equity 1000, margin 100% ->
-    // liqPrice = ((1000/10) + 100) / 2 = 100.
+    // the exact level is ((1000/10) + 100) / 2 = 100. Equity and margin are
+    // both 1000 there, which is enough. At 100.01 they are 999.90 and 1000.10.
     std::vector<Bar> bars = {
         mk_bar(1000, 100.0, 100.0,  99.0, 100.0, 1.0),  // 0: short fills @100
-        mk_bar(2000, 100.0, 100.0,  99.5, 100.0, 1.0),  // 1: no breach (high == liq)
+        mk_bar(2000, 100.0, 100.0,  99.5, 100.0, 1.0),  // 1: no breach (high == level)
     };
     ShortLiqProbe eng;
     eng.run(bars.data(), (int)bars.size());
     // No adverse move above 100 -> no margin call, position still open.
     CHECK(eng.trade_count() == 0);
-    CHECK(near(eng.liq_price(), 100.0));
+    // expectation corrected: 100 -> 100.01, the first tick short of margin.
+    CHECK(near(eng.liq_price(), 100.01));
 }
 
 static void test_short_margin_call_disabled() {
@@ -206,7 +204,7 @@ static void test_short_margin_call_disabled() {
         mk_bar(2000, 100.0, 105.0,  99.5, 104.0, 1.0),
         mk_bar(3000, 104.0, 200.0, 103.0, 199.0, 1.0),  // huge adverse move
     };
-    ShortLiqProbe eng(/*disable_mc=*/true);
+    ShortLiqProbe eng(0.0);
     eng.run(bars.data(), (int)bars.size());
     // With the emulator off the underwater short is simply held: no exits.
     CHECK(eng.trade_count() == 0);
@@ -239,7 +237,7 @@ static void test_short_margin_call_qty_step() {
     };
 
     const double step = 0.5;
-    ShortLiqProbe eng(/*disable_mc=*/false, /*qty_step=*/step);
+    ShortLiqProbe eng(100.0, step);
     eng.set_syminfo_metadata("margin_zero_cover_full_liquidation", 1.0);
     eng.run(bars.data(), (int)bars.size());
 
@@ -272,7 +270,7 @@ static void test_short_margin_call_qty_step() {
 
     // Teeth: with qty_step = 0 the same first lot is the UNQUANTIZED 3.80952381,
     // which is NOT a multiple of 0.5 — proving the assertion above can fail.
-    ShortLiqProbe raw(/*disable_mc=*/false, /*qty_step=*/0.0);
+    ShortLiqProbe raw;
     raw.run(bars.data(), (int)bars.size());
     CHECK(near(raw.trade_size(0), 3.80952381, 1e-4));
     CHECK(!is_multiple_of(raw.trade_size(0), step));
@@ -375,7 +373,7 @@ static void test_short_margin_call_exact_one_step_roundoff_keeps_four_x_nibble()
     // Without the opt-in metadata the representation jitter is NOT rounded
     // away, so this lands on the generic floor-zero discontinuity and closes
     // one whole contract.
-    ShortLiqProbe default_eng(/*disable_mc=*/false, /*qty_step=*/step,
+    ShortLiqProbe default_eng(100.0, step,
                               /*account_fx=*/1.0, capital);
     default_eng.run(bars.data(), (int)bars.size());
     CHECK(default_eng.trade_count() == 1);
@@ -383,7 +381,7 @@ static void test_short_margin_call_exact_one_step_roundoff_keeps_four_x_nibble()
     CHECK(near(default_eng.trade_size(0), 1.0, 1e-12));
     CHECK(near(default_eng.position_size(), -9.0, 1e-12));
 
-    ShortLiqProbe eng(/*disable_mc=*/false, /*qty_step=*/step,
+    ShortLiqProbe eng(100.0, step,
                       /*account_fx=*/1.0, capital);
     eng.set_syminfo_metadata("margin_zero_cover_full_liquidation", 1.0);
     eng.run(bars.data(), (int)bars.size());
@@ -428,7 +426,7 @@ static void test_short_margin_call_just_below_step_slices_one_contract() {
         mk_bar(2000, entry, adverse, entry - 1.0, entry, 1.0),
     };
 
-    ShortLiqProbe eng(/*disable_mc=*/false, /*qty_step=*/step,
+    ShortLiqProbe eng(100.0, step,
                       /*account_fx=*/1.0, capital);
     eng.set_syminfo_metadata("margin_zero_cover_full_liquidation", 1.0);
     eng.run(bars.data(), (int)bars.size());
@@ -443,7 +441,7 @@ static void test_short_margin_call_just_below_step_slices_one_contract() {
     CHECK(near(eng.position_size(), -9.0, 1e-12));
 
     // Control: the flag-off engine takes the identical settled slice.
-    ShortLiqProbe default_eng(/*disable_mc=*/false, /*qty_step=*/step,
+    ShortLiqProbe default_eng(100.0, step,
                               /*account_fx=*/1.0, capital);
     default_eng.run(bars.data(), (int)bars.size());
     CHECK(default_eng.trade_count() == 1);
@@ -605,7 +603,7 @@ static void test_short_margin_call_nonzero_cover_keeps_four_x_nibble() {
         mk_bar(2000, 100.0, 100.80, 99.0, 100.0, 1.0),
     };
 
-    ShortLiqProbe eng(/*disable_mc=*/false, /*qty_step=*/0.1);
+    ShortLiqProbe eng(100.0, 0.1);
     eng.set_syminfo_metadata("margin_zero_cover_full_liquidation", 1.0);
     eng.run(bars.data(), (int)bars.size());
 
@@ -679,7 +677,7 @@ static void test_short_margin_call_account_fx() {
         mk_bar(1000, 100.0, 100.0,  99.0, 100.0, 1.0),
         mk_bar(2000, 100.0, 105.0,  99.5, 104.0, 1.0),
     };
-    ShortLiqProbe eng(/*disable_mc=*/false, /*qty_step=*/0.0, account_fx);
+    ShortLiqProbe eng(100.0, 0.0, account_fx);
     eng.run(bars.data(), (int)bars.size());
 
     // FX-aware percent sizing opens qty=1000/(100*2)=5. At high=105:
@@ -1804,7 +1802,6 @@ public:
         position_qty_ = qty;
         position_entry_count_ = 1;
         position_open_bar_ = 0;
-        trail_best_price_ = entry;
         net_profit_sum_ =
             (qty - raw_q_min) * adverse - initial_capital_
             + (adverse - entry) * qty;
@@ -1955,7 +1952,6 @@ public:
         position_qty_ = qty;
         position_entry_count_ = 1;
         position_open_bar_ = 0;
-        trail_best_price_ = entry;
         pyramid_entries_.push_back(
             {entry, position_entry_time_, qty, "S", 0});
         pyramid_entries_.back().entry_incarnation = 1;
@@ -2083,7 +2079,6 @@ public:
         position_qty_ = qty;
         position_entry_count_ = 1;
         position_open_bar_ = 0;
-        trail_best_price_ = entry;
         // E(high)=(0.625-0.00005)*80.02=50.008499.
         // net=50.008499-10000+(80.02-80)*0.625+0.625*80*0.0005
         // =-9949.954001, including the surviving opening fee.
@@ -2798,7 +2793,6 @@ public:
         position_qty_ = 4.5;
         position_entry_count_ = 1;
         position_open_bar_ = -1;
-        trail_best_price_ = position_entry_price_;
         net_profit_sum_ = 2046.70;
         pyramid_entries_.clear();
         id_unclosed_qty_.clear();
@@ -2921,7 +2915,6 @@ public:
         position_qty_ = qty;
         position_entry_count_ = 1;
         position_open_bar_ = 0;
-        trail_best_price_ = entry;
         // required margin 1000.0 vs equity 999.995 => raw q_min = 0.00005,
         // exactly half of one 0.0001 lot, so floor_step(q_min) == 0.
         net_profit_sum_ = -0.005;
@@ -2963,7 +2956,6 @@ public:
         position_qty_ = qty;
         position_entry_count_ = 1;
         position_open_bar_ = 0;
-        trail_best_price_ = entry;
         // Solve net_profit_sum_ so that equity(adverse) == (qty - raw_q_min) *
         // adverse, i.e. the engine's q_min is exactly raw_q_min.
         net_profit_sum_ =

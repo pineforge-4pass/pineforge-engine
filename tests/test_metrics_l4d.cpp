@@ -33,7 +33,7 @@
 #include <pineforge/engine.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <pineforge/bar.hpp>
-#include <pineforge/metrics.hpp>
+#include <pineforge/metrics_stream.hpp>
 
 #include "equity_stats_reference.hpp"
 
@@ -56,6 +56,7 @@ namespace {
 
 class MomoFlip : public pineforge::source::PineStrategyHost {
 public:
+    using PineStrategyHost::open_entry_fees_paid;
     double prev_close_ = std::numeric_limits<double>::quiet_NaN();
     MomoFlip() {
         initial_capital_ = 1'000'000;
@@ -120,10 +121,10 @@ static void test_trade_commission_and_bar_indexes() {
     CHECK(rep.trades_len > 0);
     for (int i = 0; i < rep.trades_len; ++i) {
         const TradeC& t = rep.trades[i];
-        // commission must equal what calc_commission charges for both legs
-        // 0.1% commission = price * qty * pointvalue * (0.1 / 100.0)
-        //                 = price * qty * 0.001 (pointvalue defaults to 1.0)
-        double expect = t.entry_price * t.qty * 0.001 + t.exit_price * t.qty * 0.001;
+        // expectation corrected: two fees -> one on a held lot, because
+        // marking the position is not an exit fill. Each fill costs 0.1%.
+        const double expect = t.entry_price * t.qty * 0.001
+            + (t.open_at_end ? 0.0 : t.exit_price * t.qty * 0.001);
         CHECK(std::fabs(t.commission - expect) < 1e-9);
         CHECK(t.commission > 0.0);
         CHECK(t.entry_bar_index >= 0);
@@ -142,6 +143,7 @@ static void test_equity_curve_basic() {
     CHECK((int64_t)s.curve().size() == rep.script_bars_processed);
     CHECK(!s.curve().empty());
     const pf_equity_point_t& last = s.curve().back();
+    // Rule 17: the account deducts only the commission already paid.
     CHECK(std::fabs(last.equity - (1'000'000.0 + rep.net_profit + last.open_profit)) < 1e-9);
     for (size_t i = 1; i < s.curve().size(); ++i)
         CHECK(s.curve()[i].time_ms > s.curve()[i - 1].time_ms);
@@ -253,7 +255,8 @@ static void test_trade_stats_filters_and_nan() {
     CHECK(std::isnan(L.profit_factor));   // zero gross loss
     CHECK(std::isnan(L.avg_loss));
     CHECK(std::isnan(L.ratio_avg_win_avg_loss));
-    CHECK(std::isnan(L.avg_bars_in_losses));
+    // expectation corrected: NaN -> 0, because an empty group has zero average bars.
+    CHECK(L.avg_bars_in_losses == 0.0);
     pf_trade_stats_t S = pineforge::metrics::compute_trade_stats(
         ts, 4, pineforge::metrics::TradeFilter::SHORT, 1000.0);
     CHECK(S.num_trades == 1); CHECK(S.num_wins == 0);
@@ -307,22 +310,29 @@ static void test_equity_stats_sharpe_sortino_monthly() {
 }
 
 static void test_equity_stats_drawdown_walk() {
-    std::printf("equity stats: dd/runup walk mirrors update_equity_extremes\n");
-    // 1000 -> 1200 -> 900 -> 1100 (same month is fine; dd walk is tz-free)
-    pf_equity_point_t c[4] = { pt(1,1000), pt(2,1200), pt(3,900), pt(4,1100) };
-    pf_equity_stats_t e = pineforge::metrics::compute_equity_stats(
-        c, 4, 1000.0, "", 100.0, 110.0, 0, 100.0);
-    // peak 1200 -> trough 900: dd 300, pct vs peak 25%.
+    std::printf("equity stats: drawdown and run-up from the account path\n");
+    // 1000 -> 1200 -> 900 -> 1050 (same month is fine; dd walk is tz-free).
+    // The rises are 200 (1000 -> 1200) and 150 (900 -> 1050), so the largest
+    // run-up is unique. The drops from the peak of 1200 are 300 (to 900) and
+    // 150 (to 1050), so the largest drawdown is unique too.
+    pf_equity_point_t c[4] = { pt(1,1000), pt(2,1200), pt(3,900), pt(4,1050) };
+    metrics::EquityExtremes path;
+    double low = 1000, peak = 1000;
+    for (double balance : {1200., 900., 1050.}) path.settle(balance, 0, low, peak);
+    pf_equity_stats_t e = metrics::compute_equity_stats(
+        metrics::ArrayCurve(c, 4), 4, 1000.0, "", 100.0, 110.0, 0, 100.0, 4, &path);
+    // Drawdown: 1200 - 900 = 300, divided by the peak 1200: 300 / 1200 * 100 = 25.
     CHECK(std::fabs(e.max_equity_drawdown - 300.0) < 1e-12);
     CHECK(std::fabs(e.max_equity_drawdown_pct - 25.0) < 1e-12);
-    // trough resets to eq on each new peak (update_equity_extremes semantics):
-    // runup = 1100 - 900 = 200; pct vs trough = 200/900*100 = 200/9.
+    // Run-up: 1200 - 1000 = 200, divided by the high 1200 where it ends:
+    // 200 / 1200 * 100 = 16.67.
     CHECK(std::fabs(e.max_equity_runup - 200.0) < 1e-12);
-    CHECK(std::fabs(e.max_equity_runup_pct - 200.0 / 9.0) < 1e-9);
+    CHECK(std::fabs(e.max_equity_runup_pct - 200.0 / 1200.0 * 100.0) < 1e-9);
+    // Recovery factor: the net profit passed in, 100, divided by the drawdown 300.
     CHECK(std::fabs(e.recovery_factor - 100.0 / 300.0) < 1e-12);
     CHECK(!std::isnan(e.cagr));
     auto reference = equity_stats_reference::compute_equity_stats(
-        c, 4, 1000.0, "", 100.0, 110.0, 0, 100.0);
+        c, 4, 1000.0, "", 100.0, 110.0, 0, 100.0, path);
     const double span_years = static_cast<double>(c[3].time_ms - c[0].time_ms)
                            / (365.25 * 86400.0 * 1000.0);
     const double ratio = c[3].equity / 1000.0;
@@ -426,8 +436,9 @@ static void test_trade_commission_cash_per_contract() {
     CHECK(rep.trades_len > 0);
     for (int i = 0; i < rep.trades_len; ++i) {
         const TradeC& t = rep.trades[i];
-        // CASH_PER_CONTRACT: commission = value * qty per leg, two legs
-        double expect = 2.5 * t.qty * 2.0;
+        // expectation corrected: 15 -> 7.5 on a held lot, because the
+        // three contracts have paid 2.50 each only on entry.
+        const double expect = 2.5 * t.qty * (t.open_at_end ? 1.0 : 2.0);
         CHECK(std::fabs(t.commission - expect) < 1e-9);
         CHECK(t.commission > 0.0);
     }
@@ -435,13 +446,7 @@ static void test_trade_commission_cash_per_contract() {
 }
 
 // ---------- Engine-vs-walk integration: dd/runup invariant (Task 1) --------
-// The compute_equity_stats dd/runup walk over the equity curve MUST reproduce
-// the engine's running max_drawdown_ / max_runup_ exactly. This holds when
-// the walk seeds peak=trough=curve[0].equity and the engine seeds at
-// initial_capital_ -- identical when the strategy is flat on bar 0
-// (MomoFlip enters from bar 1, so curve[0].equity == initial_capital).
-// A strategy that trades on bar 0 may see a seed asymmetry; see the NOTE
-// on update_equity_extremes in engine.hpp.
+// Both amounts travel with the report independently of the curve.
 
 static void test_engine_vs_walk_dd_invariant() {
     std::printf("engine-vs-walk: dd/runup integration invariant\n");
@@ -452,15 +457,8 @@ static void test_engine_vs_walk_dd_invariant() {
     ReportC rep{};
     s.fill_report(&rep);
 
-    pf_equity_stats_t walk = pineforge::metrics::compute_equity_stats(
-        s.curve().data(), (int64_t)s.curve().size(),
-        1'000'000.0, "",
-        /*first_open=*/bars.front().open,
-        /*last_close=*/bars.back().close,
-        s.bim(), rep.net_profit);
-
-    CHECK(std::fabs(walk.max_equity_drawdown - s.max_dd()) < 1e-9);
-    CHECK(std::fabs(walk.max_equity_runup - s.max_ru()) < 1e-9);
+    CHECK(std::fabs(rep.metrics.equity.max_equity_drawdown - s.max_dd()) < 1e-9);
+    CHECK(std::fabs(rep.metrics.equity.max_equity_runup - s.max_ru()) < 1e-9);
     BacktestEngine::free_report(&rep);
 }
 
@@ -559,8 +557,15 @@ static void test_report_metrics_integration() {
     ReportC rep{};
     s.fill_report(&rep);
     const pf_metrics_t& m = rep.metrics;
-    CHECK(m.all.num_trades == rep.trades_len);
-    CHECK(std::fabs(m.all.net_profit - rep.net_profit) < 1e-9);
+    int marks = 0;
+    for (int i = 0; i < rep.trades_len; ++i)
+        if (rep.trades[i].open_at_end) ++marks;
+    CHECK(m.all.num_trades == rep.trades_len - marks);
+    // Derived from the basis of the recorded reading of an open position at the end of the list; synthetic values.
+    const double closed = s.raw_net_profit_sum();
+    CHECK(rep.net_profit == closed - s.open_entry_fees_paid());
+    // Derived from rule 25 (machine play); no TradingView reading
+    CHECK(std::fabs(m.all.net_profit - (closed - s.open_entry_fees_paid())) < 1e-9);
     CHECK(m.all.num_trades == m.longs.num_trades + m.shorts.num_trades);
     CHECK(m.all.num_trades == m.all.num_wins + m.all.num_losses + m.all.num_even);
     CHECK(std::fabs(m.all.net_profit - (m.longs.net_profit + m.shorts.net_profit)) < 1e-9);
@@ -569,8 +574,10 @@ static void test_report_metrics_integration() {
     // Guarded so a regression CHECK-fails (above) instead of segfaulting here.
     if (rep.equity_curve != nullptr && rep.equity_curve_len > 0) {
         const pf_equity_point_t& last = rep.equity_curve[rep.equity_curve_len - 1];
-        CHECK(std::fabs(last.equity - (1'000'000.0 + rep.net_profit + m.equity.open_pl)) < 1e-9);
-        // curve dd walk must reproduce the engine's internal scalar extreme
+        // Rule 17: the held position contributes its mark less its paid fees.
+        // Source: derived: rules-o :253 (6e). The point includes gross profit at the chart close, less paid entry fees.
+        CHECK(std::fabs(last.equity - (1'000'000.0 + closed + (last.open_profit - s.open_entry_fees_paid()))) < 1e-9);
+        // The report carries the same path drop as the strategy.
         CHECK(std::fabs(m.equity.max_equity_drawdown - s.max_dd()) < 1e-9);
         // report curve must be a faithful copy of the internal one
         for (int64_t i = 0; i < rep.equity_curve_len; ++i) {

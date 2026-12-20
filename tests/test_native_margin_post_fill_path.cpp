@@ -15,8 +15,8 @@
 // pm2-m7b-lim-*; the adapter half is test_adapter_margin_schedule_differential),
 // as ab9714be's entry-bar suffix did.
 //
-// One margin model (maintenance only, the mark check, the kernel's own sizing),
-// every check point admitted:
+// One margin model (maintenance only). The machine schedules the checks and
+// sizes the cut from the shortfall; each call is read from its notice:
 //   1. a long limit filled on the H->L leg of a high-first bar: the post-fill
 //      point measures 80 (it measured 81, the close) and the call rests and
 //      books at 80;
@@ -47,32 +47,14 @@ int failures = 0;
     if (!(expr)) { ++failures; std::printf("FAIL %d %s\n", __LINE__, #expr); } \
 } while (0)
 
-struct Point {
-    NativeMarginCheckKind kind;
-    int bar;
-    double mark;
-};
-
 struct Probe final : NativeStrategyHost {
     no::Request order;
     int bars = 0;
-    mutable std::vector<Point> points;
     std::vector<no::MarginCallEvent> calls;
     void on_native_bar(const Bar&, const NativeDecisionContext&) override {
         if (bars++ == 0) (void)submit(order);
     }
-    bool margin_check_allowed(const NativeMarginCheckPoint& p) const override {
-        points.push_back({p.kind, p.cursor.point.interval_index, p.mark});
-        return true;
-    }
-    void on_native_margin_call(const no::MarginCallEvent& e) override { calls.push_back(e); }
-    // The AfterApplied point of the bar the order filled on.
-    const Point* after_applied(int bar) const {
-        for (const auto& p : points) {
-            if (p.kind == NativeMarginCheckKind::AfterApplied && p.bar == bar) return &p;
-        }
-        return nullptr;
-    }
+    void on_margin_call(const no::MarginCallEvent& e) override { calls.push_back(e); }
 };
 
 const int64_t T0 = 1791190800000LL;   // Mon 5 Oct 2026 09:00 UTC
@@ -99,8 +81,6 @@ NativeRunSpec spec() {
     m.initial_short = 0.0;
     m.maintenance_long = 0.5;
     m.maintenance_short = 0.5;
-    m.sizing = NativeLiquidationSizing::RestoreMinimum;
-    m.check = NativeLiquidationCheck::PathAdverseExtremeMark;
     s.margin = m;
     return s;
 }
@@ -121,12 +101,14 @@ void run(Probe& h, const std::vector<Bar>& bars) {
     CHECK(h.last_error().empty());
 }
 
-void print(const char* label, const Probe& h, int bar) {
-    const Point* p = h.after_applied(bar);
-    std::printf("%-44s AfterApplied mark %.6g  calls %zu", label, p ? p->mark : -1.0,
-                h.calls.size());
+int bar_of(const no::MarginCallEvent& c) {
+    return static_cast<int>((c.bar_time_ms - T0) / M15);
+}
+
+void print(const char* label, const Probe& h) {
+    std::printf("%-44s calls %zu", label, h.calls.size());
     for (const auto& c : h.calls)
-        std::printf("  [bar %d units %.6g at %.4f]", c.cursor.point.interval_index, c.units, c.mark);
+        std::printf("  [bar %d units %.6g at %.4f]", bar_of(c), c.units, c.fill_price);
     std::printf("  position %.6g\n", h.physical_position().signed_units);
 }
 
@@ -146,14 +128,12 @@ void long_limit_high_first() {
     Probe h;
     h.order = limit(20.0, 95.0);
     run(h, tape({{100, 100.5, 99.5, 100}, {100, 101, 80, 81}, {100, 100.5, 99.5, 100}}));
-    print("long limit on the H->L leg (high first)", h, 1);
-    const Point* p = h.after_applied(1);
-    CHECK(p != nullptr);
-    if (p) CHECK(p->mark == 80.0);
+    print("long limit on the H->L leg (high first)", h);
     CHECK(!h.calls.empty());
     if (!h.calls.empty()) {
-        CHECK(h.calls[0].cursor.point.interval_index == 1);
-        CHECK(h.calls[0].mark == 80.0);
+        CHECK(bar_of(h.calls[0]) == 1);
+        CHECK(h.calls[0].fill_price == 80.0);
+        CHECK(h.calls[0].equity == 700.0 && h.calls[0].required == 800.0);
     }
 }
 
@@ -164,14 +144,12 @@ void long_limit_low_first() {
     Probe h;
     h.order = limit(20.0, 95.0);
     run(h, tape({{100, 100.5, 99.5, 100}, {100, 121, 80, 100}, {100, 100.5, 99.5, 100}}));
-    print("long limit on the O->L leg (low first)", h, 1);
-    const Point* p = h.after_applied(1);
-    CHECK(p != nullptr);
-    if (p) CHECK(p->mark == 80.0);
+    print("long limit on the O->L leg (low first)", h);
     CHECK(!h.calls.empty());
     if (!h.calls.empty()) {
-        CHECK(h.calls[0].cursor.point.interval_index == 1);
-        CHECK(h.calls[0].mark == 80.0);
+        CHECK(bar_of(h.calls[0]) == 1);
+        CHECK(h.calls[0].fill_price == 80.0);
+        CHECK(h.calls[0].equity == 700.0 && h.calls[0].required == 800.0);
     }
 }
 
@@ -182,14 +160,12 @@ void short_limit_rising_leg() {
     Probe h;
     h.order = limit(-15.0, 105.0);
     run(h, tape({{100, 100.5, 99.5, 100}, {100, 120, 99, 101}, {100, 100.5, 99.5, 100}}));
-    print("short limit on the L->H leg (low first)", h, 1);
-    const Point* p = h.after_applied(1);
-    CHECK(p != nullptr);
-    if (p) CHECK(p->mark == 120.0);
+    print("short limit on the L->H leg (low first)", h);
     CHECK(!h.calls.empty());
     if (!h.calls.empty()) {
-        CHECK(h.calls[0].cursor.point.interval_index == 1);
-        CHECK(h.calls[0].mark == 120.0);
+        CHECK(bar_of(h.calls[0]) == 1);
+        CHECK(h.calls[0].fill_price == 120.0);
+        CHECK(h.calls[0].equity == 775.0 && h.calls[0].required == 900.0);
     }
 }
 
@@ -202,12 +178,12 @@ void market_at_open_unchanged() {
     r.label = "entry";
     h.order = r;
     run(h, tape({{100, 100.5, 99.5, 100}, {100, 101, 80, 81}, {100, 100.5, 99.5, 100}}));
-    print("market at the open (control)", h, 1);
-    const Point* p = h.after_applied(1);
-    CHECK(p != nullptr);
-    if (p) CHECK(p->mark == 80.0);
+    print("market at the open (control)", h);
     CHECK(!h.calls.empty());
-    if (!h.calls.empty()) CHECK(h.calls[0].mark == 80.0);
+    if (!h.calls.empty()) {
+        CHECK(h.calls[0].fill_price == 80.0);
+        CHECK(h.calls[0].equity == 600.0 && h.calls[0].required == 800.0);
+    }
 }
 
 }  // namespace

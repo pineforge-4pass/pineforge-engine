@@ -95,9 +95,6 @@ public:
         default_qty_value_ = qty_value;
         commission_value_ = 0.0;
         pyramiding_ = pyramiding;
-        // All-in probes hold fully-leveraged positions; forced liquidation is
-        // not the mechanism under test.
-        margin_call_enabled_ = false;
     }
     // 'L' = default long "L", 'A' = default long add "L2",
     // 'S' = default short "S", 'B' = default long then short in one

@@ -134,7 +134,6 @@ public:
         default_qty_type_ = QtyType::PERCENT_OF_EQUITY;
         default_qty_value_ = 100.0;
         pyramiding_ = 1;
-        margin_call_enabled_ = false;
         syminfo_mintick_ = 0.01;
         commission_value_ = 0.0;
         slippage_ = 0;

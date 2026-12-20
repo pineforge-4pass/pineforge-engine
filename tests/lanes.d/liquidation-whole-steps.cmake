@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_liquidation_whole_steps)
+pineforge_add_unit_test(test_liquidation_whole_steps)

@@ -146,10 +146,14 @@ extern "C" int equivalence_export_actions(void* state, const char* path) {
             const auto* applied = std::get_if<orders::ExecutionAppliedEvent>(&*event.command);
             if (!applied) continue;
             const int origin = applied->cursor.point.input_interval_index;
+            const auto& request = applied->request();
+            const auto& order_id = request.label.empty() ? request.comment : request.label;
             std::size_t closed = 0;
-            for (std::size_t index = 0; index < host->closed_trade_count() && closed < applied->closed_trade_count; ++index) {
-                const auto& trade = host->closed_trade(index);
-                if (exported[index] || trade.open_at_end || trade.exit_id != applied->request().label ||
+            for (std::size_t index = applied->first_trade_index;
+                 index < exported.size() && index - applied->first_trade_index < applied->closed_trade_count;
+                 ++index) {
+                const auto trade = host->get_report_trade(static_cast<int>(index));
+                if (exported[index] || trade.open_at_end ||
                     trade.exit_price != applied->resolved_price || trade.exit_bar_index != applied->interval_index()) continue;
                 if (const auto* opening = std::get_if<pineforge::execution::OpeningExposure>(&applied->scope)) {
                     if (trade.entry_incarnation != opening->incarnation) continue;
@@ -159,7 +163,7 @@ extern "C" int equivalence_export_actions(void* state, const char* path) {
                         == selected->incarnations.end()) continue;
                 }
                 output << action(applied->effective_time_ms(), applied->cursor.point.interval_index, false,
-                    trade.is_long, trade.qty, applied->resolved_price, applied->request().label,
+                    trade.is_long, trade.qty, applied->resolved_price, order_id,
                     trade.entry_incarnation, origin).dump() << '\n';
                 exported[index] = true;
                 ++closed;
@@ -177,7 +181,7 @@ extern "C" int equivalence_export_actions(void* state, const char* path) {
             }
             if (found) continue;
             for (std::size_t index = 0; index < host->closed_trade_count(); ++index) {
-                const auto& trade = host->closed_trade(index);
+                const auto trade = host->get_report_trade(static_cast<int>(index));
                 if (trade.entry_incarnation != applied->opened_lot_incarnation) continue;
                 output << action(applied->effective_time_ms(), applied->cursor.point.interval_index, true,
                     trade.is_long, std::abs(applied->opened_units), trade.entry_price,

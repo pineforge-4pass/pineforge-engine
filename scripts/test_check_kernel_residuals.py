@@ -60,6 +60,7 @@ outside the strings surface; unknown data and nm names remain visible.
 from __future__ import annotations
 
 import contextlib
+from dataclasses import replace
 import io
 import json
 import os
@@ -137,15 +138,15 @@ NOISE_STRINGS = [
 NOISE_NM = [
     "T pineforge::ta::ema_na_warmup_flag()",
     "s pineforge::ta::ema_na_warmup_flag()::flag",
-    "T pineforge::engine_script_run_v20::NativeStrategyHost::on_native_margin_call("
-    "pineforge::native_order::native_order_v8::MarginCallEvent const&)",
+    "T pineforge::engine_script_run_v23::NativeStrategyHost::on_native_margin_call("
+    "pineforge::native_order::native_order_v9::MarginCallEvent const&)",
     "libpineforge_kernel.a(pending_order_mirror.cpp.o):",
 ]
 # The frozen C ABI's symbol-info ingress, which lane F6's `syminfo` word now
 # reads, and which ADR-0001 rules by name (Mach-O and ELF spellings both).
 RULED_SYMINFO_STRINGS = ["_strategy_set_syminfo_type", "strategy_set_syminfo_type"]
 RULED_SYMINFO_NM = [
-    "T pineforge::engine_script_run_v20::BacktestEngine::set_syminfo_metadata("
+    "T pineforge::engine_script_run_v23::BacktestEngine::set_syminfo_metadata("
     "std::__1::basic_string<char> const&, double)",
     "T _strategy_set_syminfo_type",
 ]
@@ -389,7 +390,8 @@ class SanitizerAndDebugBuildTests(unittest.TestCase):
         self.assertEqual(findings, [], [str(f) for f in findings])
         findings, summary = evaluate_table(strings + [text], nm)   # a debug archive: covered
         self.assertEqual(findings, [], [str(f) for f in findings])
-        self.assertEqual(summary["phraseHits"], 24)
+        # The 31 matching archive lines include the debug assertion and three format texts.
+        self.assertEqual(summary["phraseHits"], 31)
 
     def test_only_a_marked_row_may_be_absent(self) -> None:
         adr = guard.ADR.read_text(encoding="utf-8")
@@ -431,6 +433,22 @@ class RuledTableTests(unittest.TestCase):
     def test_citations_in_the_first_column_are_not_rulings(self) -> None:
         self.assertFalse(any("/" in token for token in RULED.identifiers | RULED.phrases))
 
+    def test_double_backticks_keep_literal_backticks_in_a_mixed_cell(self) -> None:
+        text = "Bad `format` for str.format_time: `"
+        ruled = guard.ruled_entries(
+            f"{guard.SECTION_HEADING}\n"
+            f"| `pine_probe`, `` {text} ``, `str.format_time`, ``Bad `value`.`` | source | retained |\n")
+        self.assertEqual(ruled.identifiers, {"pine_probe"})
+        self.assertEqual(ruled.phrases, {text, "str.format_time", "Bad `value`."})
+        other = text.replace("str.format_time", "str.format")
+        findings, _ = guard.evaluate(["pine_probe", "str.format_time", text, other], [], ruled)
+        self.assertEqual([(f.kind, f.token) for f in findings], [("unruled", other)])
+
+    def test_the_adr_lists_the_three_format_texts(self) -> None:
+        for text in ("str.format", "str.format_time",
+                     "Invalid `format` value for the str.format_time() function: `"):
+            self.assertIn(text, RULED.phrases)
+
     def test_a_missing_section_is_an_infrastructure_error(self) -> None:
         with self.assertRaises(guard.InfrastructureError):
             guard.ruled_entries("# ADR without the residual section\n")
@@ -450,7 +468,8 @@ class EvaluatorTests(unittest.TestCase):
                          sum(1 for n in RULED.identifiers
                              if any(p.search(n) for _, p in guard.IDENTIFIER_PATTERNS)
                              or guard.SENTINEL[1].match(n)))
-        self.assertEqual(summary["phraseHits"], 23)
+        # The 30 matching archive lines include the three format texts.
+        self.assertEqual(summary["phraseHits"], 30)
 
     def test_a_name_outside_the_table_fails(self) -> None:
         for intruder in ("market_admission_observation_bogus", "coof_bogus", "pooc_bogus",
@@ -1087,6 +1106,9 @@ class DecodedLiteralCorroborationTests(unittest.TestCase):
                 code = guard.check(archive, source_root=root, evidence_dir=evidence)
             result = json.loads((evidence / "summary.json").read_text())
             self.assertEqual(code, 1, (out.getvalue(), err.getvalue()))
+            self.assertEqual(
+                [line for line in err.getvalue().splitlines() if line.startswith("PINVALUE ")],
+                [f"PINVALUE test_kernel_residuals: nm={len(nm)} strings={len(strings)}"])
             self.assertEqual([(f["kind"], f["token"]) for f in result["findings"]],
                              [("unruled", token)])
             self.assertIn("via strings", result["findings"][0]["detail"])
@@ -1348,10 +1370,14 @@ class KernelSourceSurfaceTests(unittest.TestCase):
     and immediates is judged the same on every platform -- and a ruling that
     no surface carries is still stale."""
 
-    def split_archive(self) -> tuple[list[str], list[str]]:
+    def evaluate_split_archive(self, **surfaces):
+        # Reproduce PR #278's ruling as well as its bytes. The current ADR
+        # no longer lists the liquidation label, so it is already absent
+        # from table_archive(). Only these historical probes need its row.
+        ruled = replace(RULED, identifiers=RULED.identifiers | {SPLIT_LABEL})
         strings, nm = table_archive()
-        strings.remove(SPLIT_LABEL)
-        return strings + [GCC_X86_SPLIT_LINE], nm
+        return guard.evaluate(strings + [GCC_X86_SPLIT_LINE], nm, ruled,
+                              header_lines=table_headers(), **surfaces)
 
     def source_literals(self, text: str) -> tuple[list[str], list[str]]:
         with tempfile.TemporaryDirectory(prefix="pineforge-residual-source-") as directory:
@@ -1363,13 +1389,13 @@ class KernelSourceSurfaceTests(unittest.TestCase):
 
     def test_without_the_source_the_split_label_reads_stale(self) -> None:
         """Fail-before: PR #278's Linux verdict, reproduced from its strings line."""
-        findings, _ = evaluate_table(*self.split_archive())
+        findings, _ = self.evaluate_split_archive()
         self.assertEqual([(f.kind, f.token) for f in findings], [("stale", SPLIT_LABEL)])
 
     def test_a_label_the_compiler_split_is_live_through_its_source_literal(self) -> None:
         literals = self.source_literals(
             'constexpr char kNativeLiquidationLabel[] = "__kernel_liquidation__";\n')
-        findings, summary = evaluate_table(*self.split_archive(), source_literals=literals)
+        findings, summary = self.evaluate_split_archive(source_literals=literals)
         self.assertEqual(findings, [], [str(f) for f in findings])
         self.assertEqual(summary["sourceHits"], 1)
 
@@ -1377,7 +1403,7 @@ class KernelSourceSurfaceTests(unittest.TestCase):
         literals = self.source_literals(
             'constexpr char kNativeRiskLabel[] = "__kernel_risk__";\n'
             'constexpr char kComment[] = "Margin liquidation";\n')
-        findings, _ = evaluate_table(*self.split_archive(), source_literals=literals)
+        findings, _ = self.evaluate_split_archive(source_literals=literals)
         self.assertEqual([(f.kind, f.token) for f in findings], [("stale", SPLIT_LABEL)])
 
     def test_a_comment_or_an_include_path_is_not_a_source_literal(self) -> None:
@@ -1387,7 +1413,7 @@ class KernelSourceSurfaceTests(unittest.TestCase):
             '/* "__kernel_liquidation__" */\n'
             'constexpr char kOther[] = "Margin liquidation";\n')
         self.assertEqual(literals[0], ["Margin liquidation"])
-        findings, _ = evaluate_table(*self.split_archive(), source_literals=literals)
+        findings, _ = self.evaluate_split_archive(source_literals=literals)
         self.assertEqual([(f.kind, f.token) for f in findings], [("stale", SPLIT_LABEL)])
 
     def test_a_kernel_source_literal_is_judged_like_an_archive_text(self) -> None:
@@ -1464,7 +1490,7 @@ class ReachTests(unittest.TestCase):
                                       nm + ["T _strategy_set_syminfo_type"]), set())
 
     def test_pine_dotted_namespaces_are_residue(self) -> None:
-        for text in ("timeframe.change", "input.int", "str.format", "math.sum",
+        for text in ("timeframe.change", "input.int", "str.length", "math.sum",
                      "matrix.new: negative size", "line.get_price requires xloc.bar_index",
                      "syminfo.tickerid", "format.mintick", "currency.USD", "dayofweek.monday",
                      "timeframe.isintraday", "array.get index out of range",

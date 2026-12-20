@@ -94,10 +94,11 @@ int main() {
         const Trade t1 = host.get_trade(1);
         second_exit = t1.exit_id;
         second_exit_bar = t1.exit_bar_index;
-        ok = ok && t0.entry_id == "X" && t0.exit_id == "__close__X"
+        // Rule 5 of docs/order-machine.md: a closed trade shows the name of its close.
+        ok = ok && t0.entry_id == "X" && t0.exit_id == "Close entry(s) order X"
             && t0.is_long && t0.qty == 1.0
             && t0.entry_bar_index == 1 && t0.exit_bar_index == 2
-            && t1.entry_id == "X" && t1.exit_id == "__close__"
+            && t1.entry_id == "X" && t1.exit_id == "Close position order"
             && t1.is_long && t1.qty == 1.0
             && t1.entry_bar_index == 3 && t1.exit_bar_index == 6;
     }

@@ -7,7 +7,7 @@ holidays (Good Friday), the rest of an early-close day (July 4, the Friday
 after Thanksgiving) -- and TradingView reads that calendar for the bar after
 the current one: ``time("", "", -1)``, ``session.islastbar`` and
 ``session.islastbar_regular`` (reference te_session_calendar_xau15-*, lane
-TAIL-E). NASDAQ:AAPL's calendar carries the exchange's holidays and early
+TAIL-E). NASDAQ:US_EQ_A's calendar carries the exchange's holidays and early
 closes, which its feed shows too.
 
 A calendar is captured from TradingView by a synthetic script

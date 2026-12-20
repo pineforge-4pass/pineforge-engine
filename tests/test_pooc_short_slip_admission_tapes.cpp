@@ -15,7 +15,7 @@
  *
  * The engine opened each such short, sized at the slipped fill, and margin-
  * called it on its entry bar -- the zero-length and fragmented trades of
- * third-party NYSE:F, ETH and EURUSD tapes, which TradingView books no short
+ * third-party NYSE:US_EQ_B, ETH and EURUSD tapes, which TradingView books no short
  * on at all.
  *
  * A strategy.exit placed after its entry on the calculation that also closes

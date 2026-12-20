@@ -81,10 +81,13 @@ inline int export_fills(void* state, const char* path) {
                 applied->closed_trade_count > closed_total - applied->first_trade_index)
                 throw std::runtime_error("closed trade range out of bounds");
             for (std::size_t k = 0; k < applied->closed_trade_count; ++k) {
-                const auto trade = host->closed_trade(applied->first_trade_index + k);
+                // Live exits use the displayed trade's exit id and comment.
+                const auto& trade = host->materialize_report_trade(
+                    static_cast<int>(applied->first_trade_index + k));
                 output << fill_record(origin, trade.exit_time, trade.exit_bar_index, false,
-                                      trade.is_long, trade.qty, trade.exit_price, trade.exit_id,
-                                      trade.exit_comment, trade.entry_incarnation).dump()
+                                      trade.is_long, trade.qty, trade.exit_price,
+                                      trade.exit_id, trade.exit_comment,
+                                      trade.entry_incarnation).dump()
                        << '\n';
             }
             if (!applied->opened_lot_incarnation) continue;
@@ -133,10 +136,10 @@ inline int step_snapshot(void* state, std::uint64_t* last_ordinal,
         auto* engine = dynamic_cast<pineforge::NativeStrategyHost*>(
             static_cast<pineforge::BacktestEngine*>(state));
         if (!engine) return -1;
-        const auto ws = engine->native_event_window_start();
+        const auto ws = engine->native_order_event_window_start();
         std::uint64_t hi = (ws > 1) ? (ws - 1) : 0;
         const std::uint64_t after = (*last_ordinal > hi) ? *last_ordinal : hi;
-        for (const auto& ev : engine->native_events(after)) {
+        for (const auto& ev : engine->native_order_events(after)) {
             if (ev.ordinal > hi) hi = ev.ordinal;
         }
         if (hi > *last_ordinal) *last_ordinal = hi;
@@ -396,7 +399,7 @@ inline int export_order_events(void* state, const char* path,
             output << row.dump() << '\n';
         };
 
-        for (const auto& market_event : engine->native_events(0)) {
+        for (const auto& market_event : engine->native_order_events(0)) {
             if (market_event.kind != pineforge::NativeEventKind::Command ||
                 !market_event.command) {
                 continue;

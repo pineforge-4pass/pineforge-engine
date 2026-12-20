@@ -396,6 +396,51 @@ add_test(NAME literal_public_row COMMAND plain_program)
         self.assertEqual(['parent_value'], machine.vars['program'])
         self.assertEqual(['parent_value'], machine.vars['helper_local'])
 
+    def test_keyword_unit_rows_and_twin_targets(self):
+        path = self.tree._write_target('tests/kw.cmake')
+        helper, = re.findall(r'(?ms)^function\(pineforge_add_unit_test\b.*?^endfunction\(\)',
+                             (self.root / TREES_DIR).read_text())
+        path.write_text(helper + '''
+pineforge_add_unit_test(test_kw_alpha NO_DEFAULT_ROW
+    DEFINITIONS KW_ALPHA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/kw_alpha"
+    ROWS kw_alpha_one first kw_alpha_two second TWINS kw_alpha_three third)
+pineforge_add_unit_test(test_kw_beta TWINS kw_beta_one fourth)
+''')
+        world = CHECK_MODULE.World(self.root, set(), set(), virtual=True)
+        machine = CHECK_MODULE.Machine(path, world, CHECK_MODULE.PROFILES['release'], self.root)
+        machine.run()
+        self.assertEqual({'test_kw_alpha', 'test_kw_beta'}, machine.targets)
+        self.assertEqual({'kw_alpha_one', 'kw_alpha_two', 'kw_alpha_three',
+                          'test_kw_beta', 'kw_beta_one'}, machine.rows)
+        self.assertEqual({'kw_alpha_three': 'test_kw_alpha', 'kw_beta_one': 'test_kw_beta'},
+                         machine.twins)
+
+    def test_fixture_lane_registers_the_same_names_in_both_worlds(self):
+        helper, = re.findall(r'(?ms)^function\(pineforge_add_unit_test\b.*?^endfunction\(\)',
+                             (self.root / TREES_DIR).read_text())
+        self.tree._write_target('tests/made_up_data.hpp').touch()
+        self.tree._write_target('tests/kw-lane.cmake').write_text('''
+pineforge_add_unit_test(test_kw_fixture FIXTURE made_up_data.hpp
+    ROWS kw_fixture_one first kw_fixture_excluded second
+    ARGS kw_arg_one fixtures/in.tsv TWINS kw_fixture_two third)
+pineforge_add_unit_test(test_kw_header FIXTURE made_up_data.hpp
+    NO_DEFAULT_ROW ARGS kw_arg_two fixtures/out.tsv)
+pineforge_add_unit_test(test_kw_skip FIXTURE made_up_data.hpp)
+''')
+        self.tree._write_target(TREES_DIR).write_text(helper + '''
+set(_pf_kernel_absent_rows kw_fixture_excluded test_kw_skip)
+include("${CMAKE_CURRENT_SOURCE_DIR}/kw-lane.cmake")
+''')
+        absent, present = CHECK_MODULE.absent_and_overlay(
+            self.root, set(), {'tests/made_up_data.hpp'}, Path(TREES_DIR), 'kernel')
+        self.assertEqual({'test_kw_fixture', 'kw_fixture_one', 'kw_arg_one',
+                          'kw_fixture_two', 'kw_arg_two'}, present.rows)
+        self.assertEqual(present.rows, absent.rows)
+        self.assertEqual({'test_kw_fixture', 'test_kw_header'}, present.targets)
+        self.assertEqual(set(), absent.targets)
+        self.assertEqual({'kw_fixture_two': 'test_kw_fixture'}, present.twins)
+        self.assertEqual({}, absent.twins)
+
     def test_deleted_unit_slice_registration_names_the_missing_row(self):
         row = 'test_native_command_after_slice_4'
         registration = (f'        add_test(NAME {row}\n'

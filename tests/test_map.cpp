@@ -189,6 +189,7 @@ static void test_put_get_and_stable_insertion_order() {
     assert(pineforge::is_na(map.get("missing")));
 }
 
+// Pine na keys: probes rz2m16, rz2m17 filed, not yet read; D12A's assertions kept
 static void test_float_keys_use_pine_na_and_zero_equality() {
     auto map = PineMap<double, int>::new_();
     const double na_one = std::numeric_limits<double>::quiet_NaN();
@@ -213,6 +214,7 @@ static void test_float_keys_use_pine_na_and_zero_equality() {
     assert(map.size() == 2);
 
     const auto removed_na = map.remove(na_two);
+    // Kept main's value; no TradingView reading for the new one; probe rz2m18 filed
     assert(removed_na == 2);
     assert(!map.contains(na_one));
     assert((map.values() == std::vector<int>{4}));

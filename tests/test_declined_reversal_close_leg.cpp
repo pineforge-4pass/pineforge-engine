@@ -17,7 +17,7 @@
  *
  * Harness: modelled on test_margin_admission_gate.cpp (Probe subclass; scripted
  * per-bar actions). initial_capital 10000, PERCENT_OF_EQUITY pct=100, zero
- * commission, margin_call disabled, qty_step_=0 (so a +1-mintick fill-gap
+ * commission, qty_step_=0 (so a +1-mintick fill-gap
  * DECLINES the reversal — at qty_step_>0 one tick ADMITS per margin-admission rule). All
  * decline fixtures gap the fill bar +1 (>= one mintick) above the signal close.
  *
@@ -102,7 +102,6 @@ public:
         default_qty_value_ = 100.0;
         commission_value_ = 0.0;
         pyramiding_ = pyramiding;
-        margin_call_enabled_ = false;
         syminfo_mintick_ = 0.01;
     }
     std::vector<std::vector<Action>> plan;   // plan[bar_index] = actions

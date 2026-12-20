@@ -1184,6 +1184,42 @@ void forced_eviction_then_reread_by_handle() {
     verify(*s, model, 512, numeric_probes(), 1, true, "after forced eviction");
 }
 
+void range_start_after_append() {
+    OrderProbe order;
+    Model model(cmp_numeric_text);
+    Rig rig(512, 1024);
+    Session s(rig, config_for(512, 2, 1, 1, order_numeric(&order), ScratchOpenMode::create_empty));
+    const auto low = key_u64(0);
+    const ScratchSpanSource probe(bytes_of(low));
+    const auto seek = [&] {
+        ScratchHandle found = 0;
+        const auto before = order.calls;
+        require_status(s->lower_bound(probe, found), ScratchStatus::ok, "range start");
+        require(found == model.rows.front().handle, "range start returns the oldest key");
+        return order.calls - before;
+    };
+    // 512 - 16 trailer - 32 header leaves 58 handles. Split at 59,
+    // leaving 29 on the right: one separator every 30 further inserts.
+    // An internal page holds (512 - 16 - 24) / 16 = 29 separators.
+    // Its 30th splits it into 15 + promoted + 14. The next right split
+    // is at 59 + (29 + 16) * 30 = 1409. Compare one append at N and 2N.
+    std::size_t inserted = 0;
+    const auto after_append = [&](std::size_t n) {
+        begin_ok(*s);
+        while (inserted < n) put_ok(*s, model, key_u64(++inserted), {});
+        seek();
+        put_ok(*s, model, key_u64(++inserted), {});
+        commit_ok(*s);
+        return seek();
+    };
+    const auto small = after_append(704);
+    const auto large = after_append(1408);
+    // Reject the last key, then accept the first. Neither search needs
+    // a separator: the leftmost leaf did not split.
+    require(small == 2 && large == small, "range start expected 2/2 comparisons, observed "
+            + std::to_string(small) + "/" + std::to_string(large));
+}
+
 bool ordered_search_growth() {
     // Use the same charged backing and independent model as the eviction
     // tests. Warm past the small handle-table height transitions before
@@ -3176,6 +3212,7 @@ int main() {
         source_failure_during_put();
         geometry_and_open_validation();
         differential_random_walk();
+        range_start_after_append();
         const bool flat_ordered_search = ordered_search_growth();
         const bool flat_interleaved_search = interleaved_range_growth();
         const bool flat_interior_search = interleaved_interior_growth();

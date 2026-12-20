@@ -14,8 +14,8 @@
  * RED-3   explicit qty 0.7494145... @ step 1, next-bar-open fill (POOC=false).
  * RED-4   pyramiding DCA MARKET add usdt/close -> 0 @ step 1 -> declined, NO
  *         pyramiding slot consumed: the next >=1-share add still fills.
- * RED-5   same with a LIMIT add placed while in position (tv_carry_qty > 0 is
- *         snapshotted for it but is NOT a deferred-flip carry) -> declined.
+ * RED-5   same with a LIMIT add placed while in position (the live position
+ *         at placement is NOT a deferred-flip carry for an add) -> declined.
  * GREEN-A same explicit qty @ step 0.0001 -> floors to 0.7494.
  * GREEN-B explicit qty 2.47 @ step 1 -> fills 2 (existing floor unchanged).
  * GREEN-C step 0 (corpus default), explicit qty 1 -> fills 1 (unchanged).
@@ -255,10 +255,9 @@ void test_red4_market_add_zero_lot_declined_no_slot() {
 }
 
 // RED-5. Same DCA shape but the safety order is a LIMIT add placed while
-// already short (POOC=false). strategy_entry snapshots the live position into
-// tv_carry_qty for every priced entry, yet the add kernel never applies that
-// carry (it is a deferred-flip rule for entries firing from FLAT on the
-// opposite side) — so it must not exempt the zero-lot add. Pre-fix
+// already short (POOC=false). The live position at placement is a deferred-flip
+// carry only for entries firing from FLAT on the opposite side, never for an
+// add — so it must not exempt the zero-lot add. Pre-fix
 // (1f2681d): carry 2 + own 0 > eps -> admitted -> qty-0 lot, slot burned, the
 // later 1-share limit add is rejected at placement by the pyramiding cap.
 void test_red5_limit_add_zero_lot_declined_no_slot() {

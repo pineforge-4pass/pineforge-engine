@@ -1,5 +1,7 @@
 // A named close buys the short the script saw, even if a margin call
 // buys back some of those units before the close fills.
+// Not measured on TradingView: the sizes and prices here guard the named close's
+// remaining short and the long it opens on these invented bars.
 #include <pineforge/bar.hpp>
 #include <pineforge/engine.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>

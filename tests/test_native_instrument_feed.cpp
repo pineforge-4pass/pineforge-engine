@@ -269,7 +269,7 @@ void test_weekend_carry_and_gaps() {
 // ---- 4. a finer foreign feed under a daily chart, lookahead and [1] -------
 
 void test_finer_feed_under_daily_lookahead() {
-    scenario = "AAPL-1D-like chart <- VIX-240-like feed, lookahead on, [1]";
+    scenario = "US_EQ_A-1D-like chart <- VIX-240-like feed, lookahead on, [1]";
     const std::vector<std::int64_t> days = weekdays_from(monday(), 8);
     const std::vector<Bar> chart = nyse_daily_chart(days);
     const NativeInstrumentFeed feed = vix_like_240_feed(days);

@@ -5,11 +5,11 @@
 // 1. TradingView's intrabars, printed by request.security_lower_tf inside two
 //    or three chart bars per chart timeframe the population uses -- 1m (10S),
 //    5m (30S), 15m on NSE:NIFTY (2), 30m (5), 1h (10), 4h (30), 1D (60) on
-//    BINANCE:ETHUSDT.P and NYSE:F: each timeframe is the table's
+//    BINANCE:ETHUSDT.P and NYSE:US_EQ_B: each timeframe is the table's
 //    (source::tradingview_intrabar_timeframe), each intrabar steps by it from
 //    the session's own grid, and each is owned by the chart bar that holds its
 //    last instant -- on NIFTY's 09:30 IST bar the first one opens at 09:29, the
-//    session's last one closes at 15:30 after one minute, NYSE:F's last hour
+//    session's last one closes at 15:30 after one minute, NYSE:US_EQ_B's last hour
 //    is 15:30-16:00. Where the fixture carries the 1-minute bars, the
 //    intrabars source::tradingview_magnifier_bars builds from them equal
 //    TradingView's open, high, low and close, one for one.
@@ -128,7 +128,7 @@ struct Printed {
 };
 
 // "b0 n=.. t.. tc.." and "b0t0[..]" .. "b0c3[..]" (mkprobes.py) or "b0t[..]"
-// (the NYSE:F probe), appended in order.
+// (the NYSE:US_EQ_B probe), appended in order.
 std::map<std::string, Printed> printed(const std::string& slug) {
     std::map<std::string, Printed> out;
     for (const TapeRow& row : tape(slug)) {
@@ -195,8 +195,8 @@ void intrabars_on_tapes() {
         {"mi-ltf-eth-240", "240", "30", 1800, 60, "24x7", "UTC", kMiLtfEth240, std::size(kMiLtfEth240)},
         {"mi-ltf-eth-1D", "1D", "60", 3600, 3600, "24x7", "UTC", nullptr, 0},
         {"mi-ltf-nifty-15", "15", "2", 120, 60, "0915-1530", "Asia/Kolkata", nullptr, 0},
-        {"mi-ltf-f-1D", "1D", "60", 3600, 60, "0930-1600", "America/New_York", kMiLtfF1D,
-         std::size(kMiLtfF1D)},
+        {"mi-ltf-us_eq_b-1D", "1D", "60", 3600, 60, "0930-1600", "America/New_York", kMiLtfUsEqB1D,
+         std::size(kMiLtfUsEqB1D)},
     };
     for (const Probe& probe : probes) {
         std::printf("-- intrabars %s (chart %s)\n", probe.slug, probe.chart);

@@ -97,6 +97,8 @@ All three run as binding stages in `scripts/ci_preflight.py`. The design
 inventory guard and detached-comment ceiling run there too, and so do the
 guards on removed sentences (`check_doc_reverts.py`) and public wording
 (`check_public_role_words.py`, `check_public_text_added.py`).
+`check_public_role_words.py` also checks every tracked file under `scripts/`
+for internal machine names and reports the path and line without printing the name.
 
 ## Deployment (Cloudflare Pages)
 

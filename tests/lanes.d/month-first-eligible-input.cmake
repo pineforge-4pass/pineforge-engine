@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_month_first_eligible_input)
+pineforge_add_unit_test(test_month_first_eligible_input)

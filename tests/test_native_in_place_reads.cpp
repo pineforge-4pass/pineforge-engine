@@ -213,6 +213,10 @@ void books_read_in_place() {
                     outcome_compare::run_book(host, config, outcome_compare::as_is);
                 host.check();  // Completed
                 CHECK(outcome.completed);
+                if (tally.failures) {
+                    outcome_compare::describe(config, outcome.error.c_str());
+                    return;
+                }
                 ++runs;
             }
         }
@@ -228,6 +232,10 @@ void fused_hosts_read_in_place() {
         const auto outcome = outcome_compare::run_fused(host, config, outcome_compare::as_is);
         host.check();  // Completed
         CHECK(outcome.completed);
+        if (tally.failures) {
+            outcome_compare::describe(config, outcome.error.c_str());
+            return;
+        }
         ++runs;
     }
     std::printf("l2 hosts: %d configurations\n", runs);
@@ -268,7 +276,9 @@ void every_lifecycle_reads_in_place() {
 
 int main() {
     books_read_in_place();
+    if (tally.failures) return 1;
     fused_hosts_read_in_place();
+    if (tally.failures) return 1;
     every_lifecycle_reads_in_place();
     std::printf("reads: %ld compared, %ld with a point, %ld running, %ld in hooks, %ld after a "
                 "current execution; kinds unconfigured %ld ready %ld running %ld completed %ld "

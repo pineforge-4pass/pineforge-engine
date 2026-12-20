@@ -10,10 +10,14 @@ import sys
 import tempfile
 
 
-def checked(command, expected=0):
+def checked_result(command, expected=0):
     result = subprocess.run(command, text=True, capture_output=True)
     assert result.returncode == expected, (command, result.returncode, result.stdout, result.stderr)
-    return result.stdout
+    return result
+
+
+def checked(command, expected=0):
+    return checked_result(command, expected).stdout
 
 
 def equal(expected, actual, path="report"):
@@ -152,13 +156,14 @@ def main():
                     snapshot = root / "snapshot.csv"
                     write_csv(snapshot, bars[:split + cursor])
                     batch_actions = root / "batch-actions.jsonl"
-                    batch = json.loads(checked([oracle, library, str(snapshot), str(timeframe), str(batch_actions),
-                                               "--input-tf", str(timeframe), "--distribution", "3"]))
+                    result = checked_result([oracle, library, str(snapshot), str(timeframe), str(batch_actions),
+                                             "--input-tf", str(timeframe), "--distribution", "3"])
+                    batch = json.loads(result.stdout)
                     exported = checked([runner, "report", "--ledger", str(ledger), "--at-input", str(cursor)])
                     report = json.loads(exported)
                     equal(batch, report["report"])
-                    equal(batch["equity_curve"][-1]["equity"], report["equity"])
-                    equal(batch["equity_curve"][-1]["open_profit"], report["open_profit"])
+                    equal(json.loads(result.stderr), report["equity"], "equity")
+                    equal(batch["metrics"]["equity"]["open_pl"], report["open_profit"], "open_profit")
                     equal([trade for trade in batch["trades"] if not trade["open_at_end"]], report["closed_trades"])
                     equal(report, full_mirror[cursor - 1])
                     with sqlite3.connect(ledger) as database:

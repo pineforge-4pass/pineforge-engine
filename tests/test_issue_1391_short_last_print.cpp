@@ -231,15 +231,16 @@ bool early_close_flags() {
 }
 
 bool batch_end_flags() {
-    // The batch ends with the 19th print at 13:15. Without a later print,
-    // 08:45 stays first and 13:15 carries both batch-end last flags.
+    // The batch ends with the 19th print at 13:15. That bar ends at 13:30
+    // and the 13:30 slot can still trade, so the end of the data closes
+    // nothing: 08:45 is first and no bar is last.
     // No TradingView side: synthetic bars, an engine control.
     constexpr char row[] = "batch_end_flags";
     std::vector<Bar> bars;
     append_slots(bars, kDayOpen, kShortPrint + 15 * kMinute);
     Script script(kSplitSession);
     run_aligned(row, script, bars, 19);
-    return check_flags(row, script, bars.size(), {kDayOpen}, {kShortPrint});
+    return check_flags(row, script, bars.size(), {kDayOpen}, {});
 }
 
 bool one_window_early_close_orders() {

@@ -6,6 +6,7 @@
 // Round 6 also drives a bare NativeStrategyHost through reversal and a
 // terminal dependency cascade, then reuses it. Its APIs exist on 461127bc65.
 // This edit-only lane has not compiled or executed the test.
+#include <pineforge/cache_policy.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 #include "../src/native_execution_consumer.hpp"
 
@@ -32,7 +33,7 @@
 #endif
 
 namespace pineforge {
-inline namespace engine_script_run_v20 {
+inline namespace engine_script_run_v23 {
 // Observe the real run's workspace; never install or mutate it from the test.
 // These members and this friend seam already exist on 461127bc65.
 struct NativeExecutionConsumerProbe {
@@ -43,7 +44,7 @@ struct NativeExecutionConsumerProbe {
         return consumer.dependency_scratch_stats_.queued_rows;
     }
 };
-} // inline namespace engine_script_run_v20
+} // inline namespace engine_script_run_v23
 } // namespace pineforge
 
 namespace {
@@ -243,7 +244,7 @@ public:
             no::Request child{no::Reduce{no::ExplicitUnits{1.0}}, "child", ""};
             child.owner = no::WaitForApplied{parent};
             const auto child_handle = put(child);
-            no::Request grandchild{no::Transact{1.0}, "grandchild", ""};
+            no::Request grandchild{no::Reduce{no::ExplicitUnits{1.0}}, "grandchild", ""};
             grandchild.owner = no::WaitForApplied{child_handle};
             put(grandchild);
             return;
@@ -390,12 +391,32 @@ public:
         if (bar_index_ == 0)
             strategy_entry("entry", true, kNa, kNa, 1.0);
         if (bar_index_ == 1) {
-            // One filled entry is enough to call the real lot reader before
-            // the adapter chooses between whole-position and per-entry exits.
-            // The distant target leaves a nonempty working book to inspect.
             strategy_exit("exit", "", kNa, kNa, kNa, kNa, kNa,
                           100.0, {}, kNa, {}, 10000.0, kNa);
             ++exits_returned;
+            // Rule 12 prices the global exit on the machine's lot. The
+            // bound working reader enumerates native requests separately.
+            native_order::Request request{
+                native_order::Reduce{native_order::ExplicitUnits{1.0}}, "reader-exit", ""};
+            const int prices = link_.standing_orders([&](const auto& price) {
+                require(price.id == "exit" && price.from_entry.empty()
+                        && price.profit_ticks == 10000 && price.limit == 2600
+                        && price.units == 1, "relative exit on the filled entry");
+                request.trigger = native_order::Limit{price.limit};
+                return true;
+            });
+            require(prices == 1, "one standing relative exit");
+            const auto accepted = submit(request);
+            require(accepted.status == native_order::SubmitStatus::Accepted
+                    && accepted.handle, "native reader exit must be live");
+            source::detail::ExitScratchRows<native_order::RequestHandle> rows(scratch());
+            source::detail::exit_scratch_working(scratch(), *this,
+                [&](const NativeWorkingRequest& row) {
+                    rows.push_back(row.definition->handle);
+                    return true;
+                });
+            require(rows.size() == 1 && rows.front() == *accepted.handle,
+                    "run scratch returns the submitted exit handle");
         }
     }
 
@@ -451,7 +472,7 @@ void check_bound_readers(ExitHost& host) {
     require(scratch.store.status() == Status::ok, "run scratch is usable");
     require(!scratch.store.transaction_active(), "exit scopes close their transactions");
     require(scratch.store.record_count() == 0, "exit scopes release their rows");
-    require(scratch.next_scope != 0, "the production exit actually used scratch");
+    require(scratch.next_scope != 0, "the bound working reader used run scratch");
 
     const double mark = host.position_avg_price();
     const auto lots = host.native_open_lots(mark);
@@ -504,6 +525,12 @@ void run_setup_binds_exit_scratch_before_global_exit() {
     const auto before = open_descriptors();
     {
         ExitHost host;
+        // The exit store and its run backing can both keep this small book
+        // resident. Exercise descriptor ownership through both real runs.
+        auto policy = host.cache_policy_config();
+        policy.exit_pages = {};
+        policy.ta_history_pages = {};
+        host.set_cache_policy(policy);
         host.run(bars.data(), static_cast<int>(bars.size()));
         require_completed(host);
         require(host.preparations != 0, "the begin hook checked its readers");
@@ -602,21 +629,21 @@ void run_setup_binds_versions_and_round_trips_scoped_payloads() {
             placement_version = versions.placement(owner.scope(), placed);
 
             native_order::Request request;
-            request.intent = native_order::Sized{native_order::Side::Short,
-                native_order::EquityFraction{0.25}, native_order::SizeTime::AtAcceptance,
-                native_order::SizePrice::SignalOnTick,
-                native_order::ExecutionGridPolicy::ExplicitUnits, true};
+            request.intent = native_order::Reduce{native_order::ExplicitUnits{warmup.volume}};
             request.label = label;
             request.comment = comment;
             request.trigger = native_order::Trail{0.5, warmup.high,
                 native_order::TrailTicks{2.0}, warmup.close};
-            request.capacity = native_order::PointBudget{warmup.volume};
             request.owner = native_order::BindOpenings{
                 {{context.run, owner.scope()}, {context.run, owner.scope() + 1}}, 1};
             request.group = native_order::Member{owner.scope(), 1, native_order::GroupEffect::Reduce};
             request.anchor = native_order::FromOwnerFill{
                 -0.5, true, native_order::NativeAnchorRounding::Directional};
             request_version = versions.request(owner.scope(), request);
+            request = native_order::Request{native_order::Sized{native_order::Side::Short,
+                native_order::EquityFraction{0.25}, native_order::SizeTime::AtAcceptance,
+                native_order::SizePrice::SignalOnTick,
+                native_order::ExecutionGridPolicy::ExplicitUnits, true}, label, comment};
             pending_version = versions.pending(owner.scope(), request, placed, replacement_key);
             // Retained values must not alias either the caller or its shared pointees.
             observation->id = "changed";
@@ -673,20 +700,16 @@ void run_setup_binds_versions_and_round_trips_scoped_payloads() {
                     == exit_legs::Result::Replay,
                 "restored lifecycle recognizes the exact original action replay");
         const auto request = versions.request(request_version);
-        const auto& sized = std::get<native_order::Sized>(request.intent);
+        const auto& reduce = std::get<native_order::Reduce>(request.intent);
         const auto& trail = std::get<native_order::Trail>(request.trigger);
         const auto& openings = std::get<native_order::BindOpenings>(request.owner);
         require(request.label == label && request.comment == comment
-                && sized.side == native_order::Side::Short
-                && std::get<native_order::EquityFraction>(sized.basis).fraction == 0.25
-                && sized.time == native_order::SizeTime::AtAcceptance
-                && sized.price == native_order::SizePrice::SignalOnTick
-                && sized.grid_policy == native_order::ExecutionGridPolicy::ExplicitUnits
-                && sized.reserve_percent_fee && trail.arm_price == warmup.high
+                && std::get<native_order::ExplicitUnits>(reduce.size).units == warmup.volume
+                && trail.arm_price == warmup.high
                 && trail.ticks && trail.ticks->ticks == 2.0 && trail.best_seed == warmup.close
                 && openings.cycle == 1 && openings.openings.size() == 2
                 && openings.openings.front().run == context.run
-                && std::get<native_order::PointBudget>(request.capacity).units == warmup.volume
+                && std::holds_alternative<native_order::ImmediateRemaining>(request.capacity)
                 && std::get<native_order::Member>(request.group).group == owner.scope()
                 && std::get<native_order::FromOwnerFill>(request.anchor).ticks,
                 "request provider preserves nested variants, optional values and fixed owners");
@@ -695,7 +718,14 @@ void run_setup_binds_versions_and_round_trips_scoped_payloads() {
         std::string pending_key;
         std::as_const(versions).pending(
             pending_version, pending_request, pending_placement, pending_key);
+        const auto& sized = std::get<native_order::Sized>(pending_request.intent);
         require(pending_key == replacement_key && pending_request.label == label
+                && sized.side == native_order::Side::Short
+                && std::get<native_order::EquityFraction>(sized.basis).fraction == 0.25
+                && sized.time == native_order::SizeTime::AtAcceptance
+                && sized.price == native_order::SizePrice::SignalOnTick
+                && sized.grid_policy == native_order::ExecutionGridPolicy::ExplicitUnits
+                && sized.reserve_percent_fee
                 && pending_placement.source_id == label
                 && pending_placement.legs.retired(exit_legs::Leg::Stop),
                 "pending provider round trips the request, placement and replacement key together");

@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_stream_begin_allocation)
+pineforge_add_unit_test(test_stream_begin_allocation)

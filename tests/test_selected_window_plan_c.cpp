@@ -514,12 +514,21 @@ void fixture_planner_refusals() {
         expect_refusal(run_both(request, rows), 2, "session");
     }
 
-    scenario = "BoundaryUnaligned (word 3)";
+    scenario = "partial start skipped, unaligned feed end still returns word 3";
     {
         pf_selected_plan_request_v1 request = full_six_hours_request(2);
         request.start_ms = kBase + 3 * kHour + kMin;
-        expect_refusal(run_both(request, rows), 3, "start_ms", 0, kBase + 3 * kHour + kMin,
-                       kBase + 3 * kHour, kBase + 4 * kHour);
+        // derived: one start rule for every path (a start off the period grid runs from the first whole period after it)
+        const auto run = run_both(request, rows);
+        CHECK(run.rc == 0 && run.c.status == 0);
+        expect_maps(run.c, run.plan);
+        CHECK(run.c.bound == -1 && option_is(run.c, ""));
+        CHECK(run.c.trim_index == 60 && run.c.fed_input_bars == 240);
+        CHECK(run.c.window_first_data_ms == kBase + 4 * kHour);
+        CHECK(run.c.fed_script_bars == 4 && run.c.window_script_bars == 2);
+        request.end_ms += kMin;
+        expect_refusal(run_both(request, rows), 3, "end_ms", 1, request.end_ms,
+                       kBase + 6 * kHour, kBase + 7 * kHour);
     }
 
     scenario = "FeedRangeInvalid (word 4)";

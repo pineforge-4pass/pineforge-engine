@@ -161,6 +161,17 @@ inline void walk_lower_bars(NativeRunSpec& spec) {
     if (spec.intrabar.lower()) spec.slot_label_policy = NativeSlotLabelPolicy::Canonical;
 }
 
+// The outcome keeps the text, but only the host still has the failure code.
+template <class Host>
+void finish(Host& host) {
+    host.finish();
+    if (!host.outcome.completed) {
+        std::fprintf(stderr, "NOT COMPARED: completed=0/1 error=\"%s\" discriminator=%u\n",
+                     host.outcome.error.c_str(),
+                     static_cast<unsigned>(host.native_state().failure.discriminator));
+    }
+}
+
 // k3_book::run_book with the spec adjusted before it is configured.
 template <class Host, class Adjust>
 k3_book::Outcome run_book(Host& host, const k3_book::BookConfig& config, Adjust adjust) {
@@ -173,7 +184,7 @@ k3_book::Outcome run_book(Host& host, const k3_book::BookConfig& config, Adjust 
         return host.outcome;
     }
     host.run(tape.bars.data(), static_cast<int>(tape.bars.size()));
-    host.finish();
+    finish(host);
     return host.outcome;
 }
 
@@ -208,7 +219,7 @@ l2_fused::Outcome run_fused(Host& host, const l2_fused::Config& config, Adjust a
     } else {
         host.run(tape.bars.data(), static_cast<int>(tape.bars.size()));
     }
-    host.finish();
+    finish(host);
     return host.outcome;
 }
 

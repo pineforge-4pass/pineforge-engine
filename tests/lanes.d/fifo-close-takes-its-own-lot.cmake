@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_fifo_close_takes_its_own_lot)
+pineforge_add_unit_test(test_fifo_close_takes_its_own_lot)

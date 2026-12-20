@@ -42,7 +42,8 @@ protected:
         return result;
     }
     ScratchStatus do_sync(ScratchDurability durability) noexcept override {
-        if (durability == ScratchDurability::buffered) return ScratchStatus::ok;
+        if (file_.shared_disk() || ScratchRun::installed() || durability == ScratchDurability::buffered)
+            return ScratchStatus::ok;
         // An explicitly attached arena has no private disk descriptor.
         if (file_.arena_backed()) return ScratchStatus::programming_error;
         int result;

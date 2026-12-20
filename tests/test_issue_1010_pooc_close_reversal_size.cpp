@@ -114,7 +114,7 @@ int run_case(const Case& c) {
             && near(last.qty, expected_qty) && near(last.pnl, expected_pnl);
         if (!c.from_flat_control) {
             const Trade first = host.get_trade(0);
-            ok = ok && first.entry_id == "Old" && first.exit_id == "__close__Old"
+            ok = ok && first.entry_id == "Old" && first.exit_id == "Close entry(s) order Old"
                 && near(first.qty, 1.0);
         }
     }

@@ -177,6 +177,9 @@ pf_report_sink_summary_v1 reference(const ReportC& report) {
     for (int row = 0; row < report.trades_len; ++row) {
         const auto& trade = report.trades[row];
         pnls.push_back(trade.pnl);
+        result.open_count += trade.open_at_end != 0;
+        result.wins += !trade.open_at_end && trade.pnl > 0;
+        result.losses += !trade.open_at_end && trade.pnl < 0;
         const std::array<double, 8> fields{{trade.entry_price, trade.exit_price, trade.qty,
             trade.pnl, trade.pnl_pct, trade.max_runup, trade.max_drawdown, trade.commission}};
         const auto invalid = std::find_if(fields.begin(), fields.end(),
@@ -185,8 +188,6 @@ pf_report_sink_summary_v1 reference(const ReportC& report) {
             result.nonfinite_t_field = static_cast<std::int32_t>(invalid - fields.begin()) + 5;
     }
     result.count_t = static_cast<std::int64_t>(pnls.size());
-    result.wins = std::count_if(pnls.begin(), pnls.end(), [](double pnl) { return pnl > 0; });
-    result.losses = std::count_if(pnls.begin(), pnls.end(), [](double pnl) { return pnl < 0; });
     if (!pnls.empty()) {
         result.best_trade = *std::max_element(pnls.begin(), pnls.end());
         result.worst_trade = *std::min_element(pnls.begin(), pnls.end());
@@ -203,7 +204,8 @@ pf_report_sink_summary_v1 reference(const ReportC& report) {
 void equal(const pf_report_sink_summary_v1& actual, const pf_report_sink_summary_v1& expected,
            const std::string& where) {
     require(actual.count_t == expected.count_t && actual.wins == expected.wins
-            && actual.losses == expected.losses, where + ": T/win/loss counts differ");
+            && actual.losses == expected.losses && actual.open_count == expected.open_count,
+            where + ": T/open/win/loss counts differ");
     require(same(actual.best_trade, expected.best_trade), where + ": best P&L bits differ");
     require(same(actual.worst_trade, expected.worst_trade), where + ": worst P&L bits differ");
     require(same(actual.max_drawdown, expected.max_drawdown), where + ": drawdown bits differ");
@@ -446,9 +448,11 @@ pf_report_sink_summary_v1 pine_case(Directory& directory, Options options, int c
             "fixture has no presented open rows");
     }
     if (options.kind == Case::wins)
-        require(ref.wins == ref.count_t && ref.worst_trade > 0, "all-win fixture is not all wins");
+        require(ref.wins == ref.count_t - ref.open_count && ref.worst_trade > 0,
+                "all-win fixture is not all wins");
     if (options.kind == Case::losses)
-        require(ref.losses == ref.count_t && ref.best_trade < 0, "all-loss fixture is not all losses");
+        require(ref.losses == ref.count_t - ref.open_count && ref.best_trade < 0,
+                "all-loss fixture is not all losses");
     for (auto* host : {&path, &fd, &retained}) {
         check_fold_copy(*host, expected.value, ref);
         unpublished(*host);
@@ -601,6 +605,15 @@ void lifecycle(Directory& directory) {
         if (attempt == 0) first = summary(host);
         else equal(summary(host), first, "reused handle");
     }
+    auto legacy = original;
+    legacy.struct_size = offsetof(pf_report_sink_summary_v1, open_count);
+    const auto untouched = legacy;
+    // expectation corrected: 0 -> -1, because a v1 summary must include open_count.
+    require(strategy_report_sink_summary_v1(handle(host), &legacy) == -1
+            && std::memcmp(&legacy, &untouched, sizeof legacy) == 0,
+            "short summary accepted or output modified");
+    require(summary(host).complete == 1, "full summary incomplete after short query");
+
     // An ordinary run still owns its scratch curve; S's detach rule is fd-only.
     const auto before = receipt(host);
     const auto before_diagnostics = diagnostics(host);

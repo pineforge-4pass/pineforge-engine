@@ -65,17 +65,16 @@ private:
             spill.reset();
             return;
         }
-        for (std::size_t i = trades.base(); i < end; ++i) {
-            const Trade& trade = trades[i];
-            if (trade.exit_time < position_open) {
-                // A scan barrier cuts off all older rows even when exit
-                // times are not monotone in global trade-row order.
-                spill.reset();
-            } else {
-                if (!spill) spill = std::make_shared<PositionTailSpill>(directory, cache_bytes);
-                spill->append(trade);
-            }
-        }
+        // Exit times can go backwards. Only rows after the last cutoff
+        // can be read again, and they must be written in ledger order.
+        const auto base = trades.base();
+        auto first = end;
+        while (first > base && !before_position(trades.numeric_at(first - 1).exit_time, position_open))
+            --first;
+        if (first != base && spill && spill->row_count()) spill->clear();
+        if (first == end) return;
+        if (!spill) spill = std::make_shared<PositionTailSpill>(directory, cache_bytes);
+        for (auto i = first; i < end; ++i) spill->append(trades[i]);
     }
 };
 

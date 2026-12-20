@@ -12,6 +12,7 @@
 #include <iomanip>
 #include <locale>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <type_traits>
 
@@ -212,6 +213,7 @@ public:
 
     std::string update(const pf_report_t& report, const std::string& deployment,
                        std::uint64_t cursor, std::uint64_t state_hash,
+                       std::optional<double> marked_equity = std::nullopt,
                        const std::function<void(const std::string&)>& commit = {}) {
         if (report.trace_len != 0)
             throw std::runtime_error("cumulative report deltas require tracing to remain disabled");
@@ -269,12 +271,13 @@ public:
         arrays.members["closed_trades"] = Json::object({
             {"offset", report_number(std::min(starts["trades"], closed_trade_high_water))},
             {"items", std::move(closed)}});
-        const auto& curve = arrays.at("equity_curve").at("items").items;
-        auto next = Json::object({{"schema_version", Json::string("pineforge-native-report/v1")},
-            {"deployment", Json::string(deployment)}, {"input_cursor", report_number(cursor)},
-            {"state_hash", Json::string(std::to_string(state_hash))},
-            {"equity", curve.empty() ? Json{} : curve.back().at("equity")},
-            {"open_profit", curve.empty() ? Json{} : curve.back().at("open_profit")}, {"report", std::move(fields)}});
+        // Without starting capital, keep adjusting the sample by the change in open profit.
+        if (!marked_equity && report.equity_curve_len) {
+            const auto& point = report.equity_curve[report.equity_curve_len - 1];
+            marked_equity = point.equity + (report.metrics.equity.open_pl - point.open_profit);
+        }
+        auto next = report_fields(std::move(fields), deployment, cursor, state_hash,
+                                  report, marked_equity.value_or(0.0));
         auto delta = Json::object({{"schema_version", Json::string("pineforge-native-report-delta/v1")},
             {"fields", changed_report_fields(scalars_, next)}, {"arrays", std::move(arrays)}});
         if (delta_v2_) prepare_v2(delta, cursor, cursor);
@@ -353,13 +356,8 @@ public:
         arrays.members["closed_trades"] = Json::object({
             {"offset", report_number(std::min(patch.trades.offset, patch.closed_trades))},
             {"items", std::move(closed)}});
-        const auto& curve = arrays.at("equity_curve").at("items").items;
-        auto next = Json::object({{"schema_version", Json::string("pineforge-native-report/v1")},
-            {"deployment", Json::string(deployment)}, {"input_cursor", report_number(cursor)},
-            {"state_hash", Json::string(std::to_string(state_hash))},
-            {"equity", curve.empty() ? Json{} : curve.back().at("equity")},
-            {"open_profit", curve.empty() ? Json{} : curve.back().at("open_profit")},
-            {"report", std::move(fields)}});
+        auto next = report_fields(std::move(fields), deployment, cursor, state_hash,
+                                  patch.scalars, patch.marked_equity);
         auto delta = Json::object({{"schema_version", Json::string("pineforge-native-report-delta/v1")},
             {"fields", changed_report_fields(scalars_, next)}, {"arrays", std::move(arrays)}});
         if (delta_v2_) {
@@ -453,6 +451,17 @@ public:
     }
     std::size_t closed_trade_visits() const noexcept { return closed_trade_visits_; }
 private:
+    static Json report_fields(Json fields, const std::string& deployment,
+                              std::uint64_t cursor, std::uint64_t state_hash,
+                              const pf_report_t& report, double equity) {
+        return Json::object({{"schema_version", Json::string("pineforge-native-report/v1")},
+            {"deployment", Json::string(deployment)}, {"input_cursor", report_number(cursor)},
+            {"state_hash", Json::string(std::to_string(state_hash))},
+            {"equity", report.equity_curve_len ? report_result_number(equity, "equity") : Json{}},
+            {"open_profit", report.equity_curve_len
+                ? report_result_number(report.metrics.equity.open_pl, "open_profit") : Json{}},
+            {"report", std::move(fields)}});
+    }
     Json ratio_metadata(std::uint64_t cursor, std::uint64_t as_of) const {
         return Json::object({{"as_of_input", report_number(as_of)},
             {"chart_timezone", Json::string(chart_timezone_)},

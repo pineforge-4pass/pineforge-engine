@@ -1,4 +1,5 @@
-// Actual native/source settlement boundaries. No run(), tape or copied observer.
+// Legacy direct-book fixture. The registered source test is the _l4d twin.
+// The reversal and selected-stage financial checks run in test_native_fused_settlement.
 #include <pineforge/engine.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <pineforge/execution_projection.hpp>
@@ -24,29 +25,15 @@ struct Abort {};
 #define REQUIRE(value) do { ++checks; if (!(value)) { ++failures; \
     std::printf("FAIL %s:%d %s\n", scenario, __LINE__, #value); throw Abort{}; } } while (0)
 
-enum class Seam { NativeBook, NativeOpening, NativeSelected, NativeReverse, Context,
-                  SourceBook, SourceSelected, SourceReverse };
-constexpr Seam natives[] = {Seam::NativeBook, Seam::NativeOpening, Seam::NativeSelected,
-                            Seam::NativeReverse, Seam::Context};
-constexpr Seam sources[] = {Seam::SourceBook, Seam::SourceSelected, Seam::SourceReverse};
-bool reversal(Seam s) { return s == Seam::NativeReverse || s == Seam::SourceReverse; }
-bool selected(Seam s) { return s == Seam::NativeSelected || s == Seam::SourceSelected; }
-bool source(Seam s) { return s == Seam::SourceBook || s == Seam::SourceSelected || s == Seam::SourceReverse; }
-Seam native_peer(Seam s) {
-    return s == Seam::SourceReverse ? Seam::NativeReverse
-        : s == Seam::SourceSelected ? Seam::NativeSelected : Seam::NativeBook;
-}
+enum class Seam { NativeBook, NativeOpening, NativeSelected, Context, SourceBook };
+constexpr Seam natives[] = {Seam::NativeBook, Seam::NativeOpening, Seam::NativeSelected, Seam::Context};
+bool selected(Seam s) { return s == Seam::NativeSelected; }
+bool source(Seam s) { return s == Seam::SourceBook; }
 uint64_t bits(double v) { uint64_t u; std::memcpy(&u, &v, sizeof(u)); return u; }
 void exact(double actual, double expected) {
     if (bits(actual) != bits(expected))
         std::printf(" actual=%.17g expected=%.17g\n", actual, expected);
     CHECK(bits(actual) == bits(expected));
-}
-void near(double actual, double expected) {
-    const bool ok = std::isfinite(actual) && std::isfinite(expected)
-        && std::abs(actual - expected) <= 1e-12 * std::max(1.0, std::abs(expected));
-    if (!ok) std::printf(" actual=%.17g expected=%.17g\n", actual, expected);
-    CHECK(ok);
 }
 constexpr double nan = std::numeric_limits<double>::quiet_NaN();
 constexpr double huge = std::numeric_limits<double>::max();
@@ -56,7 +43,6 @@ x::Fill fill(double price = 100, double fee = 0) { return {price, "effect", "lit
 
 struct Book final : pineforge::source::PineStrategyHost {
     std::vector<uint64_t> members{11};
-    double target = -.1;
     x::PhysicalExecutionContext native_context{999000, 9, {}};
     Book() {
         initial_capital_ = 1000;
@@ -83,22 +69,17 @@ struct Book final : pineforge::source::PineStrategyHost {
         case Seam::NativeBook: return settle_native_execution_at(a, f, native_context);
         case Seam::NativeOpening: return settle_native_execution_scoped_at(a, f, native_context, x::OpeningExposure{11, cycle()});
         case Seam::NativeSelected: return settle_native_execution_selected_at(a, f, native_context, x::SelectedOpeningSet{cycle(), members});
-        case Seam::NativeReverse: return settle_native_reversal_at_v1(x::ReverseTo{target}, f, native_context);
         case Seam::Context: return settle_with_context(a, f, lifecycle, native_context);
         case Seam::SourceBook: return settle_execution_with_lifecycle(a, f, lifecycle);
-        case Seam::SourceSelected: return settle_execution_selected_with_lifecycle(a, f, lifecycle, x::SelectedOpeningSet{cycle(), members});
-        case Seam::SourceReverse: return settle_reversal_with_lifecycle_v1(x::ReverseTo{target}, f, lifecycle);
         }
         throw std::logic_error("unreachable seam");
     }
     x::SettlementInspection inspect(Seam s, const x::Action& a, const x::Fill& f) const {
-        if (reversal(s)) return inspect_native_reversal_v1(x::ReverseTo{target}, f);
         if (selected(s)) return inspect_native_settlement_selected(a, f, x::SelectedOpeningSet{cycle(), members});
         if (s == Seam::NativeOpening) return inspect_native_settlement_scoped(a, f, x::OpeningExposure{11, cycle()});
         return inspect_native_settlement(a, f);
     }
     x::AccountEffectProjection project(Seam s, const x::Action& a, const x::Fill& f) const {
-        if (reversal(s)) return project_native_reversal_v1(x::ReverseTo{target}, f);
         if (selected(s)) return project_native_settlement_selected_v1(a, f, x::SelectedOpeningSet{cycle(), members});
         if (s == Seam::NativeOpening) return project_native_settlement_scoped_v1(a, f, x::OpeningExposure{11, cycle()});
         return project_native_settlement_v1(a, f);
@@ -112,7 +93,6 @@ struct Book final : pineforge::source::PineStrategyHost {
     int unused_day() const { return intraday_pnl_day_; }
     int64_t cycle() const { return position_cycle_seq_; }
     int64_t next_cycle() const { return next_position_cycle_seq_; }
-    void exhaust_cycle() { next_position_cycle_seq_ = std::numeric_limits<int64_t>::max(); }
     void exhaust_stream() { stream_action_sequence_ = UINT64_MAX; }
     void financial_counter(int kind, int remaining = 0) {
         if (kind == 0) win_trades_count_ = maximum - remaining;
@@ -185,11 +165,6 @@ void quote_is_read_only(Book& b, Seam s, const x::Action& a, const x::Fill& f,
     const auto project = b.project(s, a, f);
     CHECK(inspect.status == expected && project.status == expected);
     before.unchanged(b);
-    if (expected == x::Status::Applied && reversal(s)) {
-        exact(inspect.opened_units, b.target); exact(project.opened_units, b.target);
-        exact(project.signed_units_after, b.target);
-        CHECK(project.cycle_after == b.next_cycle());
-    }
 }
 void status_atomic(Book& b, Seam s, const x::Action& a, const x::Fill& f, x::Status status,
                    const x::LifecycleEffects& lifecycle = {}) {
@@ -212,16 +187,14 @@ void native_inert(Seam s, bool default_context, bool nan_intraday) {
     Book b; seed(b, s);
     if (default_context) b.native_context = {};
     b.fields(nan_intraday ? 2 : maximum, -1, nan_intraday ? nan : 17.25);
-    const Fields fields(b); const auto next = b.next_cycle();
+    const Fields fields(b);
     quote_is_read_only(b, s, x::Flatten{}, fill(90));
     const auto r = b.effect(s, x::Flatten{}, fill(90));
     REQUIRE(r.status == x::Status::Applied && r.closed_trade_count == 1);
     fields.unchanged(b); exact(r.closed_units, 1); exact(b.rows().back().pnl, -10);
     CHECK(b.rows().back().exit_time == b.native_context.effective_time_ms);
     CHECK(b.rows().back().exit_bar_index == b.native_context.interval_index);
-    if (reversal(s)) { REQUIRE(b.lots().size() == 1); exact(b.lots()[0].qty, .1);
-        CHECK(b.cycle() == next && b.next_cycle() == next + 1); }
-    else if (selected(s) || s == Seam::NativeOpening) {
+    if (selected(s) || s == Seam::NativeOpening) {
         REQUIRE(b.lots().size() == 1); CHECK(b.lots()[0].entry_incarnation == 99); exact(b.lots()[0].qty, 1);
     } else CHECK(b.lots().empty());
 }
@@ -256,7 +229,7 @@ void opening_and_noeffect() {
     fields.unchanged(finite); CHECK(finite.rows().empty());
     scenario = "NoEffect skips source preflight observer and late stream checks";
     for (Seam s : {Seam::NativeBook, Seam::NativeOpening, Seam::NativeSelected, Seam::Context,
-                   Seam::SourceBook, Seam::SourceSelected}) {
+                   Seam::SourceBook}) {
         Book b; seed(b, s); b.fields(maximum, -1, nan); b.exhaust_stream();
         quote_is_read_only(b, s, order_action::Reduce{0}, fill(), x::Status::NoEffect);
         status_atomic(b, s, order_action::Reduce{0}, fill(), x::Status::NoEffect);
@@ -266,7 +239,7 @@ void opening_and_noeffect() {
 }
 
 void source_failures(Seam s) {
-    scenario = "all three source wrappers retain pre-mutation source refusal";
+    scenario = "source book pre-mutation refusal";
     Book day; seed(day, s); day.pending_exit(); day.fields(maximum, -1, 17.25);
     quote_is_read_only(day, s, x::Flatten{}, fill(90));
     overflow_atomic(day, s, fill(90), "closed trade counter exhausted");
@@ -275,33 +248,31 @@ void source_failures(Seam s) {
     giant_intraday(s);
     scenario = "full intraday pass wins over first-row day overflow";
     Book two; two.open(1, 11); two.open(-huge / 2, 12); two.members = {11, 12};
-    if (selected(s)) two.open(100, 99);
     two.fields(maximum, -1, huge);
     quote_is_read_only(two, s, x::Flatten{}, fill(0));
     status_atomic(two, s, x::Flatten{}, fill(0), x::Status::InvalidAccounting);
     scenario = "source intraday InvalidAccounting precedes financial counter exception";
     Book cash; seed(cash, s); cash.fields(2, -1, nan); cash.financial_counter(0);
     status_atomic(cash, s, x::Flatten{}, fill(110), x::Status::InvalidAccounting);
-    Book native_cash; seed(native_cash, native_peer(s)); native_cash.fields(2, -1, nan); native_cash.financial_counter(0);
-    quote_is_read_only(native_cash, native_peer(s), x::Flatten{}, fill(110));
-    overflow_atomic(native_cash, native_peer(s), fill(110), "closed trade counter exhausted");
     scenario = "source day overflow precedes stream while native reaches stream";
     Book late; seed(late, s); late.fields(maximum, -1, 17.25); late.exhaust_stream();
     overflow_atomic(late, s, fill(90), "closed trade counter exhausted");
-    Book native_late; seed(native_late, native_peer(s)); native_late.fields(maximum, -1, 17.25); native_late.exhaust_stream();
-    overflow_atomic(native_late, native_peer(s), fill(90), "stream action sequence overflow");
     scenario = "stage invalid lifecycle precedes source poison";
     Book invalid; seed(invalid, s); invalid.fields(maximum, -1, nan);
     x::LifecycleEffects lifecycle; lifecycle.removals.push_back({999, 999, {}, 0});
     status_atomic(invalid, s, x::Flatten{}, fill(), x::Status::InvalidLifecycle, lifecycle);
 }
 
+void native_counter_precedence(Seam s) {
+    scenario = "native settlement reaches financial and stream guards";
+    Book cash; seed(cash, s); cash.fields(2, -1, nan); cash.financial_counter(0);
+    quote_is_read_only(cash, s, x::Flatten{}, fill(110));
+    overflow_atomic(cash, s, fill(110), "closed trade counter exhausted");
+    Book late; seed(late, s); late.fields(maximum, -1, 17.25); late.exhaust_stream();
+    overflow_atomic(late, s, fill(90), "stream action sequence overflow");
+}
+
 void cycle_and_generic_cash_precedence() {
-    scenario = "cycle exhaustion stays before source intraday finite validation";
-    for (Seam s : {Seam::NativeReverse, Seam::SourceReverse}) {
-        Book b; seed(b, s); b.fields(maximum, -1, nan); b.exhaust_cycle();
-        overflow_atomic(b, s, fill(), "position cycle sequence exhausted");
-    }
     scenario = "generic cash overflow stays before source day counter";
     for (Seam s : {Seam::NativeBook, Seam::SourceBook}) {
         Book b; b.open(huge / 2); b.net(-huge); b.fields(maximum, -1, 0);
@@ -316,7 +287,6 @@ void source_row_order(Seam s) {
     CHECK(same.days() == maximum && same.last_day() == 104); exact(same.intraday(), 7.25);
     scenario = "source committed loss zero win rows keep exact observation order";
     Book mixed; mixed.open(110, 11); mixed.open(100, 12); mixed.open(90, 13); mixed.members = {11, 12, 13};
-    if (selected(s)) mixed.open(100, 99);
     mixed.fields(4, -1, 17.25);
     const auto r = mixed.effect(s, x::Flatten{}, fill());
     REQUIRE(r.status == x::Status::Applied && r.closed_trade_count == 3);
@@ -327,25 +297,18 @@ void source_row_order(Seam s) {
         CHECK(row.exit_time == chart_time && row.exit_bar_index == 7);
         CHECK(row.exit_id == "effect" && row.exit_comment == "literal");
     }
-    if (reversal(s)) {
-        REQUIRE(mixed.lots().size() == 1); exact(mixed.lots()[0].qty, .1);
-        CHECK(mixed.lots()[0].time == chart_time && mixed.lots()[0].entry_bar_index == 7);
-    }
     scenario = "win preserves last-loss-day through a second same-day loss";
     Book quirk; quirk.open(110, 11); quirk.open(90, 12); quirk.open(110, 13); quirk.members = {11, 12, 13};
-    if (selected(s)) quirk.open(100, 99);
     quirk.fields(4, -1, 17.25);
     REQUIRE(quirk.effect(s, x::Flatten{}, fill()).status == x::Status::Applied);
     CHECK(quirk.days() == 0 && quirk.last_day() == 104); exact(quirk.intraday(), 7.25);
     scenario = "winning first row frees exhausted source day count before loss";
     Book recovery; recovery.open(90, 11); recovery.open(110, 12); recovery.members = {11, 12};
-    if (selected(s)) recovery.open(100, 99);
     recovery.fields(maximum, -1, 17.25);
     REQUIRE(recovery.effect(s, x::Flatten{}, fill()).status == x::Status::Applied);
     CHECK(recovery.days() == 1 && recovery.last_day() == 104); exact(recovery.intraday(), 17.25);
     scenario = "later winning row cannot erase earlier source preflight overflow";
     Book refusal; refusal.open(110, 11); refusal.open(90, 12); refusal.members = {11, 12};
-    if (selected(s)) refusal.open(100, 99);
     refusal.fields(maximum, -1, 17.25);
     overflow_atomic(refusal, s, fill(), "closed trade counter exhausted");
     scenario = "zero PnL source row changes neither day identity nor intraday value";
@@ -359,18 +322,17 @@ void committed_slice(Seam s) {
     Book b; b.open(100, 1);
     REQUIRE(b.effect(Seam::NativeBook, x::Flatten{}, fill(107)).status == x::Status::Applied);
     b.open(101, 11); b.open(102, 12); b.members = {11, 12};
-    if (selected(s)) b.open(100, 99);
     b.fields(1, 3103, 100); const auto actions = b.actions();
     const auto r = b.effect(s, x::Flatten{}, fill());
     REQUIRE(r.status == x::Status::Applied && r.first_trade_index == 1 && r.closed_trade_count == 2);
-    CHECK(b.rows().size() == 3 && b.actions() == actions + 2 + (reversal(s) ? 1 : 0));
+    CHECK(b.rows().size() == 3 && b.actions() == actions + 2);
     exact(b.rows()[1].pnl, -1); exact(b.rows()[2].pnl, -2); exact(b.net(), 4);
     exact(b.intraday(), 97); CHECK(b.days() == 2 && b.last_day() == 104);
 }
 
 void generic_counter_guards() {
     scenario = "financial win loss even counters remain generic and projections ignore commit capacity";
-    for (Seam s : {Seam::NativeBook, Seam::NativeReverse, Seam::SourceBook, Seam::SourceReverse}) {
+    for (Seam s : {Seam::NativeBook, Seam::SourceBook}) {
         for (int kind : {0, 1, 2}) {
             Book b; seed(b, s); b.fields(2, 104, source(s) ? 17.25 : nan); b.financial_counter(kind);
             const auto f = fill(kind == 0 ? 110 : kind == 1 ? 90 : 100);
@@ -384,8 +346,8 @@ void generic_counter_guards() {
 
 void invalid_projections_and_source_stage() {
     scenario = "invalid native projections remain zeroed and never trigger source validation";
-    for (Seam s : {Seam::NativeBook, Seam::NativeOpening, Seam::NativeSelected, Seam::NativeReverse,
-                   Seam::Context, Seam::SourceBook, Seam::SourceSelected, Seam::SourceReverse}) {
+    for (Seam s : {Seam::NativeBook, Seam::NativeOpening, Seam::NativeSelected,
+                   Seam::Context, Seam::SourceBook}) {
         Book b; seed(b, s); b.fields(maximum, -1, nan); const Snapshot before(b);
         const auto p = b.project(s, x::Flatten{}, fill(nan));
         CHECK(p.status == x::Status::InvalidPrice);
@@ -394,39 +356,6 @@ void invalid_projections_and_source_stage() {
         before.unchanged(b);
         status_atomic(b, s, x::Flatten{}, fill(nan), x::Status::InvalidPrice);
     }
-    for (Seam s : {Seam::NativeReverse, Seam::SourceReverse}) {
-        Book flat; flat.fields(maximum, -1, nan);
-        status_atomic(flat, s, x::Flatten{}, fill(), x::Status::InvalidCloseTarget);
-        Book zero; seed(zero, s); zero.fields(maximum, -1, nan); zero.target = 0;
-        status_atomic(zero, s, x::Flatten{}, fill(), x::Status::InvalidQuantity);
-    }
-    Book missing; seed(missing, Seam::SourceSelected); missing.fields(maximum, -1, nan); missing.members = {777};
-    status_atomic(missing, Seam::SourceSelected, x::Flatten{}, fill(), x::Status::InvalidCloseTarget);
-}
-
-void one_fee_one_owner() {
-    scenario = "native and source selected close share one fee and one financial commit";
-    Book native, legacy;
-    for (Book* b : {&native, &legacy}) {
-        b->open(100, 11, 1, 2); b->open(100, 12, 3, 6); b->open(100, 99, 1, 17);
-        b->members = {11, 12}; b->fields(4, -1, 17.25);
-    }
-    const Fields fields(native);
-    const auto n = native.effect(Seam::NativeSelected, x::Flatten{}, fill(110, 6));
-    const auto l = legacy.effect(Seam::SourceSelected, x::Flatten{}, fill(110, 6));
-    REQUIRE(n.status == x::Status::Applied && l.status == x::Status::Applied);
-    REQUIRE(native.rows().size() == 2 && legacy.rows().size() == 2);
-    exact(n.current_ticket, 6); exact(l.current_ticket, 6); exact(native.net(), 26); exact(legacy.net(), 26);
-    for (size_t i = 0; i < 2; ++i) {
-        exact(native.rows()[i].qty, legacy.rows()[i].qty);
-        exact(native.rows()[i].pnl, legacy.rows()[i].pnl);
-        exact(native.rows()[i].commission, legacy.rows()[i].commission);
-    }
-    near(legacy.rows()[0].commission + legacy.rows()[1].commission, 14);
-    REQUIRE(native.lots().size() == 1 && legacy.lots().size() == 1);
-    CHECK(native.lots()[0].entry_incarnation == 99 && legacy.lots()[0].entry_incarnation == 99);
-    exact(native.lots()[0].entry_commission_account, 17); exact(legacy.lots()[0].entry_commission_account, 17);
-    fields.unchanged(native); exact(legacy.intraday(), 43.25); CHECK(legacy.days() == 0 && legacy.last_day() == -1);
 }
 
 void source_hash_domains() {
@@ -468,11 +397,15 @@ template<class F> void run(F fn) {
 int main() {
     for (Seam s : natives) for (bool defaults : {false, true}) for (bool poison : {false, true})
         run([&] { native_inert(s, defaults, poison); });
-    for (Seam s : {Seam::NativeSelected, Seam::NativeReverse}) run([&] { giant_intraday(s); });
+    run([] { giant_intraday(Seam::NativeSelected); });
     run(opening_and_noeffect);
-    for (Seam s : sources) { run([&] { source_failures(s); }); run([&] { source_row_order(s); }); run([&] { committed_slice(s); }); }
+    for (Seam s : {Seam::NativeBook, Seam::NativeSelected})
+        run([&] { native_counter_precedence(s); });
+    run([] { source_failures(Seam::SourceBook); });
+    run([] { source_row_order(Seam::SourceBook); });
+    run([] { committed_slice(Seam::SourceBook); });
     run(cycle_and_generic_cash_precedence); run(generic_counter_guards); run(invalid_projections_and_source_stage);
-    run(one_fee_one_owner); run(source_hash_domains);
+    run(source_hash_domains);
     run([] { calendar_pair("Asia/Taipei", {{1743435000000LL, 3103, 1}, {1743435600000LL, 3103, 1}, {1743436800000LL, 104, 2}}); });
     run([] { calendar_pair("America/New_York", {{1741503540000LL, 903, 1}, {1741503600000LL, 903, 1}, {1741579140000LL, 903, 1}, {1741579200000LL, 1003, 2}}); });
     run([] { calendar_pair("America/New_York", {{1762061400000LL, 211, 1}, {1762065000000LL, 211, 1}, {1762145940000LL, 211, 1}, {1762146000000LL, 311, 2}}); });

@@ -184,6 +184,9 @@ public:
         : opens_long_(opens_long), reversal_(reversal) {
         initial_capital_ = 100'000.0;
         if (percent_sizing) {
+            // expectation corrected: undeclared -> step 1, because rule 18 needs the contract grid
+            // for the whole-contract reversal to fit after the seed's margin call.
+            qty_step_ = 1.0;
             default_qty_type_ = QtyType::PERCENT_OF_EQUITY;
             default_qty_value_ = 100.0;
         } else {

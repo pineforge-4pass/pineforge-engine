@@ -60,8 +60,7 @@ static Bar mk_bar(int64_t ts, double o, double h, double l, double c) {
 namespace {
 
 // Scripted stock-shaped probe: whole-share lots (qty_step 1), zero
-// commission, 1x margin both sides, margin-call emulation OFF so the sizing
-// basis and the fill-time admission arms are the only mechanisms in play.
+// commission, 1x margin on both sides.
 // The feed is deliberately NOT on-tick — that is the point of the file.
 class Probe : public pineforge::source::PineStrategyHost {
 public:
@@ -77,7 +76,6 @@ public:
         process_orders_on_close_ = false;
         slippage_ = slippage_ticks;
         set_syminfo_mintick(mintick);
-        margin_call_enabled_ = false;
     }
     // 'L' = default-sized long entry, 'S' = default-sized short entry,
     // 'C' = close all, '.' = nothing. Every placement also records the
@@ -182,8 +180,10 @@ void test_sub_penny_reversal_admitted_on_float_guard_arm() {
     std::vector<Bar> bars = {
         mk_bar(1000, 64.00, 64.25, 63.50, 64.00),
         mk_bar(2000, 64.00, 64.10, 63.50, 64.025),
-        mk_bar(3000, 64.03, 64.20, 63.90, 64.10),
-        mk_bar(4000, 64.10, 64.20, 64.05, 64.10),
+        // Keep the 640300 admission tie. The rise to 64.10 comes at
+        // the closing fill, so the full short reaches that order.
+        mk_bar(3000, 64.03, 64.03, 63.90, 64.03),
+        mk_bar(4000, 64.03, 64.03, 63.90, 64.03),
         mk_bar(5000, 64.10, 64.20, 64.05, 64.10),
     };
     eng.run(bars.data(), (int)bars.size());

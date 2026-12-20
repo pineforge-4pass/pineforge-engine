@@ -93,7 +93,11 @@ class MetricsLibrary(ordinary.SinkLibrary):
         if self.curve_from_feed:
             for i in range(report.equity_curve_len):
                 report.equity_curve[i] = run_json.EquityPointC(
-                    int(feed[i].timestamp), float(feed[i].close), -0.)
+                    int(feed[i].timestamp), float(feed[i].open), -0.)
+            # The last fill is at the open. Mark the same balance at the close.
+            balance = feed[0].open + report.net_profit
+            report.equity_curve[count - 1].open_profit = feed[count - 1].open - balance
+            report.metrics.equity.open_pl = feed[count - 1].close - balance
         self.last_equities[state] = (
             report.equity_curve[report.equity_curve_len - 1].equity
             if report.equity_curve_len else None)
@@ -102,9 +106,8 @@ class MetricsLibrary(ordinary.SinkLibrary):
         report.metrics.equity.cagr, report.metrics.equity.calmar = self.cagr, self.calmar
         report.metrics.equity.sharpe_bar, report.metrics.equity.sortino_bar = 1.125, 2.75
         report.metrics.equity.sharpe_monthly, report.metrics.equity.sortino_monthly = 3.25, 4.5
-        report.metrics.all.num_trades = len(self.pnls)
-        report.metrics.all.net_profit = sum(self.pnls)
-        report.metrics.longs.num_trades, report.metrics.shorts.num_trades = 2, 1
+        report.metrics.all.net_profit = report.net_profit
+        report.metrics.longs.num_trades, report.metrics.shorts.num_trades = 1, 1
         attempt = len(self.executions) - 1
         if attempt < len(self.failures) and self.failures[attempt] is not None:
             self.errors[state] = self.failures[attempt]
@@ -434,20 +437,22 @@ def test_invalid_final_mark_uses_actual_curve(tmp_path, monkeypatch, field, valu
     assert [row[1:] for row in library.preferences] == [(1, 0x37), (0, 0x7f)]
 
 
-@pytest.mark.parametrize("span,last_equity,overflow", [
-    (60000, 10005., False), (2 * 86400000, 10005., False), (86400000, 80000., True),
+@pytest.mark.parametrize("span,last_equity,ending,overflow", [
+    (60000, 10005., 10005., False), (2 * 86400000, 10005., 10005., False),
+    (86400000, 80000., 80000., True),
+    (86400000, 60000., 80000., True), (86400000, 80000., 60000., False),
 ])
 @pytest.mark.parametrize("calmar", [None, -0.])
 def test_finite_annualization_uses_observed_endpoints_without_replay(
-        tmp_path, monkeypatch, span, last_equity, overflow, calmar):
+        tmp_path, monkeypatch, span, last_equity, ending, overflow, calmar):
     capital = 10000.
     def chart(directory):
         path = directory / "annualization.csv"
         times = [ordinary.bars.T0, ordinary.bars.T0 + span // 2, ordinary.bars.T0 + span]
-        prices = [capital, capital - 1., last_equity]
+        prices = [(capital, capital), (capital - 1., capital - 1.), (last_equity, ending)]
         path.write_text("timestamp,open,high,low,close,volume\n" + "".join(
-            f"{timestamp},{price},{price},{price},{price},1\n"
-            for timestamp, price in zip(times, prices)))
+            f"{timestamp},{p},{max(p, q)},{min(p, q)},{q},1\n"
+            for timestamp, (p, q) in zip(times, prices)))
         return path
     monkeypatch.setattr(ordinary.bars, "csv_file", chart)
     def library(**kwargs):
@@ -459,13 +464,14 @@ def test_finite_annualization_uses_observed_endpoints_without_replay(
     _, ordinary_document, control = success(ordinary.invoke(
         tmp_path, monkeypatch, library=ordinary.without_report_sink(library())))
     curve = ordinary_document["equity_curve"]
+    assert curve[-1]["equity"] == last_equity
     assert curve[-1]["equity"] == control.last_equities[control.created[0]]
     assert curve[-1]["equity"] != capital + ordinary_document["summary"]["net_pnl"]
     if overflow:
         # This input really overflows the compounded form; no math helper is mocked.
         years = float(curve[-1]["time_ms"] - curve[0]["time_ms"]) / (365.25 * 86400. * 1000.)
         with pytest.raises(OverflowError):
-            math.pow(curve[-1]["equity"] / capital, 1. / years)
+            math.pow(ending / capital, 1. / years)
         assert "annualization" in legacy["diagnostics"]
     elif span < run_json.MIN_ANNUALIZATION_SPAN_MS:
         assert "annualization" in legacy["diagnostics"]
@@ -635,13 +641,25 @@ def test_omitted_arrays_are_validated_before_projection(tmp_path, monkeypatch, m
     assert json.loads(actual[1])["code"] == "report_result_invalid"
 
 
+def apply_closed_trade_summary(document):
+    # The frozen runner counts every row. In 2.0.0 only closes count, and
+    # the supplied net already deducts the entry fees of open lots.
+    closed = [row["pnl"] for row in document["trades"] if not row["open_at_end"]]
+    summary = document["summary"]
+    n = len(closed)
+    wins = sum(pnl > 0 for pnl in closed)
+    summary.update(total_trades=n, wins=wins, losses=sum(pnl < 0 for pnl in closed),
+                   win_rate_pct=round(wins / n * 100.0, 4) if n else 0.0,
+                   avg_trade=summary["net_pnl"] / n if n else 0.0)
+
+
 @pytest.mark.parametrize("sink_api", [False, True])
 def test_without_option_matches_frozen_ordinary_bytes(tmp_path, monkeypatch, frozen, sink_api):
-    # The existing immutable oracle predates the two profile markers.
-    # Supply only those already-established markers; leave its output intact.
+    # The frozen runner predates the closed count and both profile markers.
     builder = frozen.build_report_dict
     def reference_builder(*args, **kwargs):
         document = builder(*args, **kwargs)
+        apply_closed_trade_summary(document)
         document["diagnostics"]["run_profile"] = "unjailed"
         document["diagnostics"]["scratch_arena_jailed"] = False
         return document

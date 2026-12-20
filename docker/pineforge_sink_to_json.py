@@ -46,7 +46,7 @@ compact stderr JSON line per drop. Garbage metadata is NOT a run failure:
 verified sink + garbage summary exits 0, billing=normal. Missing presentation
 is omitted; missing output labels are null, never fabricated identifiers.
 Trade numbers/counts, rows, constants and receipt values never come from it.
-Metrics' non-count statistics, diagnostics, bar counts, report_window and
+Metrics not derivable from T, diagnostics, bar counts, report_window and
 provenance are schema-checked presentation metadata, not receipt evidence.
 
 RAM is O(MAX_LINE_BYTES + STDOUT_JSON_MAX_BYTES), independent of sink length,
@@ -169,19 +169,26 @@ class _PreadInput(io.RawIOBase):
 
 
 class _TradeCounts:
-    """Only trade-derived counts; non-count metrics remain presentation."""
+    """Closed outcomes and the account amounts derivable from T alone."""
     def __init__(self):
         self.n = self.wins = self.losses = self.even = 0
         self.streak_w = self.streak_l = self.max_w = self.max_l = 0
+        self.gains = self.gross_loss = self.commission = self.open_fees = 0.0
 
-    def fold(self, pnl):
+    def fold(self, pnl, commission, open_at_end, entry_commission):
+        if open_at_end:
+            self.open_fees += entry_commission
+            return
+        self.commission += commission
         self.n += 1
         if pnl > 0:
+            self.gains += pnl
             self.wins += 1
             self.streak_w += 1
             self.streak_l = 0
             self.max_w = max(self.max_w, self.streak_w)
         elif pnl < 0:
+            self.gross_loss -= pnl
             self.losses += 1
             self.streak_l += 1
             self.streak_w = 0
@@ -190,10 +197,16 @@ class _TradeCounts:
             self.even += 1
             self.streak_w = self.streak_l = 0
 
+    def net(self):
+        return (self.gains - self.gross_loss) - self.open_fees
+
     def document(self):
         return dict(num_trades=self.n, num_wins=self.wins, num_losses=self.losses,
                     num_even=self.even, max_consecutive_wins=self.max_w,
-                    max_consecutive_losses=self.max_l)
+                    max_consecutive_losses=self.max_l, net_profit=self.net(),
+                    gross_loss=self.gross_loss + self.open_fees,
+                    commission_paid=self.commission + self.open_fees,
+                    avg_trade=self.net() / self.n if self.n else None)
 
 
 class _Sink:
@@ -268,14 +281,19 @@ class _Sink:
                 # PnL/count classification for a null or unrepresentable sum.
                 if any(value is None for value in row.values[4:12]):
                     raise _Failure(3, "sink cannot supply a finite canonical trade row")
+                # Pre-ABI-9 sinks cannot split a nonzero mark commission.
+                # Never reconstruct it from the price or halve the total.
+                entry_fee = row.values[20] if len(row.values) > 20 else None
+                if row.values[14] and row.values[11] and entry_fee is None:
+                    raise _Failure(3, "open trade is missing its paid entry commission")
                 pnl = row.values[7]
                 group = self.groups["all"]
-                self.best = max(self.best, pnl) if group.n else pnl
-                self.worst = min(self.worst, pnl) if group.n else pnl
-                self.groups["longs" if row.values[1] == "long" else "shorts"].fold(pnl)
-                group.fold(pnl)
-                # Same sequential double folds and signed-zero tie rules as
-                # run_json._sink_summary and native report net_profit.
+                self.best = max(self.best, pnl) if row.values[0] > 1 else pnl
+                self.worst = min(self.worst, pnl) if row.values[0] > 1 else pnl
+                side = self.groups["longs" if row.values[1] == "long" else "shorts"]
+                for block in (group, side):
+                    block.fold(pnl, row.values[11], row.values[14], entry_fee or 0.0)
+                # Drawdown follows the cumulative path in run_json._sink_summary.
                 self.cum += pnl
                 self.peak = max(self.peak, self.cum)
                 self.max_dd = min(self.max_dd, self.cum - self.peak)
@@ -283,13 +301,17 @@ class _Sink:
                     raise _Failure(3, "sink cannot supply a finite canonical summary")
             elif row.tag == "K":
                 self.constants = row.values
+        for group in self.groups.values():
+            if not all(v is None or math.isfinite(v) for v in group.document().values()):
+                raise _Failure(3, "sink cannot supply finite trade statistics")
         self.verified = True
 
     def summary(self):
         group = self.groups["all"]
-        return dict(total_trades=self.counts["T"], wins=group.wins, losses=group.losses,
+        net = group.net()
+        return dict(total_trades=group.n, wins=group.wins, losses=group.losses,
                     win_rate_pct=round(group.wins / group.n * 100.0 if group.n else 0.0, 4),
-                    net_pnl=self.cum, avg_trade=self.cum / group.n if group.n else 0.0,
+                    net_pnl=net, avg_trade=net / group.n if group.n else 0.0,
                     best_trade=self.best, worst_trade=self.worst, max_drawdown=self.max_dd)
 
     def slots(self):

@@ -169,7 +169,7 @@ void test_fx_240_chart_grid_and_delivery() {
         std::int64_t first, last_bar, open, close;
         int change_on_first;
         Delivery delivery;
-        bool seam;  // two measured spans joined in one run; first bar not compared
+        bool seam;  // the first timeframe.change was not compared on this recording
     };
     // measured on TradingView with owned scripts (2026-12-05)
     static constexpr Bucket buckets[] = {
@@ -201,26 +201,6 @@ void test_fx_240_chart_grid_and_delivery() {
         {1762207200000LL, 1762213500000LL, 1762207200000LL, 1762221600000LL, 1, never, false},  // 2025-11-03T22:00Z .. 2025-11-03T23:45Z (8 bars) time 2025-11-03T22:00Z close 2025-11-04T02:00Z
     };
 
-    std::vector<Bar> bars;
-    for (const auto& row : buckets) {
-        for (auto t = row.first; t <= row.last_bar; t += kQuarterMs)
-            bars.push_back({1, 1, 1, 1, 1, t});
-    }
-    Lookahead240Host host(false, false);
-    host.set_syminfo_type("forex");
-    host.set_syminfo_timezone("America/New_York");
-    host.set_syminfo_session("1700-1700");
-    host.read_times = true;
-    host.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
-    if (!host.last_error().empty() || host.unexpected_sec_id_count != 0 ||
-        bars.size() != 384 || host.clock_reads.size() != 384 || host.chart_reads.size() != 384) {
-        std::printf("FAIL FX chart: NOT COMPARED: expected 384 bars, got %zu inputs, %zu clock "
-                    "reads and %zu request reads; expected 0 unexpected ids, got %d; %s\n",
-                    bars.size(), host.clock_reads.size(), host.chart_reads.size(),
-                    host.unexpected_sec_id_count, host.last_error().c_str());
-        ++failures;
-        return;
-    }
     static constexpr const char* fields[] = {"time", "time_close", "timeframe.change", "request.security"};
     int counts[4] = {};
     const auto compare = [&](int field, std::int64_t stamp, std::int64_t got,
@@ -232,41 +212,72 @@ void test_fx_240_chart_grid_and_delivery() {
                     static_cast<long long>(want), static_cast<long long>(got));
         ++failures;
     };
-    std::size_t i = 0;
-    const auto missing = pineforge::na<std::int64_t>();
-    auto held = missing;
-    bool held_known = true;
     int seam_bars = 0;
-    for (const auto& row : buckets) {
-        // No chart observations bridge the gap between spans. Within each
-        // span gaps_off holds the last delivery until another bucket closes.
-        if (i != 0 && bars[i - 1].timestamp + kQuarterMs != row.first) held_known = false;
-        for (auto t = row.first; t <= row.last_bar; t += kQuarterMs, ++i) {
-            const auto& clock = host.clock_reads[i];
-            if (clock.stamp != t) {
-                std::printf("FAIL FX chart: NOT COMPARED: expected timestamp %lld, got %lld\n",
-                            static_cast<long long>(t), static_cast<long long>(clock.stamp));
-                ++failures;
-                return;
-            }
-            compare(0, t, clock.open, row.open);
-            compare(1, t, clock.close, row.close);
-            if (t == row.first && row.seam) {
-                std::printf("skipped: test seam: timeframe.change at %lld\n", static_cast<long long>(t));
-                ++seam_bars;
-            } else {
-                compare(2, t, clock.changed, t == row.first && row.change_on_first);
-            }
-            const auto request = is_na(host.chart_reads[i]) ? missing
-                : static_cast<std::int64_t>(host.chart_reads[i]);
-            if (row.delivery == na || (row.delivery == last && t == row.last_bar)) {
-                held = row.delivery == na ? missing : row.open;
-                held_known = true;
-            }
-            if (held_known) compare(3, t, request, held);
-            else compare(3, t, request, row.open, false);
+    // TradingView's computation began long before either recorded window. A run may
+    // first replay input from warm_from (the open of the interval its window starts
+    // in) up to its first recorded bar; that warm-up is not compared.
+    const auto run = [&](const Bucket* first, const Bucket* end, std::int64_t warm_from) {
+        std::vector<Bar> bars;
+        for (auto t = warm_from; t < first->first; t += kQuarterMs)
+            bars.push_back({1, 1, 1, 1, 1, t});
+        const std::size_t warm = bars.size();
+        for (auto p = first; p != end; ++p) {
+            for (auto t = p->first; t <= p->last_bar; t += kQuarterMs)
+                bars.push_back({1, 1, 1, 1, 1, t});
         }
-    }
+        Lookahead240Host host(false, false);
+        host.set_syminfo_type("forex");
+        host.set_syminfo_timezone("America/New_York");
+        host.set_syminfo_session("1700-1700");
+        host.read_times = true;
+        host.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
+        if (!host.last_error().empty() || host.unexpected_sec_id_count != 0 ||
+            host.clock_reads.size() != bars.size() || host.chart_reads.size() != bars.size()) {
+            std::printf("FAIL FX chart: NOT COMPARED: expected %zu clock and request reads, got "
+                        "%zu and %zu; expected 0 unexpected ids, got %d; %s\n",
+                        bars.size(), host.clock_reads.size(), host.chart_reads.size(),
+                        host.unexpected_sec_id_count, host.last_error().c_str());
+            ++failures;
+            return false;
+        }
+        std::size_t i = warm;
+        const auto missing = pineforge::na<std::int64_t>();
+        auto held = missing;
+        bool held_known = false;
+        for (auto p = first; p != end; ++p) {
+            const auto& row = *p;
+            if (i != 0 && bars[i - 1].timestamp + kQuarterMs != row.first) held_known = false;
+            for (auto t = row.first; t <= row.last_bar; t += kQuarterMs, ++i) {
+                const auto& clock = host.clock_reads[i];
+                if (clock.stamp != t) {
+                    std::printf("FAIL FX chart: NOT COMPARED: expected timestamp %lld, got %lld\n",
+                                static_cast<long long>(t), static_cast<long long>(clock.stamp));
+                    ++failures;
+                    return false;
+                }
+                compare(0, t, clock.open, row.open);
+                compare(1, t, clock.close, row.close);
+                if (t == row.first && row.seam) {
+                    std::printf("skipped: test seam: timeframe.change at %lld\n", static_cast<long long>(t));
+                    ++seam_bars;
+                } else {
+                    compare(2, t, clock.changed, t == row.first && row.change_on_first);
+                }
+                const auto request = is_na(host.chart_reads[i]) ? missing
+                    : static_cast<std::int64_t>(host.chart_reads[i]);
+                if (row.delivery == na || (row.delivery == last && t == row.last_bar)) {
+                    held = row.delivery == na ? missing : row.open;
+                    held_known = true;
+                }
+                if (held_known) compare(3, t, request, held);
+                else compare(3, t, request, row.open, false);
+            }
+        }
+        return true;
+    };
+    const auto october = buckets + 13;
+    if (!run(buckets, october, buckets[0].first) ||
+        !run(october, buckets + sizeof(buckets) / sizeof(*buckets), october->open)) return;
     for (int field = 0; field < 4; ++field) {
         const int want = field == 2 ? 384 - seam_bars : 384;
         if (seam_bars != 1 || counts[field] != want) {
@@ -736,10 +747,8 @@ void test_boundary_input_tf_ne_script_tf_tv_not_read() {
                 host.chart_reads.size(), case_failures);
 }
 
-// The live runner's realtime-tail mode must not get the default projection;
-// confirmed bars in the forming hour read progressive in-progress values.
-void test_default_realtime_tail_reads_progressive() {
-    const char* case_name = "default_realtime_tail_reads_progressive";
+void test_default_realtime_tail_projects_history() {
+    const char* case_name = "default_realtime_tail_projects_history";
     Lookahead240Host host(/*lookahead_on=*/true, /*gaps_on=*/false, {}, "60");
     const auto bars = make_quarter_hour_feed(6);  // 4 complete + 1 confirmed + 1 forming
     int case_failures = 0;
@@ -758,16 +767,19 @@ void test_default_realtime_tail_reads_progressive() {
                     case_name, bars.size(), host.chart_reads.size(), __LINE__);
         ++case_failures;
     }
-    for (std::size_t i = 0; i < host.chart_reads.size() && i < bars.size(); ++i) {
-        if (!same(host.chart_reads[i], bars[i].close)) {
+    // Derived from the rule; the old value had no TradingView reading.
+    const std::vector<double> expected{40, 40, 40, 40, 50, 60};
+    for (std::size_t i = 0; i < host.chart_reads.size() && i < expected.size(); ++i) {
+        if (!same(host.chart_reads[i], expected[i])) {
             std::printf("FAIL: %s bar %zu expected=%.1f observed=%.1f (line %d)\n",
-                        case_name, i, bars[i].close, host.chart_reads[i], __LINE__);
+                        case_name, i, expected[i], host.chart_reads[i], __LINE__);
             ++case_failures;
         }
     }
-    if (host.dispatches.size() != bars.size()) {
-        std::printf("FAIL: %s dispatch count expected=%zu observed=%zu (line %d)\n",
-                    case_name, bars.size(), host.dispatches.size(), __LINE__);
+    // Derived from the rule; the old value had no TradingView reading.
+    if (host.dispatches.size() != 3) {
+        std::printf("FAIL: %s dispatch count expected=3 observed=%zu (line %d)\n",
+                    case_name, host.dispatches.size(), __LINE__);
         ++case_failures;
     }
     failures += case_failures;
@@ -776,10 +788,8 @@ void test_default_realtime_tail_reads_progressive() {
                 host.chart_reads.size(), case_failures);
 }
 
-// The live runner's probe-suppress-tail mode must not get the default projection;
-// confirmed bars in the forming hour read progressive in-progress values.
-void test_default_probe_suppress_tail_reads_progressive() {
-    const char* case_name = "default_probe_suppress_tail_reads_progressive";
+void test_default_suppressed_tail_projects_confirmed_prefix() {
+    const char* case_name = "default_suppressed_tail_projects_confirmed_prefix";
     Lookahead240Host host(/*lookahead_on=*/true, /*gaps_on=*/false, {}, "60");
     const auto bars = make_quarter_hour_feed(7);  // 4 complete + 2 confirmed + 1 suppressed
     int case_failures = 0;
@@ -799,16 +809,19 @@ void test_default_probe_suppress_tail_reads_progressive() {
                     case_name, host.chart_reads.size(), __LINE__);
         ++case_failures;
     }
-    for (std::size_t i = 0; i < host.chart_reads.size() && i < 6; ++i) {
-        if (!same(host.chart_reads[i], bars[i].close)) {
+    // Derived from the rule; the old value had no TradingView reading.
+    const std::vector<double> expected{40, 40, 40, 40, 60, 60};
+    for (std::size_t i = 0; i < host.chart_reads.size() && i < expected.size(); ++i) {
+        if (!same(host.chart_reads[i], expected[i])) {
             std::printf("FAIL: %s bar %zu expected=%.1f observed=%.1f (line %d)\n",
-                        case_name, i, bars[i].close, host.chart_reads[i], __LINE__);
+                        case_name, i, expected[i], host.chart_reads[i], __LINE__);
             ++case_failures;
         }
     }
-    if (host.dispatches.size() != bars.size()) {
-        std::printf("FAIL: %s dispatch count expected=%zu observed=%zu (line %d)\n",
-                    case_name, bars.size(), host.dispatches.size(), __LINE__);
+    // Derived from the rule; the old value had no TradingView reading.
+    if (host.dispatches.size() != 3) {
+        std::printf("FAIL: %s dispatch count expected=3 observed=%zu (line %d)\n",
+                    case_name, host.dispatches.size(), __LINE__);
         ++case_failures;
     }
     failures += case_failures;
@@ -1153,8 +1166,8 @@ int main() {
     test_boundary_another_symbol_tv_not_read();
     test_boundary_gaps_on_tv_not_read();
     test_boundary_input_tf_ne_script_tf_tv_not_read();
-    test_default_realtime_tail_reads_progressive();
-    test_default_probe_suppress_tail_reads_progressive();
+    test_default_realtime_tail_projects_history();
+    test_default_suppressed_tail_projects_confirmed_prefix();
     test_explicit_option_1_straddle_20_on_15_no_native();
     test_non_finite_option_keeps_default();
     test_explicit_option_1_matches_main_series_and_route();

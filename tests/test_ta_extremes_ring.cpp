@@ -833,8 +833,8 @@ static void test_bars_variants_under_poison() {
         CHECK(near(h, -2.0));
         CHECK(near(l, 0.0));
     }
-    // Same series through a Range (the composites share the ring): bar 5's
-    // range is 7 - 1 = 6 over the live members, not 9 - 1 = 8.
+    // Range counts the five present samples: 9, 8, 7, 2, 1.
+    // At bar 5, the range is 9 - 1 = 8.
     {
         ta::Range r(5);
         const double xs[6] = {9.0, 8.0, na<double>(), 7.0, 2.0, 1.0};
@@ -844,7 +844,7 @@ static void test_bars_variants_under_poison() {
             v = r.compute(xs[b]);
             if (b == 2) CHECK(is_na(v));
         }
-        CHECK(near(v, 6.0));
+        CHECK(near(v, 8.0));
     }
     // A leading-na series (the finding-331 stochRSI shape) is unchanged by
     // the poison: the first live bar is a single-member window.

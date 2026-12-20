@@ -58,7 +58,6 @@ public:
         set_syminfo_mintick(0.00001);
         qty_step_ = 0.01;
         process_orders_on_close_ = false;
-        set_margin_call_enabled(true);
     }
 
     double fill_position = kNaN;

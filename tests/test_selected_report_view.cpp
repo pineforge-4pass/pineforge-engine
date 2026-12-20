@@ -24,7 +24,7 @@
 //   ordinary_overload_unchanged          old entry and observation_count = n against the reference walk
 // Source-free: no engine run and no strategy, so it also runs in the kernel-only profile.
 #include <pineforge/engine.hpp>
-#include <pineforge/metrics.hpp>
+#include <pineforge/metrics_stream.hpp>
 #include <pineforge/run_failure.hpp>
 
 #include "../src/selected_report_view.hpp"
@@ -102,12 +102,14 @@ void set_field_bits(double* field, std::uint64_t bits) { std::memcpy(field, &bit
 // points (the curve's own count), observation_count = M.
 pf_equity_stats_t selected_stats(std::int64_t t, double capital, const Points& observations,
                                  std::int64_t in_market, double net_profit,
+                                 metrics::EquityExtremes path = {},
                                  double first_open = kNaN, double last_close = kNaN) {
     const std::int64_t m = static_cast<std::int64_t>(observations.size());
     const Curve curve = report::build_selected_equity_curve(
         t, capital, observations.empty() ? nullptr : observations.data(), m);
-    return metrics::compute_equity_stats(curve.points.get(), curve.count, capital, "UTC",
-                                         first_open, last_close, in_market, net_profit, m);
+    const metrics::ArrayCurve source(curve.points.get(), curve.count);
+    return metrics::compute_equity_stats(source, curve.count, capital, "UTC",
+                                         first_open, last_close, in_market, net_profit, m, &path);
 }
 
 // ── build_selected_equity_curve ──────────────────────────────────────────
@@ -334,7 +336,7 @@ void two_observations_by_hand() {
     //                           = 0.015 * sqrt(2 / 0.0018) = 0.015 * 100 / 3 = 0.5
     //   cagr                    (104.5 / 100)^(1 / 1) - 1 = 4.5 %
     //   drawdown                peak 110, low 104.5: 5.5, and 5.5 / 110 = 5 %;
-    //                           no run-up (a new peak resets the trough)
+    //                           run-up 10 from the window's 100
     //   calmar, recovery        4.5 / 5 = 0.9; net profit 10 / 5.5
     //   months                  Nov 2023, May 2024, Nov 2024: one bucket each, so the
     //                           monthly returns are the same +0.10, -0.05, against
@@ -346,16 +348,20 @@ void two_observations_by_hand() {
     const double net_profit = 10.0;
     const Curve curve = report::build_selected_equity_curve(kT, 100.0, observations.data(), 2);
     CHECK(curve.count == 3);
+    // The high and peak are both 110: 10/110 and 5.5/110.
+    const metrics::EquityExtremes path{10, 5.5, 10.0 / 110 * 100, 5};
+    const metrics::ArrayCurve source(curve.points.get(), curve.count);
     const pf_equity_stats_t s = metrics::compute_equity_stats(
-        curve.points.get(), curve.count, 100.0, "UTC", 50.0, 55.0, in_market, net_profit, 2);
+        source, curve.count, 100.0, "UTC", 50.0, 55.0, in_market, net_profit, 2, &path);
 
     CHECK(within(s.sharpe_bar, 0.2, 1e-12));
     CHECK(within(s.sortino_bar, 0.5, 1e-12));
     CHECK(within(s.cagr, 4.5, 1e-9));
     CHECK(within(s.max_equity_drawdown, 5.5, 1e-12));
     CHECK(within(s.max_equity_drawdown_pct, 5.0, 1e-12));
-    CHECK(s.max_equity_runup == 0.0);
-    CHECK(s.max_equity_runup_pct == 0.0);
+    // expectation corrected: 0 -> 10/110 * 100, because the path rises from 100 to 110.
+    CHECK(s.max_equity_runup == 10.0);
+    CHECK(s.max_equity_runup_pct == 10.0 / 110.0 * 100.0);
     CHECK(within(s.calmar, 0.9, 1e-9));
     CHECK(within(s.recovery_factor, 10.0 / 5.5, 1e-12));
     CHECK(s.time_in_market_pct == 50.0);
@@ -375,7 +381,7 @@ void two_observations_by_hand() {
     // The ordinary entry still divides by the n = 3 points it is given, and that
     // is the only statistic the observation count moves.
     const pf_equity_stats_t anchor_counted = metrics::compute_equity_stats(
-        curve.points.get(), curve.count, 100.0, "UTC", 50.0, 55.0, in_market, net_profit);
+        source, curve.count, 100.0, "UTC", 50.0, 55.0, in_market, net_profit, curve.count, &path);
     CHECK(within(anchor_counted.time_in_market_pct, 100.0 / 3.0, 1e-12));
     pf_equity_stats_t rest = s;
     rest.time_in_market_pct = anchor_counted.time_in_market_pct;
@@ -486,7 +492,8 @@ void undefined_domains() {
     // peak of 100 to -10 is 110, 110 %.
     {
         const Points observations = {{kT + kHalfYear, 50.0, -50.0}, {kT + kYear, -10.0, -110.0}};
-        const pf_equity_stats_t s = selected_stats(kT, 100.0, observations, 2, 0.0);
+        const pf_equity_stats_t s = selected_stats(kT, 100.0, observations, 2, 0.0,
+                                                    {0, 110, 0, 110.0 / 100 * 100});
         CHECK(std::isnan(s.cagr));
         CHECK(within(s.sharpe_bar, (-0.85 - rf_bar) / std::sqrt(0.245) * std::sqrt(2.0), 1e-12));
         CHECK(within(s.sortino_bar,
@@ -500,30 +507,30 @@ void undefined_domains() {
     }
 
     // (c) Equity touches zero and recovers (100 -> 0 -> 50): cagr is -50 %, the
-    // return out of zero is skipped so only -1.0 remains, the run-up from 0 is 50
-    // but a zero trough has no percent, and the drawdown is 100 of 100.
+    // return out of zero is skipped so only -1.0 remains. The drawdown is 100.
     {
         const Points observations = {{kT + kHalfYear, 0.0, -100.0}, {kT + kYear, 50.0, -50.0}};
-        const pf_equity_stats_t s = selected_stats(kT, 100.0, observations, 2, 0.0);
+        const pf_equity_stats_t s = selected_stats(kT, 100.0, observations, 2, 0.0, {0, 100, 0, 100});
         CHECK(within(s.cagr, -50.0, 1e-9));
         CHECK(std::isnan(s.sharpe_bar));
         CHECK(std::isnan(s.sharpe_monthly));
         CHECK(within(s.max_equity_drawdown, 100.0, 1e-12));
         CHECK(within(s.max_equity_drawdown_pct, 100.0, 1e-12));
-        CHECK(within(s.max_equity_runup, 50.0, 1e-12));
-        CHECK(std::isnan(s.max_equity_runup_pct));
+        // expectation corrected: 100% -> 0%, because the path has no run-up while the loss stays open.
+        CHECK(s.max_equity_runup == 0.0);
+        CHECK(s.max_equity_runup_pct == 0.0);
         CHECK(within(s.calmar, -0.5, 1e-9));
     }
 
-    // (d) A peak that never exceeds zero (capital 0, then losses): drawdown and
-    // run-up have no percent.
+    // (d) expectation corrected: NaN -> 0%, because the drop from 0 to -5 starts at zero.
     {
         const Points observations = {{kT + kHalfYear, -5.0, -5.0}, {kT + kYear, -3.0, -3.0}};
-        const pf_equity_stats_t s = selected_stats(kT, 0.0, observations, 2, 0.0);
+        const pf_equity_stats_t s = selected_stats(kT, 0.0, observations, 2, 0.0, {0, 5, 0, 0});
         CHECK(within(s.max_equity_drawdown, 5.0, 1e-12));
-        CHECK(std::isnan(s.max_equity_drawdown_pct));
-        CHECK(within(s.max_equity_runup, 2.0, 1e-12));
-        CHECK(std::isnan(s.max_equity_runup_pct));
+        CHECK(s.max_equity_drawdown_pct == 0.0);
+        // Both marks are open losses, so the path has zero run-up and zero run-up percent.
+        CHECK(s.max_equity_runup == 0.0);
+        CHECK(s.max_equity_runup_pct == 0.0);
         CHECK(std::isnan(s.calmar));
     }
 
@@ -559,7 +566,8 @@ void undefined_domains() {
     // Sortino even with 3 points, and one month bucket. The drawdown stands.
     {
         const Points observations = {{kT, 110.0, 0.0}, {kT, 104.5, -5.5}};
-        const pf_equity_stats_t s = selected_stats(kT, 100.0, observations, 1, 10.0);
+        const pf_equity_stats_t s = selected_stats(kT, 100.0, observations, 1, 10.0,
+                                                    {10, 5.5, 10.0 / 110 * 100, 5});
         CHECK(std::isnan(s.cagr));
         CHECK(std::isnan(s.calmar));
         CHECK(std::isnan(s.sharpe_bar));

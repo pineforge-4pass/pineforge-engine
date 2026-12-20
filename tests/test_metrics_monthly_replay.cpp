@@ -786,8 +786,10 @@ Failure failure_of(Function function) {
 void numeric_rows() {
     for (const auto* kind : {"monthly-overflow", "earlier-point", "final-open-first"}) {
         row(std::string("numeric-order-") + kind, [=](const std::string& name) {
+            // A zero closed balance at the first mark leaves its percentage
+            // undefined, so the first return still tests monthly overflow.
             std::vector<pf_equity_point_t> points{
-                {month_start(0), 1e-300, 0.0}, {month_start(1), 1e100, 0.0},
+                {month_start(0), 1e-300, 1e-300}, {month_start(1), 1e100, 0.0},
                 {month_start(2), 1e300, 0.0}, {month_start(3), 100.0, 0.0}};
             if (std::string(kind) != "monthly-overflow")
                 points[1].equity = std::numeric_limits<double>::infinity();
@@ -816,8 +818,8 @@ void numeric_rows() {
     }
 }
 
-std::vector<Bar> monthly_stop_feed() {
-    auto bars = fixture::stop_feed();
+std::vector<Bar> monthly_stop_feed(const fixture::StopSpec& stop) {
+    auto bars = fixture::stop_row_feed(stop);
     for (std::size_t i = 0; i < bars.size(); ++i)
         bars[i].timestamp = month_start(static_cast<int>(i)) + 14 * fixture::day;
     return bars;
@@ -831,19 +833,12 @@ std::vector<pf_equity_point_t> planned_points(const std::vector<Bar>& bars) {
 
 NativeRunSpec stop_spec(bool margin) {
     auto spec = fixture::native_spec();
-    if (margin) {
-        NativeMarginModel model;
-        model.initial_long = model.initial_short = .01;
-        model.maintenance_long = model.maintenance_short = .01;
-        model.sizing = NativeLiquidationSizing::Flatten;
-        model.check = NativeLiquidationCheck::PathAdverseExtremeMark;
-        spec.margin = model;
-    }
+    if (margin) fixture::set_stop_margin(spec);
     return spec;
 }
 
 void stop_trial(const std::string& name, fixture::StopSpec stop, MetricsNeedMaskV1 need) {
-    const auto bars = monthly_stop_feed();
+    const auto bars = monthly_stop_feed(stop);
     const auto plan = planned_points(bars);
     fixture::CompletedMarkHost control(stop), actual(stop), rerun(stop);
     for (auto* host : {&control, &actual, &rerun})

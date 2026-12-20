@@ -1,8 +1,10 @@
+#include <pineforge/pending_order_mirror.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include <array>
 #include <iostream>
 #include <limits>
+#include <string>
 #include <vector>
 
 namespace {
@@ -95,14 +97,17 @@ int run(Case c) {
     std::vector<Slice> want{{"a", 1, "sell", 3, 2, true},
                             {"b", 2, "sell", 3, 3, true}};
     if (c.buy_first) {
-        want.push_back({"sell", 3, "__close__", 4, 2, false});
+        // strategy.close_all closed the final sell.
+        want.push_back({"sell", 3, "Close position order", 4, 2, false});
     } else {
         want.push_back({"buy", 3, "sell", 3, 2, true});
         if (c.final_sell) {
             want.push_back({"buy", 3, "last", 3, 2, true});
-            want.push_back({"last", 3, "__close__", 4, 2, false});
+            // strategy.close_all closed the final sell.
+            want.push_back({"last", 3, "Close position order", 4, 2, false});
         } else {
-            want.push_back({"buy", 3, "__close__", 4, 2, true});
+            // strategy.close_all closed the final buy.
+            want.push_back({"buy", 3, "Close position order", 4, 2, true});
         }
     }
     if (book.closed_trade_count() != want.size() || book.physical_position().signed_units != 0) {
@@ -127,6 +132,100 @@ int run(Case c) {
               << want.size() << " FIFO rows\n";
     return 0;
 }
+
+// S1 sells two: one closes L1 and one opens S1. The next call already
+// sees that short lot, so S2 is an add, not another reversal.
+struct ShortCase {
+    const char* name;
+    int cap;
+    bool second;
+    int shorts;
+};
+
+class ShortPair final : public source::PineStrategyHost {
+public:
+    explicit ShortPair(ShortCase c) : second_(c.second) {
+        source::PineStrategyConfig config;
+        config.initial_capital = 1'000'000;
+        config.pyramiding = c.cap;
+        config.default_qty_type = static_cast<int>(QtyType::FIXED);
+        config.default_qty_value = 1;
+        config.process_orders_on_close = false;
+        configure_pine_strategy(config);
+        set_syminfo_session("24x7");
+        set_syminfo_timezone("UTC");
+    }
+
+    void on_source_bar(const Bar&) override {
+        if (pine_bar_index() == 0) strategy_entry("L1", true);
+        if (pine_bar_index() == 1) {
+            before = live_position_size();
+            strategy_entry("S1", false);
+            if (second_) strategy_entry("S2", false);
+            pending = pending_order_count();
+            for (int i = 0; i < pending; ++i) {
+                pf_pending_order_v1_t order{};
+                if (pending_intent_view().copy_v1(i, &order)) return;
+                if (std::string(order.id) == "S1") s1 = order.qty;
+                if (std::string(order.id) == "S2") s2 = order.qty;
+                ++read;
+            }
+        }
+    }
+
+    double before = omitted, s1 = 0, s2 = 0;
+    int pending = -1, read = 0;
+
+private:
+    bool second_;
+};
+
+int check_short_pair(ShortCase c) {
+    const Bar bars[] = {{100, 101, 99, 100, 200, 60000},
+                        {101, 103, 100, 102, 200, 120000},
+                        {107, 110, 105, 108, 200, 180000}};
+    ShortPair book(c);
+    book.run(bars, 3, "1", "1");
+    if (book.last_run_status() || !book.last_error().empty() ||
+        book.script_bars_processed() != 3 || book.before != 1 || book.read != book.pending) {
+        std::cerr << "NOT COMPARED " << c.name << ": status " << book.last_run_status()
+                  << "/0, error '" << book.last_error() << "'/'', bars "
+                  << book.script_bars_processed() << "/3, seed " << book.before << "/1, orders read "
+                  << book.read << '/' << book.pending << '\n';
+        return 2;
+    }
+    const auto lots = book.native_open_lots(bars[2].close);
+    if (book.pending != c.shorts || book.s1 != 2 || book.s2 != c.shorts - 1 ||
+        book.closed_trade_count() != 1 || book.live_position_size() != -c.shorts ||
+        lots.size() != static_cast<std::size_t>(c.shorts)) {
+        std::cerr << "FAIL " << c.name << ": pending at call " << book.pending << '/' << c.shorts
+                  << ", S1 " << book.s1 << "/2, S2 " << book.s2 << '/' << c.shorts - 1
+                  << ", closed " << book.closed_trade_count() << "/1, position "
+                  << book.live_position_size() << '/' << -c.shorts << ", open lots "
+                  << lots.size() << '/' << c.shorts << '\n';
+        return 1;
+    }
+    const auto trade = book.get_trade(0);
+    if (trade.entry_id != "L1" || !trade.is_long || trade.qty != 1 ||
+        trade.exit_id != "S1" || trade.exit_comment != "S1" ||
+        trade.exit_time != bars[2].timestamp || trade.exit_price != bars[2].open) {
+        std::cerr << "FAIL " << c.name << ": expected S1 to close L1 at the next open\n";
+        return 1;
+    }
+    for (std::size_t i = 0; i < lots.size(); ++i) {
+        const auto& lot = lots[i];
+        const char* id = i == 0 ? "S1" : "S2";
+        if (lot.entry_label != id || lot.signed_units != -1 ||
+            lot.entry_time_ms != bars[2].timestamp || lot.entry_price != bars[2].open) {
+            std::cerr << "FAIL " << c.name << ": expected " << id << " short 1 at the next open, got "
+                      << lot.entry_label << " " << lot.signed_units << " at " << lot.entry_price << '\n';
+            return 1;
+        }
+    }
+    std::cout << "PASS " << c.name << ": S1 " << book.s1 << ", S2 " << book.s2
+              << ", position " << book.live_position_size() << '\n';
+    return 0;
+}
 } // namespace
 
 int main() {
@@ -136,5 +235,14 @@ int main() {
                          Case{"sell, buy, sell at cap", 2, false, true}}) {
         if (const int result = run(c)) return result;
     }
-    return 0;
+    int result = 0;
+    // Source: derived: rules :52, :251, :253, :275.
+    for (const ShortCase c : {ShortCase{"S1 then S2 at cap 1", 1, true, 1},
+                              ShortCase{"S1 alone at cap 1", 1, false, 1},
+                              ShortCase{"S1 then S2 at cap 2", 2, true, 2}}) {
+        const int rc = check_short_pair(c);
+        if (rc == 2) return rc;
+        result |= rc;
+    }
+    return result;
 }

@@ -1,4 +1,5 @@
 #include <pineforge/generic_matrix.hpp>
+#include <pineforge/na.hpp>
 #include <cassert>
 #include <cstdio>
 #include <string>
@@ -33,7 +34,8 @@ static void test_elements_count_and_empty() {
     assert(e0.elements_count() == 0);
 
     auto e1 = PineGenericMatrix<int>::new_(0, 5, 0);
-    assert(e1.rows() == 0 && e1.columns() == 0);  // 0 rows -> columns() = 0
+    // TradingView keeps all five columns when the matrix has zero rows (reading rz2m13)
+    assert(e1.rows() == 0 && e1.columns() == 5);
 
     auto e2 = PineGenericMatrix<int>::new_(3, 0, 0);
     assert(e2.rows() == 3 && e2.columns() == 0);
@@ -291,12 +293,40 @@ static void test_self_concat() {
     assert(v.get(3, 1) == 4);
 }
 
-static void test_add_col_on_empty_throws() {
-    auto m = PineGenericMatrix<int>::new_(0, 0, 0);
-    bool threw = false;
-    try { m.add_col(0, std::vector<int>{1, 2}); }
-    catch (const std::logic_error&) { threw = true; }
-    assert(threw);
+template <class T>
+static void check_empty_shape_and_first_column(const std::vector<T>& values) {
+    auto m = PineGenericMatrix<T>::new_(0, 3);
+    // Recorded on TradingView (matrix reading).
+    assert(m.rows() == 0 && m.columns() == 3);
+    assert(m.col(2).empty() && m.elements_count() == 0);
+    assert(m.copy().columns() == 3);
+    assert(m.transpose().transpose().columns() == 3);
+    assert(m.submatrix(0, 0, 1, 3).columns() == 2);
+    assert(m.concat(m, true).columns() == 6);
+    const auto saved = m.snapshot();
+    auto alias = m;
+    m.reshape(0, 0);
+    m.add_col(0, values);
+    // TradingView makes a 2x1 matrix with both values of the first column in order (reading rz2m14)
+    assert(m.rows() == 2 && m.columns() == 1);
+    assert(m.col(0) == values);
+    m.restore(saved);
+    assert(alias.rows() == 0 && alias.columns() == 3);
+    alias.remove_col(1);
+    assert(m.columns() == 2);
+}
+
+static void test_matrix_initial_values_and_shape() {
+    check_empty_shape_and_first_column<int>({41, 42});
+    check_empty_shape_and_first_column<bool>({true, false});
+    using pineforge::is_na;
+    // Recorded on TradingView (matrix reading).
+    assert(is_na(PineGenericMatrix<int>::new_(1, 1).get(0, 0)));
+    assert(is_na(PineGenericMatrix<double>::new_(1, 1).get(0, 0)));
+    assert(PineGenericMatrix<int>::new_(1, 1, 0).get(0, 0) == 0);
+    assert(PineGenericMatrix<double>::new_(1, 1, 0.0).get(0, 0) == 0.0);
+    assert(is_na(PineGenericMatrix<std::string>::new_(1, 1).get(0, 0)));
+    assert(is_na(PineGenericMatrix<std::string>::new_(1, 1, "").get(0, 0)));
 }
 
 static void test_new_negative_dims_throws() {
@@ -346,7 +376,7 @@ int main() {
     test_submatrix_ordering_throws();
     test_new_negative_dims_throws();
     test_elements_count_normal();
-    test_add_col_on_empty_throws();
+    test_matrix_initial_values_and_shape();
     test_self_concat();
     std::printf("All test_generic_matrix_primitives tests passed.\n");
     return 0;

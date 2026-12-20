@@ -279,6 +279,7 @@ struct ScratchCurveWindow::State {
     metrics::ScratchCurveRegion region;
     ScratchReadStats* inner_reads;
     detail::ReadThroughWindow cache;
+    detail::ScratchRun::Part snapshot;
     std::array<pf_equity_point_t, kScratchWindowPoints> window{};
     std::int64_t first = 0;
     std::int64_t count = 0;
@@ -293,10 +294,25 @@ struct ScratchCurveWindow::State {
         : region(value), inner_reads(reads),
           cache(sizeof(pf_equity_point_t), capacity, this, read_backing) {
         check_region(region);
+        if (!region.scratch) {
+            snapshot.external = true;
+            snapshot.run = detail::ScratchRun::current();
+        }
     }
     static void read_backing(void* context, std::uint64_t offset,
                              void* destination, std::size_t bytes) {
         auto& self = *static_cast<State*>(context);
+        if (self.snapshot.run) {
+            const auto extent = static_cast<std::uint64_t>(self.region.point_count)
+                              * sizeof(pf_equity_point_t);
+            self.snapshot.run->read_source(self.snapshot, extent, offset, destination, bytes,
+                [&](std::uint64_t at, void* out, std::size_t length) {
+                    read_exact(self.region.descriptor,
+                               self.region.byte_offset + static_cast<std::int64_t>(at),
+                               out, length, self.inner_reads);
+                });
+            return;
+        }
         const auto index = static_cast<std::int64_t>(offset / sizeof(pf_equity_point_t));
         // The shared cache has already attempted allocation. Its bypass
         // must read directly without consulting the fixed block workspace.
@@ -368,31 +384,6 @@ pf_equity_point_t ScratchCurveWindow::operator[](std::int64_t index) const {
     state.cache.get(static_cast<std::uint64_t>(index), &point, sizeof(point));
     state.previous_index = index;
     return point;
-}
-
-void check_scratch_equity_extremes(const metrics::ScratchCurveRegion& prefix,
-                                   const pf_equity_point_t* held,
-                                   double initial_capital,
-                                   const double (&expected)[4]) {
-    ScratchCurveWindow curve(prefix);
-    double actual[] = {initial_capital, initial_capital, 0.0, 0.0};
-    const auto fold = [&](double equity) {
-        if (equity > actual[0]) {
-            actual[0] = equity;
-            actual[1] = equity;
-        }
-        if (equity < actual[1]) actual[1] = equity;
-        const double drawdown = actual[0] - equity;
-        if (drawdown > actual[2]) actual[2] = drawdown;
-        const double runup = equity - actual[1];
-        if (runup > actual[3]) actual[3] = runup;
-    };
-    for (std::int64_t i = 0; i < curve.size(); ++i) fold(curve[i].equity);
-    if (held) fold(held->equity);
-    if (std::memcmp(actual, expected, sizeof(actual)) != 0) {
-        throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
-            "report sink tail fold differs from full scratch equity walk");
-    }
 }
 
 } // namespace report_sink

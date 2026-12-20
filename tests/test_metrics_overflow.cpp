@@ -1,6 +1,6 @@
 // CAGR is proportional below one day and on compounded overflow.
 // Every remaining report overflow is R(nonfinite).
-#include <pineforge/metrics.hpp>
+#include <pineforge/metrics_stream.hpp>
 #include <pineforge/native_host.hpp>
 #include <pineforge/run_failure.hpp>
 
@@ -102,16 +102,19 @@ public:
             range_end_trades_.push_back(t);
         } else {
             trades_.push_back(t);
+            // These synthetic whole trades bypass settlement. Seed the
+            // account as well as the list; terminal marks are not postings.
+            add_closed_profit(t.pnl);
         }
     }
     void read(ReportC& out) const { fill_trades_section(&out); }
 };
 
 void report_trade_assembly() {
-    for (bool tail : {false, true}) {
+    {
         ReportRowsHost host;
         host.append(trade(1e308));
-        host.append(trade(1e308), tail);
+        host.append(trade(1e308));
         nonfinite("report_net_profit_sum", "summary.net_pnl", [&] {
             ReportC out{};
             try { host.read(out); }
@@ -125,6 +128,19 @@ void report_trade_assembly() {
             }
             BacktestEngine::free_report(&out);
         });
+    }
+    {
+        row = "terminal_mark_outside_realized_sum";
+        ReportRowsHost host;
+        host.append(trade(1e308));
+        host.append(trade(1e308), true);
+        ReportC out{};
+        host.read(out);
+        // Derived from rule 25 (machine play); no TradingView reading
+        CHECK(out.net_profit == 1e308);
+        CHECK(out.total_trades == 2 && out.trades_len == 2);
+        CHECK(out.trades && out.trades[0].pnl == 1e308 && out.trades[1].pnl == 1e308);
+        BacktestEngine::free_report(&out);
     }
     ReportRowsHost corrupted;
     auto bad = trade(1);
@@ -160,7 +176,8 @@ void report_trade_assembly() {
     finite.append(trade(-1), true);
     ReportC out{};
     finite.read(out);
-    CHECK(out.trades_len == 2 && out.total_trades == 2 && out.net_profit == 2);
+    // Derived from rule 25 (machine play); no TradingView reading
+    CHECK(out.trades_len == 2 && out.total_trades == 2 && out.net_profit == 3);
     CHECK(out.trades[0].pnl == 3 && out.trades[1].pnl == -1);
     BacktestEngine::free_report(&out);
 }
@@ -200,10 +217,16 @@ pf_equity_stats_t equity(std::vector<double> values, double capital = 1.0,
                          std::int64_t step = kYear, double net_profit = 0.0,
                          double first_open = 1.0, double last_close = 1.0) {
     std::vector<pf_equity_point_t> curve;
-    for (std::size_t i = 0; i < values.size(); ++i)
+    // Each supplied balance is a separate settlement in these arithmetic cases.
+    metrics::EquityExtremes path;
+    double low = capital, peak = capital;
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        if (std::isfinite(values[i])) path.settle(values[i], 0, low, peak);
         curve.push_back({kTime + static_cast<std::int64_t>(i) * step, values[i], 0.0});
-    return metrics::compute_equity_stats(curve.data(), static_cast<std::int64_t>(curve.size()),
-                                         capital, "UTC", first_open, last_close, 0, net_profit);
+    }
+    const auto n = static_cast<std::int64_t>(curve.size());
+    return metrics::compute_equity_stats(metrics::ArrayCurve(curve.data(), n), n,
+                                         capital, "UTC", first_open, last_close, 0, net_profit, n, &path);
 }
 
 void trade_arithmetic() {
@@ -265,24 +288,27 @@ void equity_arithmetic() {
         (void)equity({1, 1e305}, 1, kDay);
     });
     nonfinite("cagr_ratio", "metrics.equity.cagr", [] {
-        (void)equity({1e-308, 1e308}, 1e-308, 100 * kYear);
+        // A zero low leaves the run-up percentage undefined. This keeps
+        // the extreme ratio in the annualization stage under test.
+        (void)equity({0, 1e308}, 1e-308, 100 * kYear);
     });
     nonfinite("sub_day_cagr_ratio", "metrics.equity.cagr", [] {
-        (void)equity({1e-308, 1e308}, 1e-308, 7 * 60'000);
+        (void)equity({0, 1e308}, 1e-308, 7 * 60'000);
     });
     nonfinite("sub_day_cagr_simple_overflow", "metrics.equity.cagr", [] {
         (void)equity({1, 1e305}, 1, 7 * 60'000);
     });
     nonfinite("cagr_pct_product", "metrics.equity.cagr", [] {
-        (void)equity({1, 1e307});
+        (void)equity({0, 1e307});
     });
     nonfinite("drawdown_subtraction", "metrics.equity.max_equity_drawdown", [] {
         (void)equity({kMax, -kMax});
     });
     nonfinite("drawdown_percentage", "metrics.equity.max_equity_drawdown_pct", [] {
-        (void)equity({1e-308, -1});
+        (void)equity({1e-308, -1}, 1e-308);
     });
-    nonfinite("runup_percentage", "metrics.equity.max_equity_runup_pct", [] {
+    // Dividing the rise by its high leaves the monthly variance to overflow.
+    nonfinite("rebound_monthly_variance", "metrics.equity.sharpe_monthly", [] {
         (void)equity({1, 1e-308, 0.5});
     });
     nonfinite("recovery_ratio", "metrics.equity.recovery_factor", [] {
@@ -295,10 +321,12 @@ void equity_arithmetic() {
         (void)equity({1, 1e200, 1}, 1, kYear);
     });
     nonfinite("monthly_return_ratio", "metrics.equity.sharpe_monthly", [] {
-        (void)equity({1e-308, 1e308, 1e-308}, 1e-308, kYear);
+        // The zero base supplies no return. The first eligible ratio
+        // still divides 1e308 by 1e-308, without a prior percent overflow.
+        (void)equity({0, 1e-308, 1e308, 1e-308}, 1e-308, kYear);
     });
-    nonfinite("monthly_return_sum", "metrics.equity.max_equity_runup_pct", [] {
-        // The first rebound (1e308 - 1) / 1 * 100 overflows before resampling.
+    nonfinite("monthly_return_sum", "metrics.equity.sharpe_monthly", [] {
+        // The rise divides by its high, so only the sum of monthly returns overflows.
         (void)equity({1, 1e308, 1, 1e308, 1}, 1, kYear);
     });
     nonfinite("monthly_return_sum_isolated", "metrics.equity.sharpe_monthly", [] {
@@ -324,9 +352,10 @@ void equity_arithmetic() {
         (void)equity({1, 1e200, 1}, 1, 60'000);
     });
     nonfinite("bar_return_ratio", "metrics.equity.sharpe_bar", [] {
-        (void)equity({1e-308, 1e308, 1e-308}, 1e-308, kDay);
+        (void)equity({0, 1e-308, 1e308, 1e-308}, 1e-308, kDay);
     });
-    nonfinite("bar_return_sum", "metrics.equity.max_equity_runup_pct", [] {
+    // The rise divides by its high, so the sum of bar returns overflows first.
+    nonfinite("bar_return_sum", "metrics.equity.sharpe_bar", [] {
         (void)equity({1, 1e308, 1, 1e308, 1}, 1, kDay);
     });
     nonfinite("bar_return_sum_isolated", "metrics.equity.sharpe_bar", [] {
@@ -362,8 +391,11 @@ void annualization_span_rule() {
     };
     // The frozen walk supplies all thirteen unchanged fields. The two
     // proportional expectations come from the input curve independently.
+    // The 900 rise ends at 9900 + 900 = 10800.
+    // The only dip is 100 from 10000, followed by 9900 to 10800.
+    const metrics::EquityExtremes path{900, 100, 900.0 / 10800 * 100, 1};
     const auto want = equity_stats_reference::compute_equity_stats(
-        curve, 3, 10000, "UTC", 100, 108, 1, 800);
+        curve, 3, 10000, "UTC", 100, 108, 1, 800, path);
     CHECK(std::isfinite(want.sharpe_bar) && std::isfinite(want.sortino_bar));
     const double span_years = static_cast<double>(curve[2].time_ms - curve[0].time_ms)
                            / (365.25 * 86400.0 * 1000.0);
@@ -378,7 +410,7 @@ void annualization_span_rule() {
     CHECK(same_bits(want.calmar, simple / drawdown_pct));
     try {
         const auto got = metrics::compute_equity_stats(
-            curve, 3, 10000, "UTC", 100, 108, 1, 800);
+            metrics::ArrayCurve(curve, 3), 3, 10000, "UTC", 100, 108, 1, 800, 3, &path);
         CHECK(same_bits(got.cagr, want.cagr) && same_bits(got.calmar, want.calmar));
         CHECK(equity_stats_reference::first_difference(got, want) == nullptr);
         CHECK(std::isfinite(got.sharpe_bar) && std::isfinite(got.sortino_bar));
@@ -429,6 +461,7 @@ void sub_day_monotonic_returns() {
             {kTime, capital, 0}, {kTime + span, final_equity, 0},
         };
         const double ratio = final_equity / capital;
+        // HEAD's outcome kept; no TradingView reading (probe row :34)
         const double expected = (ratio - 1.0) * (1.0 / span_years) * 100.0;
         const auto got = metrics::compute_equity_stats(
             curve, 2, capital, "UTC", 1, 1, 0, final_equity - capital);
@@ -479,8 +512,12 @@ void compounded_overflow_fallback() {
     const pf_equity_point_t drawdown[] = {
         {kTime, 1, 0}, {kTime + kDay / 2, 0.99, 0}, {kTime + kDay, 10, 0},
     };
+    // The rise from 0.99 to 10 uses 10 as its high.
+    // The single recovery ends at 10 and the loss starts at 1.
+    const metrics::EquityExtremes path{10 - 0.99, 1 - 0.99,
+                                      (10 - 0.99) / 10 * 100, (1 - 0.99) * 100};
     const auto want = equity_stats_reference::compute_equity_stats(
-        drawdown, 3, 1, "UTC", 1, 1, 0, 9);
+        drawdown, 3, 1, "UTC", 1, 1, 0, 9, path);
     CHECK(want.max_equity_drawdown_pct > 0.0);
     CHECK(std::isfinite(want.sharpe_bar) && std::isfinite(want.sortino_bar));
     const double years = static_cast<double>(kDay) / (365.25 * 86400.0 * 1000.0);
@@ -495,7 +532,7 @@ void compounded_overflow_fallback() {
     CHECK(same_bits(want.calmar, simple / drawdown_pct));
     try {
         const auto got = metrics::compute_equity_stats(
-            drawdown, 3, 1, "UTC", 1, 1, 0, 9);
+            metrics::ArrayCurve(drawdown, 3), 3, 1, "UTC", 1, 1, 0, 9, 3, &path);
         CHECK(std::isfinite(got.cagr) && std::isfinite(got.calmar));
         CHECK(same_bits(got.cagr, want.cagr) && same_bits(got.calmar, want.calmar));
         CHECK(equity_stats_reference::first_difference(got, want) == nullptr);
@@ -507,15 +544,24 @@ void compounded_overflow_fallback() {
 void bar_ratio_span_boundary() {
     // Both ratios always equal the frozen walk. Only sub-day CAGR/calmar
     // use the proportional formula; at and above one day compounding fits.
-    const std::int64_t spans[] = {7 * 60'000, kDay - 1, kDay, kDay + 1};
+    const std::int64_t spans[] = {
+        // HEAD's outcome kept; no TradingView reading (probe row :34)
+        7 * 60'000,
+        // HEAD's outcome kept; no TradingView reading (probe row :34)
+        kDay - 1,
+        kDay, kDay + 1,
+    };
     for (const std::int64_t span : spans) {
         row = span < kDay ? "sub_day_finite_bar_ratios" : "one_day_finite_bar_ratios";
         const pf_equity_point_t curve[] = {
             {kTime, 10000, 0}, {kTime + span / 2, 9900, 0},
             {kTime + span, 10020, 0},
         };
+        // The 120 rise ends at 9900 + 120 = 10020.
+        // A 1% dip from 10000, then a rise of 120 to 10020.
+        const metrics::EquityExtremes ratio_path{120, 100, 120.0 / 10020 * 100, 1};
         const auto want = equity_stats_reference::compute_equity_stats(
-            curve, 3, 10000, "UTC", 1, 1, 0, 20);
+            curve, 3, 10000, "UTC", 1, 1, 0, 20, ratio_path);
         CHECK(std::isfinite(want.cagr) && std::isfinite(want.calmar));
         CHECK(std::isfinite(want.sharpe_bar) && std::isfinite(want.sortino_bar));
         const double years = static_cast<double>(span) / (365.25 * 86400.0 * 1000.0);
@@ -534,7 +580,7 @@ void bar_ratio_span_boundary() {
         }
         try {
             const auto got = metrics::compute_equity_stats(
-                curve, 3, 10000, "UTC", 1, 1, 0, 20);
+                metrics::ArrayCurve(curve, 3), 3, 10000, "UTC", 1, 1, 0, 20, 3, &ratio_path);
             CHECK(equity_stats_reference::first_difference(got, want) == nullptr);
             CHECK(std::isfinite(got.cagr) && std::isfinite(got.calmar));
             CHECK(std::isfinite(got.sharpe_bar) && std::isfinite(got.sortino_bar));
@@ -550,14 +596,12 @@ void bar_ratio_span_boundary() {
 
 class ShortSpanReportHost final : public NativeStrategyHost {
 public:
-    void on_native_bar(const Bar&, const NativeDecisionContext&) override {
-        if (!entered_) {
-            entered_ = true;
+    void on_native_bar(const Bar&, const NativeDecisionContext& context) override {
+        // Sample the jump at a second buy so this still exercises CAGR overflow.
+        const auto bar = context.coordinate.interval_index;
+        if (bar == 0 || bar == 6)
             (void)submit({native_order::Transact{1.0}, "entry", ""});
-        }
     }
-private:
-    bool entered_ = false;
 };
 
 void short_span_real_report() {
@@ -574,12 +618,13 @@ void short_span_real_report() {
     spec.report_open_position_at_end = true;
     CHECK(host.configure_native(spec).status == NativeSetupStatus::Applied);
     std::vector<Bar> bars;
-    for (int i = 0; i < 8; ++i)
-        bars.push_back({100, i == 7 ? 900.0 : 100.0, 100,
-                        i == 7 ? 900.0 : 100.0, 1, kTime + i * 60'000});
+    for (int i = 0; i < 8; ++i) {
+        const double price = i == 7 ? 900.0 : 100.0;
+        bars.push_back({price, price, price, price, 1, kTime + i * 60'000});
+    }
     pf_equity_point_t expected_curve[8]{};
     for (std::size_t i = 0; i < bars.size(); ++i) {
-        const double open_profit = i == 0 ? 0.0 : (bars[i].close - bars[1].open) * 1.0;
+        const double open_profit = i == 7 ? bars[7].open - bars[1].open : 0.0;
         expected_curve[i] = {bars[i].timestamp, spec.initial_capital + open_profit, open_profit};
     }
     host.run(bars.data(), static_cast<int>(bars.size()));
@@ -588,7 +633,8 @@ void short_span_real_report() {
     ReportC report{};
     try {
         host.fill_report(&report);
-        CHECK(report.equity_curve_len == 8 && report.trades_len == 1);
+        // Source: derived: rules :196, expectation corrected: 1 -> 2, because buys at 100 and 900 each open a lot and neither closes.
+        CHECK(report.equity_curve_len == 8 && report.trades_len == 2);
         if (report.equity_curve && report.equity_curve_len == 8) {
             CHECK(report.equity_curve[0].equity == 10000);
             CHECK(report.equity_curve[7].equity == 10800);
@@ -598,9 +644,12 @@ void short_span_real_report() {
                 CHECK(same_bits(report.equity_curve[i].equity, expected_curve[i].equity));
             }
         }
-        CHECK(report.net_profit == 800);
+        // Derived from rule 25 (machine play); no TradingView reading
+        // expectation corrected: 800 -> 0, because 900 - 100 remains open.
+        CHECK(report.net_profit == 0 && report.metrics.all.net_profit == 0);
+        // The two units gain (900 - 100) + (900 - 900) = 800, taking equity to 10800.
         auto reference = equity_stats_reference::compute_equity_stats(
-            expected_curve, 8, spec.initial_capital, "UTC", 100, 900, 0, 800);
+            expected_curve, 8, spec.initial_capital, "UTC", 100, 900, 0, 0, {800, 0, 10800, 0});
         CHECK(std::isfinite(reference.sharpe_bar) && std::isfinite(reference.sortino_bar));
         // Expected return and span come from the input tape, not ReportC.
         const double final_equity = spec.initial_capital
@@ -657,6 +706,50 @@ void short_span_real_report() {
     BacktestEngine::free_report(&report);
 }
 
+void gross_percentages_at_zero_capital() {
+    using metrics::TradeFilter;
+    for (auto filter : {TradeFilter::ALL, TradeFilter::LONG, TradeFilter::SHORT}) {
+        auto win = trade(100, 4);
+        auto loss = trade(-50, -2);
+        win.is_long = loss.is_long = filter != TradeFilter::SHORT;
+        const auto check = [filter](const char* name, const std::vector<TradeC>& trades,
+                                    double profit_pct, double loss_pct) {
+            row = name;
+            const auto zero = stats(trades, 0.0, filter);
+            // expectation corrected: 0 -> NaN, because even a zero total cannot be divided by zero.
+            CHECK(std::isnan(zero.gross_profit_pct));
+            CHECK(std::isnan(zero.gross_loss_pct));
+            CHECK(std::isnan(zero.net_profit_pct));
+
+            const auto control = stats(trades, 1000.0, filter);
+            CHECK(control.gross_profit_pct == profit_pct);
+            CHECK(control.gross_loss_pct == loss_pct);
+        };
+        check("gross_win", {win}, 10, 0);
+        check("gross_loss", {loss}, 0, 5);
+        check("gross_both", {win, loss}, 10, 5);
+        check("gross_empty", {}, 0, 0);
+    }
+}
+
+void buy_hold_minimum_step() {
+    row = "buy_hold_minimum_step";
+    const auto hold = [](double capital, double step) {
+        const metrics::FirstFill fill{100, 1, 1, step};
+        return metrics::finalize_equity_metrics({}, {capital, 90, 112, 0}, nullptr, nullptr, &fill);
+    };
+    // At 100 per unit neither 0 nor 50 buys a whole step. One step earns 112 - 100 = 12.
+    const auto zero = hold(0, 1);
+    CHECK(zero.buy_hold_return == 12 && std::isnan(zero.buy_hold_return_pct));  // 12 / 0
+    const auto small = hold(50, 1);
+    CHECK(small.buy_hold_return == 12 && small.buy_hold_return_pct == 24);  // 12 / 50 * 100
+    // 1000 / 100 buys ten units: 10 * 12 = 120, or 120 / 1000 * 100 = 12%.
+    const auto funded = hold(1000, 1);
+    CHECK(funded.buy_hold_return == 120 && funded.buy_hold_return_pct == 12);
+    // With no declared step the minimum is one hundred-millionth of a unit.
+    CHECK(hold(0, 0).buy_hold_return == 12 * 1e-8);
+}
+
 void defined_absences_and_finite_values() {
     row = "defined_absences";
     const auto empty = stats({}, 0);
@@ -666,13 +759,16 @@ void defined_absences_and_finite_values() {
     CHECK(std::isnan(empty.avg_trade) && std::isnan(empty.avg_trade_pct));
     CHECK(std::isnan(empty.avg_win) && std::isnan(empty.avg_loss));
     CHECK(std::isnan(empty.largest_win) && std::isnan(empty.largest_loss));
-    CHECK(std::isnan(empty.expectancy) && std::isnan(empty.avg_bars_in_trade));
+    // expectation corrected: NaN -> 0, because there are no bars in an empty group.
+    CHECK(std::isnan(empty.expectancy) && empty.avg_bars_in_trade == 0.0);
     const auto no_losses = stats({trade(1)}, 0);
     CHECK(std::isnan(no_losses.profit_factor) && std::isnan(no_losses.avg_loss));
     CHECK(std::isnan(no_losses.ratio_avg_win_avg_loss));
     const auto no_wins = stats({trade(-1)}, -1);
     CHECK(std::isnan(no_wins.avg_win) && std::isnan(no_wins.gross_profit_pct));
 
+    // No fill: 0 * (2 / 1 - 1) = 0, so the return percentage would divide 0 by 0.
+    CHECK(std::isnan(equity({}, 0, kYear, 0, 1, 2).buy_hold_return_pct));
     const auto absent = equity({}, 0, kYear, 0, kNaN, kNaN);
     CHECK(std::isnan(absent.buy_hold_return) && std::isnan(absent.cagr));
     CHECK(std::isnan(absent.calmar) && std::isnan(absent.recovery_factor));
@@ -842,6 +938,19 @@ void producer_boundaries() {
     CHECK(value.kind == live::Json::Kind::String && value.value == "NaN");
     // Recorded script trace values have their separate nonfinite wire convention.
     CHECK(live::report_number(kNaN).value == "NaN");
+
+    // Guard: a drop from zero and a rise ending below zero both give numeric zero.
+    row = "runner_nonpositive_base";
+    pf_equity_point_t points[] = {{kTime, 0, 0}, {kTime + kDay, -5, 0}, {kTime + 2 * kDay, -3, 0}};
+    pf_report_t report{};
+    report.equity_curve = points;
+    report.equity_curve_len = 3;
+    report.metrics.equity = equity({points[0].equity, points[1].equity, points[2].equity}, 0, kDay, -3);
+    const auto wire = live::native_report_json(report);
+    for (const auto* field : {"max_equity_drawdown_pct", "max_equity_runup_pct"}) {
+        const auto& percent = wire.at("metrics").at("equity").at(field);
+        CHECK(percent.kind == live::Json::Kind::Number && percent.value == "0");
+    }
 }
 }  // namespace
 
@@ -901,6 +1010,8 @@ int main() {
     compounded_overflow_fallback();
     bar_ratio_span_boundary();
     short_span_real_report();
+    gross_percentages_at_zero_capital();
+    buy_hold_minimum_step();
     defined_absences_and_finite_values();
     producer_boundaries();
     overflow_matching_plan_row();

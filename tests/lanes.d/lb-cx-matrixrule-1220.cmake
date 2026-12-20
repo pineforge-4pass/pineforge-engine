@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_matrix_comparisons)
+pineforge_add_unit_test(test_matrix_comparisons)

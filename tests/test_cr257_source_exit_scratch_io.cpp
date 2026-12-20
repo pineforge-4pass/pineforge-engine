@@ -1,5 +1,5 @@
 // Edit-only I/O specification; execution belongs to the Linux test host.
-// Forward real I/O; use filename prefixes only to attribute its measured cost.
+// Forward real I/O; use the owning extent's prefix on shared ledger transfers.
 #if !defined(__linux__)
 #error "Syscall accounting requires the Linux linker-wrap target"
 #endif
@@ -128,15 +128,6 @@ bool page_identity(const FdIdentity& file) noexcept {
         && counters.page_inode == file.inode;
 }
 
-void record(Calls& call, std::size_t requested, ssize_t result) noexcept {
-    ++call.calls;
-    call.bytes += requested;
-    if (result < 0) ++call.errors;
-    else {
-        call.transferred += static_cast<Count>(result);
-        call.short_io += static_cast<std::size_t>(result) != requested;
-    }
-}
 bool anonymous_page(const FdIdentity* file, std::size_t bytes) noexcept {
     if (bytes != platform_page || !file || !file->anonymous_regular) return false;
     if (counters.page_fd < 0) {
@@ -149,14 +140,16 @@ bool anonymous_page(const FdIdentity* file, std::size_t bytes) noexcept {
 void data_io(int fd, std::size_t bytes, off_t offset, ssize_t result, bool write) noexcept {
     if (!measuring) return;
     const int saved = errno;
-    record(write ? counters.total.pwrite : counters.total.pread, bytes, result);
+    (write ? counters.total.pwrite : counters.total.pread).record(bytes, result);
     const auto* file = identify_fd(fd);
-    if (file) {
+    if (auto* owner = pineforge::detail::ScratchRun::IoScope::current(fd)) {
+        (write ? owner->pwrite : owner->pread).record(bytes, result);
+    } else if (file) {
         auto& io = counters.classes[class_index(file->file_class)];
-        record(write ? io.pwrite : io.pread, bytes, result);
+        (write ? io.pwrite : io.pread).record(bytes, result);
     }
     const bool page = anonymous_page(file, bytes);
-    if (page) record(write ? counters.pages.pwrite : counters.pages.pread, bytes, result);
+    if (page) (write ? counters.pages.pwrite : counters.pages.pread).record(bytes, result);
     last_page_io = {page && result == static_cast<ssize_t>(bytes), write, fd, offset};
     errno = saved;
 }
@@ -691,6 +684,11 @@ public:
     Count callbacks = 0, opens = 0, closes = 0, pending_observations = 0;
     explicit TradingHost(const Driver& input, ReferenceScratch* ref = nullptr)
         : driver(input), reference(ref) {
+        // Keep the pooled extent directory but force ledger writes during
+        // the measured loop: a 32 KiB share cannot hold the index alone.
+        CacheDefaults cache;
+        cache.ta_history_pages = {256 * 1024};
+        set_cache_policy(cache);
         source::PineStrategyConfig config;
         config.initial_capital = 1000000.0;
         config.default_qty_type = static_cast<int>(QtyType::FIXED);
@@ -700,7 +698,7 @@ public:
         set_trade_history_streamable(false);
         set_syminfo_timezone("UTC");
         set_syminfo_session("24x7");
-        syminfo_mintick_ = 0.25;
+        set_syminfo_mintick(0.25);
     }
     void prepare_script_run(const Bar*, int, bool) override {
         trades_.set_scratch_directory(".");
@@ -724,9 +722,15 @@ public:
             ++pending_observations;
         if (signal.entry)
             strategy_entry(kEntryId, signal.is_long, kNaN, kNaN, 1.0, "X257 entry");
-        if (signal.bracket)
-            strategy_exit(kExitId, kEntryId, signal.limit, signal.stop,
+        if (signal.bracket) {
+            // The link takes prices directly. Stage the two legs together
+            // in the host's exit store, and drive the trade from its reads.
+            sd::ExitScratchRows<double> levels(adapter_);
+            levels.push_back(signal.limit);
+            levels.push_back(signal.stop);
+            strategy_exit(kExitId, kEntryId, levels[0], levels[1],
                           kNaN, kNaN, kNaN, 100.0, "X257 exit");
+        }
     }
     void on_native_applied_event(const native_order::ExecutionAppliedEvent& event,
                                  const NativeDecisionContext&) override {
@@ -862,6 +866,11 @@ SourceRun source_run(Count n) {
     result.context.n = n;
     Canonical measured;
     {
+        constexpr std::array ledger_classes{FileClass::trade_payload, FileClass::trade_index};
+        pd::ScratchRun::IoCounter ledger[ledger_classes.size()]{};
+        for (std::size_t i = 0; i < ledger_classes.size(); ++i)
+            ledger[i].prefix = kClassNames[class_index(ledger_classes[i])];
+        pd::ScratchRun::IoScope ledger_scope(ledger);
         CommandObserver observer; // BEFORE stores; AFTER host on destruction.
         TradingHost host(driver);
         require(host.stream_begin(driver.bars.data(), static_cast<int>(kWarmup), "1", "1"),
@@ -881,6 +890,11 @@ SourceRun source_run(Count n) {
             require(host.stream_push_bar(driver.bars[static_cast<std::size_t>(i)]),
                 "Trading RUN failed");
         result.io = run.finish(); // ONLY push loop: no setup, end, report, destructor.
+        for (std::size_t i = 0; i < ledger_classes.size(); ++i) {
+            auto& io = result.io.classes[class_index(ledger_classes[i])];
+            add(io.pread, ledger[i].pread);
+            add(io.pwrite, ledger[i].pwrite);
+        }
         const auto after = context.store.stats();
         result.page_reads = observer.reads;
         result.page_writes = observer.writes;

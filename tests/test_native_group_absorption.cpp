@@ -27,26 +27,16 @@
 //                  pending_total is positive and effective_deduction 0: the
 //                  resolved (or the owner's opened) units stand
 //
-// A pending total below half an ulp of a later delta rounds into it, as
-// binary64 addition does (pending-rounds); it stopped the run too. A pending
-// total that overflows (two fills of DBL_MAX) is no sub-ulp deduction and
-// still stops the run with discriminator 7 (overflow, the control).
+// Market fills do not join the group. Exercise those fills within the
+// book's count range and test oversized submissions separately.
 //
-//   p5b            {0.5, fl(1000.1 - 1000)}: a resting Reduce 1000, a Reduce
-//                  0.3 and a ScopeFraction 1 in one group; the fraction closes
-//                  2.2759572004815709e-14, below half an ulp of the resting
-//                  member's 999.7 -- absorbed; a later opening fills
-//   units-*        a 2^60 recipient beside fills of 1 (absorbed) and 256
-//                  (deducted), long and short; a hundred fills of 1, each
-//                  absorbed on its own, then one of 100 (2^60 - 128)
-//   pending        a bracket child waiting on its parent holds 2^60 pending;
-//                  a fill of 1 is absorbed; the parent's fill binds the chain
-//   pending-rounds a pending 2^-60 then a fill of 1: the total is 1
-//   terms, -current a host-sized opening with 0.1 pending resolves 1e16: the
-//                  1e16 stand; through execute_current, whose preview no
-//                  longer throws
-//   bound          a bracket child with 0.5 pending binds to an owner's 1e16
-//   overflow       the control above
+//   p5b            the fraction takes the remaining lots without a deduction
+//   units-*        the resting order keeps its full size beside every fill
+//   pending        the child binds its parent's whole opening
+//   pending-cut    the sub-unit request is refused; the next fill leaves the child intact
+//   terms, -current a host-sized opening takes no pending deduction
+//   bound          the child inherits the owner's full size
+//   overflow       2^60 and DBL_MAX exceed the signed count at submission
 //   battery        seeded random OCA-Reduce groups beside decimal books and
 //                  their dust: resting recipients of large and decimal units,
 //                  deferred fractions, bracket children and host-sized
@@ -104,6 +94,7 @@ std::string scenario = "setup";
 } while (0)
 
 constexpr double kP60 = 0x1p60;
+constexpr double kLarge = 0x1p30; // 2^30 * 10^8 fits the signed book.
 constexpr double kNever = 1e6;   // a sell limit (and a buy stop) the run never reaches
 
 // ---- A scripted host: each bar may run one callback ---------------------------
@@ -461,62 +452,78 @@ void p5b() {
         p.sub("oca-fraction", in_group(frac(1.0), 9, 2));
     };
     s[8] = [](ScriptHost& p) { p.sub("after", tx(1.0)); };
-    const Outcome o = run_both("p5b", s, flat_bars(12));
+    auto bars = flat_bars(12);
+    bars[10].high = 151.0;  // Cross the old limit after the next position opens.
+    const Outcome o = run_both("p5b", s, bars);
     const ScriptHost& host = *o.host;
     CHECK(o.completed);
     CHECK(o.code == 0 && o.discriminator == 0);
     CHECK(host.refused == 0);
 
-    const double lot1 = 0.5 - 0.3;               // the 0.5 lot after the 0.3 close
-    const double lot2 = 1000.1 - 1000.0;         // 0.10000000000002274
-    const double scope = lot1 + lot2;            // what the fraction resolves
-    const double dust = scope - 0.3;             // its units net of the 0.3 pending
-    const double resting = 1000.0 - 0.3;         // 999.70000000000005
+    const double lot1 = 0.5 - 0.3;
+    const double lot2 = 1000.1 - 1000.0;
+    const double dust = lot1 + lot2 - 0.3;       // hypothetical binary64 deduction
+    const double resting = 1000.0 - 0.3;
     CHECK(bits(dust) == bits(0x1.9ap-46));        // 2.2759572004815709e-14
     CHECK(dust < (std::nextafter(resting, 1e9) - resting) / 2);
 
     const auto reduced = events_of<no::ReservationReducedEvent>(host);
-    CHECK(reduced.size() == 2);
-    if (reduced.size() == 2) {
-        CHECK(reduced[0].recipient == host.h.at("oca-resting-1000"));
-        CHECK(reduced[0].requested_delta == 0.3 && reduced[0].actual_deduction == 0.3);
-        CHECK(reduced[0].before.q == 1000.0);
-        CHECK(std::get<no::RemainingProjectionUnits>(reduced[0].after).q == resting);
-        // The absorbed one: requested the fraction's fill, took nothing.
-        CHECK(reduced[1].recipient == host.h.at("oca-resting-1000"));
-        CHECK(reduced[1].requested_delta == dust);
-        CHECK(reduced[1].actual_deduction == 0.0);
-        CHECK(reduced[1].before.q == resting);
-        CHECK(std::get<no::RemainingProjectionUnits>(reduced[1].after).q == resting);
-    }
+    // derived: rule 14 (docs/order-machine.md:514); membership :517
+    // expectation corrected: 2 reductions and 1 deferral -> none, because both fills are market orders.
+    CHECK(reduced.empty());
     const auto deferred = events_of<no::DeferredGroupAdjustmentEvent>(host);
-    CHECK(deferred.size() == 1);
-    if (deferred.size() == 1) {
-        CHECK(deferred[0].recipient == host.h.at("oca-fraction"));
-        CHECK(deferred[0].deferred_delta == 0.3);
-    }
-    // The member's fill stands.
+    CHECK(deferred.empty());
+    const auto first = fills_of(host, "oca-reduce-0.3");
+    CHECK(first.size() == 1 && first.front().closed_units == 0.3);
     const auto fraction = fills_of(host, "oca-fraction");
     CHECK(fraction.size() == 1);
     if (fraction.size() == 1) {
-        CHECK(fraction[0].closed_units == dust && fraction[0].terminal);
+        // expectation corrected: dust -> 0.3, because 20,000,000 + 10,000,000 steps remain.
+        CHECK(fraction[0].closed_units == 30'000'000 * 1e-8 && fraction[0].terminal);
     }
-    // The resting member keeps its units, and the run goes on: the later
-    // opening fills.
-    CHECK(remaining_is(host, "oca-resting-1000", resting));
+    // expectation corrected: 1000 working -> one owner cancellation, because the fraction sold the last lot.
+    const auto cancelled = events_of<no::CancelledEvent>(host);
+    CHECK(cancelled.size() == 1);
+    if (cancelled.size() == 1) {
+        CHECK(cancelled[0].handle() == host.h.at("oca-resting-1000"));
+        CHECK(cancelled[0].reason == no::CancelReason::OwnerGone);
+        const auto* unspent = std::get_if<no::RemainingProjectionUnits>(&cancelled[0].unexecuted);
+        CHECK(unspent && unspent->q == 1000.0);
+    }
+    CHECK(!host.remaining_of("oca-resting-1000"));
+    CHECK(fills_of(host, "oca-resting-1000").empty());
     CHECK(fills_of(host, "after").size() == 1);
-    CHECK(o.book == (std::vector<double>{lot1 - dust, lot2, 1.0}));
-    CHECK(o.counts.absorbed_units == 1);
+    CHECK(o.book == (std::vector<double>{1.0}));
+    CHECK(o.counts.absorbed_units == 0);
+}
+
+void expect_overflow(const std::string& name, const Script& script,
+                     const std::vector<double>& survivors = {}) {
+    const Outcome o = run_both(name, script, flat_bars(3));
+    // expectation corrected: allocation failure -> one refusal, because
+    // the oversized member never joins the group. Its peers still trade.
+    CHECK(o.completed && o.code == 0 && o.host->last_error().empty());
+    CHECK(o.host->refused == 1);
+    const auto rejected = events_of<no::RejectedEvent>(*o.host);
+    CHECK(rejected.size() == 1 && rejected.front().reason == no::RequestRejectReason::InvalidQuantity);
+    CHECK(events_of<no::ExecutionAppliedEvent>(*o.host).size() == survivors.size());
+    CHECK(events_of<no::DeferredGroupAdjustmentEvent>(*o.host).empty());
+    CHECK(o.book == survivors);
 }
 
 void units(double sign) {
     Script s;
-    s[0] = [sign](ScriptHost& p) {
-        auto recipient = in_group(tx(sign * kP60), 7, 2);
-        recipient.trigger = no::Limit{sign > 0 ? 1.0 : 200.0};
-        p.sub("recipient", recipient);
-        p.sub("fill-1", in_group(tx(sign * 1.0), 7, 1));
+    const auto start = [sign](double size) {
+        return [sign, size](ScriptHost& p) {
+            auto recipient = in_group(tx(sign * size), 7, 2);
+            recipient.trigger = no::Limit{sign > 0 ? 1.0 : 200.0};
+            p.sub("recipient", recipient);
+            p.sub("fill-1", in_group(tx(sign * 1.0), 7, 1));
+        };
     };
+    s[0] = start(kP60);
+    expect_overflow(sign > 0 ? "overflow-long" : "overflow-short", s, {sign});
+    s[0] = start(kLarge);
     s[2] = [sign](ScriptHost& p) { p.sub("fill-256", in_group(tx(sign * 256.0), 7, 3)); };
     s[4] = [sign](ScriptHost& p) { p.sub("fill-1b", in_group(tx(sign * 1.0), 7, 4)); };
     s[6] = [sign](ScriptHost& p) { p.sub("after", tx(sign * 2.0)); };
@@ -524,62 +531,49 @@ void units(double sign) {
     const ScriptHost& host = *o.host;
     CHECK(o.completed);
     const auto reduced = events_of<no::ReservationReducedEvent>(host);
-    CHECK(reduced.size() == 3);
-    if (reduced.size() == 3) {
-        // fl(2^60 - 1) is 2^60: absorbed.
-        CHECK(reduced[0].requested_delta == 1.0 && reduced[0].actual_deduction == 0.0);
-        CHECK(reduced[0].before.q == kP60);
-        CHECK(std::get<no::RemainingProjectionUnits>(reduced[0].after).q == kP60);
-        // 256 is one ulp of 2^60: deducted exactly.
-        CHECK(reduced[1].requested_delta == 256.0 && reduced[1].actual_deduction == 256.0);
-        CHECK(std::get<no::RemainingProjectionUnits>(reduced[1].after).q == kP60 - 256.0);
-        // fl(2^60 - 256 - 1) is 2^60 - 256: absorbed again.
-        CHECK(reduced[2].requested_delta == 1.0 && reduced[2].actual_deduction == 0.0);
-        CHECK(reduced[2].before.q == kP60 - 256.0);
-        CHECK(std::get<no::RemainingProjectionUnits>(reduced[2].after).q == kP60 - 256.0);
-    }
-    CHECK(remaining_is(host, "recipient", kP60 - 256.0));
+    // derived: rule 14 (docs/order-machine.md:514); membership :517
+    // expectation corrected: 3 -> 0 reductions, because market fills have no group.
+    CHECK(reduced.empty());
+    CHECK(remaining_is(host, "recipient", kLarge));
+    CHECK(fills_of(host, "fill-256").size() == 1);
     CHECK(fills_of(host, "fill-1").size() == 1 && fills_of(host, "fill-1b").size() == 1);
     CHECK(fills_of(host, "after").size() == 1);
     CHECK(o.book == (std::vector<double>{sign * 1.0, sign * 256.0, sign * 1.0, sign * 2.0}));
     CHECK(events_of<no::CancelledEvent>(host).empty());
 }
 
-// Each deduction is taken on its own: a hundred fills of 1 against 2^60 are a
-// hundred absorbed deductions and leave it 2^60; one fill of 100 then takes it
-// to fl(2^60 - 100), which is 2^60 - 128. The hundred share one cohort, so
-// they reduce the recipient and not each other.
+// All 101 fills trade independently of the resting order.
 void units_repeated() {
     Script s;
-    s[0] = [](ScriptHost& p) {
-        auto recipient = in_group(tx(kP60), 7, 1);
-        recipient.trigger = no::Limit{1.0};
-        p.sub("recipient", recipient);
-        for (int i = 0; i < 100; ++i) {
-            p.sub("fill-" + std::to_string(i), in_group(tx(1.0), 7, 2));
-        }
+    const auto start = [](double size) {
+        return [size](ScriptHost& p) {
+            auto recipient = in_group(tx(size), 7, 1);
+            recipient.trigger = no::Limit{1.0};
+            p.sub("recipient", recipient);
+            for (int i = 0; i < 100; ++i) {
+                p.sub("fill-" + std::to_string(i), in_group(tx(1.0), 7, 2));
+            }
+        };
     };
+    s[0] = start(kP60);
+    expect_overflow("overflow-repeated", s, std::vector<double>(100, 1.0));
+    s[0] = start(kLarge);
     s[2] = [](ScriptHost& p) { p.sub("fill-100", in_group(tx(100.0), 7, 200)); };
     const Outcome o = run_both("units-repeated", s, flat_bars(6));
     const ScriptHost& host = *o.host;
     CHECK(o.completed);
     const auto reduced = events_of<no::ReservationReducedEvent>(host);
-    CHECK(reduced.size() == 101);
-    int absorbed = 0;
-    for (std::size_t i = 0; i + 1 < reduced.size(); ++i) {
-        if (reduced[i].requested_delta == 1.0 && reduced[i].actual_deduction == 0.0
-            && reduced[i].before.q == kP60
-            && std::get<no::RemainingProjectionUnits>(reduced[i].after).q == kP60) {
-            ++absorbed;
-        }
+    // derived: rule 14 (docs/order-machine.md:514); membership :517
+    // expectation corrected: 101 reductions -> 101 executions, because only the recipient stands.
+    CHECK(reduced.empty());
+    const auto fills = events_of<no::ExecutionAppliedEvent>(host);
+    CHECK(fills.size() == 101);
+    if (fills.size() == 101) {
+        for (std::size_t i = 0; i < 100; ++i) CHECK(fills[i].filled_working == 1.0);
+        CHECK(fills.back().filled_working == 100.0);
     }
-    CHECK(absorbed == 100);
-    if (reduced.size() == 101) {
-        CHECK(reduced[100].requested_delta == 100.0 && reduced[100].actual_deduction == 100.0);
-        CHECK(std::get<no::RemainingProjectionUnits>(reduced[100].after).q == kP60 - 128.0);
-    }
-    CHECK(remaining_is(host, "recipient", kP60 - 128.0));
-    CHECK(o.counts.absorbed_units == 100);
+    CHECK(remaining_is(host, "recipient", kLarge));
+    CHECK(o.counts.absorbed_units == 0);
 }
 
 // Bars at 100 but `trigger_bar`, where the price is 250: a buy stop at 200
@@ -593,13 +587,18 @@ std::vector<Bar> bars_with_rise(int n, int trigger_bar) {
 
 void pending() {
     Script s;
-    s[0] = [](ScriptHost& p) {
-        auto parent = tx(1.0);
-        parent.trigger = no::Stop{200.0};
-        p.sub("parent", parent);
-        p.sub("child", in_group(owner_opened(p.h["parent"]), 7, 2));
-        p.sub("fill-2^60", in_group(tx(kP60), 7, 1));
+    const auto start = [](double size) {
+        return [size](ScriptHost& p) {
+            auto parent = tx(1.0);
+            parent.trigger = no::Stop{200.0};
+            p.sub("parent", parent);
+            p.sub("child", in_group(owner_opened(p.h["parent"]), 7, 2));
+            p.sub("large", in_group(tx(size), 7, 1));
+        };
     };
+    s[0] = start(kP60);
+    expect_overflow("overflow-pending", s);
+    s[0] = start(kLarge);
     s[2] = [](ScriptHost& p) { p.sub("flat-a", flatten()); };
     s[4] = [](ScriptHost& p) { p.sub("fill-1", in_group(tx(1.0), 7, 3)); };
     s[6] = [](ScriptHost& p) { p.sub("flat-b", flatten()); };
@@ -607,71 +606,79 @@ void pending() {
     const ScriptHost& host = *o.host;
     CHECK(o.completed);
     const auto deferred = events_of<no::DeferredGroupAdjustmentEvent>(host);
-    CHECK(deferred.size() == 2);
-    if (deferred.size() == 2) {
-        CHECK(deferred[0].deferred_delta == kP60);
-        CHECK(deferred[0].pending_after.total == kP60 && deferred[0].pending_after.count == 1);
-        const no::EventId head{deferred[0].pending_after.tail_receipt};
-        CHECK(head.ordinal == deferred[0].ordinal);
-        // fl(2^60 + 1) is 2^60: absorbed, joined to no chain.
-        CHECK(deferred[1].deferred_delta == 0.0);
-        const auto* before = std::get_if<no::PendingDeferred>(&deferred[1].pending_before);
-        CHECK(before && before->total == kP60 && before->count == 1 && before->tail_receipt == head);
-        CHECK(deferred[1].pending_after.total == kP60 && deferred[1].pending_after.count == 1);
-        CHECK(deferred[1].pending_after.tail_receipt == head);
-        CHECK(!deferred[1].previous_pending_receipt);
-    }
+    // derived: rule 14 (docs/order-machine.md:514); membership :517
+    // expectation corrected: 2 -> 0 deferrals, because neither market fill has a group.
+    CHECK(deferred.empty());
+    CHECK(fills_of(host, "large").size() == 1);
     CHECK(fills_of(host, "fill-1").size() == 1);
-    // The parent's fill binds the chain it left: 2^60 pending exhausts the
-    // child's 1 unit.
+    // The parent's fill supplies the child's full unit.
     CHECK(fills_of(host, "parent").size() == 1);
     const auto bound = events_of<no::QuantityBoundEvent>(host);
     CHECK(bound.size() == 1);
     if (bound.size() == 1) {
-        CHECK(bound[0].source_units == 1.0 && bound[0].pending_total == kP60);
-        CHECK(bound[0].prior_adjustment_ids.size() == 1);
-        CHECK(bound[0].effective_deduction == 1.0);
+        CHECK(bound[0].source_units == 1.0 && bound[0].pending_total == 0.0);
+        CHECK(bound[0].prior_adjustment_ids.empty());
+        CHECK(bound[0].effective_deduction == 0.0);
+        CHECK(std::get<no::RemainingProjectionUnits>(bound[0].remaining).q == 1.0);
     }
     const auto cancelled = events_of<no::CancelledEvent>(host);
-    CHECK(cancelled.size() == 1 && cancelled[0].reason == no::CancelReason::Group);
-    CHECK(o.counts.absorbed_pending == 1);
+    CHECK(cancelled.empty());
+    CHECK(o.counts.absorbed_pending == 0);
 }
 
-void pending_rounds() {
+void pending_after_sub_unit_refusal() {
     Script s;
     s[0] = [](ScriptHost& p) {
         auto parent = tx(3.0);
         parent.trigger = no::Stop{200.0};
         p.sub("parent", parent);
         p.sub("child", in_group(owner_opened(p.h["parent"]), 7, 2));
-        p.sub("fill-2^-60", in_group(tx(0x1p-60), 7, 1));
+        // derived from rule 18 and the 1e-8 unit
+        const auto result = p.submit(in_group(tx(0x1p-60), 7, 1));
+        CHECK(result.status == no::SubmitStatus::Rejected && !result.handle);
+        CHECK(result.reason == no::RequestRejectReason::InvalidQuantity);
     };
     s[2] = [](ScriptHost& p) { p.sub("flat-a", flatten()); };
     s[4] = [](ScriptHost& p) { p.sub("fill-1", in_group(tx(1.0), 7, 3)); };
     s[6] = [](ScriptHost& p) { p.sub("flat-b", flatten()); };
-    const Outcome o = run_both("pending-rounds", s, bars_with_rise(12, 9));
+    const Outcome o = run_both("pending-cut", s, bars_with_rise(12, 9));
     const ScriptHost& host = *o.host;
     CHECK(o.completed);
     const auto deferred = events_of<no::DeferredGroupAdjustmentEvent>(host);
-    CHECK(deferred.size() == 2);
-    if (deferred.size() == 2) {
-        CHECK(deferred[0].deferred_delta == 0x1p-60);
-        // fl(2^-60 + 1) is 1: the earlier total rounds into the fill.
-        CHECK(deferred[1].deferred_delta == 1.0);
-        CHECK(deferred[1].pending_after.total == 1.0 && deferred[1].pending_after.count == 2);
+    // derived from rule 18 and the 1e-8 unit
+    // rules :177-183,203. expectation corrected: 1 -> 0, because the market buy has no group.
+    CHECK(deferred.empty());
+    double delta = 0.0, total = 0.0;
+    std::size_t count = 0;
+    // rules :177-183,203. No first adjustment exists for a child without units.
+    for (const auto& adjustment : deferred) {
+        delta += adjustment.deferred_delta;
+        total = adjustment.pending_after.total;
+        count = adjustment.pending_after.count;
     }
+    // rules :177-183,203. expectation corrected: 1 -> 0, because no adjustment contributes a delta.
+    CHECK(delta == 0.0);
+    // rules :177-183,203. expectation corrected: 1/1 -> 0/0, because no adjustment starts a chain.
+    CHECK(total == 0.0 && count == 0);
     const auto bound = events_of<no::QuantityBoundEvent>(host);
     CHECK(bound.size() == 1);
     if (bound.size() == 1) {
-        CHECK(bound[0].source_units == 3.0 && bound[0].pending_total == 1.0);
-        CHECK(bound[0].prior_adjustment_ids.size() == 2);
-        CHECK(bound[0].effective_deduction == 1.0);
-        CHECK(std::get<no::RemainingProjectionUnits>(bound[0].remaining).q == 2.0);
+        // rules :177-183,203. expectation corrected: 1 -> 0, because nothing is pending.
+        CHECK(bound[0].source_units == 3.0 && bound[0].pending_total == 0.0);
+        // derived from rule 18 and the 1e-8 unit
+        // rules :177-183,203. expectation corrected: 1 -> 0, because binding inherits no adjustments.
+        CHECK(bound[0].prior_adjustment_ids.empty());
+        // rules :177-183,203. expectation corrected: 1 -> 0, because no adjustment is deducted.
+        CHECK(bound[0].effective_deduction == 0.0);
+        // rules :177-183,203. expectation corrected: 2 -> 3, because the whole opening remains.
+        CHECK(std::get<no::RemainingProjectionUnits>(bound[0].remaining).q == 3.0);
     }
-    // The bound child is a market close of 2 of the parent's 3.
+    // The bound child is a market close of all 3 of the parent's units.
     CHECK(fills_of(host, "child").size() == 1);
-    CHECK(o.book == (std::vector<double>{1.0}));
-    CHECK(o.counts.rounded_pending == 1);
+    // rules :177-183,203. expectation corrected: {1} -> {}, because the child closes the whole opening.
+    CHECK(o.book == (std::vector<double>{}));
+    // derived from rule 18 and the 1e-8 unit
+    CHECK(o.counts.rounded_pending == 0);
 }
 
 void terms() {
@@ -681,22 +688,23 @@ void terms() {
         p.sub("close-0.1", in_group(red(0.1), 41, 1));
         p.sub("host-open", in_group(host_open(), 41, 2));
     };
-    const Outcome o = run_both("terms", s, flat_bars(6), {{"host-open", 1e16}});
+    // expectation corrected: 1e16 -> kLarge, because the host answer must fit in signed steps.
+    const Outcome o = run_both("terms", s, flat_bars(6), {{"host-open", kLarge}});
     const ScriptHost& host = *o.host;
     CHECK(o.completed);
     const auto resolved = events_of<no::TermsResolvedEvent>(host);
     CHECK(resolved.size() == 1);
     if (resolved.size() == 1) {
-        // fl(1e16 - 0.1) is 1e16: absorbed; the host's units stand.
-        CHECK(resolved[0].pending_total == 0.1);
+        // derived: rule 14 (docs/order-machine.md:514); membership :517
+        CHECK(resolved[0].pending_total == 0.0);
         CHECK(resolved[0].effective_deduction == 0.0);
-        CHECK(resolved[0].prior_adjustment_ids.size() == 1);
-        CHECK(std::get<no::RemainingProjectionUnits>(resolved[0].remaining_after).q == 1e16);
+        CHECK(resolved[0].prior_adjustment_ids.empty());
+        CHECK(std::get<no::RemainingProjectionUnits>(resolved[0].remaining_after).q == kLarge);
     }
     const auto opened = fills_of(host, "host-open");
-    CHECK(opened.size() == 1 && opened[0].opened_units == 1e16);
-    CHECK(o.book == (std::vector<double>{1e16}));
-    CHECK(o.counts.absorbed_terms == 1);
+    CHECK(opened.size() == 1 && opened[0].opened_units == kLarge);
+    CHECK(o.book == (std::vector<double>{kLarge}));
+    CHECK(o.counts.absorbed_terms == 0);
 }
 
 void terms_current() {
@@ -718,7 +726,7 @@ void terms_current() {
             p.current_kind = -2;
         }
     };
-    const Outcome o = run_both("terms-current", s, flat_bars(6), {{"host-open", 1e16}});
+    const Outcome o = run_both("terms-current", s, flat_bars(6), {{"host-open", kLarge}});
     const ScriptHost& host = *o.host;
     CHECK(o.completed);
     CHECK(!host.preview_threw);
@@ -726,17 +734,18 @@ void terms_current() {
     const auto resolved = events_of<no::TermsResolvedEvent>(host);
     CHECK(resolved.size() == 1);
     if (resolved.size() == 1) {
-        CHECK(resolved[0].pending_total == 0.1 && resolved[0].effective_deduction == 0.0);
+        // derived: rule 14 (docs/order-machine.md:514); membership :517
+        CHECK(resolved[0].pending_total == 0.0 && resolved[0].effective_deduction == 0.0);
     }
     CHECK(fills_of(host, "host-open").size() == 1);
-    CHECK(o.book == (std::vector<double>{1e16}));
+    CHECK(o.book == (std::vector<double>{kLarge}));
 }
 
 void bound() {
     Script s;
     s[0] = [](ScriptHost& p) { p.sub("lot", tx(0.5)); };
     s[2] = [](ScriptHost& p) {
-        auto parent = tx(1e16);
+        auto parent = tx(kLarge);
         parent.trigger = no::Stop{200.0};
         p.sub("parent", parent);
         auto child = in_group(owner_opened(p.h["parent"]), 8, 2);
@@ -750,37 +759,30 @@ void bound() {
     const auto bound_events = events_of<no::QuantityBoundEvent>(host);
     CHECK(bound_events.size() == 1);
     if (bound_events.size() == 1) {
-        // fl(1e16 - 0.5) is 1e16: absorbed; the owner's units stand.
-        CHECK(bound_events[0].source_units == 1e16);
-        CHECK(bound_events[0].pending_total == 0.5);
+        // derived: rule 14 (docs/order-machine.md:514); membership :517
+        CHECK(bound_events[0].source_units == kLarge);
+        CHECK(bound_events[0].pending_total == 0.0);
         CHECK(bound_events[0].effective_deduction == 0.0);
-        CHECK(std::get<no::RemainingProjectionUnits>(bound_events[0].remaining).q == 1e16);
+        CHECK(std::get<no::RemainingProjectionUnits>(bound_events[0].remaining).q == kLarge);
     }
-    CHECK(remaining_is(host, "child", 1e16));
-    CHECK(o.book == (std::vector<double>{1e16}));
-    CHECK(o.counts.absorbed_bound == 1);
+    CHECK(remaining_is(host, "child", kLarge));
+    CHECK(o.book == (std::vector<double>{kLarge}));
+    CHECK(o.counts.absorbed_bound == 0);
 }
 
-// Control: DBL_MAX pending plus DBL_MAX overflows binary64. That is no
-// sub-ulp deduction, and the run still stops with discriminator 7.
+// The first oversized order fails before a pending sum can be formed.
 void overflow() {
-    const double maxv = std::numeric_limits<double>::max();
     Script s;
     s[0] = [](ScriptHost& p) {
         auto parent = tx(1.0);
-        parent.trigger = no::Stop{0.02};
+        parent.trigger = no::Stop{200.0};
         p.sub("parent", parent);
         p.sub("child", in_group(owner_opened(p.h["parent"]), 7, 2));
     };
-    s[1] = [maxv](ScriptHost& p) { p.sub("fill-max-a", in_group(tx(maxv), 7, 1)); };
-    s[3] = [](ScriptHost& p) { p.sub("flat", flatten()); };
-    s[5] = [maxv](ScriptHost& p) { p.sub("fill-max-b", in_group(tx(maxv), 7, 3)); };
-    const Outcome o = run_both("overflow", s, flat_bars(10, 0.01));
-    CHECK(!o.completed);
-    CHECK(o.code == static_cast<unsigned>(NativeFailureCode::SettlementFailure));
-    CHECK(o.discriminator
-          == static_cast<unsigned>(no::CoreFailure::UnrepresentableReservation));
-    CHECK(fills_of(*o.host, "fill-max-b").size() == 1);
+    for (const double size : {1e16, 0x1p60, 0x1p61, 0x1p62, std::numeric_limits<double>::max()}) {
+        s[1] = [size](ScriptHost& p) { p.sub("too-large", in_group(tx(size), 7, 1)); };
+        expect_overflow("overflow", s);
+    }
 }
 
 // ---- The seeded battery -------------------------------------------------------
@@ -798,17 +800,17 @@ struct Rng {
     template <class T> T pick(const std::vector<T>& v) { return v[static_cast<std::size_t>(below(static_cast<int>(v.size())))]; }
 };
 
-// Recipient sizes: large (far below which a decimal fill is sub-ulp) and
-// ordinary.
+// Keep combinations of live orders inside the signed step count.
+// The high powers from the original generator are exercised in overflow().
 double big_units(Rng& r) {
     switch (r.below(4)) {
-    case 0: return std::ldexp(1.0, 20 + r.below(43));
+    case 0: return std::ldexp(1.0, 20 + r.below(11));
     case 1: {   // 10^k by exact multiplication (5^k fits the significand)
         double p = 1000.0;
-        for (int k = r.below(15); k > 0; --k) p *= 10.0;
+        for (int k = r.below(7); k > 0; --k) p *= 10.0;
         return p;
     }
-    case 2: return r.pick(std::vector<double>{1000.0, 999.7, 12345.678, 1e15 + 0.5, 4503599627370497.0});
+    case 2: return r.pick(std::vector<double>{1000.0, 999.7, 12345.678, 1e9 + 0.5, kLarge + 1.0});
     default: return r.pick(std::vector<double>{3.7, 12.5, 0.9, 250.25});
     }
 }
@@ -1022,9 +1024,10 @@ Counts battery(std::uint64_t seed, int runs) {
                 total.rounded_pending, total.terms_with_pending, total.absorbed_terms,
                 total.bound_with_pending, total.absorbed_bound);
     CHECK(stopped == 0);
-    // Every seed reaches the two absorptions a resting sibling meets.
-    CHECK(total.absorbed_units > 0);
-    CHECK(total.absorbed_pending > 0);
+    // derived: rule 14 (docs/order-machine.md:514); membership :517
+    // expectation corrected: positive -> zero, because the fillers are market orders.
+    CHECK(total.reductions == 0 && total.absorbed_units == 0);
+    CHECK(total.deferred == 0 && total.absorbed_pending == 0);
     return total;
 }
 
@@ -1036,18 +1039,18 @@ int main() {
     units(-1.0);
     units_repeated();
     pending();
-    pending_rounds();
+    pending_after_sub_unit_refusal();
     terms();
     terms_current();
     bound();
     overflow();
     Counts all;
     for (std::uint64_t seed : {11ULL, 22ULL, 33ULL}) all.add(battery(seed, 1000));
-    // Across the seeds it reaches every site: the terms and the bind too.
     scenario = "battery";
-    CHECK(all.absorbed_terms > 0);
-    CHECK(all.absorbed_bound > 0);
-    CHECK(all.rounded_pending > 0);
+    // derived: rule 14 (docs/order-machine.md:514); membership :517
+    CHECK(all.terms_with_pending == 0 && all.absorbed_terms == 0);
+    CHECK(all.bound_with_pending == 0 && all.absorbed_bound == 0);
+    CHECK(all.rounded_pending == 0);
     std::printf("%d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

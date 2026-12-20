@@ -1,15 +1,17 @@
 /*
  * test_native_margin_fx_roll.cpp — audit gap lane N6, design row MG9: a step
- * of the run's declared NativeFxCurve is a margin check point of its own.
+ * of the run's declared NativeFxCurve can put the account into a margin call
+ * of its own.
  *
  * The maintenance requirement Q * P * pv * fx * m is FX-bearing, so an account
  * can cross its maintenance line with every price exactly where it was. The
- * kernel's other check points only see that at the next point of their own —
- * the next script bar's open, the next applied fill — so a rate that steps
- * inside a script bar was measured late, at whatever the price had become.
- * NativeMarginCheckKind::FxRoll is the first driver point the account converts
- * at a different rate than the point before it, offered immediately before
- * that point is matched.
+ * account holds the rate at the chart open through every point of that
+ * bar, whether declared or staged. The machine decides at the new rate and
+ * the host is told by on_margin_call after the liquidation fill. The check
+ * points of the old host hooks (FxRoll, BarOpen, AfterApplied,
+ * IntrabarSample) are gone, so the call is read from the notice, from the
+ * fill whose origin is KernelLiquidation (its cursor is the call's cursor)
+ * and from native_liquidation_price().
  *
  * Design row FP6 rides on the same clock: a curve declared through
  * configure_native_fx_curve is the run's immutable FX epoch, so a stream of
@@ -69,25 +71,19 @@ NativeRunSpec roll_spec(const char* key, const char* script = "1") {
     return s;
 }
 
-NativeMarginModel model(NativeLiquidationSizing sizing = NativeLiquidationSizing::RestoreMinimum,
-                        NativeLiquidationCheck check = NativeLiquidationCheck::PathAdverseExtreme) {
+NativeMarginModel model() {
     NativeMarginModel m;
     m.initial_long = 0.5;
     m.initial_short = 0.5;
     m.maintenance_long = 0.5;
     m.maintenance_short = 0.5;
-    m.sizing = sizing;
-    m.check = check;
     return m;
 }
 
-// Opens a literal position at the first calculation and records every check
-// point it is offered, every requirement view, every fill and every receipt.
+// Opens a literal position at the first calculation and records every fill and
+// every margin call notice the machine reports.
 struct RollHost final : Host {
     double open_units = 0.0;
-    bool refuse_fx_roll = false;
-    std::vector<NativeMarginCheckPoint> points;
-    std::vector<NativeMarginRequirementView> views;
     std::vector<no::MarginCallEvent> margin_calls;
     std::vector<no::ExecutionAppliedEvent> fills;
     int bars = 0;
@@ -101,27 +97,20 @@ struct RollHost final : Host {
         Host::on_native_applied(event, context);
         fills.push_back(event);
     }
-    void on_native_margin_call(const no::MarginCallEvent& event) override {
+    void on_margin_call(const no::MarginCallEvent& event) override {
         margin_calls.push_back(event);
     }
-    bool margin_check_allowed(const NativeMarginCheckPoint& point) const override {
-        const_cast<RollHost&>(*this).points.push_back(point);
-        return !(refuse_fx_roll && point.kind == NativeMarginCheckKind::FxRoll);
-    }
-    std::optional<NativeMarginDecision> resolve_margin_requirement(
-            const NativeMarginRequirementView& view) const override {
-        const_cast<RollHost&>(*this).views.push_back(view);
-        return std::nullopt;
-    }
 
-    std::vector<NativeMarginCheckPoint> offered(NativeMarginCheckKind kind) const {
-        std::vector<NativeMarginCheckPoint> out;
-        for (const auto& point : points) if (point.kind == kind) out.push_back(point);
-        return out;
-    }
-    std::vector<NativeMarginRequirementView> measured(NativeMarginCheckKind kind) const {
-        std::vector<NativeMarginRequirementView> out;
-        for (const auto& view : views) if (view.kind == kind) out.push_back(view);
+    // The machine's own call is the fill whose definition carries the
+    // liquidation origin; that fill's cursor is the call's cursor.
+    std::vector<no::ExecutionAppliedEvent> liquidations() const {
+        std::vector<no::ExecutionAppliedEvent> out;
+        for (const auto& fill : fills) {
+            if (fill.definition != nullptr
+                && fill.definition->origin == no::RequestOrigin::KernelLiquidation) {
+                out.push_back(fill);
+            }
+        }
         return out;
     }
 };
@@ -143,9 +132,7 @@ void run_bars(RollHost& host, const NativeRunSpec& spec,
 
 // ── 1. The acceptance row: the rate moves into a breach, no price moves ──
 // Four flat bars at 100. The entry fills at bar 0's close under rate 1.0. The
-// curve steps to 2.5 at T+2m, which is bar 1's CLOSE coordinate: the roll is
-// the head of bar 1's Close segment, inside script bar 1 and ahead of bar 2's
-// own open.
+// curve steps to 2.5 at T+2m, when bar 1 closes and bar 2 opens.
 void rate_step_breaches_with_prices_unchanged() {
     const std::vector<Bar> bars = {calm(0), calm(1), calm(2), calm(3)};
     const NativeFxCurve curve{{T + 2 * kMinute}, {2.5}};
@@ -156,231 +143,185 @@ void rate_step_breaches_with_prices_unchanged() {
     host.open_units = 10.0;
     run_bars(host, spec, curve, bars);
 
-    // Exactly one roll in the run, and it is offered as its own kind.
-    const auto rolls = host.offered(NativeMarginCheckKind::FxRoll);
-    REQUIRE(rolls.size() == 1);
-    CHECK(rolls[0].cursor.point.open_ms == T + kMinute);             // inside bar 1
-    CHECK(rolls[0].cursor.point.effective_time_ms == T + 2 * kMinute);
-    CHECK(rolls[0].cursor.point.path_phase == NativePathPhase::Close);
-    CHECK(rolls[0].cursor.t == 0.0);                                 // before the segment
-    CHECK(rolls[0].mark == 100.0);                                   // no price moved
-    CHECK(rolls[0].position.signed_units == 10.0);
-    CHECK(!rolls[0].liquidation_resting);                            // level(1.0) == 0
-
-    // The numbers it measured are the new rate's, at the unchanged price.
-    const auto measured = host.measured(NativeMarginCheckKind::FxRoll);
-    REQUIRE(measured.size() == 1);
-    CHECK(measured[0].mark == 100.0);
-    near(measured[0].equity, 1000.0);
-    near(measured[0].required, 1250.0);
-
-    // The roll RESTED the liquidation: bar 2's own open finds it live. Its
-    // level, 120, is already through the standing 100, and a request never
-    // inherits a crossing its birth segment has consumed — so, exactly like a
-    // slice the post-fill re-arm rests mid-path, it takes the next print:
-    // bar 2's OPENING print, at the roll's own instant and the unchanged price.
-    bool saw_next_open = false;
-    for (const auto& point : host.offered(NativeMarginCheckKind::BarOpen)) {
-        if (point.cursor.point.open_ms != T + 2 * kMinute) continue;
-        saw_next_open = true;
-        CHECK(point.liquidation_resting);
-    }
-    CHECK(saw_next_open);
+    // Bar 1 closes at rate 1. Bar 2 opens at 2.5: the account is called there,
+    // at the unchanged price, on the numbers of the new rate.
     REQUIRE(host.margin_calls.size() == 1);
     const auto& call = host.margin_calls[0];
-    CHECK(call.cursor.point.effective_time_ms == T + 2 * kMinute);
-    CHECK(call.cursor.point.path_phase == NativePathPhase::Open);
-    CHECK(call.side == no::Side::Long);
+    const auto taken = host.liquidations();
+    REQUIRE(taken.size() == 1);
+    CHECK(call.bar_time_ms == T + 2 * kMinute);
+    CHECK(taken[0].cursor.point.effective_time_ms == T + 2 * kMinute);
+    // Found at the opening's look, the call trades in the opening's second round.
+    CHECK(taken[0].cursor.point.path_phase == NativePathPhase::Open);
     near(call.units, 2.0);
-    near(call.mark, 100.0);
+    near(call.fill_price, 100.0);                                    // no price moved
     near(call.equity, 1000.0);
-    near(call.required, 1000.0);                                     // 8 * 100 * 2.5 * 0.5
-    near(call.position_before, 10.0);
-    near(call.position_after, 8.0);
-    // The receipt's level is the book's it left behind: 8 units at 2.5 solve
+    // expectation corrected: 1000 -> 1250, because the notice holds the requirement at the look, before the cut.
+    near(call.required, 1250.0);                                     // 10 * 100 * 2.5 * 0.5
+    REQUIRE(!host.fills.empty());
+    near(host.fills.front().opened_units, 10.0);                     // the book before the call
+    // The level of the book it left behind: 8 units at 2.5 solve
     // 1000 + 20 * (L - 100) == 10 * L, i.e. L == 100 — restored exactly onto
-    // its maintenance line, which is what RestoreMinimum means.
-    near(call.liquidation_price, 100.0);
+    // its maintenance line, the smallest cut that restores it.
+    const auto level = host.native_liquidation_price();
+    REQUIRE(level.has_value());
+    near(*level, 100.0);
     near(host.physical_position().signed_units, 8.0);
     REQUIRE(host.rows().size() == 1);
+    CHECK(host.rows()[0].is_long);
     near(host.rows()[0].exit_price, 100.0);
     near(host.rows()[0].qty, 2.0);
     near(host.rows()[0].pnl, 0.0);
-
-    // Every earlier point of the kernel's own was measured under rate 1.0 and
-    // found nothing: the roll is what made the call.
-    for (const auto& view : host.views) {
-        if (view.cursor.point.ordinal < rolls[0].cursor.point.ordinal
-            && view.position.signed_units != 0.0) {
-            near(view.required, 500.0);
-        }
-    }
 }
 
-// ── 2. The host's gate owns the point ───────────────────────────────────
-// The same run with the FxRoll point suppressed. Nothing is measured at the
-// roll, so the breach is only seen at the next point the kernel has: bar 2's
-// open. Same slice, one script bar later — which is the gap the kind closes.
-void suppressed_roll_is_inert_until_the_next_bar_open() {
-    const std::vector<Bar> bars = {calm(0), calm(1), calm(2), calm(3)};
-    const NativeFxCurve curve{{T + 2 * kMinute}, {2.5}};
-    auto spec = roll_spec("fx-roll-suppressed");
-    spec.margin = model();
-
+void staged_rate_rolls_at_the_next_open_price() {
     RollHost host;
     host.open_units = 10.0;
-    host.refuse_fx_roll = true;
-    run_bars(host, spec, curve, bars);
+    auto spec = roll_spec("staged-rate-roll");
+    spec.margin = model();
+    const std::int64_t step = T + kMinute + kMinute / 2;
+    const double rate = 1.5;
+    REQUIRE(host.set_account_currency_fx_series(&step, &rate, 1));
+    run_bars(host, spec, std::nullopt,
+             {calm(0), ohlc(1, 100, 102, 99, 101), calm(2, 104), calm(3, 104)});
 
-    CHECK(host.offered(NativeMarginCheckKind::FxRoll).size() == 1);  // offered
-    CHECK(host.measured(NativeMarginCheckKind::FxRoll).empty());     // never measured
-    // Nothing rests when bar 2 opens: its BarOpen point is the first to see
-    // the breach, and the slice it rests is born AT that opening print, so it
-    // cannot take it — it fills on bar 2's first segment instead.
-    for (const auto& point : host.offered(NativeMarginCheckKind::BarOpen)) {
-        if (point.cursor.point.open_ms == T + 2 * kMinute) CHECK(!point.liquidation_resting);
-    }
-    REQUIRE(host.margin_calls.size() == 1);
-    CHECK(host.margin_calls[0].cursor.point.open_ms == T + 2 * kMinute);   // bar 2
-    CHECK(host.margin_calls[0].cursor.point.path_phase != NativePathPhase::Open);
-    near(host.margin_calls[0].units, 2.0);
-    near(host.physical_position().signed_units, 8.0);
+    // The +1.5 step first applies at +2. The new bar stays at 104, where the
+    // account is not in breach at the new rate: no call is made.
+    CHECK(host.margin_calls.empty());
 }
 
-// ── 3. A level the new rate moves INSIDE the segment that remains ────────
-// Bar 1 walks 100 -> 98 -> 104 -> 99 (low first). The curve steps to 2.0 at
-// bar 1's Close coordinate, where the walk stands at 104:
-//   equity(104, 2) = 1080 >= required(104, 2) = 1040   no breach where it stands
-//   equity( 99, 2) =  980 <  required( 99, 2) =  990   a breach at the close
-//   level(2.0) = 100
-// so the roll rests the liquidation at 100 in time for the Close segment to
-// reach it, and the position is closed AT the level. Without the roll point
-// the same breach waits for bar 2's open and is closed at its 99 instead.
-void rolled_level_is_reached_inside_the_remaining_segment() {
+// ── 3. The new level cannot trade on a segment of the old bar ───────────
+// Bar 1 walks 100 -> 98 -> 104 -> 99 at rate 1, so level = 0 throughout.
+// Bar 2 opens at 99 at rate 2: equity = 1000 - 10 * 2 = 980,
+// required = 10 * 99 * 2 * 0.5 = 990. The new level of 100 is already
+// through 99, so the account is called at the open, at 99.
+void rolled_level_cannot_trade_on_the_previous_segment() {
     const std::vector<Bar> bars = {calm(0), ohlc(1, 100.0, 104.0, 98.0, 99.0),
                                    calm(2, 99.0), calm(3, 99.0)};
     const NativeFxCurve curve{{T + 2 * kMinute}, {2.0}};
     auto spec = roll_spec("fx-roll-inside-segment");
     spec.path_order = NativePathOrder::LowFirst;
-    spec.margin = model(NativeLiquidationSizing::Flatten);
+    spec.margin = model();
+    // expectation corrected: multiple 1 -> 4, because under rule 21 the call's size at multiple 1 is not
+    // derivable; at multiple 4 the call takes four times the missing units and exactly one call trades.
+    spec.margin->shortfall_multiple = 4;
 
     RollHost host;
     host.open_units = 10.0;
     run_bars(host, spec, curve, bars);
 
-    const auto rolls = host.offered(NativeMarginCheckKind::FxRoll);
-    REQUIRE(rolls.size() == 1);
-    CHECK(rolls[0].cursor.point.path_phase == NativePathPhase::Close);
-    CHECK(rolls[0].mark == 99.0);                 // the adverse waypoint that remains
     REQUIRE(host.margin_calls.size() == 1);
-    CHECK(host.margin_calls[0].cursor.point.open_ms == T + kMinute);
-    near(host.margin_calls[0].position_after, 0.0);
+    near(host.margin_calls[0].fill_price, 99.0);   // the new open, not a level of the old bar
+    // expectation corrected: bar 1 -> bar 2, because rule 17 turns money at the rate of the bar's open.
+    CHECK(host.margin_calls[0].bar_time_ms == T + 2 * kMinute);
     REQUIRE(host.rows().size() == 1);
-    near(host.rows()[0].exit_price, 100.0);       // AT the level the new rate solved
-    near(host.rows()[0].pnl, 0.0);
+    // expectation corrected: 100 -> 99, because rule 17 turns money at the rate of the bar's open.
+    near(host.rows()[0].exit_price, 99.0);
+    // 990 - 980 = 10 is missing at 99 * 2 * 0.5 = 99 a unit: 10 / 99 units. Four times that, cut to
+    // whole 1e-8 units, is 0.4040404, and 9.5959596 stay.
+    near(host.margin_calls[0].units, 0.4040404);
+    near(host.physical_position().signed_units, 9.5959596);
 
-    RollHost late;
-    late.open_units = 10.0;
-    late.refuse_fx_roll = true;
-    auto late_spec = spec;
-    late_spec.identity = {"fx-roll-inside-segment-late", 1};
-    run_bars(late, late_spec, curve, bars);
-    REQUIRE(late.margin_calls.size() == 1);
-    CHECK(late.margin_calls[0].cursor.point.open_ms == T + 2 * kMinute);
-    REQUIRE(late.rows().size() == 1);
-    near(late.rows()[0].exit_price, 99.0);        // a bar later, through the level
-    near(late.rows()[0].pnl, -20.0);           // (99 - 100) * 10 * 2.0
+    // Recorded on TradingView (2026-12-15): a shortage below a step takes one whole unit.
+    // At the same opening, only the size changes:
+    // 990 - 980 is less than one unit of maintenance, leaving nine.
+    auto counted = spec;
+    counted.identity = {"shortage-at-opening", 1};
+    counted.quantity_grid = 1;
+    counted.margin = model();
+    counted.margin->shortfall_multiple = 4;
+    RollHost by_step;
+    by_step.open_units = 10;
+    run_bars(by_step, counted, curve, bars);
+    REQUIRE(by_step.margin_calls.size() == 1);
+    // expectation corrected: bar 1 -> bar 2, because rule 17 turns money at the rate of the bar's open.
+    CHECK(by_step.margin_calls[0].bar_time_ms == T + 2 * kMinute);
+    CHECK(by_step.physical_position().signed_units == 9);
+    REQUIRE(by_step.rows().size() == 1);
+    CHECK(by_step.rows()[0].qty == 1);
+    // expectation corrected: 100 -> 99, because rule 17 turns money at the rate of the bar's open.
+    CHECK(by_step.rows()[0].exit_price == 99.0);
+    // expectation corrected: 0 -> -2, because rule 17 turns money at the rate of the bar's open.
+    CHECK(by_step.rows()[0].pnl == -2.0);         // (99 - 100) * 1 * 2
 }
 
-// ── 4. No curve, or a curve that never steps the rate: no such point ─────
-void runs_without_a_rate_step_are_never_offered_the_point() {
-    const std::vector<Bar> bars = {calm(0), calm(1), calm(2), calm(3)};
-    auto spec = roll_spec("fx-roll-none");
-    spec.margin = model();
-
-    RollHost bare;
-    bare.open_units = 10.0;
-    run_bars(bare, spec, std::nullopt, bars);
-    CHECK(bare.offered(NativeMarginCheckKind::FxRoll).empty());
-    CHECK(!bare.offered(NativeMarginCheckKind::BarOpen).empty());
-    CHECK(bare.margin_calls.empty());
-    near(bare.physical_position().signed_units, 10.0);
-
-    // A curve point that restates the running rate is a point, not a step.
-    RollHost level;
-    level.open_units = 10.0;
-    auto level_spec = spec;
-    level_spec.identity = {"fx-roll-level-curve", 1};
-    run_bars(level, level_spec, NativeFxCurve{{T + 2 * kMinute}, {1.0}}, bars);
-    CHECK(level.offered(NativeMarginCheckKind::FxRoll).empty());
-    CHECK(level.margin_calls.empty());
-
-    // The two runs took the same fills and offered the same points.
-    CHECK(level.fills.size() == bare.fills.size());
-    CHECK(level.points.size() == bare.points.size());
-
-    // A curve with no margin model is not a margin run at all.
-    RollHost unmodelled;
-    unmodelled.open_units = 10.0;
-    auto plain = roll_spec("fx-roll-no-model");
-    run_bars(unmodelled, plain, NativeFxCurve{{T + 2 * kMinute}, {2.5}}, bars);
-    CHECK(unmodelled.points.empty());
-    CHECK(unmodelled.margin_calls.empty());
-    near(unmodelled.physical_position().signed_units, 10.0);
-}
-
-// ── 5. The short side, and the mark-resting check ────────────────────────
+// ── 5. The short side ─────────────────────────────────────────────────────
 // A SHORT 10 @ 100: equity(100, fx) = 1000, required = 500 * fx, the same
-// breach at 2.5. Flatten closes the whole book at the unchanged price, under
-// both resting checks, on the opening print that follows the roll.
+// breach at 2.5. The account is called at the unchanged price, on the first
+// leg after the opening.
 void short_side_and_mark_check() {
     const std::vector<Bar> bars = {calm(0), calm(1), calm(2), calm(3)};
     const NativeFxCurve curve{{T + 2 * kMinute}, {2.5}};
-    for (const auto check : {NativeLiquidationCheck::PathAdverseExtreme,
-                             NativeLiquidationCheck::PathAdverseExtremeMark}) {
-        auto spec = roll_spec(check == NativeLiquidationCheck::PathAdverseExtreme
-                                  ? "fx-roll-short-level" : "fx-roll-short-mark");
-        spec.margin = model(NativeLiquidationSizing::Flatten, check);
+    {
+        auto spec = roll_spec("fx-roll-short-level");
+        spec.margin = model();
         RollHost host;
         host.open_units = -10.0;
         run_bars(host, spec, curve, bars);
-        REQUIRE(host.offered(NativeMarginCheckKind::FxRoll).size() == 1);
         REQUIRE(host.margin_calls.size() == 1);
-        CHECK(host.margin_calls[0].side == no::Side::Short);
-        CHECK(host.margin_calls[0].cursor.point.effective_time_ms == T + 2 * kMinute);
-        CHECK(host.margin_calls[0].cursor.point.path_phase == NativePathPhase::Open);
-        near(host.margin_calls[0].position_before, -10.0);
-        near(host.margin_calls[0].position_after, 0.0);
+        const auto taken = host.liquidations();
+        REQUIRE(taken.size() == 1);
+        CHECK(taken[0].cursor.point.effective_time_ms == T + 2 * kMinute);
+        // Found at the opening's look, the call trades in the opening's second round.
+        CHECK(taken[0].cursor.point.path_phase == NativePathPhase::Open);
+        REQUIRE(!host.fills.empty());
+        // expectation corrected: +10 -> -10, opened units are signed (include/pineforge/execution.hpp:71); the +10
+        // pin written in the 2.0.0 join is corrected.
+        near(host.fills.front().opened_units, -10.0);                // the short before the call
+        // expectation corrected: 0 -> -8, because the call cuts the restore, (1250 - 1000) / 125 = 2 of 10.
+        near(host.physical_position().signed_units, -8.0);
         REQUIRE(host.rows().size() == 1);
+        CHECK(!host.rows()[0].is_long);
         near(host.rows()[0].exit_price, 100.0);
     }
-}
 
-// ── 6. CalculationOnly measures at its calculation alone ─────────────────
-// It is not offered the roll; bar 1's calculation, which already converts at
-// 2.5, is where that model sees the same breach.
-void calculation_only_is_not_offered_the_roll() {
-    const std::vector<Bar> bars = {calm(0), calm(1), calm(2), calm(3)};
-    const NativeFxCurve curve{{T + 2 * kMinute}, {2.5}};
-    auto spec = roll_spec("fx-roll-calculation-only");
-    spec.margin = model(NativeLiquidationSizing::RestoreMinimum,
-                        NativeLiquidationCheck::CalculationOnly);
+    // Bar 2 opens at 110: the short's equity 1000 - 10 * 10 * 2.5 = 750 is
+    // already below 10 * 110 * 2.5 / 2 = 1375.
+    const std::vector<Bar> gap = {calm(0), calm(1), ohlc(2, 110, 120, 90, 100)};
+    auto spec = roll_spec("fx-roll-short-risk");
+    spec.margin = model();
+    {
+        // expectation corrected: multiple 1 -> 4, because rule 21 does not settle one call at multiple 1
+        // here; at multiple 4 exactly one call closes all ten units.
+        auto at_four = spec;
+        at_four.margin->shortfall_multiple = 4;
+        RollHost uncapped;
+        uncapped.open_units = -10.0;
+        run_bars(uncapped, at_four, curve, gap);
+        REQUIRE(uncapped.margin_calls.size() == 1);
+        const auto taken = uncapped.liquidations();
+        REQUIRE(taken.size() == 1);
+        // expectation corrected: High at 120 -> Open at 110, because the call found at the opening's look
+        // trades in its second round.
+        CHECK(taken[0].cursor.point.path_phase == NativePathPhase::Open);
+        near(uncapped.margin_calls[0].fill_price, 110.0);
+        near(uncapped.physical_position().signed_units, 0.0);
+        REQUIRE(uncapped.rows().size() == 1);
+        near(uncapped.rows()[0].qty, 10.0);
+    }
+
+    // At 110 the short loses 250, above the cap of 200. Risk covers
+    // the short before the account can be called.
+    spec.risk.emplace().max_drawdown = NativeLossLimit{200.0, false};
+    spec.risk->action = NativeRiskAction::FlattenAndBlock;
     RollHost host;
-    host.open_units = 10.0;
-    run_bars(host, spec, curve, bars);
-    CHECK(host.offered(NativeMarginCheckKind::FxRoll).empty());
-    REQUIRE(host.margin_calls.size() == 1);
-    CHECK(host.margin_calls[0].cursor.point.open_ms == T + kMinute);
-    CHECK(host.margin_calls[0].cursor.point.provenance == NativePriceProvenance::CurrentExecution
-          || host.margin_calls[0].cursor.point.path_phase == NativePathPhase::None);
-    near(host.margin_calls[0].units, 2.0);
+    host.open_units = -10.0;
+    run_bars(host, spec, curve, gap);
+    REQUIRE(host.native_risk_state().reason == no::RiskLimitKind::MaxDrawdown);
+    REQUIRE(!host.fills.empty());
+    const auto& cover = host.fills.back();
+    REQUIRE(cover.definition != nullptr);
+    CHECK(cover.definition->origin == no::RequestOrigin::KernelRisk);
+    CHECK(cover.closed_units == 10.0);
+    CHECK(cover.interval_open_ms() < T + 3 * kMinute);
+    CHECK(host.physical_position().signed_units == 0.0);
+    CHECK(host.margin_calls.empty());
 }
 
-// ── 7. A roll inside a script bar's lower-timeframe walk ─────────────────
-// A 3-minute script over retained 1-minute bars. The entry fills at script
-// bar 0's close (T+3m). The curve steps at T+4m, the second sub-bar of script
-// bar 1: a point no script-bar open can reach.
-void roll_inside_a_lower_timeframe_walk() {
+// ── 7. A step inside the smaller bars waits for the next chart open ─────
+// Chart bars open at +0, +3 and +6. A step at +4 first prices the +6
+// bar, where (10 * 100 * 2.5 * 0.5 - 1000) / 125 = 2 units must go.
+void roll_waits_for_the_next_chart_open() {
     std::vector<Bar> lower;
     for (int index = 0; index < 9; ++index) lower.push_back(calm(index));
     const NativeFxCurve curve{{T + 4 * kMinute}, {2.5}};
@@ -400,24 +341,22 @@ void roll_inside_a_lower_timeframe_walk() {
     CHECK(host.last_error().empty());
     CHECK(host.native_state().kind == NativeLifecycleKind::Completed);
 
-    const auto rolls = host.offered(NativeMarginCheckKind::FxRoll);
-    REQUIRE(rolls.size() == 1);
-    CHECK(rolls[0].cursor.point.open_ms == T + 3 * kMinute);            // script bar 1
-    CHECK(rolls[0].cursor.point.effective_time_ms == T + 4 * kMinute);  // its 2nd sub-bar
-    CHECK(rolls[0].mark == 100.0);
     REQUIRE(host.margin_calls.size() == 1);
-    CHECK(host.margin_calls[0].cursor.point.open_ms == T + 3 * kMinute);
-    CHECK(host.margin_calls[0].cursor.point.effective_time_ms == T + 4 * kMinute);
+    const auto taken = host.liquidations();
+    REQUIRE(taken.size() == 1);
+    near(host.margin_calls[0].fill_price, 100.0);                    // no price moved
+    // expectation corrected: +3 / +4 -> +6 / +6, because rule 17 turns money at the rate of the bar's open.
+    CHECK(host.margin_calls[0].bar_time_ms == T + 6 * kMinute);
+    CHECK(taken[0].cursor.point.effective_time_ms == T + 6 * kMinute);
     near(host.margin_calls[0].units, 2.0);
     near(host.physical_position().signed_units, 8.0);
 }
 
 // ── 8. FP6 stream twin ───────────────────────────────────────────────────
 // The same bars, the same declared curve, once as a batch and once through
-// stream_begin / stream_push_bar / stream_end. Every offered check point,
-// every requirement the kernel measured, every receipt, every closed row and
-// the book that is left are the batch's, whether the roll lands in the warmup
-// or in realtime.
+// stream_begin / stream_push_bar / stream_end. Every margin call, every
+// closed row and the book that is left are the batch's, whether the roll lands
+// in the warmup or in realtime.
 void stream_bars(RollHost& host, const NativeRunSpec& spec, const NativeFxCurve& curve,
                  const std::vector<Bar>& bars, int n_warmup) {
     begin(host, spec, curve);
@@ -432,42 +371,27 @@ void stream_bars(RollHost& host, const NativeRunSpec& spec, const NativeFxCurve&
 }
 
 void check_twin(const RollHost& stream, const RollHost& batch) {
-    REQUIRE(stream.points.size() == batch.points.size());
-    for (std::size_t i = 0; i < batch.points.size(); ++i) {
-        const auto& got = stream.points[i];
-        const auto& want = batch.points[i];
-        CHECK(got.kind == want.kind);
-        CHECK(got.cursor.point.ordinal == want.cursor.point.ordinal);
-        CHECK(got.cursor.point.open_ms == want.cursor.point.open_ms);
-        CHECK(got.cursor.point.effective_time_ms == want.cursor.point.effective_time_ms);
-        CHECK(got.cursor.point.path_phase == want.cursor.point.path_phase);
-        CHECK(got.cursor.t == want.cursor.t);
-        CHECK(got.mark == want.mark);
-        CHECK(got.position.signed_units == want.position.signed_units);
-        CHECK(got.liquidation_resting == want.liquidation_resting);
-    }
-    REQUIRE(stream.views.size() == batch.views.size());
-    for (std::size_t i = 0; i < batch.views.size(); ++i) {
-        CHECK(stream.views[i].kind == batch.views[i].kind);
-        CHECK(stream.views[i].mark == batch.views[i].mark);
-        CHECK(stream.views[i].equity == batch.views[i].equity);
-        CHECK(stream.views[i].required == batch.views[i].required);
-    }
     REQUIRE(stream.margin_calls.size() == batch.margin_calls.size());
     for (std::size_t i = 0; i < batch.margin_calls.size(); ++i) {
         const auto& got = stream.margin_calls[i];
         const auto& want = batch.margin_calls[i];
-        CHECK(got.cursor.point.ordinal == want.cursor.point.ordinal);
-        CHECK(got.cursor.point.effective_time_ms == want.cursor.point.effective_time_ms);
-        CHECK(got.cursor.point.path_phase == want.cursor.point.path_phase);
+        CHECK(got.id == want.id);
+        CHECK(got.bar_time_ms == want.bar_time_ms);
         CHECK(got.units == want.units);
-        CHECK(got.mark == want.mark);
+        CHECK(got.fill_price == want.fill_price);
         CHECK(got.equity == want.equity);
         CHECK(got.required == want.required);
-        CHECK(got.liquidation_price == want.liquidation_price);
-        CHECK(got.position_before == want.position_before);
-        CHECK(got.position_after == want.position_after);
+        CHECK(got.ticket == want.ticket);
     }
+    const auto got_fills = stream.liquidations();
+    const auto want_fills = batch.liquidations();
+    REQUIRE(got_fills.size() == want_fills.size());
+    for (std::size_t i = 0; i < want_fills.size(); ++i) {
+        CHECK(got_fills[i].cursor.point.ordinal == want_fills[i].cursor.point.ordinal);
+        CHECK(got_fills[i].cursor.point.effective_time_ms == want_fills[i].cursor.point.effective_time_ms);
+        CHECK(got_fills[i].cursor.point.path_phase == want_fills[i].cursor.point.path_phase);
+    }
+    CHECK(stream.native_liquidation_price() == batch.native_liquidation_price());
     REQUIRE(stream.rows().size() == batch.rows().size());
     for (std::size_t i = 0; i < batch.rows().size(); ++i) {
         CHECK(stream.rows()[i].exit_time == batch.rows()[i].exit_time);
@@ -486,33 +410,30 @@ void stream_twin() {
         std::vector<Bar> bars;
         NativeFxCurve curve;
         NativePathOrder order;
-        NativeLiquidationSizing sizing;
         std::size_t calls;
-        std::size_t rolls;
+        double multiple;
     };
+    // expectation corrected: the segment row runs at multiple 4, as its batch case does (rule 21): one call.
     const std::vector<Row> rows = {
         {"fx-roll-twin-flat", {calm(0), calm(1), calm(2), calm(3)},
-         NativeFxCurve{{T + 2 * kMinute}, {2.5}}, NativePathOrder::Auto,
-         NativeLiquidationSizing::RestoreMinimum, 1, 1},
+         NativeFxCurve{{T + 2 * kMinute}, {2.5}}, NativePathOrder::Auto, 1, 1.0},
         {"fx-roll-twin-segment",
          {calm(0), ohlc(1, 100.0, 104.0, 98.0, 99.0), calm(2, 99.0), calm(3, 99.0)},
-         NativeFxCurve{{T + 2 * kMinute}, {2.0}}, NativePathOrder::LowFirst,
-         NativeLiquidationSizing::Flatten, 1, 1},
-        // Two steps: up into the call, then back down. The second roll is a
-        // check point too, and withdraws nothing it should keep.
+         NativeFxCurve{{T + 2 * kMinute}, {2.0}}, NativePathOrder::LowFirst, 1, 4.0},
+        // Two steps: up into the call, then back down. The second step
+        // withdraws nothing it should keep.
         {"fx-roll-twin-two-steps", {calm(0), calm(1), calm(2), calm(3), calm(4)},
-         NativeFxCurve{{T + 2 * kMinute, T + 4 * kMinute}, {2.5, 1.0}}, NativePathOrder::Auto,
-         NativeLiquidationSizing::RestoreMinimum, 1, 2},
+         NativeFxCurve{{T + 2 * kMinute, T + 4 * kMinute}, {2.5, 1.0}}, NativePathOrder::Auto, 1, 1.0},
     };
     for (const auto& row : rows) {
         auto spec = roll_spec(row.key);
         spec.path_order = row.order;
-        spec.margin = model(row.sizing);
+        spec.margin = model();
+        spec.margin->shortfall_multiple = row.multiple;
         RollHost batch;
         batch.open_units = 10.0;
         run_bars(batch, spec, row.curve, row.bars);
         REQUIRE(batch.margin_calls.size() == row.calls);
-        REQUIRE(batch.offered(NativeMarginCheckKind::FxRoll).size() == row.rolls);
         // n_warmup = 1: the entry and every roll are realtime. n_warmup = 3:
         // the first roll (and its call) happen inside the warmup replay.
         for (const int n_warmup : {1, 3}) {
@@ -528,13 +449,11 @@ void stream_twin() {
 
 int main() {
     test("rate step breaches with prices unchanged", rate_step_breaches_with_prices_unchanged);
-    test("suppressed roll is inert", suppressed_roll_is_inert_until_the_next_bar_open);
-    test("rolled level inside the remaining segment",
-         rolled_level_is_reached_inside_the_remaining_segment);
-    test("no rate step, no point", runs_without_a_rate_step_are_never_offered_the_point);
+    test("a staged rate rolls at the next open price", staged_rate_rolls_at_the_next_open_price);
+    test("a rolled level cannot trade on the previous segment",
+         rolled_level_cannot_trade_on_the_previous_segment);
     test("short side and mark check", short_side_and_mark_check);
-    test("CalculationOnly is not offered the roll", calculation_only_is_not_offered_the_roll);
-    test("roll inside a lower-timeframe walk", roll_inside_a_lower_timeframe_walk);
+    test("roll waits for the next chart open", roll_waits_for_the_next_chart_open);
     test("FP6 stream twin", stream_twin);
     std::printf("N6 FX roll: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

@@ -328,7 +328,6 @@ public:
         pyramiding_ = 1;
         commission_value_ = 0.0;
         slippage_ = 0;
-        margin_call_enabled_ = false;
     }
 
     void on_source_bar(const Bar&) override {

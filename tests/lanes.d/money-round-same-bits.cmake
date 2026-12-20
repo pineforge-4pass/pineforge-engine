@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_money_round_same_bits)
+pineforge_add_unit_test(test_money_round_same_bits)

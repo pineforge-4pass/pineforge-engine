@@ -17,11 +17,11 @@ constexpr Size table_bytes(Size rows) { return page_count(rows) * sizeof(void*);
 // this declared cache cap separately from its two 64 KiB scratch windows.
 // resident_cache_bytes() includes sizeof(TradeLedger)+sizeof(State); it is
 // not constexpr, so budgets_and_accounting checks that full bound at runtime.
-// Layout arithmetic: 184 = 168 + 2 * sizeof(double); 328 = 184
-// + 2 * sizeof(Size) + 128; 21495808 = 65536 * 328.
+// expectation corrected: 22544384 -> 23592960, because 65536 slots each
+// gain two sampled doubles. The page directory is charged separately.
 static_assert(TradeLedger::kSinkCacheRows == 65536
-              && TradeLedger::kSinkCacheRows * TradeLedger::kLedgerEntryBytes == 21495808,
-              "sink-run ledger cache must declare exactly 21,495,808 entry bytes");
+              && TradeLedger::kSinkCacheRows * TradeLedger::kLedgerEntryBytes == 23592960,
+              "sink-run ledger cache must declare exactly 23,592,960 entry bytes");
 static_assert(TradeLedger::kSinkCacheRows == TradeLedger::kDefaultCacheRows,
               "sink-run ledger cache cap must equal the default cap");
 
@@ -126,12 +126,13 @@ void accounting_of(const Size budget, const Size population) {
 }
 
 void budgets_and_accounting() {
-    CHECK(TradeLedger::kLedgerEntryBytes == 328);
+    // expectation corrected: 344 -> 360, because two samples grow the record to 216 bytes.
+    CHECK(TradeLedger::kLedgerEntryBytes == 360);
     CHECK(TradeLedger::kDefaultCacheRows == 65536);
     CHECK(TradeLedger::kMaxCacheRows == 1048576);
     const TradeLedger empty;
     const auto sink_bound = TradeLedger::resident_cache_bytes(TradeLedger::kSinkCacheRows);
-    CHECK(sink_bound == empty.cache_resident_bytes() + 21495808
+    CHECK(sink_bound == empty.cache_resident_bytes() + 23592960
                        + table_bytes(TradeLedger::kSinkCacheRows));
     CHECK(sink_bound <= TradeLedger::resident_cache_bytes(TradeLedger::kDefaultCacheRows));
     // Exceed the small/default caps by three rows, and fill each exactly (a

@@ -5,6 +5,7 @@
 #include <pineforge/report_sink_writer.hpp>
 #include <pineforge/run_failure.hpp>
 #include "../src/native_execution_consumer.hpp"
+#include "../src/report_scratch.hpp"
 
 #include <algorithm>
 #include <array>
@@ -23,6 +24,32 @@
 #include <utility>
 #include <vector>
 #include <unistd.h>
+
+#if defined(__linux__)
+// Count logical position-tail files, even when ScratchRun puts every
+// scratch extent on one descriptor. Other report stores do not count.
+static std::size_t tail_files;
+using FileConstructor = void(pineforge::report_sink::ScratchFile*, const std::string&,
+                             pineforge::detail::ScratchStore);
+extern "C" FileConstructor real_file
+    asm("__real__ZN9pineforge11report_sink11ScratchFileC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEENS_6detail12ScratchStoreE");
+extern "C" FileConstructor count_file
+    asm("__wrap__ZN9pineforge11report_sink11ScratchFileC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEENS_6detail12ScratchStoreE");
+extern "C" void count_file(pineforge::report_sink::ScratchFile* file, const std::string& directory,
+                           pineforge::detail::ScratchStore store) {
+    real_file(file, directory, store);
+    if (store == pineforge::detail::ScratchStore::position_tail) ++tail_files;
+}
+
+namespace pineforge::source {
+struct ReportSinkEquityTestAccess {
+    // The reference retires the published prefix on every calculation.
+    static void drain(PineStrategyHost& host, std::int64_t published) {
+        host.scheduler_seal_closed_rows(published, host.position_entry_time_);
+    }
+};
+}
+#endif
 
 namespace {
 using namespace pineforge;
@@ -231,13 +258,21 @@ public:
     void on_source_bar(const Bar& bar) override {
         const int index = pine_bar_index();
         maximum_resident = std::max(maximum_resident, trades_.size() - trades_.base());
+        std::optional<Trade> tail;
         if (options_.rewind && index == 32 && !rewound && trades_.size() > trades_.base() + 1) {
+            tail = trades_[trades_.size() - 1];
             trades_.resize(trades_.size() - 1);
             native_closed_rows_amended(trades_.size());
-            rewound = true;
         }
         observations.push_back({broker_state_hash(), extension_hash(),
             {avg_trade_percent(), avg_winning_trade_percent(), avg_losing_trade_percent()}});
+        if (tail) {
+            // Observe the rewound money fold, then replay the resident row.
+            // The machine still owns that fill at the end of the run.
+            trades_.push_back(std::move(*tail));
+            native_closed_rows_amended(trades_.size() - 1);
+            rewound = true;
+        }
         if (commanded_ == index) return;
         commanded_ = index;
         trace("seal", bar.close);
@@ -330,7 +365,7 @@ void expected_records(const Strategy& host, const ReportC& report, const std::st
                       "public trade projection tail");
         pf_trade_t wire{};
         std::memcpy(&wire, &report.trades[i], sizeof wire);
-        const auto& identity = host.get_report_trade(i);
+        const auto& identity = host.materialize_report_trade(i);
         writer.write_t(i + INT64_C(1), wire, identity.entry_incarnation,
             host.closed_trade_close_cause(i), identity.entry_id, identity.exit_id,
             identity.exit_comment);
@@ -568,6 +603,68 @@ void sealed_sink_capture_and_read(Directory& directory) {
     }
 }
 
+#if defined(__linux__)
+struct Reversals final : source::PineStrategyHost {
+    explicit Reversals(bool every) : every_row(every) {
+        set_syminfo_timezone("UTC");
+        set_syminfo_session("24x7");
+        set_syminfo_mintick(0.25);
+        source::PineStrategyConfig config;
+        config.initial_capital = 100000;
+        config.default_qty_type = static_cast<int>(QtyType::FIXED);
+        config.default_qty_value = 9;
+        configure_pine_strategy(config);
+        set_trade_history_streamable(true);
+        set_broker_state_hash_recording(true);
+    }
+    bool every_row;
+    std::size_t base = 0, seals = 0;
+    void observe() {
+        // Each successful seal advances the global base exactly once.
+        if (base != trades_.base()) {
+            ++seals;
+            base = trades_.base();
+        }
+    }
+    void on_source_bar(const Bar&) override {
+        if (every_row) source::ReportSinkEquityTestAccess::drain(*this, receipt(*this).count_t);
+        observe();
+        const int i = pine_bar_index();
+        // Eight cuts keep this cycle's tail live through retirement.
+        // Turn the ninth unit into the next nine-unit position.
+        if (i % 9 == 0) strategy_entry("turn", (i / 9) % 2 == 0, missing, missing, 9);
+        else strategy_close("turn", {}, 1.0);
+    }
+};
+
+void seal_cadence() {
+    Directory directory;
+    const auto bars = tape(9 * 16 + 2);
+    Reversals reference(true), bulk(false);
+    const auto run = [&](Reversals& host, Report& report) {
+        const auto path = directory.file();
+        install(host, path);
+        tail_files = 0;
+        host.run(bars.data(), static_cast<int>(bars.size()), "1", "1", false);
+        require(host.last_error().empty(), latched_error(host));
+        host.observe();
+        host.fill_report(&report.value);
+        require(receipt(host).complete && host.closed_trade_count() == 144,
+                "expected sixteen cycles with nine closes each");
+        return read(path);
+    };
+    Report one, many;
+    const auto expected = run(reference, one);
+    const auto actual = run(bulk, many);
+    require(reference.seals > 100, "single-row reference did not retire on each bar");
+    require(actual == expected, "seal cadence changed the serialized report");
+    compare_summary(one.value, many.value);
+    require(tail_files == 1 && bulk.seals > 0 && bulk.seals <= bulk.closed_trade_count() / 4 + 1,
+            "position-tail files=" + std::to_string(tail_files)
+            + " seals=" + std::to_string(bulk.seals));
+}
+#endif
+
 void seal_conditions() {
     Strategy host(Options{});
     const auto bars = tape(80);
@@ -579,10 +676,14 @@ void seal_conditions() {
     require(final > 5, "seal-condition fixture lacks closed notifications");
     invariant([&] { host.consumer().seal_closed_rows(host, 1, 0, 0.0, 0.0); });
     TradeLedger rows;
+    // Force a payload read for a full row at either end of the scan, even
+    // for the newest row in the ledger's fixed byte tail.
+    constexpr auto wide = TradeLedger::kResidentRows * TradeLedger::kRecordBytes + 1;
     for (std::size_t i = 0; i < final + 5; ++i) {
         Trade row{};
         row.exit_time = start_ms + static_cast<std::int64_t>(i);
         row.entry_incarnation = i + 1;
+        if (i == 0 || i >= final + 3) row.exit_comment.assign(wide, 'x');
         rows.push_back(row);
     }
     const auto open = start_ms + 100000;
@@ -590,7 +691,17 @@ void seal_conditions() {
                             std::optional<std::uint64_t> pinned = std::nullopt) {
         return host.consumer().closed_rows_sealable(rows, phases, money, open, pinned);
     };
+    const auto before = rows.read_cache_stats();
     require(choose(rows.size(), rows.size()) == final, "condition 1: notification finality ignored");
+    const auto scan = rows.read_cache_stats();
+    const auto width = rows.back().exit_comment.size();
+    const auto control = rows.read_cache_stats().string_read_count - scan.string_read_count;
+    require(width == wide && control > 0,
+            "NOT COMPARED: full row expected " + std::to_string(wide) + " bytes and a text read, got "
+                + std::to_string(width) + " bytes and " + std::to_string(control) + " reads");
+    require(scan.string_read_count == before.string_read_count,
+            "seal scan expected 0 text reads, got "
+                + std::to_string(scan.string_read_count - before.string_read_count));
     require(choose(2, rows.size()) == 2, "exit-phase finality ignored");
     require(choose(rows.size(), 1) == 1, "condition 5: money-fold mark ignored");
     require(choose(rows.size(), rows.size(), rows[1].entry_incarnation) == 1,
@@ -836,7 +947,13 @@ void sealed_setter_refusal(Directory& directory, const Options& options, bool re
 }
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+#if defined(__linux__)
+    if (argc == 2 && std::strcmp(argv[1], "cadence") == 0) {
+        seal_cadence();
+        return 0;
+    }
+#endif
     int failures = 0;
     // Each step reports on its own and the next one still runs, so one lab
     // round names every broken case instead of only the first.

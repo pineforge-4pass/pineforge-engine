@@ -195,10 +195,6 @@ struct Probe {
     bool pooc;
     int pyramiding;
     std::vector<Event> events;
-    // A strategy.order's comment is its exit signal on the tape, but the
-    // generated call (and so this host's) passes none: the engine books that
-    // exit unsigned, and the row compares without it.
-    std::string unsigned_exit = {};
 };
 
 // The probes, as their generated TUs lower them (fixtures/.../strategy.pine).
@@ -225,7 +221,7 @@ public:
                 strategy_close(e.id, e.comment, e.qty, kNaN, false, e.site);
                 break;
             case 'O':
-                strategy_order(e.id, false, e.qty, kNaN, kNaN, "", 0);
+                strategy_order(e.id, false, e.qty, kNaN, kNaN, "", 0, e.comment);
                 break;
             case 'X':
                 strategy_exit(e.id, e.from, current_bar_.close * e.qty, kNaN, kNaN, kNaN,
@@ -415,7 +411,7 @@ std::vector<Probe> probes() {
         {entry(8, 0, "A", 0.1, "BUY_A"), entry(8, 1, "B", 0.2, "BUY_B"),
          entry(8, 2, "C", 0.3, "BUY_C"), Event{8, 3, 'O', "trim", 0.1, 0, "TRIM"},
          close_at(8, 5, "A", 11, "SOLE_A"), close_at(8, 7, "B", 12, "SOLE_B"),
-         close_at(8, 9, "C", 13, "SOLE_C"), cleanup(8, 20)}, "TRIM"});
+         close_at(8, 9, "C", 13, "SOLE_C"), cleanup(8, 20)}});
     out.push_back(Probe{"w3bf02-f3-close-explicit-qty", true, 200,
         {entry(8, 0, "A", 0.1, "BUY_A"), entry(8, 1, "B", 0.2, "BUY_B"),
          entry(8, 2, "C", 0.3, "BUY_C"), Event{8, 3, 'Q', "B", 0.1, 21, "PART_B"},
@@ -444,8 +440,8 @@ std::vector<Probe> probes() {
          close_at(0, hm(2, 0), "B", 1, "close B first"), close_at(0, hm(3, 0), "A", 2, "close A"),
          close_at(0, hm(4, 0), "B", 3, "close B again")}));
 
-    // The scenarios of the retired reservation model's rows
-    // (test_integration_l4d), each strategy.close site a loop of its own
+    // The scenarios of the retired reservation model's rows,
+    // each strategy.close site a loop of its own
     // (tools/siteseq.py): no close holds a standing claim.
     const auto site = [](int step, const char* id, std::uint64_t token, const char* comment) {
         return close_at(8, step, id, token, comment);
@@ -464,8 +460,7 @@ std::vector<Probe> probes() {
          site(3, "L3", 1, "FIRST_L3"), site(3, "L4", 1, "SURVIVOR_L4"), cleanup(8, 20)}});
     out.push_back(Probe{"w3bl-s7-rejected-replacement", true, 10,
         {buy(0, "A", 1), buy(1, "B", 2), sell(1, 1), site(2, "A", 1, "SITE1_A"),
-         site(2, "A", 2, "SITE2_A"), site(2, "B", 2, "REJECTED_FULL_B"), cleanup(8, 20)},
-        "TRIM"});
+         site(2, "A", 2, "SITE2_A"), site(2, "B", 2, "REJECTED_FULL_B"), cleanup(8, 20)}});
     out.push_back(Probe{"w3bl-s8-cross-bar-claims", true, 10,
         {buy(0, "A", 1), buy(0, "B", 1), buy(0, "D", 3), buy(0, "C", 1),
          site(1, "A", 1, "T1_FIRST_A"), site(1, "B", 1, "T1_SURVIVOR_B"),
@@ -475,8 +470,7 @@ std::vector<Probe> probes() {
         {buy(0, "F1", 0.6), buy(0, "A", 0.6), buy(0, "F2", 1), site(1, "F1", 1, "SETUP_F1"),
          site(1, "A", 1, "SETUP_A_06"), buy(2, "A", 0.4), site(3, "F2", 2, "SETUP_F2"),
          site(3, "A", 2, "SETUP_A_10"), buy(4, "D", 3), sell(5, 1), buy(5, "D", 1),
-         site(6, "D", 3, "GROUPED_BACKING_D"), cleanup(8, 20)},
-        "TRIM"});
+         site(6, "D", 3, "GROUPED_BACKING_D"), cleanup(8, 20)}});
     for (const bool small_first : {true, false}) {
         const std::uint64_t small = small_first ? 1 : 2;
         const std::uint64_t big = small_first ? 2 : 1;
@@ -487,8 +481,7 @@ std::vector<Probe> probes() {
              buy(2, "B", 0.4), site(3, "F_BIG", big, "SETUP_BIG_FIRST"),
              site(3, "B", big, "SETUP_BIG_B"), buy(4, "D", 4), sell(5, 2.0000000000000004),
              site(6, "B", 1, "FIRST_B"), site(6, "C", 1, "MIDDLE_C"), site(6, "D", 1, "SURVIVOR_D"),
-             cleanup(8, 20)},
-            "TRIM"});
+             cleanup(8, 20)}});
     }
 
     // w3f02-g2 .. g9 (lane W3-ENG-EXIT-ALLOC): the single-unit controls.
@@ -569,9 +562,6 @@ int main(int argc, char** argv) {
         std::printf("-- %s\n", probe.tape);
         std::vector<Row> tape = tape_trades(probe.tape, end_ms);
         tapes[probe.tape] = tape;
-        for (Row& row : tape)
-            if (!probe.unsigned_exit.empty() && std::get<6>(row) == probe.unsigned_exit)
-                std::get<6>(row).clear();
         CHECK(!tape.empty());
         const Run lane = run(probe, end_ms);
         CHECK(lane.error.empty());

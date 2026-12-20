@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 #include <limits>
 #include <vector>
 
@@ -45,7 +46,8 @@ public:
         commission_type_ = pineforge::CommissionType::PERCENT;
         commission_value_ = 0.075;
         pyramiding_ = 2;
-        margin_call_enabled_ = false;
+        margin_long_ = 0.0;
+        margin_short_ = 0.0;
         set_pine_risk_max_drawdown(95.0, true);
     }
 
@@ -108,6 +110,175 @@ void compare_reports(const pineforge::ReportC& batch, const pineforge::ReportC& 
         == bits(stream.metrics.equity.max_equity_drawdown));
     CHECK(bits(batch.metrics.equity.max_equity_runup)
         == bits(stream.metrics.equity.max_equity_runup));
+}
+
+// One unit bought at 10. With no fees, each close after entry gives
+// open profit = close - 10 and equity = 100 + open profit.
+const struct {
+    pineforge::Bar bar;
+    int lots;
+    double profit, equity;
+} crossing[] = {
+    {{10, 10, 10, 10, 4,      0}, 0,   0, 100},
+    {{10, 10, 10, 10, 4,  60000}, 1,   0, 100},
+    {{ 5,  6,  0,  0, 4, 120000}, 1, -10,  90},
+    {{ 0,  0, -4, -3, 4, 180000}, 1, -13,  87},
+    {{-1,  2, -5,  2, 4, 240000}, 1,  -8,  92},
+    {{ 9, 12,  1, 12, 4, 300000}, 1,   2, 102},
+};
+
+class HoldOne final : public pineforge::source::PineStrategyHost {
+public:
+    explicit HoldOne(double margin) {
+        initial_capital_ = 100;
+        default_qty_type_ = pineforge::QtyType::FIXED;
+        default_qty_value_ = 1;
+        margin_long_ = margin_short_ = margin;
+        set_syminfo_mintick(1);
+        set_syminfo_pointvalue(1);
+    }
+
+    int seen = 0;
+    void on_source_bar(const pineforge::Bar& bar) override {
+        CHECK(bar_index_ == seen);
+        CHECK(seen < static_cast<int>(std::size(crossing)));
+        if (seen >= static_cast<int>(std::size(crossing))) return;
+        const auto& row = crossing[seen++];
+        CHECK(bar.timestamp == row.bar.timestamp && bar.open == row.bar.open
+              && bar.high == row.bar.high && bar.low == row.bar.low
+              && bar.close == row.bar.close && bar.volume == row.bar.volume);
+        CHECK(trade_count() == 0);
+        CHECK(physical_position().lot_count == static_cast<std::size_t>(row.lots));
+        CHECK(signed_position_size() == row.lots);
+        if (row.lots) {
+            CHECK(open_trade_entry_id(0) == "hold");
+            CHECK(open_trade_entry_price(0) == 10);
+            CHECK(open_trade_entry_time(0) == 60000);
+        }
+        const double profit = open_profit(bar.close);
+        CHECK(profit == row.profit);
+        CHECK(current_equity() + profit == row.equity);
+        if (bar_index_ == 0) strategy_entry("hold", true);
+    }
+};
+
+void signed_price_reports(double margin) {
+    std::vector<pineforge::Bar> bars;
+    for (const auto& row : crossing) bars.push_back(row.bar);
+    const int count = static_cast<int>(bars.size());
+    HoldOne batch(margin);
+    batch.run(bars.data(), count, "1", "1");
+    CHECK(batch.last_error().empty() && batch.seen == count);
+    pineforge::ReportC expected{};
+    batch.fill_report(&expected);
+    CHECK(expected.trades_len == 1);
+    if (expected.trades_len == 1) {
+        const auto& trade = expected.trades[0];
+        CHECK(trade.open_at_end && trade.is_long && trade.qty == 1);
+        CHECK(trade.entry_price == 10 && trade.exit_price == 12 && trade.pnl == 2);
+    }
+    CHECK(expected.equity_curve_len == count);
+    for (int i = 0; i < count && i < expected.equity_curve_len; ++i) {
+        CHECK(expected.equity_curve[i].open_profit == crossing[i].profit);
+        CHECK(expected.equity_curve[i].equity == crossing[i].equity);
+    }
+
+    // Start after the recovery, at zero, below zero, or before the entry.
+    for (int split : {5, 3, 4, 1}) {
+        HoldOne stream(margin);
+        const bool began = stream.stream_begin(bars.data(), split, "1", "1");
+        CHECK(began && stream.seen == split);
+        if (!began) continue;
+        pineforge::ReportC warmup{};
+        stream.fill_report(&warmup);
+        CHECK(stream.live_position_size() == crossing[split - 1].lots);
+        CHECK(warmup.metrics.equity.open_pl == crossing[split - 1].profit);
+        pineforge::BacktestEngine::free_report(&warmup);
+        for (int i = split; i < count; ++i) CHECK(stream.stream_push_bar(bars[i]));
+        CHECK(stream.seen == count);
+        pineforge::ReportC actual{};
+        stream.fill_report(&actual);
+        compare_reports(expected, actual);
+        pineforge::BacktestEngine::free_report(&actual);
+        CHECK(stream.stream_end(false));
+    }
+
+    HoldOne prints(margin);
+    CHECK(prints.stream_begin(bars.data(), 1, "1", "1"));
+    std::uint64_t sequence = 0;
+    // The high is the nearer extreme on every non-flat bar.
+    for (int i = 1; i < count; ++i) {
+        const auto& bar = bars[i];
+        auto stamp = bar.timestamp;
+        for (double price : {bar.open, bar.high, bar.low, bar.close})
+            CHECK(prints.stream_push_tick({stamp++, ++sequence, price, 1}));
+        CHECK(prints.stream_advance_time(bar.timestamp + 60000));
+        CHECK(prints.seen == i + 1);
+    }
+    pineforge::ReportC actual{};
+    prints.fill_report(&actual);
+    compare_reports(expected, actual);
+    pineforge::BacktestEngine::free_report(&actual);
+    pineforge::BacktestEngine::free_report(&expected);
+    CHECK(prints.stream_end(false));
+}
+
+void native_price_admission() {
+    using namespace pineforge;
+    struct Host final : NativeStrategyHost {
+        void on_native_bar(const Bar&, const NativeDecisionContext&) override {}
+    };
+    NativeRunSpec spec;
+    spec.identity = {"price-admission", 1};
+    spec.input_tf = spec.script_tf = "1";
+    spec.tickerid = "TEST:PRICE";
+    spec.timezone = "UTC";
+    spec.initial_capital = 100;
+    spec.account_fx = spec.point_value = 1;
+    const Bar positive{1, 1, 1, 1, 1, 0};
+    const Bar zero{0, 0, 0, 0, 1, 60000};
+    const Bar negative{-1, -1, -1, -1, 1, 60000};
+    for (auto tolerance : {NativeFeedTolerance::None, NativeFeedTolerance::WarmupNonNegativeOHLC}) {
+        Host host;
+        spec.legacy_tolerance = tolerance;
+        CHECK(host.configure_native(spec).status == NativeSetupStatus::Applied);
+        CHECK(!host.stream_begin(&negative, 1, "1", "1"));
+        CHECK(host.last_error() == "bar[0].open must be non-negative");
+        CHECK(!host.stream_begin(&zero, 1, "1", "1"));
+        CHECK(host.last_error() == (tolerance == NativeFeedTolerance::None
+            ? "bar[0].volume must be non-negative finite or NaN (unavailable)"
+            : "stream warmup final close must be finite and positive"));
+        CHECK(host.stream_begin(&positive, 1, "1", "1"));
+        for (const auto& bar : {zero, negative}) {
+            CHECK(!host.stream_push_bar(bar));
+            CHECK(host.last_error() == "native confirmed bar has invalid OHLCV");
+            CHECK(!host.stream_push_tick({bar.timestamp, 1, bar.close, 1}));
+            CHECK(host.last_error() == "native tick price must be finite and positive");
+        }
+        CHECK(host.stream_end(false));
+    }
+
+    Host bars, ticks;
+    spec.legacy_tolerance = NativeFeedTolerance::BatchStructuralBars;
+    CHECK(bars.configure_native(spec).status == NativeSetupStatus::Applied);
+    CHECK(ticks.configure_native(spec).status == NativeSetupStatus::Applied);
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const Bar no_volume{-1, -1, -1, -1, nan, 60000};
+    CHECK(!bars.stream_begin(&no_volume, 1, "1", "1"));
+    CHECK(bars.last_error() == "bar[0].volume must be non-negative finite");
+    CHECK(bars.stream_begin(&positive, 1, "1", "1"));
+    CHECK(!bars.stream_push_bar(no_volume));
+    CHECK(!bars.stream_push_bar({-1, -2, -1, -1, 1, 60000}));
+    CHECK(!bars.stream_push_bar({-1, 0, -1, nan, 1, 60000}));
+    CHECK(bars.stream_push_bar(negative));
+    CHECK(bars.stream_end(false));
+    CHECK(ticks.stream_begin(&negative, 1, "1", "1"));
+    CHECK(!ticks.stream_push_tick({120000, 1, nan, 1}));
+    CHECK(ticks.last_error() == "native tick price must be finite");
+    CHECK(!ticks.stream_push_tick({120000, 1, -1, -1}));
+    CHECK(ticks.stream_push_tick({120000, 1, 0, 1}));
+    CHECK(ticks.stream_push_tick({120001, 2, -1, 1}));
+    CHECK(ticks.stream_end(false));
 }
 
 void cumulative_reports_do_not_change_continuation(int split) {
@@ -549,6 +720,9 @@ void lord_howe_confirmed_daily_successors() {
 }
 
 int main() {
+    signed_price_reports(0);
+    signed_price_reports(50);
+    native_price_admission();
     calendar_confirmed_reports_and_recovery();
     lord_howe_confirmed_daily_successors();
     for (int split : {15, 22, 29}) cumulative_reports_do_not_change_continuation(split);

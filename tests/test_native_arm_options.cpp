@@ -361,7 +361,7 @@ void book_scope_arms_into_the_book_authority() {
 }
 
 // ── Acceptance rules ────────────────────────────────────────────────────
-void acceptance_rules() {
+void only_closing_legs_accept_arm_options() {
     Host host;
     bool probed = false;
     host.calculation = [&](Host& base) {
@@ -390,7 +390,7 @@ void acceptance_rules() {
         out = status(host_close);
         CHECK(out.status == no::SubmitStatus::Accepted);
 
-        // A waiting transaction closes nothing and may not claim a book.
+        // Neither arm scope nor first-match timing grants an opening a handle.
         no::Request add = tx(1.0, "add");
         add.owner = no::WaitForApplied{parent, no::NativeArmVisibility::Working,
                                        no::NativeArmFirstMatch::AtArmPrint,
@@ -398,10 +398,11 @@ void acceptance_rules() {
         out = status(add);
         CHECK(out.status == no::SubmitStatus::Rejected);
         CHECK(out.reason && *out.reason == no::RequestRejectReason::InvalidOwner);
-        // ...but it may name the first-match rule.
         add.owner = no::WaitForApplied{parent, no::NativeArmVisibility::Working,
                                        no::NativeArmFirstMatch::AfterArmPrint};
-        CHECK(status(add).status == no::SubmitStatus::Accepted);
+        out = status(add);
+        CHECK(out.status == no::SubmitStatus::Rejected && !out.handle);
+        CHECK(out.reason == no::RequestRejectReason::InvalidOwner);
 
         // An unknown value is refused, never read as the default.
         no::Request reduce_leg = reduce(1.0, "r");
@@ -476,7 +477,7 @@ int main() {
     test("first match at a discrete print", first_match_at_a_discrete_print);
     test("book scope covers a later add", book_scope_covers_a_later_add);
     test("book scope arms into the book authority", book_scope_arms_into_the_book_authority);
-    test("acceptance rules", acceptance_rules);
+    test("only closing legs accept arm options", only_closing_legs_accept_arm_options);
     test("options fold only when set", options_fold_only_when_set);
     std::printf("%s native arm options: %d checks, %d failures\n",
                 failures == 0 ? "PASS" : "FAIL", checks, failures);

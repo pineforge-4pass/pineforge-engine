@@ -62,7 +62,7 @@
  *      the one-lot term was already zero there, so base and patched must agree.
  *
  * Every fixture uses mintick 0.01 on-tick prices, zero slippage, zero
- * commission and margin_call_enabled_ = false, so the only mechanism under test
+ * commission, so the only mechanism under test
  * is the admission comparison itself.
  */
 
@@ -123,7 +123,6 @@ public:
         qty_step_ = step;
         // All-in probes hold fully-leveraged positions; forced liquidation is
         // not the mechanism under test.
-        margin_call_enabled_ = false;
     }
     // 'L' = default long "L", 'A' = default long add "L2",
     // 'S' = default short "S", '.' = nothing.

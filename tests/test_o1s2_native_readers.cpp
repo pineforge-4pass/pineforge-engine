@@ -166,13 +166,16 @@ void core_handle_visitors() {
     // queue order, while an unrelated group and same-cohort member are absent.
     no::WorkingRequestCore grouped(run);
     incarnation = ordinal = 1;
-    auto cause_request = tx(2);
-    cause_request.capacity = no::PointBudget{1};
+    auto cause_request = tx(1);
+    // Only priced orders join a group (rules :179). The cause fills at
+    // 100 while the other bids rest below it, including the controls.
+    cause_request.trigger = no::Limit{100};
     cause_request.group = no::Member{41, 1, no::GroupEffect::Reduce};
     const auto cause = submit_core(grouped, cause_request, {}, incarnation, ordinal);
     REQUIRE(cause.handle);
     for (unsigned i = 0; i != 4; ++i) {
         auto sibling = tx(5);
+        sibling.trigger = no::Limit{99};
         sibling.group = no::Member{i == 3 ? 42U : 41U, i == 2 ? 1 : int(i + 2), no::GroupEffect::Reduce};
         REQUIRE(submit_core(grouped, sibling, {}, incarnation, ordinal).handle);
     }

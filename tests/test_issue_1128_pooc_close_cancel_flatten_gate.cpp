@@ -131,13 +131,15 @@ int run_case(const Case& c) {
             const Trade t0 = host.get_trade(0);
             const Trade t1 = host.get_trade(1);
             check_str("t0.entry_id", "base", t0.entry_id);
-            check_str("t0.exit_id", "__close__base", t0.exit_id);
+            // strategy.close("base") closed the seed.
+            check_str("t0.exit_id", "Close entry(s) order base", t0.exit_id);
             check_bool("t0.is_long", c.seed_long, t0.is_long);
             check_double("t0.qty", 1.0, t0.qty);
             check_int("t0.entry_bar_index", 0, t0.entry_bar_index);
             check_int("t0.exit_bar_index", 2, t0.exit_bar_index);
             check_str("t1.entry_id", "reopen", t1.entry_id);
-            check_str("t1.exit_id", "__close__", t1.exit_id);
+            // strategy.close_all closed the reopened lot.
+            check_str("t1.exit_id", "Close position order", t1.exit_id);
             check_bool("t1.is_long", c.seed_long, t1.is_long);
             check_double("t1.qty", 1.0, t1.qty);
             check_int("t1.entry_bar_index", 2, t1.entry_bar_index);
@@ -148,7 +150,8 @@ int run_case(const Case& c) {
         if (host.closed_trade_count() == 1U) {
             const Trade t0 = host.get_trade(0);
             check_str("t0.entry_id", "base", t0.entry_id);
-            check_str("t0.exit_id", "__close__", t0.exit_id);
+            // strategy.close_all closed the seed.
+            check_str("t0.exit_id", "Close position order", t0.exit_id);
             check_bool("t0.is_long", c.seed_long, t0.is_long);
             check_double("t0.qty", 1.0, t0.qty);
             check_int("t0.entry_bar_index", 0, t0.entry_bar_index);

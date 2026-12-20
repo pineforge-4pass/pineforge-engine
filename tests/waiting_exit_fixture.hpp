@@ -1,7 +1,6 @@
 #pragma once
 
 #include <pineforge/source/pine_strategy_host.hpp>
-#include "../src/native_execution_consumer.hpp"
 
 #include <array>
 #include <cstdint>
@@ -15,7 +14,6 @@
 namespace waiting_exit {
 using namespace pineforge;
 namespace no = native_order;
-using Handle = no::RequestHandle;
 constexpr double absent = std::numeric_limits<double>::quiet_NaN();
 
 inline void need(bool condition, const char* reason) {
@@ -46,25 +44,19 @@ public:
         fixture_retain_all_events();
     }
 
-    const no::WorkingRequestCore& book() const {
-        return NativeExecutionConsumer::bound(*this).request_core();
-    }
-
-    template<class Trigger = no::Limit>
-    Handle working(const char* label) const {
-        Handle result{};
-        for (const auto& w : native_working_requests()) {
-            if (w.definition->request.label != label
-                || !std::holds_alternative<Trigger>(w.definition->request.trigger)) continue;
-            need(result.incarnation == 0, "ambiguous working order");
-            result = w.definition->handle;
-        }
-        need(result.incarnation != 0, "missing original working order");
+    std::uint64_t working(const char* label) const {
+        std::uint64_t result = 0;
+        link_.standing_orders([&](const auto& order) {
+            if (order.id == label) {
+                need(result == 0, "ambiguous working order");
+                result = order.place;
+            }
+            return true;
+        });
         return result;
     }
 
-    // The projection can combine two legs in one row. Count by source id
-    // as well as capturing its first row; the kernel counts individual legs.
+    // A cover awaiting an opening can show both levels in one row.
     int projected(const char* label, pf_pending_order_v1_t* first = nullptr) const {
         int count = 0;
         const auto& view = pending_intent_view();
@@ -77,39 +69,6 @@ public:
         return count;
     }
 
-    int live_count(const char* label) const {
-        int count = 0;
-        for (const auto& row : book().live())
-            if (row.request().label == label) ++count;
-        return count;
-    }
-
-    void wait_for(Handle leg, Handle parent, bool visible = false,
-                  std::optional<no::OrderIntent> intent = std::nullopt) {
-        const auto before = native_working_request(leg);
-        need(before && leg != parent && book().find_live(parent), "missing leg or separate parent");
-        auto request = before->definition->request;
-        if (intent) request.intent = *intent;
-        const auto scope = std::holds_alternative<no::Transact>(request.intent)
-            ? no::NativeArmScope::OwnerLot : no::NativeArmScope::Book;
-        request.owner = no::WaitForApplied{parent, visible ? no::NativeArmVisibility::Working
-                                                          : no::NativeArmVisibility::PendingUntilArmed,
-                                           no::NativeArmFirstMatch::AtArmPrint, scope};
-        no::ReplaceOptions options;
-        options.keep_handle = true;
-        const auto changed = replace(leg, request, options);
-        need(changed.status == no::ReplaceStatus::Replaced && changed.successor == leg,
-             "waiting replacement did not retain the original handle");
-        const auto* live = book().find_live(leg);
-        const auto* wait = live ? std::get_if<no::Wait>(&live->authority) : nullptr;
-        need(wait && wait->parent == parent, "expected a live unarmed leg");
-        const auto* reduce = std::get_if<no::Reduce>(&request.intent);
-        if (const auto* size = reduce ? std::get_if<no::ExplicitUnits>(&reduce->size) : nullptr) {
-            const auto* units = std::get_if<no::RemainingUnits>(&live->remaining);
-            need(units && units->q == size->units, "missing fixed sibling reservation");
-        }
-        need(native_working_request(leg).has_value() == visible, "wrong reader visibility");
-    }
 };
 
 struct Checks {

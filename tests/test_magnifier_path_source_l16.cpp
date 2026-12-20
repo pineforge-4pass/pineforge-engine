@@ -66,7 +66,7 @@ void equal_path(const std::vector<Bar>& feed, const std::string& input,
     lower.bars = vector;
     owned.value = std::move(lower);
     CHECK(pineforge::native_bar_views_v1::native_intrabar_path_digest(lent, source.get())
-          == pineforge::native_run_spec_v3::native_intrabar_path_digest(owned));
+          == pineforge::native_run_spec_v4::native_intrabar_path_digest(owned));
     // Invalid fallback input is exercised by whole walks/digests only; the
     // kernel refuses it before a binary-search segment can be selected.
     if (!std::is_sorted(vector.begin(), vector.end(),
@@ -107,8 +107,7 @@ void path_and_window_differential() {
     auto unordered = minutes(75);
     unordered.back().timestamp = unordered.front().timestamp;
     equal_path(unordered, "1", "15");
-    // Session close truncation, overnight gaps and a late unresolved row:
-    // the last case must fall back for the WHOLE input, never just its suffix.
+    // Both paths skip the late row outside the session.
     const auto day = T + 9 * 3600000 + 15 * 60000;
     equal_path(minutes(375, day), "1", "15", "0915-1530");
     auto broken = minutes(375, day);
@@ -116,7 +115,7 @@ void path_and_window_differential() {
     equal_path(broken, "1", "15", "0915-1530");
     equal_path(minutes(390, T + 14 * 3600000 + 30 * 60000), "1", "1D",
                "0930-1600", "America/New_York");
-    // Split-session fallback still returns overlap rows in both windows.
+    // Both windows retain overlapping rows across a session break.
     equal_path(minutes(390, T + 9 * 3600000 + 30 * 60000), "1", "60",
                "0930-1200,1300-1600");
     auto raw = minutes(75);

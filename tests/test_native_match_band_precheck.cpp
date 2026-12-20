@@ -111,6 +111,8 @@ bool same(const Outcome& a, const Outcome& b) {
     CHECK(a.applied == b.applied);
     CHECK(a.unordered == 0);
     CHECK(b.unordered == 0);
+    if (failures != before && !a.error.empty())
+        std::fprintf(stderr, "  error: %s\n", a.error.c_str());
     return failures == before;
 }
 
@@ -161,13 +163,16 @@ void edge_books_match_the_full_evaluation() {
                 bool equal = same(checked, full);
                 // Without the row reuse, the pre-check also covers every row
                 // of every full rescan.
-                if (variant == 0 || live >= 8) {
+                if (equal && (variant == 0 || live >= 8)) {
                     const Outcome checked_rescan = run_edges(config, tape, {true, false});
                     const Outcome full_rescan = run_edges(config, tape, {false, false});
                     equal = same(checked_rescan, full_rescan) && equal;
                     equal = same(checked, full_rescan) && equal;
                 }
-                if (!equal) describe("edge", config);
+                if (!equal) {
+                    describe("edge", config);
+                    return;
+                }
                 totals.add(checked);
             }
         }
@@ -201,7 +206,10 @@ void randomized_books_match_the_full_evaluation() {
                 SwitchedBookHost full_host(config, {false, true});
                 const Outcome checked = k3_book::run_book(checked_host, config);
                 const Outcome full = k3_book::run_book(full_host, config);
-                if (!same(checked, full)) describe("randomized", config);
+                if (!same(checked, full)) {
+                    describe("randomized", config);
+                    return;
+                }
                 totals.add(checked);
             }
         }
@@ -218,6 +226,7 @@ void randomized_books_match_the_full_evaluation() {
 
 int main() {
     edge_books_match_the_full_evaluation();
+    if (failures) return 1;
     randomized_books_match_the_full_evaluation();
     std::printf("%d checks\n", checks);
     if (failures == 0) std::printf("test_native_match_band_precheck: ok\n");

@@ -8,6 +8,7 @@
  */
 
 #include <pineforge/ta.hpp>
+#include <pineforge/detail/diagnostic_input.hpp>
 #include <pineforge/na.hpp>
 #include <pineforge/run_failure.hpp>
 #include <pineforge/ta_compare_band.hpp>
@@ -24,6 +25,9 @@ namespace ta {
 
 namespace {
 
+double linreg_value(const detail::TaSamples&, int, double);
+double correlation_value(const detail::TaSamples&, const detail::TaSamples&, int);
+
 // The tolerant `<=` (ta_compare_band.hpp): the band that used to live
 // here is the engine-wide constant now that ta.dmi decides on it too.
 bool percentrank_less_equal(double lhs, double rhs) {
@@ -38,18 +42,17 @@ bool percentrank_less_equal(double lhs, double rhs) {
 Linreg::Linreg(int length) : length_(length) {}
 
 double Linreg::compute(double src, double offset) {
-    // A negative length has no window: nothing is kept, so the trim below has
-    // nothing to take out, and the value is na on every bar. (A length of 0
-    // needs no branch: its one value leaves as it enters.)
+    // A negative length has no window and the value is na on every bar.
     if (length_ < 0) {
         return na<double>();
     }
-    // Pine parity: one slot per bar; na values stay in the window (ta.linreg includes na).
-    buffer_.push_back(src);
-    while ((int)buffer_.size() > length_) {
-        buffer_.pop_front();
-    }
+    detail::append_window_sample(buffer_, src, static_cast<std::size_t>(length_));
 
+    return linreg_value(buffer_, length_, offset);
+}
+
+namespace {
+double linreg_value(const detail::TaSamples& buffer_, int length_, double offset) {
     int N = (int)buffer_.size();
     if (N < length_) {
         return na<double>();
@@ -77,6 +80,7 @@ double Linreg::compute(double src, double offset) {
     double intercept = (sum_y - slope * sum_x) / N;
     return intercept + slope * (N - 1 - offset);
 }
+}  // namespace
 
 // --- PercentRank ---
 
@@ -98,10 +102,7 @@ double PercentRank::compute(double src) {
     if (length_ < 0) {
         return na<double>();
     }
-    buffer_.push_back(src);
-    while (static_cast<long long>(buffer_.size()) > static_cast<long long>(length_) + 1) {
-        buffer_.pop_front();
-    }
+    detail::append_window_sample(buffer_, src, static_cast<std::size_t>(length_) + 1);
 
     if (static_cast<long long>(buffer_.size()) < static_cast<long long>(length_) + 1) {
         return na<double>();
@@ -165,22 +166,30 @@ double ValueWhen::compute(bool condition, double source, int occurrence) {
 Correlation::Correlation(int length) : length_(length) {}
 
 double Correlation::compute(double src1, double src2) {
-    x_buffer_.push_back(src1);
-    y_buffer_.push_back(src2);
-    if ((int)x_buffer_.size() > length_) { x_buffer_.pop_front(); y_buffer_.pop_front(); }
+    const auto keep = static_cast<std::size_t>(std::max(length_, 0));
+    detail::append_window_sample(x_buffer_, src1, keep);
+    detail::append_window_sample(y_buffer_, src2, keep);
+    return correlation_value(x_buffer_, y_buffer_, length_);
+}
+
+namespace {
+double correlation_value(const detail::TaSamples& x_buffer_, const detail::TaSamples& y_buffer_,
+                         int length_) {
     int n = (int)x_buffer_.size();
     if (n < length_) return na<double>();
     double sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0;
     for (int i = 0; i < n; i++) {
-        sx += x_buffer_[i]; sy += y_buffer_[i];
-        sxx += x_buffer_[i] * x_buffer_[i];
-        syy += y_buffer_[i] * y_buffer_[i];
-        sxy += x_buffer_[i] * y_buffer_[i];
+        const double x = x_buffer_[i], y = y_buffer_[i];
+        sx += x; sy += y;
+        sxx += x * x;
+        syy += y * y;
+        sxy += x * y;
     }
     double den = std::sqrt((n * sxx - sx * sx) * (n * syy - sy * sy));
     if (den == 0) return 0.0;
     return (n * sxy - sx * sy) / den;
 }
+}  // namespace
 
 // ============================================================================
 // PercentileWindow
@@ -190,70 +199,149 @@ PercentileWindow::PercentileWindow(int length)
     : PercentileWindow(length > 0 ? static_cast<std::size_t>(length) : 0, ObservedLength{}) {}
 
 PercentileWindow::PercentileWindow(std::size_t length, ObservedLength) : length_(length) {
-    ranked_.reserve(length_);
+    const auto cache = detail::ta_share(2, 1);
+    // Keep the vector's length error for an unrepresentable public result.
+    if (!length_ || length_ > ranked_.max_size() ||
+        (length_ - 1) / detail::WindowValues<double>::kChunk < cache.page_limit())
+        ranked_.reserve(length_);
+    else
+        paged_.emplace(0, cache);
+}
+
+// A checkpoint owns the ranks, not a caller's optional vector export.
+// Reserve the full resident length so a later insert cannot double past it.
+PercentileWindow::PercentileWindow(const PercentileWindow& other)
+    : length_(other.length_), history_(other.history_), paged_(other.paged_),
+      entered_at_(other.entered_at_) {
+    if (!paged_) {
+        ranked_.reserve(length_);
+        ranked_ = other.ranked_;
+    }
+}
+
+PercentileWindow& PercentileWindow::operator=(const PercentileWindow& other) {
+    if (this == &other) return *this;
+    if (paged_ || other.paged_ || length_ != other.length_)
+        return *this = PercentileWindow(other);
+    history_ = other.history_;
+    ranked_ = other.ranked_;
+    entered_at_ = other.entered_at_;
+    return *this;
+}
+
+void PercentileWindow::update(double src, bool replace) {
+    if (!length_) return;
+    const auto count = history_.size();
+    const bool again = replace && count;
+    const bool evict = !again && count == length_;
+    const double left = evict ? history_.front() : 0.0;
+    const auto matches = [left](double held) {
+        return is_na(left) ? is_na(held) : held == left;
+    };
+    if (again) history_.replace_back(src);
+    else detail::append_window_sample(history_, src, length_);
+
+    // A repeat removes just its own insertion. Putting the evicted value
+    // back at its first match and immediately removing it would cancel.
+    if (!paged_) {
+        if (again) ranked_.erase(ranked_.begin() + entered_at_);
+        else if (evict) ranked_.erase(std::find_if(ranked_.begin(), ranked_.end(), matches));
+        const auto at = std::find_if(ranked_.begin(), ranked_.end(),
+                                     [src](double held) { return held > src; });
+        entered_at_ = static_cast<std::size_t>(at - ranked_.begin());
+        ranked_.insert(at, src);
+        return;
+    }
+    auto& ranks = *paged_;
+    if (ranks.size() < history_.size())
+        ranks.grow(std::min(length_, history_.capacity()), 0);
+    std::size_t hole = again ? entered_at_ : count;
+    if (evict) {
+        // The oldest value has a match, possibly in the final slot.
+        hole = 0;
+        while (hole + 1 < count && !matches(ranks[hole])) ++hole;
+    }
+    // Find the first strictly greater held value after removal. A missing
+    // value can sit between ordinary numbers, so this is not a binary search.
+    entered_at_ = 0;
+    for (std::size_t i = 0; i < count; ++i) {
+        if (i == hole) continue;
+        if (ranks[i] > src) break;
+        ++entered_at_;
+    }
+    // Shift only the interval between the removed and inserted ranks.
+    for (auto i = hole; i > entered_at_; --i) ranks.write(i, ranks[i - 1]);
+    for (auto i = hole; i < entered_at_; ++i) ranks.write(i, ranks[i + 1]);
+    ranks.write(entered_at_, src);
+}
+
+PercentileWindow::RankedView PercentileWindow::push_paged(double src) {
+    update(src, false);
+    if (paged_ && !ranked_.empty()) std::vector<double>().swap(ranked_);
+    return RankedView(*this);
+}
+
+PercentileWindow::RankedView PercentileWindow::repush_paged(double src) {
+    update(src, true);
+    if (paged_ && !ranked_.empty()) std::vector<double>().swap(ranked_);
+    return RankedView(*this);
+}
+
+const std::vector<double>* PercentileWindow::export_ranked() {
+    if (!length_ || history_.size() < length_) return nullptr;
+    if (paged_) {
+        ranked_.resize(length_);
+        for (std::size_t i = 0; i < length_; ++i) ranked_[i] = (*paged_)[i];
+    }
+    return &ranked_;
 }
 
 const std::vector<double>* PercentileWindow::push(double src) {
-    if (length_ == 0) return nullptr;
-    left_at_ = npos;
-    if (history_.size() == length_) {
-        const double left = history_.front();
-        history_.pop_front();
-        const auto at = std::find_if(ranked_.begin(), ranked_.end(), [&](double held) {
-            return is_na(left) ? is_na(held) : held == left;
-        });
-        left_at_ = static_cast<std::size_t>(at - ranked_.begin());
-        left_value_ = left;
-        ranked_.erase(at);
-    }
-    history_.push_back(src);
-    // na compares false both ways: nothing held is greater than an na value,
-    // and an na held value is greater than nothing.
-    const auto at = std::find_if(ranked_.begin(), ranked_.end(),
-                                 [&](double held) { return held > src; });
-    entered_at_ = static_cast<std::size_t>(at - ranked_.begin());
-    ranked_.insert(at, src);
-    return history_.size() == length_ ? &ranked_ : nullptr;
+    update(src, false);
+    return export_ranked();
 }
 
 const std::vector<double>* PercentileWindow::repush(double src) {
-    if (entered_at_ == npos) return push(src);
-    ranked_.erase(ranked_.begin() + entered_at_);
-    history_.pop_back();
-    if (left_at_ != npos) {
-        ranked_.insert(ranked_.begin() + left_at_, left_value_);
-        history_.push_front(left_value_);
-    }
-    return push(src);
-}
-
-// Element ceil(pct/100 * n) - 1 of the ranked window, clamped to its ends.
-double nearest_rank_of(const std::vector<double>* ranked, double percentage) {
-    if (ranked == nullptr || ranked->empty()) return na<double>();
-    const auto n = ranked->size();
-    const double rank = std::ceil(percentage / 100.0 * n);
-    if (std::isnan(rank)) return na<double>();
-    if (rank >= static_cast<double>(n)) return ranked->back();
-    return (*ranked)[static_cast<std::size_t>(std::max(rank, 1.0)) - 1];
+    update(src, true);
+    return export_ranked();
 }
 
 namespace {
 
-// The ranked window read at k = pct/100 * n - 0.5, clamped to [0, n - 1]:
-// the two elements around k weighted by its fraction (an na one makes the
-// value na, however small its weight), the last element at k = n - 1.
-double linear_interpolation_of(const std::vector<double>* ranked, double percentage) {
-    if (ranked == nullptr) return na<double>();
-    const int n = static_cast<int>(ranked->size());
-    const double k = std::min(std::max(percentage / 100.0 * n - 0.5, 0.0), n - 1.0);
-    if (std::isnan(k)) return na<double>();
-    const int lo = static_cast<int>(std::floor(k));
-    if (lo >= n - 1) return (*ranked)[n - 1];
-    const double frac = k - lo;
-    return (*ranked)[lo] * (1.0 - frac) + (*ranked)[lo + 1] * frac;
+// Element ceil(pct/100 * n) - 1 of the ranked window, clamped to its ends.
+template<class Ranks>
+double select_nearest(const Ranks& ranked, double percentage) {
+    const auto n = ranked.size();
+    if (!n) return na<double>();
+    const double rank = std::ceil(percentage / 100.0 * n);
+    if (std::isnan(rank)) return na<double>();
+    if (rank >= static_cast<double>(n)) return ranked[n - 1];
+    return ranked[static_cast<std::size_t>(std::max(rank, 1.0)) - 1];
 }
 
 }  // namespace
+
+double nearest_rank_of(const std::vector<double>* ranked, double percentage) {
+    return ranked ? select_nearest(*ranked, percentage) : na<double>();
+}
+
+double PercentileWindow::RankedView::nearest_rank(double percentage) const {
+    return select_nearest(*this, percentage);
+}
+
+// The ranked window read at k = pct/100 * n - 0.5, clamped to [0, n - 1]:
+// the two elements around k weighted by its fraction (an na one makes the
+// value na, however small its weight), the last element at k = n - 1.
+double PercentileWindow::RankedView::linear_interpolation(double percentage) const {
+    if (!size_) return na<double>();
+    const auto n = size_;
+    const double k = std::min(std::max(percentage / 100.0 * n - 0.5, 0.0), n - 1.0);
+    if (std::isnan(k)) return na<double>();
+    const auto lo = static_cast<std::size_t>(std::floor(k));
+    if (lo >= n - 1) return (*this)[n - 1];
+    const double frac = k - lo;
+    return (*this)[lo] * (1.0 - frac) + (*this)[lo + 1] * frac;
+}
 
 // ============================================================================
 // PercentileNearestRank
@@ -262,7 +350,7 @@ double linear_interpolation_of(const std::vector<double>* ranked, double percent
 PercentileNearestRank::PercentileNearestRank(int length) : window_(length) {}
 
 double PercentileNearestRank::compute(double src, double percentage) {
-    return nearest_rank_of(window_.push(src), percentage);
+    return window_.push_paged(src).nearest_rank(percentage);
 }
 
 // ============================================================================
@@ -272,40 +360,20 @@ double PercentileNearestRank::compute(double src, double percentage) {
 PercentileLinearInterpolation::PercentileLinearInterpolation(int length) : window_(length) {}
 
 double PercentileLinearInterpolation::compute(double src, double percentage) {
-    return linear_interpolation_of(window_.push(src), percentage);
+    return window_.push_paged(src).linear_interpolation(percentage);
 }
 
 // --- Linreg ---
 double Linreg::recompute(double src, double offset) {
     if (buffer_.empty()) return compute(src, offset);
-    buffer_.back() = src;
-
-    int N = (int)buffer_.size();
-    if (N < length_) return na<double>();
-
-    double sum_x = 0.0, sum_y = 0.0, sum_xy = 0.0, sum_x2 = 0.0;
-    for (int i = 0; i < N; i++) {
-        double y = buffer_[i];
-        if (is_na(y)) return na<double>();
-        double x = (double)i;
-        sum_x += x;
-        sum_y += y;
-        sum_xy += x * y;
-        sum_x2 += x * x;
-    }
-
-    double denom = N * sum_x2 - sum_x * sum_x;
-    if (denom == 0.0) return sum_y / N;
-
-    double slope = (N * sum_xy - sum_x * sum_y) / denom;
-    double intercept = (sum_y - slope * sum_x) / N;
-    return intercept + slope * (N - 1 - offset);
+    buffer_.replace_back(src);
+    return linreg_value(buffer_, length_, offset);
 }
 
 // --- PercentRank ---
 double PercentRank::recompute(double src) {
     if (buffer_.empty()) return compute(src);
-    buffer_.back() = src;
+    buffer_.replace_back(src);
 
     if (static_cast<long long>(buffer_.size()) < static_cast<long long>(length_) + 1) return na<double>();
 
@@ -335,32 +403,20 @@ double ValueWhen::recompute(bool condition, double source, int occurrence) {
 // --- Correlation ---
 double Correlation::recompute(double src1, double src2) {
     if (x_buffer_.empty()) return compute(src1, src2);
-    x_buffer_.back() = src1;
-    y_buffer_.back() = src2;
+    x_buffer_.replace_back(src1);
+    y_buffer_.replace_back(src2);
 
-    int n = (int)x_buffer_.size();
-    if (n < length_) return na<double>();
-
-    double sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0;
-    for (int i = 0; i < n; i++) {
-        sx += x_buffer_[i]; sy += y_buffer_[i];
-        sxx += x_buffer_[i] * x_buffer_[i];
-        syy += y_buffer_[i] * y_buffer_[i];
-        sxy += x_buffer_[i] * y_buffer_[i];
-    }
-    double den = std::sqrt((n * sxx - sx * sx) * (n * syy - sy * sy));
-    if (den == 0) return 0.0;
-    return (n * sxy - sx * sy) / den;
+    return correlation_value(x_buffer_, y_buffer_, length_);
 }
 
 // --- PercentileNearestRank ---
 double PercentileNearestRank::recompute(double src, double percentage) {
-    return nearest_rank_of(window_.repush(src), percentage);
+    return window_.repush_paged(src).nearest_rank(percentage);
 }
 
 // --- PercentileLinearInterpolation ---
 double PercentileLinearInterpolation::recompute(double src, double percentage) {
-    return linear_interpolation_of(window_.repush(src), percentage);
+    return window_.repush_paged(src).linear_interpolation(percentage);
 }
 
 // ============================================================================
@@ -385,13 +441,14 @@ std::vector<double> pivot_point_levels(const std::string& method,
     std::vector<double> out(11, na<double>());
     out[0] = P;
 
-    if (method == "Traditional") {
+    const auto code = pineforge::detail::input_code(method);
+    if (code == DiagnosticCode::standard_levels) {
         // The anchored form's formulas, operation by operation.
         pivot_levels_of(PivotLevelsType::Traditional, na<double>(), high, low, close,
                         na<double>(), out.data());
         return out;
     }
-    if (method == "Fibonacci") {
+    if (code == DiagnosticCode::ratio_levels) {
         double range = high - low;
         double S1 = P - 0.382 * range;
         double S2 = P - 0.618 * range;
@@ -404,7 +461,7 @@ std::vector<double> pivot_point_levels(const std::string& method,
         out[5] = R3; out[6] = S3;
         return out;
     }
-    if (method == "Woodie") {
+    if (code == DiagnosticCode::weighted_levels) {
         P = (high + low + 2.0 * close) / 4.0;
         out[0] = P;
         double S1 = 2.0 * P - high;
@@ -421,7 +478,7 @@ std::vector<double> pivot_point_levels(const std::string& method,
         out[7] = R4; out[8] = S4;
         return out;
     }
-    if (method == "Classic") {
+    if (code == DiagnosticCode::range_levels) {
         double S1 = 2.0 * P - high;
         double R1 = 2.0 * P - low;
         double S2 = P - (high - low);
@@ -436,7 +493,7 @@ std::vector<double> pivot_point_levels(const std::string& method,
         out[7] = R4; out[8] = S4;
         return out;
     }
-    if (method == "DM") {
+    if (code == DiagnosticCode::directional_levels) {
         double x;
         if (close == high)       x = high + 2.0 * low + close;
         else if (close == low)   x = 2.0 * high + low + close;
@@ -448,7 +505,7 @@ std::vector<double> pivot_point_levels(const std::string& method,
         out[1] = R1; out[2] = S1;
         return out;
     }
-    if (method == "Camarilla") {
+    if (code == DiagnosticCode::close_levels) {
         double r = high - low;
         double S1 = close - r * 1.1 / 12.0;
         double S2 = close - r * 1.1 / 6.0;
@@ -562,15 +619,19 @@ void pivot_levels_of(PivotLevelsType type, double o, double h, double l, double 
 } // namespace
 
 PivotLevelsType pivot_levels_type(const std::string& name) {
-    if (name == "Traditional") return PivotLevelsType::Traditional;
-    if (name == "Fibonacci") return PivotLevelsType::Fibonacci;
-    if (name == "Woodie") return PivotLevelsType::Woodie;
-    if (name == "Classic") return PivotLevelsType::Classic;
-    if (name == "DM") return PivotLevelsType::DM;
-    if (name == "Camarilla") return PivotLevelsType::Camarilla;
+    switch (pineforge::detail::input_code(name)) {
+    case DiagnosticCode::standard_levels: return PivotLevelsType::Traditional;
+    case DiagnosticCode::ratio_levels: return PivotLevelsType::Fibonacci;
+    case DiagnosticCode::weighted_levels: return PivotLevelsType::Woodie;
+    case DiagnosticCode::range_levels: return PivotLevelsType::Classic;
+    case DiagnosticCode::directional_levels: return PivotLevelsType::DM;
+    case DiagnosticCode::close_levels: return PivotLevelsType::Camarilla;
+    default: break;
+    }
     throw coded<std::invalid_argument>(
         RunFailureCode::pine_invalid_argument,
-        {{"function", "ta.pivot_point_levels"}, {"argument", "type"}, {"rule", "unknown_option"}},
+        {{"function", DiagnosticCode::pivot_levels}, {"argument", DiagnosticCode::kind},
+         {"rule", "unknown_option"}},
         "pivot point levels: unknown type '" + name + "'");
 }
 
@@ -592,7 +653,7 @@ std::vector<double> PivotPointLevels::compute(PivotLevelsType type, bool anchor,
     if (developing && type == PivotLevelsType::Woodie) {
         throw coded<std::runtime_error>(
             RunFailureCode::pine_invalid_argument,
-            {{"function", "ta.pivot_point_levels"}, {"argument", "developing"},
+            {{"function", DiagnosticCode::pivot_levels}, {"argument", "developing"},
              {"rule", "unsupported_combination"}},
             "pivot point levels: the Woodie type has no developing levels (a Woodie "
             "period's levels need the open of the period after it)");

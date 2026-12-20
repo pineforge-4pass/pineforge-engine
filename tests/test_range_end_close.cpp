@@ -102,7 +102,7 @@ namespace {
 constexpr int64_t kDay = 86'400'000;
 
 // Scripted probe: fixed qty 1, commission and slippage per constructor,
-// 1x margin, margin-call emulation off. 'L' / 'S' place a market entry that
+// margin rates 0 (no margin call). 'L' / 'S' place a market entry that
 // fills on the next bar's open; 'C' closes everything; '.' does nothing.
 class Probe : public pineforge::source::PineStrategyHost {
 public:
@@ -113,13 +113,12 @@ public:
         default_qty_value_ = 1.0;
         commission_type_ = CommissionType::PERCENT;
         commission_value_ = commission_pct;
-        margin_long_ = 100.0;
-        margin_short_ = 100.0;
+        margin_long_ = 0.0;
+        margin_short_ = 0.0;
         pyramiding_ = pyramiding;
         process_orders_on_close_ = false;
         slippage_ = slippage_ticks;
         set_syminfo_mintick(0.01);
-        margin_call_enabled_ = false;
     }
     std::string script;
     void on_source_bar(const Bar& /*bar*/) override {

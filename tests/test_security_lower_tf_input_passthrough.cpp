@@ -1,8 +1,7 @@
 // Tests for request.security_lower_tf input-passthrough path: when the
 // requested TF is >= input_tf and < script_tf the engine returns the
 // real input bars (raw or aggregated) instead of synthesising sub-bars
-// from the parent chart bar. Covers the four cases enumerated in the
-// implementation plan.
+// from the parent chart bar.
 #include <cassert>
 #include <cmath>
 #include <iostream>
@@ -100,6 +99,29 @@ void test_req_equals_script_rejected() {
     std::cout << "test_req_equals_script_rejected passed.\n";
 }
 
+// The session's last minute shares the preceding hour's bucket.
+// Keep the complete hour and leave the extra minute out of its close.
+void test_complete_hour_before_short_remainder() {
+    InputPassthroughHarness strat("60");
+    strat.set_syminfo_timezone("UTC");
+    strat.set_syminfo_session("1725-0500,0845-1346:23456");
+    constexpr int64_t start = 1704153600000LL + (12 * 60 + 45) * 60000LL;
+    auto minutes = make_minute_bars(61);
+    for (auto& bar : minutes) bar.timestamp += start;
+    const Bar chart{1, 61, 1, 61, 610, start};
+    const bool installed = strat.set_aux_security_feed(minutes.data(), 61, "1");
+    if (!installed)
+        std::cerr << "NOT COMPARED: minute feed installed " << installed
+                  << "/1: " << strat.last_error() << '\n';
+    assert(installed);
+    strat.run(&chart, 1, "120", "120");
+    if (!strat.last_error().empty() || strat.per_bar_arrays.size() != 1)
+        std::cerr << "NOT COMPARED: error '" << strat.last_error()
+                  << "'/empty, chart bars " << strat.per_bar_arrays.size() << "/1\n";
+    assert(strat.last_error().empty() && strat.per_bar_arrays.size() == 1);
+    assert(strat.per_bar_arrays.front() == std::vector<double>{60.0});
+}
+
 void test_req_below_input_uses_synthesis() {
     InputPassthroughHarness strat("1");
     std::vector<Bar> bars;
@@ -116,15 +138,42 @@ void test_req_below_input_uses_synthesis() {
     std::cout << "test_req_below_input_uses_synthesis passed.\n";
 }
 
-void test_req_non_divisor_of_script_rejected() {
-    InputPassthroughHarness strat("7");
-    auto bars = make_minute_bars(120);
-    strat.run(bars.data(), static_cast<int>(bars.size()),
-              "1", "60", false, 4, MagnifierDistribution::ENDPOINTS);
-    assert(!strat.last_error().empty());
-    assert(strat.last_error().find(
-        "must evenly divide script timeframe") != std::string::npos);
-    std::cout << "test_req_non_divisor_of_script_rejected passed.\n";
+void test_lower_arrays_by_end() {
+    const auto check = [](const char* input, const char* chart, const char* requested,
+                          int minutes, int n, const std::vector<std::vector<double>>& expected) {
+        InputPassthroughHarness strat(requested);
+        strat.set_syminfo_timezone("UTC");
+        strat.set_syminfo_session("24x7");
+        auto bars = make_minute_bars(n);
+        for (auto& bar : bars) bar.timestamp = 1704067200000LL + bar.timestamp * minutes;
+        strat.run(bars.data(), n, input, chart);
+        const auto& actual = strat.per_bar_arrays;
+        if (!strat.last_error().empty() || actual.size() != expected.size())
+            std::cerr << "NOT COMPARED: " << requested << " error '" << strat.last_error()
+                      << "'/empty, chart bars " << actual.size() << '/' << expected.size() << '\n';
+        assert(strat.last_error().empty() && actual.size() == expected.size());
+        for (std::size_t i = 0; i < actual.size(); ++i) {
+            if (actual[i].size() != expected[i].size())
+                std::cerr << "NOT COMPARED: " << requested << " chart bar " << i << " elements "
+                          << actual[i].size() << '/' << expected[i].size() << '\n';
+            assert(actual[i] == expected[i]);
+        }
+    };
+    // Monday 2024-01-01 starts the week and the year. Price n closes day n;
+    // 1440 minutes ends once a day, including the seventh day of each week.
+    check("1D", "1W", "1440", 1440, 28, {
+        {1, 2, 3, 4, 5, 6, 7}, {8, 9, 10, 11, 12, 13, 14},
+        {15, 16, 17, 18, 19, 20, 21}, {22, 23, 24, 25, 26, 27, 28}});
+    // Pairs end on even days. Split at 7, 14, 21 and 28: 8 and 22 finish
+    // pairs begun the week before; 14 and 28 close exactly with the week.
+    check("1D", "1W", "2D", 1440, 28, {{2, 4, 6}, {8, 10, 12, 14},
+                                        {16, 18, 20}, {22, 24, 26, 28}});
+    // Ends 45 | 90 | 135, 180 by rule 24: divide by 15 for the closing prices.
+    check("15", "60", "45", 15, 12, {{3}, {6}, {9, 12}});
+    // Minute n closes at n. Multiples of seven through 60 end at 56;
+    // the group starting then closes at 63, and the last full one at 119.
+    check("1", "60", "7", 1, 120, {{7, 14, 21, 28, 35, 42, 49, 56},
+                                   {63, 70, 77, 84, 91, 98, 105, 112, 119}});
 }
 
 }  // namespace
@@ -133,8 +182,9 @@ int main() {
     test_req_equals_input_raw_passthrough();
     test_req_between_input_and_script_aggregated();
     test_req_equals_script_rejected();
+    test_complete_hour_before_short_remainder();
     test_req_below_input_uses_synthesis();
-    test_req_non_divisor_of_script_rejected();
+    test_lower_arrays_by_end();
     std::cout << "All test_security_lower_tf_input_passthrough tests passed.\n";
     return 0;
 }

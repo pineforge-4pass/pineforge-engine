@@ -267,6 +267,29 @@ def test_trade_spool_boundary_bytes(tmp_path, monkeypatch, count):
         assert len(json.loads(outcome.report)["trades"]) == count
 
 
+def test_trade_spool_reuses_encoder_across_flushes(tmp_path, monkeypatch):
+    # Starting a new batch must not rebuild the encoder or change the row bytes.
+    trades = [_trade(i + 1, pnl=-0.0 if i % 2 else 1e-7)
+              for i in range(run_json._STREAM_BATCH_RECORDS + 1)]
+    expected = b",".join(map(_trade_text, trades))
+    initialize = json.JSONEncoder.__init__
+    setups = 0
+
+    def observed(self, *args, **kwargs):
+        nonlocal setups
+        setups += 1
+        initialize(self, *args, **kwargs)
+
+    with _sink_case(tmp_path, [_point(0), *trades]) as (sink, library, report):
+        with monkeypatch.context() as patch:
+            patch.setattr(json.JSONEncoder, "__init__", observed)
+            sink.verify(library, 1, report)
+        spool = sink._trades_spool.file
+        spool.seek(0)
+        assert spool.read().encode("ascii") == expected
+        assert setups <= 1
+
+
 @pytest.mark.parametrize("count", (511, 512, 513, 1024, 4097))
 def test_trade_spool_joins_replace_row_writes(tmp_path, monkeypatch, count):
     trades = [_trade(i + 1) for i in range(count)]

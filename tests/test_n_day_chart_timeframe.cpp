@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <cstdio>
 #include <cstdint>
 #include <limits>
@@ -419,9 +420,8 @@ void stream_tick_labels() {
     assert(probe.stream_push_tick(last));
     assert(probe.stream_advance_time(local_stamp(3, 18)));
     assert(probe.rows.size() == 1);
-    // The old observed-tick path uses the 17:00 daily compatibility label,
-    // floored at the session after warmup, even on a multi-day chart.
-    assert(probe.rows[0].stamp == local_stamp(1, 17));
+    // The first session after warmup opens at 18:00 on the symbol clock.
+    assert(probe.rows[0].stamp == local_stamp(1, 18));
     assert(probe.rows[0].index == 0);
     assert(probe.rows[0].open == warmup.open);
     assert(probe.rows[0].close == last.price);
@@ -547,17 +547,21 @@ void selected_own_bar_timeframes() {
                  thursday + day,     // January 2
                  thursday + 2 * day, // January 3
                  thursday + 3 * day}, day, false); // January 4
+    // Source: cap-hcm1, case A (tv_trades.csv 8f5d42f7, metrics.json 72a88bb3)
+    check("1M", {thursday, date(1970, 2, 1), date(1970, 3, 1)}, 31 * day, true);
+    // Source: cap-hcw1, case A (tv_trades.csv 72b6ff44, metrics.json 397b380f)
+    // expectation corrected: unsupported -> supported, because 1W is a selected chart token.
     check("1W", {monday,            // January 5
                  monday + 7 * day,  // January 12
                  monday + 14 * day, // January 19
-                 monday + 21 * day}, 7 * day, false); // January 26
+                 monday + 21 * day}, 7 * day, true); // January 26
 }
 
 void selected_controls(const std::vector<Bar>& bars) {
     const auto window = selected_window(bars);
     // These non-partition charts have a chart timeframe the selected count does
-    // not plan: count_retained (selected_window_plan.cpp) admits only eight
-    // intraday script tokens. The run is refused at begin as an unsupported
+    // not plan: count_retained (selected_window_plan.cpp) rejects these
+    // spellings. The run is refused at begin as an unsupported
     // window mode that names the chart timeframe.
     // expectation corrected: engine_invariant -> window_mode_unsupported, because
     // an unsupported chart timeframe is the caller's mode, not an engine fault.
@@ -1197,6 +1201,30 @@ void calendar_request_tail() {
 }
 
 void calendar_stream_and_live_controls() {
+    // Derived from the engine's stream contract; no TradingView reading.
+    // Each half day takes three inputs. Warm up one input into the third bar.
+    {
+        const auto bars = calendar_inputs(9);
+        CalendarTailProbe half_day("720", false, false);
+        const bool began = half_day.stream_begin(bars.data(), 7, "240", "720");
+        assert(began);
+        assert(half_day.rows.size() == 2);
+        assert(!half_day.rows[0].islast && !half_day.rows[1].islast);
+
+        const bool continued = half_day.stream_push_bar(bars[7]);
+        assert(continued);
+        assert(half_day.rows.size() == 2);
+        assert(!half_day.rows.back().islast);
+
+        const bool completed = half_day.stream_push_bar(bars[8]);
+        assert(completed);
+        assert(half_day.rows.size() == 3);
+        calendar_bar_equal(half_day.rows.back().bar, calendar_fold(bars, 6, 9, bars[6].timestamp));
+        assert(half_day.rows.back().islast);
+        const bool ended = half_day.stream_end(false);
+        assert(ended);
+    }
+
     for (const auto& test : calendar_cases) {
         const int complete_inputs = test.boundaries[2] * 6;
         const auto input = calendar_inputs(complete_inputs + test.tail_inputs);
@@ -1948,42 +1976,99 @@ void timeframe_change_n_day_intraday() {
     }
 }
 
-void selected_calendar_refusals() {
+void selected_calendar_bounds() {
     constexpr auto hour = day / 24;
     constexpr auto minute = hour / 60;
     std::vector<Bar> bars;
     for (int i = 1; i <= 4; ++i)
         bars.push_back({10.0, 10.0, 10.0, 10.0, 1.0, i * hour});
 
-    const auto check = [&](std::int64_t start, const char* chart_timezone,
-                           const char* code, const char* args) {
-        Probe chart(Action::Hold);
+    const auto run_window = [&](Probe& chart, std::int64_t start, std::int64_t end_ms,
+                                const char* chart_timezone, const char* session) {
         auto handle = static_cast<pf_strategy_t>(&chart);
         strategy_set_syminfo_timezone(handle, "UTC");
-        strategy_set_syminfo_session(handle, "24x7");
+        strategy_set_syminfo_session(handle, session);
         strategy_set_chart_timezone(handle, chart_timezone);
         auto window = selected_window(bars);
         window.start_ms = start;
-        window.end_ms = bars.back().timestamp + hour;
+        window.end_ms = end_ms;
         assert(strategy_set_selected_window_v1(handle, &window) == 0);
         chart.run(bars.data(), static_cast<int>(bars.size()), "60", "60", false, 4,
                   MagnifierDistribution::ENDPOINTS);
-        const std::string actual_code = strategy_get_last_error_code(handle);
-        const std::string actual_args = strategy_get_last_error_args(handle);
-        std::fprintf(stderr, "selected calendar expected_code=%s actual_code=%s actual_args=%s last_run_status=%d\n",
-                     code, actual_code.c_str(), actual_args.c_str(), chart.last_run_status());
-        assert(actual_code == code);
-        assert(actual_args == args);
+        return handle;
+    };
+    // The end of a report does not bound the batch's source callbacks.
+    {
+        Probe chart(Action::Hold);
+        const auto handle = run_window(chart, hour, 5 * hour + minute, "UTC", "24x7");
+        assert(std::string(strategy_get_last_error_code(handle)).empty());
+        assert(chart.last_error().empty() && chart.last_run_status() == 0);
+        assert(chart.native_state().kind == NativeLifecycleKind::Completed);
+        trace(chart, {hour, 2 * hour, 3 * hour, 4 * hour});
+    }
+    const auto check_start = [&](Probe& chart, std::int64_t start,
+                                 const std::vector<std::int64_t>& opens, int invested) {
+        chart.entries = {0, 2};
+        const auto handle = run_window(chart, start, 5 * hour, "UTC", "24x7");
+        assert(std::string(strategy_get_last_error_code(handle)).empty());
+        assert(std::string(strategy_get_last_error_args(handle)).empty());
+        assert(chart.last_error().empty() && chart.last_run_status() == 0);
+        assert(chart.native_state().kind == NativeLifecycleKind::Completed);
+        trace(chart, opens);
+        pf_selected_window_counts_v1 counts{};
+        counts.struct_size = sizeof counts;
+        counts.version = 1;
+        assert(strategy_selected_window_counts_v1(handle, &counts) == 0);
+        constexpr int selected = 3;  // Opens at 02:00, 03:00 and 04:00.
+        const auto preroll = opens.size() - selected;
+        assert(counts.fed_input_bars == opens.size() && counts.fed_script_bars == opens.size());
+        assert(counts.preroll_input_bars == preroll && counts.window_input_bars == selected);
+        assert(counts.preroll_script_bars == preroll && counts.window_script_bars == selected);
+        assert(chart.closed_trade_count() == 1);
+        ReportC report{};
+        chart.fill_report(&report);
+        assert(report.equity_curve_len == 1 + selected);
+        assert(report.equity_curve[0].time_ms == start);
+        for (int i = 0; i < selected; ++i)
+            assert(report.equity_curve[i + 1].time_ms == (2 + i) * hour);
+        // Only the three selected closes contribute observations, excluding the anchor.
+        assert(std::abs(report.metrics.equity.time_in_market_pct - 100.0 * invested / selected) < 1e-9);
+        BacktestEngine::free_report(&report);
+    };
+    Probe aligned(Action::RoundTrips, true);
+    check_start(aligned, 2 * hour, {hour, 2 * hour, 3 * hour, 4 * hour}, 1);
+    assert(aligned.report_trade_count() == 1);
+    closed_fill(aligned.closed_trade(0), 3 * hour, 10.0, 4 * hour, 10.0);
+
+    // expectation corrected: 1 -> 0 warm-up bars, because 01:01 cuts the 01:00 hour.
+    // expectation corrected: 1 -> 2 report rows and invested closes, because
+    // bar zero buys at 02:00, exits at 03:00 and bar two buys again at 04:00.
+    Probe cut(Action::RoundTrips, true);
+    check_start(cut, hour + minute, {2 * hour, 3 * hour, 4 * hour}, 2);
+    assert(cut.report_trade_count() == 2);
+    closed_fill(cut.closed_trade(0), 2 * hour, 10.0, 3 * hour, 10.0);
+    const auto open = cut.get_report_trade(1);
+    assert(open.open_at_end && open.is_long);
+    closed_fill(open, 4 * hour, 10.0, 4 * hour, 10.0);
+
+    const auto check = [&](std::int64_t start, const char* chart_timezone,
+                           const char* code, const std::string& args, const char* session) {
+        Probe chart(Action::Hold);
+        const auto handle = run_window(chart, start, 5 * hour, chart_timezone, session);
+        assert(std::string(strategy_get_last_error_code(handle)) == code);
+        assert(std::string(strategy_get_last_error_args(handle)) == args);
         assert(chart.last_run_status() != 0);
         assert(chart.native_state().kind == NativeLifecycleKind::Failed);
         assert(chart.rows.empty());
         assert(chart.closed_trade_count() == 0);
         assert(chart.report_trade_count() == 0);
     };
-    check(hour + minute, "UTC", "window_boundary_unaligned",
-          R"({"bound":"start","next_boundary_ms":7200000,"previous_boundary_ms":3600000,"value_ms":3660000})");
-    check(hour, "America/New_York", "window_calendar_unsupported",
-          R"({"session":null,"timezone":"America/New_York"})");
+    for (const char* session : {"", "24x7", "0000-0000:1234567", "0000-2400:1234567"})
+        check(hour, "America/New_York", "window_calendar_unsupported",
+              R"({"session":null,"timezone":"America/New_York"})", session);
+    for (const char* session : {"0001-0000:1234567", "0000-0000:23456", "0000-0000"})
+        check(hour, "America/New_York", "window_calendar_unsupported",
+              std::string(R"({"session":")") + session + R"(","timezone":"America/New_York"})", session);
 }
 } // namespace
 
@@ -2030,5 +2115,5 @@ int main(int argc, char** argv) {
     if (row == 0 || row == 29) timeframe_change_n_day_daily(bars);
     if (row == 0 || row == 30) timeframe_change_n_day_intraday();
     if (row == 0 || row == 31) selected_own_bar_timeframes();
-    if (row == 0 || row == 32) selected_calendar_refusals();
+    if (row == 0 || row == 32) selected_calendar_bounds();
 }

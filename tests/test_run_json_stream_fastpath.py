@@ -340,14 +340,43 @@ def test_reused_nested_value_is_not_a_cycle():
     _assert_bytes(_array((_point(2), shared, shared, _point(3))))
 
 
-# Round 2 oracle: these three functions are the pre-round-2 bodies verbatim.
-# Only their unchanged dependencies (the small native report producer, wrapper
-# types and annualization arithmetic) are shared with the implementation.
+# The reference reader keeps the original endpoint walks. Reusing the last
+# point for both time and equity would change the baseline pass count.
 RunFailure = run_json.RunFailure
 _engine_invariant = run_json._engine_invariant
 _sink_trade = run_json._sink_trade
 build_report_dict = run_json.build_report_dict
-_annualization_block = run_json._annualization_block
+
+
+def _annualization_block(curve, metrics, trades=(), window_anchor=False):
+    cagr = metrics["equity"]["cagr"]
+    if not curve or cagr is None or not math.isfinite(cagr):
+        return {}
+    first, last = curve[0]["time_ms"], curve[-1]["time_ms"]
+    span_ms = float(last - first)
+    if span_ms <= 0:
+        return {}
+    if span_ms < _DAY_MS:
+        form = "simple_proportional_subday"
+    else:
+        if not window_anchor and (curve[0]["open_profit"] != 0
+                                  or any(row["entry_bar_index"] <= 0 for row in trades)):
+            return {}
+        capital, final = curve[0]["equity"], curve[-1]["equity"]
+        if not (math.isfinite(capital) and capital > 0 and math.isfinite(final) and final > 0):
+            return {}
+        span_years = span_ms / (365.25 * _DAY_MS)
+        try:
+            compounded = (math.pow(final / capital, 1.0 / span_years) - 1.0) * 100.0
+        except OverflowError:
+            compounded = math.inf
+        if math.isfinite(compounded):
+            return {}
+        form = "simple_proportional_overflow"
+    reasons = {"cagr": form}
+    if metrics["equity"]["calmar"] is not None:
+        reasons["calmar"] = form
+    return {"annualization": reasons}
 
 
 def _validate_report_result(out: dict, *, validate_summary: bool = True) -> None:
@@ -546,7 +575,7 @@ _T_FIELDS = (
     "n", "side", "entry_time", "exit_time", "entry_price", "exit_price", "qty",
     "pnl", "pnl_pct", "max_runup", "max_drawdown", "commission", "entry_bar_index",
     "exit_bar_index", "open_at_end", "entry_incarnation", "close_cause", "entry_id",
-    "exit_id", "exit_comment",
+    "exit_id", "exit_comment", "entry_commission",
 )
 _START_MS = 1_700_000_000_000
 _DAY_MS = 86_400_000
@@ -559,7 +588,7 @@ def _equity(offset, equity, open_profit=-0.0):
 def _trade(number, entry_bar_index=1, pnl=0.0, **changes):
     row = dict(zip(_T_FIELDS, (
         number, "long", _START_MS, _START_MS + _DAY_MS, 100.0, 101.0, 2.0,
-        pnl, 1.0, 2.0, -1.0, 0.5, entry_bar_index, 2, False, 0, 0, "", "", "",
+        pnl, 1.0, 2.0, -1.0, 0.5, entry_bar_index, 2, False, 0, 0, "", "", "", 0.25,
     )))
     row.update(changes)
     return Record("T", _T_FIELDS, tuple(row[name] for name in _T_FIELDS))

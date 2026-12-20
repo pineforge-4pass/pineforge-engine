@@ -45,6 +45,11 @@ V1120_ADDITIONS = {
 V1130_ADDITIONS = {
     "currency_conversion_rate_unavailable": 89,
 }
+# The 2.0.0 group is numbered by name after the 1.13.0 group.
+# These are contract pins, not measured output.
+V200_ADDITIONS = {
+    "max_unfilled_orders_exceeded": 90,
+}
 # The selected-capacity additions are an independently closed membership list.
 # The generator orders same-release additions by name, so this tuple also pins
 # the contiguous suffix after the released map code without reading the
@@ -56,9 +61,9 @@ SELECTED_CAPACITY_ADDITIONS = (
     "selected_script_bars_limit_exceeded",
     "selected_source_rows_limit_exceeded",
 )
-# expectation corrected: 89 -> 90, because the catalog adds
-# currency_conversion_rate_unavailable (1.13.0).
-EXPECTED_ENUMERATOR_COUNT = 90
+# expectation corrected: 90 -> 91, because the catalog adds
+# max_unfilled_orders_exceeded (2.0.0).
+EXPECTED_ENUMERATOR_COUNT = 91
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import check_run_failure_codes as registry
@@ -114,6 +119,7 @@ def test_run_failure_code_numbers_stable():
     assert {name: current.get(name) for name in V1110_ADDITIONS} == V1110_ADDITIONS
     assert {name: current.get(name) for name in V1120_ADDITIONS} == V1120_ADDITIONS
     assert {name: current.get(name) for name in V1130_ADDITIONS} == V1130_ADDITIONS
+    assert {name: current.get(name) for name in V200_ADDITIONS} == V200_ADDITIONS
     assert_selected_capacity_suffix(current)
     assert set(current.values()) == set(range(EXPECTED_ENUMERATOR_COUNT))
     header = (ROOT / HEADER).read_text()
@@ -131,6 +137,7 @@ def test_run_failure_generator_appends_after_released_numbers():
     assert {name: generated.get(name) for name in V1110_ADDITIONS} == V1110_ADDITIONS
     assert {name: generated.get(name) for name in V1120_ADDITIONS} == V1120_ADDITIONS
     assert {name: generated.get(name) for name in V1130_ADDITIONS} == V1130_ADDITIONS
+    assert {name: generated.get(name) for name in V200_ADDITIONS} == V200_ADDITIONS
     assert_selected_capacity_suffix(generated)
     for path, rendered in registry.generated(catalogue).items():
         assert (ROOT / path).read_text(encoding="utf-8") == rendered, str(path)
@@ -153,8 +160,8 @@ def test_run_failure_generator_orders_later_release_groups_numerically():
     current = numbers(registry.render_codes_header(catalogue))
     future = {**catalogue, "codes": dict(catalogue["codes"])}
     for name, since in (("aaa_tenth_release", "10.0.0"),
-                        ("zzz_second_release", "2.0.0"),
-                        ("aaa_second_release", "2.0.0")):
+                        ("zzz_third_release", "3.0.0"),
+                        ("aaa_third_release", "3.0.0")):
         future["codes"][name] = {
             "class": "unsupported", "retryable": False, "args": {},
             "english": ["Future mode."], "description": "A future mode.",
@@ -164,7 +171,7 @@ def test_run_failure_generator_orders_later_release_groups_numerically():
     assert {name: appended.get(name) for name in current} == current
     first = max(current.values()) + 1
     assert [appended[name] for name in (
-        "aaa_second_release", "zzz_second_release", "aaa_tenth_release",
+        "aaa_third_release", "zzz_third_release", "aaa_tenth_release",
     )] == [first, first + 1, first + 2]
 
 
@@ -234,6 +241,7 @@ def test_report_channel_catalog_contract():
         | set(V1110_ADDITIONS)
         | set(V1120_ADDITIONS)
         | set(V1130_ADDITIONS)
+        | set(V200_ADDITIONS)
         | set(SELECTED_CAPACITY_ADDITIONS)
     )
     assert set(catalogue["codes"]) == expected_names

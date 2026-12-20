@@ -101,8 +101,8 @@ std::vector<ExpectedTrade> expected_trades_for(const Case& c) {
     switch (c.mode) {
     case Mode::Control1010Known:
         return {
-            {"Old", "__close__Old", old_long, 1.0},
-            {"New", "__close__", c.target_is_long, 2.0},
+            {"Old", "Close entry(s) order Old", old_long, 1.0},
+            {"New", "Close position order", c.target_is_long, 2.0},
         };
     case Mode::CancelAll:
         // On TradingView, strategy.cancel_all() withdraws the queued POOC
@@ -111,13 +111,13 @@ std::vector<ExpectedTrade> expected_trades_for(const Case& c) {
         // and likewise for c16.
         return {
             {"Old", "New", old_long, 1.0},
-            {"New", "__close__", c.target_is_long, 1.0},
+            {"New", "Close position order", c.target_is_long, 1.0},
         };
     case Mode::BracketFree:
     case Mode::CancelUnrelated:
         return {
-            {"Old", "__close__Old", old_long, 1.0},
-            {"New", "__close__", c.target_is_long, 1.0},
+            {"Old", "Close entry(s) order Old", old_long, 1.0},
+            {"New", "Close position order", c.target_is_long, 1.0},
         };
     }
     return {};

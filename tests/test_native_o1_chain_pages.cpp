@@ -105,6 +105,16 @@ no::ExecutionProposal proposal_at(const no::EvaluationContext& context, no::Exec
     return proposal;
 }
 
+// An unarmed child cannot be selected by a peer. Exercise the binding
+// journal with delivered receipts, independently of recipient selection.
+template<class Tag, auto Method> struct ReceiptAccess {
+    friend auto receipt(Tag) { return Method; }
+};
+struct PrepareReceipt { friend auto receipt(PrepareReceipt); };
+struct ApplyReceipt { friend auto receipt(ApplyReceipt); };
+template struct ReceiptAccess<PrepareReceipt, &no::WorkingRequestCore::prepare_group_receipt>;
+template struct ReceiptAccess<ApplyReceipt, &no::WorkingRequestCore::apply_group_receipt>;
+
 // The commands the fixtures drive one order core with, each the way the
 // consumer (and the terms-core suite) issues it.
 struct Fixture {
@@ -183,6 +193,18 @@ struct Fixture {
             install_mutation(core.prepare_group_effect(cause, recipient, ordinal));
         }
     }
+
+    void deliver(const no::EventId& cause, const no::RequestHandle& child, bool direct) {
+        // A waiting child has no standing units until its owner opens.
+        REQUIRE(core.group_recipients(cause).empty());
+        if (direct) {
+            auto applied = (core.*receipt(ApplyReceipt{}))(cause, child, ordinal, true);
+            REQUIRE(std::holds_alternative<no::Installed>(applied));
+            ordinal += std::get<no::Installed>(applied).events.count;
+        } else {
+            install_mutation((core.*receipt(PrepareReceipt{}))(cause, child, ordinal, true));
+        }
+    }
 };
 
 // The chain: `population` group fills deducted into one request whose units
@@ -196,6 +218,8 @@ struct Chain {
 
     Chain(std::size_t population, bool direct) {
         no::Request deferred{no::HostSized{no::HostSizedKind::Open, no::Side::Long}, "deferred", ""};
+        // Only priced orders participate in a group.
+        deferred.trigger = no::Limit{100};
         deferred.group = no::Member{44, 2, no::GroupEffect::Reduce};
         const auto placed = f.submit(deferred);
         REQUIRE(placed.handle.has_value());
@@ -204,6 +228,7 @@ struct Chain {
         for (std::size_t i = 0; i != population; ++i) {
             const double delta = (i % 3 == 0 ? 0.1 : i % 3 == 1 ? 0.2 : 0.3);
             no::Request source{no::Transact{delta}, "source", ""};
+            source.trigger = no::Limit{100};
             source.group = no::Member{44, 1, no::GroupEffect::Reduce};
             const auto submitted = f.submit(source);
             REQUIRE(submitted.handle.has_value());
@@ -328,6 +353,7 @@ void owner_resolution(std::size_t population, bool direct) {
     const auto parent = f.submit(parent_request);
     REQUIRE(parent.handle.has_value());
     no::Request child_request{no::Reduce{no::OwnerOpenedUnits{}}, "child", ""};
+    child_request.trigger = no::Limit{100};
     child_request.owner = no::WaitForApplied{*parent.handle};
     child_request.group = no::Member{44, 2, no::GroupEffect::Reduce};
     const auto child = f.submit(child_request);
@@ -337,6 +363,7 @@ void owner_resolution(std::size_t population, bool direct) {
     for (std::size_t i = 0; i != population; ++i) {
         const double delta = (i % 3 == 0 ? 0.1 : i % 3 == 1 ? 0.2 : 0.3);
         no::Request source{no::Transact{delta}, "source", ""};
+        source.trigger = no::Limit{100};
         source.group = no::Member{44, 1, no::GroupEffect::Reduce};
         const auto submitted = f.submit(source);
         REQUIRE(submitted.handle.has_value());
@@ -344,7 +371,7 @@ void owner_resolution(std::size_t population, bool direct) {
         const auto applied = f.apply(
                 *submitted.handle,
                 proposal_at(eval, no::ExecutionPlan{no::Transact{delta}}, 0.0, delta));
-        f.effect(no::EventId{f.run, applied.ordinal}, *child.handle, direct);
+        f.deliver(no::EventId{f.run, applied.ordinal}, *child.handle, direct);
         links.push_back(f.core.last_ordinal());
         sum += delta;
     }

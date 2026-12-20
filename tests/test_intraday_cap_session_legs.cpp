@@ -1,148 +1,98 @@
+// SPDX-License-Identifier: Apache-2.0
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include <cstdint>
-#include <cstdio>
-#include <utility>
+#include <iostream>
 #include <vector>
 
+namespace {
 using namespace pineforge;
 
-namespace {
-enum class Action { None, Enter, Close, Target, Bracket };
-struct Step {
-    int minute;
-    Action action;
-    double low = 100.0;
+struct Reading {
+    std::int64_t time;
+    bool first;
 };
-constexpr int at(int hour, int minute) { return hour * 60 + minute; }
-constexpr int day = at(24, 0);
 
-std::int64_t timestamp(int minute) {
-    // 2025-04-01 00:00 in the exchange zone is 2025-03-31 16:00 UTC.
-    return 1'743'379'200'000LL + (16 * 60 + minute) * 60'000LL;
-}
+struct Orders final : source::PineStrategyHost {
+    std::vector<Reading> seen;
 
-class Script final : public source::PineStrategyHost {
-public:
-    Script(std::vector<Step> steps, bool per_leg) : steps_(std::move(steps)) {
+    explicit Orders(const char* session) {
         source::PineStrategyConfig cfg{};
-        cfg.process_orders_on_close = true;
-        cfg.pyramiding = 0;
+        cfg.initial_capital = 10000;
+        cfg.default_qty_type = static_cast<int>(QtyType::FIXED);
+        cfg.default_qty_value = 1;
+        cfg.commission_value = 0;
+        cfg.slippage = 0;
+        cfg.process_orders_on_close = false;
         configure_pine_strategy(cfg);
-        set_syminfo_timezone("Asia/Taipei");
-        set_syminfo_session("1500-0500,0845-1345:23456");
-        if (per_leg) set_syminfo_string("session_legs", "leg");
+        set_syminfo_timezone("UTC");
+        set_syminfo_session(session);
+        set_pine_risk_max_intraday_filled_orders(2);
     }
 
-    void replay() {
-        std::vector<Bar> bars;
-        for (const auto& step : steps_)
-            bars.push_back({100, 100, step.low, 100, 1, timestamp(step.minute)});
-        run(bars.data(), static_cast<int>(bars.size()), "15", "15");
+    void on_source_bar(const Bar& bar) override {
+        seen.push_back({bar.timestamp, session_isfirstbar_});
+        const int i = pine_bar_index();
+        if (i == 0) strategy_entry("morning", true);
+        if (i == 4) strategy_entry("reopen", true);
+        if (i == 1 || i == 5) strategy_close_all();
     }
-
-    void on_source_bar(const Bar&) override {
-        set_pine_risk_max_intraday_filled_orders(6);
-        switch (steps_.at(pine_bar_index()).action) {
-        case Action::Enter:   strategy_entry("short", false); break;
-        case Action::Close:   strategy_close("short"); break;
-        case Action::Target:  strategy_entry("target", false); break;
-        case Action::Bracket: strategy_exit("bracket", "target", 99.0, 102.0); break;
-        case Action::None:    break;
-        }
-    }
-
-private:
-    std::vector<Step> steps_;
 };
 
-// With no more orders scheduled, the closed trades and the final position
-// also show whether a later entry was blocked or left open.
-bool expect_last(const Script& script, const char* row, int count, int entry, int exit,
-                 bool cap_close) {
-    if (!script.last_error().empty() || script.trade_count() != count) {
-        std::printf("FAIL %s: NOT COMPARED: expected %d closed trades, got %d; error: %s\n",
-                    row, count, script.trade_count(), script.last_error().c_str());
+// Only a comma starts another day. Both U and S keep the morning's fills.
+bool joined_day_parts(const char* session) {
+    constexpr std::int64_t start = 978'912'000'000LL;
+    constexpr int morning = 9 * 60, reopen = 11 * 60;
+    std::vector<Bar> bars;
+    for (int minute : {morning, morning + 15, morning + 30, morning + 45,
+                       reopen, reopen + 15, reopen + 30}) {
+        bars.push_back({100, 100, 100, 100, 10, start + minute * 60'000LL});
+    }
+    Orders host(session);
+    host.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
+    if (host.last_run_status() || !host.last_error().empty() || host.seen.size() != bars.size()) {
+        std::cerr << "NOT COMPARED " << session << ": expected status 0, no error, "
+                  << bars.size() << " bars; got " << host.last_run_status() << ", '"
+                  << host.last_error() << "', " << host.seen.size() << " bars\n";
         return false;
     }
-    const auto trade = script.get_trade(count - 1);
-    const bool cause = cap_close ? trade.exit_comment == "Close Position (Max number of filled orders in one day)"
-                                 : trade.exit_id == "bracket";
-    const double position = script.live_position_size();
-    if (trade.entry_id == "target" && !trade.is_long && trade.entry_time == timestamp(entry)
-        && trade.exit_time == timestamp(exit) && cause && position == 0.0) {
-        std::printf("PASS %s\n", row);
-        return true;
+    for (std::size_t i = 0; i < bars.size(); ++i) {
+        if (host.seen[i].time == bars[i].timestamp) continue;
+        std::cerr << "NOT COMPARED " << session << " bar " << i << ": expected "
+                  << bars[i].timestamp << ", got " << host.seen[i].time << '\n';
+        return false;
     }
-    std::printf("FAIL %s: expected target short %lld to %lld (%s), flat; "
-                "got %s %lld to %lld (%s, %s), position %g\n",
-                row, static_cast<long long>(timestamp(entry)), static_cast<long long>(timestamp(exit)),
-                cap_close ? "cap" : "bracket", trade.entry_id.c_str(),
-                static_cast<long long>(trade.entry_time), static_cast<long long>(trade.exit_time),
-                trade.exit_id.c_str(), trade.exit_comment.c_str(), position);
-    return false;
-}
 
-// No TradingView side: engine opt-in rows. The four rows below pin what the
-// engine does with the session_legs setting; TradingView's count for this
-// rule per session leg is not measured.
-
-// Two night round trips cost four fills. The day round trip costs two, so a
-// shared count latches while flat at 09:30. Per leg the 11:15 short is fill
-// three; its bracket cannot fill until the low reaches 98 at 02:00.
-bool day_entry_is_admitted() {
-    Script s({{at(22, 45) - day, Action::Enter}, {at(23, 0) - day, Action::Close},
-              {at(0, 30), Action::Enter}, {at(2, 15), Action::Close},
-              {at(9, 0), Action::Enter}, {at(9, 30), Action::Close},
-              {at(11, 15), Action::Target}, {at(11, 30), Action::Bracket},
-              {at(15, 0), Action::None}, {day + at(2, 0), Action::None, 98}}, true);
-    s.replay();
-    return expect_last(s, "day entry", 4, at(11, 15), day + at(2, 0), false);
-}
-
-std::vector<Step> carried_exit_steps() {
-    return {{at(13, 0) - day, Action::Enter}, {at(19, 0) - day, Action::Close},
-            {at(1, 45), Action::Enter}, {at(3, 0), Action::Close},
-            {at(8, 45), Action::Enter}, {at(9, 0), Action::Close},
-            {at(10, 0), Action::Target}, {at(10, 15), Action::Bracket},
-            {at(17, 45), Action::None, 98}};
-}
-
-// The first short opens in the previous day leg. Its exit and the round
-// trip after midnight use three night slots. Only the 08:45 round trip
-// precedes the 10:00 entry in the day leg: slot three holds to the bracket.
-bool day_entry_is_held() {
-    Script s(carried_exit_steps(), true);
-    s.replay();
-    return expect_last(s, "held short", 4, at(10, 0), at(17, 45), false);
-}
-
-// The carried exit is night fill one. Two more round trips straddle
-// midnight and use four more slots in the same leg. The target is fill six:
-// the cap closes it at the next open and blocks the 01:00 entry.
-bool one_night_still_halts() {
-    Script s({{at(13, 0) - day, Action::Enter}, {at(19, 0) - day, Action::Close},
-              {at(22, 45) - day, Action::Enter}, {at(23, 0) - day, Action::Close},
-              {at(0, 0), Action::Enter}, {at(0, 15), Action::Close},
-              {at(0, 30), Action::Target}, {at(0, 45), Action::None},
-              {at(1, 0), Action::Enter}, {at(1, 15), Action::Close}}, true);
-    s.replay();
-    return expect_last(s, "one night", 4, at(0, 30), at(0, 45), true);
-}
-
-// On the same bars without the switch, three night fills and two morning
-// fills precede the target. Slot six closes at 10:15 before the bracket.
-bool default_keeps_trading_day() {
-    Script s(carried_exit_steps(), false);
-    s.replay();
-    return expect_last(s, "default day", 4, at(10, 0), at(10, 15), true);
+    // One day starts at 09:00. There are zero commas before 11:00.
+    const bool flags = host.seen[0].first && !host.seen[4].first;
+    if (!flags) {
+        std::cerr << "FAIL " << session << " first at 09:00/11:00: expected 1/0, got "
+                  << host.seen[0].first << '/' << host.seen[4].first << '\n';
+    }
+    // 2 - 1 buy - 1 sale = 0 fills left. The only trade fills at
+    // 09:00 + 15 and 09:15 + 15, earning (100 - 100) * 1 = 0.
+    if (host.closed_trade_count() != 1) {
+        std::cerr << "FAIL " << session << ": expected 1 trade, got "
+                  << host.closed_trade_count() << "; fills NOT COMPARED\n";
+        return false;
+    }
+    const auto t = host.closed_trade(0);
+    if (t.entry_id != "morning" || !t.is_long || t.qty != 1 || t.entry_price != 100
+        || t.exit_price != 100 || t.pnl != 0 || t.entry_time != bars[1].timestamp
+        || t.exit_time != bars[2].timestamp || host.live_position_size() != 0) {
+        std::cerr << "FAIL " << session << ": expected morning +1 at 100/100 on "
+                  << bars[1].timestamp << '/' << bars[2].timestamp << ", net 0, flat; got "
+                  << t.entry_id << ' ' << (t.is_long ? t.qty : -t.qty) << " at "
+                  << t.entry_price << '/' << t.exit_price << " on " << t.entry_time << '/'
+                  << t.exit_time << ", net " << t.pnl << ", position " << host.live_position_size() << '\n';
+        return false;
+    }
+    return flags;
 }
 } // namespace
 
 int main() {
-    int failed = !day_entry_is_admitted();
-    failed += !day_entry_is_held();
-    failed += !one_night_still_halts();
-    failed += !default_keeps_trading_day();
-    return failed != 0;
+    bool ok = joined_day_parts("0900-1000U1100-1200");
+    ok &= joined_day_parts("0900-1000S1100-1200");
+    return ok ? 0 : 1;
 }

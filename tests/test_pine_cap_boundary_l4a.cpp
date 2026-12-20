@@ -1,7 +1,6 @@
 #include "l4a_native_route_guard.hpp"
+#include "order_link_replay.hpp"
 #include "oracle_fixture_config_shim.hpp"
-
-#define broker_fill_event_seq_ fixture_applied_receipt_count()
 
 // Literal native characterization of the temporary Pine source boundary.
 // These fixtures pin dispatch, ownership, and metadata contracts; they are
@@ -42,7 +41,7 @@ public:
         slippage_ = 0;
     }
     void on_source_bar(const Bar&) override {}
-    void limit(int value) { adapter_.cap = value; }
+    void limit(int value) { set_pine_risk_max_intraday_filled_orders(value); }
     int limit() const { return adapter_.cap.configuration().limit; }
     bool flag(int index) const {
         const auto& c = adapter_.cap.configuration();
@@ -50,25 +49,51 @@ public:
                                                          : c.count_pooc_full_close;
     }
     CapAttachment attachment() const { return adapter_.cap.attachment(); }
-    int slots() const { return adapter_.cap.budget().charged_slots(); }
-    bool latched() const { return adapter_.cap.budget().latched(); }
-    bool due() const { return position_close_obligation_.pending(); }
-    bool cause() const { return adapter_.cap.due_cause().has_value(); }
-    uint64_t action() const { return adapter_.cap.next_action(); }
-    uint64_t fills() const { return broker_fill_event_seq_; }
+    const auto& active() const { return source::OrderLinkTest::active(link_); }
+    bool latched() const { return active().risk.fills_reached(); }
+    int slots() const {
+        const auto& risk = active().risk;
+        if (risk.limits.fills_per_day <= 0 && !latched()) return 0;
+        // A forced close fills once, even across several lots. It does
+        // not spend another slot after the allowance is exhausted.
+        int charged = static_cast<int>(risk.fills());
+        if (latched() && trade_count() && get_trade(trade_count() - 1).exit_comment == cap_comment)
+            --charged;
+        return charged;
+    }
+    const order_machine::Order* pending_close() const {
+        for (const auto& order : active().machine.orders())
+            if (order.margin && order.close) return &order;
+        return nullptr;
+    }
+    bool due() const { return pending_close() != nullptr; }
+    bool cause() const {
+        const auto* order = pending_close();
+        return order && active().notes.at(active().machine.sender(*order).ref).comment == cap_comment;
+    }
+    uint64_t action() const {
+        // The copy fixture observes the queue before any close trades.
+        uint64_t next = 1;
+        for (const auto& order : active().machine.orders())
+            if (order.margin && order.close) ++next;
+        return next;
+    }
+    uint64_t fills() const { return fixture_applied_receipt_count(); }
     double position() const { return signed_position_size(); }
     double metadata(const char* key) const { return get_syminfo_metadata(key); }
     void reset() { run(nullptr, 0); }
-    void clone_cap_policy_from(const Probe& other) { adapter_.cap = other.adapter_.cap; }
+    void clone_cap_policy_from(const Probe& other) {
+        adapter_.cap = other.adapter_.cap;
+        auto& copy = source::OrderLinkTest::active(link_);
+        copy.risk = other.active().risk;
+        copy.notes = other.active().notes;
+        copy.machine.restore(other.active().machine.snapshot());
+    }
 };
 
 class GeneratedShapeMetadataOracle final : public pineforge::source::PineStrategyHost {
 public:
-    explicit GeneratedShapeMetadataOracle(double margin_long = 100.0,
-                                          double margin_short = 100.0) {
-        source::PineStrategyConfig config;
-        config.margin_long = margin_long;
-        config.margin_short = margin_short;
+    explicit GeneratedShapeMetadataOracle(const source::PineStrategyConfig& config = {}) {
         configure_pine_strategy(config);
         // This is the generated-constructor ordering: attach both policy
         // adapters before C metadata is transported through BacktestEngine*.
@@ -79,8 +104,8 @@ public:
     CapAttachment cap_attachment() const { return adapter_.cap.attachment(); }
     bool priority_attached() const { return adapter_.priority.attached(); }
     bool retained_parent_first() const { return adapter_.priority.retained_parent_first(); }
-    double margin_long() const { return margin_long_; }
-    double margin_short() const { return margin_short_; }
+    double margin_long() const { return order_configuration(config_).margin_long; }
+    double margin_short() const { return order_configuration(config_).margin_short; }
 };
 
 // This is the actual runtime export, whose handle dispatch is BacktestEngine*.
@@ -101,7 +126,7 @@ void test_generated_shape_metadata_oracle() {
 
     // The real C export receives a BacktestEngine* and must dispatch to the
     // source override, first carrying priority/cap metadata and then applying
-    // the default-100 margin fallback.
+    // the symbol margins on the sides left unspecified.
     strategy_set_syminfo_metadata(static_cast<BacktestEngine*>(&defaults),
                                   "flat_retained_child_fresh_parent_order", 0.0);
     CHECK(!defaults.retained_parent_first());
@@ -115,7 +140,10 @@ void test_generated_shape_metadata_oracle() {
     CHECK(defaults.margin_long() == 25.0);
     CHECK(defaults.margin_short() == 50.0);
 
-    GeneratedShapeMetadataOracle explicit_margins(75.0, 80.0);
+    source::PineStrategyConfig declared;
+    declared.margin_long = 75.0;
+    declared.margin_short = 80.0;
+    GeneratedShapeMetadataOracle explicit_margins(declared);
     strategy_set_syminfo_metadata(static_cast<BacktestEngine*>(&explicit_margins),
                                   "margin_long", 25.0);
     strategy_set_syminfo_metadata(static_cast<BacktestEngine*>(&explicit_margins),
@@ -248,25 +276,18 @@ void test_native_default_and_constructor_frontend_activation() {
             CHECK(frontend.limit() == 0 && legacy.limit() == 0);
             frontend.run(bars, 3);
             legacy.run(bars, 3);
-            const bool skip_noop = mask & 1;
-            CHECK(frontend.fills() == (skip_noop ? 1u : 2u));
-            CHECK(frontend.slots() == (skip_noop ? 1 : 2));
-            CHECK(frontend.trade_count() == (skip_noop ? 0 : 1));
-            CHECK(frontend.position() == (skip_noop ? (direction ? 1 : -1) : 0));
+            // Recorded on TradingView (2026-09-29): an entry that the cap on
+            // entries refuses is not a fill. No switch changes the count.
+            CHECK(frontend.fills() == 1);
+            CHECK(frontend.slots() == 1);
+            CHECK(frontend.trade_count() == 0);
+            CHECK(!frontend.latched() && !frontend.due());
+            CHECK(frontend.position() == (direction ? 1 : -1));
             CHECK(legacy.attachment() == CapAttachment::LegacySource);
             CHECK(legacy.fills() == frontend.fills());
             CHECK(legacy.slots() == frontend.slots());
             CHECK(legacy.position() == frontend.position());
             CHECK(legacy.trade_count() == frontend.trade_count());
-            if (!skip_noop) {
-                const Trade& a = frontend.get_trade(0);
-                const Trade& b = legacy.get_trade(0);
-                CHECK(a.entry_price == b.entry_price && a.exit_price == b.exit_price);
-                CHECK(a.entry_time == b.entry_time && a.exit_time == b.exit_time);
-                CHECK(a.qty == b.qty && a.pnl == b.pnl);
-                CHECK(a.entry_id == b.entry_id && a.exit_id == b.exit_id);
-                CHECK(a.exit_comment == b.exit_comment);
-            }
             // Repeated explicit selection is idempotent and never renews quota.
             const int spent = frontend.slots();
             frontend.enable_pine_intraday_cap();
@@ -282,18 +303,20 @@ void check_risk_row(const Trade& row, const char* id, double entry, double exit,
     CHECK(row.exit_price == exit);
     CHECK(row.entry_time == entry_time);
     CHECK(row.exit_time == exit_time);
-    CHECK(row.exit_id.empty());
+    CHECK(row.exit_id == cap_comment);
     CHECK(row.exit_comment == cap_comment);
 }
 
 // Every mask traverses the real placement, fill, direct-close and next-open
-// paths. Expected prices are literals selected before execution. A controls
-// the no-op fixture, B the next-open boundary, C the later-entry quota; their
-// sibling settings must not silently turn on a bundle.
+// paths. Expected prices are literals selected before execution. The three
+// switches are read and kept, but the fills alone decide the count and the
+// limit acts once the print is done, so every mask gives the same trades.
+// Recorded on TradingView: a refused entry is not a fill and a close that
+// fills is one (2026-09-29); after a closing print the limit's own close
+// trades at the next open (2026-12-12).
 void test_all_eight_policy_combinations_on_engine_paths() {
     for (int mask = 0; mask < 8; ++mask) {
         for (bool is_long : {false, true}) {
-            const bool a = mask & 1, b = mask & 2, c = mask & 4;
             Bar bars[] = {
                 {100, 120, 80, is_long ? 110.0 : 90.0, 50, day},
                 {100, 120, 80, is_long ? 112.0 : 88.0, 50, day+step},
@@ -305,23 +328,39 @@ void test_all_eight_policy_combinations_on_engine_paths() {
             noop.limit(2);
             configure(noop, mask);
             noop.run(bars, 4);
-            CHECK(noop.slots() == (a ? 1 : 2));
-            CHECK(noop.fills() == (a ? 1 : 2));
-            CHECK(noop.trade_count() == (a ? 0 : 1));
-            CHECK(noop.latched() == !a);
-            CHECK(noop.position() == (a ? (is_long ? 1.0 : -1.0) : 0.0));
-            if (!a && noop.trade_count() == 1)
-                check_risk_row(noop.get_trade(0), "FIRST", is_long ? 110 : 90,
-                    b ? (is_long ? 113 : 87) : (is_long ? 120 : 80),
-                    day, b ? day+2*step : day+step);
+            CHECK(noop.slots() == 1);
+            CHECK(noop.fills() == 1);
+            CHECK(noop.trade_count() == 0);
+            CHECK(!noop.latched());
+            CHECK(noop.position() == (is_long ? 1.0 : -1.0));
 
-            // Explicit B-off 120/80 controls preserve the characterized
-            // favorable-extreme immediate close, not the signal close price.
+            // The refused add left one slot. Spend it on a second lot.
+            // One close must settle both lots at the next open.
+            struct NextFill : Script {
+                using Script::Script;
+                void on_source_bar(const Bar& bar) override {
+                    Script::on_source_bar(bar);
+                    if (bar_index_ == 2) strategy_order("SECOND", direction, 1.0);
+                }
+            } next(Commands::Noop, is_long);
+            next.limit(2);
+            configure(next, mask);
+            next.run(bars, 4);
+            CHECK(next.last_error().empty());
+            CHECK(next.slots() == 2 && next.latched());
+            CHECK(next.fills() == 3 && next.trade_count() == 2);
+            CHECK(next.position() == 0 && !next.due());
+            if (next.trade_count() == 2)
+                check_risk_row(next.get_trade(1), "SECOND", bars[2].close,
+                               bars[3].open, day + 2 * step, day + 3 * step);
+
             Script first(Commands::FirstFill, is_long);
             first.limit(1);
             configure(first, mask);
             first.run(bars, 4);
-            CHECK(first.slots() == 1);
+            // expectation corrected: 1 -> the configured limit (1), derived from the one order model (r4).
+            // The entry spends the last slot. Its forced close settles the position after the quota latches.
+            CHECK(first.slots() == first.limit());
             CHECK(first.fills() == 2);
             CHECK(first.trade_count() == 1);
             CHECK(first.latched());
@@ -330,44 +369,41 @@ void test_all_eight_policy_combinations_on_engine_paths() {
             CHECK(!first.cause());
             if (first.trade_count() == 1)
                 check_risk_row(first.get_trade(0), "FIRST", is_long ? 110 : 90,
-                    b ? 100 : (is_long ? 120 : 80), day, b ? day+step : day);
+                    100, day, day+step);
 
             Script close(Commands::CloseThenLaterEntry, is_long);
             close.limit(2);
             configure(close, mask);
             close.run(bars, 4);
             CHECK(close.slots() == 2);
-            CHECK(close.fills() == (c ? 2 : 4));
-            CHECK(close.trade_count() == (c ? 1 : 2));
+            CHECK(close.fills() == 2);
+            CHECK(close.trade_count() == 1);
             CHECK(close.position() == 0);
             CHECK(close.latched());
-            if (close.trade_count() >= 1) {
+            if (close.trade_count() == 1) {
                 const auto& row = close.get_trade(0);
                 CHECK(row.entry_id == "FIRST");
-                CHECK(row.exit_id == "__close__FIRST");
+                CHECK(row.exit_id == "Close entry(s) order FIRST");
                 CHECK(row.exit_price == (is_long ? 112 : 88));
                 CHECK(row.exit_time == day+step);
             }
-            if (!c && close.trade_count() == 2)
-                check_risk_row(close.get_trade(1), "LATER", is_long ? 114 : 86,
-                    b ? (is_long ? 115 : 85) : (is_long ? 125 : 75),
-                    day+2*step, b ? day+3*step : day+2*step);
 
             Script reverse(Commands::CloseWithReverse, is_long);
             reverse.limit(2);
             configure(reverse, mask);
             reverse.run(bars, 4);
             CHECK(reverse.slots() == 2);
-            CHECK(reverse.fills() == 4); // Entry, explicit close, entry, risk close.
+            CHECK(reverse.fills() == 3); // Entry, reversing entry that closes FIRST, risk close: a close called after an opposite entry places no order, so the close adds nothing.
             CHECK(reverse.trade_count() == 2);
             CHECK(reverse.position() == 0);
             CHECK(reverse.latched());
             if (reverse.trade_count() == 2) {
-                CHECK(reverse.get_trade(0).exit_id == "__close__FIRST");
+                // Derived, not measured: REVERSE takes the last slot and
+                // closes FIRST before the risk close flattens the new side.
+                CHECK(reverse.get_trade(0).exit_id == "REVERSE");
                 CHECK(reverse.get_trade(0).exit_price == (is_long ? 112 : 88));
                 check_risk_row(reverse.get_trade(1), "REVERSE", is_long ? 112 : 88,
-                    b ? (is_long ? 113 : 87) : (is_long ? 112 : 88),
-                    day+step, b ? day+2*step : day+step);
+                    is_long ? 113 : 87, day+step, day+2*step);
             }
         }
     }
@@ -394,12 +430,11 @@ void test_native_none_and_assignment_opt_in_use_actual_fill_paths() {
         installed.limit(2);
         installed.run(bars, 3);
         CHECK(installed.attachment() == CapAttachment::LegacySource);
-        CHECK(installed.trade_count() == 1);
-        CHECK(installed.position() == 0);
-        CHECK(installed.slots() == 2);
-        CHECK(installed.latched());
-        if (installed.trade_count() == 1)
-            check_risk_row(installed.get_trade(0), "FIRST", 110, 120, day, day+step);
+        // Recorded on TradingView (2026-09-29): the refused entry is not a fill.
+        CHECK(installed.trade_count() == 0);
+        CHECK(installed.position() == 1);
+        CHECK(installed.slots() == 1);
+        CHECK(!installed.latched());
     }
 }
 
@@ -410,7 +445,8 @@ void test_due_next_open_precedes_resting_price_exit() {
     class RestingExit : public Probe {
     public:
         explicit RestingExit(bool due_close) {
-            limit(due_close ? 1 : 0);
+            if (due_close) limit(1);
+            else adapter_.cap = 0;
             set_syminfo_metadata("intraday_cap_defer_pooc_close", 1.0);
         }
         void on_source_bar(const Bar&) override {
@@ -441,7 +477,7 @@ void test_due_next_open_precedes_resting_price_exit() {
             CHECK(row.entry_price == 110);
             CHECK(row.exit_time == day+step);
             CHECK(row.exit_price == 150);
-            CHECK(row.exit_id == (due_close ? "" : "RESTING"));
+            CHECK(row.exit_id == (due_close ? cap_comment : "RESTING"));
             CHECK(row.exit_comment == (due_close ? cap_comment : "resting limit"));
         }
     }
@@ -457,8 +493,9 @@ void test_statement_time_limit_changes_preserve_spent_day() {
             if (bar_index_ == 0) limit(3);
             const bool execute_conditional_rule = bar_index_ == 2;
             if (execute_conditional_rule) { limit(4); limit(3); }
-            if (bar_index_ == 3) limit(0);
-            if (bar_index_ == 4) limit(-2);
+            // Only the host can disable its cap with a nonpositive setting.
+            if (bar_index_ == 3) adapter_.cap = 0;
+            if (bar_index_ == 4) adapter_.cap = -2;
             if (bar_index_ == 5) limit(5);
             limits[bar_index_] = limit();
             slots_before[bar_index_] = slots();
@@ -471,19 +508,27 @@ void test_statement_time_limit_changes_preserve_spent_day() {
                   {100,100,100,100,50,day+86400000}};
     engine.run(bars, 7);
     const int limits[] = {3,3,3,0,-2,5,5};
-    const int slots[] = {0,1,2,3,3,3,3}; // Renewal occurs when today's order is placed.
+    // The new day starts before E6 is placed.
+    // Derived from rule 22 (machine play); no TradingView reading
+    const int slots[] = {0,1,2,3,3,3,0};
     for (int i = 0; i < 7; ++i) {
         CHECK(engine.limits[i] == limits[i]);
         CHECK(engine.slots_before[i] == slots[i]);
     }
     CHECK(engine.trade_count() == 3);
-    CHECK(engine.fills() == 7);
-    CHECK(engine.position() == 3);
+    // E0, E1 and E2 share one forced close, then E6 fills.
+    // Derived from rule 22 (machine play); no TradingView reading
+    CHECK(engine.fills() == 5);
+    // Changing the limit cannot reopen the spent day.
+    // Derived from rule 22 (machine play); no TradingView reading
+    CHECK(engine.position() == 1);
     CHECK(engine.slots() == 1);
     CHECK(!engine.latched());
     for (int i = 0; i < engine.trade_count(); ++i) {
         CHECK(engine.get_trade(i).entry_id == "E"+std::to_string(i));
-        CHECK(engine.get_trade(i).exit_time == day+2*step);
+        // Recorded on TradingView (2026-12-12): after a closing print the
+        // limit's close trades at the next open.
+        CHECK(engine.get_trade(i).exit_time == day+3*step);
         CHECK(engine.get_trade(i).exit_price == 100);
     }
 }

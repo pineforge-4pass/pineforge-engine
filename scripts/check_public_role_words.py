@@ -3,13 +3,16 @@
 
 The bare numbered design stages in docs/design/native-feature-parity.md
 describe engine stages and are deliberately absent from the expression.
-Only tracked files in PUBLIC_PATHS are read. Text must be valid UTF-8;
-NUL-containing assets are also searched, using reversible byte decoding.
+Check role words in PUBLIC_PATHS and machine names in scripts/, tracked
+files only. Text must be valid UTF-8; NUL-containing assets are also
+searched, using reversible byte decoding.
 Exit 0 for a clean scope, 1 for findings or any listing or reading failure.
 """
 from __future__ import annotations
 
 import argparse
+from functools import lru_cache
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -37,6 +40,14 @@ ROLE_WORD_RE = re.compile(
     r'supervisor call|owner call|lane brief|OWNER DECISION|Taipei'
 )
 
+SCRIPT_WORD_RE = re.compile(r'[a-z0-9]+')
+MACHINE_NAME_SHA256 = (
+    '92f473809e5979a7da2b7f52771b3a9e3d7105dcb0f24ae333c5bf279b863d73',
+    'db88950fe98569668fa8dbbf604d6c8dc77785c57987de4ddf36cdf3ee31a9aa',
+    '2de2a32d6fe8f588139f503673d6f951204993186cf2f9af5701408452a2f46c',
+    '70db5b445d896d08969ff1890c02f459faee35fce094ff233239ecdde9dc1a03',
+)
+
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -44,7 +55,7 @@ def main(argv: list[str] | None = None) -> int:
     root = parser.parse_args(argv).root.resolve()
     try:
         listed = subprocess.run(
-            ['git', '-C', str(root), 'ls-files', '-z', '--', *PUBLIC_PATHS],
+            ['git', '-C', str(root), 'ls-files', '-z', '--', *PUBLIC_PATHS, 'scripts/'],
             capture_output=True,
         )
     except OSError as error:
@@ -61,8 +72,12 @@ def main(argv: list[str] | None = None) -> int:
               file=sys.stderr)
         return 1
 
+    @lru_cache(maxsize=None)
+    def machine_name(word: str) -> bool:
+        return hashlib.sha256(word.encode('ascii')).hexdigest() in MACHINE_NAME_SHA256
+
     hits = 0
-    scanned = 0
+    role_files = script_files = 0
     read_failed = False
     for path in paths:
         try:
@@ -77,10 +92,17 @@ def main(argv: list[str] | None = None) -> int:
             print(f'{path}: cannot decode tracked text as UTF-8: {error}', file=sys.stderr)
             read_failed = True
             continue
-        scanned += 1
+        script = path.startswith('scripts/')
+        check_roles = not script or path in PUBLIC_PATHS
+        role_files += check_roles
+        script_files += script
         for line_number, line in enumerate(body.splitlines(), 1):
-            for match in ROLE_WORD_RE.finditer(line):
-                print(f'{path}:{line_number}: {match.group(0)}')
+            if check_roles:
+                for match in ROLE_WORD_RE.finditer(line):
+                    print(f'{path}:{line_number}: {match.group(0)}')
+                    hits += 1
+            if script and any(machine_name(word) for word in SCRIPT_WORD_RE.findall(line.lower())):
+                print(f'{path}:{line_number}: internal machine name')
                 hits += 1
 
     if hits:
@@ -88,7 +110,8 @@ def main(argv: list[str] | None = None) -> int:
     if hits or read_failed:
         return 1
     print(f'check_public_role_words: no internal names found '
-          f'({scanned} tracked files checked)')
+          f'({role_files} tracked files checked for role words; '
+          f'{script_files} tracked files checked for machine names)')
     return 0
 
 

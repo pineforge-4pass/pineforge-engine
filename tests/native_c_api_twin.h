@@ -118,6 +118,10 @@ int pf_twin_run_c_market(pf_twin_result* out);
  *  cash basis) instead of the market Transact. */
 int pf_twin_run_c_sized(pf_twin_result* out);
 
+/** Half the equity, with the sizing fields left at their defaults. */
+int pf_twin_run_c_sizing_defaults(pf_twin_result* out, const pf_bar_t* bars, int n,
+                                  uint32_t fee_kind, double fee_value);
+
 /** The record of the cancel_where twin: three resting requests whose label
  *  and comment cross ("leg" is two labels and one comment), then one bulk
  *  call per field. Both arms report the counts the kernel answered, in the

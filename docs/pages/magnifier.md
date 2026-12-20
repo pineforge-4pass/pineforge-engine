@@ -2,10 +2,8 @@
 
 @tableofcontents
 
-The bar magnifier sub-samples each parent bar into synthetic
-intra-bar slices, allowing intra-bar order fills to resolve at finer
-granularity than the source feed. It's the runtime's mechanism for
-matching TradingView's "Bar Magnifier" feature.
+The bar magnifier walks smaller bars inside each chart bar. Orders can
+fill along the price path of those smaller bars.
 
 ## When to enable it
 
@@ -48,48 +46,79 @@ strategy_set_magnifier_volume_weighted(s, 1);
 
 ## The intrabars a Pine strategy walks {#magnifier_intrabars}
 
-When the input feed is finer than the script timeframe, a compiled Pine
-strategy's magnifier does not walk the input bars: it walks the intrabars
-TradingView's bar magnifier walks, which the Pine host builds from the input
-(`tradingview_magnifier_bars` magnifier_intrabars.hpp:67). TradingView's help
-centre ("What is bar magnifier backtesting mode") fixes the intrabar timeframe
-per chart timeframe, each row covering the charts from it up to the next row
-(`tradingview_intrabar_timeframe` magnifier_intrabars.hpp:22):
+When the input feed is finer than the script timeframe, the Pine host
+uses the supplied intrabars directly or builds them from finer bars
+(`tradingview_magnifier_bars` magnifier_intrabars.hpp:67). Both the chart
+unit and the interval length determine the intrabar timeframe
+(`tradingview_intrabar_timeframe` magnifier_intrabars.hpp:22). A `7D` chart
+walks four-hour bars, while a `1W` chart walks daily bars.
 
 | Chart | Intrabar | Buildable from 1-minute bars |
 | --- | --- | --- |
-| 1 minute | 10 seconds | no — needs a 10-second feed |
-| 5 minutes | 30 seconds | no — needs a 30-second feed |
-| 10 minutes | 1 minute | yes (the feed itself) |
-| 15 minutes | 2 minutes | yes |
-| 30 minutes | 5 minutes | yes |
-| 1 hour | 10 minutes | yes |
-| 4 hours | 30 minutes | yes |
-| 1 day | 1 hour | yes |
-| 3 days | 4 hours | yes |
-| 1 week and up | 1 day | yes |
+| 1–14 seconds | 1 second | no |
+| 15–29 seconds | 2 seconds | no |
+| 30–59 seconds | 5 seconds | no |
+| 1–4 minutes | 10 seconds | no — needs a 10-second feed or finer |
+| 5–9 minutes | 30 seconds | no — needs a 30-second feed or finer |
+| 10–14 minutes | 1 minute | yes (the feed itself) |
+| 15–29 minutes | 2 minutes | yes |
+| 30–59 minutes | 5 minutes | yes |
+| 60–239 minutes | 10 minutes | yes |
+| 240–1439 minutes | 30 minutes | yes |
+| 1–2 days | 1 hour | yes |
+| 3 or more days | 4 hours | yes |
+| Weeks or months | 1 day | yes |
 
-Passing the intrabar timeframe itself as input is refused when it does not divide the chart timeframe (2 minutes for a 15-minute chart), so pass 1-minute input to build those intrabars.
+On a 15-second UTC chart, a one-second feed supplies two-second bars
+ending on even seconds. The chart bar owns the smaller bars that close
+after its open and at or before its close. Empty intervals add no bars.
+
+For magnified history ticks, the required input clock is the greatest common
+divisor of the chart length, the intrabar length, and the offset of each
+session leg's open from the intrabar grid in Unix time. A 15-minute chart
+with 2-minute groups needs 1-minute input to divide the chart, even on a
+continuous UTC calendar. Without the magnifier, the required clock is the
+chart's own. Coverage also reports the clock of the input actually supplied.
+
+The input clock sets the time grid. Within a magnified chart bar, a
+quiet interval has no trade, even when the session is open. The magnifier
+walks the available bars in order and adds no bar, price, calculation or
+fill for an empty interval. History tick coverage counts only occupied
+slots and their points. It still requires a feed at sufficient resolution
+with increasing timestamps on the input grid. On an all-day calendar, a
+whole chart interval with no input between chart bars remains a gap.
 
 Each intrabar is the symbol's regular bar of that timeframe. Fixed intrabars count
 from the session open on a 24x7 UTC symbol (00:00), NSE (09:15) and NYSE (09:30).
-On `0930-1200,1300-1600` they count from 09:00, with the first bar opening at 09:30.
+On `0930-1200A0900U1300-1600` they count from 09:00, with the first bar opening at 09:30. A comma starts a new count at its window's open.
 On `1800-1700` they count from 17:00: the first 4-hour cell holds the traded
 minutes from 18:00 through 20:59. Each intrabar is cut at the session close
 and belongs to the chart bar that holds its
-**last** minute. On a 15-minute chart the 2-minute intrabar from 10:14 to 10:16
+**last traded instant**. On a 15-minute chart the 2-minute intrabar from 10:14 to 10:16
 belongs to the 10:15 bar, so a chart bar's path is its own open, the intrabars
 it owns (each an open, its nearer extreme, its other extreme, its close), then
 its own close. The host marks the chart bar's open and close as one-price bars
 that traded nothing where an intrabar straddles its first minute or leaves its
-last one to the next bar, and the kernel walks such a bar as one point. The
-rows from 1 minute to 1 day were measured against TradingView's own
+last one to the next bar. A chart open or close at the same price as the
+adjacent intrabar execution shares that execution and counts once in coverage.
+Equal prices in a four-point intrabar path stay separate. The rows from 1
+minute to 1 day were measured against TradingView's own
 `request.security_lower_tf` bars and magnified exports
 (`tests/test_adapter_magnifier_intrabar_tapes.cpp`,
 the private fixture set `magnifier_intrabars`).
 
+On the measured two-leg session chart, the pairs start at each leg's open.
+During the straddling pair the running high and low include prices from
+both minutes. The final execution reports the served chart bar's high and
+low, even when that brings an extreme back inside its earlier range.
+The adapter fills a market order placed on a pair open or extreme at that
+execution's price. An order placed on a pair close or a single boundary
+print fills at the next execution's price. An order placed on the final
+execution fills at the next chart bar's open. That reading did not cover
+continuous charts, the last bar before a break, odd-length legs or missing minutes.
+
 The host walks the input bars themselves when it cannot build TradingView's:
-an intrabar finer than the input or not a multiple of it (a 1- or 5-minute
+an intrabar finer than the input (a 1- or 5-minute
 chart on 1-minute bars), or a session it cannot resolve. A daily chart of an
 exchange-listed stock is built from the minutes, but TradingView prices that
 chart bar's open and close from its daily feed (the official open and close),
@@ -114,7 +143,7 @@ Every report carries two magnifier counters:
 
 | Field | Meaning |
 | --- | --- |
-| `magnifier_sub_bars_total` | Synthetic intra-bar slices generated. |
+| `magnifier_sub_bars_total` | Sub-bars visited. |
 | `magnifier_sample_ticks_total` | Sample ticks visited. |
 
 The kernel's intrabar driver counts both for every run that walks an intrabar
@@ -124,9 +153,9 @@ mirrors the same counts at its bar callbacks, and no state hash folds them.
 
 Quick sanity check: with `magnifier_samples = 4` and
 `PF_MAGNIFIER_ENDPOINTS`, expect four sample ticks per sub-bar and one per
-one-price bar that traded nothing. A Pine strategy walks TradingView's
-intrabars, not the input bars (above): a 15-minute chart on 1-minute bars
-visits about `4 * 7.5 + 1` ticks per chart bar, not `4 * 15`.
+one-price bar that traded nothing. An empty interval contributes no ticks.
+For example, a 10-minute chart bar with three traded 1-minute bars
+has twelve sample ticks.
 
 ## How it interacts with request.security()
 

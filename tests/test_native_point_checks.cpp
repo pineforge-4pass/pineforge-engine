@@ -1,7 +1,8 @@
 // R5 lane PERF-L1: the per-point checks and frames against the code they
 // replaced.
 //
-// Three spellings change and nothing they compute may move:
+// Two spellings change and nothing they compute may move (the second one,
+// margin_sizing_price, left with the consumer's margin path in 2.0.0):
 //   1. check_abort and check_abort_or_projection answer a boundary that
 //      passes inline, and latch the failure out of line (latch_abort,
 //      latch_projection_mismatch). Every boundary a cooperative abort can be
@@ -9,15 +10,10 @@
 //      must fail with the same NativeFailure and error text. A host requests
 //      the abort at the n-th call of each hook, under both reporting modes
 //      (Error, Quiet), and the outcome (lifecycle, failure code, operation,
-//      ordinal, context kind, error text, trades, continuation) is pinned:
-//      harvested at the lane's base (f71cd820, built with -DPF_L1_HARVEST,
-//      run with PF_POINT_CHECKS_DUMP=1). Where a projected-field write is
+//      ordinal, context kind, error text, trades and hook counts) is pinned.
+//      The complete fold, including continuation, is compared between two
+//      runs in the same semantic domain. Where a projected-field write is
 //      caught is pinned hook by hook by tests/test_native_projection_witness.
-//   2. margin_sizing_price walks the modeled waypoints without local arrays.
-//      It is compared exhaustively with the pre-lane array formula, restated
-//      verbatim below: every phase, both sides, both leg orders, fallbacks
-//      and waypoint prices drawn from finite, zero, negative, infinite and NaN
-//      values, and random bars.
 //   3. A callback's current execution frame is constructed in place from its
 //      parts. Each parts constructor must build exactly the aggregate the
 //      callbacks built before, field for field, over random contexts.
@@ -31,6 +27,8 @@
 
 #include <pineforge/native_host.hpp>
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -42,53 +40,9 @@
 #include <vector>
 
 namespace pineforge {
-inline namespace engine_script_run_v20 {
+inline namespace engine_script_run_v23 {
 
 struct NativeExecutionConsumerProbe {
-    static void set_margin_path(NativeExecutionConsumer& c, const Bar& bar, bool high_first,
-                                bool has_path) {
-        c.margin_path_bar_ = bar;
-        c.margin_path_high_first_ = high_first;
-        c.has_margin_path_ = has_path;
-    }
-    static double sizing(const NativeExecutionConsumer& c, bool short_side, NativePathPhase phase,
-                         double fallback) {
-        return c.margin_sizing_price(short_side, phase, fallback);
-    }
-    // margin_sizing_price at the lane's base, verbatim.
-    static double reference_sizing(const NativeExecutionConsumer& c, bool short_side,
-                                   NativePathPhase phase, double fallback) {
-        if (!c.has_margin_path_) return fallback;
-        const NativePathPhase order[4] = {
-            NativePathPhase::Open,
-            c.margin_path_high_first_ ? NativePathPhase::High : NativePathPhase::Low,
-            c.margin_path_high_first_ ? NativePathPhase::Low : NativePathPhase::High,
-            NativePathPhase::Close,
-        };
-        const double prices[4] = {
-            c.margin_path_bar_.open,
-            c.margin_path_high_first_ ? c.margin_path_bar_.high : c.margin_path_bar_.low,
-            c.margin_path_high_first_ ? c.margin_path_bar_.low : c.margin_path_bar_.high,
-            c.margin_path_bar_.close,
-        };
-        int current = -1;
-        for (int index = 0; index < 4; ++index) {
-            if (order[index] == phase) {
-                current = index;
-                break;
-            }
-        }
-        if (current < 0) return fallback;
-        double adverse = fallback;
-        for (int index = current + 1; index < 4; ++index) {
-            const double price = prices[index];
-            if (!std::isfinite(price) || !(price > 0.0)) continue;
-            if (!std::isfinite(adverse) || (short_side ? price > adverse : price < adverse)) {
-                adverse = price;
-            }
-        }
-        return adverse;
-    }
 #ifndef PF_L1_HARVEST
     using Frame = NativeExecutionConsumer::CurrentExecutionFrame;
     static Frame parts(const NativeDecisionContext& decision, double price,
@@ -101,7 +55,7 @@ struct NativeExecutionConsumerProbe {
 #endif
 };
 
-}  // inline namespace engine_script_run_v20
+}  // inline namespace engine_script_run_v23
 }  // namespace pineforge
 
 using namespace pineforge;
@@ -154,22 +108,38 @@ constexpr const char* kHookNames[] = {"on_native_input", "on_native_bar_open", "
 enum class Run : int { Batch, Fills, Stream, Ticks, Count };
 constexpr const char* kRunNames[] = {"batch", "fills", "stream", "ticks"};
 
+struct Boundary {
+    std::uint64_t ordinal;
+    std::size_t trades;
+    std::array<int, HookCount> calls;
+    NativeRunPhase phase;
+};
+
 struct AbortHost final : NativeStrategyHost {
     Hook target = HookCount;
     int trigger = 0;
-    int calls[HookCount] = {};
+    std::array<int, HookCount> calls{};
     int closes = 0;
+
+    std::vector<Boundary> boundaries;
 
     void poke(Hook hook) {
         if (++calls[hook] == trigger && hook == target) request_abort();
     }
+    void boundary(std::uint64_t ordinal) {
+        boundaries.push_back({ordinal, closed_trade_count(), calls, native_state().phase});
+    }
     void on_native_input(const Bar&, const NativeInputContext&) override { poke(Input); }
-    void on_native_bar_open(const Bar&, const NativeDecisionContext&) override { poke(BarOpen); }
+    void on_native_bar_open(const Bar&, const NativeDecisionContext& ctx) override {
+        poke(BarOpen);
+        boundary(ctx.coordinate.ordinal);
+    }
     void on_native_recalculate(const Bar& bar, const NativeDecisionContext& ctx,
                                NativeCalculationReason why,
                                const no::ExecutionAppliedEvent* cause) override {
         poke(Recalculate);
         NativeStrategyHost::on_native_recalculate(bar, ctx, why, cause);
+        boundary(ctx.coordinate.ordinal);
     }
     void on_native_bar(const Bar&, const NativeDecisionContext&) override {
         poke(Bar_);
@@ -177,13 +147,20 @@ struct AbortHost final : NativeStrategyHost {
         if (index % 2 == 0) (void)submit({no::Transact{1.0}, "l", ""});
         else (void)submit({no::Flatten{}, "x", ""});
     }
-    void on_native_applied(const no::ExecutionAppliedEvent&,
+    void on_native_applied(const no::ExecutionAppliedEvent& event,
                            const NativeDecisionContext&) override {
         poke(Applied);
+        boundary(event.ordinal);
     }
-    void on_native_tick(const Bar&, const NativeTickContext&) override {
+    void on_native_tick(const Bar&, const NativeTickContext& ctx) override {
         poke(Tick);
         if (calls[Tick] % 3 == 1) (void)submit({no::Transact{1.0}, "t", ""});
+        boundary(ctx.decision.coordinate.ordinal);
+    }
+    void use_prepared_orders() {
+        // The prepare/install pairs and direct commits must publish the
+        // same state (native_execution_consumer.hpp:791-798).
+        as_native_consumer(execution_consumer()).set_direct_mutation(false);
     }
 };
 
@@ -218,16 +195,16 @@ std::vector<Bar> abort_bars(int n) {
     return bars;
 }
 
-// Every value a caught abort leaves behind, folded.
-std::uint64_t abort_outcome(Run run, bool silent, Hook hook, int trigger) {
-    AbortHost host;
-    host.target = hook;
-    host.trigger = trigger;
-    Fnv f;
-    if (host.configure_native(abort_spec(run, silent)).status != NativeSetupStatus::Applied)
-        return 0;
+bool drive(AbortHost& host, Run run, bool silent) {
+    const auto setup = host.configure_native(abort_spec(run, silent));
+    CHECK(setup.status == NativeSetupStatus::Applied);
+    if (setup.status != NativeSetupStatus::Applied) return false;
     const auto bars = abort_bars(8);
     bool accepted = true;
+    const auto end_stream = [&](bool finalize) {
+        if (!accepted) CHECK(host.last_error() == (silent ? "" : "native run aborted"));
+        CHECK(host.stream_end(finalize) == accepted);
+    };
     switch (run) {
     case Run::Batch:
     case Run::Fills:
@@ -236,7 +213,7 @@ std::uint64_t abort_outcome(Run run, bool silent, Hook hook, int trigger) {
     case Run::Stream:
         if (host.stream_begin(bars.data(), 3, "1", "1")) {
             for (int i = 3; i < 8 && accepted; ++i) accepted = host.stream_push_bar(bars[i]);
-            (void)host.stream_end(false);
+            end_stream(false);
         }
         break;
     case Run::Ticks:
@@ -246,12 +223,18 @@ std::uint64_t abort_outcome(Run run, bool silent, Hook hook, int trigger) {
                 accepted = host.stream_push_tick(
                     TradeTick{kT0 + 2 * kMinute + k * 20000, ++sequence, 101.0 + 0.1 * k, 1.0});
             }
-            (void)host.stream_end(true);
+            end_stream(true);
         }
         break;
     case Run::Count:
         break;
     }
+    return accepted;
+}
+
+// Every value a caught abort leaves behind, folded.
+std::uint64_t abort_outcome(const AbortHost& host, bool accepted) {
+    Fnv f;
     const auto state = host.native_state();
     f.v(static_cast<int>(state.kind));
     f.v(static_cast<int>(state.failure.code));
@@ -267,396 +250,119 @@ std::uint64_t abort_outcome(Run run, bool silent, Hook hook, int trigger) {
     return f.h;
 }
 
+// expectation corrected: v11 literal outcomes -> within-v13 replay.
+// native_host.hpp:1314-1323 requires comparing continuations between runs:
+// the fold includes the consumer version and the resolved zone resources.
+// Pin the observable stop independently of either order implementation.
+// The third confirmed input is absent on the stream with two warmup bars;
+// only that stream has ticks. Each entry is the last reachable trigger (1, 3).
 struct AbortPin {
     const char* name;
-    std::uint64_t outcome;
+    std::array<int, HookCount> reached;
 };
 
-// Harvested at f71cd820 (the lane's base): -DPF_L1_HARVEST, PF_POINT_CHECKS_DUMP=1.
-// expectation corrected (96 values), because v19 folds the continuation over live state word-wise (native-consumer/v9) and each outcome folds native_continuation_hash() -- with that one read masked every outcome (lifecycle, failure code, operation, ordinal, discriminator, context kind, acceptance, error text, trade count, hook counts) is identical on 6976a808 and here; re-harvested the same way on INT19's tree; V19-A's tip (6211dc94) gives the same rows:
-//   batch/error/on_native_input#1: outcome 1756094627297721218ULL -> 6393539083915214569ULL
-//   batch/error/on_native_input#3: outcome 11369826695567426895ULL -> 12506965903089361792ULL
-//   batch/error/on_native_bar_open#1: outcome 1756094627297721218ULL -> 6393539083915214569ULL
-//   batch/error/on_native_bar_open#3: outcome 11369826695567426895ULL -> 12506965903089361792ULL
-//   batch/error/on_native_bar#1: outcome 11856778920235710666ULL -> 2421246306453684171ULL
-//   batch/error/on_native_bar#3: outcome 13682263432178950015ULL -> 1057123432612222053ULL
-//   batch/error/on_native_recalculate#1: outcome 11856778920235710666ULL -> 2421246306453684171ULL
-//   batch/error/on_native_recalculate#3: outcome 13682263432178950015ULL -> 1057123432612222053ULL
-//   batch/error/on_native_applied#1: outcome 3755823117091528113ULL -> 5339722451315730454ULL
-//   batch/error/on_native_applied#3: outcome 3748145109051711506ULL -> 1462432089140135432ULL
-//   batch/error/on_native_tick#1: outcome 9490533002201463192ULL -> 14678299568377943283ULL
-//   batch/error/on_native_tick#3: outcome 9490533002201463192ULL -> 14678299568377943283ULL
-//   batch/quiet/on_native_input#1: outcome 7445641636614247716ULL -> 17464479845175602237ULL
-//   batch/quiet/on_native_input#3: outcome 11765673491801525143ULL -> 2814996419086419291ULL
-//   batch/quiet/on_native_bar_open#1: outcome 7445641636614247716ULL -> 17464479845175602237ULL
-//   batch/quiet/on_native_bar_open#3: outcome 11765673491801525143ULL -> 2814996419086419291ULL
-//   batch/quiet/on_native_bar#1: outcome 2499690141214795442ULL -> 8097870827278573096ULL
-//   batch/quiet/on_native_bar#3: outcome 1699454288256336028ULL -> 8283080006278880170ULL
-//   batch/quiet/on_native_recalculate#1: outcome 2499690141214795442ULL -> 8097870827278573096ULL
-//   batch/quiet/on_native_recalculate#3: outcome 1699454288256336028ULL -> 8283080006278880170ULL
-//   batch/quiet/on_native_applied#1: outcome 15528389346274352663ULL -> 7077975767914576205ULL
-//   batch/quiet/on_native_applied#3: outcome 11565094891479924078ULL -> 18015243225726523608ULL
-//   batch/quiet/on_native_tick#1: outcome 14776523166362922754ULL -> 18134814941465191729ULL
-//   batch/quiet/on_native_tick#3: outcome 14776523166362922754ULL -> 18134814941465191729ULL
-//   fills/error/on_native_input#1: outcome 118487784913891337ULL -> 17367621735129790840ULL
-//   fills/error/on_native_input#3: outcome 10137690147833345466ULL -> 6438362476430832568ULL
-//   fills/error/on_native_bar_open#1: outcome 118487784913891337ULL -> 17367621735129790840ULL
-//   fills/error/on_native_bar_open#3: outcome 10137690147833345466ULL -> 6438362476430832568ULL
-//   fills/error/on_native_bar#1: outcome 1495795819466735193ULL -> 8524839639049974501ULL
-//   fills/error/on_native_bar#3: outcome 3287078954014157192ULL -> 1218036926535466279ULL
-//   fills/error/on_native_recalculate#1: outcome 1495795819466735193ULL -> 8524839639049974501ULL
-//   fills/error/on_native_recalculate#3: outcome 3287078954014157192ULL -> 1218036926535466279ULL
-//   fills/error/on_native_applied#1: outcome 13619160401413074268ULL -> 16321821413986659647ULL
-//   fills/error/on_native_applied#3: outcome 3672600079008313916ULL -> 4158348421283583503ULL
-//   fills/error/on_native_tick#1: outcome 15212882780062550854ULL -> 7005226954935592032ULL
-//   fills/error/on_native_tick#3: outcome 15212882780062550854ULL -> 7005226954935592032ULL
-//   fills/quiet/on_native_input#1: outcome 8607891012036161609ULL -> 12196372944623838614ULL
-//   fills/quiet/on_native_input#3: outcome 18067290218334227015ULL -> 17546638886976472941ULL
-//   fills/quiet/on_native_bar_open#1: outcome 8607891012036161609ULL -> 12196372944623838614ULL
-//   fills/quiet/on_native_bar_open#3: outcome 18067290218334227015ULL -> 17546638886976472941ULL
-//   fills/quiet/on_native_bar#1: outcome 15300703146662902309ULL -> 14651796593170546901ULL
-//   fills/quiet/on_native_bar#3: outcome 11807124725506397264ULL -> 7653501279252472751ULL
-//   fills/quiet/on_native_recalculate#1: outcome 15300703146662902309ULL -> 14651796593170546901ULL
-//   fills/quiet/on_native_recalculate#3: outcome 11807124725506397264ULL -> 7653501279252472751ULL
-//   fills/quiet/on_native_applied#1: outcome 134644673297929323ULL -> 11885385292447102941ULL
-//   fills/quiet/on_native_applied#3: outcome 649033997403019299ULL -> 2766548411790701755ULL
-//   fills/quiet/on_native_tick#1: outcome 15705536381643470312ULL -> 9309647628106394874ULL
-//   fills/quiet/on_native_tick#3: outcome 15705536381643470312ULL -> 9309647628106394874ULL
-//   stream/error/on_native_input#1: outcome 1756094627297721218ULL -> 6393539083915214569ULL
-//   stream/error/on_native_input#3: outcome 11369826695567426895ULL -> 12506965903089361792ULL
-//   stream/error/on_native_bar_open#1: outcome 1756094627297721218ULL -> 6393539083915214569ULL
-//   stream/error/on_native_bar_open#3: outcome 11369826695567426895ULL -> 12506965903089361792ULL
-//   stream/error/on_native_bar#1: outcome 11856778920235710666ULL -> 2421246306453684171ULL
-//   stream/error/on_native_bar#3: outcome 13682263432178950015ULL -> 1057123432612222053ULL
-//   stream/error/on_native_recalculate#1: outcome 11856778920235710666ULL -> 2421246306453684171ULL
-//   stream/error/on_native_recalculate#3: outcome 13682263432178950015ULL -> 1057123432612222053ULL
-//   stream/error/on_native_applied#1: outcome 3755823117091528113ULL -> 5339722451315730454ULL
-//   stream/error/on_native_applied#3: outcome 9325307024482353376ULL -> 1519443849186252878ULL
-//   stream/error/on_native_tick#1: outcome 5260220416353173450ULL -> 3038203095228297971ULL
-//   stream/error/on_native_tick#3: outcome 5260220416353173450ULL -> 3038203095228297971ULL
-//   stream/quiet/on_native_input#1: outcome 7445641636614247716ULL -> 17464479845175602237ULL
-//   stream/quiet/on_native_input#3: outcome 11765673491801525143ULL -> 2814996419086419291ULL
-//   stream/quiet/on_native_bar_open#1: outcome 7445641636614247716ULL -> 17464479845175602237ULL
-//   stream/quiet/on_native_bar_open#3: outcome 11765673491801525143ULL -> 2814996419086419291ULL
-//   stream/quiet/on_native_bar#1: outcome 2499690141214795442ULL -> 8097870827278573096ULL
-//   stream/quiet/on_native_bar#3: outcome 1699454288256336028ULL -> 8283080006278880170ULL
-//   stream/quiet/on_native_recalculate#1: outcome 2499690141214795442ULL -> 8097870827278573096ULL
-//   stream/quiet/on_native_recalculate#3: outcome 1699454288256336028ULL -> 8283080006278880170ULL
-//   stream/quiet/on_native_applied#1: outcome 15528389346274352663ULL -> 7077975767914576205ULL
-//   stream/quiet/on_native_applied#3: outcome 6155098625071516347ULL -> 7687428441803015905ULL
-//   stream/quiet/on_native_tick#1: outcome 3723743665420506340ULL -> 17056314215193477229ULL
-//   stream/quiet/on_native_tick#3: outcome 3723743665420506340ULL -> 17056314215193477229ULL
-//   ticks/error/on_native_input#1: outcome 1756094627297721218ULL -> 6393539083915214569ULL
-//   ticks/error/on_native_input#3: outcome 14829410450328021149ULL -> 12695806500583197548ULL
-//   ticks/error/on_native_bar_open#1: outcome 1756094627297721218ULL -> 6393539083915214569ULL
-//   ticks/error/on_native_bar_open#3: outcome 14829410450328021149ULL -> 12695806500583197548ULL
-//   ticks/error/on_native_bar#1: outcome 11856778920235710666ULL -> 2421246306453684171ULL
-//   ticks/error/on_native_bar#3: outcome 18336705861861220719ULL -> 17972753170949413387ULL
-//   ticks/error/on_native_recalculate#1: outcome 11856778920235710666ULL -> 2421246306453684171ULL
-//   ticks/error/on_native_recalculate#3: outcome 18336705861861220719ULL -> 17972753170949413387ULL
-//   ticks/error/on_native_applied#1: outcome 3755823117091528113ULL -> 5339722451315730454ULL
-//   ticks/error/on_native_applied#3: outcome 7763277276465876675ULL -> 2877234677515189003ULL
-//   ticks/error/on_native_tick#1: outcome 6007603818950591425ULL -> 755879435947172223ULL
-//   ticks/error/on_native_tick#3: outcome 7701426453337871836ULL -> 3586158540922747583ULL
-//   ticks/quiet/on_native_input#1: outcome 7445641636614247716ULL -> 17464479845175602237ULL
-//   ticks/quiet/on_native_input#3: outcome 2214991549771150920ULL -> 16192858612202111790ULL
-//   ticks/quiet/on_native_bar_open#1: outcome 7445641636614247716ULL -> 17464479845175602237ULL
-//   ticks/quiet/on_native_bar_open#3: outcome 2214991549771150920ULL -> 16192858612202111790ULL
-//   ticks/quiet/on_native_bar#1: outcome 2499690141214795442ULL -> 8097870827278573096ULL
-//   ticks/quiet/on_native_bar#3: outcome 1758333363839272318ULL -> 2497908218272532287ULL
-//   ticks/quiet/on_native_recalculate#1: outcome 2499690141214795442ULL -> 8097870827278573096ULL
-//   ticks/quiet/on_native_recalculate#3: outcome 1758333363839272318ULL -> 2497908218272532287ULL
-//   ticks/quiet/on_native_applied#1: outcome 15528389346274352663ULL -> 7077975767914576205ULL
-//   ticks/quiet/on_native_applied#3: outcome 355827270336707373ULL -> 17168120311484485675ULL
-//   ticks/quiet/on_native_tick#1: outcome 8520651042860323138ULL -> 17346655304003294423ULL
-//   ticks/quiet/on_native_tick#3: outcome 10915210028839708168ULL -> 9104465125362721709ULL
-// K-IDX (Option A) re-pins the v19 continuation witnesses once: the
-// script-space coordinate and named input coordinate are now folded.
-// expectation corrected (#1223, 96 values), because the consumer identity stepped to native-consumer/v10 and each outcome folds native_continuation_hash() -- with that one read masked, the 96 outcomes of this change and of its base are equal:
-//   batch/error/on_native_input#1: outcome 3560323808188698715ULL -> 9473082325040601229ULL
-//   batch/error/on_native_input#3: outcome 3242237994065292507ULL -> 18223872024832851546ULL
-//   batch/error/on_native_bar_open#1: outcome 3560323808188698715ULL -> 9473082325040601229ULL
-//   batch/error/on_native_bar_open#3: outcome 3242237994065292507ULL -> 18223872024832851546ULL
-//   batch/error/on_native_bar#1: outcome 18274505253103044355ULL -> 4829326471355535304ULL
-//   batch/error/on_native_bar#3: outcome 7128076562107178007ULL -> 13484935229784564686ULL
-//   batch/error/on_native_recalculate#1: outcome 18274505253103044355ULL -> 4829326471355535304ULL
-//   batch/error/on_native_recalculate#3: outcome 7128076562107178007ULL -> 13484935229784564686ULL
-//   batch/error/on_native_applied#1: outcome 5962112538319194182ULL -> 12733307219515988535ULL
-//   batch/error/on_native_applied#3: outcome 16761785072693880059ULL -> 4273899574993911506ULL
-//   batch/error/on_native_tick#1: outcome 1064083451052185069ULL -> 12092032109202844509ULL
-//   batch/error/on_native_tick#3: outcome 1064083451052185069ULL -> 12092032109202844509ULL
-//   batch/quiet/on_native_input#1: outcome 15855411169808214460ULL -> 2254716550910021613ULL
-//   batch/quiet/on_native_input#3: outcome 18330722405539334964ULL -> 6937967597449959219ULL
-//   batch/quiet/on_native_bar_open#1: outcome 15855411169808214460ULL -> 2254716550910021613ULL
-//   batch/quiet/on_native_bar_open#3: outcome 18330722405539334964ULL -> 6937967597449959219ULL
-//   batch/quiet/on_native_bar#1: outcome 15244034026730534949ULL -> 8144777810829762698ULL
-//   batch/quiet/on_native_bar#3: outcome 15522275516133939991ULL -> 15251866293946542890ULL
-//   batch/quiet/on_native_recalculate#1: outcome 15244034026730534949ULL -> 8144777810829762698ULL
-//   batch/quiet/on_native_recalculate#3: outcome 15522275516133939991ULL -> 15251866293946542890ULL
-//   batch/quiet/on_native_applied#1: outcome 6325881143001360144ULL -> 8803518492462469211ULL
-//   batch/quiet/on_native_applied#3: outcome 927968700415268790ULL -> 3307321598423640018ULL
-//   batch/quiet/on_native_tick#1: outcome 12893583462929514494ULL -> 6049519621971328621ULL
-//   batch/quiet/on_native_tick#3: outcome 12893583462929514494ULL -> 6049519621971328621ULL
-//   fills/error/on_native_input#1: outcome 9374070082406354326ULL -> 2442663989778278687ULL
-//   fills/error/on_native_input#3: outcome 16134613282448265837ULL -> 14457350106685828891ULL
-//   fills/error/on_native_bar_open#1: outcome 9374070082406354326ULL -> 2442663989778278687ULL
-//   fills/error/on_native_bar_open#3: outcome 16134613282448265837ULL -> 14457350106685828891ULL
-//   fills/error/on_native_bar#1: outcome 9660291061496025695ULL -> 5961617200345023300ULL
-//   fills/error/on_native_bar#3: outcome 3200898139300934636ULL -> 3416475028463275359ULL
-//   fills/error/on_native_recalculate#1: outcome 9660291061496025695ULL -> 5961617200345023300ULL
-//   fills/error/on_native_recalculate#3: outcome 3200898139300934636ULL -> 3416475028463275359ULL
-//   fills/error/on_native_applied#1: outcome 1873181469488193620ULL -> 9543784261228651758ULL
-//   fills/error/on_native_applied#3: outcome 18364593085729179025ULL -> 14053464347794754557ULL
-//   fills/error/on_native_tick#1: outcome 11599053408032152495ULL -> 17058539389797522101ULL
-//   fills/error/on_native_tick#3: outcome 11599053408032152495ULL -> 17058539389797522101ULL
-//   fills/quiet/on_native_input#1: outcome 512806339783699407ULL -> 10386771595755177127ULL
-//   fills/quiet/on_native_input#3: outcome 14585734011108505323ULL -> 7947393180873953431ULL
-//   fills/quiet/on_native_bar_open#1: outcome 512806339783699407ULL -> 10386771595755177127ULL
-//   fills/quiet/on_native_bar_open#3: outcome 14585734011108505323ULL -> 7947393180873953431ULL
-//   fills/quiet/on_native_bar#1: outcome 15746413390901049547ULL -> 16104176023277966687ULL
-//   fills/quiet/on_native_bar#3: outcome 10179067546779602528ULL -> 3193840847384830392ULL
-//   fills/quiet/on_native_recalculate#1: outcome 15746413390901049547ULL -> 16104176023277966687ULL
-//   fills/quiet/on_native_recalculate#3: outcome 10179067546779602528ULL -> 3193840847384830392ULL
-//   fills/quiet/on_native_applied#1: outcome 9247821118085001503ULL -> 6800417079421518322ULL
-//   fills/quiet/on_native_applied#3: outcome 2125704302211299148ULL -> 4650669060787532233ULL
-//   fills/quiet/on_native_tick#1: outcome 3967827899961809128ULL -> 18041276704482949244ULL
-//   fills/quiet/on_native_tick#3: outcome 3967827899961809128ULL -> 18041276704482949244ULL
-//   stream/error/on_native_input#1: outcome 3560323808188698715ULL -> 9473082325040601229ULL
-//   stream/error/on_native_input#3: outcome 3242237994065292507ULL -> 18223872024832851546ULL
-//   stream/error/on_native_bar_open#1: outcome 3560323808188698715ULL -> 9473082325040601229ULL
-//   stream/error/on_native_bar_open#3: outcome 3242237994065292507ULL -> 18223872024832851546ULL
-//   stream/error/on_native_bar#1: outcome 18274505253103044355ULL -> 4829326471355535304ULL
-//   stream/error/on_native_bar#3: outcome 7128076562107178007ULL -> 13484935229784564686ULL
-//   stream/error/on_native_recalculate#1: outcome 18274505253103044355ULL -> 4829326471355535304ULL
-//   stream/error/on_native_recalculate#3: outcome 7128076562107178007ULL -> 13484935229784564686ULL
-//   stream/error/on_native_applied#1: outcome 5962112538319194182ULL -> 12733307219515988535ULL
-//   stream/error/on_native_applied#3: outcome 18140500761115835465ULL -> 15381665113845259744ULL
-//   stream/error/on_native_tick#1: outcome 5948355266559318192ULL -> 2329874892889466450ULL
-//   stream/error/on_native_tick#3: outcome 5948355266559318192ULL -> 2329874892889466450ULL
-//   stream/quiet/on_native_input#1: outcome 15855411169808214460ULL -> 2254716550910021613ULL
-//   stream/quiet/on_native_input#3: outcome 18330722405539334964ULL -> 6937967597449959219ULL
-//   stream/quiet/on_native_bar_open#1: outcome 15855411169808214460ULL -> 2254716550910021613ULL
-//   stream/quiet/on_native_bar_open#3: outcome 18330722405539334964ULL -> 6937967597449959219ULL
-//   stream/quiet/on_native_bar#1: outcome 15244034026730534949ULL -> 8144777810829762698ULL
-//   stream/quiet/on_native_bar#3: outcome 15522275516133939991ULL -> 15251866293946542890ULL
-//   stream/quiet/on_native_recalculate#1: outcome 15244034026730534949ULL -> 8144777810829762698ULL
-//   stream/quiet/on_native_recalculate#3: outcome 15522275516133939991ULL -> 15251866293946542890ULL
-//   stream/quiet/on_native_applied#1: outcome 6325881143001360144ULL -> 8803518492462469211ULL
-//   stream/quiet/on_native_applied#3: outcome 12530950112278122443ULL -> 2602048074716530655ULL
-//   stream/quiet/on_native_tick#1: outcome 9176002025615057620ULL -> 1151434079957547493ULL
-//   stream/quiet/on_native_tick#3: outcome 9176002025615057620ULL -> 1151434079957547493ULL
-//   ticks/error/on_native_input#1: outcome 3560323808188698715ULL -> 9473082325040601229ULL
-//   ticks/error/on_native_input#3: outcome 15687464029531470305ULL -> 18408084444698160470ULL
-//   ticks/error/on_native_bar_open#1: outcome 3560323808188698715ULL -> 9473082325040601229ULL
-//   ticks/error/on_native_bar_open#3: outcome 5108157892528261551ULL -> 818208158445968154ULL
-//   ticks/error/on_native_bar#1: outcome 18274505253103044355ULL -> 4829326471355535304ULL
-//   ticks/error/on_native_bar#3: outcome 6361503886016708341ULL -> 4747610183727109236ULL
-//   ticks/error/on_native_recalculate#1: outcome 18274505253103044355ULL -> 4829326471355535304ULL
-//   ticks/error/on_native_recalculate#3: outcome 6361503886016708341ULL -> 4747610183727109236ULL
-//   ticks/error/on_native_applied#1: outcome 5962112538319194182ULL -> 12733307219515988535ULL
-//   ticks/error/on_native_applied#3: outcome 3149056426174221995ULL -> 3476321593672500712ULL
-//   ticks/error/on_native_tick#1: outcome 4628335762932789707ULL -> 8365359441752637708ULL
-//   ticks/error/on_native_tick#3: outcome 10406301246512927860ULL -> 11391282413026036481ULL
-//   ticks/quiet/on_native_input#1: outcome 15855411169808214460ULL -> 2254716550910021613ULL
-//   ticks/quiet/on_native_input#3: outcome 9151933444660716830ULL -> 1155456334165635553ULL
-//   ticks/quiet/on_native_bar_open#1: outcome 15855411169808214460ULL -> 2254716550910021613ULL
-//   ticks/quiet/on_native_bar_open#3: outcome 14963993053955339346ULL -> 17360644908878230984ULL
-//   ticks/quiet/on_native_bar#1: outcome 15244034026730534949ULL -> 8144777810829762698ULL
-//   ticks/quiet/on_native_bar#3: outcome 1720213511754958597ULL -> 2606540465569526823ULL
-//   ticks/quiet/on_native_recalculate#1: outcome 15244034026730534949ULL -> 8144777810829762698ULL
-//   ticks/quiet/on_native_recalculate#3: outcome 1720213511754958597ULL -> 2606540465569526823ULL
-//   ticks/quiet/on_native_applied#1: outcome 6325881143001360144ULL -> 8803518492462469211ULL
-//   ticks/quiet/on_native_applied#3: outcome 5526391268637285087ULL -> 16865061349276239521ULL
-//   ticks/quiet/on_native_tick#1: outcome 15282445465359080177ULL -> 17863824643880360133ULL
-//   ticks/quiet/on_native_tick#3: outcome 11810021588016248208ULL -> 7672470915619981150ULL
 constexpr AbortPin kAbortPins[] = {
-        {"batch/error/on_native_input#1", 9473082325040601229ULL},
-        {"batch/error/on_native_input#3", 18223872024832851546ULL},
-        {"batch/error/on_native_bar_open#1", 9473082325040601229ULL},
-        {"batch/error/on_native_bar_open#3", 18223872024832851546ULL},
-        {"batch/error/on_native_bar#1", 4829326471355535304ULL},
-        {"batch/error/on_native_bar#3", 13484935229784564686ULL},
-        {"batch/error/on_native_recalculate#1", 4829326471355535304ULL},
-        {"batch/error/on_native_recalculate#3", 13484935229784564686ULL},
-        {"batch/error/on_native_applied#1", 12733307219515988535ULL},
-        {"batch/error/on_native_applied#3", 4273899574993911506ULL},
-        {"batch/error/on_native_tick#1", 12092032109202844509ULL},
-        {"batch/error/on_native_tick#3", 12092032109202844509ULL},
-        {"batch/quiet/on_native_input#1", 2254716550910021613ULL},
-        {"batch/quiet/on_native_input#3", 6937967597449959219ULL},
-        {"batch/quiet/on_native_bar_open#1", 2254716550910021613ULL},
-        {"batch/quiet/on_native_bar_open#3", 6937967597449959219ULL},
-        {"batch/quiet/on_native_bar#1", 8144777810829762698ULL},
-        {"batch/quiet/on_native_bar#3", 15251866293946542890ULL},
-        {"batch/quiet/on_native_recalculate#1", 8144777810829762698ULL},
-        {"batch/quiet/on_native_recalculate#3", 15251866293946542890ULL},
-        {"batch/quiet/on_native_applied#1", 8803518492462469211ULL},
-        {"batch/quiet/on_native_applied#3", 3307321598423640018ULL},
-        {"batch/quiet/on_native_tick#1", 6049519621971328621ULL},
-        {"batch/quiet/on_native_tick#3", 6049519621971328621ULL},
-        {"fills/error/on_native_input#1", 2442663989778278687ULL},
-        {"fills/error/on_native_input#3", 14457350106685828891ULL},
-        {"fills/error/on_native_bar_open#1", 2442663989778278687ULL},
-        {"fills/error/on_native_bar_open#3", 14457350106685828891ULL},
-        {"fills/error/on_native_bar#1", 5961617200345023300ULL},
-        {"fills/error/on_native_bar#3", 3416475028463275359ULL},
-        {"fills/error/on_native_recalculate#1", 5961617200345023300ULL},
-        {"fills/error/on_native_recalculate#3", 3416475028463275359ULL},
-        {"fills/error/on_native_applied#1", 9543784261228651758ULL},
-        {"fills/error/on_native_applied#3", 14053464347794754557ULL},
-        {"fills/error/on_native_tick#1", 17058539389797522101ULL},
-        {"fills/error/on_native_tick#3", 17058539389797522101ULL},
-        {"fills/quiet/on_native_input#1", 10386771595755177127ULL},
-        {"fills/quiet/on_native_input#3", 7947393180873953431ULL},
-        {"fills/quiet/on_native_bar_open#1", 10386771595755177127ULL},
-        {"fills/quiet/on_native_bar_open#3", 7947393180873953431ULL},
-        {"fills/quiet/on_native_bar#1", 16104176023277966687ULL},
-        {"fills/quiet/on_native_bar#3", 3193840847384830392ULL},
-        {"fills/quiet/on_native_recalculate#1", 16104176023277966687ULL},
-        {"fills/quiet/on_native_recalculate#3", 3193840847384830392ULL},
-        {"fills/quiet/on_native_applied#1", 6800417079421518322ULL},
-        {"fills/quiet/on_native_applied#3", 4650669060787532233ULL},
-        {"fills/quiet/on_native_tick#1", 18041276704482949244ULL},
-        {"fills/quiet/on_native_tick#3", 18041276704482949244ULL},
-        {"stream/error/on_native_input#1", 9473082325040601229ULL},
-        {"stream/error/on_native_input#3", 18223872024832851546ULL},
-        {"stream/error/on_native_bar_open#1", 9473082325040601229ULL},
-        {"stream/error/on_native_bar_open#3", 18223872024832851546ULL},
-        {"stream/error/on_native_bar#1", 4829326471355535304ULL},
-        {"stream/error/on_native_bar#3", 13484935229784564686ULL},
-        {"stream/error/on_native_recalculate#1", 4829326471355535304ULL},
-        {"stream/error/on_native_recalculate#3", 13484935229784564686ULL},
-        {"stream/error/on_native_applied#1", 12733307219515988535ULL},
-        {"stream/error/on_native_applied#3", 15381665113845259744ULL},
-        {"stream/error/on_native_tick#1", 2329874892889466450ULL},
-        {"stream/error/on_native_tick#3", 2329874892889466450ULL},
-        {"stream/quiet/on_native_input#1", 2254716550910021613ULL},
-        {"stream/quiet/on_native_input#3", 6937967597449959219ULL},
-        {"stream/quiet/on_native_bar_open#1", 2254716550910021613ULL},
-        {"stream/quiet/on_native_bar_open#3", 6937967597449959219ULL},
-        {"stream/quiet/on_native_bar#1", 8144777810829762698ULL},
-        {"stream/quiet/on_native_bar#3", 15251866293946542890ULL},
-        {"stream/quiet/on_native_recalculate#1", 8144777810829762698ULL},
-        {"stream/quiet/on_native_recalculate#3", 15251866293946542890ULL},
-        {"stream/quiet/on_native_applied#1", 8803518492462469211ULL},
-        {"stream/quiet/on_native_applied#3", 2602048074716530655ULL},
-        {"stream/quiet/on_native_tick#1", 1151434079957547493ULL},
-        {"stream/quiet/on_native_tick#3", 1151434079957547493ULL},
-        // expectation corrected (#1164): deliver_tick invokes deliver_bar_open_checks on each newly opened script bar (src/native_execution_consumer.cpp:12437, 9459), shifting the ticks-mode abort outcomes.
-        {"ticks/error/on_native_input#1", 9473082325040601229ULL},
-        {"ticks/error/on_native_input#3", 18408084444698160470ULL},
-        {"ticks/error/on_native_bar_open#1", 9473082325040601229ULL},
-        {"ticks/error/on_native_bar_open#3", 818208158445968154ULL},
-        {"ticks/error/on_native_bar#1", 4829326471355535304ULL},
-        {"ticks/error/on_native_bar#3", 4747610183727109236ULL},
-        {"ticks/error/on_native_recalculate#1", 4829326471355535304ULL},
-        {"ticks/error/on_native_recalculate#3", 4747610183727109236ULL},
-        {"ticks/error/on_native_applied#1", 12733307219515988535ULL},
-        {"ticks/error/on_native_applied#3", 3476321593672500712ULL},
-        {"ticks/error/on_native_tick#1", 8365359441752637708ULL},
-        {"ticks/error/on_native_tick#3", 11391282413026036481ULL},
-        {"ticks/quiet/on_native_input#1", 2254716550910021613ULL},
-        {"ticks/quiet/on_native_input#3", 1155456334165635553ULL},
-        {"ticks/quiet/on_native_bar_open#1", 2254716550910021613ULL},
-        {"ticks/quiet/on_native_bar_open#3", 17360644908878230984ULL},
-        {"ticks/quiet/on_native_bar#1", 8144777810829762698ULL},
-        {"ticks/quiet/on_native_bar#3", 2606540465569526823ULL},
-        {"ticks/quiet/on_native_recalculate#1", 8144777810829762698ULL},
-        {"ticks/quiet/on_native_recalculate#3", 2606540465569526823ULL},
-        {"ticks/quiet/on_native_applied#1", 8803518492462469211ULL},
-        {"ticks/quiet/on_native_applied#3", 16865061349276239521ULL},
-        {"ticks/quiet/on_native_tick#1", 17863824643880360133ULL},
-        {"ticks/quiet/on_native_tick#3", 7672470915619981150ULL},
+    //             input, open, bar, recalc, applied, tick
+    {"batch",     {3, 3, 3, 3, 3, 0}},
+    {"fills",     {3, 3, 3, 3, 3, 0}},
+    {"stream",    {3, 3, 3, 3, 3, 0}},
+    {"ticks",     {1, 3, 3, 3, 3, 3}},
 };
+
+// The decision callbacks return through finish_callback. Input precedes
+// the open, and the recalculation hook forwards to the bar hook before
+// that shared boundary. A completed run supplies each boundary's ordinal,
+// closed rows and full set of hook counts before any later callbacks.
+bool matches_boundary(const AbortHost& host, const AbortHost& control,
+                      bool accepted, bool silent, const AbortPin& pin) {
+    const auto& trace = control.boundaries;
+    const auto at = std::find_if(trace.begin(), trace.end(), [&](const Boundary& point) {
+        return point.calls[host.target] == host.trigger;
+    });
+    const bool reached = host.trigger <= pin.reached[host.target];
+    if ((at != trace.end()) != reached) return false;
+    const auto state = host.native_state();
+    const auto& failure = state.failure;
+    if (failure.context.kind != NativeFailureContextKind::None || failure.discriminator != 0)
+        return false;
+    if (!reached)
+        return state.kind == NativeLifecycleKind::Completed
+            && failure.code == NativeFailureCode::None
+            && failure.operation == NativeFailureOperation::None && failure.ordinal == 0
+            && accepted && host.last_error().empty()
+            && host.calls == control.calls && host.closed_trade_count() == control.closed_trade_count()
+            && host.native_continuation_hash() == control.native_continuation_hash();
+
+    // The selected realtime boundaries all fall in a push. Its false
+    // result is followed by stream_end, which refuses the failed host.
+    const bool pushed = at->phase == NativeRunPhase::Realtime;
+    return accepted == !pushed
+        && state.kind == NativeLifecycleKind::Failed && failure.code == NativeFailureCode::Aborted
+        && failure.operation == NativeFailureOperation::Callback && failure.ordinal == at->ordinal
+        && host.closed_trade_count() == at->trades && host.calls == at->calls
+        && host.last_error() == (pushed ? "native host already failed"
+                                        : silent ? "" : "native run aborted");
+}
 
 void aborts_are_caught_where_they_were() {
+    // market_driver.hpp:17 and CHANGELOG.md:45: revisit these abort boundaries
+    // when the continuation identity advances beyond native-consumer/v13.
+    CHECK(std::strcmp(kNativeConsumerSemanticVersion, "native-consumer/v13") == 0);
     const bool dump = std::getenv("PF_POINT_CHECKS_DUMP") != nullptr;
-    std::size_t index = 0;
-    int aborted = 0;
+    static_assert(sizeof(kAbortPins) / sizeof(kAbortPins[0]) == static_cast<int>(Run::Count));
+    int compared = 0;
     for (int run = 0; run < static_cast<int>(Run::Count); ++run) {
+        const auto mode = static_cast<Run>(run);
+        const auto& pin = kAbortPins[run];
+        CHECK(std::strcmp(kRunNames[run], pin.name) == 0);
         for (int silent = 0; silent < 2; ++silent) {
+            AbortHost control;
+            const bool complete = drive(control, mode, silent) &&
+                control.native_state().kind == NativeLifecycleKind::Completed;
+            CHECK(complete);
+            if (!complete) {
+                std::fprintf(stderr, "NOT COMPARED %s: expected completed control, got %d\n",
+                             pin.name, static_cast<int>(control.native_state().kind));
+                return;
+            }
             for (int hook = 0; hook < HookCount; ++hook) {
                 for (int trigger : {1, 3}) {
                     const std::string name = std::string(kRunNames[run]) + (silent ? "/quiet/" : "/error/")
                         + kHookNames[hook] + "#" + std::to_string(trigger);
-                    const std::uint64_t outcome = abort_outcome(
-                        static_cast<Run>(run), silent == 1, static_cast<Hook>(hook), trigger);
+                    AbortHost host;
+                    host.target = static_cast<Hook>(hook);
+                    host.trigger = trigger;
+                    const bool accepted = drive(host, mode, silent);
+                    const auto outcome = abort_outcome(host, accepted);
                     if (dump) {
                         std::printf("    {\"%s\", %lluULL},\n", name.c_str(),
                                     static_cast<unsigned long long>(outcome));
                         continue;
                     }
-                    CHECK(index < sizeof(kAbortPins) / sizeof(kAbortPins[0]));
-                    if (index >= sizeof(kAbortPins) / sizeof(kAbortPins[0])) return;
-                    const AbortPin& pin = kAbortPins[index++];
-                    const bool ok = name == pin.name && outcome == pin.outcome;
-                    if (!ok) std::fprintf(stderr, "  abort outcome moved: %s\n", name.c_str());
+                    AbortHost replay;
+                    replay.use_prepared_orders();
+                    replay.target = host.target;
+                    replay.trigger = trigger;
+                    const bool replay_accepted = drive(replay, mode, silent);
+                    const bool boundary = matches_boundary(host, control, accepted, silent, pin);
+                    if (!boundary) std::fprintf(stderr, "  abort boundary moved: %s\n", name.c_str());
+                    CHECK(boundary);
+                    const auto expected = abort_outcome(replay, replay_accepted);
+                    const bool ok = outcome == expected;
+                    if (!ok) std::fprintf(stderr,
+                        "  abort outcome moved: %s (%s) direct=%llu prepared=%llu\n",
+                        name.c_str(), kNativeConsumerSemanticVersion,
+                        static_cast<unsigned long long>(outcome),
+                        static_cast<unsigned long long>(expected));
                     CHECK(ok);
-                    ++aborted;
+                    ++compared;
                 }
             }
         }
     }
     if (dump) return;
-    CHECK(index == sizeof(kAbortPins) / sizeof(kAbortPins[0]));
-    std::printf("  %d abort boundaries fail as they did\n", aborted);
-}
-
-// ---- 2. The margin sizing price ------------------------------------------------
-
-struct SizingHost final : NativeStrategyHost {
-    void on_native_bar(const Bar&, const NativeDecisionContext&) override {}
-    NativeExecutionConsumer& consumer() { return as_native_consumer(execution_consumer()); }
-};
-
-void sizing_price_is_the_array_walk() {
-    SizingHost host;
-    NativeExecutionConsumer& c = host.consumer();
-    const double inf = std::numeric_limits<double>::infinity();
-    const double nan = std::numeric_limits<double>::quiet_NaN();
-    const double values[] = {101.0, 99.5, 100.0, 0.0, -3.0, inf, -inf, nan, 1e-300, 250.0};
-    const NativePathPhase phases[] = {NativePathPhase::None, NativePathPhase::Open,
-                                      NativePathPhase::High, NativePathPhase::Low,
-                                      NativePathPhase::Close,
-                                      static_cast<NativePathPhase>(7)};
-    std::uint64_t compared = 0;
-    const auto compare = [&](const Bar& bar) {
-        for (int has_path = 0; has_path < 2; ++has_path) {
-            for (int high_first = 0; high_first < 2; ++high_first) {
-                Probe::set_margin_path(c, bar, high_first == 1, has_path == 1);
-                for (int short_side = 0; short_side < 2; ++short_side) {
-                    for (NativePathPhase phase : phases) {
-                        for (double fallback : values) {
-                            const double got = Probe::sizing(c, short_side == 1, phase, fallback);
-                            const double want =
-                                Probe::reference_sizing(c, short_side == 1, phase, fallback);
-                            ++compared;
-                            if (!same_bits(got, want)) {
-                                ++failed;
-                                std::fprintf(stderr, "  sizing price moved\n");
-                                return;
-                            }
-                            ++passed;
-                        }
-                    }
-                }
-            }
-        }
-    };
-    // Every assignment of the special values to the four waypoints.
-    for (double open : values)
-        for (double high : values)
-            for (double low : values)
-                for (double close : values) compare(Bar{open, high, low, close, 1.0, kT0});
-    std::mt19937_64 rng(0x51A7E5ULL);
-    std::uniform_real_distribution<double> price(50.0, 150.0);
-    for (int i = 0; i < 2000; ++i) {
-        const double o = price(rng), h = price(rng), l = price(rng), cl = price(rng);
-        compare(Bar{o, std::max({o, h, l, cl}), std::min({o, h, l, cl}), cl, 1.0, kT0});
-    }
-    std::printf("  %llu sizing prices equal the array walk\n",
-                static_cast<unsigned long long>(compared));
-    CHECK(compared > 1000000);
+    CHECK(compared == 96);
+    std::printf("  %d abort outcomes compared\n", compared);
 }
 
 // ---- 3. Frames from their parts ---------------------------------------------
@@ -761,7 +467,6 @@ void frames_are_the_aggregates() {
 int main() {
     aborts_are_caught_where_they_were();
     if (std::getenv("PF_POINT_CHECKS_DUMP") != nullptr) return 0;
-    sizing_price_is_the_array_walk();
 #ifndef PF_L1_HARVEST
     frames_are_the_aggregates();
 #endif

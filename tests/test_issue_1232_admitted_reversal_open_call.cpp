@@ -96,7 +96,7 @@ public:
     double position() const { return signed_position_size(); }
 
     void expect_trade(int i, bool is_long, double qty, int entry_bar, double entry_price,
-                      double exit_price, const char* exit_id) const {
+                      int exit_bar, double exit_price, const char* exit_id) const {
         CHECK(i < trade_count());
         if (i >= trade_count()) return;
         const Trade t = get_trade(i);
@@ -105,7 +105,7 @@ public:
         CHECK(t.qty == qty);
         CHECK(t.entry_time == at(entry_bar));
         CHECK(t.entry_price == entry_price);
-        CHECK(t.exit_time == at(3));
+        CHECK(t.exit_time == at(exit_bar));
         CHECK(t.exit_price == exit_price);
         CHECK(t.exit_id == exit_id);
     }
@@ -133,14 +133,17 @@ void admitted_reversal(double point_value) {
     // unit of the new long is closed by a margin call at that fill, on that bar.
     // R1m: not measured on TradingView: point value 1; follows the measured R1 rule.
     CHECK(book.trade_count() == 2);
-    book.expect_trade(0, false, qty, 1, kSignal, kAdmittedOpen, "Long");
-    book.expect_trade(1, true, kContractStep, 3, kAdmittedOpen, kAdmittedOpen, "__margin_call__");
+    book.expect_trade(0, false, qty, 1, kSignal, 3, kAdmittedOpen, "Long");
+    book.expect_trade(1, true, kContractStep, 3, kAdmittedOpen, 3, kAdmittedOpen, "Close position order");
     CHECK(book.position() == qty - kContractStep);
 }
 
 void close_owed_before_cover() {
-    // R2: the short's slipped buy cannot restore it at the close. The cheaper
-    // open restores it even without a call, so only the close can owe this row.
+    // R2: measured. The first print of bar 2 finds a shortfall of an eighth
+    // of one contract's margin, so one whole unit is called at the tick
+    // price. Tested at the slipped price the call would trade at, what it
+    // leaves does not fit the equity, so nothing fills on bar 2. The call
+    // waits for the next open, where it fits at the slipped open.
     const double qty = 64.0, quote = 64.0, tick = 1.0, point_value = 4.0;
     const double entry = quote - tick, signal = quote + tick, open = quote - tick;
     const double deficit = signal * point_value / 8.0;
@@ -151,10 +154,10 @@ void close_owed_before_cover() {
     book.short_qty = qty;
     book.cover_limit = open;
     book.feed(quote, signal, open, tick);
-    CHECK(book.signal_position == -qty);
+    CHECK(book.signal_position == -64.0);
     CHECK(book.trade_count() == 2);
-    book.expect_trade(0, false, kContractStep, 1, entry, open + tick, "__margin_call__");
-    book.expect_trade(1, false, qty - kContractStep, 1, entry, open, "Cover");
+    book.expect_trade(0, false, 1.0, 1, entry, 3, open + tick, "Close position order");
+    book.expect_trade(1, false, 63.0, 1, entry, 3, open, "Cover");
     CHECK(book.position() == 0.0);
 }
 
@@ -172,9 +175,20 @@ void rounding_only_at_fill() {
     book.long_qty = qty;
     book.feed(signal, signal, open, 0.25);
     CHECK(book.signal_position == -seed);
-    CHECK(book.trade_count() == 1);
-    book.expect_trade(0, false, seed, 1, signal, open, "Long");
-    CHECK(book.position() == qty);
+    // TradingView, 2026-12-13: with a point value other than one, a long
+    // that costs the whole equity has one whole unit called at the first
+    // point after its fill where the equity lies one or more binary steps
+    // below the need, and none where the two are equal. The price in money
+    // per unit is the tick count times the tick's value in money. At 3.3
+    // per contract the long fits exactly, so the turn sent on bar 2 closes
+    // all ten shorts at bar 3's open. At the high the equity lies one
+    // binary step below the need, so one whole contract is called there;
+    // the low and the close are covered after it. The old value, no call,
+    // had no TradingView reading.
+    CHECK(book.trade_count() == 2);
+    book.expect_trade(0, false, seed, 1, signal, 3, open, "Long");
+    book.expect_trade(1, true, kContractStep, 3, open, 3, open + 0.25, "Close position order");
+    CHECK(book.position() == qty - kContractStep);
 }
 
 void declined_reversal() {
@@ -190,13 +204,16 @@ void declined_reversal() {
     book.feed(kSignal, kSignal, kDeclinedOpen, kTick);
     CHECK(book.signal_position == -qty);
     CHECK(book.trade_count() == 1);
-    book.expect_trade(0, false, kContractStep, 1, kSignal, kDeclinedOpen, "__margin_call__");
+    // Derived, not measured: the refused turn leaves the short under
+    // margin by less than one contract, so one is cut at bar 3's open.
+    book.expect_trade(0, false, kContractStep, 1, kSignal, 3, kDeclinedOpen, "Close position order");
     CHECK(book.position() == -(qty - kContractStep));
 }
 
 void adverse_open_from_flat() {
-    // R4: no measurement covers a long opened from flat. Its admission has
-    // one lot of slack; its full size survives the adverse fill.
+    // R4: derived from the rule; the old value had no TradingView reading.
+    // expectation corrected: 1024 -> 0, because the adverse open exceeds
+    // the send budget even though the shortfall is less than one unit.
     const double percent = 99.99, point_value = 8.0, capital = kCapitalPerPoint * point_value;
     const double qty = std::floor(capital * (percent / 100.0) / (kSignal * point_value));
     const double cost = qty * kDeclinedOpen * point_value;
@@ -206,7 +223,7 @@ void adverse_open_from_flat() {
     book.feed(kSignal, kSignal, kDeclinedOpen, kTick);
     CHECK(book.signal_position == 0.0);
     CHECK(book.trade_count() == 0);
-    CHECK(book.position() == qty);
+    CHECK(book.position() == 0.0);
 }
 
 void smallest_grid_deficit_reversal() {
@@ -226,8 +243,8 @@ void smallest_grid_deficit_reversal() {
     book.feed(kSignal, kSignal, kAdmittedOpen, kTick);
     CHECK(book.signal_position == -qty);
     CHECK(book.trade_count() == 2);
-    book.expect_trade(0, false, qty, 1, kSignal, kAdmittedOpen, "Long");
-    book.expect_trade(1, true, kContractStep, 3, kAdmittedOpen, kAdmittedOpen, "__margin_call__");
+    book.expect_trade(0, false, qty, 1, kSignal, 3, kAdmittedOpen, "Long");
+    book.expect_trade(1, true, kContractStep, 3, kAdmittedOpen, 3, kAdmittedOpen, "Close position order");
     CHECK(book.position() == qty - kContractStep);
 }
 

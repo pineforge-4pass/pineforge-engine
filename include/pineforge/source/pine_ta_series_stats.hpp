@@ -5,8 +5,8 @@
 //
 // TradingView compiles a series length for each of them (observed in
 // November 2026 on synthetic scripts whose length changes on every bar).
-// What TradingView computes after a length change is not recorded by a tape
-// for any of the ten: the rule below is this layer's definition of it.
+// The replay rules below specify finite results. A running math.sum that
+// overflows stays na even when the length changes.
 //
 // Every class takes the length on each call, as SeriesSma does, and answers
 // what the fixed-length class of <pineforge/ta.hpp> answers for that length
@@ -33,23 +33,23 @@
 // * ta.range is the high minus the low of the last `length` present sources.
 //   It answers na until it has that many, including when the length grows.
 //   A missing source adds no value to either window.
-// * A call whose window needs more inputs than the site holds answers na and
-//   builds nothing, so a very long length allocates nothing.
+// * A call whose window needs more inputs than the site holds answers na.
+//   No allocation is proportional to a length beyond the retained inputs.
 //
 // The length is checked before anything is updated, by SeriesSma's rule and
 // with SeriesSma's errors: an na or infinite length, a length below one
 // after truncation toward zero, or a length beyond a configured lookback cap
 // stops the run. Lookback is unlimited unless the host sets a cap; with a
-// cap a site retains its last cap + 2 inputs.
+// cap a site retains its last cap + 2 inputs (math.sum uses SeriesSma's
+// cap + 1 ring and a separate saved eviction).
 //
 // recompute() runs the current call again with other inputs, or another
 // length, from the state the call found. Each compute() is one logical
 // update of its site.
 //
-// math.sum and the biased ta.stdev keep compensated running sums. Those sums
-// restart from the replayed window on a length change; SeriesSma, the one
-// series-length sum recorded on TradingView, adjusts one running pair
-// instead. The two can differ in the last bits of a sum.
+// math.sum and the biased ta.stdev replay their finite sums on a length
+// change. SeriesSma adjusts one running pair instead, so the two can differ
+// in the last bits of a sum.
 #include <pineforge/source/pine_ta_length.hpp>
 #include <pineforge/detail/ta_lookback.hpp>
 #include <pineforge/na.hpp>
@@ -134,6 +134,7 @@ public:
     Inputs& operator=(const Inputs&) = default;
 
     std::size_t size() const { return stored_; }
+    WindowCacheCapacity cache_capacity() const { return values_.cache_capacity(); }
     void append(double value) {
         if (keep_ != 0 && stored_ == keep_) {
             oldest_ = oldest_ + 1 == values_.size() ? 0 : oldest_ + 1;
@@ -193,35 +194,6 @@ void build_window(std::optional<Window>& window, int length, bool option) {
         window.emplace(length);
     }
 }
-
-// math::Sum's compute() and recompute() on the window math::Sum uses, with
-// the window's storage observable.
-class SumWindow {
-    KahanWindowSum window_;
-
-public:
-    explicit SumWindow(int length) : window_(length) {}
-    double compute(double src) {
-        if (is_na(src)) {
-            window_.note_no_push();
-            return window_.seeded() ? window_.sum() : na<double>();
-        }
-        const double sum = window_.push(src);
-        return window_.seeded() ? sum : na<double>();
-    }
-    double recompute(double src) {
-        if (is_na(src)) {
-            window_.unpush();
-            window_.note_no_push();
-            return window_.seeded() ? window_.sum() : na<double>();
-        }
-        const double sum = window_.repush(src);
-        return window_.seeded() ? sum : na<double>();
-    }
-    void observe_owned_storage(OwnedStorage& out) const noexcept {
-        window_.observe_owned_storage(out);
-    }
-};
 
 // A site of a function whose fixed-length class `Window` skips na sources:
 // the site retains its non-na sources and `Window` holds the last `length`
@@ -311,7 +283,10 @@ public:
             return na<double>();
         }
         if (window_ && window_length_ == requested) return step(*window_, source, again);
-        window_.emplace(fixed_length(requested));
+        {
+            const WindowCacheScope scope(history_.cache_capacity());
+            window_.emplace(fixed_length(requested));
+        }
         window_length_ = requested;
         for (std::size_t back = static_cast<std::size_t>(requested) + extra - 1; back != 0; --back)
             step(*window_, history_.from_back(back), false);
@@ -334,29 +309,43 @@ private:
 // math.sum(source, length) with a series length.
 class SeriesMathSum {
 public:
-    SeriesMathSum() : SeriesMathSum(window_cache_capacity()) {}
+    SeriesMathSum() : SeriesMathSum(WindowCacheScope::current()) {}
     explicit SeriesMathSum(WindowCacheCapacity cache) : core_(cache) {}
     SeriesMathSum(const SeriesMathSum&) = default;
     SeriesMathSum& operator=(const SeriesMathSum&) = default;
     double compute(double source, double length) {
-        return core_.update("sum", source, length, false, false);
+        return update(source, length, false);
     }
     double recompute(double source, double length) {
-        return core_.update("sum", source, length, false, true);
+        return update(source, length, true);
     }
     void observe_owned_storage(OwnedStorage& out) const noexcept {
         core_.observe_owned_storage(out);
     }
 
 private:
-    series_stats_detail::ValidSources<series_stats_detail::SumWindow> core_;
+    double update(double source, double length, bool replace) {
+        const auto requested = series_stats_detail::checked_length(length, "sum", core_.max_lookback_);
+        // As with ValidSources, replay the first full window of each length
+        // and any replacement of that bar. The ring also carries partial sums.
+        const bool replay = requested != full_length_ || (replace && replayed_);
+        const auto mode = replay ? SeriesSma::Output::ReplaySum : SeriesSma::Output::Sum;
+        const double value = core_.update(source, requested, replace, mode);
+        full_length_ = core_.active_.count == requested ? requested : 0;
+        replayed_ = replay;
+        return value;
+    }
+
+    SeriesSma core_;
+    std::uint64_t full_length_ = 0;
+    bool replayed_ = false;
 };
 
 // ta.stdev(source, length, biased) with a series length. `biased` is taken
 // on each call, before the length; the two-argument forms are biased = true.
 class SeriesStdev {
 public:
-    SeriesStdev() : SeriesStdev(window_cache_capacity()) {}
+    SeriesStdev() : SeriesStdev(WindowCacheScope::current()) {}
     explicit SeriesStdev(WindowCacheCapacity cache) : core_(cache) {}
     SeriesStdev(const SeriesStdev&) = default;
     SeriesStdev& operator=(const SeriesStdev&) = default;
@@ -381,7 +370,7 @@ private:
 // biased = true.
 class SeriesVariance {
 public:
-    SeriesVariance() : SeriesVariance(window_cache_capacity()) {}
+    SeriesVariance() : SeriesVariance(WindowCacheScope::current()) {}
     explicit SeriesVariance(WindowCacheCapacity cache) : core_(cache) {}
     SeriesVariance(const SeriesVariance&) = default;
     SeriesVariance& operator=(const SeriesVariance&) = default;
@@ -404,7 +393,7 @@ private:
 // ta.dev(source, length) with a series length.
 class SeriesDev {
 public:
-    SeriesDev() : SeriesDev(window_cache_capacity()) {}
+    SeriesDev() : SeriesDev(WindowCacheScope::current()) {}
     explicit SeriesDev(WindowCacheCapacity cache) : core_(cache) {}
     SeriesDev(const SeriesDev&) = default;
     SeriesDev& operator=(const SeriesDev&) = default;
@@ -425,7 +414,7 @@ private:
 // ta.median(source, length) with a series length.
 class SeriesMedian {
 public:
-    SeriesMedian() : SeriesMedian(window_cache_capacity()) {}
+    SeriesMedian() : SeriesMedian(WindowCacheScope::current()) {}
     explicit SeriesMedian(WindowCacheCapacity cache) : core_(cache) {}
     SeriesMedian(const SeriesMedian&) = default;
     SeriesMedian& operator=(const SeriesMedian&) = default;
@@ -446,7 +435,7 @@ private:
 // ta.mode(source, length) with a series length.
 class SeriesMode {
 public:
-    SeriesMode() : SeriesMode(window_cache_capacity()) {}
+    SeriesMode() : SeriesMode(WindowCacheScope::current()) {}
     explicit SeriesMode(WindowCacheCapacity cache) : core_(cache) {}
     SeriesMode(const SeriesMode&) = default;
     SeriesMode& operator=(const SeriesMode&) = default;
@@ -467,7 +456,7 @@ private:
 // ta.range(source, length) waits for a full window of present sources.
 class SeriesRange {
 public:
-    SeriesRange() : SeriesRange(window_cache_capacity()) {}
+    SeriesRange() : SeriesRange(WindowCacheScope::current()) {}
     explicit SeriesRange(WindowCacheCapacity cache);
     SeriesRange(const SeriesRange&) = default;
     SeriesRange& operator=(const SeriesRange&) = default;
@@ -501,7 +490,7 @@ private:
 // ranked among the `length` sources of the calls before it.
 class SeriesPercentrank {
 public:
-    SeriesPercentrank() : SeriesPercentrank(window_cache_capacity()) {}
+    SeriesPercentrank() : SeriesPercentrank(WindowCacheScope::current()) {}
     explicit SeriesPercentrank(WindowCacheCapacity cache) : core_(cache) {}
     SeriesPercentrank(const SeriesPercentrank&) = default;
     SeriesPercentrank& operator=(const SeriesPercentrank&) = default;
@@ -526,7 +515,7 @@ private:
 // series length. The percentage is taken on each call, before the length.
 class SeriesPercentileLinear {
 public:
-    SeriesPercentileLinear() : SeriesPercentileLinear(window_cache_capacity()) {}
+    SeriesPercentileLinear() : SeriesPercentileLinear(WindowCacheScope::current()) {}
     explicit SeriesPercentileLinear(WindowCacheCapacity cache) : core_(cache) {}
     SeriesPercentileLinear(const SeriesPercentileLinear&) = default;
     SeriesPercentileLinear& operator=(const SeriesPercentileLinear&) = default;
@@ -559,7 +548,7 @@ private:
 // records its pair, na included, and the window is the last `length` pairs.
 class SeriesCorrelation {
 public:
-    SeriesCorrelation() : SeriesCorrelation(window_cache_capacity()) {}
+    SeriesCorrelation() : SeriesCorrelation(WindowCacheScope::current()) {}
     explicit SeriesCorrelation(WindowCacheCapacity cache)
         : first_(cache, series_stats_detail::retained_inputs(max_lookback_)),
           second_(cache, series_stats_detail::retained_inputs(max_lookback_)) {}
@@ -596,7 +585,10 @@ private:
         if (window_ && window_length_ == requested)
             return again ? window_->recompute(source1, source2)
                          : window_->compute(source1, source2);
-        window_.emplace(series_stats_detail::fixed_length(requested));
+        {
+            const WindowCacheScope scope(first_.cache_capacity());
+            window_.emplace(series_stats_detail::fixed_length(requested));
+        }
         window_length_ = requested;
         for (std::size_t back = static_cast<std::size_t>(requested) - 1; back != 0; --back)
             window_->compute(first_.from_back(back), second_.from_back(back));

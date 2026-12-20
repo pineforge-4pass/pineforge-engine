@@ -1,5 +1,7 @@
 #pragma once
 
+#include <pineforge/detail/scratch_file.hpp>
+
 // Native-private, capability-driven history preparation. No command-share
 // factory, medium creation, environment lookup, resize, or optional cache.
 // This is NOT yet the authority behind the installed legacy cohort/range
@@ -407,14 +409,22 @@ public:
     void note_raw_codec_append() noexcept { stats_.raw_codec_append_seen = true; }
 
     template<class Visit> void visit_records(ReadFrame& frame, Visit&& visit) const {
-        ReaderLease lease(*this, sizeof(ReadFrame) + sizeof(RecordSource));
+        ReaderLease lease(*this, sizeof(ReadFrame) + sizeof(RecordSource) + sizeof(ScratchRun::Part));
         // Prefix snapshot permits append and independent nested read frames.
         const auto end = stats_.committed_bytes;
         const auto count = stats_.committed_records;
+        // Never reuse a witness across visits. A nested replay has a
+        // different identity and can only read its own committed prefix.
+        ScratchRun::Part snapshot;
+        snapshot.external = true;
+        snapshot.run = ScratchRun::current();
+        const auto fetch = [&](std::uint64_t at, void* out, std::size_t bytes) {
+            read_prefix(snapshot, end, at, out, bytes);
+        };
         std::uint64_t offset = 0;
         for (std::uint64_t index = 0; index < count; ++index) {
             const auto sequence = index + 1;
-            read(offset, frame.header.data(), frame.header.size());
+            fetch(offset, frame.header.data(), frame.header.size());
             const auto* h = frame.header.data();
             const auto size = native_history_word(h + 16);
             const auto pages = native_history_word(h + 24);
@@ -431,16 +441,16 @@ public:
             std::uint64_t digest = 14695981039346656037ULL;
             for (std::uint64_t at = 0; at < size;) {
                 const auto n = static_cast<std::size_t>(std::min(page_bytes, size - at));
-                read(offset + page_bytes + at, frame.page.data(), n);
+                fetch(offset + page_bytes + at, frame.page.data(), n);
                 for (std::size_t i = 0; i != n; ++i)
                     digest = (digest ^ std::to_integer<unsigned char>(frame.page[i])) * 1099511628211ULL;
                 at += n;
             }
-            read(next - page_bytes, frame.witness.data(), frame.witness.size());
+            fetch(next - page_bytes, frame.witness.data(), frame.witness.size());
             if (std::memcmp(h, frame.witness.data(), 56) != 0
                 || native_history_word(frame.witness.data() + 56) != digest)
                 native_history_io(EIO, "native history witness corrupt");
-            const RecordSource source(*this, offset + page_bytes, size);
+            const RecordSource source(*this, offset + page_bytes, size, snapshot, end);
             if (!visit(static_cast<NativeHistoryRecordKind>(kind), source)) return;
             offset = next;
         }
@@ -544,6 +554,13 @@ private:
         relocated_ = false;
         stats_.relocation_bytes = 0;
     }
+    void read_prefix(ScratchRun::Part& pages, std::uint64_t end, std::uint64_t offset,
+                     void* destination, std::size_t bytes) const {
+        if (!pages.run) return read(offset, destination, bytes);
+        verify_geometry();
+        pages.run->read_source(pages, end, offset, destination, bytes,
+            [&](std::uint64_t at, void* out, std::size_t n) { read(at, out, n); });
+    }
     void read(std::uint64_t offset, void* destination, std::size_t bytes) const {
         verify_geometry();
         if (offset > stats_.committed_bytes || bytes > stats_.committed_bytes - offset)
@@ -591,8 +608,9 @@ private:
     }
     class RecordSource final : public ScratchByteSource {
     public:
-        RecordSource(const NativeHistoryOwner& owner, std::uint64_t offset, std::uint64_t size)
-            : owner_(owner), offset_(offset), size_(size) {}
+        RecordSource(const NativeHistoryOwner& owner, std::uint64_t offset, std::uint64_t size,
+                     ScratchRun::Part& pages, std::uint64_t end)
+            : owner_(owner), offset_(offset), size_(size), pages_(pages), end_(end) {}
         std::uint64_t size() const noexcept override { return size_; }
         const ReportScratchIoError* carried_failure() const noexcept override {
             return failure_ ? &*failure_ : nullptr;
@@ -601,7 +619,7 @@ private:
             if (offset > size_ || out.size > size_ - offset || (out.size && !out.data))
                 return ScratchStatus::programming_error;
             try {
-                owner_.read(offset_ + offset, out.data, out.size);
+                owner_.read_prefix(pages_, end_, offset_ + offset, out.data, out.size);
                 return ScratchStatus::ok;
             } catch (const ReportScratchIoError& error) {
                 failure_ = error;
@@ -615,6 +633,8 @@ private:
     private:
         const NativeHistoryOwner& owner_;
         const std::uint64_t offset_, size_;
+        ScratchRun::Part& pages_;
+        const std::uint64_t end_;
         mutable std::optional<ReportScratchIoError> failure_;
     };
     class ReaderLease {

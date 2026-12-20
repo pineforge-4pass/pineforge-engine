@@ -1,7 +1,3 @@
-// R22 covered TV cent-lot controls: at E10048.501888699982 and price1.169,
-// default_entry_qty and actual margin50 fills use8595.81. One step less in
-// capital uses8595.80. The raw quotient can multiply by100 to an integer
-// while division bybinary64(0.01) lands one ULP below it. No epsilon is added.
 #include <pineforge/engine.hpp>
 #include <pineforge/source/pine_policy_support.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>

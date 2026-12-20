@@ -79,8 +79,6 @@ enum {
 #define ACID_MAINT_SHORT    0.25
 #define ACID_RISK_LOSS      2500.0
 #define ACID_MAX_RECALCS    2u
-#define ACID_LIQ_LABEL      "ACID-desk"
-#define ACID_LIQ_COMMENT    "maintenance 25%"
 /* The FX curve (EUR -> USD): a point that RESTATES the scalar at Wed 10:00,
  * which is no step, and one real step at Wed 11:00. */
 #define ACID_FX_T0          (acid_day_ms(2) + 600LL * ACID_MINUTE_MS)

@@ -8,6 +8,10 @@ by the admission model's facts. Query the layout or use
 export or public C ABI/schema version is introduced. C++ objects built against an earlier epoch remain
 incompatible and must be rebuilt against matching headers and archive.
 
+The host reports one row per exit on each lot. Read `limit_price` and
+`stop_price` on that same row, even if the optional `legs_` definition
+is absent. A waiting exit has a single row before a lot exists.
+
 The `legs_` fields cover target identity/owner, current lifecycle and definition
 revisions, immutable definition presence/prices, three working generations and
 retirement receipts, suspension and its ordered leg list, exact hold/replacement

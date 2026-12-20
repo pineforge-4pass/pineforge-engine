@@ -23,6 +23,7 @@
 // allocates (the counts are in the lane's report). Source-free, so it also
 // runs in the kernel-only profile.
 #include "global_allocation_replacement.hpp"
+#include "../src/engine_settlement_stage.hpp"
 
 #include <pineforge/native_host.hpp>
 
@@ -66,7 +67,7 @@ public:
     void hold(bool is_long, double qty) {
         PyramidEntry lot{100.0, 1000, qty, "E", 0};
         lot.entry_incarnation = 7;
-        lot.entry_commission_account = 0.1 * qty;
+        lot.entry_commission_account = 0.1;
         pyramid_entries_.clear();
         pyramid_entries_.push_back(lot);
         position_side_ = is_long ? PositionSide::LONG : PositionSide::SHORT;
@@ -116,17 +117,20 @@ public:
         CHECK(projection.status == ex::Status::Applied);
 
         fill.commission_account = inspection.current_ticket;
+        // A one-lot reversal carries its preview into the native commit.
+        std::optional<NativeSettlementStage::OneLot> kept;
         before = global_allocation::allocations;
         const auto readiness = action
             ? preview_native_settlement_commit(*action, fill, context, scope, nullptr, account_,
                                                row_pnl_)
-            : preview_native_settlement_commit(reversal, fill, context, account_, row_pnl_);
+            : NativeSettlementStage::OneLot::preview_keeping(
+                  *this, reversal, fill, context, account_, row_pnl_, &kept);
         counts.preview = global_allocation::allocations - before;
         CHECK(readiness == ex::Status::Applied);
 
         before = global_allocation::allocations;
         const auto result = action ? settle_native_execution_scoped_at(*action, fill, context, scope)
-                                   : settle_native_reversal_at_v1(reversal, fill, context);
+                                   : kept.value().settle_kept(*this, fill, context, fill.id).value();
         counts.settle = global_allocation::allocations - before;
         counts.status = result.status;
         return counts;

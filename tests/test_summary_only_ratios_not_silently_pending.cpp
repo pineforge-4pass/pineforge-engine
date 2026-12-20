@@ -36,7 +36,8 @@ public:
     int callbacks = 0;
 
     void on_native_bar(const Bar&, const pineforge::NativeDecisionContext&) override {
-        if (callbacks++ == 0) {
+        const auto bar = callbacks++;
+        if (bar == 0 || bar % 3 == 1) {
             const pineforge::native_order::Request buy{
                 pineforge::native_order::Transact{1.0}, "F3-long", ""};
             CHECK(submit(buy).status == pineforge::native_order::SubmitStatus::Accepted);
@@ -66,8 +67,8 @@ void configure(DefaultRecorderHost& host) {
 
 std::array<Bar, 12> four_month_tape() {
     // Three observations in each UTC month, January through April 2024.
-    // A one-unit long fills at the second bar's open, 104. Month-end equity
-    // is therefore 10006, 9992, 10008, 9997: gains and losses with variance.
+    // Buy one at 104 and add one at each month end, so the sampled returns
+    // include both gains and losses and the ratio pass has nonzero variance.
     constexpr std::int64_t jan_1 = 1704067200000LL;
     constexpr std::int64_t day = 86400000LL;
     constexpr std::array<int, 12> days{{0, 14, 30, 31, 45, 59,
@@ -205,12 +206,18 @@ void test_summary_only_ratios_not_silently_pending() {
     if (reference.value.equity_curve
         && reference.value.equity_curve_len == static_cast<std::int64_t>(bars.size())) {
         CHECK(reference.value.equity_curve[2].equity == 10006.0);
-        CHECK(reference.value.equity_curve[5].equity == 9992.0);
-        CHECK(reference.value.equity_curve[8].equity == 10008.0);
-        CHECK(reference.value.equity_curve[11].equity == 9997.0);
+        // Source: derived: rules :256, expectation corrected: 9992 -> 9978, because 2 * 96 - (104 + 110) = -22.
+        CHECK(reference.value.equity_curve[5].equity == 9978.0);
+        // Source: derived: rules :256, expectation corrected: 10008 -> 10026, because 3 * 112 - (104 + 110 + 96) = 26.
+        CHECK(reference.value.equity_curve[8].equity == 10026.0);
+        // Source: derived: rules :256, expectation corrected: 9997 -> 9982, because 4 * 101 - (104 + 110 + 96 + 112) = -18.
+        CHECK(reference.value.equity_curve[11].equity == 9982.0);
     }
-    CHECK(reference.value.total_trades == 1 && reference.value.trades_len == 1);
-    CHECK(reference.value.net_profit == -3.0);
+    // Source: derived: rules :196, expectation corrected: 1 -> 5, because there is one opening and four month-end adds.
+    CHECK(reference.value.total_trades == 5 && reference.value.trades_len == 5);
+    // Derived from rule 25 (machine play); no TradingView reading
+    // expectation corrected: -3 -> 0, because only the open mark declined.
+    CHECK(reference.value.net_profit == 0.0 && reference.value.metrics.all.net_profit == 0.0);
     require_finite_ratios(reference.value.metrics.equity);
     require_pending_ratios(result.value.metrics.equity);
     CHECK(!candidate.equity_summary_ratios_ready());

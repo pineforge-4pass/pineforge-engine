@@ -1,6 +1,8 @@
 #pragma once
 
 #include "native_current_fixture.hpp"
+// Read before the access words change below: it brings standard headers in.
+#include <pineforge/order_money.hpp>
 
 // The A-T13 control needs to force the otherwise impossible post-binding
 // NoChange branch without adding a product test hook.  The consumer layout is
@@ -59,6 +61,10 @@ struct TermsHost : Host {
         pyramid_entries_.push_back(lot);
         position_qty_ += quantity;
         ++position_entry_count_;
+        // This manual append bypasses the settlement import. Give the
+        // order machine the same two physical lots, including the tiny one.
+        as_native_consumer(execution_consumer()).orders_->seed(
+            pyramid_entries_, position_side_, gross_profit_sum_, gross_loss_sum_);
     }
 
     std::uint64_t stream_hash_at_timestamp(std::int64_t timestamp) {

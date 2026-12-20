@@ -125,15 +125,16 @@ void security_row(bool disable_chart) {
                         : "d EXPECTATION: engine behaviour, not a TradingView measurement";
     const int before = failures;
     std::vector<Bar> bars;
-    // Start at 01:00, declare 01:15: even the fed 01:15..01:45 remainder
-    // must be absent from the hourly series. First whole bucket is 02:00.
+    // The chart starts at 01:15; the requested series includes 01:00.
     for (int quarter = 4; quarter < 24; ++quarter) {
         const double close = 2.0 * quarter + 10.0;
         bars.push_back(Bar{close, close, close, close, 1.0,
                            quarter * 15 * kMinute});
     }
     const std::int64_t origin = bars.front().timestamp + 15 * kMinute;
-    const std::int64_t first_whole = ((origin + kHour - 1) / kHour) * kHour;
+    // expectation corrected: 02:00 -> 01:00, because the origin's date
+    // includes every loaded hour from midnight.
+    const std::int64_t first_whole = bars.front().timestamp;
     // expectation corrected: all chart bars -> bars from the declared origin, because
     // the script now begins there. Keep the full feed and the same requested buckets.
     const std::vector<Bar> chart_bars(bars.begin() + 1, bars.end());
@@ -162,8 +163,7 @@ void security_row(bool disable_chart) {
         CHECK(host.security_flags[i]);
         CHECK(same(host.security_values[i], expected_security[i]));
     }
-    // Completion is visible on the last 15m child of the first whole hour.
-    // The preceding origin-straddling hour must never publish a plain close.
+    // The first close reaches the chart on the last child of the 01:00 hour.
     double expected_plain = na<double>();
     for (std::size_t i = 0; i < host.plain_values.size() && i < chart_bars.size(); ++i) {
         const auto close_time = chart_bars[i].timestamp + 15 * kMinute;

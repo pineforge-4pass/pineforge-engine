@@ -35,7 +35,8 @@ inline std::size_t utf8_sequence(const std::string& text, std::size_t i) noexcep
 
 // A JSON string: quotes, backslashes and control characters escaped; a byte
 // that is not well-formed UTF-8 becomes U+FFFD.
-inline void append_json_string(std::string& out, const std::string& text) {
+template<class Output>
+inline void append_json_string(Output& out, const std::string& text) {
     out.push_back('"');
     for (std::size_t i = 0; i < text.size();) {
         const unsigned char c = static_cast<unsigned char>(text[i]);
@@ -62,7 +63,8 @@ inline void append_json_string(std::string& out, const std::string& text) {
     out.push_back('"');
 }
 
-inline bool append_json_number(std::string& out, double value) {
+template<class Output>
+inline bool append_json_number(Output& out, double value) {
     if (!std::isfinite(value)) return false;
     char buffer[64];
     const auto converted = std::to_chars(buffer, buffer + sizeof buffer, value);

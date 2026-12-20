@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -120,6 +121,21 @@ void missing_creates(const Directory& directory) {
         ENOENT, "command scratch create", pineforge::RunFailureCode::scratch_io_failed);
 }
 
+void shared_create(const std::string& directory) {
+    using Raiser = pd::ScratchFile::IoRaiser;
+    for (const auto first : {Raiser::auxiliary, Raiser::report_sink}) {
+        const pd::ScratchRun::Scope scope(std::make_shared<pd::ScratchRun>(0, directory));
+        pd::ScratchFile file(first);
+        file.open("first");
+        // Zero cache forces creation before the first byte can be written.
+        // Mode 0500 denies creation (EACCES). The file belongs to the run,
+        // so both callers get scratch_io_failed with no journal reason.
+        expect_exact<std::system_error>(
+            [&] { file.write(0, "x", 1); }, EACCES, "scratch create",
+            pineforge::RunFailureCode::scratch_io_failed);
+    }
+}
+
 void unwritable_create(const Directory& directory) {
     if (::geteuid() == 0) {
         require(::chmod(directory.path.c_str(), 0711) == 0,
@@ -148,6 +164,7 @@ void unwritable_create(const Directory& directory) {
                 [&] { file.open("pineforge-pinned-permission"); }, EACCES, "scratch create",
                 pineforge::RunFailureCode::report_sink_failed);
         }
+        shared_create(directory.unwritable);
     });
 }
 

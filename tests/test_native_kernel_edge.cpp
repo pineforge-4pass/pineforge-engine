@@ -42,7 +42,7 @@ NativeRunSpec base_spec(const char* id, const char* input, const char* script,
 struct RollHost final : NativeStrategyHost {
     bool sync = false;
     int bars = 0;
-    mutable int rolls = 0;
+    int calls = 0;
     void on_native_bar(const Bar&, const NativeDecisionContext&) override {
         if (bars++ == 0) {
             no::Request limit{no::Transact{1.0}, "limit", ""};
@@ -60,10 +60,7 @@ struct RollHost final : NativeStrategyHost {
             if (accepted.handle) (void)execute_current({*accepted.handle});
         }
     }
-    bool margin_check_allowed(const NativeMarginCheckPoint& point) const override {
-        if (point.kind == NativeMarginCheckKind::FxRoll) ++rolls;
-        return true;
-    }
+    void on_margin_call(const no::MarginCallEvent&) override { ++calls; }
 };
 
 void fx_roll_witness() {
@@ -82,8 +79,12 @@ void fx_roll_witness() {
     margin.initial_long = 0;
     margin.maintenance_long = 0.1;
     margin.initial_short = 0.5;
+    margin.shortfall_multiple = 1.0e9;  // a call closes the whole book
     spec.margin = margin;
     for (bool sync : {false, true}) {
+        // 15 of capital per unit held: the book covers maintenance at rate 1
+        // and is short of it once the curve doubles the rate.
+        spec.initial_capital = sync ? 30 : 15;
         RollHost host;
         host.sync = sync;
         check(host.configure_native(spec).status == NativeSetupStatus::Applied,
@@ -95,7 +96,7 @@ void fx_roll_witness() {
         host.run(bars.data(), static_cast<int>(bars.size()));
         check(host.native_state().kind == NativeLifecycleKind::Completed,
               "N1 completed");
-        check(host.rolls == 1, sync ? "N1 one roll with execute_current"
+        check(host.calls == 1, sync ? "N1 one roll with execute_current"
                                     : "N1 one roll without execute_current");
     }
 }
@@ -125,7 +126,7 @@ void session_witness() {
         if (minute >= 12 * 60 + 30 && minute < 13 * 60 + 30) continue;
         bars.push_back({100, 101, 99, 100, 1, day + minute * 60'000LL});
     }
-    auto spec = base_spec("edge-session", "15", "15", "0800-1230,1330-2200");
+    auto spec = base_spec("edge-session", "15", "15", "0800-1230U1330-2200");
     SessionHost batch;
     check(batch.configure_native(spec).status == NativeSetupStatus::Applied,
           "N2 batch configure");

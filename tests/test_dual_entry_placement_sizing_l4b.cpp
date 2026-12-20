@@ -45,10 +45,11 @@
 #include <limits>
 
 #include <pineforge/engine.hpp>
+#include <pineforge/run_failure.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
+#include "order_link_replay.hpp"
 #include "oracle_fixture_config_shim.hpp"
 #include "l4b_pending_projection_shim.hpp"
-#include <pineforge/compat/pine/market_admission.hpp>
 #include <pineforge/bar.hpp>
 #include <pineforge/na.hpp>
 
@@ -110,6 +111,11 @@ struct PendingMarketProbeBase : public DualProbeBase {
         process_orders_on_close_ = false;
         calc_on_order_fills_ = false;
     }
+    double place(const char* id, bool buy, double units, const char* comment = "") {
+        return source::OrderLinkTest::entry_units(link_, id, [&] {
+            strategy_entry(id, buy, kNaN, kNaN, units, comment);
+        });
+    }
     size_t pending_count() const { return pending_orders_.size(); }
     bool pending_pair_metadata_clean() const {
         for (const PendingOrder& order : pending_orders_) {
@@ -130,8 +136,11 @@ struct PendingMarketProbeBase : public DualProbeBase {
         return false;
     }
     double logical_open_qty(const char* id) const {
-        auto it = id_unclosed_qty_.find(id);
-        return it == id_unclosed_qty_.end() ? 0.0 : it->second;
+        const auto& run = source::OrderLinkTest::active(link_);
+        order_machine::Steps steps = 0;
+        for (const auto& lot : run.machine.lots())
+            if (lot.id == id) steps += std::abs(lot.steps);
+        return steps * run.market.step;
     }
 };
 
@@ -330,12 +339,10 @@ static void test_MM_HSF_buy_first_exact_trade_decomposition() {
         double ledger_after_pair = 0.0;
         void on_source_bar(const Bar&) override {
             if (bar_index_ == 0) {
-                strategy_entry("HSF-E1-S", false, kNaN, kNaN, 2.5, "HSF-E1-S");
-                strategy_entry("HSF-E2-L", true,  kNaN, kNaN, 2.5, "HSF-E2-L");
+                const double sell = place("HSF-E1-S", false, 2.5, "HSF-E1-S");
+                const double buy = place("HSF-E2-L", true, 2.5, "HSF-E2-L");
                 queued_after_signal = pending_orders_.size();
-                own_qty_preserved = pending_orders_.size() == 2
-                    && near(pending_orders_[0].qty, 2.5)
-                    && near(pending_orders_[1].qty, 2.5);
+                own_qty_preserved = near(sell, 2.5) && near(buy, 2.5);
             } else if (bar_index_ == 1) {
                 ledger_after_pair = logical_open_qty("HSF-E2-L");
                 strategy_close_all();
@@ -377,12 +384,10 @@ static void test_MM_HLF_gross_sell_transaction_mirror() {
         double ledger_after_pair = 0.0;
         void on_source_bar(const Bar&) override {
             if (bar_index_ == 0) {
-                strategy_entry("HLF-E1-L", true,  kNaN, kNaN, 2.5, "HLF-E1-L");
-                strategy_entry("HLF-E2-S", false, kNaN, kNaN, 2.5, "HLF-E2-S");
+                const double buy = place("HLF-E1-L", true, 2.5, "HLF-E1-L");
+                const double sell = place("HLF-E2-S", false, 2.5, "HLF-E2-S");
                 queued_after_signal = pending_orders_.size();
-                own_qty_preserved = pending_orders_.size() == 2
-                    && near(pending_orders_[0].qty, 2.5)
-                    && near(pending_orders_[1].qty, 2.5);
+                own_qty_preserved = near(buy, 2.5) && near(sell, 2.5);
             } else if (bar_index_ == 1) {
                 ledger_after_pair = logical_open_qty("HLF-E2-S");
                 strategy_close_all();
@@ -434,7 +439,7 @@ static void test_MM_HSF_interleaved_brackets_keep_fill_iteration_stable() {
                 queued_after_signal = pending_orders_.size();
                 for (const PendingOrder& order : pending_orders_) {
                     if (order.type == OrderType::MARKET
-                        && compat::pine::awaits_pair_review(order.market_admission)) {
+                        && order.frozen_market_transaction_units > 0) {
                         ++candidate_market_orders;
                     }
                 }
@@ -470,6 +475,7 @@ static void test_MM_tight_gross_110pct_rejects_later_leg_both_directions() {
     struct TSF : PendingMarketProbeBase {
         size_t queued_after_signal = 0;
         bool both_own_orders_queued = false;
+        bool only_first_queued = false;
         double position_after_finalization = 0.0;
         void on_source_bar(const Bar&) override {
             if (bar_index_ == 0) {
@@ -479,6 +485,8 @@ static void test_MM_tight_gross_110pct_rejects_later_leg_both_directions() {
                 both_own_orders_queued = pending_orders_.size() == 2
                     && pending_has("TSF-E1-S", false, 5.5)
                     && pending_has("TSF-E2-L", true, 5.5);
+                only_first_queued = pending_orders_.size() == 1
+                    && pending_has("TSF-E1-S", false, 5.5);
             } else if (bar_index_ == 1) {
                 position_after_finalization = pos();
                 strategy_close_all();
@@ -488,6 +496,7 @@ static void test_MM_tight_gross_110pct_rejects_later_leg_both_directions() {
     struct TLF : PendingMarketProbeBase {
         size_t queued_after_signal = 0;
         bool both_own_orders_queued = false;
+        bool only_first_queued = false;
         double position_after_finalization = 0.0;
         void on_source_bar(const Bar&) override {
             if (bar_index_ == 0) {
@@ -497,6 +506,8 @@ static void test_MM_tight_gross_110pct_rejects_later_leg_both_directions() {
                 both_own_orders_queued = pending_orders_.size() == 2
                     && pending_has("TLF-E1-L", true, 5.5)
                     && pending_has("TLF-E2-S", false, 5.5);
+                only_first_queued = pending_orders_.size() == 1
+                    && pending_has("TLF-E1-L", true, 5.5);
             } else if (bar_index_ == 1) {
                 position_after_finalization = pos();
                 strategy_close_all();
@@ -507,8 +518,13 @@ static void test_MM_tight_gross_110pct_rejects_later_leg_both_directions() {
     tsf.run(bars, 3);
     tlf.run(bars, 3);
 
-    CHECK(tsf.queued_after_signal == 2);
-    CHECK(tsf.both_own_orders_queued);
+    // Derived from the price check at the call, not measured on TradingView.
+    // Queue and pair expectation corrected: 2, true -> 1, false, because
+    // the later buy needs 5.5 + 5.5 units. With 1000 / 11 below the
+    // price of 100, only the sell waits.
+    CHECK(tsf.queued_after_signal == 1);
+    CHECK(!tsf.both_own_orders_queued);
+    CHECK(tsf.only_first_queued);
     CHECK(near(tsf.position_after_finalization, -5.5));
     CHECK(tsf.trade_count() == 1);
     if (tsf.trade_count() == 1) {
@@ -517,8 +533,13 @@ static void test_MM_tight_gross_110pct_rejects_later_leg_both_directions() {
         CHECK(t.entry_id == "TSF-E1-S");
         CHECK(near(t.qty, 5.5));
     }
-    CHECK(tlf.queued_after_signal == 2);
-    CHECK(tlf.both_own_orders_queued);
+    // Derived from the price check at the call, not measured on TradingView.
+    // Queue and pair expectation corrected: 2, true -> 1, false, because
+    // the later sell needs 5.5 + 5.5 units. With 1000 / 11 below the
+    // price of 100, only the buy waits.
+    CHECK(tlf.queued_after_signal == 1);
+    CHECK(!tlf.both_own_orders_queued);
+    CHECK(tlf.only_first_queued);
     CHECK(near(tlf.position_after_finalization, 5.5));
     CHECK(tlf.trade_count() == 1);
     if (tlf.trade_count() == 1) {
@@ -564,9 +585,8 @@ static void test_MM_tight_single_55pct_controls_admit() {
     }
 }
 
-// Characterization fence: every predicate excluded from the clean-room pair
-// contract must keep ordinary placement. At the 55% wedge both own legs are
-// independently affordable but a leaked gross gate would reject the second.
+// No pair metadata is needed to size a turn. The first market order
+// counts in the projected position even while the account is still flat.
 static void test_MM_scope_predicates_do_not_pair_or_gross_gate() {
     std::printf("test_MM_scope_predicates_do_not_pair_or_gross_gate\n");
     struct P : PendingMarketProbeBase {
@@ -581,6 +601,7 @@ static void test_MM_scope_predicates_do_not_pair_or_gross_gate() {
         bool issued = false;
 
         explicit P(Mode m) : mode(m) {
+            qty_step_ = 0.0001;
             if (mode == Mode::DEFAULT_QTY) default_qty_value_ = 5.5;
             if (mode == Mode::POOC) process_orders_on_close_ = true;
             if (mode == Mode::COOF) calc_on_order_fills_ = true;
@@ -606,7 +627,14 @@ static void test_MM_scope_predicates_do_not_pair_or_gross_gate() {
                     break;
                 case Mode::SAME_ID:
                     strategy_entry("SAME", false, kNaN, kNaN, 5.5);
-                    strategy_entry("SAME", true, kNaN, kNaN, 5.5);
+                    try {
+                        strategy_entry("SAME", true, kNaN, kNaN, 5.5);
+                    } catch (const std::exception& error) {
+                        // The direction error ends this calculation at the call.
+                        if (classify_run_failure(error).code == RunFailureCode::pine_invalid_argument)
+                            snapshot();
+                        throw;
+                    }
                     break;
                 case Mode::SAME_DIRECTION:
                     strategy_entry("DIR-1", true, kNaN, kNaN, 5.5);
@@ -659,22 +687,33 @@ static void test_MM_scope_predicates_do_not_pair_or_gross_gate() {
                     &custom_margin, &risk_rule, &three_calls };
     for (P* probe : probes) probe->run(one, 1);
 
-    CHECK(default_qty.queued == 2 && default_qty.metadata_clean);
+    // Recorded: with a fixed default size the buy is refused at its call.
+    // Its own units plus the waiting sell cost 110% of equity.
+    CHECK(default_qty.queued == 1 && default_qty.metadata_clean);
     CHECK(same_id.queued == 1 && same_id.metadata_clean);
     CHECK(same_direction.queued == 2 && same_direction.metadata_clean);
-    CHECK(pooc.queued == 2 && pooc.metadata_clean);
-    CHECK(coof.queued == 2 && coof.metadata_clean);
-    CHECK(raw.queued == 2 && raw.metadata_clean);
-    CHECK(oca.queued == 2 && oca.metadata_clean);
-    CHECK(slippage.queued == 2 && slippage.metadata_clean);
-    CHECK(zero_qty.queued == 2 && zero_qty.metadata_clean);
-    // pyramiding 1 is not excluded: TradingView costs the later call's own
-    // quantity plus the pending market's there too and drops it past the
-    // equity (lab tv w6-f10h-pair-gross-pyramiding1, lane W6-ENG-FILL-ORDER).
+    // Recorded: with orders on close only the sell reaches the close.
+    CHECK(pooc.queued == 1 && pooc.metadata_clean);
+    // Recorded: with calculation on fills only the sell is admitted.
+    CHECK(coof.queued == 1 && coof.metadata_clean);
+    // Recorded: a plain market sell also counts in the buy's size.
+    CHECK(raw.queued == 1 && raw.metadata_clean);
+    // Recorded: in one cancel group the buy is refused at its call.
+    CHECK(oca.queued == 1 && oca.metadata_clean);
+    // Recorded: with one tick of slippage only the sell is admitted.
+    CHECK(slippage.queued == 1 && slippage.metadata_clean);
+    // Recorded: a zero sell sends nothing; the buy takes its own size.
+    CHECK(zero_qty.queued == 1 && zero_qty.metadata_clean);
+    // At pyramiding 1 the buy still includes the waiting sell. Its cost
+    // of (5.5 + 5.5) x 100 exceeds equity, so the buy is refused.
     CHECK(non_p2.queued == 1 && non_p2.metadata_clean);
-    CHECK(custom_margin.queued == 2 && custom_margin.metadata_clean);
-    CHECK(risk_rule.queued == 2 && risk_rule.metadata_clean);
-    CHECK(three_calls.queued == 3 && three_calls.metadata_clean);
+    // Recorded: at half margin with doubled sizes only the sell is admitted.
+    CHECK(custom_margin.queued == 1 && custom_margin.metadata_clean);
+    // Recorded: with a position cap above the size the buy is still refused.
+    CHECK(risk_rule.queued == 1 && risk_rule.metadata_clean);
+    // Recorded: buy, buy, sell admits both buys and refuses the sell.
+    // The snapshot precedes the fills and the subsequent margin call.
+    CHECK(three_calls.queued == 2 && three_calls.metadata_clean);
 }
 
 // A market order cannot remain pending across the next source evaluation: it
@@ -701,11 +740,9 @@ static void test_MM_cross_bar_calls_do_not_pair() {
     CHECK(p.metadata_clean);
 }
 
-// Pair scope is the complete broker book, not just the candidate source bar.
-// A prior-bar long limit remains resting while the current short/long MARKET
-// calls are placed, then gaps through at the shared next open. All three entry-
-// like orders must retain ordinary sequence semantics. At the 55% wedge, a
-// leaked pair would gross-reject PAIR-L and leave the short held instead.
+// Recorded: with an older buy limit waiting, the market buy is refused
+// at its call. At the gapped open the market sell fills first. The limit
+// buys only its original unit, closing part of that short at the same open.
 static void test_MM_prior_bar_gapped_limit_disqualifies_current_pair() {
     std::printf("test_MM_prior_bar_gapped_limit_disqualifies_current_pair\n");
     struct P : PendingMarketProbeBase {
@@ -730,18 +767,27 @@ static void test_MM_prior_bar_gapped_limit_disqualifies_current_pair() {
     };
     p.run(bars, 4);
 
-    CHECK(near(p.position_after_fills, 5.5));
-    CHECK(p.trades_after_fills == 2);
-    if (p.trades_after_fills == 2) {
-        CHECK(p.get_trade(0).is_long);
-        CHECK(p.get_trade(0).entry_id == "REST-L");
-        CHECK(!p.get_trade(1).is_long);
-        CHECK(p.get_trade(1).entry_id == "PAIR-S");
+    // expectation corrected: 6.5 -> -4.5, because only the limit buys.
+    CHECK(near(p.position_after_fills, -4.5));
+    CHECK(p.trades_after_fills == 1);
+    // expectation corrected: 3 -> 2, because the final close takes one short remainder.
+    CHECK(p.trade_count() == 2);
+    if (p.trade_count() == 2) {
+        const Trade& first = p.get_trade(0);
+        CHECK(!first.is_long);
+        CHECK(first.entry_id == "PAIR-S");
+        CHECK(first.exit_id == "REST-L");
+        CHECK(near(first.qty, 1.0));
+        const Trade& rest = p.get_trade(1);
+        CHECK(!rest.is_long);
+        CHECK(rest.entry_id == "PAIR-S");
+        // strategy.close_all closed the remainder.
+        CHECK(rest.exit_id == "Close position order");
+        CHECK(near(rest.qty, 4.5));
     }
 }
 
-// Pair lifecycle: removing or replacing one leg must clear the survivor's
-// frozen gross transaction. Otherwise an orphan could open own+removed-peer.
+// Removing a leg changes what the next call sees. It does not resize a survivor.
 static void test_MM_cancel_and_replacement_unpair_survivors() {
     std::printf("test_MM_cancel_and_replacement_unpair_survivors\n");
     struct Cancel : PendingMarketProbeBase {
@@ -750,11 +796,11 @@ static void test_MM_cancel_and_replacement_unpair_survivors() {
         void on_source_bar(const Bar&) override {
             if (bar_index_ == 0) {
                 strategy_entry("CAN-S", false, kNaN, kNaN, 2.5);
-                strategy_entry("CAN-L", true, kNaN, kNaN, 2.5);
+                const double buy = place("CAN-L", true, 2.5);
                 strategy_cancel("CAN-S");
                 queued = pending_count();
                 survivor_clean = pending_pair_metadata_clean()
-                    && pending_has("CAN-L", true, 2.5);
+                    && near(buy, 2.5) && pending_has("CAN-L", true, 5.0);
             } else if (bar_index_ == 1) {
                 strategy_close_all();
             }
@@ -767,7 +813,9 @@ static void test_MM_cancel_and_replacement_unpair_survivors() {
     CHECK(cancel.trade_count() == 1);
     if (cancel.trade_count() == 1) {
         CHECK(cancel.get_trade(0).entry_id == "CAN-L");
-        CHECK(near(cancel.get_trade(0).qty, 2.5));
+        // TradingView, recorded 2026-12-02 with a script that makes the same calls with the same sizes, on both sides, over a whole chart.
+        // expectation corrected: 2.5 -> 5, because the buy keeps its original transaction.
+        CHECK(near(cancel.get_trade(0).qty, 5.0));
     }
 
     struct Replace : PendingMarketProbeBase {
@@ -778,12 +826,13 @@ static void test_MM_cancel_and_replacement_unpair_survivors() {
         void on_source_bar(const Bar&) override {
             if (bar_index_ == 0) {
                 strategy_entry("REP-S", false, kNaN, kNaN, 2.5);
-                strategy_entry("REP-L", true, kNaN, kNaN, 2.5);
-                strategy_entry("REP-S", false, kNaN, kNaN, 5.5);
+                const double buy = place("REP-L", true, 2.5);
+                const double sell = place("REP-S", false, 5.5);
                 queued = pending_count();
                 both_clean = pending_pair_metadata_clean()
-                    && pending_has("REP-S", false, 5.5)
-                    && pending_has("REP-L", true, 2.5);
+                    && near(sell, 5.5) && near(buy, 2.5)
+                    && pending_has("REP-S", false, 8.0)
+                    && pending_has("REP-L", true, 5.0);
             } else if (bar_index_ == 1) {
                 position_after_fills = pos();
                 trades_after_fills = trade_count();
@@ -795,9 +844,14 @@ static void test_MM_cancel_and_replacement_unpair_survivors() {
     CHECK(replace.queued == 2);
     CHECK(replace.both_clean);
     CHECK(replace.trades_after_fills == 1);
-    CHECK(!replace.get_trade(0).is_long);
-    CHECK(replace.get_trade(0).entry_id == "REP-S");
-    CHECK(near(replace.position_after_fills, 2.5));
+    // "Measured on TradingView (2026-12-02)", here and below: recorded with a script
+    // that makes the same calls with the same sizes, on both sides, over a whole
+    // chart. The buy opens first.
+    CHECK(replace.get_trade(0).is_long);
+    // Measured on TradingView (2026-12-02): the replacement sells the long.
+    CHECK(replace.get_trade(0).entry_id == "REP-L");
+    // Measured on TradingView (2026-12-02): selling eight against five leaves three short.
+    CHECK(near(replace.position_after_fills, -3.0));
 
     struct CancelRearm : PendingMarketProbeBase {
         int trades_after_fills = 0;
@@ -817,16 +871,17 @@ static void test_MM_cancel_and_replacement_unpair_survivors() {
     } cancel_rearm;
     cancel_rearm.run(bars, 3);
     CHECK(cancel_rearm.trades_after_fills == 1);
-    CHECK(!cancel_rearm.get_trade(0).is_long);
-    CHECK(cancel_rearm.get_trade(0).entry_id == "CR-B-S");
-    CHECK(near(cancel_rearm.position_after_fills, 2.5));
+    // Measured on TradingView (2026-12-02): the new buy opens first.
+    CHECK(cancel_rearm.get_trade(0).is_long);
+    // Measured on TradingView (2026-12-02): the surviving sell closes the new long.
+    CHECK(cancel_rearm.get_trade(0).entry_id == "CR-C-L");
+    // Measured on TradingView (2026-12-02): the sell keeps five and the new buy takes half.
+    CHECK(near(cancel_rearm.position_after_fills, -2.5));
 }
 
-// A current-bar candidate that replaces a prior-bar entry is a mutation, not
-// one side of an exact two-call pair. A rests as a limit on bar 0; on bar 1 B
-// is called first and A is replaced by a MARKET candidate. Because A preserves
-// its older broker sequence, leaked finalization would gross-reject B at 110%
-// and leave A long. The tainted ordinary path fills A then B and holds B short.
+// Recorded: the market buy reusing the older limit's id is refused at
+// its call and withdraws the limit too. Only the market sell fills at
+// the next open. The whole short stays open until the final close.
 static void test_MM_prior_bar_entry_replacement_taints_current_pair_set() {
     std::printf(
         "test_MM_prior_bar_entry_replacement_taints_current_pair_set\n");
@@ -853,11 +908,14 @@ static void test_MM_prior_bar_entry_replacement_taints_current_pair_set() {
     p.run(bars, 4);
 
     CHECK(near(p.position_after_fills, -5.5));
-    CHECK(p.trades_after_fills == 1);
-    if (p.trades_after_fills == 1) {
-        CHECK(p.get_trade(0).is_long);
-        CHECK(p.get_trade(0).entry_id == "REP-A");
-        CHECK(p.get_trade(0).exit_id == "REP-B");
+    // expectation corrected: 1 -> 0, because neither buy fills at the open.
+    CHECK(p.trades_after_fills == 0);
+    CHECK(p.trade_count() == 1);
+    if (p.trade_count() == 1) {
+        CHECK(!p.get_trade(0).is_long);
+        CHECK(p.get_trade(0).entry_id == "REP-B");
+        // strategy.close_all closed the lot.
+        CHECK(p.get_trade(0).exit_id == "Close position order");
         CHECK(near(p.get_trade(0).qty, 5.5));
     }
 }
@@ -872,7 +930,9 @@ static void test_MM_alternating_three_call_sets_remain_ordinary() {
         size_t queued_after_signal = 0;
         double position_after_fills = 0.0;
         int trades_after_fills = 0;
-        explicit P(bool sf) : short_first(sf) {}
+        // Measured on TradingView (2026-12-12): the recording's account holds
+        // 10000000, so no funds check at the call refuses a turn.
+        explicit P(bool sf) : PendingMarketProbeBase(10'000'000.0), short_first(sf) {}
         void on_source_bar(const Bar&) override {
             if (bar_index_ == 0) {
                 if (short_first) {
@@ -899,7 +959,8 @@ static void test_MM_alternating_three_call_sets_remain_ordinary() {
     CHECK(sls.queued_after_signal == 3);
     CHECK(sls.trades_after_fills == 2);
     CHECK(near(sls.position_after_fills, -5.5));
-    CHECK(sls.get_trade(0).entry_id == "SLS-1-S");
+    // Measured on TradingView (2026-12-02): both sells take the middle buy.
+    CHECK(sls.get_trade(0).entry_id == "SLS-2-L");
     CHECK(sls.get_trade(1).entry_id == "SLS-2-L");
     CHECK(sls.trade_count() == 3);
 
@@ -907,7 +968,8 @@ static void test_MM_alternating_three_call_sets_remain_ordinary() {
     CHECK(lsl.trades_after_fills == 2);
     CHECK(near(lsl.position_after_fills, 5.5));
     CHECK(lsl.get_trade(0).entry_id == "LSL-1-L");
-    CHECK(lsl.get_trade(1).entry_id == "LSL-2-S");
+    // Measured on TradingView (2026-12-02): the sell reaches the second long.
+    CHECK(lsl.get_trade(1).entry_id == "LSL-3-L");
     CHECK(lsl.trade_count() == 3);
 }
 
@@ -938,21 +1000,23 @@ static void test_MM_pair_scope_revalidated_before_fill() {
     p.run(bars, 3);
     CHECK(p.queued_after_signal == 2);
     CHECK(p.trades_after_fills == 1);
-    CHECK(!p.get_trade(0).is_long);
-    CHECK(p.get_trade(0).entry_id == "RISK-S");
+    // Measured on TradingView (2026-12-02): the buy opens first under the cap.
+    CHECK(p.get_trade(0).is_long);
+    // Measured on TradingView (2026-12-02): the sell takes half the long.
+    CHECK(p.get_trade(0).entry_id == "RISK-L");
     CHECK(near(p.position_after_fills, 2.5));
 }
 
 // Pair recognition counts every same-bar flat entry-like broker order, not
 // only explicit candidates. A default/OCA/RAW/priced third order disqualifies
-// the bar and leaves the first two in ordinary source order.
+// the bar but the buy still fills first.
 static void test_MM_mixed_third_entry_like_order_disqualifies_pair() {
     std::printf("test_MM_mixed_third_entry_like_order_disqualifies_pair\n");
     struct P : PendingMarketProbeBase {
         enum class Third { DEFAULT_MARKET, OCA_MARKET, RAW_MARKET, PRICED };
         Third third;
         int trades_after_fills = 0;
-        bool first_trade_is_ordinary_short = false;
+        bool first_trade_is_long = false;
         explicit P(Third t) : third(t) {}
         void on_source_bar(const Bar&) override {
             if (bar_index_ == 0) {
@@ -976,9 +1040,8 @@ static void test_MM_mixed_third_entry_like_order_disqualifies_pair() {
             } else if (bar_index_ == 1) {
                 trades_after_fills = trade_count();
                 if (trades_after_fills > 0) {
-                    first_trade_is_ordinary_short =
-                        !get_trade(0).is_long
-                        && get_trade(0).entry_id == "MIX-E1-S";
+                    // Measured on TradingView (2026-12-02): the buy fills first in all four books.
+                    first_trade_is_long = get_trade(0).is_long && get_trade(0).entry_id == "MIX-E2-L";
                 }
                 strategy_cancel_all();
                 strategy_close_all();
@@ -991,7 +1054,8 @@ static void test_MM_mixed_third_entry_like_order_disqualifies_pair() {
     for (P* probe : probes) probe->run(bars, 3);
     for (P* probe : probes) {
         CHECK(probe->trades_after_fills >= 1);
-        CHECK(probe->first_trade_is_ordinary_short);
+        // Measured on TradingView (2026-12-02): each first sale closes a long.
+        CHECK(probe->first_trade_is_long);
     }
 }
 

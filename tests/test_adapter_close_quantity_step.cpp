@@ -55,7 +55,7 @@ struct Case {
     double entry_qty;
     double requested_qty;
     bool is_long;
-    bool has_grid;
+    bool standard_step;
     double first_slice;
     double remainder;
 
@@ -91,10 +91,11 @@ public:
         config.default_qty_type = static_cast<int>(QtyType::FIXED);
         config.close_entries_rule_any = false;
         config.pyramiding = 1;
+        config.margin_long = 0.0;
+        config.margin_short = 0.0;
         configure_pine_strategy(config);
         syminfo_mintick_ = 0.01;
-        if (spec.has_grid) set_syminfo_metadata("qty_step", kQuantityStep);
-        margin_call_enabled_ = false;
+        set_syminfo_metadata("qty_step", spec.standard_step ? kQuantityStep : kQuantityStep / 2);
     }
 
     double position_before_close = kNaN;
@@ -260,7 +261,7 @@ int main() {
          0.03683, kNaN, false, true, 0.01841, 0.01842},
         {"reducing_order_preserves_quantity_floor", Reduction::ReducingOrder,
          0.03683, 0.018415, true, true, 0.01841, 0.01842},
-        {"gridless_close_preserves_fractional_quantity", Reduction::UnitsClose,
+        {"fine_step_close_preserves_fractional_quantity", Reduction::UnitsClose,
          0.03683, 0.018415, true, false, 0.018415, 0.018415},
         {"close_all_preserves_whole_position", Reduction::CloseAll,
          0.03683, kNaN, true, true, 0.03683, 0.0},

@@ -1,15 +1,18 @@
 #pragma once
 
 #include "execution.hpp"
+#include "cache_policy.hpp"
 #include "execution_reverse_to.hpp"
 #include "execution_close_scope.hpp"
 #include "market_driver.hpp"
 #include "native_order_identity.hpp"
 #include "detail/scratch_readback.hpp"
 #include "payload_readback.hpp"
+#include "price_grid.hpp"
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -29,21 +32,42 @@
 
 namespace pineforge::detail {
 class ScratchSlab;
+class ScratchFile;
 class NativeHistoryOwner;
+struct NativeExecutionWindows;
+struct NativeWindowPeak {
+    std::size_t rows = 0;
+    std::size_t width = 0;
+    void observe(std::size_t n, std::size_t bytes) noexcept {
+        rows = std::max(rows, n);
+        width = bytes;
+    }
+};
+struct NativeWindowStats {
+    NativeWindowPeak drivers, accounts, notifications, journal, ticks;
+    NativeWindowPeak event_export;
+    NativeWindowPeak working_snapshot, lot_snapshot, owner_handles;
+    NativeWindowPeak drain, trails, seeds, due, starts, skipped, provenance;
+    NativeWindowPeak claims, named, all, targets, candidates, fees;
+    NativeWindowPeak pre_open, activation, series, feeds, projection, ranges, warnings;
+    std::size_t span_rows = 0;
+    std::size_t book_transfer = 0;
+};
 struct ReadThroughCacheStats;
 }
 // The matcher (src/native_execution_consumer.hpp) is declared in the engine
 // epoch, as run_failure.hpp and execution_consumer.hpp declare epoch classes,
 // so the friends below name that one class and no other.
 namespace pineforge {
+inline namespace native_run_spec_v4 { struct NativeRunSpec; }
 struct CacheCapacity;
-inline namespace engine_script_run_v20 {
+inline namespace engine_script_run_v23 {
 class NativeExecutionConsumer;
 }
 }
 
 namespace pineforge::native_order {
-inline namespace native_order_v8 {
+inline namespace native_order_v9 {
 
 // Isolated working-request/value core: current LIVE requests and immutable
 // command history. It does not own positions, cash, paid fees, matching,
@@ -55,7 +79,7 @@ inline namespace native_order_v8 {
 // used at the core/consumer boundary.
 
 using Flatten = execution::Flatten;
-/// A signed book transaction: finite nonzero units on the side their sign names.
+/// A signed book transaction: finite nonzero admitted units on the side their sign names.
 /// It opens, and it closes against a live opposite book on the way, so a
 /// transaction larger than an opposite position still opens the remainder. An
 /// opening denial rejects the ENTIRE transaction, including that remainder.
@@ -77,7 +101,7 @@ inline bool operator<(CohortHandle left, CohortHandle right) noexcept {
     return left.value < right.value;
 }
 
-/// Exact target exposure for an explicit reversal request. This is distinct
+/// Target exposure after admission of the explicit signed size. This is distinct
 /// from execution::ReverseTo, which is the transient resolved execution plan.
 struct ReverseTo {
     double signed_units = 0.0;
@@ -106,15 +130,13 @@ enum class ExecutionGridPolicy : std::uint8_t {
     ExplicitUnits = 1,
 };
 
-/// Native sizing bases (L3).  The kernel resolves them into units at the
-/// sizing point.  A source adapter lowers its own declaration-level default
-/// quantity onto them and keeps only its rounding and admission quirks
-/// (R5 R2); a host that owns its whole quantity still emits HostSized.
+/// The kernel converts a cash budget or equity fraction to units at the
+/// sizing point. A host that supplies its own units can use HostSized.
 struct CashValue {
     double cash = 0.0;                 // account currency
 };
 /// A fraction in (0, 1] of MARKED equity at the sizing point. The other SizeBasis
-/// alternative, CashValue, is an absolute account-currency amount; both resolve as
+/// alternative, CashValue, is an absolute account-currency amount. Before fees,
 /// units = cash / (price * point_value * fx).
 struct EquityFraction {
     double fraction = 0.0;             // of marked equity at the sizing point (0.10 = 10 %)
@@ -123,70 +145,33 @@ struct EquityFraction {
 /// existing aggregate initializer keeps its meaning.
 using SizeBasis = std::variant<CashValue, EquityFraction>;
 
-/// AtMatch resolves the basis at the matching candidate; AtAcceptance freezes
-/// the resolved units when the request is accepted.
+/// AtMatch converts the basis when the order matches. AtAcceptance
+/// converts and checks the units at submit or replace, then keeps them.
 enum class SizeTime : std::uint8_t { AtMatch = 0, AtAcceptance = 1 };
 
-/// WHICH price the basis is converted at. This is the generic "size against the
-/// expected fill price" rule; it names no source language.
-///
-/// Resolved (today's behaviour) uses the price the kernel would otherwise
-/// settle at: the candidate's default resolved price for AtMatch, the raw
-/// acceptance-point price for AtAcceptance.
-///
-/// Signal is the decision-point price at placement -- the current bar's close,
-/// or the last print, at submit -- carried to the expected market fill: it is
-/// adjusted by the run's slippage for the request's own side
-/// (price +/- slippage_ticks * price_tick) and then rounded onto the run's
-/// price grid when NativeRunSpec::price_grid is on (HalfUp is the nearest
-/// tick; NativePriceGrid::None leaves it unrounded). It is frozen when the
-/// request is accepted, so it composes with SizeTime::AtAcceptance and, with
-/// SizeTime::AtMatch, the basis still converts at that frozen signal price at
-/// every later candidate. A Signal request accepted outside a decision point
-/// has no price to freeze and stays unresolvable.
-///
-/// SignalOnTick is the same decision-point rule measured on the INSTRUMENT's
-/// own tick ladder (NativeRunSpec::price_tick) instead of the run's fill grid:
-/// the decision price is rounded onto the ladder (nearest tick, ties away from
-/// zero), carried to the expected fill by the side's tick slippage, and rounded
-/// onto the ladder again. Two rulings are folded into it, both generic:
-///
-///   * price_tick is the instrument's own resolution and the run already
-///     declares it as the slippage multiplier, so a price the market PRINTS
-///     lives on that ladder whether or not the run also quantizes the prices it
-///     BOOKS. NativeRunSpec::price_grid governs fills; it does not govern what
-///     a signal was worth. A run that books unquantized fills can therefore
-///     still size against the printed price, which Signal cannot express.
-///   * the ladder is applied BEFORE the slippage, not only after. Slippage is
-///     a whole number of ticks, so it carries a ladder price to another ladder
-///     price: pre-rounding makes `round(p) +/- n*tick` exact and leaves the
-///     second rounding a pure binary64 re-normalization, where rounding only
-///     after composes two different quantizations of the same print.
-///
-/// Resolved and Signal are unchanged by this alternative, so every established
-/// Sized resolution keeps its value.
+/// Resolved uses the match price for AtMatch and the call price for
+/// AtAcceptance. Signal and SignalOnTick keep the call price for either.
+/// At the call (18a), start on the nearest declared tick. Add signed
+/// slippage for a market or, for a stop, after taking the farther of
+/// that tick and the working stop. A limit takes the better price without
+/// slippage. A stop-limit reaches its stop first, then prices the limit.
 enum class SizePrice : std::uint8_t { Resolved = 0, Signal = 1, SignalOnTick = 2 };
 
-/// A kernel-sized opening.  units = cash / (price * point_value * fx), where
-/// cash is the basis value or fraction * marked equity, and price is the
-/// sizing-point price SizePrice names.  A host override of
-/// resolve_execution_terms still has the last word: it sees the kernel-resolved
-/// units as the facts' RemainingUnits and may return its own.
+/// AtMatch uses the match bar's opening rate and marks the current book
+/// at the sizing price, even for a signal price. AtAcceptance uses the
+/// call bar's opening rate and equity marked at the decision price.
+/// The call's funds and rate govern admission in both cases.
+/// Both apply grid_policy when converting to units.
 ///
-/// SizeTime chooses WHEN the basis is resolved, SizePrice chooses WHICH price
-/// it converts at, and the two compose.  Either way the request reaches the
-/// candidate with a deferred quantity and exactly one terms pass: the kernel
-/// resolves (or republishes the acceptance-frozen) units, publishes them as the
-/// facts' RemainingUnits before resolve_execution_terms and
-/// validate_execution_precommit run, and uses the host's units when the host
-/// returns any.  An acceptance-time quantity is additionally an admission input
-/// at placement, so an opening the run cannot admit is
-/// RequestRejectReason::PlacementAdmission at submit rather than a rejected
-/// candidate later.
+/// At the candidate, resolve_execution_terms sees the units as
+/// RemainingUnits. The host can change the units only with AtMatch.
+/// Without a decision point at the call, only AtMatch with Resolved
+/// can supply a size.
 struct Sized {
     Side side = Side::Long;
     SizeBasis basis{};
-    SizeTime time = SizeTime::AtMatch;
+    /// When the basis converts to units.
+    SizeTime time = SizeTime::AtAcceptance;
     /// Which price the basis converts at; see SizePrice. Appended after `time`
     /// because Sized has no positional aggregate initializer outside tests that
     /// stop at the basis.
@@ -196,14 +181,15 @@ struct Sized {
     /// terms gate then refuses when a grid is configured and the quotient is
     /// off it; the two are identical on an ungridded run.
     ExecutionGridPolicy grid_policy = ExecutionGridPolicy::SnapToGrid;
-    /// Divide the sizing cash by (1 + fee) when the run's fee kind is
-    /// NativeFeeKind::Percent.  Every other fee kind is an exact no-op.
-    bool reserve_percent_fee = false;
+    /// Equity sizing reserves commission by default. Percent and per-unit
+    /// fees raise the unit cost; a per-order fee reduces the budget.
+    /// Cash sizing always spends the full budget.
+    bool reserve_percent_fee = true;
 };
 
-/// A reduction of exactly these units, finite and positive. Capped by the live
-/// exposure of the scope the reduce is bound to, and floored onto the run's
-/// quantity_grid like every other engine quantity.
+/// A finite positive reduction, capped by the live exposure of its scope.
+/// Explicit sizes without a declared grid are cut to whole 1e-8 units
+/// at admission (docs/order-machine.md, rule 18).
 struct ExplicitUnits {
     double units = 0.0;
 };
@@ -253,13 +239,10 @@ using OrderIntent = std::variant<Flatten, Reduce, Transact, ReverseTo, HostSized
 /// Match at the next eligible matching point, with no level to reach. A market
 /// request accepted on bar N cannot fill on that bar's already delivered opening.
 struct Market {};
-/// `fill_through` makes the limit a touch trigger (market-if-touched): the
-/// level still gates when the request becomes executable, but its fill is not
-/// bounded by the level, so slippage may carry it past the level.
+/// `fill_through` lets slippage carry a fill past the limit. The level
+/// and the required penetration still gate execution.
 /// `ignore_penetration` opts this limit out of run-level
-/// `NativeRunSpec::limit_fill_penetration_ticks` so it keeps touch-at-level
-/// matching while preserving limit price protection (`protect_limit` and
-/// limit-bounded terms validation).
+/// `NativeRunSpec::limit_fill_penetration_ticks` without changing its price protection.
 struct Limit {
     double price = 0.0;
     bool fill_through = false;
@@ -280,16 +263,14 @@ struct StopLimit {
     double stop = 0.0;
     double limit = 0.0;
 };
-/// Trail offset spelled in price ticks instead of a price distance. The
-/// acceptance path resolves it against the run's price tick, writes the
-/// product into Trail::offset and clears the spelling, so a stored definition
-/// always carries a plain price distance and can never resolve twice.
+/// Trail offset in price ticks. Acceptance drops fractional ticks, writes the
+/// whole ticks times the run's price tick into Trail::offset and clears this spelling.
 struct TrailTicks {
     double ticks = 0.0;
 };
-/// offset is a price distance: the stop rides `offset` behind the running
-/// best. Zero is legal and means "ride the best": the exit is the first
-/// adverse move past it. Negative and nonfinite offsets are rejected.
+/// The stop follows the running best at a distance of whole ticks. A print
+/// at the stop reaches it, even at activation when the distance is zero.
+/// Negative and nonfinite offsets are rejected.
 /// arm_price absent means the trail is already armed and starts riding at the
 /// first print. Under a FromOwnerFill anchor it means the owner's fill
 /// supplies the threshold, which is that anchor's whole point: absent is the
@@ -310,8 +291,7 @@ struct TrailTicks {
 /// activation rather than from the next print -- and the level is the host's
 /// own number: the kernel neither derives it nor knows what named it. It is
 /// absolute (an anchor moves the arm threshold, never the seed), it must be
-/// finite and positive, and under a price grid it is put on the ladder exactly
-/// like an observed print. It is folded into the request digest only when
+/// finite and positive, and keeps its chart precision. It is folded into the request digest only when
 /// present, so every trail without one keeps the digest it had before the
 /// field existed.
 struct Trail {
@@ -322,39 +302,26 @@ struct Trail {
 };
 using Trigger = std::variant<Market, Limit, Stop, StopLimit, Trail>;
 
-/// How a materialized anchored level is snapped onto the run's price tick
-/// ladder (NativeRunSpec::price_tick). Raw keeps `fill + offset` exactly,
-/// which is the established behaviour. HalfUp is the nearest tick with ties
-/// away from zero. Directional rounds toward the price region the resting leg
-/// needs, relative to the leg's trigger kind and side exactly as
-/// NativeGridRounding documents it: a buy limit down and a sell limit up, a
-/// stop the other way; a trail arm threshold is reached from the favourable
-/// side like a limit and rounds like one. Either rounding needs a positive
-/// price tick, checked at acceptance exactly like a tick-spelled offset. This
-/// is a generic instrument grid: a source language's own trigger projection
-/// is not spelled here (a host restates the level through its arm hook).
+/// HalfUp and Directional require a positive price tick at acceptance.
+/// Raw permits a zero tick. All three keep fill + offset in the request
+/// and place it on the declared tick like a direct order of the same kind and side.
 enum class NativeAnchorRounding : std::uint8_t {
     Raw = 0,
     HalfUp = 1,
     Directional = 2,
 };
 
-/// Where a request's trigger level comes from. Absolute is the level written
-/// in the trigger itself. FromOwnerFill defers it to the owner's fill: the
-/// level becomes fill + offset when the owner arms the request, so a bracket
-/// leg can be placed before its parent has a price. offset is signed (adverse
-/// is negative) and is spelled in price ticks when `ticks` is set; acceptance
-/// resolves a tick spelling exactly like TrailTicks, in place, once. The
-/// materialized level is then snapped per `rounding`, which is appended last
-/// so every existing aggregate initializer keeps its meaning.
+/// The request supplies the trigger price directly. Matching places that
+/// price on the declared tick to get the working level.
 struct Absolute {};
-/// Defer a level to the owner's fill: at the arm the level becomes fill + offset,
-/// with `offset` signed (adverse is negative) and spelled in price ticks when
-/// `ticks` is set, then rounded by `rounding`. Legal on Limit and Stop prices and
-/// on a Trail arm threshold, and only under a WaitForApplied owner, which is the
-/// one relation that arms. Until then the anchored field is left unwritten (0.0
-/// for a Limit or Stop price, an absent or 0.0 Trail::arm_price), and the ArmedEvent
-/// carries the materialized definition: from then on the request reads as that level.
+/// Defer the price until the owner fills. Acceptance converts a signed offset
+/// in ticks to price units when `ticks` is set. At the arm, the request keeps
+/// the plain sum fill + offset unless the host supplies a price. ArmedEvent
+/// and the live book show that stored price. Matching places it on the
+/// declared tick just as for Absolute.
+///
+/// Only a WaitForApplied child can use this anchor. Leave the price unwritten:
+/// 0.0 for Limit or Stop, absent or 0.0 for Trail::arm_price.
 struct FromOwnerFill {
     double offset = 0.0;
     bool ticks = false;
@@ -397,16 +364,9 @@ struct ReplaceOptions {
     bool keep_binding = false;
 };
 
-/// Take whatever the point allows, with no per-point cap. The default capacity,
-/// and the only one the Pine adapter emits.
+/// A match consumes the whole order, bounded by the lots it can close.
 struct ImmediateRemaining {};
-/// Cap what this request may execute at ONE matching point at `units`. Fixed at
-/// submit and metered per point — including after an arm — so a request cannot be
-/// drained faster than its owner's schedule allows.
-struct PointBudget {
-    double units = 0.0;
-};
-using Capacity = std::variant<ImmediateRemaining, PointBudget>;
+using Capacity = std::variant<ImmediateRemaining>;
 
 /// Whether an owner-related request that arms is a working order before its
 /// arm. Working (the default) is the established book: the request is listed
@@ -422,9 +382,9 @@ enum class NativeArmVisibility : std::uint8_t {
 };
 
 /// When an armed request may first match. The arm happens inside its owner's
-/// fill settlement, at the owner's fill print. AtArmPrint (the default) is the
-/// established book: the armed request is a candidate at that very cursor, so
-/// a level the fill print already satisfies matches at the print. AfterArmPrint
+/// fill settlement. Both choices use the level bound at the arm and let
+/// sibling prices in a cancel group compete for the same units. AtArmPrint
+/// (the default) lets a reached level match on the owner's print. AfterArmPrint
 /// gives the armed request the birth rule of a request submitted from the
 /// owner's fill callback: on the driver point that armed it, it sees only the
 /// path after the print -- a level the print already satisfies does not match
@@ -448,7 +408,7 @@ enum class NativeArmFirstMatch : std::uint8_t {
 /// through the book like any other close. A HostSized close may wait for its
 /// owner only under Book: the owner-lot relation sizes from the units the
 /// owner opened, whereas a book close is sized by the host at the match.
-/// A waiting transaction closes nothing, so it must keep OwnerLot.
+/// Openings have no arm scope. Submit them from the owner's applied callback.
 enum class NativeArmScope : std::uint8_t {
     OwnerLot = 0,
     Book = 1,
@@ -457,7 +417,7 @@ enum class NativeArmScope : std::uint8_t {
 /// No owner: the request stands on its own book authority. Required for Sized, and
 /// the default.
 struct Independent {};
-/// The one owner relation that arms (the ArmedEvent). `visibility`, then
+/// A closing leg that arms on its owner's fill (the ArmedEvent). `visibility`, then
 /// `first_match`, then `scope` are appended last so every existing {parent},
 /// {parent, visibility} initializer keeps its meaning.
 struct WaitForApplied {
@@ -481,6 +441,23 @@ public:
     virtual std::uint64_t count() const noexcept = 0;
     virtual detail::ScratchStatus opening_at(
         std::uint64_t index, RequestHandle& out) const noexcept = 0;
+};
+
+// A verbatim range is also used for refused inputs. Such a range may
+// contain duplicates, invalid handles or handles from different runs.
+class StoredOpeningRange final : public OpeningReadback {
+public:
+    StoredOpeningRange();
+    ~StoredOpeningRange() override;
+    void append(const RequestHandle&);
+    std::size_t resident_handles() const noexcept { return size_ ? 1 : 0; }
+    std::uint64_t count() const noexcept override { return size_; }
+    detail::ScratchStatus opening_at(
+        std::uint64_t index, RequestHandle& out) const noexcept override;
+private:
+    RequestHandle first_{};
+    std::uint64_t size_ = 0;
+    std::unique_ptr<detail::ScratchFile> file_;
 };
 
 /// Call-local input. Enrollment freezes it before retaining a definition;
@@ -519,15 +496,29 @@ struct BindOpenings {
     std::vector<RequestHandle> openings;
     int64_t cycle = 0;
     std::shared_ptr<const OpeningReadback> external_openings;
+
+    /// Copy input in its submitted order, including invalid members. Only
+    /// admission canonicalizes the range and shares it with the authority.
+    static BindOpenings from_incarnations(const RunIdentity& run, const std::uint64_t* ids,
+                                         std::size_t count, std::int64_t cycle) {
+        if (count && !ids) throw std::invalid_argument("missing opening incarnations");
+        auto stored = std::make_shared<StoredOpeningRange>();
+        for (std::size_t i = 0; i < count; ++i) stored->append({run, ids[i]});
+        return {{}, cycle, std::move(stored)};
+    }
 };
 /// Bind to a host-built roster (cohort_open / cohort_add / cohort_remove), read at
-/// the match rather than frozen at submit. The C surface pairs it with exactly one
-/// intent, a host-sized close, whose units the on_close_units hook answers.
+/// the match rather than frozen at submit. This owner pairs with a C++ host-sized close.
 struct BindCohort {
     CohortHandle cohort;
 };
+/// A cohort supplies the live trades and quantity for a close. Lot order
+/// determines whether that quantity comes from the oldest lots in the book
+/// or from the covered trades' own lots.
+enum class CloseOrder : std::uint8_t { OldestFirst, OwnFirst };
 using Owner = std::variant<Independent, WaitForApplied, BindOpening, BindOpenings, BindCohort>;
 
+/// Reduce deducts the fill from siblings on its side and cancels known opposite siblings.
 enum class GroupEffect : std::uint8_t { Cancel = 0, Reduce = 1 };
 struct NoGroup {};
 struct Member {
@@ -536,6 +527,40 @@ struct Member {
     GroupEffect effect = GroupEffect::Cancel;
 };
 using Group = std::variant<NoGroup, Member>;
+
+/// A destination on a modeled walk. The slot is the position in traversal
+/// order (opening, first turn, second turn, close), independent of the quote.
+struct PathPoint {
+    std::int64_t interval_index;
+    std::int32_t sub_index;
+    std::int32_t slot;
+
+    static int slot_of(NativePathPhase phase, bool high_first) noexcept {
+        switch (phase) {
+        case NativePathPhase::Open:  return 0;
+        case NativePathPhase::High:  return high_first ? 1 : 2;
+        case NativePathPhase::Low:   return high_first ? 2 : 1;
+        case NativePathPhase::Close: return 3;
+        default:                     return -1;
+        }
+    }
+
+    static PathPoint next_open(const NativeDecisionContext& context) noexcept {
+        const std::int64_t bar = context.coordinate.interval_index;
+        return context.is_terminal_sub_bar ? PathPoint{bar + 1, 0, 0}
+                                          : PathPoint{bar, context.sub_index + 1, 0};
+    }
+};
+
+inline bool operator<(const PathPoint& a, const PathPoint& b) noexcept {
+    if (a.interval_index != b.interval_index) return a.interval_index < b.interval_index;
+    if (a.sub_index != b.sub_index) return a.sub_index < b.sub_index;
+    return a.slot < b.slot;
+}
+
+inline bool operator==(const PathPoint& a, const PathPoint& b) noexcept {
+    return a.interval_index == b.interval_index && a.sub_index == b.sub_index && a.slot == b.slot;
+}
 
 /// Aggregate field order keeps market construction:
 ///   Request{Transact{1.0}, "buy", "comment"}
@@ -554,7 +579,38 @@ struct Request {
     Owner owner = Independent{};
     Group group = NoGroup{};
     TriggerAnchor anchor = Absolute{};
+    // Lower market priorities run first across sides. Equal priorities
+    // (including the default zeros) keep queue order.
+    struct FillPointPriority {
+        std::uint64_t open = 0;
+        std::uint64_t path = 0;
+    } fill_priority{};
+    /// The caller's destination travels with the request. Crossings start
+    /// at the eligible cursor, independent of the named slot.
+    std::optional<PathPoint> destination{};
+    /// Host call number for attribution. The live queue breaks ties.
+    std::uint64_t call_ordinal = 0;
+
+    // A market call retains its declared name but never joins the group.
+    const Member* group_member() const noexcept {
+        return std::holds_alternative<Market>(trigger) ? nullptr : std::get_if<Member>(&group);
+    }
 };
+
+/// Lower priorities run first. Columns are buys and sells; rows follow
+/// Trigger. A stop-limit competes at its limit, including on its arm print.
+inline Request::FillPointPriority fill_point_priority(const Trigger& trigger, bool buy) noexcept {
+    constexpr std::uint64_t priority[][2] = {
+        {1, 3}, // market
+        {5, 6}, // limit
+        {2, 4}, // stop
+        {5, 6}, // stop-limit
+        {2, 4}, // trailing stop
+    };
+    static_assert(std::size(priority) == std::variant_size_v<Trigger>);
+    const auto rank = priority[trigger.index()][!buy];
+    return {rank, rank};
+}
 
 /// Complete request schema, including owner text and every opening handle.
 /// intent/trigger/capacity/owner/group/anchor have an unsigned variant `tag`;
@@ -576,7 +632,7 @@ public:
 inline OrderIntent intent_from_physical(const execution::Action& action) {
     if (std::holds_alternative<execution::Flatten>(action)) return Flatten{};
     if (const auto* transact = std::get_if<order_action::Transact>(&action)) {
-        return Transact{transact->signed_units};
+        return *transact;
     }
     const auto& reduce = std::get<order_action::Reduce>(action);
     return Reduce{ExplicitUnits{reduce.units}};
@@ -590,10 +646,12 @@ inline Request market_request(execution::Action action,
 
 inline bool has_market_defaults(const Request& request) noexcept {
     return std::holds_alternative<Market>(request.trigger)
+        && !request.destination
         && std::holds_alternative<ImmediateRemaining>(request.capacity)
         && std::holds_alternative<Independent>(request.owner)
         && std::holds_alternative<NoGroup>(request.group)
-        && std::holds_alternative<Absolute>(request.anchor);
+        && std::holds_alternative<Absolute>(request.anchor)
+        && request.fill_priority.open == 0 && request.fill_priority.path == 0;
 }
 
 struct EventId {
@@ -631,6 +689,13 @@ struct RemainingFlattenAll {};
 /// kernel's number and may answer with a different one.
 struct RemainingUnits {
     double q = 0.0;
+    double roundoff = 0.0;
+
+    // Only the full amount includes its rounding remainder.
+    Transact slice(double amount, bool buy) const noexcept {
+        const double tail = amount < q ? 0.0 : roundoff;
+        return {buy ? amount : -amount, buy ? tail : -tail};
+    }
 };
 struct RemainingDeferred {};
 /// A dynamic cohort has no currently live member.  This is a live deferral,
@@ -643,6 +708,7 @@ struct RemainingProjectionUnbound {};
 struct RemainingProjectionFlattenAll {};
 struct RemainingProjectionUnits {
     double q = 0.0;
+    double roundoff = 0.0;
 };
 struct RemainingProjectionDeferred {};
 struct RemainingProjectionNoTarget {};
@@ -658,6 +724,7 @@ struct BookTransaction {};
 struct Wait {
     RequestHandle parent;
 };
+/// Historical journal payload. A new opening is an independent callback order.
 struct ArmedTransaction {
     RequestHandle parent;
     EventId cause;
@@ -789,11 +856,55 @@ public:
         std::uint64_t index, OpeningObservation& out) const noexcept = 0;
 };
 
+// A target's published layout has one pointer for the readback. Borrowed
+// readers keep their original pointer value. Owned readers share an
+// intrusive reference; copying a target never copies its spilled rows.
+class RetainedObservations : public OpeningObservationReadback {
+    friend class ObservationLink;
+    mutable std::atomic<std::size_t> references_{1};
+};
+
+class ObservationLink {
+    static_assert(alignof(OpeningObservationReadback) >= 2);
+    static constexpr std::uintptr_t owned = 1;
+    std::uintptr_t bits_ = 0;
+    void release() noexcept {
+        if (!(bits_ & owned)) return;
+        const auto* reader = static_cast<const RetainedObservations*>(get());
+        if (reader->references_.fetch_sub(1, std::memory_order_acq_rel) == 1) delete reader;
+    }
+public:
+    ObservationLink(const OpeningObservationReadback* reader = nullptr) noexcept
+        : bits_(reinterpret_cast<std::uintptr_t>(reader)) {}
+    ObservationLink(const ObservationLink& other) noexcept : bits_(other.bits_) {
+        if (bits_ & owned)
+            static_cast<const RetainedObservations*>(get())->references_.fetch_add(
+                1, std::memory_order_relaxed);
+    }
+    ObservationLink(ObservationLink&& other) noexcept : bits_(std::exchange(other.bits_, 0)) {}
+    ObservationLink& operator=(ObservationLink other) noexcept {
+        std::swap(bits_, other.bits_);
+        return *this;
+    }
+    ~ObservationLink() { release(); }
+    const OpeningObservationReadback* get() const noexcept {
+        return reinterpret_cast<const OpeningObservationReadback*>(bits_ & ~owned);
+    }
+    operator const OpeningObservationReadback*() const noexcept { return get(); }
+    const OpeningObservationReadback* operator->() const noexcept { return get(); }
+    void retain(std::unique_ptr<RetainedObservations> reader) noexcept {
+        release();
+        const OpeningObservationReadback* ptr = reader.release();
+        bits_ = ptr ? reinterpret_cast<std::uintptr_t>(ptr) | owned : 0;
+    }
+};
+static_assert(sizeof(ObservationLink) == sizeof(const OpeningObservationReadback*));
+
 struct TargetObservation {
     PositionIdentity current_position;
     std::optional<OpeningObservation> opening;
     std::vector<OpeningObservation> openings;
-    const OpeningObservationReadback* external_openings = nullptr;
+    ObservationLink external_openings{};
 };
 
 std::uint64_t opening_observation_count(const TargetObservation&) noexcept;
@@ -838,7 +949,7 @@ struct RequestDefinition {
     /// is held in this order (WorkingRequestCore::live). 0, as every accepted
     /// request and replace successor has it, means the handle's incarnation,
     /// the number its command took; a re-price that kept the handle
-    /// (ReplaceOptions::keep_handle) sets the number it took instead. Read it
+    /// (ReplaceOptions::keep_handle) or an armed limit takes a new place. Read it
     /// through LiveRequest::priority. Appended after `root`, like it.
     uint64_t priority = 0;
     /// The book binding a replace carried forward (ReplaceOptions::
@@ -851,27 +962,48 @@ struct RequestDefinition {
 using DefinitionRef = std::shared_ptr<const RequestDefinition>;
 
 struct LiveRequest {
+    static constexpr std::uint8_t format_version = 1;
     DefinitionRef definition;
     Remaining remaining = RemainingUnbound{};
     Authority authority = UnboundBookClose{};
     TriggerState trigger_state = MarketReady{};
     Allowance allowance = AllowanceUnset{};
     PendingAdjustments pending = PendingNone{};
-    /// Placement-time sizing measurements frozen from the accepting command
-    /// context. Both stay empty for every request that did not ask to freeze
-    /// one, and an empty optional folds nothing into the continuation digest.
-    std::optional<double> sizing_units;   // SizeTime::AtAcceptance
-    std::optional<double> sizing_scope;   // ScopeBasis::AtAcceptance
+    /// Measurements from the call that created this request.
+    std::optional<double> sizing_units;   // Sized with SizeTime::AtAcceptance
+    // Exposure for a reduction; for an opening, the ceiling in quote
+    // currency, or available account funds if the size is deferred.
+    std::optional<double> sizing_scope;
     std::optional<double> sizing_price;   // SizePrice::Signal / SignalOnTick
+    std::optional<double> opening_fx;     // Rate used to price the opening at the call.
+
+    static std::optional<Side> deferred_opening_side(const Request& request) noexcept {
+        if (const auto* sized = std::get_if<Sized>(&request.intent))
+            if (sized->time == SizeTime::AtMatch) return sized->side;
+        if (const auto* host = std::get_if<HostSized>(&request.intent))
+            if (host->kind == HostSizedKind::Open) return host->side;
+        return std::nullopt;
+    }
+
+    std::optional<double> opening_price_limit() const noexcept {
+        if (deferred_opening_side(request()) || std::holds_alternative<Reduce>(request().intent))
+            return std::nullopt;
+        return sizing_scope;
+    }
 
     const RequestHandle& handle() const noexcept { return definition->handle; }
     const Request& request() const noexcept { return definition->request; }
+    bool priced_book_close() const noexcept {
+        return (std::holds_alternative<BookClose>(authority)
+                || std::holds_alternative<UnboundBookClose>(authority))
+            && !std::holds_alternative<Market>(request().trigger);
+    }
     const Birth& birth() const noexcept { return definition->birth; }
     const std::optional<RequestHandle>& predecessor() const noexcept {
         return definition->predecessor;
     }
     /// Its place in the queue (RequestDefinition::priority): the handle's
-    /// incarnation, unless a re-price kept the handle and took a later number.
+    /// incarnation, unless a re-price or activation took a later number.
     uint64_t priority() const noexcept {
         return definition->priority != 0 ? definition->priority : definition->handle.incarnation;
     }
@@ -893,29 +1025,14 @@ inline bool point_eligible(const LiveRequest& live,
 /// Intermediates finite, 1<=n<=2^53, abs(abs(q)-g) <= 4*ulp(max(abs(q),abs(g)))
 /// and < s/2. ulp is nextafter toward +inf. Does not rewrite q.
 inline bool quantity_on_grid(double q, double step) noexcept {
-    if (!std::isfinite(q) || !std::isfinite(step) || step <= 0.0) return false;
-    const double abs_q = std::abs(q);
-    const double r = abs_q / step;
-    if (!std::isfinite(r)) return false;
-    const double n = std::round(r);
-    if (!std::isfinite(n) || n < 1.0 || n > 0x1p53) return false;
-    const double g = n * step;
-    if (!std::isfinite(g)) return false;
-    const double err = std::abs(abs_q - g);
-    const double span = std::max(abs_q, std::abs(g));
-    const double ulp = std::nextafter(span, std::numeric_limits<double>::infinity()) - span;
-    const double ulp_bound = 4.0 * ulp;
-    const double half_step = step / 2.0;
-    if (!std::isfinite(err) || !std::isfinite(ulp_bound) || !std::isfinite(half_step))
-        return false;
-    return err <= ulp_bound && err < half_step;
+    return order_action::on_quantity_grid(q, step);
 }
 
-/// Why an acceptance was refused, on a Rejected SubmitResult. These are decided at
-/// submit, before any request record exists: an invalid quantity or basis, an
-/// off-grid quantity, an owner the intent may not take, a trigger spelling the run
-/// cannot resolve, or a frozen quantity the run's own opening admission refuses
-/// (PlacementAdmission).
+/// Why a command was refused. The decision is made at submit or replace,
+/// before any new request record exists. The request may have an invalid
+/// quantity or basis, an off-grid quantity, an owner the intent may not take,
+/// a trigger the run cannot resolve, or an opening the run refuses at
+/// placement (PlacementAdmission).
 enum class RequestRejectReason : std::uint8_t {
     InvalidQuantity = 0,
     OffGrid = 1,
@@ -924,9 +1041,7 @@ enum class RequestRejectReason : std::uint8_t {
     InvalidOwner = 4,
     InvalidQuantityBasis = 5,
     InvalidGroup = 6,
-    /// A Sized{SizeTime::AtAcceptance} whose acceptance-resolved quantity does
-    /// not pass the run's opening admission (allowed directions, max_abs_units,
-    /// max_open_lots, initial margin) at the sizing price.
+    /// An opening with a known size failed admission at the call (rules 4 and 19).
     PlacementAdmission = 7,
 };
 
@@ -960,9 +1075,9 @@ struct CancelResult {
 
 /// Why a CANDIDATE was refused at a matching point. Every refusal is terminal:
 /// the MatchRejectedEvent ends the request, and a host that still wants it
-/// submits again. OpeningDirection, MaxAbsUnits, MaxOpenLots, InitialMargin and
-/// RiskLimit are the run's admission gates; TermsUnresolved is a host-sized or
-/// basis-sized quantity that could not be resolved; NoOppositeExposure and
+/// submits again. OpeningDirection, MaxAbsUnits, InitialMargin and RiskLimit
+/// are admission gates; TermsUnresolved is a host-sized or basis-sized
+/// quantity that could not be resolved; NoOppositeExposure and
 /// InvalidTerms are shapes the answered terms cannot take;
 /// UnrepresentableQuantity is a quantity the settlement cannot book exactly on
 /// the book it met.
@@ -970,6 +1085,7 @@ enum class MatchRejectReason : std::uint8_t {
     NonpositivePrice = 0,
     OpeningDirection = 1,
     MaxAbsUnits = 2,
+    /// The fill would leave more open lots than the run allows.
     MaxOpenLots = 3,
     InitialMargin = 4,
     TermsUnresolved = 5,
@@ -986,7 +1102,7 @@ enum class MatchRejectReason : std::uint8_t {
     /// the position absorbs, or an opening the surviving book absorbs; or the
     /// request core cannot take the fill off the request's own units
     /// (CoreFailure::NonrepresentableQuantity: a scope of dust closed by a far
-    /// larger request, a point budget too small to move its remaining units);
+    /// larger request);
     /// or what an off-grid Reduce the grid admitted as a FIFO boundary of its
     /// scope settles no longer closes whole lots of the book it meets
     /// (CommandContext::units_are_scope_boundary). The request ends here,
@@ -1037,10 +1153,10 @@ struct TermsResolvedInput {
     ExecutionTerms terms;
 };
 
-/// Why a request left the book. Host is an explicit cancel; Group an OCA sibling's
-/// effect; OwnerGone a parent that was rejected, replaced or cancelled, which ends
-/// its waiting children; Superseded the kernel withdrawing its own liquidation
-/// before re-pricing it. Every reason is carried on a CancelledEvent.
+/// Why a request left the book. Host is an explicit cancel or a same-id call that replaces it
+/// (order machine rule 5d); Group an OCA sibling's effect; OwnerGone a parent that was rejected,
+/// replaced or cancelled, which ends its waiting children; Superseded the kernel withdrawing its
+/// own liquidation before re-pricing it. Every reason is carried on a CancelledEvent.
 enum class CancelReason : std::uint8_t {
     User = 0,
     Group = 1,
@@ -1250,6 +1366,8 @@ struct ActivatedEvent {
 struct ExecutionAppliedEvent {
     uint64_t ordinal = 0;
     DefinitionRef definition;
+    /// On an observed print, raw_price is the incoming trade price.
+    /// A crossed order can book a different resolved_price.
     double raw_price = 0.0;
     double resolved_price = 0.0;
     double current_ticket = 0.0;
@@ -1304,10 +1422,10 @@ struct ReservationReducedEvent {
     RemainingProjection after = RemainingProjectionUnits{};
 };
 
-/// A group effect's deduction deferred into a sibling whose units are not known
+/// A group effect's deduction deferred into a standing sibling whose units are not known
 /// yet: its pending total grows by `deferred_delta`, in commit order, and the
-/// receipts chain back through `previous_pending_receipt` until the terms or
-/// the owner fill that binds the sibling's units takes the total off them. A
+/// receipts chain back through `previous_pending_receipt` until the terms
+/// bind its units. A child waiting for its parent is not a recipient. A
 /// fill the total cannot move (fl(total + fill) is the total) is absorbed (R5
 /// lane K-ULP5): `deferred_delta` is 0, `pending_after` is `pending_before` and
 /// the event joins no chain. A total below half an ulp of a later fill rounds
@@ -1326,10 +1444,9 @@ struct DeferredGroupAdjustmentEvent {
 
 /// A Reduce{OwnerOpenedUnits} was bound, at its owner's fill, to what that fill
 /// opened. It is how a bracket child's size becomes a number, and it precedes the
-/// ArmedEvent of the same drain. `effective_deduction` is the part of the child's
-/// pending group total taken off `source_units`; it is 0 with a positive
-/// `pending_total` when binary64 cannot take that total off them -- absorbed, and
-/// the recipient's units stand (the absorbed-deduction rule).
+/// ArmedEvent of the same drain. While waiting it was not a group member:
+/// `prior_adjustment_ids` is empty, `pending_total` and `effective_deduction`
+/// are zero, and `remaining` holds all `source_units`.
 struct QuantityBoundEvent {
     uint64_t ordinal = 0;
     DefinitionRef definition;
@@ -1341,12 +1458,10 @@ struct QuantityBoundEvent {
     RemainingProjection remaining = RemainingProjectionUnits{};
 };
 
-/// An anchored leg was materialized, exactly once: fill + offset, then the
-/// rounding, then resolve_anchored_level, then the representability check, and the
-/// resulting level written into the leg's trigger with its anchor becoming
-/// Absolute. Every later reader — the live book, the C working rows, matching —
-/// sees that level. Under NativeArmScope::Book it also carries the BookClose the
-/// leg acquired.
+/// At the arm an anchored leg becomes Absolute. Its definition carries the
+/// checked request price (fill + offset or the host's answer), just as the
+/// live book and C working rows do. Under NativeArmScope::Book the event
+/// also carries the BookClose the leg acquired.
 struct ArmedEvent {
     uint64_t ordinal = 0;
     DefinitionRef definition;
@@ -1356,28 +1471,25 @@ struct ArmedEvent {
     std::optional<EventId> quantity_resolution;
 };
 
-/// A kernel-issued liquidation that actually filled. It carries the margin
-/// facts of that fill, so a host reconstructs the outcome without recomputing
-/// the account: `mark` is the booked resolved price, `equity` and `required`
-/// are the marked equity and the maintenance requirement of the SURVIVING book
-/// at that price, `liquidation_price` is the level re-solved for what is left
-/// (0.0 when nothing is left after the call, as after a Flatten: no level; a long
-/// level solving to 0.0 likewise can never be called),
-/// and `position_before` / `position_after` are the signed book on either side
-/// of the reduction. `applied` names the ExecutionAppliedEvent that booked it.
+/// The account's decision and its actual fill. A delayed fill retains the
+/// equity and maintenance requirement that caused the order to be issued.
 struct MarginCallEvent {
+    std::string id;
+    std::int64_t bar_time_ms = 0;
+    double units = 0.0;
+    double fill_price = 0.0;
+    double equity = 0.0;
+    double required = 0.0;
+    std::uint64_t ticket = 0;
+};
+
+/// The journal envelope is not part of the host's notification.
+struct MarginCallReceipt {
     uint64_t ordinal = 0;
     DefinitionRef definition;
     EventId applied;
     MatchCursor cursor{};
-    Side side = Side::Long;
-    double mark = 0.0;
-    double equity = 0.0;
-    double required = 0.0;
-    double liquidation_price = 0.0;
-    double units = 0.0;
-    double position_before = 0.0;
-    double position_after = 0.0;
+    MarginCallEvent call;
     const RequestHandle& handle() const noexcept { return definition->handle; }
     const Request& request() const noexcept { return definition->request; }
 };
@@ -1428,7 +1540,7 @@ using CommandEvent = std::variant<AcceptedEvent,
                                   QuantityBoundEvent,
                                   ArmedEvent,
                                   TermsResolvedEvent,
-                                  MarginCallEvent,
+                                  MarginCallReceipt,
                                   NativeRiskEvent>;
 
 class JournalRecordSource final : public detail::ScratchByteSource {
@@ -1445,6 +1557,19 @@ JournalRecordSource encode_journal_record(const CommandEvent&) noexcept;
 // Owning decode is an explicit diagnostic surface; an allocation failure throws typed out_of_memory.
 detail::ScratchStatus decode_journal_record(const detail::ScratchByteSource&,
     detail::ScratchBuffer, CommandEvent&);
+/// Variable fields in schema order. Text and the session name before
+/// each handle/id are byte slices. Numeric rows use index/count instead
+/// of offset/length. An empty field emits one part with count zero.
+struct JournalPayloadPart {
+    enum class Kind { Text, Session, Opening, Adjustment, Incarnation };
+    Kind kind;
+    std::uint64_t offset, count;
+    std::string_view bytes{};
+    std::uint64_t run_number = 0, value = 0;
+};
+using JournalPayloadVisitor = bool (*)(void*, const JournalPayloadPart&);
+detail::ScratchStatus visit_journal_payload(const detail::ScratchByteSource&,
+    detail::ScratchBuffer, std::size_t payload_bytes, void*, JournalPayloadVisitor);
 class WorkingRequestCore;
 void bind_journal_codec(WorkingRequestCore&, detail::CommandScratchStore&);
 detail::ScratchStatus append_journal_record(WorkingRequestCore&,
@@ -1550,14 +1675,9 @@ struct CommandContext {
     std::optional<OpeningObservation> opening;
     CommandSurface surface = CommandSurface::General;
     std::vector<OpeningObservation> openings;
-    /// Kernel-resolved acceptance-time units for a Sized{AtAcceptance} request.
-    /// The execution consumer owns the account facts, so it supplies them here;
-    /// a producer that leaves it unset accepts the request with a size the
-    /// matching path then reports as TermsUnresolved.  The accepted request
-    /// carries the value in LiveRequest::sizing_units and still reaches the
-    /// candidate with a deferred remaining, so the host keeps its one override
-    /// pass.  Appended last so the existing positional aggregate initializers
-    /// keep their meaning.
+    /// Units the kernel calculated at the call for a Sized{AtAcceptance} request
+    /// or the magnitude already cut for an explicit reduction.
+    /// Without a sizing quote the matching path reports TermsUnresolved.
     std::optional<double> sizing_units;
     /// The run's price tick, needed only to resolve a tick-spelled trail
     /// offset or trigger anchor. A tick spelling without a usable tick here is
@@ -1568,12 +1688,11 @@ struct CommandContext {
     /// sizing_units, so the existing positional aggregate initializers keep
     /// their meaning.
     ///
-    /// sizing_scope: the bound scope's exposure at acceptance, for a
-    ///   Reduce{ScopeFraction{ScopeBasis::AtAcceptance}}.
+    /// sizing_scope: the exposure for a reduction sized at acceptance,
+    ///   the opening ceiling in quote currency, or account funds for deferred size.
     /// sizing_price: the frozen signal price, for a Sized whose SizePrice is
     ///   Signal or SignalOnTick.
-    /// sizing_admissible: false when the acceptance-resolved quantity of a
-    ///   Sized{SizeTime::AtAcceptance} fails the run's placement admission.
+    /// sizing_admissible: false when the opening fails a check at the call (rules 4 and 19).
     std::optional<double> sizing_scope;
     std::optional<double> sizing_price;
     bool sizing_admissible = true;
@@ -1594,6 +1713,9 @@ struct CommandContext {
     /// RejectedEvent / ReplaceRejectedEvent; negative bar index means unset.
     int decision_bar_index = -1;
     std::optional<int64_t> decision_event_time_ms;
+    std::optional<double> opening_fx;
+    /// Why the quote failed, when sizing_admissible is false.
+    RequestRejectReason sizing_refusal = RequestRejectReason::PlacementAdmission;
 };
 
 struct EvaluationContext {
@@ -1611,26 +1733,19 @@ struct EvaluationContext {
     std::optional<Side> cohort_side;
 };
 
-/// The one policy point of an anchored materialization. The core knows it
-/// only as a callable over its own values: the leg's live row, the owner's
-/// fill, the leg's side, the resolved offset (price units) and the kernel
-/// level after the anchor rounding. It is consulted exactly once per
-/// materialization, before the ArmedEvent is built, so the ArmedEvent and
-/// every later reader see the installed level. A returned value is the level
-/// to install (the kernel's representability check still applies and a
-/// failure is the existing PreparationError path); nullopt keeps the kernel
-/// level. An empty callable is exactly the pre-hook behaviour.
+/// Called once before ArmedEvent. The offset is in price units. `kernel_level`
+/// is the default working level: fill + offset placed on the declared tick
+/// for this kind of request and side. Returning nullopt keeps the plain sum
+/// in the trigger. A returned price is stored as supplied. Both must pass
+/// the same representability check or the arm fails with PreparationError.
 using AnchoredLevelResolver = std::function<std::optional<double>(
         const LiveRequest& leg, const ExecutionAppliedEvent& owner_fill, Side leg_side,
         double offset, double kernel_level)>;
 
-/// What the consumer hands to prepare_owner_applied for an anchored leg's
-/// materialization, the way acceptance receives CommandContext::price_tick.
-/// price_tick is the ladder a rounded anchor snaps to; an anchor whose
-/// rounding is Raw never reads it. resolve_level is the host's restatement,
-/// carried as a value so the core stays host-free.
+/// The owner fill supplies the origin; the host may restate its level.
 struct ArmContext {
     std::optional<double> price_tick;
+    /// Empty or nullopt keeps fill + offset.
     AnchoredLevelResolver resolve_level;
 };
 
@@ -1657,29 +1772,15 @@ struct ActivateTrail {
 using TriggerTransition = std::variant<BeginTrailTracking, ObserveTrailExtremum, ActivateStop,
                                        ActivateStopLimit, ActivateTrail>;
 
-/// What the consumer hands to prepare_trigger under an opted-in price grid
-/// (NativeRunSpec::price_grid == QuantizeFillsAndTriggers), the way acceptance
-/// receives CommandContext::price_tick: the tick ladder and the rounding the
-/// matcher tested the activation on. The core then re-validates the reached
-/// print with the same grid arithmetic (L8b ruling: under that grid the
-/// tick-quantized print IS the reached price, so a hit the matcher reports is
-/// never refused), records the quantized print as the activation's reached
-/// price, and keeps a trail's running best on the ladder. A default-constructed
-/// value (no ladder) is exactly the raw compare and the raw print every
-/// activation used before. Host-free: values only.
-///
-/// ladder_tick is a different question, appended last so every existing
-/// aggregate initializer keeps its meaning: the run's DECLARED price tick
-/// (NativeRunSpec::price_tick), whatever the quantization mode. Nothing is
-/// tested or rounded on it; it is the ladder a level spelled in ticks names,
-/// so a trailing stop a whole number of ticks from a best on that ladder is
-/// the ladder point it names rather than the subtraction's ULP-off neighbour
-/// (native_matching::ladder_trail_stop, the integer-tick trailing stop). Zero leaves the raw
-/// arithmetic, which is what a run with no declared tick has.
+/// The declaration passed to activation checks. The historical rounding
+/// fields remain for source compatibility; only the symbol defines prices.
 struct ActivationGrid {
-    double price_tick = 0.0;  // finite and positive when a ladder is in force
-    bool half_up = true;      // nearest tick, ties away from zero; else directional
-    double ladder_tick = 0.0; // the run's own price tick, quantized or not
+    double price_tick = 0.0;
+    bool half_up = true;
+    double ladder_tick = 0.0;
+    double move = 0.0;
+    double scale = 0.0;
+    double unit = 0.0;
 };
 
 struct ExecutionProposal {
@@ -1690,12 +1791,19 @@ struct ExecutionProposal {
     double raw_price = 0.0;
     double resolved_price = 0.0;
     ExecutionPlan physical_action{};
+    /// The membership that authorized this match. The fill receipt reports
+    /// the lots the close order settles against.
     ExecutionScope scope = execution::Book{};
     PositionIdentity pre_fill = PositionFlat{};
     double inspected_closed_units = 0.0;
     double inspected_opened_units = 0.0;
     double inspected_current_ticket = 0.0;
     TargetObservation pre_target{};
+    // The pre-fill lots are gone by the direct apply. Keep their count
+    // with the inspection, never on the working order or its receipt.
+    std::optional<double> inspected_book_steps{};
+    // These openings have claims but cannot take part in this fill.
+    std::vector<RequestHandle> sleeping_openings{};
 };
 
 struct CommittedExecutionFacts {
@@ -1781,11 +1889,52 @@ struct EligibilityFacts {
     const Authority* authority = nullptr;
 };
 
+/// A borrowed range of canonical roots in increasing incarnation order.
+/// A member survives the end of its order until explicitly removed.
+class CohortOrigins {
+public:
+    struct const_iterator {
+        using iterator_category = std::input_iterator_tag;
+        using value_type = RequestHandle;
+        using difference_type = std::ptrdiff_t;
+        using pointer = void;
+        using reference = RequestHandle;
+
+        const CohortOrigins* range = nullptr;
+        std::size_t index = 0;
+        std::uint64_t offset = 0;
+        RequestHandle current{};
+        RequestHandle operator*() const {
+            return range->resident_ ? (*range->resident_)[index] : current;
+        }
+        const_iterator& operator++();
+        const_iterator operator++(int) { auto old = *this; ++*this; return old; }
+        bool operator==(const const_iterator& rhs) const {
+            return range == rhs.range && index == rhs.index;
+        }
+        bool operator!=(const const_iterator& rhs) const { return !(*this == rhs); }
+    };
+    std::size_t size() const noexcept { return count_; }
+    bool empty() const noexcept { return !count_; }
+    std::size_t capacity() const noexcept { return resident_ ? resident_->capacity() : 0; }
+    const_iterator begin() const;
+    const_iterator end() const noexcept { return {this, count_}; }
+    template<class Range>
+    bool operator==(const Range& rhs) const {
+        return size() == rhs.size() && std::equal(begin(), end(), rhs.begin());
+    }
+private:
+    friend class WorkingRequestCore;
+    void advance(const_iterator& it) const;
+    const std::vector<RequestHandle>* resident_ = nullptr;
+    const WorkingRequestCore* core_ = nullptr;
+    std::uint64_t header_ = 0;
+    std::size_t count_ = 0;
+};
+
 struct CohortRoster {
     CohortHandle handle{};
-    /// Canonical origin handles, ordered by origin incarnation rather than by
-    /// host insertion order.  A successor is normalized to its predecessor
-    /// root before entering this table.
+    /// Canonical origin handles in increasing incarnation order.
     std::vector<RequestHandle> origins;
 };
 
@@ -1869,6 +2018,9 @@ public:
                        CacheCapacity receipts, CacheCapacity chain_segments);
     TailWindowConfig tail_window_config() const noexcept;
     TailWindowStats tail_window_stats() const noexcept;
+    detail::NativeWindowStats native_window_stats() const noexcept {
+        return instance_ ? instance_->peaks : detail::NativeWindowStats{};
+    }
     detail::ReadThroughCacheStats tail_read_cache_stats(TailWindowKind kind) const noexcept;
     WorkingRequestCore(const WorkingRequestCore&) = delete;
     WorkingRequestCore& operator=(const WorkingRequestCore&) = delete;
@@ -1918,6 +2070,15 @@ public:
     /// The event at an absolute journal position; std::out_of_range when it
     /// is not retained.
     const CommandEvent& history_at(std::size_t absolute) const;
+    /// Read one retained record's variable fields without materializing it.
+    /// Parts expire at callback return. False cancels the walk.
+    detail::ScratchStatus visit_journal_payload(std::size_t absolute, std::size_t payload_bytes,
+                                                void*, JournalPayloadVisitor) const;
+    detail::ScratchStatus visit_journal_payload(std::size_t absolute, void* context,
+                                                JournalPayloadVisitor visitor) const {
+        return visit_journal_payload(absolute, instance_ ? instance_->policy.event_payload_bytes : 0,
+                                     context, visitor);
+    }
     /// Retire the journal prefix whose ordinals are <= through_ordinal. It
     /// stops ahead of the first event a live request still reads -- the head
     /// of a deferred group-adjustment chain (collect_pending_chain) -- and
@@ -1929,21 +2090,55 @@ public:
     /// The ordinal of the newest retired event, 0 while none is.
     uint64_t retired_through() const noexcept { return retired_through_; }
     /// Logical roster sequence in allocation order, including empty rosters
-    /// whose members have been removed. Walking allocates nothing and does
-    /// no I/O; empty rows are synthesized from the dense handle sequence.
+    /// whose members have been removed. Empty rows are synthesized from
+    /// the dense handle sequence. Each row owns its list of members.
     CohortView cohorts() const noexcept;
+    /// Borrow one ordered member range until the next cohort edit.
+    CohortOrigins cohort_origins(CohortHandle handle) const;
     /// The retained cohort-receipt window, in command order. Its absolute
     /// positions are [cohort_receipt_base(), cohort_receipt_count()). A
     /// standalone core retains all rows until its reader retires them; the
     /// Window consumer retires each row after folding it into its digest.
-    const std::vector<CohortReceipt>& cohort_receipts() const noexcept {
-        return cohort_receipts_;
-    }
+    /// The list is valid until the next edit or drain. Use the view to
+    /// read scratch one row at a time and handle read failures.
+    const std::vector<CohortReceipt>& cohort_receipts() const noexcept;
+    class CohortReceiptView {
+    public:
+        struct const_iterator {
+            using iterator_category = std::input_iterator_tag;
+            using value_type = CohortReceipt;
+            using difference_type = std::ptrdiff_t;
+            using pointer = void;
+            using reference = CohortReceipt;
+            const WorkingRequestCore* core = nullptr;
+            std::size_t index = 0;
+            CohortReceipt operator*() const { return core->cohort_receipt_at(index); }
+            const_iterator& operator++() { ++index; return *this; }
+            const_iterator operator++(int) { auto old = *this; ++*this; return old; }
+            bool operator==(const const_iterator& rhs) const {
+                return core == rhs.core && index == rhs.index;
+            }
+            bool operator!=(const const_iterator& rhs) const { return !(*this == rhs); }
+        };
+        std::size_t size() const noexcept {
+            return core_->cohort_receipt_count() - core_->cohort_receipt_base();
+        }
+        bool empty() const noexcept { return size() == 0; }
+        std::size_t capacity() const noexcept { return core_->cohort_receipts_.capacity(); }
+        CohortReceipt operator[](std::size_t i) const { return core_->cohort_receipt_at(i); }
+        CohortReceipt front() const { return (*this)[0]; }
+        CohortReceipt back() const { return (*this)[size() - 1]; }
+        const_iterator begin() const noexcept { return {core_, 0}; }
+        const_iterator end() const noexcept { return {core_, size()}; }
+    private:
+        friend class WorkingRequestCore;
+        explicit CohortReceiptView(const WorkingRequestCore* core) : core_(core) {}
+        const WorkingRequestCore* core_;
+    };
+    CohortReceiptView cohort_receipt_view() const noexcept { return CohortReceiptView(this); }
     std::size_t cohort_receipt_base() const noexcept { return cohort_receipts_base_; }
     /// Every cohort receipt this run committed, retained or not.
-    std::size_t cohort_receipt_count() const noexcept {
-        return cohort_receipts_base_ + cohort_receipts_.size();
-    }
+    std::size_t cohort_receipt_count() const noexcept;
     /// Drop the prefix strictly below the absolute position through, clamped
     /// to the window. The reader must have folded these rows first. Does not
     /// change rosters, command counters, prepared-command validity or totals.
@@ -1964,8 +2159,8 @@ public:
     std::size_t group_effect_receipt_base() const noexcept;
     std::size_t group_effect_receipt_count() const noexcept;
     GroupEffectReceipt group_effect_receipt(std::size_t index) const;
-    /// The prior adjustment ids a TermsResolvedEvent or QuantityBoundEvent
-    /// spent, in chain order, as a paged contract: `visit` is called once per
+    /// The prior adjustment ids a TermsResolvedEvent spent, in chain order
+    /// (none for a QuantityBoundEvent). `visit` is called once per
     /// id until it answers false. A chain of up to kInlineAdjustmentIds links
     /// is in the event's own prior_adjustment_ids exactly as before; a longer
     /// one is not copied into the event (a vector of every id would be O(chain
@@ -1978,13 +2173,24 @@ public:
     std::size_t prior_adjustment_count(const EventId& resolution) const;
     /// The longest chain whose ids an event still carries inline.
     static constexpr std::size_t kInlineAdjustmentIds = 256;
-    /// The incarnations this run issued -- every accepted request and every
-    /// replace successor -- as disjoint ascending [first, last] ranges: the
-    /// half of the chain index that tells a request that ended from one that
-    /// never existed. Read-only; a consumer issues one dense range.
-    const std::vector<std::pair<uint64_t, uint64_t>>& issued_incarnations() const noexcept {
-        return issued_;
-    }
+    /// Disjoint ascending [first, last] ranges of issued handles. The view
+    /// borrows the core; each read returns a copy, including on scratch.
+    class IssuedView {
+    public:
+        using value_type = std::pair<uint64_t, uint64_t>;
+        std::size_t size() const noexcept { return core_->issued_count_; }
+        bool empty() const noexcept { return size() == 0; }
+        /// Resident range slots, including the open range, not a limit on size().
+        std::size_t capacity() const noexcept;
+        value_type operator[](std::size_t index) const;
+        value_type front() const { return (*this)[0]; }
+        value_type back() const noexcept { return core_->issued_open_; }
+    private:
+        friend class WorkingRequestCore;
+        explicit IssuedView(const WorkingRequestCore* core) noexcept : core_(core) {}
+        const WorkingRequestCore* core_;
+    };
+    IssuedView issued_incarnations() const noexcept { return IssuedView(this); }
     const LiveRequest* find_live(const RequestHandle& handle) const;
     /// find_live for a reader that keeps the row across further reads of the
     /// book. A spilled row's copy lives as long as the answer does, whatever
@@ -2021,6 +2227,16 @@ public:
     void cohort_add(CohortHandle cohort, RequestHandle origin);
     void cohort_remove(CohortHandle cohort, RequestHandle origin);
     bool cohort_contains(CohortHandle cohort, const RequestHandle& opening) const;
+    void stage_close_order(CloseOrder order) const noexcept { instance_->staged_close_order = order; }
+    void set_close_order(std::optional<CloseOrder> order) const noexcept { instance_->close_order = order; }
+    bool closes_by_lot(const LiveRequest& live) const noexcept {
+        // The host sizes the entire eligible scope once, not each lot in it.
+        if (instance_->close_order != CloseOrder::OwnFirst || !live.priced_book_close()
+            || std::holds_alternative<HostSized>(live.request().intent)) return false;
+        // A reduce group debits one balance per request, once per fill.
+        const auto* member = live.request().group_member();
+        return !member || member->effect != GroupEffect::Reduce;
+    }
 
     /// R1 producer convenience: prepare then install one command. Bound opening
     /// enrollment requires CommandContext observations via prepare_submit.
@@ -2140,7 +2356,7 @@ public:
     /// Append one MarginCallEvent to the immutable history. The target is the
     /// kernel-originated request that filled, which is already terminal by the
     /// time its margin facts are recorded, so no live row moves.
-    Preparation<PreparedMutation> prepare_margin_call(const MarginCallEvent& event,
+    Preparation<PreparedMutation> prepare_margin_call(const MarginCallReceipt& event,
                                                       uint64_t& next_timeline_ordinal);
 
     /// Append one NativeRiskEvent to the immutable history. It names an
@@ -2152,10 +2368,6 @@ public:
 
     /// The allowance that prepare_evaluation would install for this point.
     static Allowance evaluated_allowance(const LiveRequest& live, uint64_t point) noexcept;
-    /// Consumer-only no-event form of the ordinary allowance
-    /// refresh. It preserves prepare_evaluation's eligibility and liveness
-    /// checks while avoiding a transient mutation envelope per driver point.
-    void refresh_point_allowances(uint64_t point, const PositionIdentity& position);
     bool refresh_allowance(const RequestHandle& target,
                            const EvaluationContext& context,
                            const TargetObservation& observation);
@@ -2191,9 +2403,13 @@ public:
                                      double* deduction,
                                      double* after,
                                      bool* exhausted) noexcept;
+    static bool effective_host_units_at_step(const PendingAdjustments& pending,
+                                             double resolved_units, double* deduction,
+                                             double* after, bool* exhausted, double step) noexcept;
 
     void reserve(std::size_t expected_events);
-    /// The live siblings an applied member's fill reaches -- its group, another
+    /// The standing siblings an applied member's fill reaches (never a child
+    /// waiting for its parent) -- its group, another
     /// cohort, born before the fill; none for a fill with no effect, such as a
     /// Cancel member's nonterminal one -- in queue order (live()): a request
     /// re-priced with its handle kept stands behind every sibling accepted or
@@ -2311,7 +2527,7 @@ public:
                                        const EvaluationContext& context,
                                        const TermsResolvedInput& input,
                                        uint64_t& next_timeline_ordinal);
-    Preparation<Installed> apply_margin_call(const MarginCallEvent& event,
+    Preparation<Installed> apply_margin_call(const MarginCallReceipt& event,
                                              uint64_t& next_timeline_ordinal);
     Preparation<Installed> apply_risk_event(const NativeRiskEvent& event,
                                             uint64_t& next_timeline_ordinal);
@@ -2371,16 +2587,51 @@ public:
                                 bool existing_matching_bit) const noexcept;
     bool working_is_buy(const LiveRequest& live,
                         std::optional<Side> cohort_side = std::nullopt) const noexcept;
-    /// Borrow the rosters holding origins, in ascending cohort-handle order.
-    /// No copies or allocation; use only until the next cohort mutation.
-    const std::map<std::uint64_t, CohortRoster>& nonempty_cohorts() const noexcept {
-        return cohorts_;
-    }
+    /// Borrow the populated rosters in handle order until the next edit.
+    const std::map<std::uint64_t, CohortRoster>& nonempty_cohorts() const noexcept;
+    /// Walk every handle, including empty ones, without copying its members.
+    /// Lookup by key accepts only populated handles.
+    class CohortLookup {
+    public:
+        struct Row {
+            CohortHandle handle;
+            CohortOrigins origins;
+        };
+        struct const_iterator {
+            using iterator_category = std::input_iterator_tag;
+            using value_type = Row;
+            using difference_type = std::ptrdiff_t;
+            using pointer = void;
+            using reference = Row;
+            const WorkingRequestCore* core;
+            std::uint64_t key;
+            Row operator*() const {
+                const CohortHandle handle{key};
+                return {handle, core->cohort_origins(handle)};
+            }
+            const_iterator& operator++() noexcept { ++key; return *this; }
+            const_iterator operator++(int) noexcept { auto old = *this; ++*this; return old; }
+            bool operator==(const const_iterator& rhs) const noexcept {
+                return core == rhs.core && key == rhs.key;
+            }
+            bool operator!=(const const_iterator& rhs) const noexcept { return !(*this == rhs); }
+        };
+        std::size_t size() const noexcept { return core_->next_cohort_handle_ - 1; }
+        const_iterator begin() const noexcept { return {core_, 1}; }
+        const_iterator end() const noexcept { return {core_, core_->next_cohort_handle_}; }
+        Row at(std::uint64_t handle) const;
+    private:
+        friend class WorkingRequestCore;
+        explicit CohortLookup(const WorkingRequestCore* core) : core_(core) {}
+        const WorkingRequestCore* core_;
+    };
+    CohortLookup cohort_lookup() const noexcept { return CohortLookup(this); }
 
 private:
     enum class TargetKind { Live, NotWorking, InvalidHandle };
     void release_run_history() noexcept;
     void check_history_available() const;
+    const CommandEvent& history_row(std::size_t absolute, std::optional<CommandEvent>* transfer) const;
     // Native-private bridge. The existing opaque journal owns the resource;
     // this borrow ends at reset/move/destruction, like its other core reads.
     const detail::NativeHistoryOwner* managed_history_owner() const noexcept;
@@ -2395,26 +2646,57 @@ private:
     friend class PreparedExecution;
     // The matcher reuses a row it scanned outside the heap through the place
     // its walk found the row at (book_generation, hold_scanned below).
-    friend class ::pineforge::engine_script_run_v20::NativeExecutionConsumer;
+    friend class ::pineforge::engine_script_run_v23::NativeExecutionConsumer;
+    friend struct ::pineforge::CacheDefaults;
+    // `chosen`: the order machine picked this recipient. Standalone journal
+    // callers have no machine and ask the group here. The balance after a
+    // reduction is the journal's own either way.
+    Preparation<PreparedMutation> prepare_group_receipt(
+        const EventId&, const RequestHandle&, uint64_t&, bool chosen);
+    Preparation<Installed> apply_group_receipt(
+        const EventId&, const RequestHandle&, uint64_t&, bool chosen);
     friend void stage_limit_penetration_policy(const WorkingRequestCore&,
                                               LimitPenetrationPolicy);
+
+    // A path transition uses the same delivery context as evaluation.
+    // An explicit opening grant is independent of that context.
+    Preparation<PreparedMutation> prepare_matched_trigger(
+        const RequestHandle&, const TriggerTransition&, const EvaluationContext&,
+        uint64_t&, const ActivationGrid&, bool open_activation_grant,
+        std::optional<double> working_level = {});
+    Preparation<Installed> apply_matched_trigger(
+        const RequestHandle&, const TriggerTransition&, const EvaluationContext&,
+        uint64_t&, const ActivationGrid&, bool open_activation_grant,
+        std::optional<double> working_level = {});
 
     static void require_identity(const RunIdentity& identity);
     static void require_grid(std::optional<double> quantity_grid);
     static void require_distinct_counters(uint64_t& next_order_incarnation,
                                           uint64_t& next_timeline_ordinal);
+    static bool valid_size_basis(const SizeBasis& basis) noexcept;
+    // The consumer borrows the run tolerance for this command only.
+    // Standalone journal commands use exact admission.
+    PreparedSubmit prepare_submit_at(const Request&, const CommandContext&, uint64_t&, uint64_t&,
+                                     double tolerance, RequestOrigin);
+    PreparedReplace prepare_replace_at(const RequestHandle&, const Request&, const CommandContext&,
+                                       uint64_t&, uint64_t&, double tolerance, ReplaceOptions);
+    CommandInstalled<SubmitResult> apply_submit_at(const Request&, const CommandContext&,
+                                                    uint64_t&, uint64_t&, double tolerance, RequestOrigin);
+    CommandInstalled<ReplaceResult> apply_replace_at(const RequestHandle&, const Request&, const CommandContext&,
+                                                     uint64_t&, uint64_t&, double tolerance, ReplaceOptions);
     std::optional<RequestRejectReason> validate_request(
-            const Request& request,
+            Request& request,
             const CommandContext& context,
-            const std::optional<RequestHandle>& replace_target) const;
+            const RequestDefinition* replace_target, double tolerance) const;
     /// Resolves tick-spelled trail offsets and trigger anchors in place
     /// against context.price_tick. Runs after validate_request, on the staged
     /// copy that becomes the stored definition.
     static std::optional<RequestRejectReason> resolve_tick_spellings(
             Request& request, const CommandContext& context);
-    LiveRequest make_live(DefinitionRef definition,
+    LiveRequest make_live(const std::shared_ptr<RequestDefinition>& definition,
                           const CommandContext& context,
                           EventId accepted) const;
+    ExecutionScope cohort_fill_scope(SelectedExposure&& covered) const;
     enum class ReceiptLookup : std::uint8_t { Absent = 0, Present = 1, Conflict = 2 };
     /// What a chain walk keeps of the chain's ids besides its total: the ids
     /// of a chain of up to kInlineAdjustmentIds links, in chain order, or --
@@ -2434,9 +2716,10 @@ private:
                                ChainIds* ids,
                                double* total);
     ReceiptLookup receipt_lookup(const EventId& cause, const RequestHandle& recipient,
-                                 GroupEffect effect, uint64_t* outcome) const;
+                                 GroupEffect effect, const ExecutionAppliedEvent* fill) const;
     bool authenticate_receipt_outcome(const CommandEvent& event, const EventId& cause,
-                                      const RequestHandle& recipient, GroupEffect effect) const;
+                                      const RequestHandle& recipient, GroupEffect effect,
+                                      const ExecutionAppliedEvent* fill) const;
     /// The first retained group-effect key whose cause is above `retired`
     /// (the end of the keys when none): the base retire_history moves to. Reads
     /// the external log, so it may throw; apply_receipt_base cannot.
@@ -2451,6 +2734,23 @@ private:
     /// Appends one event to the journal (storage reserved by reserve_plan or
     /// seal_direct) and advances the absolute length. A bound codec reports I/O.
     void append_event(CommandEvent&& event);
+    void set_journal_cache_bytes(std::size_t bytes) noexcept;
+    // An event-only transition has no live-book edits. Its producer can
+    // stream an arbitrary number of events before publishing the range.
+    class EventBatch {
+        WorkingRequestCore& core_;
+        std::size_t first_, expected_, count_ = 0;
+        std::uint64_t pages_, extent_, ordinal_, chain_floor_;
+        bool committed_ = false;
+    public:
+        EventBatch(WorkingRequestCore&, std::size_t expected);
+        EventBatch(const EventBatch&) = delete;
+        EventBatch& operator=(const EventBatch&) = delete;
+        ~EventBatch() noexcept;
+        std::size_t size() const noexcept { return count_; }
+        void push(CommandEvent event);
+        EventRange publish();
+    };
     /// A first deferred link starts a chain whose head retire_history must
     /// keep; a row that held a chain and no longer does makes the cached
     /// floor a lower bound until it is recomputed.
@@ -2459,18 +2759,17 @@ private:
     /// The working book's row erase: every erase goes through here so the
     /// chain floor hears of a chain that left with its row.
     void erase_live(std::size_t index) noexcept;
-    /// A best and offset through native_matching::checked_trail_stop: finite,
-    /// strictly past the best for a positive offset. `ladder_tick` is the run's
-    /// price tick (ActivationGrid::ladder_tick); zero keeps the raw subtraction.
     bool trail_level_ok(double best, double offset, bool is_buy, double* stop,
-                        double ladder_tick = 0.0) const noexcept;
+                        internal::PriceGrid grid) const noexcept;
     /// Whether this run's core accepted a request under `handle`, live or
     /// not: what a cohort command answers UnknownOrigin by.
-    bool issued(const RequestHandle& handle) const noexcept;
+    bool issued(const RequestHandle& handle) const;
+    void reserve_issued(uint64_t incarnation);
     /// The first handle of `origin`'s replace chain (RequestDefinition::root),
     /// read from the live row or, for a request that is no longer working,
     /// from the chain index; nullopt for a handle this run never issued.
-    std::optional<RequestHandle> canonical_cohort_origin(const RequestHandle& origin) const;
+    std::optional<RequestHandle> canonical_cohort_origin(
+        const RequestHandle& origin, uint64_t* next_row = nullptr) const;
     bool cohort_exists(CohortHandle cohort) const noexcept;
     /// Records an accepted request's incarnation and, for a replace
     /// successor, its chain root, in the chain index. Storage is reserved by
@@ -2509,6 +2808,10 @@ private:
     /// the book changes without a command committing -- so every command
     /// reads and writes its row where the resident book keeps it.
     TargetKind classify(const RequestHandle& handle, std::size_t* live_index);
+    // Matching still needs a live request after its point has reached it.
+    // Only the working part of that book accepts cancellation or replacement.
+    TargetKind working_target(const RequestHandle& handle, std::size_t* live_index);
+    bool due(const RequestHandle& handle) const;
     bool bump_epoch() noexcept;
     void require_epoch_room() const;
     void clear_unbound() noexcept;
@@ -2516,9 +2819,22 @@ private:
     struct InstanceBinding {
         uint64_t generation = 1;
         bool expired = false;
+        // Unset for a native host: a roster close selects its members, and
+        // a priced close trades its size once. A front end projects its
+        // order before the run and when its settings change.
+        std::optional<CloseOrder> staged_close_order;
+        std::optional<CloseOrder> close_order;
         std::exception_ptr resident_read_failure;
         LimitPenetrationPolicy staged_limit_penetration{};
         LimitPenetrationPolicy limit_penetration{};
+        double quantity_step = 0.0;
+        internal::PriceGrid prices{};
+        // Physical run storage follows the binding through moves and reset.
+        std::shared_ptr<detail::NativeExecutionWindows> windows;
+        CacheDefaults::NativeWindows configured, policy;
+        std::shared_ptr<NativeRunSpec> shared_spec;
+        detail::NativeWindowStats peaks;
+        std::size_t order_transfer_bytes = 4096;
     };
     struct MutationPlan {
         std::weak_ptr<InstanceBinding> instance;
@@ -2566,13 +2882,13 @@ private:
                                                      const CommandContext& context,
                                                      uint64_t& next_order_incarnation,
                                                      uint64_t& next_timeline_ordinal,
-                                                     ReplaceOptions options);
+                                                     double tolerance, ReplaceOptions options);
     CommandInstalled<ReplaceResult> apply_replace_kept(const RequestHandle& target,
                                                        const Request& request,
                                                        const CommandContext& context,
                                                        uint64_t& next_order_incarnation,
                                                        uint64_t& next_timeline_ordinal,
-                                                       ReplaceOptions options);
+                                                       double tolerance, ReplaceOptions options);
     LiveRequest kept_successor(std::size_t live_index, const RequestHandle& staged_target,
                                Request&& staged, uint64_t ordinal, uint64_t incarnation,
                                const CommandContext& context, ReplaceOptions options) const;
@@ -2596,7 +2912,7 @@ private:
     // list index row of a resolution whose chain was written externally.
     void begin_direct() const;
     void seal_direct(std::size_t events, bool push_live, bool add_receipt,
-                     bool consume_incarnation, bool chain_segment = false);
+                     uint64_t issued_incarnation = 0, bool chain_segment = false);
     /// Records the external id list of a resolution event just appended by
     /// append_direct (room made by seal_direct). Cannot throw.
     void note_chain_segment(uint64_t event_ordinal, uint64_t offset, uint64_t count) noexcept;
@@ -2613,8 +2929,7 @@ private:
         std::size_t live_index = 0;
         uint64_t ordinal = 0;
         double filled = 0.0;
-        bool flatten = false;
-        bool units_exhausted = false;
+        AppliedTerminalReason reason = AppliedTerminalReason::WorkingUnitsSatisfied;
         RemainingProjection remaining_after = RemainingProjectionUnits{};
         Allowance allowance_after = AllowanceUnset{};
         ExecutionScope scope = execution::Book{};
@@ -2699,13 +3014,14 @@ private:
     mutable uint64_t chain_floor_ = kNoChainFloor;
     mutable bool chain_floor_exact_ = true;
     std::shared_ptr<ChainSegments> chain_segments_;
-    // Issued ranges are dense for a consumer. Successor roots spill in order;
-    // the consumer's event fold hashes their logical rows, once each.
+    // Successor roots spill in order and fold once at installation.
     struct SuccessorRootIndex;
     void reserve_successor_root();
     void append_successor_root(uint64_t incarnation, uint64_t root) noexcept;
-    std::optional<uint64_t> successor_root(uint64_t incarnation) const;
-    std::vector<std::pair<uint64_t, uint64_t>> issued_;
+    std::optional<uint64_t> successor_root(uint64_t incarnation, uint64_t* next_row) const;
+    // Only the last range can grow. A number spent on priority leaves a gap.
+    IssuedView::value_type issued_open_{};
+    std::size_t issued_count_ = 0;
     std::shared_ptr<SuccessorRootIndex> successor_roots_;
     // The requests a keep_handle re-price moved in the queue, ascending by
     // incarnation: (incarnation, priority). The book is held by priority, so
@@ -2721,10 +3037,17 @@ private:
     // tail over an external log), which also keeps the base and the count.
     std::shared_ptr<ReceiptStore> receipt_store_;
     std::uint64_t next_cohort_handle_ = 1;
-    // Only rosters with members occupy nodes; erasing an empty roster frees
-    // its member capacity as well. next_cohort_handle_ records the complete
-    // dense sequence of allocated handles, including every empty roster.
-    std::map<std::uint64_t, CohortRoster> cohorts_;
+    friend class CohortOrigins;
+    CohortRoster cohort_roster(CohortHandle handle) const;
+    void edit_cohort(CohortHandle handle, RequestHandle root, CohortReceiptOperation operation);
+    // The directory and its vectors share one allowance. Once they spill,
+    // the journal's ordered table holds both the counts and the members.
+    std::map<std::uint64_t, std::vector<RequestHandle>> cohorts_;
+    void configure_cohort_storage(const std::string& directory, ScratchIoPolicy io);
+    void commit_cohort_receipt(const CohortReceipt& receipt,
+                               const std::optional<RequestHandle>& canonical);
+    CohortReceipt cohort_receipt_at(std::size_t index) const;
+    // Only the newest receipts live here. The journal owns the older pages.
     std::vector<CohortReceipt> cohort_receipts_;
     // Storage cursor only: the consumer hashes the lifetime count and every
     // receipt, independently of how many of their rows have been retired.
@@ -2740,11 +3063,8 @@ inline void stage_limit_penetration_policy(const WorkingRequestCore& core,
     core.instance_->staged_limit_penetration = policy;
 }
 
-// A non-owning read view. Iteration preserves CohortRoster references for
-// existing typed predicates and iterator arrow reads. An empty row belongs
-// to its input iterator and is valid until that iterator advances or dies.
-// Indexed reads return a value, so a saved row from a temporary view remains
-// valid. Callers that need no copies use the allocation-free iterator walk.
+// Repeated dereferences share the same row until the iterator advances.
+// An indexed read returns a row that outlives the view.
 class WorkingRequestCore::CohortView {
 public:
     class const_iterator {
@@ -2777,7 +3097,7 @@ public:
             : core_(core), index_(index) {}
         const WorkingRequestCore* core_ = nullptr;
         std::size_t index_ = 0;
-        mutable CohortRoster empty_{};
+        mutable CohortRoster row_{};
     };
 
     std::size_t size() const noexcept {
@@ -2786,7 +3106,9 @@ public:
     bool empty() const noexcept { return size() == 0; }
     const_iterator begin() const noexcept { return const_iterator(core_, 0); }
     const_iterator end() const noexcept { return const_iterator(core_, size()); }
-    CohortRoster operator[](std::size_t index) const { return *const_iterator(core_, index); }
+    CohortRoster operator[](std::size_t index) const {
+        return core_->cohort_roster(CohortHandle{static_cast<std::uint64_t>(index) + 1});
+    }
 
 private:
     friend class WorkingRequestCore;
@@ -2904,7 +3226,21 @@ public:
     const_iterator end() const noexcept { return const_iterator(core_, core_->history_end()); }
     const_iterator cbegin() const noexcept { return begin(); }
     const_iterator cend() const noexcept { return end(); }
-    operator std::vector<CommandEvent>() const { return std::vector<CommandEvent>(begin(), end()); }
+    operator std::vector<CommandEvent>() const {
+        std::vector<CommandEvent> rows;
+        rows.reserve(size());
+        visit([&](const auto& event) { rows.push_back(event); return true; });
+        return rows;
+    }
+    /// Borrow one event at a time. Returning false stops before the next read.
+    template<class Visitor> bool visit(Visitor&& visitor) const {
+        const auto end = core_->history_end();
+        for (auto i = core_->history_base(); i < end; ++i) {
+            std::optional<CommandEvent> transfer;
+            if (!visitor(core_->history_row(i, &transfer))) return false;
+        }
+        return true;
+    }
 
 private:
     friend class WorkingRequestCore;
@@ -2955,7 +3291,7 @@ public:
 
     private:
         friend class LiveView;
-        friend class ::pineforge::engine_script_run_v20::NativeExecutionConsumer;
+        friend class ::pineforge::engine_script_run_v23::NativeExecutionConsumer;
         const_iterator(const WorkingRequestCore* core, BookCursor cursor) noexcept
             : core_(core), cursor_(cursor) {}
         // The spilled table's offset of the row the iterator stands on, 0
@@ -2984,6 +3320,12 @@ public:
     const_iterator cbegin() const { return begin(); }
     const_iterator cend() const { return end(); }
     operator std::vector<LiveRequest>() const;
+    /// Visit in queue order, including spilled requests. Do not mutate the
+    /// book or keep a reference to the active row beyond the callback.
+    template<class Visitor> bool visit(Visitor&& visitor) const {
+        for (const auto& row : *this) if (!visitor(row)) return false;
+        return true;
+    }
 
 private:
     friend class WorkingRequestCore;
@@ -3107,7 +3449,7 @@ static_assert(std::variant_size_v<ExecutionScope> == 3);
 static_assert(std::variant_size_v<TriggerState> == 9);
 static_assert(std::variant_size_v<TriggerAnchor> == 2);
 
-}  // inline namespace native_order_v8
+}  // inline namespace native_order_v9
 }  // namespace pineforge::native_order
 
 namespace std {

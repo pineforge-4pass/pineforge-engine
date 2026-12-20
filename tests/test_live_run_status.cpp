@@ -14,9 +14,10 @@ public:
 };
 }
 int main() {
-    // expectation corrected: 6 -> 7, because the public source-adapter
-    // placement struct gains the exit's requested percentage.
-    CHECK(PF_ABI_VERSION == 7);
+    // expectation corrected: 7 -> 8, because the native callback table lost two slots.
+    // expectation corrected: 9 -> 10, because ABI 10 (2.0.0) requires a rebuild for the order
+    // machine, the native margin notice and the pending order mirror (include/pineforge/pineforge.h:109).
+    CHECK(PF_ABI_VERSION == 10);
     NoopStrategy s;
     CHECK(s.last_run_status() == 0);
     const Bar bars[] = {flat_bar(100.0, 0), flat_bar(101.0, 60'000)};

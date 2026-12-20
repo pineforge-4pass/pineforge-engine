@@ -597,6 +597,9 @@ std::vector<Json> batch_documents(const Fixture& fixture, std::uint64_t interval
         library.get(), "strategy_stream_order_actions_clear");
     const auto hash = oracle_symbol<decltype(&strategy_stream_state_hash)>(library.get(), "strategy_stream_state_hash");
     const auto fill = oracle_symbol<decltype(&strategy_stream_fill_report)>(library.get(), "strategy_stream_fill_report");
+    const auto* host = dynamic_cast<const pineforge::NativeStrategyHost*>(
+        static_cast<const pineforge::BacktestEngine*>(state.get()));
+    require(host != nullptr, "batch oracle requires a native account");
     auto release = reinterpret_cast<decltype(&report_free)>(symbol("report_free"));
     if (!release)
         release = oracle_symbol<decltype(&report_free)>(library.get(), "strategy_native_report_free_v1");
@@ -619,7 +622,8 @@ std::vector<Json> batch_documents(const Fixture& fixture, std::uint64_t interval
         const auto state_hash = hash(state.get());
         pf_report_t report{};
         require(fill(state.get(), &report) == 0, "batch oracle report failed");
-        documents.push_back(native_report_document(report, deployment, cursor, state_hash));
+        documents.push_back(native_report_document(report, deployment, cursor, state_hash,
+                                                   batch_report_equity(report, *host)));
         release(&report);
         clear(state.get());
     }
@@ -1404,19 +1408,17 @@ void event_retention_option(Fixture& fixture) {
 }
 
 #if defined(__linux__) && defined(__x86_64__)
-// SHA-256 of the default run's equity export on the 1.13.0 build. The same
-// row, unchanged, was built against the 1.13.0 sources (tag 438924f9) and run
-// there with its three arguments (the runner, the example module and the case
-// name `default-equity-export`); it printed the digest below.
-constexpr const char* kTagEquityExportSha256 =
-    "7ffe927ae86c56bc3f4250f66268a06f812615e4bbac66559d1f4262a59c2807";
+// SHA-256 of the default run's equity export. The fixture charges 6 per
+// execution. The entry fee comes out of equity when the entry fills, even
+// while the lot is still open. Open profit stays gross
+// (docs/order-machine.md:853-854).
+constexpr const char* kDefaultEquityExportSha256 =
+    "f76286840004372141eb6b2dc55bcae7e1f902db58dd2b6175f17b8d1c0ca213";
 
-// A default run (no retention option) of 1000 seeded inputs, past cursor 512:
-// spooled fold and spooled stdout lines, engine curve kept in memory (only
-// window retention releases its points). The equity export is the `report.equity_curve` member of the
-// `report --ledger` export at the last input, serialized as the export prints
-// it; its SHA-256 must equal the 1.13.0 build's. The row uses only options
-// that 1.13.0 has, so the same file runs on the tag.
+// With no retention option, 1000 seeded inputs take the run past cursor 512.
+// The fold and stdout lines are spooled, but the engine keeps the curve in
+// memory. Only window retention releases its points. At the last input,
+// hash `report.equity_curve` exactly as `report --ledger` prints it.
 void default_equity_export(Fixture& fixture) {
     constexpr std::uint64_t count = 1000;
     const auto ledger = fixture.temporary.path / "default-equity.sqlite";
@@ -1441,8 +1443,8 @@ void default_equity_export(Fixture& fixture) {
             "the default run's export has no whole equity curve");
     const auto digest = sha256_hex(curve.dump());
     std::cerr << "equity-export n=" << count << " sha256=" << digest << '\n' << std::flush;
-    require(digest == kTagEquityExportSha256,
-            "the default run's equity export differs from the 1.13.0 build's: " + digest);
+    require(digest == kDefaultEquityExportSha256,
+            "unexpected SHA-256 for the default run's equity export: " + digest);
 }
 #endif
 

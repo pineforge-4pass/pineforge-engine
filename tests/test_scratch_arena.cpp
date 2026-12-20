@@ -20,6 +20,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <fstream>
 #include <iterator>
 #include <limits>
 #include <map>
@@ -434,6 +435,52 @@ ReplayResult replay(std::uint64_t cap) {
 void same_replay(ReplayResult observed, ReplayResult expected) {
     require(observed.digest == expected.digest && observed.size == expected.size,
             "same fixed-seed sequence is byte-identical across backends");
+}
+
+void mapped_report_growth() {
+    using pineforge::detail::ScratchRun;
+    using Row = pf_trace_entry_t;
+    ScratchRun::Scope scope(std::make_shared<ScratchRun>(0));
+    ScratchFile file, neighbour;
+    file.open("report-rows");
+    require(file.shared_disk(), "expected shared disk scratch");
+    std::vector<Row> rows;
+    for (int i = 0; i < 4096; ++i)
+        rows.push_back({60000LL * i, i, 0, i * 0.25});
+    const auto first = 32 * sizeof(Row);
+    const auto bytes = rows.size() * sizeof(Row);
+    file.write(0, rows.data(), first);
+    const auto old = file.mapping_offset();
+    neighbour.open("neighbour");
+    neighbour.write(0, "x", 1); // force relocation rather than extension
+    auto* view = static_cast<Row*>(file.map_report_rows(first));
+    rows[3].value = view[3].value = -0.0;
+    require(::munmap(view, first) == 0, "release first row view");
+    file.write(first, rows.data() + 32, bytes - first);
+    require(file.mapping_offset() != old, "did not exercise a move");
+    view = static_cast<Row*>(file.map_report_rows(bytes));
+    require(std::memcmp(view, rows.data(), bytes) == 0, "mapped rows changed at growth");
+
+    TemporaryDirectory directory(".");
+    const auto report = [&](const Row* data) {
+        const auto path = directory.path + "/trace";
+        const pf_report_sink_v1 sink{sizeof sink, 1, path.c_str(), "growth", nullptr};
+        pineforge::report_sink::LineWriter writer(sink);
+        writer.write_header({false, true, false, 0, 0});
+        for (std::size_t i = 0; i < rows.size(); ++i) writer.write_x(data[i], "value");
+        writer.write_trailer();
+        std::ifstream input(path, std::ios::binary);
+        require(input.good() && ::unlink(path.c_str()) == 0, "read trace report");
+        return std::string(std::istreambuf_iterator<char>(input), {});
+    };
+    require(report(view) == report(rows.data()), "mapped and heap reports differ");
+    require(::munmap(view, bytes) == 0, "release grown view");
+    file.truncate(first);
+    file.ensure_size(bytes);
+    view = static_cast<Row*>(file.map_report_rows(bytes));
+    std::memset(rows.data() + 32, 0, bytes - first);
+    require(std::memcmp(view, rows.data(), bytes) == 0, "truncate/regrow retained stale rows");
+    require(::munmap(view, bytes) == 0, "release final view");
 }
 
 void file_contract() {
@@ -1409,12 +1456,16 @@ void backend_under_jail(ScratchArenaBackend backend, ReplayResult expected) {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
     try {
         Environment fd("PF_SCRATCH_ARENA_FD", nullptr);
         Environment bytes("PF_SCRATCH_ARENA_BYTES", nullptr);
         Environment cap("PF_SCRATCH_WINDOW_BYTES", nullptr);
         require(!ScratchArena::attached(), "test starts without process attachment");
+        if (argc == 2 && std::strcmp(argv[1], "mapped-growth") == 0) {
+            mapped_report_growth();
+            return 0;
+        }
         report_arena_stats_contract();
         file_contract();
         ReplayResult expected{};

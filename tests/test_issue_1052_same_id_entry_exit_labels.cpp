@@ -1,6 +1,6 @@
 // Issue #1052 (exit-label assertions): calling strategy.entry twice with the
 // same id after a named strategy.close under pyramiding=3 records exact named
-// close exit labels (__close__base, __close__turn) in both directions, with
+// close exit labels (Close entry(s) order base, Close entry(s) order turn) in both directions, with
 // the bar magnifier off and on.
 #include <pineforge/bar.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
@@ -93,9 +93,9 @@ int run_case(const Case& c) {
     if (host.closed_trade_count() == 2U) {
         const Trade t0 = host.get_trade(0);
         const Trade t1 = host.get_trade(1);
-        ok = ok && t0.entry_id == "base" && t0.exit_id == "__close__base"
+        ok = ok && t0.entry_id == "base" && t0.exit_id == "Close entry(s) order base"
             && t0.qty == 1.0 && t0.exit_bar_index == 3
-            && t1.entry_id == "turn" && t1.exit_id == "__close__turn"
+            && t1.entry_id == "turn" && t1.exit_id == "Close entry(s) order turn"
             && t1.is_long == !c.seed_long
             && t1.qty == 1.0 && t1.entry_bar_index == 3 && t1.exit_bar_index == 4;
     }

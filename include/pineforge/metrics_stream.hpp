@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <type_traits>
 
 namespace pineforge {
 namespace detail { class ScratchFile; }
@@ -110,14 +111,15 @@ private:
 /// of points to walk (within source.size()), not an observation denominator.
 /// Ordinary calls use observation_count=n; the second overload states it.
 ///
-/// Five sequential walks, no growing vectors: drawdown/runup walk, generated
+/// Five sequential walks, no growing vectors: mark validation, generated
 /// month-end returns twice, generated per-bar returns twice. Pass 1 sums and
 /// counts; pass 2 accumulates variance/downside in today's exact order, with
 /// today's final-n/span risk-free rate. Do not change grouping/rounding or
 /// -ffp-contract=off (3.3:518-543). A non-UTC chart holds ONE ScopedTimezone
 /// for the whole fill-time walk, never a nested lock (3.3:545-546).
-/// These are template declarations, with no metric bodies/instantiations.
-template <class PointSource>
+/// Only curve classes use these templates. Arrays, pointers and nullptr
+/// use the const pf_equity_point_t* overloads in metrics.hpp.
+template <class PointSource, class = std::enable_if_t<std::is_class_v<PointSource>>>
 pf_equity_stats_t compute_equity_stats(
     const PointSource& curve, std::int64_t n, double initial_capital,
     const std::string& chart_tz, double first_open, double last_close,
@@ -129,12 +131,32 @@ pf_equity_stats_t compute_equity_stats(
 /// denominator, as the existing metrics.hpp overload documents
 /// (3.6:745-749,769-773). Metrics read the scratch curve at each report read;
 /// they do not consume it or change the engine's held point (3.2:499-509).
-template <class PointSource>
+template <class PointSource, class = std::enable_if_t<std::is_class_v<PointSource>>>
 pf_equity_stats_t compute_equity_stats(
     const PointSource& curve, std::int64_t n, double initial_capital,
     const std::string& chart_tz, double first_open, double last_close,
     std::int64_t bars_in_market, double net_profit,
     std::int64_t observation_count);
+
+// Engine reports carry the path result independently of point storage.
+struct EquityExtremes;
+struct FirstFill;
+template <class PointSource>
+pf_equity_stats_t compute_equity_stats(
+    const PointSource& curve, std::int64_t n, double initial_capital,
+    const std::string& chart_tz, double first_open, double last_close,
+    std::int64_t bars_in_market, double net_profit,
+    std::int64_t observation_count, const EquityExtremes* path);
+
+// During report assembly the last lot may differ from the closing
+// valuation. The account supplies open_pl independently of the curve.
+template <class PointSource>
+pf_equity_stats_t compute_equity_stats(
+    const PointSource& curve, std::int64_t n, double initial_capital,
+    const std::string& chart_tz, double first_open, double last_close,
+    std::int64_t bars_in_market, double net_profit,
+    std::int64_t observation_count, const EquityExtremes* path,
+    const double* closing_equity, const FirstFill* fill = nullptr);
 
 // O1 report-point provider overloads: declarations only, metrics-lane bodies.
 // FULL/STREAMED can reread captured final points in the same five ordered

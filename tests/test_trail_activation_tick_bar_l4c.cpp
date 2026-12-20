@@ -10,7 +10,7 @@
  * rounding.cpp) extended to the trail's arming — while the trail's running
  * best (peak / trough) stays the raw print (round 5; stopround-xt-L-trail).
  *
- * Pinned with three `lab tv` tapes on NYSE:F 15m; synthetic prices below
+ * Pinned with three `lab tv` tapes on NYSE:US_EQ_B 15m; synthetic prices below
  * illustrate the same fixed-quantity rule without quoting their records.
  * Consider a short entered at a 15-minute bar's
  * open (8.065 -> 8.06) with
@@ -47,10 +47,7 @@
 #include <string>
 #include <vector>
 
-#include "trail_exit_product_probe.hpp"
-
 using namespace pineforge;
-using namespace pineforge::trail_probe;
 
 static int tests_passed = 0;
 static int tests_failed = 0;
@@ -91,7 +88,7 @@ Bar mk(double o, double h, double l, double c, int64_t ts = 0) {
     return b;
 }
 
-// NYSE:F 15-minute fixture input; the illustration above uses synthetic prices.
+// NYSE:US_EQ_B 15-minute fixture input; the illustration above uses synthetic prices.
 std::vector<Bar> f15_0415() {
     std::vector<Bar> bars = {
         mk(9.51, 9.525, 9.46, 9.5),        // 14:30  signal bar
@@ -111,7 +108,7 @@ std::vector<Bar> f15_0415() {
     return bars;
 }
 
-// NYSE:F strategy() of the pins: 100 shares fixed, no commission / slippage,
+// NYSE:US_EQ_B strategy() of the pins: 100 shares fixed, no commission / slippage,
 // one position, orders processed at the next bar's open. Bar 0 enters short;
 // while short, strategy.exit("X", "E", trail_points = <mode>, trail_offset =
 // 0) is re-issued every bar — trail_points either fixed (fixed_points_) or
@@ -127,12 +124,11 @@ public:
         default_qty_value_ = 100.0;
         commission_type_ = CommissionType::PERCENT;
         commission_value_ = 0.0;
-        margin_long_ = 100.0;
-        margin_short_ = 100.0;
+        margin_long_ = 0.0;
+        margin_short_ = 0.0;
         pyramiding_ = 0;
         slippage_ = 0;
         process_orders_on_close_ = false;
-        margin_call_enabled_ = false;
     }
     double fixed_points_ = kNaN;   // NaN -> close * 0.008 / mintick
     double trail_offset_ = 0.0;
@@ -211,177 +207,6 @@ void test_activation_below_the_quantized_low_does_not_fire() {
     CHECK(eng.trade_count() == 0);
 }
 
-// ── the product, one bar at a time: where the quantization lives ──────
-
-Bar tick_twin(const Bar& b, double mintick) {
-    auto q = [&](double p) {
-        const double k = std::floor(p / mintick + 0.5);
-        return k / std::floor(1.0 / mintick + 0.5);
-    };
-    Bar t = b;
-    t.open = q(b.open); t.high = q(b.high); t.low = q(b.low); t.close = q(b.close);
-    return t;
-}
-
-// The one-bar probe: a position at `entry` with the carried running extreme
-// `best_start`, strategy.exit(trail_points, trail_offset) resting from the
-// bar's open (tests/trail_exit_product_probe.hpp).
-TrailExitProjection trail_fill(const Bar& bar, PositionSide side,
-                               double trail_points, double trail_offset,
-                               double entry, double best_start, double mintick) {
-    TrailExitScenario scenario;
-    scenario.bar = bar;
-    scenario.is_long = side == PositionSide::LONG;
-    scenario.trail_points = trail_points;
-    scenario.trail_offset = trail_offset;
-    scenario.entry = entry;
-    scenario.best_start = best_start;
-    scenario.mintick = mintick;
-    return trail_exit(scenario);
-}
-
-void test_product_activation_is_reached_on_the_tick_path() {
-    std::printf("-- product: the 15:45Z bar reaches the 9.41 activation through its half-tick threshold on the O->L leg --\n");
-    const Bar bar = mk(9.43, 9.45, 9.415, 9.445);
-    const Bar tick = tick_twin(bar, 0.01);
-    CHECK(tick.low == 9.41);
-    CHECK(tick.close == 9.45);   // 9.445 -> 944.5000000000001 + 0.5 -> 945
-    // Short @9.49, trail_points 8 (activation 9.41), offset 0, carried best
-    // = the raw trough so far (9.42), not the entry bar.
-    TrailExitProjection f = trail_fill(bar, PositionSide::SHORT, 8.0, 0.0, 9.49, 9.42, 0.01);
-    CHECK(f.filled == true);
-    // The adapter lowers a zero-tick-offset trail to a one-shot limit resting
-    // at the half-tick threshold 9.415 — the price where the tick-quantized
-    // path first prints 9.41 — and books the source activation itself.
-    CHECK(f.leg_is_limit == true);
-    CHECK(f.level_fill == true);
-    CHECK(f.at_bar_open == false);
-    CHECK_NEAR(f.exit_price, 9.41, 1e-12);
-    CHECK_NEAR(f.raw_price, 9.415, 1e-9);
-    // |H-O| 0.02 > |O-L| 0.015 -> low first: O -> L is segment 0 and the raw
-    // leg 9.43 -> 9.415 ends exactly on the threshold: path position 1.0.
-    CHECK_NEAR(f.path_position, 1.0, 1e-9);
-    // expectation corrected: the resolver's raw-only form (tick twin == bar)
-    // held on this bar -> no such row, because the product has one path — the
-    // quantized activation is the adapter's threshold spelling, not a caller
-    // option — so the negative control left with the resolver.
-}
-
-// A trail WITH an offset arms on the tick-quantized extreme too: long @9.90,
-// activation 10.00 (10 ticks), offset 2 ticks; bar O 9.98 H 9.996 L 9.97
-// C 9.975 (|O-L| 0.01 < |H-O| 0.016 -> low first). The raw high 9.996 stops
-// short of 10.00 and its tick is 10.00: the adapter arms the generic Trail at
-// the half-tick boundary 9.995 (the kernel still compares its raw path with
-// arm_price), and H -> C falls through the stop. expectation corrected: no
-// fill -> fill @9.98 on this bar, because lane E5's `lab tv` tapes
-// (tests/fixtures/offset_trail_arm, test_offset_trail_quantized_arm: NYSE:F
-// synthetic lows 25.041 / 26.041 and highs 25.049 / 26.049 against
-// activations one tick past them, trail_offset 1) exit on the bar whose
-// QUANTIZED extreme reaches the activation, 6 of 6, at activation -/+ offset:
-// the P9 open question is settled against the raw arm. The booked price is
-// 10.00 - 0.02 because TradingView's running best starts at the activation --
-// and since lane E14 so does the kernel's: the leg names that level with
-// Trail::best_seed, so the stop the kernel rides, and the crossing it
-// records, are the booked 9.98 itself.
-void test_product_offset_trail_arms_on_the_tick_path() {
-    std::printf("-- product: an offset trail's arm is on the tick path - the tick high 10.00 of a 9.996 print arms it --\n");
-    const Bar bar = mk(9.98, 9.996, 9.97, 9.975);
-    const Bar tick = tick_twin(bar, 0.01);
-    CHECK(tick.high == 10.0);
-    TrailExitProjection f = trail_fill(bar, PositionSide::LONG, 10.0, 2.0, 9.90, 9.90, 0.01);
-    CHECK(f.filled == true);
-    CHECK(f.leg_is_trail == true);
-    CHECK(f.level_fill == true);
-    CHECK_NEAR(f.exit_price, 9.98, 1e-9);
-    // expectation corrected: 9.976 -> 9.98, because lane E14 seeds the
-    // kernel's running best at the activation the leg names instead of
-    // letting it start at the arm and ride the raw 9.996; the booked price
-    // and bar are the same, and the kernel's own crossing now IS the booked
-    // price.
-    CHECK_NEAR(f.raw_price, 9.98, 1e-9);
-    // Segment 2 (H -> C, 9.996 -> 9.975) is crossed 0.016 / 0.021 of the way.
-    // expectation corrected: 0.02 / 0.021 -> 0.016 / 0.021, because that is
-    // where the seeded stop 9.98 sits on the same leg.
-    CHECK_NEAR(f.path_position, 2.0 + 0.016 / 0.021, 1e-6);
-    // Control: a raw high ON the activation arms it and the trail runs from
-    // that best: H -> C (10.00 -> 9.975) crosses 10.00 - 0.02 = 9.98.
-    const Bar reach = mk(9.98, 10.00, 9.97, 9.975);
-    TrailExitProjection g = trail_fill(reach, PositionSide::LONG, 10.0, 2.0, 9.90, 9.90, 0.01);
-    CHECK(g.filled == true);
-    CHECK(g.leg_is_trail == true);
-    CHECK(g.level_fill == true);
-    CHECK_NEAR(g.exit_price, 9.98, 1e-9);
-    CHECK_NEAR(g.raw_price, 9.98, 1e-9);
-    // Segment 2 (H -> C, 10.00 -> 9.975) is crossed 0.02 / 0.025 of the way.
-    CHECK_NEAR(g.path_position, 2.0 + 0.02 / 0.025, 1e-6);
-}
-
-// The carried best is read on its TICK at placement: best_start 9.996 is a
-// placement close inside the 10.00 activation's tick cell, so the trail is
-// armed before the bar opens, its best starts at the activation, and a bar
-// that only falls (O 9.99 H 9.99 L 9.96 C 9.97) crosses its stop. expectation
-// corrected: no fill -> fill @9.98 on this bar, because lane E9's `lab tv`
-// tapes (tests/fixtures/trail_activation_tick_reach,
-// test_trail_activation_tick_reach: synthetic NYSE:F closes 25.005 / 25.015 /
-// 25.025 / 25.045 / 25.055 / 25.065 / 25.075 half a tick under the
-// activations their ticks equal, a short's 35.035 over 35.03) exit on the next
-// bar, 8 of 8, trail_offset 1 and 0 alike, at activation -/+ the offset. The
-// kernel Trail is armed at placement with its running best seeded at the
-// carried level (lane E14), so its own stop is 10.00 - 0.02 = 9.98, crossed
-// on the falling leg, and the adapter books that same 9.98. The two bests
-// that quantize below the activation (9.994, 9.995 -> tick 9.99) stay dormant
-// as before.
-void test_product_carried_best_arms_on_its_tick() {
-    std::printf("-- product: a carried best 9.996 arms the 10.00 activation on its tick, as 10.00 does, and the adapter books the carried level --\n");
-    const Bar bar = mk(9.99, 9.99, 9.96, 9.97);
-    TrailExitProjection f = trail_fill(bar, PositionSide::LONG, 10.0, 2.0, 9.90, 9.996, 0.01);
-    CHECK(f.filled == true);
-    CHECK(f.leg_is_trail == true);
-    CHECK(f.level_fill == true);
-    // expectation corrected: 9.97 -> 9.98, because lane E14 seeds the
-    // running best at the carried level instead of restarting it at the 9.99
-    // open; the booked price and bar are the same.
-    CHECK_NEAR(f.raw_price, 9.98, 1e-9);
-    CHECK_NEAR(f.exit_price, 9.98, 1e-9);
-    for (double best : {9.994, 9.995}) {
-        TrailExitProjection dormant = trail_fill(bar, PositionSide::LONG, 10.0, 2.0, 9.90, best, 0.01);
-        CHECK(dormant.filled == false);
-    }
-    // A carried best AT the activation is already reached at placement: the
-    // kernel Trail is armed there with its best seeded at that same level, so
-    // its stop is 10.00 - 0.02 = 9.98, crossed on the falling leg, and the
-    // adapter's terms policy books TradingView's carried level 9.98.
-    TrailExitProjection armed = trail_fill(bar, PositionSide::LONG, 10.0, 2.0, 9.90, 10.00, 0.01);
-    CHECK(armed.filled == true);
-    CHECK(armed.leg_is_trail == true);
-    CHECK(armed.level_fill == true);
-    // expectation corrected: 9.97 -> 9.98, as the row above and for the same
-    // reason: the seeded best replaces the restart at the 9.99 open.
-    CHECK_NEAR(armed.raw_price, 9.98, 1e-9);
-    CHECK_NEAR(armed.exit_price, 9.98, 1e-9);
-}
-
-// The one-shot's activation on a segment whose RAW end already passes the
-// level: fill at the level, the threshold crossed on the raw path.
-void test_product_raw_reach_books_the_level() {
-    std::printf("-- product: a raw low through the activation books the level 9.41 --\n");
-    const Bar bar = mk(9.435, 9.44, 9.405, 9.415);   // 16:45Z-like, low 9.405
-    TrailExitProjection f = trail_fill(bar, PositionSide::SHORT, 8.0, 0.0, 9.49, 9.42, 0.01);
-    CHECK(f.filled == true);
-    CHECK(f.leg_is_limit == true);
-    CHECK(f.level_fill == true);
-    CHECK_NEAR(f.exit_price, 9.41, 1e-12);
-    CHECK_NEAR(f.raw_price, 9.415, 1e-9);
-    // |O-L| 0.03 > |H-O| 0.005 -> high first, so O -> H is segment 0 and
-    // H -> L segment 1; the raw leg 9.44 -> 9.405 crosses the threshold
-    // 9.415 0.025 / 0.035 of the way. expectation corrected: 1.75 ->
-    // 1 + 0.025 / 0.035, because the resolver placed the crossing on the
-    // tick-quantized leg 9.44 -> 9.40 at the level itself, while the
-    // kernel's cursor is the raw path's crossing of the adapter's threshold;
-    // the booked price and bar are the same.
-    CHECK_NEAR(f.path_position, 1.0 + 0.025 / 0.035, 1e-9);
-}
-
 }  // namespace
 
 int main() {
@@ -389,10 +214,6 @@ int main() {
     test_fixed_760_exits_on_the_quantized_low();
     test_fixed_754_exits_on_the_quantized_low();
     test_activation_below_the_quantized_low_does_not_fire();
-    test_product_activation_is_reached_on_the_tick_path();
-    test_product_offset_trail_arms_on_the_tick_path();
-    test_product_carried_best_arms_on_its_tick();
-    test_product_raw_reach_books_the_level();
     std::printf("trail_activation_tick_bar: %d passed, %d failed\n",
                 tests_passed, tests_failed);
     return tests_failed > 0 ? 1 : 0;

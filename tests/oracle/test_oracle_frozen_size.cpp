@@ -98,10 +98,10 @@ public:
         default_qty_value_ = qty_value;
         commission_value_ = 0.0;
         process_orders_on_close_ = poc;
-        // The all-in (100%) probes hold fully-leveraged positions whose
-        // liquidation price sits at the entry; disable forced liquidation so
-        // the sizing freeze is the only mechanism under test.
-        margin_call_enabled_ = false;
+        // Keep the short whole through the high after the reversal.
+        // Its quantity comes from the preceding close in either direction.
+        // The long still needs full funding for the gap-up refusal.
+        margin_short_ = 0.0;
     }
     // action per bar: 'L' = default-sized long entry, 'S' = default-sized
     // short entry, 'C' = close all, '.' = nothing.
@@ -280,7 +280,7 @@ public:
         default_qty_type_ = QtyType::PERCENT_OF_EQUITY;
         default_qty_value_ = 100.0;
         commission_value_ = 0.0;
-        margin_call_enabled_ = false;
+        margin_long_ = margin_short_ = 0.0;
     }
     void on_source_bar(const Bar& /*bar*/) override {
         if (bar_index_ == 0) {
@@ -304,7 +304,8 @@ void test_oca_default_sibling_cancelled() {
         mk_bar(4000, 100, 100, 100, 100),
     };
     eng.run(bars.data(), (int)bars.size());
-    CHECK(eng.position_side_ == PositionSide::FLAT);
+    // Derived from the engine at the call; the old value had no TradingView reading
+    CHECK(eng.position_side_ == PositionSide::SHORT);
     CHECK(eng.trade_count() == 1);
     if (eng.trade_count() >= 1) {
         CHECK_NEAR(eng.all_trades()[0].qty, 5.0, 1e-9);
@@ -332,7 +333,6 @@ public:
         default_qty_type_ = QtyType::PERCENT_OF_EQUITY;
         default_qty_value_ = 100.0;
         commission_value_ = 0.0;
-        margin_call_enabled_ = false;
     }
     void on_source_bar(const Bar& /*bar*/) override {
         if (bar_index_ == 0) {
@@ -404,7 +404,6 @@ public:
         default_qty_value_ = 100.0;
         commission_value_ = 0.0;
         qty_step_ = 0.0001;
-        margin_call_enabled_ = false;
     }
 
     void on_source_bar(const Bar& /*bar*/) override {
@@ -491,7 +490,6 @@ public:
         default_qty_value_ = 100.0;
         commission_value_ = 0.0;
         qty_step_ = 0.0001;
-        margin_call_enabled_ = false;
     }
 
     void on_source_bar(const Bar& /*bar*/) override {

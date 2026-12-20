@@ -190,7 +190,7 @@ import test_run_json_sink as fixtures
 def trade(number=1):
     return ["T", number, "long", 1700000040000, 1700000100000,
             100.0, 101.0, 2.0, 1.0, 0.5, 2.0, -1.0, 0.25,
-            0, 1, False, number, 0, 'L"\n漢', "", ""]
+            0, 1, False, number, 0, 'L"\n漢', "", "", 0.125]
 
 
 def sample_rows():

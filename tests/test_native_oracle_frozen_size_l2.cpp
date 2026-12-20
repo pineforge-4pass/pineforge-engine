@@ -26,7 +26,6 @@ public:
         default_qty_value_ = value;
         commission_value_ = 0.0;
         process_orders_on_close_ = pooc;
-        margin_call_enabled_ = false;
     }
     std::string script;
     void on_source_bar(const Bar&) override {

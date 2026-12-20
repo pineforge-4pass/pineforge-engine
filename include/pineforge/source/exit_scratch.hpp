@@ -1,5 +1,6 @@
 #pragma once
 
+#include <pineforge/cache_policy.hpp>
 #include <pineforge/detail/scratch_store.hpp>
 #include <pineforge/detail/scratch_arena.hpp>
 #include <pineforge/native_host.hpp>
@@ -104,6 +105,19 @@ struct ExitScratchContext {
                             bool (*)(void*, const NativeWorkingRequest&)) = nullptr;
     ExitScratchTeardownFailure teardown_failure;
 };
+
+// Borrowed for one callback. Offsets include the schema and all length
+// words. A vector element's ordinal covers its entire representation,
+// including any text. Discard partial output if validation or I/O fails.
+struct ExitPayloadPart {
+    std::uint64_t offset;
+    pineforge::detail::ScratchBytes bytes;
+    bool text;
+    std::optional<std::uint64_t> element;
+};
+using ExitPayloadVisitor = void (*)(void*, const ExitPayloadPart&);
+void visit_exit_payload(ExitScratchContext&, ScratchHandle, const CacheDefaults::LinkWindows&,
+                        void*, ExitPayloadVisitor);
 
 class ExitScratchError final : public coded<std::logic_error> {
 public:

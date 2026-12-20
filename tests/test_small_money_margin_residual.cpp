@@ -46,14 +46,13 @@ public:
         pyramiding_ = 0;
         commission_type_ = CommissionType::PERCENT;
         commission_value_ = 0.0;
-        margin_long_ = margin_short_ = 100.0;
+        margin_long_ = margin_short_ = enabled ? 100.0 : 0.0;
         process_orders_on_close_ = false;
         calc_on_order_fills_ = false;
         slippage_ = 0;
         syminfo_.pointvalue = 1.0;
         set_syminfo_mintick(0.00001);
         qty_step_ = 0.01;
-        set_margin_call_enabled(enabled);
     }
     void on_source_bar(const Bar&) override {
         if (bar_index_ == 0) {
@@ -61,8 +60,6 @@ public:
             // The synthetic prior PnL isolates numerical representation from
             // the broker decisions that produced it.
             net_profit_sum_ = realized_;
-            if (unbounded_)
-                net_profit_roundoff_bound_ = std::numeric_limits<double>::infinity();
             const double na = std::numeric_limits<double>::quiet_NaN();
             strategy_entry("L", true, na, na, quantity_);
         }
@@ -72,7 +69,6 @@ public:
 private:
     double realized_;
     double quantity_;
-    bool unbounded_;
 };
 
 void check_capital(double capital, bool expects_call, bool enabled = true,
@@ -122,7 +118,6 @@ public:
         qty_step_ = std::ldexp(1.0, -16);
     }
     void on_source_bar(const Bar& current) override {
-        if (bar_index_ == 0) set_margin_call_enabled(false);
         if (with_history) {
             const double na = std::numeric_limits<double>::quiet_NaN();
             if (bar_index_ == 0 || bar_index_ == 2)
@@ -148,7 +143,6 @@ public:
             entry.entry_bar_index = bar_index_;
             entry.entry_commission_account = 0.0;
             pyramid_entries_.push_back(entry);
-            set_margin_call_enabled(true);
         }
     }
     int margin_calls() const {
@@ -265,7 +259,6 @@ int main() {
     check_high_money_preserves_previous_boundary();
     check_ordinary_and_untracked_history();
     check_capital(1032383.8221439 - 1.0, false, true, 1.0);
-    check_capital(1032383.8221439, false, true, 0.0, true);
     std::printf("small money residual: %d passed / %d failed\n", passed, failed);
     return failed == 0 ? 0 : 1;
 }

@@ -64,7 +64,7 @@ void fold_decision(Fnv& f, const NativeDecisionContext& d) {
 
 enum Hook : int {
     PrepareBegin, RunBegin, Input, Tick, TimeframeBar, BarOpen, Bar_, Recalculate, SubBar,
-    Applied, Terms, Precommit, MarginRequirement, MarginAllowed, MarginUnits, MarginCall,
+    Applied, Terms, Precommit, MarginCall,
     AnchoredLevel, OwnsExcursions, ClosedExcursion, HashExtension, HookCount
 };
 
@@ -220,22 +220,8 @@ struct LeanHost : NativeStrategyHost {
         observe(Precommit);
         return NativeStrategyHost::validate_execution_precommit(view);
     }
-    std::optional<NativeMarginDecision> resolve_margin_requirement(
-            const NativeMarginRequirementView& view) const override {
-        observe(MarginRequirement);
-        return NativeStrategyHost::resolve_margin_requirement(view);
-    }
-    bool margin_check_allowed(const NativeMarginCheckPoint& point) const override {
-        observe(MarginAllowed);
-        const_cast<LeanHost&>(*this).fold.v(static_cast<int>(point.kind));
-        return NativeStrategyHost::margin_check_allowed(point);
-    }
-    std::optional<double> resolve_margin_call_units(
-            const NativeMarginCallView& view) const override {
-        observe(MarginUnits);
-        return NativeStrategyHost::resolve_margin_call_units(view);
-    }
-    void on_native_margin_call(const no::MarginCallEvent& event) override {
+    // retired: fold54i, the host hooks are gone
+    void on_margin_call(const no::MarginCallEvent& event) override {
         observe(MarginCall);
         fold.v(event.units);
     }
@@ -326,7 +312,6 @@ NativeRunSpec shape_spec(Shape shape, bool tolerant, NativeCalculationTrigger ca
         m.initial_short = 0.5;
         m.maintenance_long = 0.5;
         m.maintenance_short = 0.5;
-        if (shape == Shape::MarginCalc) m.check = NativeLiquidationCheck::CalculationOnly;
         s.margin = m;
         s.close_execution = NativeCloseExecution::AfterCalculation;
         break;
@@ -567,7 +552,18 @@ Verdict check_original_pins(const Row& row, LeanHost& ticks, LeanHost& batch) {
                                                   ticks.closed_trade_count());
     const bool batch_count_ok = require_pin_count(row, "batch", tolerant ? 4 : 1,
                                                   batch.closed_trade_count());
-    if (!ticks_count_ok || !batch_count_ok) return Verdict::Fail;
+    if (!ticks_count_ok || !batch_count_ok) {
+        // A count alone does not tell which trade is missing.
+        for (std::size_t i = 0; i < ticks.closed_trade_count(); ++i) {
+            const Trade& t = ticks.closed_trade(i);
+            print_trade(row, "ticks", i, &t);
+        }
+        for (std::size_t i = 0; i < batch.closed_trade_count(); ++i) {
+            const Trade& t = batch.closed_trade(i);
+            print_trade(row, "batch", i, &t);
+        }
+        return Verdict::Fail;
+    }
 
     if (!tolerant) {
         // issue1203-lines.txt:10 and :21.

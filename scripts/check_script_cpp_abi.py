@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compile/link the generated source-host ABI against frozen v18 and live v20."""
+"""Compile/link the generated source-host ABI against frozen v18 and the live epoch."""
 from __future__ import annotations
 
 import argparse
@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 import re
 
-from cpp_abi_pairing import PairingError, enforce_receipt_mode, execute_frozen_pair
+from cpp_abi_pairing import CURRENT_TAG, PairingError, enforce_receipt_mode, execute_frozen_pair
 
 
 def verify_source_shape(include: Path) -> None:
@@ -61,7 +61,7 @@ def main() -> int:
         raise SystemExit("script C++ ABI: " + str(error))
     args.receipt.parent.mkdir(parents=True, exist_ok=True)
     args.receipt.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n")
-    print("script C++ ABI: source-host v18/v20 acceptance and bidirectional rejection pairs passed")
+    print(f"script C++ ABI: source-host v18/{CURRENT_TAG} acceptance and bidirectional rejection pairs passed")
     return 0
 
 

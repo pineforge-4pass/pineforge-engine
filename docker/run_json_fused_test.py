@@ -1,9 +1,8 @@
 """Tests for one-pass report assembly (written to fail on the multi-pass wrapper first).
 
-The tests use the existing sink writer and fixture encoders. The only
-reference implementation is the byte-pinned 6b33c47f fixture loaded by
-run_json_fused_test_support; no product counter or test-only product seam is
-required.
+The tests use the existing sink writer and fixture encoders, the byte-pinned
+6b33c47f fixture loaded by run_json_fused_test_support and the immediate
+spool writer in run_json_spool_reference. No product counter is required.
 """
 from contextlib import contextmanager, ExitStack
 import ctypes
@@ -1066,6 +1065,7 @@ def test_sink_annualization_overflow_uses_initial_capital(
 
     with _sink_case(tmp_path, rows) as (sink, library, report):
         sink._fused_pass = fused
+        report.metrics.equity.open_pl = final_equity - capital
         report.metrics.equity.cagr = cagr
         report.metrics.equity.calmar = calmar
         sink.verify(library, 1, report)
@@ -1703,6 +1703,132 @@ def test_fused_corrupt_sink_refusals(tmp_path, frozen, fault):
             assert expected.failure is None
         else:
             assert expected.failure is not None
+
+
+def _repeated_trade_rows():
+    # Seven distinct fixed spellings, plus both signs of zero and an exponent.
+    pnls = (0.0, -0.0, 1e-7)
+    return [_trade(i + 1, pnl=pnls[i % len(pnls)]) for i in range(1000)]
+
+
+def test_fused_proves_each_trade_float_spelling_once(tmp_path, monkeypatch):
+    rows = _repeated_trade_rows()
+    spellings = {repr(value) for row in rows for value in row if type(value) is float}
+    assert len(spellings) == 10
+    proofs = []
+
+    def observed(value):
+        text = repr(value)
+        proofs.append(text)
+        return text
+
+    with _sink_case(tmp_path, rows) as (sink, library, report):
+        monkeypatch.setattr(pf_sink, "repr", observed, raising=False)
+        sink.verify(library, 1, report)
+        assert sink.counts["T"] == 1000 and sink.sha256 == library.sha
+        assert len(proofs) == 10
+        assert set(proofs) == spellings
+
+
+def test_fused_refuses_respelled_last_trade_float(tmp_path):
+    rows = _repeated_trade_rows()
+    last = ordinary.encoded(rows[-1])
+    damaged = _replace_first(last, b",0.25]\n", b",0.250]\n")
+    with _sink_case(tmp_path, rows) as (sink, library, report):
+        _rewrite_sink(sink.path, lambda body: _replace_first(body, last, damaged), library=library)
+        with pytest.raises(run_json.RunFailure) as caught:
+            sink.verify(library, 1, report)
+        assert caught.value.code == "engine_invariant"
+        assert str(caught.value) == (
+            "the engine's report sink is invalid: line 1001: "
+            "f64 column is not the Python repr of its double")
+
+
+@pytest.mark.parametrize("named,fail,before,after", (
+    (False, False, 2000, 1000),
+    (True, False, 1000, 1000),
+    (False, True, 1500, 1001),
+), ids=("temporary", "named", "append-500"))
+def test_fused_reuses_spooled_trade_dict(tmp_path, monkeypatch, named, fail, before, after):
+    import run_json_spool_reference as reference
+
+    rows = _iteration_rows(1000, equity_count=0)
+    project = run_json._sink_trade
+
+    def verify():
+        calls = 0
+
+        def counted(record):
+            nonlocal calls
+            calls += 1
+            return project(record)
+
+        def fail_at_500(append):
+            def wrapped(column, *args, **kwargs):
+                if column is sink._trades_spool and len(column) == 499:
+                    raise OSError(errno.ENOSPC, "trade spool full")
+                return append(column, *args, **kwargs)
+            return wrapped
+
+        with monkeypatch.context() as patch, _sink_case(tmp_path, rows, named=named) as case:
+            sink, library, report = case
+            # The immediate writer imports its own alias; the fold uses run_json's.
+            patch.setattr(reference, "_sink_trade", counted)
+            patch.setattr(run_json, "_sink_trade", counted)
+            if fail:
+                for name in ("append", "append_ascii"):
+                    column = run_json._JSONColumn
+                    patch.setattr(column, name, fail_at_500(getattr(column, name)))
+            sink.verify(library, 1, report)
+            assert sink.summary_failure is None and sink.summary["total_trades"] == 1000
+            assert (sink.counts, sink.sha256) == (library.counts, library.sha)
+            if fail:
+                error = sink._spool_failure
+                assert (error.code, str(error), error.code_args) == (
+                    "report_sink_failed", "report sink write failed", {"reason": "scratch_io"})
+            else:
+                assert sink._spool_failure is None
+            spool = sink._trades_spool
+            data = None
+            if named:
+                assert spool is None
+            else:
+                assert len(spool) == (499 if fail else 1000)
+                spool.file.seek(0)
+                data = spool.file.read().encode("ascii")
+                assert len(data) == spool.file.size > 0
+            return calls, (ordinary.encoded(sink.summary), data, sink.counts, sink.sha256)
+
+    with reference.install(monkeypatch):
+        original_calls, expected = verify()
+    calls, actual = verify()
+    assert actual == expected
+    assert original_calls == before
+    assert calls == after
+
+
+@pytest.mark.parametrize("fault", ("count", "digest", "truncated", "spelling"))
+def test_repeated_trade_values_keep_sink_refusal_priority(tmp_path, frozen, fault):
+    # A pending bad trade must not hide a later file or receipt error.
+    rows = [_point(0), _trade(1, pnl=None), _trade(2, pnl=1.25), _trade(3, pnl=1.25)]
+    with _sink_case(tmp_path, rows) as (sink, library, report):
+        path = Path(sink.path)
+        if fault == "count":
+            library.counts = dict(library.counts, T=library.counts["T"] + 1)
+        elif fault == "digest":
+            library.sha = hashlib.sha256(path.read_bytes()).hexdigest()
+        elif fault == "truncated":
+            raw = path.read_bytes()
+            path.write_bytes(raw[:_trailer_start(raw)])
+        else:
+            row = ordinary.encoded(rows[-1])
+            token = json.dumps(rows[-1][8]).encode("ascii")
+            changed = row.replace(b"," + token + b",", b"," + token + b"0,", 1)
+            assert changed != row
+            _rewrite_sink(path, lambda body: _replace_first(body, row, changed), library=library)
+        expected = support.assemble(frozen, sink, library, report)
+        assert expected.failure is not None and expected.failure[3] == "engine_invariant"
+        support.assert_same(support.assemble(run_json, sink, library, report), expected)
 
 
 COMPETING_FAULTS = ("format", "trailer", "receipt", "trade",

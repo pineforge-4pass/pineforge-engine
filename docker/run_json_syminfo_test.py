@@ -194,9 +194,16 @@ def test_catalog_strings_preserve_legacy_report_bytes(harness, monkeypatch, wrap
     legacy = dict(FOUR, qty_step=0.25)
     baseline = run(legacy)
     assert json.loads(baseline)["summary"]["net_pnl"] == 10.0
+    # expectation corrected: the chart's tickerid is now set through the string
+    # setter and kept in applied_runtime (2.0.0), so its one call and entry are
+    # the only change; every other catalog string still leaves the bytes alone.
+    with_id = run(dict(legacy, tickerid="X:ABC"))
+    assert json.loads(with_id)["summary"]["net_pnl"] == 11.0
+    assert json.loads(with_id)["applied_runtime"]["syminfo"] == {"qty_step": 0.25,
+                                                                 "tickerid": "X:ABC"}
     full_record = dict(legacy, type="forex", ticker="ABC", tickerid="X:ABC",
                        currency="EUR", basecurrency="USD", description="A/B", volumetype="base")
-    assert run(full_record) == baseline
+    assert run(full_record) == with_id
 
 
 def test_unencodable_runner_text_does_not_prevent_other_overrides(tmp_path):
@@ -205,7 +212,9 @@ def test_unencodable_runner_text_does_not_prevent_other_overrides(tmp_path):
                "_pineforge_runner_syminfo": {
         "type": "\ud800", "strings": {"ticker": "\ud800", "currency": "EUR"}}}
     run_json.apply_syminfo(lib, ST, write(tmp_path, request))
-    assert lib.calls == [("strategy_set_syminfo_string", ST, b"currency", b"EUR")]
+    # expectation corrected: the catalog's tickerid is now set first (2.0.0).
+    assert lib.calls == [("strategy_set_syminfo_string", ST, b"tickerid", b"X:CATALOG"),
+                         ("strategy_set_syminfo_string", ST, b"currency", b"EUR")]
 
 
 @pytest.mark.parametrize("doc", [dict(FOUR), dict(FOUR, mincontract=None)],

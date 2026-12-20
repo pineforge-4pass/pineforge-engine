@@ -659,6 +659,42 @@ add_test(NAME e2e_fb2c_pop_front_flow
         self.assertEqual(0, green.returncode, green.stdout + green.stderr)
         self.assertIn('unpinned rows naming removed data: 0', green.stdout)
 
+    def test_keyword_rows_inherit_the_program_fixture_definitions(self):
+        lane = self.tree.root / 'tests/lanes.d/kw.cmake'
+        lane.write_text('''pineforge_add_unit_test(test_kw_alpha NO_DEFAULT_ROW
+    DEFINITIONS KW_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/kw_public"
+                KW_ALPHA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures"
+    ROWS kw_alpha_one first TWINS kw_alpha_two second)
+''')
+        source = self.tree.root / 'tests/test_kw_alpha.cpp'
+        source.write_text('const char *path = KW_ALPHA_DIR "/kw_hidden/data.csv";\n')
+        self.tree.append('tests/private_fixture_paths.txt', '\nD tests/fixtures/kw_hidden\n')
+        red = run_sweep(self.tree.root)
+        self.assertEqual(1, red.returncode, red.stdout + red.stderr)
+        for row in ('kw_alpha_one', 'kw_alpha_two'):
+            self.assertIn(f'{row} names the removed path tests/fixtures/kw_hidden/data.csv', red.stdout)
+        self.assertNotIn('test_kw_alpha names the removed path', red.stdout)
+
+        source.write_text('const char *path = KW_ALPHA_DIR "/kw_public/data.csv";\n')
+        green = run_sweep(self.tree.root)
+        self.assertEqual(0, green.returncode, green.stdout + green.stderr)
+
+    def test_args_paths_resolve_at_the_including_directory_and_honor_fixture(self):
+        lane = self.tree.root / 'tests/lanes.d/kw.cmake'
+        path = 'fixtures/kw_data/rows.tsv'
+        self.tree.append('tests/private_fixture_paths.txt', f'\nF tests/{path}\n')
+        call = f'pineforge_add_unit_test(test_kw_args NO_DEFAULT_ROW ARGS kw_arg_one {path}'
+        lane.write_text(call + ')\n')
+        exposed = run_sweep(self.tree.root)
+        self.assertEqual(1, exposed.returncode, exposed.stdout + exposed.stderr)
+        self.assertIn(f'kw_arg_one names the removed path tests/{path}', exposed.stdout)
+
+        lane.write_text(call + f' FIXTURE {path})\n')
+        guarded = run_sweep(self.tree.root)
+        self.assertEqual(0, guarded.returncode, guarded.stdout + guarded.stderr)
+        self.assertIn('guarded hit: kw_arg_one registers only under', guarded.stdout)
+        self.assertIn(f'and names tests/{path}', guarded.stdout)
+
     def test_unreadable_cr150_lane_exits_2(self):
         lane = self.tree.root / 'tests' / 'lanes.d' / 'e2e-unreadable.cmake'
         # A dangling symlink is unreadable even when the lab runs as root.
@@ -1216,7 +1252,7 @@ class ExemptRowTraceControls(unittest.TestCase):
         siblings.mkdir(exist_ok=True)
         for sibling in ('ci_verify.py', 'private_fixture_policy.py',
                         'prepare_settlement_cpp_abi_base.py',
-                        'check_private_fixture_reads.py'):
+                        'check_private_fixture_reads.py', 'check_lanes_cmake_d.py'):
             if not (siblings / sibling).exists():
                 shutil.copy(REPO / 'scripts' / sibling, siblings / sibling)
         source = (REPO / 'scripts' / 'check_two_world_registration.py').read_text()

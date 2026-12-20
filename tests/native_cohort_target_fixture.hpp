@@ -27,12 +27,12 @@
 #include <vector>
 
 namespace pineforge {
-inline namespace engine_script_run_v20 {
+inline namespace engine_script_run_v23 {
 // Only observation and fault injection use friendship. All admitted orders,
 // replacements, fills and closes enter through NativeStrategyHost.
 struct NativeExecutionConsumerProbe {
     static native_order::TargetObservation read(
-            NativeExecutionConsumer& c, const BacktestEngine& engine,
+            NativeExecutionConsumer& c, const NativeStrategyHost& engine,
             const native_order::LiveRequest& live) {
         native_order::TargetObservation out;
         std::vector<native_order::RequestHandle> handles;
@@ -41,7 +41,7 @@ struct NativeExecutionConsumerProbe {
     }
     static void cold(NativeExecutionConsumer& c) { c.clear_cohort_target_cache(); }
     static native_order::TargetObservation cached(
-            NativeExecutionConsumer& c, const BacktestEngine& engine,
+            NativeExecutionConsumer& c, const NativeStrategyHost& engine,
             const native_order::LiveRequest& live) {
         const auto* target = c.cached_cohort_target(engine, live);
         if (!target) throw std::runtime_error("ordinary target did not enter the small target cache");
@@ -92,7 +92,7 @@ struct NativeExecutionConsumerProbe {
         return c.settlement_generation_;
     }
 };
-}  // inline namespace engine_script_run_v20
+}  // inline namespace engine_script_run_v23
 }  // namespace pineforge
 
 namespace cohort_target_test {
@@ -154,7 +154,9 @@ struct Host : NativeStrategyHost {
     }
     // A fault in accounting between a real preview and real commit. The
     // financial implementation must return InvalidAccounting itself.
-    void invalidate_accounting() { net_profit_sum_ = std::numeric_limits<double>::infinity(); }
+    void invalidate_accounting() {
+        set_closed_profit_sums({std::numeric_limits<double>::infinity(), 0.0});
+    }
     // A real protected-host write seam: the source host retires dust at its
     // applied notification in the same way. Keep all surviving book scalars
     // consistent, so only the derived opening view can be stale.

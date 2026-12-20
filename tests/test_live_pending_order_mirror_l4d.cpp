@@ -1,5 +1,5 @@
-// A29 CHECK-parity native-route twin. Base body copied from ab9714be;
-// rewrite only owner-private drives/reads while retaining literal checks.
+// Read the working stop through the public mirror. The queue has no
+// placement history, even for a stop protecting an open position.
 #include "l4d_native_route_guard.hpp"
 #include "oracle_fixture_config_shim.hpp"
 #define PineStrategyHost L4dPineHost
@@ -50,11 +50,21 @@ const std::string kLongId(70, 'x');   // > 63 bytes: exercises truncation + hash
 
 class Probe final : public pineforge::source::PineStrategyHost {
 public:
+    std::uint64_t place = 0;
+    int placed_bar = -1;
+    double held = 0;
+    std::int64_t cycle = 0;
     void on_source_bar(const Bar&) override {
         if (bar_index_ == 0) strategy_entry("L", true);
         // bar 1: the MARKET entry filled at this bar's open; rest a stop-only
         // exit with an over-long id so the mirror's char[64] truncates.
-        if (bar_index_ == 1) strategy_exit(kLongId, "L", na<double>(), 95.0);
+        if (bar_index_ == 1) {
+            strategy_exit(kLongId, "L", na<double>(), 95.0);
+            place = standing_place(kLongId);
+            placed_bar = pine_bar_index();
+            held = live_position_size();
+            cycle = position_cycle_seq_;
+        }
     }
 };
 
@@ -90,8 +100,16 @@ int main() {
     CHECK(m.stop_price == 95.0 && m.is_long == 0);
     CHECK(m.limit_price != m.limit_price);                    // NaN copied by value
     CHECK(m.type == static_cast<int32_t>(L4dOrderType::EXIT));
-    CHECK(m.created_bar == 1 && m.created_seq > 0);
-    CHECK(m.incarnation != 0);
+    CHECK(m.qty == 1.0);
+    CHECK(s.placed_bar == 1 && s.place > 0);
+    CHECK(s.place != 0 && s.cycle > 0);
+    CHECK(s.held > 0 && m.is_long == 0);
+    // expectation corrected: -1 -> 1, because the stop was called after L filled on bar 1.
+    CHECK(m.created_bar == s.placed_bar && m.created_seq == 0);
+    // Derived: created_position_cycle_seq is the live position's cycle id when the order was placed
+    // (pineforge.h :1559-:1562, strategy_position_cycle_seq). The exit was placed on bar 1
+    // inside the long's cycle, read there as s.cycle.
+    CHECK(m.incarnation == 0 && m.created_position_cycle_seq == s.cycle);
     CHECK(m.created_position_side == (int32_t)PositionSide::LONG);
     CHECK(m.short_seed_collision_role == (int32_t)ShortSeedCollisionRole::NONE);
     CHECK(m.coof_cascade_seg_i == -1);                        // int8_t widened to int32_t
@@ -121,7 +139,7 @@ int main() {
         // This block checks the standalone receipt's values through its
         // public accessors; the layout check above covers field placement.
         OrderCancellationReceipt cancelled;
-        CancellationTarget target{m.incarnation, m.created_position_cycle_seq, 1};
+        const CancellationTarget target{7002, 3, 1};
         CHECK(cancelled.bind_close_claim(2.5, 0.25));
         CHECK(cancelled.cancel(CancellationCause::Dependency,
               7001, 4, target, target) == CancellationResult::Applied);

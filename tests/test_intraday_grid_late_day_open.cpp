@@ -139,7 +139,8 @@ struct Completion {
 std::vector<Completion> feed_all(TimeframeAggregator& agg, const std::vector<Bar>& bars) {
     std::vector<Completion> out;
     for (std::size_t i = 0; i < bars.size(); ++i) {
-        const std::int64_t next = i + 1 < bars.size() ? bars[i + 1].timestamp : 0;
+        std::optional<std::int64_t> next;
+        if (i + 1 < bars.size()) next = bars[i + 1].timestamp;
         const AggregatedBar ab = agg.feed(bars[i], next);
         if (ab.is_complete) out.push_back({i, ab.bar, ab.sub_bar_count});
     }
@@ -390,12 +391,13 @@ public:
         std::size_t subscription = 0;
         Bar bar{};
         int bars_before = 0;
+        native_calendar::NativeInterval interval{};
     };
     std::vector<Delivery> deliveries;
     int bars_seen = 0;
     void on_native_timeframe_bar(const Bar& bar,
                                  const NativeTimeframeBarContext& context) override {
-        deliveries.push_back({context.subscription, bar, bars_seen});
+        deliveries.push_back({context.subscription, bar, bars_seen, context.interval});
     }
     void on_native_bar(const Bar&, const NativeDecisionContext&) override { ++bars_seen; }
 };
@@ -487,6 +489,14 @@ void test_bare_host_hourly_series() {
         CHECK(same_bar(muhurat[0].bar, aggregate(bars, kMuhuratFirst, kMuhuratFirst + 4,
                                                  ist_ms(2025, 10, 21, 13, 45))));
         CHECK(muhurat[0].bars_before == static_cast<int>(kMuhuratFirst + 3));
+        const auto& interval = muhurat[0].interval;
+        const auto open = muhurat[0].bar.timestamp;
+        const auto end = open + 4 * kQuarter;
+        CHECK(interval.open_ms == open);
+        CHECK(interval.eligible_open_ms == open);
+        CHECK(interval.last_traded_close_ms == end);
+        CHECK(interval.next_period_open_ms == end);
+        CHECK(interval.next_input_open_ms == end);
     }
     // The regular days' hourly buckets are the day-stamp grid's.
     std::size_t hourly_total = 0;

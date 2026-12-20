@@ -8,8 +8,9 @@ series origin. A chart whose history starts before 1970 records that bar
 as a negative value. It is a time like any bar after 1970, and so is 0,
 the epoch itself; the window opens on such a bar the same way.
 
-Every metrics.json and feed below is invented: this suite needs no private
-fixture.
+The invented metrics.json records supply the 1968 session open and zero.
+The invented daily feed supplies the signal and entry times, the window
+bounds and the dates in the expected log message. No value here is measured.
 """
 
 from __future__ import annotations
@@ -53,9 +54,8 @@ def _ws_metrics(first_bar: int) -> dict:
 
 class TvFirstBarEpochTests(unittest.TestCase):
     def test_a_first_bar_at_or_before_the_epoch_is_a_time(self) -> None:
-        # A chart whose history starts in 1968: TradingView computes the script (rule
-        # documented in #1450, 2026-12-08; the record here is synthetic) from that first
-        # session open and records it as a negative UTC epoch millisecond value. A
+        # A chart whose history starts in 1968 records the first session
+        # open as a negative UTC epoch millisecond value. A
         # negative integer is a time, not an absent one, and so is 0, the epoch itself.
         # The record sits under the older member name, so the source names that member.
         session_open = _utc_ms(1968, 5, 6, 14, 30)

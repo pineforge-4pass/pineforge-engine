@@ -1,10 +1,12 @@
 #pragma once
 
 #include "sha256.hpp"
+#include <pineforge/cache_policy.hpp>
 #include <pineforge/report_pages.hpp>
 #include <pineforge/report_sink_writer.hpp>
 
 #include <algorithm>
+#include <array>
 #include <ostream>
 #include <stdexcept>
 #include <string>
@@ -33,9 +35,19 @@ void write_trade_text_companion_to(Write&& write, std::string_view run_id,
             bytes.remove_prefix(part.size());
         }
     };
-    const auto quoted_run = report_sink::escaped_string(run_id);
+    // Reuse ordinary escaped names for every row. For a larger name keep
+    // only the input view and encode directly into the output stream.
+    std::array<char, CacheDefaults::TextWindows::chunk_bytes> quoted_run;
+    std::size_t used = 0;
+    bool cached = run_id.size() <= quoted_run.size() - 2;
     emit("{\"schema\":\"pf-trade-text\",\"version\":1,\"run_id\":");
-    emit(quoted_run);
+    report_sink::visit_escaped_string(run_id, read_capacity, [&](std::string_view part) {
+        if (cached && part.size() <= quoted_run.size() - used) {
+            std::copy(part.begin(), part.end(), quoted_run.begin() + used);
+            used += part.size();
+        } else cached = false;
+        emit(part);
+    });
     emit(",\"fields\":[\"run_id\",\"row_index\",\"entry_incarnation\",\"entry_id\","
          "\"exit_id\",\"entry_comment\",\"exit_comment\"]}\n");
 
@@ -78,7 +90,8 @@ void write_trade_text_companion_to(Write&& write, std::string_view run_id,
     for (LogicalIndexV1 index = 0; index < count; ++index) {
         const auto row = source.at(index);
         emit("[\"T\",");
-        emit(quoted_run);
+        if (cached) emit({quoted_run.data(), used});
+        else report_sink::visit_escaped_string(run_id, read_capacity, emit);
         emit(",");
         emit(std::to_string(index));
         emit(",");

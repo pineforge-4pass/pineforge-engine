@@ -245,10 +245,13 @@ struct MapTree<1> {
 void depth_six() {
     a5_fixture::Session session;
     auto& store = *session.store;
-    const auto baseline = store.stats().bytes_live;
+    const auto empty = store.stats().bytes_live;
     auto holder = std::make_shared<detail::MapStoreHolder>(store);
     detail::MapStoreScope map_scope(holder);
     ScriptStringScope string_scope(store);
+    // The run owns the element graph across both joined transactions.
+    auto& graph = holder->elements().graph();
+    const auto baseline = store.stats().bytes_live;
     std::size_t explicit_begins = 0;
     auto outer = store.begin();  // Script hook.
     ++explicit_begins;
@@ -271,6 +274,8 @@ void depth_six() {
     joined->commit();
     outer->commit();
     require(store.stats().bytes_live == baseline, "deep container commit leaked bytes");
+    graph.close();
+    require(store.stats().bytes_live == empty, "deep container run leaked store bytes");
     std::printf("nested destroy: depth=%zu caller_high_water=%llu rollback_skips=%llu failed=%llu\n",
                 levels, static_cast<unsigned long long>(stats.max_live_handles),
                 static_cast<unsigned long long>(stats.cleanup_skipped_rollback_only),
@@ -470,6 +475,9 @@ bool run_case(const Case& test, bool pressure) {
                 pressure ? "caller pool full" : "one-handle control");
     std::fflush(stdout);
     test.destroy(*session.store, pressure);
+    // Nested map handles open a shared graph lazily. End the run outside
+    // the caller transaction before comparing against the empty store.
+    if (holder->objects) holder->objects->graph.close();
     // All tested handles are destroyed. A new successful commit also proves
     // that the store accepts another transaction after the case.
     {

@@ -4,8 +4,8 @@
  * src/engine_trade_accessors.cpp and were under-tested (5% line cov)
  * because the corpus strategies tend to read aggregate state instead of
  * per-pyramid-entry stats. Each accessor has the same three branches:
- *   1. position FLAT  →  na (or 0 for cumulative metrics)
- *   2. idx out of range → na (or 0 for cumulative metrics)
+ *   1. position FLAT → empty entry text, 0 for cumulative metrics, otherwise na
+ *   2. idx out of range → the same defaults as FLAT
  *   3. valid open entry → real value
  *
  * We drive a single strategy that pyramids two long entries on bars 1
@@ -158,7 +158,7 @@ static void test_open_trade_accessors_flat_then_pyramid() {
     };
     strat.run(bars, 6);
 
-    // ---- Bar 0: FLAT — every accessor must return na (or 0 for cumulative metrics) ----
+    // ---- Bar 0: FLAT — no entry has filled yet ----
     {
         const auto& s = strat.snaps[0];
         CHECK(strat.open_count_at[0] == 0);
@@ -166,10 +166,12 @@ static void test_open_trade_accessors_flat_then_pyramid() {
         CHECK(is_na(s.profit_pct_0));
         CHECK(is_na(s.commission_0));
         CHECK(is_na(s.entry_bar_idx_0));
+        // With no open trades, the entry id and comment are empty.
         CHECK(s.entry_comment_0.empty());
         CHECK(s.entry_id_0.empty());
         CHECK(is_na(s.entry_price_0));
-        CHECK(s.entry_time_0 == 0);
+        // The entry time at index zero with no open trades is na.
+        CHECK(is_na(s.entry_time_0));
         CHECK(is_na(s.size_0));
         // Cumulative metrics return 0.0 (not na) when FLAT — the documented
         // semantics; verifies the early-out branches in
@@ -195,10 +197,9 @@ static void test_open_trade_accessors_flat_then_pyramid() {
         // open profit: (close - entry_price) * qty - commission.
         // close=108, entry=105, qty=1, commission = 105 * 1 * 0.1 / 100 = 0.105
         CHECK(near(s.profit_0, (108.0 - 105.0) * 1.0 - 0.105));
-        // profit_percent: net return-on-cost (TV convention, 2026-06-12) =
-        // open_trade_profit / entry_cost * 100 = (3 - 0.105) / (105*1) * 100
-        // = 2.895/105*100 ≈ 2.7571% (was gross (108/105-1)*100 ≈ 2.857%).
-        CHECK(near(s.profit_pct_0, (3.0 - 0.105) / 105.0 * 100.0));
+        // The return uses the share price plus its opening commission as the cost.
+        // Here the gain is 2.895 on 105.105.
+        CHECK(near(s.profit_pct_0, (3.0 - 0.105) / (105.0 + 0.105) * 100.0));
         CHECK(near(s.commission_0, 0.105));
     }
 
@@ -206,15 +207,17 @@ static void test_open_trade_accessors_flat_then_pyramid() {
     {
         const auto& s = strat.snaps[4];
         CHECK(strat.open_count_at[4] == 2);
-        // Index 99 is out of bounds → every accessor returns its NA flavor.
+        // Index 99 is past the last open trade.
         CHECK(is_na(s.profit_99));
         CHECK(is_na(s.profit_pct_99));
         CHECK(is_na(s.commission_99));
         CHECK(is_na(s.entry_bar_idx_99));
+        // The entry id and comment are empty past the last open trade.
         CHECK(s.entry_comment_99.empty());
         CHECK(s.entry_id_99.empty());
         CHECK(is_na(s.entry_price_99));
-        CHECK(s.entry_time_99 == 0);
+        // The entry time one past the last open trade is na.
+        CHECK(is_na(s.entry_time_99));
         CHECK(is_na(s.size_99));
         CHECK(near(s.max_dd_99, 0.0));   // cumulative metric → 0, not na
     }
@@ -324,7 +327,11 @@ public:
     double pub_max_drawdown_percent() const { return max_drawdown_percent(); }
     int64_t pub_time_close() const { return time_close(); }
     void set_initial_capital(double val) { initial_capital_ = val; }
-    void set_max_drawdown(double val) { max_drawdown_ = val; }
+    void drop_from(double peak, double drop) {
+        min_equity_ = max_equity_ = initial_capital_;
+        observe_lot(peak, 0, 0);
+        observe_equity(peak, 0, -drop);
+    }
     void set_current_bar_timestamp(int64_t ts) { current_bar_.timestamp = ts; }
     void set_script_tf(const std::string& tf) { script_tf_ = tf; }
     void set_syminfo_session(const std::string& sess) { syminfo_.session = sess; }
@@ -337,9 +344,9 @@ static void test_open_trade_zero_price_guard() {
     std::printf("test_open_trade_zero_price_guard\n");
     ZeroPriceProbe p;
     p.inject_zero_priced_pyramid_entry();
-    // open_trade_profit_percent guards `pe.price <= 0.0` → returns na.
+    // Without a fee the total cost is zero, so there is no profit ratio.
     CHECK(is_na(p.pub_profit_pct(0)));
-    // _max_drawdown_percent / _runup_percent guard `cost > 0.0` → returns 0.0.
+    // TradingView reports zero for both excursions at zero cost.
     CHECK(near(p.pub_max_dd_pct(0), 0.0));
     CHECK(near(p.pub_max_run_pct(0), 0.0));
 }
@@ -350,8 +357,9 @@ static void test_engine_core_helpers() {
     // Test flat position / initial states
     CHECK(p.pub_position_entry_name() == "");
     p.set_initial_capital(100000.0);
-    p.set_max_drawdown(5000.0);
-    CHECK(near(p.pub_max_drawdown_percent(), 5.0));
+    p.drop_from(125000.0, 5000.0);
+    // expectation corrected: 5 -> 4, because 5000 falls from 125000, not 100000.
+    CHECK(near(p.pub_max_drawdown_percent(), 4.0));
 
     // Test time_close
     p.set_current_bar_timestamp(1716595200000LL); // some epoch ms
@@ -374,7 +382,7 @@ static void test_engine_core_helpers() {
 // tests/fixtures/daily_break_close/README.md). Each w11-tclose3 tape spells
 // "time_close - time" in milliseconds first; every reading is replayed on the
 // lane's symbol facts. Exchange holidays and early closes are not modelled:
-// AAPL's 2025-07-03 (13:00 ET) and the XAUUSD week and month that ended on
+// US_EQ_A's 2025-07-03 (13:00 ET) and the XAUUSD week and month that ended on
 // 2024-11-29 (14:45 ET; the daily bars keep 17:00) are pinned as the
 // readings TradingView closes early.
 static void test_chart_time_close_tapes() {
@@ -387,12 +395,12 @@ static void test_chart_time_close_tapes() {
         int early_closes;  // readings TradingView closes before the session's close
     };
     static const Chart charts[] = {
-        {"w11-tclose3-xau1d", "1D", "1800-1700", "America/New_York", 0},
+        {"w11-tclose3-xau1d", "1D", "1700-1700", "America/New_York", 0},
         {"w11-tclose3-btc1d", "1D", "24x7", "UTC", 0},
         {"w11-tclose3-eur1d", "1D", "1700-1700", "America/New_York", 0},
-        {"w11-tclose3-aapl1d", "1D", "0930-1600", "America/New_York", 1},
-        {"w11-tclose3-xauw", "1W", "1800-1700", "America/New_York", 1},
-        {"w11-tclose3-xaum", "1M", "1800-1700", "America/New_York", 1},
+        {"w11-tclose3-us_eq_a1d", "1D", "0930-1600", "America/New_York", 1},
+        {"w11-tclose3-xauw", "1W", "1700-1700", "America/New_York", 1},
+        {"w11-tclose3-xaum", "1M", "1700-1700", "America/New_York", 1},
     };
     for (const Chart& chart : charts) {
         bool ok = true;
@@ -472,12 +480,12 @@ static void test_chart_time_close_gap_stamps() {
 // The chart's time_close on an intraday chart whose session opens off the
 // hour: TradingView builds the chart's bars on the session's own grid, so a
 // bar closes one timeframe after its open, the last one at the session's
-// close (lab tv w12-ctclose-*, tests/fixtures/session_period): NASDAQ:AAPL 60
-// opens 09:30 .. 15:30 ET and its 15:30 bar closes at 16:00; AAPL 45 the
+// close (lab tv w12-ctclose-*, tests/fixtures/session_period): NASDAQ:US_EQ_A 60
+// opens 09:30 .. 15:30 ET and its 15:30 bar closes at 16:00; US_EQ_A 45 the
 // same from 09:30 in 45-minute steps; NSE:NIFTY 60 from 09:15 IST, its 15:15
 // bar closing at 15:30. The accessor reads time_close(timeframe.period,
 // syminfo.session), whose intraday bars are the session's (lane
-// W12-ENG-TIME item 2); the epoch grid it read before closed AAPL's 09:30
+// W12-ENG-TIME item 2); the epoch grid it read before closed US_EQ_A's 09:30
 // bar at 10:00.
 #ifndef PINEFORGE_SESSION_PERIOD_FIXTURE_DIR
 #error "PINEFORGE_SESSION_PERIOD_FIXTURE_DIR must name tests/fixtures/session_period"
@@ -492,8 +500,8 @@ static void test_chart_time_close_intraday_session_grid() {
         const char* timezone;
     };
     static const Chart charts[] = {
-        {"w12-ctclose-aapl60", "60", "0930-1600", "America/New_York"},
-        {"w12-ctclose-aapl45", "45", "0930-1600", "America/New_York"},
+        {"w12-ctclose-us_eq_a60", "60", "0930-1600", "America/New_York"},
+        {"w12-ctclose-us_eq_a45", "45", "0930-1600", "America/New_York"},
         {"w12-ctclose-nifty60", "60", "0915-1530", "Asia/Kolkata"},
     };
     for (const Chart& chart : charts) {
@@ -530,7 +538,7 @@ static void test_chart_time_close_intraday_session_grid() {
 // (lane W12-ENG-TIME; W11-ENG-TIME-COLOR's reviewer): its time_close is its
 // own stamp, as the kernel reads a raw label (the calendar interval that
 // holds it), not the next session's close. A stamp that is also where a
-// session day opens (OANDA's 17:00 ET under 1800-1700 and 1700-1700, CME's
+// session day opens (17:00 ET for a full day starting then, or
 // 17:00 CT) opens that session, and one past the close, in the break, is the
 // next session's (test_chart_time_close_gap_stamps). TradingView stamps its
 // own bars at the open, so no tape reaches this.
@@ -552,14 +560,13 @@ static void test_chart_time_close_close_stamps() {
         {"1D", "1700-1600", "America/Chicago", 1741039200000LL, 1741039200000LL},
         // Controls: Mon 17:00 CT opens Tuesday's CME session.
         {"1D", "1700-1600", "America/Chicago", 1741042800000LL, 1741125600000LL},
-        // OANDA's 17:00 ET stamps open the session after the break.
+        // The day starts at 17:00 ET, under 1800-1700 an hour before the
+        // session opens: a 17:00 stamp opens the next session.
         {"1D", "1800-1700", "America/New_York", 1741039200000LL, 1741125600000LL},
         {"1D", "1700-1700", "America/New_York", 1741039200000LL, 1741125600000LL},
         // 17:00 ET on an equity, past the close: the next session's.
         {"1D", "0930-1600", "America/New_York", 1741039200000LL, 1741122000000LL},
-        // OANDA's week stamped Fri 2025-03-07 17:00 EST, where its week's
-        // last session closes and the next session opens: the next week's,
-        // closing Fri 03-14 17:00 EDT.
+        // The same for a week: a Friday 17:00 ET stamp opens the next week.
         {"1W", "1800-1700", "America/New_York", 1741384800000LL, 1741986000000LL},
         {"1W", "1700-1700", "America/New_York", 1741384800000LL, 1741986000000LL},
     };

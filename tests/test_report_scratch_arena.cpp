@@ -351,6 +351,7 @@ Bytes curve_replay(const std::string& directory, int backing_fd) {
 }
 
 #ifdef PINEFORGE_L22P_SOURCE
+using pineforge::execution::CloseCause;
 using pineforge::source::detail::PositionTailSpill;
 
 pineforge::Trade trade(std::size_t index, std::size_t id_size) {
@@ -362,7 +363,8 @@ pineforge::Trade trade(std::size_t index, std::size_t id_size) {
     row.qty = index % 3 == 0 ? -0.0 : index / 8.0 + 0.125;
     row.entry_incarnation = index * 7919 + 1;
     row.is_long = index % 3 != 0;
-    row.exit_id = index % 2 ? pineforge::source::kMarginCallLabel : "ordinary";
+    row.exit_id = index % 2 ? "Close position order" : "ordinary";
+    row.close_cause = index % 2 ? CloseCause::Liquidation : CloseCause::Unspecified;
     return row;
 }
 
@@ -373,7 +375,7 @@ void model_tail(Bytes& bytes, const pineforge::Trade& row) {
     append_bytes(bytes, &row.qty, 8);
     append_bytes(bytes, &row.entry_incarnation, 8);
     bytes.push_back(row.is_long ? 1 : 0);
-    bytes.push_back(row.exit_id == pineforge::source::kMarginCallLabel ? 1 : 0);
+    bytes.push_back(row.close_cause == CloseCause::Liquidation ? 1 : 0);
     const auto length = static_cast<std::uint32_t>(row.entry_id.size());
     append_bytes(bytes, &length, 4);
 }
@@ -388,7 +390,7 @@ void check_tail(const PositionTailSpill& spill, const std::vector<pineforge::Tra
             require(row.exit_time == at->exit_time && row.entry_incarnation == at->entry_incarnation
                         && std::memcmp(&row.qty, &at->qty, sizeof(row.qty)) == 0
                         && row.is_long == at->is_long
-                        && row.margin_call == (at->exit_id == pineforge::source::kMarginCallLabel)
+                        && row.margin_call == (at->close_cause == CloseCause::Liquidation)
                         && row.entry_id_size == at->entry_id.size()
                         && spill.entry_id_equals(row, at->entry_id),
                     "real tail reader matches original fields and arbitrary binary ids");

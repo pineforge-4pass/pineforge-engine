@@ -17,13 +17,7 @@ inline constexpr Count kLargeN = 100000;
 inline constexpr Count kReadFactor = 2; // Cold fill, plus one replacement read per page.
 inline constexpr Count kCacheBytes = pineforge::detail::ScratchFile::kCacheBytes;
 
-struct Calls {
-    Count calls = 0;
-    Count bytes = 0;       // Requested, never a fabricated transferred-byte count.
-    Count transferred = 0;
-    Count errors = 0;
-    Count short_io = 0;
-};
+using Calls = pineforge::detail::ScratchRun::IoCounter::Calls;
 
 struct Io {
     Calls pread, pwrite, fadvise, fdatasync;

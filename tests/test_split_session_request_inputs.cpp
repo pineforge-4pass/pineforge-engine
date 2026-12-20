@@ -200,10 +200,11 @@ int main() {
     split.insert(split.end(), afternoon.begin(), afternoon.end());
     std::vector<Case> cases;
     cases.push_back({"break", "0900-1130,1230-1530", split});
+    cases.push_back({"joined", "0900-1130U1230-1530", split});
     cases.push_back({"control", "0900-1530", quarter_hours(9 * 60, 15 * 60 + 30)});
     // Not vacuous: 22 and 26 bars a day, and the break case's bar 10 is the
     // first one after the reopen.
-    CHECK(cases[0].opens.size() == 22 && cases[1].opens.size() == 26);
+    CHECK(cases[0].opens.size() == 22 && cases[1].opens.size() == 22 && cases[2].opens.size() == 26);
     CHECK(cases[0].opens.size() > 10 && cases[0].opens[10] == 12 * 60 + 30);
     for (const Case& c : cases) run_case(c);
     std::printf("test_split_session_request_inputs: %zu cases, %lld checks, %d failed\n",

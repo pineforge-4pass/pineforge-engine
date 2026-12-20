@@ -24,8 +24,8 @@
 //      it (set_host_cache(false): nothing kept, every read of the fact
 //      computes it, the PERF-P7 lookups walk): the transcripts -- every read
 //      above, every trade, the broker-state hash and the continuation -- are
-//      identical, and the kept fact answered the host's per-bar reads in the
-//      first run and never in the second.
+//      compared along with the link's source coordinate at each settlement.
+//      Exercise the aggregation accessor directly there in both modes.
 //
 // Fail-before: at the lane's base src/source/pine_host_reads.hpp does not
 // exist, so this TU does not compile there (the lane report records the
@@ -34,6 +34,7 @@
 
 #include "../src/native_execution_consumer.hpp"
 #include "../src/source/pine_host_reads.hpp"
+#include "order_link_replay.hpp"
 #include "pine_d2c_scenarios_fixture.hpp"
 
 #include <cinttypes>
@@ -100,6 +101,7 @@ public:
     std::vector<std::string> lines;
     long compared = 0;
     long kept_compared = 0;
+    std::size_t fills = 0;
 
     NativeExecutionConsumer& consumer() { return pd::run_consumer(*this); }
 
@@ -178,6 +180,24 @@ public:
 
     void clear_security(int) override {}
 
+    void on_native_applied_event(const native_order::ExecutionAppliedEvent& event,
+                                 const NativeDecisionContext& at) override {
+        const auto& run = source::OrderLinkTest::active(link_);
+        const auto* facts = kept();
+        const bool aggregates = pd::run_aggregates_input_bars(
+            consumer(), &adapter_, facts ? facts->run : 0);
+        CHECK(aggregates == native_aggregates_input_bars());
+        CHECK(at.sub_index == run.source_index);
+        CHECK(at.sub_index >= 0 && at.sub_index < at.sub_count);
+        CHECK(at.is_terminal_sub_bar == (at.sub_index + 1 == at.sub_count));
+        CHECK(event.cursor.point.interval_index == run.bar.index);
+        lines.push_back("fill " + std::to_string(run.bar.index) + " "
+                        + std::to_string(at.sub_index) + "/" + std::to_string(at.sub_count)
+                        + " " + std::to_string(at.sub_bar_open_ms) + " agg="
+                        + std::to_string(aggregates));
+        ++fills;
+    }
+
 private:
     const Scenario& scenario_;
 };
@@ -185,6 +205,7 @@ private:
 struct Result {
     std::vector<std::string> lines;
     std::uint64_t fact_answers = 0;
+    std::size_t fills = 0;
     bool kept = false;
     long compared = 0;
     long kept_compared = 0;
@@ -204,6 +225,7 @@ Result run(const Scenario& scenario, bool host_cache) {
         result.fact_answers = facts->fact_answers;
     }
     result.compared = host.compared;
+    result.fills = host.fills;
     result.kept_compared = host.kept_compared;
     result.lines = std::move(host.lines);
     trade_lines(host, result.lines);
@@ -234,10 +256,10 @@ void kept_and_computed_reads_agree() {
                 break;
             }
         }
-        // The kept fact answered the host's own per-bar reads; without a
-        // host cache nothing was kept.
+        // Every observed fill exercised the aggregation read.
         CHECK(cached.kept);
-        CHECK(cached.fact_answers > 0);
+        CHECK(cached.fills > 0 && cached.fills == computed.fills);
+        CHECK(cached.fact_answers >= cached.fills);
         CHECK(cached.kept_compared > 0);
         CHECK(!computed.kept);
         CHECK(computed.fact_answers == 0);

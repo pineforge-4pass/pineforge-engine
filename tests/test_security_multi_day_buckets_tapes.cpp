@@ -7,7 +7,7 @@
  * trading dates are the symbol's session calendar: every day on a 24x7
  * symbol, every weekday on OANDA's (a holiday too -- EURUSD's 8D bar opens on
  * Thu 2025-12-25, a date its chart has no bar of), the exchange's sessions on
- * a stock or an index (NYSE:F's 8D bar 2025-04-17 runs through 04-29 over
+ * a stock or an index (NYSE:US_EQ_B's 8D bar 2025-04-17 runs through 04-29 over
  * Good Friday). The engine's calendar aggregator split an N-day bucket at
  * every day boundary: an "8D" request read one day.
  *
@@ -276,18 +276,18 @@ void test_every_weekday_on_oanda() {
     const Lane eur{"pf-taila-ndgrid-eurusd-d", "America/New_York", "1700-1700", "forex",
                    1704146400000, 0};
     CHECK(replay(eur) == 604);
-    const Lane xau{"pf-taila-ndgrid-xauusd-d", "America/New_York", "1800-1700", "cfd",
+    const Lane xau{"pf-taila-ndgrid-xauusd-d", "America/New_York", "1700-1700", "cfd",
                    1704146400000, 0};
     CHECK(replay(xau) == 601);
 }
 
 void test_exchange_sessions_on_a_stock_or_an_index() {
-    const Lane aapl{"pf-taila-ndgrid-aapl-d", "America/New_York", "0930-1600", "stock",
+    const Lane us_eq_a{"pf-taila-ndgrid-us_eq_a-d", "America/New_York", "0930-1600", "stock",
                     1704205800000, k2025};
-    CHECK(replay(aapl) == 332);
-    const Lane f{"pf-taila-ndgrid-f-d", "America/New_York", "0930-1600", "stock",
+    CHECK(replay(us_eq_a) == 332);
+    const Lane us_eq_b{"pf-taila-ndgrid-us_eq_b-d", "America/New_York", "0930-1600", "stock",
                  1704205800000, k2025};
-    CHECK(replay(f) == 332);
+    CHECK(replay(us_eq_b) == 332);
     // NSE traded on 2024-01-01, the chart's first bar: every year whole.
     const Lane nifty{"pf-taila-ndgrid-nifty-d", "Asia/Kolkata", "0915-1530", "index",
                      1704080700000, 0};

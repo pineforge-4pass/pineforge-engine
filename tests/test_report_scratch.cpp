@@ -519,28 +519,24 @@ void range_end_fold_matches_array() {
             points.push_back({static_cast<std::int64_t>(i), equity, 0.0});
             prefix.append(points.back());
         }
+        const rs::ScratchCurveWindow view(prefix.region());
+        metrics::EquityMetricsFold fold;
+        for (std::int64_t i = 0; i < view.size(); ++i) fold.fold(view[i], 1);
+        // One rise to 9900 and one drop from 10200, independent of the held point.
+        const metrics::EquityExtremes path{25, 35, 25.0 / 9900 * 100, 35.0 / 10200 * 100};
+        fold.fold({static_cast<std::int64_t>(count), equity, 0.0}, 1);
         for (int replacement = 0; replacement < 3; ++replacement) {
             const pf_equity_point_t held{
                 static_cast<std::int64_t>(count), equity + (replacement - 1) * 400.0, -0.0};
-            double expected[] = {10000.0, 10000.0, 0.0, 0.0};
-            // Independent in-memory reference, including the original seed.
-            const auto fold = [&](double value) {
-                if (value > expected[0]) { expected[0] = value; expected[1] = value; }
-                if (value < expected[1]) expected[1] = value;
-                expected[2] = std::max(expected[2], expected[0] - value);
-                expected[3] = std::max(expected[3], value - expected[1]);
-            };
-            for (const auto& point : points) fold(point.equity);
-            const double before_held[] = {expected[0], expected[1], expected[2], expected[3]};
-            rs::check_scratch_equity_extremes(prefix.region(), nullptr, 10000.0, before_held);
-            fold(held.equity);
-            rs::check_scratch_equity_extremes(prefix.region(), &held, 10000.0, expected);
+            require(fold.replace_last(held, 1), "missing held mark");
+            const auto result = fold.first_pass(&path);
+            require(result.last.equity == held.equity && result.point_count == view.size() + 1,
+                    "held mark must follow the full scratch prefix");
+            require(result.max_drawdown == 35 && result.max_runup == 25,
+                    "tail edit changed execution extremes");
             require(prefix.size() == static_cast<std::int64_t>(count),
-                    "Debug reference does not append the editable held point");
-            double wrong[] = {expected[0], expected[1], expected[2] + 1.0, expected[3]};
-            expect_invariant([&] {
-                rs::check_scratch_equity_extremes(prefix.region(), &held, 10000.0, wrong);
-            });
+                    "tail edit appended to the committed prefix");
+            expect_invariant([&] { (void)view[static_cast<std::int64_t>(count)]; });
         }
     }
 }

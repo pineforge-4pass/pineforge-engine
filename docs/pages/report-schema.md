@@ -73,7 +73,7 @@ typedef struct pf_report_s {
     /* Computed trading metrics (ABI v2) */
     pf_metrics_t        metrics;
 
-    /* Per-script-bar equity curve (ABI v2) */
+    /* One point per script bar, at the last fill or otherwise the close (ABI v2). */
     pf_equity_point_t*  equity_curve;
     int64_t             equity_curve_len;   /* NOTE: int64, not int */
 
@@ -88,11 +88,11 @@ typedef struct pf_report_s {
 @note The `metrics` / `equity_curve` fields were appended in **ABI
 version 2** (`PF_ABI_VERSION`). `pf_report_t` is caller-allocated, so
 consumers must check `pf_abi_version() == PF_ABI_VERSION` before running.
-The value is 7 from v1.16.0; it was 6 in v1.15.0, 5 from v1.8.0, and 4 in
+The value is 10 in v2.0.0; it was 7 in v1.16.0, 6 in v1.15.0, 5 from v1.8.0, and 4 in
 earlier 1.x releases. A v0.13.1 `.so` answers 3. A `.so` with no
 `pf_abi_version` symbol is ABI v1 and predates these fields.
-<!-- expectation corrected: 6 -> 7, because the public source adapter's
-placement struct gains the exit's requested percentage. -->
+<!-- expectation corrected: 7 -> 10, because the order machine, native margin
+notice and pending order mirror require a rebuild. -->
 **ABI version 3** appends `pf_trade_t::open_at_end`, the range-end close
 flag; a v2 reader would misindex the trades array. **ABI version 4**
 appends `pf_report_t::broker_state_hash` / `broker_state_hash_len`; a v3
@@ -253,12 +253,11 @@ typedef struct pf_report_envelope_v1 {
 ```
 
 Initialize metadata's `struct_size` and `version` before a versioned native
-read. `PF_ABI_VERSION` is 7. Passing an envelope to a legacy report function
+read. `PF_ABI_VERSION` is 10. Passing an envelope to a legacy report function
 is invalid. Free the embedded payload with the existing report free operation;
 the caller owns the envelope. Bounded per-definition security diagnostics
 remain in the payload in all modes.
-<!-- expectation corrected: 6 -> 7, because the public source-adapter placement
-struct gains the exit's requested percentage. -->
+<!-- expectation corrected: 9 -> 10, because the order machine, native margin notice and pending order mirror require a rebuild. -->
 
 Each `logical_count` counts final records from the authoritative pass once,
 regardless of capture. In SUMMARY_ONLY every sequence has `captured=0` and
@@ -294,7 +293,7 @@ Nonreplayable hosts/presenters require an exact adapter or an explicit refusal; 
 With ordinary equity recording, `set_report_mode_v1(SUMMARY_ONLY)` folds the curve in place; the curve stays resident in the engine.
 On hosts without presentation overrides and without an execution observer, configured or admitted selection window, or observed phase, all four metric blocks are bit-identical to FULL, including Sharpe/Sortino.
 SUMMARY_ONLY's resident-curve fold skips `present_report`; FULL presents, while STREAMED's scratch-curve route presents the held tail with zero trade rows.
-With an eligible Pine terminal quote, this gap resets `net_profit` to the closed-row sum and the last equity point to initial capital plus that sum, so Pine results may differ.
+An eligible Pine terminal quote can date the last equity point without replacing its price. Report net already deducts paid entry fees before presentation.
 This is the gap behind the `PineStrategyHost` refusals above; capture refusals are described in the admission, legacy-control and begin paragraphs.
 
 Transport selection is `--report-mode FULL|SUMMARY_ONLY|STREAMED`. A missing
@@ -468,7 +467,7 @@ sink wire or fingerprint versions.
 All three cache fields are absent at zero; a cache disabled by policy adds no event.
 Older modules without the getter omit all three fields. Admission starts a new
 accounting lifetime. These diagnostics add no fields to `pf_report_t` or the
-72-byte `pf_report_sink_diagnostics_v1`, and leave ABI 5 unchanged.
+72-byte `pf_report_sink_diagnostics_v1`. The current module uses ABI 10.
 
 `report_sink` is a reference, not an embedded sink header. Its members are
 present in exactly this order, matching `REFERENCE_KEYS` in
@@ -491,12 +490,12 @@ Every member of `summary` is present:
 
 | Member | JSON type | Meaning |
 | --- | --- | --- |
-| `total_trades` | integer | Selected report trade count, equal to the sink's `T` count. |
-| `wins` | integer | Trades with positive PnL. |
-| `losses` | integer | Trades with negative PnL. |
+| `total_trades` | integer | Closed trades: sink `count_t - open_count`. |
+| `wins` | integer | Closed trades with positive PnL. |
+| `losses` | integer | Closed trades with negative PnL. |
 | `win_rate_pct` | number | Wins divided by trade count times 100, rounded to four decimal places; zero for no trades. |
-| `net_pnl` | number | Selected report net profit. |
-| `avg_trade` | number | Net profit divided by trade count; zero for no trades. |
+| `net_pnl` | number | Closed PnL less paid entry fees on open lots. |
+| `avg_trade` | number | Net profit divided by closed count; zero for no closes. |
 | `best_trade` | number | Maximum trade PnL; zero for no trades. |
 | `worst_trade` | number | Minimum trade PnL; zero for no trades. |
 | `max_drawdown` | number | Nonpositive ordered trade-PnL-prefix drawdown, not equity drawdown. |
@@ -513,14 +512,14 @@ convention.
 | `num_trades`, `num_wins`, `num_losses`, `num_even` | integer | Present. |
 | `max_consecutive_wins`, `max_consecutive_losses` | integer | Present. |
 | `percent_profitable`, `net_profit`, `net_profit_pct`, `gross_profit`, `gross_profit_pct`, `gross_loss`, `gross_loss_pct`, `profit_factor`, `expectancy` | number or null | Present. |
-| `avg_trade`, `avg_trade_pct`, `avg_win`, `avg_win_pct`, `avg_loss`, `avg_loss_pct`, `ratio_avg_win_avg_loss` | number or null | Present. |
+| `avg_trade`, `avg_trade_pct`, `avg_win`, `avg_win_pct`, `avg_loss`, `avg_loss_pct`, `ratio_avg_win_avg_loss` | number or null | The ratio is zero with losses but no wins, null without a positive average loss. |
 | `largest_win`, `largest_win_pct`, `largest_loss`, `largest_loss_pct`, `commission_paid` | number or null | Present. |
-| `avg_bars_in_trade`, `avg_bars_in_wins`, `avg_bars_in_losses` | number or null | Present. |
+| `avg_bars_in_trade`, `avg_bars_in_wins`, `avg_bars_in_losses` | number | Zero when the corresponding trade, win or loss count is zero. |
 
 | Members in `metrics.equity` | JSON type | Presence |
 | --- | --- | --- |
 | `max_equity_drawdown`, `max_equity_drawdown_pct`, `max_equity_runup`, `max_equity_runup_pct` | number or null | Present. |
-| `buy_hold_return`, `buy_hold_return_pct`, `time_in_market_pct`, `open_pl` | number or null | Present. |
+| `buy_hold_return`, `buy_hold_return_pct`, `time_in_market_pct`, `open_pl` | number or null | Buy and hold uses whole size steps bought at the first fill and held to the last close, in account currency and as a percentage of starting capital. Without a fill it uses the price change from the first open on the full capital. |
 | `sharpe_tv`, `sortino_tv`, `sharpe_bar`, `sortino_bar`, `cagr`, `calmar`, `recovery_factor` | number or null | Present. |
 
 With `--outputs`, its retained members occur in the following order, matching
@@ -546,10 +545,10 @@ remain in the sink's single `K` record when outputs are enabled.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `total_trades` | `int` | Logical closed-trade total, including range-end rows. Equals `trades_len` only on the owning-array route; remains T when SUMMARY_ONLY, STREAMED or a legacy sink returns no resident rows. |
+| `total_trades` | `int` | Logical row total, including range-end rows. Equals `trades_len` only on the owning-array route; remains T when SUMMARY_ONLY, STREAMED or a legacy sink returns no resident rows. |
 | `trades` | `pf_trade_t*` | Owning array in report order: script-driven closed rows, then report-only range-end rows. NULL in SUMMARY_ONLY/STREAMED. |
 | `trades_len` | `int` | Resident array length, independent of the logical total. |
-| `net_profit` | `double` | Sum of all closed-trade PnL in account currency. |
+| `net_profit` | `double` | Closed PnL less paid entry fees on open lots, in account currency. |
 
 ### pf_trade_t
 
@@ -560,8 +559,8 @@ typedef struct pf_trade_s {
     double  entry_price;    /* incl. slippage */
     double  exit_price;
     double  pnl;            /* net of commission, in account ccy */
-    double  pnl_pct;        /* net return-on-cost: pnl / (entry_price*qty*pointvalue) * 100
-                               (TV "Net P&L %" convention) */
+    double  pnl_pct;        /* net return-on-cost: pnl / (entry_price*qty*pointvalue*fx
+                               + entry fee) * 100 */
     int     is_long;        /* 1 = long, 0 = short */
     double  max_runup;      /* peak favorable whole-trade excursion,
                                account ccy, net of entry fees */
@@ -574,6 +573,7 @@ typedef struct pf_trade_s {
     int32_t open_at_end;    /* ABI v3: 1 on the range-end close of a position still
                                open after the final bar (TradingView's deep-backtest
                                accounting: exit = last bar at its close, no Signal) */
+    double entry_commission; /* ABI 9: paid entry share, also last in sink T */
 } pf_trade_t;
 ```
 
@@ -707,8 +707,12 @@ typedef struct pf_metrics_s {
 `expectancy`), per-trade averages and extremes (`avg_trade`,
 `avg_win`, `avg_loss`, `largest_win`, `largest_loss` plus their `_pct`
 twins), `commission_paid`, win/loss streaks, and bar-duration averages.
-Loss-side fields (`gross_loss`, `avg_loss`, `largest_loss`) are
-**positive magnitudes**, matching the TV display convention. `_pct`
+Only closed rows contribute outcomes, durations and the `avg_trade` denominator.
+`metrics.all` counts each lot's entry fee once, even while the lot is open, plus the fees paid on exits.
+Its gross profit sums winning rows and its gross loss is gross profit minus account net profit.
+The long and short blocks use rounded row shares, so their totals can differ from `metrics.all` after partial exits.
+Open P&L carries no fee.
+`avg_loss` and `largest_loss` use the **positive magnitudes** of individual losing rows. `_pct`
 fields are on a 0–100 percent scale. `largest_win_pct` /
 `largest_loss_pct` are the **independent** maxima of per-trade
 `pnl_pct` — not the percent of the largest-USD trade (TV convention,
@@ -732,11 +736,12 @@ spelling `sharpe_tv` / `sortino_tv` of those fields was removed for 1.0.
 this schema has to change (`scripts/test_report_schema_keys.py` pins the
 `metrics.equity` keys). See ADR-0001, "Deprecated public spellings".
 
-**NaN convention:** any statistic whose denominator is empty or zero is
-`NaN`, never 0 or an infinity — e.g. `profit_factor` with zero gross
-loss, `avg_win` with no winning trades, `sharpe_monthly` with fewer than two
-monthly returns or zero deviation, `calmar` with zero drawdown. A `0.0`
-in the report is always a real computed zero. See the per-field doxygen
+**NaN convention:** With zero initial capital, `net_profit_pct`, `gross_profit_pct`
+and `gross_loss_pct` are `NaN` in all three blocks, and so is `buy_hold_return_pct`.
+`run_json` writes `NaN` as `null`.
+Other examples include `profit_factor` with zero gross loss, `avg_win`
+with no winning trades, `sharpe_monthly` with fewer than two monthly
+returns or zero deviation, and `calmar` with zero drawdown. See the per-field doxygen
 in `<pineforge/pineforge.h>` for the existing field domains; the rule below
 is authoritative for `cagr` on a span under one day and when its compounded
 form overflows, which that doxygen does not describe.
@@ -758,7 +763,7 @@ positive result as `E0`; an older library keeps the proof-based fallback
 described below.
 
 The exact public paths, native members and reason keys are, with `E` the final
-equity (the last equity-curve mark), `E0` the initial capital and
+equity at the final close, `E0` the initial capital and
 `span_years = span_ms / (365.25 * 86400 * 1000)`; a valid run has
 `span_years > 0`, `E0 > 0` and `E > 0`:
 
@@ -869,13 +874,14 @@ for the field set and wire placement.
 
 ## Equity curve (ABI v2)
 
-One `pf_equity_point_t` per script bar:
+Each script bar has one `pf_equity_point_t` showing equity right after its
+last fill at that fill's price, or at the close if there was no fill.
 
 ```c
 typedef struct pf_equity_point_s {
     int64_t time_ms;       /* script-bar OPEN timestamp (Unix ms) */
     double  equity;        /* initial_capital + net_profit + open_profit */
-    double  open_profit;   /* mark-to-market open P&L at bar close */
+    double  open_profit;   /* gross open P&L at the point's price */
 } pf_equity_point_t;
 ```
 

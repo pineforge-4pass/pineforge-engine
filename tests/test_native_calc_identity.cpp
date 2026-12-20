@@ -25,14 +25,14 @@
 #include <vector>
 
 namespace pineforge {
-inline namespace engine_script_run_v20 {
+inline namespace engine_script_run_v23 {
 // The consumer's private group state, for seeding and reading it.
 struct NativeExecutionConsumerProbe {
     static native_calc::State& state(NativeExecutionConsumer& consumer) {
         return consumer.calc_group_->state;
     }
 };
-}  // inline namespace engine_script_run_v20
+}  // inline namespace engine_script_run_v23
 }  // namespace pineforge
 
 namespace {
@@ -66,7 +66,11 @@ int failures = 0;
 // none of this group's code: continuation hash 8797707128881238685
 // (0x7a17bc057ee3529d) and one trade row.
 // expectation corrected (#1223): 8797707128881238685 -> 3880617907096792917, because the consumer identity stepped to native-consumer/v10; the trade row count did not move.
-constexpr std::uint64_t kBaseContinuationHash = 3880617907096792917ULL;
+// expectation corrected: 3880617907096792917 -> 181051035247162548, because
+// the continuation added the declared tick, move and scale; the trade row
+// count did not move. The value below predates native-consumer/v13, which
+// removes the quiet-slot walk and its schedule cursor.
+constexpr std::uint64_t kBaseContinuationHash = 181051035247162548ULL;
 constexpr std::size_t kBaseTradeRows = 1;
 
 class Host final : public NativeStrategyHost {
@@ -131,8 +135,7 @@ constexpr std::uint32_t kBarClose = native_calc::kCadenceBarClose;
 constexpr std::uint32_t kBarCloseAndTick = native_calc::kCadenceBarClose | native_calc::kCadenceTick;
 
 State make_state(std::uint64_t trace_first, bool has_prev, std::int64_t prev, bool has_key,
-                 std::uint64_t key, bool open, std::int64_t end, std::uint64_t in_bar,
-                 std::int64_t cursor) {
+                 std::uint64_t key, bool open, std::int64_t end, std::uint64_t in_bar) {
     State s;
     s.trace_first = trace_first;
     s.has_prev_event = has_prev;
@@ -142,7 +145,6 @@ State make_state(std::uint64_t trace_first, bool has_prev, std::int64_t prev, bo
     s.bar_open = open;
     s.open_end_ms = end;
     s.calc_in_bar = in_bar;
-    s.cursor_ms = cursor;
     return s;
 }
 
@@ -157,6 +159,7 @@ struct Perturbation {
 void test_identity() {
     Host plain;
     CHECK("golden scenario configures", run_golden(plain, calc_spec()));
+    const std::uint64_t public_before = plain.native_continuation_hash();
     CHECK("golden continuation hash", plain.native_continuation_hash() == kBaseContinuationHash);
     CHECK("golden trade rows", plain.rows().size() == kBaseTradeRows);
     CHECK("group starts disengaged", !plain.consumer().calc_group_engaged());
@@ -167,6 +170,11 @@ void test_identity() {
     CHECK("an engaged group is part of the identity", engaged_hash != kBaseContinuationHash);
     CHECK("the consumer's own identity never moves",
           plain.consumer().continuation_hash() == kBaseContinuationHash);
+    std::printf("E09N3-PRINT S2 public_before=%llu consumer_after=%llu engaged=%llu expected=%llu\n",
+                static_cast<unsigned long long>(public_before),
+                static_cast<unsigned long long>(plain.consumer().continuation_hash()),
+                static_cast<unsigned long long>(engaged_hash),
+                static_cast<unsigned long long>(kBaseContinuationHash));
 
     const Perturbation perturbations[] = {
         {"trace_first", [](State& s) { s.trace_first += 1; }},
@@ -177,7 +185,6 @@ void test_identity() {
         {"bar_open", [](State& s) { s.bar_open = !s.bar_open; }},
         {"open_end_ms", [](State& s) { s.open_end_ms += 1; }},
         {"calc_in_bar", [](State& s) { s.calc_in_bar += 1; }},
-        {"cursor_ms", [](State& s) { s.cursor_ms += 1; }},
     };
     static_assert(sizeof(perturbations) / sizeof(perturbations[0])
                       == std::tuple_size<decltype(State{}.tie())>::value,
@@ -200,7 +207,7 @@ void test_derivation_over_the_calendar() {
     State& state = NativeExecutionConsumerProbe::state(host.consumer());
 
     // T4 frame c12: a tick closes bar 20 at the calendar's end of it and opens bar 21.
-    state = make_state(12, true, kT0 + 50000, true, 20, true, kT0 + 60000, 0, kT0 + 60000);
+    state = make_state(12, true, kT0 + 50000, true, 20, true, kT0 + 60000, 0);
     const Event tick{EventKind::Tick, kT0 + 60500};
     const Plan planned = host.consumer().calc_schedule_plan(kBarClose, &tick, 1, true);
     CHECK("c12 plan", planned.status == Status::Ok);
@@ -215,39 +222,27 @@ void test_derivation_over_the_calendar() {
     const Plan applied = host.consumer().calc_schedule_apply(kBarClose, &tick, 1);
     CHECK("c12 apply is the plan", applied.status == Status::Ok && applied.count == planned.count);
     CHECK("c12 apply commits the state the plan left",
-          same_state(state, make_state(13, true, kT0 + 60500, true, 21, true, kT0 + 120000, 0,
-                                       kT0 + 120000)));
+          same_state(state, make_state(13, true, kT0 + 60500, true, 21, true, kT0 + 120000, 0)));
     CHECK("c12 end is the calendar's", state.open_end_ms == 1760000520000LL);
 
-    // T2 frame c21: one time advance closes bar 31 and the carry-forward bars
-    // 32, 33 and 34 the calendar yields for the quiet minutes.
-    state = make_state(21, true, 1760000470000LL, true, 31, true, 1760000520000LL, 1,
-                       1760000520000LL);
+    state = make_state(21, true, 1760000470000LL, true, 31, true, 1760000520000LL, 1);
     const Event advance{EventKind::AdvanceTime, 1760000700000LL};
     const Plan c21 = host.consumer().calc_schedule_apply(kBarCloseAndTick, &advance, 1);
     CHECK("c21", c21.status == Status::Ok);
-    CHECK("c21", c21.count == 4 && c21.points.size() == 4);
-    const std::uint64_t keys[4] = {31, 32, 33, 34};
-    const std::uint64_t ordinals[4] = {1, 0, 0, 0};
-    const std::int64_t ends[4] = {1760000520000LL, 1760000580000LL, 1760000640000LL,
-                                  1760000700000LL};
-    std::size_t rows_seen = 0;
-    for (std::size_t i = 0; i < c21.points.size() && i < 4; ++i) {
-        CHECK("c21 row", c21.points[i].event == 21 && c21.points[i].calc == i);
-        CHECK("c21 row", c21.points[i].bar_key == keys[i]);
-        CHECK("c21 row", c21.points[i].calc_ordinal == ordinals[i]);
-        CHECK("c21 row", c21.points[i].at_ms == ends[i]);
-        CHECK("c21 row", c21.points[i].phase == Phase::Pre);
-        CHECK("c21 row", c21.points[i].finality == Finality::Confirmed);
-        ++rows_seen;
+    // Source: derived: rules :224, 4 - 3 empty intervals = 1 close, on bar 31.
+    CHECK("c21", c21.count == 1 && c21.points.size() == 1);
+    if (c21.points.size() == 1) {
+        const auto& row = c21.points[0];
+        CHECK("c21 row", row.event == 21 && row.calc == 0);
+        CHECK("c21 row", row.bar_key == 31 && row.calc_ordinal == 1);
+        CHECK("c21 row", row.at_ms == 1760000520000LL);
+        CHECK("c21 row", row.phase == Phase::Pre && row.finality == Finality::Confirmed);
     }
-    CHECK("c21 rows seen", rows_seen == 4);
-    CHECK("c21 commits", same_state(state, make_state(22, true, 1760000700000LL, true, 34, false,
-                                                      0, 0, 1760000700000LL)));
+    CHECK("c21 commits", same_state(state, make_state(22, true, 1760000700000LL, true, 31, false,
+                                                      0, 0)));
 
     // One trace, two cuts: T5's e20 and e21 as one frame and as two frames.
-    const State s20 = make_state(20, true, 1760000455000LL, true, 30, true, 1760000460000LL, 4,
-                                 1760000460000LL);
+    const State s20 = make_state(20, true, 1760000455000LL, true, 30, true, 1760000460000LL, 4);
     const Event e20{EventKind::Tick, 1760000470000LL};
     const Event e21{EventKind::AdvanceTime, 1760000700000LL};
     const Event both[2] = {e20, e21};
@@ -259,14 +254,15 @@ void test_derivation_over_the_calendar() {
     const Plan frame_a2 = host.consumer().calc_schedule_apply(kBarCloseAndTick, &e21, 1);
     CHECK("cuts", frame_b.status == Status::Ok && frame_a1.status == Status::Ok
                       && frame_a2.status == Status::Ok);
-    CHECK("cuts", frame_b.points.size() == 6 && frame_a1.points.size() == 2
-                      && frame_a2.points.size() == 4);
+    // Source: derived: rules :224, two tick-event rows + one closing row = three in either cut.
+    CHECK("cuts", frame_b.points.size() == 3 && frame_a1.points.size() == 2
+                      && frame_a2.points.size() == 1);
     CHECK("cuts end in one state", same_state(state, after_b));
     CHECK("trace ordinal moved across the frames of one cut", state.trace_first == 22);
     std::size_t matched = 0;
-    if (frame_b.points.size() == 6 && frame_a1.points.size() == 2
-        && frame_a2.points.size() == 4) {
-        for (std::size_t i = 0; i < 6; ++i) {
+    if (frame_b.points.size() == 3 && frame_a1.points.size() == 2
+        && frame_a2.points.size() == 1) {
+        for (std::size_t i = 0; i < 3; ++i) {
             const native_calc::Point& b = frame_b.points[i];
             const native_calc::Point& a = i < 2 ? frame_a1.points[i] : frame_a2.points[i - 2];
             if (a.event == b.event && a.bar_key == b.bar_key
@@ -276,7 +272,7 @@ void test_derivation_over_the_calendar() {
             }
         }
     }
-    CHECK("cuts plan the same rows", matched == 6);
+    CHECK("cuts plan the same rows", matched == 3);
 }
 
 // 4: a refusal commits nothing.
@@ -285,8 +281,7 @@ void test_refusals_commit_nothing() {
     CHECK("scenario configures", run_golden(host, calc_spec()));
     host.consumer().calc_group_enable();
     State& state = NativeExecutionConsumerProbe::state(host.consumer());
-    const State seed = make_state(12, true, kT0 + 50000, true, 20, true, kT0 + 60000, 3,
-                                  kT0 + 60000);
+    const State seed = make_state(12, true, kT0 + 50000, true, 20, true, kT0 + 60000, 3);
     state = seed;
     const Event tick{EventKind::Tick, kT0 + 60500};
     const Plan bad_cadence = host.consumer().calc_schedule_apply(0, &tick, 1);
@@ -299,7 +294,7 @@ void test_refusals_commit_nothing() {
 
     // The first event of the frame fits; the second needs a key that is gone.
     state = make_state(1, false, 0, true, std::numeric_limits<std::uint64_t>::max() - 1, false, 0,
-                       0, kT0);
+                       0);
     const State nearly = state;
     const Event two[2] = {{EventKind::Bar, kT0}, {EventKind::Bar, kT0 + 60000}};
     const Plan exhausted = host.consumer().calc_schedule_apply(kBarClose, two, 2);
@@ -349,7 +344,7 @@ void test_group_belongs_to_its_run() {
 // alone: each bar event opens a lifecycle and closes it in the same event, a
 // POST row confirmed at the event's own time; bar keys 0, 1, 2 in order; nothing
 // planned for the ninety minutes between the first two events; no bar end kept
-// and no cursor moved. What a tick, a time advance or a quiet interval does on
+// after the last close. What a tick, a time advance or a quiet interval does on
 // such a timebase is not stated by the rule, and is not tested. Both ways to a
 // raw-label partition: an undetected timeframe, and tolerant labels over a
 // passthrough pairing (the second keeps a valid script timeframe whose calendar
@@ -385,7 +380,7 @@ void test_raw_label_timebase() {
             CHECK(label, row.phase == Phase::Post && row.finality == Finality::Confirmed);
         }
         CHECK(label, same_state(NativeExecutionConsumerProbe::state(host.consumer()),
-                                make_state(4, true, kT0 + 5400001, true, 2, false, 0, 0, 0)));
+                                make_state(4, true, kT0 + 5400001, true, 2, false, 0, 0)));
     }
 }
 

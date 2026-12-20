@@ -228,8 +228,8 @@ private:
 
 // A pending entry is born before an FX epoch, then fills after the broker has
 // crossed that epoch while still flat.  The flat crossing must consume the
-// rollover permanently: once margin calls are enabled after the fill, the next
-// bar must not replay the old epoch against the newly opened position.
+// rollover permanently: the bar after the fill must not replay the old
+// epoch against the newly opened position.
 class FlatEpochConsumptionProbe : public pineforge::source::PineStrategyHost {
 public:
     FlatEpochConsumptionProbe() {
@@ -332,8 +332,9 @@ public:
                            /*qty_percent=*/kNaN, /*immediately=*/true);
             after_partial_first_ = open_trade_commission(0);
             after_partial_second_ = open_trade_commission(1);
-            partial_trade_commission_ = get_trade(0).commission;
         } else if (bar_index_ == 3) {
+            // The immediate close settles after the bar 2 calculation returns.
+            partial_trade_commission_ = closed_trade_commission(0);
             strategy_entry("S", false, kNaN, kNaN, 1.0);
         } else if (bar_index_ == 4) {
             reversal_commission_ = open_trade_commission(0);
@@ -562,7 +563,7 @@ int main() {
     // E4. Snapshots follow physical pyramid slices across partial exits and
     // are replaced on reversal. The partial L1 slice pays entry fee 10 at
     // entry-time FX plus exit fee 20 at rate-2 FX, so its commission is 30;
-    // the surviving L1 fee remains 10 and L2 remains 20.
+    // the surviving L1 fee becomes 10 only after this calculation ends.
     {
         std::vector<Bar> bars = {
             mk_bar(1000, 100.0), mk_bar(2000, 100.0),
@@ -576,7 +577,8 @@ int main() {
         eng.run(bars.data(), (int)bars.size());
         CHECK(std::abs(eng.before_partial_first() - 20.0) < 1e-12);
         CHECK(std::abs(eng.before_partial_second() - 20.0) < 1e-12);
-        CHECK(std::abs(eng.after_partial_first() - 10.0) < 1e-12);
+        // Derived, not measured: until the close settles, L1 still shows 2 × 100 × 10% at rate 1.
+        CHECK(std::abs(eng.after_partial_first() - 20.0) < 1e-12);
         CHECK(std::abs(eng.after_partial_second() - 20.0) < 1e-12);
         CHECK(std::abs(eng.partial_trade_commission() - 30.0) < 1e-12);
         CHECK(eng.reversal_is_short());
@@ -586,7 +588,8 @@ int main() {
         // entry-time snapshots from the still-configured provider.
         eng.run(bars.data(), (int)bars.size());
         CHECK(std::abs(eng.before_partial_first() - 20.0) < 1e-12);
-        CHECK(std::abs(eng.after_partial_first() - 10.0) < 1e-12);
+        // Derived, not measured: the same calculation still sees both units and their full fee on reuse.
+        CHECK(std::abs(eng.after_partial_first() - 20.0) < 1e-12);
         CHECK(std::abs(eng.reversal_commission() - 20.0) < 1e-12);
     }
 
@@ -627,7 +630,7 @@ int main() {
         CHECK(std::abs(eng.observed_qty() - 99.6004) < 1e-12);
         CHECK(eng.trades() == 1);
         CHECK(eng.trade(0).exit_comment == std::string("Margin call"));
-        CHECK(eng.trade(0).exit_id == std::string("__margin_call__"));
+        CHECK(eng.trade(0).exit_id == std::string("Close position order"));
         CHECK(std::abs(eng.trade(0).qty - 0.3996) < 1e-12);
         CHECK(std::abs(eng.trade(0).exit_price - 100.0) < 1e-12);
         CHECK(eng.trade(0).exit_time == 3000);
@@ -668,9 +671,11 @@ int main() {
 
     // G3. An FX point crossed while flat is still a consumed broker event. A
     // position filled later must not inherit and replay that historical event.
-    // The zero-fee frozen-all-in opening is exempt from a fill-time trim. A
-    // stale epoch would therefore be the only event capable of wrongly closing
-    // one contract from the new 100-contract position on bar 2.
+    // The order is sized at rate 1 and fills under 1.001, so the position
+    // needs 10 more than the equity holds. That is less than one unit's
+    // margin, and the margin call at the fill takes one unit. Derived, not
+    // measured: the call is recorded on TradingView without a currency rate.
+    // Nothing more may close on bar 2, where a replayed rate would show.
     {
         std::vector<Bar> bars = {
             mk_bar(1000, 100.0),
@@ -683,10 +688,10 @@ int main() {
         CHECK(eng.set_account_currency_fx_series(timestamps, rates, 2));
         eng.run(bars.data(), (int)bars.size());
         CHECK(eng.last_error().empty());
-        CHECK(eng.trades_after_fill() == 0);
-        CHECK(std::abs(eng.qty_after_fill() - 100.0) < 1e-12);
-        CHECK(eng.observed_trades() == 0);
-        CHECK(std::abs(eng.observed_qty() - 100.0) < 1e-12);
+        CHECK(eng.trades_after_fill() == 1);
+        CHECK(std::abs(eng.qty_after_fill() - 99.0) < 1e-12);
+        CHECK(eng.observed_trades() == 1);
+        CHECK(std::abs(eng.observed_qty() - 99.0) < 1e-12);
     }
 
     // G4. Broker-open affordability uses the rate-1 paid entry fee after the
@@ -791,7 +796,7 @@ int main() {
         CHECK(eng.observed_side_short());
         CHECK(eng.trades() == 1);
         CHECK(eng.trade(0).exit_comment == std::string("Margin call"));
-        CHECK(eng.trade(0).exit_id == std::string("__margin_call__"));
+        CHECK(eng.trade(0).exit_id == std::string("Close position order"));
         CHECK(std::abs(eng.trade(0).qty - 0.3996) < 1e-12);
         CHECK(std::abs(eng.trade(0).exit_price - 100.0) < 1e-12);
         CHECK(eng.trade(0).exit_time == 3000);
@@ -880,9 +885,10 @@ int main() {
         CHECK(eng.set_account_currency_fx_series(timestamps, rates, 2));
         eng.run(bars.data(), (int)bars.size());
         CHECK(eng.last_error().empty());
-        // Flat epoch was consumed while flat: fill lands full size.
-        CHECK(eng.trades_after_fill() == 0);
-        CHECK(std::abs(eng.qty_after_fill() - 100.0) < 1e-12);
+        // As in G3: the order fills whole and the call at the fill takes one
+        // unit. Derived, not measured.
+        CHECK(eng.trades_after_fill() == 1);
+        CHECK(std::abs(eng.qty_after_fill() - 99.0) < 1e-12);
         // No stale FX broker-open liquidation on bar 2 (ts=3000). Any
         // post-fill affordability nibble is on the fill bar (ts=2000).
         bool stale_epoch_trim = false;
@@ -897,8 +903,7 @@ int main() {
         CHECK(eng.observed_qty() > 0.0);
     }
 
-    // H. Timestamped FX is currently authoritative only on ordinary
-    // historical dispatch.  Unsupported schedulers fail before on_bar runs.
+    // H. Each historical bar uses its opening rate for all calculations.
     {
         std::vector<Bar> bars = {mk_bar(1000, 100.0), mk_bar(2000, 100.0)};
         const int64_t timestamps[] = {1000, 2000};
@@ -908,8 +913,11 @@ int main() {
         CHECK(coof.set_account_currency_fx_series(timestamps, rates, 2));
         coof.enable_coof();
         coof.run(bars.data(), (int)bars.size());
-        CHECK(coof.last_error().find("calc_on_order_fills") != std::string::npos);
-        CHECK(coof.on_bar_calls() == 0);
+        // Derived from rule 3, rule 17 and rule 21 (machine play); no TradingView reading
+        CHECK(coof.last_error().empty());
+        CHECK(coof.on_bar_calls() == 3);
+        CHECK(coof.trades() == 1);
+        if (coof.trades() == 1) CHECK(coof.trade(0).exit_time == bars[1].timestamp);
 
         CarriedFxRolloverOrderingProbe magnifier;
         CHECK(magnifier.set_account_currency_fx_series(timestamps, rates, 2));

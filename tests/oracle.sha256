@@ -1,32 +1,31 @@
 {
   "files": {
-    "README.md": "36b94c5f566702ca6de6b0a3a9ccdaf44e2218786d4306e489f17b10b827468b",
+    "README.md": "3c953d4976a5a2a188c61655f34d71483be66cd5e5f06e7069ba626c95baed18",
     "test_oracle_coof.cpp": "e006f06456b5020f51034a24b3dd99732df53028c8105a32220ad48790f0a903",
     "test_oracle_day_key.cpp": "9571b0753c5e37a71446dcb8861f0a5366b461cd5bef459979ca1a3cb6317081",
-    "test_oracle_deferred_any_witnesses.cpp": "c7fc11a952d45971eb42a602bf5a37328b6527aabb1c1948e197383ff7727ab3",
+    "test_oracle_deferred_any_witnesses.cpp": "22b75fb1fd228f991e89f06bdd48c4cec29765970988097cba3378c21de931c1",
     "test_oracle_deferred_birth.cpp": "1532354df0ffafacb892072d2721f29fb185bce3a53f52ed975f6e0cd5173774",
-    "test_oracle_frozen_size.cpp": "4446e3985049c3127b41de7f9d9882bf10e4c4a54d5b20c47346e0fa4fa814b0",
-    "test_oracle_fx.cpp": "eb52ff95ad15dbbccb41b09860a31fe480178f0bf752d6141fc5efd1ac47c3aa",
+    "test_oracle_frozen_size.cpp": "b4250e373818ded22b28fce1e721b8aa86ce93aa86d161c8d57a1ccee16b2476",
+    "test_oracle_fx.cpp": "fc26d14bfd1b7baa53f330bcfe9602cae45523f1700659a5e4a64dbccf832b0e",
     "test_oracle_magnifier_barstate.cpp": "fbcee8e3395d361745ca5585900af7fdc45f30257b29ba43b7f90e4858af1f61",
-    "test_oracle_magnifier_distribution.cpp": "3ee60f78f8f15085e1cfb19e483f63cc43bafa047db9a55d49aaa6660c88af8e",
-    "test_oracle_more_than_64_fills.cpp": "ff19519d679b794423ac32a0da4f4d93537bc6b183f397f626025ba98c12e24c",
-    "test_oracle_pooc_freeze.cpp": "ade0602dd3c4237c87e7a57cd593e768d798625da0cbde7dcc3853442da7ea28",
-    "test_oracle_pooc_immediate.cpp": "abdf7d6f6693653d29bb36c92cb69bb6acb78a10c4e8754d85bce90a166932a8",
+    "test_oracle_magnifier_distribution.cpp": "9e9abd374d661d84cb5fc98fd764441ece2886042221dc8d77d940a22a8fd941",
+    "test_oracle_more_than_64_fills.cpp": "012e00718e59f1c0750adfe973a33ed534c7a7b553c0cc810283b10d77817d0a",
+    "test_oracle_pooc_freeze.cpp": "65f4fb11be801715fc6b45ee340cf69611dac100f0252029a3ab54ab82a9f685",
+    "test_oracle_pooc_immediate.cpp": "fb3ac00970cdd71f6a37a7065e0c39835d2ad1c82732aaeefdda3b496fe48faf",
     "test_oracle_relative_exit.cpp": "67c28772bfd2b422bef440689b26b08df08a39d1d9a54bfd45f5331f8cbef3a6",
-    "test_oracle_reversal_close_only.cpp": "1c36918ed0caa6e678ec373f8117c1f832570f0bc7aa48d0a732e8c0db83cce9",
-    "test_oracle_reversal_later_tick.cpp": "ca45d16f8823a2d88cfc398408f71897dcbc26e140459b5f81860896474bd774",
-    "test_oracle_reversal_replaced_percent.cpp": "8045db56eab804901b002585e67eb29331c1491b3f1dcd35deb2820e01aea501",
+    "test_oracle_reversal_close_only.cpp": "2a051039a81b6a382f5a326518b85d82c2c02fb4e34e59ac0303892a57785dc5",
+    "test_oracle_reversal_replaced_percent.cpp": "4d9f92dd5c6567b54e18c0abd883ef86053a17746b465bb129c0788bb1aed58b",
     "test_oracle_reversal_same_bar_tx.cpp": "775150f02e5a3ad7fd3c46cc7786a4d03857a2a66aaf3a627743a08831d3161b",
-    "test_oracle_short_seed.cpp": "b35ef394fe5717e31aee9f368ee03fadcafca0d3e3b064194a832cef3654b3f2",
-    "test_oracle_short_seed_percent.cpp": "ba24c10847dc5b2364243274b09f488f75f0737951c754a6a809f8ab280ec591",
-    "test_oracle_stop_snapshot.cpp": "d3a14a771538873144c8f03a9d8cf391256e9967ad31a03e29e1ed46359daf1d"
+    "test_oracle_short_seed.cpp": "a8dc3a8c6caba6cd17aeca79f189227b020331e1f47f4b7a60f92a91510dda84",
+    "test_oracle_short_seed_percent.cpp": "8f9103ad5e1a5f38c09dc2cb4cc02c6fe5d04263b5f67d842c4080eeeb72ee0a",
+    "test_oracle_stop_snapshot.cpp": "27b0f27bd4ec032c0040a08a81acdaa9cc1577e528c94603755d5d3c0d171f52"
   },
   "schema": "pineforge-r4-d-oracle-tree/v2",
-  "treeSha256": "2eb66a73954903755c9f3160a8785add29a0d7ce411da58d1daf41a3c80066e4",
+  "treeSha256": "0ec9ee42a0208373466b96177c56f809845f4105d701788f9910fcbfaf491989",
   "privateFixtureAbsent": [
     "test_oracle_day_key.cpp",
     "test_oracle_reversal_same_bar_tx.cpp",
     "test_oracle_stop_snapshot.cpp"
   ],
-  "treeSha256WithoutPrivate": "ddb93df673e81b1af6d4afd0016b66a324799caf89dd0d50c61fe454b62d8d78"
+  "treeSha256WithoutPrivate": "4dd1d6503eada9f7e5acac9825dc1cec9029fd2ed9ca502c3aa421c19a6dfea7"
 }

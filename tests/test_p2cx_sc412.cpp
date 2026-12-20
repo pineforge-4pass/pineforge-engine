@@ -8,6 +8,7 @@
 #include "p2cx_sc412_io.hpp"
 
 #include <pineforge/detail/disk_id_table.hpp>
+#include "standalone_tree_slab.hpp"
 #include <pineforge/detail/disk_resident_id_table.hpp>
 #include <pineforge/detail/id_pair_store.hpp>
 
@@ -905,7 +906,7 @@ void bypass() {
     ScratchManifest manifest;
     manifest.U = 4; manifest.B_U = 32;
     manifest.K_e = 4; manifest.B_e = 32;
-    auto slab = std::make_shared<ScratchSlab>(manifest);
+    auto slab = std::make_shared<cohort_fixture::TreeSlab>(manifest);
     const auto slab_run = [&](std::size_t bytes) {
         auto tree = table_with_cache<DiskIdTable<std::uint64_t>>(bytes);
         tree.bind_scratch(slab, ScratchResource::cohort);

@@ -138,6 +138,19 @@ static void test_min_clamp_to_2() {
     CHECK(pts.size() == 2);
     CHECK(near(pts[0], 100.0));
     CHECK(near(pts[1], 105.0));
+
+    const auto dist = MagnifierDistribution::UNIFORM;
+    const auto weighted = [&](int base, int low, int high) {
+        CHECK(sample_price_path_volume_weighted(bar, base, 250, low, high, dist) == pts);
+        std::vector<double> out(8);
+        sample_price_path_volume_weighted(bar, base, 250, low, high, dist, out);
+        CHECK(out == pts);
+    };
+    weighted(1, 2, 16);
+    weighted(0, 5, 16);
+    weighted(4, 6, 5);
+    weighted(4, 1, 16);
+    weighted(4, 1, 1);
 }
 
 // ─── Degenerate bar ──────────────────────────────────────────────────────────

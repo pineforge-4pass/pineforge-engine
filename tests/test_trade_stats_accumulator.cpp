@@ -187,7 +187,8 @@ void trade_stats_agree_with_the_reference() {
          trade(9, 9, 3.0, 2.0, true),
          trade(10, 12, -4.0, -3.0, true),
          trade(13, 14, -2.0, -1.0, true)},
-        // A different sum grouping loses the unit PnL in this sequence.
+        // expectation corrected: 1 -> 0, because the unit rounds away
+        // when added to the gains before the loss offsets them.
         {trade(0, 1, 0x1p53, 0x1p53, true, 0x1p53),
          trade(2, 3, -0x1p53, -0x1p53, true, 0.25),
          trade(4, 5, 1.0, 1.0, true, 0.25)}};

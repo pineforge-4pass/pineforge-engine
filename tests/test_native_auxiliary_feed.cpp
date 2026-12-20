@@ -68,7 +68,8 @@ void test_finer_series_is_built_from_the_feed() {
     TimeframeAggregator oracle("5", "1", "UTC", "24x7");
     std::vector<Bar> oracle_buckets;
     for (std::size_t i = 0; i < minutes.size(); ++i) {
-        const std::int64_t next = i + 1 < minutes.size() ? minutes[i + 1].timestamp : 0;
+        std::optional<std::int64_t> next;
+        if (i + 1 < minutes.size()) next = minutes[i + 1].timestamp;
         const AggregatedBar step = oracle.feed(minutes[i], next);
         if (step.is_complete) oracle_buckets.push_back(step.bar);
     }

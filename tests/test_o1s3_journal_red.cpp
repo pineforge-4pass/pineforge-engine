@@ -178,7 +178,7 @@ struct Wire {
     VALUE(no::EventId, x.run, x.ordinal)
     VALUE(no::Birth, x.acceptance_ordinal, x.decision_time_lower_bound)
     VALUE(no::CohortHandle, x.value)
-    VALUE(no::Transact, x.signed_units)
+    VALUE(no::Transact, x.signed_units, x.roundoff)
     VALUE(no::ReverseTo, x.signed_units)
     VALUE(no::HostSized, x.kind, x.side)
     VALUE(no::CashValue, x.cash)
@@ -193,21 +193,20 @@ struct Wire {
     VALUE(no::TrailTicks, x.ticks)
     VALUE(no::Trail, x.offset, x.arm_price, x.ticks, x.best_seed)
     VALUE(no::FromOwnerFill, x.offset, x.ticks, x.rounding)
-    VALUE(no::PointBudget, x.units)
     VALUE(no::WaitForApplied, x.parent, x.visibility, x.first_match, x.scope)
     VALUE(no::BindOpening, x.opening, x.cycle)
     VALUE(no::BindOpenings, x.openings, x.cycle, x.external_openings)
     VALUE(no::BindCohort, x.cohort)
     VALUE(no::Member, x.group, x.cohort, x.effect)
     VALUE(no::Request, x.intent, x.label, x.comment, x.trigger, x.capacity,
-          x.owner, x.group, x.anchor)
+          x.owner, x.group, x.anchor, x.fill_priority.open, x.fill_priority.path)
     VALUE(pineforge::NativeCoordinate, x.ordinal, x.interval_index, x.input_interval_index,
           x.open_ms, x.eligible_open_ms, x.last_traded_close_ms, x.next_period_open_ms,
           x.next_input_open_ms, x.effective_time_ms, x.source_price_time_ms,
           x.provenance, x.path_phase, x.completion)
     VALUE(no::MatchCursor, x.point, x.t)
-    VALUE(no::RemainingUnits, x.q)
-    VALUE(no::RemainingProjectionUnits, x.q)
+    VALUE(no::RemainingUnits, x.q, x.roundoff)
+    VALUE(no::RemainingProjectionUnits, x.q, x.roundoff)
     VALUE(no::Wait, x.parent)
     VALUE(no::ArmedTransaction, x.parent, x.cause, x.cause_cursor)
     VALUE(no::BookClose, x.cycle, x.side, x.binding_event, x.binding_cursor)
@@ -262,9 +261,9 @@ struct Wire {
     VALUE(no::TermsResolvedEvent, x.ordinal, x.definition, x.cursor, x.input,
           x.prior_adjustment_ids, x.pending_total, x.effective_deduction,
           x.remaining_before, x.remaining_after, x.allowance_after)
-    VALUE(no::MarginCallEvent, x.ordinal, x.definition, x.applied, x.cursor, x.side,
-          x.mark, x.equity, x.required, x.liquidation_price, x.units,
-          x.position_before, x.position_after)
+    VALUE(no::MarginCallEvent, x.id, x.bar_time_ms, x.units, x.fill_price, x.equity,
+          x.required, x.ticket)
+    VALUE(no::MarginCallReceipt, x.ordinal, x.definition, x.applied, x.cursor, x.call)
     VALUE(no::NativeRiskEvent, x.ordinal, x.kind, x.limit, x.observed, x.day_ordinal, x.cursor)
 #undef VALUE
 #undef EMPTY
@@ -637,21 +636,23 @@ struct StoreValue final : pd::ScratchByteSource {
         return store.read(handle, pd::ScratchField::value, offset, out);
     }
 };
-// An arbitrarily long, independently spelled rejected attempt. Only its 48-byte
-// prefix and 72-byte suffix exist in memory. The comment is a byte formula,
+// An arbitrarily long, independently spelled rejected attempt. Only its 56-byte
+// prefix and 88-byte suffix exist in memory. The comment is a byte formula,
 // so neither the producer nor its oracle owns a maximum-record-sized string.
 // expectation corrected (#1186): the record carries decision_bar_index and decision_time_ms.
+// The amount carries its roundoff word, and the request ends with its open and
+// path fill-point priorities after the anchor.
 class LongNativeAttempt final : public pd::ScratchByteSource {
 public:
     LongNativeAttempt(std::uint64_t ordinal, std::uint64_t length) : length_(length) {
-        require(length <= std::numeric_limits<std::uint64_t>::max() - 120,
+        require(length <= std::numeric_limits<std::uint64_t>::max() - 144,
                 "procedural input length is representable");
-        const std::array<std::uint64_t, 6> words{{1, ordinal, 2, bits(-0.0), 0, length}};
+        const std::array<std::uint64_t, 7> words{{1, ordinal, 2, bits(-0.0), 0, 0, length}};
         for (std::size_t j = 0; j != words.size(); ++j)
             for (unsigned i = 0; i != 8; ++i)
                 prefix_[8 * j + i] = static_cast<std::byte>((words[j] >> (8 * i)) & 255);
     }
-    std::uint64_t size() const noexcept override { return 120 + length_; }
+    std::uint64_t size() const noexcept override { return 144 + length_; }
     ScratchStatus read(std::uint64_t offset, ScratchBuffer out) const noexcept override {
         if (offset > size() || out.size > size() - offset || (out.size && !out.data))
             return ScratchStatus::programming_error;
@@ -665,7 +666,7 @@ public:
         return ScratchStatus::ok;
     }
 private:
-    std::array<std::byte, 48> prefix_{};
+    std::array<std::byte, 56> prefix_{};
     std::uint64_t length_;
 };
 void equals_bytes(const pd::ScratchByteSource& source, const Bytes& model) {
@@ -768,6 +769,7 @@ std::vector<no::CommandEvent> native_examples(const no::RunIdentity& run) {
     request.comment = text(12307, 5);
     auto before = definition(run, 17, request, 91);
     auto changed = std::make_shared<no::RequestDefinition>(*before);
+    changed->request.intent = no::Flatten{};
     changed->request.trigger = no::Trail{0.0, -0.0, no::TrailTicks{3.25}, 102.5};
     changed->request.comment = text(12299, 7);
     changed->predecessor = no::RequestHandle{run, 9};
@@ -839,20 +841,22 @@ std::vector<no::CommandEvent> native_examples(const no::RunIdentity& run) {
          {201.75, 31.25, no::OpeningShape::CloseOpposite, no::ExecutionGridPolicy::ExplicitUnits}},
         adjustments, 12.5, 7.25, no::RemainingProjectionDeferred{},
         no::RemainingProjectionUnits{24}, no::AllowanceDeferred{997}});
-    events.emplace_back(no::MarginCallEvent{0, after, cause, cursor, no::Side::Short,
-        51.25, -77.5, 81.75, 57, 3.25, -11, -7.75});
+    events.emplace_back(no::MarginCallReceipt{0, after, cause, cursor,
+        no::MarginCallEvent{text(33, 41), 1700000123000, 3.25, 51.25, -77.5, 81.75, 4093}});
     events.emplace_back(no::NativeRiskEvent{0, no::RiskLimitKind::MaxIntradayLoss,
         binary64(0x7ff8000000000041ULL), binary64(0xfff8000000000083ULL), -917, cursor});
 
     // Nested alternatives and optional absences are values too.
+    no::Sized unreserved{no::Side::Short, no::EquityFraction{0.125}};
+    unreserved.reserve_percent_fee = false;
     const std::vector<no::OrderIntent> intents{
-        no::Flatten{}, no::Reduce{no::OwnerOpenedUnits{}}, no::Reduce{no::ExplicitUnits{9}},
+        no::Transact{-0.0}, no::Reduce{no::OwnerOpenedUnits{}}, no::Reduce{no::ExplicitUnits{9}},
         no::Reduce{no::ScopeFraction{0.25, no::ScopeClaim::NetOfSiblings, no::ScopeBasis::AtAcceptance}},
-        no::Transact{-0.0}, no::ReverseTo{-5},
+        no::Flatten{}, no::ReverseTo{-5},
         no::HostSized{no::HostSizedKind::Open, no::Side::Short},
         no::Sized{no::Side::Long, no::CashValue{321}, no::SizeTime::AtAcceptance,
                   no::SizePrice::SignalOnTick, no::ExecutionGridPolicy::ExplicitUnits, true},
-        no::Sized{no::Side::Short, no::EquityFraction{0.125}}};
+        unreserved};
     const std::vector<no::Trigger> triggers{no::Market{}, no::Limit{31.5, true, true},
         no::Stop{33.75}, no::StopLimit{35, 34}, no::Trail{1.5, std::nullopt}};
     const std::vector<no::Owner> owners{no::Independent{},
@@ -864,8 +868,6 @@ std::vector<no::CommandEvent> native_examples(const no::RunIdentity& run) {
         auto attempted = request;
         attempted.intent = intents[i]; attempted.trigger = triggers[i % triggers.size()];
         attempted.owner = owners[i % owners.size()];
-        attempted.capacity = i % 2 ? no::Capacity{no::PointBudget{3.25}}
-                                   : no::Capacity{no::ImmediateRemaining{}};
         attempted.group = i % 2 ? no::Group{no::Member{41, -7, no::GroupEffect::Reduce}}
                                 : no::Group{no::NoGroup{}};
         attempted.anchor = i % 2 ? no::TriggerAnchor{no::FromOwnerFill{-2.75, true,
@@ -1040,6 +1042,33 @@ struct NativeDriver {
         install(core.prepare_group_effect(cause, recipient, ordinal));
         require(ordinal == at + 1, "one ordered deferred receipt per effect");
         return at;
+    }
+    // Market orders and children still waiting for their owner are not
+    // standing group members. A priced fraction stands now, with its size
+    // deferred until matching. Keep the owner's bind/arm events separate.
+    no::RequestHandle deferred_member() {
+        no::Request request{no::Reduce{no::ScopeFraction{1.0}}, "fraction", ""};
+        request.trigger = no::Limit{100};
+        request.group = no::Member{1, 2, no::GroupEffect::Reduce};
+        return submit(request);
+    }
+    no::RequestHandle waiting_child(const no::RequestHandle& parent) {
+        no::Request request{no::Reduce{no::OwnerOpenedUnits{}}, "child", ""};
+        request.owner = no::WaitForApplied{parent};
+        return submit(request);
+    }
+    void resolve_member(const no::RequestHandle& member, std::size_t links) {
+        no::EvaluationContext context;
+        context.cursor.point.ordinal = ordinal + 1;
+        no::TermsResolvedInput input;
+        input.raw_price = input.default_resolved_price = input.terms.resolved_price = 100;
+        input.terms.units = 4096;
+        const auto at = ordinal;
+        install(core.prepare_terms(member, context, input, ordinal));
+        const auto* event = std::get_if<no::TermsResolvedEvent>(core.event_at({run, at}));
+        require(ordinal == at + 1 && event && event->pending_total == 0.5 * links
+                && event->effective_deduction == event->pending_total,
+                "one resolution deducts the entire deferred chain");
     }
     void resolve(const no::EventId& cause, const no::RequestHandle& parent,
                  const no::RequestHandle& child) {
@@ -1222,13 +1251,12 @@ void s3_journal_islands_fixed_under_pins_red() {
                  + 4 * sizeof(void*))
             + 4 * (sizeof(no::CommandEvent) + sizeof(no::LiveRequest))
             + 2 * sizeof(ad::CommandCapture) + 512;
-        // prepare_codec_frames constructs the pending tails and controls
-        // before constructed(). Reads of the spilled receipt log later add
-        // one lazy slab: 64 * line_bytes(4 * sizeof(uint64_t)), since
-        // ReceiptRec stores cause, recipient, outcome and effect. This
-        // fixture creates no successor rows and only one chain segment, so
-        // neither of the other two committed-row caches allocates.
-        const auto receipt_cache_bytes = pineforge::CacheDefaults{}.receipt_tail_pages.capacity_bytes;
+        // expectation corrected: one tag per receipt -> one per eight receipts,
+        // because the default tail groups eight four-word records per read.
+        constexpr auto receipt_bytes = 4 * sizeof(std::uint64_t);
+        const auto payload = pineforge::CacheDefaults{}.receipt_tail_pages.payload_bytes(receipt_bytes);
+        const auto receipt_cache_bytes =
+            pineforge::CacheCapacity::from_payload(8 * receipt_bytes, payload).capacity_bytes;
         const auto w = native_store.stats().resident_bytes + admission_store.stats().resident_bytes;
         heap.constructed();
         const auto census = [&] {
@@ -1241,10 +1269,7 @@ void s3_journal_islands_fixed_under_pins_red() {
             heap.flat(native_store, admission_store, w, frames + receipt_cache_bytes);
         };
         const auto parent = driver.submit(parent_input);
-        no::Request child_input{no::Reduce{no::OwnerOpenedUnits{}}, "child", ""};
-        child_input.owner = no::WaitForApplied{parent};
-        child_input.group = no::Member{1, 2, no::GroupEffect::Reduce};
-        const auto child = driver.submit(child_input);
+        const auto child = driver.deferred_member();
         std::optional<no::EventId> previous;
         std::size_t noted = 0;
         for (std::size_t i = 0; i != population; ++i) {
@@ -1305,8 +1330,10 @@ void s3_journal_islands_fixed_under_pins_red() {
         const auto last = adapter.*access(AdmissionLast{});
         adapter.admission_journal.retire_prefix(count, digest, last);
         census(); // Includes retained vector capacity after clear, not just size.
+        const auto waiting = driver.waiting_child(parent);
         const auto parent_fill = driver.fill(parent, 4096);
-        driver.resolve(parent_fill, parent, child);
+        driver.resolve(parent_fill, parent, waiting);
+        driver.resolve_member(child, population);
         note(consumer, noted);
         consumer.acknowledge_events(std::numeric_limits<std::uint64_t>::max());
         (consumer.*access(NativeRetire{}))();
@@ -1584,10 +1611,7 @@ void s3_native_window_dependency_frontier_red() {
         std::vector<std::pair<std::uint64_t, unsigned>> rows;
         std::vector<no::EventId> receipts;
         const auto parent = driver.submit(limit(4096, 50)); rows.emplace_back(1, 0);
-        no::Request child_input{no::Reduce{no::OwnerOpenedUnits{}}, "child", ""};
-        child_input.owner = no::WaitForApplied{parent};
-        child_input.group = no::Member{1, 2, no::GroupEffect::Reduce};
-        const auto child = driver.submit(child_input); rows.emplace_back(2, 0);
+        const auto child = driver.deferred_member(); rows.emplace_back(2, 0);
         no::EventId first_cause;
         for (std::size_t i = 0; i != links; ++i) {
             auto source = limit(0.5, 60);
@@ -1641,17 +1665,22 @@ void s3_native_window_dependency_frontier_red() {
         (consumer.*access(NativeRetire{}))();
         verify(policy == pineforge::NativeEventRetention::Window ? 4 : 0);
         const auto before_resolution = core.history_end();
+        rows.emplace_back(driver.ordinal, 0);
+        const auto waiting = driver.waiting_child(parent);
         const auto expected_parent_fill = driver.ordinal;
         const auto cause = driver.fill(parent, 4096);
         rows.emplace_back(expected_parent_fill, 9);
         const auto bound_ordinal = driver.ordinal;
-        driver.resolve(cause, parent, child);
+        driver.resolve(cause, parent, waiting);
         rows.emplace_back(bound_ordinal, 14); rows.emplace_back(bound_ordinal + 1, 15);
+        const auto resolution = driver.ordinal;
+        driver.resolve_member(child, links);
+        rows.emplace_back(resolution, 16);
         note(consumer, before_resolution);
-        require(core.prior_adjustment_count({run, bound_ordinal}) == receipts.size(),
+        require(core.prior_adjustment_count({run, resolution}) == receipts.size(),
                 "resolved chain has every original receipt");
         std::size_t visited = 0;
-        const bool found = core.visit_prior_adjustments({run, bound_ordinal}, [&](const no::EventId& id) {
+        const bool found = core.visit_prior_adjustments({run, resolution}, [&](const no::EventId& id) {
             require(visited < receipts.size() && id == receipts[visited],
                     "resolved adjustment ids retain original chain order");
             ++visited; return true;
@@ -1804,10 +1833,7 @@ void s3_native_digest_survives_nonzero_base_red() {
             (void)core.retire_history(core.last_ordinal());
             require(core.history_base() != 0, "fixture establishes a real unavailable prefix");
             const auto parent = driver.submit(limit(4096, 50)); events.event(0, 0); check();
-            no::Request child_input{no::Reduce{no::OwnerOpenedUnits{}}, "child", ""};
-            child_input.owner = no::WaitForApplied{parent};
-            child_input.group = no::Member{1, 2, no::GroupEffect::Reduce};
-            const auto child = driver.submit(child_input); events.event(0, 0); check();
+            const auto child = driver.deferred_member(); events.event(0, 0); check();
             for (std::size_t i = 0; i != 33; ++i) {
                 auto source = limit(0.5, 60);
                 source.group = no::Member{1, 1, no::GroupEffect::Reduce};
@@ -1826,6 +1852,7 @@ void s3_native_digest_survives_nonzero_base_red() {
                 check();
                 notifications.clear();
             }
+            const auto waiting = driver.waiting_child(parent); events.event(0, 0); check();
             const auto parent_position = core.history_end();
             const auto cause = driver.fill(parent, 4096);
             auto& notifications = consumer.*access(NativeNotifications{});
@@ -1833,8 +1860,10 @@ void s3_native_digest_survives_nonzero_base_red() {
             notifications.back().ordinal = cause.ordinal;
             notifications.back().history_index = parent_position;
             events.event(9, 1 | (std::uint64_t{1} << 8)); check();
-            driver.resolve(cause, parent, child);
+            driver.resolve(cause, parent, waiting);
             events.event(14, 0); events.event(15, 0); check();
+            driver.resolve_member(child, 33);
+            events.event(16, 0); check();
             notifications.clear();
             (consumer.*access(NativeRetire{}))();
             require(core.group_effect_receipt_count() == groups.count

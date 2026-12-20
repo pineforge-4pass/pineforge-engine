@@ -5,6 +5,7 @@
 
 #include <pineforge/metrics_stream.hpp>
 #include <pineforge/run_failure.hpp>
+#include "equity_stats_reference.hpp"
 
 #include <algorithm>
 #include <cerrno>
@@ -127,30 +128,23 @@ void random_access_read_cost(const pineforge::metrics::ScratchCurveRegion& regio
 
 void extremes_read_cost(const pineforge::metrics::ScratchCurveRegion& region,
                         const std::vector<pf_equity_point_t>& points) {
-    pf_equity_point_t held = points.back();
-    held.time_ms += 1;
-    held.equity = points.back().equity + 17.0;
-    double expected[] = {10000.0, 10000.0, 0.0, 0.0};
-    const auto fold = [&](double equity) {
-        if (equity > expected[0]) {
-            expected[0] = equity;
-            expected[1] = equity;
-        }
-        if (equity < expected[1]) expected[1] = equity;
-        const double drawdown = expected[0] - equity;
-        if (drawdown > expected[2]) expected[2] = drawdown;
-        const double runup = equity - expected[1];
-        if (runup > expected[3]) expected[3] = runup;
-    };
-    for (const auto& point : points) fold(point.equity);
-    fold(held.equity);
-    // The extremes check builds its own default-capacity window over the
-    // prefix and exposes no read counter of its own: its backing reads are the
-    // forward-pass reads bounded by curve_pass_read_cost, over the same window
-    // class. This row pins that the check still folds every point exactly (it
-    // throws on a mismatch) after the window changes.
-    rs::check_scratch_equity_extremes(region, &held, 10000.0, expected);
-    std::printf("curve extremes points=%zu exact\n", points.size());
+    const rs::ScratchCurveWindow curve(region);
+    // The rise ends at 10000 and the drop starts at 10100.
+    const pineforge::metrics::EquityExtremes path{135, 17, 1.35, 17.0 / 10100 * 100};
+    const auto n = static_cast<std::int64_t>(points.size());
+    const auto result = pineforge::metrics::compute_equity_stats(
+        curve, n, 10000, "UTC", 1, 1, 0, 0, n, &path);
+    require(result.max_equity_runup == 135 && result.max_equity_drawdown == 17,
+            "crossing a scratch page lost the execution extremes");
+    // Only one drop is supplied: 17 from a peak of 10100 under either rule.
+    require(result.max_equity_drawdown_pct == 17.0 / 10100 * 100.0,
+            "scratch metrics lost the winning peak");
+    const auto expected = equity_stats_reference::compute_equity_stats(
+        points.data(), n, 10000, "UTC", 1, 1, 0, 0);
+    const auto points_only = pineforge::metrics::compute_equity_stats(
+        curve, n, 10000, "UTC", 1, 1, 0, 0, n);
+    require(points_only.max_equity_drawdown_pct == expected.max_equity_drawdown_pct,
+            "scratch metrics lost the point-only peak");
 }
 
 std::vector<pf_equity_point_t> bit_pattern_points(std::size_t count) {

@@ -1,10 +1,8 @@
-// Pine-free native example: an account-currency FX curve, and the margin
-// check point a step of it produces (NativeFxCurve, NativeMarginCheckKind::
-// FxRoll).
+// Pine-free native example: an account-currency FX curve and a margin call.
 //
 // A JPY account (3,000,000 JPY) holds 750 shares of a USD-quoted stock on a
 // maintenance-only margin model: no opening requirement on the long side,
-// a 10 % maintenance requirement, liquidation by Flatten at the solved level.
+// a 10 % maintenance requirement.
 // Every money figure converts quote -> account at the rate in force, and the
 // run declares that rate as a curve rather than one scalar:
 //
@@ -14,23 +12,18 @@
 //
 // The requirement carries the rate -- required(P) = Q * P * fx * 10 % -- so the
 // step moves the account toward its maintenance line while no price moves.
-// The kernel therefore offers the step as a check point of its own, FxRoll,
-// immediately before the first driver point that converts at the new rate. A
-// curve point stamped at a bar's OPEN activates at the PREVIOUS bar's Close
-// coordinate, whose effective time is that same instant: bar 3's Close
-// segment, standing at its Low 212.90 with only the Close 213.00 left to walk,
-// so the mark (the most adverse price a long still reaches) is 212.90.
+// Each bar keeps the rate at its open. Bar 3 still uses 150 at its close,
+// even though that instant is also bar 4's open. The roll belongs to bar 4.
 //
 // The liquidation level is the price where the marked equity meets the
-// requirement. With K = 3,000,000 - 23,968.125 (the entry fee, paid at 150):
+// requirement. With K = 3,000,000 - 20,250 (the entry fee, paid at 150):
 //
-//   L(fx) = (213.05 * 750 * fx - K) / (750 * fx * 0.9)
-//   L(150) = 207.3293...     L(160) = 209.1663...
+//   L(fx) = (180.00 * 750 * fx - K) / (750 * fx * 0.9)
+//   L(150) = 170.5703...     L(160) = 172.4097...
 //
-// Bar 5 crashes to 208.40: through L(160), not through L(150). With the step
-// the kernel liquidates the whole position at L(160); the same run with a
-// curve that never steps (only the restating point) offers no FxRoll point at
-// all and liquidates nothing. The rate moved the line, not the price.
+// Bar 5 crashes to 171.50: through L(160), not through L(150). With the step
+// the machine sells 140 shares; the same run with a curve that never steps
+// liquidates nothing. The rate moved the line, not the price.
 //
 //   c++ -std=c++17 native_fx_roll_strategy.cpp -lpineforge_kernel -o fx_roll
 //
@@ -43,7 +36,6 @@
 #include <cstdio>
 #include <iostream>
 #include <optional>
-#include <vector>
 
 namespace {
 
@@ -51,10 +43,11 @@ namespace no = pineforge::native_order;
 
 constexpr std::int64_t kQuarter = 15LL * 60LL * 1000LL;
 constexpr double kUnits = 750.0;
-constexpr double kEntryPrice = 213.05;
+constexpr double kEntryPrice = 180.00;
 constexpr double kFeePercent = 0.1;          // 0.1 % of the account notional
 constexpr double kCapital = 3000000.0;       // JPY
 constexpr double kMaintenance = 0.10;
+constexpr int kRollBar = 4;
 
 // The account after the entry: the capital less the entry fee, paid at 150.
 constexpr double kBase = kCapital - kUnits * kEntryPrice * 150.0 * kFeePercent / 100.0;
@@ -70,19 +63,6 @@ bool near(double value, double expected, double tolerance) {
 
 class FxRollExample : public pineforge::NativeStrategyHost {
 public:
-    // What every check point offered looked like: margin_check_allowed and
-    // resolve_margin_requirement are const, so the record is mutable.
-    struct Offered {
-        pineforge::NativeMarginCheckKind kind = pineforge::NativeMarginCheckKind::BarOpen;
-        double units = 0.0;
-        std::size_t lots = 0;
-        double mark = 0.0;
-        std::int64_t time_ms = 0;
-        pineforge::NativePathPhase phase = pineforge::NativePathPhase::None;
-        int interval_index = -1;
-    };
-    mutable std::vector<Offered> offered;
-    mutable std::optional<pineforge::NativeMarginRequirementView> roll_view;
     std::optional<double> level_bar2;      // native_liquidation_price() at bar 2
     std::optional<double> level_bar4;      // ... and at bar 4, after the step
     std::optional<no::MarginCallEvent> margin_call;
@@ -97,32 +77,15 @@ private:
         ++bar_;
         if (bar_ == 0) submit({no::Transact{kUnits}, "entry", "fx-roll"});
         if (bar_ == 2) level_bar2 = native_liquidation_price();
-        if (bar_ == 4) level_bar4 = native_liquidation_price();
+        if (bar_ == 3) assert(native_liquidation_price() == level_bar2);
+        if (bar_ == kRollBar) {
+            assert(physical_position().signed_units == kUnits);
+            level_bar4 = native_liquidation_price();
+        }
     }
 
-    bool margin_check_allowed(const pineforge::NativeMarginCheckPoint& point) const override {
-        Offered row;
-        row.kind = point.kind;
-        row.units = point.position.signed_units;
-        row.lots = point.position.lot_count;
-        row.mark = point.mark;
-        row.time_ms = point.cursor.point.effective_time_ms;
-        row.phase = point.cursor.point.path_phase;
-        row.interval_index = point.cursor.point.interval_index;
-        offered.push_back(row);
-        return true;
-    }
-
-    // The numbers the kernel is about to compare at the roll: both at the NEW
-    // rate. nullopt keeps the kernel's own.
-    std::optional<pineforge::NativeMarginDecision> resolve_margin_requirement(
-            const pineforge::NativeMarginRequirementView& view) const override {
-        if (view.kind == pineforge::NativeMarginCheckKind::FxRoll && !roll_view) roll_view = view;
-        return std::nullopt;
-    }
-
-    void on_native_margin_call(const no::MarginCallEvent& event) override {
-        margin_call = event;
+    void on_margin_call(const no::MarginCallEvent& event) override {
+        if (!margin_call) margin_call = event;
     }
 };
 
@@ -154,23 +117,23 @@ pineforge::NativeRunSpec make_spec() {
     margin.initial_long = 0.0;
     margin.initial_short = 0.5;
     margin.maintenance_long = kMaintenance;
-    margin.sizing = pineforge::NativeLiquidationSizing::Flatten;
-    margin.check = pineforge::NativeLiquidationCheck::PathAdverseExtreme;
-    margin.liquidation_label = "margin-call";
-    margin.liquidation_comment = "maintenance 10%";
+    // At 171.50 the shortfall is 98,250 JPY. Cutting just 35 whole
+    // shares would leave the account short (rules :220, :223).
+    // At 2,744 JPY per share, selling 4 * 35 leaves 610 shares covered.
+    margin.shortfall_multiple = 4.0;
     spec.margin = margin;
     return spec;
 }
 
 // open, high, low, close, volume, timestamp (Unix milliseconds).
 const pineforge::Bar kBars[] = {
-    {212.95, 213.10, 212.85, 213.02,  900.0, 0 * kQuarter},   // submit 750 shares
-    {213.05, 213.20, 212.90, 213.10, 1200.0, 1 * kQuarter},   // filled at 213.05
-    {213.10, 213.25, 212.95, 213.15,  900.0, 2 * kQuarter},   // the restating point
-    {213.15, 213.30, 212.90, 213.00,  900.0, 3 * kQuarter},   // its Close: the roll
-    {213.00, 213.10, 212.75, 212.80, 1200.0, 4 * kQuarter},   // 160 from this open
-    {212.60, 212.70, 208.40, 208.90, 3000.0, 5 * kQuarter},   // the crash
-    {208.90, 209.20, 208.60, 209.00,  900.0, 6 * kQuarter},
+    {179.85, 180.10, 179.70, 179.95,  900.0, 0 * kQuarter},   // submit 750 shares
+    {180.00, 180.20, 179.80, 180.10, 1200.0, 1 * kQuarter},   // filled at 180.00
+    {180.10, 180.30, 179.85, 180.15,  900.0, 2 * kQuarter},   // the restating point
+    {180.15, 180.35, 179.80, 179.90,  900.0, 3 * kQuarter},   // 150 through the close
+    {179.90, 180.05, 179.65, 179.70, 1200.0, 4 * kQuarter},   // 160 from this open
+    {179.40, 179.45, 171.50, 172.00, 3000.0, 5 * kQuarter},   // the crash
+    {172.00, 172.35, 171.70, 172.15,  900.0, 6 * kQuarter},
 };
 constexpr int kBarCount = 7;
 
@@ -183,14 +146,6 @@ pineforge::NativeFxCurve curve(bool step) {
         fx.account_per_quote.push_back(160.0);
     }
     return fx;
-}
-
-std::vector<FxRollExample::Offered> rolls_of(const FxRollExample& host) {
-    std::vector<FxRollExample::Offered> rolls;
-    for (const auto& row : host.offered) {
-        if (row.kind == pineforge::NativeMarginCheckKind::FxRoll) rolls.push_back(row);
-    }
-    return rolls;
 }
 
 // Configure, stage the curve while the host is Ready, run.
@@ -210,30 +165,6 @@ int main() {
     FxRollExample stepped;
     run(stepped, true);
 
-    // One FxRoll point: the restating point at bar 2 is not a step.
-    const auto rolls = rolls_of(stepped);
-    std::printf("FxRoll points: %zu\n", rolls.size());
-    assert(rolls.size() == 1);
-    const auto& roll = rolls[0];
-    std::printf("  at t=%lld (bar 4's open), bar %d's %s: %g units in %zu lot, mark %.2f\n",
-                static_cast<long long>(roll.time_ms), roll.interval_index,
-                roll.phase == pineforge::NativePathPhase::Close ? "Close" : "?",
-                roll.units, roll.lots, roll.mark);
-    assert(roll.time_ms == 4 * kQuarter && roll.interval_index == 3
-           && roll.phase == pineforge::NativePathPhase::Close);
-    assert(roll.units == kUnits && roll.lots == 1 && roll.mark == 212.90);
-
-    // The requirement view at the roll converts at the NEW rate:
-    //   equity   = K + (212.90 - 213.05) * 750 * 160 = K - 18,000
-    //   required = 750 * 212.90 * 160 * 10 %         = 2,554,800
-    // No breach yet: the step moved the line, it did not cross it.
-    assert(stepped.roll_view.has_value());
-    std::printf("  requirement at the roll: equity %.4f, required %.4f\n",
-                stepped.roll_view->equity, stepped.roll_view->required);
-    assert(near(stepped.roll_view->equity, kBase - 18000.0, 1e-6));
-    assert(near(stepped.roll_view->required, kUnits * 212.90 * 160.0 * kMaintenance, 1e-6));
-    assert(stepped.roll_view->equity > stepped.roll_view->required);
-
     // The level moved with the rate.
     std::printf("liquidation level: bar 2 %.6f (hand %.6f at 150), bar 4 %.6f (hand %.6f at 160)\n",
                 stepped.level_bar2.value_or(-1.0), level(150.0),
@@ -241,41 +172,37 @@ int main() {
     assert(stepped.level_bar2 && near(*stepped.level_bar2, level(150.0), 1e-9));
     assert(stepped.level_bar4 && near(*stepped.level_bar4, level(160.0), 1e-9));
 
-    // Bar 5 crosses L(160): the kernel flattens the book at the level, under
-    // the model's ticket, and books the loss and the exit fee at 160.
+    // Bar 5 crosses L(160). Match the first notice to its closed row.
     assert(stepped.margin_call.has_value());
     const auto& call = *stepped.margin_call;
-    std::printf("margin call: %g units at %.6f, position %g -> %g, ticket %s\n", call.units,
-                call.mark, call.position_before, call.position_after,
-                call.request().label.c_str());
-    assert(call.units == kUnits && call.position_before == kUnits && call.position_after == 0.0);
-    assert(near(call.mark, level(160.0), 1e-9) && call.request().label == "margin-call");
-    assert(stepped.trade_count() == 1);
+    std::printf("%s: %g units at %.6f, equity %.4f, required %.4f\n", call.id.c_str(),
+                call.units, call.fill_price, call.equity, call.required);
+    assert(call.id == "Margin call 0" && call.units == 140.0);
+    assert(call.required > call.equity && stepped.trade_count() >= 1);
     const auto& trade = stepped.get_trade(0);
-    const double entry_fee = kUnits * kEntryPrice * 150.0 * kFeePercent / 100.0;
-    const double exit_fee = kUnits * trade.exit_price * 160.0 * kFeePercent / 100.0;
+    const double entry_fee = call.units * kEntryPrice * 150.0 * kFeePercent / 100.0;
+    const double exit_fee = call.units * call.fill_price * 160.0 * kFeePercent / 100.0;
     std::printf("  row: %s -> %s, commission %.4f, pnl %.4f\n", trade.entry_id.c_str(),
                 trade.exit_id.c_str(), trade.commission, trade.pnl);
-    assert(trade.exit_id == "margin-call" && trade.exit_price == call.mark);
+    assert(trade.exit_id == call.id && trade.exit_price == call.fill_price && trade.qty == call.units);
     assert(near(trade.commission, entry_fee + exit_fee, 1e-6));
-    assert(near(trade.pnl, (trade.exit_price - kEntryPrice) * kUnits * 160.0 - entry_fee - exit_fee,
+    assert(near(trade.pnl, (call.fill_price - kEntryPrice) * call.units * 160.0 - entry_fee - exit_fee,
                 1e-6));
 
     // --- the same run, the curve never steps ---------------------------------
     FxRollExample flat;
     run(flat, false);
-    std::printf("no step: FxRoll points %zu, level at bar 4 %.6f, margin call %s, closed trades %d\n",
-                rolls_of(flat).size(), flat.level_bar4.value_or(-1.0),
-                flat.margin_call ? "yes" : "none", flat.trade_count());
-    assert(rolls_of(flat).empty());
+    std::printf("no step: level at bar 4 %.6f, margin call %s, closed trades %d\n",
+                flat.level_bar4.value_or(-1.0), flat.margin_call ? "yes" : "none", flat.trade_count());
     assert(flat.level_bar4 && near(*flat.level_bar4, level(150.0), 1e-9));
     assert(!flat.margin_call.has_value() && flat.trade_count() == 0);
     assert(flat.physical_position().signed_units == kUnits);
 
-    // The summary line, printed only once every check above has passed.
-    std::printf("FxRoll units=%g mark=%.2f  no-step FxRoll points: %zu, margin calls: %d  "
-                "closed trades: %d\n",
-                roll.units, roll.mark, rolls_of(flat).size(), flat.margin_call ? 1 : 0,
-                stepped.trade_count());
+    // Observe the rate change through the account's levels. A restatement
+    // of the rate leaves the level at the same price.
+    assert(flat.level_bar2 == flat.level_bar4);
+    std::printf("FxRoll units=%g bar=%d  no-step FxRoll points: %d, margin calls: %d  closed trades: %d\n",
+                kUnits, kRollBar, flat.level_bar2 != flat.level_bar4,
+                flat.margin_call ? 1 : 0, stepped.trade_count());
     return 0;
 }

@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_open_lot_totals)
+pineforge_add_unit_test(test_open_lot_totals)

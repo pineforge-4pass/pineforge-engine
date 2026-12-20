@@ -78,7 +78,7 @@ namespace {
 // equity NEGATIVE) — the exact state that used to size a reversal negative.
 class RevProbe : public pineforge::source::PineStrategyHost {
 public:
-    RevProbe(double capital, double qty_step, bool mc) {
+    RevProbe(double capital, double qty_step) {
         initial_capital_ = capital;
         default_qty_type_ = QtyType::PERCENT_OF_EQUITY;
         default_qty_value_ = 100.0;
@@ -87,7 +87,6 @@ public:
         margin_long_ = 100.0;
         margin_short_ = 100.0;
         qty_step_ = qty_step;
-        set_margin_call_enabled(mc);
     }
     std::string script;   // 'S' short, 'L' long, '.' nothing (one char per bar)
     void on_source_bar(const Bar& /*bar*/) override {
@@ -120,7 +119,7 @@ public:
 //   L reversal freezes qty = calc_qty(260) on -6000 = -23.08 <= 0 -> DECLINE.
 void test_negative_equity_reversal_declined_clean() {
     std::printf("-- A1: negative-equity reversal declined, no negative-qty rows --\n");
-    RevProbe eng(10000.0, /*qty_step=*/0.0001, /*mc=*/false);
+    RevProbe eng(10000.0, 0.0001);
     eng.script = "S....L.S.";
     std::vector<Bar> bars = {
         mk_bar(1000, 100, 100, 100, 100),   // S placed
@@ -152,7 +151,7 @@ void test_negative_equity_reversal_declined_clean() {
 // there are no such rows, so the two agree.
 void test_exported_pnl_matches_realized() {
     std::printf("-- A2: exported per-trade PnL sum == realized net_profit_sum_ --\n");
-    RevProbe eng(10000.0, /*qty_step=*/0.0001, /*mc=*/false);
+    RevProbe eng(10000.0, 0.0001);
     eng.script = "S....L.S.L.";
     std::vector<Bar> bars = {
         mk_bar(1000, 100, 100, 100, 100),
@@ -180,7 +179,7 @@ void test_exported_pnl_matches_realized() {
 // solvent.)
 void test_solvent_reversal_opens_normally() {
     std::printf("-- C1: solvent reversal opens normally (control) --\n");
-    RevProbe eng(10000.0, /*qty_step=*/1.0, /*mc=*/false);
+    RevProbe eng(10000.0, 1.0);
     eng.script = "S..L..";
     std::vector<Bar> bars = {
         mk_bar(1000, 100, 100, 100, 100),   // S placed
@@ -208,7 +207,7 @@ void test_solvent_reversal_opens_normally() {
 // does not touch ordinary flat opens.
 void test_solvent_flat_open_unchanged() {
     std::printf("-- C2: solvent flat all-in open unchanged (control) --\n");
-    RevProbe eng(10000.0, /*qty_step=*/1.0, /*mc=*/false);
+    RevProbe eng(10000.0, 1.0);
     eng.script = "L..";
     std::vector<Bar> bars = {
         mk_bar(1000, 100, 100, 100, 100),   // L placed

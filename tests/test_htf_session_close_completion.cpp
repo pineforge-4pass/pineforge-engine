@@ -19,6 +19,7 @@
 #include <string>
 #include <vector>
 
+#include <pineforge/native_host.hpp>
 #include <pineforge/timeframe.hpp>
 #include <pineforge/bar.hpp>
 
@@ -223,8 +224,8 @@ static void test_nifty_60_ordinary_full_hour_unchanged() {
     CHECK(c.size() == 7);
 }
 
-static void test_aapl_60_two_child_session_final_unchanged() {
-    std::printf("test_aapl_60_two_child_session_final_unchanged\n");
+static void test_us_eq_a_60_two_child_session_final_unchanged() {
+    std::printf("test_us_eq_a_60_two_child_session_final_unchanged\n");
     TimeframeAggregator agg("60", "15", NY, RTH);
     std::vector<int64_t> ts;
     rth_day(ts, 2025, 6, 2);
@@ -370,6 +371,58 @@ static void test_rth_month_ending_on_weekday_unchanged() {
     CHECK(c.size() == 1);
 }
 
+static void test_daily_close_without_successor() {
+    // 04Z = midnight EDT, 05Z and 06Z are both 01:00. Only 06Z + 1h
+    // reaches 02:00 EST (07Z). End each feed with no successor known.
+    for (int end : {5, 6}) {
+        TimeframeAggregator agg("D", "60", NY, "0000-0200:1234567");
+        AggregatedBar last{};
+        for (int h = 4; h <= end; ++h)
+            last = agg.feed(bar_at(utc_ms(2025, 11, 2, h)));
+        CHECK(last.is_complete == (end == 6));
+        CHECK(last.sub_bar_count == end - 4 + 1);
+    }
+
+    struct Live final : NativeStrategyHost {
+        std::vector<Bar> days;
+        void on_native_timeframe_bar(const Bar& bar, const NativeTimeframeBarContext&) override {
+            days.push_back(bar);
+        }
+        void on_native_bar(const Bar&, const NativeDecisionContext&) override {}
+    } live;
+    NativeRunSpec spec;
+    spec.identity = {"daily-fall-back", 1};
+    spec.input_tf = spec.script_tf = "30";
+    spec.tickerid = "TEST:FOLD";
+    spec.timezone = NY;
+    spec.session = "0000-0200:1234567";
+    spec.initial_capital = 10000;
+    spec.point_value = spec.account_fx = 1;
+    spec.price_tick = 0.01;
+    spec.subscriptions.emplace_back().tf = "D";
+    // Warm up through Saturday's 02:00 EDT (06Z); all six Sunday bars are live.
+    const Bar warmup[]{bar_at(utc_ms(2025, 11, 1, 5)), bar_at(utc_ms(2025, 11, 1, 5, 30))};
+    if (live.configure_native(spec).status != NativeSetupStatus::Applied
+        || !live.stream_begin(warmup, 2, "30", "30") || live.days.size() != 1) {
+        std::printf("NOT COMPARED: expected 1 warmup day, got %zu, '%s'\n",
+                    live.days.size(), live.last_error().c_str());
+        ++tests_failed;
+        return;
+    }
+    // 04:00Z + 6 half hours = 07:00Z. The first 01:30 (05:30Z)
+    // closes at 01:00 EST; only the second (06:30Z) reaches 02:00.
+    for (int i = 0; i < 6; ++i) {
+        if (!live.stream_push_bar(bar_at(utc_ms(2025, 11, 2, 4) + i * 2 * k15m))) {
+            std::printf("NOT COMPARED: expected 6 live bars, got %d, '%s'\n", i, live.last_error().c_str());
+            ++tests_failed;
+            return;
+        }
+        CHECK(live.days.size() == (i == 5 ? 2u : 1u));
+    }
+    CHECK(live.days.back().volume == 6);
+    CHECK(live.stream_end(false));
+}
+
 static void test_rth_daily_rule_unchanged() {
     std::printf("test_rth_daily_rule_unchanged\n");
     TimeframeAggregator agg("D", "15", NY, RTH);
@@ -384,6 +437,32 @@ static void test_rth_daily_rule_unchanged() {
     CHECK(has_completion_at(c, edt_ms(2025, 6, 5, 15, 45)));
     CHECK(has_completion_at(c, edt_ms(2025, 6, 6, 15, 45)));
     CHECK(has_completion_at(c, edt_ms(2025, 6, 9, 15, 45)));
+}
+
+static void test_native_day_closes_before_overnight_roll() {
+    // Thursday 17:00 to Friday 16:00 Chicago time. No successor at the 17:00 roll.
+    const auto open = utc_ms(2025, 8, 14, 22);
+    const auto last = utc_ms(2025, 8, 15, 20, 45);
+    TimeframeAggregator agg("D", "15", "America/Chicago", "1700-1600");
+    agg.set_native_periods({open}, {last}, CalendarPeriod::DAY);
+    CHECK(agg.has_native_periods());
+    const auto c = drive(agg, {open, last - k15m, last});
+    CHECK(c.size() == 1);
+    CHECK(has_completion_at(c, last));
+}
+
+static void test_native_continuous_day_closes_before_next_stamp() {
+    // No Saturday stamp: the chart partition still holds Friday at midnight.
+    const std::vector<int64_t> stamps{utc_ms(2025, 8, 15), utc_ms(2025, 8, 17)};
+    const auto last = utc_ms(2025, 8, 15, 23, 45);
+    const Bar bars[] = {bar_at(last - k15m), bar_at(last)};
+    NativeDayPartition days;
+    CHECK(build_native_day_partition(days, "UTC", "24x7", stamps, bars, 2));
+    NativeDayPartitionScope scope(&days);
+    TimeframeAggregator agg("D", "15", "UTC", "24x7");
+    agg.set_native_periods(stamps, {last, stamps.back()}, CalendarPeriod::DAY);
+    CHECK(!agg.feed(bars[0]).is_complete);
+    CHECK(agg.feed(bars[1]).is_complete);
 }
 
 // ─── C: forex W / M ───────────────────────────────────────────────────────────
@@ -509,14 +588,17 @@ int main() {
     test_last_traded_close_helper();
     test_nifty_60_singleton_session_final_completes_immediately();
     test_nifty_60_ordinary_full_hour_unchanged();
-    test_aapl_60_two_child_session_final_unchanged();
+    test_us_eq_a_60_two_child_session_final_unchanged();
     test_24x7_singleton_boundary_remains_lazy();
     test_rth_240_completes_at_1545();
     test_rth_60_and_45_complete_at_1545();
     test_rth_week_completes_friday_1545();
     test_rth_month_ending_on_weekend_completes_last_friday();
     test_rth_month_ending_on_weekday_unchanged();
+    test_daily_close_without_successor();
     test_rth_daily_rule_unchanged();
+    test_native_day_closes_before_overnight_roll();
+    test_native_continuous_day_closes_before_next_stamp();
     test_fx_week_completes_friday_1645();
     test_fx_month_ending_on_weekend_completes_friday_1645();
     test_fx_month_ending_on_weekday_unchanged();

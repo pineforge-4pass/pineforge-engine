@@ -6,7 +6,6 @@ from __future__ import annotations
 import contextlib
 import csv
 import io
-import json
 import sys
 import tempfile
 import unittest
@@ -292,12 +291,28 @@ class EngineLoopTimingTests(unittest.TestCase):
         self.assertRegex(lines[0], r"^engine\.loop: [0-9]+\.[0-9]{6}s$")
         return float(lines[0].split()[1][:-1])
 
+    def test_trade_start_must_fit_the_native_timestamp_before_running(self):
+        strategy = run_strategy.Strategy.__new__(run_strategy.Strategy)
+        library = strategy.lib = _TimedLibrary(self.clock, durations=(0.25,) * 3)
+        low, high = -(1 << 63), (1 << 63) - 1
+        for stamp in (low - 1, high + 1, True, False, 1.5, float("nan"), float("inf")):
+            with self.subTest(stamp=stamp), self.assertRaisesRegex(ValueError, "trade_start_time_ms"):
+                strategy.run(self.feed, trade_start_time_ms=stamp)
+        self.assertEqual((library.starts, library.runs), ([], 0))
+        for stamp in (low, 0, high):
+            strategy.run(self.feed, trade_start_time_ms=stamp)
+        self.assertEqual((library.starts, library.runs), ([low, 0, high], 3))
+
     def test_ctypes_loop_excludes_input_setup_and_report_read(self):
         library = _TimedLibrary(self.clock)
         self.assertEqual(self._run_main(library, "--no-trim-output"), 0)
         self.assertEqual(library.runs, 1)
         lines = self.stdout.getvalue().splitlines()
+        # This library exports no trade totals, and the runner says so first.
         self.assertEqual(lines[0],
+                         "  Cumulative PnL: library lacks trade totals; "
+                         "using the sum of listed profits.")
+        self.assertEqual(lines[1],
                          "strategy: 0 trades, net_profit=0.00, bars=8, "
                          "4.50s -> engine_trades.csv")
         loop_seconds = self._loop_seconds()
@@ -306,14 +321,14 @@ class EngineLoopTimingTests(unittest.TestCase):
         self.assertGreaterEqual(loop_seconds, 0.25)
         self.assertLess(loop_seconds, 1.25)
         self.assertEqual(loop_seconds, 0.25)
-        self.assertEqual(lines[1:], [
+        self.assertEqual(lines[2:], [
             "engine.loop: 0.250000s",
             'diagnostics.warnings: [{"args":{},"code":"fixture_warning"}]',
         ])
 
     def test_ctypes_loop_uses_only_the_emit_window_retry(self):
-        # A synthetic reference with its first entry on bar five and a
-        # recorded first computed bar on bar one. No stored tape is needed.
+        # A synthetic reference with its first entry on bar five and no
+        # known chart range. A known range would start the run once.
         zone = timezone(timedelta(hours=8))
 
         def stamp(minutes):
@@ -327,11 +342,6 @@ class EngineLoopTimingTests(unittest.TestCase):
                 [1, "Exit long", stamp(6), "X"],
                 [1, "Entry long", stamp(5), "E"],
             ])
-        span = {"from": 60000, "to": 480000}
-        (self.directory / "metrics.json").write_text(
-            json.dumps({"rangeProvenance": {
-                "requestedRange": span, "returnedRange": span}}),
-            encoding="utf-8")
         library = _TimedLibrary(self.clock, (0.25, 0.5), retry=True)
         self.assertEqual(self._run_main(library), 0)
         self.assertEqual(library.runs, 2)

@@ -6,9 +6,21 @@
 #include <cstdio>
 #include <limits>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 using namespace pineforge;
+
+namespace pineforge::source {
+// Only the scheduler can publish a calculation. Even a host collaborator
+// must not be able to publish a second callback with its own advance flag.
+struct ReportSinkEquityTestAccess {
+    template <class Host, class = decltype(&Host::scheduler_publish_source_bar)>
+    static std::true_type host_publisher(int);
+    template <class Host>
+    static std::false_type host_publisher(...);
+};
+} // namespace pineforge::source
 
 namespace {
 constexpr std::int64_t start = 1'735'689'600'000LL;
@@ -31,7 +43,8 @@ struct Scenario {
 
 struct Fill {
     std::string label, comment;
-    int bar;
+    int bar, source_index;
+    std::size_t next_calculation;
     std::int64_t sub_open;
     double opened, closed, price;
 };
@@ -56,10 +69,18 @@ public:
 
     std::vector<Fill> fills;
     std::vector<double> close_call_positions;
+    std::vector<int> script_indices;
+    std::vector<int> fill_bar_indices;
+    std::vector<int> closing_indices;
     double remaining() const { return live_position_size(); }
 
 private:
-    void on_source_bar(const Bar&) override {
+    void on_source_bar(const Bar& bar) override {
+        script_indices.push_back(pine_bar_index());
+        if (bar.timestamp == start + signal_minute * minute)
+            fill_bar_indices.push_back(pine_bar_index());
+        if (!adapter_.fixture_coof_recalc_active())
+            closing_indices.push_back(pine_bar_index());
         const double na = std::numeric_limits<double>::quiet_NaN();
         if (pine_bar_index() == fill_bar - 1)
             strategy_entry(s_.id, s_.long_side, na, s_.price(110), s_.entry);
@@ -74,8 +95,11 @@ private:
 
     void on_native_applied_event(const native_order::ExecutionAppliedEvent& e,
                                  const NativeDecisionContext& ctx) override {
-        fills.push_back({e.request().label, e.request().comment, e.interval_index(),
-                         ctx.sub_bar_open_ms, e.opened_units, e.closed_units, e.resolved_price});
+        // The next script calculation sees this fill. At the last intrabar
+        // that calculation can also be the chart close.
+        fills.push_back({e.request().label, e.request().comment, e.interval_index(), pine_bar_index(),
+                         script_indices.size(), ctx.sub_bar_open_ms,
+                         e.opened_units, e.closed_units, e.resolved_price});
     }
 
     const Scenario s_;
@@ -134,8 +158,15 @@ bool run(const Scenario& s, bool magnified) {
             "wrong magnifier path");
     BacktestEngine::free_report(&report);
 
+    using Access = source::ReportSinkEquityTestAccess;
+    require(!decltype(Access::host_publisher<source::PineStrategyHost>(0))::value,
+            "source publication belongs to the scheduler");
+    require(host.closing_indices.size() == charts, "expected one close per chart bar");
+    for (std::size_t i = 0; i < host.closing_indices.size(); ++i)
+        require(host.closing_indices[i] == static_cast<int>(i), "wrong index at chart close");
+
     const double sign = s.long_side ? 1.0 : -1.0;
-    const std::string close_id = std::string("__close__") + s.id;
+    const std::string close_id = std::string("Close entry(s) order ") + s.id;
     const double residual = sign * (s.entry - s.first - s.second);
     // Without intrabars the chart walks O -> first extreme -> second extreme.
     // A close on that first extreme's forced fill advances to the second.
@@ -156,12 +187,25 @@ bool run(const Scenario& s, bool magnified) {
     require(host.close_call_positions == std::vector<double>{sign * s.entry, sign * (s.entry - s.first)},
             "both calls must have been issued on the expected positions");
     require(host.fills.size() == 3, "expected one entry and two separate committed closes");
+    // The repeat and close can be the same calculation. Each fill must
+    // still be visible to the script before the next fill.
+    require(host.fills.size() == 3 &&
+            host.fills[0].next_calculation < host.fills[1].next_calculation &&
+            host.fills[1].next_calculation < host.fills[2].next_calculation,
+            "expected distinct calculations after successive fills");
+    // Recorded on TradingView (scheduler reading).
+    require(host.closing_indices.size() == charts && !host.fill_bar_indices.empty() &&
+            host.closing_indices[fill_bar] == fill_bar &&
+            host.fill_bar_indices == std::vector<int>(host.fill_bar_indices.size(), fill_bar),
+            "fill, repeat and close must share the next chart index");
     const auto check_fill = [&](std::size_t i, const std::string& id, const char* comment,
                                 int bar, double opened, double closed, double price, std::int64_t sub) {
         const bool found = host.fills.size() > i;
         if (found) {
             const auto& f = host.fills[i];
-            if (f.label == id && f.comment == comment && f.bar == bar
+            if (f.label == id && f.comment == comment && f.bar == bar && f.source_index == bar
+                && f.next_calculation < host.script_indices.size()
+                && host.script_indices[f.next_calculation] == bar
                 && f.opened == opened && f.closed == closed && f.price == price
                 && (!magnified || f.sub_open == sub)) return;
         }
@@ -171,8 +215,9 @@ bool run(const Scenario& s, bool magnified) {
             + (found ? " (see observed fill above)" : " (missing)"));
     };
     check_fill(0, s.id, "", fill_bar, sign * s.entry, 0, s.price(110), first_sub);
-    check_fill(1, close_id, "first", fill_bar, 0, s.first, first_price, first_sub);
-    check_fill(2, close_id, "second", second_bar, 0, s.second, second_price, second_sub);
+    constexpr auto order_id = "Close entry(s) order strategy.close_0";
+    check_fill(1, order_id, "first", fill_bar, 0, s.first, first_price, first_sub);
+    check_fill(2, order_id, "second", second_bar, 0, s.second, second_price, second_sub);
     require(host.trade_count() == 2, "expected two closed trades, excluding the range-end mark");
     for (int i = 0; i < host.trade_count(); ++i) {
         const Trade t = host.get_trade(i);

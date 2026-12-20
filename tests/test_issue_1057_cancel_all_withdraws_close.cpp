@@ -92,7 +92,7 @@ int run_case(const Case& c) {
     if (host.closed_trade_count() == 1U) {
         const Trade t0 = host.get_trade(0);
         actual_exit_bar = t0.exit_bar_index;
-        ok = ok && t0.entry_id == "base" && t0.exit_id == "__close__"
+        ok = ok && t0.entry_id == "base" && t0.exit_id == "Close position order"
             && t0.is_long == c.is_long && t0.qty == 1.0
             && t0.entry_bar_index == 1 && t0.exit_bar_index == 4;
     }

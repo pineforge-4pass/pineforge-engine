@@ -581,10 +581,12 @@ def report_trades_to_runstrategy_shape(report: dict) -> list[dict]:
             "max_drawdown": float(t["max_drawdown"]),
             "qty": float(t["qty"]),
             "commission": float(t.get("commission", 0.0)),
+            "entry_commission": float(t.get("entry_commission", 0.0)),
             "entry_bar_index": int(t.get("entry_bar_index", -1)),
             "exit_bar_index": int(t.get("exit_bar_index", -1)),
             "open_at_end": bool(t.get("open_at_end", False)),
             "entry_incarnation": int(t.get("entry_incarnation", 0) or 0),
+            **{key: t[key] for key in ("cumulative_pnl", "closes_before_entry") if key in t},
         })
     return out
 

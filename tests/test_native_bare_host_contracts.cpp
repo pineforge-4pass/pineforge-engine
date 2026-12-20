@@ -8,6 +8,7 @@
 #include <pineforge/native_calendar.hpp>
 #include <pineforge/native_host.hpp>
 #include <pineforge/native_toolkit.hpp>
+#include <pineforge/report_pages.hpp>
 
 #include "ratio_timing.hpp"
 
@@ -22,6 +23,7 @@
 #include <optional>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <sys/stat.h>
@@ -29,6 +31,12 @@
 
 using namespace pineforge;
 namespace no = pineforge::native_order;
+
+namespace pineforge::detail {
+struct TradeLedgerStorageProbe {
+    static auto source(const TradeLedger& ledger) { return ledger.retained_trade_source(); }
+};
+}
 
 namespace {
 
@@ -159,8 +167,12 @@ void configure_phase_refusal_is_wrong_phase() {
         // Ready: the second call is refused, the host latches Contract (the
         // documented rule is unchanged), and the answer names the phase.
         Idle host;
-        CHECK(host.configure_native(base_spec("f3-phase-ready")).status
-              == NativeSetupStatus::Applied);
+        auto zero = base_spec("f3-phase-ready");
+        zero.initial_capital = 0.0;
+        const auto first = host.configure_native(zero);
+        CHECK(first.status == NativeSetupStatus::Applied);
+        CHECK(first.validation.ok());
+        CHECK(host.native_state().kind == NativeLifecycleKind::Ready);
         const auto second = host.configure_native(base_spec("f3-phase-ready"));
         CHECK(typed(second, NativeRunSpecError::WrongPhase, NativeRunSpecField::None));
         const auto state = host.native_state();
@@ -172,7 +184,7 @@ void configure_phase_refusal_is_wrong_phase() {
         // refused for the phase, not for a calendar.
         Idle host;
         NativeRunSpec bad = base_spec("f3-phase-failed");
-        bad.initial_capital = 0.0;
+        bad.initial_capital = -1.0;  // Zero is valid; this host must fail validation.
         const auto first = host.configure_native(bad);
         CHECK(typed(first, NativeRunSpecError::NotFinitePositive,
                     NativeRunSpecField::InitialCapital));
@@ -292,14 +304,19 @@ void magnifier_flag_follows_the_spec() {
 // the only one an anchored FromOwnerFill level may use). Yet only the Pine
 // adapter ever wrote the bracket fact (Trade::exit_from_bracket), so a bare
 // host's take-profit read 1 SCRIPT. Fails at the base on the two armed legs;
-// the three boundary rows (a market close, an unowned resting stop, an armed
-// OPENING transaction that reverses the book) read SCRIPT before and after.
+// the three boundary rows (a market close, an unowned resting stop, a
+// callback opening that reverses the book) read SCRIPT.
 struct Scripted : NativeStrategyHost {
     std::function<void(Scripted&, int)> script;
+    std::function<void(Scripted&)> after_entry;
     std::optional<no::RequestHandle> entry;
     int bars = 0;
     void on_native_bar(const Bar&, const NativeDecisionContext&) override {
         script(*this, bars++);
+    }
+    void on_native_applied(const no::ExecutionAppliedEvent& event,
+                           const NativeDecisionContext&) override {
+        if (after_entry && entry && event.handle() == *entry) after_entry(*this);
     }
 };
 
@@ -420,16 +437,15 @@ void armed_close_records_bracket() {
         CHECK(r.cause == kScript);
     }
     {
-        // An armed OPENING transaction (sell 2 against the long 1 its owner
-        // opened) closes the long as a reversal, which is a script close.
-        const auto r = run_cause("f3-cause-armed-reversal", [](Scripted& host, int bar) {
+        // A reversal submitted after the opening is still a script close.
+        const auto r = run_cause("f3-cause-callback-reversal", [](Scripted& host, int bar) {
             if (bar != 0) return;
             enter_long(host);
-            if (!host.entry) return;
-            no::Request flip{no::Transact{-2.0}, "flip", ""};
-            flip.trigger = no::Stop{98.0};
-            flip.owner = no::WaitForApplied{*host.entry};
-            CHECK(host.submit(flip).status == no::SubmitStatus::Accepted);
+            host.after_entry = [](Scripted& h) {
+                no::Request flip{no::Transact{-2.0}, "flip", ""};
+                flip.trigger = no::Stop{98.0};
+                CHECK(h.submit(flip).status == no::SubmitStatus::Accepted);
+            };
         });
         CHECK(r.trades >= 1);
         CHECK(r.exit_id == "flip");
@@ -615,9 +631,7 @@ void continuation_read_is_linear_in_the_feed() {
     std::printf("  %d bars x%d over a lower-timeframe path: continuation read every bar %.4f s,"
                 " read once %.4f s, ratio %.2f (bound x20)\n", kScriptBars, repeats,
                 every_bar.seconds, once.seconds, ratio);
-    // expectation corrected: ratio < 3.0 -> ratio < 20.0, because K24 and K1
-    // made the read-once run about 11x cheaper while each read costs what it
-    // did (see above); the quadratic re-walk this guards against is 440x+.
+    // The bound separates repeated reads from a quadratic walk of the feed.
     CHECK(every_bar.seconds >= kMinLegSeconds);
     CHECK(once.seconds >= kMinLegSeconds);
     CHECK(ratio < 20.0);
@@ -736,9 +750,7 @@ void last_row_is_the_final_scalar() {
 // (the bar's close), so the command moved the host's clock by a bar, and with
 // an FX step in between it moved the account rate and marked_equity the host
 // reads inside the same callback (AUDIT3 probe_e21_preopen: +2 -> +3 min,
-// marked_equity(110) 1150 -> 1375). Fails at the base. The execution itself
-// still converts at its cursor: the new lot's fee is taken at the stepped rate
-// before and after.
+// marked_equity(110) 1150 -> 1375). The fee uses the bar's opening rate.
 struct PreOpenCommand final : NativeStrategyHost {
     int bars = 0;
     int opens = 0;
@@ -805,15 +817,14 @@ void host_command_keeps_the_presented_clock() {
     CHECK(std::abs(host.equity_before - 1148.5) < 1e-9);
     CHECK(host.clock_after == host.clock_before);
     CHECK(host.fx_after == host.fx_before);
-    // The execution converted at its own cursor: the 1-unit lot's 0.1 % fee on
-    // 110 is taken at the stepped rate, 0.11 x 2.5. Marked at the presented
-    // clock, the equity moved by exactly that fee (the new unit is flat at 110).
+    // "A commission turns once, at the rate of the bar it is paid in."
     bool found = false;
     for (const NativeOpenLot& lot : host.native_open_lots(110.0)) {
         if (lot.entry_label != "mkt") continue;
         found = true;
-        CHECK(lot.entry_time_ms == kT0 + 3 * kMinute);
-        CHECK(std::abs(lot.entry_commission - 0.275) < 1e-12);
+        // expectation corrected: minute 3 -> 2, because history dates the lot at the bar open.
+        CHECK(lot.entry_time_ms == kT0 + 2 * kMinute);
+        CHECK(std::abs(lot.entry_commission - 0.11) < 1e-12);
         CHECK(std::abs(host.equity_after - (host.equity_before - lot.entry_commission)) < 1e-9);
     }
     CHECK(found);
@@ -944,31 +955,82 @@ void underivable_zone_identity_is_refused() {
 #endif
 }
 
+// Both readers already agree on the values. Count the decisions too: a
+// second classifier could drift without failing a comparison on these rows.
+void report_close_causes(const std::string& accessors, std::string orders) {
+    using Cause = execution::CloseCause;
+    if (accessors.empty() || orders.empty()) {
+        std::fprintf(stderr, "NOT COMPARED: expected two nonempty sources, read %zu and %zu bytes\n",
+                     accessors.size(), orders.size());
+        ++failed;
+        return;
+    }
+    // The ledger checks the field width without choosing a close cause.
+    constexpr std::string_view width_check =
+        "    static_assert(static_cast<unsigned>(execution::CloseCause::RangeEnd) < 8);\n";
+    orders.erase(std::min(orders.find(width_check), orders.size()), width_check.size());
+    std::istringstream tokens(accessors + "\n" + orders);
+    std::string code;
+    for (std::string word; tokens >> word;) code += word;
+    const auto once = [&](const char* term) {
+        const auto first = code.find(term);
+        return first != std::string::npos && code.find(term, first + 1) == std::string::npos;
+    };
+    const auto check = [](bool terminal, Cause recorded, bool bracket, Cause expected) {
+        Trade trade{};
+        trade.open_at_end = terminal;
+        trade.close_cause = recorded;
+        trade.exit_from_bracket = bracket;
+        TradeLedger ledger;
+        ledger.push_back(trade);
+        const auto source = detail::TradeLedgerStorageProbe::source(ledger);
+        CHECK(source->at(0).close_cause == static_cast<int>(expected));
+        CHECK(BacktestEngine::classify_report_close_cause(trade) == static_cast<int>(expected));
+    };
+
+    // No TradingView reading is possible: a script cannot mark a liquidated row as still open; the native contract follows release 1.16.0.
+    CHECK(once("CloseCause::RangeEnd"));
+    check(true, Cause::Liquidation, true, Cause::RangeEnd);
+    // No TradingView reading is possible: a script cannot attach a risk cause to a bracket row; the native contract follows release 1.16.0.
+    CHECK(once("!=execution::CloseCause::Unspecified"));
+    check(false, Cause::RiskLimit, true, Cause::RiskLimit);
+    // No TradingView reading is possible: a script cannot set a raw bracket bit without a cause; the native contract follows release 1.16.0.
+    CHECK(once("CloseCause::Bracket"));
+    check(false, Cause::Unspecified, true, Cause::Bracket);
+    // No TradingView reading is possible: a script cannot inject a row with no close metadata; the native contract follows release 1.16.0.
+    CHECK(once("CloseCause::Script"));
+    check(false, Cause::Unspecified, false, Cause::Script);
+}
+
 // ─── item 8: the adapter's `__close__` id prefix is not kernel code ─────────
 // A strategy.close order id is the source adapter's own spelling. The kernel
 // carried a copy of that prefix (`internal::kClosePrefix`) with no reader left
 // anywhere in the tree: dead, Pine-shaped code in every object that includes
 // the kernel's internal header. Fails at the base: engine_internal.hpp still
 // defines it.
-void close_prefix_is_not_kernel_code() {
+void kernel_close_contracts() {
     const auto files = split_paths(PINEFORGE_F3_KERNEL_FILES);
     CHECK(files.size() > 40);
     int readable = 0;
+    std::string accessors, orders;
     for (const auto& path : files) {
         const std::string text = read_file(path);
         if (!text.empty()) ++readable;
         const std::string code = code_only(text);
+        if (path.find("/src/engine_trade_accessors.cpp") != std::string::npos) accessors = code;
+        if (path.find("/src/engine_orders.cpp") != std::string::npos) orders = code;
         const bool carries = code.find("\"__close__\"") != std::string::npos;
         if (carries) std::fprintf(stderr, "  __close__ literal in kernel code: %s\n", path.c_str());
         CHECK(!carries);
     }
     CHECK(readable == static_cast<int>(files.size()));
+    report_close_causes(accessors, orders);
 }
 
 }  // namespace
 
 int main() {
-    close_prefix_is_not_kernel_code();
+    kernel_close_contracts();
     configure_phase_refusal_is_wrong_phase();
     magnifier_flag_follows_the_spec();
     armed_close_records_bracket();

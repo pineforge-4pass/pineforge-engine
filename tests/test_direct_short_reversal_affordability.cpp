@@ -124,7 +124,6 @@ protected:
         position_qty_ = qty;
         position_entry_count_ = 1;
         position_open_bar_ = bar_index_;
-        trail_best_price_ = entry;
         net_profit_sum_ = realized_net_profit;
         pyramid_entries_.clear();
         id_unclosed_qty_.clear();
@@ -343,7 +342,6 @@ public:
         commission_value_ = 0.0;
         margin_long_ = 100.0;
         margin_short_ = 100.0;
-        margin_call_enabled_ = false;
         qty_step_ = 0.0001;
         syminfo_mintick_ = 0.01;
 
@@ -469,7 +467,6 @@ public:
         commission_value_ = 0.0;
         margin_long_ = 100.0;
         margin_short_ = 100.0;
-        margin_call_enabled_ = false;
         pyramiding_ =
             attempt_ == Attempt::RejectedByPyramiding ? 1 : 2;
         qty_step_ =
@@ -493,7 +490,7 @@ public:
         captured_before_attempt = opening_obligations_.actionable()
             && opening_obligations_.requires_adverse_pass()
             && opening_owner_matches_position();
-        // A disabled margin pass still consumes the opening checkpoint.
+        // The margin pass consumes the opening checkpoint.
         // A later rejected/no-op order must not create another receipt.
         process_margin_call(current_bar_);
         consumed_before_attempt = opening_event_cleared();
@@ -566,7 +563,6 @@ public:
         default_qty_type_ = QtyType::FIXED;
         default_qty_value_ = 1.0;
         margin_long_ = 100.0;
-        margin_call_enabled_ = false;
     }
 
     void on_source_bar(const Bar&) override {}
@@ -650,7 +646,6 @@ public:
         commission_value_ = 0.0;
         margin_long_ = 100.0;
         margin_short_ = 100.0;
-        margin_call_enabled_ = false;
         pyramiding_ = 2;
         qty_step_ = 0.0001;
         syminfo_mintick_ = 0.01;
@@ -757,7 +752,10 @@ void test_direct_reversal_owner_and_obligation_follow_script_mutations() {
 
 class RunResetControlProbe final : public pineforge::source::PineStrategyHost {
 public:
-    RunResetControlProbe() { margin_call_enabled_ = false; }
+    RunResetControlProbe() {
+        auto& config = fixture_configuration();
+        config.margin_long = config.margin_short = 0.0;
+    }
 
     void on_source_bar(const Bar&) override {}
 

@@ -1,8 +1,10 @@
 #include <pineforge/source/market_admission.hpp>
+#include <pineforge/cache_policy.hpp>
 #include <pineforge/run_failure.hpp>
 #include <pineforge/detail/journal_codec.hpp>
 #include <pineforge/detail/scratch_errors.hpp>
 #include "admission_journal_codec.hpp"
+#include "../command_scratch_production.hpp"
 #include <algorithm>
 #include <cerrno>
 #include <exception>
@@ -74,8 +76,70 @@ uint64_t sequence(const Event& event) {
         else return value.receipt.sequence;
     },event);
 }
+namespace {
+detail::ScratchStatus sequence_order(void*, const detail::ScratchByteSource& a,
+                                     const detail::ScratchByteSource& b, int& order) noexcept {
+    std::array<std::byte,8> bytes{};
+    const detail::ScratchBuffer page{bytes.data(), bytes.size()};
+    detail::journal_codec::Reader left{a,page}, right{b,page};
+    const auto x = left.word();
+    if (left.finish() != detail::ScratchStatus::ok) return left.finish();
+    const auto y = right.word();
+    if (right.finish() != detail::ScratchStatus::ok) return right.finish();
+    order = (x > y) - (x < y);
+    return detail::ScratchStatus::ok;
+}
+
+// Include spare capacity and nested observations, even when the producer
+// supplied a nearly empty vector with a large reservation.
+struct Payload {
+    std::size_t bytes = 0;
+    void charge(std::size_t count, std::size_t width = 1) {
+        const auto max = std::numeric_limits<std::size_t>::max();
+        bytes = count > (max-bytes)/width ? max : bytes + count*width;
+    }
+    template<class Row> void names(const Row& row) {
+        charge(detail::string_bytes(row.id));
+        charge(detail::string_bytes(row.oca_name));
+    }
+    void origin(const std::shared_ptr<const CommandObservation>& ptr) {
+        if (ptr) { charge(sizeof(CommandObservation)); names(*ptr); }
+    }
+    void book(const std::vector<BookObservation>& entries) {
+        charge(entries.capacity(),sizeof(BookObservation));
+        for (const auto& row : entries) {
+            names(row);
+            origin(row.draft.observation());
+        }
+    }
+    void review(const ReviewEvent& r) {
+        book(r.book);
+        book(r.reviewed);
+        charge(r.resolutions.capacity(),sizeof(InstructionResolution));
+        charge(r.causes.capacity(),sizeof(uint64_t));
+    }
+};
+
+bool fits(const std::vector<Event>& rows, const Event& incoming) {
+    Payload payload;
+    payload.charge(std::max(rows.capacity(),rows.size()+1),sizeof(Event));
+    const auto event = [&](const Event& row) {
+        if (const auto* c = std::get_if<CommandEvent>(&row)) {
+            payload.origin(c->observation);
+            payload.book(c->before);
+            payload.charge(c->removed.capacity(),sizeof(uint64_t));
+        } else if (const auto* r = std::get_if<ReviewEvent>(&row)) payload.review(*r);
+        return payload.bytes <= CacheDefaults::admission_cache_bytes;
+    };
+    return event(incoming) && std::all_of(rows.begin(), rows.end(), event);
+}
+}
+
 struct Journal::CodecState final : detail::ScratchReadback {
+    std::unique_ptr<detail::ScratchBacking> backing;
+    std::unique_ptr<detail::CommandScratchStore> owned;
     detail::CommandScratchStore& store;
+    std::size_t budget = CacheDefaults::admission_cache_bytes;
     mutable std::vector<std::byte> page;
     std::uint64_t count = 0;
     // One write-behind abandonment slot. It joins the next successful record
@@ -87,6 +151,14 @@ struct Journal::CodecState final : detail::ScratchReadback {
     detail::ScratchStatus failure = detail::ScratchStatus::ok;
 
     explicit CodecState(detail::CommandScratchStore& source) : store(source), page(source.page_size()) {}
+    explicit CodecState(std::size_t bytes)
+        : backing(detail::make_command_scratch_backing(detail::scratch_min_page_size, CacheCapacity{bytes})),
+          owned(std::make_unique<detail::CommandScratchStore>(
+              detail::ScratchStoreConfig{2, detail::scratch_min_page_size, 1, 1,
+                  {1, nullptr, sequence_order}, detail::ScratchOpenMode::create_empty}, backing.get())),
+          store(*owned), budget(bytes), page(store.page_size()) {
+        check(store.status(), &store);
+    }
     static void check(detail::ScratchStatus status, const detail::ScratchReadback* reader) {
         if (status == detail::ScratchStatus::ok) return;
         if (status == detail::ScratchStatus::io_error) {
@@ -159,7 +231,29 @@ struct Journal::CodecState final : detail::ScratchReadback {
 };
 
 Journal::Journal() noexcept = default;
+Journal::Journal(std::size_t bytes) : codec_(std::make_unique<CodecState>(bytes)) {}
 Journal::~Journal() = default;
+
+void Journal::spill() {
+    auto next = std::make_unique<CodecState>(CacheDefaults::admission_cache_bytes);
+    auto row = events_.begin();
+    auto pending = outstanding_sequences_.begin();
+    const detail::ScratchSpanSource empty({nullptr,0});
+    // Missing keys are pending on the codec route. Preserve every consumed
+    // hole (abandon/retain) as a tombstone so it cannot be completed twice.
+    for (auto id = retired_prefix_.last_sequence + 1; id < next_sequence_; ++id) {
+        if (pending != outstanding_sequences_.end() && *pending == id) {
+            ++pending;
+        } else if (row != events_.end() && sequence(*row) == id) {
+            const auto source = encode_journal_record(*row++);
+            CodecState::check(detail::journal_codec::put(next->store,id,source), next.get());
+            ++next->count;
+        } else CodecState::check(detail::journal_codec::put(next->store,id,empty), next.get());
+    }
+    codec_ = std::move(next);
+    std::vector<Event>().swap(events_);
+    std::vector<uint64_t>().swap(outstanding_sequences_);
+}
 
 void bind_journal_codec(Journal& journal, detail::CommandScratchStore& store) {
     if (store.status() == detail::ScratchStatus::io_error)
@@ -232,6 +326,29 @@ detail::ScratchStatus append_journal_record(Journal& journal,
 
 std::size_t Journal::event_count() const {
     return retired_prefix_.count + (codec_ ? static_cast<std::size_t>(codec_->count) : events_.size());
+}
+
+void Journal::visit_events(std::size_t bytes, const PartVisitor& visit) const {
+    std::array<std::byte, CacheDefaults::journal_window_bytes> window{};
+    const detail::ScratchBuffer page{window.data(), std::clamp<std::size_t>(bytes,1,window.size())};
+    if (!codec_) {
+        for (const auto& event : events_)
+            CodecState::check(visit_journal_record(encode_journal_record(event),page,visit),nullptr);
+        return;
+    }
+    CodecState::check(codec_->failure,codec_.get());
+    detail::ScratchHandle handle = detail::scratch_no_handle;
+    auto status = codec_->store.first(handle);
+    while (status == detail::ScratchStatus::ok) {
+        detail::ScratchRecordInfo info;
+        CodecState::check(codec_->store.point(handle,info),codec_.get());
+        if (info.value_bytes) {
+            const detail::journal_codec::StoreSource source(codec_->store,handle,info.value_bytes);
+            CodecState::check(visit_journal_record(source,page,visit),codec_.get());
+        }
+        status = codec_->store.next(handle,handle);
+    }
+    if (status != detail::ScratchStatus::end) CodecState::check(status,codec_.get());
 }
 
 const std::vector<Event>& Journal::events() const {
@@ -347,17 +464,32 @@ Journal::Journal(const Journal& other) {
         throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
                                       "cannot copy admission journal with active captures");
     next_sequence_ = other.next_sequence_;
-    outstanding_sequences_ = other.outstanding_sequences_;
-    if (other.codec_)
-        for (auto id = other.retired_prefix_.last_sequence + 1; id < other.next_sequence_; ++id) {
+    if (other.codec_) {
+        CodecState::check(other.codec_->failure, other.codec_.get());
+        codec_ = std::make_unique<CodecState>(other.codec_->budget);
+        auto& store = other.codec_->store;
+        detail::ScratchHandle handle = detail::scratch_no_handle;
+        auto status = store.first(handle);
+        while (status == detail::ScratchStatus::ok) {
             detail::ScratchRecordInfo info;
-            const auto status = detail::journal_codec::find(other.codec_->store,id,info);
-            if (status == detail::ScratchStatus::not_found) {
-                if (id != other.codec_->abandoned) outstanding_sequences_.push_back(id);
-            }
-            else CodecState::check(status, other.codec_.get());
+            CodecState::check(store.point(handle,info),other.codec_.get());
+            std::array<std::byte,8> key{};
+            CodecState::check(store.read(handle,detail::ScratchField::key,0,{key.data(),key.size()}),
+                              other.codec_.get());
+            std::uint64_t id = 0;
+            for (unsigned i = 0; i != 8; ++i)
+                id |= std::uint64_t(std::to_integer<unsigned>(key[i])) << (8*i);
+            const detail::journal_codec::StoreSource source(store,handle,info.value_bytes);
+            CodecState::check(detail::journal_codec::put(codec_->store,id,source),codec_.get());
+            status = store.next(handle,handle);
         }
-    events_ = other.events();
+        if (status != detail::ScratchStatus::end) CodecState::check(status,other.codec_.get());
+        codec_->abandoned = other.codec_->abandoned;
+        codec_->count = other.codec_->count;
+    } else {
+        outstanding_sequences_ = other.outstanding_sequences_;
+        events_ = other.events_;
+    }
     outstanding_count_ = other.outstanding_count_;
     retired_prefix_ = other.retired_prefix_;
     folded_window_ = other.folded_window_;
@@ -434,6 +566,8 @@ uint64_t Journal::next_sequence() {
         throw coded<std::overflow_error>(RunFailureCode::engine_invariant, {},
                                          "admission event sequence exhausted");
     }
+    if (!codec_ && outstanding_sequences_.size() >= CacheDefaults::admission_cache_bytes / sizeof(uint64_t))
+        spill();
     if (codec_) CodecState::check(codec_->failure, codec_.get());
     else outstanding_sequences_.push_back(next_sequence_);
     ++outstanding_count_;
@@ -484,6 +618,7 @@ void Journal::release_allocation(uint64_t sequence) noexcept {
 Allocation::~Allocation() noexcept { if (journal_) journal_->release_allocation(sequence_); }
 void Journal::append(Event event) {
     const auto id=sequence(event);
+    if (!codec_ && !fits(events_,event)) spill();
     if (codec_) {
         if (!id || id >= next_sequence_ || id <= retired_prefix_.last_sequence)
             throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
@@ -508,6 +643,7 @@ void Journal::append(Event event) {
     const auto* command = std::get_if<CommandEvent>(&event);
     const bool rejected = command && rejected_command(command->outcome);
     const int rejected_bar = rejected ? command->observation->bar : -1;
+    if (events_.size() == events_.capacity()) events_.reserve(events_.size()+1);
     auto at=std::lower_bound(events_.begin(),events_.end(),id,[](const auto& e,uint64_t n){return sequence(e)<n;});
     events_.insert(at,std::move(event));
     // Consume only after insertion succeeds. Allocation failure leaves a caller
@@ -616,10 +752,22 @@ void Journal::retire_prefix(std::size_t count, uint64_t digest, uint64_t last_se
     std::vector<Event>().swap(events_);
 }
 CommandCapture::CommandCapture(Allocation allocation,CommandObservation input,std::vector<BookObservation> before,
-        std::function<void(CommandEvent)> complete):allocation_(std::move(allocation)),input_(std::move(input)),before_(std::move(before)),complete_(std::move(complete)) {
+        std::function<void(CommandEvent)> complete)
+    : CommandCapture(std::move(allocation),std::move(input),std::move(before),
+                     std::move(complete),CacheDefaults::capture_payload_bytes) {}
+CommandCapture::CommandCapture(Allocation allocation,CommandObservation input,std::vector<BookObservation> before,
+        std::function<void(CommandEvent)> complete,std::size_t bytes)
+    : allocation_(std::move(allocation)),input_(std::move(input)),before_(std::move(before)),complete_(std::move(complete)) {
     if (input_.command != allocation_.sequence())
         throw coded<std::invalid_argument>(RunFailureCode::engine_invariant, {},
                                            "command capture requires its allocated event");
+    pins_.excess(resident_bytes(),bytes);
+}
+std::size_t CommandCapture::resident_bytes() const {
+    Payload size;
+    size.names(input_);
+    size.book(before_);
+    return size.bytes;
 }
 CommandCapture::~CommandCapture() noexcept(false) {
     // Never run a potentially throwing completion while another exception is
@@ -634,11 +782,29 @@ void CommandCapture::bind(Draft& draft,std::optional<SizingObservation> sizing,d
 }
 ReviewCapture::ReviewCapture(Allocation allocation,ReviewEvent event,
         std::function<void(ReviewEvent)> complete)
+    : ReviewCapture(std::move(allocation),std::move(event),std::move(complete),
+                    CacheDefaults::capture_payload_bytes) {}
+ReviewCapture::ReviewCapture(Allocation allocation,ReviewEvent event,
+        std::function<void(ReviewEvent)> complete,std::size_t bytes)
     : allocation_(std::move(allocation)),event_(std::move(event)),complete_(std::move(complete)) {
     if (event_.receipt.sequence != allocation_.sequence() || event_.receipt.target_command != 0 ||
         !known_checkpoint(event_.receipt.checkpoint))
         throw coded<std::invalid_argument>(RunFailureCode::engine_invariant, {},
                                            "review capture requires an allocated batch checkpoint");
+    Payload size;
+    size.review(event_);
+    allowance_ = bytes;
+    fixed_bytes_ = size.bytes - event_.resolutions.capacity()*sizeof(InstructionResolution);
+    pins_.excess(size.bytes,allowance_);
+}
+std::size_t ReviewCapture::resident_bytes() const {
+    return fixed_bytes_ + event_.resolutions.capacity()*sizeof(InstructionResolution);
+}
+void ReviewCapture::append(InstructionResolution resolution) {
+    auto& rows = event_.resolutions;
+    const auto capacity = rows.capacity();
+    rows.push_back(resolution);
+    if (rows.capacity() != capacity) pins_.excess(resident_bytes(),allowance_);
 }
 ReviewCapture::~ReviewCapture() noexcept(false) {
     if (std::uncaught_exceptions() != 0) return;
@@ -660,7 +826,24 @@ ReviewReceipt ReviewCapture::receipt_for(const Draft& draft) const {
 namespace {
 struct Reflect {
     const FieldVisitor& visit;
+    const PartVisitor* parts = nullptr;
+    std::size_t window = 1;
     template<class T>void field(const std::string& path,const char* name,const T& value) const {
+        if (parts) {
+            const auto key = path+"."+name;
+            if constexpr (std::is_same_v<T,std::string>) {
+                std::size_t at = 0;
+                do {
+                    const auto part = std::string_view(value).substr(at,window);
+                    (*parts)({key,part,at,value.size()});
+                    at += part.size();
+                } while (at < value.size());
+            } else if constexpr (std::is_enum_v<T> || std::is_same_v<T,int>)
+                (*parts)({key,int64_t(value)});
+            else if constexpr (std::is_same_v<T,bool>) (*parts)({key,uint64_t(value)});
+            else (*parts)({key,value});
+            return;
+        }
         if constexpr(std::is_same_v<T,bool>)visit({path+"."+name,uint64_t(value?1:0)});
         else if constexpr(std::is_enum_v<T>||std::is_same_v<T,int>)visit({path+"."+name,int64_t(value)});
         else visit({path+"."+name,value});
@@ -745,6 +928,9 @@ struct Reflect {
     }
 };
 }
+void visit_draft(const Draft& value,std::size_t bytes,const PartVisitor& visit) {
+    Reflect{FieldVisitor{},&visit,std::max<std::size_t>(1,bytes)}.draft(value,"draft");
+}
 void reflect(const Draft& value,const std::string& path,const FieldVisitor& visit){Reflect{visit}.draft(value,path);}
 void reflect(const Event& value,const std::string& path,const FieldVisitor& visit){Reflect{visit}.event(value,path);}
 void Journal::reflect(const std::string& path,const FieldVisitor& visit)const {
@@ -762,9 +948,26 @@ void Journal::reflect(const std::string& path,const FieldVisitor& visit)const {
             else CodecState::check(status, codec_.get());
         }
     } else r.array(outstanding_sequences_,path+".outstanding_sequences",[&](auto sequence,const auto& p){r.field(p,"sequence",sequence);});
-    r.array(events(),path+".events",[&](const auto& event,const auto& p){r.event(event,p);});
+    if (!codec_) {
+        r.array(events_,path+".events",[&](const auto& event,const auto& p){r.event(event,p);});
+    } else {
+        r.field(path+".events","size",codec_->count);
+        std::size_t rank = 0;
+        std::string prefix, text;
+        visit_events(CacheDefaults::journal_window_bytes,[&](const FieldPart& part) {
+            if (part.path == "event.kind")
+                prefix = path+".events["+std::to_string(rank++)+"]";
+            std::visit([&](auto value) {
+                const auto key = [&] { return prefix + std::string(part.path.substr(5)); };
+                if constexpr (std::is_same_v<decltype(value),std::string_view>) {
+                    text.append(value);
+                    if (text.size() == part.length) visit({key(),std::exchange(text,{})});
+                } else visit({key(),value});
+            },part.value);
+        });
+    }
     // These are the original event fold and its derived lookup index, not new
-    // broker hash bytes. The v4 count/digest already covers their observations.
+    // broker hash bytes. The count and digest already cover their observations.
     if (retired_prefix_.count != 0) {
         r.field(path+".base","count",uint64_t(retired_prefix_.count));
         r.field(path+".base","digest",retired_prefix_.digest);

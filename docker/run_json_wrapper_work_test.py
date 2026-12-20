@@ -196,6 +196,27 @@ def test_equity_proof_and_encoding_match_original(wire):
         _batch_outcome(_reference_bulk_equity, _reference_bulk_equity_ascii, wire))
 
 
+def test_equity_proves_each_spelling_once_per_batch(monkeypatch):
+    # The signs of zero are distinct, and a longer spelling still fails the proof.
+    rows = [["E", i, 1.25, -0.0 if i % 2 else 0.0] for i in range(32)]
+    raw = b"".join(map(ordinary.encoded, rows))
+    expected = _batch_outcome(_reference_bulk_equity, _reference_bulk_equity_ascii, raw)
+    spellings = {repr(value) for row in rows for value in row[2:]}
+    proofs = []
+
+    def observed(value):
+        text = repr(value)
+        proofs.append(text)
+        return text
+
+    monkeypatch.setattr(run_json, "repr", observed, raising=False)
+    actual = _batch_outcome(run_json._bulk_equity, run_json._bulk_equity_ascii, raw)
+    assert actual == expected and actual is not None
+    assert Counter(proofs) == Counter(spellings)
+    token = repr(rows[0][2]).encode("ascii")
+    assert run_json._bulk_equity(raw.replace(token, token + b"0", 1)) is None
+
+
 def test_longest_equity_lines_fill_the_entire_batch():
     line = (
         f'["E",{-_I53},-1.7976931348623157e+308,-1.7976931348623157e+308]\n'
@@ -545,16 +566,15 @@ class _RecordWork:
         assert self.lexical_lines <= 16 * count, (
             f"RECORD_FIELD_WORK: {self.lexical_lines} lexical-parser LINE events; budget is 16 per record")
         if trades:
-            # At most eight success-path lines per field, three loop setup/
-            # exit lines, and the two parser budgets: 20*8 + 3 + 2*16.
+            # The 21 fields still fit the original line budget: integers
+            # take five lines each and no field takes more than eight.
             assert self.validation_lines <= 195 * count, (
                 f"RECORD_FIELD_WORK: {self.validation_lines} parser/validator LINE events; "
                 f"budget is 195 per trade ({count} trades), independent of string length")
-            # Three parser/validator frames, seven int hooks, eight float
+            # Three parser/validator frames, seven int hooks, nine float
             # hooks and token constructors, one Record constructor, and
-            # loads/JSONDecoder.__init__/decode/raw_decode: 31 calls in all.
-            # Four frames of headroom allow JSON implementation changes; the
-            # trade comparison also requires at least 40 fewer reference calls.
+            # loads/JSONDecoder.__init__/decode/raw_decode: 33 calls in all.
+            # The extra float and its constructor fit the original budget.
             assert self.total_calls <= (31 + 4) * count, (
                 f"RECORD_FIELD_WORK: {self.total_calls} total Python calls including JSON "
                 f"and constructors; budget is 31 + 4 per trade ({count} trades)")
@@ -578,6 +598,26 @@ def _record_pair(parser, line):
     return actual
 
 
+def test_fused_reuses_repeated_number_spellings(tmp_path, monkeypatch):
+    # Repeated numbers should cost fewer conversions, with both signs of zero intact.
+    rows = [_point(0)] + [
+        _trade(i, entry_price=1.25, exit_price=1.25, pnl=-0.0 if i % 2 else 0.0)
+        for i in range(1, 33)]
+    with original._sink_case(tmp_path, rows) as args:
+        control = _RecordWork(original._reference_parse)
+        with control.install():
+            expected, expected_sha = original._assemble(*args, monkeypatch, reference=True)
+        work = _RecordWork(pf_sink._parse)
+        with work.install():
+            actual, actual_sha = original._assemble(*args, monkeypatch)
+        assert expected.failure is None
+        support.assert_same(actual, expected)
+        assert actual_sha == expected_sha == args[1].sha
+        assert work.rows == control.rows
+        assert 0 < work.int_tokens < control.int_tokens
+        assert 0 < work.float_tokens < control.float_tokens
+
+
 @pytest.mark.parametrize("count", (1, 37, 257))
 def test_trade_validation_has_constant_python_call_count(count):
     parser = pf_sink.RecordParser(ordinary.header())
@@ -587,18 +627,21 @@ def test_trade_validation_has_constant_python_call_count(count):
     control = _RecordWork(original._reference_record_parse)
     with control.install():
         expected = [original._reference_record_parse(parser, line) for line in lines]
-    # Root + lexical parser, 21 generator resumptions, 20 _field calls and
-    # four _string calls already require 47 calls, before character walks.
+    # Root + lexical parser, 22 generator resumptions, 21 _field calls and
+    # four _string calls exceed the original floor before character walks.
     assert control.rows == count and control.python_calls >= 47 * count
     assert control.total_calls > 31 * count
     assert control.validation_lines > 195 * count
     assert control.lexical_lines > 16 * count
-    assert (control.int_tokens, control.float_tokens) == (7 * count, 8 * count)
+    # expectation corrected: 8 -> 9, because ABI 9 appends entry_commission
+    # to the eight floats from entry_price through commission.
+    expected_tokens = (7 * count, (8 + 1) * count)
+    assert (control.int_tokens, control.float_tokens) == expected_tokens
     work = _RecordWork(pf_sink.RecordParser.parse)
     with work.install():
         actual = [parser.parse(line) for line in lines]
     assert actual == expected
-    assert (work.int_tokens, work.float_tokens) == (7 * count, 8 * count)
+    assert (work.int_tokens, work.float_tokens) == expected_tokens
     work.assert_bounded(count, trades=True)
     assert control.total_calls - work.total_calls >= 40 * count, (
         "RECORD_FIELD_WORK: at least 40 Python calls per trade must be removed")
@@ -1172,6 +1215,48 @@ def test_numeric_bar_spellings_match_dictreader_bytes_and_feed_hash(tmp_path, ki
     assert _bars_pair(path) == expected
 
 
+def test_equal_bar_spellings_keep_the_same_packed_bits(tmp_path):
+    # Changing only the spelling must preserve every byte and the feed hash.
+    path = tmp_path / "bars.csv"
+    path.write_bytes(_bar_tape(1))
+    expected = _bars_result(run_json._load_bars_legacy, path)
+    assert expected[0] == "ok"
+    timestamp, *fields = path.read_bytes().splitlines()[1].split(b",")
+    for spec in (".0f", ".3f", ".3e"):
+        cells = [format(float(field), spec).encode("ascii") for field in fields]
+        path.write_bytes(_REFERENCE_BAR_HEADER + b",".join([timestamp, *cells]) + b"\n")
+        assert _bars_result(run_json.load_bars, path) == expected
+
+
+def test_bar_slab_does_not_visit_each_positive_cell_in_python(tmp_path):
+    # Packing a full slab should need no more Python loop steps than a short slab.
+    path = tmp_path / "bars.csv"
+    pack = run_json._pack_bar_bulk_slab.__code__
+
+    def packing_lines(count):
+        path.write_bytes(_bar_tape(count, integer_volume=True, fixed_prices=True))
+        expected = _bars_result(run_json._load_bars_legacy, path)
+        lines = 0
+
+        def trace(frame, event, arg):
+            nonlocal lines
+            if frame.f_code is pack:
+                lines += event == "line"
+                return trace
+
+        previous = sys.gettrace()
+        try:
+            sys.settrace(trace)
+            actual = _bars_result(run_json.load_bars, path)
+        finally:
+            sys.settrace(previous)
+        assert actual == expected and actual[0] == "ok"
+        return lines
+
+    short = packing_lines(2)
+    assert 0 < packing_lines(_REFERENCE_BAR_SLAB_ROWS) <= short
+
+
 @pytest.mark.parametrize("column", (0, 4), ids=("price", "volume"))
 @pytest.mark.parametrize("size", (24, 25, 131073))
 def test_numeric_bar_length_envelope_keeps_dictreader_result(tmp_path, column, size):
@@ -1211,7 +1296,9 @@ def test_bar_identity_detects_a_missing_length_envelope(tmp_path, monkeypatch, c
     path.write_bytes(raw)
     assert _bars_pair(path)[0] == "error"
     pack = run_json._pack_bar_bulk_slab
-    if "len(raw) > 24 or " in inspect.getsource(pack):
+    if "max(map(len, raw_values)) > 24 or " in inspect.getsource(pack):
+        changed = _mutate(pack, "max(map(len, raw_values)) > 24 or ", "")
+    elif "len(raw) > 24 or " in inspect.getsource(pack):
         changed = _mutate(pack, "len(raw) > 24 or ", "")
     else:
         # The original repr test supplied the same length envelope.
@@ -1351,7 +1438,8 @@ def test_bar_admission_identity_detects_missing_numeric_guards(tmp_path, monkeyp
     pack = run_json._pack_bar_bulk_slab
     source = inspect.getsource(pack)
     if guard == "finite":
-        old = "not math.isfinite(value)"
+        old = ("not all(map(math.isfinite, values))" if "map(math.isfinite, values)" in source
+               else "not math.isfinite(value)")
     else:
         old = ('(value == 0.0 and raw.startswith(b"-"))'
                if 'raw.startswith(b"-")' in source else

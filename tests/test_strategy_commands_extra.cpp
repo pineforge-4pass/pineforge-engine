@@ -8,8 +8,7 @@
  * state each bar so the test can pin Pine-correct expected values.
  *
  * Targets (engine_strategy_commands.cpp uncovered lines):
- *   - trade-start-time buffer gate (60-69): current_ms >= start_ms - (one
- *     script TF) * 1000. With 1-minute bars the buffer is 60_000 ms.
+ *   - Orders count from the first bar at or after the trade start.
  *   - strategy_cancel_all() clears pending orders (374-376).
  *   - strategy_order raw-order reset of limit/stop to NaN (415-418).
  *   - purge_exit_orders() paths via execute_immediate_close (546-559).
@@ -56,7 +55,7 @@ static const double kNaN = std::numeric_limits<double>::quiet_NaN();
 
 // Build a contiguous run of bars spaced one MINUTE apart (timestamps
 // (i+1)*60000). detect_timeframe() therefore maps the median delta to
-// the "1" (1-minute) TF, so the trade-start buffer = 60_000 ms.
+// the "1" (1-minute) TF.
 static std::vector<Bar> make_minute_bars(int n, double open, double high,
                                          double low, double close) {
     std::vector<Bar> bars(n);
@@ -134,20 +133,10 @@ static void test_cancel_all_clears_pending() {
 }
 
 // ─────────────────────────────────────────────────────────────────────
-// (2) trade-start-time buffer gate (60-69).
-//
-// set_trade_start_time(T) gates strategy.* commands until current bar
-// timestamp >= T - buffer, where buffer = one script-TF interval (60_000
-// ms on a 1-minute feed). A market RAW_ORDER placed on a bar BEFORE the
-// buffered start is dropped (no order enters the queue → no fill); one
-// placed at/after the buffered start enters and fills next bar's open.
-//
-// Bars timestamps: bar i → (i+1)*60000. With T = 240_000 (bar 3) and
-// buffer 60_000, the active boundary is 180_000 (bar 2). So a placement
-// on bar 1 (ts=120_000) is gated; on bar 2 (ts=180_000) it is active.
+// (2) No order from an earlier bar waits at the first open.
 // ─────────────────────────────────────────────────────────────────────
-static void test_trade_start_buffer_gate() {
-    std::printf("test_trade_start_buffer_gate\n");
+static void test_trade_start_gate() {
+    std::printf("test_trade_start_gate\n");
     class GateProbe : public pineforge::source::PineStrategyHost {
     public:
         int place_bar = -1;
@@ -173,30 +162,25 @@ static void test_trade_start_buffer_gate() {
     };
     auto bars = make_minute_bars(6, 100, 105, 95, 100);
 
-    // Gated: place on bar 1 (ts=120_000) — strictly BEFORE the buffered
-    // start (180_000). The order must never enter the queue, so the
-    // position stays flat and no trade is produced.
-    {
-        GateProbe gated(/*place_bar=*/1);
+    // expectation corrected: 2 -> 0 units for bar 2, because trading starts on bar 3.
+    for (int place_bar : {1, 2}) {
+        GateProbe gated(place_bar);
         gated.set_trade_start_time(240'000);  // bar 3
         gated.run(bars.data(), (int)bars.size());
         CHECK(gated.trade_count() == 0);
         CHECK(gated.final_pos == 0.0);
     }
 
-    // Active at the buffer boundary: place on bar 2 (ts=180_000 ==
-    // start-buffer). trading_is_active returns true → the order is armed
-    // and fills bar 3's open (=100), opening a long of qty 2.
+    // A market order called on bar 3 fills at bar 4's open.
     {
-        GateProbe active(/*place_bar=*/2);
+        GateProbe active(/*place_bar=*/3);
         active.set_trade_start_time(240'000);  // bar 3
         active.run(bars.data(), (int)bars.size());
         CHECK(active.final_pos == 2.0);
         CHECK(near(active.final_avg, 100.0));
     }
 
-    // Sanity: with no trade-start set (start == INT64_MIN), the gate is a
-    // no-op (line 62-63) — a bar-1 placement fills normally.
+    // With no start set, the order on bar 1 fills normally.
     {
         GateProbe ungated(/*place_bar=*/1);
         ungated.run(bars.data(), (int)bars.size());
@@ -440,7 +424,7 @@ static void test_exit_qty_reservation_with_percent_sibling() {
 
 int main() {
     test_cancel_all_clears_pending();
-    test_trade_start_buffer_gate();
+    test_trade_start_gate();
     test_raw_market_order_fills_at_open();
     test_immediate_close_purges_exit_orders();
     test_exit_qty_reservation_with_percent_sibling();

@@ -5,8 +5,19 @@
 
 #include <pineforge/native_run_spec.hpp>
 #include <pineforge/run_failure.hpp>
+#include <pineforge/map_capacity.hpp>
 
 namespace pineforge::source {
+
+// Keep the message handed to the C++ exception independent of the
+// structured fields sent to the diagnostic renderer.
+inline RunFailureValue numeric_failure(RunFailureCode failure, const RunFailureArgs& args) {
+    return make_numeric_run_failure(failure, args);
+}
+
+inline RunFailureValue numeric_failure(const MapCapacityError& error) {
+    return error.numeric_failure();
+}
 
 // The code PineExecutionAdapter::project throws "Pine adapter produced invalid
 // native run spec field N" with, chosen by the refused field:
@@ -20,6 +31,9 @@ namespace pineforge::source {
 //   every field the adapter builds itself     -> engine_invariant
 // The argument is the field's name in snake_case, never its number.
 RunFailureValue run_spec_field_failure(NativeRunSpecField field) noexcept;
+
+// The refusal project() throws for that field (src/source/pine_adapter.cpp).
+[[noreturn]] void refuse_run_spec_field(NativeRunSpecField field);
 
 // The symbol_feeds_refused `field` of an installed symbol feed's spec field
 // (66-71), or nullptr for any other field.

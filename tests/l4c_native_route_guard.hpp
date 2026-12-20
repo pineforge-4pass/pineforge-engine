@@ -175,10 +175,8 @@ public:
         for (int index = 0; index < count; ++index) {
             pf_pending_order_v1_t row{};
             if (view.copy_v1(index, &row) != 0) continue;
-            // Staged rows have no generic request handle. The fixture facade
-            // below supplies their read-only legacy incarnation projection;
-            // do not retain the public handle-zero copy alongside it.
-            if (row.incarnation == 0) continue;
+            // The standing view includes orders without a native submission
+            // receipt. A zero handle does not mean this row is staged.
             L4cPendingOrder projection;
             projection.id = row.id;
             projection.from_entry = row.from_entry;
@@ -310,7 +308,7 @@ public:
                 snapshot.named_cancel_surviving_exit_incarnation;
             projection.created_position_side =
                 static_cast<PositionSide>(snapshot.projection_position_side);
-            projection.created_position_cycle_seq = snapshot.placement_cycle;
+            projection.created_position_cycle_seq = snapshot.placement_cycle();
             if (const auto& bounds = snapshot.leg_activation.bounds()) {
                 projection.leg_activation.value = {bounds->position_cycle,
                                                    bounds->stop_first_bar,
@@ -382,12 +380,6 @@ public:
     const std::vector<std::uint64_t>& l4c_callsite_close_callsites() const noexcept {
         static const std::vector<std::uint64_t> none;
         return none;
-    }
-    bool l4c_named_entry_cancel_active(const std::string& id) const noexcept {
-        return adapter_.fixture_named_entry_cancel_active(id);
-    }
-    void l4c_remove_entry_without_named_cancel(const std::string& id) {
-        adapter_.fixture_remove_entry_without_named_cancel(id);
     }
     std::uint64_t& l4c_exit_leg_event_seq() noexcept { return l4c_exit_leg_event_seq_; }
 

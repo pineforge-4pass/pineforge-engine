@@ -4,12 +4,15 @@ if(UNIX)
     pineforge_add_unit_test(test_cr559_map_capacity_default)
     list(APPEND TEST_SOURCES test_cr559_map_capacity_resident)
     pineforge_add_unit_test(test_cr559_map_capacity_resident)
-    # The original name owns part 2. Each part reads back its own map.
+    # The map-capacity fence in tests/CMakeLists.txt makes a selected consumer run its producers.
+    list(APPEND TEST_SOURCES test_cr559_map_capacity_prefix)
+    pineforge_add_unit_test(test_cr559_map_capacity_prefix)
     add_test(NAME test_cr559_map_capacity_resident_slice_1
         COMMAND test_cr559_map_capacity_resident --slice 1/2)
     add_test(NAME test_cr559_map_capacity_resident_slices_cover
         COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/test_cr559_map_capacity_resident_split.py)
     set_tests_properties(
+        test_cr559_map_capacity_prefix
         test_cr559_map_capacity_resident
         test_cr559_map_capacity_resident_slice_1
         PROPERTIES LABELS slow)

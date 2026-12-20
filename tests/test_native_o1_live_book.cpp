@@ -512,28 +512,35 @@ void refresh_reaches_spilled_rows() {
     const std::uint64_t first = b.ord + 1;
     const std::uint64_t eight_low = eight[0];
     const std::uint64_t eight_high = eight[1];
-    b.core.refresh_point_allowances(first, long7);
+    const auto refresh = [&](std::uint64_t point, const no::PositionIdentity& position) {
+        no::TargetObservation observation;
+        observation.current_position = position;
+        for (const auto* handles : {&sevens, &eights})
+            for (const auto& handle : *handles)
+                b.core.refresh_allowance(handle, evaluation_at(point), observation);
+    };
+    refresh(first, long7);
     survey(seven, eight, &units_ok);
     CHECK(seven[0] == first && seven[1] == first);       // every cycle-7 close, in or out of the heap
     CHECK(eight[0] == eight_low && eight[1] == eight_high);
     CHECK(units_ok == kClosers);                          // and the allowance is the full one
 
     // A flat position re-allows no close.
-    b.core.refresh_point_allowances(first + 1, flat);
+    refresh(first + 1, flat);
     survey(seven, eight, &units_ok);
     CHECK(seven[0] == first && seven[1] == first);
     CHECK(eight[0] == eight_low && eight[1] == eight_high);
 
     // The cycle-8 position now re-allows the other half, at a later point.
     const std::uint64_t second = first + 2;
-    b.core.refresh_point_allowances(second, long8);
+    refresh(second, long8);
     survey(seven, eight, &units_ok);
     CHECK(seven[0] == first && seven[1] == first);
     CHECK(eight[0] == second && eight[1] == second);
     // The cycle-7 position at that later point re-allows the cycle-7 closes
     // again (they stood at `first`); the cycle-8 closes, already at `second`,
     // stay.
-    b.core.refresh_point_allowances(second, long7);
+    refresh(second, long7);
     survey(seven, eight, &units_ok);
     CHECK(seven[0] == second && seven[1] == second);
     CHECK(eight[0] == second && eight[1] == second);

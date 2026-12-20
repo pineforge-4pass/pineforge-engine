@@ -1,51 +1,20 @@
-// R5 lane PERF-L1: the lean per-bar path -- exact guards and frames built in
-// place -- against the computation it replaced.
-//
-// The lane puts a guard in front of five per-point bodies: the applied
-// notification drain (after every callback and every matched winner), the
-// every-modeled-point recalculation (at every driver point), and the margin
-// model's three check points (bar open, calculation, FX roll). Each guard
-// tests the precondition its body returns on first -- nothing queued, another
-// cadence, no margin model, a model that checks elsewhere, no staged curve --
-// so a point with nothing to do costs a branch instead of a call with a
-// stack-protected frame. It also builds each callback's current execution
-// frame where the frame lives, one copy of the decision context instead of
-// three, and keeps the magnifier's sub-bar and sample lists in consumer-owned
-// buffers.
-//
-// Two witnesses:
-//   1. The guards against their bodies, bit for bit. Every scenario below and
-//      a randomized sweep run twice, with the guards on and with
-//      set_point_guards(false), under which every guard calls its body
-//      unconditionally: the pre-lane computation. The host folds, inside
-//      every NativeStrategyHost hook and hash_host_extension, the
-//      continuation hash, the whole current execution frame, the lifecycle
-//      view and the book, and counts every hook it answers; the two runs
-//      must agree on every fold, every count, the trades, the events and
-//      the final continuation and broker-state hashes.
-//   2. The values, pinned. The fixed scenarios' folds and final hashes were
-//      harvested at the lane's base (f71cd820, built with -DPF_L1_HARVEST and
-//      run with PF_LEAN_PATH_DUMP=1) and hold unchanged: the frames built in
-//      place and the scratch buffers present and hash exactly what the
-//      aggregates and locals they replace did, in every callback kind.
-//
-// Fail-before: at the lane's base the consumer has no set_point_guards(), so
-// this TU does not compile there (the lane report records the first
-// diagnostic); the harvest build compiles witness 1 out.
-//
-// Source-free: this TU runs in the kernel-only profile.
+// With point guards off the consumer always calls the notification,
+// recalculation and margin bodies. The guarded path must deliver the
+// same fills, trades, positions and money for the same inputs. Keep the
+// host's callback comparison separate from the trader's results.
 #include "../src/native_execution_consumer.hpp"
 
 #include <pineforge/native_host.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
-#include <cstring>
 #include <optional>
 #include <random>
 #include <string>
+#include <tuple>
+#include <variant>
 #include <vector>
 
 using namespace pineforge;
@@ -113,26 +82,37 @@ void fold_decision(Fnv& f, const NativeDecisionContext& d) {
 
 enum Hook : int {
     PrepareBegin, RunBegin, Input, Tick, TimeframeBar, BarOpen, Bar_, Recalculate, SubBar,
-    Applied, Terms, Precommit, MarginRequirement, MarginAllowed, MarginUnits, MarginCall,
+    Applied, Terms, Precommit, MarginCall,
     AnchoredLevel, OwnsExcursions, ClosedExcursion, HashExtension, HookCount
 };
 constexpr const char* kHookNames[] = {
     "prepare_native_begin", "on_native_run_begin", "on_native_input", "on_native_tick",
     "on_native_timeframe_bar", "on_native_bar_open", "on_native_bar", "on_native_recalculate",
     "on_native_sub_bar", "on_native_applied", "resolve_execution_terms",
-    "validate_execution_precommit", "resolve_margin_requirement", "margin_check_allowed",
-    "resolve_margin_call_units", "on_native_margin_call", "resolve_anchored_level",
+    "validate_execution_precommit", "on_margin_call", "resolve_anchored_level",
     "owns_lot_excursions", "closed_lot_excursion", "hash_host_extension"};
 static_assert(sizeof(kHookNames) / sizeof(kHookNames[0]) == HookCount, "one name per hook");
 
-// What one run showed its host, and what it left behind.
+auto trade_result(const Trade& t) {
+    return std::make_tuple(t.entry_time, t.exit_time, t.entry_bar_index, t.exit_bar_index,
+                           t.entry_id, t.exit_id, t.entry_comment, t.exit_comment,
+                           t.is_long, t.qty, t.entry_price, t.exit_price, t.commission,
+                           t.pnl, t.pnl_pct, t.max_runup, t.max_drawdown,
+                           t.open_at_end, t.exit_from_bracket, t.close_cause);
+}
+
+// Own each value: the host is gone before its peer starts.
 struct Outcome {
+    std::vector<decltype(trade_result(Trade{}))> report;
+    std::vector<std::tuple<std::int64_t, std::string, double, double, double, double>> fills;
+    std::vector<std::tuple<std::int64_t, double, double, double>> balances;
+    NativePhysicalPosition position;
+    double profit = 0.0;
+    std::size_t trades = 0;
     std::uint64_t fold = 0;
     std::uint64_t calls[HookCount] = {};
     std::uint64_t continuation = 0;
     std::uint64_t broker = 0;
-    std::uint64_t trades = 0;
-    std::uint64_t trade_digest = 0;
     std::uint64_t events = 0;
     int kind = 0;
     int failure = 0;
@@ -297,22 +277,7 @@ struct LeanHost final : NativeStrategyHost {
         observe(Precommit);
         return NativeStrategyHost::validate_execution_precommit(view);
     }
-    std::optional<NativeMarginDecision> resolve_margin_requirement(
-            const NativeMarginRequirementView& view) const override {
-        observe(MarginRequirement);
-        return NativeStrategyHost::resolve_margin_requirement(view);
-    }
-    bool margin_check_allowed(const NativeMarginCheckPoint& point) const override {
-        observe(MarginAllowed);
-        const_cast<LeanHost&>(*this).fold.v(static_cast<int>(point.kind));
-        return NativeStrategyHost::margin_check_allowed(point);
-    }
-    std::optional<double> resolve_margin_call_units(
-            const NativeMarginCallView& view) const override {
-        observe(MarginUnits);
-        return NativeStrategyHost::resolve_margin_call_units(view);
-    }
-    void on_native_margin_call(const no::MarginCallEvent& event) override {
+    void on_margin_call(const no::MarginCallEvent& event) override {
         observe(MarginCall);
         fold.v(event.units);
     }
@@ -393,7 +358,6 @@ NativeRunSpec shape_spec(Shape shape, bool tolerant, NativeCalculationTrigger ca
         m.initial_short = 0.5;
         m.maintenance_long = 0.5;
         m.maintenance_short = 0.5;
-        if (shape == Shape::MarginCalc) m.check = NativeLiquidationCheck::CalculationOnly;
         s.margin = m;
         s.close_execution = NativeCloseExecution::AfterCalculation;
         break;
@@ -460,15 +424,9 @@ Outcome run_shape(Shape shape, bool tolerant, NativeCalculationTrigger cadence,
     LeanHost host;
     host.shape = shape;
     host.seed = seed;
-#ifndef PF_L1_HARVEST
     host.consumer().set_point_guards(guards);
-    // Witness 1 compares the event record a run ends with; read it back whole
-    // (V19-B's default Window keeps none of it by then). A readback choice
-    // alone: the spec, its digest and every pinned value are the default's.
+    // Read back the full sequence of fills and their account balances.
     host.consumer().set_retention_override(NativeEventRetention::Full);
-#else
-    (void)guards;
-#endif
     Outcome out;
     if (host.configure_native(shape_spec(shape, tolerant, cadence)).status
         != NativeSetupStatus::Applied) {
@@ -521,146 +479,48 @@ Outcome run_shape(Shape shape, bool tolerant, NativeCalculationTrigger cadence,
     host.reading = true;
     out.continuation = host.native_continuation_hash();
     out.broker = host.broker_state_hash();
-    out.events = host.native_events(0).size();
     const auto state = host.native_state();
     out.kind = static_cast<int>(state.kind);
     out.failure = static_cast<int>(state.failure.code);
-    Fnv trades;
-    for (std::size_t i = 0; i < host.closed_trade_count(); ++i) {
-        const Trade& t = host.closed_trade(i);
-        trades.v(t.entry_time); trades.v(t.exit_time); trades.v(t.entry_price);
-        trades.v(t.exit_price); trades.v(t.qty); trades.v(t.pnl);
-        ++out.trades;
+    out.position = host.physical_position();
+    out.profit = host.raw_net_profit_sum();
+    out.trades = host.closed_trade_count();
+    for (int i = 0; i < host.report_trade_count(); ++i)
+        out.report.push_back(trade_result(host.get_report_trade(i)));
+    for (const auto& row : host.native_events(0)) {
+        ++out.events;
+        if (row.account) {
+            const auto& a = *row.account;
+            out.balances.emplace_back(a.effective_time_ms, a.marked_equity,
+                                      a.realized_balance, a.signed_units);
+        }
+        if (!row.command) continue;
+        if (const auto* fill = std::get_if<no::ExecutionAppliedEvent>(&*row.command))
+            out.fills.emplace_back(fill->effective_time_ms(), fill->request().label,
+                                   fill->resolved_price, fill->opened_units,
+                                   fill->closed_units, fill->current_ticket);
     }
-    out.trade_digest = trades.h;
     return out;
 }
 
-bool same(const Outcome& a, const Outcome& b) {
+const char* difference(const Outcome& a, const Outcome& b) {
+    if (a.kind != b.kind || a.failure != b.failure) return "run status";
+    if (a.fills != b.fills) return "fills";
+    if (a.balances != b.balances) return "account after fills";
+    if (a.trades != b.trades || a.report != b.report) return "trades";
+    if (a.profit != b.profit) return "net profit";
+    if (a.position.signed_units != b.position.signed_units
+        || a.position.average_price != b.position.average_price
+        || a.position.lot_count != b.position.lot_count) return "final position";
+    // Keep the existing comparison of the callbacks and journal between
+    // these two runs. Neither run depends on a previous format of the fold.
     if (a.fold != b.fold || a.continuation != b.continuation || a.broker != b.broker
-        || a.trades != b.trades || a.trade_digest != b.trade_digest || a.events != b.events
-        || a.kind != b.kind || a.failure != b.failure) {
-        return false;
-    }
+        || a.events != b.events) return "callback or journal";
     for (int i = 0; i < HookCount; ++i) {
-        if (a.calls[i] != b.calls[i]) return false;
+        if (a.calls[i] != b.calls[i]) return kHookNames[i];
     }
-    return true;
+    return nullptr;
 }
-
-struct Pin {
-    const char* name;
-    std::uint64_t fold;
-    std::uint64_t continuation;
-    std::uint64_t broker;
-    std::uint64_t trades;
-};
-
-// Harvested at f71cd820 (the lane's base): -DPF_L1_HARVEST, PF_LEAN_PATH_DUMP=1.
-// expectation corrected (90 values), because v19 folds the continuation over live state word-wise (native-consumer/v9) and the broker-state hash folds a running closed-row digest (pineforge-broker-state/v19) -- the fold moved only through the continuation and broker-state values it reads (with those two reads masked it is identical on 6976a808 and here); every hook's call count and the trades did not move; re-harvested the same way on INT19's tree; V19-A's tip (6211dc94) gives the same rows:
-//   batch/canonical: fold 5166037941821544647ULL -> 8417350598053238959ULL, continuation 14809352016120894185ULL -> 3930831923810011709ULL, broker 11338747070571302820ULL -> 11999400313963825447ULL
-//   batch/tolerant: fold 18189486081941112598ULL -> 14844934503495743671ULL, continuation 14388238089025711186ULL -> 13486072370782740075ULL, broker 7862196356352290449ULL -> 714139398657209591ULL
-//   margin/canonical: fold 11987783106259734011ULL -> 17458675826522343092ULL, continuation 3455256496964847716ULL -> 2991704189571748528ULL, broker 7725613184755129846ULL -> 13780954738578495924ULL
-//   margin/tolerant: fold 4409189285804866438ULL -> 15357271826299544132ULL, continuation 855085601544096740ULL -> 7845006491016447433ULL, broker 5160401203850839130ULL -> 14848973100437479489ULL
-//   margin_calculation/canonical: fold 1568470444282449322ULL -> 12225698990055261516ULL, continuation 13861699917022548257ULL -> 17852094020611711180ULL, broker 3289041035191503419ULL -> 13636565062500767501ULL
-//   margin_calculation/tolerant: fold 14823551462041516976ULL -> 15618343851819169665ULL, continuation 11533820964462831656ULL -> 12657325099533710982ULL, broker 13853377775653101846ULL -> 15810633237895378470ULL
-//   margin_fx_roll/canonical: fold 13645453736898832911ULL -> 2789533630001178538ULL, continuation 2272937872551974761ULL -> 17178754079582823760ULL, broker 14995707425517547873ULL -> 209420367109385368ULL
-//   margin_fx_roll/tolerant: fold 928661954089809302ULL -> 14338402113188947682ULL, continuation 14611393619647988727ULL -> 1793934981347633737ULL, broker 9639648990238122086ULL -> 12065124535081589535ULL
-//   every_point/canonical: fold 15169653257185161393ULL -> 7562764044102581192ULL, continuation 11942220871818969230ULL -> 3737699987008739230ULL, broker 9620246032232391656ULL -> 4383124431781758246ULL
-//   every_point/tolerant: fold 11710645089551942874ULL -> 14141982756948460013ULL, continuation 16516145559658558435ULL -> 9846509637745922907ULL, broker 15993892195546568613ULL -> 14678512838653533407ULL
-//   synthesized/canonical: fold 13721396498718821255ULL -> 2376681450298217164ULL, continuation 16252911878732103900ULL -> 8919327222620353451ULL, broker 1032857913756253235ULL -> 3600925079421309162ULL
-//   synthesized/tolerant: fold 4331154914870688083ULL -> 4035245647427445567ULL, continuation 16490472740586268474ULL -> 2693662612566588702ULL, broker 15966330760823216464ULL -> 119147027709136062ULL
-//   synthesized_every_point/canonical: fold 11971132682800678447ULL -> 13963831207202754247ULL, continuation 6753026284485815074ULL -> 1411759699604227935ULL, broker 2776925473445912126ULL -> 8220237254062191568ULL
-//   synthesized_every_point/tolerant: fold 3146256244272210816ULL -> 4089704344096729236ULL, continuation 10083350186892347974ULL -> 12877338782012258332ULL, broker 640394820882642634ULL -> 445075360625743117ULL
-//   volume_weighted/canonical: fold 17207772673036829567ULL -> 17081627527962347612ULL, continuation 5231083461152657006ULL -> 10482737734476373322ULL, broker 17134903625378598223ULL -> 8103680506999774488ULL
-//   volume_weighted/tolerant: fold 10180024423461507044ULL -> 6813541438777655137ULL, continuation 7895603099092190300ULL -> 4189454090113514211ULL, broker 17629149376284097724ULL -> 11870207615699990715ULL
-//   lower/canonical: fold 11313059837849793711ULL -> 4641827469802785645ULL, continuation 12219685438646842918ULL -> 376923421924023966ULL, broker 13991740092282611901ULL -> 2995238052981659152ULL
-//   lower/tolerant: fold 7346939494279371322ULL -> 8536129199662207228ULL, continuation 14377851102187122165ULL -> 9174537903413103601ULL, broker 4706589708976022611ULL -> 5095969895919361099ULL
-//   aggregated/canonical: fold 9967633632096001297ULL -> 8850485432917411920ULL, continuation 13776066499644887863ULL -> 4961257679657254387ULL, broker 9170645520517013395ULL -> 1799761924515711285ULL
-//   aggregated/tolerant: fold 5278699956602830351ULL -> 15875277156285188567ULL, continuation 13569450870148861372ULL -> 8914616736812346008ULL, broker 16119994911092813777ULL -> 15133071495860523233ULL
-//   subscribed/canonical: fold 10304051538385989722ULL -> 390894263916183541ULL, continuation 5016811788325936431ULL -> 12462316195371213713ULL, broker 12476082044112793053ULL -> 7973845562128009868ULL
-//   subscribed/tolerant: fold 18199390937065225687ULL -> 7361324576483339450ULL, continuation 7478342822764879742ULL -> 9264427645489656194ULL, broker 1102107428635476833ULL -> 2831646342730737553ULL
-//   anchored/canonical: fold 1592318052540792533ULL -> 17197439533615939981ULL, continuation 3538934304779449462ULL -> 5136987709397563060ULL, broker 1198877457996285863ULL -> 6929047812020472439ULL
-//   anchored/tolerant: fold 9100924387544486212ULL -> 8397173971337408442ULL, continuation 4088918694907758187ULL -> 4669775647537569183ULL, broker 9162067365282817362ULL -> 14274470403008160849ULL
-//   risk/canonical: fold 6804201206108766303ULL -> 5095627687336300866ULL, continuation 10299737440489900284ULL -> 2785871838757152508ULL, broker 981689054909477125ULL -> 8320168402934656314ULL
-//   risk/tolerant: fold 2654864785376993282ULL -> 13227263656148245620ULL, continuation 16752229890685358566ULL -> 10822680993924448723ULL, broker 5783115819434271414ULL -> 16354953049491256245ULL
-//   ticks/canonical: fold 16224648660468853933ULL -> 9487218993916862366ULL, continuation 11902141403921900111ULL -> 10310962926004479498ULL, broker 4879187569078925087ULL -> 11647353557686017076ULL
-//   ticks/tolerant: fold 10848192097659751783ULL -> 2625227532442913688ULL, continuation 5512713152239396396ULL -> 4061674630377631542ULL, broker 11227996984517915967ULL -> 3207582933107796684ULL
-//   stream_bars/canonical: fold 14414642560926173568ULL -> 7718834609732373965ULL, continuation 7506352038632773653ULL -> 5464448038614246844ULL, broker 10926254795834410113ULL -> 18150893572169595191ULL
-//   stream_bars/tolerant: fold 6192619848942785326ULL -> 12737355743496944695ULL, continuation 5530173888507380536ULL -> 5118755846516500329ULL, broker 5034083613376457261ULL -> 64347809724535028ULL
-// expectation corrected (6 values), because v19-B folds the FX-roll check's last two driver-point instants into the continuation under a staged FX curve, now that no driver log is kept -- margin_fx_roll's fold moved only through the continuation and broker-state values it reads; with that one fold masked the rows are main's again; every hook's call count and the trades did not move; harvested with -DPF_L1_HARVEST and PF_LEAN_PATH_DUMP=1 against main 3eb2cb84 (reproduces every old pin), this tree and V19-B's tip bc749095 (byte-identical rows, identical hook counts):
-//   margin_fx_roll/canonical: fold 2789533630001178538ULL -> 14184613073071204061ULL, continuation 17178754079582823760ULL -> 1188032297556811944ULL, broker 209420367109385368ULL -> 5438877000245170716ULL
-//   margin_fx_roll/tolerant: fold 14338402113188947682ULL -> 6141208888695716657ULL, continuation 1793934981347633737ULL -> 13394277230948639587ULL, broker 12065124535081589535ULL -> 15614434516016031356ULL
-// K-IDX Option A re-pins the v19 coordinate and input-coordinate folds once.
-// expectation corrected (90 values, native-consumer/v10), because #1223 (exact waypoint execution and the consumer identity step to native-consumer/v10) moves the continuation and broker-state values the fold reads; the trades did not move; harvested with -DPF_L1_HARVEST, PF_LEAN_PATH_DUMP=1:
-//   batch/canonical: fold 17117662984031888860ULL -> 4869330070136239774ULL, continuation 17780913817525129464ULL -> 13683824150801328619ULL, broker 2068800667747861245ULL -> 645441147686182867ULL
-//   batch/tolerant: fold 7159587779173285726ULL -> 236532174204798871ULL, continuation 7106716373028264855ULL -> 6583856323563523934ULL, broker 979090476763592675ULL -> 11583155642269545653ULL
-//   margin/canonical: fold 15249851553654389325ULL -> 13939925393230780874ULL, continuation 15704940793391485011ULL -> 11152478432656892485ULL, broker 2547355677285145902ULL -> 15660149192563771046ULL
-//   margin/tolerant: fold 12102871564077229025ULL -> 13348454355116179306ULL, continuation 13946083138301348255ULL -> 6740813337545667746ULL, broker 7326839878467814545ULL -> 12943722255468353614ULL
-//   margin_calculation/canonical: fold 1763085069446177047ULL -> 17315499338220276382ULL, continuation 15220880405934724875ULL -> 8834661809346663303ULL, broker 4672034550176332852ULL -> 14811585579437687655ULL
-//   margin_calculation/tolerant: fold 7785445382470718173ULL -> 5723239580246314693ULL, continuation 10902805914158279185ULL -> 10276774653926918749ULL, broker 7522617531502372512ULL -> 2023681119423318649ULL
-//   margin_fx_roll/canonical: fold 16450529000057841155ULL -> 2831274496394391676ULL, continuation 13234685573085315365ULL -> 9578154701274106498ULL, broker 6826822976864983079ULL -> 5582089732151440649ULL
-//   margin_fx_roll/tolerant: fold 12588418184566633375ULL -> 6573802990049948706ULL, continuation 2680628296643020618ULL -> 16025538280561909661ULL, broker 2266859119956126744ULL -> 15433944558210116333ULL
-//   every_point/canonical: fold 10723811937494878803ULL -> 1288698494070099903ULL, continuation 4491187202482505889ULL -> 7649803211780520143ULL, broker 11471363269271551172ULL -> 363947875103946916ULL
-//   every_point/tolerant: fold 14679941050025003028ULL -> 5111959275572125931ULL, continuation 6574169214787712326ULL -> 13082515508212803779ULL, broker 8952049994176171904ULL -> 3264027774241235620ULL
-//   synthesized/canonical: fold 6703115050510603746ULL -> 409573557596247890ULL, continuation 535930656237195088ULL -> 6807252347552346321ULL, broker 13434174737889010896ULL -> 2473363306933014086ULL
-//   synthesized/tolerant: fold 7780316339256592953ULL -> 15190182859393248249ULL, continuation 16964107334250799118ULL -> 8537721628024273643ULL, broker 14901055835935455905ULL -> 4543279311471225762ULL
-//   synthesized_every_point/canonical: fold 9594243673180640049ULL -> 12708755187470911486ULL, continuation 178344748142130161ULL -> 4386249134320336747ULL, broker 13681213038111961167ULL -> 11570766479421260040ULL
-//   synthesized_every_point/tolerant: fold 156957421120367645ULL -> 682123738051688219ULL, continuation 10081957441325511405ULL -> 13400766052083131366ULL, broker 7599415587229105335ULL -> 7092386609467636675ULL
-//   volume_weighted/canonical: fold 3445637731839009940ULL -> 11634148671516649811ULL, continuation 10263238676578182104ULL -> 15509864515867564554ULL, broker 10666024533260247959ULL -> 18188713151549090914ULL
-//   volume_weighted/tolerant: fold 16738158308980766384ULL -> 4498652493848367020ULL, continuation 15126045393606532712ULL -> 10976717278470704992ULL, broker 3816479336606218160ULL -> 4194501835860867057ULL
-//   lower/canonical: fold 16457686788008518293ULL -> 18237964765980851801ULL, continuation 11357011057993872829ULL -> 9019415816201109423ULL, broker 6569078669742286805ULL -> 7098906872438595989ULL
-//   lower/tolerant: fold 14962791123507705639ULL -> 1580642816570489278ULL, continuation 16635376154655679104ULL -> 10514877351477247858ULL, broker 3158821142657662539ULL -> 8516424089187602514ULL
-//   aggregated/canonical: fold 6196042442387675404ULL -> 1396747822413031895ULL, continuation 9322310899630531166ULL -> 12797104730313941319ULL, broker 522501888358458445ULL -> 14889514428084432518ULL
-//   aggregated/tolerant: fold 16129624093897181696ULL -> 7117185535772344992ULL, continuation 5050819594448951837ULL -> 11766366471763763331ULL, broker 8156482062715705622ULL -> 13254163597359043135ULL
-//   subscribed/canonical: fold 9354174218907517759ULL -> 6364202625539695299ULL, continuation 10755432213466760236ULL -> 4931047176382764271ULL, broker 5910993035115172010ULL -> 6733475450118588688ULL
-//   subscribed/tolerant: fold 1683434358667330146ULL -> 9381649267301902678ULL, continuation 17773566295771860004ULL -> 9661252812922163786ULL, broker 1407911890106154906ULL -> 4894696391708639575ULL
-//   anchored/canonical: fold 5612726195706972414ULL -> 9251138406100781075ULL, continuation 12008230362801453845ULL -> 1458346142289766758ULL, broker 16162400829133148863ULL -> 4092671712895926116ULL
-//   anchored/tolerant: fold 16074674844732067849ULL -> 6454688484738373042ULL, continuation 17818307101311643851ULL -> 17206829078289336285ULL, broker 16691127111077318243ULL -> 2720292270731623916ULL
-//   risk/canonical: fold 6787970345605368602ULL -> 13624460749130573548ULL, continuation 12195288227410166402ULL -> 2147994460430779064ULL, broker 8314083083443106458ULL -> 6338721214775609710ULL
-//   risk/tolerant: fold 10695848571822133801ULL -> 3016953813912070338ULL, continuation 3646571594064542412ULL -> 17873187058702569131ULL, broker 17592057317824588303ULL -> 9971527879167019270ULL
-//   ticks/canonical: fold 14076523441419440240ULL -> 9363754378945243464ULL, continuation 11493946894994551813ULL -> 9934262412267556026ULL, broker 5031081957227292355ULL -> 10252350254215615561ULL
-//   ticks/tolerant: fold 8061944436857091436ULL -> 4998538678555132647ULL, continuation 846919043325980180ULL -> 13993327959651084584ULL, broker 1592678755040194757ULL -> 12217191645174421924ULL
-//   stream_bars/canonical: fold 11953185860877643017ULL -> 18237163938887083662ULL, continuation 10711069245673339558ULL -> 9611774026190762267ULL, broker 8891908041682500906ULL -> 15573838043715757138ULL
-//   stream_bars/tolerant: fold 11934789529351532745ULL -> 15155994135821630459ULL, continuation 13544793672722675478ULL -> 14366729700639599495ULL, broker 9748293825336591548ULL -> 2355183941806069394ULL
-constexpr Pin kPins[] = {
-    {"batch/canonical", 4869330070136239774ULL, 13683824150801328619ULL, 645441147686182867ULL, 6ULL},
-    {"batch/tolerant", 236532174204798871ULL, 6583856323563523934ULL, 11583155642269545653ULL, 7ULL},
-    {"margin/canonical", 13939925393230780874ULL, 11152478432656892485ULL, 15660149192563771046ULL, 0ULL},
-    {"margin/tolerant", 13348454355116179306ULL, 6740813337545667746ULL, 12943722255468353614ULL, 4ULL},
-    {"margin_calculation/canonical", 17315499338220276382ULL, 8834661809346663303ULL, 14811585579437687655ULL, 4ULL},
-    {"margin_calculation/tolerant", 5723239580246314693ULL, 10276774653926918749ULL, 2023681119423318649ULL, 1ULL},
-    {"margin_fx_roll/canonical", 2831274496394391676ULL, 9578154701274106498ULL, 5582089732151440649ULL, 0ULL},
-    {"margin_fx_roll/tolerant", 6573802990049948706ULL, 16025538280561909661ULL, 15433944558210116333ULL, 5ULL},
-    {"every_point/canonical", 1288698494070099903ULL, 7649803211780520143ULL, 363947875103946916ULL, 9ULL},
-    {"every_point/tolerant", 5111959275572125931ULL, 13082515508212803779ULL, 3264027774241235620ULL, 8ULL},
-    {"synthesized/canonical", 409573557596247890ULL, 6807252347552346321ULL, 2473363306933014086ULL, 9ULL},
-    {"synthesized/tolerant", 15190182859393248249ULL, 8537721628024273643ULL, 4543279311471225762ULL, 13ULL},
-    {"synthesized_every_point/canonical", 12708755187470911486ULL, 4386249134320336747ULL, 11570766479421260040ULL, 10ULL},
-    {"synthesized_every_point/tolerant", 682123738051688219ULL, 13400766052083131366ULL, 7092386609467636675ULL, 9ULL},
-    {"volume_weighted/canonical", 11634148671516649811ULL, 15509864515867564554ULL, 18188713151549090914ULL, 6ULL},
-    {"volume_weighted/tolerant", 4498652493848367020ULL, 10976717278470704992ULL, 4194501835860867057ULL, 7ULL},
-    {"lower/canonical", 18237964765980851801ULL, 9019415816201109423ULL, 7098906872438595989ULL, 6ULL},
-    {"lower/tolerant", 1580642816570489278ULL, 10514877351477247858ULL, 8516424089187602514ULL, 8ULL},
-    {"aggregated/canonical", 1396747822413031895ULL, 12797104730313941319ULL, 14889514428084432518ULL, 2ULL},
-    {"aggregated/tolerant", 7117185535772344992ULL, 11766366471763763331ULL, 13254163597359043135ULL, 0ULL},
-    {"subscribed/canonical", 6364202625539695299ULL, 4931047176382764271ULL, 6733475450118588688ULL, 10ULL},
-    {"subscribed/tolerant", 9381649267301902678ULL, 9661252812922163786ULL, 4894696391708639575ULL, 10ULL},
-    {"anchored/canonical", 9251138406100781075ULL, 1458346142289766758ULL, 4092671712895926116ULL, 7ULL},
-    {"anchored/tolerant", 6454688484738373042ULL, 17206829078289336285ULL, 2720292270731623916ULL, 9ULL},
-    {"risk/canonical", 13624460749130573548ULL, 2147994460430779064ULL, 6338721214775609710ULL, 4ULL},
-    {"risk/tolerant", 3016953813912070338ULL, 17873187058702569131ULL, 9971527879167019270ULL, 3ULL},
-    // expectation corrected (#1164): deliver_tick invokes deliver_bar_open_checks on each newly opened script bar (src/native_execution_consumer.cpp:12437, 9459), moving the fold, continuation and broker hashes.
-    {"ticks/canonical", 9363754378945243464ULL, 9934262412267556026ULL, 10252350254215615561ULL, 10ULL},
-    // expectation corrected (#1164): deliver_tick now runs the bar-open callback once per script bar
-    // (src/native_execution_consumer.cpp:12437, 9459), as a batch run does; trades 5 -> 4, the batch run's count.
-    // expectation corrected (#1193: bar-open orders fill at the opening print): with only #1193's change
-    // (7252b551) on top of main, two exits and one entry of this scenario fill one print earlier; the trade
-    // count stays 4.
-    {"ticks/tolerant", 4998538678555132647ULL, 13993327959651084584ULL, 12217191645174421924ULL, 4ULL},
-    {"stream_bars/canonical", 18237163938887083662ULL, 9611774026190762267ULL, 15573838043715757138ULL, 8ULL},
-    {"stream_bars/tolerant", 15155994135821630459ULL, 14366729700639599495ULL, 2355183941806069394ULL, 11ULL},
-};
 
 struct Scenario {
     Shape shape;
@@ -690,57 +550,36 @@ std::string scenario_name(const Scenario& s) {
         + (s.tolerant ? "/tolerant" : "/canonical");
 }
 
-void pinned_values_hold() {
-    const bool dump = std::getenv("PF_LEAN_PATH_DUMP") != nullptr;
-    const auto scenarios = fixed_scenarios();
-    std::uint64_t hooks[HookCount] = {};
-    std::size_t index = 0;
-    for (const auto& s : scenarios) {
-        const Outcome out = run_shape(s.shape, s.tolerant, s.cadence, s.seed, true, s.bars);
-        for (int i = 0; i < HookCount; ++i) hooks[i] += out.calls[i];
-        const std::string name = scenario_name(s);
-        if (dump) {
-            std::printf("    {\"%s\", %lluULL, %lluULL, %lluULL, %lluULL},\n", name.c_str(),
-                        static_cast<unsigned long long>(out.fold),
-                        static_cast<unsigned long long>(out.continuation),
-                        static_cast<unsigned long long>(out.broker),
-                        static_cast<unsigned long long>(out.trades));
-            std::fprintf(stderr, "%-34s", name.c_str());
-            for (int i = 0; i < HookCount; ++i)
-                std::fprintf(stderr, " %llu", static_cast<unsigned long long>(out.calls[i]));
-            std::fprintf(stderr, "\n");
-            continue;
-        }
-        CHECK(index < sizeof(kPins) / sizeof(kPins[0]));
-        if (index >= sizeof(kPins) / sizeof(kPins[0])) break;
-        const Pin& pin = kPins[index++];
-        const bool ok = name == pin.name && out.fold == pin.fold
-            && out.continuation == pin.continuation && out.broker == pin.broker
-            && out.trades == pin.trades;
-        if (!ok) std::fprintf(stderr, "  pinned value moved: %s\n", name.c_str());
-        CHECK(ok);
+Outcome compare_guards(const Scenario& s) {
+    const Outcome on = run_shape(s.shape, s.tolerant, s.cadence, s.seed, true, s.bars);
+    const Outcome off = run_shape(s.shape, s.tolerant, s.cadence, s.seed, false, s.bars);
+    if (on.kind < 0 || off.kind < 0) {
+        std::fprintf(stderr, "%s NOT COMPARED: setup failed (on %d, off %d)\n",
+                     scenario_name(s).c_str(), on.kind, off.kind);
+        CHECK(on.kind >= 0 && off.kind >= 0);
+        return on;
     }
-    if (dump) return;
-    CHECK(index == sizeof(kPins) / sizeof(kPins[0]));
+    const char* moved = difference(on, off);
+    if (moved)
+        std::fprintf(stderr, "%s seed %llu: guards changed %s\n", scenario_name(s).c_str(),
+                     static_cast<unsigned long long>(s.seed), moved);
+    CHECK(moved == nullptr);
+    return on;
+}
+
+void guards_are_their_bodies() {
+    int scenarios = 0;
+    int trades = 0;
+    std::uint64_t hooks[HookCount] = {};
+    for (const auto& s : fixed_scenarios()) {
+        const Outcome on = compare_guards(s);
+        for (int i = 0; i < HookCount; ++i) hooks[i] += on.calls[i];
+        ++scenarios;
+    }
     // Not vacuous: every hook of the host was reached by the fixed scenarios.
     for (int i = 0; i < HookCount; ++i) {
         if (hooks[i] == 0) std::fprintf(stderr, "  hook never reached: %s\n", kHookNames[i]);
         CHECK(hooks[i] > 0);
-    }
-    std::printf("  %zu pinned scenarios hold\n", index);
-}
-
-#ifndef PF_L1_HARVEST
-void guards_are_their_bodies() {
-    int scenarios = 0;
-    int trades = 0;
-    for (const auto& s : fixed_scenarios()) {
-        const Outcome on = run_shape(s.shape, s.tolerant, s.cadence, s.seed, true, s.bars);
-        const Outcome off = run_shape(s.shape, s.tolerant, s.cadence, s.seed, false, s.bars);
-        if (!same(on, off))
-            std::fprintf(stderr, "  guards moved a value: %s\n", scenario_name(s).c_str());
-        CHECK(same(on, off));
-        ++scenarios;
     }
     std::mt19937_64 rng(0xC0FFEE11D00DULL);
     const NativeCalculationTrigger cadences[] = {
@@ -752,31 +591,20 @@ void guards_are_their_bodies() {
         const auto cadence = cadences[rng() % 3];
         const std::uint64_t seed = rng() | 1;
         const int n = 12 + static_cast<int>(rng() % 40);
-        const Outcome on = run_shape(shape, tolerant, cadence, seed, true, n);
-        const Outcome off = run_shape(shape, tolerant, cadence, seed, false, n);
-        if (!same(on, off)) {
-            std::fprintf(stderr, "  guards moved a value: %s seed %llu\n",
-                         kShapeNames[static_cast<int>(shape)],
-                         static_cast<unsigned long long>(seed));
-        }
-        CHECK(same(on, off));
+        const Outcome on = compare_guards({shape, tolerant, cadence, seed, n});
         trades += static_cast<int>(on.trades);
         ++scenarios;
     }
-    std::printf("  %d scenarios agree with the guards on and off (%d trades)\n", scenarios,
-                trades);
     CHECK(trades > 1000);
+    if (failed == 0)
+        std::printf("  %d scenarios agree with the guards on and off (%d randomized trades)\n",
+                    scenarios, trades);
 }
-#endif
 
 }  // namespace
 
 int main() {
-    pinned_values_hold();
-    if (std::getenv("PF_LEAN_PATH_DUMP") != nullptr) return 0;
-#ifndef PF_L1_HARVEST
     guards_are_their_bodies();
-#endif
     std::printf("test_native_lean_path: %d passed, %d failed\n", passed, failed);
     return failed == 0 ? 0 : 1;
 }

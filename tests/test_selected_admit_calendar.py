@@ -223,16 +223,18 @@ class SelectedCalendar(HelperCase):
                 self.assert_admitted(process, document, start_ms)
 
     def test_other_season_open_each_date(self):
-        """The other season's UTC open is refused with the true grid neighbours."""
+        """The shifted feed end is refused with its true grid neighbours."""
         for date, offset, reason in DATE_OFFSETS:
             with self.subTest(date=date, offset=offset, reason=reason):
                 other_offset = -4 if offset == -5 else -5
                 start_ms = utc_ms(*date, OPEN_HOUR - other_offset, OPEN_MINUTE)
-                previous_ms, next_ms = grid_neighbours(start_ms, offset)
+                end_ms = start_ms + FOUR_HOURS_MS
+                previous_ms, next_ms = grid_neighbours(end_ms, offset)
                 process, document = self.process(start_ms, ZONE, env={})
+                # derived: one start rule for every path (a start off the period grid runs from the first whole period after it)
                 self.assert_refused(
-                    process, document, "boundary_unaligned", "start_ms", 0,
-                    start_ms, previous_ms, next_ms,
+                    process, document, "boundary_unaligned", "end_ms", 1,
+                    end_ms, previous_ms, next_ms,
                 )
 
     def test_zone_database_root(self):
@@ -280,13 +282,15 @@ class SelectedCalendar(HelperCase):
             with self.subTest(date=date, offset=offset, row="other_season"):
                 other_offset = -4 if offset == -5 else -5
                 start_ms = utc_ms(*date, OPEN_HOUR - other_offset, OPEN_MINUTE)
-                previous_ms, next_ms = grid_neighbours(start_ms, offset)
+                end_ms = start_ms + FOUR_HOURS_MS
+                previous_ms, next_ms = grid_neighbours(end_ms, offset)
                 process, document = self.process(
                     start_ms, "EST5EDT", env={"TZDIR": str(missing)},
                 )
+                # derived: one start rule for every path (a start off the period grid runs from the first whole period after it)
                 self.assert_refused(
-                    process, document, "boundary_unaligned", "start_ms", 0,
-                    start_ms, previous_ms, next_ms,
+                    process, document, "boundary_unaligned", "end_ms", 1,
+                    end_ms, previous_ms, next_ms,
                 )
         with self.subTest(date=(2024, 7, 17), offset=-4, row="named_zone"):
             start_ms = utc_ms(2024, 7, 17, OPEN_HOUR + 4, OPEN_MINUTE)
@@ -314,10 +318,12 @@ class SelectedCalendar(HelperCase):
                 if admitted:
                     self.assert_admitted(process, document, start_ms)
                 else:
-                    previous_ms, next_ms = grid_neighbours(start_ms, 0)
+                    end_ms = start_ms + FOUR_HOURS_MS
+                    previous_ms, next_ms = grid_neighbours(end_ms, 0)
+                    # derived: one start rule for every path (a start off the period grid runs from the first whole period after it)
                     self.assert_refused(
-                        process, document, "boundary_unaligned", "start_ms", 0,
-                        start_ms, previous_ms, next_ms,
+                        process, document, "boundary_unaligned", "end_ms", 1,
+                        end_ms, previous_ms, next_ms,
                     )
 
 

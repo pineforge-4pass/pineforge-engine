@@ -49,7 +49,7 @@
 #include <unistd.h>
 
 namespace pineforge {
-inline namespace engine_script_run_v20 {
+inline namespace engine_script_run_v23 {
 int native_set_selected_window_v1(BacktestEngine*, const pf_selected_window_config_v1*) noexcept;
 int native_selected_window_counts_v1(const BacktestEngine*, pf_selected_window_counts_v1*) noexcept;
 }
@@ -92,7 +92,9 @@ void reference_annualization_follows_report_schema() {
     constexpr auto year_ms = static_cast<std::int64_t>(365.25 * 86400.0 * 1000.0);
     struct Case { std::int64_t span; double final_equity; bool proportional; };
     const Case cases[] = {
+        // HEAD's outcome kept; no TradingView reading (probe row :34)
         {boundary / 2, 1001.0, true}, // finite compound still must use simple
+        // HEAD's outcome kept; no TradingView reading (probe row :34)
         {boundary - 1, 900.0, true},
         {boundary - 1, 1000.0, true},
         {boundary - 1, 10000.0, true},
@@ -117,7 +119,7 @@ void reference_annualization_follows_report_schema() {
         };
         const auto reference = equity_stats_reference::compute_equity_stats(
             curve, 3, kCapital, "UTC", 100.0, 104.5, 1,
-            test.final_equity - kCapital);
+            test.final_equity - kCapital, {0, 100, 0, kCapital});
         const double years = static_cast<double>(test.span)
                            / (365.25 * 86400.0 * 1000.0);
         const double ratio = test.final_equity / kCapital;
@@ -382,6 +384,7 @@ struct Host final : NativeStrategyHost {
     std::vector<pf_equity_point_t> held_curve() const { return equity_curve_; }
     std::size_t recorded_capacity() const { return equity_curve_.capacity(); }
     std::int64_t held_bars_in_market() const { return bars_in_market_; }
+    metrics::EquityExtremes path() const { return equity_extremes(); }
     void change_metric_inputs_after_capture() {
         // A sealed report owns its values. A report read must not consult the
         // mutable execution fields again, even when the arrays are unchanged.
@@ -519,7 +522,7 @@ std::string equity_line(const pf_equity_point_t& point) {
 
 std::string trade_line(const BacktestEngine& host, const ReportC& report, int index) {
     const auto& row = report.trades[index];
-    const auto& identity = host.get_report_trade(index);
+    const auto& identity = host.materialize_report_trade(index);
     std::string line = "[\"T\"," + std::to_string(index + 1)
         + (row.is_long ? ",\"long\"," : ",\"short\",")
         + std::to_string(row.entry_time) + ',' + std::to_string(row.exit_time);
@@ -532,7 +535,8 @@ std::string trade_line(const BacktestEngine& host, const ReportC& report, int in
         + std::to_string(host.closed_trade_close_cause(index)) + ','
         + report_sink::escaped_string(identity.entry_id) + ','
         + report_sink::escaped_string(identity.exit_id) + ','
-        + report_sink::escaped_string(identity.exit_comment) + ']';
+        + report_sink::escaped_string(identity.exit_comment) + ','
+        + report_sink::f64(row.entry_commission) + ']';
     return line;
 }
 
@@ -543,7 +547,7 @@ void canonical_trade(TradeC& row) {
     std::memset(bytes + offsetof(TradeC, is_long) + sizeof(row.is_long), 0,
                 offsetof(TradeC, max_runup) - offsetof(TradeC, is_long) - sizeof(row.is_long));
     std::memset(bytes + offsetof(TradeC, open_at_end) + sizeof(row.open_at_end), 0,
-                sizeof(row) - offsetof(TradeC, open_at_end) - sizeof(row.open_at_end));
+                offsetof(TradeC, entry_commission) - offsetof(TradeC, open_at_end) - sizeof(row.open_at_end));
 }
 
 void compare_trades(const ReportC& array, const ReportC& restored) {
@@ -1121,10 +1125,19 @@ void legacy_sink_off_hooks_stay_full() {
             CHECK(std::memcmp(actual.value.equity_curve, expected.data(),
                               expected.size() * sizeof(pf_equity_point_t)) == 0);
         pf_metrics_t expected_metrics{};
+        const auto path = plain.path();
         internal::compute_report_metrics(
             expected_metrics, original.value.trades, original.value.trades_len,
             expected.data(), logical_len, original.value.net_profit, kCapital, "UTC",
-            100.0, 104.5, plain.held_bars_in_market(), logical_len - 1);
+            100.0, 104.5, plain.held_bars_in_market(), logical_len - 1, &path);
+        // The curve fold sees the edited tail. The finished account marks
+        // the one unit bought at the next open (rules :202, :253).
+        CHECK(std::signbit(expected_metrics.equity.open_pl));
+        // expectation corrected: -0.0 -> 4.5, because the hook did not sell the lot.
+        expected_metrics.equity.open_pl = (104.5 - 100.0) * 1.0;
+        // expectation corrected: price ratio -> 45 / 4.5%, because ten units gain 4.5 each.
+        expected_metrics.equity.buy_hold_return = 45.0;
+        expected_metrics.equity.buy_hold_return_pct = 4.5;
         CHECK(same_metrics(actual.value.metrics, expected_metrics));
         compare_trades(original.value, actual.value);
         CHECK(legacy.presentations == 1);
@@ -1668,13 +1681,13 @@ struct TradeStorageHost final : NativeStrategyHost {
         if (edit_open) {
             // Like Pine's terminal-quote hook, continue the closed-row seed
             // one edited open row at a time. Never add a pre-summed suffix.
-            report->net_profit = report_closed_net_profit();
+            auto sums = report_closed_profit_sums();
             for (int i = 0; i < report->trades_len; ++i) {
-                if (report->trades[i].open_at_end) report->net_profit += report->trades[i].pnl;
+                if (report->trades[i].open_at_end) sums.add(report->trades[i].pnl);
             }
             if (report->equity_curve_len > 0) {
                 auto& last = report->equity_curve[report->equity_curve_len - 1];
-                last.equity = kCapital + report->net_profit;
+                last.equity = kCapital + sums.net();
                 last.open_profit = 0.0;
             }
         }
@@ -1780,9 +1793,7 @@ void check_trade_reference(const ReportC& array, const ReportC& summary) {
     CHECK(std::memcmp(&all, &summary.metrics.all, sizeof all) == 0);
     CHECK(std::memcmp(&longs, &summary.metrics.longs, sizeof longs) == 0);
     CHECK(std::memcmp(&shorts, &summary.metrics.shorts, sizeof shorts) == 0);
-    double pnl = 0.0;
-    for (int i = 0; i < array.trades_len; ++i) pnl += array.trades[i].pnl;
-    CHECK(std::memcmp(&pnl, &summary.net_profit, sizeof pnl) == 0);
+    CHECK(std::memcmp(&all.net_profit, &summary.net_profit, sizeof all.net_profit) == 0);
 }
 
 CaptureStorage trade_capture_and_read_storage(
@@ -2093,8 +2104,20 @@ void random_captures_match_frozen_array(Directory& directory) {
             nullptr, 0, metrics::TradeFilter::SHORT, kCapital);
         reference.equity = equity_stats_reference::compute_equity_stats(
             expected.data(), metric_count, kCapital, zone,
-            m > 0 ? 100.0 : kNaN, m > 0 ? 104.5 : kNaN, 0, 0.0);
+            m > 0 ? 100.0 : kNaN, m > 0 ? 104.5 : kNaN, 0, 0.0, metrics::EquityExtremes{});
         reference.equity.time_in_market_pct = m > 0 ? 0.0 : kNaN;
+        // The host supplies arbitrary presentation points but never trades.
+        // expectation corrected: curve extrema -> zero, because the account
+        // stays flat at every look (rules :253-256). With no drawdown both
+        // drawdown ratios are undefined. The other returns use the edits.
+        reference.equity.max_equity_runup = 0.0;
+        reference.equity.max_equity_runup_pct = 0.0;
+        reference.equity.max_equity_drawdown = 0.0;
+        reference.equity.max_equity_drawdown_pct = 0.0;
+        reference.equity.calmar = kNaN;
+        reference.equity.recovery_factor = kNaN;
+        // expectation corrected: -0.0 -> +0.0, because no lot is open (rules :202).
+        reference.equity.open_pl = 0.0;
         const pf_selected_window_config_v1 window{
             sizeof window, 1, kT, kT + std::max(1, m) * step};
         for (const bool sink_on : {false, true}) {

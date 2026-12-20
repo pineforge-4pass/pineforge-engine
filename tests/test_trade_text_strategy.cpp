@@ -94,9 +94,9 @@ int main(int argc, char** argv) {
         require(argc == 1, "unknown test argument");
         std::ostringstream companion;
         pineforge::report::write_trade_text_companion(companion, "strategy", source, 4);
-        // The first entry has incarnation 1; a market close uses the __close__L exit ID.
+        // An entry close names its target. The blank entry comment shows the entry id.
         require(companion.str().find(
-            "[\"T\",\"strategy\",0,1,\"L\",\"__close__L\",\"\",\"digits 3678.7059999999997\"]\n")
+            "[\"T\",\"strategy\",0,1,\"L\",\"Close entry(s) order L\",\"L\",\"digits 3678.7059999999997\"]\n")
                 != std::string::npos, "strategy text bytes");
         std::ostringstream after;
         after << pineforge::live::report_trade(source.at(0).value).dump() << '\n';

@@ -58,7 +58,7 @@
 #include <vector>
 
 namespace pineforge {
-inline namespace engine_script_run_v20 {
+inline namespace engine_script_run_v23 {
 
 // One member of the fold list, perturbed and restored in place.
 struct FoldField {
@@ -179,15 +179,8 @@ struct NativeExecutionConsumerProbe {
             return c.current_input_open_; }, [](auto& v) { toggle(v); }));
         out.push_back(field("observed_input_cursor_", [](C& c) -> std::optional<int64_t>& {
             return c.observed_input_cursor_; }, [](auto& v) { toggle(v); }));
-        out.push_back(field("next_tradable_synthesis_cursor_", [](C& c) -> std::optional<int64_t>& {
-            return c.next_tradable_synthesis_cursor_; }, [](auto& v) { toggle(v); }));
         out.push_back(field("last_accepted_input_",
             [](C& c) -> std::optional<native_calendar::NativeInterval>& { return c.last_accepted_input_; },
-            [](auto& v) { toggle(v); }));
-        out.push_back(field("last_observed_slot_open_", [](C& c) -> std::optional<int64_t>& {
-            return c.last_observed_slot_open_; }, [](auto& v) { toggle(v); }));
-        out.push_back(field("last_finalized_input_",
-            [](C& c) -> std::optional<native_calendar::NativeInterval>& { return c.last_finalized_input_; },
             [](auto& v) { toggle(v); }));
         out.push_back(field("has_tick_sequence_", [](C& c) -> bool& { return c.has_tick_sequence_; }, flip));
         out.push_back(field("last_tick_sequence_", [](C& c) -> uint64_t& { return c.last_tick_sequence_; }, bump));
@@ -270,30 +263,27 @@ struct NativeExecutionConsumerProbe {
         return out;
     }
 
-    static std::vector<FoldField> margin(C&) {
-        std::vector<FoldField> out;
-        const auto flip = [](bool& v) { v = !v; };
-        const auto bump = [](auto& v) { v += 1; };
-        out.push_back(field("margin_liquidation_",
-            [](C& c) -> std::optional<C::MarginLiquidation>& { return c.margin_liquidation_; },
-            [](auto& v) { if (v) v.reset(); else v.emplace(); }));
-        out.push_back(field("has_margin_path_", [](C& c) -> bool& { return c.has_margin_path_; }, flip));
-        out.push_back(field("margin_point_ordinal_", [](C& c) -> uint64_t& { return c.margin_point_ordinal_; }, bump));
-        out.push_back(field("margin_point_calls_", [](C& c) -> std::uint32_t& { return c.margin_point_calls_; }, bump));
-        return out;
-    }
-
     static std::vector<FoldField> risk(C&) {
         std::vector<FoldField> out;
         const auto flip = [](bool& v) { v = !v; };
         const auto bump = [](auto& v) { v += 1; };
         out.push_back(field("risk_.has_day", [](C& c) -> bool& { return c.risk_.has_day; }, flip));
         out.push_back(field("risk_.fills_today", [](C& c) -> std::uint64_t& { return c.risk_.fills_today; }, bump));
-        out.push_back(field("risk_.consecutive_loss_days", [](C& c) -> std::uint32_t& {
-            return c.risk_.consecutive_loss_days; }, bump));
+        const auto streak = [](C& c) -> order_machine::LossStreak& { return c.risk_.streak; };
+        out.push_back(field("risk_.streak.count", streak, [](auto& v) {
+            const double close = v.previous_close();
+            v = order_machine::LossStreak(close + 1);
+            v.end_day(close, 2);
+        }));
         out.push_back(field("risk_.has_peak", [](C& c) -> bool& { return c.risk_.has_peak; }, flip));
-        out.push_back(field("risk_.day_open_equity", [](C& c) -> double& { return c.risk_.day_open_equity; }, bump));
-        out.push_back(field("risk_.day_open_realized", [](C& c) -> double& { return c.risk_.day_open_realized; }, bump));
+        out.push_back(field("risk_.day_open_equity", [](C& c) -> double& {
+            return c.risk_.day_open_equity.value(); }, bump));
+        out.push_back(field("risk_.day_open_equity present", [](C& c) -> std::optional<double>& {
+            return c.risk_.day_open_equity; }, [](auto& v) { toggle(v); }));
+        out.push_back(field("risk_.streak.previous_close", streak, [](auto& v) {
+            v = order_machine::LossStreak(v.previous_close() + 1);
+        }));
+        out.push_back(field("risk_.day_close_equity", [](C& c) -> double& { return c.risk_.day_close_equity; }, bump));
         out.push_back(field("risk_.run_block",
             [](C& c) -> std::optional<native_order::RiskLimitKind>& { return c.risk_.run_block; },
             [](auto& v) { if (v) v.reset(); else v = native_order::RiskLimitKind{}; }));
@@ -393,7 +383,7 @@ struct NativeExecutionConsumerProbe {
     }
 };
 
-}  // inline namespace engine_script_run_v20
+}  // inline namespace engine_script_run_v23
 }  // namespace pineforge
 
 using namespace pineforge;
@@ -554,7 +544,7 @@ void every_folded_member_moves_the_value() {
         differential("spec", host, {NativeExecutionConsumerProbe::spec_field()});
     }
     {
-        // A margin model and risk limits, both folded only when declared.
+        // Risk limits, folded only when declared, beside a declared margin model.
         Host host;
         host.bar_script = busy_script;
         auto spec = base_spec();
@@ -566,7 +556,6 @@ void every_folded_member_moves_the_value() {
         risk.max_fills_per_day = 100;
         spec.risk = risk;
         if (!run(host, spec, 8)) { CHECK(false); return; }
-        differential("margin", host, NativeExecutionConsumerProbe::margin(host.consumer()));
         differential("risk", host, NativeExecutionConsumerProbe::risk(host.consumer()));
     }
     {

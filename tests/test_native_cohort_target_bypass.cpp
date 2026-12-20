@@ -150,7 +150,22 @@ void oversized_population() {
 #else
         const auto actual = Probe::read(host.consumer(), host, request);
 #endif
-        require(same(actual, expected), "over-budget fallback lost an opening");
+        // The complete reader may spill the selection. Compare every row,
+        // in order, with the independently populated resident reference.
+        require(actual.openings.empty() && actual.external_openings,
+                "oversized target did not use bounded readback");
+        require(no::opening_observation_count(actual) == expected.openings.size(),
+                "over-budget fallback lost an opening");
+        no::TargetObservation observed;
+        observed.current_position = actual.current_position;
+        observed.opening = actual.opening;
+        for (std::size_t i = 0; i < expected.openings.size(); ++i) {
+            no::OpeningObservation row;
+            require(no::opening_observation_at(actual, i, row) == detail::ScratchStatus::ok,
+                    "over-budget target read failed");
+            observed.openings.push_back(std::move(row));
+        }
+        require(same(observed, expected), "over-budget fallback lost an opening");
         require(!Probe::valid(host.consumer()), "over-budget partial index was published");
         require(Probe::capacity_bytes(host.consumer()) <= payload_bytes, "index grew with lot population");
         ++checked;
@@ -162,6 +177,9 @@ void oversized_population() {
 void backing_errors_for_cache(std::size_t root_lines) {
     Host h;
     CacheDefaults caches;
+    // A miss in the root cache must reach pread, not the shared run page
+    // that the reference scan just warmed.
+    caches.ta_history_pages = {};
     // The complete oracle warms root reads. Zero exercises direct backing;
     // one complete row exercises real cache misses/evictions rather than
     // retaining the whole 64-row disk prefix across the fault boundary.

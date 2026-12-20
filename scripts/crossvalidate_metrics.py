@@ -157,7 +157,8 @@ def run_engine(strategy_dir: Path, ohlcv: Path, trim_end_ms: int | None) -> dict
     if not isinstance(params, dict):
         params = {}
 
-    ohlcv_path, run_kwargs = rs.inputs_run_kwargs(params, strategy_dir, ohlcv)
+    ohlcv_path, run_kwargs = rs.inputs_run_kwargs(
+        params, strategy_dir, ohlcv, ohlcv_end_ms=trim_end_ms)
 
     captured: dict = {}
 
@@ -177,8 +178,7 @@ def run_engine(strategy_dir: Path, ohlcv: Path, trim_end_ms: int | None) -> dict
         captured["net_profit"] = float(report.net_profit)
         captured["total_trades"] = int(report.total_trades)
 
-    strat.run(ohlcv_path, params=params, ohlcv_end_ms=trim_end_ms,
-              on_report=_grab, **run_kwargs)
+    strat.run(ohlcv_path, params=params, on_report=_grab, **run_kwargs)
     captured["chart_tz"] = run_kwargs["chart_timezone"]
     return captured
 
@@ -191,19 +191,16 @@ def run_engine(strategy_dir: Path, ohlcv: Path, trim_end_ms: int | None) -> dict
 def np_drawdown(equity: np.ndarray) -> dict:
     peak = equity[0]
     max_dd_usd = 0.0
-    pct_at_max_usd = 0.0
-    max_dd_frac = 0.0          # library convention: max fractional dd
+    max_dd_frac = 0.0
     for eq in equity:
         if eq > peak:
             peak = eq
         dd = peak - eq
         if dd > max_dd_usd:
             max_dd_usd = dd
-            pct_at_max_usd = dd / peak * 100.0 if peak > 0 else float("nan")
         if peak > 0 and dd / peak > max_dd_frac:
             max_dd_frac = dd / peak
-    return {"usd": max_dd_usd, "pct_at_max_usd": pct_at_max_usd,
-            "max_frac": max_dd_frac}
+    return {"usd": max_dd_usd, "max_frac": max_dd_frac}
 
 
 def np_sharpe_sortino(r: np.ndarray, rf_period: float, ann: float) -> tuple[float, float]:
@@ -317,11 +314,8 @@ def crossvalidate(strategy_dir: Path, ohlcv: Path, trim_end_ms: int | None,
     dd = np_drawdown(equity)
     t = Table("max_equity_drawdown")
     t.add("max_dd USD          | numpy engine-walk", eng["max_equity_drawdown"], dd["usd"])
-    t.add("max_dd_pct          | numpy pct@max-USD (engine conv.)",
-          eng["max_equity_drawdown_pct"], dd["pct_at_max_usd"])
-    t.add("max_dd_pct          | numpy max fractional dd",
-          eng["max_equity_drawdown_pct"], dd["max_frac"] * 100.0,
-          known_convention_delta=True)
+    t.add("max_dd_pct          | numpy largest drop as % of its peak",
+          eng["max_equity_drawdown_pct"], dd["max_frac"] * 100.0)
     t.add("max_dd_pct          | empyrical.max_drawdown (max frac)",
           eng["max_equity_drawdown_pct"], -ep.max_drawdown(r_s) * 100.0,
           known_convention_delta=True)
@@ -397,11 +391,11 @@ def crossvalidate(strategy_dir: Path, ohlcv: Path, trim_end_ms: int | None,
     eq0_delta = abs(100.0 * ep_ann - np_cagr_e0)
 
     # --- calmar / recovery -----------------------------------------------------
-    np_calmar = (np_cagr_cal / dd["pct_at_max_usd"]
-                 if dd["pct_at_max_usd"] > 0 else float("nan"))
+    np_calmar = (np_cagr_cal / (dd["max_frac"] * 100.0)
+                 if dd["max_frac"] > 0 else float("nan"))
     np_recovery = net_profit / dd["usd"] if dd["usd"] > 0 else float("nan")
     t = Table("calmar / recovery_factor")
-    t.add("calmar              | numpy engine conv. (cagr%/dd%@maxUSD)",
+    t.add("calmar              | numpy engine conv. (cagr%/max dd%)",
           eng["calmar"], np_calmar)
     ep_calmar = float(ep.calmar_ratio(r_s, annualization=bpy))
     t.add("calmar              | empyrical.calmar_ratio [base=E0, max-frac dd]",
@@ -538,15 +532,16 @@ def engine_convention_checks(run: dict, cap: float) -> tuple[list, dict]:
     dd = np_drawdown(equity)
     np_sh, np_so = np_sharpe_sortino(r, rf_bar, math.sqrt(bpy))
     np_sh_tv, np_so_tv = np_sharpe_sortino(m_ret, rf_month, math.sqrt(12.0))
-    np_cagr = (100.0 * ((equity[-1] / cap) ** (1.0 / span_years) - 1.0)
-               if span_years > 0 and equity[-1] > 0 and cap > 0 else float("nan"))
-    np_calmar = (np_cagr / dd["pct_at_max_usd"]
-                 if dd["pct_at_max_usd"] > 0 else float("nan"))
+    ending = equity[-1] + (eng["open_pl"] - run["open_pl"][-1])
+    np_cagr = (100.0 * ((ending / cap) ** (1.0 / span_years) - 1.0)
+               if span_years > 0 and ending > 0 and cap > 0 else float("nan"))
+    np_calmar = (np_cagr / (dd["max_frac"] * 100.0)
+                 if dd["max_frac"] > 0 else float("nan"))
     np_recovery = net_profit / dd["usd"] if dd["usd"] > 0 else float("nan")
 
     checks = [
         ("max_dd_usd", "numpy", eng["max_equity_drawdown"], dd["usd"]),
-        ("max_dd_pct", "numpy", eng["max_equity_drawdown_pct"], dd["pct_at_max_usd"]),
+        ("max_dd_pct", "numpy", eng["max_equity_drawdown_pct"], dd["max_frac"] * 100.0),
         ("sharpe_bar", "numpy", eng["sharpe_bar"], np_sh),
         ("sharpe_bar", "empyrical", eng["sharpe_bar"],
          _lib_value(ep.sharpe_ratio, r_s, risk_free=rf_bar, annualization=bpy)),

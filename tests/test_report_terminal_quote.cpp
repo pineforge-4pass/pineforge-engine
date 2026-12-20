@@ -1,7 +1,7 @@
 #include "native_current_fixture.hpp"
 
 #include <pineforge/source/pine_strategy_host.hpp>
-#include <pineforge/metrics.hpp>
+#include <pineforge/metrics_stream.hpp>
 #include <cstring>
 
 using namespace r4_test;
@@ -13,7 +13,7 @@ TradeC canonical_trade(TradeC row) {
     std::memset(bytes + offsetof(TradeC, is_long) + sizeof(row.is_long), 0,
                 offsetof(TradeC, max_runup) - offsetof(TradeC, is_long) - sizeof(row.is_long));
     std::memset(bytes + offsetof(TradeC, open_at_end) + sizeof(row.open_at_end), 0,
-                sizeof(row) - offsetof(TradeC, open_at_end) - sizeof(row.open_at_end));
+                offsetof(TradeC, entry_commission) - offsetof(TradeC, open_at_end) - sizeof(row.open_at_end));
     return row;
 }
 
@@ -36,15 +36,18 @@ public:
         if (bar_index_ == 2) strategy_close("open", {}, 1.0);
     }
 
-    pf_metrics_t projected_metrics(const ReportC& report) const {
+    pf_metrics_t projected_metrics(const ReportC& report, double ending) const {
         using pineforge::metrics::TradeFilter;
+        const auto path = equity_extremes();
+        const pineforge::metrics::ArrayCurve curve(report.equity_curve, report.equity_curve_len);
         return {
             pineforge::metrics::compute_trade_stats(report.trades, report.trades_len, TradeFilter::ALL, initial_capital_),
             pineforge::metrics::compute_trade_stats(report.trades, report.trades_len, TradeFilter::LONG, initial_capital_),
             pineforge::metrics::compute_trade_stats(report.trades, report.trades_len, TradeFilter::SHORT, initial_capital_),
-            pineforge::metrics::compute_equity_stats(report.equity_curve, report.equity_curve_len,
+            // expectation corrected: first open -> first fill, because the terminal quote cannot move the purchase.
+            pineforge::metrics::compute_equity_stats(curve, curve.size(),
                 initial_capital_, chart_timezone_, first_bar_open_, current_bar_.close,
-                bars_in_market_, report.net_profit),
+                bars_in_market_, report.net_profit, curve.size(), &path, &ending, first_fill()),
         };
     }
 
@@ -113,6 +116,7 @@ void compare(bool long_side, bool stream, bool magnifier = true,
                       before.broker_state_hash_len * sizeof(std::uint64_t)) == 0);
     double change = 0.0;
     int marks = 0;
+    // Kept at the earlier value: no TradingView reading yet.
     const bool presented = !stream && magnifier && (quote_offset == -900000 || quote_offset == 0);
     CHECK(quoted.report_terminal_quote_applied(after) == presented);
     CHECK(!baseline.report_terminal_quote_applied(before));
@@ -125,41 +129,54 @@ void compare(bool long_side, bool stream, bool magnifier = true,
             ++marks;
             CHECK(normalized.exit_time == quote_time);
             CHECK(normalized.exit_price == 112.0);
+            CHECK(normalized.commission == original.entry_commission);
             change += normalized.pnl - original.pnl;
             normalized.exit_time = original.exit_time;
             normalized.exit_price = original.exit_price;
             normalized.pnl = original.pnl;
             normalized.pnl_pct = original.pnl_pct;
-            normalized.commission = original.commission;
         }
         CHECK(std::memcmp(&original, &normalized, sizeof(TradeC)) == 0);
     }
     CHECK(marks == (presented ? 2 : 0));
     CHECK(presented ? change != 0.0 : change == 0.0);
-    double row_net_profit = 0.0;
-    for (int index = 0; index < after.trades_len; ++index) row_net_profit += after.trades[index].pnl;
-    CHECK(presented ? after.net_profit == row_net_profit : after.net_profit == before.net_profit);
-    CHECK(!presented || after.net_profit == after.metrics.all.net_profit);
+    double paid_entries = 0.0;
+    for (const auto& lot : quoted.native_open_lots(112.0)) paid_entries += lot.entry_commission;
+    // Derived from rule 25 (machine play); no TradingView reading
+    CHECK(after.net_profit == before.net_profit);
+    // Derived from rule 25 (machine play); no TradingView reading
+    CHECK(!presented || quoted.raw_net_profit_sum() - paid_entries == after.metrics.all.net_profit);
     CHECK(before.equity_curve_len == after.equity_curve_len);
     for (std::int64_t index = 0; index < before.equity_curve_len; ++index) {
         auto normalized = after.equity_curve[index];
         if (presented && index + 1 == before.equity_curve_len) {
             CHECK(normalized.time_ms == quote_time);
-            CHECK(normalized.equity == 10000.0 + row_net_profit);
+            const auto position = quoted.physical_position();
+            // expectation corrected: minute 59 close -> partial sale, because the sale fills at minute 45.
+            CHECK(normalized.open_profit == (after.trades[0].exit_price - position.average_price)
+                                             * position.signed_units);
+            CHECK(normalized.equity == 10000.0 + (quoted.raw_net_profit_sum()
+                                                  + (normalized.open_profit - paid_entries)));
             normalized.time_ms = before.equity_curve[index].time_ms;
             normalized.equity = before.equity_curve[index].equity;
+            normalized.open_profit = before.equity_curve[index].open_profit;
         }
         CHECK(std::memcmp(&normalized, &before.equity_curve[index], sizeof(normalized)) == 0);
     }
     auto normalized = after;
-    normalized.net_profit = before.net_profit;
     normalized.trades = before.trades;
     normalized.equity_curve = before.equity_curve;
     normalized.broker_state_hash = before.broker_state_hash;
     normalized.security_diag = before.security_diag;
     normalized.trace = before.trace;
     normalized.trace_names = before.trace_names;
-    const auto expected_metrics = baseline.projected_metrics(after);
+    // Annualize the minute-59 close, not the sale or the terminal quote.
+    const double net_open = before.metrics.equity.open_pl - paid_entries;
+    const double ending = presented ? 10000.0 + (baseline.raw_net_profit_sum() + net_open)
+                                    : (10000.0 + baseline.raw_net_profit_sum()) + net_open;
+    auto expected_metrics = baseline.projected_metrics(after, ending);
+    // Source: derived: rules :259, :202, the last close prices the held account independently of curve samples.
+    expected_metrics.equity.open_pl = before.metrics.equity.open_pl;
     CHECK(std::memcmp(&after.metrics, &expected_metrics, sizeof(pf_metrics_t)) == 0);
     normalized.metrics = before.metrics;
     CHECK(std::memcmp(&before, &normalized, sizeof(ReportC)) == 0);

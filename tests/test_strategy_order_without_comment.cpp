@@ -89,7 +89,6 @@ public:
         config.process_orders_on_close = close_on_bar;
         config.calc_on_order_fills = false;
         configure_pine_strategy(config);
-        set_margin_call_enabled(false);
     }
 
     void on_source_bar(const Bar&) override { script_(*this, pine_bar_index()); }
@@ -122,7 +121,7 @@ void test_an_order_that_fills_at_once_has_no_comment() {
             CHECK(trade.entry_id == "open");
             CHECK(trade.exit_id == "close");
             CHECK(trade.entry_comment.empty());
-            CHECK(trade.exit_comment.empty());
+            CHECK(trade.exit_comment == "close");
             CHECK(bits(trade.qty) == bits(1.0));
             // On the close the order fills at the close of the bar that places it,
             // otherwise at the open of the bar after.
@@ -166,7 +165,7 @@ void test_pending_orders_have_no_comment() {
         CHECK(trade.entry_id == "pending");
         CHECK(trade.exit_id == "close");
         CHECK(trade.entry_comment.empty());
-        CHECK(trade.exit_comment.empty());
+        CHECK(trade.exit_comment == "close");
         CHECK(bits(trade.entry_price) == bits(limit ? 9.0 : 11.0));
         CHECK(bits(trade.exit_price) == bits(10.0));
         CHECK(trade.entry_time == bars[2].timestamp);
@@ -193,7 +192,7 @@ void test_two_orders_closed_by_one() {
     CHECK(first.exit_id == "out");
     CHECK(second.exit_id == "out");
     CHECK(first.entry_comment.empty() && second.entry_comment.empty());
-    CHECK(first.exit_comment.empty() && second.exit_comment.empty());
+    CHECK(first.exit_comment == "out" && second.exit_comment == "out");
     CHECK(bits(first.entry_price) == bits(10.0));
     CHECK(bits(second.entry_price) == bits(11.0));
     CHECK(bits(first.pnl) == bits(2.0));
@@ -222,7 +221,7 @@ void test_a_cancelled_and_a_replaced_order() {
             const Trade trade = probe.get_trade(0);
             CHECK(trade.entry_id == "x");
             CHECK(trade.entry_comment.empty());
-            CHECK(trade.exit_comment.empty());
+            CHECK(trade.exit_comment == "close");
             CHECK(bits(trade.entry_price) == bits(10.0));
             CHECK(trade.entry_time == bars[2].timestamp);
         }
@@ -241,7 +240,7 @@ void test_a_cancelled_and_a_replaced_order() {
             const Trade trade = probe.get_trade(0);
             CHECK(trade.entry_id == "y");
             CHECK(trade.entry_comment.empty());
-            CHECK(trade.exit_comment.empty());
+            CHECK(trade.exit_comment == "close");
             CHECK(bits(trade.entry_price) == bits(5.0));
             CHECK(trade.entry_time == bars[3].timestamp);
         }
@@ -259,21 +258,32 @@ void test_the_open_trade_has_no_comment() {
     CHECK(probe.trade_count() == 0);
     CHECK(bits(probe.live_position_size()) == bits(1.0));
     CHECK(probe.open_trade_entry_id(0) == "held");
-    CHECK(probe.open_trade_entry_comment(0).empty());
+    // A blank entry comment displays the order id: an open trade whose comment
+    // was omitted or left blank shows its own id. Here the id is held.
+    CHECK(probe.open_trade_entry_comment(0) == "held");
 }
 
 // What a paused selected run keeps for the replay, digested: an order placed on
 // the last bar before the window, without a comment. The digest is what this
 // call produced before the comment existed; an order with an empty comment has
 // to keep adding the same bytes. The digest covers the whole broker state of the
-// paused run, as the pinned per-bar digests of test_adapter_receipts_in_place.cpp
-// do: any change of the hashed state moves it, and the host's UTC zoneinfo file
+// paused run: any change of the hashed state moves it, and the host's UTC zoneinfo file
 // is part of it. It folds values in host byte order; both target machines are
 // little-endian.
 constexpr std::int64_t kWindowT0 = 1704067200000LL;
 constexpr std::int64_t kWindowMinute = 60000LL;
 // expectation corrected (#1223): 0x94cbaa8d4d309929 -> 0x87c7cf5f6972a27b, because the consumer identity stepped to native-consumer/v10; every fill and comment check did not move.
-constexpr std::uint64_t kRetainedStateHash = 0x1527469fe23e2fdbULL;
+// expectation corrected: 0x1527469fe23e2fdb -> 0xe4325fa53fcb4269.
+// No order has traded here and no amount moves; the state holds fewer words.
+// The net at the day's open replaces the day's result and the last applied
+// ordinal (0x4bb11761d24e681b until then). Two lists that are always empty
+// here are gone with their lengths, the sell stops held back for the opening
+// and the reopenings to place again, and so is the count of openings in an
+// interval. Derived, not measured: TradingView shows none of these words.
+// expectation corrected: 0xe4325fa53fcb4269 -> 0xb50e2f4f592fc7b8, because
+// the state folds the order machine's working order and no longer the empty
+// adapter tables; no order has traded here and no amount moves.
+constexpr std::uint64_t kRetainedStateHash = 0xb50e2f4f592fc7b8ULL;
 
 std::vector<Bar> flat_bars(int count) {
     std::vector<Bar> bars;
@@ -290,8 +300,9 @@ void test_a_retained_pre_roll_order_without_a_comment_has_its_digest() {
     pf_selected_window_config_v1 window{};
     window.struct_size = static_cast<std::uint32_t>(sizeof window);
     window.version = 1;
-    window.start_ms = kWindowT0 + kWindowMinute * 3;
-    window.end_ms = kWindowT0 + kWindowMinute * 8;
+    // Source: derived: rules :251, keep the same warmup inputs strictly before the selected day.
+    window.start_ms = kWindowT0 + kWindowMinute * 1440;
+    window.end_ms = kWindowT0 + kWindowMinute * 1445;
     CHECK(strategy_set_selected_window_v1(static_cast<BacktestEngine*>(&probe), &window) == 0);
     const std::vector<Bar> warmup = flat_bars(3);
     const bool started = probe.stream_begin(warmup.data(), 3, "1", "1");

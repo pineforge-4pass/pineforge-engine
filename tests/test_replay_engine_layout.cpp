@@ -8,7 +8,7 @@
 namespace {
 using Engine = pineforge::BacktestEngine;
 constexpr std::size_t text_bytes = sizeof(std::string);
-constexpr std::size_t sink_bytes = 360 + 3 * text_bytes;
+constexpr std::size_t sink_bytes = 368 + 3 * text_bytes;
 static_assert(sizeof(void*) == 8 && sizeof(int) == 4);
 static_assert(text_bytes == 24 || text_bytes == 32);
 static_assert(sizeof(pineforge::ReportMode) == 4);
@@ -36,10 +36,10 @@ struct SinkLayout {
     static_assert(offsetof(State, equity_tail_stored) == 64 + 3 * text_bytes);
     static_assert(offsetof(State, receipt) == 72 + 3 * text_bytes);
     static_assert(offsetof(State, summary) == 216 + 3 * text_bytes);
-    static_assert(offsetof(State, equity_prefix) == 280 + 3 * text_bytes);
-    static_assert(offsetof(State, output_base) == 312 + 3 * text_bytes);
-    static_assert(offsetof(State, selected_equity_stream) == 320 + 3 * text_bytes);
-    static_assert(offsetof(State, selected_released_extremes) == 328 + 3 * text_bytes);
+    static_assert(offsetof(State, equity_prefix) == 288 + 3 * text_bytes);
+    static_assert(offsetof(State, output_base) == 320 + 3 * text_bytes);
+    static_assert(offsetof(State, selected_equity_stream) == 328 + 3 * text_bytes);
+    static_assert(offsetof(State, selected_released_extremes) == 336 + 3 * text_bytes);
 };
 // As with the existing private-member test seam, explicit instantiation may
 // name private members. No access macro or production friendship is needed.

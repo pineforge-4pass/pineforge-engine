@@ -1,13 +1,12 @@
 #include "engine_internal.hpp"
 
 #include <pineforge/magnifier.hpp>
+#include <pineforge/runtime_children.hpp>
 #include <atomic>
 #include <cmath>
 #include <algorithm>
 
 namespace pineforge {
-
-using internal::kPathTimeEps;
 
 namespace {
 // The direct four-sample path's test switch and probe
@@ -140,8 +139,7 @@ void fill_endpoints_t_values(std::vector<double>& t_values, int N,
     double mandatory[4] = {0.0, b0, b1, 1.0};
     // Remove duplicates (e.g. if a segment has zero length)
     std::sort(mandatory, mandatory + 4);
-    const int kept = static_cast<int>(std::unique(mandatory, mandatory + 4,
-        [](double a, double b) { return std::fabs(a - b) < kPathTimeEps; }) - mandatory);
+    const int kept = static_cast<int>(std::unique(mandatory, mandatory + 4) - mandatory);
 
     if (N == kept) {
         // Exact match: use all mandatory points
@@ -165,11 +163,8 @@ void fill_endpoints_t_values(std::vector<double>& t_values, int N,
     for (int i = 1; i <= remaining; ++i) {
         double t = static_cast<double>(i) / (remaining + 1);
         // Avoid duplicating mandatory points
-        bool dup = false;
-        for (int m = 0; m < kept; ++m) {
-            if (std::fabs(t - mandatory[m]) < kPathTimeEps) { dup = true; break; }
-        }
-        if (!dup) t_values[filled++] = t;
+        if (std::find(mandatory, mandatory + kept, t) == mandatory + kept)
+            t_values[filled++] = t;
     }
     // If we still need more (because some uniform pts coincided
     // with mandatory), fill with finer uniform
@@ -182,6 +177,83 @@ void fill_endpoints_t_values(std::vector<double>& t_values, int N,
 
 }  // namespace
 
+RuntimeChildren::RuntimeChildren(const Bar& bar, RuntimeSubdivision subdivision)
+    : bar_(bar), subdivision_(subdivision), high_first_(internal::bar_path_uses_high_first(bar)) {
+    if (subdivision.ratio <= 0 || subdivision.seconds <= 0)
+        throw std::invalid_argument("invalid runtime bar subdivision");
+#ifndef NDEBUG
+    ++internal::lower_tf_syntheses_for_test;
+#endif
+    if (subdivision.ratio == 1) { subdivision_.ratio = 0; return; }
+    const auto legs = compute_ohlc_path_legs(bar, high_first_);
+    const auto n = static_cast<std::int64_t>(subdivision.ratio) + 1;
+    mandatory_[kept_++] = 0.0;
+    if (legs.total > 0) {
+        mandatory_[kept_++] = legs.len0 / legs.total;
+        mandatory_[kept_++] = (legs.len0 + legs.len1) / legs.total;
+    }
+    mandatory_[kept_++] = 1.0;
+    std::sort(mandatory_, mandatory_ + kept_);
+    kept_ = static_cast<int>(std::unique(mandatory_, mandatory_ + kept_) - mandatory_);
+    if (n < kept_) {
+        kept_ = 2;
+        mandatory_[1] = 1.0;
+    }
+    uniform_count_ = static_cast<int>(n - kept_);
+    // fill_endpoints_t_values adds one finer value per collision. Count
+    // those before the merge so its first finer numerator is identical.
+    first_extra_ = n;
+    for (int i = 1; i <= uniform_count_; ++i) {
+        const double t = static_cast<double>(i) / (uniform_count_ + 1);
+        if (std::find(mandatory_, mandatory_ + kept_, t) != mandatory_ + kept_) --first_extra_;
+    }
+}
+
+double RuntimeChildren::iterator::next_time() {
+    const auto& p = *parent_;
+    const auto n = static_cast<std::int64_t>(p.subdivision_.ratio) + 1;
+    double uniform = 2;
+    while (uniform_ <= p.uniform_count_) {
+        const double t = static_cast<double>(uniform_) / (p.uniform_count_ + 1);
+        if (std::find(p.mandatory_, p.mandatory_ + p.kept_, t) == p.mandatory_ + p.kept_) {
+            uniform = t;
+            break;
+        }
+        ++uniform_;
+    }
+    const double extra = extra_ < n ? static_cast<double>(extra_) / (n + 1) : 2;
+    if (mandatory_ < p.kept_ && p.mandatory_[mandatory_] <= std::min(uniform, extra))
+        return p.mandatory_[mandatory_++];
+    if (extra < uniform) { ++extra_; return extra; }
+    ++uniform_;
+    return uniform;
+}
+
+RuntimeChildren::iterator::iterator(const RuntimeChildren* parent, int index)
+    : parent_(parent), index_(index), extra_(parent->first_extra_) {
+    if (index_ == parent->subdivision_.ratio) return;
+    next_time();
+    child_.close = parent->bar_.open;
+    index_ = -1;
+    ++*this;
+}
+
+RuntimeChildren::iterator& RuntimeChildren::iterator::operator++() {
+    const auto& p = *parent_;
+    const auto ratio = p.subdivision_.ratio;
+    if (++index_ == ratio) return *this;
+    const auto legs = compute_ohlc_path_legs(p.bar_, p.high_first_);
+    const double open = child_.close;
+    const double close = index_ == ratio - 1 ? p.bar_.close
+        : path_at(next_time(), legs.p0, legs.p1, legs.p2, legs.p3,
+                  legs.len0, legs.len1, legs.len2, legs.total);
+    const double slice = p.bar_.volume / static_cast<double>(ratio);
+    const double volume = index_ == ratio - 1 ? p.bar_.volume - slice * (ratio - 1) : slice;
+    child_ = {open, std::max(open, close), std::min(open, close), close, volume,
+              p.bar_.timestamp + static_cast<std::int64_t>(index_) * p.subdivision_.seconds * 1000};
+    return *this;
+}
+
 // ─── the direct four-sample ENDPOINTS path ───────────────────────────────────
 
 bool internal::sample_endpoints4(const Bar& bar, bool high_first, double out[4]) noexcept {
@@ -191,16 +263,11 @@ bool internal::sample_endpoints4(const Bar& bar, bool high_first, double out[4])
     if (!(legs.total > 0.0) || !std::isfinite(legs.total)) return false;
     // Its mandatory times {0, b0, b1, 1} are already ascending on a finite
     // positive path -- 0 <= len0 <= len0 + len1 <= total, and rounding keeps
-    // that order -- so its sort leaves them in place, and its dedup removes
-    // one exactly when a neighbouring pair is closer than kPathTimeEps; then
-    // four samples are not the mandatory set, and the general routine
-    // serves the bar.
+    // that order. Only equal times leave a slot for the general sampler
+    // to fill with an interior point.
     const double b0 = legs.len0 / legs.total;
     const double b1 = (legs.len0 + legs.len1) / legs.total;
-    if (std::fabs(0.0 - b0) < kPathTimeEps || std::fabs(b0 - b1) < kPathTimeEps
-        || std::fabs(b1 - 1.0) < kPathTimeEps) {
-        return false;
-    }
+    if (b0 == 0.0 || b0 == b1 || b1 == 1.0) return false;
     // The four t-values mapped exactly as the general routine maps them, its
     // two endpoints written as it overwrites them.
     out[0] = legs.p0;
@@ -325,6 +392,8 @@ void internal::sample_price_path_ordered(const Bar& bar, bool high_first, int n_
 static int volume_weighted_sample_count(const Bar& bar, int base_samples,
                                         double mean_volume, int min_samples,
                                         int max_samples) {
+    // An invalid count or range gets just the two path endpoints, before scaling.
+    if (base_samples < 2 || min_samples < 2 || max_samples < min_samples) return 2;
     int n = base_samples;
     // Only scale when we have a meaningful volume reference.
     if (mean_volume > 0.0 && bar.volume > 0.0) {

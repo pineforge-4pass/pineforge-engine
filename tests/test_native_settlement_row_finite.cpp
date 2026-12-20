@@ -591,8 +591,9 @@ public:
         set_broker_state_hash_recording(true);
     }
     void on_source_bar(const pineforge::Bar&) override {
-        if (bar_index_ == 0) strategy_entry("quote-entry", true);
-        if (bar_index_ == 1) CHECK(signed_position_size() == 1.0);
+        const int index = pine_bar_index();
+        if (index == 0) strategy_entry("quote-entry", true);
+        if (index == 1) CHECK(live_position_size() == 1.0);
     }
 };
 
@@ -600,9 +601,19 @@ void run_terminal_quote_row(const char* name, QuoteCase which, bool emit_snapsho
     current_row = name;
     const bool fault = which != QuoteCase::Finite;
     const double entry = fault ? std::ldexp(1.0, -512) : 100.0;
-    const double quote = fault ? std::ldexp(1.0, 512) : 112.0;
     pineforge::SymInfo instrument;
-    instrument.mintick = which == QuoteCase::PriceOverflow ? std::ldexp(1.0, -600) : 0.0;
+    instrument.mintick = 1.0;
+    double quote = 112.0;
+    if (which == QuoteCase::PercentageOverflow) {
+        // expectation corrected: quote 2^512 -> 2^511, because with one
+        // tick at entry the old quote would overflow tick division.
+        // The return now fits until it is converted to a percentage.
+        instrument.mintick = entry;
+        quote = std::ldexp(1.0, 511);
+    } else if (which == QuoteCase::PriceOverflow) {
+        instrument.mintick = std::ldexp(1.0, -600);
+        quote = std::ldexp(1.0, 512);
+    }
     instrument.pointvalue = 1.0;
     std::vector<pineforge::Bar> bars;
     for (int index = 0; index <= 60; ++index)
@@ -612,7 +623,9 @@ void run_terminal_quote_row(const char* name, QuoteCase which, bool emit_snapsho
     CHECK(host.set_report_terminal_quote(quote_time, quote));
     select_source_window(host, kStart + 75 * 60000LL);
     if (which == QuoteCase::PercentageOverflow) {
+        CHECK(quote / instrument.mintick == std::ldexp(1.0, 1023));
         CHECK(std::isfinite(quote - entry));
+        CHECK(std::isfinite((quote - entry) / entry));
         CHECK(!std::isfinite(((quote - entry) / entry) * 100.0));
     } else if (which == QuoteCase::PriceOverflow) {
         CHECK(std::isfinite(entry / instrument.mintick));
@@ -685,9 +698,12 @@ void run_terminal_quote_row(const char* name, QuoteCase which, bool emit_snapsho
             Snapshot normalized;
             snapshot_trade(normalized, projected);
             CHECK(normalized.words == before.words);
-            CHECK(report.net_profit == 12.0 && report.metrics.all.net_profit == 12.0);
+            // Derived from rule 25 (machine play); no TradingView reading
+            // expectation corrected: 12 -> 0, because the quote is not a close.
+            CHECK(report.net_profit == 0.0 && report.metrics.all.net_profit == 0.0);
             const auto& last = report.equity_curve[report.equity_curve_len - 1];
-            CHECK(last.time_ms == quote_time && last.equity == 10012.0);
+            // Source: derived: rules :256, expectation corrected: 10012 -> 10000, because 112 is a quote after the fill at 100.
+            CHECK(last.time_ms == quote_time && last.equity == 10000.0);
             pineforge::ReportC repeated{};
             host.fill_report(&repeated);
             CHECK(repeated.trades_len == 1 && repeated.trades != nullptr);
@@ -707,16 +723,24 @@ void run_terminal_quote_row(const char* name, QuoteCase which, bool emit_snapsho
 
 class AmendedTradeHost final : public pineforge::source::PineStrategyHost {
 public:
+    // expectation corrected: 1e300 -> three binary64 steps above zero, because A's entry fee is its entire base (lines 750–754, 774).
+    static constexpr double ticket = 3.0 * std::numeric_limits<double>::denorm_min();
+    // At 110 the last 3 × 1e10 units earn 9.9e-18 against one step of entry fee (lines 744, 750–754).
+    static constexpr double point = 3e-30;
     explicit AmendedTradeHost(bool overflow) {
         pineforge::source::PineStrategyConfig config;
         config.initial_capital = overflow ? 1e303 : 10000.0;
         config.pyramiding = 2;
         config.margin_long = config.margin_short = 0.0;
         config.close_entries_rule_any = false;
-        config.commission_type = static_cast<int>(pineforge::CommissionType::CASH_PER_CONTRACT);
-        config.commission_value = overflow ? 1e290 : 0.25;
+        using Fee = pineforge::CommissionType;
+        config.commission_type = static_cast<int>(overflow ? Fee::CASH_PER_ORDER : Fee::CASH_PER_CONTRACT);
+        config.commission_value = overflow ? ticket : 0.25;
         configure_pine_strategy(config);
         set_broker_state_hash_recording(true);
+        // Rule 18: 1e11 whole contracts fit; 1e19 default steps do not.
+        set_syminfo_metadata("qty_step", 1.0);
+        set_syminfo_pointvalue(overflow ? point : 1.0);
         scale = overflow ? 1e10 : 1.0;
     }
     void on_source_bar(const pineforge::Bar&) override {
@@ -738,18 +762,19 @@ public:
 void run_amended_trade_row(const char* name, bool overflow, bool emit_snapshot) {
     current_row = name;
     AmendedTradeHost host(overflow);
-    const double scale = overflow ? 1e10 : 1.0;
-    const double fee = overflow ? 1e290 : 0.25;
-    // The two whole-lot commissions and their sum are finite; the adapter's
-    // transaction fee times the first slice overflows BEFORE its division.
-    CHECK(std::isfinite(2.0 * fee * (10.0 * scale)));
-    const double transaction_fee = fee * (7.0 * scale);
+    const double scale = host.scale;
+    // A's 7 units split 4 then 3 (lines 748–754). Their entry fees round
+    // to two steps then one, so only the last return overflows.
+    constexpr double step = std::numeric_limits<double>::denorm_min();
+    const double transaction_fee = overflow ? AmendedTradeHost::ticket : 0.25 * (7.0 * scale);
     CHECK(std::isfinite(transaction_fee));
-    CHECK(overflow ? !std::isfinite(transaction_fee * (3.0 * scale))
+    CHECK(overflow ? transaction_fee * (3.0 / 7.0) == step && transaction_fee * (4.0 / 7.0) == 2.0 * step
                    : std::isfinite(transaction_fee * (3.0 * scale)));
+    // A enters at zero so its base is only its entry fee share of the ticket on line 727.
+    const double prices[] = {100.0, 100.0, overflow ? 0.0 : 100.0, 110.0, 110.0};
     std::array<pineforge::Bar, 5> bars{};
     for (int index = 0; index < 5; ++index) {
-        const double price = index < 3 ? 100.0 : 110.0;
+        const double price = prices[index];
         bars[static_cast<std::size_t>(index)] =
             {price, price, price, price, 1.0, kStart + index * 60000LL};
     }
@@ -759,6 +784,19 @@ void run_amended_trade_row(const char* name, bool overflow, bool emit_snapshot) 
     host.fill_report(&report);
     CHECK(host.exit_submitted);
     if (overflow) {
+        constexpr double fee = AmendedTradeHost::ticket;
+        const double basis = scale * AmendedTradeHost::point;
+        CHECK(std::isfinite(4.0 * fee));
+        const double b_gross = (prices[3] - prices[1]) * 3.0 * basis;
+        const double a_per_unit = (prices[3] - prices[2]) * basis;
+        const double b_base = prices[1] * 3.0 * basis + fee;
+        // Whole B and A (lines 750–751, 774) each pay two tickets; only the entry ticket belongs in the base.
+        CHECK(std::isfinite((b_gross - fee - fee) / b_base * 100.0));
+        CHECK(std::isfinite((7.0 * a_per_unit - fee - fee) / fee * 100.0));
+        // FIFO (lines 748–754, 771): entry fees in the bases are 3, 2, 1 steps; exit fees are 1, 2, 3 steps.
+        CHECK(std::isfinite((b_gross - fee - step) / b_base * 100.0));
+        CHECK(std::isfinite((4.0 * a_per_unit - 2.0 * step - 2.0 * step) / (2.0 * step) * 100.0));
+        CHECK(!std::isfinite((3.0 * a_per_unit - step - fee) / step * 100.0));
         check_source_failure(host, "non-finite amended trade row", report);
         CHECK(host.native_state().failure.code == pineforge::NativeFailureCode::CallbackException);
         CHECK(host.native_state().failure.operation == pineforge::NativeFailureOperation::Callback);
@@ -785,7 +823,8 @@ void run_amended_trade_row(const char* name, bool overflow, bool emit_snapshot) 
                 const auto& row = report.trades[index];
                 CHECK(row.entry_price == 100.0 && row.exit_price == 110.0);
                 CHECK(row.qty == quantities[index] && row.commission == commissions[index]);
-                CHECK(row.pnl == profits[index] && row.pnl_pct == 9.5);
+                // expectation corrected: 9.5% -> 9.5 / 100.25 × 100, because 100 to 110 costs 0.25 each way and the base includes the entry fee (lines 738, 774).
+                CHECK(row.pnl == profits[index] && row.pnl_pct == 9.5 / (100.0 + 0.25) * 100.0);
                 CHECK(row.open_at_end == 0 && row.is_long == 1);
             }
             CHECK(report.net_profit == 95.0 && report.metrics.all.net_profit == 95.0);
@@ -793,6 +832,37 @@ void run_amended_trade_row(const char* name, bool overflow, bool emit_snapshot) 
         }
     }
     pineforge::BacktestEngine::free_report(&report);
+}
+
+void run_large_position_row() {
+    current_row = "large_settled_position";
+    AmendedTradeHost host(false);
+    host.scale = 1e10;
+    host.set_strategy_override({1e13});
+    host.fixture_retain_all_events();
+    const pineforge::Bar bars[] = {
+        {100, 100, 100, 100, 1, kStart},
+        {100, 100, 100, 100, 1, kStart + 60000},
+        {90, 90, 90, 90, 1, kStart + 120000}};
+    host.run(bars, 3, "1", "1");
+    CHECK(host.last_run_status() == 0);
+    if (host.last_run_status() != 0) {
+        std::fprintf(stderr, "%s NOT COMPARED: status %d/0, error '%s'/''\n",
+                     current_row, host.last_run_status(), host.last_error().c_str());
+        return;
+    }
+
+    // Rules 4, 16, 18c: B buys 3e10 whole units, then A adds 7e10.
+    // 1e11 steps of 1 fit; the same position in 1e-8 steps needs 1e19.
+    std::vector<double> positions;
+    for (const auto& event : host.native_events(0))
+        if (event.account) positions.push_back(event.account->signed_units);
+    CHECK(positions == std::vector<double>({3e10, 1e11}));
+    // Read through the native interface too: (3 * 100 + 7 * 90) / 10 = 93.
+    const pineforge::NativeStrategyHost& native = host;
+    const auto position = native.physical_position();
+    CHECK(position.lot_count == 2 && position.signed_units == 1e11);
+    CHECK(position.average_price == 93);
 }
 
 struct SourceRow {
@@ -834,6 +904,10 @@ int main(int argc, char** argv) {
         ++ran;
     }
 #ifdef PINEFORGE_SETTLEMENT_SOURCE_HEADER
+    if (!controls && (argc == 1 || std::strcmp(argv[1], "large_settled_position") == 0)) {
+        run_large_position_row();
+        ++ran;
+    }
     for (const auto& row : source_rows) {
         if (controls ? row.fault : argc == 2 && std::strcmp(argv[1], row.name) != 0)
             continue;

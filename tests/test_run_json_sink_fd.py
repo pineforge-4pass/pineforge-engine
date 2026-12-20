@@ -87,7 +87,8 @@ class FdLibrary(summaries.SummaryLibrary):
         try:
             with mock.patch.object(full, "write_sink", self.write_sink):
                 full.SinkLibrary.run(self, *args)
-            args[-1]._obj.metrics.all.num_trades = len(self.pnls)
+            if self.fd is not None:
+                args[-1]._obj.metrics.all.num_trades = sum(not row[14] for row in self.trade_rows)
             if self.fd_fault == "metric-count":
                 args[-1]._obj.metrics.all.num_trades += 1
             if self.fd_fault == "report-count":
@@ -142,12 +143,14 @@ class FdLibrary(summaries.SummaryLibrary):
     def summary_receipt(self, state, ref):
         self.summary_queries += 1
         result = ref._obj
-        assert result.struct_size == ctypes.sizeof(run_json.ReportSinkSummaryC) == 64
+        assert result.struct_size == ctypes.sizeof(run_json.ReportSinkSummaryC) == 72
         assert result.version == 1
         pnls = [float("nan") if row[7] is None else row[7] for row in self.trade_rows]
         result.count_t = len(pnls)
-        result.wins = sum(pnl > 0 for pnl in pnls)
-        result.losses = sum(pnl < 0 for pnl in pnls)
+        closed = [pnl for pnl, row in zip(pnls, self.trade_rows) if not row[14]]
+        result.open_count = len(pnls) - len(closed)
+        result.wins = sum(pnl > 0 for pnl in closed)
+        result.losses = sum(pnl < 0 for pnl in closed)
         result.best_trade = max(pnls) if pnls else 0.
         result.worst_trade = min(pnls) if pnls else 0.
         prefixes = [0.]
@@ -263,7 +266,6 @@ class SelectedFdLibrary(selected_sinks.NamedSinkLibrary):
     def _run(self, *args):
         with mock.patch.object(full, "write_sink", self.write_sink):
             super()._run(*args)
-        args[-1]._obj.metrics.all.num_trades = len(self.pnls)
 
 
 @contextlib.contextmanager
@@ -513,11 +515,12 @@ def test_fd_layout_and_bindings(tmp_path, monkeypatch):
     assert fd_type.fd.offset == 8
     assert fd_type.run_id.offset == (16 if ctypes.sizeof(ctypes.c_void_p) == 8 else 12)
     assert ctypes.sizeof(fd_type) == (24 if ctypes.sizeof(ctypes.c_void_p) == 8 else 16)
-    assert ctypes.sizeof(summary_type) == 64
+    # expectation corrected: 64 -> 72, because open_count appends one int64.
+    assert ctypes.sizeof(summary_type) == 72
     for name, offset in (("struct_size", 0), ("version", 4), ("count_t", 8),
                          ("wins", 16), ("losses", 24), ("best_trade", 32),
                          ("worst_trade", 40), ("max_drawdown", 48),
-                         ("nonfinite_t_field", 56), ("complete", 60)):
+                         ("nonfinite_t_field", 56), ("complete", 60), ("open_count", 64)):
         assert getattr(summary_type, name).offset == offset
 
 
@@ -916,11 +919,10 @@ def test_native_fd_records_leave_only_small_stdout(tmp_path, run_id):
     assert document["engine"] == "pineforge" and "summary" in document, observed
     assert not {"trades", "equity_curve", "report_sink"} & document.keys(), observed
     with pf_sink.SinkReader(stream=io.BytesIO(stream.data)) as reader:
-        for _ in reader:
-            pass
+        open_count = sum(row.tag == "T" and row.as_dict()["open_at_end"] for row in reader)
         assert reader.complete and reader.trailer is not None, observed
         assert reader.header["run_id"] == ("" if run_id is None else run_id), observed
-        assert reader.counts["T"] == document["summary"]["total_trades"], observed
+        assert reader.counts["T"] - open_count == document["summary"]["total_trades"], observed
         assert reader.counts["E"] > 0, observed
 
 
@@ -957,9 +959,9 @@ def test_native_fd_fsize_zero_without_arena_refuses_before_file_operations(tmp_p
 def test_native_fd_fsize_zero_without_arena_tmpdir_cause(tmp_path):
     source = bars.csv_file(tmp_path, count=17)
     extra = ["--so", native_module(False), "--input-tf", "1", "--script-tf", "1"]
-    work, temporary = tmp_path / "work", tmp_path / "tmp"
+    work, temporary = tmp_path / "work", tmp_path / "tmp" / "scratch"
     work.mkdir()
-    temporary.mkdir()
+    temporary.mkdir(parents=True)
     work.chmod(0o555)
     temporary.chmod(0o555)
     try:
@@ -972,15 +974,20 @@ def test_native_fd_fsize_zero_without_arena_tmpdir_cause(tmp_path):
             pytest.skip("mode-0555 TMPDIR permits create: root or DAC capabilities "
                         "invalidate this Python row's permission precondition")
         before = snapshot(work, temporary)
-        refused = child_run(source, [*extra, "--report-sink", str(work / "bad.sink")],
-                            stub=False, jail=True, work=work, temporary=temporary,
-                            without_arena=True, without_scratch_overrides=True)
+        # A descriptor supplies no scratch directory. Deny the lookup itself
+        # because a short run can keep every page in memory.
+        temporary.parent.chmod(0o444)
+        try:
+            refused = child_run(source, [*extra, "--profile", "unjailed"],
+                                stub=False, jail=True, work=work, temporary=temporary,
+                                without_arena=True, without_scratch_overrides=True)
+        finally:
+            temporary.parent.chmod(0o755)
         assert refused[0] == 1 and refused[2] == "", refused
-        # With the unjailed profile and no arena or explicit scratch override,
-        # command scratch resolves TMPDIR and its create fails before sink open.
         failure = json.loads(refused[1])
         assert failure["code"] == "scratch_io_failed"
         assert "command scratch create" in failure["error"], failure
+        assert str(temporary) in failure["error"], failure
         assert "requires disk backing" not in failure["error"], failure
         assert snapshot(work, temporary) == before
     finally:
@@ -1089,7 +1096,8 @@ def test_native_jailed_fd_with_arena_and_zero_fsize_creates_no_files(tmp_path):
         with pf_sink.SinkReader(stream=io.BytesIO(actual[3])) as reader:
             records = list(reader)
             assert reader.complete
-            assert sum(row.tag == "T" for row in records) == document["summary"]["total_trades"]
+            assert sum(row.tag == "T" and not row.as_dict()["open_at_end"]
+                       for row in records) == document["summary"]["total_trades"]
         assert snapshot(work, temporary) == before
     finally:
         if arena is not None:
@@ -1186,7 +1194,8 @@ def test_native_selected_jailed_fd_preserves_window_and_wire(tmp_path, empty):
         with pf_sink.SinkReader(stream=io.BytesIO(actual[3])) as reader:
             records = list(reader)
             assert reader.complete
-            assert sum(row.tag == "T" for row in records) == document["summary"]["total_trades"]
+            assert sum(row.tag == "T" and not row.as_dict()["open_at_end"]
+                       for row in records) == document["summary"]["total_trades"]
             assert sum(row.tag == "E" for row in records) == document["report_shape"]["emitted_equity_points"]
         assert "trades" not in document and "equity_curve" not in document
         assert "report_sink" not in document

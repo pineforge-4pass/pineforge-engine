@@ -69,7 +69,7 @@ bool run_case(const SamebarPyramidingCaseTape& tape, bool flat_after_batch_only 
     if (flat_after_batch_only) {
         passed = passed && host.position_after_batch() == 0.0;
         for (int index = 0; index < host.trade_count(); ++index) {
-            passed = passed && host.get_trade(index).exit_id != "__close__";
+            passed = passed && host.get_trade(index).exit_id != "Close position order";
         }
     } else {
         passed = passed && host.trade_count() == static_cast<int>(tape.trades.size());
@@ -79,11 +79,8 @@ bool run_case(const SamebarPyramidingCaseTape& tape, bool flat_after_batch_only 
         const auto& expected = tape.trades[index];
         const auto& actual = host.get_trade(static_cast<int>(index));
         const bool closes_at_end = expected.exit_id == tape.prefix + "_end";
-        const std::string close_label = "Close entry(s) order ";
-        const auto expected_exit = closes_at_end ? std::string("__close__")
-            : expected.exit_id.compare(0, close_label.size(), close_label) == 0
-                ? "__close__" + expected.exit_id.substr(close_label.size())
-                : expected.exit_id;
+        const auto expected_exit = closes_at_end ? std::string("Close position order")
+            : expected.exit_id;
         passed = passed && actual.entry_id == expected.entry_id
             && actual.exit_id == expected_exit
             && actual.is_long == expected.is_long

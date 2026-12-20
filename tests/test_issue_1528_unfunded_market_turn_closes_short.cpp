@@ -57,7 +57,6 @@ public:
         config.margin_short = 100.0;
         config.pyramiding = 1;
         configure_pine_strategy(config);
-        margin_call_enabled_ = true;
         syminfo_mintick_ = 0.01;
         qty_step_ = 1.0;
     }

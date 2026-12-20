@@ -15,7 +15,8 @@
 // with the trail, so the matcher fills (or refuses) the wrong request; here it
 // throws "native nonfillable state reached matched coordinator".
 //
-// The run (argon's scenario). Bar 1 (flat at 100) places, in this order:
+// Start long two units so the trail still protects one after the sale.
+// Bar 1 (flat at 100) places, in this order:
 // request 1, a buy StopLimit{stop 100.25, limit 90}; R resting buy limits at
 // 50 that the tape never reaches; the trail, a sell Trail{offset 5, armed,
 // best_seed 100.25}; the limit, a sell Limit{100.5}. With R = 4,094 the book
@@ -118,27 +119,42 @@ public:
 
     Outcome outcome;
 
+    void on_native_run_begin() override {
+        place({no::Transact{2.0}, "seed", ""});
+    }
+
+    // Keep the competing orders in the scan that observes trails before
+    // delivering its winner. The opening lot itself has an explicit size.
+    no::ExecutionTerms resolve_execution_terms(const NativeExecutionTermsFacts& facts) const override {
+        no::ExecutionTerms terms;
+        terms.resolved_price = facts.default_resolved_price;
+        if (std::holds_alternative<no::HostSized>(facts.definition->request.intent))
+            terms.units = 1.0;
+        return terms;
+    }
+
     void on_native_bar(const Bar&, const NativeDecisionContext&) override {
         ++closes_;
         if (closes_ == 1) {
             no::StopLimit stop_limit;
             stop_limit.stop = kStop;
             stop_limit.limit = kStopLimit;
-            no::Request activate{no::Transact{1.0}, "activate", ""};
+            const no::HostSized buy{no::HostSizedKind::Open, no::Side::Long};
+            no::Request activate{buy, "activate", ""};
             activate.trigger = stop_limit;
             place(activate);
             for (std::size_t i = 0; i != resting_; ++i) {
-                no::Request rest{no::Transact{1.0}, "rest", ""};
+                no::Request rest{buy, "rest", ""};
                 rest.trigger = no::Limit{kRestLevel};
                 place(rest);
             }
             no::Trail ride;
             ride.offset = kTrailOffset;
             ride.best_seed = kStop;  // armed (no arm_price): tracks from bar 2's open
-            no::Request trail{no::Transact{-1.0}, "trail", ""};
+            no::Request trail{no::HostSized{no::HostSizedKind::Close, std::nullopt}, "trail", ""};
             trail.trigger = ride;
             trail_ = place(trail).handle;
-            no::Request limit{no::Transact{-1.0}, "limit", ""};
+            no::Request limit{no::HostSized{no::HostSizedKind::Open, no::Side::Short}, "limit", ""};
             limit.trigger = no::Limit{kSellLimit};
             outcome.last_submit = place(limit).event_ordinal;
             outcome.book = native_working_requests().size();
@@ -158,6 +174,10 @@ public:
 
     void on_native_applied(const no::ExecutionAppliedEvent& event,
                            const NativeDecisionContext&) override {
+        if (!closes_) {
+            CHECK(event.request().label == "seed" && event.opened_units == 2.0);
+            return;
+        }
         Fill fill;
         fill.label = event.definition ? event.definition->request.label : std::string("?");
         fill.price = event.resolved_price;
@@ -246,8 +266,10 @@ void check_run(const Outcome& outcome, std::size_t resting, const char* name) {
         const Fill& fill = outcome.fills[0];
         CHECK(fill.label == "limit");
         CHECK(fill.price == kSellLimit);
-        CHECK(fill.opened != 0.0);
-        CHECK(fill.closed == 0.0);
+        // expectation corrected: open a short -> sell one long unit, because
+        // a sale spends the two-unit holding before opening the other side.
+        CHECK(fill.opened == 0.0);
+        CHECK(fill.closed == 1.0);
         CHECK(fill.closes_seen == 1);
         CHECK(fill.ordinal > outcome.last_submit);
     }

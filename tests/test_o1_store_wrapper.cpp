@@ -84,6 +84,7 @@ struct FullCallerPool {
         for (std::size_t index = 1; index < explicit_begins; ++index)
             handles[index]->commit();
         handles.front()->commit();
+        handles = {}; // Finished handles still occupy caller slots until destroyed.
     }
 
     std::array<std::unique_ptr<Tx>, o1::kMaxTxHandles> handles{};
@@ -129,9 +130,13 @@ void wrapper_depth_six(bool negative_control) {
     a5_fixture::Session session; // Real disk backing and StoreImpl.
     auto& inner = *session.store;
     Wrapper wrapper(inner);
-    const auto baseline = inner.stats().bytes_live;
+    const auto empty = inner.stats().bytes_live;
     auto holder = std::make_shared<pineforge::detail::MapStoreHolder>(wrapper);
     pineforge::detail::MapStoreScope map_scope(holder);
+    // Nested maps share a run-owned element directory. Account for it
+    // separately from the tree and close it outside the caller transaction.
+    auto& graph = holder->elements().graph();
+    const auto baseline = inner.stats().bytes_live;
     FullCallerPool pool(wrapper); // Every explicit begin() goes through the wrapper.
     require(inner.stats().max_live_handles == pool.explicit_begins,
             "wrapper setup did not account for every caller handle");
@@ -161,7 +166,10 @@ void wrapper_depth_six(bool negative_control) {
             "wrapper tree cleanup was skipped or failed");
     pool.commit();
     require(inner.stats().bytes_live == baseline,
-            "wrapper tree commit changed the empty-store baseline");
+            "wrapper tree commit changed the empty-tree baseline");
+    graph.close();
+    require(inner.stats().bytes_live == empty,
+            "wrapper directory close did not restore the empty store");
     std::printf("store wrapper: %s depth=%zu explicit=%zu high_water=%llu exhausted=%s\n",
                 negative_control ? "no-join control" : "forwarding",
                 levels, pool.explicit_begins,

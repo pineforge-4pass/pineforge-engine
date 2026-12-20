@@ -1,6 +1,7 @@
 #pragma once
 
 #include <pineforge/detail/disk_id_table.hpp>
+#include <pineforge/detail/pinned_bytes.hpp>
 
 #include <algorithm>
 #include <cassert>
@@ -82,6 +83,11 @@ public:
     };
     const WorkCounters& work_counters() const noexcept { return work_; }
     static constexpr std::size_t resident_row_bytes() noexcept { return sizeof(Row); }
+    void set_resident_id_bytes(std::size_t bytes) noexcept {
+        allowance_ = bytes;
+        pins_.excess(charged_,allowance_);
+    }
+    std::size_t resident_id_bytes() const noexcept { return charged_; }
     std::size_t resident_directory_heap_estimate() const noexcept {
         // Portable estimate, not allocator accounting: two map nodes'
         // links/color and the shared-row control block.
@@ -277,6 +283,9 @@ public:
             resident_ = std::move(other.resident_);
             resident_by_key_ = std::move(other.resident_by_key_);
             held_ = std::move(other.held_);
+            charged_ = std::exchange(other.charged_,0);
+            pins_ = std::move(other.pins_);
+            allowance_ = other.allowance_;
             work_ = std::exchange(other.work_, {});
             spill_threshold_ = std::exchange(other.spill_threshold_, kSpillFloor);
             spill_interval_ = std::exchange(other.spill_interval_, kSpillFloor);
@@ -331,6 +340,8 @@ public:
         held_.clear();
         resident_by_key_.clear();
         resident_.clear();
+        charged_ = 0;
+        pins_.set(0);
         index_.clear();
         work_ = {};
         spill_threshold_ = spill_interval_ = kSpillFloor;
@@ -466,6 +477,7 @@ public:
         index_.open_for_insert();
     }
     std::pair<iterator, bool> place(const std::string& key, Value value) {
+        room_for(key);
         const auto placed = index_.insert(key, value.retired_record());
         if (!placed.second)
             throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
@@ -476,6 +488,8 @@ public:
     }
     std::pair<iterator, bool> emplace(const std::string& key, Value value) {
         admit(key, value.spillable());
+        if (auto existing = find_resident(key); existing != end()) return {existing,false};
+        room_for(key);
         const auto placed = index_.insert(key, value.retired_record());
         if (!placed.second) return {{this, placed.first, load(placed.first)}, false};
         auto row = std::make_shared<Row>(key, std::move(value));
@@ -491,6 +505,8 @@ public:
             ) {
                 index_.set(at->first, at->second.owner->second.retired_record());
                 ++work_.rows_spilled;
+                charged_ -= row_charge + at->second.owner->first.size();
+                pins_.excess(charged_,allowance_);
                 assert(held_.find(at->first) == held_.end());
                 resident_by_key_.erase(at->second.key); // Amortised O(1), no key search.
                 at = resident_.erase(at);
@@ -544,6 +560,18 @@ private:
         if (extra != 0 && limit != 0 && resident_.size() >= limit)
             spill(); // The read-only ticket has already proved this can fit.
     }
+    // Reserve the held node at admission: later refresh_held() must not have
+    // to evict a row after its live membership has already changed.
+    static constexpr std::size_t row_charge = sizeof(Row) + 1
+        + sizeof(typename Residents::value_type) + sizeof(typename ResidentKeys::value_type)
+        + sizeof(typename Held::value_type) + 14 * sizeof(void*);
+    void room_for(const std::string& key) const {
+        // Once a pass leaves us over the target, the normal geometric spill
+        // schedule revisits the pins. Do not scan a whole live book per insert.
+        if (charged_ > allowance_) return;
+        const auto left = allowance_ - charged_;
+        if (row_charge > left || key.size() > left - row_charge) spill();
+    }
     void insert_resident(Offset at, const std::shared_ptr<Row>& row) const {
         // Views borrow the immutable key of a heap-pinned row, never the
         // caller's string. Erase a view before its last row owner is released.
@@ -552,6 +580,8 @@ private:
         try {
             resident_.emplace(at, ResidentRow{row, indexed.first});
             if (is_held(row->second, 0)) held_.emplace(at, row);
+            charged_ += row_charge + key.size();
+            pins_.excess(charged_,allowance_);
         } catch (...) {
             resident_.erase(at);
             resident_by_key_.erase(indexed.first);
@@ -604,12 +634,16 @@ private:
         require_live_growth(extra, limit);
         spill_before_admission(extra, limit);
         auto row = std::make_shared<Row>(index_.key(at), std::move(value));
+        room_for(row->first);
         insert_resident(at, row);
         ++work_.rows_restored;
         return row;
     }
     static constexpr std::size_t kSpillFloor = 64;
     mutable Index index_;
+    std::size_t allowance_ = CacheDefaults::resident_id_bytes;
+    mutable std::size_t charged_ = 0;
+    mutable PinnedBytes pins_;
     mutable Residents resident_;
     mutable ResidentKeys resident_by_key_; // One borrowed key per resident row.
     mutable Held held_;

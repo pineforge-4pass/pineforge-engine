@@ -172,7 +172,6 @@ test_disk_id_table_ram	0.61
 test_dmi_parity	0.01
 test_doc_anchor_table_rows	0.09
 test_docs_doxygen_retry	4.04
-test_drawing	0.00
 test_drawing_bound_checkpoint_cost	0.05
 test_drawing_bounded_builtins	0.00
 test_drawing_bounded_creation_failure	0.00
@@ -180,7 +179,6 @@ test_drawing_bound_status	0.00
 test_drawing_checkpoint	3.20
 test_drawing_id_domain	0.00
 test_drawing_slot_atomicity	0.00
-test_drawing_slot_bound	0.01
 test_drawing_slot_checkpoint	0.00
 test_drawing_slot_defaults	0.01
 test_drawing_slot_reuse	0.00
@@ -189,6 +187,7 @@ test_e6_entry_bar_mask_declaration	0.01
 test_eigen_fallback_archive_hash	0.26
 test_ema_seed_overflow	0.01
 test_emit_abi_export_list	2.00
+test_engine_epoch_reject	6.06
 test_entrypoint_compile_limits	189.73
 test_entrypoint_cpp_attest	0.97
 test_example_runner	2.54
@@ -474,7 +473,6 @@ test_native_live_websocket	0.69
 test_native_lookup_memos	27.19
 test_native_margin_fx_clock	0.06
 test_native_margin_fx_roll	0.01
-test_native_margin_hooks	0.03
 test_native_margin_intrabar_samples	0.01
 test_native_margin_kernel_r5	0.01
 test_native_margin_model	0.01
@@ -484,7 +482,6 @@ test_native_market_vertical_contract	0.01
 test_native_match_allocations	0.04
 test_native_match_band_precheck	25.68
 test_native_match_band_witness	0.38
-test_native_match_hash_witness	0.44
 test_native_match_rescan_scaling	4.99
 test_native_match_row_reuse	16.80
 test_native_match_spilled_book_snapshot	0.31
@@ -541,7 +538,6 @@ test_native_selected_core	0.01
 test_native_selected_requests	0.02
 test_native_selected_settlement	0.01
 test_native_session_boundaries	0.02
-test_native_session_day_bar_open	0.01
 test_native_session_day_facts	0.01
 test_native_session_day_utc	10.40
 test_native_session_day_zoned	9.27
@@ -593,7 +589,6 @@ test_optional_report_sequences	13.15
 test_oracle_fixture_checks	0.72
 test_oracle_sha256_pin	0.05
 test_oracle_twin_census	0.05
-test_order_action	0.01
 test_order_cancellation	0.02
 test_outputs_c_api_c99	0.00
 test_outputs_off_identity	0.01
@@ -839,7 +834,6 @@ test_session_day_anchors	0.01
 test_session_grid_anchor_structure	0.00
 test_session_many_windows	0.01
 test_session_predicates	0.01
-test_session_prepost_windows_tape	0.01
 test_session_time	0.02
 test_session_window_grid	1.44
 test_settlement_cpp_abi_tooling	0.34

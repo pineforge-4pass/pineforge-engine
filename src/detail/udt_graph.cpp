@@ -119,6 +119,7 @@ UdtGraph::UdtGraph(Store& store) : store_(store) {
 }
 
 void UdtGraph::close() {
+    ++edge_epoch_;
     auto transaction = store_.scope();
     for (Id at = get<Control>(control_).head; at != kNullId;) {
         const Id next = node(at).next;
@@ -252,6 +253,7 @@ void UdtGraph::set_edge(Id id, std::uint64_t index, Id child) {
     validate_child(child);
     const Node n = node(id);
     if (index >= n.edge_count) fail("UDT edge index out of range");
+    if (id == cached_edges_) ++edge_epoch_;
     put(id, child, edges_offset(n) + edge_bytes(index));
 }
 
@@ -260,6 +262,7 @@ void UdtGraph::resize_edges(Id id, std::uint64_t count) {
     if ((n.flags & kRoot) != 0) fail("a UDT root has exactly one edge");
     const std::uint64_t total = object_bytes(n.payload_bytes, count);
     if (count == n.edge_count) return;
+    if (id == cached_edges_) ++edge_epoch_;
     auto transaction = store_.scope();
     // Edges are the object's tail: Store growth appends zero (na) ids and a
     // shrink drops the tail.
@@ -411,6 +414,7 @@ Id UdtGraph::copy_deep(Id id) {
 }
 
 std::uint64_t UdtGraph::collect() {
+    ++edge_epoch_;
     auto transaction = store_.scope();
     const Id head = get<Control>(control_).head;
     // Seed: every registered root. Marks and work links are zero at call
@@ -430,6 +434,17 @@ std::uint64_t UdtGraph::collect() {
         }
         if (n.flags != flags || n.work != work) put(at, n);
         at = next;
+    }
+    // Native borrows can escape the parent slot. They are not transactional
+    // graph records: a speculative ID may already have died on rollback.
+    for (auto* pin = pins_; pin; pin = pin->next_) {
+        if (!alive(pin->id_)) continue;
+        auto n = node(pin->id_);
+        if (n.flags & kMarked) continue;
+        n.flags |= kMarked;
+        n.work = pending;
+        put(n.self, n);
+        pending = n.self;
     }
     // Trace. Marking before enqueueing visits every node once, however many
     // aliases or cycles reach it. A popped node keeps its stale work link

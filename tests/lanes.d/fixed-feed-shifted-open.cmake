@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_fixed_feed_shifted_open)
+pineforge_add_unit_test(test_fixed_feed_shifted_open)

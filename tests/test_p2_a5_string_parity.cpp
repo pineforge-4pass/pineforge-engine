@@ -1,5 +1,6 @@
 #include "p2_a5strmap_fixture.hpp"
 #include "p2_a5strmap_store_fixture.hpp"
+#include "str_format_failure.hpp"
 #include <pineforge/str_utils.hpp>
 #include <pineforge/drawing.hpp>
 
@@ -60,6 +61,8 @@ void bytes_and_numbers(a5_fixture::Session& session) {
             require(left.find(right) == lhs.find(rhs), "string find changed");
             const auto actual = str_split(left, right);
             const auto expected = str_split(lhs, rhs);
+            require(!rhs.empty() || (expected.size() == 1 && expected.front() == lhs),
+                    "empty separator must preserve the complete byte string");
             require(actual.size() == expected.size(), "split part count changed");
             for (std::size_t i = 0; i < expected.size(); ++i)
                 require(actual[i] == expected[i], "split part bytes changed");
@@ -182,8 +185,8 @@ void formatting(a5_fixture::Session& session) {
         }
     }
     ScriptString text(store, std::string_view("text\0tail", 9));
-    for (const char* pattern : {"{0}|{1}", "'{0}' '' {1,number,percent}",
-                               "{9} {x} {0,unknown,style}", "{0,number,currency} {"}) {
+    for (const char* pattern : {"{0}|{1}", "'{0}' '' {0,number,percent}",
+                               "{9} {0,number,currency} {1}"}) {
         ScriptString external_pattern(store, pattern);
         const auto actual = str_format_values(external_pattern,
             std::vector<ScriptStrFormatValue>{1234.5, text});
@@ -191,6 +194,22 @@ void formatting(a5_fixture::Session& session) {
             std::vector<StrFormatValue>{1234.5, text.to_std_string()});
         require(actual == expected, "str.format grammar or argument bytes changed");
     }
+    const auto check_refusal = [&](const char* pattern, const char* message) {
+        const auto actual = format_failure([&] {
+            str_format_values(ScriptString(store, pattern), {1234.5, text});
+        });
+        const auto expected = format_failure([&] {
+            str_format_values(std::string(pattern), {1234.5, text.to_std_string()});
+        });
+        require(actual == expected && actual == std::string("Error before the first bar: ") + message,
+                "str.format argument refusal differs");
+    };
+    // Recorded on TradingView (text reading).
+    check_refusal("'{0}' '' {1,number,percent}", "Cannot format given Object as a Number");
+    // Recorded on TradingView (text reading).
+    check_refusal("{9} {x} {0,unknown,style}", "can't parse argument number: x");
+    // Recorded on TradingView (text reading).
+    check_refusal("{0,number,currency} {", "Unmatched braces in the pattern.");
     ScriptString long_pattern(store, {}, 20000);
     for (int i = 0; i < 20000; ++i) long_pattern += i % 2 ? '#' : '0';
     const auto expected = str_tostring(1.25, long_pattern.to_std_string());

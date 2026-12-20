@@ -1,7 +1,11 @@
 #pragma once
 
 #include <pineforge/detail/scratch_backing.hpp>
+#ifdef PINEFORGE_READ_COUNTERS
+#include <pineforge/detail/read_counters.hpp>
+#endif
 
+#include <algorithm>
 #include <cstring>
 #include <limits>
 #include <new>
@@ -96,12 +100,28 @@ class ReadThroughCache {
     struct Slot {
         ReadThroughCacheKey key{};
         std::size_t valid_bytes = 0;
-        std::size_t pins = 0;
         std::uint64_t age = 0;
-        bool valid = false;
-        bool dirty = false;
-        bool recent = false;
+        // A live pin needs a ReadLease, much larger than eight bytes.
+        // Even an address space full of leases fits in the low 61 bits.
+        std::uint64_t pins : 61;
+        std::uint64_t valid : 1;
+        std::uint64_t dirty : 1;
+        std::uint64_t recent : 1;
+        Slot() noexcept : pins(0), valid(0), dirty(0), recent(0) {}
     };
+    static constexpr std::size_t step = 16;
+    // Preserve the old inclusive line charge. The former flag word now
+    // funds the directory inside each allocation, even at full occupancy.
+    static constexpr std::size_t metadata = sizeof(Slot) + sizeof(std::uint64_t);
+    struct Piece {
+        Piece* left = nullptr;
+        Piece* right = nullptr;
+        std::size_t first;
+        int height = 1;
+        explicit Piece(std::size_t index) noexcept : first(index) {}
+    };
+    static_assert(sizeof(Piece) <= step * (metadata - sizeof(Slot)));
+    static_assert(sizeof(Piece) % alignof(Slot) == 0);
     static constexpr std::size_t no_slot = std::numeric_limits<std::size_t>::max();
 
 public:
@@ -150,10 +170,12 @@ public:
     }
     ~ReadThroughCache() noexcept {
         // No flush, backing operation or implicit commit, even for dirty lines.
-        if (!memory_) return;
-        for (std::size_t i = 0; i < slots_; ++i) slot(i).~Slot();
-        if (allocator_.deallocate) allocator_.deallocate(allocator_.context, memory_, allocated_bytes_);
-        else ::operator delete(memory_);
+        if (!allocated_bytes_) return;
+#ifdef PINEFORGE_READ_COUNTERS
+        if (read_counters::observer) read_counters::observer->release(this);
+#endif
+        destroy(memory_);
+        if (tail_) release(tail_, slots_ % step);
     }
     ReadThroughCache(const ReadThroughCache&) = delete;
     ReadThroughCache& operator=(const ReadThroughCache&) = delete;
@@ -165,25 +187,22 @@ public:
     ReadThroughCacheStats stats() const noexcept { return stats_; }
     const ReportScratchIoError* carried_failure() const noexcept { return failure_; }
     static std::size_t line_bytes(std::size_t page_size) noexcept {
-        return page_size && page_size <= std::numeric_limits<std::size_t>::max() - sizeof(Slot)
-            ? sizeof(Slot) + page_size : 0;
+        return page_size && page_size <= std::numeric_limits<std::size_t>::max() - metadata
+            ? metadata + page_size : 0;
     }
     static std::size_t control_bytes() noexcept { return sizeof(ReadThroughCache); }
     std::size_t transfer_workspace_bytes() const noexcept { return policy_.page_size; }
     std::size_t slot_count() const noexcept { return slots_; }
 
     ScratchStatus get(ReadThroughCacheKey key, ScratchBuffer destination) noexcept {
-        increment(stats_.get_calls);
-        failure_ = nullptr;
-        if (!valid_span(destination.data, destination.size)) return ScratchStatus::programming_error;
-        return load(key, destination).status;
+        return get_slice(key, destination, 0, destination.size);
     }
     ReadLease pin(ReadThroughCacheKey key, ScratchBuffer caller_workspace) noexcept {
         increment(stats_.pin_calls);
         failure_ = nullptr;
         if (!valid_span(caller_workspace.data, caller_workspace.size))
             return ReadLease(ScratchStatus::programming_error);
-        const auto loaded = load(key, caller_workspace);
+        const auto loaded = load(key, caller_workspace, 0, caller_workspace.size);
         if (loaded.status != ScratchStatus::ok) return ReadLease(loaded.status);
         if (loaded.slot != no_slot) ++slot(loaded.slot).pins;
         increment(stats_.current_pins);
@@ -202,7 +221,6 @@ public:
         failure_ = nullptr;
         if (!valid_span(source.data, source.size) || (!write_back() && !backing_.write))
             return ScratchStatus::programming_error;
-        allocate_slots();
         const auto old = find(key);
         // A shorter prefix must first preserve any dirty suffix in backing.
         if (old != no_slot && slot(old).dirty && source.size < slot(old).valid_bytes) {
@@ -243,7 +261,13 @@ public:
     }
 
     ScratchStatus invalidate(ReadThroughCacheKey key) noexcept {
-        return invalidate_if([key](const Slot& line) noexcept { return line.key == key; });
+        failure_ = nullptr;
+        if (status_ != ScratchStatus::ok) return ScratchStatus::programming_error;
+        const auto index = find(key);
+        if (index == no_slot) return ScratchStatus::ok;
+        if (slot(index).dirty) return ScratchStatus::programming_error;
+        invalidate_slot(index);
+        return ScratchStatus::ok;
     }
     ScratchStatus invalidate_all() noexcept {
         return invalidate_if([](const Slot&) noexcept { return true; });
@@ -283,25 +307,24 @@ public:
     ScratchStatus flush() noexcept {
         failure_ = nullptr;
         if (status_ != ScratchStatus::ok) return ScratchStatus::programming_error;
-        if (memory_) {
-            for (std::size_t i = 0; i < slots_; ++i) {
-                const auto result = flush_slot(i);
-                if (result != ScratchStatus::ok) return result;
-            }
-        }
-        return ScratchStatus::ok;
+        ScratchStatus result = ScratchStatus::ok;
+        visit([&](std::size_t i, Slot&) {
+            result = flush_slot(i);
+            return result == ScratchStatus::ok;
+        });
+        return result;
     }
     ScratchStatus discard_dirty() noexcept {
         failure_ = nullptr;
         if (status_ != ScratchStatus::ok) return ScratchStatus::programming_error;
-        bool dirty = false;
-        if (memory_)
-            for (std::size_t i = 0; i < slots_; ++i) dirty = dirty || slot(i).dirty;
-        if (!dirty) return ScratchStatus::ok;
+        if (visit([](std::size_t, const Slot& line) { return !line.dirty; }))
+            return ScratchStatus::ok;
         if (!transaction_.discard_allowed || !transaction_.discard_allowed(transaction_.context))
             return ScratchStatus::programming_error;
-        for (std::size_t i = 0; i < slots_; ++i)
-            if (slot(i).dirty) invalidate_slot(i);
+        visit([&](std::size_t i, Slot& line) {
+            if (line.dirty) invalidate_slot(i);
+            return true;
+        });
         return ScratchStatus::ok;
     }
 
@@ -320,66 +343,154 @@ private:
     bool valid_span(const void* data, std::size_t size) const noexcept {
         return status_ == ScratchStatus::ok && data && size && size <= policy_.page_size;
     }
-    Slot& slot(std::size_t i) noexcept {
-        // Each Slot has an explicit lifetime in aligned allocated storage.
-        return *std::launder(reinterpret_cast<Slot*>(
-            static_cast<std::byte*>(memory_) + i * sizeof(Slot)));
+    // AVL links live at the front of complete pieces. Only links rotate;
+    // tags and payloads stay at the address handed to the first lease.
+    static int height(const Piece* p) noexcept { return p ? p->height : 0; }
+    static void update(Piece* p) noexcept {
+        p->height = 1 + std::max(height(p->left), height(p->right));
     }
-    const Slot& slot(std::size_t i) const noexcept {
-        return *std::launder(reinterpret_cast<const Slot*>(
-            static_cast<const std::byte*>(memory_) + i * sizeof(Slot)));
+    static Piece* rotate(Piece* p, bool left) noexcept {
+        auto& child = left ? p->right : p->left;
+        auto* top = child;
+        auto& middle = left ? top->left : top->right;
+        child = middle;
+        middle = p;
+        update(p);
+        update(top);
+        return top;
     }
-    std::byte* payload(std::size_t i) noexcept {
-        return static_cast<std::byte*>(memory_) + slots_ * sizeof(Slot) + i * policy_.page_size;
-    }
-    void allocate_slots() noexcept {
-        if (!slots_ || allocation_attempted_) return;
-        allocation_attempted_ = true;
-        // slots_ = capacity / line_bytes, so both products and their sum fit
-        // and requested allocation is <= capacity_bytes, including metadata.
-        allocated_bytes_ = slots_ * line_bytes(policy_.page_size);
-        memory_ = allocator_.allocate
-            ? allocator_.allocate(allocator_.context, allocated_bytes_)
-            : ::operator new(allocated_bytes_, std::nothrow);
-        if (!memory_) {
-            slots_ = 0;
-            allocated_bytes_ = 0;
-            increment(stats_.allocation_bypass_count);
-            return;
+    static Piece* insert(Piece* p, Piece* fresh) noexcept {
+        if (!p) return fresh;
+        const bool left = fresh->first < p->first;
+        auto& child = left ? p->left : p->right;
+        child = insert(child, fresh);
+        update(p);
+        if (height(child) > height(left ? p->right : p->left) + 1) {
+            if ((fresh->first < child->first) != left) child = rotate(child, left);
+            return rotate(p, !left);
         }
-        for (std::size_t i = 0; i < slots_; ++i)
-            ::new (static_cast<void*>(static_cast<std::byte*>(memory_) + i * sizeof(Slot))) Slot{};
-        stats_.current_payload_bytes = slots_ * policy_.page_size;
-        stats_.current_metadata_bytes = slots_ * sizeof(Slot);
+        return p;
+    }
+    static std::byte* tags(Piece* piece) noexcept {
+        return reinterpret_cast<std::byte*>(piece) + sizeof(Piece);
+    }
+    std::byte* locate(std::size_t i) const noexcept {
+        const auto first = i - i % step;
+        if (slots_ - first < step) return tail_;
+        auto* p = memory_;
+        while (p && p->first != first) p = first < p->first ? p->left : p->right;
+        return p ? tags(p) : nullptr;
+    }
+    static Slot& tag(std::byte* start, std::size_t n) noexcept {
+        return *std::launder(reinterpret_cast<Slot*>(start + n * sizeof(Slot)));
+    }
+    Slot& slot(std::size_t i) noexcept { return tag(locate(i), i % step); }
+    std::byte* payload(std::size_t i) noexcept {
+        const auto n = std::min(step, slots_ - (i - i % step));
+        return locate(i) + n * sizeof(Slot) + (i % step) * policy_.page_size;
+    }
+    template<class F>
+    static bool walk(Piece* p, F& fn) noexcept {
+        if (!p) return true;
+        if (!walk(p->left, fn)) return false;
+        for (std::size_t i = 0; i < step; ++i)
+            if (!fn(p->first + i, tag(tags(p), i))) return false;
+        return walk(p->right, fn);
+    }
+    template<class F>
+    bool visit(F fn) const noexcept {
+        if (!walk(memory_, fn)) return false;
+        if (tail_) {
+            const auto n = slots_ % step;
+            for (std::size_t i = 0; i < n; ++i)
+                if (!fn(slots_ - n + i, tag(tail_, i))) return false;
+        }
+        return true;
+    }
+    void release(void* block, std::size_t count) noexcept {
+        if (allocator_.deallocate)
+            allocator_.deallocate(allocator_.context, block, count * line_bytes(policy_.page_size));
+        else ::operator delete(block);
+    }
+    void destroy(Piece* p) noexcept {
+        if (!p) return;
+        destroy(p->left);
+        destroy(p->right);
+        release(p, step); // Piece and Slot are trivially destructible.
+    }
+    bool acquire(std::size_t i) noexcept {
+        if (locate(i)) return true;
+        if (stats_.allocation_bypass_count) return false;
+        const auto first = i - i % step;
+        const auto n = std::min(step, slots_ - first);
+        const auto bytes = n * line_bytes(policy_.page_size);
+        auto* block = allocator_.allocate ? allocator_.allocate(allocator_.context, bytes)
+                                           : ::operator new(bytes, std::nothrow);
+        if (!block) {
+            if (!allocated_bytes_) slots_ = 0;
+            increment(stats_.allocation_bypass_count);
+            return false;
+        }
+        std::byte* start;
+        if (n == step) {
+            auto* piece = ::new (block) Piece(first);
+            memory_ = insert(memory_, piece);
+            start = tags(piece);
+        } else {
+            start = tail_ = static_cast<std::byte*>(block);
+        }
+        for (std::size_t j = 0; j < n; ++j)
+            ::new (static_cast<void*>(start + j * sizeof(Slot))) Slot{};
+        allocated_bytes_ += bytes;
+        stats_.current_payload_bytes += n * policy_.page_size;
+        stats_.current_metadata_bytes += n * metadata;
         stats_.current_bytes = allocated_bytes_;
         stats_.peak_payload_bytes = stats_.current_payload_bytes;
         stats_.peak_metadata_bytes = stats_.current_metadata_bytes;
         stats_.peak_bytes = stats_.current_bytes;
+#ifdef PINEFORGE_READ_COUNTERS
+        if (read_counters::observer)
+            read_counters::observer->cache(this, allocated_bytes_, policy_.capacity_bytes,
+                                           sizeof(*this), "read-through");
+#endif
+        return true;
     }
     std::size_t mapped(ReadThroughCacheKey key) const noexcept {
         const auto hash = key.page_number
             ^ (key.backing_identity * 0x9e3779b97f4a7c15ULL)
             ^ (key.generation * 0xbf58476d1ce4e5b9ULL);
+        if ((slots_ & (slots_ - 1)) == 0)
+            return static_cast<std::size_t>(hash) & (slots_ - 1);
         return static_cast<std::size_t>(hash % slots_);
     }
     std::size_t find(ReadThroughCacheKey key) const noexcept {
-        if (!memory_) return no_slot;
+        if (!allocated_bytes_) return no_slot;
         if (policy_.replacement == ReadThroughCacheReplacement::direct_mapped) {
             const auto i = mapped(key);
-            return slot(i).valid && slot(i).key == key ? i : no_slot;
+            auto* start = locate(i);
+            if (!start) return no_slot;
+            const auto& line = tag(start, i % step);
+            return line.valid && line.key == key ? i : no_slot;
         }
-        for (std::size_t i = 0; i < slots_; ++i)
-            if (slot(i).valid && slot(i).key == key) return i;
-        return no_slot;
+        std::size_t found = no_slot;
+        visit([&](std::size_t i, const Slot& line) {
+            if (line.valid && line.key == key) found = i;
+            return found == no_slot;
+        });
+        return found;
     }
     std::size_t choose(ReadThroughCacheKey key) noexcept {
-        if (!memory_) return no_slot;
+        if (!slots_) return no_slot;
         if (policy_.replacement == ReadThroughCacheReplacement::direct_mapped) {
             const auto i = mapped(key);
-            return slot(i).pins ? no_slot : i;
+            return acquire(i) && !slot(i).pins ? i : no_slot;
         }
-        for (std::size_t i = 0; i < slots_; ++i)
+        // Associative policies fill consecutive slots, so a missing piece
+        // is always the next empty range, never an eviction candidate.
+        const auto held = allocated_bytes_ / line_bytes(policy_.page_size);
+        for (std::size_t i = 0; i < held; ++i)
             if (!slot(i).valid && !slot(i).pins) return i;
+        if (held < slots_) return acquire(held) ? held : no_slot;
         if (policy_.replacement == ReadThroughCacheReplacement::clock) {
             // Two bounded passes suffice: the first clears reference bits.
             for (unsigned pass = 0; pass < 2; ++pass) {
@@ -394,19 +505,21 @@ private:
             return no_slot;
         }
         std::size_t victim = no_slot;
-        for (std::size_t i = 0; i < slots_; ++i)
+        for (std::size_t i = 0; i < held; ++i)
             if (!slot(i).pins && (victim == no_slot || slot(i).age > slot(victim).age))
                 victim = i;
         return victim;
     }
     void touch(std::size_t i) noexcept {
-        slot(i).recent = true;
-        if (policy_.replacement == ReadThroughCacheReplacement::lru) {
-            for (std::size_t j = 0; j < slots_; ++j) {
-                auto& line = slot(j);
+        if (policy_.replacement == ReadThroughCacheReplacement::clock) {
+            auto& line = slot(i);
+            if (!line.recent) line.recent = true;
+        } else if (policy_.replacement == ReadThroughCacheReplacement::lru) {
+            visit([&](std::size_t j, Slot& line) {
                 if (j != i && line.valid && line.age != std::numeric_limits<std::uint64_t>::max())
                     ++line.age;
-            }
+                return true;
+            });
             slot(i).age = 0;
         }
     }
@@ -462,13 +575,34 @@ private:
         // On ANY failure the dirty line stays valid and authoritative.
         return result.status;
     }
-    Loaded load(ReadThroughCacheKey key, ScratchBuffer destination) noexcept {
-        allocate_slots();
+    template<class, bool> friend class WindowValues;
+    friend class IdTableReadCache;
+    friend class CachedScratchBacking;
+
+    // The caller only consumes this slice of its workspace. Keep the
+    // requested prefix for hit eligibility, backing reads and installation.
+    ScratchStatus get_slice(ReadThroughCacheKey key, ScratchBuffer destination,
+                            std::size_t offset, std::size_t length) noexcept {
+        increment(stats_.get_calls);
+        failure_ = nullptr;
+        if (!valid_span(destination.data, destination.size) || offset > destination.size
+            || length > destination.size - offset) return ScratchStatus::programming_error;
+        return load(key, destination, offset, length).status;
+    }
+    Loaded load(ReadThroughCacheKey key, ScratchBuffer destination,
+                std::size_t offset, std::size_t length) noexcept {
+        // With no slots there is no victim or dirty prefix to preserve.
+        if (!slots_) {
+            increment(stats_.misses);
+            increment(stats_.bypass_reads);
+            return {normalize(backing_.read(backing_.context, key, destination),
+                              destination.size, true).status};
+        }
         const auto old = find(key);
         if (old != no_slot && slot(old).valid_bytes >= destination.size) {
             increment(stats_.hits);
             touch(old);
-            std::memmove(destination.data, payload(old), destination.size);
+            std::memmove(destination.data + offset, payload(old) + offset, length);
             return {ScratchStatus::ok, old};
         }
         increment(stats_.misses);
@@ -510,13 +644,14 @@ private:
     ScratchStatus invalidate_if(Predicate matches) noexcept {
         failure_ = nullptr;
         if (status_ != ScratchStatus::ok) return ScratchStatus::programming_error;
-        if (!memory_) return ScratchStatus::ok;
         // Precheck the entire selection: a refusal must not partly invalidate.
-        for (std::size_t i = 0; i < slots_; ++i)
-            if (slot(i).valid && slot(i).dirty && matches(slot(i)))
-                return ScratchStatus::programming_error;
-        for (std::size_t i = 0; i < slots_; ++i)
-            if (slot(i).valid && matches(slot(i))) invalidate_slot(i);
+        if (!visit([&](std::size_t, const Slot& line) {
+                return !line.valid || !line.dirty || !matches(line);
+            })) return ScratchStatus::programming_error;
+        visit([&](std::size_t i, Slot& line) {
+            if (line.valid && matches(line)) invalidate_slot(i);
+            return true;
+        });
         return ScratchStatus::ok;
     }
     void release_pin(std::size_t i) noexcept {
@@ -531,11 +666,11 @@ private:
     ReadThroughCacheStats stats_{};
     ScratchStatus status_ = ScratchStatus::ok;
     const ReportScratchIoError* failure_ = nullptr;
-    void* memory_ = nullptr;
+    Piece* memory_ = nullptr;
+    std::byte* tail_ = nullptr;
     std::size_t slots_ = 0;
     std::size_t allocated_bytes_ = 0;
     std::size_t clock_hand_ = 0;
-    bool allocation_attempted_ = false;
 };
 
 inline ReadThroughCache::ReadLease& ReadThroughCache::ReadLease::operator=(

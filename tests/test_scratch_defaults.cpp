@@ -25,7 +25,8 @@ void policy_fields(const detail::ScratchManifest& m, std::uint64_t roots) {
     require(m.K_q == 0 && m.B_q == 0, "removed q reserves no data or index");
     require(m.K_e == 262144 && m.B_e == 25165824, "P0 erased key/byte policy");
     require(m.K_c == 32768 && m.B_c == 4227072, "P0 consumed key/byte policy");
-    require(m.U == 65536 && m.B_U == 4194304, "P0 cohort row/byte policy");
+    // expectation corrected: 65536/4194304 -> 0/0, because the table has no run writer.
+    require(m.U == 0 && m.B_U == 0, "retired table reserves no rows or bytes");
     require(m.V == 27 && m.B_V == 6912, "P0 rank row/byte policy");
     require(m.R == roots, "replacement policy uses this run's bar count");
 }
@@ -35,9 +36,9 @@ void layout_pages(const detail::ScratchManifest& m, std::uint64_t root_pages,
     // Independent arithmetic, not harvested output:
     // De=40*262144+25165824=35651584 -> 8704 pages; Ie=16*524288 -> 2048.
     // Dc=40*32768+4227072=5537792 -> 1352; Ic=16*65536 -> 256.
-    // Coh=1+96*65536+4194304=10485761 -> 2561 (2560 pages + 1 byte).
-    // Rank=1+60*27+6912=8533 -> 3. q=0. Fixed sum=14924 pages.
-    const std::array<std::uint64_t, 9> pages{{0, 0, 8704, 2048, 1352, 256, 2561, 3, root_pages}};
+    // Rank=1+60*27+6912=8533 -> 3. q=0.
+    // expectation corrected: 14924 -> 12363 fixed pages, because the unused 2561 pages are gone.
+    const std::array<std::uint64_t, 8> pages{{0, 0, 8704, 2048, 1352, 256, 3, root_pages}};
     const auto layout = detail::compute_layout(m); // Real layout, no multi-GB allocation.
     std::uint64_t offset = 0;
     for (std::size_t i = 0; i < pages.size(); ++i) {
@@ -49,9 +50,8 @@ void layout_pages(const detail::ScratchManifest& m, std::uint64_t root_pages,
     require(layout.slab_size == slab_bytes, "independent decimal byte total");
     require(layout.regions[0].capacity == 0 && layout.regions[1].capacity == 0,
             "q fields retain zero exact capacity");
-    require(layout.regions[6].capacity == 10485761, "cohort page padding is not capacity");
-    require(layout.regions[7].capacity == 8533, "rank page padding is not capacity");
-    require(layout.regions[8].capacity == 16 * m.R, "exact root capacity");
+    require(layout.regions[6].capacity == 8533, "rank page padding is not capacity");
+    require(layout.regions[7].capacity == 16 * m.R, "exact root capacity");
 }
 
 void finite_batch_layouts() {
@@ -60,10 +60,10 @@ void finite_batch_layouts() {
     // 32000 -> 8; 3200000=781*4096+1024 -> 782;
     // 32000000=7812*4096+2048 -> 7813; 3200000000=781250*4096.
     const std::array<Case, 4> cases{{
-        {1000, 2000, 8, 14932, 61161472},
-        {100000, 200000, 782, 15706, 64331776},
-        {1000000, 2000000, 7813, 22737, 93130752},
-        {100000000, 200000000, 781250, 796174, 3261128704ULL},
+        {1000, 2000, 8, 12371, 50671616},
+        {100000, 200000, 782, 13145, 53841920},
+        {1000000, 2000000, 7813, 20176, 82640896},
+        {100000000, 200000000, 781250, 793613, 3250638848ULL},
     }};
     for (const auto& c : cases) {
         const auto m = detail::default_scratch_manifest(c.bars);
@@ -94,21 +94,21 @@ void overflow_and_stream_tier() {
     }
     const auto stream = detail::default_scratch_manifest();
     policy_fields(stream, 65536);
-    // 16*65536=1048576=256 pages; 14924+256=15180, 62177280 bytes.
-    layout_pages(stream, 256, 15180, 62177280);
+    // 16*65536=1048576=256 pages; 12363+256=12619.
+    layout_pages(stream, 256, 12619, 51687424);
     const auto empty_batch = detail::default_scratch_manifest(0);
     policy_fields(empty_batch, 0);
-    layout_pages(empty_batch, 0, 14924, 61128704);
+    layout_pages(empty_batch, 0, 12363, 50638848);
 }
 
 void default_limit_messages() {
     const auto m = detail::default_scratch_manifest(0);
-    require(detail::scratch_count_limit_message(detail::ScratchResource::cohort, m.U) ==
+    require(detail::scratch_count_limit_message(detail::ScratchResource::cohort, 65536) ==
         "more than 65,536 distinct order ids in one run; reuse ids, e.g. build the id from a modulo of bar_index",
-        "default cohort count text");
-    require(detail::scratch_byte_limit_message(detail::ScratchResource::cohort, m.B_U) ==
+        "explicit cohort count text");
+    require(detail::scratch_byte_limit_message(detail::ScratchResource::cohort, 4194304) ==
         "order ids use more than 4,194,304 bytes in one run; use shorter ids or reuse ids",
-        "default cohort byte text");
+        "explicit cohort byte text");
     require(detail::scratch_count_limit_message(detail::ScratchResource::erased_index, m.K_e) ==
         "more than 262,144 retired order-id keys in one run (each retired order uses 2); reuse ids, e.g. a modulo of bar_index",
         "default retired key text");

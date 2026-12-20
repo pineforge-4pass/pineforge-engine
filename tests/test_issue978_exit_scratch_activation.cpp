@@ -164,7 +164,9 @@ bool check_reader(sd::ExitScratchContext& scratch, bool pending) {
     need("edited placement identity", short_row.comment, input.comment);
     need("edited evidence present", short_row.exit_activation.evidence().has_value(), true);
     need("edited direction", short_row.exit_activation.evidence()->direction, -1);
-    need("short holds stop", short_row.exit_activation.holds_stop(), true);
+    // Recorded on TradingView (PBX reading).
+    // expectation corrected: true -> false, because a crossed stop joins the round.
+    need("short holds stop", short_row.exit_activation.holds_stop(), false);
     need("short holds limit", short_row.exit_activation.holds_limit(), true);
 
     bool passed = refused(versions, version, !pending, "wrong record kind", Status::programming_error);

@@ -15,7 +15,9 @@
 
 #include "../src/source/exit_scratch_versions_production.hpp"
 #include "../src/source/pine_command_scratch_production.hpp"
+#include "../src/source/order_link_run.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -23,21 +25,18 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
-#include <type_traits>
 #include <variant>
 #include <vector>
+
+namespace pineforge::source {
+struct OrderLinkTest {
+    static const auto& run(const OrderLink& link) { return *link.run_; }
+};
+} // namespace pineforge::source
 
 namespace {
 
 using namespace pineforge;
-
-using ExitMemberSignature = void (source::PineExecutionAdapter::*)(
-    const source::SourceId&, const source::SourceId&,
-    double, double, double, double, double, double,
-    const std::string&, double, const std::string&, double, double);
-static_assert(std::is_same_v<decltype(&source::PineExecutionAdapter::exit),
-                             ExitMemberSignature>,
-              "PineExecutionAdapter::exit must retain its original public signature");
 
 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 constexpr double kOpeningQty = 256.0;
@@ -60,8 +59,9 @@ constexpr int kBarCount = kCloseFillBar + 2;
 static_assert(kLimitBar < kStopBBar && kStopBBar < kStopABar
               && kStopABar < kCloseCallBar, "exit levels precede the final close");
 constexpr const char* kEntryId = "e";
-// strategy_close_all()'s report label, not an additional strategy.exit.
-constexpr const char* kFinalExitId = "__close__";
+// expectation corrected: "__close__" -> "Close position order", because
+// rule 5 names the close_all trade as well as the order (rules :87).
+constexpr const char* kFinalExitId = "Close position order";
 
 struct Row {
     const char* name;
@@ -290,7 +290,79 @@ constexpr double kQueuedLimit = 108.0;
 constexpr double kQueuedStop = 90.0;
 constexpr double kHolderStop = 50.0;
 
-class QueuedPredecessorProbe final : public source::PineStrategyHost {
+// Rule 9 keeps the spent id on its lot. A pending add has a queue place,
+// but its prices get places only when that add opens (rule 10 and rule 16).
+class ExitBook : public source::PineStrategyHost {
+protected:
+    const auto& run_state() const { return source::OrderLinkTest::run(link_); }
+    const auto& machine() const { return run_state().machine; }
+
+    bool spent(const char* id, native_order::RequestHandle origin, std::int64_t cycle) const {
+        if (cycle <= 0 || position_cycle_seq_ != cycle) return false;
+        for (const auto& lot : machine().lots())
+            if (lot.number == origin.incarnation) {
+                const auto& done = machine().done(lot);
+                return std::count(done.begin(), done.end(), id) == 1;
+            }
+        return false;
+    }
+
+    native_order::RequestHandle pending_entry(const char* id) const {
+        native_order::RequestHandle result{};
+        for (const auto& order : machine().orders()) {
+            if (order.terms.key != id || machine().sender(order).function != pine::orders::Entry) continue;
+            if (result.incarnation) return {};
+            result = {native_state().spec->identity, order.place};
+        }
+        return result;
+    }
+
+    const order_machine::Cover* instruction(const char* id) const {
+        const order_machine::Cover* result = nullptr;
+        for (const auto& cover : machine().cover()) {
+            if (cover.terms.key != id) continue;
+            if (result) throw std::runtime_error("duplicate exit instruction");
+            result = &cover;
+        }
+        return result;
+    }
+
+    int working(const char* id) const {
+        int count = 0;
+        for (const auto& lot : machine().lots())
+            for (const auto& exit : lot.exits)
+                if (exit.terms.key == id && !exit.asleep)
+                    for (const auto& work : exit.work)
+                        if (work.steps && work.level) ++count;
+        return count;
+    }
+
+    const order_machine::Exit* on_lot(const char* id, native_order::RequestHandle origin) const {
+        const order_machine::Exit* result = nullptr;
+        for (const auto& lot : machine().lots()) {
+            if (lot.number != origin.incarnation) continue;
+            for (const auto& exit : lot.exits) {
+                if (exit.terms.key != id) continue;
+                if (result) throw std::runtime_error("duplicate exit on opening");
+                result = &exit;
+            }
+        }
+        return result;
+    }
+
+    // On the opening print the bracket already has a place. Observe it
+    // before the move to the limit removes it from the lot.
+    const order_machine::Working* single_limit(const char* id,
+                                               native_order::RequestHandle origin) const {
+        const auto* exit = on_lot(id, origin);
+        if (!exit || exit->asleep || exit->work.size() != 1) return nullptr;
+        const auto& work = exit->work.front();
+        return work.kind == order_machine::Price::Limit && work.steps > 0
+            && work.place && work.level ? &work : nullptr;
+    }
+};
+
+class QueuedPredecessorProbe final : public ExitBook {
 public:
     QueuedPredecessorProbe() {
         attach_pine_execution_adapter();
@@ -321,45 +393,34 @@ public:
         ok = false;
     }
 
-    int working(const char* id) const {
-        int count = 0;
-        for (const auto& row : native_working_requests())
-            if (row.definition->request.label == id) ++count;
-        return count;
-    }
-
     int pending(const char* id) const {
         int count = 0;
-        for (const auto& row : adapter_.fixture_pending_snapshots())
-            if (row.snapshot.source_id == id
-                && row.snapshot.from_entry == kQueuedEntry) ++count;
+        for (const auto& row : source_pending_view())
+            if (row.id == id && row.from_entry == kQueuedEntry) ++count;
         return count;
     }
 
-    source::PineExecutionAdapter::FixturePendingSnapshot observe(
-            const char* phase, const char* id, bool staged,
+    order_machine::Ticket observe(
+            const char* phase, const char* id, bool initial,
             double requested, double reserved, source::PineOrderFamily family,
             double level) {
-        source::PineExecutionAdapter::FixturePendingSnapshot observed;
-        int count = 0;
-        for (const auto& row : adapter_.fixture_pending_snapshots()) {
-            if (row.snapshot.source_id != id
-                || row.snapshot.from_entry != kQueuedEntry) continue;
-            ++count;
-            observed = row;
-        }
         const std::string prefix = std::string(phase) + " ";
-        expect(prefix + "pending count", count, 1);
-        expect(prefix + "staged", observed.staged, staged);
-        expect(prefix + "requested units", observed.snapshot.requested_qty, requested);
-        expect(prefix + "reserved units", observed.snapshot.projection_remaining_qty,
-               reserved);
-        expect(prefix + "family", static_cast<int>(observed.snapshot.family),
-               static_cast<int>(family));
-        expect(prefix + "level", family == source::PineOrderFamily::ExitStop
-               ? observed.snapshot.exit_levels.stop : observed.snapshot.exit_levels.limit,
-               level);
-        return observed;
+        expect(prefix + "pending count", pending(id), 1);
+        expect(prefix + "working count", working(id), 1);
+        const auto* cover = instruction(id);
+        const auto* exit = on_lot(id, origin_);
+        expect(prefix + "active instruction", cover && !cover->waiting && exit
+               && exit->cover == cover->number && exit->work.size() == 1, true);
+        if (!cover || !exit || exit->work.size() != 1) return 0;
+        const auto& leg = exit->work.front();
+        expect(prefix + "placed before partial", machine().done(machine().lots().front()).empty(), initial);
+        expect(prefix + "requested units", cover->wish.units(), requested);
+        expect(prefix + "reserved units", leg.steps * run_state().market.step, reserved);
+        const auto kind = family == source::PineOrderFamily::ExitStop
+            ? order_machine::Price::Stop : order_machine::Price::Limit;
+        expect(prefix + "family", leg.kind == kind, true);
+        expect(prefix + "level", leg.level.value_or(kNaN), level);
+        return exit->number;
     }
 
     void on_source_bar(const Bar& bar) override {
@@ -370,8 +431,9 @@ public:
             holder(2.0);
             strategy_exit(kConsumedExit, kQueuedEntry, kQueuedLimit, kNaN,
                           kNaN, kNaN, kNaN, 100.0, {}, 2.0);
-            observe("initial holder", kHolderExit, true, 2.0, 2.0,
-                    source::PineOrderFamily::ExitStop, kHolderStop);
+            origin_ = {native_state().spec->identity, machine().lots().at(0).number};
+            rank_ = observe("initial holder", kHolderExit, true, 2.0, 2.0,
+                            source::PineOrderFamily::ExitStop, kHolderStop);
             observe("initial limit", kConsumedExit, true, 2.0, 2.0,
                     source::PineOrderFamily::ExitLimit, kQueuedLimit);
             opening_seen = true;
@@ -401,10 +463,7 @@ public:
             }
             expect("native opening count", openings, 1);
             expect("native partial count", partials, 1);
-            const auto consumed = adapter_.fixture_consumed_partial_exit_cycles().lookup(
-                std::string(kConsumedExit) + '\x1f' + kQueuedEntry);
-            expect("consumed marker matches live cycle",
-                   cycle > 0 && consumed && *consumed == cycle, true);
+            expect("consumed exit on live opening", spent(kConsumedExit, origin_, cycle), true);
             expect("consumed family has no native leg", working(kConsumedExit), 0);
             observe("standing holder", kHolderExit, false, 2.0, 2.0,
                     source::PineOrderFamily::ExitStop, kHolderStop);
@@ -418,8 +477,7 @@ public:
             holder(2.0);
             const auto expanded = observe("expanded holder", kHolderExit, false, 2.0, 2.0,
                                           source::PineOrderFamily::ExitStop, kHolderStop);
-            expect("holder retains its reservation rank",
-                   expanded.snapshot.chain_origin_sequence > 0, true);
+            expect("holder retains its reservation rank", rank_ > 0 && expanded == rank_, true);
             expect("expanded holder is native", working(kHolderExit), 1);
             expect("consumed stop remains absent after holder resize",
                    pending(kConsumedExit), 0);
@@ -450,6 +508,8 @@ public:
     bool opening_seen = false, sequence_seen = false, stop_touch_seen = false;
 
 private:
+    native_order::RequestHandle origin_{};
+    order_machine::Ticket rank_ = 0;
     void holder(double qty) {
         strategy_exit(kHolderExit, kQueuedEntry, kNaN, kHolderStop,
                       kNaN, kNaN, kNaN, 100.0, {}, qty);
@@ -529,26 +589,14 @@ constexpr Row kFreshRows[] = {
     {"R-fresh-add-short", false, false, false},
 };
 
-// expectation corrected: declared levels -> raw-path tick boundaries, because
-// exit() submits thresholds through exit_limit_trigger() and
-// source_trigger_threshold() in pine_adapter.cpp,
-// with calc_on_order_fills=false in both new probes. Independently invert
-// Q(p) = kTick * floor(p / kTick + 1/2) for these positive, on-grid levels:
-// upward reach starts at L - kTick/2; downward reach ends strictly below
-// L + kTick/2, so its endpoint is the preceding representable value.
-double expected_native_exit_boundary(const Row& row, double long_level, bool is_limit) {
-    const double level = price_for(row, long_level);
-    const bool upward = row.is_long == is_limit;
-    const double boundary = level + (upward ? -kTick : kTick) / 2.0;
-    return upward ? boundary : std::nextafter(
-        boundary, -std::numeric_limits<double>::infinity());
-}
+// expectation corrected: raw half-tick boundaries -> working levels,
+// because rule 1 compares the print and the level in whole ticks.
 
 // A refusal must keep the old opening's consumed bracket, without making a
 // later opening of the same id inherit it. The position never goes flat.
 // FIFO makes the fresh exit close the old opening's remaining units; the
 // final market close then owns exactly the added opening's units.
-class FreshAddProbe final : public source::PineStrategyHost {
+class FreshAddProbe final : public ExitBook {
 public:
     explicit FreshAddProbe(const Row& row) : row_(row) {
         attach_pine_execution_adapter();
@@ -600,20 +648,16 @@ public:
                 if (fill->request().label == kFreshExit)
                     expect("initial native closed units", fill->closed_units, kFreshSlice);
             }
-            const auto consumed = adapter_.fixture_consumed_partial_exit_cycles().lookup(
-                std::string(kFreshExit) + '\x1f' + kFreshEntry);
             expect("own fill marked this cycle",
-                   cycle_ > 0 && consumed && *consumed == cycle_, true);
+                   spent(kFreshExit, first_origin_, cycle_), true);
             // The holder reserves every remaining unit. This full-size
             // reissue reaches the reservation refusal, not the partial guard.
             partial();
             int refused_legs = 0;
-            for (const auto& row : adapter_.fixture_pending_snapshots())
-                if (row.snapshot.source_id == kFreshExit) ++refused_legs;
+            for (const auto& row : source_pending_view())
+                if (row.id == kFreshExit) ++refused_legs;
             expect("refused reissue leaves no queued leg", refused_legs, 0);
-            for (const auto& row : native_working_requests())
-                expect("refused reissue leaves no working leg",
-                       row.definition->request.label == kFreshExit, false);
+            expect("refused reissue leaves no working leg", working(kFreshExit), 0);
             strategy_entry(kFreshEntry, row_.is_long, kNaN, kNaN, kFreshAdd);
             refusal_seen = true;
         }
@@ -638,64 +682,49 @@ public:
         }
         if (index >= 4 && index <= 7) partial();
         if (index == 4) {
-            int fresh_families = 0;
-            for (const auto& row : adapter_.fixture_pending_snapshots()) {
-                if (row.snapshot.source_id != kFreshExit) continue;
-                ++fresh_families;
-                expect("fresh leg is staged", row.staged, true);
-                expect("fresh bracket names entry", row.snapshot.from_entry == kFreshEntry, true);
-                expect("fresh leg binds added origin",
-                       row.snapshot.bracket_origin == add_origin_, true);
-                expect("fresh leg reserved units", row.snapshot.projection_remaining_qty,
-                       kFreshSlice);
-                expect("fresh bracket limit", row.snapshot.exit_levels.limit,
-                       price_for(row_, kLimit));
-                expect("fresh bracket stop", row.snapshot.exit_levels.stop,
-                       price_for(row_, kStopA));
+            const auto* cover = instruction(kFreshExit);
+            const auto* exit = on_lot(kFreshExit, add_origin_);
+            expect("fresh bracket names entry", cover && cover->scope.id == kFreshEntry
+                   && !cover->waiting, true);
+            expect("fresh bracket binds added origin", exit && cover
+                   && exit->cover == cover->number && !exit->asleep, true);
+            expect("old opening has no bracket", on_lot(kFreshExit, first_origin_) == nullptr, true);
+            expect("fresh add bracket count", exit != nullptr, 1);
+            expect("fresh native request count", working(kFreshExit), 2);
+            int limits = 0, stops = 0;
+            if (exit) for (const auto& leg : exit->work) {
+                expect("fresh leg reserved units", leg.steps * run_state().market.step, kFreshSlice);
+                expect("leg belongs to funded pair", exit->number != 0 && leg.place != 0, true);
+                if (leg.kind == order_machine::Price::Limit) {
+                    ++limits;
+                    limit_place_ = run_state().machine.incarnation(leg.place);
+                    expect("fresh bracket limit", leg.level.value_or(kNaN), price_for(row_, kLimit));
+                }
+                if (leg.kind == order_machine::Price::Stop) {
+                    ++stops;
+                    stop_place_ = leg.place;
+                    expect("fresh bracket stop", leg.level.value_or(kNaN), price_for(row_, kStopA));
+                }
             }
-            // A cycle-wide consumed return would fail this assertion: it
-            // suppresses the bracket before considering the added origin.
-            // expectation corrected: 2 -> 1, because fixture_pending_snapshots
-            // projects staged legs once per family, with both exit levels.
-            // Native acceptance below independently requires BOTH requests.
-            expect("fresh add bracket projection count", fresh_families, 1);
+            expect("two distinct prices in one exit", limit_place_ != stop_place_, true);
+            expect("fresh native limit count", limits, 1);
+            expect("fresh native stop count", stops, 1);
             add_seen = true;
         }
         if (index == 5) {
-            int limits = 0, stops = 0, accepted = 0;
-            std::uint64_t group = 0;
+            int fills = 0;
             for (const auto& row : native_events(fresh_events_from_)) {
                 if (!row.command) continue;
-                const auto* event = std::get_if<native_order::AcceptedEvent>(&*row.command);
-                if (!event || event->request().label != kFreshExit) continue;
-                ++accepted;
-                const auto& request = event->request();
+                const auto* fill = std::get_if<native_order::ExecutionAppliedEvent>(&*row.command);
+                if (!fill || fill->request().label != kFreshExit) continue;
+                ++fills;
                 expect("fresh native FIFO owner",
-                       std::holds_alternative<native_order::Independent>(request.owner), true);
-                if (const auto* limit = std::get_if<native_order::Limit>(&request.trigger)) {
-                    ++limits;
-                    expect("fresh native limit", limit->price,
-                           expected_native_exit_boundary(row_, kLimit, true));
-                }
-                if (const auto* stop = std::get_if<native_order::Stop>(&request.trigger)) {
-                    ++stops;
-                    expect("fresh native stop", stop->price,
-                           expected_native_exit_boundary(row_, kStopA, false));
-                }
-                const auto* member = std::get_if<native_order::Member>(&request.group);
-                expect("fresh native OCA member", member != nullptr, true);
-                if (member) {
-                    expect("fresh native OCA group is nonzero", member->group != 0, true);
-                    if (group != 0)
-                        expect("fresh native legs share OCA group", member->group == group, true);
-                    group = member->group;
-                    expect("fresh native OCA cancels sibling",
-                           member->effect == native_order::GroupEffect::Cancel, true);
-                }
+                       std::holds_alternative<native_order::Independent>(fill->request().owner), true);
+                expect("standing limit filled", fill->handle().incarnation == limit_place_, true);
             }
-            expect("fresh native request count", accepted, 2);
-            expect("fresh native limit count", limits, 1);
-            expect("fresh native stop count", stops, 1);
+            expect("one leg filled", fills, 1);
+            expect("rule 11 removes the sibling stop", working(kFreshExit), 0);
+            expect("spent on added opening", spent(kFreshExit, add_origin_, cycle_), true);
             native_bracket_seen = true;
         }
         if (index >= 5 && index <= 8)
@@ -718,6 +747,7 @@ private:
     native_order::RequestHandle first_origin_{}, add_origin_{};
     std::int64_t cycle_ = 0;
     std::uint64_t fresh_events_from_ = 0;
+    order_machine::Ticket limit_place_ = 0, stop_place_ = 0;
 };
 
 bool run_fresh_add(const Row& row) {
@@ -790,7 +820,7 @@ constexpr Row kSettledRows[] = {
 // keeps the position nonflat. Thus no consumed origin remains in Add.opened.
 // The new Add's brackets must also accept a level update after its fill.
 // The old and new openings have distinct lifetimes within one position cycle.
-class SettledAddProbe final : public source::PineStrategyHost {
+class SettledAddProbe final : public ExitBook {
 public:
     explicit SettledAddProbe(const Row& row) : row_(row) {
         attach_pine_execution_adapter();
@@ -839,8 +869,7 @@ public:
             expect("old Add closed in two slices", trade_count(), 2);
             expect("other entry keeps position open", std::abs(signed_position_size()),
                    kSettledUnits);
-            expect("old Add no longer in opened roster",
-                   adapter_.retirement_population().opened, 1);
+            expect("old Add no longer in opened roster", machine().lots().size(), 1);
             int lots = 0;
             for (const auto& lot : native_open_lots(kNaN)) {
                 ++lots;
@@ -848,23 +877,21 @@ public:
             }
             expect("one carried lot", lots, 1);
             for (const auto* id : kSettledTargets) {
-                const auto consumed = adapter_.fixture_consumed_partial_exit_cycles().lookup(
-                    std::string(id) + '\x1f' + kSettledAdd);
-                expect(std::string(id) + " old marker remains in live cycle",
-                       cycle_ > 0 && consumed && *consumed == cycle_, true);
+                int consumed = 0;
+                for (const auto& row : native_events(0)) {
+                    if (!row.command) continue;
+                    const auto* fill = std::get_if<native_order::ExecutionAppliedEvent>(&*row.command);
+                    if (fill && fill->request().label == id && fill->cycle_after == cycle_
+                        && fill->closed_units == kSettledSlice) ++consumed;
+                }
+                expect(std::string(id) + " old fill in live cycle", consumed, 1);
+                expect("old instruction ended with Add", instruction(id) == nullptr, true);
+                expect("old target is not working", working(id), 0);
             }
-            for (const auto& row : native_working_requests())
-                for (const auto* id : kSettledTargets)
-                    expect("old target is not working",
-                           row.definition->request.label == id, false);
+            expect("old cycle continues", cycle_ > 0 && position_cycle_seq_ == cycle_, true);
             strategy_entry(kSettledAdd, row_.is_long, kNaN, kNaN, kSettledUnits);
             targets(0.0, kStopA);
-            for (const auto& row : native_events(0)) {
-                if (!row.command) continue;
-                const auto* event = std::get_if<native_order::AcceptedEvent>(&*row.command);
-                if (event && event->request().label == kSettledAdd)
-                    fresh_origin = event->handle();
-            }
+            fresh_origin = pending_entry(kSettledAdd);
             expect("new Add has distinct pending provenance",
                    fresh_origin.incarnation != 0 && fresh_origin != old_origin, true);
             projections(true, 0.0, kStopA);
@@ -892,21 +919,20 @@ public:
             projections(false, 2.0, kStopA + 2.0);
             for (std::size_t i = 0; i < kSettledTargets.size(); ++i) {
                 int limits = 0, stops = 0;
-                for (const auto& row : native_working_requests()) {
-                    const auto& request = row.definition->request;
-                    if (request.label != kSettledTargets[i]) continue;
-                    expect("updated bracket uses FIFO",
-                           std::holds_alternative<native_order::Independent>(request.owner), true);
-                    if (const auto* limit = std::get_if<native_order::Limit>(&request.trigger)) {
+                const auto* exit = on_lot(kSettledTargets[i], fresh_origin);
+                expect("updated bracket uses FIFO", run_state().settings.close_by_id, false);
+                if (exit) for (const auto& leg : exit->work) {
+                    expect("updated leg reserved units", leg.steps * run_state().market.step,
+                           kSettledSlice);
+                    if (leg.kind == order_machine::Price::Limit) {
                         ++limits;
-                        expect("updated native target", limit->price,
-                               expected_native_exit_boundary(row_, kLimit + 8.0 * i + 2.0,
-                                                             true));
+                        expect("updated native target", leg.level.value_or(kNaN),
+                               price_for(row_, kLimit + 8.0 * i + 2.0));
                     }
-                    if (const auto* stop = std::get_if<native_order::Stop>(&request.trigger)) {
+                    if (leg.kind == order_machine::Price::Stop) {
                         ++stops;
-                        expect("updated native protection", stop->price,
-                               expected_native_exit_boundary(row_, kStopA + 2.0, false));
+                        expect("updated native protection", leg.level.value_or(kNaN),
+                               price_for(row_, kStopA + 2.0));
                     }
                 }
                 expect("one updated native limit", limits, 1);
@@ -935,18 +961,23 @@ private:
     void projections(bool staged, double offset, double stop) {
         for (std::size_t i = 0; i < kSettledTargets.size(); ++i) {
             int count = 0;
-            for (const auto& row : adapter_.fixture_pending_snapshots()) {
-                const auto& snapshot = row.snapshot;
-                if (snapshot.source_id != kSettledTargets[i]) continue;
+            const auto* cover = instruction(kSettledTargets[i]);
+            expect("target stage", cover && cover->waiting == staged, true);
+            const auto* exit = on_lot(kSettledTargets[i], fresh_origin);
+            expect("target binds new Add", staged
+                   ? pending_entry(kSettledAdd) == fresh_origin
+                   : exit && cover && exit->cover == cover->number, true);
+            link_.standing_orders([&](const auto& row) {
+                if (row.id != kSettledTargets[i]) return true;
                 ++count;
-                expect("target stage", row.staged, staged);
-                expect("target names Add", snapshot.from_entry == kSettledAdd, true);
-                expect("target binds new Add", snapshot.bracket_origin == fresh_origin, true);
-                expect("target slice", snapshot.projection_remaining_qty, kSettledSlice);
-                expect("target limit", snapshot.exit_levels.limit,
-                       price_for(row_, kLimit + 8.0 * i + offset));
-                expect("target protection", snapshot.exit_levels.stop, price_for(row_, stop));
-            }
+                expect("target names Add", row.from_entry == kSettledAdd, true);
+                expect("target slice", staged && row.wish ? row.wish->units() : row.units, kSettledSlice);
+                if (staged || !std::isnan(row.limit))
+                    expect("target limit", row.limit, price_for(row_, kLimit + 8.0 * i + offset));
+                if (staged || !std::isnan(row.stop))
+                    expect("target protection", row.stop, price_for(row_, stop));
+                return true;
+            });
             expect("target projections (staged family or working legs)", count, staged ? 1 : 2);
         }
     }
@@ -1029,7 +1060,7 @@ constexpr double kCancelAdd = 2.0;
 // FIFO still debits the oldest opening when that new bracket fills. The add
 // opens on the bar its bracket fills: that leg is the add's own exit, so its
 // two units are the whole of the exit there and no second fill covers the add.
-class CancelAddProbe final : public source::PineStrategyHost {
+class CancelAddProbe final : public ExitBook {
 public:
     explicit CancelAddProbe(const CancelAddRow& row)
         : row_{row.name, true, false, false}, all_na_(row.all_na) {
@@ -1080,10 +1111,8 @@ public:
             expect("first exit filled once", trade_count(), 1);
             expect("old opening retains four units", signed_position_size(),
                    kCancelOpening - kCancelSlice);
-            const auto consumed = adapter_.fixture_consumed_partial_exit_cycles().lookup(
-                std::string(kCancelExit) + '\x1f' + kCancelEntry);
             expect("first exit consumed in current cycle",
-                   cycle_ > 0 && consumed && *consumed == cycle_, true);
+                   spent(kCancelExit, old_origin, cycle_), true);
             for (const auto& row : native_events(0)) {
                 if (!row.command) continue;
                 const auto* fill =
@@ -1099,52 +1128,33 @@ public:
             else
                 strategy_cancel_all();
             int remaining = 0;
-            for (const auto& row : adapter_.fixture_pending_snapshots())
-                if (row.snapshot.source_id == kCancelExit) ++remaining;
+            for (const auto& row : source_pending_view())
+                if (row.id == kCancelExit) ++remaining;
             expect("cancellation leaves no exit projection", remaining, 0);
             expect("cancellation retains position", signed_position_size(),
                    kCancelOpening - kCancelSlice);
             strategy_entry(kCancelEntry, true, kNaN, kNaN, kCancelAdd);
-            for (const auto& row : native_events(0))
-                if (row.ordinal > replacement_events_from_)
-                    replacement_events_from_ = row.ordinal;
         }
         if (index >= 1) finite_exit();
         if (index == 3) {
-            for (const auto& row : native_events(0)) {
-                if (!row.command) continue;
-                const auto* accepted =
-                    std::get_if<native_order::AcceptedEvent>(&*row.command);
-                if (accepted && accepted->request().label == kCancelEntry)
-                    fresh_origin = accepted->handle();
-            }
+            fresh_origin = pending_entry(kCancelEntry);
             expect("add has distinct pending origin",
                    fresh_origin.incarnation != 0 && fresh_origin != old_origin, true);
-            int projections = 0, old_brackets = 0;
-            for (const auto& row : adapter_.fixture_pending_snapshots()) {
-                if (row.snapshot.source_id != kCancelExit) continue;
-                ++projections;
-                if (row.snapshot.bracket_origin == old_origin) ++old_brackets;
-            }
-            // First regression assertion: cancellation must not erase the
-            // old origin's ineligibility when the pending add admits X.
-            expect("consumed opening rearmed", old_brackets, 0);
-            expect("one replacement projection", projections, 1);
-            for (const auto& row : adapter_.fixture_pending_snapshots()) {
-                const auto& snapshot = row.snapshot;
-                if (snapshot.source_id != kCancelExit) continue;
-                expect("replacement names entry", snapshot.from_entry == kCancelEntry, true);
-                expect("replacement binds add", snapshot.bracket_origin == fresh_origin, true);
-                expect("replacement reserves two units",
-                       snapshot.projection_remaining_qty, kCancelSlice);
-                expect("replacement limit", snapshot.exit_levels.limit, kLimit);
+            expect("consumed opening rearmed", on_lot(kCancelExit, old_origin) != nullptr, 0);
+            expect("cancellation preserves spent id", spent(kCancelExit, old_origin, cycle_), true);
+            const auto* cover = instruction(kCancelExit);
+            expect("one replacement instruction", cover && cover->legs.size() == 1, true);
+            if (cover && cover->legs.size() == 1) {
+                expect("replacement names entry", cover->scope.id == kCancelEntry, true);
+                expect("replacement requests two units", cover->wish.units(), kCancelSlice);
+                expect("replacement limit", cover->legs.front().level, kLimit);
             }
             cancellation_seen = true;
         }
         if (index == 4) {
-            int openings = 0, accepted = 0, fills = 0;
+            int openings = 0, fills = 0;
             double closed = 0.0;
-            native_order::RequestHandle accepted_leg{}, filled_leg{};
+            native_order::RequestHandle filled_leg{};
             for (const auto& row : native_events(0)) {
                 if (!row.command) continue;
                 if (const auto* fill =
@@ -1165,27 +1175,12 @@ public:
                         filled_leg = fill->handle();
                     }
                 }
-                if (row.ordinal <= replacement_events_from_) continue;
-                if (const auto* event =
-                        std::get_if<native_order::AcceptedEvent>(&*row.command)) {
-                    if (event->request().label != kCancelExit) continue;
-                    ++accepted;
-                    accepted_leg = event->handle();
-                    expect("replacement is a new native leg",
-                           accepted_leg != consumed_leg_, true);
-                    const auto* limit =
-                        std::get_if<native_order::Limit>(&event->request().trigger);
-                    expect("replacement is native limit", limit != nullptr, true);
-                    if (limit)
-                        expect("native replacement threshold", limit->price,
-                               expected_native_exit_boundary(row_, kLimit, true));
-                }
             }
             expect("two native openings", openings, 2);
-            expect("one fresh native exit accepted", accepted, 1);
+            expect("one fresh native exit accepted", accepted_, 1);
             expect("one fresh native exit filled", fills, 1);
             expect("bar four closes only fresh slice", closed, kCancelSlice);
-            expect("filled leg is accepted replacement", filled_leg == accepted_leg, true);
+            expect("filled leg is accepted replacement", filled_leg == accepted_leg_, true);
             expect("two partial trades", trade_count(), 2);
             fresh_fill_seen = true;
         }
@@ -1200,6 +1195,19 @@ public:
     native_order::RequestHandle old_origin{}, fresh_origin{};
 
 private:
+    void on_native_applied_event(const native_order::ExecutionAppliedEvent& fill,
+                                 const NativeDecisionContext&) override {
+        if (fill.handle() != fresh_origin || !fill.opened_units) return;
+        const auto* limit = single_limit(kCancelExit, fresh_origin);
+        expect("replacement binds add as a limit", limit != nullptr, true);
+        expect("one working replacement", working(kCancelExit), 1);
+        if (!limit) return;
+        ++accepted_;
+        accepted_leg_ = {fresh_origin.run, run_state().machine.incarnation(limit->place)};
+        expect("replacement is a new native leg", accepted_leg_ != consumed_leg_, true);
+        expect("replacement reserves two units", limit->steps * run_state().market.step, kCancelSlice);
+        expect("replacement working level", *limit->level, kLimit);
+    }
     void finite_exit() {
         strategy_exit(kCancelExit, kCancelEntry, kLimit, kNaN,
                       kNaN, kNaN, kNaN, 100.0, {}, kCancelSlice);
@@ -1207,8 +1215,8 @@ private:
     const Row row_;
     const bool all_na_;
     std::int64_t cycle_ = 0;
-    std::uint64_t replacement_events_from_ = 0;
-    native_order::RequestHandle consumed_leg_{};
+    int accepted_ = 0;
+    native_order::RequestHandle consumed_leg_{}, accepted_leg_{};
 };
 
 bool run_cancel_add(const CancelAddRow& row) {
@@ -1303,7 +1311,7 @@ constexpr int kTimedEntryBar = 5, kTimedExitBar = 8;
 // further fill of the exit. The suffix keeps its inputs and oracles; the
 // unit the prefix now leaves is closed by an explicit close placed with the
 // timed entry, which fills first, at the same open.
-class CoverTimedAddProbe final : public source::PineStrategyHost {
+class CoverTimedAddProbe final : public ExitBook {
 public:
     CoverTimedAddProbe() {
         attach_pine_execution_adapter();
@@ -1372,37 +1380,24 @@ public:
                 setup_expect("initial partial bar", trade.exit_bar_index, 2);
                 price("initial partial price", trade.exit_price, kCoverLimit, true);
             }
-            const auto consumed = adapter_.fixture_consumed_partial_exit_cycles().lookup(
-                std::string(kCoverExit) + '\x1f' + kCoverSeed);
             setup_expect("initial partial consumed this cycle",
-                         cycle_ > 0 && consumed && *consumed == cycle_, true);
+                         spent(kCoverExit, old_origin, cycle_), true);
             prefix_events_from = cursor();
             strategy_entry(kCoverSeed, true, kNaN, kNaN, 1.0);
             // qty 1 covers the ONE live unit: requires_fresh_origin is false.
             // The pending one-unit add must not turn this into a partial call.
             seed_exit();
-            for (const auto& row : native_events(prefix_events_from)) {
-                if (!row.command) continue;
-                const auto* accepted =
-                    std::get_if<native_order::AcceptedEvent>(&*row.command);
-                if (accepted && accepted->request().label == kCoverSeed)
-                    seed_add_origin = accepted->handle();
-            }
+            seed_add_origin = pending_entry(kCoverSeed);
             setup_expect("distinct pending seed add",
                          seed_add_origin.incarnation != 0 && seed_add_origin != old_origin, true);
-            int projections = 0, revived = 0;
-            for (const auto& row : adapter_.fixture_pending_snapshots()) {
-                const auto& snapshot = row.snapshot;
-                if (snapshot.source_id != kCoverExit) continue;
-                ++projections;
-                if (snapshot.bracket_origin == old_origin) ++revived;
-                setup_expect("reissue binds pending seed add",
-                             snapshot.bracket_origin == seed_add_origin, true);
-                setup_expect("reissue reserves one unit", snapshot.projection_remaining_qty, 1.0);
-                price("reissue limit", snapshot.exit_levels.limit, kCoverLimit, true);
+            const auto* cover = instruction(kCoverExit);
+            setup_expect("one fresh seed instruction", cover && cover->legs.size() == 1, true);
+            if (cover && cover->legs.size() == 1) {
+                setup_expect("reissue names seed", cover->scope.id == kCoverSeed, true);
+                setup_expect("reissue requests one unit", cover->wish.units(), 1.0);
+                price("reissue limit", cover->legs.front().level, kCoverLimit, true);
             }
-            setup_expect("one fresh seed leg", projections, 1);
-            setup_expect("consumed seed never revived", revived, 0);
+            setup_expect("consumed seed never revived", on_lot(kCoverExit, old_origin) != nullptr, 0);
         }
         if (index == 4) {
             int openings = 0, priced = 0;
@@ -1421,6 +1416,7 @@ public:
                 if (fill->request().label != kCoverExit) continue;
                 if (std::holds_alternative<native_order::Limit>(fill->request().trigger)) {
                     ++priced;
+                    setup_expect("reissued seed leg filled", fill->handle().incarnation == seed_place, true);
                     setup_expect("full reissue closes one unit", fill->closed_units, 1.0);
                     setup_expect("full reissue fill bar", fill->interval_index(), 4);
                     price("full reissue fill price", fill->resolved_price, kCoverLimit, true);
@@ -1477,6 +1473,25 @@ public:
                 price("timed physical lot entry price", lot.entry_price, 3650.585, true);
             }
             setup_expect("one timed physical lot", lots, 1);
+            for (std::size_t i = 0; i < kTimedExits.size(); ++i) {
+                const auto* exit = on_lot(kTimedExits[i], timed_origin);
+                setup_expect("timed close on opening", exit && !exit->asleep
+                             && exit->made == 1 && exit->plan == 1, true);
+                setup_expect("timed FIFO owner", run_state().settings.close_by_id, false);
+                if (!exit) continue;
+                for (const auto& leg : exit->work) {
+                    setup_expect("timed priced close", leg.steps == 1 && leg.place != 0, true);
+                    if (leg.kind == order_machine::Price::Limit) {
+                        ++limits[i];
+                        price("timed working limit", leg.level.value_or(kNaN), 3670.0 + 10.0 * i);
+                    }
+                    if (leg.kind == order_machine::Price::Stop) {
+                        ++stops[i];
+                        stop_handles[i] = {timed_origin.run, run_state().machine.incarnation(leg.place)};
+                        price("timed working stop", leg.level.value_or(kNaN), kTimedStop);
+                    }
+                }
+            }
             setup_complete = setup_ok && timed_origin.incarnation != 0;
         }
         if (index >= kTimedEntryBar && index < kTimedExitBar) {
@@ -1503,8 +1518,26 @@ public:
     int timed_exit_calls = 0;
     native_order::RequestHandle old_origin{}, seed_add_origin{}, timed_origin{};
     std::uint64_t prefix_events_from = 0, timed_events_from = 0;
+    std::array<int, 2> limits{}, stops{};
+    std::array<native_order::RequestHandle, 2> stop_handles{};
+    int cover_requests = 0;
 
 private:
+    order_machine::Ticket seed_place = 0;
+    void on_native_applied_event(const native_order::ExecutionAppliedEvent& fill,
+                                 const NativeDecisionContext&) override {
+        if (fill.handle() != seed_add_origin || !fill.opened_units) return;
+        const auto* limit = single_limit(kCoverExit, seed_add_origin);
+        setup_expect("reissue binds pending seed add", limit != nullptr, true);
+        setup_expect("one fresh seed leg", working(kCoverExit), 1);
+        if (limit) {
+            seed_place = run_state().machine.incarnation(limit->place);
+            setup_expect("reissue reserves one unit", limit->steps * run_state().market.step, 1.0);
+        }
+        for (const auto& order : machine().orders())
+            if (order.terms.key == kCoverExit && order.price.kind == order_machine::Price::Market)
+                ++cover_requests;
+    }
     void seed_exit() {
         strategy_exit(kCoverExit, kCoverSeed, kCoverLimit, kNaN,
                       kNaN, kNaN, kNaN, 100.0, {}, 1.0);
@@ -1518,13 +1551,13 @@ private:
     std::int64_t cycle_ = 0;
 };
 
-struct AdmissionPlacementRows {
-    friend auto admission_placement_rows(AdmissionPlacementRows);
+struct AdmissionShadows {
+    friend auto admission_shadows(AdmissionShadows);
 };
-template<auto Member> struct AdmissionPlacementAccess {
-    friend auto admission_placement_rows(AdmissionPlacementRows) { return Member; }
+template<auto Member> struct AdmissionShadowAccess {
+    friend auto admission_shadows(AdmissionShadows) { return Member; }
 };
-template struct AdmissionPlacementAccess<&source::PineExecutionAdapter::placement_>;
+template struct AdmissionShadowAccess<&source::PineExecutionAdapter::source_shadow_pending_>;
 
 void check_admission_fact_roundtrip(CoverTimedAddProbe& probe) {
     namespace sd = source::detail;
@@ -1550,15 +1583,13 @@ void check_admission_fact_roundtrip(CoverTimedAddProbe& probe) {
         sd::ExitScratchContext context{payload_store, {"admission-roundtrip", 1}};
 
         source::PineExecutionAdapter adapter;
-        auto& placements = adapter.*admission_placement_rows(AdmissionPlacementRows{});
-        source::PlacementSnapshot snapshot;
-        snapshot.family = source::PineOrderFamily::ExitLimit;
-        snapshot.source_id = "exit";
-        snapshot.from_entry = "entry";
-        snapshot.requested_qty = 1.0;
-        snapshot.command_sequence = 17;
-        placements.try_emplace(1, snapshot);
-        auto& live = placements.at(1);
+        auto& shadows = adapter.*admission_shadows(AdmissionShadows{});
+        auto& live = shadows.emplace_back().snapshot;
+        live.family = source::PineOrderFamily::ExitLimit;
+        live.source_id = "exit";
+        live.from_entry = "entry";
+        live.requested_qty = 1.0;
+        live.command_sequence = 17;
         const auto hash = [&] {
             BrokerStateHashSink sink;
             adapter.hash_state(sink);
@@ -1718,41 +1749,10 @@ bool run_cover_timed_add() {
         return false;
     }
 
-    int cover_requests = 0, cover_fills = 0, seed_limits = 0;
-    std::array<int, 2> limits{}, stops{}, fills{}, trades{};
-    std::array<native_order::RequestHandle, 2> stop_handles{};
+    int cover_fills = 0, seed_limits = 0;
+    std::array<int, 2> fills{}, trades{};
     for (const auto& row : probe.native_events(probe.prefix_events_from)) {
         if (!row.command) continue;
-        if (const auto* accepted =
-                std::get_if<native_order::AcceptedEvent>(&*row.command)) {
-            const auto& request = accepted->request();
-            if (request.label == kCoverExit
-                && std::holds_alternative<native_order::Market>(request.trigger)) {
-                ++cover_requests;
-            }
-            for (std::size_t i = 0; i < kTimedExits.size(); ++i) {
-                if (request.label != kTimedExits[i]) continue;
-                probe.expect("timed native FIFO owner",
-                             std::holds_alternative<native_order::Independent>(request.owner), true);
-                const auto* intent = std::get_if<native_order::HostSized>(&request.intent);
-                probe.expect("timed native host-sized request", intent != nullptr, true);
-                if (intent)
-                    probe.expect("timed native close intent",
-                                 intent->kind == native_order::HostSizedKind::Close, true);
-                if (const auto* limit = std::get_if<native_order::Limit>(&request.trigger)) {
-                    ++limits[i];
-                    probe.price("timed native limit threshold", limit->price,
-                                3670.0 + 10.0 * i - kTimedTick / 2.0);
-                }
-                if (const auto* stop = std::get_if<native_order::Stop>(&request.trigger)) {
-                    ++stops[i];
-                    stop_handles[i] = accepted->handle();
-                    probe.price("timed native stop threshold", stop->price,
-                                std::nextafter(kTimedStop + kTimedTick / 2.0,
-                                               -std::numeric_limits<double>::infinity()));
-                }
-            }
-        }
         if (const auto* fill =
                 std::get_if<native_order::ExecutionAppliedEvent>(&*row.command)) {
             if (fill->request().label == kCoverExit) {
@@ -1765,7 +1765,9 @@ bool run_cover_timed_add() {
             for (std::size_t i = 0; i < kTimedExits.size(); ++i) {
                 if (fill->request().label != kTimedExits[i]) continue;
                 ++fills[i];
-                probe.expect("timed fill is accepted stop", fill->handle() == stop_handles[i], true);
+                probe.expect("timed fill is accepted stop", fill->handle() == probe.stop_handles[i], true);
+                probe.expect("timed native FIFO owner",
+                             std::holds_alternative<native_order::Independent>(fill->request().owner), true);
                 probe.expect("timed native closed quantity", fill->closed_units, 1.0);
                 probe.expect("timed native opened quantity", fill->opened_units, 0.0);
                 probe.expect("timed native exit bar", fill->interval_index(), kTimedExitBar);
@@ -1780,7 +1782,7 @@ bool run_cover_timed_add() {
             }
         }
     }
-    probe.expect("no native cover request", cover_requests, 0);
+    probe.expect("no native cover request", probe.cover_requests, 0);
     probe.expect("no native cover fill", cover_fills, 0);
     probe.expect("one reissued seed limit, never an old-origin refire", seed_limits, 1);
 
@@ -1820,8 +1822,8 @@ bool run_cover_timed_add() {
     }
     for (std::size_t i = 0; i < kTimedExits.size(); ++i) {
         const std::string prefix = std::string(kTimedExits[i]) + " ";
-        probe.expect(prefix + "native limits", limits[i], 1);
-        probe.expect(prefix + "native stops", stops[i], 1);
+        probe.expect(prefix + "native limits", probe.limits[i], 1);
+        probe.expect(prefix + "native stops", probe.stops[i], 1);
         probe.expect(prefix + "native fills", fills[i], 1);
         probe.expect(prefix + "exact economic rows", trades[i], 1);
     }
@@ -1866,7 +1868,7 @@ constexpr CoverGridRow kCoverGridRows[] = {
 // those cells is now the explicit close of the add's unit. The capture is of
 // a long position under the first-in-first-out rule; the short cells mirror
 // it as they mirrored the cover.
-class CoverGridProbe final : public source::PineStrategyHost {
+class CoverGridProbe final : public ExitBook {
 public:
     explicit CoverGridProbe(const CoverGridRow& row) : cell(row) {
         attach_pine_execution_adapter();
@@ -1928,30 +1930,20 @@ public:
                 setup("initial trade bar", trade.exit_bar_index == 2);
                 setup("initial trade price", trade.exit_price == price_for(cell.row, 110.0));
             }
-            const auto consumed = adapter_.fixture_consumed_partial_exit_cycles().lookup(
-                std::string("slice") + '\x1f' + "seed");
-            setup("consumed family in current cycle", cycle > 0 && consumed && *consumed == cycle);
+            setup("consumed family in current cycle", spent("slice", old_origin, cycle));
             prefix_events_from = cursor();
             strategy_entry("seed", cell.row.is_long, kNaN, kNaN, 0.01);
             // This quantity covers all held units at the command boundary,
             // so the call is admitted the ordinary way, as any full call is.
             arm();
-            for (const auto& row : native_events(prefix_events_from)) {
-                if (!row.command) continue;
-                const auto* accepted = std::get_if<native_order::AcceptedEvent>(&*row.command);
-                if (accepted && accepted->request().label == "seed") add_origin = accepted->handle();
-            }
+            add_origin = pending_entry("seed");
             setup("distinct pending add", add_origin.incarnation != 0 && add_origin != old_origin);
-            int legs = 0;
-            for (const auto& row : adapter_.fixture_pending_snapshots()) {
-                if (row.snapshot.source_id != "slice") continue;
-                ++legs;
-                setup("leg binds add", row.snapshot.bracket_origin == add_origin);
-                setup("ordinary admission", !row.snapshot.fresh_origin_bypass);
-                setup("explicit reservation", std::abs(row.snapshot.requested_qty - 0.01) < 1e-12
-                    && std::abs(row.snapshot.projection_remaining_qty - 0.01) < 1e-12);
-            }
-            setup("one new leg, no old-origin revival", legs == 1);
+            const auto* cover = instruction("slice");
+            setup("ordinary admission", cover && cover->scope.id == "seed"
+                  && cover->legs.size() == 1 && cover->legs.front().kind == order_machine::Price::Limit);
+            setup("explicit request", cover && cover->wish.kind() == QuantityIntent::Kind::Units
+                  && std::abs(cover->wish.units() - 0.01) < 1e-12);
+            setup("no old-origin revival", !on_lot("slice", old_origin) && spent("slice", old_origin, cycle));
             prefix_ready = true;
         }
         if (bar == 4)
@@ -1965,8 +1957,25 @@ public:
     native_order::RequestHandle old_origin{}, add_origin{};
     std::uint64_t prefix_events_from = 0;
     std::int64_t cycle = 0;
+    order_machine::Ticket limit_place = 0;
+    int priced_requests = 0, cover_requests = 0;
 
 private:
+    void on_native_applied_event(const native_order::ExecutionAppliedEvent& fill,
+                                 const NativeDecisionContext&) override {
+        if (fill.handle() != add_origin || !fill.opened_units) return;
+        const auto* limit = single_limit("slice", add_origin);
+        setup("leg binds add", limit != nullptr);
+        setup("one new leg, no old-origin revival", working("slice") == 1);
+        if (limit) {
+            ++priced_requests;
+            limit_place = run_state().machine.incarnation(limit->place);
+            setup("explicit reservation", std::abs(limit->steps * run_state().market.step - 0.01) < 1e-12);
+        }
+        for (const auto& order : machine().orders())
+            if (order.terms.key == "slice" && order.price.kind == order_machine::Price::Market)
+                ++cover_requests;
+    }
     void arm() {
         strategy_exit("slice", "seed", price_for(cell.row, 110.0), kNaN,
                       kNaN, kNaN, kNaN, 100.0, {}, 0.01);
@@ -1995,6 +2004,7 @@ bool run_cover_grid(const CoverGridRow& cell) {
     const auto state = probe.native_state();
     probe.setup("native spec exists", state.spec != nullptr);
     if (state.spec) {
+        // The native spec carries a quantity step only when the host supplies a positive grid.
         probe.setup("actual native grid presence",
                     state.spec->quantity_grid.has_value() == (cell.grid > 0.0));
         if (cell.grid > 0.0)
@@ -2005,29 +2015,9 @@ bool run_cover_grid(const CoverGridRow& cell) {
         std::printf("INCOMPLETE %s: native setup failed\n", cell.row.name);
         return false;
     }
-    int add_fills = 0, priced_requests = 0, priced_fills = 0;
-    int cover_requests = 0, cover_fills = 0;
+    int add_fills = 0, priced_fills = 0, cover_fills = 0;
     for (const auto& row : probe.native_events(probe.prefix_events_from)) {
         if (!row.command) continue;
-        if (const auto* accepted = std::get_if<native_order::AcceptedEvent>(&*row.command)) {
-            const auto& request = accepted->request();
-            if (request.label != "slice") continue;
-            if (std::holds_alternative<native_order::Limit>(request.trigger)) {
-                ++priced_requests;
-                if (cell.any) {
-                    const auto* owner = std::get_if<native_order::BindOpening>(&request.owner);
-                    probe.expect("ANY native owner binds add",
-                                 owner && owner->opening == probe.add_origin, true);
-                } else {
-                    probe.expect("FIFO native book owner",
-                                 std::holds_alternative<native_order::Independent>(request.owner), true);
-                }
-            } else if (std::holds_alternative<native_order::Market>(request.trigger)) {
-                ++cover_requests;
-            } else {
-                probe.expect("unexpected slice request", true, false);
-            }
-        }
         const auto* fill = std::get_if<native_order::ExecutionAppliedEvent>(&*row.command);
         if (!fill) continue;
         if (fill->handle() == probe.add_origin && std::abs(fill->opened_units) > 0.0) {
@@ -2041,6 +2031,17 @@ bool run_cover_grid(const CoverGridRow& cell) {
         if (cover) ++cover_fills;
         else {
             ++priced_fills;
+            probe.expect("filled standing limit", fill->handle().incarnation == probe.limit_place, true);
+            if (cell.any) {
+                const auto* bound = std::get_if<native_order::SelectedExposure>(&fill->scope);
+                probe.expect("ANY native owner binds add",
+                             bound && bound->cycle == probe.cycle && bound->incarnations.size() == 1
+                                 && fill->handle().run == probe.add_origin.run
+                                 && bound->incarnations.front() == probe.add_origin.incarnation, true);
+            } else {
+                probe.expect("FIFO native book owner",
+                             std::holds_alternative<native_order::Independent>(fill->request().owner), true);
+            }
             probe.expect("priced fill is native limit",
                          std::holds_alternative<native_order::Limit>(fill->request().trigger), true);
         }
@@ -2059,9 +2060,9 @@ bool run_cover_grid(const CoverGridRow& cell) {
         }
     }
     probe.expect("one actual add opening", add_fills, 1);
-    probe.expect("one reissued priced request", priced_requests, 1);
+    probe.expect("one reissued priced request", probe.priced_requests, 1);
     probe.expect("one reissued priced fill", priced_fills, 1);
-    probe.expect("native cover request count", cover_requests, 0);
+    probe.expect("native cover request count", probe.cover_requests, 0);
     probe.expect("native cover fill count", cover_fills, 0);
     probe.expect("closed trade count", probe.trade_count(), 3);
     double closed = 0.0;

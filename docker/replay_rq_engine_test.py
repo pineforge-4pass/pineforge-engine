@@ -75,7 +75,7 @@ def assert_fifo(document, parent, expected, *, first=0, fee=1):
         rq.same(row["qty"], quantity)
         rq.same(row["commission"], commission)
         rq.same(row["pnl"], pnl)
-        rq.same(row["pnl_pct"], (pnl / ((whole["entry_price"] * quantity) * 1.0)) * 100.0)
+        rq.same(row["pnl_pct"], (pnl / ((whole["entry_price"] * quantity) * 1.0 + entry_part)) * 100.0)
         rq.same(row["max_runup"], whole["max_runup"] * share)
         rq.same(row["max_drawdown"], whole["max_drawdown"] * share)
 
@@ -211,12 +211,14 @@ def test_unamended_and_terminal_rows_have_neutral_markers_and_terminal_equity_op
     assert [row["settlement_index"] for row in rows] == [0, None]
     assert [row["recut"] for row in rows] == [None, None]
     assert [row["open_at_end"] for row in rows] == [False, True]
+    rq.same(rows[1]["commission"], 1.0)
     rq.same(rows[1]["pnl"], (144.0 - 128.0) - (1.0 + 1.0))
     rq.assert_exact(result.document, "ordinary")
     rq.assert_q_schedule(result.document, "ordinary")
     last = result.document["equity_curve"][-1]
     assert last["equity_basis"] == "range_end"
-    rq.same(last["open_profit"], 0.0)
+    # Derived from rule 17 and rule 25 (machine play); no TradingView reading
+    rq.same(last["open_profit"], 144.0 - 128.0)
     assert rq.bits(last["equity"]) != rq.bits(10000.0 + result.document["replay"]["net_profit_sum"])
 
 
@@ -239,6 +241,8 @@ def test_nondyadic_unamended_pnl_is_the_exact_settlement_operand(
     assert all(row["recut"] is None for row in rows)
     expected = rq.sources("nondyadic")
     terminal = rq.nondyadic_source(1, 103.7, 104.9)
+    # expectation corrected: 0.14 -> 0.07, because the exit has not traded, so its fee is not shown.
+    terminal["commission"] = 0.07
     for row, wanted in zip(rows, expected + [terminal]):
         for field in ("entry_price", "exit_price", "qty", "commission", "pnl"):
             rq.same(row[field], wanted[field])
@@ -247,9 +251,7 @@ def test_nondyadic_unamended_pnl_is_the_exact_settlement_operand(
     rq.assert_exact(document, "nondyadic")
     rq.assert_q_schedule(document, "nondyadic")
 
-    presented = [+0.0]
-    for row in rows[:3]:
-        presented.append(presented[-1] + row["pnl"])
+    presented = [rq.signed_net(row["pnl"] for row in rows[:cutoff]) for cutoff in range(4)]
     total = document["replay"]["net_profit_sum"]
     rq.same(presented[-1], total)
     assert rq.bits(presented[-1] + rows[3]["pnl"]) != rq.bits(total)
@@ -276,11 +278,9 @@ def test_nondyadic_unamended_pnl_is_the_exact_settlement_operand(
         return float("%.10g" % value)
 
     # Negative control: precision is deliberately lost only in this fold.
-    rounded = [+0.0]
-    for row in rows[:3]:
-        rounded.append(rounded[-1] + sig10(row["pnl"]))
+    rounded = rq.signed_net(sig10(row["pnl"]) for row in rows[:3])
     assert any(rq.bits(sig10(row["pnl"])) != rq.bits(row["pnl"]) for row in rows[:3])
-    assert rq.bits(rounded[-1]) != rq.bits(total)
+    assert rq.bits(rounded) != rq.bits(total)
 
 
 @pytest.mark.parametrize("route", ["array", "sink"])
@@ -292,6 +292,8 @@ def test_terminal_quote_basis_uses_pre_capital_report_operand_not_raw_n(tmp_path
     terminal = result.document["trades"][-1]
     assert terminal["open_at_end"] is True and terminal["settlement_index"] is None
     rq.same(terminal["exit_price"], 144.0)
+    rq.same(terminal["commission"], 1.0)
+    rq.same(terminal["pnl"], (144.0 - 128.0) - 1.0 - 1.0)
     rq.assert_exact(result.document, "quote")
     rq.assert_q_schedule(result.document, "quote")
     point = result.document["equity_curve"][-1]
@@ -367,7 +369,7 @@ def test_array_and_sink_json_pass_through_every_rq_member_from_the_real_run(tmp_
 
 
 @pytest.mark.parametrize("route", ["array", "sink"])
-def test_exact_replay_uses_booking_order_when_any_report_order_changes_the_sum(
+def test_exact_replay_keeps_signed_totals_when_report_order_changes_a_running_sum(
         tmp_path, monkeypatch, route):
     """DELTA:106,110,117; DELTA-2:35. Kill a report-sum substitute for S3."""
     result = rq.invoke(tmp_path, monkeypatch, "cancellation", route=route)
@@ -463,7 +465,7 @@ def test_guard_extension_off_negotiates_no_companion_or_annotated_fields(tmp_pat
         "n", "side", "entry_time", "exit_time", "entry_price", "exit_price", "qty",
         "pnl", "pnl_pct", "max_runup", "max_drawdown", "commission", "entry_bar_index",
         "exit_bar_index", "open_at_end", "entry_incarnation", "close_cause",
-        "entry_id", "exit_id", "exit_comment"]
+        "entry_id", "exit_id", "exit_comment", "entry_commission"]
     plain = rq.invoke(tmp_path / "default", monkeypatch, replay=False)
     rq.successful(plain)
     assert "replay" not in plain.document

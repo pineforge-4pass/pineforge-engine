@@ -5,8 +5,8 @@ compiler, repository script or network operation was executed.
 
 The original census inspected engine HEAD
 `c229f6b20e1facacce0fcbe3062743075eba0b39`.
-Round 3 updates the sizing policy at lane HEAD
-`d7d8bd309e2eccd1a42d04363f75e5fd2d075a52`; the lane's `corpus/` is still
+Round 3 updates the sizing policy at the census checkout's HEAD
+`d7d8bd309e2eccd1a42d04363f75e5fd2d075a52`; that checkout's `corpus/` is still
 empty, and no probe has been newly classified.
 Its corpus gitlink is **e99bbd9db257740d9c77db37a8567616627130bf**.
 The submodule URL is
@@ -15,7 +15,7 @@ The runnable layout is `corpus/validation/<probe>/strategy.pine` and
 `generated.cpp`, with per-probe `inputs.json`. The runner includes a
 validation directory only when it has a Pine or generated source marker.
 
-In this lane, `corpus/` exists but is **empty**. The same check on the local
+In this checkout, `corpus/` exists but is **empty**. The same check on the local
 supervisor engine repository also found no validation sources. The 312
 probe names below come from the 312 explicit validation entries in
 `scripts/corpus_parity_baseline.txt`, corroborated by the runner/parity

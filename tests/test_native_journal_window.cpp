@@ -1,4 +1,4 @@
-// The order core's journal window (native_order_v8).
+// The order core's journal window (native_order_v9).
 //
 // The core's command journal becomes a window: retire_history drops a prefix,
 // and nothing the core decides afterwards may read a retired event. Four
@@ -18,8 +18,8 @@
 //      calibrated to at least 100 ms of process CPU before the ratio is read;
 //      the old sub-millisecond escape is therefore unnecessary.
 //   4. a live deferred group-adjustment chain pins the window at its head,
-//      and the arm that reads it back through collect_pending_chain answers
-//      as it does on a core that retired nothing;
+//      and resolving terms through collect_pending_chain gives the same
+//      answer as on a core that retired nothing;
 //   5. a trail's TrailArm ordinal lives in its tracking state
 //      (TrailTrack / TrailActive::activation_ordinal), so it outlives the
 //      retired event, and a successor that retained the ride answers 0.
@@ -386,7 +386,11 @@ void the_chain_index_answers_what_the_journal_did(uint64_t seed) {
         const auto root = oracle.root(a.handle);
         CHECK((a.root ? *a.root : a.handle) == root);
     }
-    CHECK(full.core.issued_incarnations() == windowed.core.issued_incarnations());
+    const auto full_ranges = full.core.issued_incarnations();
+    const auto windowed_ranges = windowed.core.issued_incarnations();
+    CHECK(full_ranges.size() == windowed_ranges.size());
+    for (std::size_t i = 0; i < std::min(full_ranges.size(), windowed_ranges.size()); ++i)
+        CHECK(full_ranges[i] == windowed_ranges[i]);
     CHECK(full.core.last_ordinal() == windowed.core.last_ordinal());
     CHECK(full.core.last_incarnation() == windowed.core.last_incarnation());
     std::size_t statuses[4] = {0, 0, 0, 0};
@@ -394,7 +398,7 @@ void the_chain_index_answers_what_the_journal_did(uint64_t seed) {
     std::printf("  seed %llu: %d ops, receipts applied %zu invalid %zu unknown %zu terminal %zu, "
                 "%zu membership queries, %zu issued ranges\n",
                 static_cast<unsigned long long>(seed), ops, statuses[0], statuses[1], statuses[2],
-                statuses[3], expected_contains.size(), full.core.issued_incarnations().size());
+                statuses[3], expected_contains.size(), full_ranges.size());
 }
 
 // ── 3. scaling ────────────────────────────────────────────────────────────
@@ -531,14 +535,16 @@ std::vector<std::string> drive_group_book(bool retire) {
     std::vector<std::string> trace;
     auto parent_req = limit(5, 50, "parent");
     book.parent = *core.submit(parent_req, 0, book.inc, book.ord).handle;
-    auto child = [&](const char* label, std::int64_t cohort) {
-        no::Request r{no::Reduce{no::OwnerOpenedUnits{}}, label, ""};
-        r.owner = no::WaitForApplied{book.parent};
+    // Only standing prices participate in a group. Defer the two buys'
+    // quantities until the parent fills; a waiting child has no standing order.
+    auto submit_recipient = [&](const char* label, std::int64_t cohort) {
+        no::Request r{no::HostSized{no::HostSizedKind::Open, no::Side::Long}, label, ""};
+        r.trigger = no::Limit{100.0};
         r.group = no::Member{7, cohort, no::GroupEffect::Reduce};
         return *core.submit(r, 0, book.inc, book.ord).handle;
     };
-    book.first = child("first", 2);
-    book.second = child("second", 3);
+    book.first = submit_recipient("first", 2);
+    book.second = submit_recipient("second", 3);
     auto filler_req = limit(2, 60, "F10");
     filler_req.group = no::Member{7, 1, no::GroupEffect::Reduce};
     book.filler = *core.submit(filler_req, 0, book.inc, book.ord).handle;
@@ -552,7 +558,7 @@ std::vector<std::string> drive_group_book(bool retire) {
             if (auto* ok = std::get_if<no::Installed>(&installed)) book.ord += ok->events.count;
         }
     }
-    // Both children now carry a one-receipt deferred chain.
+    // Both recipients now carry a one-receipt deferred chain.
     uint64_t head = 0;
     for (const auto& event : core.history()) {
         if (std::holds_alternative<no::DeferredGroupAdjustmentEvent>(event)) {
@@ -566,34 +572,40 @@ std::vector<std::string> drive_group_book(bool retire) {
         // Everything before the first chain's head goes; the head stays.
         CHECK(retired > 0);
         CHECK(core.retired_through() < head);
-        CHECK(ordinal_of(core.history().front()) == head);
+        CHECK(!core.history().empty() && ordinal_of(core.history().front()) == head);
         CHECK(core.event_at(no::EventId{run, head}) != nullptr);
         // The group-effect receipts stay, with the chain.
         CHECK(core.group_effect_receipt_count() == 2);
     }
-    // The parent fills; arming each child reads its deferred chain back.
+    // Resolve both orders from the parent's actual fill after retirement.
     const auto parent_fill = fill(core, book.ord, run, book.parent, 5, 30,
                                   no::PositionNonflat{1, no::Side::Long},
                                   no::PositionNonflat{1, no::Side::Long});
-    for (const auto& child_handle : {book.first, book.second}) {
-        no::OpeningObservation opening;
-        opening.queried_opening = book.parent;
-        opening.queried_cycle = 1;
-        opening.current_position = no::PositionNonflat{1, no::Side::Long};
-        opening.has_live_matching_lot = true;
-        auto armed = core.prepare_owner_applied(parent_fill, child_handle, opening, book.ord);
-        if (auto* error = std::get_if<no::PreparationError>(&armed)) {
+    const auto* opened = std::get_if<no::ExecutionAppliedEvent>(core.event_at(parent_fill));
+    CHECK(opened && opened->handle() == book.parent && opened->opened_units == 5);
+    no::TermsResolvedInput input;
+    input.raw_price = input.default_resolved_price = input.terms.resolved_price = 100;
+    if (opened) input.terms.units = opened->opened_units;
+    for (const auto& handle : {book.first, book.second}) {
+        auto terms = core.prepare_terms(handle, evaluation_at(30), input, book.ord);
+        CHECK(std::holds_alternative<no::PreparedMutation>(terms));
+        if (auto* error = std::get_if<no::PreparationError>(&terms)) {
             trace.push_back("error " + std::to_string(static_cast<int>(error->code)));
             continue;
         }
-        if (auto* mutation = std::get_if<no::PreparedMutation>(&armed)) {
+        if (auto* mutation = std::get_if<no::PreparedMutation>(&terms)) {
             auto installed = core.install_mutation(std::move(*mutation));
+            CHECK(std::holds_alternative<no::Installed>(installed));
             if (auto* ok = std::get_if<no::Installed>(&installed)) {
+                CHECK(ok->events.count == 1);
                 book.ord += ok->events.count;
                 for (std::size_t i = 0; i < ok->events.count; ++i) {
                     const auto& event = core.history_at(ok->events.first_index + i);
                     std::string row = std::to_string(event.index()) + "@" + std::to_string(ordinal_of(event));
-                    if (const auto* bound = std::get_if<no::QuantityBoundEvent>(&event)) {
+                    CHECK(std::holds_alternative<no::TermsResolvedEvent>(event));
+                    if (const auto* bound = std::get_if<no::TermsResolvedEvent>(&event)) {
+                        CHECK(bound->handle() == handle && bound->prior_adjustment_ids.size() == 1);
+                        CHECK(bound->pending_total == 2 && bound->effective_deduction == 2);
                         row += " ids";
                         for (const auto& id : bound->prior_adjustment_ids) row += " " + std::to_string(id.ordinal);
                         row += " total " + std::to_string(bound->pending_total)
@@ -631,7 +643,7 @@ void a_trail_carries_its_arm_ordinal() {
     no::WorkingRequestCore core(run);
     uint64_t inc = 1;
     uint64_t ord = 1;
-    no::Request request{no::Transact{-1.0}, "trail", ""};
+    no::Request request{no::Reduce{no::ExplicitUnits{1.0}}, "trail", ""};
     request.trigger = no::Trail{1.0, 105.0};
     const auto accepted = core.submit(request, 0, inc, ord);
     CHECK(accepted.status == no::SubmitStatus::Accepted);
@@ -643,6 +655,18 @@ void a_trail_carries_its_arm_ordinal() {
         cursor.point.provenance = NativePriceProvenance::ObservedPrint;
         return cursor;
     };
+    const auto bind = [&](const no::RequestHandle& target, uint64_t point) {
+        no::EvaluationContext context;
+        context.cursor = cursor_at(point);
+        context.driver_class = no::DriverEligibilityClass::ObservedPrint;
+        context.existing_matching_bit = true;
+        no::TargetObservation book;
+        book.current_position = no::PositionNonflat{1, no::Side::Long};
+        const auto result = core.apply_evaluation(target, context, book, ord);
+        CHECK(std::holds_alternative<no::Installed>(result));
+        if (const auto* installed = std::get_if<no::Installed>(&result)) ord += installed->events.count;
+    };
+    bind(handle, 20);
     const auto transition = [&](const no::TriggerTransition& step) -> uint64_t {
         auto prepared = core.prepare_trigger(handle, step, no::DriverEligibilityClass::ObservedPrint, ord);
         CHECK(std::holds_alternative<no::PreparedMutation>(prepared));
@@ -681,9 +705,10 @@ void a_trail_carries_its_arm_ordinal() {
         CHECK(track.best == 106.0);
     }
     // The trigger carries the arm it tracked from (its own: here 0).
-    no::Request fresh{no::Transact{-1.0}, "trail-2", ""};
+    no::Request fresh{no::Reduce{no::ExplicitUnits{1.0}}, "trail-2", ""};
     fresh.trigger = no::Trail{1.0, 105.0};
     const no::RequestHandle second = *core.submit(fresh, 0, inc, ord).handle;
+    bind(second, 40);
     auto step2 = [&](const no::TriggerTransition& step) -> uint64_t {
         auto prepared = core.prepare_trigger(second, step, no::DriverEligibilityClass::ObservedPrint, ord);
         CHECK(std::holds_alternative<no::PreparedMutation>(prepared));

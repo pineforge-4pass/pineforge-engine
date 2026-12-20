@@ -1,14 +1,20 @@
 #pragma once
 
-// R5 lane D2-D: the report's equity statistics as src/engine_metrics.cpp
-// computed them at 6c081f5d, before the monthly walk read its UTC month key
-// through a memo. The calendar, ratio and extremes walks remain frozen;
+// This reference computes its own highest and lowest equity, run-up, drawdown
+// and their percentages, by one walk over the points of the curve it is given.
+// It never copies the engine's account path: a path passed in is accepted so
+// callers keep their form, and it is not read. The run-up is measured from the
+// lowest equity so far and its percent is the run-up divided by the equity high
+// where it ends. The drawdown is measured from the highest equity so far and
+// its percent is the drawdown divided by that peak. A base that is not
+// positive gives zero percent.
 // CAGR/Calmar independently follow docs/pages/report-schema.md's subsequent
 // annualization rule, sharing only its boundary constant with the kernel.
 // The memo rows (tests/test_utc_month_memo.cpp, tests/test_chart_day_memo.cpp)
 // compare every field bit for bit. Source-free.
 
 #include <pineforge/pineforge.h>
+#include <pineforge/metrics_fold.hpp>
 
 #include "../src/metrics_annualization.hpp"
 #include "../src/timezone.hpp"
@@ -79,7 +85,8 @@ inline pf_equity_stats_t compute_equity_stats(const pf_equity_point_t* curve, in
                                               double initial_capital,
                                               const std::string& chart_tz,
                                               double first_open, double last_close,
-                                              int64_t bars_in_market, double net_profit) {
+                                              int64_t bars_in_market, double net_profit,
+                                              const pineforge::metrics::EquityExtremes* = nullptr) {
     constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
     pf_equity_stats_t e{};
     e.sharpe_monthly = kNaN; e.sortino_monthly = kNaN; e.sharpe_bar = kNaN; e.sortino_bar = kNaN;
@@ -88,7 +95,8 @@ inline pf_equity_stats_t compute_equity_stats(const pf_equity_point_t* curve, in
     e.time_in_market_pct = kNaN; e.open_pl = 0.0;
 
     if (std::isfinite(first_open) && first_open > 0.0 && std::isfinite(last_close)) {
-        e.buy_hold_return_pct = (last_close / first_open - 1.0) * 100.0;
+        if (initial_capital > 0.0)
+            e.buy_hold_return_pct = (last_close / first_open - 1.0) * 100.0;
         e.buy_hold_return = initial_capital * (last_close / first_open - 1.0);
     }
     if (n <= 0 || curve == nullptr) return e;
@@ -96,20 +104,24 @@ inline pf_equity_stats_t compute_equity_stats(const pf_equity_point_t* curve, in
     e.open_pl = curve[n - 1].open_profit;
     e.time_in_market_pct = (double)bars_in_market / (double)n * 100.0;
 
-    double peak = curve[0].equity, trough = curve[0].equity;
-    for (int64_t i = 0; i < n; ++i) {
-        const double eq = curve[i].equity;
-        if (eq > peak) { peak = eq; trough = eq; }
-        if (eq < trough) trough = eq;
-        const double dd = peak - eq;
-        if (dd > e.max_equity_drawdown) {
-            e.max_equity_drawdown = dd;
-            e.max_equity_drawdown_pct = peak > 0.0 ? dd / peak * 100.0 : kNaN;
-        }
-        const double ru = eq - trough;
-        if (ru > e.max_equity_runup) {
-            e.max_equity_runup = ru;
-            e.max_equity_runup_pct = trough > 0.0 ? ru / trough * 100.0 : kNaN;
+    {
+        // The highest and lowest equity so far come from the points alone.
+        double peak = curve[0].equity, trough = curve[0].equity;
+        for (int64_t i = 0; i < n; ++i) {
+            const double eq = curve[i].equity;
+            // Only a strictly higher equity starts a new peak. The trough is the
+            // lowest equity so far.
+            if (eq > peak) { peak = eq; }
+            if (eq < trough) trough = eq;
+            // Divide a drop by its peak and a rise by its ending high. A nonpositive base gives zero.
+            const double dd = peak - eq;
+            if (dd > e.max_equity_drawdown) e.max_equity_drawdown = dd;
+            if (peak > 0.0 && dd / peak * 100.0 > e.max_equity_drawdown_pct)
+                e.max_equity_drawdown_pct = dd / peak * 100.0;
+            const double ru = eq - trough;
+            if (ru > e.max_equity_runup) e.max_equity_runup = ru;
+            if (eq > 0.0 && ru / eq * 100.0 > e.max_equity_runup_pct)
+                e.max_equity_runup_pct = ru / eq * 100.0;
         }
     }
 
@@ -169,6 +181,16 @@ inline pf_equity_stats_t compute_equity_stats(const pf_equity_point_t* curve, in
                        &e.sharpe_bar, &e.sortino_bar);
     }
     return e;
+}
+
+inline pf_equity_stats_t compute_equity_stats(const pf_equity_point_t* curve, int64_t n,
+                                              double initial_capital,
+                                              const std::string& chart_tz,
+                                              double first_open, double last_close,
+                                              int64_t bars_in_market, double net_profit,
+                                              const pineforge::metrics::EquityExtremes& path) {
+    return equity_stats_reference::compute_equity_stats(
+        curve, n, initial_capital, chart_tz, first_open, last_close, bars_in_market, net_profit, &path);
 }
 
 // Every field of two statistics blocks, bit for bit (pf_equity_stats_t is

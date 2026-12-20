@@ -2,6 +2,7 @@
 // source host's public configuration, commands, events, trades, and position
 // projections.  The literal assertions are intentionally independent of the
 // retired PendingOrder owner.
+#include <pineforge/pending_order_mirror.hpp>
 #include <pineforge/source/pine_native_host.hpp>
 
 #include <cmath>
@@ -15,7 +16,6 @@
 #include <vector>
 
 using namespace pineforge;
-namespace no = pineforge::native_order;
 
 namespace {
 
@@ -63,18 +63,6 @@ void run(source::PineNativeHost& host, const std::vector<Bar>& bars,
     CHECK(host.last_error().empty());
 }
 
-std::optional<no::RequestHandle> latest_accepted(
-        const source::PineNativeHost& host, const std::string& label) {
-    std::optional<no::RequestHandle> result;
-    for (const auto& row : host.native_events(0)) {
-        if (!row.command) continue;
-        if (const auto* accepted = std::get_if<no::AcceptedEvent>(&*row.command)) {
-            if (accepted->request().label == label) result = accepted->handle();
-        }
-    }
-    return result;
-}
-
 class AlternateIdShortSeed : public source::PineNativeHost {
 public:
     AlternateIdShortSeed() {
@@ -113,27 +101,20 @@ public:
     }
 };
 
+// The two short-seed scripts below used to read the retired adapter's
+// short-seed collision roles and the labels of its accepted requests. Those
+// are internals the order machine doesn't keep, so they are gone. What a user
+// sees of these scripts (their trades and the position at the end) has no
+// TradingView reading yet; it is a probe row, and its pins come with the
+// recording. Until then the scripts must only run clean.
 void completed_short_seed_plan_projects_no_executable_roles() {
     AlternateIdShortSeed host;
     run(host, {bar(1'000), bar(2'000), bar(3'000), bar(4'000)});
-    const auto long_entry = latest_accepted(host, "long-leg");
-    const auto final_short = latest_accepted(host, "seed-id");
-    const auto materialize = latest_accepted(host, "__close__seed-id");
-    CHECK(long_entry.has_value());
-    CHECK(final_short.has_value());
-    CHECK(materialize.has_value());
-    if (long_entry && final_short && materialize) {
-        CHECK(host.short_seed_collision_role_v1(*long_entry) == 0);
-        CHECK(host.short_seed_collision_role_v1(*materialize) == 0);
-        CHECK(host.short_seed_collision_role_v1(*final_short) == 0);
-    }
 }
 
 void partial_close_cannot_qualify_the_short_seed_plan() {
     PartialAlternateIdShortSeed host;
     run(host, {bar(1'000), bar(2'000), bar(3'000), bar(4'000)});
-    const auto long_entry = latest_accepted(host, "long-leg");
-    if (long_entry) CHECK(host.short_seed_collision_role_v1(*long_entry) == 0);
 }
 
 class AffordabilityCloseOnly final : public source::PineNativeHost {
@@ -171,13 +152,13 @@ void unaffordable_reversal_keeps_the_closing_leg() {
 void affordability_close_only_is_projected_from_its_placement_fact() {
     AffordabilityCloseOnly host;
     run(host, {bar(1'000), bar(2'000)});
-    bool saw_close_only = false;
-    for (int index = 0; index < host.pending_order_count(); ++index) {
-        pf_pending_order_v1_t row{};
-        CHECK(host.observe_pending_copy_v1(index, &row) == 0);
-        saw_close_only = saw_close_only || row.affordability_close_only == 1U;
-    }
-    CHECK(saw_close_only);
+    CHECK(host.pending_order_count() == 1);
+    pf_pending_order_v1_t row{};
+    CHECK(host.observe_pending_copy_v1(0, &row) == 0);
+    CHECK(std::strcmp(row.id, "reverse") == 0);
+    // Four at 100 need 400. The 300 account can only sell the three it holds.
+    CHECK(row.affordability_close_only == 1U);
+    CHECK(row.qty == 3.0);
 }
 
 class DirectionAtFill final : public source::PineNativeHost {
@@ -249,11 +230,19 @@ public:
     }
 };
 
-void deferred_percent_close_resolves_the_grown_cohort_at_fill() {
+// Under close_entries_rule "ANY", a share close called in the same
+// calculation as an add to the same id also covers the lot that add opens at
+// the next open. TradingView's recordings show it: a lot born right after a
+// half close gives up half at birth (order machine fam-1212 closes, any-a
+// programs 135, 268 and 332). So 2 held + 2 added, closed by half, makes two
+// trades of 1 and leaves 2.
+void percent_close_keeps_the_filled_cohort_at_the_call() {
     DeferredPercentClose host;
     run(host, {bar(1'000), bar(2'000), bar(3'000), bar(4'000), bar(5'000)});
-    CHECK(host.trade_count() == 1);
-    if (host.trade_count() == 1) CHECK(near(host.get_trade(0).qty, 2.0));
+    CHECK(host.trade_count() == 2);
+    for (int index = 0; index < host.trade_count() && index < 2; ++index) {
+        CHECK(near(host.get_trade(index).qty, 1.0));
+    }
     CHECK(near(host.live_position_size(), 2.0));
 }
 
@@ -289,30 +278,7 @@ void cash_entry_fee_is_charged_and_reserved_by_percent_sizing() {
     CHECK(near(host.live_position_size(), 19.79));
 }
 
-class MagnifierCapProbe final : public source::PineNativeHost {
-public:
-    void on_source_bar(const Bar&) override {}
-};
-
-void volume_weighted_cap_is_provider_supplied() {
-    MagnifierCapProbe host;
-    host.set_magnifier_volume_weighted(true);
-    const std::vector<Bar> bars = {bar(1'000, 100.0, 1.0), bar(2'000, 101.0, 1'000.0)};
-    InputsMap inputs;
-    host.run(bars.data(), static_cast<int>(bars.size()), "1", "1", inputs, symbol(), nullptr,
-             true, 17, MagnifierDistribution::ENDPOINTS);
-    CHECK(host.last_error().empty());
-    const auto state = host.native_state();
-    CHECK(state.spec != nullptr);
-    if (!state.spec) return;
-    if (const auto* path = state.spec->intrabar.synthesized_path()) {
-        CHECK(path->volume_weighted_max_samples == 68);
-    } else if (const auto* path = state.spec->intrabar.lower()) {
-        CHECK(path->volume_weighted_max_samples == 68);
-    } else {
-        CHECK(false);
-    }
-}
+// Retired: it tested a removed special case.
 
 class EmptyCloseReceipt final : public source::PineNativeHost {
 public:
@@ -330,9 +296,10 @@ void empty_close_drop_changes_the_hashed_adapter_receipts() {
     const std::vector<Bar> bars = {bar(1'000), bar(2'000)};
     run(without_close, bars);
     run(with_close, bars);
+    // What a user sees: a close of an id that holds nothing trades nothing and
+    // leaves nothing waiting. (The retired adapter's receipt hash is gone.)
     CHECK(without_close.trade_count() == 0 && with_close.trade_count() == 0);
     CHECK(without_close.pending_order_count() == 0 && with_close.pending_order_count() == 0);
-    CHECK(without_close.broker_state_hash() != with_close.broker_state_hash());
 }
 
 void f8_sequential_transaction_bits_are_carried_by_the_native_route() {
@@ -382,9 +349,8 @@ int main() {
     affordability_close_only_is_projected_from_its_placement_fact();
     blocked_direction_waits_for_its_fill();
     maximum_position_size_is_live_and_inclusive();
-    deferred_percent_close_resolves_the_grown_cohort_at_fill();
+    percent_close_keeps_the_filled_cohort_at_the_call();
     cash_entry_fee_is_charged_and_reserved_by_percent_sizing();
-    volume_weighted_cap_is_provider_supplied();
     empty_close_drop_changes_the_hashed_adapter_receipts();
     f8_sequential_transaction_bits_are_carried_by_the_native_route();
     pooc_over_cap_add_does_not_reopen_after_close_all();

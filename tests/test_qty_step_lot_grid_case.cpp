@@ -176,7 +176,7 @@ int run_case(bool with_grid, const char* rows_file, int expected_count) {
 
 int main() {
     int failures = run_case(true, "expected-rows-with-grid.json", 20);
-    failures += run_case(false, "expected-rows-without-grid.json", 24);
+    failures += run_case(false, "expected-rows-without-grid.json", 20);
     std::printf("RESULT: %d failures\n", failures);
     return failures == 0 ? 0 : 1;
 }

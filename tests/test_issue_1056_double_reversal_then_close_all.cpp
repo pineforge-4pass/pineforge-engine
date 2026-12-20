@@ -97,12 +97,14 @@ int run_case(const Case& c) {
     if (host.closed_trade_count() >= 1U) {
         const Trade t0 = host.get_trade(0);
         base_exit_id = t0.exit_id;
-        ok = ok && t0.entry_id == "base" && t0.exit_id == "__close__"
+        // Derived, not measured: even when called twice, "turn" is one
+        // order that closes "base", leaving no base units for close_all.
+        ok = ok && t0.entry_id == "base" && t0.exit_id == "turn"
             && t0.qty == 1.0 && t0.exit_bar_index == 3;
     }
     if (c.single_entry_control && host.closed_trade_count() == 2U) {
         const Trade t1 = host.get_trade(1);
-        ok = ok && t1.entry_id == "turn" && t1.exit_id == "__close__"
+        ok = ok && t1.entry_id == "turn" && t1.exit_id == "Close position order"
             && t1.qty == 1.0 && t1.entry_bar_index == 3 && t1.exit_bar_index == 4;
     }
     std::printf("%s %s: after_pos=%g (expected %g) trades=%zu exit_id=%s\n",

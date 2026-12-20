@@ -91,7 +91,8 @@ std::vector<HistoryTickCoverage> runs_as_served(const char* session, const char*
         const auto& b = bars[i / 4];
         const double points[]{b.open, b.high, b.low, b.close};
         CHECK(r.index == static_cast<int>(i / 4) && r.quote == points[i % 4]);
-        CHECK(r.first == (i % 4 == 0) && r.last == (i % 4 == 3));
+        // Version 5 rules 23 and 24: barstate.isnew and isconfirmed are true on every history run.
+        CHECK(r.first && r.last);
         CHECK(i < 4 ? std::isnan(r.prior) : r.prior == bars[i / 4 - 1].close);
     }
     for (std::size_t k = 0; k < n; ++k) {
@@ -130,6 +131,7 @@ void daily_as_served() {
     if (coverage.size() != bars.size()) return;
     // The mid-session bar and Friday's bar end at their day's last traded
     // close; the Saturday bar runs as its own chart bar after Friday's.
+    // Kept at the earlier value: no TradingView reading yet.
     CHECK(coverage[1].chart_end_ms == kMonday + 3 * kDayMs + 17 * kHourMs);
     CHECK(coverage[2].chart_end_ms == kMonday + 4 * kDayMs + 17 * kHourMs);
 }
@@ -142,6 +144,7 @@ void intraday_as_served() {
     const auto coverage = runs_as_served("24x7", "UTC", "60", bars);
     if (coverage.size() != bars.size()) return;
     // The late bar runs from its own stamp to its interval's end.
+    // Kept at the earlier value: no TradingView reading yet.
     CHECK(coverage[0].chart_end_ms == kHourMs);
     CHECK(coverage[1].chart_end_ms == 2 * kHourMs);
 }
@@ -155,6 +158,7 @@ void same_day_as_served() {
     const auto coverage = runs_as_served("24x7", "UTC", "1D", bars);
     if (coverage.size() != bars.size()) return;
     // The first bar ends where the second one starts; the second at the day's end.
+    // Kept at the earlier value: no TradingView reading yet.
     CHECK(coverage[0].chart_end_ms == bars[1].timestamp);
     CHECK(coverage[1].chart_end_ms == kMonday + kDayMs);
 }

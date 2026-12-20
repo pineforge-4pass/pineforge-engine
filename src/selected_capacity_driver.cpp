@@ -159,9 +159,7 @@ bool admit_clock(DriverResult& result, const SelectedPlanRequest& request, Clock
         return false;
     }
     try {
-        auto calendar = nc::parse_session(request.session.empty() ? "24x7" : request.session,
-                                         request.engine_timezone.empty() ? "UTC"
-                                                                         : request.engine_timezone);
+        auto calendar = nc::parse_session(request.session, request.engine_timezone);
         auto input = nc::parse_timeframe(request.input_tf);
         auto script = nc::parse_timeframe(request.script_tf);
         if (!calendar || !input || !script) {
@@ -217,19 +215,9 @@ bool resolve_primary(DriverResult& result, const SelectedPlanRequest& request,
             // row timestamp, even if it lies inside a nominal calendar slot.
             event.script_bucket_key = bar.timestamp;
         } else if (script && (input || clock.tolerant)) {
+            // Capacity charges every supplied bucket before the execution
+            // walk omits the period cut by T (selected_capacity_driver.hpp:153).
             event.script_bucket_key = script->open_ms;
-            if (script->open_ms < request.start_ms
-                && request.start_ms < script->next_period_open_ms) {
-                fail(result, DriverStatus::CalendarError, DriverReason::CalendarUnsupported,
-                     "A native script interval straddles the selected start");
-                result.plan_status = SelectedPlanStatus::CalendarUnsupported;
-                result.option = "start_ms";
-                result.bound = 0;
-                result.value_ms = request.start_ms;
-                result.previous_boundary_ms = script->open_ms;
-                result.next_boundary_ms = script->next_period_open_ms;
-                return false;
-            }
         } else if (clock.tolerant) {
             // The planner's FeedTolerant missing-interval policy partitions
             // at the actual input open, never a guessed bucket duration.
@@ -337,7 +325,6 @@ DriverResult run_driver(const StreamInput* inputs, std::size_t count,
 
     bool has_previous_primary = false;
     std::int64_t previous_primary = 0;
-    std::int64_t previous_primary_bucket = 0;
     for (std::size_t i = 0; i < count; ++i) {
         result.input_index = i;
         result.role = inputs[i].role;
@@ -386,21 +373,6 @@ DriverResult run_driver(const StreamInput* inputs, std::size_t count,
                 && !resolve_primary(result, request, clock, bar, event)) {
                 return result;
             }
-            if (event.has_script_bucket && has_previous_primary
-                && event.script_bucket_key == previous_primary_bucket
-                && previous_primary < request.start_ms && bar.timestamp >= request.start_ms) {
-                // Also cover a FeedTolerant raw partition whose input open
-                // would otherwise put supplied rows on both sides of T.
-                fail(result, DriverStatus::CalendarError, DriverReason::CalendarUnsupported,
-                     "A supplied Primary bucket crosses the selected start");
-                result.plan_status = SelectedPlanStatus::CalendarUnsupported;
-                result.option = "start_ms";
-                result.bound = 0;
-                result.value_ms = request.start_ms;
-                result.previous_boundary_ms = event.script_bucket_key;
-                result.next_boundary_ms = event.script_bucket_key;
-                return result;
-            }
 
             State tentative = result.state;
             DriverCoverage coverage = result.coverage;
@@ -418,7 +390,6 @@ DriverResult run_driver(const StreamInput* inputs, std::size_t count,
             if (primary) {
                 has_previous_primary = true;
                 previous_primary = bar.timestamp;
-                if (event.has_script_bucket) previous_primary_bucket = event.script_bucket_key;
             }
             rows = result.row_index;
         }

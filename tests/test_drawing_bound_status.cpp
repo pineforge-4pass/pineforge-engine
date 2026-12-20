@@ -60,6 +60,8 @@ void test_stale_status_and_sink() {
     CHECK(static_cast<int>(missing.yloc) == -1);
     CHECK(!missing.alive);
     CHECK(&missing != &sink);
+    CHECK(missing.text == na<std::string>());
+    CHECK(&missing == &detail::DrawingBuiltinAccess::read(arena, old));
 
     const LabelRec& helper_missing = pf_require_live(std::as_const(arena), old);
     CHECK(&helper_missing == &missing);
@@ -69,15 +71,26 @@ void test_stale_status_and_sink() {
     CHECK(is_na(helper_sink.y));
     CHECK(helper_sink.text.empty());
     CHECK(!helper_sink.alive);
+    CHECK(helper_sink.x == missing.x && helper_sink.text == missing.text);
 
+    const DrawingArena<LabelRec> before_edit = arena;
+    // A released ID has the same destination as a direct mutable borrow.
+    LabelRec* destination = nullptr;
+    detail::DrawingBuiltinAccess::edit(arena, old, [&](LabelRec& record) {
+        destination = &record;
+    });
+    CHECK(destination == &helper_sink);
     check_no_throw([&] { pf_label_set_x(arena, old, 1); }, "pf_label_set_x(arena, old, 1)");
     check_no_throw([&] { pf_label_set_y(arena, old, 2.0); }, "pf_label_set_y(arena, old, 2.0)");
     check_no_throw([&] { pf_label_set_text(arena, old, "ignored"); },
                    "pf_label_set_text(arena, old, \"ignored\")");
+    CHECK(&std::as_const(arena).at(live.id) == &before_edit.at(live.id));
+    CHECK(helper_sink.text.empty());
     check_no_throw([&] { (void)pf_label_get_x(arena, old); },
                    "pf_label_get_x(arena, old)");
     CHECK(is_na(pf_label_get_x(arena, old)));
     CHECK(is_na(pf_label_get_y(arena, old)));
+    // Recorded on TradingView (drawing reading).
     CHECK(pf_label_get_text(arena, old).empty());
     CHECK(pf_label_get_x(arena, live) == 20);
     CHECK(pf_label_get_y(arena, live) == 1020.0);
@@ -88,6 +101,10 @@ void test_stale_status_and_sink() {
     arena.at(live.id).alive = false;
     CHECK(arena.access_status(live.id) == DrawingAccessStatus::present);
     CHECK(is_na(pf_label_get_x(arena, live)));
+    auto direct = arena;
+    pf_require_live(direct, live).text = "updated";
+    pf_label_set_text(arena, live, "updated");
+    CHECK(std::as_const(arena).at(live.id).text == std::as_const(direct).at(live.id).text);
     pf_label_delete(arena, live);
     CHECK(arena.occupied_slots() == 1);
     CHECK(arena.order().size() == 1 && arena.order().front() == live.id);
@@ -172,19 +189,29 @@ void test_stale_geometry_is_typed() {
     const Line line = drawing_test::line(lines, 10, 10.0, XLoc::bar_time);
     pf_line_delete(lines, line);
     CHECK(lines.access_status(line.id) == DrawingAccessStatus::stale);
+    // Recorded on TradingView (drawing reading).
     CHECK(is_na(pf_line_get_x1(lines, line)));
     CHECK(is_na(pf_line_get_x2(lines, line)));
     CHECK(is_na(pf_line_get_y1(lines, line)));
     CHECK(is_na(pf_line_get_y2(lines, line)));
     CHECK(is_na(pf_line_get_price(lines, line, 10)));
     const auto& absent_line = std::as_const(lines).at(line.id);
+    // The normal price calculation sees the same degenerate coordinates.
+    DrawingArena<LineRec> geometry;
+    const Line same_points = pf_line_new(geometry, absent_line.x1, absent_line.y1,
+                                         absent_line.x2, absent_line.y2, absent_line.xloc);
+    CHECK(is_na(pf_line_get_price(lines, line, 10))
+          == is_na(pf_line_get_price(geometry, same_points, 10)));
     CHECK(absent_line.x1 == INT64_MIN && absent_line.x2 == INT64_MIN);
     CHECK(std::isnan(absent_line.y1) && std::isnan(absent_line.y2));
     CHECK(static_cast<int>(absent_line.xloc) == -1);
     CHECK(!absent_line.ext_l && !absent_line.ext_r && !absent_line.alive);
     check_no_throw([&] { pf_line_set_x1(lines, line, 99); },
                    "pf_line_set_x1(lines, line, 99)");
-    CHECK(is_na(pf_line_copy(lines, line)));
+    const Line line_copy = pf_line_copy(lines, line);
+    // TradingView gives the only line slot to the copy of the deleted line (reading rz2m05)
+    CHECK(!is_na(line_copy) && lines.alive(line_copy.id));
+    CHECK(lines.occupied_slots() == 1 && !lines.alive(line.id));
 
     DrawingArena<BoxRec> boxes(drawing_bound(1));
     const Box box = drawing_test::create<Box>(
@@ -201,7 +228,10 @@ void test_stale_geometry_is_typed() {
     CHECK(static_cast<int>(absent_box.xloc) == -1 && !absent_box.alive);
     check_no_throw([&] { pf_box_set_left(boxes, box, 99); },
                    "pf_box_set_left(boxes, box, 99)");
-    CHECK(is_na(pf_box_copy(boxes, box)));
+    const Box box_copy = pf_box_copy(boxes, box);
+    // TradingView gives the only box slot to the copy of the deleted box (reading rz2m06)
+    CHECK(!is_na(box_copy) && boxes.alive(box_copy.id));
+    CHECK(boxes.occupied_slots() == 1 && !boxes.alive(box.id));
 }
 
 } // namespace

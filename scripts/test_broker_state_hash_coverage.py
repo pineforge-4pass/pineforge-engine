@@ -89,18 +89,38 @@ class Coverage(unittest.TestCase):
                     ("src/native_execution_consumer.cpp", before, after),))
                 self.assertEqual(result, 1, output)
 
+    def test_position_peaks_follow_each_lot_insertion(self):
+        path = "src/engine_orders.cpp"
+        source = (ROOT / path).read_text()
+        push = "    pyramid_entries_.push_back(std::move(lot));\n"
+        read = "    update_equity_extremes();\n"
+        # The fee assignment distinguishes the two otherwise identical sites.
+        for opener, operator in (("open_quoted_position", "="), ("append_quoted_lot", "+=")):
+            fee = f"    open_entry_fee_total_ {operator} open_entry_commission(pyramid_entries_.back());"
+            before = push + read + fee
+            self.assertEqual(source.count(before), 1, opener)
+            for case, replacement in (
+                ("missing", push),
+                ("early", read + push),
+                ("conditional", push + "    if (false) update_equity_extremes();\n"),
+            ):
+                with self.subTest(opener=opener, case=case):
+                    result, output = self.check(((path, before, replacement + fee),))
+                    self.assertEqual(result, 1, output)
+                    self.assertIn(opener, output)
+
     def test_kernel_recorded_hash_row_is_pinned(self):
         # R5 N5 (RP9): the KernelRecorded recorder appends the per-bar
         # broker-state hash behind the recording switch, exactly once. A
         # dropped, dead, unconditional or relocated append fails closed.
         append = "engine.broker_state_hashes_.push_back(engine.broker_state_hash());"
+        point = "    engine.record_equity_point(report_ts);\n"
         for before, after in (
             (append, ""),
             ("if (engine.broker_state_hash_recording_) {", "if (false) {"),
             ("if (engine.broker_state_hash_recording_) {", "{"),
-            ("    engine.update_equity_extremes();\n",
-             "    engine.update_equity_extremes();\n"
-             "    engine.broker_state_hashes_.push_back(engine.broker_state_hash());\n"),
+            (point, point + "    " + append + "\n"),
+            (point, "    engine.update_equity_extremes();\n" + point),
         ):
             with self.subTest(before=before, after=after):
                 result, output = self.check((
@@ -129,14 +149,14 @@ class Coverage(unittest.TestCase):
 
     def test_generic_domain_is_pinned(self):
         result, output = self.check((
-            ("src/engine_state_hash.cpp", "pineforge-broker-state/v19",
+            ("src/engine_state_hash.cpp", "pineforge-broker-state/v21",
              "pineforge-broker-state/v0"),))
         self.assertEqual(result, 1, output)
 
     def test_source_domain_is_pinned(self):
         result, output = self.check((
             ("include/pineforge/source/pine_adapter.hpp",
-             "pineforge-source-adapter/v4", "pineforge-source-adapter/v0"),))
+             "pineforge-source-adapter/v5", "pineforge-source-adapter/v0"),))
         self.assertEqual(result, 1, output)
 
     def test_security_domain_is_pinned(self):
@@ -344,6 +364,19 @@ class Coverage(unittest.TestCase):
             "f.d(0.0);"),))
         self.assertEqual(result, 1, output)
         self.assertIn("frozen_reversal_transaction", output)
+
+    def test_nested_type_definition_is_not_a_member(self):
+        # A nested class's own `depth_ = 0` is not a member of the class around
+        # it: the statement is cut at its first `=`, which sits inside the braces.
+        # A declarator after the closing brace is a member and is still read.
+        body = (
+            "class Inner { int depth_ = 0; };\n"
+            "enum class Kind : unsigned { first_ = 1 };\n"
+            "union { int shared_ = 0; double other_; };\n"
+            "int kept_ = 0;\n"
+            "struct S { int a; } named_;\n")
+        self.assertEqual(checker._data_fields(body, trailing_underscore=True),
+                         {"kept_", "named_"})
 
 if __name__ == "__main__":
     unittest.main()

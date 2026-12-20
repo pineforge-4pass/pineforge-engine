@@ -7,6 +7,7 @@
 // extension fold (src/source/pine_state_hash.cpp), never by the kernel.
 #include <pineforge/order_birth.hpp>
 #include <pineforge/detail/scratch_readback.hpp>
+#include <pineforge/detail/pinned_bytes.hpp>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -15,6 +16,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -186,6 +188,15 @@ using Event = std::variant<CommandEvent, ReviewEvent, SizingEvent>;
 using FieldValue = std::variant<uint64_t, int64_t, double, std::string>;
 struct Field { std::string path; FieldValue value; };
 using FieldVisitor = std::function<void(const Field&)>;
+// Views live only through the callback. Text, including the empty string,
+// starts at offset zero. length is the complete byte count, zero for scalars.
+struct FieldPart {
+    std::string_view path;
+    std::variant<uint64_t, int64_t, double, std::string_view> value;
+    std::size_t offset = 0, length = 0;
+};
+using PartVisitor = std::function<void(const FieldPart&)>;
+void visit_draft(const Draft&, std::size_t window_bytes, const PartVisitor&);
 void reflect(const Draft& value, const std::string& path, const FieldVisitor& visit);
 void reflect(const Event& value, const std::string& path, const FieldVisitor& visit);
 
@@ -209,6 +220,8 @@ private:
 JournalRecordSource encode_journal_record(const Event&) noexcept;
 detail::ScratchStatus decode_journal_record(const detail::ScratchByteSource&,
     detail::ScratchBuffer, Event&);
+detail::ScratchStatus visit_journal_record(const detail::ScratchByteSource&,
+    detail::ScratchBuffer, const PartVisitor&);
 class Journal;
 void bind_journal_codec(Journal&, detail::CommandScratchStore&);
 detail::ScratchStatus append_journal_record(Journal&, const detail::ScratchByteSource&) noexcept;
@@ -217,7 +230,7 @@ const detail::ScratchReadback& journal_readback(const Journal&);
 class Allocation;
 class Journal {
 public:
-    // The retired window's v4 fold, not a second event history. The rejection
+    // The retired window's fold, not a second event history. The rejection
     // bar is an index into the same folded observations, for the command gate.
     struct Prefix {
         std::size_t count = 0;
@@ -226,6 +239,7 @@ public:
         int last_rejected_command_bar = -1;
     };
     Journal() noexcept;
+    explicit Journal(std::size_t admission_cache_bytes);
     ~Journal();
     Journal(const Journal& other);
     Journal& operator=(const Journal& other);
@@ -238,6 +252,10 @@ public:
     void abandon(uint64_t sequence) noexcept;
     void append(Event event);
     const std::vector<Event>& events() const;
+    // Each retained record starts with event.kind. No snapshot is installed.
+    void visit_events(std::size_t window_bytes, const PartVisitor&) const;
+    std::size_t resident_events() const noexcept { return events_.size(); }
+    std::size_t resident_sequences() const noexcept { return outstanding_sequences_.size(); }
     uint64_t sequence_frontier() const { return next_sequence_; }
     void reset();
     // Keep actual causes still referenced by history, instructions or settlement.
@@ -250,13 +268,13 @@ public:
     }
     // Explicit diagnostic projection, like the native Full event observer.
     // Install before a run; keeps original reflection paths for tools which
-    // deliberately inspect every event. Execution and v4 hash bytes are equal
+    // deliberately inspect every event. Execution and hash bytes are equal
     // under both storage policies. Ordinary hosts always use the window.
     void retain_full_observation_history();
     // Called only at a completed script-bar boundary, after every retained
-    // event has entered the v4 fold and no producer can insert before it.
+    // event has entered the fold and no producer can insert before it.
     void retire_prefix(std::size_t count, uint64_t digest, uint64_t last_sequence);
-    // Current v4 continuation, read fieldwise without an owning event snapshot.
+    // Current continuation, read fieldwise without an owning event snapshot.
     // Filtering requires a validated nonzero prefix and an unchanged rejection
     // gate before its surviving tail can be refolded. Only reset starts a new
     // lifetime.
@@ -270,6 +288,7 @@ private:
     friend const detail::ScratchReadback& journal_readback(const Journal&);
     struct CodecState;
     std::unique_ptr<CodecState> codec_;
+    void spill();
     void release_allocation(uint64_t sequence) noexcept;
     uint64_t next_sequence_ = 1;
     uint64_t active_allocations_ = 0;
@@ -288,7 +307,7 @@ private:
     };
     mutable RejectionGate rejection_gate_;
     // Observation-only configuration, persistent across reset like recording;
-    // not independent broker state and deliberately absent from the v4 fold.
+    // not independent broker state and deliberately absent from the fold.
     bool retain_full_observation_history_ = false;
 };
 // Ephemeral ownership of an unfinished event. Completed/reclaimed IDs cannot
@@ -313,6 +332,9 @@ class CommandCapture {
 public:
     CommandCapture(Allocation allocation, CommandObservation input, std::vector<BookObservation> before,
                    std::function<void(CommandEvent)> complete);
+    CommandCapture(Allocation, CommandObservation, std::vector<BookObservation>,
+                   std::function<void(CommandEvent)>, std::size_t payload_bytes);
+    std::size_t resident_bytes() const;
     CommandCapture(const CommandCapture&) = delete;
     CommandCapture& operator=(const CommandCapture&) = delete;
     ~CommandCapture() noexcept(false);
@@ -326,28 +348,34 @@ private:
     std::vector<BookObservation> before_;
     Outcome outcome_ = Outcome::NoAdmission;
     std::function<void(CommandEvent)> complete_;
+    detail::PinnedBytes pins_;
 };
 class ReviewCapture {
 public:
     ReviewCapture(Allocation allocation, ReviewEvent event,
                   std::function<void(ReviewEvent)> complete);
+    ReviewCapture(Allocation, ReviewEvent, std::function<void(ReviewEvent)>, std::size_t payload_bytes);
+    std::size_t resident_bytes() const;
     ReviewCapture(const ReviewCapture&) = delete;
     ReviewCapture& operator=(const ReviewCapture&) = delete;
     ~ReviewCapture() noexcept(false);
     ReviewReceipt receipt_for(const Draft& draft) const;
     void reject(uint64_t incarnation) {
         InstructionResolution result;result.incarnation=incarnation;result.kind=ResolutionKind::Rejected;
-        event_.resolutions.push_back(result);
+        append(result);
     }
     InstructionResolution transaction(uint64_t incarnation,uint64_t peer,int64_t priority,
                                       int64_t peer_priority,double quantity) {
         InstructionResolution result{incarnation,ResolutionKind::PairedTransaction,peer,priority,peer_priority,quantity};
-        event_.resolutions.push_back(result);return result;
+        append(result);return result;
     }
 private:
     Allocation allocation_;
     ReviewEvent event_;
     std::function<void(ReviewEvent)> complete_;
+    void append(InstructionResolution);
+    std::size_t allowance_ = 0, fixed_bytes_ = 0;
+    detail::PinnedBytes pins_;
 };
 std::vector<Field> fields(const Draft& draft);
 uint64_t read_unsigned(const std::vector<Field>& fields, const std::string& path);

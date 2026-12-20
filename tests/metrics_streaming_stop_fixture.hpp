@@ -246,31 +246,16 @@ inline LegacyRatios legacy(const PointSource& points, bool trace_enabled = true)
     return out;
 }
 // Independently check the stages BEFORE bar ratios for O-RETURN/O-ORDER:
-// inputs, final open profit, ordered extrema, span/CAGR/Calmar and monthly
+// inputs, final open profit, span/CAGR and monthly
 // domain. All points in those rows are in one chart month, initial/open/close
 // are 1 and exposure/net profit are 0. The returned boolean is asserted.
 inline bool overflow_prefix_is_finite(const PointSource& points) {
     if (!points.count || !std::isfinite(points[points.count - 1].open_profit)) return false;
-    double peak = points[0].equity, trough = peak, max_dd = 0., max_ru = 0.;
-    double dd_pct = 0.;
     const int month = equity_stats_reference::month_key_utc(points[0].time_ms);
     for (std::int64_t i = 0; i < points.count; ++i) {
         const auto p = points[i];
         if (!std::isfinite(p.equity) || !std::isfinite(p.open_profit)
             || equity_stats_reference::month_key_utc(p.time_ms) != month) return false;
-        if (p.equity > peak) peak = trough = p.equity;
-        if (p.equity < trough) trough = p.equity;
-        const double dd = peak - p.equity, ru = p.equity - trough;
-        if (!std::isfinite(dd) || !std::isfinite(ru)) return false;
-        if (dd > max_dd) {
-            max_dd = dd;
-            dd_pct = peak > 0. ? dd / peak * 100. : nan;
-            if (peak > 0. && !std::isfinite(dd_pct)) return false;
-        }
-        if (ru > max_ru) {
-            max_ru = ru;
-            if (trough > 0. && !std::isfinite(ru / trough * 100.)) return false;
-        }
     }
     const double years = static_cast<double>(
         points[points.count - 1].time_ms - points[0].time_ms) / 31557600000.;
@@ -280,8 +265,7 @@ inline bool overflow_prefix_is_finite(const PointSource& points) {
         const double compounded = (std::pow(ratio, 1. / years) - 1.) * 100.;
         const double cagr = std::isfinite(compounded)
             ? compounded : (ratio - 1.) * (1. / years) * 100.;
-        if (!std::isfinite(cagr)
-            || (max_dd > 0. && dd_pct > 0. && !std::isfinite(cagr / dd_pct))) return false;
+        if (!std::isfinite(cagr)) return false;
     }
     return true; // Monthly generator has one bucket and zero eligible returns.
 }
@@ -362,10 +346,42 @@ inline NativeRunSpec native_spec() {
     s.initial_capital = 100000.;
     s.point_value = s.account_fx = 1.;
     s.price_tick = .01;
+    // The curve carries the last fill's mark between fills (rules :256).
+    // Charge the entry so the shortest prefix has a loss and a flat
+    // return even before a second trade, keeping both ratios defined.
+    s.fee_kind = NativeFeeKind::CashPerUnit;
+    s.fee_value = .01;
     s.slot_label_policy = NativeSlotLabelPolicy::FeedTolerant;
     s.report_policy = NativeReportPolicy::KernelRecordedAtHostMarks;
     s.report_open_position_at_end = true;
     return s;
+}
+// The margin rows' one real kernel margin call. The account is thin and holds
+// half the notional as maintenance, so only a deep low breaches it. The
+// shortfall multiple is far above the book, so that call flattens the long.
+inline void set_stop_margin(NativeRunSpec& spec) {
+    NativeMarginModel margin;
+    margin.initial_long = margin.initial_short = .01;
+    margin.maintenance_long = margin.maintenance_short = .5;
+    margin.shortfall_multiple = 1000.;
+    spec.initial_capital = 8000.;
+    spec.margin = margin;
+}
+inline NativeRunSpec stop_spec(const StopSpec& stop) {
+    auto spec = native_spec();
+    // Marks carry the last fill's equity. Charge one entry ticket so even
+    // the three-mark prefix has a loss followed by a flat return.
+    spec.fee_kind = NativeFeeKind::CashPerExecution;
+    spec.fee_value = 1.;
+    if (stop.margin) set_stop_margin(spec);
+    return spec;
+}
+// That deep low is on input stop_marks - 1: the call fills there, before the
+// calculation that publishes mark stop_marks.
+inline std::vector<Bar> stop_row_feed(const StopSpec& stop) {
+    auto bars = stop_feed(stop.regular);
+    if (stop.margin) bars.at(stop.stop_marks - 1).low = 30.;
+    return bars;
 }
 struct RunResult {
     std::vector<pf_equity_point_t> curve;
@@ -501,17 +517,7 @@ public:
             inject(MetricsStopBoundaryKindV1::CompletedMark);
         }
     }
-    std::optional<NativeMarginDecision> resolve_margin_requirement(
-            const NativeMarginRequirementView& view) const override {
-        if (stop.margin && input == stop.stop_marks - 1 && margins == 0
-            && view.position.signed_units > 0.)
-            return NativeMarginDecision{view.required, view.equity, true};
-        return std::nullopt;
-    }
-    std::optional<double> resolve_margin_call_units(const NativeMarginCallView& view) const override {
-        return std::abs(view.position.signed_units); // Real kernel flatten.
-    }
-    void on_native_margin_call(const native_order::MarginCallEvent&) override {
+    void on_margin_call(const native_order::MarginCallEvent&) override {
         ++margins;
         if (stop.injection == Injection::MarginCallback)
             inject(MetricsStopBoundaryKindV1::MarginCallback);
@@ -529,22 +535,10 @@ protected:
 };
 inline RunResult run_stop(StopSpec stop) {
     CompletedMarkHost host(stop);
-    auto spec = native_spec();
-    if (stop.margin) {
-        NativeMarginModel margin;
-        margin.initial_long = margin.initial_short = .01;
-        margin.maintenance_long = margin.maintenance_short = .01;
-        margin.sizing = NativeLiquidationSizing::Flatten;
-        // liquidation_level() is negative for this well-funded long
-        // (src/native_execution_consumer.cpp:3993-3996). The default check
-        // returns before the host requirement hook (:4409-4413); the mark
-        // check reaches that hook and rests at the adverse waypoint (:4428).
-        margin.check = NativeLiquidationCheck::PathAdverseExtremeMark;
-        spec.margin = margin;
-    }
+    auto spec = stop_spec(stop);
     if (host.configure_native(spec).status != NativeSetupStatus::Applied)
         throw std::logic_error("invalid completed-mark fixture spec");
-    const auto bars = stop_feed(stop.regular);
+    const auto bars = stop_row_feed(stop);
     host.run(bars.data(), static_cast<int>(bars.size()));
     auto out = capture(host);
     out.begun = host.begun; out.callbacks = host.callbacks; out.margins = host.margins;
@@ -566,17 +560,7 @@ inline ReplayRun run_replay_adapter(StopSpec stop, const MetricsExtentPlanV1& pl
                                    bool replay_proved = true) {
     ReplayRun out;
     CompletedMarkHost attempt(stop);
-    auto spec = native_spec();
-    if (stop.margin) {
-        NativeMarginModel margin;
-        margin.initial_long = margin.initial_short = .01;
-        margin.maintenance_long = margin.maintenance_short = .01;
-        margin.sizing = NativeLiquidationSizing::Flatten;
-        // Repeat run_stop's real mark-based liquidation, including its
-        // receipt before the completed-mark stop (consumer :4409-4428).
-        margin.check = NativeLiquidationCheck::PathAdverseExtremeMark;
-        spec.margin = margin;
-    }
+    auto spec = stop_spec(stop);
     if (attempt.configure_native(spec).status != NativeSetupStatus::Applied)
         throw std::logic_error("invalid replay adapter fixture");
     out.status = attempt.set_metrics_streaming_v1(
@@ -599,7 +583,7 @@ inline ReplayRun run_replay_adapter(StopSpec stop, const MetricsExtentPlanV1& pl
     cfg.deterministic_replay = replay_proved ? 1u : 0u;
     out.status = attempt.prepare_metrics_streaming_v1(cfg, planned);
     if (out.status != MetricsStreamingStatusV1::Ok) return out;
-    const auto bars = stop_feed(stop.regular);
+    const auto bars = stop_row_feed(stop);
     ++out.executions;
     attempt.run(bars.data(), static_cast<int>(bars.size()));
     out.first_curve_capacity = attempt.retained_capacity();

@@ -44,6 +44,7 @@ void test_reuse_keeps_logical_ids() {
         const Line next = drawing_test::line(arena, 50 + i, 1050.0 + i);
         CHECK(next.id == prior.id + 1);
         CHECK(arena.access_status(prior.id) == DrawingAccessStatus::stale);
+        // Recorded on TradingView (drawing reading).
         CHECK(is_na(pf_line_get_x1(arena, prior)));
         CHECK(detail::DrawingArenaTestAccess::slot_for(arena, next.id) == first_slot);
         CHECK(arena.order().size() == 1 && arena.order().front() == next.id);

@@ -75,7 +75,7 @@ uint64_t BacktestEngine::broker_state_hash_projection() const {
 uint64_t BacktestEngine::broker_state_hash_from_execution_hash(
         std::uint64_t execution_hash) const {
     BrokerStateHashSink f;
-    f.s("pineforge-broker-state/v19");
+    f.s("pineforge-broker-state/v21");
     f.u(execution_hash);
 
     // --- Position core ---
@@ -109,7 +109,7 @@ uint64_t BacktestEngine::broker_state_hash_from_execution_hash(
         f.s(e.entry_comment);
         f.d(e.max_runup); f.d(e.max_drawdown);
         f.b(e.skip_entry_bar_high); f.b(e.skip_entry_bar_low);
-        f.d(e.entry_commission_account);
+        f.commission({e.entry_commission_account, e.entry_commission_count}, e.qty);
         f.u(e.entry_incarnation);
         // The lot's sampled extremes (PyramidEntry::sampled_max_runup), folded
         // only where they differ from the carried pair: every lot whose carried
@@ -124,9 +124,8 @@ uint64_t BacktestEngine::broker_state_hash_from_execution_hash(
         }
     }
 
-    // A31 residue: these stage-coordinator inputs remain physical/generic.
+    // The trade excursion input is separate from the best on each exit.
     f.d(fold_exit_trail_peak_);
-    f.d(trail_best_price_);
 
     f.b(position_close_obligation_.pending());
     if (const auto& request = position_close_obligation_.peek()) {
@@ -137,8 +136,6 @@ uint64_t BacktestEngine::broker_state_hash_from_execution_hash(
     }
 
     f.d(net_profit_sum_);
-    f.d(net_profit_roundoff_bound_);
-    f.d(net_profit_roundoff_value_);
 
     f.d(max_equity_);
     f.d(max_drawdown_);
@@ -163,16 +160,21 @@ uint64_t BacktestEngine::broker_state_hash_from_execution_hash(
     f.i(loss_trades_count_);
     f.i(eventrades_count_);
     f.d(max_runup_);
+    f.d(max_runup_pct_);
+    f.d(max_drawdown_pct_);
     f.d(max_contracts_held_all_);
     f.d(max_contracts_held_long_);
     f.d(max_contracts_held_short_);
 
-    // v19: the closed rows fold as their count and the consumer's running
+    // Since v19 the closed rows fold as their count and the consumer's running
     // digest of them, each row folded once, when it is final -- not a walk of
     // every row at every read, which made per-bar recording quadratic
     // (NativeExecutionConsumer::closed_rows_digest has the finality rule).
     f.u(trades_.size());
     f.u(as_native_consumer(execution_consumer()).closed_rows_digest(trades_));
+    if (const auto* fill = first_fill()) {
+        f.d(fill->price); f.d(fill->point_value); f.d(fill->fx); f.d(fill->step);
+    }
 
     hash_fixed_security_clocks(f);
     hash_host_extension(f);

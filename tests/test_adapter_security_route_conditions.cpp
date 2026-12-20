@@ -211,17 +211,11 @@ NativeRunSpec kernel_spec(const std::vector<Bar>& bars, const Site& site, const 
     series.gaps = site.gaps;
     spec.subscriptions.push_back(series);
     if (shape.magnifier) {
-        // The adapter's own projection of the magnifier (PineExecutionAdapter::project).
-        if (std::string(shape.input_tf) == shape.script_tf) {
-            IntrabarPath::synthesized path;
-            spec.intrabar.value = path;
-        } else {
-            IntrabarPath::lower_tf path;
-            path.bars = bars;
-            path.tf = shape.input_tf;
-            path.sample_eligibility = IntrabarPath::SampleEligibility::ContinuousSegments;
-            spec.intrabar.value = path;
-        }
+        IntrabarPath::lower_tf path;
+        path.bars = bars;
+        path.tf = shape.input_tf;
+        spec.intrabar.value = std::move(path);
+        spec.exact_waypoint_execution = true;
     }
     return spec;
 }
@@ -286,6 +280,22 @@ void test_controls() {
               true, true, {});
 }
 
+void test_request_registration_with_inferred_timeframe() {
+    scenario = "request registration with inferred chart intervals";
+    const auto bars = grid_bars(8);
+    const int n = static_cast<int>(bars.size());
+    GeneratedShape bare, inferred;
+    bare.site = inferred.site = Site{"60"};
+    inferred.run(bars.data(), n, "", "");
+    bare.run(bars.data(), n);
+    CHECK(inferred.last_error().empty());
+    CHECK(bare.last_error().empty());
+    CHECK(inferred.kernel_routed());
+    CHECK(inferred.series_seen);
+    CHECK(!bare.kernel_routed());
+    CHECK(!bare.series_seen);
+}
+
 // ---- 2. run-shape conditions ------------------------------------------------
 
 void test_run_shape_conditions() {
@@ -316,16 +326,16 @@ void test_run_shape_conditions() {
     condition("magnifier: 120 on RTH 15 -> 60", rth_bars(5), Site{"120"}, rth_magnified, false,
               true, {});
 
-    // Range-start cut (:1546): a range start at bar 6 (01:30Z) cuts the
-    // hour in progress; the kernel, which has no cut, reads it from bar 3.
+    // Both stated starts resolve to the midnight open of the first hour.
+    // Derived, not measured. expectation corrected: adapter -> kernel,
+    // differing bars 3..10 -> none, because no inputs precede that date.
     const std::vector<Bar> hourly = grid_bars(64);
     Shape range_start;
     range_start.range_start_ms = static_cast<double>(hourly[6].timestamp);
-        condition("Range start at bar 6", hourly, Site{"60"}, range_start, false, true, {{3, 10}});
-    // ... and a cut at the first bar cuts nothing, route included.
+    condition("Range start at bar 6", hourly, Site{"60"}, range_start, true, true, {});
     Shape range_start_first;
     range_start_first.range_start_ms = static_cast<double>(hourly[0].timestamp);
-        condition("Range start at bar 0", hourly, Site{"60"}, range_start_first, false, true, {});
+    condition("Range start at bar 0", hourly, Site{"60"}, range_start_first, true, true, {});
 
     // historical lookahead projection (:1546): a lookahead_off site is the
     // kernel's plain series; a lookahead_on site is the kernel's lookahead
@@ -352,13 +362,17 @@ void test_site_conditions() {
     condition("heikinashi", grid_bars(64), Site{"60", false, false, true}, Shape{}, false, false, {});
     condition("security_lower_tf", grid_bars(64), Site{"1", false, false, false, true}, Shape{},
               false, false, {});
-    // OTC daily pins (:1578): a forex intraday run that starts mid-day has no
-    // partial first D bar; the kernel delivers it at bar 71 and holds it until
-    // the first full day completes at bar 167. From midnight nothing differs.
+    // Derived, not measured. expectation corrected: adapter -> kernel,
+    // differing bars 71..166 -> none, because the day opened at midnight.
     Shape forex;
     forex.type = "forex";
-    condition("forex D from 06:00Z", grid_bars(480, 24), Site{"D"}, forex, false, true, {{71, 166}});
-    condition("forex D from 00:00Z", grid_bars(480), Site{"D"}, forex, false, true, {});
+    condition("forex D from 06:00Z", grid_bars(480, 24), Site{"D"}, forex, true, true, {});
+    Shape overnight = forex;
+    overnight.session = "2200-2200:23456";
+    condition("D opened the evening before", grid_bars(472), Site{"D"}, overnight,
+              false, true, {{87, 182}});
+    // derived from the rule; the old value had no TradingView reading
+    condition("forex D from 00:00Z", grid_bars(480), Site{"D"}, forex, true, true, {});
     // A sec_id that is not the site's index (:1567): structural only.
     Site second;
     second.tf = "60";
@@ -448,15 +462,66 @@ void test_confirmed_daily_publication() {
     }
 }
 
+// On 15-minute charts with lookahead off, TradingView shows the first
+// requested daily bucket at its last bar when bar 0 is at the daily open
+// (forex, futures and crypto).
+void test_symbol_type_daily_site() {
+    const auto check = [](const char* row, const std::vector<Bar>& bars,
+                          std::initializer_list<const char*> measured,
+                          std::initializer_list<const char*> route_only) {
+        const char* saved = scenario;
+        std::string name;
+        const auto run = [&](GeneratedShape& pine, const char* type) {
+            name = std::string(row) + " " + type;
+            scenario = name.c_str();
+            Shape shape;
+            shape.type = type;
+            pine.site = Site{"D"};
+            prime(pine, shape);
+            run_pine(pine, bars, shape);
+        };
+        bool control_route = false;
+        std::vector<double> control;
+        for (auto type = measured.begin(); type != measured.end(); ++type) {
+            GeneratedShape pine;
+            run(pine, *type);
+            if (type == measured.begin()) {
+                control_route = pine.kernel_routed();
+                control = pine.visible;
+            }
+            CHECK(pine.kernel_routed() == control_route);
+            const bool aligned = pine.visible.size() == control.size()
+                              && control.size() == bars.size();
+            CHECK(aligned);
+            if (!aligned) {
+                std::printf("NOT COMPARED [%s]: %zu visible, %zu control, %zu chart bars\n",
+                            scenario, pine.visible.size(), control.size(), bars.size());
+                continue;
+            }
+            CHECK(differing(pine.visible, control).empty());
+        }
+        for (const char* type : route_only) {
+            GeneratedShape pine;
+            run(pine, type);
+            CHECK(pine.kernel_routed() == control_route);
+        }
+        scenario = saved;
+    };
+    check("R1 D from 00:00Z", grid_bars(480),
+          {"forex", "futures", "crypto"}, {"stock", "cfd"});
+}
+
 }  // namespace
 
 int main() {
     test_controls();
+    test_request_registration_with_inferred_timeframe();
     test_run_shape_conditions();
     test_site_conditions();
     test_kernel_refusal();
     test_route_only_conditions();
     test_confirmed_daily_publication();
+    test_symbol_type_daily_site();
     std::printf("adapter security route conditions: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

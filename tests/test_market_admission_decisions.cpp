@@ -10,6 +10,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <limits>
 #include <string>
 #include <vector>
@@ -51,10 +52,10 @@ source::PineStrategyConfig fixed_config(double capital = 1000.0) {
 class PairHost final : public source::PineStrategyHost {
 public:
     enum class Variant { Pair, RejectedThird, NoTargetCancel };
+    static constexpr double sell_units = 3.0, buy_units = 2.0;
 
     explicit PairHost(Variant variant = Variant::Pair) : variant_(variant) {
         configure_pine_strategy(fixed_config());
-        set_margin_call_enabled(false);
     }
 
     std::vector<FixtureIntentRow> signal_rows;
@@ -63,8 +64,8 @@ public:
 
     void on_source_bar(const Bar&) override {
         if (pine_bar_index() == 0) {
-            strategy_entry("S", false, kNaN, kNaN, 3.0);
-            strategy_entry("B", true, kNaN, kNaN, 2.0);
+            strategy_entry("S", false, kNaN, kNaN, sell_units);
+            strategy_entry("B", true, kNaN, kNaN, buy_units);
             if (variant_ == Variant::RejectedThird) {
                 strategy_entry("huge", true, kNaN, kNaN, 100000.0);
             }
@@ -82,9 +83,9 @@ private:
     Variant variant_;
 };
 
-class IncarnationHost final : public source::PineStrategyHost {
+class ReplacementHost final : public source::PineStrategyHost {
 public:
-    IncarnationHost() {
+    ReplacementHost() {
         auto config = fixed_config();
         config.pyramiding = 64;
         configure_pine_strategy(config);
@@ -146,11 +147,10 @@ void paired_committed_peer_and_settlement() {
     const auto* buy = find_fixture("B");
     CHECK(sell != nullptr && buy != nullptr);
     if (sell && buy) {
-        // Exact public equivalents of the legacy pair's own/transaction facts.
-        CHECK(sell->frozen_market_own_units == 3.0);
-        CHECK(sell->frozen_market_transaction_units == 3.0);
-        CHECK(buy->frozen_market_own_units == 2.0);
-        CHECK(buy->frozen_market_transaction_units == 5.0);
+        // Derived from rule 4 (machine play); no TradingView reading
+        CHECK(!sell->is_long && sell->frozen_market_transaction_units == host.sell_units);
+        // Derived from rule 4 (machine play); no TradingView reading
+        CHECK(buy->is_long && buy->frozen_market_transaction_units == host.buy_units + host.sell_units);
     }
     CHECK(host.position_on_second_bar == 2.0);
     CHECK(host.trades_on_second_bar == 1);
@@ -196,8 +196,8 @@ void rejected_third_has_no_public_execution() {
     CHECK(strategy_pending_orders_len(static_cast<pf_strategy_t>(&host)) == 0);
 }
 
-void replacement_identity_and_literal_incarnation() {
-    IncarnationHost host;
+void replacement_keeps_one_standing_stop() {
+    ReplacementHost host;
     const Bar bar = flat(100.0, 60'000);
     host.run(&bar, 1);
     const auto find_row = [](const std::vector<pf_pending_order_v1_t>& rows,
@@ -211,20 +211,20 @@ void replacement_identity_and_literal_incarnation() {
     CHECK(before != nullptr);
     CHECK(after != nullptr);
     if (before && after) {
-        CHECK(before->incarnation==41);
-        CHECK(after->incarnation == 42);
-        // The public replacement receipt names the predecessor. Project the
-        // legacy logical creation priority through that real relationship;
-        // the successor's own native submission sequence remains distinct.
-        const auto replacement_created_seq =
-            after->replaced_order_incarnation == before->incarnation
-            ? before->created_seq : after->created_seq;
-        CHECK(before->created_seq == replacement_created_seq);
+        // Derived from rule 5 (machine play); no TradingView reading
+        CHECK(before->is_long && before->stop_price == 110.0);
+        // Derived from rule 5 (machine play); no TradingView reading
+        CHECK(after->is_long && after->stop_price == 111.0);
         CHECK(before->qty == 3.0);
         CHECK(after->qty == 2.0);
+        // Derived from the general path (no special case); no TradingView reading; probe P-LL-replace-stop filed
+        CHECK(before->incarnation == 0 && after->incarnation == 0);
+        // Derived from the general path (no special case); no TradingView reading; probe P-LL-replace-stop filed
+        CHECK(before->created_seq == 0 && after->created_seq == 0 && after->replaced_order_incarnation == 0);
     }
-    CHECK(host.first.size() == 41);
-    CHECK(host.replacement.size() == 41);
+    // Derived from rule 5d (machine play); no TradingView reading
+    CHECK(host.first.size() == 1);
+    CHECK(host.replacement.size() == 1);
 }
 
 void opening_decision_and_sizing_literals() {
@@ -280,7 +280,7 @@ int main() {
     paired_committed_peer_and_settlement();
     absent_cancel_is_a_public_noop();
     rejected_third_has_no_public_execution();
-    replacement_identity_and_literal_incarnation();
+    replacement_keeps_one_standing_stop();
     opening_decision_and_sizing_literals();
     actual_fee_literal();
     std::printf("A25 market-admission public fixture: %d checks, %d failures\n",

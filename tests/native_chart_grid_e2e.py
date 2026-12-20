@@ -18,12 +18,11 @@ PINE = ("pine-ticks", "pine-bars-refusal")
 ROUTES = ENGINE + CLI + PINE
 
 # Handwritten local opens and traded minute counts. The input is generated
-# separately from its own opening and closing wall times. The list of traded
-# bar opens omits the wholly closed cell before the first NY 45/60 bar.
-NY45 = ("1745 1830 1915 2000 2045 2130 2215 2300 2345 0030 0115 0200 0245 "
-        "0330 0415 0500 0545 0630 0715 0800 0845 0930 1015 1100 1145 1230 "
-        "1315 1400 1445 1530 1615", [30] + [45] * 30)
-NY240 = ("1700 2100 0100 0500 0900 1300", [180] + [240] * 5)
+# separately from its own opening and closing wall times.
+NY45 = ("1800 1845 1930 2015 2100 2145 2230 2315 0000 0045 0130 0215 0300 "
+        "0345 0430 0515 0600 0645 0730 0815 0900 0945 1030 1115 1200 1245 "
+        "1330 1415 1500 1545 1630", [45] * 30 + [30])
+NY240 = ("1800 2200 0200 0600 1000 1400", [240] * 5 + [180])
 NY60 = ("1800 1900 2000 2100 2200 2300 0000 0100 0200 0300 0400 0500 0600 "
         "0700 0800 0900 1000 1100 1200 1300 1400 1500 1600", [60] * 23)
 CHI45 = ("1700 1745 1830 1915 2000 2045 2130 2215 2300 2345 0030 0115 0200 "

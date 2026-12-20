@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_order_money_cut_only)
+pineforge_add_unit_test(test_order_money_cut_only)

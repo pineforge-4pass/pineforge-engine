@@ -20,6 +20,7 @@ from pathlib import Path
 
 from check_native_cpp_versions import FILES, check as check_native_versions
 from check_aggregate_cpp_versions import clean
+from cpp_abi_pairing import CURRENT_EPOCH as CURRENT_ENGINE_EPOCH, CURRENT_TAG
 from prepare_settlement_cpp_abi_base import (
     V14_COMMIT, V14_TREE, V15_FROZEN_COMMIT, V15_FROZEN_TREE,
     V16_FROZEN_COMMIT, V16_FROZEN_TREE, V18_FROZEN_COMMIT, V18_FROZEN_TREE,
@@ -63,7 +64,6 @@ V16_FROZEN_HEADERS_SHA256 = "1a1ab85239ce1bca9022f879ecc0e88c2ee0af719c74cdfe9d8
 V16_FROZEN_ENGINE_EPOCH = "engine_script_run_v16"
 V18_FROZEN_HEADERS_SHA256 = "91f93ac68ff072b2e1977fe748a29f2ae47901fb76e13461d90b91b66229de1b"
 V18_FROZEN_ENGINE_EPOCH = "engine_script_run_v18"
-CURRENT_ENGINE_EPOCH = "engine_script_run_v20"
 CURRENT_TERMS_SURFACE_READY = True
 CURRENT_RESULT_DIAGNOSTIC = "R4B_CURRENT_RESULT_ALTERNATIVES"
 
@@ -199,15 +199,21 @@ int main(int argc, char** argv) {
     return int(point.has_value() + preview.refusal.has_value() + result.index());
 }
 '''
-# Complete future-surface probes. Phase 0 retains these as source data only;
-# the host-surface landing activates them together with its header byte pin.
-CURRENT_EXECUTION_V15_CALLER = '''#include <pineforge/native_host.hpp>
+
+
+def render_host_caller(template: str, epoch: str = CURRENT_ENGINE_EPOCH) -> str:
+    return template.replace("ENGINE_EPOCH", epoch)
+
+
+# The live callers must name the current namespace even when compiled
+# against frozen headers to exercise a rejection.
+CURRENT_EXECUTION_V15_CALLER = render_host_caller('''#include <pineforge/native_host.hpp>
 #include <type_traits>
 #include <variant>
-using H = pineforge::engine_script_run_v20::NativeStrategyHost;
-using C = pineforge::engine_script_run_v20::NativeCurrentExecution;
-using P = pineforge::engine_script_run_v20::NativeCurrentExecutionPreview;
-using R = pineforge::engine_script_run_v20::NativeCurrentExecutionResult;
+using H = pineforge::ENGINE_EPOCH::NativeStrategyHost;
+using C = pineforge::ENGINE_EPOCH::NativeCurrentExecution;
+using P = pineforge::ENGINE_EPOCH::NativeCurrentExecutionPreview;
+using R = pineforge::ENGINE_EPOCH::NativeCurrentExecutionResult;
 using T = pineforge::native_order::ExecutionTerms;
 static_assert(std::variant_size_v<R> == 5, "R4B_CURRENT_RESULT_ALTERNATIVES");
 static_assert(std::is_same_v<std::variant_alternative_t<4, R>,
@@ -242,13 +248,13 @@ int main(int argc, char** argv) {
         + int(point.has_value() + preview.terms_rejection.has_value()
               + preview.terms_cancellation.has_value() + result.index());
 }
-'''
-NATIVE_FX_CURVE_CALLER = '''#include <pineforge/native_fx_curve.hpp>
+''')
+NATIVE_FX_CURVE_CALLER = render_host_caller('''#include <pineforge/native_fx_curve.hpp>
 #include <pineforge/native_host.hpp>
 #include <type_traits>
-using H = pineforge::engine_script_run_v20::NativeStrategyHost;
+using H = pineforge::ENGINE_EPOCH::NativeStrategyHost;
 using V = pineforge::NativeFxCurveValidation;
-using S = pineforge::engine_script_run_v20::NativeFxCurveSetupResult;
+using S = pineforge::ENGINE_EPOCH::NativeFxCurveSetupResult;
 static_assert(std::is_same_v<V, pineforge::native_fx_curve_v1::NativeFxCurveValidation>);
 static_assert(std::is_same_v<decltype(V::error), pineforge::NativeFxCurveError>);
 static_assert(std::is_same_v<decltype(V::index), std::size_t>);
@@ -261,12 +267,12 @@ int main(int argc, char** argv) {
     auto setup = host->configure_native_fx_curve(curve);
     return int(validation.error) + int(setup.status) + int(setup.validation.index);
 }
-'''
-NATIVE_TICK_CALLER = '''#include <pineforge/native_host.hpp>
+''')
+NATIVE_TICK_CALLER = render_host_caller('''#include <pineforge/native_host.hpp>
 #include <cstdint>
 #include <type_traits>
-using H = pineforge::engine_script_run_v20::NativeStrategyHost;
-using T = pineforge::engine_script_run_v20::NativeTickContext;
+using H = pineforge::ENGINE_EPOCH::NativeStrategyHost;
+using T = pineforge::ENGINE_EPOCH::NativeTickContext;
 static_assert(std::is_same_v<decltype(T::decision), pineforge::NativeDecisionContext>);
 static_assert(std::is_same_v<decltype(T::sequence), std::uint64_t>);
 struct TickHost final : H {
@@ -277,13 +283,13 @@ int main() {
     TickHost host;
     return int(host.native_state().kind);
 }
-'''
-NATIVE_TRAIL_STATE_CALLER = '''#include <pineforge/native_host.hpp>
+''')
+NATIVE_TRAIL_STATE_CALLER = render_host_caller('''#include <pineforge/native_host.hpp>
 #include <cstdint>
 #include <optional>
 #include <type_traits>
-using H = pineforge::engine_script_run_v20::NativeStrategyHost;
-using S = pineforge::engine_script_run_v20::NativeTrailState;
+using H = pineforge::ENGINE_EPOCH::NativeStrategyHost;
+using S = pineforge::ENGINE_EPOCH::NativeTrailState;
 static_assert(std::is_same_v<decltype(S::activated), bool>);
 static_assert(std::is_same_v<decltype(S::best_price), double>);
 static_assert(std::is_same_v<decltype(S::current_level), double>);
@@ -294,7 +300,7 @@ int main(int argc, char** argv) {
     auto state = host->trail_state(pineforge::native_order::RequestHandle{});
     return int(state.has_value()) + argc;
 }
-'''
+''')
 HOST_CONSTRUCTOR_CALLER = '''#include <pineforge/native_host.hpp>
 struct Host final : pineforge::NativeStrategyHost {
     void on_native_bar(const pineforge::Bar&, const pineforge::NativeDecisionContext&) override {}
@@ -344,11 +350,7 @@ def render_current_execution_caller(epoch: str) -> str:
     if epoch not in (V14_ENGINE_EPOCH, "engine_script_run_v16", "engine_script_run_v18",
                      CURRENT_ENGINE_EPOCH):
         raise RuntimeError("current-execution caller requires a current-execution provider")
-    return CURRENT_EXECUTION_CALLER.replace("ENGINE_EPOCH", epoch)
-
-
-def render_host_caller(template: str, epoch: str) -> str:
-    return template.replace("ENGINE_EPOCH", epoch)
+    return render_host_caller(CURRENT_EXECUTION_CALLER, epoch)
 
 
 def control_applicability(ready: bool | None = None) -> list[dict]:
@@ -358,31 +360,31 @@ def control_applicability(ready: bool | None = None) -> list[dict]:
     controls = (
         ("v14_current_execution_shape_agnostic_compile", "compile", True,
          "CURRENT_EXECUTION_CALLER", V14_ENGINE_EPOCH),
-        ("v20_current_execution_surface_compile", "compile", ready,
+        (f"{CURRENT_TAG}_current_execution_surface_compile", "compile", ready,
          "CURRENT_EXECUTION_V15_CALLER", CURRENT_ENGINE_EPOCH),
-        ("v20_current_result_missing_cancelled_compile_reject", "compile_rejection", ready,
+        (f"{CURRENT_TAG}_current_result_missing_cancelled_compile_reject", "compile_rejection", ready,
          "CURRENT_EXECUTION_V15_CALLER", CURRENT_ENGINE_EPOCH),
-        ("v20_native_fx_curve_surface_compile", "compile", ready,
+        (f"{CURRENT_TAG}_native_fx_curve_surface_compile", "compile", ready,
          "NATIVE_FX_CURVE_CALLER", CURRENT_ENGINE_EPOCH),
-        ("v20_native_tick_surface_compile", "compile", ready,
+        (f"{CURRENT_TAG}_native_tick_surface_compile", "compile", ready,
          "NATIVE_TICK_CALLER", CURRENT_ENGINE_EPOCH),
-        ("v20_native_trail_state_surface_compile", "compile", ready,
+        (f"{CURRENT_TAG}_native_trail_state_surface_compile", "compile", ready,
          "NATIVE_TRAIL_STATE_CALLER", CURRENT_ENGINE_EPOCH),
-        ("v20_to_v16_frozen_current_execution_compile_reject", "compile_rejection", ready,
+        (f"{CURRENT_TAG}_to_v16_frozen_current_execution_compile_reject", "compile_rejection", ready,
          "CURRENT_EXECUTION_V15_CALLER", V16_FROZEN_ENGINE_EPOCH),
-        ("v20_to_v16_frozen_native_fx_curve_compile_reject", "compile_rejection", ready,
+        (f"{CURRENT_TAG}_to_v16_frozen_native_fx_curve_compile_reject", "compile_rejection", ready,
          "NATIVE_FX_CURVE_CALLER", V16_FROZEN_ENGINE_EPOCH),
-        ("v20_to_v16_frozen_native_tick_compile_reject", "compile_rejection", ready,
+        (f"{CURRENT_TAG}_to_v16_frozen_native_tick_compile_reject", "compile_rejection", ready,
          "NATIVE_TICK_CALLER", V16_FROZEN_ENGINE_EPOCH),
-        ("v20_to_v16_frozen_native_trail_state_compile_reject", "compile_rejection", ready,
+        (f"{CURRENT_TAG}_to_v16_frozen_native_trail_state_compile_reject", "compile_rejection", ready,
          "NATIVE_TRAIL_STATE_CALLER", V16_FROZEN_ENGINE_EPOCH),
-        ("v20_to_v18_frozen_current_execution_compile_reject", "compile_rejection", ready,
+        (f"{CURRENT_TAG}_to_v18_frozen_current_execution_compile_reject", "compile_rejection", ready,
          "CURRENT_EXECUTION_V15_CALLER", V18_FROZEN_ENGINE_EPOCH),
-        ("v20_to_v18_frozen_native_fx_curve_compile_reject", "compile_rejection", ready,
+        (f"{CURRENT_TAG}_to_v18_frozen_native_fx_curve_compile_reject", "compile_rejection", ready,
          "NATIVE_FX_CURVE_CALLER", V18_FROZEN_ENGINE_EPOCH),
-        ("v20_to_v18_frozen_native_tick_compile_reject", "compile_rejection", ready,
+        (f"{CURRENT_TAG}_to_v18_frozen_native_tick_compile_reject", "compile_rejection", ready,
          "NATIVE_TICK_CALLER", V18_FROZEN_ENGINE_EPOCH),
-        ("v20_to_v18_frozen_native_trail_state_compile_reject", "compile_rejection", ready,
+        (f"{CURRENT_TAG}_to_v18_frozen_native_trail_state_compile_reject", "compile_rejection", ready,
          "NATIVE_TRAIL_STATE_CALLER", V18_FROZEN_ENGINE_EPOCH),
     )
     return [{"name": name, "kind": kind, "applicable": bool(applicable),
@@ -672,13 +674,13 @@ def main() -> int:
         ("pineforge::native_order::native_order_v1::WorkingRequestCore::submit(",
          current_order_submit),
         ("pineforge::validate_native_run_spec(",
-         "pineforge::native_run_spec_v3::validate_native_run_spec("),
+         "pineforge::native_run_spec_v4::validate_native_run_spec("),
         ("pineforge::native_bar_structurally_valid(",
          "pineforge::native_driver_v5::native_bar_structurally_valid("),
         ("abi_accept_coordinate(pineforge::NativeCoordinate",
          "abi_accept_coordinate(pineforge::native_driver_v5::NativeCoordinate"),
         ("pineforge::engine_script_run_v12::NativeStrategyHost::native_events(",
-         "pineforge::engine_script_run_v20::NativeStrategyHost::native_events("),
+         f"pineforge::{CURRENT_ENGINE_EPOCH}::NativeStrategyHost::native_events("),
     )
     for old, new in controls:
         if old in new:
@@ -698,7 +700,7 @@ def main() -> int:
             "native_order_identity": "pineforge::native_order::native_order_v1",
             "native_order": "pineforge::native_order::" + order_namespace,
             "native_calendar": "pineforge::native_calendar::native_calendar_v2",
-            "native_run_spec": "pineforge::native_run_spec_v3",
+            "native_run_spec": "pineforge::native_run_spec_v4",
             "native_driver": "pineforge::native_driver_v5",
             "native_host": "pineforge::" + CURRENT_ENGINE_EPOCH,
         },
@@ -937,7 +939,7 @@ def main() -> int:
                                            render_current_execution_caller(CURRENT_ENGINE_EPOCH), include)
         # These callers are compiled against the authenticated v16 and v18
         # closures. The executable settlement/script/aggregate controls then
-        # link the real v18 archive with v18 callers (accept) and v20 callers
+        # link the real v18 archive with v18 callers (accept) and live callers
         # (reject) in both directions; this compile-only guard does not claim
         # linkage.
         compile_object("v16_frozen_host_caller",
@@ -952,30 +954,30 @@ def main() -> int:
                        render_current_execution_caller(V14_ENGINE_EPOCH), v14_include)
         current_surface = current_fx_curve = current_tick = current_trail_state = None
         if CURRENT_TERMS_SURFACE_READY:
-            current_surface = compile_object("v20_current_execution_surface_compile",
+            current_surface = compile_object(f"{CURRENT_TAG}_current_execution_surface_compile",
                                              CURRENT_EXECUTION_V15_CALLER, include)
-            current_fx_curve = compile_object("v20_native_fx_curve_surface_compile",
+            current_fx_curve = compile_object(f"{CURRENT_TAG}_native_fx_curve_surface_compile",
                                               NATIVE_FX_CURVE_CALLER, include)
-            current_tick = compile_object("v20_native_tick_surface_compile",
+            current_tick = compile_object(f"{CURRENT_TAG}_native_tick_surface_compile",
                                           NATIVE_TICK_CALLER, include)
-            current_trail_state = compile_object("v20_native_trail_state_surface_compile",
+            current_trail_state = compile_object(f"{CURRENT_TAG}_native_trail_state_surface_compile",
                                                  NATIVE_TRAIL_STATE_CALLER, include)
             for name, source, frozen_label, frozen_include in (
-                ("v20_to_v16_frozen_current_execution_compile_reject",
+                (f"{CURRENT_TAG}_to_v16_frozen_current_execution_compile_reject",
                  CURRENT_EXECUTION_V15_CALLER, "v16", v16_frozen_include),
-                ("v20_to_v16_frozen_native_fx_curve_compile_reject",
+                (f"{CURRENT_TAG}_to_v16_frozen_native_fx_curve_compile_reject",
                  NATIVE_FX_CURVE_CALLER, "v16", v16_frozen_include),
-                ("v20_to_v16_frozen_native_tick_compile_reject",
+                (f"{CURRENT_TAG}_to_v16_frozen_native_tick_compile_reject",
                  NATIVE_TICK_CALLER, "v16", v16_frozen_include),
-                ("v20_to_v16_frozen_native_trail_state_compile_reject",
+                (f"{CURRENT_TAG}_to_v16_frozen_native_trail_state_compile_reject",
                  NATIVE_TRAIL_STATE_CALLER, "v16", v16_frozen_include),
-                ("v20_to_v18_frozen_current_execution_compile_reject",
+                (f"{CURRENT_TAG}_to_v18_frozen_current_execution_compile_reject",
                  CURRENT_EXECUTION_V15_CALLER, "v18", v18_frozen_include),
-                ("v20_to_v18_frozen_native_fx_curve_compile_reject",
+                (f"{CURRENT_TAG}_to_v18_frozen_native_fx_curve_compile_reject",
                  NATIVE_FX_CURVE_CALLER, "v18", v18_frozen_include),
-                ("v20_to_v18_frozen_native_tick_compile_reject",
+                (f"{CURRENT_TAG}_to_v18_frozen_native_tick_compile_reject",
                  NATIVE_TICK_CALLER, "v18", v18_frozen_include),
-                ("v20_to_v18_frozen_native_trail_state_compile_reject",
+                (f"{CURRENT_TAG}_to_v18_frozen_native_trail_state_compile_reject",
                  NATIVE_TRAIL_STATE_CALLER, "v18", v18_frozen_include),
             ):
                 path = root / (name + ".cpp")
@@ -1000,7 +1002,7 @@ def main() -> int:
             original_header = mutated_host.read_bytes()
             mutated_host.write_bytes(remove_current_result_cancelled(original_header.decode()).encode())
             receipt["compile_rejections"].append(expect_compile_rejection(
-                "v20_current_result_missing_cancelled_compile_reject",
+                f"{CURRENT_TAG}_current_result_missing_cancelled_compile_reject",
                 CURRENT_EXECUTION_V15_CALLER, mutated_include, compiler_flags=common,
                 generated_include=args.generated_include, scratch=root,
                 original_header_sha256=sha256(original_header)))
@@ -1103,9 +1105,9 @@ def main() -> int:
         link("current_host_events_to_current_library", [current_host_events], library)
         link("current_execution_to_current_library", [current_execution], library)
         if CURRENT_TERMS_SURFACE_READY:
-            link("v20_current_execution_surface_to_current_library", [current_surface], library)
-            link("v20_native_fx_curve_to_current_library", [current_fx_curve], library)
-            link("v20_native_trail_state_to_current_library", [current_trail_state], library)
+            link(f"{CURRENT_TAG}_current_execution_surface_to_current_library", [current_surface], library)
+            link(f"{CURRENT_TAG}_native_fx_curve_to_current_library", [current_fx_curve], library)
+            link(f"{CURRENT_TAG}_native_trail_state_to_current_library", [current_trail_state], library)
         link("current_coordinate_to_current_provider",
              [current_coordinate], current_coordinate_provider)
 
@@ -1149,9 +1151,9 @@ def main() -> int:
         link("current_descriptor_to_old_calendar", [current_descriptor, old_timezone_obj], old_calendar_obj,
              "pineforge::native_calendar::native_calendar_v2::timezone_identity_descriptor(")
         link("current_spec_to_old_symbol_control", [current_spec], old_spec_symbols,
-             "pineforge::native_run_spec_v3::validate_native_run_spec(")
+             "pineforge::native_run_spec_v4::validate_native_run_spec(")
         link("current_host_events_to_old_symbols", [current_host_events], old_host_events_symbols,
-             "pineforge::engine_script_run_v20::NativeStrategyHost::native_events(")
+             f"pineforge::{CURRENT_ENGINE_EPOCH}::NativeStrategyHost::native_events(")
         link("current_bar_to_old_object", [current_bar], old_bar_obj,
              "pineforge::native_driver_v5::native_bar_structurally_valid(")
         link("current_coordinate_to_old_provider", [current_coordinate], old_coordinate_provider,

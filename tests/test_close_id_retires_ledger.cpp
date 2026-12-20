@@ -124,7 +124,6 @@ public:
         commission_value_ = 0.0;
         slippage_ = 0;
         pyramiding_ = 20;
-        margin_call_enabled_ = false;
         process_orders_on_close_ = pooc;
         set_syminfo_mintick(0.0001);
     }

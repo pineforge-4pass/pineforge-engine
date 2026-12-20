@@ -64,6 +64,33 @@ void callback_born_stop_continues_inflight_segment() {
     completed(host);
 }
 
+// "The next one is looked up again after each."
+void destination_cannot_replay_a_consumed_print() {
+    Host host;
+    host.beginning = [](Host& h) {
+        auto parent = tx(1, "parent");
+        parent.trigger = no::Stop{110};
+        put(h, parent);
+    };
+    host.notification = [](Host& h, const no::ExecutionAppliedEvent& event) {
+        if (event.request().label != "parent") return;
+        auto child = tx(1, "child");
+        child.trigger = no::Limit{110};
+        child.destination = no::PathPoint{0, 0, 2};
+        put(h, child);
+    };
+    REQUIRE(host.configure_native(spec("spent-destination")).status == NativeSetupStatus::Applied);
+    const Bar bar{100, 110, 99, 105, 1, T};
+    host.run(&bar, 1);
+    completed(host);
+    const auto fills = events<no::ExecutionAppliedEvent>(host);
+    REQUIRE(fills.size() == 2);
+    CHECK(fills.front().cursor.point.path_phase == NativePathPhase::High);
+    CHECK(fills.back().cursor.point.path_phase == NativePathPhase::Close);
+    CHECK(fills.back().cursor.t == 0 && fills.back().raw_price == 110);
+    CHECK(fills.back().cursor.point.ordinal > fills.back().birth().acceptance_ordinal);
+}
+
 void waiting_bracket_child_reaches_next_segment() {
     Host host;
     no::RequestHandle parent;
@@ -109,6 +136,7 @@ void waiting_bracket_child_reaches_next_segment() {
 }  // namespace
 
 int main() {
+    test("destination cannot replay a consumed print", destination_cannot_replay_a_consumed_print);
     test("callback-born stop continues in-flight segment",
          callback_born_stop_continues_inflight_segment);
     test("waiting bracket child reaches next segment",

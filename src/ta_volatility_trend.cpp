@@ -72,28 +72,7 @@ ATR::ATR(int length)
       saved_prev_close_(na<double>()), saved_bar_count_(0) {}
 
 double ATR::compute(double high, double low, double close) {
-    saved_prev_close_ = prev_close;
-    saved_bar_count_ = bar_count;
-    rma.save();
-
-    if (is_na(high) || is_na(low) || is_na(close)) {
-        return na<double>();
-    }
-
-    detail::advance_observation_count(bar_count);
-
-    double tr;
-    if (is_na(prev_close)) {
-        // First bar: true range is simply high - low
-        tr = high - low;
-    } else {
-        tr = std::max({high - low,
-                       std::abs(high - prev_close),
-                       std::abs(low - prev_close)});
-    }
-
-    prev_close = close;
-    return rma.compute(tr);
+    return compute(high, low, close, prev_close);
 }
 
 // issue #178: sparse call site — the RMA advances on this execution, the
@@ -349,7 +328,7 @@ DMIResult DMI::compute(double high, double low, double close) {
 
     // `up > down and up > 0` — the TOLERANT relational (|a - b| <=
     // 1e-10 is equal, ta_compare_band.hpp), not IEEE strict: on the
-    // synthetic NYSE:F 15m bar up = 25.08 - 25.065 and down = 25.04
+    // synthetic NYSE:US_EQ_B 15m bar up = 25.08 - 25.065 and down = 25.04
     // - 25.025 are both 0.015 in decimal, 3.55e-15 apart in doubles, and
     // TradingView's ta.dmi books plusDM = minusDM = 0 (`lab tv`
     // probes confirm the tie rule). A strict model instead credits one
@@ -733,27 +712,7 @@ MACDResult MACD::recompute(double src) {
 
 // --- ATR ---
 double ATR::recompute(double high, double low, double close) {
-    prev_close = saved_prev_close_;
-    bar_count = saved_bar_count_;
-    rma.restore();
-
-    if (is_na(high) || is_na(low) || is_na(close)) {
-        return na<double>();
-    }
-
-    detail::advance_observation_count(bar_count);
-
-    double tr;
-    if (is_na(prev_close)) {
-        tr = high - low;
-    } else {
-        tr = std::max({high - low,
-                       std::abs(high - prev_close),
-                       std::abs(low - prev_close)});
-    }
-
-    prev_close = close;
-    return rma.compute(tr);
+    return recompute(high, low, close, saved_prev_close_);
 }
 
 // --- StdDev ---

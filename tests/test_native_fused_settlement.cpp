@@ -45,6 +45,7 @@
 // so this TU does not compile. Source-free, so it also runs in the kernel-only
 // profile.
 #include "../src/engine_internal.hpp"
+#include "../src/engine_settlement_stage.hpp"
 #include "native_fused_settlement_fixture.hpp"
 #include "native_match_band_fixture.hpp"
 
@@ -136,9 +137,7 @@ struct BookSpec {
     int wins = 0;
     int losses = 0;
     int evens = 0;
-    double net = 0.0;
-    double gross_profit = 0.0;
-    double gross_loss = 0.0;
+    internal::ProfitSums profits;
     double initial_capital = 10000.0;
     CommissionType fee = CommissionType::PERCENT;
     double fee_value = 0.1;
@@ -155,7 +154,7 @@ struct BookSpec {
 };
 
 enum class ScopeKind { Book, Opening, Selected };
-enum class SettleEntry { ScopedAt, At, WithContext, SelectedAt, ReversalAt };
+enum class SettleEntry { ScopedAt, At, WithContext, SelectedAt };
 
 struct Step {
     bool reversal = false;
@@ -198,7 +197,7 @@ public:
             lot.max_drawdown = l.drawdown;
             lot.skip_entry_bar_high = l.skip_high;
             lot.skip_entry_bar_low = l.skip_low;
-            lot.entry_commission_account = l.commission;
+            lot.entry_commission_account = l.commission / l.qty;
             lot.entry_incarnation = l.incarnation;
             pyramid_entries_.push_back(lot);
             qty += l.qty;
@@ -215,10 +214,7 @@ public:
         win_trades_count_ = spec.wins;
         loss_trades_count_ = spec.losses;
         eventrades_count_ = spec.evens;
-        net_profit_sum_ = spec.net;
-        net_profit_roundoff_value_ = spec.net;
-        gross_profit_sum_ = spec.gross_profit;
-        gross_loss_sum_ = spec.gross_loss;
+        set_closed_profit_sums(spec.profits);
         initial_capital_ = spec.initial_capital;
         commission_type_ = spec.fee;
         commission_value_ = spec.fee_value;
@@ -227,6 +223,10 @@ public:
         account_currency_fx_timestamps_ = spec.fx_times;
         account_currency_fx_rates_ = spec.fx_rates;
         current_bar_.timestamp = spec.clock;
+        // Give synthetic lots without a quote their opening rate now.
+        // Later marks and closes only read the paid amount.
+        for (auto& lot : pyramid_entries_)
+            if (std::isnan(lot.entry_commission_account)) snapshot_entry_commission(lot);
         stream_observe_actions_ = spec.stream;
         stream_action_sequence_ = spec.stream_sequence;
         stream_order_actions_.clear();
@@ -285,12 +285,10 @@ public:
         out.i(next_position_cycle_seq_);
         out.i(position_open_bar_);
         out.i(position_entry_time_);
-        out.d(trail_best_price_);
-        out.d(net_profit_sum_);
-        out.d(net_profit_roundoff_bound_);
-        out.d(net_profit_roundoff_value_);
+        out.d(trail_best_price());
         out.d(gross_profit_sum_);
         out.d(gross_loss_sum_);
+        out.d(net_profit());
         out.i(win_trades_count_);
         out.i(loss_trades_count_);
         out.i(eventrades_count_);
@@ -454,7 +452,11 @@ public:
         guarded(13, [&] {
             ex::Result r;
             if (step.reversal) {
-                r = settle_native_reversal_at_v1(reversal, pinned, context);
+                // Feed the synthetic book to the same commit that consumes
+                // the order machine's cuts, including its one-lot dispatch.
+                NativeSettlementStage stage;
+                stage_native_settlement(stage, reversal, pinned, nullptr, active_account_currency_fx());
+                r = commit_native_settlement_stage(stage, pinned, {}, context);
             } else if (step.scope == ScopeKind::Selected) {
                 r = settle_native_execution_selected_at(step.action, pinned, context,
                                                         step.selected);
@@ -503,6 +505,9 @@ public:
         return pyramid_entries_.empty() ? 0 : pyramid_entries_.front().entry_incarnation;
     }
     std::int64_t cycle() const { return position_cycle_seq_; }
+
+    static void reversal_boundary();
+    static void staged_rows();
 
 private:
     BookSpec spec_;
@@ -577,6 +582,199 @@ Step reverse_to(double units) {
     step.reversal = true;
     step.reverse_units = units;
     return step;
+}
+
+// Financial observations from the direct-book boundary fixture. The native
+// consumer commits allocated stages; neither path needs a source day ledger.
+void Book::reversal_boundary() {
+    const ex::ReverseTo target{-.1};
+    const ex::Fill loss{90, "effect", "literal", 90, 0};
+    auto held = long_book(1);
+    held.stream = true;
+    held.lots.front().commission = 0;
+    for (const auto& context : {ex::PhysicalExecutionContext{}, ex::PhysicalExecutionContext{999000, 9, {}, {}}}) {
+        Book b;
+        b.seed(held);
+        const auto before = b.broker_state_hash();
+        const auto inspected = b.inspect_native_reversal_v1(target, loss);
+        const auto projected = b.project_native_reversal_v1(target, loss);
+        CHECK(inspected.status == ex::Status::Applied && projected.status == ex::Status::Applied);
+        CHECK(bits(inspected.opened_units) == bits(target.signed_units));
+        CHECK(bits(projected.opened_units) == bits(target.signed_units));
+        CHECK(bits(projected.signed_units_after) == bits(target.signed_units));
+        CHECK(projected.cycle_after == held.next_cycle && b.broker_state_hash() == before);
+        NativeSettlementStage stage;
+        b.stage_native_settlement(stage, target, loss, nullptr, held.fx);
+        const auto r = b.commit_native_settlement_stage(stage, loss, {}, context);
+        CHECK(r.status == ex::Status::Applied && r.closed_trade_count == 1);
+        CHECK(r.closed_units == 1 && b.trades_.size() == 1 && b.trades_[0].pnl == -10);
+        CHECK(b.trades_.size() == 1 && b.trades_[0].exit_time == context.effective_time_ms
+              && b.trades_[0].exit_bar_index == context.interval_index);
+        CHECK(b.pyramid_entries_.size() == 1 && bits(b.pyramid_entries_[0].qty) == bits(.1));
+        CHECK(b.cycle() == held.next_cycle && b.next_position_cycle_seq_ == held.next_cycle + 1);
+    }
+    const auto overflow = [&](BookSpec spec, double price, const char* message) {
+        Book b;
+        b.seed(spec);
+        Words before, after;
+        b.state(before);
+        const ex::Fill f{price, "effect", "literal", 90, 0};
+        NativeSettlementStage stage;
+        b.stage_native_settlement(stage, target, f, nullptr, spec.fx);
+        try {
+            (void)b.commit_native_settlement_stage(stage, f, {}, {});
+            CHECK(false);
+        } catch (const std::overflow_error& e) {
+            CHECK(std::string(e.what()) == message);
+        }
+        b.state(after);
+        CHECK(before.w == after.w);
+    };
+    auto limited = held;
+    limited.next_cycle = std::numeric_limits<std::int64_t>::max();
+    overflow(limited, 100, "position cycle sequence exhausted");
+    limited = held;
+    limited.stream_sequence = std::numeric_limits<std::uint64_t>::max();
+    overflow(limited, 90, "stream action sequence overflow");
+    limited = held;
+    limited.wins = std::numeric_limits<int>::max();
+    overflow(limited, 110, "closed trade counter exhausted");
+    limited = held;
+    limited.losses = std::numeric_limits<int>::max();
+    overflow(limited, 90, "closed trade counter exhausted");
+    limited = held;
+    limited.evens = std::numeric_limits<int>::max();
+    overflow(limited, 100, "closed trade counter exhausted");
+    limited = held;
+    limited.lots.push_back(lot(1, 100, 12));
+    limited.wins = std::numeric_limits<int>::max() - 1;
+    overflow(limited, 110, "closed trade counter exhausted");
+
+    const auto invalid = [](const BookSpec& spec, ex::ReverseTo reversal, double price, ex::Status status) {
+        Book b;
+        b.seed(spec);
+        Words before, after;
+        b.state(before);
+        const ex::Fill f{price, "effect", "literal", 90, 0};
+        const auto p = b.project_native_reversal_v1(reversal, f);
+        CHECK(p.status == status && p.closed_units == 0 && p.opened_units == 0
+              && p.current_ticket == 0 && p.resulting_lot_count == 0);
+        CHECK(p.realized_balance == 0 && p.remaining_entry_cost == 0 && p.marked_equity == 0 && p.cycle_after == 0);
+        NativeSettlementStage stage;
+        b.stage_native_settlement(stage, reversal, f, nullptr, spec.fx);
+        const auto r = b.commit_native_settlement_stage(stage, f, {}, {});
+        CHECK(r.status == status && r.closed_units == 0 && r.opened_units == 0 && r.current_ticket == 0);
+        CHECK(r.first_trade_index == 0 && r.closed_trade_count == 0 && r.opened_lot_incarnation == 0);
+        b.state(after);
+        CHECK(before.w == after.w);
+    };
+    invalid(held, target, kNaN, ex::Status::InvalidPrice);
+    invalid(flat_book(), target, 100, ex::Status::InvalidCloseTarget);
+    invalid(held, ex::ReverseTo{0}, 100, ex::Status::InvalidQuantity);
+
+    Book large;
+    held.lots.front().price = 0;
+    large.seed(held);
+    const double half = std::numeric_limits<double>::max() / 2;
+    const ex::Fill f{half, "effect", "literal", 90, 0};
+    NativeSettlementStage stage;
+    large.stage_native_settlement(stage, target, f, nullptr, held.fx);
+    CHECK(large.commit_native_settlement_stage(stage, f, {}, {}).status == ex::Status::Applied);
+    CHECK(large.trades_.size() == 1 && large.trades_[0].pnl == half && std::isfinite(large.net_profit()));
+}
+
+void Book::staged_rows() {
+    const ex::PhysicalExecutionContext context{1743436800000LL, 7, {}, 1};
+    const ex::Fill f{110, "effect", "literal", 90, 6};
+    auto held = long_book(1);
+    held.stream = true;
+    held.lots = {lot(1, 100, 11), lot(3, 100, 12), lot(1, 100, 99)};
+    held.lots[0].commission = 2;
+    held.lots[1].commission = 6;
+    held.lots[2].commission = 17;
+    Book native, linked;
+    native.seed(held);
+    linked.seed(held);
+    const auto before = native.broker_state_hash();
+    const auto missing = native.settle_native_execution_selected_at(
+        ex::Flatten{}, f, context, ex::SelectedOpeningSet{held.cycle, {777}});
+    CHECK(missing.status == ex::Status::InvalidCloseTarget && native.broker_state_hash() == before);
+    CHECK(missing.closed_units == 0 && missing.opened_units == 0 && missing.current_ticket == 0);
+    CHECK(missing.first_trade_index == 0 && missing.closed_trade_count == 0 && missing.opened_lot_incarnation == 0);
+
+    // Compare a selected action with the commit used by the source order link.
+    const ex::SelectedOpeningSet selected{held.cycle, {11, 12}};
+    const auto n = native.settle_native_execution_selected_at(ex::Flatten{}, f, context, selected);
+    NativeSettlementStage stage;
+    linked.stage_native_settlement(stage, ex::Flatten{}, f, ex::Book{}, &selected, nullptr, held.fx);
+    const auto l = linked.settle_source_staged_execution(stage, f, {}, context);
+    CHECK(n.status == ex::Status::Applied && l.status == ex::Status::Applied);
+    CHECK(n.current_ticket == 6 && l.current_ticket == 6);
+    CHECK(native.net_profit() == 26 && linked.net_profit() == 26);
+    CHECK(native.trades_.size() == 2 && linked.trades_.size() == 2);
+    if (native.trades_.size() != 2 || linked.trades_.size() != 2) return;
+    for (std::size_t i = 0; i < 2; ++i) {
+        CHECK(bits(native.trades_[i].qty) == bits(linked.trades_[i].qty));
+        CHECK(bits(native.trades_[i].pnl) == bits(linked.trades_[i].pnl));
+        CHECK(bits(native.trades_[i].commission) == bits(linked.trades_[i].commission));
+    }
+    CHECK(std::abs(linked.trades_[0].commission + linked.trades_[1].commission - 14) <= 1e-12 * 14);
+    for (const auto* b : {&native, &linked}) {
+        CHECK(b->pyramid_entries_.size() == 1 && b->open_incarnation() == 99);
+        CHECK(b->pyramid_entries_.size() == 1 && b->pyramid_entries_[0].entry_commission_account == 17);
+    }
+
+    Book turn;
+    held.lots = {lot(1, 110, 11), lot(1, 100, 12), lot(1, 90, 13)};
+    for (auto& entry : held.lots) entry.commission = 0;
+    turn.seed(held);
+    const ex::Fill at_par{100, "effect", "literal", 90, 0};
+    turn.stage_native_settlement(stage, ex::ReverseTo{-.1}, at_par, nullptr, held.fx);
+    const auto r = turn.settle_source_staged_execution(stage, at_par, {}, context);
+    CHECK(r.status == ex::Status::Applied && r.closed_trade_count == 3);
+    CHECK(turn.win_trades_count_ == 1 && turn.loss_trades_count_ == 1 && turn.eventrades_count_ == 1);
+    CHECK(turn.net_profit() == 0);
+    for (const auto& row : turn.trades_) {
+        CHECK(row.exit_time == context.effective_time_ms && row.exit_bar_index == 7);
+        CHECK(row.exit_id == "effect" && row.exit_comment == "literal");
+    }
+    CHECK(turn.pyramid_entries_.size() == 1 && bits(turn.pyramid_entries_[0].qty) == bits(.1));
+    CHECK(turn.pyramid_entries_.size() == 1 && turn.pyramid_entries_[0].time == context.effective_time_ms
+          && turn.pyramid_entries_[0].entry_bar_index == 7);
+
+    // A previous exit is outside the result's slice. Only a reversal adds
+    // an opening action after the two exits.
+    const auto prepare = [&](Book& b) {
+        auto spec = long_book(1);
+        spec.stream = true;
+        spec.lots[0].commission = 0;
+        b.seed(spec);
+        CHECK(b.settle_native_execution_at(ex::Flatten{}, {107, "effect", "literal", 90, 0},
+                                           context).status == ex::Status::Applied);
+        CHECK(b.settle_native_execution_at(order_action::Transact{1}, {101, "seed", "", 11, 0},
+                                           context).status == ex::Status::Applied);
+        CHECK(b.settle_native_execution_at(order_action::Transact{1}, {102, "seed", "", 12, 0},
+                                           context).status == ex::Status::Applied);
+    };
+    const auto slice = [&](Book& b, std::size_t actions) {
+        const auto first = b.stream_order_actions_.size();
+        const auto result = b.settle_source_staged_execution(stage, at_par, {}, context);
+        CHECK(result.status == ex::Status::Applied && result.first_trade_index == 1 && result.closed_trade_count == 2);
+        CHECK(b.stream_order_actions_.size() == first + actions);
+        CHECK(b.trades_.size() == 3 && b.trades_[1].pnl == -1 && b.trades_[2].pnl == -2);
+        CHECK(b.net_profit() == 4);
+    };
+    Book subset;
+    prepare(subset);
+    CHECK(subset.settle_native_execution_at(order_action::Transact{1}, {100, "seed", "", 99, 0},
+                                            context).status == ex::Status::Applied);
+    const ex::SelectedOpeningSet members{subset.cycle(), {11, 12}};
+    subset.stage_native_settlement(stage, ex::Flatten{}, at_par, ex::Book{}, &members, nullptr, held.fx);
+    slice(subset, 2);
+    Book reverse;
+    prepare(reverse);
+    reverse.stage_native_settlement(stage, ex::ReverseTo{-.1}, at_par, nullptr, held.fx);
+    slice(reverse, 3);
 }
 
 // ---------------------------------------------------------------------------
@@ -701,13 +899,13 @@ void admission_table() {
         Step rise = action(Flatten{});
         rise.price = 1e295;
         book = long_book(1e10);
-        book.net = 1.7976e308;
+        book.profits.gains = 1.7976e308;
         add("realized sum overflows: prepare refuses", book, rise, true);
         // A percent fee multiplies the same price * quantity product the row's
         // pnl does, so only a fee that ignores the price lets the pnl alone
         // overflow.
         rise.price = 1e300;
-        book.net = 0.0;
+        book.profits = {};
         book.fee = CommissionType::CASH_PER_ORDER;
         add("row pnl overflows", book, rise, true);
     }
@@ -895,9 +1093,7 @@ BookSpec random_book(l2_fused::Rng& rng) {
         book.fx_rates = {pick(rng, {1.25, 0.5}), pick(rng, {3.0, 0.9})};
     }
     book.clock = 10000 + 50000 * static_cast<std::int64_t>(rng.below(3));
-    book.net = rng.percent(3) ? pick(rng, {1.7e308, -1.7e308}) : pick(rng, {0.0, 125.5, -40.0});
-    book.gross_profit = book.net > 0.0 ? book.net : 0.0;
-    book.gross_loss = book.net < 0.0 ? book.net : 0.0;
+    book.profits.add(rng.percent(3) ? pick(rng, {1.7e308, -1.7e308}) : pick(rng, {0.0, 125.5, -40.0}));
     if (rng.percent(4)) {
         const int max = std::numeric_limits<int>::max();
         book.wins = rng.percent(50) ? max : max - 1;
@@ -1366,6 +1562,8 @@ void counter_witness() {
 }  // namespace
 
 int main() {
+    Book::reversal_boundary();
+    Book::staged_rows();
     admission_table();
     randomized_books();
     randomized_runs();

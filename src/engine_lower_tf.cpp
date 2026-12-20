@@ -7,6 +7,7 @@
  */
 
 #include "engine_internal.hpp"
+#include <pineforge/runtime_children.hpp>
 
 #include <algorithm>
 #include <cctype>
@@ -80,38 +81,11 @@ thread_local std::uint64_t lower_tf_syntheses_for_test = 0;
 std::vector<Bar> synthesize_lower_tf_bars(const Bar& input_bar,
                                                  int ratio,
                                                  int requested_seconds) {
-#ifndef NDEBUG
-    ++lower_tf_syntheses_for_test;
-#endif
+    if (ratio <= 1 || requested_seconds <= 0) return {};
+    const auto children = runtime_children(input_bar, {ratio, requested_seconds});
     std::vector<Bar> out;
-    if (ratio <= 1 || requested_seconds <= 0) {
-        return out;
-    }
-
-    std::vector<double> path_prices =
-        sample_price_path(input_bar, ratio + 1, MagnifierDistribution::ENDPOINTS);
-    if (static_cast<int>(path_prices.size()) != ratio + 1) {
-        return out;
-    }
-
-    out.reserve(static_cast<std::size_t>(ratio));
-    int64_t sub_bar_ms = static_cast<int64_t>(requested_seconds) * 1000;
-    double slice_volume = input_bar.volume / static_cast<double>(ratio);
-    for (int i = 0; i < ratio; ++i) {
-        double open = path_prices[static_cast<std::size_t>(i)];
-        double close = path_prices[static_cast<std::size_t>(i + 1)];
-        double volume = (i == ratio - 1)
-            ? (input_bar.volume - slice_volume * static_cast<double>(ratio - 1))
-            : slice_volume;
-        out.push_back({
-            open,
-            std::max(open, close),
-            std::min(open, close),
-            close,
-            volume,
-            input_bar.timestamp + static_cast<int64_t>(i) * sub_bar_ms,
-        });
-    }
+    out.reserve(children.size());
+    for (const auto& child : children) out.push_back(child);
     return out;
 }
 

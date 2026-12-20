@@ -175,7 +175,7 @@ bool independent_close(const std::vector<Bar>& bars, bool buy) {
         && std::abs(stop.entry_price - bars[1].open) < 1e-7
         && close.exit_bar_index == 8 && close.exit_time == bars[8].timestamp
         && std::abs(close.exit_price - bars[8].open) < 1e-7
-        && close.exit_id == "__close__E" && stop.exit_id == "X"
+        && close.exit_id == "Close entry(s) order E" && stop.exit_id == "X"
         && stop.exit_bar_index == 9 && stop.exit_time == bars[9].timestamp
         && std::abs(stop.exit_price - (bars[1].open - distance)) < 1e-7
         && close.qty == 1 && stop.qty == 1 && open.qty == 1 && open.open_at_end
@@ -207,15 +207,15 @@ bool control(const std::vector<Bar>& bars) {
               << changed.last_error() << "', expected both empty\n";
     if (!ready) return false;
 
-    const bool differs = baseline.units_after_touch != changed.units_after_touch;
-    std::cerr << (differs ? "  " : "  NOT COMPARED: ")
+    const bool match = baseline.units_after_touch == 1 && changed.units_after_touch == 2;
+    std::cerr << (match ? "  " : "  NOT COMPARED: ")
               << "baseline units after bar " << first_touch << ' '
               << baseline.units_after_touch << "/1, changed "
-              << changed.units_after_touch << "/2, result differs " << differs << "/1\n";
+              << changed.units_after_touch << "/2\n";
     std::printf("%s control baseline-after=%.2f changed-after=%.2f\n",
-                differs ? "PASS" : "FAIL", baseline.units_after_touch,
+                match ? "PASS" : "FAIL", baseline.units_after_touch,
                 changed.units_after_touch);
-    return baseline.units_after_touch == 1 && changed.units_after_touch == 2 && differs;
+    return match;
 }
 } // namespace
 

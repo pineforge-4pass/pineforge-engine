@@ -262,7 +262,23 @@ def _native_child(argv):
         # than Python's report sink. All real exports still flow through
         # load_strategy/run_backtest_full. 1.7.0 added keyword-only body.
         def sink_off(lib, state, args, *, body=True):
+            import ctypes
+
             assert args.profile == "unjailed" and body
+            # Use the same disk path for the census and the FSIZE control.
+            # Bypass both the exit store and the shared run's resident pages
+            # (PF_CACHE_KIND_EXIT_PAGES and PF_CACHE_KIND_TA_HISTORY_PAGES).
+            entries = (run_json.CachePolicyEntryC * 2)(
+                run_json.CachePolicyEntryC(kind=4, capacity_bytes=0),
+                run_json.CachePolicyEntryC(kind=16, capacity_bytes=0))
+            policy = run_json.CachePolicyC(
+                struct_size=ctypes.sizeof(run_json.CachePolicyC), version=1,
+                entry_count=len(entries), entries=entries)
+            setter = lib.strategy_set_cache_policy_v1
+            setter.argtypes = [ctypes.c_void_p, ctypes.POINTER(run_json.CachePolicyC)]
+            setter.restype = ctypes.c_int
+            status = setter(state, ctypes.byref(policy))
+            assert status == 0, f"disk scratch policy refused: {status}"
             sink_requests.append(state)
             return None
         run_json._new_report_sink = sink_off
@@ -421,7 +437,8 @@ def _report(result):
     document = json.loads(result.stdout, parse_constant=_reject_nonfinite)
     assert document["engine"] == "pineforge" and "error" not in document, document
     assert isinstance(document["trades"], list) and document["trades"], document
-    assert document["summary"]["total_trades"] == len(document["trades"]), document
+    assert document["summary"]["total_trades"] == sum(
+        not row["open_at_end"] for row in document["trades"]), document
     return document
 
 
@@ -453,15 +470,16 @@ def _inputs(tmp_path):
     # Preserve the three days of the distributed REAL feed and native
     # 1m -> 15m aggregation. No derived feed is read or materialized.
     with FEED.open("rb") as source, tape.open("wb") as target:
-        header = next(source)
-        assert header.strip() == b"timestamp,open,high,low,close,volume", (
-            f"the corpus feed is missing/unhydrated: {FEED}")
+        header = source.readline()
+        expected = b"timestamp,open,high,low,close,volume"
+        assert header.strip() == expected, (
+            f"NOT COMPARED: {FEED} needs the full feed; expected {expected!r}, got {header.strip()!r}")
         target.write(header)
         count = 0
         for row in islice(source, INPUT_BARS):
             target.write(row)
             count += 1
-    assert count == INPUT_BARS, "the corpus feed lacks the probe's three input days"
+    assert count == INPUT_BARS, f"NOT COMPARED: {FEED} expected {INPUT_BARS} bars, got {count}"
     tape.chmod(0o444)
     inputs.chmod(0o555)
     try:

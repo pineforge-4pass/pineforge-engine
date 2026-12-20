@@ -2,11 +2,11 @@
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include <array>
+#include <cmath>
 #include <exception>
 #include <iostream>
 #include <limits>
 #include <string>
-#include <variant>
 
 namespace {
 using namespace pineforge;
@@ -40,8 +40,7 @@ public:
             strategy_exit("PB", "P", 90.0, 120.0);
             break;
         case 4:
-            observe_before_reversal();
-            saw_before = true;
+            before_x = pending();
             strategy_entry("X", false, na_price, na_price, 1.0);
             break;
         }
@@ -89,29 +88,17 @@ public:
         observed(p, "historical P units", 2.0, [&] { return old.qty; });
         observed(p, "historical P entry bar", 0, [&] { return old.entry_bar_index; });
         observed(p, "historical P exit bar", 1, [&] { return old.exit_bar_index; });
-        const bool old_handle = observed(p, "historical P has an incarnation", true,
-                                         [&] { return old.entry_incarnation != 0; });
 
-        const char* before = !run_error && host->saw_before ? nullptr : "pre-reversal snapshot unavailable";
-        const char* copies = before ? before : (host->copies_attempted ? nullptr : "empty pending projection");
-        const bool copied = observed(copies, "pending projection copy errors", 0,
-                                     [&] { return host->copy_errors; });
-        const char* projection = copied ? nullptr : "pending projection unavailable";
-        const bool parent_seen = observed(projection, "working short P limits at 110", 1,
-                                          [&] { return host->short_parents; });
-        observed(parent_seen && old_handle ? nullptr : "both P handles required",
-                 "working P reuses the historical handle", false,
-                 [&] { return host->parent.incarnation == old.entry_incarnation; });
-        const bool limit_seen = observed(before, "working PB limit legs before X", 1,
-                                         [&] { return host->limits; });
-        const bool stop_seen = observed(before, "working PB stop legs before X", 1,
-                                        [&] { return host->stops; });
-        observed(limit_seen && stop_seen ? nullptr : "both PB legs required",
-                 "PB has distinct nonzero handles", true, [&] {
-            return host->limit.incarnation != 0 && host->stop.incarnation != 0 && host->limit != host->stop;
-        });
-        observed(projection, "projected PB brackets from P at 90/120", 1,
-                 [&] { return host->brackets_from_p; });
+        const bool pair = observed(run_error, "pending rows before X", 2,
+                                   [&] { return host->before_x.rows; });
+        const bool copied = observed(pair ? nullptr : "expected P and PB before X",
+                                     "pending copy errors before X", 0,
+                                     [&] { return host->before_x.copy_errors; });
+        const char* before = copied ? nullptr : "pending projection unavailable";
+        observed(before, "working short P limits at 110 before X", 1,
+                 [&] { return host->before_x.parents; });
+        observed(before, "waiting PB brackets from P at 90/120 before X", 1,
+                 [&] { return host->before_x.brackets; });
 
         const bool second_a = observed(lots > 1 ? nullptr : "second closed lot unavailable",
                                        "lot closed by the reversal", "A", [&] {
@@ -129,49 +116,46 @@ public:
         observed(x, "signed units X opened", -1.0, [&] { return host->x_opened; });
         observed(!run_error && host->saw_last ? nullptr : "final bar callback unavailable",
                  "last position", -1.0, [&] { return host->last_position; });
-        observed(filled && parent_seen ? nullptr : "working P and one X fill required",
-                 "same P parent working after X", true, [&] { return host->parent_survived; });
+        observed(x, "pending copy errors after X", 0, [&] { return host->after_x.copy_errors; });
 
         if (!setup_ok) {
-            std::cerr << "NOT COMPARED original PB legs working after X: fixture prerequisites failed\n";
+            std::cerr << "NOT COMPARED P and waiting PB after X: fixture prerequisites failed\n";
             return 2;
         }
-        const bool survived = host->surviving_legs == 2;
+        const auto& after = host->after_x;
+        const bool survived = after.rows == 2 && after.parents == 1 && after.brackets == 1;
         (survived ? std::cout : std::cerr) << (survived ? "PASS" : "FAIL")
-            << " original PB legs working after X: expected 2, got " << host->surviving_legs << '\n';
+            << " after X (rows, short P at 110, waiting PB from P at 90/120): expected 2, 1, 1; got "
+            << after.rows << ", " << after.parents << ", " << after.brackets << '\n';
         return survived ? 0 : 1;
     }
 
 private:
-    void observe_before_reversal() {
-        for (const auto& row : native_working_requests()) {
-            const auto& request = row.definition->request;
-            if (request.label == "P" && std::holds_alternative<native_order::Limit>(request.trigger))
-                parent = row.definition->handle;
-            if (request.label != "PB") continue;
-            if (std::holds_alternative<native_order::Limit>(request.trigger)) {
-                limit = row.definition->handle;
-                ++limits;
-            } else if (std::holds_alternative<native_order::Stop>(request.trigger)) {
-                stop = row.definition->handle;
-                ++stops;
-            }
-        }
+    struct Pending {
+        int rows = -1, copy_errors = 0, parents = 0, brackets = 0;
+    };
+
+    Pending pending() const {
+        Pending result;
         const auto& view = pending_intent_view();
-        for (int i = 0; i < view.size(); ++i) {
+        result.rows = view.size();
+        for (int i = 0; i < result.rows; ++i) {
             pf_pending_order_v1_t row{};
-            ++copies_attempted;
             if (view.copy_v1(i, &row) != 0) {
-                ++copy_errors;
+                ++result.copy_errors;
                 continue;
             }
-            if (std::string(row.id) == "P" && parent.incarnation != 0 &&
-                row.incarnation == parent.incarnation && !row.is_long && row.limit_price == 110.0)
-                ++short_parents;
-            if (std::string(row.id) == "PB" && std::string(row.from_entry) == "P" &&
-                row.limit_price == 90.0 && row.stop_price == 120.0)
-                ++brackets_from_p;
+            // Rule 4, derived, not measured: P sells one plus A's one at the call.
+            if (row.type == 1 && std::string(row.id) == "P" && !row.is_long && row.qty == 2.0
+                && row.limit_price == 110.0 && std::isnan(row.stop_price))
+                ++result.parents;
+            // Rules 9 and 15: without an open P, both prices belong to one
+            // waiting call. It has no lot quantity and survives the turn.
+            if (row.type == 2 && std::string(row.id) == "PB" && std::string(row.from_entry) == "P"
+                && std::isnan(row.qty) && row.limit_price == 90.0 && row.stop_price == 120.0)
+                ++result.brackets;
         }
+        return result;
     }
 
     // The host delivers this callback after the adapter processes X's fill.
@@ -181,17 +165,13 @@ private:
         ++x_fills;
         x_closed = event.closed_units;
         x_opened = event.opened_units;
-        parent_survived = parent.incarnation != 0 && native_working_request(parent).has_value();
-        surviving_legs = (limit.incarnation != 0 && native_working_request(limit).has_value())
-                       + (stop.incarnation != 0 && native_working_request(stop).has_value());
+        after_x = pending();
     }
 
-    native_order::RequestHandle parent{}, limit{}, stop{};
-    int callbacks = 0, short_parents = 0, limits = 0, stops = 0, brackets_from_p = 0;
-    int copies_attempted = 0, copy_errors = 0;
-    int x_fills = 0, surviving_legs = -1;
+    Pending before_x, after_x;
+    int callbacks = 0, x_fills = 0;
     double x_closed = na_price, x_opened = na_price, last_position = na_price;
-    bool saw_before = false, saw_last = false, parent_survived = false;
+    bool saw_last = false;
 };
 } // namespace
 

@@ -14,6 +14,11 @@ REGION = re.compile(
     r"^[ \t]*// @(?:broker-state|source-state) begin[ \t]*$(.*?)"
     r"^[ \t]*// @(?:broker-state|source-state) end[ \t]*$", re.M | re.S)
 MEMBER = re.compile(r"^\s*(?:[\w:<>, ]+?)\s+(\w+_)\s*(?:=|;|\{)", re.M)
+# The head of a nested type definition, up to its opening brace: `class Name {`,
+# `struct Name final : Base {`, `enum class Kind : std::uint8_t {`, `union {`.
+TYPE_DEFINITION = re.compile(
+    r"(?:class|struct|union|enum(?:\s+(?:class|struct))?)\b\s*(?:[A-Za-z_]\w*\s*)?"
+    r"(?:final\s*)?(?::[^{};=()]*)?\{")
 
 SOURCE_CLASSES = {
     "include/pineforge/source/pine_adapter.hpp": ("PineExecutionAdapter",),
@@ -26,11 +31,10 @@ NESTED_STRUCTS = {
     "PineExitLevels", "PineCancellationReceipt", "PineSizingSnapshot",
     "PlacementSnapshot", "ShortSeedPlan", "PendingShortSeedPlan",
     "DroppedCloseReceipt", "OpenEntryFeeFact", "SourceDayLedger",
-    "PineRiskState", "CohortFacts", "PendingBracketLeg", "PendingEntry",
+    "PineRiskState", "PendingBracketLeg", "PendingEntry",
     "DelayedMarketOrder", "PendingSameBarCommand", "SourceShadowPending",
     "PendingRelativeExit", "PendingCoofRequest", "PendingMarginRevival",
-    "NamedEntryCancelToken", "CloseCallsiteState", "RetainedBegin",
-    "DeferredBoundaryInput", "PineSecurityEvalState",
+    "RetainedBegin", "DeferredBoundaryInput", "PineSecurityEvalState",
     "HistoricalSecurityProjection", "DeferredAuxBar",
 }
 
@@ -159,6 +163,21 @@ def _top_level_statements(body: str) -> list[str]:
     return statements
 
 
+def _defines_type_without_declarator(declaration: str) -> bool:
+    """A nested class, struct, union or enum definition with nothing after its
+    closing brace. Its members belong to the nested type, not to the enclosing
+    one; `struct S { int a; } named_` has a declarator and is a field."""
+    head = TYPE_DEFINITION.match(declaration)
+    if not head:
+        return False
+    depth = 1
+    for index in range(head.end(), len(declaration)):
+        depth += (declaration[index] == "{") - (declaration[index] == "}")
+        if not depth:
+            return not declaration[index + 1:].strip()
+    return False
+
+
 def _data_fields(body: str, *, trailing_underscore: bool) -> set[str]:
     result: set[str] = set()
     for statement in _top_level_statements(clean(body)):
@@ -166,6 +185,8 @@ def _data_fields(body: str, *, trailing_underscore: bool) -> set[str]:
         if not value or value.startswith(("using ", "friend ", "static_assert", "return ")):
             continue
         declaration = value.rsplit(";", 1)[0]
+        if _defines_type_without_declarator(declaration):
+            continue
         if "=" in declaration:
             declaration = declaration.split("=", 1)[0]
         declaration = re.sub(r"\{[^{};]*\}\s*$", "", declaration).strip()
@@ -360,11 +381,11 @@ def main(root: Path = ROOT) -> int:
         source_hash = executable_hash_text(source_hash_raw)
         adapter_header = (root / "include/pineforge/source/pine_adapter.hpp").read_text()
         stream_hash = clean((root / "src/engine_stream.cpp").read_text())
-        require_once(engine_hash, 'f.s("pineforge-broker-state/v19")', "generic hash domain")
-        require_once(adapter_header, 'kSourceAdapterDomain[] = "pineforge-source-adapter/v4"',
+        require_once(engine_hash, 'f.s("pineforge-broker-state/v21")', "generic hash domain")
+        require_once(adapter_header, 'kSourceAdapterDomain[] = "pineforge-source-adapter/v5"',
                      "source hash domain")
-        require_once(stream_hash, "integer(19); integer(broker_state_hash());",
-                     "stream v19 fold")
+        require_once(stream_hash, "integer(20); integer(broker_state_hash());",
+                     "stream v20 fold")
         host_header = (root / "include/pineforge/source/pine_strategy_host.hpp").read_text()
         # expectation corrected: v6 -> v8 (issue 871 domain bump)
         require_once(host_header,
@@ -373,8 +394,8 @@ def main(root: Path = ROOT) -> int:
         # expectation corrected: 1 -> 3, because #871 folds runtime, site and caller state.
         if source_hash.count("f.s(kSourceSecurityDomain);") != 3:
             raise ValueError("source request.security hash fold must appear exactly three times")
-        if "if (false) { integer(19); integer(broker_state_hash()); }" in stream_hash:
-            raise ValueError("stream v19 fold must be unconditional")
+        if "if (false) { integer(20); integer(broker_state_hash()); }" in stream_hash:
+            raise ValueError("stream v20 fold must be unconditional")
         # R5 N5 (RP10): the fold ends in the generic host seam. The projection
         # calls hash_host_extension exactly once and never the deprecated
         # spelling; the default forwards to that spelling, whose default is
@@ -436,6 +457,25 @@ def main(root: Path = ROOT) -> int:
         exit_context_fields = exit_scratch_context_fields(root, source_hash)
         trade_scratch_folds(source_hash)
 
+        # The broker hash includes position peaks. Only a new lot can raise
+        # them, and another fill can reduce the book before a report mark.
+        orders = executable_hash_text((root / "src/engine_orders.cpp").read_text())
+        push = "pyramid_entries_.push_back(std::move(lot));"
+        read = "update_equity_extremes();"
+        for opener in ("open_quoted_position", "append_quoted_lot"):
+            body = _function_body(orders, rf"void\s+BacktestEngine::{opener}\s*\(", opener)
+            require_once(body, push, opener + " lot insertion")
+            require_once(body, read, opener + " position peaks")
+            # A braced branch hides its statements; an unbraced condition
+            # stays attached to the statement and cannot match a bare call.
+            statements = [s.strip() for s in _top_level_statements(body)]
+            if push not in statements or read not in statements:
+                raise ValueError(opener + " must insert the lot and read position peaks unconditionally")
+            if statements.index(read) != statements.index(push) + 1:
+                raise ValueError(opener + " must read position peaks immediately after lot insertion")
+        if "engine.update_equity_extremes();" in consumer_hash:
+            raise ValueError("position peaks belong to lot openings, not report points")
+
         # R5 N5 (RP9): a KernelRecorded run records the per-bar broker-state
         # hash row itself, in exactly one place — the per-calculation
         # recorder, behind the recording switch — so a bare host's
@@ -443,25 +483,12 @@ def main(root: Path = ROOT) -> int:
         # recorder shares record_report_point and must stay silent (the
         # marking host appends its own row after its continuation snapshot),
         # so the append may not move into the shared helper either.
-        #
-        # R5 E2: the extremes fold in that same recorder is NOT the curve's
-        # gate. The equity and position extremes are a property of the run, so
-        # the recorder folds them under every policy that still owns the mark
-        # cadence, and only the curve append and the hash row stay behind
-        # KernelRecorded. expectation corrected:
-        # `if (!spec || spec->report_policy != NativeReportPolicy::KernelRecorded) return;`
-        # -> `if (!spec) return;` plus a separate
-        # `if (spec->report_policy != NativeReportPolicy::KernelRecorded) return;`
-        # below an unconditional-by-policy `engine.update_equity_extremes();`,
-        # because a single combined guard cannot express two scopes; the third
-        # row pins the fold itself so re-gating it fails closed here.
         recorder = _function_body(
             consumer_hash,
             r"void\s+NativeExecutionConsumer::record_script_report_point\s*\(",
             "kernel report recorder")
         for pin in (
             "if (!spec) return;",
-            "engine.update_equity_extremes();",
             "if (spec->report_policy != NativeReportPolicy::KernelRecorded) return;",
             "if (engine.broker_state_hash_recording_) {",
             "engine.broker_state_hashes_.push_back(engine.broker_state_hash());",

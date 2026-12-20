@@ -30,12 +30,9 @@ void value_contract() {
     const auto close = BirthCursor::point(BirthCursorDomain::HistoricalPath, 3, 4);
     const auto segment = BirthCursor::segment(BirthCursorDomain::HistoricalPath, 1, 4);
     const auto first = OrderBirth::fill_evaluation(2, 120000, open, 100, 7, 7, 1);
-    const auto later = OrderBirth::fill_evaluation(2, 120000, open, 100, 8, 8, 2);
     const auto terminal = OrderBirth::fill_evaluation(2, 120000, close, 100, 9, 9, 3);
     CHECK(first.from_fill());
     CHECK(!first.at_terminal_fill());
-    CHECK(compat::pine::first_open_fill_evaluation(first));
-    CHECK(!compat::pine::first_open_fill_evaluation(later));
     CHECK(terminal.at_terminal_fill());
     CHECK(!terminal.cursor().first_point());
     CHECK(terminal.cursor().following_segment() == -1);
@@ -111,9 +108,15 @@ public:
             strategy_entry("W", true, nan, nan, 1);
             strategy_exit("X", "E", 110, 95);
             rows = l4c_pending_orders();
+            at_issue = current_execution_point();
+            fill_reply = adapter_.fixture_coof_recalc_active();
+            fills = broker_fill_event_seq_;
         }
     }
     bool issued_ = false;
+    std::optional<NativeCurrentPointView> at_issue;
+    bool fill_reply = false;
+    std::uint64_t fills = 0;
     std::vector<pineforge::source::L4cPendingOrder> rows;
 };
 
@@ -129,12 +132,17 @@ void public_projection_contract() {
     const auto* entry = &route.rows.front();
     for (const auto& row : route.rows) if (row.id == "W") entry = &row;
     CHECK(entry->id == "W");
-    CHECK(entry->birth.cause() != OrderBirthCause::Unattributed);
-    CHECK(entry->birth.bar() >= 0);
-    CHECK(entry->birth.timestamp() >= 0);
-    CHECK(entry->birth.cursor().count() >= 0);
-    CHECK(entry->birth.evaluation_ordinal() >= 0);
-    CHECK(entry->incarnation != 0 || entry->created_seq >= 0);
+    CHECK(route.fill_reply);
+    // Derived from rule 3 (machine play); no TradingView reading; probe row.
+    CHECK(route.at_issue && route.at_issue->decision.coordinate.interval_index == 1);
+    // Derived from rule 3 (machine play); no TradingView reading; probe row.
+    CHECK(route.at_issue && route.at_issue->decision.coordinate.open_ms == 60000);
+    // Derived from rule 3 (machine play); no TradingView reading; probe row.
+    CHECK(route.at_issue && route.at_issue->decision.coordinate.path_phase == NativePathPhase::Open);
+    // Derived from rule 3 (machine play); no TradingView reading; probe row.
+    CHECK(route.fills == 1);
+    // Derived from rule 4 (machine play): with one long lot below the cap of ten, W buys its requested unit.
+    CHECK(entry->qty == 1);
     bool found_exit = false;
     for (const auto& row : route.rows) if (row.id == "X" && row.from_entry == "E") found_exit = true;
     CHECK(found_exit);
@@ -161,9 +169,19 @@ public:
             strategy_order("raw", true, 1, 1);
             strategy_exit("exit", "seed", nan, 1);
         }
+        if (calls.empty()) {
+            first = current_execution_point();
+            first_reply = adapter_.fixture_coof_recalc_active();
+            fills = broker_fill_event_seq_;
+        }
+        last_reply = adapter_.fixture_coof_recalc_active();
+        last_fills = broker_fill_event_seq_;
         calls.push_back(l4c_pending_orders());
     }
     std::vector<std::vector<pineforge::source::L4cPendingOrder>> calls;
+    std::optional<NativeCurrentPointView> first;
+    bool first_reply = false, last_reply = false;
+    std::uint64_t fills = 0, last_fills = 0;
 };
 
 const pineforge::source::L4cPendingOrder* row_named(
@@ -172,10 +190,10 @@ const pineforge::source::L4cPendingOrder* row_named(
     return nullptr;
 }
 
-void fill_and_chart_births() {
+void fill_and_chart_births(bool magnified) {
     const Bar bars[] = {{100, 101, 99, 100, 1, 0}, {100, 110, 95, 108, 1, 60000}};
     FillBirthRoute route;
-    route.run(bars, 2);
+    route.run(bars, 2, "1", "1", magnified);
     CHECK(route.last_error().empty());
     CHECK(route.calls.size() >= 2);
     if (route.calls.size() < 2) return;
@@ -183,39 +201,135 @@ void fill_and_chart_births() {
         const auto* row = row_named(route.calls.front(), id);
         CHECK(row != nullptr);
         if (!row) continue;
-        const auto& birth = row->birth;
-        CHECK(birth.from_fill() && birth.first_fill() > 0);
-        CHECK(birth.first_fill() == birth.last_fill());
-        CHECK(birth.cursor().domain() == BirthCursorDomain::HistoricalPath);
-        CHECK(birth.cursor().first_point() && birth.cursor().count() == 4);
-        CHECK(birth.bar() == 1 && birth.timestamp() == 60000 && birth.cursor_price() == 100);
+        CHECK(route.first_reply && route.fills > 0);
+        // Derived from rule 3 (machine play); no TradingView reading; probe row.
+        CHECK(route.fills == 1);
+        CHECK(route.first && route.first->decision.coordinate.provenance == NativePriceProvenance::ModeledOHLCOpen);
+        CHECK(route.first && route.first->decision.coordinate.path_phase == NativePathPhase::Open);
+        CHECK(route.first && route.first->decision.coordinate.interval_index == 1
+              && route.first->decision.coordinate.open_ms == 60000 && route.first->price == 100);
     }
     const std::string last = "witness-" + std::to_string(route.calls.size() - 1);
     const auto* chart = row_named(route.calls.back(), last);
     CHECK(chart != nullptr);
-    CHECK(chart && chart->birth.cause() == OrderBirthCause::ChartEvaluation);
-    CHECK(chart && chart->birth.first_fill() == 0);
+    CHECK(chart && !route.last_reply);
+    CHECK(chart && route.last_fills == route.fills);
 }
 
-// Ported from the retired test_order_birth_provenance.cpp (the reach half of
-// LaterOpenPolicy): an exit born in a later evaluation at the bar's opening
-// point keeps the standard reach when it is a trailing exit, and a priced exit
-// born there reaches the bar's extremes.
-void later_open_reach_policy() {
-    const auto open = BirthCursor::point(BirthCursorDomain::HistoricalPath, 0, 4);
-    const auto later_open = OrderBirth::fill_evaluation(1, 60000, open, 100, 2, 2, 2);
-    CHECK(!compat::pine::historical_cascade_reach(
-        compat::pine::select_historical_birth_reach(later_open, true)));
-    CHECK(compat::pine::historical_cascade_reach(
-        compat::pine::select_historical_birth_reach(later_open, false)));
+class StopBirth final : public pineforge::source::PineStrategyHost {
+public:
+    StopBirth() {
+        calc_on_order_fills_ = true;
+        pyramiding_ = 2;
+    }
+    void on_source_bar(const Bar&) override {
+        if (bar_index_ == 0) {
+            strategy_entry("stop", true, nan, 105, 1);
+            return;
+        }
+        if (!adapter_.fixture_coof_recalc_active()) return;
+        // The crossing fills at 105. Its calculation waits for the high.
+        CHECK(position_avg_price() == 105 && broker_fill_event_seq_ == 1);
+        const auto point = current_execution_point();
+        CHECK(point && point->price == 110);
+        CHECK(point && point->decision.coordinate.path_phase == NativePathPhase::High);
+        strategy_entry("witness", true, 1, nan, 1);
+    }
+};
+
+void crossing_reply() {
+    const Bar bars[] = {{100, 101, 99, 100, 1, 0}, {100, 110, 95, 108, 1, 60000}};
+    StopBirth host;
+    host.run(bars, 2);
+    CHECK(host.last_error().empty());
+    const auto rows = host.l4c_pending_orders();
+    CHECK(rows.size() == 1 && row_named(rows, "witness"));
 }
+
+class Cascade final : public pineforge::source::PineStrategyHost {
+public:
+    int calls = 0;
+    Cascade() {
+        calc_on_order_fills_ = true;
+        pyramiding_ = 3;
+    }
+    void on_source_bar(const Bar&) override {
+        if (bar_index_ == 0) {
+            strategy_entry("seed", true, nan, nan, 1);
+            strategy_entry("replace", true, 1, nan, 1);
+            return;
+        }
+        ++calls;
+        if (!adapter_.fixture_coof_recalc_active()) return;
+        const auto point = current_execution_point();
+        if (live_position_size() == 1) {
+            CHECK(point && point->decision.coordinate.path_phase == NativePathPhase::Open);
+            const auto prior = l4c_pending_orders();
+            const auto* old = row_named(prior, "replace");
+            CHECK(old && old->created_bar == 0);
+            strategy_close("seed", "", nan, nan, true);
+            strategy_entry("replace", true, 2, nan, 1);
+            const auto amended = l4c_pending_orders();
+            const auto* fresh = row_named(amended, "replace");
+            CHECK(fresh && fresh->created_bar == 1 && fresh->limit_price == 2);
+            CHECK(broker_fill_event_seq_ == 1);
+            return;
+        }
+        // The close trades in the second round. Its reply waits for the low.
+        CHECK(broker_fill_event_seq_ == 2 && live_position_size() == 0);
+        CHECK(point && point->decision.coordinate.path_phase == NativePathPhase::Low);
+        strategy_order("after", true, 1, 1);
+    }
+};
+
+class ThrowingReply final : public pineforge::source::PineStrategyHost {
+public:
+    ThrowingReply() { calc_on_order_fills_ = true; }
+    void on_source_bar(const Bar&) override {
+        if (bar_index_ == 0) strategy_entry("seed", true, nan, nan, 1);
+        if (adapter_.fixture_coof_recalc_active()) throw std::runtime_error("fill reply");
+    }
+    bool replying() const { return adapter_.fixture_coof_recalc_active(); }
+};
+
+void reply_scope() {
+    const Bar bars[] = {{100, 101, 99, 100, 1, 0}, {100, 110, 95, 108, 1, 60000}};
+    Cascade host;
+    host.set_broker_state_hash_recording(true);
+    host.run(bars, 2);
+    CHECK(host.last_error().empty() && host.trade_count() == 1);
+    CHECK(row_named(host.l4c_pending_orders(), "after"));
+    // Rule 3: the open and low each answer one fill, then the bar gets its closing calculation.
+    CHECK(host.calls == 3);
+    ReportC before{};
+    host.fill_report(&before);
+    CHECK(before.broker_state_hash_len == 2);
+    BacktestEngine::free_report(&before);
+    host.run(nullptr, 0);
+    ReportC empty{};
+    host.fill_report(&empty);
+    // Rules 3 and 25: a run with no bars inherits neither orders nor per-bar records.
+    CHECK(host.pending_order_count() == 0 && empty.broker_state_hash_len == 0);
+    BacktestEngine::free_report(&empty);
+    ThrowingReply throwing;
+    try {
+        throwing.run(bars, 2);
+        CHECK(throwing.last_error().find("fill reply") != std::string::npos);
+    } catch (const std::runtime_error& error) {
+        CHECK(std::string(error.what()).find("fill reply") != std::string::npos);
+    }
+    CHECK(!throwing.replying());
+}
+
 } // namespace
 
 int main() {
     value_contract();
     public_projection_contract();
-    fill_and_chart_births();
-    later_open_reach_policy();
+    fill_and_chart_births(false);
+    fill_and_chart_births(true);
+    crossing_reply();
+    reply_scope();
     std::printf("order birth provenance: %d failure(s)\n", failed);
     return failed ? 1 : 0;
 }

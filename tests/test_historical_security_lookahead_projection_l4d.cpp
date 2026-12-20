@@ -295,27 +295,25 @@ void test_range_start_warmup_composes_with_projection() {
     }
 }
 
-void test_range_start_inside_bucket_drops_whole_bucket_from_projection() {
+void test_stated_hour_keeps_same_date_projection() {
     ProjectionHarness harness;
     harness.set_syminfo_metadata(
         "historical_security_lookahead_projection", 1.0);
-    // Range start INSIDE the 01:00 bucket (01:15). The range-start cut is taken on
-    // HTF-bucket opens (finding 452): the whole 01:00 bucket opened before the
-    // range start and is absent, not a three-child partial. The projection is
-    // built from that same retained suffix — only the two-child 02:00 tail —
-    // and its child indexes line up with the per-state feed cursor, so the
-    // four skipped chart children stay na and the tail projects on its first
-    // retained child.
+    // A stated 01:15 start resolves to 00:00. All four children of
+    // the 01:00 hour see its close, then the two children of the tail.
     harness.set_syminfo_metadata(
         "security_range_start_na_warmup", 4'500'000.0);
     const auto bars = make_feed();
     harness.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
 
     CHECK(harness.last_error().empty(), "mid-bucket composition run succeeds");
-    CHECK(harness.dispatches.size() == 1,
-          "mid-bucket range start projects only the retained tail bucket");
-    if (harness.dispatches.size() == 1) {
-        const Dispatch& tail = harness.dispatches[0];
+    // Derived, not measured. expectation corrected: 1 -> 2 projections,
+    // first four reads na -> 40, because both hours open on that UTC date.
+    CHECK(harness.dispatches.size() == 2, "both requested hours are present");
+    if (harness.dispatches.size() == 2) {
+        CHECK(harness.dispatches[0].complete, "first hour is complete");
+        CHECK(same(harness.dispatches[0].bar.close, 40.0), "first hour close");
+        const Dispatch& tail = harness.dispatches[1];
         CHECK(!tail.complete, "retained tail remains incomplete");
         CHECK(same(tail.bar.open, 40.0), "retained tail open is the 02:00 child");
         CHECK(same(tail.bar.high, 66.0), "retained tail high");
@@ -325,7 +323,7 @@ void test_range_start_inside_bucket_drops_whole_bucket_from_projection() {
     }
 
     const double expected_chart[] = {
-        na<double>(), na<double>(), na<double>(), na<double>(), 60.0, 60.0,
+        40.0, 40.0, 40.0, 40.0, 60.0, 60.0,
     };
     CHECK(harness.chart_values.size() == 6,
           "mid-bucket composition preserves every chart child");
@@ -411,7 +409,7 @@ int main() {
     test_heikinashi_ignores_projection_flag();
     test_input_tf_below_script_tf_ignores_projection_flag();
     test_range_start_warmup_composes_with_projection();
-    test_range_start_inside_bucket_drops_whole_bucket_from_projection();
+    test_stated_hour_keeps_same_date_projection();
     test_stream_warmup_and_continuation_stay_progressive();
     test_explicit_option_off_stays_progressive();
     if (failures != 0) {

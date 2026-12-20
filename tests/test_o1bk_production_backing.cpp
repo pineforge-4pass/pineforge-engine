@@ -22,6 +22,7 @@
 #include <system_error>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/uio.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <utility>
@@ -37,19 +38,31 @@ struct PwriteFault {
     off_t offset = -1;
 };
 PwriteFault* selected_pwrite_fault = nullptr;
+
+// Both write calls share one fault and one count.
+bool faulted(int fd, std::size_t size, off_t offset) {
+    if (!selected_pwrite_fault || selected_pwrite_fault->fd != fd) return false;
+    auto& fault = *selected_pwrite_fault;
+    ++fault.calls;
+    fault.requested = size;
+    fault.offset = offset;
+    errno = fault.error;
+    return true;
+}
 } // namespace
 
 extern "C" ssize_t __real_pwrite(int, const void*, std::size_t, off_t);
 extern "C" ssize_t __wrap_pwrite(int fd, const void* data, std::size_t size, off_t offset) {
-    if (selected_pwrite_fault && selected_pwrite_fault->fd == fd) {
-        auto& fault = *selected_pwrite_fault;
-        ++fault.calls;
-        fault.requested = size;
-        fault.offset = offset;
-        errno = fault.error;
-        return -1;
-    }
+    if (faulted(fd, size, offset)) return -1;
     return __real_pwrite(fd, data, size, offset);
+}
+
+extern "C" ssize_t __real_pwritev(int, const struct iovec*, int, off_t);
+extern "C" ssize_t __wrap_pwritev(int fd, const struct iovec* data, int count, off_t offset) {
+    std::size_t size = 0;
+    for (int i = 0; i < count; ++i) size += data[i].iov_len;
+    if (faulted(fd, size, offset)) return -1;
+    return __real_pwritev(fd, data, count, offset);
 }
 #endif
 

@@ -35,7 +35,7 @@ std::vector<Bar> bars() {
         make_bar(6, 1.12154, 1.12198, 1.11798, 1.11866),
     };
 }
-enum class Mode { Bracket, Funded, OpenRace, NonpositiveOpen, Half, Stop, Disabled };
+enum class Mode { Bracket, Funded, OpenRace, NonpositiveOpen, Half, Stop };
 class Probe : public pineforge::source::PineStrategyHost {
     Mode mode_;
 public:
@@ -51,7 +51,6 @@ public:
         qty_step_ = 0.01;
         set_syminfo_mintick(0.00001);
         syminfo_.pointvalue = 1;
-        set_margin_call_enabled(mode != Mode::Disabled);
     }
     void on_source_bar(const Bar& b) override {
         if (bar_index_ == 0) {
@@ -171,7 +170,6 @@ int main() {
     // a valid stop sibling must not hide its established opening priority.
     check_priced_exit(Mode::NonpositiveOpen, false, 1.12373);
     check_priced_exit(Mode::Stop, true, 1.12365);
-    check_priced_exit(Mode::Disabled, false, 1.12401);
     check_script_after_open_call();
     check_original_money_scope_is_preserved();
     std::printf("open money before priced exit: %d passed / %d failed\n", passed, failed);

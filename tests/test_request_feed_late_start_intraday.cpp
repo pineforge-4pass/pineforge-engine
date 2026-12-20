@@ -452,16 +452,16 @@ void row_coarser_late_feed(const char* row, const CoarserTape& tape, std::size_t
 }
 
 void row_coarser_lookahead_on(const CoarserTape& hour) {
-    const char* row = "60 lookahead_on starts at second hour";
+    const char* row = "60 lookahead_on with a feed from the second hour";
     const int before = failures;
     RequestHost full(hour.tf, true);
     run_coarser_full_feed(row, full, hour);
     if (failures == before) {
         RequestHost late(hour.tf, true);
         run_request(row, late, hour.chart, five_second_feed(hour.chart, hour.width), "5S");
-        // Only the control's second hour has feed input; one close cannot seed EMA(3).
-        // expectation corrected: 128 -> na, because a fixed-timeframe requested ta.ema warms up from its first requested bar (#1380).
-        expect_buckets(row, late, {full.bars[1]}, {na<double>()});
+        // expectation corrected: one hour -> two, because lookahead shows the same hours as
+        // without it. The chart supplies the first hour, so a late feed changes nothing.
+        expect_buckets(row, late, full.bars, full.emas);
     } else {
         std::printf("NOT COMPARED: %s: full-feed control failed (%d checks, expected 0)\n",
                     row, failures - before);

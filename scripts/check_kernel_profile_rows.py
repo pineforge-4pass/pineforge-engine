@@ -64,6 +64,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from check_lanes_cmake_d import (CheckFailure, _fence_words, _statements,
+                                 unit_test_options, unit_test_rows)
+from cmake_test_includes import registration_statements
+
 REPO = Path(__file__).resolve().parent.parent
 
 FAILURES: list[str] = []
@@ -217,6 +221,24 @@ def check_single_source(text: str, source: Path) -> None:
         fail(source, 0, 'the kernel-only filter does not call pineforge_test_is_source_bound')
 
 
+def unit_calls(lines: list[str], source: Path):
+    """Read helper calls with their locations so guards can own their aliases."""
+    try:
+        if (source.parent / 'lanes.d').is_dir():
+            commands = registration_statements(source)
+        else:
+            # A standalone block or a copy of the list file without its lanes.
+            commands = ((source, cmd) for cmd in _statements(source, '\n'.join(lines), mask_quotes=True))
+        for path, cmd in commands:
+            if cmd.name.lower() != 'pineforge_add_unit_test':
+                continue
+            target, *arguments = _fence_words(cmd)
+            options = unit_test_options(arguments)
+            yield path, cmd.line, target, options
+    except (CheckFailure, ValueError) as error:
+        raise Unparseable(f'{source}: cannot read fixture registrations: {error}') from error
+
+
 def check_blocks(lines: list[str], private: list[str], source: Path,
                  recorded: set[str]) -> dict:
     pinned = set(private)
@@ -224,12 +246,41 @@ def check_blocks(lines: list[str], private: list[str], source: Path,
     counts = {'guarded_blocks': 0, 'kernel_registered': [], 'release_registered': [],
               'kernel_absent': [], 'missing_tu': [], 'unmatched': [],
               'blocks_without_predicate': 0, 'placeholder_without_predicate': 0}
+
+    def count_row(row: str, entry: Path) -> None:
+        if row not in bound:
+            bound[row] = source_bound(entry, row, recorded)
+        counts['release_registered'].append(row)
+        if bound[row] == 'bound':
+            counts['kernel_absent'].append(row)
+        elif bound[row] == 'missing':
+            counts['missing_tu'].append(row)
+        else:
+            counts['kernel_registered'].append(row)
+
+    guarded_calls = {}
+    for path, line, target, options in unit_calls(lines, source):
+        if 'FIXTURE' in options:
+            owners = [row for row in unit_test_rows(target, options) if row in pinned]
+            if owners:
+                counts['guarded_blocks'] += 1
+                for row in owners:
+                    count_row(row, source.parent / f'{target}.cpp')
+        elif path == source:
+            # The original guard checks the program, even without a primary.
+            names = [target, *options.get('ARGS', [])[::2]]
+            guarded_calls[line - 1] = {row: target for row in names if row in pinned}
+
     for i, else_at, end in blocks(lines, source):
         body = '\n'.join(lines[i:(else_at if else_at is not None else end)])
         absent_body = '\n'.join(lines[(else_at + 1):end]) if else_at is not None else ''
-        registered = re.findall(r'pineforge_add_unit_test\((test_\w+)\)', body)
-        registered += re.findall(r'add_executable\((test_\w+)[ )]', body)
-        owners = [row for row in dict.fromkeys(registered) if row in pinned]
+        programs = {}
+        for line in range(i, else_at if else_at is not None else end):
+            programs.update(guarded_calls.get(line, {}))
+        for row in re.findall(r'add_executable\((test_\w+)[ )]', body):
+            if row in pinned:
+                programs[row] = row
+        owners = list(programs)
         if not owners:
             continue                      # not a private row block
         counts['guarded_blocks'] += 1
@@ -246,23 +297,14 @@ def check_blocks(lines: list[str], private: list[str], source: Path,
                  f'the placeholder branch does not read _pf_kernel_absent_rows for '
                  f'{", ".join(owners)}: the row would keep a skip row in a profile that '
                  f'cannot link it')
-        for row in owners:
-            if row not in bound:
-                bound[row] = source_bound(REPO / 'tests' / f'{row}.cpp', row,
-                                          recorded)
         if not absent_body.strip():
             raise Unparseable(f'{source}:{i + 1}: no placeholder branch to read')
         if 'SKIP private fixtures not present: ' not in absent_body:
             fail(source, i + 1,
                  f'the absent branch of {", ".join(owners)} has no pinned SKIP literal')
-        counts['release_registered'].extend(owners)
         for row in owners:
-            if bound[row] == 'bound':
-                counts['kernel_absent'].append(row)
-            elif bound[row] == 'missing':
-                counts['missing_tu'].append(row)
-            else:
-                counts['kernel_registered'].append(row)
+            directory = REPO / 'tests' if programs[row] == row else source.parent
+            count_row(row, directory / f'{programs[row]}.cpp')
     # Every pinned private row must be registered by one of those blocks: a
     # bare registration would build against the kernel-only archive.
     unmatched = sorted(pinned - set(counts['release_registered']))

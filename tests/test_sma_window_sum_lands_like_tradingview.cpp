@@ -1,6 +1,6 @@
 // Regression pin: the exact window sum lands where TradingView's does.
 //
-// On NYSE:F 15m at 2025-05-16 14:15 UTC, the 20 closes below sum to 214.8 in
+// On NYSE:US_EQ_B 15m at 2025-05-16 14:15 UTC, the 20 closes below sum to 214.8 in
 // decimal, and the bar's close is 10.74. TradingView's ta.sma(close, 20) on
 // that bar (checked 2026-11-27, issue #1017) puts the average ONE binary64
 // step under 10.74, the same value the engine computes. So this pins the binary64 results, not the decimal ones: a change
@@ -15,7 +15,7 @@
 
 namespace {
 constexpr int length = 20;
-// NYSE:F 15m, nyse-f-15m.csv:26292-26313, close column in feed order.
+// NYSE:US_EQ_B 15m, nyse-us_eq_b-15m.csv:26292-26313, close column in feed order.
 // The first 20 end at 1747403100000; the last 20 end at 1747404900000.
 constexpr std::array closes{
     10.75,  10.715, 10.735, 10.735, 10.735, 10.75, 10.735, 10.705,

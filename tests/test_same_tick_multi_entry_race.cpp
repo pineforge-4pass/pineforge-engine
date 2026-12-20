@@ -7,21 +7,16 @@
  * "Wyckoff Swing Long"/"Wyckoff Swing Short"), pyramiding=0 (engine
  * pyramiding_=1), percent-of-equity sizing, each entry paired with a
  * strategy.exit(from_entry=<its id>) bracket. When both blocks fire on the
- * SAME bar, both market entries fill at the SAME tick (next bar's open).
+ * SAME bar, both market calls are due at the next bar's open.
  *
- * TV's behaviour — validated 26/26 against every in-window race in the
+ * Earlier record — 26/26 against every in-window race in the
  * multi-entry breakout probe's tv_trades.csv export (qty arithmetic to 1e-4, operative
  * bracket prices to the cent; audit artifacts scorecard.py / qtytest.py /
  * reversals.py, 2026-07-02 tv-ceiling audit):
  *
- *   R*: same-tick entries fill SEQUENTIALLY in script-call order, each at
- *   plain percent-of-equity qty; reversal augmentation (close-opposite-
- *   then-enter extra qty) attaches ONLY to the LAST same-direction entry
- *   of the tick; pyramiding=0 rejects an entry executing while the
- *   position is already in that direction (evaluated at execution time,
- *   against the sequentially-updated position); the fill that crosses
- *   zero / opens from flat owns the entry ID; strategy.exit(from_entry=X)
- *   brackets bind to id X even when X's paired entry call was rejected.
+ *   TradingView reading 2026-12-11 (o33, o33b on this harness); the earlier record could not be reproduced.
+ *   Against an opposite lot the first entry closes that lot in one row
+ *   and opens its own full quantity under its own id. The second does not trade.
  *
  * Observable TV trade-list rows per race class (this is what the engine
  * must reproduce — TV reports the old lot's close as ONE row at the shared
@@ -29,22 +24,10 @@
  *
  *   A flat at fill:      first entry opens at q_plain and owns its id;
  *                        the later entry is pyramiding-rejected.
- *   B opposite |pos| > q: old lot exits in ONE row with exit signal =
- *                        FIRST entry id; the new lot opens at q_plain
- *                        under the LAST entry id (total traded |pos|+q).
- *   C opposite |pos| < q: the FIRST entry's single plain fill crosses
- *                        zero: old lot exits (signal = first id), the
- *                        REMAINDER (q - |pos|) opens under the FIRST id;
- *                        the later entry is pyramiding-rejected.
+ *   B opposite |pos| > q and C opposite |pos| < q: the first entry
+ *                        trades |pos| + q and owns the new lot of q.
  *   D same direction:    no entry executes; the live lot's bracket is
  *                        refreshed via from_entry binding.
- *
- * Pre-fix engine behaviour (dual-lot desync seeds): the first entry fill
- * took flip_market_position_to — closing the whole opposite position and
- * opening a FULL q_plain lot under the FIRST id. Class B then bound the
- * WRONG bracket (first id instead of last id); class C opened q_plain
- * instead of the remainder (synthetic q_plain 200 - held 195 = 5,
- * where the old path opens 200), seeding tiny-qty stale-remainder chains.
  */
 
 #include <cmath>
@@ -220,10 +203,9 @@ static void test_flat_race_first_id_wins_plain_qty() {
 }
 
 // Class B — opposite position larger than q_plain: the old lot exits in ONE
-// row attributed to the FIRST entry id; the new lot opens at q_plain under
-// the LAST entry id; total traded = |pos| + q_plain.
-static void test_reversal_race_last_id_owns_entry() {
-    std::printf("test_reversal_race_last_id_owns_entry\n");
+// row attributed to the first entry; its new lot is the full q_plain.
+static void test_first_entry_reverses_larger_position() {
+    std::printf("test_first_entry_reverses_larger_position\n");
     RaceProbe p;
     p.seed_bar = 0;
     p.seed_is_long = false;
@@ -245,23 +227,21 @@ static void test_reversal_race_last_id_owns_entry() {
     CHECK(near(closed_seed, 300.0, 1e-9));
     CHECK(exit_sig_first);
 
-    // New long lot: q_plain under the LAST id (audit rule R*: the fill that
-    // crosses zero owns the entry ID; augmentation attaches to the LAST
-    // same-direction entry of the tick).
+    // expectation corrected: Wyckoff Long -> Long, because the first entry owns the new lot.
+    // TradingView reading 2026-12-11 (o33, o33b on this harness); the earlier record could not be reproduced.
+    CHECK(p.closed.size() == 1);
     CHECK(p.final_side == PositionSide::LONG);
     CHECK(p.open_lots.size() == 1);
     if (p.open_lots.size() == 1) {
-        CHECK(p.open_lots[0].first == "Wyckoff Long");
+        CHECK(p.open_lots[0].first == "Long");
         CHECK(near(p.open_lots[0].second, 200.0, 1e-9));
     }
 }
 
-// Class B bracket binding: the operative bracket must be the LAST entry's
-// from_entry bracket (limit 110), not the first's (limit 105). A bar
-// touching 106 must NOT exit; the 111 bar exits at 110 via the last id's
-// bracket.
-static void test_reversal_race_operative_bracket_is_last() {
-    std::printf("test_reversal_race_operative_bracket_is_last\n");
+// TradingView reading 2026-12-11 (o33b, 19daa694, both firing brackets):
+// the first entry opens the lot, so its own bracket closes it.
+static void test_reversal_race_first_entry_bracket_fires() {
+    std::printf("test_reversal_race_first_entry_bracket_fires\n");
     RaceProbe p;
     p.seed_bar = 0;
     p.seed_is_long = false;
@@ -269,31 +249,27 @@ static void test_reversal_race_operative_bracket_is_last() {
     p.race_bar = 2;
     p.race_is_long = true;
     auto bars = flat_feed(7);
-    bars[4].high = 106.0;    // would fire the WRONG bracket (limit 105)
-    bars[5].high = 111.0;    // fires the correct bracket (limit 110)
+    bars[4].high = 106.0;    // reaches only the first limit
+    bars[5].high = 111.0;    // also reaches the second, after the lot closed
     p.run(bars.data(), (int)bars.size());
 
-    // The long lot must survive bar 4 untouched and exit at 110 on bar 5.
+    // expectation corrected: 110 -> 105, because X1 closes the lot (o33b :20, :23).
     bool found_bracket_exit = false;
     for (const auto& t : p.closed) {
-        if (t.entry_id == "Wyckoff Long") {
+        if (t.entry_id == "Long") {
             found_bracket_exit = true;
-            CHECK(t.exit_id == "Wyckoff Long Exit");
-            CHECK(near(t.exit_price, 110.0, 1e-9));
+            CHECK(t.exit_id == "Long Exit");
+            CHECK(near(t.exit_price, 105.0, 1e-9));
         }
-        // No trade may exit through the first entry's bracket at 105.
-        CHECK(!(t.exit_id == "Long Exit"));
+        CHECK(t.entry_id != "Wyckoff Long" && t.exit_id != "Wyckoff Long Exit");
     }
     CHECK(found_bracket_exit);
     CHECK(p.final_side == PositionSide::FLAT);
 }
 
-// Class C — opposite position smaller than q_plain: the FIRST entry's plain
-// fill crosses zero; the old lot exits with the first id's signal and the
-// REMAINDER (q_plain - |pos|) opens under the FIRST id; the later entry is
-// pyramiding-rejected against the sequentially-updated position.
-static void test_reversal_race_remainder_crosses_zero_first_id() {
-    std::printf("test_reversal_race_remainder_crosses_zero_first_id\n");
+// Class C — the first entry closes the smaller lot and opens its own quantity.
+static void test_first_entry_reverses_smaller_position() {
+    std::printf("test_first_entry_reverses_smaller_position\n");
     RaceProbe p;
     p.seed_bar = 0;
     p.seed_is_long = true;
@@ -314,14 +290,14 @@ static void test_reversal_race_remainder_crosses_zero_first_id() {
     CHECK(near(closed_seed, 50.0, 1e-9));
     CHECK(exit_sig_first);
 
-    // Remainder short: q_plain(200) - 50 = 150 under the FIRST id, and the
-    // later entry must NOT have added a second lot (TV total traded on the
-    // tick = q_plain, not q_plain + q_plain).
+    // expectation corrected: 150 -> 200, because closing the seed does not reduce the entry's own size.
+    // TradingView reading 2026-12-11 (o33, o33b on this harness); the earlier record could not be reproduced.
+    CHECK(p.closed.size() == 1);
     CHECK(p.final_side == PositionSide::SHORT);
     CHECK(p.open_lots.size() == 1);
     if (p.open_lots.size() == 1) {
         CHECK(p.open_lots[0].first == "Short");
-        CHECK(near(p.open_lots[0].second, 150.0, 1e-9));
+        CHECK(near(p.open_lots[0].second, 200.0, 1e-9));
     }
 }
 
@@ -454,7 +430,7 @@ static void test_poc_close_batch_then_sequential_entries() {
     for (const auto& t : p.closed) {
         if (t.entry_id == "Seed") {
             closed_seed += t.qty;
-            if (t.exit_id.rfind("__close__", 0) != 0) closed_by_close = false;
+            if (t.exit_id != "Close entry(s) order Seed") closed_by_close = false;
         }
     }
     CHECK(near(closed_seed, 50.0, 1e-9));
@@ -506,9 +482,9 @@ static void test_single_entry_reversal_unchanged() {
 
 int main() {
     test_flat_race_first_id_wins_plain_qty();
-    test_reversal_race_last_id_owns_entry();
-    test_reversal_race_operative_bracket_is_last();
-    test_reversal_race_remainder_crosses_zero_first_id();
+    test_first_entry_reverses_larger_position();
+    test_reversal_race_first_entry_bracket_fires();
+    test_first_entry_reverses_smaller_position();
     test_unbracketed_primary_reversal_keeps_full_qty();
     test_unbracketed_later_reversal_keeps_full_qty();
     test_partial_primary_bracket_keeps_full_qty();

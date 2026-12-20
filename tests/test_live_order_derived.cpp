@@ -97,7 +97,8 @@ void test_explicit_bracket() {
     CHECK(near(stop, 98.0) && near(limit, 103.0) && std::isnan(trail));
     CHECK(near(s1.position_avg_price(), 100.0));
     CHECK(s1.position_cycle_seq() >= 1);
-    CHECK(near(s1.trail_best_price(), 100.0));   // long: max(fill, bar.high)
+    // expectation corrected: 100 -> NaN, because neither bracket leg trails.
+    CHECK(std::isnan(s1.trail_best_price()));
 
     // C ABI: same values through the exports; NULL handle -> -1 / NaN / 0.
     pf_strategy_t h = &s1;
@@ -109,7 +110,8 @@ void test_explicit_bracket() {
     CHECK(near(stop, 98.0) && near(limit, 103.0) && std::isnan(trail));
     CHECK(near(strategy_position_avg_price(h), 100.0));
     CHECK(strategy_position_cycle_seq(h) == s1.position_cycle_seq());
-    CHECK(near(strategy_trail_best_price(h), 100.0));
+    // expectation corrected: 100 -> NaN, because the bracket has no trail.
+    CHECK(std::isnan(strategy_trail_best_price(h)));
     CHECK(strategy_pending_order_fill_qty(nullptr, 0, 100.0, &qty, &close_only, &partition) == -1);
     CHECK(strategy_pending_order_level_resolved(nullptr, 0) == -1);
     CHECK(strategy_pending_order_effective_levels(nullptr, 0, &stop, &limit, &trail) == -1);
@@ -303,7 +305,8 @@ void test_trail_activation_short() {
     // Short: dir = -1 -> limit = 100 - 3 = 97, stop = 100 + 2 = 102,
     // trail activation = 100 - 50 * 0.01 = 99.5.
     CHECK(near(limit, 97.0) && near(stop, 102.0) && near(trail, 99.5));
-    CHECK(near(s.trail_best_price(), 100.0));   // short: min(fill, bar.low)
+    // expectation corrected: 100 -> NaN, because the short has not reached 99.5.
+    CHECK(std::isnan(s.trail_best_price()));
 }
 // ---------------------------------------------------------------------------
 // F. Round-8 family S same-bar MARKET transaction (PendingOrder::sbmt_member;

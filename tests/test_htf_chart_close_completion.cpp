@@ -1,20 +1,20 @@
 // request.security intraday HTF buckets complete on the calling CHART bar
 // whose close reaches the bucket end, and on an exchange session's last chart
 // bar at an early close (round 8, family P: the multi-timeframe scoring
-// strategy on the NYSE:F / CME_MINI:ES1! / NQ1! 15m lanes; lab tv
-// famp-sense-f15full / es15full / nq15full vs the engine's @pf-trace,
+// strategy on the NYSE:US_EQ_B / CME_MINI:ES1! / NQ1! 15m lanes; lab tv
+// famp-sense-us_eq_b15full / es15full / nq15full vs the engine's @pf-trace,
 // 2026-09-05).
 //
 // On the split-feed path (a 15m chart whose request.security evaluators are
 // fed the lane's 1m auxiliary slice) the aggregator's count / real-end /
 // session-close rules all key on the 1m bars. When a chart bar's slice does
-// not reach its last minute (NYSE:F prints no 18:14Z minute on 2025-04-17: the
+// not reach its last minute (NYSE:US_EQ_B prints no 18:14Z minute on 2025-04-17: the
 // slice ends 18:13Z) the "15" bucket of that chart bar, and a "60" / "240"
 // bucket ending there, completed only when the NEXT chart bar's first minute
 // crossed the boundary -- one chart bar after TradingView, whose chart bar
 // closes at the bucket end regardless (the engine read highest(20)[1] over
 // the window ending one bar earlier on 20 "15", 6 "60" and 5 "240" bars of
-// F@15; every lagged bar's own slice lacked its final minute). On CME the
+// US_EQ_B@15; every lagged bar's own slice lacked its final minute). On CME the
 // same shape is the early close: the 240 bucket left open at the 12:00 CT
 // Independence-Day / Juneteenth / Black-Friday / Christmas-Eve close, or the
 // 12:15 CT Good-Friday close, read one session late.
@@ -23,7 +23,7 @@
 //   1. chart-close completion: the input bar is the bucket's last (the next
 //      input bar lies beyond the bucket) and the calling chart bar's nominal
 //      close reaches the bucket end -> the bucket completes on that input bar,
-//      on any session kind; without a calling close (single-feed runs pass 0)
+//      on any session kind; without a calling close (as on a single feed)
 //      the bucket waits for the boundary bar exactly as before;
 //   2. early-close completion: on an exchange calendar (early_close_completes)
 //      the next input bar opening a later session-day completes the bucket the
@@ -37,6 +37,7 @@
 #include <pineforge/timeframe.hpp>
 #include <pineforge/bar.hpp>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <string>
@@ -101,7 +102,7 @@ std::vector<std::pair<int64_t, int64_t>> drive(TimeframeAggregator& agg,
     std::vector<std::pair<int64_t, int64_t>> completions;
     for (std::size_t i = 0; i < bars.size(); ++i) {
         const int64_t next = (i + 1 < bars.size()) ? bars[i + 1].timestamp : tail_next;
-        int64_t calling_close = 0;
+        std::optional<int64_t> calling_close;
         if (chart_seconds > 0) {
             const int64_t grid = static_cast<int64_t>(chart_seconds) * 1000;
             calling_close = (bars[i].timestamp / grid) * grid + grid;
@@ -124,7 +125,7 @@ int completions_of(const std::vector<std::pair<int64_t, int64_t>>& c, int64_t bu
     return n;
 }
 
-// 1. NYSE:F 2025-05-14: the 12:30-13:30 ET hour (16:30-17:30Z) whose slice
+// 1. NYSE:US_EQ_B 2025-05-14: the 12:30-13:30 ET hour (16:30-17:30Z) whose slice
 //    lacks the 17:29Z minute. TradingView finalizes it on the 17:15Z chart
 //    bar (its close 17:30Z is the bucket end); with the calling close the
 //    aggregator completes it on the 17:28Z minute, the slice's last; without
@@ -198,7 +199,7 @@ void test_chart_close_completes_thin_hour() {
     }
 }
 
-// 2. Early close. NYSE:F Thu 2025-07-03 closes 13:00 ET (17:00Z): the '240'
+// 2. Early close. NYSE:US_EQ_B Thu 2025-07-03 closes 13:00 ET (17:00Z): the '240'
 //    bucket 13:30-17:30Z holds 3.5 hours; the next chart bar is Mon 07-07
 //    09:30 ET. TradingView finalizes the bucket on the session's last chart
 //    bar (16:45Z); the calling close 17:00Z does not reach the bucket end, so
@@ -275,7 +276,7 @@ void test_early_close_completes_singleton_bucket() {
         CHECK(completed_on(c, noon, noon));
         CHECK(completions_of(c, noon) == 1);
         // The reopen bar opens a fresh bucket without re-emitting the noon one.
-        AggregatedBar re = h60.feed(bar_at(reopen, 10.0), reopen + 15 * kMinute, 0);
+        AggregatedBar re = h60.feed(bar_at(reopen, 10.0), reopen + 15 * kMinute);
         CHECK(!re.is_complete);
     }
     {
@@ -284,7 +285,7 @@ void test_early_close_completes_singleton_bucket() {
         auto c = drive(h60, bars, reopen, 0);
         CHECK(!completed_on(c, noon, noon));
         CHECK(completions_of(c, noon) == 0);
-        AggregatedBar re = h60.feed(bar_at(reopen, 10.0), reopen + 15 * kMinute, 0);
+        AggregatedBar re = h60.feed(bar_at(reopen, 10.0), reopen + 15 * kMinute);
         CHECK(re.is_complete && re.bar.timestamp == noon);
     }
     // A singleton that is NOT the session's last bar keeps waiting: on a
@@ -303,23 +304,110 @@ void test_early_close_completes_singleton_bucket() {
     }
 }
 
-#ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
-// 3. End to end on the split feed: the "60" bucket ending at the 17:15Z
-//    chart bar (whose slice lacks 17:29Z) is published before that chart
-//    bar's body runs, so the body's [1] window is TradingView's.
+void test_full_width_chart_windows() {
+    struct Chart final : source::PineStrategyHost {
+        std::vector<Bar> seen;
+        void on_source_bar(const Bar& bar) override {
+            // Two windows on each of two days give indices 0..3. Only
+            // the fourth callback has three bars before it.
+            CHECK(pine_last_bar_index() == 3);
+            CHECK(barstate_islast_ == (seen.size() == 3));
+            seen.push_back(bar);
+        }
+    } host;
+    host.set_syminfo_timezone("UTC");
+    host.set_syminfo_session("1500-0500,0845-1345");
+    std::vector<Bar> bars;
+    // A comma restarts the 1440-minute grid twice per day. Unit volumes
+    // count (9 + 5) * 4 = 56 quarters overnight and (13 - 8) * 4 = 20 by day.
+    const auto night = utc_ms(2025, 6, 2, 15);
+    const auto morning = utc_ms(2025, 6, 3, 8, 45);
+    const int64_t opens[] = {night, morning, night + 1440 * kMinute, morning + 1440 * kMinute};
+    constexpr int counts[] = {56, 20, 56, 20};
+    for (int i = 0; i < 4; ++i)
+        for (int j = 0; j < counts[i]; ++j)
+            bars.push_back(bar_at(opens[i] + j * 15 * kMinute, 100));
+    host.run(bars.data(), static_cast<int>(bars.size()), "15", "1440");
+    if (!host.last_error().empty() || host.seen.size() != 4) {
+        std::printf("NOT COMPARED: expected 4 chart bars without error, got %zu, '%s'\n",
+                    host.seen.size(), host.last_error().c_str());
+        ++tests_failed;
+        return;
+    }
+    for (int i = 0; i < 4; ++i) {
+        CHECK(host.seen[i].timestamp == opens[i]);
+        CHECK(host.seen[i].volume == counts[i]);
+    }
+}
+
 class OrderProbe final : public pineforge::source::PineStrategyHost {
 public:
     std::vector<std::pair<std::string, int64_t>> events;
+    std::vector<Bar> completed;
     void configure_security_evaluators() override {
         security_eval_states_.clear();
         register_security_eval(0, "60", input_tf_, false, false);
     }
     void evaluate_security(int sec_id, const Bar& bar, bool is_complete) override {
-        if (sec_id == 0 && is_complete) events.emplace_back("h60", bar.timestamp);
+        if (sec_id == 0 && is_complete) {
+            events.emplace_back("h60", bar.timestamp);
+            completed.push_back(bar);
+        }
     }
     void on_source_bar(const Bar& bar) override { events.emplace_back("bar", bar.timestamp); }
 };
 
+// #1616: the regular session does not trim the supplied chart.
+void test_hourly_closes_outside_regular_session() {
+    constexpr double opens[] = {1, 3, 5, 7, 9};
+    constexpr double children[][4] = {
+        {1, 2, 3, 3}, {4, 5, 6, 6}, {7, 8, 9, 9}, {10, 11, 12, 12}, {13, 14, 15, 15},
+    };
+    constexpr double expected[] = {3, 6, 9, 12, 15};
+    std::vector<Bar> chart;
+    for (int hour = 0; hour < 5; ++hour) {
+        double open = opens[hour];
+        for (double close : children[hour]) {
+            const auto at = static_cast<int64_t>(chart.size()) * 15 * kMinute;
+            chart.push_back({open, std::max(open, close), std::min(open, close), close, 1, at});
+            open = close;
+        }
+    }
+    for (const char* session : {"0100-0300", "0000-0500"}) {
+        OrderProbe probe;
+        probe.set_syminfo_timezone("UTC");
+        probe.set_syminfo_session(session);
+        probe.run(chart.data(), static_cast<int>(chart.size()), "15", "15");
+        if (!probe.last_error().empty() || probe.completed.size() != 5) {
+            std::printf("NOT COMPARED: %s expected 5 completed hours, got %zu; %s\n",
+                        session, probe.completed.size(), probe.last_error().c_str());
+            ++tests_failed;
+            continue;
+        }
+        for (int hour = 0; hour < 5; ++hour) {
+            const Bar& bar = probe.completed[hour];
+            const int64_t label = hour * 60 * kMinute;
+            if (bar.timestamp != label) {
+                std::printf("NOT COMPARED: %s hour %d expected label %lld, got %lld\n",
+                            session, hour, static_cast<long long>(label),
+                            static_cast<long long>(bar.timestamp));
+                ++tests_failed;
+                continue;
+            }
+            if (bar.close != expected[hour])
+                std::printf("  %s hour %d expected close %g, got %g\n",
+                            session, hour, expected[hour], bar.close);
+            CHECK(bar.open == opens[hour]);
+            CHECK(bar.close == expected[hour]);
+            CHECK(bar.volume == 4);  // :30 and :45 repeat a price; all four must contribute.
+        }
+    }
+}
+
+#ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
+// 3. End to end on the split feed: the "60" bucket ending at the 17:15Z
+//    chart bar (whose slice lacks 17:29Z) is published before that chart
+//    bar's body runs, so the body's [1] window is TradingView's.
 void test_split_feed_publishes_before_the_chart_body() {
     std::printf("3. split feed: the thin hour is published before its last chart bar's body\n");
     std::vector<Bar> chart;
@@ -422,6 +510,8 @@ void test_calendar_last_chart_slot() {
 }  // namespace
 
 int main() {
+    test_full_width_chart_windows();
+    test_hourly_closes_outside_regular_session();
     test_calendar_last_chart_slot();
     test_chart_close_completes_thin_hour();
     test_early_close_completes_on_exchange_only();

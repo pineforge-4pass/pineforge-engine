@@ -377,12 +377,12 @@ class OrderEventTracker {
 public:
     void sync_after_warmup(pineforge::NativeStrategyHost& host) {
         event_cursor_ = 0;
-        const auto ws = host.native_event_window_start();
+        const auto ws = host.native_order_event_window_start();
         if (ws > 1) event_cursor_ = ws - 1;
-        for (const auto& m : host.native_events(event_cursor_)) {
+        for (const auto& m : host.native_order_events(event_cursor_)) {
             event_cursor_ = std::max(event_cursor_, m.ordinal);
         }
-        host.native_acknowledge_events(std::numeric_limits<std::uint64_t>::max());
+        host.native_acknowledge_order_events(event_cursor_);
     }
 
     void drain(pineforge::NativeStrategyHost& host,
@@ -393,17 +393,17 @@ public:
                const std::string& symbol,
                const std::string& timeframe,
                std::vector<Event>& out) {
-        const auto ws = host.native_event_window_start();
+        const auto ws = host.native_order_event_window_start();
         if (ws > 1 && ws - 1 > event_cursor_) {
             throw std::runtime_error(
                 "order-events: kernel command journal retired past tracker cursor (window_start=" +
                 std::to_string(ws) + ", cursor=" + std::to_string(event_cursor_) + ")");
         }
-        const auto market_events = host.native_events(event_cursor_);
+        const auto market_events = host.native_order_events(event_cursor_);
         const std::int64_t fallback_ts = host.native_decision_floor();
         drain_events(market_events, fallback_ts, fills, fallback_bar_index,
                      deployment, strategy_name, symbol, timeframe, out);
-        host.native_acknowledge_events(event_cursor_);
+        host.native_acknowledge_order_events(event_cursor_);
     }
 
     void drain_events(const std::vector<pineforge::NativeMarketEvent>& market_events,
@@ -851,7 +851,9 @@ public:
                     emit_record("order_arm", ev.ordinal, bar, ts, std::move(order));
                 },
                 [&](const no::TermsResolvedEvent&) {},
-                [&](const no::MarginCallEvent&) {},
+                // The call's fill reaches `out` through the ExecutionAppliedEvent the receipt
+                // names (`applied`); the v1 order-event schema has no margin call record.
+                [&](const no::MarginCallReceipt&) {},
                 [&](const no::NativeRiskEvent&) {},
             }, *m.command);
         }

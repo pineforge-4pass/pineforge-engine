@@ -55,7 +55,7 @@ def drop_row(adr: str, first_cell_prefix: str) -> str:
 
 # project()'s price-tick assignment: every adapter mutation below inserts after
 # it. If it moves, the mutations must fail here instead of passing unchanged.
-ADAPTER_ANCHOR = "    spec.price_tick = staged.syminfo.finest_tick();"
+ADAPTER_ANCHOR = "    spec.price_tick = staged.syminfo.mintick;"
 
 
 def mutate_adapter(addition: str) -> str:
@@ -109,7 +109,7 @@ class NativeFeatureRulings(unittest.TestCase):
                                  f"({rulings.ADR}, between the native-feature-rulings markers)"])
 
     def test_a_ruling_outliving_an_adapter_declaration_fails(self):
-        mutated = mutate_adapter("\n    spec.price_grid = NativePriceGrid::QuantizeFills;")
+        mutated = mutate_adapter("\n    spec.price_grid = NativePriceGrid::QuantizeFillsAndTriggers;")
         self.assertNotEqual(mutated, ADAPTER)
         found = findings(adapter=mutated)
         self.assertEqual(len(found), 1)
@@ -136,6 +136,43 @@ class NativeFeatureRulings(unittest.TestCase):
         # The adapter's own `risk_` state is a different identifier and stays clean.
         self.assertFalse(rulings.assigned_through_any_object("risk_.halted = true;", "risk"))
         self.assertFalse(rulings.assigned_through_any_object("if (a.risk == b) {}", "risk"))
+
+    def test_ruled_member_writes_follow_the_declared_receiver(self):
+        # Change the receiver type, keeping the member write identical. A named
+        # receiver can have the opposite type to the enclosing method's this.
+        run, spec = "OrderLink::Run", "NativeRunSpec"
+        for owner, parameter, receiver, stale in (
+                (run, spec, "", False),
+                (spec, run, "", True),
+                (run, spec, "this->", False),
+                (spec, run, "this->", True),
+                (spec, run + "&", "other.", False),
+                (run, spec, "other.", True),
+                (run, spec + "*", "other->", True)):
+            with self.subTest(owner=owner, parameter=parameter, receiver=receiver):
+                method = (f"\nvoid {owner}::reset({parameter} other) {{"
+                          f" if (enabled) {{ {receiver}risk = {{}}; }} }}\n")
+                found = findings(source_layer=SOURCE_LAYER + method)
+                if stale:
+                    self.assertEqual(len(found), 1, found)
+                    self.assertIn("risk: stale ruling -- the source layer assigns", found[0])
+                else:
+                    self.assertEqual(found, [])
+
+        local = "\nvoid OrderLink::reset() { Run other(host_, config); other.risk = {}; }\n"
+        self.assertEqual(findings(source_layer=SOURCE_LAYER + local), [])
+
+        # An inline body can precede its member declaration. Only the field's
+        # declared type distinguishes these two holders.
+        for kind, stale in (("pine::orders::Risk", False), ("std::optional<NativeRiskLimits>", True)):
+            holder = ("struct Run { void reset() { risk = {}; } "
+                      f"{kind} risk{{}}; }};")
+            self.assertEqual(rulings.assigned_through_any_object(holder, "risk"), stale)
+        self.assertTrue(rulings.assigned_through_any_object(
+            "void NativeRunSpec::add() { subscriptions.push_back({}); }", "subscriptions"))
+        self.assertFalse(rulings.assigned_through_any_object(
+            "void NativeRunSpec::add(Buffer& subscriptions) { subscriptions.push_back({}); }",
+            "subscriptions"))
 
     def test_a_second_spec_construction_site_fails(self):
         found = findings(source_layer=SOURCE_LAYER + "\nvoid other() { NativeRunSpec second; }\n")

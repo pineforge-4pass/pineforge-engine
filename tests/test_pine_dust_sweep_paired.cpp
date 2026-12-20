@@ -1,27 +1,12 @@
-// R5 wave H, lane H-MEASURE, row G2-32: the Pine source host's 1e-10 lot
-// sweep, measured beside the kernel's settlement.
-//
-// After every applied execution PineStrategyHost::on_native_applied erases
-// any lot of at most kQtyEpsilon (1e-10) from the book it shares with the
-// kernel (pyramid_entries_, position_qty_, position_entry_price_,
-// position_entry_count_), with no closing row and no event, and resets the
-// position when nothing is left. The kernel's settlement keeps any positive
-// remainder as a lot, and a bare NativeStrategyHost keeps it.
-//
-// ab9714be's rule (src/engine_orders.cpp settle_position_after_partial_exit,
-// :531-541, beside the settlement's `split.kept > 0.0` survivors) reset only a
-// WHOLE book of at most kQtyEpsilon; a dust lot beside a live one survived.
-// The sweep is therefore not a restatement of it: it also erases a dust lot
-// inside a live book (section 2).
+// Fractional closes on the native and Pine books. The explicit sale
+// leaves one sizing step on the second lot.
 //
 // What TradingView does with such a remnant (section 3): the `lab tv` tape
 // hm-g232-decimal-dust (the full range covered;
 // fixtures/g232_decimal_dust) buys 0.1, 0.2 and 1.0 and sells 0.3 every day.
 // TradingView's decimal quantities close the 0.1 and 0.2 lots whole and leave
-// the 1.0 lot alone, three rows a day. In binary64 0.1 + 0.2 exceeds 0.3, so
-// the kernel's FIFO split leaves a 2.8e-17 remnant of the 0.2 lot beside the
-// 1.0 lot; the Pine host sweeps it and books TradingView's twelve rows, the
-// bare host keeps it and books it as a row of its own at the flatten.
+// the 1.0 lot alone, three rows a day. Both hosts spend integer steps, so
+// binary64 subtraction must not create an extra closing row on either host.
 //
 // Sections 1 and 2 are the fractional-close probes probe_dust / probe_dust3 (a sell of
 // 2 - 1e-11 against two and three 1-unit lots), pinned on both hosts.
@@ -116,8 +101,6 @@ public:
         if (i < lots_) strategy_entry("L" + std::to_string(i), true);
         if (i == lots_) strategy_order("S", false, kSell);
     }
-    using BacktestEngine::pyramid_entries_;
-    using BacktestEngine::position_qty_;
 private:
     int lots_;
 };
@@ -130,8 +113,6 @@ public:
         if (calls_ == lots_) (void)submit_market({no::Transact{-kSell}, "S", ""});
         ++calls_;
     }
-    using BacktestEngine::pyramid_entries_;
-    using BacktestEngine::position_qty_;
 private:
     int lots_;
     int calls_ = 0;
@@ -151,36 +132,36 @@ void test_audit_shapes() {
         CHECK(bare.last_error().empty());
         const auto pine_lots = pine.native_open_lots(bars.back().close);
         const auto bare_lots = bare.native_open_lots(bars.back().close);
+        const auto pine_position = pine.physical_position();
+        const auto bare_position = bare.physical_position();
         std::printf("  %d lots: pine rows=%d lots=%zu position=%.17g | bare rows=%d lots=%zu position=%.17g\n",
-                    lots, pine.trade_count(), pine_lots.size(), pine.position_qty_,
-                    bare.trade_count(), bare_lots.size(), bare.position_qty_);
-        // Both books charge the sell exactly: rows 1 and 0.99999999999.
+                    lots, pine.trade_count(), pine_lots.size(), pine_position.signed_units,
+                    bare.trade_count(), bare_lots.size(), bare_position.signed_units);
+        // The native sale of 2 - 1e-11 still cuts at 1e-8.
+        constexpr double sold = 199'999'999 * 1e-8;
+        // expectation corrected: 1.99999999 -> 1.99999, because the sixth
+        // digit is at 0.00001. After one whole lot, 0.99999 sells from
+        // the next lot and 0.00001 (1,000 book units) remains.
+        constexpr double remainder = 1'000 * 1e-8;
         for (const BacktestEngine* host : {static_cast<const BacktestEngine*>(&pine),
                                            static_cast<const BacktestEngine*>(&bare)}) {
             CHECK(host->trade_count() == 2);
             if (host->trade_count() == 2) {
                 CHECK(host->get_trade(0).qty == 1.0);
-                CHECK(near(host->get_trade(1).qty, 0.99999999999, 1e-15));
+                CHECK(near(host->get_trade(1).qty, (host == &pine ? 99'999'000 : 99'999'999) * 1e-8, 1e-15));
             }
         }
-        if (lots == 2) {
-            // Whole book: the Pine host resets flat -- ab9714be's rule too.
-            CHECK(pine_lots.empty());
-            CHECK(pine.position_qty_ == 0.0);
-            CHECK(bare_lots.size() == 1);
-            if (bare_lots.size() == 1) CHECK(near(bare_lots[0].signed_units, 1.000000082740371e-11, 1e-24));
-        } else {
-            // A dust lot INSIDE a live book: the Pine host erases it; the
-            // kernel (and ab9714be's settle rule) keep it.
-            CHECK(pine_lots.size() == 1);
-            CHECK(pine.position_qty_ == 1.0);
-            CHECK(bare_lots.size() == 2);
-            CHECK(near(bare.position_qty_, 1.00000000001, 1e-15));
-            if (bare_lots.size() == 2) {
-                CHECK(near(bare_lots[0].signed_units, 1.000000082740371e-11, 1e-24));
-                CHECK(bare_lots[1].signed_units == 1.0);
-            }
-        }
+        // derived from rule 18 and the 1e-8 unit
+        const auto survivors = static_cast<std::size_t>(lots - 1);
+        CHECK(pine_lots.size() == survivors);
+        CHECK(bare_lots.size() == survivors);
+        CHECK(pine_position.signed_units == (lots == 2 ? remainder : 100'001'000 * 1e-8));
+        CHECK(near(bare_position.signed_units, lots - sold, 1e-15));
+        if (!pine_lots.empty()) CHECK(pine_lots[0].signed_units == remainder);
+        // expectation corrected: 2.0 - sold -> 1e-8, because the FIFO cut
+        // spends 199,999,999 of 200,000,000 steps (rules :191, :207).
+        if (!bare_lots.empty()) CHECK(near(bare_lots[0].signed_units, 1e-8, 1e-24));
+        if (lots == 3 && bare_lots.size() == 2) CHECK(bare_lots[1].signed_units == 1.0);
     }
 }
 
@@ -313,9 +294,18 @@ void test_decimal_tape() {
         CHECK(near(p.exit_price, tv[i].exit, 1e-6));
         CHECK(near(p.qty, tv[i].qty, 1e-9));
     }
-    // The bare host keeps the remnant and closes it as a fourth row a day.
-    CHECK(bare_rows.size() == 16);
-    CHECK(bare_dust_rows == 4);
+    // expectation corrected: 16 -> 12 rows and 4 -> 0 dust rows, because
+    // the sale spends both lots exactly (rules :191, :207; the three rows
+    // per day in hm-g232-decimal-dust/tv_trades.csv).
+    CHECK(bare_rows.size() == 12);
+    CHECK(bare_dust_rows == 0);
+    if (tv.size() != 12 || bare_rows.size() != tv.size()) {
+        std::printf("NOT COMPARED: expected 12 rows, TradingView=%zu bare=%zu\n",
+                    tv.size(), bare_rows.size());
+        return;
+    }
+    for (std::size_t i = 0; i < tv.size(); ++i)
+        CHECK(near(bare_rows[i].qty, tv[i].qty, 1e-9));
 }
 
 }  // namespace

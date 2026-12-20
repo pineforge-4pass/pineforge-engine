@@ -12,6 +12,7 @@
 #include <stdexcept>
 #include <string>
 #include <sys/stat.h>
+#include <sys/uio.h>
 #include <unistd.h>
 #include <utility>
 #include <vector>
@@ -238,7 +239,7 @@ std::vector<unsigned char> raw_bytes(const FileIo& file, Count first, Count stop
         || static_cast<Count>(status.st_size) < stop)
         throw std::runtime_error("raw ledger inspection lost its backing extent");
     std::vector<unsigned char> bytes(static_cast<std::size_t>(stop - first));
-    // Only pwrite is wrapped in this executable: ::pread is the real syscall,
+    // Only the write calls are wrapped in this executable: ::pread is the real syscall,
     // bypassing the descriptor ring, decoded cache and payload tail entirely.
     if (::pread(file.fd, bytes.data(), bytes.size(), static_cast<off_t>(first))
         != static_cast<ssize_t>(bytes.size()))
@@ -311,15 +312,14 @@ void raw_survivors_and_move_retirement(const std::string& directory) {
                   text_end(moved_end, true),
                   "raw payload survivors changed after move retirement");
 }
-} // namespace
 
-extern "C" ssize_t __real_pwrite(int, const void*, std::size_t, off_t);
-
-extern "C" ssize_t __wrap_pwrite(int fd, const void* data, std::size_t bytes, off_t offset) {
+// Both write calls share one fault and one record of the zero writes.
+template<class Send>
+ssize_t transfer(int fd, bool zeros, std::size_t bytes, off_t offset, Send send) {
     const int saved = errno;
     auto* file = identify(fd);
     errno = saved;
-    if (io.fail_zero && bytes != 0 && bytes <= kZeroBlock && all_zero(data, bytes)) {
+    if (io.fail_zero && zeros) {
         io.fail_zero = false;
         io.failed = true;
         io.failed_offset = offset;
@@ -327,9 +327,8 @@ extern "C" ssize_t __wrap_pwrite(int fd, const void* data, std::size_t bytes, of
         errno = EIO;
         return -1;
     }
-    const auto result = __real_pwrite(fd, data, bytes, offset);
-    if (result == static_cast<ssize_t>(bytes) && bytes != 0 && bytes <= kZeroBlock
-        && all_zero(data, bytes)) {
+    const auto result = send();
+    if (result == static_cast<ssize_t>(bytes) && zeros) {
         io.last_zero_offset = offset;
         io.last_zero_bytes = bytes;
         ++io.successful_zero_writes;
@@ -339,6 +338,29 @@ extern "C" ssize_t __wrap_pwrite(int fd, const void* data, std::size_t bytes, of
         }
     }
     return result;
+}
+} // namespace
+
+extern "C" ssize_t __real_pwrite(int, const void*, std::size_t, off_t);
+
+extern "C" ssize_t __wrap_pwrite(int fd, const void* data, std::size_t bytes, off_t offset) {
+    const bool zeros = bytes != 0 && bytes <= kZeroBlock && all_zero(data, bytes);
+    return transfer(fd, zeros, bytes, offset,
+                    [&] { return __real_pwrite(fd, data, bytes, offset); });
+}
+
+extern "C" ssize_t __real_pwritev(int, const struct iovec*, int, off_t);
+
+// A batch holds whole pages, so the one-block limit above does not apply.
+extern "C" ssize_t __wrap_pwritev(int fd, const struct iovec* data, int count, off_t offset) {
+    std::size_t bytes = 0;
+    bool zeros = true;
+    for (int i = 0; i < count; ++i) {
+        bytes += data[i].iov_len;
+        zeros = zeros && all_zero(data[i].iov_base, data[i].iov_len);
+    }
+    return transfer(fd, bytes != 0 && zeros, bytes, offset,
+                    [&] { return __real_pwritev(fd, data, count, offset); });
 }
 
 int main() {

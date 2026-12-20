@@ -3,7 +3,9 @@
 #include <pineforge/pineforge.h>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace pineforge::report {
@@ -20,6 +22,7 @@ struct LiveReportPatch {
     // Array pointers are null. Length fields describe the cumulative report;
     // storage and indexing belong exclusively to the patches below.
     pf_report_t scalars{};
+    double marked_equity = 0.0;
     ReportArrayPatch<pf_trade_t> trades;
     ReportArrayPatch<pf_equity_point_t> equity;
     ReportArrayPatch<pf_security_diag_t> security;
@@ -29,6 +32,29 @@ struct LiveReportPatch {
     bool interval_ratios = false;
     std::uint64_t ratios_as_of_input = 0;
     std::string chart_timezone;
+};
+
+struct LiveReportVisitor {
+    std::function<void(std::size_t,const pf_trade_t&)> trade;
+    std::function<void(std::size_t,const pf_security_diag_t&)> security;
+    std::function<void(std::size_t,std::string_view)> name;
+};
+
+struct PatchWriter {
+    LiveReportPatch& patch;
+    const LiveReportVisitor* visit;
+    void trade(std::size_t i,const pf_trade_t& row) const {
+        if (visit) visit->trade(i,row);
+        else patch.trades.rows.push_back(row);
+    }
+    void security(std::size_t i,const pf_security_diag_t& row) const {
+        if (visit) visit->security(i,row);
+        else patch.security.rows.push_back(row);
+    }
+    void name(std::size_t i,std::string_view text) const {
+        if (visit) visit->name(i,text);
+        else patch.trace_names.rows.emplace_back(text);
+    }
 };
 
 struct LiveReportWork {

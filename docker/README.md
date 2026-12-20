@@ -248,16 +248,21 @@ The launcher observes the engine's own exit status. The engine step returns
 completed; 1 means a failed run, harness fault or report that could not be
 written whole; 2 means argparse refused the command line or explicit request
 validation failed. The module describes failures and incomplete publication
-at `docker/run_json.py:117` and `docker/run_json.py:136`; `main()` describes
-its status contract at `docker/run_json.py:5477` and propagates typed failure
-statuses at `docker/run_json.py:5495` and `docker/run_json.py:5504`.
-The argparse error exits 2 at `docker/run_json.py:4739`; explicit sink-option
-refusals also use 2 at `docker/run_json.py:6218`. The standalone `csv2bin`
-refusal returns 2 at `docker/run_json.py:5463`, but the entrypoint never
-selects that subcommand. `_host_main()` returns 1 on report-channel setup
-failure at `docker/run_json.py:8896`, propagates the run status at
-`docker/run_json.py:8929`, and the process exits through
-`sys.exit(_host_main())` at `docker/run_json.py:9889`.
+at `docker/run_json.py:117` and `docker/run_json.py:136`. `main()` documents
+the exit codes at `docker/run_json.py:5544-5552` and returns
+`failure.exit_status` at `docker/run_json.py:5566` or `typed.exit_status`
+at `docker/run_json.py:5575`.
+
+The argument parser calls `self.exit()` with status 2 at `docker/run_json.py:4810`.
+An out-of-range `--report-sink-fd` also sets `exit_status` to 2 at
+`docker/run_json.py:6289`. The standalone `csv2bin` subcommand returns 2 on
+`BarsError` or `RunFailure` (`docker/run_json.py:5531-5534`), but the
+entrypoint never selects it.
+
+If report-channel setup fails, `_host_main()` writes to `stderr` and returns
+1 (`docker/run_json.py:8964-8967`). Otherwise it returns the run's `status`
+at `docker/run_json.py:9000`. The process exits through `sys.exit(_host_main())`
+at `docker/run_json.py:9960`.
 
 Statuses 3 (compile or bind failure) and 5 (transpile failure) are
 build-phase-only; the engine step never returns them. Status 4 is only the
@@ -520,7 +525,10 @@ instrument's metadata, either a flat object or `{"syminfo": {...}}`; an object
 with extra keys (for example a full instrument record) can be passed as is, keys
 other than those the harness recognizes are ignored. The harness prepares
 the setter arguments before applying them. The flat catalog fields are lot
-metadata, `series_origin_ms`, `mintick`, `pointvalue`, `timezone` and `session`.
+metadata, `series_origin_ms`, `mintick`, `pointvalue`, `timezone`, `session`
+and `session_kind`. On the chart `session` gives the local trading hours.
+`session_kind` sets `syminfo.session` to `regular` (default) or `extended`
+through `strategy_set_syminfo_string`.
 A full instrument record may also contain `type`, `ticker`, `tickerid`, `currency`,
 `basecurrency`, `description` and `volumetype`; these catalog fields are ignored.
 
@@ -583,11 +591,12 @@ for both runners to agree.
   `{"qty_step": <effective_step>, "mincontract": <minimum>}`; the two values
   can differ. The same metadata is recorded in
   `fingerprint.provenance.runtime`: its fingerprint digest differs from the
-  gridless run's. Without a grid, declared series origin or raw metadata the key is absent
+  gridless run's. Without any recorded metadata the key is absent
   and the report, fingerprint included, is what it was before these keys were
   supported, apart from
   `elapsed_seconds` (and, with `--bench`, the timing samples). `mintick`,
-  `pointvalue`, `timezone`, `session`, `type` and the string members are not recorded.
+  `pointvalue`, `timezone`, `session` and `type` are not recorded. A supplied
+  `session_kind` is recorded in `applied_runtime.syminfo`.
   Raw metadata calls are recorded under `applied_runtime.syminfo.syminfo_metadata`
   as `[name, value]` pairs so that the fingerprint retains their order. Nonfinite
   doubles are recorded as `"nan"`, `"inf"` or `"-inf"`.
@@ -699,7 +708,7 @@ the library's `strategy_set_symbol_facts` and `strategy_set_symbol_feed` (engine
 {"symbols": {
   "BINANCE:ETHUSDT": {
     "syminfo": {"tickerid": "BINANCE:ETHUSDT", "type": "crypto", "currency": "USDT",
-                "mintick": 0.01, "session": "24x7", "timezone": "UTC"},
+                "mintick": 0.01, "pointvalue": 1.0, "session": "24x7", "timezone": "UTC"},
     "feeds": {"240": "ethusdt-240.csv", "1D": "ethusdt-1D.csv"}}}}
 ```
 
@@ -716,8 +725,8 @@ docker run --rm \
   prefix and suffix included: `BINANCE:ETHUSDT`, `ETHUSDT` and
   `BINANCE:ETHUSDT.P` are three symbols. For `input.symbol` it is the input's
   value (its default, or the `PINEFORGE_INPUTS` override). A string naming the
-  chart's own market is another symbol too: the harness does not set the chart's
-  `syminfo.tickerid`.
+  chart's own market reads the chart when the chart's syminfo sets `tickerid` and
+  that id is its ticker's `pro_name` listing (its `pro_name` is the same id); otherwise it is another symbol.
 - One feed per timeframe the script requests, keyed in the engine's spelling:
   whole minutes as a bare integer (`"240"`, never `"4h"`), else `<n>D|W|M|S`;
   a bare `D`/`W`/`M`/`S` is folded to `1D`/`1W`/`1M`/`1S`. A request at
@@ -731,12 +740,17 @@ docker run --rm \
   never read. A header-only feed installs the symbol without bars: its requests
   read na on every bar (a symbol with no bars in the window).
 - `syminfo` is the symbol's catalog object, flat or `{"syminfo": {...}}`. Its
-  `type`, `timezone`, `session`, `currency` and `mintick` are set as the
+  `type`, `country`, `timezone`, `session`, `trading_hours`, `currency`, `mintick` and `pointvalue` are set as the
   symbol's facts, which `syminfo.*` reads inside the request; `tickerid` is set
-  as its `canonical` fact, which no `syminfo.*` reads; other keys are ignored.
+  as its `canonical` fact, which no `syminfo.*` reads, and the optional `pro_name` as its `pro_name` fact: a key whose `pro_name` is itself is the listing a request of its bare ticker, written in the key's own letter case, reads, and an entry without `pro_name` installs no such fact, as before (the chart's own `tickerid` and `pro_name` go to the engine too); other keys are ignored.
   Inside the request `syminfo.tickerid` is always the key and `syminfo.ticker`
-  the key after its last `:`. Without `syminfo`, `syminfo.mintick` reads NaN
-  and those four strings read empty.
+  the key after its last `:`. `mintick` and `pointvalue` take positive finite
+  numbers. Each reads NaN if omitted, even if the chart has a value.
+  Missing string facts read empty.
+- For a requested symbol, use `"session": "regular"` for the kind and
+  `"trading_hours": "1700-1600"` for the local hours. `24x7` means all day.
+  Without `trading_hours`, the clock reads `session` as before. A kind alone
+  starts the day at local midnight. A schedule in `session` still works.
 - Merge rule (TradingView's): with `lookahead` off a chart bar reads the latest
   requested bar whose close is at or before the chart bar's close; with it on,
   the latest that opened at or before the chart bar's open. A missing requested
@@ -775,6 +789,7 @@ docker run --rm \
   fails the run before it starts: one line
   `{"engine":"pineforge","error":"--symbol-feeds: ...","code":"symbol_feeds_refused",...}`
   on stdout, harness exit 1, entrypoint exit 4 (see "The failure line" below).
+  An invalid `pointvalue` reports `symbol_metadata_rejected` with field `point_value`.
 - What was installed is recorded as `applied_runtime.symbol_feeds` (each
   symbol's facts, and per feed its bar count, first and last open and a hash of
   its values), so the fingerprint digest differs from a run without it. Unset,

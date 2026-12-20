@@ -11,9 +11,8 @@
 // bars). This row holds the SHAPE: each workload, recording on, at N and 4N
 // bars, process CPU time (std::clock), best of five per leg, and the ratio
 // must stay under 5 -- four for a linear run, plus room for noise and for
-// the per-bar work a shorter run amortizes worse. Beside the time it holds
-// the memory: the rows the adapter still retains when the run ends must not
-// grow with the run.
+// the per-bar work a shorter run amortizes worse. The public pending
+// order count and the kernel roster must stay bounded as the run grows.
 //
 // Two workloads: the replay (one entry, then an exit re-issued at close x1.6
 // / x0.4 every bar for the rest of the run: two replaced legs per bar), and a
@@ -61,7 +60,7 @@
 //     lifecycle target, so K1 held one row per bar for the whole cycle and
 //     the sweep walked them all at every bar open. K1 now releases a leg the
 //     revival's superseded test answers for.
-// Fail-before, this TU against the lane's base 6c081f5d (spark aarch64,
+// Fail-before, this TU against the lane's base 6c081f5d (aarch64,
 // GCC 13, Release; the whole row timed out at 580 s, so each leg was run
 // alone with --leg): the straddle with recording took 1.00 s at 4,000 bars
 // and 13.98 s at 16,000 (ratio 14.0); the re-cancel 0.087 s and 0.887 s
@@ -120,7 +119,7 @@
 // five of the large -- and engine CI run 36194784147 (hosted Ubuntu x86-64,
 // `ctest --parallel 4` on four SMT threads) measured the replay at 5.10: 2,000
 // bars 0.1724 s, 8,000 bars 0.8789 s, 86 against 110 us a bar. The shape is
-// linear: on idle spark cores the unchanged row measured the replay at
+// linear: on idle cores the unchanged row measured the replay at
 // 4.00-4.05 at those sizes (Cortex-A725, 20 runs) and 3.99-4.01 at 4,000 /
 // 16,000 bars (Cortex-X925, 20 runs), and the leg alone costs 31.4 us and
 // about 405,000 user instructions a bar from 1,000 to 32,000 bars (X925). In
@@ -134,12 +133,12 @@
 //
 // Single-leg mode for peak-RSS rows: `test_adapter_live_state_scaling --leg
 // replay|churn|straddle|recancel|constant|cancelall|flip <bars>
-// [--no-recording]` runs one leg and prints its CPU time, retained rows and
-// ru_maxrss.
+// [--no-recording]` runs one leg and prints its CPU time, roster and ru_maxrss.
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include "../src/native_execution_consumer.hpp"
 #include "ratio_timing.hpp"
+#include "order_link_replay.hpp"
 
 #include <sys/resource.h>
 
@@ -155,17 +154,6 @@
 
 namespace {
 using namespace pineforge;
-
-template<class Tag, typename Tag::type Member>
-struct PrivateAccess {
-    friend typename Tag::type access(Tag) { return Member; }
-};
-
-struct PlacementTag {
-    using type = source::PlacementTable source::PineExecutionAdapter::*;
-    friend type access(PlacementTag);
-};
-template struct PrivateAccess<PlacementTag, &source::PineExecutionAdapter::placement_>;
 
 int failures = 0;
 #define CHECK(condition) do {                                                  \
@@ -206,7 +194,7 @@ std::vector<Bar> tape(int count, std::int64_t step = kMinute) {
     return bars;
 }
 
-class ScalingHost final : public source::PineStrategyHost {
+class ScalingHost : public source::PineStrategyHost {
 public:
     explicit ScalingHost(Workload workload, bool recording = true) : workload_(workload) {
         set_syminfo_timezone("UTC");
@@ -228,6 +216,19 @@ public:
             // twenty bars, closed ten bars later. Recording is off for this
             // timing row; historical hash replay is a different operation.
             const auto id = "spaced-" + std::to_string(i / 20);
+            const auto& run = source::OrderLinkTest::active(link_);
+            const auto& s = run.machine.state();
+            const bool held = i % 20 >= 1 && i % 20 <= 10;
+            CHECK(s.lots.size() == static_cast<std::size_t>(held));
+            CHECK(run.held.size() == s.lots.size() && run.entry_lots.size() == s.lots.size());
+            CHECK(s.seen.size() == static_cast<std::size_t>((i + 19) / 20));
+            CHECK(s.seen_at.size() == s.seen.size());
+            if (held && !s.lots.empty()) {
+                CHECK(s.lots.front().id == id && s.lots.front().steps * run.market.step == 1.0);
+                CHECK(s.seen_at.at(id) == static_cast<std::size_t>(i / 20));
+            }
+            held_bars += s.lots.size();
+            distinct_ids = s.seen.size();
             if (i % 20 == 0) strategy_entry(id, true, kNa, kNa, 1.0);
             if (i % 20 == 10) strategy_close(id);
             return;
@@ -308,12 +309,8 @@ public:
                       100.0, {}, 1.0, "GRP_B");
     }
 
-    std::size_t retained_rows() const { return (adapter_.*access(PlacementTag{})).size(); }
     std::size_t recorded_rows() const { return broker_state_hashes_.size(); }
-    std::uint64_t held_visits() const { return adapter_.cohort_table_work().held_rows_visited; }
-    std::uint64_t resident_visits() const {
-        return adapter_.cohort_table_work().resident_rows_visited;
-    }
+    std::uint64_t held_bars = 0, distinct_ids = 0;
     // The origins the kernel's cohort rosters still hold (R5 lane V19-FIX).
     std::size_t roster_members() const {
         std::size_t members = 0;
@@ -327,13 +324,60 @@ private:
     int cycle_ = 0;
 };
 
+// Same fixture access as test_memlink_a. Each new note appends a nonempty
+// id, invalidating the previous mapping. Sample once after its fill, before
+// the next append, so a mapping is counted exactly once.
+template<class Tag, auto Field> struct Access {
+    friend auto member(Tag) { return Field; }
+};
+struct View { friend auto member(View); };
+struct Extent { friend auto member(Extent); };
+template struct Access<View, &source::memlink_a::BorrowedBytes::view_>;
+template struct Access<Extent, &source::memlink_a::BorrowedBytes::end_>;
+
+void spaced_id_note_work() {
+    struct Counted final : ScalingHost {
+        Counted() : ScalingHost(Workload::SpacedIds, false) {
+            CacheDefaults::LinkWindows windows;
+            windows.note_window_bytes = 0; // exercise spill even on the first id
+            CacheDefaults{}.apply_link(*this, windows);
+        }
+        int spilled = 0;
+        std::size_t mapped_bytes = 0;
+        void on_source_bar(const Bar& bar) override {
+            ScalingHost::on_source_bar(bar);
+            if (pine_bar_index() % 10 != 1) return;
+            const auto& bytes = source::OrderLinkTest::active(link_).borrowed;
+            if (!bytes.resident_bytes() && bytes.*member(Extent{})) ++spilled;
+            if (bytes.*member(View{})) mapped_bytes += bytes.*member(Extent{});
+        }
+    };
+    for (int trades : {16, 64}) {
+        Counted host;
+        const auto bars = tape(20 * trades);
+        host.run(bars.data(), static_cast<int>(bars.size()));
+        if (!host.last_error().empty() || host.trade_count() != trades || host.spilled != 2 * trades) {
+            std::fprintf(stderr, "NOT COMPARED: trades %d/%d, spilled notes %d/%d: %s\n",
+                         host.trade_count(), trades, host.spilled, 2 * trades, host.last_error().c_str());
+            ++failures;
+            return;
+        }
+        for (int i = 0; i < trades; ++i) {
+            const auto id = "spaced-" + std::to_string(i);
+            const auto row = host.get_trade(i);
+            CHECK(row.entry_id == id && row.exit_id == "Close entry(s) order " + id);
+        }
+        std::printf("spaced ids: %d fills, %zu history bytes mapped\n", host.spilled, host.mapped_bytes);
+        CHECK(host.mapped_bytes == 0);
+    }
+}
+
 struct Leg {
     double seconds = 0.0;
-    int trades = 0;
-    std::size_t rows = 0;
+    int trades = 0, pending = 0;
     std::size_t recorded = 0;
     std::size_t roster = 0;
-    std::uint64_t held_visits = 0, resident_visits = 0;
+    std::uint64_t held_bars = 0, distinct_ids = 0;
 };
 
 Leg replay(Workload workload, const std::vector<Bar>& bars, bool recording = true) {
@@ -343,11 +387,11 @@ Leg replay(Workload workload, const std::vector<Bar>& bars, bool recording = tru
     Leg leg;
     leg.seconds = static_cast<double>(std::clock() - started) / CLOCKS_PER_SEC;
     leg.trades = host.trade_count();
-    leg.rows = host.retained_rows();
+    leg.pending = host.pending_order_count();
     leg.recorded = host.recorded_rows();
     leg.roster = host.roster_members();
-    leg.held_visits = host.held_visits();
-    leg.resident_visits = host.resident_visits();
+    leg.held_bars = host.held_bars;
+    leg.distinct_ids = host.distinct_ids;
     CHECK(host.last_error().empty());
     CHECK(host.native_state().kind == NativeLifecycleKind::Completed);
     // Recording mode read the hash once per script bar.
@@ -379,9 +423,8 @@ constexpr double kShapeBound = 5.0;
 constexpr double kMinLegSeconds = 0.1;
 // The small leg grows to at most this many bars; an Apple M4 Max needs 128,000.
 constexpr int kMaxCalibratedBars = 512000;
-// What a run can still hold when it ends: its live requests, the rows the
-// current position cycle still reads, and the last bar's retirements.
-constexpr std::size_t kRowBound = 64;
+// Bound the orders still visible through the public pending view.
+constexpr int kRowBound = 64;
 // The kernel roster members a run can still hold when it ends: the openings
 // that still work or hold a lot, and the last bar's closes (R5 lane V19-FIX).
 constexpr std::size_t kRosterBound = 8;
@@ -426,12 +469,12 @@ void cost_and_rows_are_live(Workload workload, const char* name, bool recording 
     else
         time_legs(bars);
     const double ratio = small.seconds > 0.0 ? large.seconds / small.seconds : 0.0;
-    std::printf("%s (%s): %d bars %.4fs (%d trades, %zu rows retained, %zu roster members), "
-                "%d bars %.4fs (%d trades, %zu rows retained, %zu roster members), "
-                "ratio %.2f (bound %.1f), rows bound %zu, roster bound %zu\n",
+    std::printf("%s (%s): %d bars %.4fs (%d trades, %zu roster members), "
+                "%d bars %.4fs (%d trades, %zu roster members), "
+                "ratio %.2f (bound %.1f), roster bound %zu\n",
                 name, recording ? "recording" : "no recording", bars, small.seconds,
-                small.trades, small.rows, small.roster, bars * 4, large.seconds, large.trades,
-                large.rows, large.roster, ratio, kShapeBound, kRowBound, kRosterBound);
+                small.trades, small.roster, bars * 4, large.seconds, large.trades,
+                large.roster, ratio, kShapeBound, kRosterBound);
     CHECK(small.seconds > 0.0);
     // The workloads did what they describe.
     if (workload == Workload::Churn) {
@@ -454,20 +497,20 @@ void cost_and_rows_are_live(Workload workload, const char* name, bool recording 
         CHECK(large.trades >= 2 * bars - 1);
     }
     if (workload == Workload::SpacedIds) {
-        std::printf("CR347 spaced held_visits=%llu/%llu resident_visits=%llu/%llu\n",
-            static_cast<unsigned long long>(small.held_visits),
-            static_cast<unsigned long long>(large.held_visits),
-            static_cast<unsigned long long>(small.resident_visits),
-            static_cast<unsigned long long>(large.resident_visits));
+        std::printf("CR347 spaced held_bars=%llu/%llu distinct_ids=%llu/%llu\n",
+            static_cast<unsigned long long>(small.held_bars),
+            static_cast<unsigned long long>(large.held_bars),
+            static_cast<unsigned long long>(small.distinct_ids),
+            static_cast<unsigned long long>(large.distinct_ids));
         CHECK(small.trades == bars / 20);
         CHECK(large.trades == bars * 4 / 20);
-        CHECK(small.held_visits > 0 && large.held_visits >= small.held_visits);
-        CHECK(small.resident_visits == 0 && large.resident_visits == 0);
+        CHECK(small.distinct_ids == static_cast<std::size_t>(bars / 20));
+        CHECK(large.distinct_ids == 4 * small.distinct_ids);
+        CHECK(small.held_bars == 10 * small.distinct_ids);
+        CHECK(large.held_bars == 10 * large.distinct_ids);
     }
-    // Memory: what the adapter retains does not grow with the run, and
-    // neither do the kernel's rosters.
-    CHECK(small.rows <= kRowBound);
-    CHECK(large.rows <= kRowBound);
+    CHECK(small.pending >= 0 && small.pending <= kRowBound);
+    CHECK(large.pending >= 0 && large.pending <= kRowBound);
     CHECK(small.roster <= kRosterBound);
     CHECK(large.roster <= kRosterBound);
     if (!gated()) {
@@ -494,9 +537,9 @@ int single_leg(const char* workload_name, const char* bars_text, bool recording)
                            recording);
     struct rusage usage {};
     getrusage(RUSAGE_SELF, &usage);
-    std::printf("leg %s bars=%d recording=%d cpu_seconds=%.6f trades=%d rows_retained=%zu "
+    std::printf("leg %s bars=%d recording=%d cpu_seconds=%.6f trades=%d pending=%d "
                 "roster_members=%zu recorded=%zu ru_maxrss=%ld\n",
-                workload_name, bars, recording ? 1 : 0, leg.seconds, leg.trades, leg.rows,
+                workload_name, bars, recording ? 1 : 0, leg.seconds, leg.trades, leg.pending,
                 leg.roster, leg.recorded, static_cast<long>(usage.ru_maxrss));
     return failures == 0 ? 0 : 1;
 }
@@ -511,6 +554,7 @@ int main(int argc, char** argv) {
     // --row <name>: only that workload's rows (a mutant is timed row by row).
     const char* only = argc == 3 && std::strcmp(argv[1], "--row") == 0 ? argv[2] : nullptr;
     if (only && std::strcmp(only, "spaced") == 0) {
+        spaced_id_note_work();
         cost_and_rows_are_live(Workload::SpacedIds,
             "PR #458 letiep97: fresh id every 20 bars, close 10 bars later", false);
         return failures == 0 ? 0 : 1;

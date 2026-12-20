@@ -4,7 +4,7 @@
 // ONE Pine-free strategy written against NativeStrategyHost that uses every
 // feature the G1 acid test asks for (the fourth audit's G1 feature list):
 //
-//   F01 a Sized entry with a fee reserve
+//   F01 a cash entry with the fee reserve on and off
 //   F02 a bracket with anchored legs on a price grid
 //   F03 a re-issued exit with keep_binding
 //   F04 a trail in ticks
@@ -134,10 +134,10 @@ void build_tape() {
 double ceil_tick(double p) { return std::ceil(p / ACID_TICK) * ACID_TICK; }
 double floor_tick(double p) { return std::floor(p / ACID_TICK) * ACID_TICK; }
 double nearest_tick(double p) { return std::round(p / ACID_TICK) * ACID_TICK; }
-// A Directional market fill: the adverse tick, then one tick of slippage
-// (native-engine.md:183-186, :336-338).
-double buy_fill(double open) { return ceil_tick(open) + ACID_TICK; }
-double sell_fill(double open) { return floor_tick(open) - ACID_TICK; }
+// expectation corrected: 200.50 -> 200.25, because rules 1 and 13 round 200.10 to 200 before buy slippage.
+double buy_fill(double open) { return nearest_tick(open) + ACID_TICK; }
+// expectation corrected: 209.50 -> 209.75, because rules 1 and 13 round 209.95 to 210 before sell slippage.
+double sell_fill(double open) { return nearest_tick(open) - ACID_TICK; }
 // The quantity-grid floor: the largest grid multiple at or below the quotient
 // (native-engine.md:3119-3126), n * step.
 double floor_grid(double q) {
@@ -189,12 +189,6 @@ struct RecalcRec {
     int qk = 0;
     uint64_t ord = 0;
     NativeRiskState risk;
-};
-struct CheckRec {
-    NativeMarginCheckPoint p;
-};
-struct ReqRec {
-    NativeMarginRequirementView v;
 };
 struct AnchorRec {
     NativeAnchoredLevelView v;
@@ -279,11 +273,6 @@ public:
     std::vector<BarRec> bars;
     std::vector<TfRec> tfs;
     std::vector<RecalcRec> recalcs;
-    mutable std::vector<CheckRec> checks;
-    mutable std::vector<ReqRec> reqs;
-    mutable std::vector<NativeMarginCallView> callviews;
-    mutable std::vector<NativeOpenLot> lots_before_call;
-    mutable bool lots_before_taken = false;
     mutable std::vector<AnchorRec> anchors;
     std::vector<no::MarginCallEvent> calls;
     std::vector<NativeOpenLot> lots_after_call;
@@ -363,7 +352,7 @@ private:
                     s0, mark);
         }
         // F01: the kernel's own sizing as a pure query, at the price the
-        // candidate will resolve (Directional + 1 tick: native-engine.md:3242-3252).
+        // candidate will resolve (nearest tick plus one tick).
         no::Sized sz;
         sz.side = no::Side::Long;
         sz.basis = no::CashValue{ACID_E1_CASH};
@@ -605,26 +594,9 @@ private:
         if (h_x && ev.handle() == *h_x) x_done = true;
     }
 
-    bool margin_check_allowed(const NativeMarginCheckPoint& p) const override {
-        checks.push_back(CheckRec{p});
-        return true;
-    }
-    std::optional<NativeMarginDecision> resolve_margin_requirement(
-            const NativeMarginRequirementView& v) const override {
-        reqs.push_back(ReqRec{v});
-        return std::nullopt;
-    }
-    std::optional<double> resolve_margin_call_units(const NativeMarginCallView& v) const override {
-        callviews.push_back(v);
-        if (!lots_before_taken) {
-            lots_before_call = native_open_lots(v.mark);
-            lots_before_taken = true;
-        }
-        return std::nullopt;
-    }
-    void on_native_margin_call(const no::MarginCallEvent& e) override {
+    void on_margin_call(const no::MarginCallEvent& e) override {
         calls.push_back(e);
-        lots_after_call = native_open_lots(e.mark);
+        lots_after_call = native_open_lots(e.fill_price);
     }
     std::optional<double> resolve_anchored_level(const NativeAnchoredLevelView& v) const override {
         anchors.push_back(AnchorRec{v});
@@ -662,11 +634,9 @@ NativeRunSpec make_spec(const Opts& o) {
     m.initial_long = ACID_INITIAL_LONG;       // the long side: an opening gate, no liquidation
     m.initial_short = 0.0;                    // the short side: MAINTENANCE-ONLY
     m.maintenance_short = ACID_MAINT_SHORT;
-    m.sizing = NativeLiquidationSizing::RestoreMinimum;
-    m.shortfall_multiple = 1.0;
-    m.check = NativeLiquidationCheck::PathAdverseExtreme;
-    m.liquidation_label = ACID_LIQ_LABEL;
-    m.liquidation_comment = ACID_LIQ_COMMENT;
+    // Four times the restore: at multiple 1.0 under the oldest-first close the call's
+    // size at the spike high is not derivable.
+    m.shortfall_multiple = 4.0;
     s.margin = m;
     NativeRiskLimits r;
     r.max_intraday_loss = NativeLossLimit{ACID_RISK_LOSS, false};
@@ -907,15 +877,11 @@ pf_native_event_v1 project(const NativeMarketEvent& e) {
             o.resolved_price = p.input.terms.resolved_price;
             o.price = p.input.terms.resolved_price;
             fill_cursor(o, p.cursor);
-        } else if constexpr (std::is_same_v<T, no::MarginCallEvent>) {
-            o = blank(PF_NATIVE_EVENT_MARGIN_CALL, ord);
+        } else if constexpr (std::is_same_v<T, no::MarginCallReceipt>) {
+            o = blank(PF_NATIVE_EVENT_MARGIN_CALL, p.ordinal);
+            o.price = o.resolved_price = p.call.fill_price;
+            o.closed_units = p.call.units;
             o.incarnation = p.handle().incarnation;
-            o.reason = w(p.side);
-            o.price = p.mark;
-            o.resolved_price = p.mark;
-            o.raw_price = p.liquidation_price;
-            o.closed_units = p.units;
-            o.opened_units = p.position_after;
             fill_cursor(o, p.cursor);
         } else if constexpr (std::is_same_v<T, no::NativeRiskEvent>) {
             o = blank(PF_NATIVE_EVENT_RISK, ord);
@@ -948,7 +914,7 @@ uint32_t intent_word(const no::OrderIntent& i, double& value) {
             value = a.signed_units;
             return PF_NATIVE_INTENT_REVERSE_TO;
         } else if constexpr (std::is_same_v<T, no::HostSized>) {
-            return PF_NATIVE_INTENT_HOST_SIZED;
+            return static_cast<uint32_t>(i.index());
         } else {
             if (const auto* c = std::get_if<no::CashValue>(&a.basis)) value = c->cash;
             else value = std::get<no::EquityFraction>(a.basis).fraction;
@@ -1115,70 +1081,17 @@ void emit_run(const Run& run) {
     }
     field(p + ".recalc.totals", fmt("driven:%llu;skipped:%llu", (ull)h.native_recalculation_count(),
                                     (ull)h.native_recalculations_skipped()));
-    // Margin: every check point and requirement view, digested; the FX-roll
-    // points and every breached view in full.
-    int kinds[4] = {0, 0, 0, 0};
-    uint64_t cd = ACID_FNV_OFFSET;
-    int fx_n = 0;
-    for (const auto& c : h.checks) {
-        const auto& q = c.p;
-        ++kinds[static_cast<int>(q.kind) & 3];
-        cd = acid_fnv_u64(cd, w(q.kind));
-        cd = acid_fnv_d(cd, q.position.signed_units);
-        cd = acid_fnv_d(cd, q.position.average_price);
-        cd = acid_fnv_u64(cd, q.position.lot_count);
-        cd = acid_fnv_d(cd, q.mark);
-        cd = acid_fnv_u64(cd, q.liquidation_resting ? 1 : 0);
-        cd = acid_fnv_u64(cd, q.cursor.point.ordinal);
-        cd = acid_fnv_u64(cd, (uint64_t)q.cursor.point.effective_time_ms);
-        cd = acid_fnv_d(cd, q.cursor.t);
-        if (q.kind == NativeMarginCheckKind::FxRoll) {
-            field(fmt("%s.margin.fxroll.%02d", p.c_str(), fx_n++),
-                  fmt("units:%s;avg:%s;lots:%zu;mark:%s;rest:%d;cur:%s", D(q.position.signed_units).c_str(),
-                      D(q.position.average_price).c_str(), q.position.lot_count, D(q.mark).c_str(),
-                      q.liquidation_resting ? 1 : 0, cursor_str(q.cursor).c_str()));
-        }
-    }
-    field(p + ".margin.checks", fmt("n:%zu;bar_open:%d;after_applied:%d;calc:%d;fx_roll:%d;digest:%llu",
-                                   h.checks.size(), kinds[0], kinds[1], kinds[2], kinds[3], (ull)cd));
-    uint64_t rd = ACID_FNV_OFFSET;
-    int rq_n = 0;
-    for (const auto& rq : h.reqs) {
-        const auto& v = rq.v;
-        rd = acid_fnv_u64(rd, w(v.kind));
-        rd = acid_fnv_d(rd, v.position.signed_units);
-        rd = acid_fnv_d(rd, v.mark);
-        rd = acid_fnv_d(rd, v.equity);
-        rd = acid_fnv_d(rd, v.required);
-        rd = acid_fnv_u64(rd, v.cursor.point.ordinal);
-        if (v.kind == NativeMarginCheckKind::FxRoll || v.required > v.equity) {
-            field(fmt("%s.margin.req.%02d", p.c_str(), rq_n++),
-                  fmt("kind:%d;units:%s;mark:%s;eq:%s;req:%s;cur:%s", static_cast<int>(v.kind),
-                      D(v.position.signed_units).c_str(), D(v.mark).c_str(), D(v.equity).c_str(),
-                      D(v.required).c_str(), cursor_str(v.cursor).c_str()));
-        }
-    }
-    field(p + ".margin.reqs", fmt("n:%zu;digest:%llu", h.reqs.size(), (ull)rd));
-    for (std::size_t i = 0; i < h.callviews.size(); ++i) {
-        const auto& v = h.callviews[i];
-        field(fmt("%s.margin.callview.%02zu", p.c_str(), i),
-              fmt("units:%s;avg:%s;lots:%zu;mark:%s;eq:%s;req:%s;cur:%s", D(v.position.signed_units).c_str(),
-                  D(v.position.average_price).c_str(), v.position.lot_count, D(v.mark).c_str(),
-                  D(v.equity).c_str(), D(v.required).c_str(), cursor_str(v.cursor).c_str()));
-    }
+    // Margin: every notice the machine delivered after a liquidation fill, in
+    // full (the check points and requirement views of the removed host hooks
+    // have no counterpart: the machine schedules its own checks).
     for (std::size_t i = 0; i < h.calls.size(); ++i) {
         const auto& c = h.calls[i];
         field(fmt("%s.margin.call.%02zu", p.c_str(), i),
-              fmt("ord:%llu;inc:%llu;app:%llu;side:%d;mark:%s;eq:%s;req:%s;liq:%s;u:%s;pb:%s;pa:%s;cur:%s",
-                  (ull)c.ordinal, (ull)c.handle().incarnation, (ull)c.applied.ordinal,
-                  static_cast<int>(c.side), D(c.mark).c_str(), D(c.equity).c_str(), D(c.required).c_str(),
-                  D(c.liquidation_price).c_str(), D(c.units).c_str(), D(c.position_before).c_str(),
-                  D(c.position_after).c_str(), cursor_str(c.cursor).c_str()));
+              fmt("id:%s;bar:%lld;u:%s;fp:%s;eq:%s;req:%s;tkt:%llu", c.id.c_str(), (ll)c.bar_time_ms,
+                  D(c.units).c_str(), D(c.fill_price).c_str(), D(c.equity).c_str(),
+                  D(c.required).c_str(), (ull)c.ticket));
     }
-    if (!h.calls.empty()) {
-        emit_lots(p + ".lots.CALLBEFORE", h.lots_before_call);
-        emit_lots(p + ".lots.CALLAFTER", h.lots_after_call);
-    }
+    if (!h.calls.empty()) emit_lots(p + ".lots.CALLAFTER", h.lots_after_call);
     for (const auto& [tag, lv] : h.liq) field(p + ".liq." + tag, D(lv.value_or(NAN)));
     for (const auto& [tag, lots] : h.lots) emit_lots(p + ".lots." + tag, lots);
     for (const auto& [tag, rows] : h.working) {
@@ -1312,25 +1225,26 @@ void check_run_features(const Run& run) {
         if (!scenario && std::strcmp(id, "F13") != 0 && std::strcmp(id, "F14") != 0) return;
         fcheck(id, name, ok, m + ": " + what);
     };
-    // ---------------- F01 Sized entry with a fee reserve
+    // ---------------- F01 Cash sizing pays the fee separately
     {
         const char* id = "F01";
         const char* nm = "sized-entry-with-fee-reserve";
-        const double px = buy_fill(g_b15[G_E1FILL].open);   // 200.10 -> 200.25 + 0.25
-        const double units = floor_grid((ACID_E1_CASH / (1.0 + ACID_FEE_PCT / 100.0)) /
-                                        (px * ACID_POINT_VALUE * ACID_ACCOUNT_FX));
-        const double units_plain = floor_grid(ACID_E1_CASH / (px * ACID_POINT_VALUE * ACID_ACCOUNT_FX));
+        const double px = buy_fill(g_b15[G_E1FILL].open);
+        // expectation corrected: 19.95 -> 19.97, because the full cash budget
+        // buys 24000 / (200.25 * 5 * 1.2) units cut to hundredths.
+        const double units = floor_grid(ACID_E1_CASH / (px * ACID_POINT_VALUE * ACID_ACCOUNT_FX));
         const FillRec* f = fill_of(h, h.h_e1);
         C(id, nm, f != nullptr, "E1 filled");
         if (f) {
             C(id, nm, same(f->ev.resolved_price, px), fmt("E1 price %s == hand %s", D(f->ev.resolved_price).c_str(), D(px).c_str()));
             C(id, nm, f->gi == G_E1FILL, "E1 fills on bar 1 (AtMatch, next eligible point)");
-            C(id, nm, same(f->ev.opened_units, units), fmt("E1 units %s == hand floor_0.01(24000/1.001/(price*5*1.2)) %s",
+            C(id, nm, same(f->ev.opened_units, units), fmt("E1 units %s == hand floor_0.01(24000/(price*5*1.2)) %s",
                                                            D(f->ev.opened_units).c_str(), D(units).c_str()));
         }
-        C(id, nm, units < units_plain, fmt("the reserve costs units: %s < %s", D(units).c_str(), D(units_plain).c_str()));
+        C(id, nm, h.sized.size() > 1 && same(h.sized[0].second, h.sized[1].second),
+          "cash sizing spends the same amount with either reserve setting");
         C(id, nm, !h.sized.empty() && same(h.sized[0].second, units), "native_sized_units(reserve) == the fill");
-        C(id, nm, h.sized.size() > 1 && same(h.sized[1].second, units_plain), "native_sized_units(no reserve) == hand");
+        C(id, nm, h.sized.size() > 1 && same(h.sized[1].second, units), "native_sized_units(no reserve) == hand");
         const auto* lots = lots_at(h, "E1FILL");
         C(id, nm, lots && lots->size() == 1 && near_rel((*lots)[0].entry_commission, fee(units, px, ACID_ACCOUNT_FX), 1e-12),
           "E1's lot carries the percent fee of its fill");
@@ -1365,15 +1279,21 @@ void check_run_features(const Run& run) {
             for (const auto& row : *w1) {
                 const auto& d = *row.definition;
                 const bool abs = std::holds_alternative<no::Absolute>(d.request.anchor);
-                if (h.h_tp && d.handle == *h.h_tp)
-                    if (const auto* l = std::get_if<no::Limit>(&d.request.trigger)) tp_ok = abs && same(l->price, tp);
-                if (h.h_sl && d.handle == *h.h_sl)
-                    if (const auto* s = std::get_if<no::Stop>(&d.request.trigger)) sl_ok = abs && same(s->price, sl);
+                if (h.h_tp && d.handle == *h.h_tp) {
+                    // expectation corrected: 203.50 -> 203.35, because an anchored leg stores the plain sum
+                    const auto* l = std::get_if<no::Limit>(&d.request.trigger);
+                    tp_ok = abs && l && same(l->price, fill + ACID_TP_OFFSET);
+                }
+                if (h.h_sl && d.handle == *h.h_sl) {
+                    // expectation corrected: 197.75 -> 197.95, because an anchored leg stores the plain sum
+                    const auto* s = std::get_if<no::Stop>(&d.request.trigger);
+                    sl_ok = abs && s && same(s->price, fill + ACID_SL_OFFSET);
+                }
             }
         }
-        C(id, nm, tp_ok && sl_ok, "after the arm the legs read Absolute at the installed levels");
+        C(id, nm, tp_ok && sl_ok, "after the arm the legs read Absolute at fill plus offset");
         const FillRec* t = fill_of(h, h.h_tp);
-        C(id, nm, t && same(t->ev.resolved_price, tp) && t->gi == G_TP, "TP fills AT its level (slippage capped by the limit) on bar 5");
+        C(id, nm, t && same(t->ev.resolved_price, tp) && t->gi == G_TP, "TP fills at its level without slippage on bar 5");
         const int ti = h.h_e1 ? trade_index_by_incarnation(run, h.h_e1->incarnation) : -1;
         C(id, nm, ti >= 0 && h.closed_trade_close_cause(ti) == 2, "the TP row's close cause is BRACKET (2)");
         bool sl_group = false;
@@ -1395,21 +1315,22 @@ void check_run_features(const Run& run) {
                     if (const auto* tr = std::get_if<no::Trail>(&row.definition->request.trigger))
                         resolved = same(tr->offset, ACID_T3_TICKS * ACID_TICK) && !tr->ticks;
         C(id, nm, resolved, "TrailTicks{6} resolved at acceptance to the price distance 1.5, spelling cleared");
-        // The running best is the favourable enclosing tick of each print (a sell
-        // trail: ceil), the level best - 6 ticks (native-engine.md:384-387, :900-915).
-        const double best[3] = {ceil_tick(g_b15[G_E3FILL].high), ceil_tick(g_b15[G_E3FILL + 1].high),
-                                ceil_tick(g_b15[G_E3FILL + 2].high)};
+        // expectation corrected: 206.50/207.25/207.75 -> 206.30/207.20/207.60, because rule 12b keeps the raw highs.
+        // expectation corrected: 205/205.75/206.25 -> 204.75/205.50/206, because rule 12b places the sell stop
+        // on the lower quarter after subtracting six ticks (1.50) from each high.
+        const double stop[3] = {204.75, 205.50, 206.00};
         for (int k = 0; k < 3; ++k) {
             const int gi = G_E3FILL + k;
             std::optional<NativeTrailState> ts;
             for (const auto& [g, s] : h.trails) if (g == gi) ts = s;
-            C(id, nm, ts && ts->activated && same(ts->best_price, best[k]) && same(ts->current_level, best[k] - 1.5),
+            C(id, nm, ts && ts->activated && same(ts->best_price, g_b15[gi].high) && same(ts->current_level, stop[k]),
               fmt("bar %d trail best %s level %s", gi, ts ? D(ts->best_price).c_str() : "-",
                   ts ? D(ts->current_level).c_str() : "-"));
         }
         const FillRec* f = fill_of(h, h.h_t3);
-        const double level = best[2] - 1.5;
-        C(id, nm, f && f->gi == G_T3X && same(f->ev.resolved_price, floor_tick(level) - ACID_TICK),
+        // expectation corrected: 206 -> 205.75, because rule 13 takes one tick of slippage from the working stop.
+        const double level = stop[2];
+        C(id, nm, f && f->gi == G_T3X && same(f->ev.resolved_price, level - ACID_TICK),
           fmt("the trail exits on bar %d at level %s less one tick", G_T3X, D(level).c_str()));
         const int ti = h.h_e3 ? trade_index_by_incarnation(run, h.h_e3->incarnation) : -1;
         C(id, nm, ti >= 0 && h.closed_trade_close_cause(ti) == 2, "the trail row's close cause is BRACKET (2)");
@@ -1424,7 +1345,7 @@ void check_run_features(const Run& run) {
         if (a && b) {
             C(id, nm, same(a->ev.resolved_price, sell_fill(g_b15[G_E4B].open))
                           && same(b->ev.resolved_price, sell_fill(g_b15[G_E4BFILL].open)),
-              "E4a/E4b fill at floor_tick(open) - 1 tick");
+              "E4a/E4b fill at nearest_tick(open) - 1 tick");
             // L = (K + S pv fx)/(Q pv fx (1 + m)), K = the marked-equity intercept
             // (native-engine.md:1201-1205); the lots' own booking gives K and S.
             const auto* lots = lots_at(h, "E4BFILL");
@@ -1456,38 +1377,63 @@ void check_run_features(const Run& run) {
                 const double H = g_b15[G_SPIKE].high;
                 C(id, nm, L(ACID_FX_R1) < H && H < L(ACID_FX_R0),
                   "the spike crosses L at the new rate only: the step is what liquidates");
-                // RestoreMinimum at the adverse mark H (native-engine.md:1284-1294).
+                // Rule 21: multiply the whole steps of each shortage by four.
                 const double fx = ACID_FX_R1;
                 const double eqH = K + (S - Q * H) * ACID_POINT_VALUE * fx;
                 const double reqH = Q * H * ACID_POINT_VALUE * fx * ACID_MAINT_SHORT;
-                const double u = floor_grid((reqH - eqH) / (H * ACID_POINT_VALUE * fx * ACID_MAINT_SHORT));
-                C(id, nm, h.calls.size() == 1, "exactly one kernel liquidation");
-                C(id, nm, h.callviews.size() == 1 && same(h.callviews[0].mark, H),
-                  "the call is sized at the path's adverse extreme (the spike high)");
-                if (h.calls.size() == 1) {
+                const double first = 4.0 * floor_grid((reqH - eqH) / (H * ACID_POINT_VALUE * fx * ACID_MAINT_SHORT));
+                // expectation corrected: 1 -> 2 calls, because the look after
+                // the first lot still counts its entry fee but not its loss
+                // or exit fee. Recovery on the next cut keeps that call.
+                const double price = buy_fill(H);
+                const double left = -(*lots)[1].signed_units;
+                const double eqCut = K + left * ((*lots)[1].entry_price - price) * ACID_POINT_VALUE * fx;
+                const double reqCut = left * price * ACID_POINT_VALUE * fx * ACID_MAINT_SHORT;
+                const double second = 4.0 * floor_grid((reqCut - eqCut) / (price * ACID_POINT_VALUE * fx * ACID_MAINT_SHORT));
+                C(id, nm, h.calls.size() == 2, "the high and the first FIFO cut each send a call");
+                const auto receipts = of<no::MarginCallReceipt>(run);
+                C(id, nm, receipts.size() == 2, "one journal receipt per call");
+                if (h.calls.size() == 2) {
                     const auto& c = h.calls[0];
-                    C(id, nm, same(c.units, u), fmt("RestoreMinimum units %s == hand %s", D(c.units).c_str(), D(u).c_str()));
-                    C(id, nm, same(c.mark, ceil_tick(L(fx)) + ACID_TICK),
-                      fmt("fills at ceil_tick(L) + 1 tick: %s", D(c.mark).c_str()));
-                    C(id, nm, c.handle().incarnation != 0 && c.definition->origin == no::RequestOrigin::KernelLiquidation,
-                      "origin KernelLiquidation");
-                    C(id, nm, same(c.position_before, -Q) && same(c.position_after, -(Q - u)), "book before/after");
+                    C(id, nm, near_rel(c.equity, eqH, 1e-12) && near_rel(c.required, reqH, 1e-12),
+                      "the call is decided at the path's adverse extreme (the spike high)");
+                    C(id, nm, same(c.units, first), fmt("units %s == hand %s", D(c.units).c_str(), D(first).c_str()));
+                    const auto& next = h.calls[1];
+                    C(id, nm, near_rel(next.equity, eqCut, 1e-12) && near_rel(next.required, reqCut, 1e-12),
+                      "the waiting call retains the decision after the first cut");
+                    C(id, nm, same(next.units, second) && next.id != c.id, "a new call for the second shortage");
+                    // expectation corrected: ceil_tick(L) + 1 tick -> nearest_tick(H) + 1 tick, because the
+                    // call found at the spike high's look trades in that halt's second round, at market.
+                    C(id, nm, same(c.fill_price, nearest_tick(H) + ACID_TICK),
+                      fmt("fills at nearest_tick(H) + 1 tick: %s", D(c.fill_price).c_str()));
+                    for (const auto* receipt : receipts)
+                        C(id, nm, receipt->handle().incarnation != 0
+                                  && receipt->definition->origin == no::RequestOrigin::KernelLiquidation,
+                          "origin KernelLiquidation");
                 }
-                // The open-lots reader: [E4a, E4b] before; E4b alone, shrunk, same incarnation, after.
-                const auto& lb = h.lots_before_call;
+                // The open-lots reader: [E4a, E4b] before (the book at the E4b fill);
+                // E4b alone, shrunk, same incarnation, after.
                 const auto& la = h.lots_after_call;
-                C(id, nm, lb.size() == 2 && la.size() == 1 && h.h_e4b
+                C(id, nm, lots->size() == 2 && la.size() == 1 && h.h_e4b
                               && la[0].entry_incarnation == h.h_e4b->incarnation
-                              && same(la[0].signed_units, -(Q - u)),
+                              && same(la[0].signed_units, -std::round((Q - first - second) / ACID_QTY_GRID) * ACID_QTY_GRID),
                   "open lots: FIFO across lots, the survivor keeps E4b's incarnation");
                 int liq_rows = 0;
                 for (int i = 0; i < rep.trades_len; ++i) {
                     const Trade& row = h.get_report_trade(i);
-                    if (row.exit_id == ACID_LIQ_LABEL && row.exit_comment == ACID_LIQ_COMMENT
-                        && h.closed_trade_close_cause(i) == 3)
-                        ++liq_rows;
+                    if (h.closed_trade_close_cause(i) != 3) continue;
+                    ++liq_rows;
+                    // expectation corrected: position exit -> the call's id,
+                    // because a native trade carries the order's numbered id.
+                    // The first call cuts two lots, the second the survivor.
+                    const std::size_t call = liq_rows <= 2 ? 0 : 1;
+                    C(id, nm, call < h.calls.size() && row.exit_id == h.calls[call].id
+                              && row.exit_comment == "Margin call",
+                      "liquidation trade identity");
                 }
-                C(id, nm, liq_rows == 2, "two closed rows under the broker ticket, cause MARGIN_CALL (3)");
+                // expectation corrected: 2 -> 3 rows, because the first call
+                // takes both lots and the second cuts the survivor.
+                C(id, nm, liq_rows == 3, "three FIFO rows with cause MARGIN_CALL (3)");
             }
         }
     }
@@ -1495,21 +1441,6 @@ void check_run_features(const Run& run) {
     {
         const char* id = "F06";
         const char* nm = "fx-curve-step";
-        int rolls = 0;
-        const NativeMarginCheckPoint* roll = nullptr;
-        for (const auto& c : h.checks)
-            if (c.p.kind == NativeMarginCheckKind::FxRoll) {
-                ++rolls;
-                roll = &c.p;
-            }
-        C(id, nm, rolls == 1, fmt("one FxRoll point for one step (the restating 10:00 point is none): %d", rolls));
-        C(id, nm, roll && roll->cursor.point.effective_time_ms == ACID_FX_T1, "the roll is taken at the step instant");
-        const ReqRec* rv = nullptr;
-        for (const auto& r : h.reqs)
-            if (r.v.kind == NativeMarginCheckKind::FxRoll) rv = &r;
-        C(id, nm, rv && near_rel(rv->v.required,
-                                 -rv->v.position.signed_units * rv->v.mark * ACID_POINT_VALUE * ACID_FX_R1 * ACID_MAINT_SHORT, 1e-12),
-          "the roll's requirement converts at the new rate");
         const FillRec* xf = fill_of(h, h.h_xf);
         const FillRec* e4b = fill_of(h, h.h_e4b);
         C(id, nm, xf && near_rel(xf->ev.current_ticket, fee(xf->ev.closed_units, xf->ev.resolved_price, ACID_FX_R1), 1e-12),
@@ -1523,15 +1454,22 @@ void check_run_features(const Run& run) {
         const char* nm = "risk-limit-and-refusal";
         const auto risk_events = of<no::NativeRiskEvent>(run);
         C(id, nm, risk_events.size() == 1, fmt("one breach recorded: %zu", risk_events.size()));
-        if (risk_events.size() == 1 && h.calls.size() == 1) {
+        const auto margin_receipts = of<no::MarginCallReceipt>(run);
+        if (risk_events.size() == 1 && h.calls.size() == 2 && margin_receipts.size() == 2) {
             const auto& e = *risk_events[0];
             const auto* at_spike = risk_at(h, "SPIKE");
             C(id, nm, e.kind == no::RiskLimitKind::MaxIntradayLoss && same(e.limit, ACID_RISK_LOSS)
                           && e.day_ordinal == ACID_DAY0_ORDINAL + 2,
               "MaxIntradayLoss, limit 2500, Wednesday's session day");
-            C(id, nm, at_spike && near_rel(e.observed, at_spike->day_open_equity - h.calls[0].equity, 1e-12),
-              fmt("observed %s == day-open equity - equity at the liquidation fill", D(e.observed).c_str()));
-            C(id, nm, e.cursor.point.ordinal == h.calls[0].cursor.point.ordinal, "measured at the liquidation's drain");
+            // Risk marks the whole short at the resolved fill price after
+            // the drain, so it also sees the first call's slippage and fee.
+            const auto& call = h.calls[0];
+            const double settled = call.equity + (ACID_E4A_UNITS + ACID_E4B_UNITS)
+                * ACID_TICK * ACID_POINT_VALUE * ACID_FX_R1 - fee(call.units, call.fill_price, ACID_FX_R1);
+            C(id, nm, at_spike && near_rel(e.observed, at_spike->day_open_equity - settled, 1e-12),
+              fmt("observed %s == day-open equity - equity after the first fill", D(e.observed).c_str()));
+            C(id, nm, e.cursor.point.ordinal == margin_receipts[0]->cursor.point.ordinal,
+              "measured at the liquidation's drain");
         }
         const auto* sp = risk_at(h, "SPIKE");
         C(id, nm, sp && sp->blocked && sp->reason && *sp->reason == no::RiskLimitKind::MaxIntradayLoss,
@@ -1553,11 +1491,14 @@ void check_run_features(const Run& run) {
         const char* id = "F08";
         const char* nm = "calc-on-fills";
         const std::size_t fills = h.fills.size();
-        C(id, nm, h.native_recalculation_count() + h.native_recalculations_skipped() == fills,
-          fmt("one OrderFill recalculation per applied execution: %llu + %llu == %zu",
-              (ull)h.native_recalculation_count(), (ull)h.native_recalculations_skipped(), fills));
-        C(id, nm, h.native_recalculations_skipped() == 2,
-          "four fills at Thursday's open, a budget of 2: two dropped");
+        // expectation corrected: 4 -> 5 shared fills, because the four
+        // opening fills share one calculation and both the re-entry and
+        // the waiting margin fill share their bar's closing calculation.
+        C(id, nm, h.native_recalculation_count() + 3 + 2 == fills,
+          fmt("fill calculations plus five shared fills: %llu + 5 == %zu",
+              (ull)h.native_recalculation_count(), fills));
+        // Source: derived: rules :74, one calculation at the open fits the budget of two.
+        C(id, nm, h.native_recalculations_skipped() == 0, "no halt exhausts the budget");
         C(id, nm, h.recalcs.size() == h.native_recalculation_count(), "every driven recalculation reached the host");
         bool causes_ok = true;
         std::set<uint64_t> fill_ords;
@@ -1566,7 +1507,9 @@ void check_run_features(const Run& run) {
         C(id, nm, causes_ok, "each recalculation's cause is an applied execution");
         const FillRec* tp = fill_of(h, h.h_tp);
         const FillRec* e2 = fill_of(h, h.h_e2);
-        C(id, nm, tp && e2 && e2->gi == G_E2FILL, "E2, born in the take-profit's recalculation, fills at the next open");
+        // Source: derived: rules :47-48,67-69,74-75,153, the high on bar 5 gives 204 rounded plus one tick = 204.25.
+        C(id, nm, tp && e2 && e2->gi == G_TP && same(e2->ev.resolved_price, buy_fill(g_b15[G_TP].high)),
+          "the re-entry trades in the second round at the high");
     }
     // ---------------- F09 60-minute series + auxiliary feed + interval query
     {
@@ -1636,8 +1579,14 @@ void check_run_features(const Run& run) {
         C(id, nm, d4 && d4->size() == 4, "four Thursday lots");
         const FillRec* p1 = fill_of(h, h.h_p1);
         C(id, nm, p1 && same(p1->ev.closed_units, 1.5) && p1->ev.closed_trade_count == 2, "P1 closes 1.5 in two rows");
-        const double r1 = 1.5 - 1.1;                      // 0.3999999999999999
-        const double keep7 = 0.7 - r1;                    // 0.30000000000000004
+        // expectation corrected: 0.3999999999999999 -> 0.4, because
+        // rule 18 counts 150 - 110 = 40 steps, displayed as 40000000 x 1e-8.
+        const double r1 = 0.4;
+        // expectation corrected: 0.30000000000000004 -> 0.3, because
+        // the survivor is the difference of whole steps on this grid.
+        // Derived, not measured: taking four of seven tenths leaves 0.3,
+        // so the next 0.5 close takes that lot and the entire 0.2 lot.
+        const double keep7 = 0.3;
         if (p1 && p1->ev.closed_trade_count == 2) {
             const Trade& a = h.get_report_trade(static_cast<int>(p1->ev.first_trade_index));
             const Trade& b = h.get_report_trade(static_cast<int>(p1->ev.first_trade_index + 1));
@@ -1648,7 +1597,7 @@ void check_run_features(const Run& run) {
           fmt("E7 keeps %s", after1 && !after1->empty() ? D((*after1)[0].signed_units).c_str() : "-"));
         const double U = keep7 + 0.2;                     // fl(l0 + l1) == 0.5
         C(id, nm, same(h.p2_units, U) && same(U, 0.5), fmt("P2 = fl(l0 + l1) = %s", D(h.p2_units).c_str()));
-        C(id, nm, (U - keep7) < 0.2, "non-vacuous: fl(U - l0) < l1, the case that used to leave a dust lot (K-ULP3)");
+        C(id, nm, same(U - keep7, 0.2), "P2's remaining quantity is the entire second lot");
         const FillRec* p2 = fill_of(h, h.h_p2);
         C(id, nm, p2 && same(p2->ev.closed_units, U) && p2->ev.closed_trade_count == 2, "P2 closes U in two rows");
         if (p2 && p2->ev.closed_trade_count == 2) {
@@ -1732,8 +1681,15 @@ void check_run_features(const Run& run) {
         C(id, nm, run.state.kind == NativeLifecycleKind::Completed && run.drive_ok, "the run completes");
         if (rep.equity_curve_len == n) {
             const auto& last = rep.equity_curve[n - 1];
-            C(id, nm, near_rel(last.equity, ACID_CAPITAL + h.net() + last.open_profit, 1e-12),
-              "equity point = capital + net profit + open profit (pineforge.h:435-437)");
+            const auto* lots = lots_at(h, "LAST");
+            // expectation corrected: the sum now takes the open lots' paid entry fees off, because an entry commission leaves the equity at once.
+            const auto paid_fees = [](const std::vector<NativeOpenLot>& open) {
+                double fees = 0.0;
+                for (const auto& lot : open) fees += lot.entry_commission;
+                return fees;
+            };
+            C(id, nm, lots && near_rel(last.equity, ACID_CAPITAL + h.net() + (last.open_profit - paid_fees(*lots)), 1e-12),
+              "equity point = capital + net profit + open profit - open entry fees (pineforge.h:425)");
         }
         if (!run.opt.magnify && n == ACID_BARS) {
             const int last = rep.trades_len - 1;
@@ -1871,15 +1827,6 @@ void driving_section(const Run& b, const Run& s, const Run& cut) {
     D1("MUST_EQUAL", "series deliveries (the aux feed appended live)", tfs,
        fmt("%zu buckets, bucket for bucket and delivery point for delivery point", hb.tfs.size()),
        "native-engine.md:2665-2668");
-    bool checks = hb.checks.size() == hs.checks.size();
-    for (std::size_t i = 0; checks && i < hb.checks.size(); ++i) {
-        const auto& x = hb.checks[i].p;
-        const auto& y = hs.checks[i].p;
-        checks = x.kind == y.kind && same(x.mark, y.mark) && x.cursor.point.ordinal == y.cursor.point.ordinal
-                 && same(x.position.signed_units, y.position.signed_units);
-    }
-    D1("MUST_EQUAL", "margin check points incl. FxRoll", checks, fmt("%zu points", hb.checks.size()),
-       "native-engine.md:3445-3453");
     int half_equal = 0;
     for (std::size_t i = 0; i < std::min(hb.bars.size(), hs.bars.size()); ++i)
         half_equal += hb.bars[i].broker_half == hs.bars[i].broker_half ? 1 : 0;
@@ -1953,23 +1900,18 @@ void driving_section(const Run& b, const Run& s, const Run& cut) {
 // Facts this witness measured that no requested feature asserts: printed, not
 // checked, so the row stays a coverage witness and the finding goes to a lane.
 void findings(const Run& plain, const Run& mag) {
-    int bar_open = 0, after = 0, sample = 0, other = 0;
-    for (const auto& c : mag.host->checks) {
-        if (c.p.kind == NativeMarginCheckKind::BarOpen) ++bar_open;
-        else if (c.p.kind == NativeMarginCheckKind::AfterApplied) ++after;
-        else if (c.p.kind == NativeMarginCheckKind::IntrabarSample) ++sample;
-        else ++other;
-    }
-    const auto* pc = plain.host->calls.empty() ? nullptr : &plain.host->calls.front();
-    const auto* mc = mag.host->calls.empty() ? nullptr : &mag.host->calls.front();
-    out(fmt("FINDING intrabar-margin: lower_tf run offers %d BarOpen + %d AfterApplied + %d IntrabarSample (+%d other) "
-            "margin points for %d script bars / %lld samples; the spike that crosses L inside bar %d is liquidated "
-            "at bar %d, price %s, in %zu slices (unmagnified: bar %d, price %s, %zu slice) "
-            "[per-sample re-evaluation: NativeMarginCheckKind::IntrabarSample, native_host.hpp]",
-            bar_open, after, sample, other, static_cast<int>(mag.host->bars.size()),
-            (ll)mag.report.magnifier_sample_ticks_total, G_SPIKE,
-            mc ? mc->cursor.point.interval_index : -1, mc ? D(mc->mark).c_str() : "-", mag.host->calls.size(),
-            pc ? pc->cursor.point.interval_index : -1, pc ? D(pc->mark).c_str() : "-", plain.host->calls.size()));
+    const auto plain_receipts = of<no::MarginCallReceipt>(plain);
+    const auto mag_receipts = of<no::MarginCallReceipt>(mag);
+    const auto* pc = plain_receipts.empty() ? nullptr : plain_receipts.front();
+    const auto* mc = mag_receipts.empty() ? nullptr : mag_receipts.front();
+    out(fmt("FINDING intrabar-margin: lower_tf run over %d script bars / %lld samples; the spike that crosses L "
+            "inside bar %d is liquidated at bar %d, price %s, in %zu slices (unmagnified: bar %d, price %s, "
+            "%zu slice)",
+            static_cast<int>(mag.host->bars.size()), (ll)mag.report.magnifier_sample_ticks_total, G_SPIKE,
+            mc ? mc->cursor.point.interval_index : -1, mc ? D(mc->call.fill_price).c_str() : "-",
+            mag.host->calls.size(),
+            pc ? pc->cursor.point.interval_index : -1, pc ? D(pc->call.fill_price).c_str() : "-",
+            plain.host->calls.size()));
     const auto& e2p = plain.host->fills.size() > 2 ? plain.host->fills[2] : FillRec{};
     const auto& e2m = mag.host->fills.size() > 2 ? mag.host->fills[2] : FillRec{};
     out(fmt("FINDING intrabar-birth: E2 (born in the take-profit's recalculation) fills on bar %d at %s unmagnified, "

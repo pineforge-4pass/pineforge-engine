@@ -105,10 +105,10 @@ void test_revival_precedes_replacement_script() {
         CHECK(engine.carried_closed == 3);
         CHECK(engine.trade_count() == 4);
         if (engine.trade_count() != 4) continue;
-        CHECK(engine.row(0).exit_id == "__margin_call__");
+        CHECK(engine.row(0).exit_id == "Close position order");
         CHECK(near(engine.row(0).qty, 24.0));
         CHECK(near(engine.row(0).exit_price, 10.44));
-        CHECK(engine.row(1).exit_id == "__margin_call__");
+        CHECK(engine.row(1).exit_id == "Close position order");
         CHECK(near(engine.row(1).qty, 16.0));
         CHECK(engine.row(1).exit_time == 3000);
         CHECK(near(engine.row(1).exit_price, 10.56));
@@ -165,7 +165,7 @@ void test_one_unit_adverse_high() {
         CHECK(engine.carried_closed == 1);
         CHECK(engine.trade_count() == 2);
         if (engine.trade_count() != 2) continue;
-        CHECK(engine.row(0).exit_id == "__margin_call__");
+        CHECK(engine.row(0).exit_id == "Close position order");
         CHECK(near(engine.row(0).qty, 1.0));
         CHECK(engine.row(0).exit_time == (capital == 10.4 ? 2000 : 3000));
         CHECK(near(engine.row(0).exit_price,

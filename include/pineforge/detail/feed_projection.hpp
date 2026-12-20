@@ -19,6 +19,7 @@
 #include <string>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 namespace pineforge::detail {
 
@@ -148,19 +149,7 @@ public:
         while (count != 0) {
             const auto page_first = first - first % kRows;
             const auto rows = std::min(kRows, size() - page_first);
-            const auto before = cache_->stats();
-            read_failure_ = nullptr;
-            // One immutable provider per cache; the identity/generation
-            // namespace is local to this control object and never reused.
-            const auto status = cache_->get(
-                {0, 0, static_cast<std::uint64_t>(first / kRows)},
-                {reinterpret_cast<std::byte*>(page.data()), rows * sizeof(Row)});
-            record_cache_delta(before);
-            if (status != ScratchStatus::ok) {
-                if (read_failure_)
-                    std::rethrow_exception(std::exchange(read_failure_, {}));
-                throw std::logic_error("feed projection cache contract");
-            }
+            load_page(page_first, page.data(), rows);
             const auto copied = std::min(count, kRows - (first - page_first));
             std::memcpy(destination, page.data() + (first - page_first),
                         copied * sizeof(Row));
@@ -170,6 +159,21 @@ public:
         }
     }
 private:
+    template<class> friend class FeedColumn;
+    // The destination is an unpublished transfer page, never a cache pin.
+    void load_page(std::size_t first, Row* page, std::size_t rows) const {
+        const auto before = cache_->stats();
+        read_failure_ = nullptr;
+        const auto status = cache_->get(
+            {0, 0, static_cast<std::uint64_t>(first / kRows)},
+            {reinterpret_cast<std::byte*>(page), rows * sizeof(Row)});
+        record_cache_delta(before);
+        if (status != ScratchStatus::ok) {
+            if (read_failure_)
+                std::rethrow_exception(std::exchange(read_failure_, {}));
+            throw std::logic_error("feed projection cache contract");
+        }
+    }
     static void increment(std::uint64_t& counter, std::uint64_t amount = 1) noexcept {
         counter += std::min(amount, std::numeric_limits<std::uint64_t>::max() - counter);
     }
@@ -266,6 +270,7 @@ public:
     }
     std::uint64_t read_calls() const noexcept { return read_calls_; }
     std::uint64_t read_bytes() const noexcept { return read_bytes_; }
+    void observe_owned_storage(OwnedStorage& out) const noexcept { file_.observe_owned_storage(out); }
 private:
     static std::uint64_t byte_offset(std::size_t index) {
         if (index > std::numeric_limits<std::uint64_t>::max() / sizeof(Row))
@@ -330,9 +335,15 @@ public:
     FeedProjectionBuilder& operator=(const FeedProjectionBuilder&) = delete;
 
     void append(const Row& row) {
+        append(row, std::allocator<Row>{});
+    }
+    // A named input registry can account for the provider and its
+    // allocate_shared control block through the same ledger as its index.
+    template<class Allocator>
+    void append(const Row& row, const Allocator& allocation) {
         if (published_) throw std::logic_error("feed projection already published");
         if (resident_if_single_page_ && !reader_ && buffered_ == kRows)
-            spill_to_scratch();
+            spill_to_scratch(allocation);
         if (buffered_ == kRows) flush();
         if (reader_) {
             if (reader_->count_ > std::numeric_limits<std::size_t>::max()
@@ -346,13 +357,17 @@ public:
         std::memcpy(&buffer_[buffered_++], &row, sizeof(Row));
     }
     FeedProjection<Row> finish(std::size_t capacity_bytes = kFeedProjectionCacheBytes) {
+        return finish(capacity_bytes, std::allocator<Row>{});
+    }
+    template<class Allocator>
+    FeedProjection<Row> finish(std::size_t capacity_bytes, const Allocator& allocation) {
         if (published_) throw std::logic_error("feed projection already published");
         std::shared_ptr<const FeedReader<Row>> provider;
         if (reader_) {
             flush();
             provider = reader_;
         } else {
-            provider = std::make_shared<ResidentFeedReader<Row>>(buffer_.data(), buffered_);
+            provider = std::allocate_shared<ResidentFeedReader<Row>>(allocation, buffer_.data(), buffered_);
         }
         FeedProjection<Row> result(std::move(provider), capacity_bytes);
         published_ = true;
@@ -360,8 +375,9 @@ public:
         return result;
     }
 private:
-    void spill_to_scratch() {
-        reader_ = std::make_shared<ScratchFeedReader<Row>>(directory_, scratch_io_policy_);
+    template<class Allocator>
+    void spill_to_scratch(const Allocator& allocation) {
+        reader_ = std::allocate_shared<ScratchFeedReader<Row>>(allocation, directory_, scratch_io_policy_);
         flush();
     }
 
@@ -389,5 +405,139 @@ FeedProjection<Row>::FeedProjection(std::initializer_list<Row> rows) {
     for (const auto& row : rows) builder.append(row);
     *this = builder.finish();
 }
+
+// A short column stays contiguous. Long columns reserve typed pages for
+// the forward walk and lookahead, spending the rest on cached rereads.
+// Only an explicit contiguous borrow pins the whole column.
+template<class Row>
+class FeedColumn {
+    using Projection = FeedProjection<Row>;
+    struct Page {
+        std::vector<Row> rows;
+        std::size_t first = 0, loaded = 0;
+
+        bool contains(std::size_t index) const noexcept {
+            return index >= first && index - first < loaded;
+        }
+        const Row& get(const Projection& source, std::size_t index) {
+            if (!contains(index)) {
+                loaded = 0;
+                first = index - index % rows.size();
+                const auto n = std::min(rows.size(), source.size() - first);
+                Projection::increment(source.stats_.read_calls);
+                source.load_page(first, rows.data(), n);
+                loaded = n;
+            }
+            return rows[index - first];
+        }
+    };
+    struct Storage {
+        Projection projection;
+        std::vector<Row> resident;
+        Page walk, lookup;
+        std::uint64_t digest = 0;
+    };
+    std::shared_ptr<Storage> storage_;
+    std::size_t count_ = 0;
+public:
+    class Builder {
+        std::shared_ptr<Storage> storage_ = std::make_shared<Storage>();
+        std::optional<FeedProjectionBuilder<Row>> builder_;
+        std::size_t bytes_;
+    public:
+        Builder(std::size_t count, std::size_t bytes, const std::string& directory,
+                ScratchIoPolicy io) : bytes_(bytes) {
+            if (count <= bytes / sizeof(Row)) storage_->resident.reserve(count);
+            else builder_.emplace(directory, false, io);
+        }
+        void append(const Row& row) {
+            if (builder_) builder_->append(row);
+            else storage_->resident.push_back(row);
+        }
+        FeedColumn finish(std::uint64_t digest = 0) {
+            FeedColumn column;
+            storage_->digest = digest;
+            if (builder_) {
+                const auto workspace = Projection::transfer_workspace_bytes()
+                    * (std::is_same_v<Row, Bar> ? 2 : 1);
+                storage_->projection = builder_->finish(bytes_ - std::min(bytes_, workspace));
+                storage_->walk.rows.resize(Projection::rows_per_page());
+                if constexpr (std::is_same_v<Row, Bar>)
+                    storage_->lookup.rows.resize(Projection::rows_per_page());
+                column.count_ = storage_->projection.size();
+            } else {
+                column.count_ = storage_->resident.size();
+            }
+            column.storage_ = std::move(storage_);
+            return column;
+        }
+    };
+    std::size_t size() const noexcept { return count_; }
+    bool empty() const noexcept { return !count_; }
+    std::uint64_t digest() const noexcept { return storage_->digest; }
+    std::size_t capacity() const noexcept {
+        return storage_ ? storage_->resident.capacity() + storage_->walk.rows.capacity()
+                            + storage_->lookup.rows.capacity() : 0;
+    }
+    void clear() noexcept { storage_.reset(); count_ = 0; }
+
+    // This reference lasts until the walk changes pages. An independent
+    // timestamp lookup inside a callback must not replace the current row.
+    const Row& operator[](std::size_t index) const {
+        auto& s = *storage_;
+        if (!s.resident.empty()) return s.resident[index];
+        if (s.lookup.contains(index)) std::swap(s.walk, s.lookup);
+        return s.walk.get(s.projection, index);
+    }
+    std::int64_t timestamp(std::size_t index) const {
+        auto& s = *storage_;
+        if (!s.resident.empty()) return s.resident[index].timestamp;
+        auto& page = s.walk.contains(index) ? s.walk : s.lookup;
+        return page.get(s.projection, index).timestamp;
+    }
+    std::size_t lower_bound_time(std::int64_t time) const {
+        std::size_t lo = 0, hi = count_;
+        if (!hi || timestamp(0) >= time) return 0;
+        while (lo < hi) {
+            const auto mid = lo + (hi - lo) / 2;
+            if (timestamp(mid) < time) lo = mid + 1;
+            else hi = mid;
+        }
+        return lo;
+    }
+    const std::vector<Row>& contiguous() const {
+        static const std::vector<Row> empty;
+        if (!count_) return empty;
+        auto& s = *storage_;
+        if (s.resident.empty()) {
+            std::vector<Row> rows(count_);
+            for (std::size_t i = 0; i < count_;) {
+                const auto n = std::min(Projection::rows_per_page(), count_ - i);
+                const auto& page = s.walk.contains(i) ? s.walk : s.lookup;
+                if (page.contains(i))
+                    std::memcpy(rows.data() + i, page.rows.data(), n * sizeof(Row));
+                else
+                    s.projection.read(i, rows.data() + i, n);
+                i += n;
+            }
+            s.resident.swap(rows);
+        }
+        return s.resident;
+    }
+    operator const std::vector<Row>&() const { return contiguous(); }
+};
+
+// A calendar borrows timestamps, never a pointer into a transfer page.
+class FeedTimes {
+    const Bar* bars_ = nullptr;
+    const FeedColumn<Bar>* column_ = nullptr;
+public:
+    FeedTimes(const Bar* bars = nullptr) : bars_(bars) {}
+    FeedTimes(const FeedColumn<Bar>& column) : column_(&column) {}
+    explicit operator bool() const noexcept { return bars_ || column_; }
+    std::int64_t operator[](std::size_t index) const {
+        return column_ ? column_->timestamp(index) : bars_[index].timestamp;
+    }
+};
 
 } // namespace pineforge::detail

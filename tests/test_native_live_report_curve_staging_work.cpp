@@ -113,9 +113,10 @@ void population(int inputs) {
         BatchReport batch(reference);
         CHECK(carried.work().ratio_points_supplied == staged_before_batch);
         const auto delta = cumulative.update(patch, "curve-staging", i, hash);
-        CHECK(delta == batch_deltas.update(batch.c(), "curve-staging", i, hash));
+        const double equity = batch_report_equity(batch.c(), reference);
+        CHECK(delta == batch_deltas.update(batch.c(), "curve-staging", i, hash, equity));
         const auto full = cumulative.full_json();
-        CHECK(full == native_report_document(batch.c(), "curve-staging", i, hash).dump());
+        CHECK(full == native_report_document(batch.c(), "curve-staging", i, hash, equity).dump());
         saw_closed_trade |= batch.value.metrics.all.num_trades > 0;
         if (i) {
             cumulative_bytes += static_cast<std::uint64_t>(full.size()) + 1;

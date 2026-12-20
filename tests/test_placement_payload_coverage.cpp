@@ -36,8 +36,11 @@
 #if defined(__linux__) && defined(__x86_64__) && defined(__GLIBCXX__)
 // expectation corrected: 2040 -> 2048, because #1223 adds sizing.placement_evaluation, history_cancel_close and history_whole_lot_close.
 // expectation corrected: 2048 -> 2056, because the placement retains the exit's requested percent.
+// expectation corrected: 2056 -> 2064, because the placement retains its send price in account currency.
+// expectation corrected: 2064 -> 2056, because the booked price needs no stored account-price copy.
+// expectation corrected: 2056 -> 2048, because the placement no longer stores the projected carry quantity or the two retired flags.
 static_assert(
-    sizeof(pineforge::source::PlacementSnapshot) == 2056,
+    sizeof(pineforge::source::PlacementSnapshot) == 2048,
     "PlacementSnapshot size changed: add the new field to PAYLOAD_MEMBERS in "
     "src/source/exit_payload_codec.inc, payload_fields in "
     "src/source/exit_scratch_versions_production.cpp, and this test's field list");
@@ -344,7 +347,6 @@ Snapshot build_non_default_placement() {
     p.void_issue = true;
     p.void_global_issue = true;
     p.pending_bound_exit = true;
-    p.closing_loss_reentry = true;
     p.per_entry_origin = 201;
     p.per_entry_units = 14.5;
     p.crosses_zero = true;
@@ -360,13 +362,12 @@ Snapshot build_non_default_placement() {
     p.affordability_policy_active = true;
     p.affordability_close_only = true;
     p.rounded_signal_cost_close_only = true;
-    p.affordability_keep_mc_close_surplus = true;
     p.reverse_to = true;
     p.replaced_opening = true;
     p.replacement_predecessor_market = true;
     p.terms_priced_reverse = true;
     p.frozen_reversal_transaction = 18.25;
-    p.placement_cycle = 9;
+    p.capture_cycle(0, 9);
     p.sequential_group = 301;
     p.sequential_rank = 4;
     p.has_full_entry_bracket = true;
@@ -382,12 +383,11 @@ Snapshot build_non_default_placement() {
     p.close_callsite_token = 306;
     p.close_batch_calls = 7;
     p.close_first_id = "close-first-id";
-    p.close_first_target = 19.5;
-    p.close_first_ledger_consumed = true;
-    p.close_first_carry_valid = true;
-    p.close_first_carry_qty = 20.25;
+    p.send_close = 19.5;
+    p.short_margin_per_price_unit = 0.625;
+    p.send_close_equity = 20.25;
     p.close_retire_ledger_whole = true;
-    p.close_pending_later_qty = 21.75;
+    p.long_margin_per_price_unit = 21.75;
     p.placement_script_open_ms = 1704067200000LL;
     p.placement_sub_open_ms = 1704067260000LL;
     p.projection_created_bar = 29;
@@ -413,7 +413,6 @@ Snapshot build_non_default_placement() {
     p.forced_execution_price = 22.5;
     p.forced_waypoint_print = 23.25;
     p.coof_open_stop_next_waypoint = true;
-    p.projection_tv_carry_qty = 24.5;
     p.projection_default_stop_equity = 25000.25;
     p.projection_default_stop_signal_close = 25.75;
     p.projection_explicit_equity = 26000.5;
@@ -976,7 +975,6 @@ void decode_logical_placement(const source::PlacementReadback& view,
     read_bool(view, "void_issue", out.void_issue, st);
     read_bool(view, "void_global_issue", out.void_global_issue, st);
     read_bool(view, "pending_bound_exit", out.pending_bound_exit, st);
-    read_bool(view, "closing_loss_reentry", out.closing_loss_reentry, st);
     read_int(view, "per_entry_origin", out.per_entry_origin, st);
     read_double(view, "per_entry_units", out.per_entry_units, st);
     read_bool(view, "crosses_zero", out.crosses_zero, st);
@@ -992,13 +990,15 @@ void decode_logical_placement(const source::PlacementReadback& view,
     read_bool(view, "affordability_policy_active", out.affordability_policy_active, st);
     read_bool(view, "affordability_close_only", out.affordability_close_only, st);
     read_bool(view, "rounded_signal_cost_close_only", out.rounded_signal_cost_close_only, st);
-    read_bool(view, "affordability_keep_mc_close_surplus", out.affordability_keep_mc_close_surplus, st);
     read_bool(view, "reverse_to", out.reverse_to, st);
     read_bool(view, "replaced_opening", out.replaced_opening, st);
     read_bool(view, "replacement_predecessor_market", out.replacement_predecessor_market, st);
     read_bool(view, "terms_priced_reverse", out.terms_priced_reverse, st);
     read_double(view, "frozen_reversal_transaction", out.frozen_reversal_transaction, st);
-    read_int(view, "placement_cycle", out.placement_cycle, st);
+    read_int(view, "placement_cycle", out.opening_at_placement, st);
+    pd::PayloadField opening;
+    if (view.find("opening_at_placement", opening) == Status::ok)
+        read_int(view, "opening_at_placement", out.opening_at_placement, st);
     read_int(view, "sequential_group", out.sequential_group, st);
     read_int(view, "sequential_rank", out.sequential_rank, st);
     read_bool(view, "has_full_entry_bracket", out.has_full_entry_bracket, st);
@@ -1014,12 +1014,11 @@ void decode_logical_placement(const source::PlacementReadback& view,
     read_int(view, "close_callsite_token", out.close_callsite_token, st);
     read_int(view, "close_batch_calls", out.close_batch_calls, st);
     read_string(view, "close_first_id", out.close_first_id, st);
-    read_double(view, "close_first_target", out.close_first_target, st);
-    read_bool(view, "close_first_ledger_consumed", out.close_first_ledger_consumed, st);
-    read_bool(view, "close_first_carry_valid", out.close_first_carry_valid, st);
-    read_double(view, "close_first_carry_qty", out.close_first_carry_qty, st);
+    read_double(view, "send_close", out.send_close, st);
+    read_double(view, "short_margin_per_price_unit", out.short_margin_per_price_unit, st);
+    read_double(view, "send_close_equity", out.send_close_equity, st);
     read_bool(view, "close_retire_ledger_whole", out.close_retire_ledger_whole, st);
-    read_double(view, "close_pending_later_qty", out.close_pending_later_qty, st);
+    read_double(view, "long_margin_per_price_unit", out.long_margin_per_price_unit, st);
     read_int(view, "placement_script_open_ms", out.placement_script_open_ms, st);
     read_int(view, "placement_sub_open_ms", out.placement_sub_open_ms, st);
     read_int(view, "projection_created_bar", out.projection_created_bar, st);
@@ -1045,7 +1044,6 @@ void decode_logical_placement(const source::PlacementReadback& view,
     read_double(view, "forced_execution_price", out.forced_execution_price, st);
     read_double(view, "forced_waypoint_print", out.forced_waypoint_print, st);
     read_bool(view, "coof_open_stop_next_waypoint", out.coof_open_stop_next_waypoint, st);
-    read_double(view, "projection_tv_carry_qty", out.projection_tv_carry_qty, st);
     read_double(view, "projection_default_stop_equity", out.projection_default_stop_equity, st);
     read_double(view, "projection_default_stop_signal_close", out.projection_default_stop_signal_close, st);
     read_double(view, "projection_explicit_equity", out.projection_explicit_equity, st);
@@ -1111,6 +1109,21 @@ bool verify_logical_decode(const char* label, const source::PlacementReadback& v
     return ok;
 }
 
+no::Request amount_request() {
+    no::Request request{no::Transact::sum(-1.0, -0.1), "coverage-req", ""};
+    request.fill_priority = {2, 7};
+    return request;
+}
+
+bool same_amount_request(const no::Request& restored, const no::Request& original) {
+    const auto* amount = std::get_if<no::Transact>(&restored.intent);
+    const auto& submitted = std::get<no::Transact>(original.intent);
+    return amount && amount->signed_units == submitted.signed_units
+        && amount->roundoff == submitted.roundoff && amount->roundoff != 0.0
+        && restored.fill_priority.open == original.fill_priority.open
+        && restored.fill_priority.path == original.fill_priority.path;
+}
+
 int run_logical_codec_check(const Snapshot& original, std::uint64_t expected_hash) {
     std::vector<std::byte> arena(kArenaBytes);
     pd::FixedMemoryScratchBacking backing({arena.data(), arena.size()}, kPageBytes);
@@ -1134,9 +1147,7 @@ int run_logical_codec_check(const Snapshot& original, std::uint64_t expected_has
         source::PlacementReadback(store, placement_ver),
         expected_hash);
 
-    no::Request request;
-    request.intent = no::Transact{1.0};
-    request.label = "coverage-req";
+    const auto request = amount_request();
     const std::string key = "coverage-key";
     pd::ScratchHandle pending_ver = 0;
     if (sd::freeze_pending(context, 1, request, original,
@@ -1152,6 +1163,22 @@ int run_logical_codec_check(const Snapshot& original, std::uint64_t expected_has
     } else {
         ok &= verify_logical_decode("logical-codec/pending", pending_view, expected_hash);
     }
+    no::RequestReadback req_view;
+    pd::PayloadReadback intent_view, amount_view, priority_view;
+    LogicalDecodeState state;
+    no::Transact amount{};
+    no::Request decoded;
+    if (source::PendingReadback(store, pending_ver).request(req_view) == Status::ok
+        && open_sub(req_view, "intent", intent_view, state)
+        && open_sub(intent_view, "value", amount_view, state)
+        && open_sub(req_view, "fill_priority", priority_view, state)) {
+        read_double(amount_view, "signed_units", amount.signed_units, state);
+        read_double(amount_view, "roundoff", amount.roundoff, state);
+        read_int(priority_view, "open", decoded.fill_priority.open, state);
+        read_int(priority_view, "path", decoded.fill_priority.path, state);
+        decoded.intent = amount;
+    }
+    ok &= state.missing.empty() && state.errors.empty() && same_amount_request(decoded, request);
 
     if (sd::release_payload_scope(context, 1) != Status::ok || store.record_count() != 0) {
         std::printf("FAIL logical-codec: scope release left %llu records\n",
@@ -1189,9 +1216,7 @@ int run_production_codec_check(const Snapshot& original, std::uint64_t expected_
         ok = false;
     }
 
-    no::Request request;
-    request.intent = no::Transact{1.0};
-    request.label = "coverage-req";
+    const auto request = amount_request();
     const std::string key = "coverage-key";
     const auto pending_ver = versions.pending(1, request, original, key);
     no::Request restored_req;
@@ -1199,7 +1224,8 @@ int run_production_codec_check(const Snapshot& original, std::uint64_t expected_
     std::string restored_key;
     reader.pending(pending_ver, restored_req, decoded_pending, restored_key);
     const std::uint64_t pending_hash = hash_one_placement(decoded_pending);
-    if (pending_hash != expected_hash || restored_req.label != request.label
+    if (pending_hash != expected_hash || !same_amount_request(restored_req, request)
+        || restored_req.label != request.label
         || restored_key != key) {
         std::printf("FAIL production-codec/pending: expected_hash=%llu actual_hash=%llu\n",
                     static_cast<unsigned long long>(expected_hash),

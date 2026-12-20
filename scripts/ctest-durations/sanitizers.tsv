@@ -78,14 +78,12 @@ test_a5u_growth_100k	98.67
 test_a5u_guards	1.52
 test_a5u_resources	1.86
 test_a5u_store_limits	1.56
-test_aapl15_margin_brackets_l4a	0.02
 test_abi_layout_probe	25.62
 test_abi_receipt_commands	0.89
 test_abi_receipt_registry	0.26
 test_abi_receipt_skips	1.35
 test_accounting_reconciliation	39.55
 test_adapter_auxiliary_disk	321.84
-test_adapter_brackets_relower	45.57
 test_adapter_close_quantity_step	20.15
 test_adapter_cohort_origin_release	254.29
 test_adapter_command_allocations	41.95
@@ -109,7 +107,6 @@ test_adapter_lookup_index_scaling	111.28
 test_adapter_lookup_index_witness	45.71
 test_adapter_magnifier_intrabar_tapes	0.01
 test_adapter_margin_relower	0.01
-test_adapter_margin_revival_cancel	0.01
 test_adapter_margin_revival_erasure	51.88
 test_adapter_margin_schedule_differential	0.01
 test_adapter_named_exit_after_reversing_close	1.78
@@ -119,10 +116,8 @@ test_adapter_quiet_bar_differential	110.82
 test_adapter_quiet_bar_probe	64.55
 test_adapter_range_end_fx	17.86
 test_adapter_range_end_relower	38.23
-test_adapter_receipts_in_place	0.01
 test_adapter_recording_hash_witness	2.44
 test_adapter_report_relower	39.77
-test_adapter_retirement_cursors	0.20
 test_adapter_reversal_storage	33.14
 test_adapter_risk_relower	44.13
 test_adapter_runtime_ambient	0.01
@@ -158,10 +153,8 @@ test_array_rollback	4.70
 test_array_semantics	44.50
 test_array_source_hooks	11.14
 test_aux_security_feed_l4d	0.01
-test_aux_security_finer_feed	15.55
 test_aux_security_range_capacity	66.62
 test_aux_security_segment_route	0.78
-test_batched_reversal_direction	17.12
 test_benchmark_harness	19.27
 test_benchmark_provenance	1.85
 test_bind_openings_readers	0.22
@@ -190,7 +183,6 @@ test_cache_sweep_command_pages	2.84
 test_cache_sweep_feed_pages	8.40
 test_cache_sweep_id_pages	2.98
 test_cache_sweep_ta_history	48.31
-test_calc_on_order_fills_l4c	38.28
 test_calendar_aggregation_wm	13.52
 test_calendar_before_epoch	0.10
 test_calendar_bucket_closes_once	0.40
@@ -204,9 +196,7 @@ test_carried_pooc_short_margin_state_l4a	0.01
 test_carried_trail_open_tapes	0.01
 test_cascade_exit_gapjump_l4c	0.43
 test_cash_entry_exit_reservations	0.44
-test_cash_fee_sizing_tapes	0.01
 test_cci_na_recompute	4.73
-test_cent_lot_decimal_scale_l4b	0.28
 test_changelog_release_sections	0.13
 test_chart_bar_bucket_label	11.90
 test_chart_close_overnight_day_mask	14.80
@@ -239,9 +229,7 @@ test_checked_settings	0.01
 test_checked_supertrend	15.62
 test_close_after_margin_follow_up_at_close	22.64
 test_close_all_coqueued_entry_l4d	0.62
-test_close_all_reopen_turn	22.55
 test_closed_rows_debug_fold_slope	2.48
-test_closed_trade_close_exit_text	49.78
 test_closed_trade_scratch_io	39.03
 test_closed_trade_stream_io	76.83
 test_closed_trade_text_coalesce	11.63
@@ -282,8 +270,6 @@ test_coof_immediate_close_final_tapes	0.01
 test_coof_immediate_close_tapes	0.01
 test_coof_inflight_cancel_tapes	0.01
 test_coof_marketable_stop_tapes	0.01
-test_coof_market_cascade_depth	15.45
-test_coof_market_limit_recross_l4c	43.88
 test_coof_mixed_cascade_four_fills	0.30
 test_coof_open_limit_tapes	0.01
 test_coof_open_newborn_exit_tape	0.01
@@ -312,7 +298,6 @@ test_cr150_contract_headers	4.69
 test_cr257_exit_scope_io	12.44
 test_cr257_scratch_file_io	13.66
 test_cr257_source_exit_scratch_io	47.75
-test_cr277_close_reissue	22.65
 test_cr559_map_capacity_calc_on_fill_slice_1	591.367
 test_cr559_map_capacity_calc_on_fill_slice_2	591.367
 test_cr559_map_capacity_calc_on_fill_slice_3	591.367
@@ -325,7 +310,6 @@ test_cr559_map_capacity_limit	468.25
 test_cr559_map_capacity_rehash	491.60
 test_cr559_map_capacity_rollback	301.12
 test_cr559_map_capacity_run	280.46
-test_cross_mechanism_tapes	0.01
 test_cross_mechanism_tapes_private	0.01
 test_ctest_pytest_basetemp	0.35
 test_currency_receipt_failure	17.18
@@ -364,7 +348,6 @@ test_disk_id_table	9.13
 test_disk_id_table_ram	6.90
 test_dmi_parity	13.37
 test_doc_anchor_table_rows	0.16
-test_drawing	14.91
 test_drawing_bound_checkpoint_cost	14.17
 test_drawing_bounded_builtins	14.39
 test_drawing_bounded_creation_failure	13.61
@@ -372,7 +355,6 @@ test_drawing_bound_status	0.14
 test_drawing_checkpoint	14.40
 test_drawing_id_domain	11.94
 test_drawing_slot_atomicity	12.62
-test_drawing_slot_bound	11.72
 test_drawing_slot_checkpoint	12.20
 test_drawing_slot_defaults	11.64
 test_drawing_slot_reuse	12.13
@@ -389,7 +371,7 @@ test_emit_abi_export_list	3.14
 test_empty_request_timeframe	17.62
 test_empty_request_timeframe_lookahead_on	19.05
 test_empty_request_timeframe_two_runs	1.03
-test_engine_risk_l4a	51.65
+test_engine_epoch_reject	13.19
 test_engine_trade_accessors	0.01
 test_entry_amount_after_close	18.07
 test_entry_amount_close_continuation	17.51
@@ -413,7 +395,6 @@ test_exit_leg_activation_l4c	40.25
 test_exit_leg_comment	17.58
 test_exit_leg_lifecycle_integration_l4c	39.45
 test_exit_lifecycle_availability_l4c	39.09
-test_exit_lifecycle_clock_l4c	41.27
 test_exit_lifecycle_reflection_l4c	37.11
 test_exit_negative_limit_reserve	0.68
 test_exit_path_segment_tiebreak	34.81
@@ -446,7 +427,6 @@ test_famae_declined_reversal_trail_gap_l4c	0.01
 test_famae_lot_sizing_ten_digit_equity	0.01
 test_famag_close_first_admission_l4d	41.57
 test_famag_close_survives_l4d	0.01
-test_famag_opening_money_l4b	29.60
 test_famx_declined_reversal_trail_leg_l4c	0.01
 test_feed_projection_pages	39.98
 test_feed_projection_scratch_directory	5.69
@@ -458,7 +438,6 @@ test_feed_projection_security_slice_5	827.88
 test_feed_projection_security_slice_6	800.61
 test_feed_projection_security_slice_7	682.16
 test_feed_projection_security_slices_cover	0.07
-test_fill_cap_close_at_entry_price	6.58
 test_fill_executions_on_chart_legs	7.28
 test_fill_reentry_same_bar	0.27
 test_fills_edge_l4d	0.50
@@ -475,7 +454,6 @@ test_full_close_while_pyramiding_l4d	42.86
 test_fx_close_instant_fill_exit_bar_factor	18.84
 test_fx_excursion_per_bar_factor	21.00
 test_fx_excursion_percent_two_factors	19.56
-test_fx_magnified_fill_after_several_steps	0.22
 test_fx_magnified_fill_books_bar_open_factor	0.24
 test_fx_magnified_rate_margin_call_at_bar_open	20.68
 test_fx_magnified_roll_open_fill_new_factor	19.37
@@ -496,9 +474,7 @@ test_group_receipt_retirement	40.06
 test_handle_reuse_reset	34.18
 test_heap_census	0.29
 test_heap_census_unique_ids	2.20
-test_high_value_fractional_money_margin_l4a	45.13
 test_high_value_price_admission_l4d	43.25
-test_high_value_signal_cost_l4d	0.01
 test_historical_security_lookahead_projection_l4d	38.16
 test_history_tick_calendar_fallback	0.29
 test_history_tick_cap_partial_close	0.25
@@ -567,16 +543,12 @@ test_integer_flat_budget_tie_l4d	44.65
 test_integer_lot_percent_exit_min_step_l4b	0.30
 test_integer_opening_budget_l4d	43.95
 test_integer_short_margin_state_l4a	44.42
-test_integration_l4d	54.92
 test_intrabar_failure_catalog	0.08
 test_intraday_bucket_dst_characterization	9.43
 test_intraday_bucket_dst_characterization_reverse	0.11
 test_intraday_bucket_end_contract	13.29
-test_intraday_cap_auto_close_l4a	0.83
-test_intraday_cap_session_legs	0.56
 test_intraday_cap_tv_tapes	0.01
 test_intraday_grid_late_day_open	0.17
-test_intraday_loss_closing_reentry	2.83
 test_intraday_loss_off_grid_level	0.27
 test_intraday_loss_open_fill_tape	0.01
 test_intraday_loss_synth_fill_point	4.76
@@ -586,7 +558,6 @@ test_issue_1007_coof_revised_stop_tick_reach	5.56
 test_issue_1010_pooc_close_reversal_narrowing	0.84
 test_issue_1010_pooc_close_reversal_size	2.71
 test_issue_1012_chart_timeframe_request_feed_gap	0.24
-test_issue_1015_coof_stop_entry_tick_reach	6.78
 test_issue_1031_percent_stop_money_tie	6.45
 test_issue_1047_reused_id_reversal_exit	3.34
 test_issue_1048_filled_and_resting_close_discards_exit	7.55
@@ -597,7 +568,6 @@ test_issue_1053_close_then_reverse_two_lots	9.58
 test_issue_1053_partial_close_reversal	8.35
 test_issue_1053_pooc_close_then_reverse_two_lots	10.05
 test_issue_1055_close_then_same_side_entry_cap	6.35
-test_issue_1055_post_close_pyramiding_cap	0.94
 test_issue_1056_double_reversal_then_close_all	6.13
 test_issue_1057_cancel_all_withdraws_close	9.96
 test_issue_1057_cancel_does_not_withdraw_close	10.34
@@ -606,18 +576,14 @@ test_issue_1058_magnified_other_id_after_close	6.38
 test_issue_1058_pyr1_other_id_after_close	7.73
 test_issue_1117_weekly_on_daily_missing_last_session	7.47
 test_issue_1123_chart_only_key_native_daily	7.59
-test_issue_1127_magnified_post_reversal_cap	9.98
 test_issue_1128_pooc_close_cancel_flatten_gate	11.20
 test_issue_1129_kc_na_multiplier	4.12
 test_issue_1131_close_reversal_remainder	12.75
 test_issue_1131_reversal_size_regression	12.71
 test_issue_1132_cancel_all_pooc_close	0.26
-test_issue_1141_held_stop_entry	1.04
 test_issue_1142_historical_lookahead_final	11.59
-test_issue_1142_week_on_daily_final	11.68
 test_issue_1143_coof_partial_close_reversal	14.58
 test_issue_1144_off_grid_entry_limit	0.32
-test_issue_1146_same_cycle_fill_order	1.54
 test_issue_1155_explicit_qty_turn_after_close	16.05
 test_issue_1156_pyramiding_close_cancel_turn	15.36
 test_issue_1161_native_spec_legacy_size	8.24
@@ -626,7 +592,6 @@ test_issue_1164_ticks_bar_open_pine	15.44
 test_issue_1165_stream_kernel_paths	1.16
 test_issue_1180_coplaced_stop_cap	15.49
 test_issue_1189_constant_tick_control	14.35
-test_issue_1189_price_tick_table	16.12
 test_issue_1191_stop_limit_activation_tick	14.31
 test_issue_1192_requested_ema_default_seeding	15.27
 test_issue_1193_ticks_bar_open_followups	7.69
@@ -643,7 +608,6 @@ test_issue_1226_native_feed_range_start_warmup	0.27
 test_issue_1226_series_selected_timeframe	0.25
 test_issue_1231_1239_open_fill_sequence	16.51
 test_issue_1232_admitted_reversal_open_call	16.68
-test_issue_1234_opening_funds_margin	43.28
 test_issue_1240_close_runs	16.68
 test_issue_1244_margin_second_call	16.65
 test_issue_1263_late_fifo_guard	16.89
@@ -695,7 +659,6 @@ test_issue_1475_chart_fed_last_slot_bucket	5.44
 test_issue_1476_partial_margin_call_entries	18.96
 test_issue_1477_two_completion_request_history	16.98
 test_issue_1482_stoch_flat_window_hold	6.61
-test_issue_1516_stop_fill_margin_bar	19.49
 test_issue_1518_stop_after_margin_call	20.56
 test_issue_1519_halt_with_day_feed	0.28
 test_issue_1521_stoch_zero_range_na	7.89
@@ -744,7 +707,6 @@ test_issue810_case_a_g4_live_entry_odd_steps_limit_first	0.27
 test_issue810_case_a_g4_live_entry_odd_steps_stop_first	0.25
 test_issue810_case_a_g4_live_entry_whole_steps_limit_first	0.24
 test_issue810_case_a_g4_live_entry_whole_steps_stop_first	0.25
-test_issue810_case_c	20.55
 test_issue810_later_partial_clip	0.38
 test_issue858_absent_exit_work	28.33
 test_issue858_empty_exit_retention	26.47
@@ -772,8 +734,6 @@ test_journal_append_stored_record	11.92
 test_journal_enum_membership	9.65
 test_journal_resident_cap	33.30
 test_k1_askable_origin_supersessor_erasure	0.39
-test_k1_closed_origin_margin_revival	0.95
-test_k1_global_origin_margin_revival	11.86
 test_k1_origin_pin_bound	37.32
 test_k5_script_bar_retirement	10.04
 test_kc	4.54
@@ -872,22 +832,18 @@ test_limit_entry_affordability_tape	0.01
 test_limit_entry_fill_on_cancel_bar	20.45
 test_limit_exact_touch_level_residue_l4d	0.35
 test_limit_fill_penetration	23.45
-test_limit_fill_slippage_l4d	42.99
 test_limit_tick_exceedance	20.95
 test_live_abort	35.98
 test_live_flags_lane_positive_l4d	3.08
 test_live_flags_off_identity	2.62
-test_live_order_derived_l4d	43.26
 test_live_order_id_continuation	0.27
 test_live_path_order_l4d	39.52
 test_live_pending_order_mirror	40.26
 test_live_pending_order_mirror_l4d	44.22
-test_live_position_market_gross_admission_l4d	45.80
 test_live_probe_suppress_tail_l4d	46.47
 test_live_realtime_tail_l4d	41.23
 test_live_run_status	36.92
 test_live_source_key_alias	1.75
-test_live_source_key_archive	34.90
 test_live_source_key_identity	0.42
 test_live_source_key_spellings	20.94
 test_live_source_key_spellings_strict	1.91
@@ -903,7 +859,6 @@ test_ltf_buffer_no_leak	39.03
 test_ltf_lookahead_calling_open_tapes	0.01
 test_ltf_lookahead_first_bucket	0.01
 test_lv_d8_tick_stop_activation	12.21
-test_m_admission_36_l4d	0.01
 test_magnified_aggregated_tape	0.01
 test_magnified_coof_refill_tape	0.01
 test_magnified_repeat_close	21.28
@@ -918,7 +873,6 @@ test_map_object_handles	7.22
 test_map_scratch_buffered_io	0.44
 test_margin_admission_gate_l4a	42.19
 test_margin_call_1x_long_entry_fill_l4a	0.01
-test_margin_call_bracketed_turn_at_open	18.11
 test_margin_call_futures_costs	17.45
 test_margin_call_gap_open_l4a	0.30
 test_margin_call_intrabar_chronology_l4a	0.35
@@ -939,7 +893,6 @@ test_margin_residual_resolved_fill	0.01
 test_margin_residual_tapes	0.01
 test_margin_rules_forward_replay	0.01
 test_margin_rules_forward_replay_private	0.01
-test_margin_schedule_rules_tapes	0.01
 test_margin_stop_admission_l4a	42.08
 test_margin_v6_tapes	0.02
 test_market_admission_causality	0.14
@@ -947,7 +900,6 @@ test_market_admission_commission_l4b	0.01
 test_market_admission_decisions	35.83
 test_market_admission_matrix_l4d	42.96
 test_market_admission_state_l4d	0.25
-test_market_entries_after_named_close	0.63
 test_market_entry_affordability_l4b	29.18
 test_market_exit_fill_units	0.34
 test_market_reversal_at_entry_cap	13.79
@@ -1028,7 +980,6 @@ test_native_c_abi_stream_l3a	31.63
 test_native_calc_identity	18.25
 test_native_calc_plan	13.75
 test_native_calc_timing	0.24
-test_native_calc_timing_twin	0.01
 test_native_calendar	15.18
 test_native_calendar_driver_contract	0.34
 test_native_calendar_hash_witness	19.86
@@ -1121,7 +1072,6 @@ test_native_live_pending_order_mirror_l4d	40.79
 test_native_live_state_hash_l4d	36.62
 test_native_margin_fx_clock	0.61
 test_native_margin_fx_roll	17.78
-test_native_margin_hooks	16.93
 test_native_margin_hooks_twin	0.01
 test_native_margin_intrabar_samples	21.87
 test_native_margin_kernel_r5	21.75
@@ -1132,7 +1082,6 @@ test_native_market_vertical	18.90
 test_native_market_vertical_contract	18.23
 test_native_match_allocations	19.08
 test_native_match_band_witness	28.03
-test_native_match_hash_witness	33.89
 test_native_match_rescan_scaling	18.03
 test_native_match_spilled_book_snapshot	21.19
 test_native_match_spilled_book_snapshot_spilled_only	10.12
@@ -1163,7 +1112,6 @@ test_native_oracle_relative_exit_l2	0.37
 test_native_oracle_reversal_close_only_l2	47.04
 test_native_oracle_reversal_f8_l4d	42.20
 test_native_oracle_reversal_l2	0.24
-test_native_oracle_reversal_later_tick_l2	36.10
 test_native_oracle_reversal_replaced_percent_l2	51.37
 test_native_oracle_reversal_same_bar_tx_l2	0.02
 test_native_oracle_short_seed_full_l2	28.50
@@ -1214,7 +1162,6 @@ test_native_selected_core	17.45
 test_native_selected_requests	24.70
 test_native_selected_settlement	0.01
 test_native_session_boundaries	20.03
-test_native_session_day_bar_open	0.01
 test_native_session_day_facts	0.01
 test_native_session_day_utc	159.16
 test_native_session_day_zoned	121.21
@@ -1262,9 +1209,7 @@ test_offset_trail_quantized_arm	0.01
 test_one_input_bucket_after_pending	7.83
 test_open_entry_fee_charged	0.01
 test_open_fill_order_tapes	0.01
-test_opening_fill_sized_equity	7.61
 test_opening_obligation	0.09
-test_open_money_before_priced_exit_l4b	0.37
 test_open_report_rows_flat_slice_1	171.0925
 test_open_report_rows_flat_slice_2	171.0425
 test_open_report_rows_flat_slice_3	172.4975
@@ -1283,7 +1228,6 @@ test_oracle_reversal_same_bar_tx	0.01
 test_oracle_sha256_pin	0.06
 test_oracle_stop_snapshot	0.01
 test_oracle_twin_census	0.07
-test_order_action	0.08
 test_order_any_default_turn	6.69
 test_order_birth_provenance_l4c	39.00
 test_order_cancellation	0.04
@@ -1296,7 +1240,6 @@ test_outputs_run_reuse	9.79
 test_outputs_series_limit	5.11
 test_outputs_stream_equivalence	11.56
 test_outputs_truncation	0.21
-test_p0_reversal_reused_id	16.03
 test_p2_a5_map_100k	442.04
 test_p2_a5_map_parity	500.22
 test_p2_a5_map_prepared_100k	185.86
@@ -1339,13 +1282,11 @@ test_percent_entry_reservation_tapes	0.01
 test_percent_equity_affordability_l4b	29.43
 test_percent_equity_cap_margins_off	44.70
 test_percent_equity_open_entry_fee_l4b	31.32
-test_percent_limit_placement_fit	10.68
 test_percent_limit_stock_shape	0.25
 test_pf_release_run_image_command	1.66
 test_pine_cap_boundary_l4a	39.45
 test_pine_cci_flat_window	3.58
 test_pine_composite_id_admission	35.68
-test_pine_confirmed_source_state	21.54
 test_pine_dmi_zero_range	15.15
 test_pine_dust_sweep_paired	0.01
 test_pine_equity_summary_full_parity	16.82
@@ -1366,15 +1307,11 @@ test_pipe_writer_fd_flags	0.02
 test_pipe_writer_fd_flags_plant_close	0.17
 test_pipe_writer_fd_flags_plant_nonblock	0.03
 test_placement_facts_l4d	46.69
-test_placement_order_scaling	1.15
 test_placement_payload_coverage	2.00
-test_placement_q_removed	9.64
 test_placement_rejection_bracket_ownership_l4c	38.32
-test_placement_table_differential	16.80
 test_point_order_open_call	0.01
 test_pointvalue	39.51
 test_pooc_add_close_tape	0.01
-test_pooc_close_bar_fills_tapes	0.02
 test_pooc_coof_reversal_gross_admission_l4c	37.43
 test_pooc_fill_stamp_aggregation	0.01
 test_pooc_flat_signal_cost_l4d	47.84
@@ -1382,11 +1319,9 @@ test_pooc_gap_stop_tapes	0.01
 test_pooc_global_full_exit_l4c	44.75
 test_pooc_last_bar_immediate_close	14.46
 test_pooc_limit_close_tapes	0.01
-test_pooc_long_money_before_trail_l4b	0.43
 test_pooc_margin_call_sizing_tapes	0.01
 test_pooc_money_admission_l4b	31.91
 test_pooc_old_exit_cancel_flip_payload	15.66
-test_pooc_open_money_event_l4b	0.01
 test_pooc_pair_gross_tapes	0.01
 test_pooc_pending_stop_tapes	0.01
 test_pooc_position_visibility	0.46
@@ -1406,7 +1341,6 @@ test_position_tail_summary	9.06
 test_position_tail_window_sizes	0.97
 test_prearmed_bracket_fill_bar_l4c	38.48
 test_prearmed_exit_path_cursor_l4c	1.32
-test_prearmed_market_parent_gap_exit_l4c	41.13
 test_preflight_private_skip	0.64
 test_priced_percent_reversal	8.30
 test_private_fixture_guards	7.20
@@ -1444,7 +1378,6 @@ test_quota_convert	9.18
 test_quota_finalize	3.45
 test_quota_ledger	16.24
 test_quota_native	3.57
-test_range_end_close_l4d	42.92
 test_rci_flat_window	7.98
 test_rci_long_window	0.13
 test_rci_na_recompute	0.10
@@ -1466,7 +1399,6 @@ test_replaced_percent_short_market	45.67
 test_replay_abi	7.11
 test_replay_engine_layout	0.03
 test_replay_engine_lifecycle	1.42
-test_replay_equity_terms	15.05
 test_replay_rq_fixture	15.20
 test_replay_sink	0.66
 test_report_channel_corpus_input_binding	0.84
@@ -1569,7 +1501,6 @@ test_reversal_refused_at_gapped_open	17.90
 test_reversal_reused_id_bracket_basis	16.64
 test_reversal_reused_id_close_by_id	0.43
 test_reversal_reused_id_purge_credit	0.39
-test_reversing_entry_bracket	13.86
 test_ringbuffer	11.80
 test_rising_na_recompute	0.12
 test_risk_max_intraday_loss_tv_l4a	0.01
@@ -1634,12 +1565,10 @@ test_s4e_run_failure_code_numbers	0.68
 test_same_bar_add_exit_coverage_l4c	41.28
 test_same_bar_limit_open_fill_order	0.34
 test_samebar_pyramiding_entries_tapes	0.01
-test_samebar_reentry_after_close	16.14
 test_same_bar_reissue_tapes	0.01
 test_same_bar_sort_after_seal	15.30
 test_same_bar_sort_none_phase_after_seal	15.63
 test_same_bar_trade_scratch	1029.13
-test_same_currency_broker_fx	22.32
 test_same_open_reversal_tapes	0.01
 test_same_point_entries_tapes	0.01
 test_same_tick_multi_entry_race	38.23
@@ -1742,18 +1671,14 @@ test_series_sma_overflow	0.11
 test_series_sma_recording	6.49
 test_series_sma_replay	6.60
 test_series_timeframe_request	15.82
-test_session_break_open_bar_tape	0.01
 test_session_calendar_extra	0.01
 test_session_day_anchors	0.01
 test_session_day_facts_adapter	0.01
-test_session_extended_day_tape	0.01
 test_session_grid_anchor_structure	2.13
 test_session_islastbar_aggregation	0.01
-test_session_ismarket_tape	0.01
 test_session_many_windows	13.42
 test_session_predicates	0.01
 test_session_predicates_daily_chart_l4d	38.27
-test_session_prepost_windows_tape	0.01
 test_session_time	16.00
 test_session_transition_clock_tapes	0.01
 test_session_window_grid	7.73
@@ -1763,7 +1688,6 @@ test_settlement_observation_boundary_l4d	47.63
 test_short_margin_script_state_l4a	37.77
 test_short_reversal_emission	41.19
 test_short_seed_close_collision_l4b	31.17
-test_short_seed_collision_percent_l4b	32.89
 test_short_seed_report_swap	0.01
 test_signed_calling_close	6.53
 test_sizing_basis_mintick_l4b	30.11
@@ -1791,7 +1715,6 @@ test_stdev_full_window	6.96
 test_stdev_unbiased_na_recompute	5.84
 test_stochrsi_cross_plateau	0.11
 test_stop_decline_continue_path_l4d	48.66
-test_stop_entry_admission_l4d	1.03
 test_stop_entry_placement_open_qty_l4b	30.07
 test_stop_open_margin_script_state_l4a	43.51
 test_stop_refill_at_exit_tick	14.80
@@ -1799,7 +1722,6 @@ test_stop_tick_rounding_l4d	44.13
 test_strategy_capabilities	0.02
 test_strategy_commands_extra_l4d	49.11
 test_strategy_module_abi_epoch	0.88
-test_strategy_oca_l4c	0.63
 test_strategy_order_comment	12.49
 test_strategy_order_without_comment	12.29
 test_strategy_pyramiding_l4d	47.21
@@ -1910,7 +1832,6 @@ test_ta_rma_exact_seed	2.26
 test_ta_rma_invalid_length	2.79
 test_ta_rma_warmup	0.12
 test_taro_mc_close_residue_l4d	44.99
-test_taro_price_gap_admission_l4d	0.01
 test_ta_series_length_extremes	0.01
 test_ta_series_length_supertrend	0.01
 test_ta_simple_length	0.01
@@ -1964,7 +1885,6 @@ test_trail_activation_tick_bar_l4c	0.01
 test_trail_activation_tick_reach	0.01
 test_trail_close_restart_no_fold_l4c	0.01
 test_trail_fill_snap_l4c	0.01
-test_trail_open_arm_subtick_offset_l4c	42.79
 test_trail_ref_entry_bar_extreme_l4c	0.01
 test_tutorial_stream	0.63
 test_tvdef_drops_tapes	0.01
@@ -1979,9 +1899,8 @@ test_twin_parity_fixture_round_trip	5.76
 test_twin_parity_mutations	23.12
 test_two_world_registration	12.65
 test_two_world_registration_controls	110.47
-test_typed_reversal_bracket	4.54
 test_unbounded_margin_admission_l4a	37.82
-test_unfunded_stop_reversal_carry	2.24
+test_us_eq_a15_margin_brackets_l4a	0.02
 test_utc_month_key_arithmetic	16.05
 test_utc_month_memo	14.85
 test_value_admission_arith	35.70

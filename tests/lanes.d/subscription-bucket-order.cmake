@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_subscription_bucket_order)
+pineforge_add_unit_test(test_subscription_bucket_order)

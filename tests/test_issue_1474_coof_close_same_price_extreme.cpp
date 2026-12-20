@@ -45,20 +45,18 @@ private:
 
     void on_source_bar(const Bar&) override {
         const auto position = physical_position();
-        const bool after_fill = current_partial_bar().has_value();
         auto& result = results.at(bar_index_);
         if (std::isnan(result.position)) {
             result.position = position.signed_units;
             result.closed = closed_trade_count();
         }
-        if (!after_fill && bar_index_ == 0) {
+        // As the owned script recorded on TradingView on 2026-12-06, this
+        // sends on every calculation. The last close fills on the final
+        // leg, and the bar's closing calculation sends the next entry.
+        if (position.signed_units == 0.0)
             strategy_entry("unit", is_long_, no_price, no_price, 1.0);
-        } else if (after_fill && bar_index_ == 1) {
-            if (position.signed_units == 0.0)
-                strategy_entry("unit", is_long_, no_price, no_price, 1.0);
-            else if (closed_trade_count() < 2)
-                strategy_close("unit", "", no_price, no_price, false, 1);
-        }
+        else if (closed_trade_count() < 2)
+            strategy_close("unit", "", no_price, no_price, false, 1);
     }
 };
 

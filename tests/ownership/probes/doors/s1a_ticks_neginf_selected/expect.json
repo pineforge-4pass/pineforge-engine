@@ -1,12 +1,9 @@
 {
-  "outcome": "failed",
-  "code": "strategy_value_invalid",
-  "args": {
-    "field": "exit.profit_ticks",
-    "reason": "nonfinite"
-  },
-  "min_trades": 0,
-  "label": "S",
-  "pinned_by": "EN-132 S1a rules 2, 5; D2; revision 3 Appendix B exit.profit_ticks and Appendix D",
+  "outcome": "completed",
+  "code": null,
+  "args": {},
+  "min_trades": 1,
+  "label": "control",
+  "pinned_by": "Recorded on TradingView (2026-12-15): either infinite profit is admitted. \"Without an open lot of that id it waits for an entry or plain order of that id; if there's none, the call is nothing.\"",
   "native_boundary_control": "tests/test_value_admission_doors.cpp"
 }

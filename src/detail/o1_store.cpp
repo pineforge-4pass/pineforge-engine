@@ -127,7 +127,9 @@ ScratchStatus compare_keys(void* context, const ScratchByteSource& left,
 
 class StoreImpl final : public Store {
  public:
-  StoreImpl(const Shape& shape, ScratchBacking& backing);
+  StoreImpl(const Shape& shape, ScratchBacking& backing,
+            ScratchOpenMode mode = ScratchOpenMode::create_empty);
+  void recover_objects(Id next_id);
   ~StoreImpl() override;
 
   StoreImpl(const StoreImpl&) = delete;
@@ -394,7 +396,7 @@ StoreImpl::~StoreImpl() {
   tx_pool_.release()->release();
 }
 
-StoreImpl::StoreImpl(const Shape& shape, ScratchBacking& backing)
+StoreImpl::StoreImpl(const Shape& shape, ScratchBacking& backing, ScratchOpenMode mode)
     : chunk_bytes_(shape.chunk_bytes),
       max_live_objects_(shape.max_live_objects) {
   if (!is_power_of_two(shape.page_bytes) ||
@@ -429,10 +431,36 @@ StoreImpl::StoreImpl(const Shape& shape, ScratchBacking& backing)
   config.order.id = kOrderId;
   config.order.context = &compare_;
   config.order.compare = &compare_keys;
-  config.mode = ScratchOpenMode::create_empty;
+  config.mode = mode;
   store_.reset(new CommandScratchStore(config, &backing));
   if (store_->status() != ScratchStatus::ok)
     throw_status("open", store_->status());
+}
+
+void StoreImpl::recover_objects(Id next_id) {
+  if (next_id == kNullId) throw std::invalid_argument("o1 store: null next id");
+  // Seek past each object's data chunks. Only chunk zero carries a header.
+  for (Id first = 1;;) {
+    encode_key(first, 0);
+    ScratchSpanSource probe(ScratchBytes{key_buffer_, kKeyBytes});
+    ScratchHandle handle = scratch_no_handle;
+    const auto status = store_->lower_bound(probe, handle);
+    if (status == ScratchStatus::end) break;
+    take(status, "reopen lookup");
+    std::byte key[kKeyBytes];
+    take(store_->read(handle, ScratchField::key, 0, ScratchBuffer{key, sizeof key}),
+         "reopen key");
+    const Id id = load_be64(key);
+    if (id < first || id >= next_id || load_be64(key + 8) != 0)
+      throw std::invalid_argument("o1 store: inconsistent object checkpoint");
+    if (max_live_objects_ != 0 && objects_live_ >= max_live_objects_)
+      throw ScratchCapacityError(ScratchResource::cohort,
+          scratch_object_limit_message(max_live_objects_, objects_live_ + 1));
+    bytes_live_ += header_for(id).size;
+    ++objects_live_;
+    first = id + 1;
+  }
+  next_id_ = next_id;
 }
 
 std::uint64_t StoreImpl::chunk_count(std::uint64_t bytes) const noexcept {
@@ -908,6 +936,13 @@ Store::~Store() = default;
 
 std::unique_ptr<Store> Store::open(const Shape& shape, ScratchBacking& backing) {
   return std::unique_ptr<Store>(new StoreImpl(shape, backing));
+}
+
+std::unique_ptr<Store> Store::reopen(const Shape& shape, ScratchBacking& backing,
+                                     Id next_id) {
+  auto store = std::make_unique<StoreImpl>(shape, backing, ScratchOpenMode::reopen);
+  store->recover_objects(next_id);
+  return store;
 }
 
 } // namespace o1

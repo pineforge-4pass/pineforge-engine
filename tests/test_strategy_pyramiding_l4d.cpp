@@ -12,27 +12,10 @@
 #define coof_cursor_is_bar_close_ l4d_coof_cursor_is_bar_close()
 
 /*
- * test_strategy_pyramiding.cpp — verify TradingView's deferred-flip
- * carry consumption rule on BacktestEngine.
- *
- * Background: a priced (stop/limit) entry placed while a position was
- * open captures that position's qty into ``PendingOrder::tv_carry_qty``
- * at placement time. If the source position is later closed and the
- * priced entry now fires from FLAT in the OPPOSITE direction, TV opens
- * the new position at ``base_qty + tv_carry_qty`` (validation/52, 63,
- * 72, 92, 95, 96 chains). Sibling priced entries (same created_position
- * cycle, same direction) must lose their carry when one fires from flat
- * — otherwise probe 93 (pyramiding=2, two opposite-direction stops
- * armed during separate long cycles) double-grows.
- *
- * The cycle-scope predicate is the load-bearing piece: a sibling armed
- * in a LATER cycle (created_bar > firing order's created_bar) captures
- * carry from a DIFFERENT source position; it owns its carry and TV does
- * not pre-emptively wipe it. Without that scope, the next-cycle sibling
- * fires fresh and the qty schedule shifts by one full cycle, leaking
- * ~qty × mintick of per-leg PnL drift across the whole chain (probe 95
- * is the oracle: open-guaranteed stops eliminate sub-bar precision so
- * any mismatch must come from the carry rule itself).
+ * A priced entry against an open position includes the opposite units
+ * in its order size at the call. If the position closes before the
+ * stop or limit fills, the full order can open from flat. Check the
+ * resulting lots, including two stops sent in different long positions.
  */
 
 #include <cassert>
@@ -331,76 +314,16 @@ static void test_same_direction_no_carry() {
     }
 }
 
-// Scenario 3: cycle-scope sibling carry independence. Two short stops
-// armed in DIFFERENT position cycles. The earlier sibling fires while
-// the later sibling is still pending — without the cycle-scope guard,
-// the firing sibling's consume call zeros the later sibling's carry,
-// so when the later sibling eventually fires from flat it opens at
-// just qty=base instead of qty=base+carry.
-//
-// Trade shape (two pending shorts coexist when the first fires):
-//   bar 0: long LA opened (qty=1).
-//   bar 1: place A_far short stop priced FAR BELOW the bar range
-//          (stop=1.0) so it cannot fire on bar 2. close LA. A_far
-//          captures carry=1 (cycle A), created_bar=1.
-//   bar 2: LA closes. A_far still pending (low=99 > stop=1).
-//   bar 3: long LB opened (qty=1).
-//   bar 4: place B_close short stop priced JUST BELOW low (stop=low-0.5).
-//          close LB. B_close captures carry=1 (cycle B), created_bar=4.
-//          Position is still LONG (close is queued for next bar).
-//   bar 5: LB close fires at open. B_close stop is below this bar's
-//          low, so it fires THIS bar from flat. consume(B_close) walks
-//          pending_orders; A_far is a same-direction sibling. With the
-//          scope guard, A_far's created_bar (1) is < B_close's
-//          created_bar (4), so the guard does NOT skip — A_far IS
-//          consumed.
-//
-// To test the OPPOSITE direction (sibling placed LATER preserved when
-// EARLIER one fires), we need:
-//   bar 1: place EARLY short S_early with stop in range. close LA.
-//   bar 2: S_early fires from flat. consume(S_early) walks pending; we
-//          want a LATER-placed sibling preserved.
-// But on bar 2 the later sibling doesn't exist yet (cycle B hasn't
-// started). So this only matters when:
-//   - cycle A places S with FAR stop (won't fire bar 2)
-//   - cycle B starts, places S2 with NEAR stop
-//   - then S's stop is touched LATER
-// In that case, S firing must NOT consume S2's carry.
-//
-// The test below uses this exact pattern. We make A_in_range start as
-// the EARLIER sibling and engineer prices so it fires LATER (after B's
-// placement). After A fires, B should still have its carry.
+// Scenario 3: each short stop was sent against its own one-unit long.
+// A fills at 90 after both longs have closed. Close A, then touch B at
+// 1 from flat: the second fill must still sell two units.
 static void test_two_cycle_siblings_independent_carry() {
     std::printf("test_two_cycle_siblings_independent_carry\n");
-    // Engineer two short-stop siblings with DIFFERENT created_bars but
-    // both still pending when one of them fires from flat. The earlier
-    // sibling is given a stop in range so it fires AFTER the later
-    // sibling has been placed.
-    //
-    // Setup:
-    //   bar 0: long LA opened (qty=1).
-    //   bar 1: arm A short stop at price 90 (close stop, but bar lows
-    //          stay above 90 until bar 6) + close LA. A captures
-    //          carry=1, created_bar=1.
-    //   bar 2: LA closes.
-    //   bar 3: long LB opened (qty=1).
-    //   bar 4: arm B short stop at price 1 (won't fire) + close LB. B
-    //          captures carry=1, created_bar=4. Both A and B now
-    //          pending; A.created_bar (1) < B.created_bar (4).
-    //   bar 5: LB closes.
-    //   bar 6: price drops; A's stop=90 is touched → A fires from FLAT
-    //          with carry=1+1=2. consume_tv_carry_from_siblings(A)
-    //          walks pending_orders_, finds B with same direction,
-    //          same created_position_side=LONG. Without the scope
-    //          guard: B.tv_carry_qty zeroed. With the scope guard:
-    //          B.created_bar (4) > A.created_bar (1) → guard skips B,
-    //          B's carry is preserved.
-    //   bar 7+: snapshot B's tv_carry_qty in pending_orders_. With the
-    //          fix, B still has carry=1.
     class TwoCycleSiblingProbe : public pineforge::source::PineStrategyHost {
     public:
-        struct PendingSnap { std::string id; double carry; int created_bar; };
-        std::vector<PendingSnap> pending_at_end;
+        const double own = 1.0;
+        std::string last_entry;
+        double sold = 0.0;
 
         TwoCycleSiblingProbe() {
             initial_capital_ = 1'000'000;
@@ -435,22 +358,25 @@ static void test_two_cycle_siblings_independent_carry() {
                 strategy_entry("B", false,
                                std::numeric_limits<double>::quiet_NaN(),
                                /*stop=*/1.0,
-                               1.0, "B short — far stop");
+                               own, "B short — far stop");
                 strategy_close("LB", "close long B");
             }
-            // Bar 7 snapshot — A should have fired by now (bar 6 had a
-            // price drop touching A's stop 90); B should still be
-            // pending with its carry intact thanks to the scope guard.
             if (bar_index_ == 7) {
-                for (const auto& po : pending_orders_) {
-                    pending_at_end.push_back({po.id, po.tv_carry_qty,
-                                               po.created_bar});
-                }
+                CHECK(open_trade_entry_id(0) == "A");
+                CHECK(near(open_trade_entry_price(0), 90.0));
+                CHECK(near(signed_position_size(), -2.0));
+                strategy_close("A");
+            } else if (bar_index_ == 8) {
+                CHECK(near(signed_position_size(), 0.0));
+            } else if (bar_index_ == 9) {
+                last_entry = open_trade_entry_id(0);
+                CHECK(near(open_trade_entry_price(0), 1.0));
+                sold = -open_trade_size(0);
             }
         }
     };
     TwoCycleSiblingProbe p;
-    Bar bars[8];
+    Bar bars[10];
     // Bars 0..5: prices ~100±1, lows above 90.
     // Bar 6: price drop, low 85 → A's stop=90 triggers.
     // Bar 7: prices recover to ~95.
@@ -466,18 +392,17 @@ static void test_two_cycle_siblings_independent_carry() {
         bars[i].volume    = 1000.0;
         bars[i].timestamp = (int64_t)(i + 1) * 60'000;
     }
-    p.run(bars, 8);
+    bars[8] = {95, 95, 95, 95, 1000, 540'000};
+    bars[9] = { 2,  2,  1,  1, 1000, 600'000};
+    p.run(bars, 10);
 
-    bool b_seen = false;
-    for (const auto& ps : p.pending_at_end) {
-        if (ps.id == "B") {
-            b_seen = true;
-            // With the cycle-scope guard: B's carry preserved (=1).
-            // Without the guard: B's carry zeroed (=0).
-            CHECK(near(ps.carry, 1.0));
-        }
-    }
+    CHECK(p.last_error().empty());
+    CHECK(p.trade_count() == 3); // LA, LB, then A
+    const bool b_seen = p.last_entry == "B";
     CHECK(b_seen);
+    CHECK(near(p.live_position_size(), -2.0));
+    // derived from the rule; the old value had no TradingView reading
+    CHECK(near(p.sold - p.own, 1.0));
 }
 
 // Scenario 4 (regression for the per-bar pending_close_qty_in_bar_ reset

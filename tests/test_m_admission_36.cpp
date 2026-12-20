@@ -165,7 +165,6 @@ public:
         pyramiding_ = 0;
         slippage_ = 0;
         process_orders_on_close_ = false;
-        set_margin_call_enabled(true);
     }
     std::function<void(Probe&, const Bar&)> script;
     void on_source_bar(const Bar& bar) override {

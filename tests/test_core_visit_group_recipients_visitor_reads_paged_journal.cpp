@@ -13,7 +13,7 @@
 // without it the next sibling can be skipped or a stranger visited.
 //
 // The run (the core alone, its public C++ API): two resting siblings of one
-// Cancel group in cohorts 2 and 3, then a market member of cohort 1 that
+// Cancel group in cohorts 2 and 3, then a limit member of cohort 1 that
 // fills whole -- the applied event whose recipients are the two siblings.
 // The paged run then commits more than 2,048 further events, so that event
 // and every event the visitor reads sit in pages; the resident run commits a
@@ -85,7 +85,7 @@ struct Core {
         ord += std::get<no::Installed>(result).events.count;
     }
 
-    // Fills the market request `handle` whole on a flat book; answers the
+    // Fills the reached limit `handle` whole on a flat book; answers the
     // journal position of its ExecutionAppliedEvent.
     std::size_t fill(const no::RequestHandle& handle, double units) {
         const no::PositionIdentity before = no::PositionFlat{};
@@ -169,7 +169,8 @@ Outcome run(std::size_t later_events) {
         sibling.group = no::Member{1, cohort, no::GroupEffect::Cancel};
         out.expected.push_back(c.submit(sibling));
     }
-    no::Request member{no::Transact{1}, "member", ""};
+    // Market requests keep the name but do not join a group (rule 14).
+    no::Request member{no::Transact{1}, "member", "", no::Limit{100}};
     member.group = no::Member{1, 1, no::GroupEffect::Cancel};
     out.applied_at = c.fill(c.submit(member), 1);
     const auto* applied =

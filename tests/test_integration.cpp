@@ -2290,51 +2290,6 @@ static void test_oca_one_cancels_other() {
     CHECK(strat.trade_count() == 1);
 }
 
-// ---- 33. Multi-TF aggregation (disabled: register_request_tf / request_security_field not in runtime) ----
-
-#if 0
-class MultiTFStrategy : public pineforge::source::PineStrategyHost {
-public:
-    double hourly_close = 0;
-    int hourly_updates = 0;
-
-    MultiTFStrategy() {
-        initial_capital_ = 100000;
-        default_qty_type_ = QtyType::FIXED;
-        default_qty_value_ = 1.0;
-    }
-
-    void setup_tfs() {
-        register_request_tf("60");
-    }
-
-    void on_source_bar(const Bar& bar) override {
-        double hc = request_security_field("60", "close");
-        if (!is_na(hc) && hc != hourly_close) {
-            hourly_close = hc;
-            hourly_updates++;
-        }
-    }
-};
-
-static void test_multi_tf_aggregation() {
-    std::printf("test_multi_tf_aggregation\n");
-    MultiTFStrategy strat;
-    strat.setup_tfs();
-
-    // 16 bars of 15m data = 4 hours
-    Bar bars[16];
-    for (int i = 0; i < 16; i++)
-        bars[i] = {100.0 + i, 105.0 + i, 95.0 + i, 102.0 + i, 50,
-                   (int64_t)(1705363200000LL + i * 900000LL)};
-
-    strat.run(bars, 16, "15", "15");
-
-    // 16 bars of 15m = 4 completed hourly bars, should get several updates
-    CHECK(strat.hourly_updates >= 3);
-}
-#endif
-
 // ---- 34. Simple long — position_size, avg_price, equity, openprofit, netprofit
 
 class PositionLongStrategy : public pineforge::source::PineStrategyHost {
@@ -2570,7 +2525,7 @@ static void test_win_loss_tracking() {
     CHECK(strat.get_wintrades() == 2);
     CHECK(strat.get_losstrades() == 2);
     CHECK(near(strat.get_gross_profit(), 30.0));   // 20 + 10
-    CHECK(near(strat.get_gross_loss(), -25.0));     // -10 + -15
+    CHECK(near(strat.get_gross_loss(), 25.0));      // 10 + 15
     CHECK(near(strat.get_net_profit(), 5.0));       // 30 - 25
 
     // Verify individual trades

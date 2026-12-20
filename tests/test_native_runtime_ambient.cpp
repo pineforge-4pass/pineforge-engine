@@ -396,7 +396,7 @@ void begin_stream(AmbientHost& host, const BookConfig& config, const k3_book::Ta
 
 StreamRun finish_stream(AmbientHost& host) {
     CHECK(host.stream_end());
-    host.finish();
+    outcome_compare::finish(host);
     return {host.inside, host.outside, host.outcome.broker, host.outcome.trades};
 }
 

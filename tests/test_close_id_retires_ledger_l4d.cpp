@@ -34,7 +34,8 @@ double closed_qty_by_exit(const Probe& p, const std::string& id, int bar) {
 int main() {
     const Bar bars[] = {point(100, 0), point(100, 60'000), point(100, 120'000), point(100, 180'000)};
     Probe p; p.run(bars, 4, "1", "1");
-    CHECK_NEAR(closed_qty_by_exit(p, "__close__L35", 2), 0.0987, 1e-9);
+    // strategy.close("L35") closed the lot on bar 2.
+    CHECK_NEAR(closed_qty_by_exit(p, "Close entry(s) order L35", 2), 0.0987, 1e-9);
     CHECK(p.last_error().empty());
     CHECK(p.trade_count() == 1);
     CHECK_NEAR(p.get_trade(0).qty, 0.0987, 1e-12);
