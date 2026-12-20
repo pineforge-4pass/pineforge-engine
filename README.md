@@ -19,7 +19,7 @@ A compiled strategy can run again on the same handle with new inputs, without re
 The current release is the version named in [`VERSION`](VERSION). See the [changelog](CHANGELOG.md)
 for release notes and [Releases][releases] for downloads.
 
-This source tree defines **`PF_ABI_VERSION` 9** in
+This source tree defines **`PF_ABI_VERSION` 10** in
 [`include/pineforge/pineforge.h`](include/pineforge/pineforge.h). Rebuild
 strategy libraries against these headers: the old host-sized intent is rejected.
 Before running a compiled strategy, check that its `pf_abi_version()`

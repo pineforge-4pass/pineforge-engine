@@ -160,8 +160,8 @@ The carried declaration fields are visible in `PineStrategyConfig` at
 | Declaration / native fact | Sizing consequence and evidence |
 | --- | --- |
 | pyramiding | Source entry admission policy, including pending/same-point rules. The optional generic cap is `max_open_lots` at `include/pineforge/native_run_spec.hpp:587`; the Pine projection deliberately leaves it unset (the `max_open_lots` setting spelling is at `src/source/pine_adapter.cpp:713`). Do not assume this caps strategy.order or use it as an unconditional H. |
-| calc_on_order_fills | Extra source callbacks. The old `kCoofLoopGuard` projection was removed. The link passes `calc_on_order_fills` at `src/source/order_link.cpp:262`; `Run::point` at `src/order_run.cpp:21-32` decides when to calculate. |
-| max_recalculations_per_point | Further executions still apply after callbacks stop; see the cadence comment and `max_recalculations_per_point` declaration at `include/pineforge/native_run_spec.hpp:615-624`. The native counter check is `claim_recalculation` at `src/native_execution_consumer.cpp:8844-8857`. |
+| calc_on_order_fills | The adapter sets the recalculation budget to zero for `EveryModeledPoint` at `src/source/pine_adapter.cpp:1034-1036` and uses `kCoofLoopGuard` for the fill-triggered branch at `src/source/pine_adapter.cpp:1037-1039`. The link passes `calc_on_order_fills` at `src/source/order_link.cpp:262`; `Run::point` at `src/order_run.cpp:21-32` decides when to calculate. |
+| max_recalculations_per_point | Once the budget runs out, the engine still applies and delivers executions but stops recalculating on those fills. See the cadence comment and `max_recalculations_per_point` declaration at `include/pineforge/native_run_spec.hpp:608-615` and the counter check in `claim_recalculation` at `src/native_execution_consumer.cpp:8868-8881`. |
 | first-open COOF chain | The separate first-open loop guard was removed. `Run::open` at `src/order_run.cpp:34-38` delivers the opening fills before calling the point logic. |
 | process_orders_on_close | The link passes `process_orders_on_close` at `src/source/order_link.cpp:263`; `closing_print` at `src/order_run.cpp:177-187` adds a matching opportunity after calculation. It does not impose an order or trade count. |
 | default_qty, margin, initial capital | Admission/sizing predicates can tighten a separately proved schedule. They provide no universal positive minimum close quantity or minimum loss, hence no universal T. Margin can create additional reductions. |
@@ -353,7 +353,7 @@ These terms are allowances, not storage allocated by the adapter.
 | Consumed partial-cycle index | indexPeak(Q) | `scripts/arena_bound.py:200` |
 | Ordered consumed-cycle fold | 136*leaves + 2088*branches + 2096*savedPath | `scripts/arena_bound.py:201` |
 | Successor-root rows | 16*R | `SuccessorRootIndex` at `src/native_order.cpp:8503`, size assertion for `Row` at `:8504`, 64-row tail bound `kTailRows` at `:8509` |
-| Frozen external openings | **0 in this certified profile** | The old adapter constructors for `BindOpenings` are gone. `freeze_openings` at `src/source/exit_scratch_versions_production.cpp:1015-1035` allocates the owned vector; generic external owners are excluded below |
+| Frozen external openings | **0 in this certified profile** | The bound excludes external owners. `freeze_openings` at `src/source/exit_scratch_versions_production.cpp:1015-1031` uses a vector only when the handles fit the byte budget. |
 
 Each AVL node used seven uint64 words (56 bytes), its value and the exact
 key bytes. The cohort summary used five words (40 bytes). Rank values used
@@ -385,7 +385,7 @@ root only when a newly issued definition has one. The 64-row RAM tail makes
 charging every issued row conservative. Partial closes create one trade
 row per affected lot: `src/engine_execution.cpp:1241`. Bracket definitions
 have limit, stop and trailing families. The old `submit_per_entry_child` was removed.
-The machine's `open` at `src/order_machine.cpp:2292-2306` attaches matching cover to each new lot.
+The machine's `open` at `src/order_machine.cpp:2447-2462` attaches matching cover to each new lot.
 A closed-trade count cannot bound
 unfilled placement history or the replacement-root history.
 
@@ -440,15 +440,17 @@ work region, even though ownership is shared between a request definition
 and its authority. Duplicate input and failed reads publish no new owner.
 
 The certified **stock-source EngineRecorded** profile excludes external
-`OpeningReadback` owners. The old adapter vector-building sites were removed.
+`OpeningReadback` owners. Its `per_user_bytes` (`scripts/arena_bound.py:173`)
+sets `openings` to zero (`scripts/arena_bound.py:209`).
 `ExitScratchVersionsProduction::freeze_openings`
-(`src/source/exit_scratch_versions_production.cpp:1015`) builds an owned
-vector rather than an external readback, as does the C-ABI translator's
-`BindOpenings` (`src/native_c_host.cpp:2359`).
-Consequently `per_user_bytes` explicitly emits `openings=0`, with that
-reason in the implementation. This zero does not certify a generic C++
-host supplying `BindOpenings.external_openings`; such a host needs the
-membership/lifetime facts above before using this bound.
+(`src/source/exit_scratch_versions_production.cpp:1015`) uses a vector when
+the handles fit `owner_bytes_` (`src/source/exit_scratch_versions_production.cpp:1027-1031`).
+Larger sets use a `StoredOpeningRange` (`include/pineforge/native_order.hpp:448`)
+in `external_openings` (`src/source/exit_scratch_versions_production.cpp:1040`).
+The C translator also builds a `StoredOpeningRange` (`src/native_c_host.cpp:2477-2478`)
+and passes it to `BindOpenings` (`src/native_c_host.cpp:2481`).
+The zero does not cover either external case. Account for the number of
+handles and the lifetimes of their owners separately.
 If a C++ host saves such a request in exit scratch, the writer temporarily
 copies one handle per opening. Both request and pending versions restore those
 handles in the request's own vector.
@@ -565,8 +567,9 @@ non-command certificates exactly.
 
 These formulas apply to the EngineRecorded streamed invocation. The
 selected recorder appends its anchor and selected observations in one
-writer (`equity_scratch` append at `src/engine_report.cpp:1918`), and capture transfers that writer as `metric_curve`
-instead of copying its prefix (`src/native_execution_consumer.cpp:15056`).
+writer (`equity_scratch` at `src/engine_report.cpp:1918` and `:2145`),
+and capture transfers that writer as `metric_curve` instead of copying
+its prefix (`src/native_execution_consumer.cpp:15155`).
 HostRecorded array presentation and a second full curve are outside this
 profile. Adding another persistent scratch user requires another term and
 rounding region.

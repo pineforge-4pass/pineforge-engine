@@ -210,15 +210,13 @@ void OrderLink::Run::book_fill(const Fill& fill) {
 """
 
 EXCURSION_HOST = """
-bool OrderLink::Run::book_children() {
-    visit_slices([&](std::size_t lot, double share) {
-        const Trade& whole = trades_[lot];
-        Trade row{};
-        row.max_runup = whole.max_runup * share;
-        row.max_drawdown = whole.max_drawdown * share;
-        emit_row(row);
-    });
-    return true;
+Trade reported_cut(const Closed& cut, double share) {
+    const double favorable = cut.run_up;
+    const double adverse = cut.drawdown;
+    Trade row{};
+    row.max_runup = favorable * share;
+    row.max_drawdown = adverse * share;
+    return row;
 }
 """
 
@@ -342,12 +340,14 @@ class ExcursionWriters(unittest.TestCase):
                       "0 findings against the writers ADR-0001 names ... OK", out)
         # A write in a lambda belongs to the enclosing function.
         for field, file, line, writer in (
-                ("PyramidEntry::max_runup", "order_link.cpp", 17, "update_open_excursions"),
-                ("PyramidEntry::max_drawdown", "order_link.cpp", 25, "update_open_excursions"),
-                ("Trade::max_runup", "order_link.cpp", 31, "book_fill"),
-                ("Trade::max_runup", "order_link_book.cpp", 6, "book_children")):
+                ("PyramidEntry::max_runup", "order_link.cpp", 17,
+                 "OrderLink::Run::update_open_excursions"),
+                ("PyramidEntry::max_drawdown", "order_link.cpp", 25,
+                 "OrderLink::Run::update_open_excursions"),
+                ("Trade::max_runup", "order_link.cpp", 31, "OrderLink::Run::book_fill"),
+                ("Trade::max_runup", "order_link_book.cpp", 6, "reported_cut")):
             self.assertIn(f"excursion {field} (written at src/source/{file}:{line}, in "
-                          f"OrderLink::Run::{writer})", out)
+                          f"{writer})", out)
 
     def test_what_the_excursion_check_reads(self) -> None:
         with tree(EXCURSION_ROWS, files=excursion_files()) as t:
@@ -508,11 +508,11 @@ class ExcursionWriters(unittest.TestCase):
 
     def test_a_lots_excursion_written_in_the_trade_writer(self) -> None:
         host = EXCURSION_HOST.replace(
-            "    visit_slices(",
-            "    for (auto& entry : pyramid_entries_) entry.max_runup = 0.0;\n    visit_slices(")
+            "    Trade row{};",
+            "    for (auto& entry : pyramid_entries_) entry.max_runup = 0.0;\n    Trade row{};")
         out = self.assert_fails_naming(
             excursion_files(host=host), "`PyramidEntry::max_runup`",
-            "in `OrderLink::Run::book_children`")
+            "in `reported_cut`")
         self.assertIn("1 findings", out)   # the Trade writes there stay the named writer's
 
     def test_an_object_the_gate_cannot_type(self) -> None:

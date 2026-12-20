@@ -89,7 +89,7 @@ version number follows semantic versioning over the surfaces the
 - Daily and weekly requests reuse session dates and closing times. Output is unchanged. (#1579)
 - Lower timeframe requests use less memory for consecutive input bars. Output is unchanged. (#1565)
 - The bar magnifier now follows hourly prices between each day's own open and close, using the daily bar's path only on days without finer prices. Without any finer feed, a Pine run follows the chart bar itself, so `magnifier_samples` and its distribution have no effect; supply finer bars for more detail. (#1605)
-- 2.0.0, breaking C report change: `net_profit` deducts open entry fees on both hosts, and `gross_loss` and `commission_paid` include them. `num_trades`, wins, losses and the `avg_trade` denominator count closed trades only. A position still open at the end stays in the trade list, marked at the last close; its open profit is not in net profit. The JSON summary of `scripts/run_strategy.py` counts every returned row, the open one included. ABI 9 introduced `pf_trade_t::entry_commission` and `pf_report_sink_summary_v1::open_count`.
+- 2.0.0, breaking C report change: `net_profit` deducts open entry fees on both hosts, and `gross_loss` and `commission_paid` include them. `num_trades`, wins, losses, `best_trade`, `worst_trade` and the `avg_trade` denominator count closed trades only. A position still open at the end stays in the trade list, marked at the last close; its open profit is not in net profit. The JSON summary of `scripts/run_strategy.py` counts every returned row, the open one included. ABI 9 introduced `pf_trade_t::entry_commission` and `pf_report_sink_summary_v1::open_count`.
 - Trade rows from `scripts/run_strategy.py` and the release run now carry `entry_commission`, the share of the entry fee each trade paid.
 - Changed: a trade still open at the end of the run shows only the entry fee it paid as its commission; its profit and return still allow for an estimated exit fee. 1.16.0 also counted the estimated exit fee in the commission.
 - Changed: in the Pine functions, a closed trade's return percent now includes the entry fee in its base, and the base no longer uses the exchange rate. The trade list, native programs and the average and largest percentages built on it take the same base: the entry value plus the entry fee.
@@ -335,7 +335,7 @@ version number follows semantic versioning over the surfaces the
 
 - Added: `native_order::Request::fill_priority` sets the turn of a native market order. The lower number trades first, whether it buys or sells; equal numbers keep the order in which they were sent.
 - Fixed: an override that is refused before a run no longer removes the valid ones set earlier.
-- Changed: on a native host without the Pine layer, a closed trade on historical bars carries its chart bar's opening time as exit time, as with the Pine layer; 1.16.0 gave the bar's end, the next bar's opening time.
+- Changed: on a native host without the Pine layer, a closed trade on historical bars carries its chart bar's opening time as entry and exit time, as with the Pine layer; 1.16.0 gave the time of the price that filled it, so a fill on the way to the close carried the bar's end, the next bar's opening time.
 
 ### Names and defaults in the C and C++ headers
 

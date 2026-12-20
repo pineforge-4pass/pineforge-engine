@@ -194,7 +194,7 @@ the mark and returns -1, as do a NULL handle and a call made once
 
 The source host's `strategy_convert_to_account`, `strategy_convert_to_symbol`
 and `request_currency_rate` share the `currency_conversion` lookup
-(`src/source/pine_strategy_host.cpp:4896`). For a supported pair of different
+(`src/source/pine_strategy_host.cpp:4939`). For a supported pair of different
 currencies, they use the supplied scalar or the curve point in effect at the
 chart bar's open. The lookup never substitutes the ledger's 1.0 fallback for a
 missing rate. If the lookup fails, the direct conversion helpers stop the run
@@ -666,7 +666,7 @@ Stream layout 26 also introduced the unfilled order cap.
 bytes and `NativeExecutionConsumer` from 12080 to 12088; `running_spec_`,
 `consumed_high_water_`, `rows_current_` and the three `selected_epoch_`
 members move by 8 bytes. No `BacktestEngine` size or offset moves. The field
-stays in `native_run_spec_v3` and folds into the spec digest only when it is
+belongs to `native_run_spec_v4` and folds into the spec digest only when it is
 not the default 100000, so a spec that leaves it keeps its digest. The C
 surface grows additively: `pf_native_run_spec_ext_v1` gains a seventh layout,
 the `max_unfilled_orders` tail read under `PF_NATIVE_SPEC_EXT_MAX_UNFILLED_ORDERS`,
@@ -675,13 +675,13 @@ built before the tail keeps the default cap. Rebuild native hosts and the live
 runner against the 2.0.0 headers.
 
 In 2.0.0 `native_order::ActivationGrid` gains `move`, `scale` and `unit` at
-its end. Its namespace stays `native_order_v8`: the move to
-`engine_script_run_v22` already makes the linker refuse a native host built
+its end. Its namespace is `native_order_v9`. The host's move to
+`engine_script_run_v23` makes the linker refuse a native host built
 against earlier headers. Rebuild code that uses the order values alone, too.
 
 | Matrix role | Internal identity |
 | --- | --- |
-| Live engine/host library | `engine_script_run_v22` |
+| Live engine/host library | `engine_script_run_v23` |
 | `host-e7cdf05` immutable provider | `engine_script_run_v15` | <!-- verified HEAD -->
 | `host-ab9714b` immutable provider | `engine_script_run_v16` | <!-- verified HEAD -->
 | `host-fc7aad6` immutable provider | `engine_script_run_v18` | <!-- verified HEAD -->
@@ -840,7 +840,7 @@ the previous `native_order_v7`: the order core's command journal is a window wit
 absolute positions, `RequestDefinition::root` and the core's chain index
 replace the journal scan the cohort commands made, and a trail's arm ordinal
 is its tracking state's. `NativeRunSpec::event_retention` joins
-`native_run_spec_v3` and folds into the spec digest only when it is not the
+the other settings in `native_run_spec_v4`. The digest includes it only when it is not the
 default `Window`, so a spec that leaves it keeps its digest. The C surface
 grew additively under the previous `PF_ABI_VERSION` 4 — `strategy_native_acknowledge_events_v1`, <!-- verified HEAD -->
 `strategy_native_event_window_v1` and a fifth `pf_native_run_spec_ext_v1`
@@ -893,7 +893,7 @@ too. The corpus moves only where the excursion cells moved toward TradingView
 (19 probes); the values the tree pins were re-pinned once more, each marked
 "expectation corrected (H-THIN, ...)" with the value's cause.
 Stable `RunIdentity` / `RequestHandle` / `Birth` remain
-`native_order_v1`; request, core, and event values own `native_order_v8`.
+`native_order_v1`; request, core, and event values use `native_order_v9`.
 The 1.8.0 value epoch advances from the previous `native_order_v7` to `native_order_v8` <!-- verified HEAD -->
 because those layouts changed between 1.6.x and 1.7.0 inside v7, and 1.7.0
 shipped without an epoch move; the new namespace separates every earlier native

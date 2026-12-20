@@ -2218,7 +2218,10 @@ class RealTree(unittest.TestCase):
         # each store the session kind and a request can supply trading hours.
         # expectation corrected: 1629 -> 1631, because the daily chart lists
         # retire U2340 and add U2349, U2350 and U2351; they remain OPEN.
-        expected_open = 1647 - 18 - 1 + 3
+        # expectation corrected: 1631 -> 1764, because the regenerated manifest
+        # lists the containers this release adds and drops those that no longer
+        # exist; they remain OPEN.
+        expected_open = 1764
         self.assertEqual(c['OPEN'], expected_open)
         # Every matched entry is exactly one of PASS(bounded) / OPEN.
         self.assertEqual(c['PASS(bounded)'] + c['OPEN'], c['entries_matched'])
@@ -2287,7 +2290,7 @@ class RealTree(unittest.TestCase):
             # The note of U1545 names nothing in its last sentence and cites
             # the function its entry declares, from the declaration (a site of
             # the entry) to the closing brace. That range holds.
-            cited = 'include/pineforge/detail/scratch_errors.hpp:47,118-126'
+            cited = 'include/pineforge/detail/scratch_errors.hpp:118-126'
             self.assertNotIn('note cites include/pineforge/detail/scratch_errors.hpp:118-',
                              control.stdout)
             manifest_path = tree / MANIFEST_REL

@@ -21,13 +21,16 @@ ownership rule unchanged.
 The proportional rule applies to **cagr**, and reaches calmar through it;
 **sharpe_bar and sortino_bar** keep one formula on every span. The complete
 annualized-field inventory of `compute_equity_stats`
-(`src/engine_metrics.cpp:1070`), with exact public paths and reason keys, is
+(`src/engine_metrics.cpp:1066-1072`), with exact public paths and reason keys, is
 below. No field other than `cagr` and `calmar` receives an annualization
 reason, and `calmar` carries the same reason as the `cagr` it was computed from.
 
-In the table `E` is the final equity (the last equity-curve mark), `E0` the
-initial capital and `span_years = span_ms / (365.25 * 86400 * 1000)`. A valid
-run has `span_years > 0`, `E0 > 0` and `E > 0`.
+In the table `E` is the closing equity when supplied, otherwise the last
+equity-curve mark (`ending` at `src/engine_metrics.cpp:1134`). `E0` is the
+initial capital. The kernel measures `span_years` from the first and last
+curve times (`src/engine_metrics.cpp:1128-1132`), dividing milliseconds by
+`365.25 * 86400 * 1000`. It computes `cagr` when `span_years`, `E0` and `E`
+are all positive (`ratio` at `src/engine_metrics.cpp:1135-1136`).
 
 | Field (public wire key) | Path | C ABI field | Rule | Reason key path | Reason value |
 | --- | --- | --- | --- | --- | --- |
@@ -149,20 +152,22 @@ cases or to any other field; in particular `sharpe_bar` and `sortino_bar` have
 none on any span. If `cagr` took its compounded form,
 `diagnostics.annualization` is absent, whatever `calmar` is.
 
-`_annualization_diagnostics` (`docker/run_json.py:4448`) derives the span from
-the same first and last curve times. Under one day a finite `cagr` on a positive
-span is enough, since the kernel makes `cagr` null only in the existing
-domains. From one day on the writer repeats the kernel's arithmetic, `(pow(E/E0,
-1/span_years) - 1) * 100`, on the curve's own marks, with `E` the last mark, and
-names the overflow form when that value is not finite (a power that overflows
-counts, as `pow` returns infinity in C). When the library exports
-`strategy_initial_capital`, the writer calls it once for the run's handle and
-uses its finite positive result as `E0`, the engine's stored initial capital.
+`_annualization_diagnostics` (`docker/run_json.py:4449`) derives `span_ms`
+from the same first and last curve times (`docker/run_json.py:4475-4477`).
+For a positive span under one day a finite `cagr` is enough. From one day
+on the writer adjusts the last equity mark by the difference between
+`metrics.equity.open_pl` and the last point's `open_profit` to recover
+closing equity (`final` at `docker/run_json.py:4495`). It reports overflow
+when the `compounded` result is not finite (`docker/run_json.py:4500-4505`).
+When the library exports `strategy_initial_capital`, the writer reads it
+through `_read_strategy_initial_capital` (`docker/run_json.py:8749-8755`)
+and uses a finite positive result as `E0`.
 That export removes the proof requirement from the selected-window anchor and
 ordinary first mark. An older library without `strategy_initial_capital`, or a
 library that returns a nonfinite or nonpositive value, keeps the proof-based
 fallback: the first mark must be the selected-window anchor or an ordinary
-mark with no open profit and no trade entered at bar 0. An unproven first mark
+mark with no open profit and no trade entered at or before bar 0
+(`window_anchor` at `docker/run_json.py:4490-4493`). An unproven first mark
 therefore retains the old gap for that compatibility path: when a run of one
 day or more has a nonfinite compounded form, the reported `cagr` is still the
 simple proportional value computed by the kernel, but
