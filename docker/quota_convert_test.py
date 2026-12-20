@@ -232,13 +232,22 @@ def retained_input(directory, *, columns=5, count=8, outputs=True, metadata=True
                                  header=header, rows=rows, source=source)
 
 
+def reference_trade(fields, row):
+    """One trade row as the converter writes it: the first sixteen fields, then the
+    entry fee when the stored run carries that column last."""
+    trade = dict(zip(fields[:16], row[:16]))
+    if fields[-1] == "entry_commission":
+        trade["entry_commission"] = row[-1]
+    return trade
+
+
 def reference_report(case):
     """Small independent oracle from the input schema and presentation."""
     populations = {entry["type"]: [] for entry in case.header["records"]}
     for row in case.rows:
         populations[row[0]].append(row[1:])
     trade_fields = next(entry["fields"] for entry in case.header["records"] if entry["type"] == "T")
-    trades = [dict(zip(trade_fields[:16], row[:16])) for row in populations["T"]]
+    trades = [reference_trade(trade_fields, row) for row in populations["T"]]
     equity = [dict(zip(("time_ms", "equity", "open_profit"), row)) for row in populations["E"]]
     pnls = [trade["pnl"] for trade in trades]
     total, peak, drawdown = 0.0, 0.0, 0.0
