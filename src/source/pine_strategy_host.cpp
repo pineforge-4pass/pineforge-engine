@@ -4195,16 +4195,39 @@ void source::PineStrategyHost::SessionFlags::update_extended_session_day(
     const auto post = [&](std::int64_t ms) {
         return host.pine_session_ispostmarket(session, tz, ms);
     };
-    const bool premarket = !regular && pre(at);
-    const bool postmarket = !regular && !premarket && post(at);
-    if (!regular && !premarket && !postmarket) return;
-
     // Comparing civil dates needs no timestamp for either midnight.
     const auto same_day = [&](std::int64_t ms) {
         return local_dayofmonth(ms, tz) == local_dayofmonth(at, tz)
             && local_month(ms, tz) == local_month(at, tz)
             && local_year(ms, tz) == local_year(at, tz);
     };
+    // A print exactly at the final span's end can open its own chart bar.
+    // Without extended trading it owns both last flags. A break ends only
+    // an inner span, and a continuous session's next open owns its own day.
+    const auto closing_print = [&](std::int64_t stamp) {
+        const auto& hours = host.calendar_hours();
+        if (!hours) return false;
+        const auto day = native_calendar::session_day_at(*hours, at);
+        if (!day || day->spans.empty() || day->spans.back().second != stamp || !day->holds(stamp))
+            return false;
+        const auto bars = host.calendar_input();
+        const auto opening = std::lower_bound(bars.begin(), bars.end(), day->spans.front().first,
+            [](const Bar& bar, std::int64_t ms) { return bar.timestamp < ms; });
+        if (opening != bars.begin() && same_day(opening[-1].timestamp) && pre(opening[-1].timestamp))
+            return false;
+        const auto later = std::upper_bound(opening, bars.end(), stamp,
+            [](std::int64_t ms, const Bar& bar) { return ms < bar.timestamp; });
+        return later != opening && later[-1].timestamp == stamp
+            && (later == bars.end() || !same_day(later->timestamp) || !post(later->timestamp));
+    };
+    if (!regular && closing_print(at)) {
+        last = last_regular = true;
+        return;
+    }
+    const bool premarket = !regular && pre(at);
+    const bool postmarket = !regular && !premarket && post(at);
+    if (!regular && !premarket && !postmarket) return;
+
     const auto in_chart_day = [&](std::int64_t ms) {
         return (pineforge::session_in_market(session, tz, ms) || pre(ms) || post(ms))
             && same_day(ms);
@@ -4220,7 +4243,9 @@ void source::PineStrategyHost::SessionFlags::update_extended_session_day(
         // post-market bars of its date follow.
         if (facts.opens_session_day)
             first = !(before && pre(*before) && same_day(*before));
-        if (last_regular)
+        if (last_regular && after && closing_print(*after))
+            last = last_regular = false;
+        else if (last_regular)
             last = !(after && post(*after) && same_day(*after));
         return;
     }

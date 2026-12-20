@@ -20,7 +20,9 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <unordered_set>
 #include <vector>
@@ -205,6 +207,9 @@ struct BacktestEngine::NativeSettlementStage {
     Trade::ExitIntent exit_intent = Trade::ExitIntent::Unspecified;
     // The close can name a different target from the fill's opening lot.
     std::string_view exit_id;
+    // A host can name the closed row by the original lot index without
+    // changing the ID of a surviving lot or its opening action.
+    std::function<void(std::size_t, std::string&)> label_entry;
     // Borrowed for this settlement only. These slices share one close.
     Trade* close_slices = nullptr;
     std::size_t close_slice_count = 0;

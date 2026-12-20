@@ -1537,6 +1537,15 @@ struct DrawingBuiltinAccess {
         return a.bound_->slots.read(slot).load(pin);
     }
 
+    // An issued ID in a declared-count arena retains its last live fields.
+    // Explicit slots can be reclaimed, so they still need the checked lookup.
+    template <class Rec, class Handle>
+    static Rec copy_source(const DrawingArena<Rec>& a, Handle h) {
+        if (a.bound_config_) return value(a, h);
+        ScriptCacheCharge pin;
+        return a.recs_.load(h.id, pin);
+    }
+
     template <class Rec, class Handle, class Edit>
     static void edit(DrawingArena<Rec>& a, Handle h, Edit&& apply) {
         if (h.id < 0 || h.id >= a.size())
@@ -1583,13 +1592,11 @@ inline Handle drawing_builtin_allocate(DrawingArena<Rec>& arena, Rec&& record) {
     std::terminate();
 }
 
-// Copy the value exposed by the getters before allocation can evict a record.
-// Only an ID the arena never issued has no value to copy.
-// A missing source copies its na value.
+// Snapshot the source before allocating the new drawing can retire a batch.
 template <class Rec, class Handle>
 inline Handle drawing_builtin_copy(DrawingArena<Rec>& arena, Handle source) {
     if (arena.access_status(source.id) == DrawingAccessStatus::invalid) return Handle{};
-    Rec value = DrawingBuiltinAccess::value(arena, source);
+    Rec value = DrawingBuiltinAccess::copy_source(arena, source);
     return drawing_builtin_allocate<Handle>(arena, std::move(value));
 }
 

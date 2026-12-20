@@ -349,7 +349,7 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
         std::nullopt_t end() const { return std::nullopt; }
     } held{lot_pool};
     order_machine::storage::Rows<order_machine::Ticket> entry_lots{lot_pool};
-    Note opening_note(std::size_t index, Notes::Local& text) const;
+    void label_opening(std::size_t index, std::string& entry_id) const;
     order_machine::storage::Rows<order_machine::Steps> remaining_steps{lot_pool};
     std::uint64_t last_opening = 0;
     std::size_t closed = 0; // rows written to the trade list so far

@@ -151,11 +151,14 @@ Rec& ref_require(RefArena<Rec>& a, Handle h) {
     return a.at(h.id);
 }
 
-// A deleted drawing still has an ID. Its copy gets the missing getter values.
+// After deletion or count retirement, a copy is a new live drawing with the
+// source's last live fields. Setters after removal have no effect.
+// Deleting a box or label follows the rule; no measured case.
+// Retiring a line or box at the limit follows the rule; no measured case.
 template <class Rec, class Handle>
 int32_t ref_copy(RefArena<Rec>& a, Handle h) {
     if (h.id < 0 || h.id >= a.size()) return -1;
-    return a.alloc(ref_require(a, h));
+    return a.alloc(a.at(h.id));
 }
 
 // ---- deterministic randomness (identical on every platform) ---------------

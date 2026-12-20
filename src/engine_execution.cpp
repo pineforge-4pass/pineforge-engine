@@ -1505,6 +1505,7 @@ execution::Result BacktestEngine::commit_prepared_native_settlement_stage(
             // Reservation can move the lot vector, but compaction follows
             // the last close. Resolve the text by the original lot index.
             trade.entry_id = pyramid_entries_[index].entry_id;
+            if (stage.label_entry) stage.label_entry(index, trade.entry_id);
             trade.entry_comment = pyramid_entries_[index].entry_comment;
             trade.exit_id = stage.exit_id;
             trade.exit_comment = fill.comment;

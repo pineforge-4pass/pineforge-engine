@@ -177,6 +177,14 @@ bool awaiting_start(const no::LiveRequest& live) {
         || std::holds_alternative<no::StopLimitPending>(live.trigger_state);
 }
 
+// Only a price still at its initial trigger can take a side. Activation
+// fixes the side even while the price waits in the queue for its turn.
+bool can_take_side(const no::LiveRequest& live) {
+    return awaiting_start(live)
+        || std::holds_alternative<no::StopIdle>(live.trigger_state)
+        || std::holds_alternative<no::LimitReady>(live.trigger_state);
+}
+
 om::Steps free_steps(const om::Lot& lot, om::Steps& waiting) {
     const auto held = std::abs(lot.steps);
     const auto reserved = std::min(waiting, held);
@@ -240,7 +248,7 @@ std::optional<om::Order> NativeOrderLink::without_side(const om::Order& order, S
         // A book close ends with the lots it covered at the start of the visit.
         return std::nullopt;
     }
-    if (closes(held)) return std::nullopt;
+    if (closes(held) || !can_take_side(*live)) return std::nullopt;
     auto next = order;
     if (held) {
         next.side = held < 0 ? om::Side::Buy : om::Side::Sell;
@@ -691,6 +699,7 @@ void NativeOrderLink::sync_cohort(const Live& live, std::optional<no::Side> side
 }
 
 void NativeOrderLink::take_side(const Live& live) {
+    if (!can_take_side(live)) return;
     const auto incarnation = live.handle().incarnation;
     const auto side = machine_.held() < 0 ? om::Side::Buy : om::Side::Sell;
     // The order keeps its ticket and its group. One already collected at

@@ -15,18 +15,24 @@ constexpr auto origin = (4 * day + 6 * 60 + 30) * minute;  // Monday 06:30 UTC
 struct Chart final : source::PineStrategyHost {
     struct Read {
         std::int64_t open;
-        bool first, last;
+        double close, position;
+        bool first, last, last_regular;
     };
     std::vector<Read> bars;
     void on_source_bar(const Bar& bar) override {
-        bars.push_back({bar.timestamp, session_isfirstbar_, session_islastbar_});
+        bars.push_back({bar.timestamp, bar.close, live_position_size(), session_isfirstbar_,
+                        session_islastbar_, session_islastbar_regular_});
+        const auto at = (bar.timestamp - origin) / minute % day;
+        if (at == 15 || at == 255) strategy_entry("quota", true);
+        if (at == 45 || at == 285) strategy_close_all();
     }
 };
 
 bool check(const std::vector<Bar>& feed, const char* tf, const std::vector<int>& opens) {
     Chart host;
     host.set_syminfo_timezone("UTC");
-    host.set_syminfo_session("0630-0800U0830-1200");
+    host.set_syminfo_session("0630-1000U1030-1200");
+    host.set_pine_risk_max_intraday_filled_orders(2);
     host.run(feed.data(), static_cast<int>(feed.size()), "15", tf);
     if (host.last_run_status() || !host.last_error().empty() || host.bars.size() != days * opens.size()) {
         std::cerr << "NOT COMPARED " << tf << ": expected " << days * opens.size()
@@ -50,10 +56,18 @@ bool check(const std::vector<Bar>& feed, const char* tf, const std::vector<int>&
                           << " " << flag << ": expected " << expected << ", got " << actual << '\n';
                 ok = false;
             };
-            // U keeps one day: only 06:30 is first, and only the bar owning
-            // the 12:00 print is last. Neither flag restarts at the break.
+            // U joins the windows: the bar before 10:00 is not last and
+            // 10:30 (+240) is not first. Only 06:30 opens the day.
             expect("session.isfirstbar", bar.first, i == 0);
+            // No extended hours: both last flags belong to the bar holding
+            // the final print, whose unique price is 50 + 330 + d.
+            expect("closing print", bar.close == 50 + 330 + d, i + 1 == opens.size());
             expect("session.islastbar", bar.last, i + 1 == opens.size());
+            expect("session.islastbar_regular", bar.last_regular, i + 1 == opens.size());
+            // On the 15-minute chart the +15 buy fills at +30 and the +45
+            // sale at +60. Both fills are spent at +255, until the next 06:30.
+            if (opens[i] == 45 || opens[i] == 285)
+                expect("quota position", bar.position > 0, opens[i] == 45);
         }
     }
     return ok;
@@ -61,11 +75,11 @@ bool check(const std::vector<Bar>& feed, const char* tf, const std::vector<int>&
 }  // namespace
 
 int main() {
-    // Minutes from 06:30: skip [08:00,08:30) = [90,120), include 12:00 = +330.
+    // Minutes from 06:30: skip [10:00,10:30) = [210,240), include 12:00 = +330.
     std::vector<Bar> feed;
     for (int d = 0; d < days; ++d) {
         for (int at = 0; at <= 330; at += 15) {
-            if (at >= 90 && at < 120) continue;
+            if (at >= 210 && at < 240) continue;
             const double price = 50 + at + d;
             feed.push_back({price, price, price, price, 1.0, origin + (d * day + at) * minute});
         }
@@ -76,8 +90,8 @@ int main() {
     ok &= check(feed, "240", {0, 240});
     // +330 is a grid open for both short charts: the print has its own
     // last bar after +315 or +300. No grid open in the break has a print.
-    ok &= check(feed, "15", {0, 15, 30, 45, 60, 75, 120, 135, 150, 165, 180,
-                             195, 210, 225, 240, 255, 270, 285, 300, 315, 330});
-    ok &= check(feed, "30", {0, 30, 60, 120, 150, 180, 210, 240, 270, 300, 330});
+    ok &= check(feed, "15", {0, 15, 30, 45, 60, 75, 90, 105, 120, 135, 150,
+                             165, 180, 195, 240, 255, 270, 285, 300, 315, 330});
+    ok &= check(feed, "30", {0, 30, 60, 90, 120, 150, 180, 240, 270, 300, 330});
     return ok ? 0 : 1;
 }

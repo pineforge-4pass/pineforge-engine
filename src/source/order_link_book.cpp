@@ -361,13 +361,6 @@ native_order::ExecutionAppliedEvent OrderLink::Run::execution_event(
     return event;
 }
 
-// The account's cut selects an opening, even when FIFO and the order's
-// scope differ. The desk indexes its sender by lot ticket, not incarnation.
-OrderLink::Run::Note OrderLink::Run::opening_note(std::size_t index, Notes::Local& text) const {
-    const auto ticket = entry_lots[index];
-    return notes.read(machine.lot_sender(ticket).ref, &text);
-}
-
 // A trade normally keeps the order id. Apply the same naming rule at either end.
 template<class SetName>
 Trade::ExitIntent OrderLink::Run::Note::label_trade(SetName set_name) const {
@@ -385,12 +378,18 @@ Trade::ExitIntent OrderLink::Run::Note::label_trade(SetName set_name) const {
     }
 }
 
-// The trade list names the opening the same way at a mark and at a fill.
-// The lot itself keeps the order id for later calls.
+// The account's cut selects the opening, even when FIFO and the order's
+// scope differ. Read its sender while the original lot tickets are in place.
+void OrderLink::Run::label_opening(std::size_t index, std::string& entry_id) const {
+    const auto ticket = entry_lots[index];
+    Notes::Local text;
+    const auto opening = notes.read(machine.lot_sender(ticket).ref, &text);
+    opening.label_trade([&](std::string name) { entry_id = std::move(name); });
+}
+
 void OrderLink::label_opening(std::size_t index, std::string& entry_id) const {
     if (index >= run_->entry_lots.size()) return; // A seeded row has no opening ticket.
-    Run::Notes::Local text;
-    run_->opening_note(index, text).label_trade([&](std::string name) { entry_id = std::move(name); });
+    run_->label_opening(index, entry_id);
 }
 
 native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::Fill& fill,
@@ -560,17 +559,10 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
     stage.status = Status::Applied;
     stage.exit_from_bracket = note.kind == Note::Exit;
     stage.exit_intent = intent;
+    // Settlement presents rows to the stream before returning to the desk.
+    stage.label_entry = [this](std::size_t index, std::string& id) { label_opening(index, id); };
     const auto result = host.settle_source_staged_execution(stage, part, {}, context);
     require_applied(result.status, action, part.incarnation);
-    // Label only the closed part, before compacting the trade-list tickets.
-    for (std::size_t i = 0; i < result.closed_trade_count; ++i) {
-        const auto index = stage.closing_indices[i];
-        Notes::Local opening;
-        opening_note(index, opening).label_trade([&](std::string name) {
-            host.trades_.modify(result.first_trade_index + i,
-                [&](Trade& row) { row.entry_id = std::move(name); });
-        });
-    }
     if (fill_bar_opens.emplace(bar.index, bar.time_ms)) {
         fill_bar_digest.i(bar.index);
         fill_bar_digest.i(bar.time_ms);
@@ -698,8 +690,7 @@ bool OrderLink::Run::book_children() {
         auto row = host.build_close_trade_with_costs(lot, lot.qty, child.price,
             child.side == order_machine::Side::Sell, host.open_entry_commission(lot),
             exit_fee, context, &original.excursion, false);
-        Notes::Local opening;
-        opening_note(i, opening).label_trade([&](std::string name) { row.entry_id = std::move(name); });
+        label_opening(i, row.entry_id);
         whole.push_back(std::move(row));
     }
 

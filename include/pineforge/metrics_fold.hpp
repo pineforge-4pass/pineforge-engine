@@ -250,7 +250,8 @@ struct EquityExtremes {
 
     static double best_runup_percent(double best, double rise, double high) {
         // An open loss can put equity below the low without moving it.
-        if (rise <= 0.0) return best;
+        // A rise that ends at exactly zero has no percentage.
+        if (rise <= 0.0 || high == 0.0) return best;
         return std::max(best, rise / high * 100.0);
     }
 
