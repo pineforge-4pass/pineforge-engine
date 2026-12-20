@@ -46,11 +46,12 @@
 #include "native_opening_membership.hpp"
 #include "native_rows.hpp"
 
-namespace pineforge {
-namespace order_machine {
+namespace pineforge::order_machine {
 double booked_average(EntryValue, double, std::size_t,
     const std::function<std::pair<double, double>(std::size_t)>&, double, double);
 }
+
+namespace pineforge {
 void CacheDefaults::apply_link(BacktestEngine& engine, const LinkWindows& windows) const {
     engine.set_cache_policy(*this);
     NativeExecutionConsumer::bound(engine).set_link_windows(windows);
