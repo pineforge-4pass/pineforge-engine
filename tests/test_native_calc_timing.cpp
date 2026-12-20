@@ -350,7 +350,7 @@ void test_every_modeled_point_confirmed() {
              MagnifierDistribution::ENDPOINTS);
     CHECK(host.last_error().empty());
 
-    // Source: derived: fold54k STOP 1, rule 24: 2 bars × (3 ticks + 1 closing call) = 8 calls.
+    // Source: derived from rule 24: 2 bars × (3 ticks + 1 closing call) = 8 calls.
     const std::vector<std::string> want = {
         "tick t=0 bar.c=101.0000 partial=100.0000/100.0000/100.0000/100.0000 v=0.0000",
         "tick t=0 bar.c=101.0000 partial=100.0000/100.0000/99.0000/99.0000 v=0.0000",
@@ -363,9 +363,9 @@ void test_every_modeled_point_confirmed() {
     };
     report_log(host.log, want);
     CHECK(host.log == want);
-    // Source: derived: fold54k STOP 1, rule 24: 2 bars × (1 open + 2 extremes) = 6 ticks.
+    // Source: derived from rule 24: 2 bars × (1 open + 2 extremes) = 6 ticks.
     CHECK(host.ticks == 6);
-    // Source: derived: fold54k STOP 1, rule 24: 6 ticks + 0 counted closing calls = 6 recalculations.
+    // Source: derived from rule 24: 6 ticks + 0 counted closing calls = 6 recalculations.
     CHECK(host.native_recalculation_count() == 6);
     // 4. no retained lower feed, so the sub-bar hook never fires.
     CHECK(host.sub_bars == 0);

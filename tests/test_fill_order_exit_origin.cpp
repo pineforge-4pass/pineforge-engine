@@ -2,7 +2,7 @@
 // created_position_cycle_seq, native-only fields of the native mirror) name
 // the position the order machine's book shows at the call that made the row:
 // the held lots after the plays of the calculation's earlier market calls, in
-// call order (fold54b; engine issues #1652 and #1653, Refs #1645).
+// call order (engine issues #1652 and #1653, Refs #1645).
 // The series is made up: every bar is 100/101/99/100, one minute apart; no
 // symbol and no copied data. Each row holds one lot from the next open, makes
 // its calls on the last bar, and is read after the run, so nothing fills after
@@ -179,25 +179,25 @@ int main() {
     int status = 0;
     // Each row wants the book at the call: the held lots after the plays of the
     // calculation's earlier market calls, a new position at every open from
-    // flat and at every turn (fold54b).
-    // Row 1 (fold54b): S sells 1 + 1, closes L0 and opens a short (n)
+    // flat and at every turn.
+    // Row 1: S sells 1 + 1, closes L0 and opens a short (n)
     // in the book before SX's call. SX: short, c + 1.
     status |= compare_rows("row 1", Case::One, {{"SX", Side::SHORT, 1}});
-    // Row 2 (fold54b): S turns the book short (n), then L buys 1 + 1
+    // Row 2: S turns the book short (n), then L buys 1 + 1
     // and turns it long (n + 1). LX: long, c + 2.
     status |= compare_rows("row 2", Case::Two, {{"LX", Side::LONG, 2}});
-    // Row 3 (fold54b): close "L0" leaves the book flat, S opens a
+    // Row 3: close "L0" leaves the book flat, S opens a
     // short (n), close "S" has no open lot to take, L buys 1 + 1 and turns the
     // book long (n + 1). LX: long, c + 2.
     status |= compare_rows("row 3", Case::Three, {{"LX", Side::LONG, 2}});
-    // Row 4 (fold54b): L turns the held short long (n), then S turns
+    // Row 4: L turns the held short long (n), then S turns
     // the book short (n + 1). SX: short, c + 2.
     status |= compare_rows("row 4", Case::Four, {{"SX", Side::SHORT, 2}});
-    // Row 5 (fold54b): close "S0" leaves the book flat, L opens a long
+    // Row 5: close "S0" leaves the book flat, L opens a long
     // (n), close "L" has no open lot to take, S sells 1 + 1 and turns the book
     // short (n + 1). SX: short, c + 2.
     status |= compare_rows("row 5", Case::Five, {{"SX", Side::SHORT, 2}});
-    // Row 1, then a long entry after SX (fold54b): at SX's call the
+    // Row 1, then a long entry after SX: at SX's call the
     // book is S's short (n); the later L does not reach back. SX: short, c + 1.
     status |= compare_rows("row 1 then a long entry", Case::OneThenLong, {{"SX", Side::SHORT, 1}});
     // A plain order after the turn (#1640): S sells 1 + 1, closes L0 and opens
@@ -207,12 +207,12 @@ int main() {
     // never played). B: short, c + 1.
     status |= compare_rows("plain order after a turn", Case::OrderAfterTurn, {{"B", Side::SHORT, 1}});
     // R, made in an earlier calculation, is a resting limit that is never
-    // played: long, c. SX (fold54b): S turns L0 into a short of one
+    // played: long, c. SX: S turns L0 into a short of one
     // (n) before SX's call: short, c + 1.
     status |= compare_rows("call records", Case::CallRecords,
                            {{"R", Side::LONG, 0}, {"SX", Side::SHORT, 1}});
     // The call record of S, the market entry made in the same calculation as SX,
-    // is not pinned: fold54b leaves undecided which side of its own play
+    // is not pinned: the recorded readings leave undecided which side of its own play
     // an order's record names.
     return status;
 }

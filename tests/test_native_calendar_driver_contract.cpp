@@ -1297,7 +1297,7 @@ void lunch_real_off_session_and_replay() {
             bar_values(host->bars[1], 123, 125, 123, 125, 5);
         }
         // expectation corrected: 2 -> 3. Under the next-eligible close a live
-        // bar's close is an observed print point, the close's halt (fold53w);
+        // bar's close is an observed print point, the close's halt;
         // the 12:30 bar's live close adds one.
         CHECK(points(*host, NativePriceProvenance::ObservedPrint).size() == 3);
         CHECK(points(*host, NativePriceProvenance::CarriedOpen).empty());
@@ -1659,7 +1659,7 @@ void no_preentry_tick_extrema_replay() {
     near(host.drawdown(), 0);
     if (count(host, 2)) bar_values(host.bars[1], 150, 150, 50, 102, 4);
     // expectation corrected: 4 -> 5. Bar 1's live close is an observed print
-    // point, the close's halt under the next-eligible close (fold53w).
+    // point, the close's halt under the next-eligible close.
     CHECK(points(host, NativePriceProvenance::ObservedPrint).size() == 5);
     CHECK(points(host, NativePriceProvenance::ModeledOHLCOpen).size() == 1); // warmup only
     CHECK(host.stream_end(false));
@@ -1810,7 +1810,7 @@ void partial_end_equal_clock_and_policy() {
             }
             // expectation corrected: 1 -> 2 for the next-eligible close with
             // finalize. The early close is a live close, and its halt is an
-            // observed print point (fold53w); the other three cases stay at 1.
+            // observed print point; the other three cases stay at 1.
             const bool live_halt = finalize && policy == NativeCloseExecution::NextEligiblePoint;
             CHECK(points(host, NativePriceProvenance::ObservedPrint).size() == (live_halt ? 2U : 1U));
             ordered(host);

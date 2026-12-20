@@ -11,8 +11,8 @@
 //   L3. sealed whole, a resting order: a sell limit of 5 at 89, placed after
 //       the last print (90), fills at bar 1's close: 5 @ 90, at T+2m;
 //   L4. finalized early, the same order: 5 @ 90, at that close T+1m+2s.
-//   The close's halt books the closing price (90), not the limit's level (89)
-//   (fold53w, rows 1 and 2). L3 and L4 send no buy of 20 at bar 1: no call.
+//   The close's halt books the closing price (90), not the limit's level (89).
+//   L3 and L4 send no buy of 20 at bar 1: no call.
 //
 // Hand setup, all rows: 24x7 UTC, input = script = "1", capital 1000,
 // initial margin 0.25, maintenance 0.5, point value 1, fx 1, no fee.

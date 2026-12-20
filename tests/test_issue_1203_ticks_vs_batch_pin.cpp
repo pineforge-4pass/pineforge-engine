@@ -220,7 +220,7 @@ struct LeanHost : NativeStrategyHost {
         observe(Precommit);
         return NativeStrategyHost::validate_execution_precommit(view);
     }
-    // retired: fold54i, the host hooks are gone
+    // retired: the host hooks are gone
     void on_margin_call(const no::MarginCallEvent& event) override {
         observe(MarginCall);
         fold.v(event.units);

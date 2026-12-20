@@ -92,9 +92,8 @@ public:
         default_qty_value_ = qty_value;
         commission_value_ = 0.0;
         process_orders_on_close_ = poc;
-        // The all-in (100%) probes hold fully-leveraged positions whose
-        // liquidation price sits at the entry; disable forced liquidation so
-        // the sizing freeze is the only mechanism under test.
+        // The all-in (100%) probes leave no spare equity, so a short that
+        // moves against the account gets a margin call (case A).
     }
     // action per bar: 'L' = default-sized long entry, 'S' = default-sized
     // short entry, 'C' = close all, '.' = nothing.
@@ -128,8 +127,11 @@ public:
 //                           +800 double-counted via the stale open-profit
 //                           mark at the FILL bar's close (101), divided by
 //                           the fill price: all three defects at once.
+//                           At 109 the short needs 10900 and the account has
+//                           10700. The margin call buys back four times the
+//                           200 / 109 units that cover the difference.
 //   bar3  101/101/101/101   on_bar: close_all
-//   bar4  101/101/101/101   short closes @open 101 (+700)
+//   bar4  101/101/101/101   the rest of the short closes @open 101
 void test_reversal_freeze() {
     std::printf("-- A: percent_of_equity reversal freeze --\n");
     Probe eng(QtyType::PERCENT_OF_EQUITY, 100.0, /*poc=*/false);
@@ -142,22 +144,30 @@ void test_reversal_freeze() {
         mk_bar(5000, 101, 101, 101, 101),
     };
     eng.run(bars.data(), (int)bars.size());
-    CHECK(eng.trade_count() == 2);
-    if (eng.trade_count() == 2) {
+    // expectation corrected: 2 -> 3 trades, because the margin ratio alone
+    // decides about margin calls and the short has no equity to spare at 109.
+    CHECK(eng.trade_count() == 3);
+    if (eng.trade_count() == 3) {
         const Trade& t0 = eng.all_trades()[0];
         CHECK(t0.is_long);
         CHECK_NEAR(t0.entry_price, 100.0, 1e-9);
         CHECK_NEAR(t0.qty, 100.0, 1e-9);
         CHECK_NEAR(t0.exit_price, 108.0, 1e-9);
         CHECK_NEAR(t0.pnl, 800.0, 1e-9);
-        const Trade& t1 = eng.all_trades()[1];
-        CHECK(!t1.is_long);
-        CHECK_NEAR(t1.entry_price, 108.0, 1e-9);
+        const Trade& call = eng.all_trades()[1];
+        const Trade& rest = eng.all_trades()[2];
+        CHECK(!call.is_long && !rest.is_long);
+        CHECK_NEAR(call.entry_price, 108.0, 1e-9);
+        CHECK_NEAR(rest.entry_price, 108.0, 1e-9);
         // THE pin: frozen at the signal bar (11000/110), NOT the fill-time
         // double-count (100.9259...).
-        CHECK_NEAR(t1.qty, 100.0, 1e-9);
-        CHECK_NEAR(t1.exit_price, 101.0, 1e-9);
-        CHECK_NEAR(t1.pnl, 700.0, 1e-9);
+        CHECK_NEAR(call.qty + rest.qty, 100.0, 1e-9);
+        // Derived: 4 * 1.83486238, the units of 200 / 109 cut to 1e-8.
+        CHECK_NEAR(call.qty, 7.33944952, 1e-9);
+        CHECK_NEAR(call.exit_price, 109.0, 1e-9);
+        CHECK_NEAR(call.pnl, -7.33944952, 1e-9);
+        CHECK_NEAR(rest.exit_price, 101.0, 1e-9);
+        CHECK_NEAR(rest.pnl, 648.62385336, 1e-9);
     }
 }
 

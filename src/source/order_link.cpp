@@ -69,7 +69,7 @@ const char* limit_comment(pine::orders::Risk::Reason reason) {
 
 // The position the book shows at a call, as a side and a cycle. The book
 // starts each calculation at the held lots, and every market call plays into
-// it in call order (fold54b). A position is numbered as the engine
+// it in call order. A position is numbered as the engine
 // numbers it, a new one at every open from flat and at every turn
 // (src/engine_orders.cpp:304). While a held lot is still in the book, no play
 // has left the held position. Otherwise the book has opened at least one
@@ -269,7 +269,7 @@ OrderLink::Run::Run(PineStrategyHost& owner, const PineStrategyConfig& config, P
     machine.set_order_cache_policy(host.cache_policy_for_run(), host.report_scratch_directory(),
                                    host.scratch_io_policy_for_run());
     // The call names the position the book shows at it: the held lots after
-    // the plays of the calculation's earlier calls (fold54b). A
+    // the plays of the calculation's earlier calls. A
     // callback names its own input bar.
     machine.call_origin = [this](pine::orders::Sender sender, double own, double sizing_price) {
         const auto* point = detail::callback_point(host);
