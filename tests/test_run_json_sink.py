@@ -282,6 +282,16 @@ def frozen():
     # Both producers read the same unchanged C ABI allocations. In particular
     # _stats_dict's isinstance check must recognize the shared equity struct.
     module.ReportC, module.EquityStatsC = run_json.ReportC, run_json.EquityStatsC
+    frozen_builder = module.build_report_dict
+
+    def report_with_entry_commission(report, *args, **kwargs):
+        # The array report carries each trade's entry fee from its input row.
+        document = frozen_builder(report, *args, **kwargs)
+        for index, trade in enumerate(document["trades"]):
+            trade["entry_commission"] = report.trades[index].entry_commission
+        return document
+
+    module.build_report_dict = report_with_entry_commission
     return module
 
 

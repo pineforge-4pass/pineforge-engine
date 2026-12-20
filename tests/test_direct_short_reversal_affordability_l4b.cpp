@@ -1,9 +1,8 @@
 // CHECK-parity native-route port of test_direct_short_reversal_affordability.
 //
 // The removed form fabricated a position, pending owner and opening
-// obligation, then invoked the legacy matching loop.  Every scenario below
-// instead creates its position and reversal through source commands; reads
-// are trades, physical position, native events and the pending projection.
+// obligation, then invoked the legacy matching loop. Positions and reversals
+// here come from source commands. Only the reset check seeds a receipt.
 #include <pineforge/bar.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
@@ -325,6 +324,31 @@ void exact_legacy_margin_literals_use_three_public_probes() {
     CHECK(retry_qty.size() + floor_qty.size() + flat_qty.size() == 5U);
 }
 
+void test_run_reset_clears_opening_obligation() {
+    struct ResetProbe final : source::PineStrategyHost {
+        ResetProbe() {
+            auto& config = fixture_configuration();
+            config.margin_long = config.margin_short = 0.0;
+        }
+        void on_source_bar(const Bar&) override {}
+
+        void prime_opening_obligation() {
+            opening_obligations_.replace(broker::OpeningReceipt::check(
+                broker::OpeningOwner{}, 100.0, broker::OpeningContinuation::RemainingAdversePath));
+        }
+        bool opening_pending() const { return opening_obligations_.pending(); }
+    };
+
+    ResetProbe probe;
+    const Bar first = bar(100, 100, 100, 100, 1000);
+    probe.prime_opening_obligation();
+    CHECK(probe.opening_pending());
+    probe.run(&first, 1);
+    CHECK(probe.last_error().empty());
+    CHECK(probe.script_bars_processed() == 1);
+    CHECK(!probe.opening_pending());
+}
+
 }  // namespace
 
 int main() {
@@ -332,6 +356,7 @@ int main() {
     explicit_and_default_reversal_keep_public_close_results();
     direction_and_add_controls_remain_command_driven();
     exact_legacy_margin_literals_use_three_public_probes();
+    test_run_reset_clears_opening_obligation();
     std::printf("direct short reversal affordability: %d checks, %d failures\\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

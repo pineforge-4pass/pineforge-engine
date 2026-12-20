@@ -123,11 +123,12 @@ public:
         default_qty_value_ = 100.0;
         commission_type_ = CommissionType::PERCENT;
         commission_value_ = 0.0;
-        margin_long_ = 0.0;
-        margin_short_ = 0.0;
+        margin_long_ = 100.0;
+        margin_short_ = 100.0;
         pyramiding_ = 0;
         slippage_ = 0;
         process_orders_on_close_ = false;
+        margin_call_enabled_ = false;
     }
     double fixed_points_ = kNaN;   // NaN -> close * 0.008 / mintick
     double trail_offset_ = 0.0;

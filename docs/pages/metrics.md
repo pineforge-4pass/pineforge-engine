@@ -37,14 +37,14 @@ fee reduces the pnl only).
 | `net_profit` | Σ closed pnl less paid entry fees on open lots | — |
 | `net_profit_pct` | `net_profit / initial_capital · 100` | capital ≤ 0 |
 | `gross_profit` (+`_pct`) | Σ winning pnl; pct of initial capital | capital <= 0 (pct) |
-| `gross_loss` (+`_pct`) | Σ \|closed losing pnl\| plus open entry fees; pct of initial capital | capital <= 0 (pct) |
+| `gross_loss` (+`_pct`) | Account: `gross_profit - net_profit`, including entry fees still held by open lots. Long and short: sum of closed loss magnitudes plus open entry fees. Percent of initial capital. | capital <= 0 (pct) |
 | `profit_factor` | `gross_profit / gross_loss` | zero gross loss |
 | `avg_trade` (+`_pct`) | `net_profit / num_trades`; pct = mean `pnl_pct` | no trades |
-| `avg_win` (+`_pct`) | `gross_profit / num_wins`; pct = mean win `pnl_pct` | no wins |
-| `avg_loss` (+`_pct`) | Mean absolute closed loss; pct = mean negated loss `pnl_pct` | no losses |
+| `avg_win` (+`_pct`) | `gross_profit / num_wins`; pct = mean `pnl_pct` of trades that made money | no wins |
+| `avg_loss` (+`_pct`) | Mean absolute closed loss; pct = minus the mean `pnl_pct` of trades that lost money, which can give a negative average at negative cost | no losses |
 | `ratio_avg_win_avg_loss` | Average win divided by average loss; zero with losses but no wins | no positive average loss |
-| `largest_win` (+`_pct`) | Largest win in **currency**; `_pct` = **independent max** of per-trade % (TV convention — may come from a different trade) | no wins |
-| `largest_loss` (+`_pct`) | Same, loss side, positive magnitudes | no losses |
+| `largest_win` (+`_pct`) | Largest gain in money; `_pct` = largest positive `pnl_pct` among all closed trades in the block | no money gain; for `_pct`, no positive return |
+| `largest_loss` (+`_pct`) | Largest loss in money; `_pct` = magnitude of the most negative `pnl_pct` among all closed trades in the block | no money loss; for `_pct`, no negative return |
 | `commission_paid` | Closed commissions plus paid entry fees on open lots | — |
 | `expectancy` | `(num_wins/n)·avg_win − (num_losses/n)·avg_loss`, currency per trade | no trades |
 | `max_consecutive_wins` / `_losses` | Longest run; even trades reset both | — |
@@ -91,17 +91,17 @@ For example, with a charge of 1 per order, buying at 100 reduces 1000 to
 and the run-up is 4. Holding through a halt at 105 before selling at the
 following open instead gives a run-up of 5.
 
-At every account look, divide the rise by its ending high and the drop by
-its peak, then multiply each quotient by 100. A nonpositive denominator
-contributes zero. Keep the largest percentage of each kind independently
-of the largest cash move. Calculations without an account path use the
-same rule at each equity curve point.
+Divide each rise by its ending high, even at or below zero, and multiply
+by 100. Keep the largest percentage seen so far. A fall cannot set a
+run-up record. Divide each drop by its peak and multiply by 100; a
+nonpositive peak contributes zero. Keep both percentage records separate
+from the largest cash moves. The same rules apply to the curve alone.
 
 | Field | Definition | Undefined → NaN when |
 | --- | --- | --- |
 | `max_equity_drawdown` (+`_pct`) | Largest cash drop and largest percentage drop from the running peak | — |
 | `max_equity_runup` (+`_pct`) | Largest cash rise from the running low and largest rise as a percentage of its ending high | — |
-| `buy_hold_return` (+`_pct`) | Buy as many whole size steps as starting capital affords at the first fill. Value the move to the last close using the fill's point value and exchange rate. Unspent cash earns nothing. Percentage = `100 · return / initial_capital`. Without a fill, use `initial_capital · (last_close/first_open − 1)`. | missing price or starting price ≤ 0; after a fill, percentage also needs positive capital |
+| `buy_hold_return` (+`_pct`) | Buy as many whole size steps as starting capital affords at the first fill, and at least one step, even when the capital cannot pay for one. Value the move to the last close using the fill's point value and exchange rate. Unspent cash earns nothing. Percentage = `100 · return / initial_capital`. Without a fill, use `initial_capital · (last_close/first_open − 1)`. | missing price or starting price ≤ 0; after a fill, percentage also needs positive capital |
 | `sharpe_monthly` / `sortino_monthly` | Month-end-resampled equity simple returns (chart tz, open-time bucketing), risk-free 2 %/yr (2/12 per month), annualized ×√12. Sharpe: sample (N−1) stddev. Sortino: population downside deviation vs the monthly risk-free. The pre-1.0 C spelling `sharpe_tv` / `sortino_tv` (the same `double` at the same offset) was removed for 1.0; the **serialized report key stays `sharpe_tv` / `sortino_tv`** (see @ref report_schema) | < 2 monthly returns, or zero deviation |
 | `sharpe_bar` / `sortino_bar` | Same construction over per-script-bar returns, annualized by **observed bar density** (`bars/yr = (len−1)/calendar span`) — not a fixed calendar formula | < 2 returns, or zero deviation |
 | `cagr` | `100 · ((final_equity/initial_capital)^(1/years) − 1)`, calendar span | span ≤ 0, or either side ≤ 0 |

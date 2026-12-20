@@ -621,13 +621,13 @@ static void check_struct_and_tag_refusals(void) {
     CHECK_EQ_INT(strategy_native_submit_v1(host, &request, NULL, NULL),
                  PF_NATIVE_E_TAG, "unknown intent tag not refused");
 
-    /* Interface 7's host-sized intent was 4. The value stays unused, so an
-     * old caller is refused and never read as another intent. */
+    /* expectation corrected: -3 -> -7, because intent 4 is now declared
+     * but host sizing cannot represent an independent opening. */
     request = blank_request();
     request.intent = 4u;
     request.intent_value = 1.0;
     CHECK_EQ_INT(strategy_native_submit_v1(host, &request, NULL, NULL),
-                 PF_NATIVE_E_TAG, "the former host-sized intent is not refused");
+                 PF_NATIVE_E_UNSUPPORTED, "independent host sizing must report unsupported");
 
     request = blank_request();
     request.intent = PF_NATIVE_INTENT_TRANSACT;
@@ -805,6 +805,21 @@ typedef struct lifecycle_state {
         }                                                                      \
     } while (0)
 
+static void check_independent_host_sizing(pf_strategy_t host, uint64_t resting) {
+    pf_native_request_v1 request = blank_request();
+    request.intent = PF_NATIVE_INTENT_HOST_SIZED;
+    request.owner = PF_NATIVE_OWNER_INDEPENDENT;
+    request.trigger = PF_NATIVE_TRIGGER_MARKET;
+
+    /* All three tags are declared. Host sizing can close a cohort or wait
+     * for an opening, but cannot size an independent opening. Both commands
+     * must report an unsupported combination, not an unknown tag. */
+    CHECK_EQ_INT(strategy_native_submit_v1(host, &request, NULL, NULL),
+                 PF_NATIVE_E_UNSUPPORTED, "independent host sizing on submit");
+    CHECK_EQ_INT(strategy_native_replace_ext_v1(host, resting, &request, NULL, NULL),
+                 PF_NATIVE_E_UNSUPPORTED, "independent host sizing on replace");
+}
+
 static int lifecycle_on_bar(void* user, const pf_bar_t* bar, const pf_native_decision_v1* at) {
     lifecycle_state* state = (lifecycle_state*)user;
     pf_native_request_v1 request;
@@ -831,6 +846,8 @@ static int lifecycle_on_bar(void* user, const pf_bar_t* bar, const pf_native_dec
     rc = strategy_native_submit_v1(state->host, &request, &state->resting, NULL);
     LCHECK(state, rc == PF_NATIVE_OK, "resting limit submit refused");
     if (rc != PF_NATIVE_OK) return 0;
+
+    check_independent_host_sizing(state->host, state->resting);
 
     /* The working view sees exactly that request. */
     LCHECK(state, strategy_native_working_len_v1(state->host) == 1,

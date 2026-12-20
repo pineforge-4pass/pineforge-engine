@@ -12,7 +12,8 @@
 // Each row is settled at its entry price with the same fee on both legs, then
 // read twice while flat. The cost must be price times size plus the opening
 // fee; the exit fee is not part of it. The closed percents are the booked
-// amounts over that cost for nonnegative entries and zero otherwise.
+// amounts over that cost, with a loss on a negative cost counted as run-up,
+// and they do not change on the second read.
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include <algorithm>
@@ -144,10 +145,10 @@ struct Settled final : source::PineStrategyHost {
         pyramid_entries_.clear();
         position_side_ = PositionSide::FLAT;
 
-        // expectation corrected: loss on negative cost -> 0, because a negative entry has no percentage rise.
-        const double up = r.price < 0 ? 0 : r.runup / r.cost * 100;
-        // expectation corrected: gain on negative cost -> 0, because the same rule applies to the drop.
-        const double down = r.price < 0 ? 0 : r.drawdown / r.cost * 100;
+        const double gain = r.runup / r.cost * 100;
+        const double loss = -r.drawdown / r.cost * 100;
+        const double up = std::max({0.0, gain, loss});
+        const double down = std::max({0.0, -gain, -loss});
         const double first_up = closed_trade_max_runup_percent(0);
         const double first_down = closed_trade_max_drawdown_percent(0);
         near(r, closed_trade_profit_percent(0), -2 * r.fee / r.cost * 100,

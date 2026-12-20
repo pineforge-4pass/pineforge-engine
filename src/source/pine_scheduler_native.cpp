@@ -536,61 +536,26 @@ void PineScheduler::input(
         && context.input_index + 1 < static_cast<int>(retained_.bars.size())) {
         next_input_ms = retained_.bars[static_cast<std::size_t>(context.input_index + 1)].timestamp;
     }
-    // The generic calendar may wait for a later tradable opening before it
-    // seals a script interval.  The source chart aggregator can have already
-    // completed that interval on the prior raw bar.  Keep the new raw input
-    // out of request.security until the pending script callback observes the
-    // same legacy point; then feed it immediately after that callback.
-    if (awaiting_legacy_script_open_ms_ != std::numeric_limits<std::int64_t>::min()) {
-        deferred_boundary_input_.bar = bar;
-        deferred_boundary_input_.next_input_ms = next_input_ms.value_or(0);
-        deferred_boundary_input_.prior_script_open_ms = awaiting_legacy_script_open_ms_;
-        deferred_boundary_input_.calling_bar_complete = false;
-        deferred_boundary_input_.all_security_states = true;
-        deferred_boundary_input_.active = true;
-        capture_deferred_callers(
-            deferred_boundary_input_, awaiting_legacy_script_open_ms_);
-        prior_input_script_open_ms_ = context.script_interval.open_ms;
-        return;
-    }
-
-    bool calling_bar_complete = context.completes_script_interval;
-    bool boundary = prior_input_script_open_ms_
-        != std::numeric_limits<std::int64_t>::min()
-        && prior_input_script_open_ms_ != context.script_interval.open_ms;
-    if (retained_input) {
-        calling_bar_complete = flags.complete != 0U;
-        boundary = flags.boundary != 0U;
-        // A boundary completion names the script bar of the previous input.
-        // The kernel can have calculated that bar ahead of this callback: a
-        // lazy seal ordered before the input, or a seal on that bar's own
-        // last input. Its callback does not come again, so there is nothing
-        // to wait for and nothing to hold back. This input is the first of
-        // its own script bar and reaches every request.security state now;
-        // bar() made the completed bar's boundary publication when it
-        // calculated it.
-        if (boundary && calling_bar_complete
-            && prior_input_script_open_ms_ != std::numeric_limits<std::int64_t>::min()
-            && current_script_bar_valid_
-            && current_script_bar_.timestamp >= prior_input_script_open_ms_) {
-            calling_bar_complete = false;
-            boundary = false;
-        }
-    } else if (retained_.is_stream && context.input_index >= 0) {
-        calling_bar_complete = confirmed_script_interval_complete(context);
-        boundary = false;
-    }
+    // The cursor can identify a pending predecessor across a gap. It cannot
+    // close this caller: another input can still share its clipped slot.
+    // Only defer across distinct chart opens, and only until the older
+    // callback runs. The new input keeps its own completion on replay.
+    const bool calling_bar_complete = context.completes_script_interval;
+    const bool boundary = flags.boundary != 0U
+        && prior_input_script_open_ms_ != std::numeric_limits<std::int64_t>::min()
+        && prior_input_script_open_ms_ != context.script_interval.open_ms
+        && (!current_script_bar_valid_ || current_script_bar_.timestamp < prior_input_script_open_ms_);
     if (host.scheduler_feed_security_input(bar, next_input_ms, calling_bar_complete, boundary)) {
         deferred_boundary_input_.bar = bar;
         deferred_boundary_input_.next_input_ms = next_input_ms.value_or(0);
         deferred_boundary_input_.prior_script_open_ms = prior_input_script_open_ms_;
-        deferred_boundary_input_.calling_bar_complete = false;
+        deferred_boundary_input_.calling_bar_complete = calling_bar_complete;
         deferred_boundary_input_.all_security_states = false;
         deferred_boundary_input_.active = true;
         capture_deferred_callers(
             deferred_boundary_input_, prior_input_script_open_ms_);
     }
-    if (calling_bar_complete) {
+    if (boundary || calling_bar_complete) {
         awaiting_legacy_script_open_ms_ = boundary
             ? prior_input_script_open_ms_ : context.script_interval.open_ms;
     }

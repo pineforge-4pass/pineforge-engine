@@ -154,16 +154,16 @@ overrides or imported libraries, its receipt must bind those inputs too.
 ### Declaration facts do not replace compiled program facts
 
 The carried declaration fields are visible in `PineStrategyConfig` at
-`include/pineforge/source/pine_adapter.hpp:81`. Their `project` projection starts at
-`src/source/pine_adapter.cpp:794`. The relevant rules are:
+`include/pineforge/source/pine_adapter.hpp:86`. Their `project` projection starts at
+`src/source/pine_adapter.cpp:815`. The relevant rules are:
 
 | Declaration / native fact | Sizing consequence and evidence |
 | --- | --- |
-| pyramiding | Source entry admission policy, including pending/same-point rules. The optional generic cap is `max_open_lots` at `include/pineforge/native_run_spec.hpp:667`; the Pine projection deliberately leaves it unset (the `max_open_lots` setting spelling is at `src/source/pine_adapter.cpp:707`). Do not assume this caps strategy.order or use it as an unconditional H. |
-| calc_on_order_fills | Extra source callbacks. The old `kCoofLoopGuard` projection was removed. The link passes `calc_on_order_fills` at `src/source/order_link.cpp:126`; `Run::point` at `src/order_run.cpp:21-32` decides when to calculate. |
-| max_recalculations_per_point | Further executions still apply after callbacks stop; see the cadence comment and `max_recalculations_per_point` declaration at `include/pineforge/native_run_spec.hpp:698-707`. The native counter check is `claim_recalculation` at `src/native_execution_consumer.cpp:8999-9012`. |
+| pyramiding | Source entry admission policy, including pending/same-point rules. The optional generic cap is `max_open_lots` at `include/pineforge/native_run_spec.hpp:587`; the Pine projection deliberately leaves it unset (the `max_open_lots` setting spelling is at `src/source/pine_adapter.cpp:713`). Do not assume this caps strategy.order or use it as an unconditional H. |
+| calc_on_order_fills | Extra source callbacks. The old `kCoofLoopGuard` projection was removed. The link passes `calc_on_order_fills` at `src/source/order_link.cpp:262`; `Run::point` at `src/order_run.cpp:21-32` decides when to calculate. |
+| max_recalculations_per_point | Further executions still apply after callbacks stop; see the cadence comment and `max_recalculations_per_point` declaration at `include/pineforge/native_run_spec.hpp:615-624`. The native counter check is `claim_recalculation` at `src/native_execution_consumer.cpp:8844-8857`. |
 | first-open COOF chain | The separate first-open loop guard was removed. `Run::open` at `src/order_run.cpp:34-38` delivers the opening fills before calling the point logic. |
-| process_orders_on_close | The link passes `process_orders_on_close` at `src/source/order_link.cpp:127`; `closing_print` at `src/order_run.cpp:177-187` adds a matching opportunity after calculation. It does not impose an order or trade count. |
+| process_orders_on_close | The link passes `process_orders_on_close` at `src/source/order_link.cpp:263`; `closing_print` at `src/order_run.cpp:177-187` adds a matching opportunity after calculation. It does not impose an order or trade count. |
 | default_qty, margin, initial capital | Admission/sizing predicates can tighten a separately proved schedule. They provide no universal positive minimum close quantity or minimum loss, hence no universal T. Margin can create additional reductions. |
 | max_bars_back | Series-history setting, not a run/trade limit. The native mapping explicitly rules it out at `docs/pages/pine-to-native.md:142`. |
 | timeframe, input sessions, magnifier | Determine script buckets, path/sub-bar matching opportunities and callbacks. A magnifier with many sub-bars must enter the fill/root proof even if S is unchanged. |
@@ -344,7 +344,7 @@ These terms are allowances, not storage allocated by the adapter.
 | Storage term | Logical peak bytes | Code evidence |
 | --- | --- | --- |
 | Equity writer / selected hold-back / SpillCurve | 24*E | `pf_equity_point_t` size assertion `include/pineforge/metrics_stream.hpp:17`; `src/report_scratch.cpp:238` |
-| Position tail | (30+L)*T | `src/source/pine_position_tail.hpp:20`; footer packing at `src/source/pine_position_tail.cpp:94` |
+| Position tail | (30+L)*T | `src/source/pine_position_tail.hpp:28`; footer packing at `src/source/pine_position_tail.cpp:94` |
 | Cohort AVL and five-word summary | (96+L)*D + 1[D>0] | `scripts/arena_bound.py:195` |
 | Entry-rank AVL | (60+L)*J + 1[J>0] | `scripts/arena_bound.py:196` |
 | Erased minima data | (40+L)*D + (40+2*L)*Q | `pair_data` at `scripts/arena_bound.py:189-190` |
@@ -352,8 +352,8 @@ These terms are allowances, not storage allocated by the adapter.
 | Consumed partial-cycle data | (41+2*L)*Q | `scripts/arena_bound.py:199` |
 | Consumed partial-cycle index | indexPeak(Q) | `scripts/arena_bound.py:200` |
 | Ordered consumed-cycle fold | 136*leaves + 2088*branches + 2096*savedPath | `scripts/arena_bound.py:201` |
-| Successor-root rows | 16*R | `SuccessorRootIndex` at `src/native_order.cpp:8120`, size assertion for `Row` at `:8121`, 64-row tail bound `kTailRows` at `:8126` |
-| Frozen external openings | **0 in this certified profile** | The old adapter constructors for `BindOpenings` are gone. `freeze_openings` at `src/source/exit_scratch_versions_production.cpp:886-906` allocates the owned vector; generic external owners are excluded below |
+| Successor-root rows | 16*R | `SuccessorRootIndex` at `src/native_order.cpp:8503`, size assertion for `Row` at `:8504`, 64-row tail bound `kTailRows` at `:8509` |
+| Frozen external openings | **0 in this certified profile** | The old adapter constructors for `BindOpenings` are gone. `freeze_openings` at `src/source/exit_scratch_versions_production.cpp:1015-1035` allocates the owned vector; generic external owners are excluded below |
 
 Each AVL node used seven uint64 words (56 bytes), its value and the exact
 key bytes. The cohort summary used five words (40 bytes). Rank values used
@@ -374,18 +374,18 @@ There is no sequence-minima store in this tree. `ScratchManifest` reserves
 `compute_layout` rejects a nonzero q (`include/pineforge/detail/scratch_slab.hpp:75`).
 The former `sequenceData` and `sequenceIndex` allowances are removed.
 
-`src/source/pine_position_tail.hpp:20` specifies a 30-byte footer.
+`src/source/pine_position_tail.hpp:28` specifies a 30-byte footer.
 `src/source/pine_position_tail.cpp:96` packs
 exit_time (8), qty (8), entry_incarnation (8), side (1), margin flag (1)
 and ID length (4), after the ID bytes. This is not sizeof(Row).
 
 Successor rows are two uint64 values. The WorkingRequestCore method `index_committed`
-defined at `src/native_order.cpp:3567` omits kept-handle replacements and appends a
+defined at `src/native_order.cpp:3844` omits kept-handle replacements and appends a
 root only when a newly issued definition has one. The 64-row RAM tail makes
 charging every issued row conservative. Partial closes create one trade
 row per affected lot: `src/engine_execution.cpp:1241`. Bracket definitions
 have limit, stop and trailing families. The old `submit_per_entry_child` was removed.
-The machine's `open` at `src/order_machine.cpp:1323-1341` attaches matching cover to each new lot.
+The machine's `open` at `src/order_machine.cpp:2292-2306` attaches matching cover to each new lot.
 A closed-trade count cannot bound
 unfilled placement history or the replacement-root history.
 
@@ -442,7 +442,7 @@ and its authority. Duplicate input and failed reads publish no new owner.
 The certified **stock-source EngineRecorded** profile excludes external
 `OpeningReadback` owners. The old adapter vector-building sites were removed.
 `ExitScratchVersionsProduction::freeze_openings`
-(`src/source/exit_scratch_versions_production.cpp:886`) builds an owned
+(`src/source/exit_scratch_versions_production.cpp:1015`) builds an owned
 vector rather than an external readback, as does the C-ABI translator's
 `BindOpenings` (`src/native_c_host.cpp:2359`).
 Consequently `per_user_bytes` explicitly emits `openings=0`, with that
@@ -565,8 +565,8 @@ non-command certificates exactly.
 
 These formulas apply to the EngineRecorded streamed invocation. The
 selected recorder appends its anchor and selected observations in one
-writer (`equity_scratch` append at `src/engine_report.cpp:1566`), and capture transfers that writer as `metric_curve`
-instead of copying its prefix (`src/native_execution_consumer.cpp:14969`).
+writer (`equity_scratch` append at `src/engine_report.cpp:1918`), and capture transfers that writer as `metric_curve`
+instead of copying its prefix (`src/native_execution_consumer.cpp:15056`).
 HostRecorded array presentation and a second full curve are outside this
 profile. Adding another persistent scratch user requires another term and
 rounding region.
@@ -645,20 +645,20 @@ or trace calls made inside an unknown loop.
 
 Safe signed JSON integers use <=17 characters, hash64 is 18 quoted
 characters, and f64 conservatively uses <=64 characters: the formatter
-`f64` at `src/report_sink_writer.cpp:286` (its worker `real` at `src/report_sink_writer.cpp:71`) builds scientific output with a fixed
+`f64` at `src/report_sink_writer.cpp:319` (its worker `real` at `src/report_sink_writer.cpp:73`) builds scientific output with a fixed
 buffer then performs bounded exponent relayout. Each input string byte
 becomes at most six JSON bytes, plus two quotes; see
 `src/report_sink_writer.cpp:126`. Counting delimiters and the LF gives:
 
 | Tag | Maximum line bytes, before taking the hard ceiling | Builder |
 | --- | --- | --- |
-| E | 154 | `src/report_sink_writer.cpp:564` |
-| T | 675 + 12*L + 6*commentBytes | `src/report_sink_writer.cpp:588` |
+| E | 154 | `src/report_sink_writer.cpp:644` |
+| T | 675 + 12*L + 6*commentBytes | `src/report_sink_writer.cpp:668` |
 | O | 60 + 65*seriesSlots | `src/report_sink_writer.cpp:690` |
 | V | 239 + 6*messageBytes | `src/report_sink_writer.cpp:703` |
 | K | 6 + 65*constantSlots | `src/report_sink_writer.cpp:723` |
 | X | 110 + 6*traceNameBytes | `src/report_sink_writer.cpp:732` |
-| H | 25 | `src/report_sink_writer.cpp:743` |
+| H | 25 | `src/report_sink_writer.cpp:861` |
 
 For variable-width rows use min(expression,1048576). Missing comment,
 message or trace-name byte proofs use the existing full-line ceiling,

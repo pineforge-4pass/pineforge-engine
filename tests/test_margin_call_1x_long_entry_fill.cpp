@@ -115,17 +115,19 @@ static int margin_call_rows(const MCEngine& eng) {
 // stop bracket, filling at bar3's open. Commission 0, qty_step 0.0001.
 class ReversalProbe : public MCEngine {
 public:
-    explicit ReversalProbe(double stop_level, double rate = 100.0)
+    explicit ReversalProbe(double stop_level, bool disable_mc = false)
         : stop_level_(stop_level) {
         initial_capital_ = 10000.0;
         default_qty_type_ = QtyType::PERCENT_OF_EQUITY;
         default_qty_value_ = 100.0;
         commission_type_ = CommissionType::PERCENT;
         commission_value_ = 0.0;
-        margin_long_ = margin_short_ = rate;
+        margin_long_ = 100.0;
+        margin_short_ = 100.0;
         process_orders_on_close_ = false;
         qty_step_ = 0.0001;
         syminfo_mintick_ = 0.01;
+        if (disable_mc) set_margin_call_enabled(false);
     }
 
     void on_source_bar(const Bar& /*bar*/) override {
@@ -338,7 +340,7 @@ static void test_pooc_keeps_end_of_bar_event() {
 
 static void test_disabled_emulator_stays_quiet() {
     std::printf("test_disabled_emulator_stays_quiet\n");
-    ReversalProbe eng(/*stop=*/2967.51, 0.0);
+    ReversalProbe eng(/*stop=*/2967.51, /*disable_mc=*/true);
     auto bars = reversal_bars(2997.50, 2960.0, 2965.0);
     eng.run(bars.data(), (int)bars.size());
 

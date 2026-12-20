@@ -62,7 +62,7 @@ need to know the script host's layout.
 `pineforge-live` opens the module (`runner/main.cpp:588`), checks the C ABI,
 and requires `strategy_stream_api_version()` to return 1 (`runner/main.cpp:609-614`).
 Before creating a strategy, it compares the module's optional layout stamp
-with `PF_STREAM_ENGINE_LAYOUT_VERSION` (`runner/main.cpp:608-618`).
+with `PF_STREAM_ENGINE_LAYOUT_VERSION` (`runner/main.cpp:619-623`).
 A different nonzero stamp is refused. If the stamp is absent or zero, the
 runner uses the module's C report function (`runner/main.cpp:948`).
 A matching stamp lets the runner read the engine base and its execution
@@ -194,7 +194,7 @@ the mark and returns -1, as do a NULL handle and a call made once
 
 The source host's `strategy_convert_to_account`, `strategy_convert_to_symbol`
 and `request_currency_rate` share the `currency_conversion` lookup
-(`src/source/pine_strategy_host.cpp:3994`). For a supported pair of different
+(`src/source/pine_strategy_host.cpp:4896`). For a supported pair of different
 currencies, they use the supplied scalar or the curve point in effect at the
 chart bar's open. The lookup never substitutes the ledger's 1.0 fallback for a
 missing rate. If the lookup fails, the direct conversion helpers stop the run
@@ -216,7 +216,7 @@ that does not advertise v1 capabilities.
 
 The handle retains the supplied FX for reuse. The broker-state hash
 distinguishes a supplied scalar from the default and, when the broker leaves
-FX unused in `account_fx_identity_` mode (`src/engine_state_hash.cpp:151`),
+FX unused in `account_fx_identity_` mode (`src/engine_state_hash.cpp:150`),
 includes the mode and the retained scalar and curve.
 
 The setter adds no C struct and changes neither existing C layouts nor the

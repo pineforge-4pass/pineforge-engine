@@ -418,6 +418,43 @@ void test_every_modeled_point_intrabar() {
     CHECK(host.log[29] == "close t=360000 bar.c=106.0000 partial=none");
 }
 
+void test_distribution_point_across_sub_bars() {
+    scenario = "chart waypoint across sub-bars";
+    struct Host final : NativeStrategyHost {
+        int first_close = 0;
+        void on_native_bar(const Bar&, const NativeDecisionContext&) override {}
+        void on_native_sub_bar(const Bar&, const NativeDecisionContext& ctx) override {
+            if (ctx.sub_index == 0) first_close = ctx.coordinate.distribution_point;
+        }
+    } host;
+
+    const Bar chart{10, 14, 7, 11, 2, 0};
+    auto spec = base_spec("chart-waypoint", "2");
+    spec.input_tf = "2";
+    spec.path_order = NativePathOrder::HighFirst;
+    spec.event_retention = NativeEventRetention::Full;
+    IntrabarPath::lower_tf path;
+    path.tf = "1";
+    path.bars = {{10, 14, 9, 12, 1, 0}, {12, 13, 7, 11, 1, 60000}};
+    path.sample_eligibility = IntrabarPath::SampleEligibility::DistributionSamples;
+    path.distribution = MagnifierDistribution::ENDPOINTS;
+    path.samples = 4;
+    spec.intrabar.value = path;
+    CHECK(host.configure_native(spec).status == NativeSetupStatus::Applied);
+    host.run(&chart, 1, "2", "2", false, 4, MagnifierDistribution::ENDPOINTS);
+    CHECK(host.last_error().empty());
+
+    std::vector<int> points;
+    for (const auto& row : host.native_events(0))
+        if (row.driver) points.push_back(row.driver->coordinate.distribution_point);
+    // Source: derived: two children with four endpoints each meet at indices 3 and 4.
+    CHECK(points.size() == 8);
+    if (points.size() != 8) return;
+    // Both prints at 12 follow chart O=10 and H=14, before L=7 and C=11.
+    // The last chart waypoint is 1 + one turn = 2; negate only the child open.
+    CHECK(host.first_close == 2 && points[3] == 2 && points[4] == -2);
+}
+
 // Each list of requests is placed in one post-match decision, in order. Observe
 // the book both on entry to the body and immediately after submission.
 class WaypointHost : public NativeStrategyHost {
@@ -940,6 +977,7 @@ int main() {
     test_fill_cascade();
     test_every_modeled_point_confirmed();
     test_every_modeled_point_intrabar();
+    test_distribution_point_across_sub_bars();
     test_later_market_destination();
     test_crossings_start_at_the_cursor();
     test_priced_crossing_before_endpoint_market();

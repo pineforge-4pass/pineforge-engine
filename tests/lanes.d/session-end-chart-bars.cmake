@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_session_end_chart_bars)
+pineforge_add_unit_test(test_session_end_chart_bars)

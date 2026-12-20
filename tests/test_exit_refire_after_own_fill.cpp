@@ -352,11 +352,13 @@ protected:
 
     // On the opening print the bracket already has a place. Observe it
     // before the move to the limit removes it from the lot.
+    // Slice::front() returns a value, so keep it in the caller's storage.
     const order_machine::Working* single_limit(const char* id,
-                                               native_order::RequestHandle origin) const {
+                                               native_order::RequestHandle origin,
+                                               order_machine::Working& work) const {
         const auto* exit = on_lot(id, origin);
         if (!exit || exit->asleep || exit->work.size() != 1) return nullptr;
-        const auto& work = exit->work.front();
+        work = exit->work.front();
         return work.kind == order_machine::Price::Limit && work.steps > 0
             && work.place && work.level ? &work : nullptr;
     }
@@ -1198,7 +1200,8 @@ private:
     void on_native_applied_event(const native_order::ExecutionAppliedEvent& fill,
                                  const NativeDecisionContext&) override {
         if (fill.handle() != fresh_origin || !fill.opened_units) return;
-        const auto* limit = single_limit(kCancelExit, fresh_origin);
+        order_machine::Working work{};
+        const auto* limit = single_limit(kCancelExit, fresh_origin, work);
         expect("replacement binds add as a limit", limit != nullptr, true);
         expect("one working replacement", working(kCancelExit), 1);
         if (!limit) return;
@@ -1527,7 +1530,8 @@ private:
     void on_native_applied_event(const native_order::ExecutionAppliedEvent& fill,
                                  const NativeDecisionContext&) override {
         if (fill.handle() != seed_add_origin || !fill.opened_units) return;
-        const auto* limit = single_limit(kCoverExit, seed_add_origin);
+        order_machine::Working work{};
+        const auto* limit = single_limit(kCoverExit, seed_add_origin, work);
         setup_expect("reissue binds pending seed add", limit != nullptr, true);
         setup_expect("one fresh seed leg", working(kCoverExit), 1);
         if (limit) {
@@ -1964,7 +1968,8 @@ private:
     void on_native_applied_event(const native_order::ExecutionAppliedEvent& fill,
                                  const NativeDecisionContext&) override {
         if (fill.handle() != add_origin || !fill.opened_units) return;
-        const auto* limit = single_limit("slice", add_origin);
+        order_machine::Working work{};
+        const auto* limit = single_limit("slice", add_origin, work);
         setup("leg binds add", limit != nullptr);
         setup("one new leg, no old-origin revival", working("slice") == 1);
         if (limit) {

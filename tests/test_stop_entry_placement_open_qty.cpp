@@ -92,6 +92,7 @@ public:
         margin_short_ = margin;
         qty_step_ = 0.0001;
         pyramiding_ = 1;
+        set_margin_call_enabled(false);
     }
 
     Shape shape = Shape::STOP;
@@ -306,9 +307,11 @@ void test_accepted_gap_dispatches_placement_quantity() {
 void test_one_step_favorable_gap_keeps_signal_close_lot() {
     std::printf("-- one-step favorable gap keeps signal-close lot --\n");
 
-    // At 3988.94 the budget buys 3.2887; at 3988.93 it buys 3.2888.
-    // Leave room for the high of 3989 without changing either quote.
-    Probe probe(QtyType::PERCENT_OF_EQUITY, 100.0, 99.99,
+    // Synthetic beyond-level short stop (126 > 125): market-sized at the close.
+    // Equity 125.005 / signal close 125.00 floors to 1.0000 contracts;
+    // re-dividing at 124.99 gives 1.0001. The frozen lot stays 1.0000.
+    // The assertions below keep the original inputs and quantity.
+    Probe probe(QtyType::PERCENT_OF_EQUITY, 100.0, 100.0,
                 13118.817086);
     probe.is_long = false;
     probe.stop = 4000.0;

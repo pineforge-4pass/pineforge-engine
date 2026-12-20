@@ -840,6 +840,7 @@ private:
     void merge_into_current(const Bar& bar);
     // Index of the native period holding `ms` (-1 before the first stamp).
     int native_index(int64_t ms) const;
+    std::optional<int64_t> counted_day_close(int64_t ms, std::optional<int64_t> next_input_ms) const;
     // Open of the generated partition's period holding `ms`; false where
     // native_index would answer -1.
     bool native_source_period(int64_t ms, int64_t& stamp) const;

@@ -104,17 +104,19 @@ public:
 
     ChronologyShortProbe(ExitKind kind, double exit_level,
                          double exit_qty_percent = 100.0,
-                         double rate = 100.0)
+                         bool disable_mc = false)
         : kind_(kind), exit_level_(exit_level),
           exit_qty_percent_(exit_qty_percent) {
         initial_capital_ = 9373.54;
         default_qty_type_ = QtyType::FIXED;
         commission_type_ = CommissionType::PERCENT;
         commission_value_ = 0.0;
-        margin_long_ = margin_short_ = rate;
+        margin_long_ = 100.0;
+        margin_short_ = 100.0;
         process_orders_on_close_ = false;
         qty_step_ = 0.0001;
         syminfo_mintick_ = 0.01;
+        if (disable_mc) set_margin_call_enabled(false);
     }
 
     void on_source_bar(const Bar& /*bar*/) override {
@@ -283,7 +285,7 @@ static void test_disabled_emulator_stays_quiet() {
     ChronologyShortProbe eng(ChronologyShortProbe::ExitKind::TpLimit,
                              /*exit_level=*/3664.69,
                              /*exit_qty_percent=*/100.0,
-                             /*rate=*/0.0);
+                             /*disable_mc=*/true);
     eng.run(bars.data(), (int)bars.size());
 
     CHECK(eng.trade_count() == 1);

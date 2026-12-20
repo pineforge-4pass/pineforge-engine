@@ -136,9 +136,11 @@ def test_array_transport_is_the_frozen_bytes(tmp_path, frozen, count):
     # The terminal mark is a row, but the summary covers count - 1 closes.
     closed = [t.pnl for t in trades if not t.open_at_end]
     wins = sum(p > 0 for p in closed)
+    # expectation corrected: -0.0 -> 0.0, because the only row at count 1 is open.
     reference["summary"].update(
         total_trades=len(closed), wins=wins, losses=sum(p < 0 for p in closed),
         win_rate_pct=round(wins / len(closed) * 100, 4) if closed else 0.,
+        best_trade=max(closed, default=0.0), worst_trade=min(closed, default=0.0),
         avg_trade=report.net_profit / len(closed) if closed else 0.)
     # Revision 3.1 (34f9b3a39f) added the two named forms after
     # this oracle froze. Every population here has a positive sub-day span

@@ -171,6 +171,8 @@ matches and settles.
 
 The primary fill updates physical exposure. Reservation growth is settled at the
 existing post-primary checkpoint, before that order's OCA and risk follow-up.
+In one settlement, a waiting close is bound to its side at the opening fill
+before the reduce group is cut, whether or not the close later trades.
 Logically retired objects cannot be dispatched again while awaiting compaction.
 Callbacks use committed fill events; a declined or zero-effect attempt is not
 itself a fill event. Pine's optional quota interpretation separately observes

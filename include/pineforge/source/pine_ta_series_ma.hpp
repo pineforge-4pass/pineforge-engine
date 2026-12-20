@@ -121,7 +121,8 @@ inline std::size_t sample_limit(std::int64_t maximum) {
     return static_cast<std::size_t>(maximum) + 1;
 }
 
-inline bool same_number(double a, double b) { return a == b || (is_na(a) && is_na(b)); }
+// Constructor arguments keep the sign of infinity even when both read as missing.
+inline bool same_number(double a, double b) { return a == b || (std::isnan(a) && std::isnan(b)); }
 
 // The recorded samples of one window, oldest to newest. Storage grows as
 // samples arrive; with a limit it becomes a ring of that many samples.

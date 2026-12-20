@@ -153,16 +153,17 @@ void negative_entry() {
     Host h(true, 0, {1, 2, 3, 1, 2, 3});
     h.step(flat_at(0, -100));
     h.step(flat_at(1, -100));
-    h.step(bar_at(2, -100, -80, -120, -100));
+    h.step(bar_at(2, -100, -80, -130, -100));
     h.step(flat_at(3, -110));
     h.counts(1, 0);
-    // -10/-100 = 10%, +10/-100 = -10%; neither move ranks as an excursion.
-    h.live(10, 0, 0);
+    // The cost is negative. A loss of 30 gives -30/-100 = 30% up, and a gain
+    // of 20 gives 20/-100, so 20% down. The same sign rules the return.
+    h.live(10, 30, 20);
     h.step(flat_at(4, -110));
     h.step(flat_at(5, -90));
     h.counts(0, 2);
-    h.sold(0, 10, 0, 0);
-    h.sold(1, -10, 0, 0);
+    h.sold(0, 10, 30, 20);
+    h.sold(1, -10, 30, 20);
     h.link_.end();
 }
 } // namespace

@@ -26,3 +26,36 @@ def test_paid_open_entry_summary():
         assert result["total_trades"] == result["wins"] == 1
         assert result["losses"] == 0 and result["win_rate_pct"] == 100
         assert result["net_pnl"] == result["avg_trade"] == 5
+
+
+@pytest.mark.parametrize("route", ["array", "sink", "fd"])
+@pytest.mark.parametrize("pnls, best, worst, drawdown", [
+    ((-4.0, -12.0), -4.0, -4.0, -16.0),
+    ((3.0, 15.0), 3.0, 3.0, 0.0),
+    ((-8.0,), 0.0, 0.0, -8.0),
+])
+def test_closed_trade_extrema(tmp_path, route, pnls, best, worst, drawdown):
+    import test_run_json_sink_fd as fd
+    from test_run_json_selected_sink import NamedSinkLibrary
+
+    # The selected fixture leaves the last position open.
+    plan = fd.selected.full_plan()
+    if route == "fd":
+        library = fd.SelectedFdLibrary(plan, pnls=pnls)
+        with fd.Stream() as stream:
+            status, text, errors = fd.selected_invoke(
+                tmp_path, library, ["--report-sink-fd", str(stream.writer)], no_files=True)
+    else:
+        library = NamedSinkLibrary(plan, pnls=pnls)
+        extra = []
+        if route == "array":
+            full.without_report_sink(library)
+        else:
+            extra = ["--report-sink", str(tmp_path / "case.sink")]
+        status, text, errors = fd.selected_invoke(tmp_path, library, extra)
+
+    assert (status, errors) == (0, ""), text
+    summary = json.loads(text)["summary"]
+    assert summary["total_trades"] == len(pnls) - 1
+    assert (summary["best_trade"], summary["worst_trade"]) == (best, worst)
+    assert summary["max_drawdown"] == drawdown

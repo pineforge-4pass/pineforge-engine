@@ -243,9 +243,15 @@ struct EquityExtremes {
     double runup = 0.0, drawdown = 0.0;
     double runup_pct = 0.0, drawdown_pct = 0.0;
 
-    // A nonpositive base cannot contribute a new percentage record.
+    // A nonpositive peak contributes zero to the drawdown percentage.
     static double percent(double amount, double basis) {
         return basis > 0.0 ? amount / basis * 100.0 : 0.0;
+    }
+
+    static double best_runup_percent(double best, double rise, double high) {
+        // An open loss can put equity below the low without moving it.
+        if (rise <= 0.0) return best;
+        return std::max(best, rise / high * 100.0);
     }
 
     double runup_percent() const { return runup_pct; }
@@ -255,10 +261,6 @@ struct EquityExtremes {
     void settle(double closed, double open, double& low, double& peak) {
         const double high = closed + std::max(open, 0.0);
         const double deep = closed + std::min(open, 0.0);
-        // A fall from a negative low can set a percentage record before the low moves.
-        const double basis = std::max(high, low);
-        if (basis != 0.0)
-            runup_pct = std::max(runup_pct, (high - low) / basis * 100.0);
         low = std::min(low, high);
         peak = std::max(peak, deep);
         score(high, deep, low, peak);
@@ -278,7 +280,7 @@ private:
         const double drop = peak - deep;
         runup = std::max(runup, rise);
         drawdown = std::max(drawdown, drop);
-        runup_pct = std::max(runup_pct, percent(rise, high));
+        runup_pct = best_runup_percent(runup_pct, rise, high);
         drawdown_pct = std::max(drawdown_pct, percent(drop, peak));
     }
 };
@@ -412,8 +414,8 @@ struct FirstPrefix {
             check(EquityExtremes::percent(dd, peak), "metrics.equity.max_equity_drawdown_pct"));
         const double ru = check(eq - trough, "metrics.equity.max_equity_runup");
         s.max_runup = std::max(s.max_runup, ru);
-        s.max_runup_pct = std::max(s.max_runup_pct,
-            check(EquityExtremes::percent(ru, eq), "metrics.equity.max_equity_runup_pct"));
+        s.max_runup_pct = check(
+            EquityExtremes::best_runup_percent(s.max_runup_pct, ru, eq), "metrics.equity.max_equity_runup_pct");
         returns.fold(point, key,
             [&](double r) { s.bar_returns.fold(r); },
             [&](double r) { s.month_returns.fold(r); });

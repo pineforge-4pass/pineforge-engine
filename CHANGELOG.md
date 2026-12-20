@@ -7,6 +7,7 @@ version number follows semantic versioning over the surfaces the
 
 ## Unreleased (2.0.0)
 
+- Fixed: The native C API now returns `PF_NATIVE_E_UNSUPPORTED` instead of `PF_NATIVE_E_TAG` for a declared intent sent in a form this version cannot represent. Values outside the enumeration still return `PF_NATIVE_E_TAG`.
 - Changed: each bar has one equity point. A bar with a fill uses the equity right after its last fill, at that fill's price; 1.16.0 used the closing price. A bar without a fill is still valued at its close. Paid entry fees are taken off, and an estimated exit fee is not. Monthly returns, Sharpe and Sortino can move with the curve; their formulas are unchanged.
 - Changed: `strategy.cancel_all` also removes a waiting margin call. If the account is still short when it is checked again, a new call is made.
 - Tests: the native margin tests check the engine's fill notice, and that a host with one of the removed overrides no longer compiles.
@@ -76,11 +77,12 @@ version number follows semantic versioning over the surfaces the
 - Known limitation: a bare ticker reaches its listing only when written in that listing's own letter case (its `pro_name`). Written in another case, it is not resolved and the run stops with a missing-feed error; use the full id (`EXCHANGE:TICKER`). Tickers whose own name mixes upper and lower case are not checked.
 - Added: the run parameter `max_unfilled_orders` (`NativeRunSpec::max_unfilled_orders`, default 100000) caps the orders open in the book that have not filled any part. Placing one more stops the run with the new failure code `max_unfilled_orders_exceeded`, which names the count and the limit. Runs below the cap are unchanged.
 - Changed: the limit covers native orders and Pine orders alike. Set it in `NativeRunSpec`, in the C run spec with the mask bit `PF_NATIVE_SPEC_EXT_MAX_UNFILLED_ORDERS`, or for a Pine run in `StrategyOverrides::max_unfilled_orders`. With a limit of one, the second waiting buy stops the run.
+- Fixed: in a live run, a request for several days (2D, 3D) showed its bar as finished at the end of each day. It is finished when the last trading date of the group closes, as in a backtest.
 - Fixed: a request for several days on a symbol whose session opens after noon could end one day early when the next group's first date had no bar.
 - Fixed: where the run's session calendar or a served daily feed holds a bar, the default `ta.vwap` anchor, `timeframe.change("D")` and `session.isfirstbar` now restart on the first bar of that bar's trading day, the day `time_tradingday` names (for a session that opens the evening before, the evening bar, not midnight). Bars that no day on file holds keep the day their session text gives.
 - Fixed: an opposite `strategy.entry` followed by `strategy.close_all()` in one calculation now turns the position, as the platform does; 1.x ended flat.
 - A script that declares `use_bar_magnifier = true` now uses the bar magnifier from the first price even when the host omits the setting.
-- Changed: run-up and drawdown percentages are zero when their base is at or below zero; 1.16.0 gave no value. The same holds for calculations from the equity curve alone.
+- Changed: each equity rise is divided by its ending high even at or below zero. The report keeps the largest percentage reached. Drawdown percentages are zero when their base is at or below zero; 1.16.0 gave no value. The same holds for calculations from the equity curve alone.
 - Changed: the report's largest run-up and drawdown percentages are now each the largest percentage reached; 1.16.0 converted the largest money amount.
 - Changed for C++ callers: `pineforge::metrics::compute_equity_stats` follows the same rule, so its drawdown percentage can belong to another fall than its drawdown amount.
 - Added: runs can start with zero capital. The report then leaves the net, gross and buy and hold percentages empty, while a script reads 0 for its gross loss percentage. With a zero margin rate on its side, an order can trade at full size even when the equity is zero or negative, so it can close or turn a position.
@@ -89,6 +91,7 @@ version number follows semantic versioning over the surfaces the
 - The bar magnifier now follows hourly prices between each day's own open and close, using the daily bar's path only on days without finer prices. Without any finer feed, a Pine run follows the chart bar itself, so `magnifier_samples` and its distribution have no effect; supply finer bars for more detail. (#1605)
 - 2.0.0, breaking C report change: `net_profit` deducts open entry fees on both hosts, and `gross_loss` and `commission_paid` include them. `num_trades`, wins, losses and the `avg_trade` denominator count closed trades only. A position still open at the end stays in the trade list, marked at the last close; its open profit is not in net profit. The JSON summary of `scripts/run_strategy.py` counts every returned row, the open one included. ABI 9 introduced `pf_trade_t::entry_commission` and `pf_report_sink_summary_v1::open_count`.
 - Trade rows from `scripts/run_strategy.py` and the release run now carry `entry_commission`, the share of the entry fee each trade paid.
+- Changed: a trade still open at the end of the run shows only the entry fee it paid as its commission; its profit and return still allow for an estimated exit fee. 1.16.0 also counted the estimated exit fee in the commission.
 - Changed: in the Pine functions, a closed trade's return percent now includes the entry fee in its base, and the base no longer uses the exchange rate. The trade list, native programs and the average and largest percentages built on it take the same base: the entry value plus the entry fee.
 - Changed: `pf_report_sink_summary_v1` now requires version 1 and all 72 bytes, including `open_count`; any other size (including 64 bytes) or version returns `-1` and writes nothing. A `pf_native_request_v1` capacity other than `PF_NATIVE_CAPACITY_IMMEDIATE` returns `PF_NATIVE_E_TAG` (`-3`).
 
@@ -194,6 +197,9 @@ version number follows semantic versioning over the surfaces the
 - Under `process_orders_on_close`, a trailing exit placed by the closing calculation now fills at that close when the closing tick reaches its stop, even when the same exit also names a protective stop.
 - A non-finite operand makes both `==` and `!=` false. Ordered float comparisons still order infinities by sign and apply the comparison band only to finite values. (#1500)
 - `na()` now recognizes either infinity, and `str.tostring` prints `NaN` in every number format. The full-series and series-length SMA now skip these samples like the fixed-length SMA. EMA reports `na` on that bar and resumes from its preceding value; running sums handle the sample as missing. (#1500)
+- Changed: for finite inputs near the largest double, `ta.hma` of length 4 on `[1,1,1,1,5e307,1]` now returns about `1.22e307` instead of minus infinity.
+- Changed: for finite inputs near the largest double, the first full window of `ta.mfi` (length 2, source `[1,2]`, volume `[1,1e308]`) now returns `na` instead of `100`.
+- Changed: for finite inputs near the largest double, `ta.rsi` of length 1 on `[-1e308,1e308]` now returns `na` instead of `100`: the difference overflows and is treated as missing.
 - `PF_ABI_VERSION` is 10. Rebuild modules built against 1.16.0 (ABI 7), which added the exit's requested percentage to the public source-adapter placement struct (#1461, #1462). ABI 8 reserved `on_close_units` and `on_precommit` in the native C callback table. ABI 9 added the symbol's country, session corrections and holidays to the native run spec and extended the trade and sink summary records. ABI 10 covers the order machine, the native margin call notice and the pending order mirror.
 - Fixed: calling a trailing exit again with a new offset keeps the trail's start and best price and applies the new offset from that call. 1.x could close the position at a price the bar never traded.
 - Fixed: a bar's equity curve point now includes orders that fill when the bar closes, after the script returns.
@@ -262,15 +268,26 @@ version number follows semantic versioning over the surfaces the
 
 ### Report
 
+- Fixed: when equity keeps falling below zero, the maximum run-up percentage stays at its earlier value, or at 0% if equity never rose.
 - Changed: when one entry is closed in several parts, each part's share of the fee is rounded to 10 significant digits, and so are a trade's run-up and drawdown, which 1.16.0 didn't round. JSON and replay results add gains and losses separately. The last digits of totals can differ from 1.16.0.
-- Changed: a closed trade whose cost is negative keeps its signed return percent; 1.16.0 gave 0.
+- Changed: a trade whose cost is negative keeps that sign in its return, run-up and drawdown percent, so its loss counts as run-up and its gain as drawdown. 1.16.0 gave 0 for all three.
+- Fixed: the largest win and loss percentages now follow the sign of the return, even when a negative cost makes a money loss show a positive return. Each stays blank if no closed trade has that sign.
 - Changed: `strategy.grossloss` and `strategy.grossloss_percent` used to show losses as negative numbers. They now show the same positive amounts as the report, including entry fees already paid on open lots. `strategy.avg_losing_trade` is positive too; `strategy.avg_losing_trade_percent` still reports the signed percentage.
 - Changed: buy and hold starts at the first fill and invests only what fits in whole size steps, at least one; 1.16.0 invested all capital at the first open.
-- Changed: groups without trades show zero average bars. Losses without wins show a zero win/loss ratio.
+- Changed: groups without trades show zero average bars, and a group without a winning or a losing trade shows 0 average bars for it. Losses without wins show a zero win/loss ratio.
 - Changed: a modeled fill carries the time of its chart bar, and `source_price_time_ms` in the execution receipt gives the time of the price that triggered it.
 - Changed: `strategy_last_bar_dual_entry_path` always returns zero. Read the fills to see which entry won.
 - Changed: closed trades keep the order in which they closed, in the trade list and in `strategy.closedtrades`. 1.16.0 sorted the exits of one entry that closed on the same bar by the script's calls, and sorted them again when the script called one of them once more.
 - Changed: the live report values an open position at the bar's close, like the backtest report.
+- Changed: a trade's `entry_bar_index` and `exit_bar_index` count from the first bar of the chart period, so they can be lower than in 1.16.0 by the bars loaded before the chart starts.
+- Changed: a fee is rounded per unit, also on a single fill, so fees and profit can differ from 1.16.0 in the last digits, and the all-trades totals can differ from long plus short in the last digits.
+- Changed: CAGR and Calmar use the closing mark of the position, also when the equity curve ends at a fill; 1.16.0 used the curve's last point.
+- Changed: a trade's numeric close cause follows what closed the lot, not the exit's name or comment.
+- Changed: the local CSV's running profit (`Cumulative PnL`) counts earlier exits outside the shown range and takes off the fees still owed on what is left open.
+- Changed: a run with a recorded range shows entries from midnight UTC of its first day, so rows can be added and later trades renumbered; 1.16.0 started at the report window.
+- Changed: `run_strategy.py` prints the time spent in the engine apart from the total time.
+- Fixed: the entry numbers of the long and short trades of a reversal are no longer swapped.
+- Changed: a report rebuilt from a sink sums the trades' rounded fee shares, so after a split close its money totals can differ from the account in the last digits.
 
 ### Requests, charts and time
 
@@ -298,7 +315,21 @@ version number follows semantic versioning over the surfaces the
 ### Matrices
 
 - Changed: the checks of a matrix (symmetric, identity and so on) allow each number to differ by at most 0.0000000001; 1.16.0 allowed more for large numbers. Inverses and powers of a matrix with missing or infinite values follow new rules too.
-- Changed: eigenvalues and eigenvectors now follow the platform's order, signs and lengths. The rank of a matrix with more rows than columns, and the eigenvalues of a matrix with missing values, now stop the run.
+- Changed: eigenvalues and eigenvectors now follow a fixed order, sign and length. The rank of a matrix with more rows than columns, and the eigenvalues of a matrix with missing values, now stop the run.
+- Changed: a matrix whose last row or last column is removed keeps its other size (0 x 2, 2 x 0), and a later `matrix.add_row()` adds a row of that width; 1.16.0 gave 0 x 0.
+- Changed: `matrix.new<int>`: `matrix.get` now returns `na` for cell `(0,0)` of `matrix.new<int>(1,1)`; 1.16.0 returned `0`.
+- Changed: `matrix.det`: a float matrix with diagonal `[1e-12, 1e12]` and zeros elsewhere now gives `0`; 1.16.0 gave `1`.
+- Changed: `matrix.inv`: a matrix whose determinant is below about `1e-11` in size, such as `[[1e-12]]` or `[[9.9e-12]]`, now stops the run with `pine_matrix_error`, `singular_matrix`; `[[1.01e-11]]` still inverts. 1.16.0 inverted `[[1e-12]]` to `[[1e12]]`.
+- Changed: `matrix.reshape`: reshaping the integer row `[7,8]` to 1×3 or 1×1 now stops the run with `pine_matrix_error`, `element_count_mismatch`; 1.16.0 gave `[7,8,0]` for 1×3 and `[7]` for 1×1.
+- Changed: `matrix.add_row`: inserting `[7,8]` at row 0 of `matrix.new<int>(0,3)` now stops the run with `pine_matrix_error`, `values_size_mismatch`; 1.16.0 made a 1×2 matrix with the row `[7,8]`.
+
+### Text formatting
+
+- Changed: `str.format`: with `7` as the value, an unmatched brace in `"a{"` or `"a}"` now stops the run with `pine_invalid_argument`, `unparseable`; 1.16.0 returned the format string as written.
+- Changed: `str.format`: with `7` as the value, the invalid argument number in `"{x}"` or `"{9223372036854775808}"` now stops the run with `pine_invalid_argument`, `unparseable`; 1.16.0 returned the format string as written.
+- Changed: `str.format`: formatting the text `"7"` with `"{0,number}"` now stops the run with `pine_invalid_argument`, `unsupported_combination`; 1.16.0 returned `"7"`.
+- Changed: `str.format`: formatting `0` or `"x"` with `"{0,date}"` now stops the run with `pine_invalid_argument`, `unsupported_combination`; 1.16.0 returned `"{0,date}"` for `0` and `"x"` for `"x"`.
+- Changed: `str.format_time`: the unmatched quote in `str.format_time(0,"yyyy'","UTC")` now stops the run with `pine_invalid_argument`, `unparseable`; 1.16.0 returned `"1970'"`.
 
 ### Other repairs for native hosts
 

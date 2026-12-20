@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <limits>
 #include <unordered_map>
 #include <vector>
 
@@ -794,6 +795,22 @@ void test_percentiles() {
     }
 }
 
+void test_percentile_infinity_eviction() {
+    constexpr double inf = std::numeric_limits<double>::infinity();
+    ta::PercentileNearestRank nearest(2);
+    ta::PercentileLinearInterpolation linear(2);
+    for (double sample : {inf, -inf}) {
+        nearest.compute(sample, 100.0);
+        linear.compute(sample, 100.0);
+    }
+    // In a window of two, 5 evicts the oldest (+inf), leaving [-inf, 5].
+    // At 100%, ceil(1 * 2) - 1 = 1 and min(1 * 2 - 0.5, 1) = 1: both read 5.
+    const double rank = nearest.compute(5.0, 100.0);
+    const double interpolated = linear.compute(5.0, 100.0);
+    check_true(rank == 5.0 && interpolated == 5.0,
+               "both percentiles must return 5 after evicting +inf before -inf");
+}
+
 void test_mfi_cmo() {
     for (int length : kLengths) {
         ta::MFI actual_mfi(length);
@@ -978,6 +995,7 @@ int main() {
     test_alma_cached_weights();
     test_percent_rank();
     test_percentiles();
+    test_percentile_infinity_eviction();
     test_mfi_cmo();
     test_recompute_paths();
     test_allocations();

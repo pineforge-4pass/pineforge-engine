@@ -110,17 +110,19 @@ static int margin_call_rows(const MCEngine& eng) {
 // tape's own trail-exit price.
 class TrailChronologyShortProbe : public MCEngine {
 public:
-    explicit TrailChronologyShortProbe(double rate = 100.0,
+    explicit TrailChronologyShortProbe(bool disable_mc = false,
                                        double trail_offset = 0.0)
         : trail_offset_(trail_offset) {
         initial_capital_ = 8330.26;
         default_qty_type_ = QtyType::FIXED;
         commission_type_ = CommissionType::PERCENT;
         commission_value_ = 0.0;
-        margin_long_ = margin_short_ = rate;
+        margin_long_ = 100.0;
+        margin_short_ = 100.0;
         process_orders_on_close_ = false;
         qty_step_ = 0.0001;
         syminfo_mintick_ = 0.01;
+        if (disable_mc) set_margin_call_enabled(false);
     }
 
     void on_source_bar(const Bar& /*bar*/) override {
@@ -204,7 +206,7 @@ static void test_trail_chronology_disabled_emulator_stays_quiet() {
     std::printf("test_trail_chronology_disabled_emulator_stays_quiet\n");
     std::vector<Bar> bars = seed_bars(tape_event_bar());
 
-    TrailChronologyShortProbe eng(0.0);
+    TrailChronologyShortProbe eng(/*disable_mc=*/true);
     eng.run(bars.data(), (int)bars.size());
 
     CHECK(eng.trade_count() == 1);
@@ -236,7 +238,7 @@ static void test_zero_offset_arms_from_the_placement_close_like_omitted() {
 
     // Explicit zero: armed at the placement close 3810, the open 3830 gaps
     // through the level -> the open print, bar 2.
-    TrailChronologyShortProbe explicit_zero(100.0,
+    TrailChronologyShortProbe explicit_zero(/*disable_mc=*/false,
                                             /*trail_offset=*/0.0);
     explicit_zero.run(bars.data(), (int)bars.size());
     CHECK(explicit_zero.trade_count() == 1);
@@ -248,7 +250,7 @@ static void test_zero_offset_arms_from_the_placement_close_like_omitted() {
 
     // Omitted offset: the carried extreme keeps the activation armed, so
     // the exit fills at bar 2's open.
-    TrailChronologyShortProbe omitted(100.0,
+    TrailChronologyShortProbe omitted(/*disable_mc=*/false,
                                       /*trail_offset=*/kNaN);
     omitted.run(bars.data(), (int)bars.size());
     CHECK(omitted.trade_count() == 1);

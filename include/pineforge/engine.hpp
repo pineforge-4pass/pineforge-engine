@@ -1465,14 +1465,9 @@ protected:
     void add_closed_profit(double pnl);
     auto trade_list_fold() const { return trades_.percent_fold(); }
     double net_profit() const { return net_profit_sum_; }
-    double gross_profit() const { return report_closed_profit_sums().gains; }
+    double gross_profit() const { return closed_profit_sums().gains; }
     double gross_loss() const {
-        // Mirror the report's adjustment, with losses signed. Subtracting
-        // gross wins from net directly could erase a small loss.
-        const auto rows = report_closed_profit_sums();
-        const double paid = open_entry_fees(pyramid_entries_);
-        const double adjustment = (net_profit_sum_ - paid) - (rows.net() - paid);
-        return std::abs((rows.losses - paid) + adjustment);
+        return gross_profit() - (net_profit_sum_ - open_entry_fees(pyramid_entries_));
     }
     double current_equity() const { return initial_capital_ + net_profit(); }
 

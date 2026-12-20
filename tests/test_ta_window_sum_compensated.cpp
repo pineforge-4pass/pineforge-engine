@@ -139,6 +139,30 @@ void history(const char* name, double (*source)(int), int n) {
     }
 }
 
+void evicted_square_sum_overflow() {
+    pineforge::ta::StdDev deviation(2);
+    pineforge::ta::BB bands(2, 1.0);
+    pineforge::ta::BBW width(2, 1.0);
+    for (double x : {1e154, 1e154, 1.0}) {
+        deviation.compute(x);
+        bands.compute(x);
+        width.compute(x);
+    }
+    const double sd = deviation.compute(3.0);
+    const auto bb = bands.compute(3.0);
+    const double bbw = width.compute(3.0);
+
+    // Each large square fits, but their sum overflows. The 1 evicts the
+    // first large value, then 3 evicts the second. For [1, 3], m = 4/2 = 2
+    // and sd = sqrt((1 + 9)/2 - 2*2) = 1. Bands are 2 +/- 1, width
+    // (3 - 1)/2 * 100 = 100.
+    if (sd != 1.0 || bb.middle != 2.0 || bb.upper != 3.0 || bb.lower != 1.0 || bbw != 100.0) {
+        std::fprintf(stderr, "FAIL evicted square sum overflow: got %.17g (%.17g,%.17g,%.17g) %.17g, want 1 (2,3,1) 100\n",
+                     sd, bb.middle, bb.upper, bb.lower, bbw);
+        ++failures;
+    }
+}
+
 // A non-finite source takes no slot. A sum of finite sources can still
 // overflow; replacing that bar must restore its finite predecessor.
 void exceptional() {
@@ -203,6 +227,7 @@ void exceptional() {
 int main() {
     static_assert(std::numeric_limits<double>::is_iec559 &&
                   std::numeric_limits<double>::digits == 53);
+    evicted_square_sum_overflow();
     first_eviction();
     for (int length : {1, 2, 3, 5, 7, 14, 20, 200}) {
         history("pulses", pulse, length);

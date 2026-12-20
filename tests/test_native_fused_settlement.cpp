@@ -507,6 +507,7 @@ public:
     std::int64_t cycle() const { return position_cycle_seq_; }
 
     static void reversal_boundary();
+    static void flatten_boundary();
     static void staged_rows();
 
 private:
@@ -683,6 +684,51 @@ void Book::reversal_boundary() {
     CHECK(large.trades_.size() == 1 && large.trades_[0].pnl == half && std::isfinite(large.net_profit()));
 }
 
+void Book::flatten_boundary() {
+    const ex::PhysicalExecutionContext context{999000, 9, {}, {}};
+    for (bool selected : {false, true}) {
+        auto held = long_book(1);
+        held.stream = true;
+        held.lots = {lot(1, 100, 11)};
+        if (selected) held.lots.push_back(lot(1, 100, 99));
+        for (auto& entry : held.lots) entry.commission = 0;
+        const ex::SelectedOpeningSet members{held.cycle, {11}};
+        const auto overflow = [&](const BookSpec& spec, double price, const char* message) {
+            Book b;
+            b.seed(spec);
+            // The stream hash reads the whole bar, not just its clock.
+            b.current_bar_ = {100, 100, 100, 100, 1, spec.clock};
+            const ex::Fill f{price, "effect", "literal", 90, 0};
+            Words before, quoted, after;
+            b.state(before);
+            const auto stream = b.stream_state_hash();
+            const auto inspection = selected
+                ? b.inspect_native_settlement_selected(ex::Flatten{}, f, members)
+                : b.inspect_native_settlement(ex::Flatten{}, f);
+            const auto projection = selected
+                ? b.project_native_settlement_selected_v1(ex::Flatten{}, f, members)
+                : b.project_native_settlement_v1(ex::Flatten{}, f);
+            CHECK(inspection.status == ex::Status::Applied && projection.status == ex::Status::Applied);
+            b.state(quoted);
+            CHECK(before.w == quoted.w && b.stream_state_hash() == stream);
+            try {
+                if (selected) b.settle_native_execution_selected_at(ex::Flatten{}, f, context, members);
+                else b.settle_native_execution_at(ex::Flatten{}, f, context);
+                CHECK(false);
+            } catch (const std::overflow_error& e) {
+                CHECK(std::string(e.what()) == message);
+            }
+            b.state(after);
+            CHECK(before.w == after.w && b.stream_state_hash() == stream);
+        };
+        auto cash = held;
+        cash.wins = std::numeric_limits<int>::max();
+        overflow(cash, 110, "closed trade counter exhausted");
+        held.stream_sequence = std::numeric_limits<std::uint64_t>::max();
+        overflow(held, 90, "stream action sequence overflow");
+    }
+}
+
 void Book::staged_rows() {
     const ex::PhysicalExecutionContext context{1743436800000LL, 7, {}, 1};
     const ex::Fill f{110, "effect", "literal", 90, 6};
@@ -764,6 +810,10 @@ void Book::staged_rows() {
         CHECK(b.trades_.size() == 3 && b.trades_[1].pnl == -1 && b.trades_[2].pnl == -2);
         CHECK(b.net_profit() == 4);
     };
+    Book whole;
+    prepare(whole);
+    whole.stage_native_settlement(stage, ex::Flatten{}, at_par, ex::Book{}, nullptr, nullptr, held.fx);
+    slice(whole, 2);
     Book subset;
     prepare(subset);
     CHECK(subset.settle_native_execution_at(order_action::Transact{1}, {100, "seed", "", 99, 0},
@@ -1563,6 +1613,7 @@ void counter_witness() {
 
 int main() {
     Book::reversal_boundary();
+    Book::flatten_boundary();
     Book::staged_rows();
     admission_table();
     randomized_books();

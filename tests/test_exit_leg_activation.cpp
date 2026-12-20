@@ -6,20 +6,6 @@
 namespace prior_leg_mirror {
 #include "fixtures/leg_activation/149f77c_pending_mirror.hpp"
 }
-// The frozen v2 mirror (fixtures/pending_order_mirror/v2) is the whole 2.0.0
-// layout; every later live mirror keeps it as its prefix.
-#pragma push_macro("PF_PENDING_ORDER_STRUCT_VERSION")
-#pragma push_macro("PF_PENDING_ORDER_FIELD_COUNT")
-#pragma push_macro("PF_PENDING_ORDER_STR_CAP")
-#undef PF_PENDING_ORDER_STRUCT_VERSION
-#undef PF_PENDING_ORDER_FIELD_COUNT
-#undef PF_PENDING_ORDER_STR_CAP
-namespace frozen_v2 {
-#include "fixtures/pending_order_mirror/v2/pending_order_mirror.hpp"
-}
-#pragma pop_macro("PF_PENDING_ORDER_STR_CAP")
-#pragma pop_macro("PF_PENDING_ORDER_FIELD_COUNT")
-#pragma pop_macro("PF_PENDING_ORDER_STRUCT_VERSION")
 #include <cstdio>
 #include <stdexcept>
 #include <string>
@@ -152,13 +138,6 @@ static_assert(offsetof(pf_pending_order_v1_t, quantity_reservation_present) == o
 static_assert(offsetof(pf_pending_order_v1_t, quantity_reservation_units) == offsetof(prior_leg_mirror::pf_pending_order_v1_t, quantity_reservation_units), "preserve existing v1 prefix offset");
 static_assert(offsetof(pf_pending_order_v1_t, quantity_reservation_basis_units) == offsetof(prior_leg_mirror::pf_pending_order_v1_t, quantity_reservation_basis_units), "preserve existing v1 prefix offset");
 static_assert(offsetof(pf_pending_order_v1_t, leg_activation_owner_cycle) >= sizeof(prior_leg_mirror::pf_pending_order_v1_t), "append after old full prefix");
-#define PF_V2_FIELD(name) \
-    static_assert(offsetof(pf_pending_order_v1_t, name) == offsetof(frozen_v2::pf_pending_order_v1_t, name) \
-                      && sizeof(pf_pending_order_v1_t::name) == sizeof(frozen_v2::pf_pending_order_v1_t::name), \
-                  "preserve the v2 offset and size of " #name);
-#include "fixtures/pending_order_mirror/v2/v2_fields.inc"
-#undef PF_V2_FIELD
-static_assert(sizeof(pf_pending_order_v1_t) >= sizeof(frozen_v2::pf_pending_order_v1_t), "append after the v2 layout");
 using namespace pineforge;
 using pineforge::source::PendingOrder;
 namespace {

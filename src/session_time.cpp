@@ -813,7 +813,9 @@ struct ArgCache {
 
 ArgCache& arg_cache(const std::string& text, const std::string& tz, int64_t ms) {
     const auto* calendar = session_at(text, tz, ms);
-    const auto& session = calendar ? calendar->literal() : text;
+    // Share a selected schedule by its literal. With no matching weekday,
+    // keep the full argument as the key: the empty literal means all day.
+    const auto& session = calendar && calendar->day_mask() ? calendar->literal() : text;
     constexpr std::size_t kEntries = 32;
     thread_local std::vector<std::unique_ptr<ArgCache>> entries;
     thread_local uint64_t clock = 0;

@@ -55,21 +55,21 @@ the same byte semantics.
 The slab uses design (b), maintained transforms. Deferring the sort until a
 hash request would put the work on the per-bar path. The scheduler calls
 `scheduler_record_broker_hash` at the end of a script dispatch
-(`src/source/pine_scheduler_native.cpp:1071`) or before the early return for
+(`src/source/pine_scheduler_native.cpp:1092`) or before the early return for
 an already published stream bar (`src/source/pine_scheduler_native.cpp:913`).
 With recording enabled this
-calls `broker_state_hash` (`src/source/pine_strategy_host.cpp:3518`).
+calls `broker_state_hash` (`src/source/pine_strategy_host.cpp:4412`).
 `on_native_bar` then refreshes the recorded row after the adapter's close
-(`src/source/pine_strategy_host.cpp:890`); its `recording` guard
-(`src/source/pine_strategy_host.cpp:929`) enables
+(`src/source/pine_strategy_host.cpp:934`); its `recording` guard
+(`src/source/pine_strategy_host.cpp:981-984`) enables
 `capture_script_continuation_hash`
-(`src/source/pine_strategy_host.cpp:771`). Thus an ordinary recorded script
+(`src/source/pine_strategy_host.cpp:986`). Thus an ordinary recorded script
 bar folds the table twice. Recorded magnifier sub-bars can refresh it too.
 Terminal input updates also call `capture_script_continuation_hash`
-(`src/source/pine_strategy_host.cpp:803`). Without recording, that refresh
+(`src/source/pine_strategy_host.cpp:851`). Without recording, that refresh
 does not call the broker hash; explicit broker/stream hash queries still do.
 Each broker hash reaches `hash_host_extension`
-(`src/engine_state_hash.cpp:176`); the adapter's `hash_state`
+(`src/engine_state_hash.cpp:180`); the adapter's `hash_state`
 (`src/source/pine_state_hash.cpp:421`) calls exactly one `fold_sorted`.
 A full-table lazy rebuild per dirty
 bar is therefore unsuitable.
@@ -95,7 +95,7 @@ old sorted live sequence. Dead rows contribute identity. The existing
 257-seed composition law therefore proves equality for every state and
 every incoming seed, including binary keys and prefixes. `fold_sorted`
 still folds the live count and applies this root in O(1)
-(`include/pineforge/detail/id_pair_store.hpp:355`).
+(`include/pineforge/detail/id_pair_store.hpp:379`).
 
 ### Fixed budget and publication
 

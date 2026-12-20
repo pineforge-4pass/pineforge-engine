@@ -27,6 +27,7 @@
 #include <exception>
 #include <functional>
 #include <initializer_list>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -405,6 +406,24 @@ Subject bbw_subject(const Tape& tape) {
         return Values{(bands[1] - bands[2]) / bands[0] * 100.0};
     };
     return subject;
+}
+
+void band_multiplier_sign_change() {
+    constexpr double inf = std::numeric_limits<double>::infinity();
+    SeriesBb bb;
+    SeriesBbw bbw;
+    for (double source : {1.0, 3.0}) {
+        bb.compute(source, inf, 2);
+        bbw.compute(source, inf, 2);
+    }
+
+    // At length 2, 5 evicts 1: [3, 5] has mean 4 and population deviation 1.
+    // With mult = -inf, upper/lower = 4 +/- (-inf * 1) = -inf/+inf,
+    // so (upper - lower) / 4 * 100 = -inf.
+    const ta::BBResult bands = bb.compute(5.0, -inf, 2);
+    const double width = bbw.compute(5.0, -inf, 2);
+    require(bands.upper == -inf && bands.lower == inf && width == -inf,
+            "band multiplier +inf to -inf: expected (upper, lower, width) = (-inf, +inf, -inf)");
 }
 
 // Check 1: the length never changes.
@@ -788,6 +807,7 @@ int main() {
         changing_length(subject, tape, false);
         changing_length(subject, tape, true);
     }
+    band_multiplier_sign_change();
     vwap_bands_constant(tape);
     vwap_bands_changing(tape);
     length_stops();

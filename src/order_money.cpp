@@ -294,8 +294,9 @@ void Account::count_percent(Lot& lot, double value) const {
     // original units so selling part of the lot cannot change the quotient.
     const double units = lot.fee.count / order_action::scaled_quantity_count(1);
     const double fee = units > 0 ? lot.fee.amount / units : 0;
+    // The cost keeps its sign: on a negative one a loss is a rise.
     const double cost = lot.price * terms_.point_value * rate_ + fee;
-    if (lot.price < 0 || cost == 0) return;
+    if (cost == 0) return;
     const double percent = (value - fee) / cost * 100;
     lot.run_up_percent = std::max(lot.run_up_percent, percent);
     lot.drawdown_percent = std::max(lot.drawdown_percent, -percent);

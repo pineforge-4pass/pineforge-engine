@@ -904,9 +904,15 @@ std::optional<Bar> source::PineStrategyHost::recorded_chart_bar(std::int64_t sta
                                          "chart.close", "chart.volume"};
     auto& columns = chart_columns_;
     if (columns.installed != recorded_series_.size()) {
+        // Only the full set overrides the input chart. Individual keys
+        // remain available to explicit requests.
         for (std::size_t i = 0; i < std::size(names); ++i) {
             const auto at = recorded_series_.find(names[i]);
-            columns.fields[i] = at == recorded_series_.end() ? nullptr : &at->second;
+            if (at == recorded_series_.end()) {
+                columns = ChartColumns{};
+                break;
+            }
+            columns.fields[i] = &at->second;
         }
         columns.installed = recorded_series_.size();
     }
@@ -921,7 +927,7 @@ std::optional<Bar> source::PineStrategyHost::recorded_chart_bar(std::int64_t sta
     if (first == opens.size() || opens[first].open_ms != stamp) return std::nullopt;
     const auto value = [&](std::size_t field) {
         const auto* column = columns.fields[field];
-        if (column && first < column->rows.size()) {
+        if (first < column->rows.size()) {
             const auto row = column->rows[first];
             if (row.open_ms == stamp) return row.value;
         }
@@ -1307,15 +1313,14 @@ TradeLedger::TextProjection project_trade_text(const TradeLedger& ledger, std::s
 }
 
 // A lot supplied without a separate percentage has only its carried
-// amounts. A negative entry never contributes an excursion percentage.
+// amounts. On a negative cost its loss is the rise and its gain the fall.
 template<class Sample>
-ClosedLotExcursion excursion_percent(const Sample& lot, double price, double cost, double scale) {
-    if (price < 0) return {};
-    const auto read = [&](double percent, double amount) {
-        return std::isnan(percent) ? internal::return_percent(amount * scale, cost, 0.0) : percent;
-    };
-    return {read(lot.sampled_max_runup, lot.max_runup),
-            read(lot.sampled_max_drawdown, lot.max_drawdown)};
+ClosedLotExcursion excursion_percent(const Sample& lot, double cost, double scale) {
+    const double gain = internal::return_percent(lot.max_runup * scale, cost, 0.0);
+    const double loss = internal::return_percent(-lot.max_drawdown * scale, cost, 0.0);
+    const auto read = [](double percent, double carried) { return std::isnan(percent) ? carried : percent; };
+    return {read(lot.sampled_max_runup, std::max({0.0, gain, loss})),
+            read(lot.sampled_max_drawdown, std::max({0.0, -gain, -loss}))};
 }
 
 } // namespace
@@ -1481,7 +1486,7 @@ double source::PineStrategyHost::closed_trade_max_drawdown(int idx) const {
 ClosedLotExcursion source::PineStrategyHost::open_excursion_percent(int idx) const {
     return read_sample(open_sample(idx), ClosedLotExcursion{}, [&](const PyramidEntry& lot) {
         const double scale = syminfo_.pointvalue * active_account_currency_fx();
-        return excursion_percent(lot, lot.price, lot.price * lot.qty * scale + open_entry_commission(lot), scale);
+        return excursion_percent(lot, lot.price * lot.qty * scale + open_entry_commission(lot), scale);
     });
 }
 
@@ -1490,7 +1495,7 @@ ClosedLotExcursion source::PineStrategyHost::closed_excursion_percent(int idx) c
         const auto row = trades_.numeric_at(i);
         const double cost = row.entry_price * row.qty * syminfo_.pointvalue
                           * account_currency_fx_at(row.exit_time) + row.entry_commission;
-        return excursion_percent(row, row.entry_price, cost, 1.0);
+        return excursion_percent(row, cost, 1.0);
     });
 }
 
@@ -3831,13 +3836,23 @@ void source::PineStrategyHost::scheduler_record_range_end(const Bar& terminal_ba
 namespace {
 
 std::optional<Bar> next_session_input(const PineScheduler& scheduler,
-                                     const NativeDecisionContext& facts) {
+                                     const NativeDecisionContext& facts,
+                                     const NativeExecutionConsumer& run) {
     // The next script bar opens at or after this one's interval end: an
     // aggregated bucket's, or -- a FeedTolerant chart bar's interval being its
     // label alone -- the instant after the label.
     const auto at = facts.script_bar_open_ms;
     const auto next_open = std::max(at + 1, facts.script_interval.next_period_open_ms);
-    return scheduler.retained_input_from(facts.coordinate.input_interval_index, next_open);
+    const auto index = facts.coordinate.input_interval_index;
+    const auto next = scheduler.retained_input_from(index, next_open);
+    // A print at a clipped close can still belong to this chart bar.
+    // Resume at its grid end so a later post-market bar still counts.
+    if (next && next->timestamp < facts.script_interval.next_input_open_ms && run.aggregates_input()) {
+        const auto owner = run.script_calendar_interval(next->timestamp);
+        if (owner && owner->open_ms == at)
+            return scheduler.retained_input_from(index, owner->next_period_open_ms);
+    }
+    return next;
 }
 
 bool skipped_scheduled_last_slot(const native_calendar::NativeInterval& slot,
@@ -3967,7 +3982,8 @@ void source::PineStrategyHost::scheduler_update_session_state() {
     if (!point) return;
     const auto& facts = point->decision;
     const auto next = [&]() -> std::optional<std::int64_t> {
-        if (const auto bar = next_session_input(scheduler_, facts)) return bar->timestamp;
+        if (const auto bar = next_session_input(scheduler_, facts, detail::run_consumer(*this)))
+            return bar->timestamp;
         return std::nullopt;
     };
     const auto slot = [&] {

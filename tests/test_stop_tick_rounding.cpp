@@ -122,11 +122,12 @@ public:
         default_qty_value_ = 100.0;
         commission_type_ = CommissionType::PERCENT;
         commission_value_ = 0.0;
-        margin_long_ = 0.0;
-        margin_short_ = 0.0;
+        margin_long_ = 100.0;
+        margin_short_ = 100.0;
         pyramiding_ = 0;
         slippage_ = 0;
         process_orders_on_close_ = false;
+        margin_call_enabled_ = false;
     }
     std::string script;
     bool entry_long_ = true;

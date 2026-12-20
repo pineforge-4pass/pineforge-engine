@@ -418,6 +418,7 @@ def test_paid_open_entry_conversion(tmp_path):
     assert summary["total_trades"] == summary["wins"] == 1
     assert summary["losses"] == 0 and summary["win_rate_pct"] == 100
     assert summary["net_pnl"] == summary["avg_trade"] == 5
+    assert summary["best_trade"] == summary["worst_trade"] == 6
     all_trades = report["metrics"]["all"]
     assert all_trades["num_trades"] == 1
     assert all_trades["net_profit"] == all_trades["avg_trade"] == 5
@@ -425,6 +426,62 @@ def test_paid_open_entry_conversion(tmp_path):
     assert report["metrics"]["longs"]["net_profit"] == 6
     assert report["metrics"]["shorts"]["num_trades"] == 0
     assert report["metrics"]["shorts"]["net_profit"] == -1
+
+
+def convert_open_mark(tmp_path, *, with_entry_commission):
+    sink, metadata = tmp_path / "case.sink", tmp_path / "stdout.json"
+    header = fixtures.header(outputs=False)
+    rows = [
+        ["T", 1, "long", 0, 1, 20., 30., 1., 8., 40., 10., 0., 2.,
+         0, 1, False, 1, 1, "first", "exit", "", 1.],
+        ["T", 2, "short", 2, 3, 20., 19., 1., -3., -15., 1., -3., 4.,
+         2, 3, True, 2, 6, "second", "", "", 1.],
+    ]
+    if not with_entry_commission:
+        trades = next(record for record in header["records"] if record["type"] == "T")
+        for key in ("fields", "types", "units"):
+            trades[key] = trades[key][:-1]
+        rows = [row[:-1] for row in rows]
+    write_stream(sink, header, rows)
+    # 1.16.0 presents the non-count metrics in stdout.json: gain 8, loss 3,
+    # net 8 - 3 = 5, average 5 / 2 = 2.5, full commissions 2 + 4 = 6.
+    metadata.write_bytes(wire({"metrics": {"all": {
+        "gross_profit": 8., "gross_loss": 3., "net_profit": 5.,
+        "avg_trade": 2.5, "commission_paid": 6.}}}))
+    result = invoke(sink, metadata)
+    assert result.returncode == 0, result.stderr.decode()
+    return json.loads(result.stdout)
+
+
+def test_open_mark_without_entry_commission(tmp_path):
+    report = convert_open_mark(tmp_path, with_entry_commission=False)
+    # 1.16.0 folds both rows: +8 then -3 gives one win, one loss (50%),
+    # one of each in a row, no evens. The path 0 -> 8 -> 5 draws down 3.
+    assert report["summary"] == dict(total_trades=2, wins=1, losses=1, win_rate_pct=50.,
+        net_pnl=5., avg_trade=2.5, best_trade=8., worst_trade=-3., max_drawdown=-3.)
+    assert report["metrics"]["all"] == dict(num_trades=2, num_wins=1, num_losses=1,
+        num_even=0, max_consecutive_wins=1, max_consecutive_losses=1,
+        gross_profit=8., gross_loss=3., net_profit=5., avg_trade=2.5, commission_paid=6.)
+    # The open short is the sole short loss. No side amounts were presented.
+    assert report["metrics"]["shorts"] == dict(num_trades=1, num_wins=0, num_losses=1,
+        num_even=0, max_consecutive_wins=0, max_consecutive_losses=1)
+    mark = report["trades"][-1]
+    assert mark["open_at_end"] and mark["pnl"] == -3. and mark["commission"] == 4.
+
+
+def test_open_mark_with_entry_commission(tmp_path):
+    report = convert_open_mark(tmp_path, with_entry_commission=True)
+    # Only +8 closed. The open short paid 1, so net = 8 - 1, fees = 2 + 1.
+    summary = report["summary"]
+    assert summary["total_trades"] == summary["wins"] == 1
+    assert summary["losses"] == 0 and summary["win_rate_pct"] == 100.
+    assert summary["net_pnl"] == summary["avg_trade"] == 7.
+    stats = report["metrics"]["all"]
+    assert stats["net_profit"] == stats["avg_trade"] == 7.
+    assert stats["gross_profit"] == 8. and stats["gross_loss"] == 1.
+    assert stats["commission_paid"] == 3.
+    assert report["metrics"]["shorts"]["num_trades"] == 0
+    assert report["metrics"]["shorts"]["net_profit"] == -1.
 
 
 def refold(lines):

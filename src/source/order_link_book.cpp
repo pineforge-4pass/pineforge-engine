@@ -717,7 +717,7 @@ bool OrderLink::Run::book_children() {
             const auto ticket = order_action::commission_basis(transaction.exit_commission, transaction.qty);
             while (amended.size() < slices.size() && slices[amended.size()].child == lot) {
                 auto slice = slices[amended.size()];
-                auto row = whole[slice.lot];
+                Trade row = whole[slice.lot];
                 row.qty = book_units(slice.steps, market.step);
                 const auto& open = lots[slice.lot];
                 row.entry_commission = open.entry_fee(row.qty);

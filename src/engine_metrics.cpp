@@ -745,14 +745,13 @@ pf_trade_stats_t compute_trade_stats(const TradeC* trades, int n,
     return accumulator.finish();
 }
 
-// A fee adjustment affects the totals, never the individual winning or losing trades.
-static void set_trade_totals(pf_trade_stats_t& s, double net, double fees, double capital,
-                             const char* prefix) {
+static void set_trade_totals(pf_trade_stats_t& s, double net, double loss, double fees,
+                             double capital, const char* prefix) {
     const auto check = [prefix](double value, const char* field) {
         return report::finite_value(value, field, prefix);
     };
     s.net_profit = check(net, "net_profit");
-    s.gross_loss = check(s.gross_loss + fees, "gross_loss");
+    s.gross_loss = check(loss, "gross_loss");
     s.commission_paid = check(s.commission_paid + fees, "commission_paid");
     const bool cap_ok = capital > 0.0;
     s.net_profit_pct = cap_ok ? check(s.net_profit / capital * 100.0, "net_profit_pct") : kNaN;
@@ -764,7 +763,22 @@ static void set_trade_totals(pf_trade_stats_t& s, double net, double fees, doubl
 
 static void finish_trade_totals(pf_trade_stats_t& s, double fees, double capital,
                                 const char* prefix) {
-    set_trade_totals(s, (s.gross_profit - s.gross_loss) - fees, fees, capital, prefix);
+    set_trade_totals(s, (s.gross_profit - s.gross_loss) - fees, s.gross_loss + fees,
+                     fees, capital, prefix);
+}
+
+static void finish_win_averages(pf_trade_stats_t& s, const char* prefix) {
+    const auto check = [prefix](double value, const char* field) {
+        return report::finite_value(value, field, prefix);
+    };
+    s.avg_win = s.num_wins > 0 ? check(s.gross_profit / s.num_wins, "avg_win") : kNaN;
+    const double win = s.num_wins > 0 ? s.avg_win : 0.0;
+    s.ratio_avg_win_avg_loss = s.avg_loss > 0.0
+        ? check(win / s.avg_loss, "ratio_avg_win_avg_loss") : kNaN;
+    s.expectancy = s.num_trades > 0
+        ? check(((double)s.num_wins / s.num_trades) * win
+          - ((double)s.num_losses / s.num_trades) * (s.num_losses > 0 ? s.avg_loss : 0.0), "expectancy")
+        : kNaN;
 }
 
 // Report-only state. Each filter keeps its own two totals in row order.
@@ -776,8 +790,8 @@ struct TradeStatsAccumulator::State {
     double pct_sum = 0.0, win_pct_sum = 0.0, loss_pct_sum = 0.0;
     double bars_sum = 0.0, win_bars_sum = 0.0, loss_bars_sum = 0.0;
     std::int32_t streak_w = 0, streak_l = 0;
-    double largest_win = 0.0, largest_win_pct = 0.0;
-    double largest_loss = 0.0, largest_loss_pct = 0.0;  // magnitudes
+    double largest_win = 0.0, largest_loss = 0.0;
+    double best_return = 0.0, worst_return = 0.0;
     const char* nonfinite_field = nullptr;
     const char* nonfinite_prefix = nullptr;
 
@@ -835,6 +849,10 @@ struct TradeStatsAccumulator::State {
         fold_check((s.gross_profit - s.gross_loss) + t.pnl, "net_profit");
         s.commission_paid = fold_check(s.commission_paid + t.commission, "commission_paid");
         pct_sum = fold_check(pct_sum + t.pnl_pct, "avg_trade_pct");
+        // A negative cost reverses the sign of the return relative to P&L.
+        // Zero marks a missing sign; only closed trades reach this point.
+        best_return = std::max(best_return, t.pnl_pct);
+        worst_return = std::min(worst_return, t.pnl_pct);
         // TV counts bars-in-trade inclusively of the entry bar (TV=9 vs the
         // exclusive diff 8, all blocks; validated 2026-06-12 vs TV export).
         const double bars = (double)(static_cast<int64_t>(t.exit_bar_index)
@@ -847,11 +865,7 @@ struct TradeStatsAccumulator::State {
             win_bars_sum = fold_check(win_bars_sum + bars, "avg_bars_in_wins");
             streak_l = 0;
             if (++streak_w > s.max_consecutive_wins) s.max_consecutive_wins = streak_w;
-            // TV "Largest profit %" is the independent max of per-trade %,
-            // NOT the % of the largest-USD win (validated 2026-06-12 vs TV
-            // export). Track the two maxima separately.
             if (t.pnl > largest_win) largest_win = t.pnl;
-            if (t.pnl_pct > largest_win_pct) largest_win_pct = t.pnl_pct;
         } else if (t.pnl < 0.0) {
             ++s.num_losses;
             s.gross_loss = fold_check(s.gross_loss + -t.pnl, "gross_loss");  // positive magnitude
@@ -859,11 +873,7 @@ struct TradeStatsAccumulator::State {
             loss_bars_sum = fold_check(loss_bars_sum + bars, "avg_bars_in_losses");
             streak_w = 0;
             if (++streak_l > s.max_consecutive_losses) s.max_consecutive_losses = streak_l;
-            // Independent maxima, mirroring the win side. pnl_pct is net
-            // return-on-cost (sign == pnl sign), so -pnl_pct is a true
-            // positive magnitude for losses.
             if (-t.pnl > largest_loss) largest_loss = -t.pnl;
-            if (-t.pnl_pct > largest_loss_pct) largest_loss_pct = -t.pnl_pct;
         } else {
             ++s.num_even;                      // even trades break both streaks
             streak_w = 0;
@@ -882,23 +892,14 @@ struct TradeStatsAccumulator::State {
         s.percent_profitable = s.num_trades > 0
             ? check((double)s.num_wins / (double)s.num_trades * 100.0, "percent_profitable") : kNaN;
         s.avg_trade_pct = s.num_trades > 0 ? check(pct_sum / s.num_trades, "avg_trade_pct") : kNaN;
-        s.avg_win       = s.num_wins   > 0 ? check(s.gross_profit / s.num_wins, "avg_win") : kNaN;
         s.avg_win_pct   = s.num_wins   > 0 ? check(win_pct_sum / s.num_wins, "avg_win_pct") : kNaN;
         s.avg_loss      = s.num_losses > 0 ? check(closed_loss / s.num_losses, "avg_loss") : kNaN;
         s.avg_loss_pct  = s.num_losses > 0 ? check(loss_pct_sum / s.num_losses, "avg_loss_pct") : kNaN;
-        // Empty groups contribute zero bars and zero winnings to the ratio,
-        // but the ratio needs a positive average loss.
-        const double win = s.num_wins > 0 ? s.avg_win : 0.0;
-        s.ratio_avg_win_avg_loss = s.avg_loss > 0.0
-            ? check(win / s.avg_loss, "ratio_avg_win_avg_loss") : kNaN;
+        finish_win_averages(s, prefix());
         s.largest_win      = s.num_wins   > 0 ? largest_win      : kNaN;
-        s.largest_win_pct  = s.num_wins   > 0 ? largest_win_pct  : kNaN;
+        s.largest_win_pct  = best_return  > 0.0 ? best_return : kNaN;
         s.largest_loss     = s.num_losses > 0 ? largest_loss     : kNaN;
-        s.largest_loss_pct = s.num_losses > 0 ? largest_loss_pct : kNaN;
-        s.expectancy = s.num_trades > 0
-            ? check(((double)s.num_wins / s.num_trades) * win
-              - ((double)s.num_losses / s.num_trades) * (s.num_losses > 0 ? s.avg_loss : 0.0), "expectancy")
-            : kNaN;
+        s.largest_loss_pct = worst_return < 0.0 ? -worst_return : kNaN;
         s.avg_bars_in_trade  = s.num_trades > 0 ? check(bars_sum / s.num_trades, "avg_bars_in_trade") : 0.0;
         s.avg_bars_in_wins   = s.num_wins   > 0 ? check(win_bars_sum / s.num_wins, "avg_bars_in_wins") : 0.0;
         s.avg_bars_in_losses = s.num_losses > 0 ? check(loss_bars_sum / s.num_losses, "avg_bars_in_losses") : 0.0;
@@ -1120,8 +1121,8 @@ pf_equity_stats_t compute_equity_stats(const PointSource& curve, int64_t n,
             check(EquityExtremes::percent(dd, peak), "max_equity_drawdown_pct"));
         const double ru = check(eq - trough, "max_equity_runup");
         e.max_equity_runup = std::max(e.max_equity_runup, ru);
-        e.max_equity_runup_pct = std::max(e.max_equity_runup_pct,
-            check(EquityExtremes::percent(ru, eq), "max_equity_runup_pct"));
+        e.max_equity_runup_pct = check(
+            EquityExtremes::best_runup_percent(e.max_equity_runup_pct, ru, eq), "max_equity_runup_pct");
     }
     if (path) apply_path(*path);
 
@@ -1289,11 +1290,17 @@ void BacktestEngine::account_unmarked_entries(pf_metrics_t& blocks) const {
                 metrics::finish_trade_totals(blocks.shorts, paid, initial_capital_, "metrics.shorts");
         }
     }
-    // Both nets now include the same open fees. Apply only the difference
-    // in charges, so whole lots keep the original loss and commission bits.
+    // Both nets include the same open fees. Only commission needs the
+    // difference between rounded trade shares and the amount paid.
+    auto& all = blocks.all;
     const double net = report_closed_net_profit();
-    const double fee_adjustment = blocks.all.net_profit - net;
-    metrics::set_trade_totals(blocks.all, net, fee_adjustment, initial_capital_, "metrics.all");
+    const double fee_adjustment = all.net_profit - net;
+    // Settlement releases each part of the entry fee once. Use those
+    // booked gains for both sides of the account identity.
+    all.gross_profit = closed_profit_sums().gains;
+    metrics::set_trade_totals(all, net, all.gross_profit - net, fee_adjustment,
+                              initial_capital_, "metrics.all");
+    metrics::finish_win_averages(all, "metrics.all");
 }
 
 void BacktestEngine::fold_trade_percent_prefix(const Trade& trade) {

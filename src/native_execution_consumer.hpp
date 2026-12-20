@@ -1876,7 +1876,10 @@ private:
     void drain_group(NativeStrategyHost& engine, const native_order::EventId& cause,
                      NativeFailureOperation operation);
     void drain_after_applied(NativeStrategyHost& engine, const native_order::EventId& applied,
-                             const native_order::RequestHandle& filler);
+                             const native_order::ExecutionAppliedEvent& fill,
+                             const native_order::EvaluationContext& eval);
+    void cover_position(NativeStrategyHost&, const native_order::ExecutionAppliedEvent&,
+                        native_order::EvaluationContext);
     void drain_parent_terminal(NativeStrategyHost& engine, const native_order::EventId& cause,
                                const native_order::RequestHandle& parent,
                                NativeFailureOperation operation);

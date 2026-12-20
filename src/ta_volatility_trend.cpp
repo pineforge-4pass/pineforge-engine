@@ -12,10 +12,12 @@
 #include <pineforge/na.hpp>
 #include <pineforge/run_failure.hpp>
 #include "ta_observation_count.hpp"
+#include "window_sum_expansion.hpp"
 
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -123,7 +125,23 @@ StdDev::StdDev(int length, bool biased)
 double StdDev::biased_value() const {
     const double n = static_cast<double>(length_);
     const double m = sum_x_.sum() / n;
-    const double var = sum_xx_.sum() / n - m * m;
+    double squares = sum_xx_.sum();
+    double divisor = n;
+    if (buffer_) {
+        // Only the oversized squares need headroom. A binary shift leaves
+        // room for an int-sized window without rounding tiny squares to zero.
+        constexpr double scale = 0x1p-32;
+        double total = 0.0, correction = 0.0;
+        for (double square : *buffer_) {
+            detail::add_window_value(total, correction, square * scale);
+        }
+        if (total > 0.0) {
+            detail::add_window_value(total, correction, squares * scale);
+            squares = total + correction;
+            divisor *= scale;
+        }
+    }
+    const double var = squares / divisor - m * m;
     return std::sqrt(var > 0.0 ? var : 0.0);
 }
 
@@ -147,13 +165,36 @@ double StdDev::compute(double src) {
         // (the window sum takes a positive length only) and the value is na
         // on every bar, as on the sample path below.
         if (length_ <= 0) return na<double>();
+        pushed_ = evicted_ = false;
         if (is_na(src)) {
             // na never enters; the seeded value is held (see below).
             sum_x_.note_no_push();
             sum_xx_.note_no_push();
         } else {
             sum_x_.push(src);
-            sum_xx_.push(src * src);
+            const double square = src * src;
+            // Keep the ordinary sum below overflow even with rounding.
+            // An individually nonfinite product still enters it as before.
+            const bool large = std::isfinite(square) &&
+                               square > (std::numeric_limits<double>::max() / 2) / length_;
+            sum_xx_.push(large ? 0.0 : square);
+
+            // The extra window starts at the first large square. Leading
+            // zeros need no storage once the last bar can no longer rewind.
+            if (buffer_) {
+                while (!buffer_->empty() && buffer_->front() == 0.0) buffer_->pop_front();
+                if (buffer_->empty()) buffer_.reset();
+            }
+            if (large && !buffer_) buffer_.emplace();
+            if (buffer_) {
+                buffer_->push_back(large ? square : 0.0);
+                pushed_ = true;
+                if (buffer_->size() > static_cast<std::size_t>(length_)) {
+                    evicted_value_ = buffer_->front();
+                    evicted_ = true;
+                    buffer_->pop_front();
+                }
+            }
         }
         return sum_x_.seeded() ? biased_value() : na<double>();
     }
@@ -720,7 +761,7 @@ double StdDev::recompute(double src) {
     if (biased_) {
         sum_x_.unpush();
         sum_xx_.unpush();
-        return compute(src);
+        if (!buffer_) return compute(src);
     }
     // Undo what this bar's compute() did (its value leaves, the value it
     // pushed out returns), then run the bar again, so the result is what a

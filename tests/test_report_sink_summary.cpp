@@ -173,10 +173,11 @@ pf_report_sink_summary_v1 reference(const ReportC& report) {
     result.struct_size = sizeof result;
     result.version = 1;
     result.complete = 1;
-    std::vector<double> pnls;
+    std::vector<double> pnls, closed;
     for (int row = 0; row < report.trades_len; ++row) {
         const auto& trade = report.trades[row];
         pnls.push_back(trade.pnl);
+        if (!trade.open_at_end) closed.push_back(trade.pnl);
         result.open_count += trade.open_at_end != 0;
         result.wins += !trade.open_at_end && trade.pnl > 0;
         result.losses += !trade.open_at_end && trade.pnl < 0;
@@ -188,9 +189,9 @@ pf_report_sink_summary_v1 reference(const ReportC& report) {
             result.nonfinite_t_field = static_cast<std::int32_t>(invalid - fields.begin()) + 5;
     }
     result.count_t = static_cast<std::int64_t>(pnls.size());
-    if (!pnls.empty()) {
-        result.best_trade = *std::max_element(pnls.begin(), pnls.end());
-        result.worst_trade = *std::min_element(pnls.begin(), pnls.end());
+    if (!closed.empty()) {
+        result.best_trade = *std::max_element(closed.begin(), closed.end());
+        result.worst_trade = *std::min_element(closed.begin(), closed.end());
     }
     pnls.insert(pnls.begin(), 0.0); // Python starts the cumulative fold at +0.0
     std::partial_sum(pnls.begin(), pnls.end(), pnls.begin());
@@ -549,6 +550,9 @@ void presented_case(Directory& directory, const std::vector<double>& pnls, int i
         equal_diagnostics(*host, array.value);
         repeated_read(*host, ref, "presented route");
     }
+    const auto streamed = summary(fd);
+    require(same(streamed.best_trade, 0.0) && same(streamed.worst_trade, 0.0),
+            "open marks changed the empty trade extrema on the descriptor");
     pipe.finish();
 }
 

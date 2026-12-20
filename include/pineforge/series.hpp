@@ -120,6 +120,8 @@ class WindowValues : private WindowPin<T> {
     static constexpr bool text_slot = std::is_same_v<T, std::string>;
     static constexpr bool encoded = ElementSerialization<T>::enabled;
     static constexpr bool host_slot = encoded && !text_slot;
+    // Keep codec bytes on resident pages: a host value need not be copyable.
+    using ResidentValue = std::conditional_t<host_slot, std::string, T>;
     static constexpr bool can_spill = !encoded && fixed_window_record<T>;
     static constexpr bool pinned = !encoded && !can_spill;
     void charge_directory() noexcept {
@@ -190,8 +192,10 @@ public:
     WindowValues grown(std::size_t size, T initial) const {
         WindowValues next(size, std::move(initial), capacity_);
         if constexpr (host_slot) {
-            if (size_) next.transfer_records(*this, 0, 0, size_, *next.backing_);
-            return next;
+            if (spilled_) {
+                next.transfer_records(*this, 0, 0, size_, *next.backing_);
+                return next;
+            }
         }
         std::size_t i = 0;
         if (!spilled_ && !next.spilled_ && pages_.size() == page_count()
@@ -225,7 +229,8 @@ public:
                     occupied = 1 + (bytes - 1) / CacheDefaults::ta_page_bytes;
                 }
             }
-            next.capacity_.pages = limit - std::min(limit, occupied);
+            if (capacity_.pages != WindowCacheCapacity::kKeepResident)
+                next.capacity_.pages = limit - std::min(limit, occupied);
             if constexpr (host_slot) next.reset(capacity, na<T>());
             else next.reset(capacity, initial_);
             // Keep the head in place when the retained interval still fits.
@@ -276,7 +281,8 @@ private:
             const auto limit = capacity_.private_pages();
             spilled_ = size_ && !text_fits(initial_, limit - std::min(limit, occupied));
         }
-        if constexpr (host_slot) spilled_ = size_ != 0;
+        if constexpr (host_slot)
+            spilled_ = size_ && capacity_.pages != WindowCacheCapacity::kKeepResident;
         pages_.clear();
         backing_.reset();
         cache_.reset();
@@ -295,7 +301,8 @@ private:
         }
         charge_directory();
         if constexpr (host_slot) {
-            if (size_) backing_ = initialize_records(initial);
+            if (spilled_) backing_ = initialize_records(initial);
+            else if (size_) initial_ = resident_record(initial);
         } else if constexpr (text_slot) {
             if (spilled_ && !initial_.empty()) spill_records();
             else if (!size_ || spilled_) std::string{}.swap(initial_);
@@ -308,11 +315,17 @@ public:
         const read_counters::Access reading(this, index * sizeof(T), false);
 #endif
         const std::size_t page = index / kChunk, offset = index % kChunk;
+        if (!spilled_) {
+            const auto slot = resident_slot(page);
+            const auto& value = slot < pages_.size() && pages_[slot]
+                ? pages_[slot]->values[offset] : initial_;
+            if constexpr (host_slot) {
+                return read_element<T>(value.size(), [&](std::uint64_t pos, void* data, std::size_t n) {
+                    value.copy(static_cast<char*>(data), n, pos);
+                });
+            } else return value;
+        }
         if constexpr (!host_slot) {
-            if (!spilled_) {
-                const auto slot = resident_slot(page);
-                return slot < pages_.size() && pages_[slot] ? pages_[slot]->values[offset] : initial_;
-            }
             if (!backing_) return initial_;
         }
         if constexpr (encoded) {
@@ -379,9 +392,7 @@ public:
                 make_writable_backing();
                 write_backing(*backing_, index, &value, 1);
             }
-            return;
-        }
-        if constexpr (!host_slot) {
+        } else {
             auto& stored = pages_[slot];
             if (!stored) {
                 OwnedAllocator<Page> allocation;
@@ -402,7 +413,9 @@ public:
                 OwnedAllocator<Page> allocation;
                 stored = std::allocate_shared<Page>(allocation, allocation, *stored);
             }
-            if constexpr (pinned) {
+            if constexpr (host_slot) {
+                stored->values[offset] = resident_record(value);
+            } else if constexpr (pinned) {
                 try { stored->values[offset] = std::move(value); }
                 catch (...) { stored->refresh(); throw; }
                 stored->refresh();
@@ -493,8 +506,8 @@ public:
 private:
     struct Page : WindowPin<T> {
         OwnedAllocator<Page> allocation;
-        std::vector<T> values;
-        Page(const OwnedAllocator<Page>& owner, std::size_t size, const T& initial,
+        std::vector<ResidentValue> values;
+        Page(const OwnedAllocator<Page>& owner, std::size_t size, const ResidentValue& initial,
              const WindowPin<T>& parent)
             : WindowPin<T>(parent), allocation(owner), values(size, initial) {}
         Page(const OwnedAllocator<Page>& owner, const Page& other)
@@ -623,6 +636,14 @@ private:
         add_counter(stats_.backing_writes, 1);
         add_counter(stats_.backing_write_bytes, bytes);
     }
+    static std::string resident_record(const T& value) {
+        std::string bytes;
+        write_element(value, [&](std::uint64_t pos, const void* data, std::size_t n) {
+            // Transfers append at the end or backpatch a nested field's length.
+            bytes.replace(pos, n, static_cast<const char*>(data), n);
+        });
+        return bytes;
+    }
     // A fixed offset/length table precedes the encoded bytes in the same
     // ScratchFile. Only the caller's owning read materializes a result.
     struct RecordRef { std::uint64_t offset, length; };
@@ -736,10 +757,8 @@ private:
 
     WindowCacheCapacity capacity_;
     std::size_t size_ = 0;
-    // A host's missing value can itself own unbounded storage. Encode it
-    // once for all untouched slots and retain no native copy.
-    using Initial = std::conditional_t<host_slot, std::nullptr_t, T>;
-    Initial initial_ = na<Initial>();
+    // Finite host windows keep even the uniform initial record on backing.
+    ResidentValue initial_ = na<ResidentValue>();
     bool spilled_ = false;
     std::vector<std::shared_ptr<Page>> pages_;
     std::shared_ptr<Backing> backing_;

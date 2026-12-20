@@ -281,14 +281,15 @@ double EMA::compute(double src, bool input_ready) {
         return na<double>();
     }
 
-    if (na_warmup_ && is_na(output_val) && bar_count < length_) {
+    if (na_warmup_ && bar_count < length_) {
         seed_sources_.push_back(src);
     }
     if (input_ready && std::isfinite(src) && ready_count_ < length_) {
         ++ready_count_;
     }
-    // Both seeds run the same recursion once a value is available.
-    if (!is_na(output_val)) {
+    // The sample count completes the seed once. An overflow in the
+    // recursion is still the previous result for the next finite input.
+    if (bar_count > 0 && (!na_warmup_ || bar_count >= length_)) {
         output_val = ema_step(alpha, src, output_val);
         detail::advance_observation_count(bar_count);
         return output_val;
@@ -301,8 +302,7 @@ double EMA::compute(double src, bool input_ready) {
         return output_val;
     }
 
-    // Round the initial seed sum once before dividing. After a nonfinite
-    // output outside that window the original sources are no longer held.
+    // Round the initial seed sum once before dividing.
     sum += src;
     detail::advance_observation_count(bar_count);
     if (bar_count < length_) return na<double>();

@@ -1040,6 +1040,17 @@ def test_fused_report_bytes_synthetic(tmp_path, frozen, name):
         support.assert_same(actual, expected)
 
 
+def test_json_trades_keep_each_sink_entry_commission(tmp_path):
+    rows = [_point(0), _trade(1, entry_commission=0.125),
+            _trade(2, entry_commission=0.375)]
+    with _sink_case(tmp_path, rows) as (sink, library, report):
+        outcome = support.assemble(run_json, sink, library, report)
+    assert outcome.failure is None, outcome.failure
+    trades = json.loads(outcome.report)["trades"]
+    assert [(t["commission"], t["entry_commission"]) for t in trades] == [
+        (0.5, 0.125), (0.5, 0.375)]
+
+
 @pytest.mark.parametrize("fused", (False, True), ids=("non-fused", "fused"))
 @pytest.mark.parametrize("drawdown, expected", (
     (False, {"cagr": "simple_proportional_overflow"}),

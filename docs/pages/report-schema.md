@@ -713,10 +713,13 @@ Its gross profit sums winning rows and its gross loss is gross profit minus acco
 The long and short blocks use rounded row shares, so their totals can differ from `metrics.all` after partial exits.
 Open P&L carries no fee.
 `avg_loss` and `largest_loss` use the **positive magnitudes** of individual losing rows. `_pct`
-fields are on a 0–100 percent scale. `largest_win_pct` /
-`largest_loss_pct` are the **independent** maxima of per-trade
-`pnl_pct` — not the percent of the largest-USD trade (TV convention,
-validated 2026-06-12). Bar-duration averages (`avg_bars_in_*`) count
+fields use the same percent scale as the trade rows. Among all closed trades
+in the block, `largest_win_pct` takes the largest positive `pnl_pct` and
+`largest_loss_pct` gives the magnitude of the most negative `pnl_pct`.
+`run_json` writes `null` if no return has that sign. At negative cost a money
+loss can have a positive return. `avg_loss_pct` negates the mean return of
+trades that lost money, so it can be negative. `avg_win_pct` averages the
+returns of trades that made money. Bar-duration averages (`avg_bars_in_*`) count
 **inclusively** of the entry bar: `exit_bar_index - entry_bar_index + 1`
 (TV convention, validated 2026-06-12).
 

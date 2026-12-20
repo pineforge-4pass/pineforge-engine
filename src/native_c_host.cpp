@@ -2322,7 +2322,8 @@ int translate_intent(const pf_native_request_v1& in, bool has_sizing_tail,
         // The kernel checks the roster and requires book scope for a waiting close.
         if (in.owner != PF_NATIVE_OWNER_BIND_COHORT
             && !(has_arm_tail && in.owner == PF_NATIVE_OWNER_WAIT_FOR_APPLIED)) {
-            return PF_NATIVE_E_TAG;
+            return in.owner <= PF_NATIVE_OWNER_BIND_COHORT
+                ? PF_NATIVE_E_UNSUPPORTED : PF_NATIVE_E_TAG;
         }
         out = no::HostSized{no::HostSizedKind::Close, std::nullopt};
         return PF_NATIVE_OK;
@@ -2506,11 +2507,11 @@ int translate_request(CCallbackHost& host, const pf_native_request_v1& in, const
         || in.version != PF_NATIVE_API_VERSION) {
         return PF_NATIVE_E_STRUCT;
     }
-    if (int rc = translate_intent(in, has_sizing_tail, has_arm_tail, out.intent);
+    if (int rc = translate_trigger(in, has_trail_seed_tail, out.trigger);
         rc != PF_NATIVE_OK) {
         return rc;
     }
-    if (int rc = translate_trigger(in, has_trail_seed_tail, out.trigger);
+    if (int rc = translate_intent(in, has_sizing_tail, has_arm_tail, out.intent);
         rc != PF_NATIVE_OK) {
         return rc;
     }

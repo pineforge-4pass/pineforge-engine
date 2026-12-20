@@ -230,25 +230,19 @@ typedef struct pf_trade_stats_s {
                                         *   NaN when num_wins == 0. */
     double  avg_loss;                  /**< Mean magnitude of closed losses only.
                                         *   NaN when num_losses == 0. */
-    double  avg_loss_pct;              /**< Mean of the NEGATED pnl_pct of the losing trades. Since
-                                        *   pnl_pct is net return-on-cost (sign matches pnl), this is
-                                        *   a genuinely POSITIVE magnitude. Basis = pf_trade_t::pnl_pct.
+    double  avg_loss_pct;              /**< Minus the mean pnl_pct of trades that lost money.
+                                        *   This can be negative when the entry cost is negative.
                                         *   NaN when num_losses == 0. */
     double  ratio_avg_win_avg_loss;    /**< Average win divided by average loss. Zero with losses but no wins;
                                         *   NaN without a positive average loss. */
     double  largest_win;               /**< Single largest pnl among winning trades.
                                         *   NaN when num_wins == 0. */
-    double  largest_win_pct;           /**< Maximum pnl_pct over winning trades — an INDEPENDENT
-                                        *   maximum, not the pct of the largest-USD win (TV convention,
-                                        *   validated 2026-06-12 vs TV export).
-                                        *   NaN when num_wins == 0. */
+    double  largest_win_pct;           /**< Largest positive pnl_pct among all closed trades in this
+                                        *   block. NaN when no return is positive. */
     double  largest_loss;              /**< Single largest |pnl| among losing trades (positive magnitude).
                                         *   NaN when num_losses == 0. */
-    double  largest_loss_pct;          /**< Maximum of -pnl_pct over losing trades (positive magnitude) —
-                                        *   an INDEPENDENT maximum, not the pct of the largest-USD loss
-                                        *   (TV convention, validated 2026-06-12 vs TV export: All
-                                        *   "Largest loss %" came from a different trade than the
-                                        *   largest USD loss). NaN when num_losses == 0. */
+    double  largest_loss_pct;          /**< Magnitude of the most negative pnl_pct among all closed
+                                        *   trades in this block. NaN when no return is negative. */
     double  commission_paid;           /**< The account counts each entry fee once plus exit fees; each side uses rounded trade shares. */
     double  expectancy;                /**< (num_wins/num_trades)*avg_win - (num_losses/num_trades)*avg_loss,
                                         *   account currency per trade. NaN when num_trades == 0. */
@@ -268,8 +262,8 @@ typedef struct pf_equity_stats_s {
                                         *   own peak. A nonpositive peak contributes zero. */
     double max_equity_runup;           /**< Largest rise from the low. After each lot use closed money plus
                                         *   open gains; at each account look use equity while invested. */
-    double max_equity_runup_pct;       /**< Largest percentage rise, measuring each rise against its
-                                        *   ending high. A nonpositive high contributes zero. */
+    double max_equity_runup_pct;       /**< Largest percentage rise. Divide each rise by its ending high
+                                        *   even at or below zero, then multiply by 100. */
     double buy_hold_return;            /**< Account profit on whole size steps bought at the first fill
                                         *   and held to the last close. Without a fill use the first
                                         *   open and full capital. NaN for a missing or nonpositive start. */

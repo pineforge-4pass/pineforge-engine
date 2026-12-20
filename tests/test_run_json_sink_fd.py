@@ -151,8 +151,8 @@ class FdLibrary(summaries.SummaryLibrary):
         result.open_count = len(pnls) - len(closed)
         result.wins = sum(pnl > 0 for pnl in closed)
         result.losses = sum(pnl < 0 for pnl in closed)
-        result.best_trade = max(pnls) if pnls else 0.
-        result.worst_trade = min(pnls) if pnls else 0.
+        result.best_trade = max(closed, default=0.0)
+        result.worst_trade = min(closed, default=0.0)
         prefixes = [0.]
         for pnl in pnls:
             prefixes.append(prefixes[-1] + pnl)

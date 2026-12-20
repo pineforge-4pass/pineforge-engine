@@ -80,6 +80,15 @@ def load_frozen_copy(prefix):
     # after the temporary sys.modules binding is restored.
     modules["run_json"].pf_sink = modules["pf_sink"]
     modules["run_json"]._rjone_pf_sink = modules["pf_sink"]
+    frozen_trade = modules["run_json"]._sink_trade
+
+    def trade_with_entry_commission(record):
+        # The report now carries each trade's entry fee from the sink row.
+        trade = frozen_trade(record)
+        trade["entry_commission"] = record.as_dict()["entry_commission"]
+        return trade
+
+    modules["run_json"]._sink_trade = trade_with_entry_commission
     return modules["run_json"]
 
 

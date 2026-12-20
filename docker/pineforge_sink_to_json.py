@@ -169,26 +169,20 @@ class _PreadInput(io.RawIOBase):
 
 
 class _TradeCounts:
-    """Closed outcomes and the account amounts derivable from T alone."""
+    """Original T records count every row; non-count metrics are presentation."""
     def __init__(self):
         self.n = self.wins = self.losses = self.even = 0
         self.streak_w = self.streak_l = self.max_w = self.max_l = 0
-        self.gains = self.gross_loss = self.commission = self.open_fees = 0.0
 
-    def fold(self, pnl, commission, open_at_end, entry_commission):
-        if open_at_end:
-            self.open_fees += entry_commission
-            return
-        self.commission += commission
+    def fold(self, values):
+        pnl = values[7]
         self.n += 1
         if pnl > 0:
-            self.gains += pnl
             self.wins += 1
             self.streak_w += 1
             self.streak_l = 0
             self.max_w = max(self.max_w, self.streak_w)
         elif pnl < 0:
-            self.gross_loss -= pnl
             self.losses += 1
             self.streak_l += 1
             self.streak_w = 0
@@ -197,16 +191,38 @@ class _TradeCounts:
             self.even += 1
             self.streak_w = self.streak_l = 0
 
-    def net(self):
-        return (self.gains - self.gross_loss) - self.open_fees
-
     def document(self):
         return dict(num_trades=self.n, num_wins=self.wins, num_losses=self.losses,
                     num_even=self.even, max_consecutive_wins=self.max_w,
-                    max_consecutive_losses=self.max_l, net_profit=self.net(),
+                    max_consecutive_losses=self.max_l)
+
+
+class _ClosedTradeCounts(_TradeCounts):
+    """Count closes and charge only the paid entry fee for an open lot."""
+    def __init__(self):
+        super().__init__()
+        self.gains = self.gross_loss = self.commission = self.open_fees = 0.0
+
+    def fold(self, values):
+        pnl, commission, open_at_end, entry_fee = values[7], values[11], values[14], values[20]
+        if open_at_end:
+            if commission and entry_fee is None:
+                raise _Failure(3, "open trade is missing its paid entry commission")
+            self.open_fees += entry_fee or 0.0
+            return
+        super().fold(values)
+        self.commission += commission
+        if pnl > 0:
+            self.gains += pnl
+        elif pnl < 0:
+            self.gross_loss -= pnl
+
+    def document(self):
+        net = (self.gains - self.gross_loss) - self.open_fees
+        return dict(super().document(), net_profit=net,
                     gross_loss=self.gross_loss + self.open_fees,
                     commission_paid=self.commission + self.open_fees,
-                    avg_trade=self.net() / self.n if self.n else None)
+                    avg_trade=net / self.n if self.n else None)
 
 
 class _Sink:
@@ -221,7 +237,7 @@ class _Sink:
         self.sha256 = ""
         self.verified = False
         self.constants = ()
-        self.groups = {key: _TradeCounts() for key in ("all", "longs", "shorts")}
+        self.groups = None
         self.cum = self.peak = self.max_dd = self.best = self.worst = 0.0
 
     def _unchanged(self):
@@ -236,6 +252,10 @@ class _Sink:
             with _FinalizerReader(stream=stream) as reader:
                 if self.run_id is not None and reader.header["run_id"] != self.run_id:
                     raise _Failure(3, "header run_id differs from --run-id")
+                if self.groups is None:
+                    fields = next(r["fields"] for r in reader.header["records"] if r["type"] == "T")
+                    counts = _ClosedTradeCounts if "entry_commission" in fields else _TradeCounts
+                    self.groups = {key: counts() for key in ("all", "longs", "shorts")}
                 last_time = None
                 next_trade, next_output, constants = 1, 0, 0
                 for row in reader:
@@ -281,18 +301,15 @@ class _Sink:
                 # PnL/count classification for a null or unrepresentable sum.
                 if any(value is None for value in row.values[4:12]):
                     raise _Failure(3, "sink cannot supply a finite canonical trade row")
-                # Pre-ABI-9 sinks cannot split a nonzero mark commission.
-                # Never reconstruct it from the price or halve the total.
-                entry_fee = row.values[20] if len(row.values) > 20 else None
-                if row.values[14] and row.values[11] and entry_fee is None:
-                    raise _Failure(3, "open trade is missing its paid entry commission")
                 pnl = row.values[7]
                 group = self.groups["all"]
-                self.best = max(self.best, pnl) if row.values[0] > 1 else pnl
-                self.worst = min(self.worst, pnl) if row.values[0] > 1 else pnl
+                # An open mark is not a closed trade; the 1.16.0 form folds every row.
+                if not (row.values[14] and isinstance(group, _ClosedTradeCounts)):
+                    self.best = max(self.best, pnl) if group.n else pnl
+                    self.worst = min(self.worst, pnl) if group.n else pnl
                 side = self.groups["longs" if row.values[1] == "long" else "shorts"]
                 for block in (group, side):
-                    block.fold(pnl, row.values[11], row.values[14], entry_fee or 0.0)
+                    block.fold(row.values)
                 # Drawdown follows the cumulative path in run_json._sink_summary.
                 self.cum += pnl
                 self.peak = max(self.peak, self.cum)
@@ -308,7 +325,8 @@ class _Sink:
 
     def summary(self):
         group = self.groups["all"]
-        net = group.net()
+        # The original counts-only fold uses the sequential sum of all T rows.
+        net = group.document().get("net_profit", self.cum)
         return dict(total_trades=group.n, wins=group.wins, losses=group.losses,
                     win_rate_pct=round(group.wins / group.n * 100.0 if group.n else 0.0, 4),
                     net_pnl=net, avg_trade=net / group.n if group.n else 0.0,

@@ -266,6 +266,10 @@ void text_rows() {
         "Error before the first bar: Cannot format given Object as a Date");
     row("values_int_na", str_format_values("{0}", {na<int>()}), "NaN");
     row("values_unsigned_zero", str_format_values("{0}", {0u}), "0");
+    // 10^600 exceeds the double range. The product is positive infinity,
+    // so the numeric placeholder prints ∞ without a leading sign.
+    const double x = 1e300 * 1e300;
+    row("values_positive_overflow", fmt1("{0}", x), "∞");
 }
 
 void mintick_rows() {

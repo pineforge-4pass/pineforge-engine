@@ -57,8 +57,9 @@ public:
 
 class ShortPathHost final : public MarginHost {
 public:
-    explicit ShortPathHost(double margin = 100.0, double qty_step = 0.0) {
-        initial_capital_ = 1000.0;
+    explicit ShortPathHost(double margin = 100.0, double qty_step = 0.0,
+                           double capital = 1000.0) {
+        initial_capital_ = capital;
         default_qty_type_ = QtyType::PERCENT_OF_EQUITY;
         default_qty_value_ = 100.0;
         commission_type_ = CommissionType::PERCENT;
@@ -212,6 +213,89 @@ void test_grid_floor_before_four_x() {
     CHECK(near(host.trade_size(1), 8.0));
     CHECK(near(host.row(1).exit_price, 130.0));
     CHECK(near(host.position(), 0.0));
+}
+
+bool single_short_call(ShortPathHost& host, const Bar (&tape)[2]) {
+    host.run(tape, 2);
+    const bool ready = host.last_error().empty() && host.script_bars_processed() == 2
+                    && host.trade_count() == 1;
+    CHECK(ready);
+    if (!ready) {
+        std::fprintf(stderr, "NOT COMPARED high %.12g: error '%s'/'' bars %lld/2 trades %d/1\n",
+                     tape[1].high, host.last_error().c_str(),
+                     static_cast<long long>(host.script_bars_processed()), host.trade_count());
+        return false;
+    }
+    CHECK(host.row(0).exit_comment == "Margin call");
+    CHECK(near(host.row(0).exit_price, tape[1].high, 1e-12));
+    return true;
+}
+
+void test_short_one_step_boundary() {
+    constexpr double step = 0.0001;
+    for (const double entry : {1999.99, 2000.00}) {
+        const double high = entry == 1999.99 ? 2000.00 : 2000.01;
+        const double capital = 10 * entry;
+        const double equity = capital - (high - entry) * 10;
+        const double raw = 10 - equity / high;
+        const double distance = std::abs(raw / step - std::round(raw / step));
+        CHECK(raw < step);
+        CHECK(high == 2000.00 ? distance < 1e-6 : distance > 1e-6);
+        const Bar tape[] = {
+            bar(1000, entry, entry, entry - 1, entry),
+            bar(2000, entry, high, entry - 1, entry),
+        };
+        ShortPathHost plain(100, step, capital);
+        ShortPathHost tagged(100, step, capital);
+        tagged.set_syminfo_metadata("margin_zero_cover_full_liquidation", 1.0);
+        const bool plain_ready = single_short_call(plain, tape);
+        const bool tagged_ready = single_short_call(tagged, tape);
+        if (high == 2000.00) {
+            // A shortfall of 0.20 at 2000 covers exactly one step.
+            if (tagged_ready) {
+                CHECK(near(tagged.trade_size(0), 4 * step, 1e-12));
+                CHECK(near(tagged.position(), -(10 - 4 * step), 1e-12));
+            }
+        } else {
+            // At 2000.01 the same shortfall covers less than one step.
+            if (plain_ready) {
+                CHECK(near(plain.trade_size(0), 1.0, 1e-12));
+                CHECK(near(plain.position(), -9.0, 1e-12));
+            }
+            if (tagged_ready) {
+                CHECK(near(tagged.trade_size(0), 1.0, 1e-12));
+                CHECK(near(tagged.position(), -9.0, 1e-12));
+            }
+        }
+    }
+}
+
+void test_short_nonzero_cover() {
+    const Bar tape[] = {
+        bar(1000, 100, 100, 99, 100),
+        bar(2000, 100, 100.80, 99, 100),
+    };
+    ShortPathHost host(100, 0.1);
+    host.set_syminfo_metadata("margin_zero_cover_full_liquidation", 1.0);
+    if (!single_short_call(host, tape)) return;
+    // The deficit buys 1.58 steps. Count one step before multiplying by four.
+    CHECK(near(host.trade_size(0), 0.4));
+    CHECK(near(host.position(), -9.6));
+}
+
+void test_short_account_fx() {
+    const Bar tape[] = {
+        bar(1000, 100, 100, 99, 100),
+        bar(2000, 100, 105, 99.5, 104),
+    };
+    constexpr double rate = 2;
+    ShortPathHost host;
+    CHECK(host.set_account_currency_fx_scalar(rate));
+    if (!single_short_call(host, tape)) return;
+    // Five units at 100 cost 1000. At 105 the account has 950 left.
+    const double cut = 4 * (5 - 950 / (105 * rate));
+    CHECK(near(host.trade_size(0), cut));
+    CHECK(near(host.position(), -(5 - cut)));
 }
 
 void test_leveraged_long_adverse_low() {
@@ -392,6 +476,9 @@ int main() {
     test_liquidation_price_and_no_adverse_call();
     test_zero_margin_keeps_the_short();
     test_grid_floor_before_four_x();
+    test_short_one_step_boundary();
+    test_short_nonzero_cover();
+    test_short_account_fx();
     test_leveraged_long_adverse_low();
     test_margin_call_after_fill_calculation();
     test_long_at_negative_low();

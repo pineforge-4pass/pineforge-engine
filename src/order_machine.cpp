@@ -1633,6 +1633,15 @@ void Machine::return_price(const Order& order) {
     changed_orders();
 }
 
+void Machine::turn_price(Ticket place, Side side, Price price) {
+    const auto order = previous(place);
+    if (order == state_.orders.end() || order->side == side) return;
+    order->side = side;
+    order->price = price;
+    order->armed = false;
+    changed_orders();
+}
+
 Ticket Machine::enqueue(Order order) {
     admit_working_order();
     order.place = ++state_.tail;
@@ -2407,8 +2416,11 @@ bool Machine::offer(Turn& due, Round& round, Fills& fills, const AtTurn& receive
     };
     // The receiver finishes this turn before either callback leaves scope.
     receive(order, raw, price, std::cref(first), std::cref(take), pending);
-    if (!traded && !due.exit && kind != Price::Market && previous(order.place) != state_.orders.end())
-        round.reduced.insert({0, order.place});
+    if (!traded && !due.exit && kind != Price::Market) {
+        // A price that went back as it came waits for another fill.
+        const auto back = previous(order.place);
+        if (back != state_.orders.end() && back->side == order.side) round.reduced.insert({0, order.place});
+    }
     // A price that found no units has left the queue without a fill.
     if (!order.steps) leave(order.terms.group, order.team, &round);
     return traded;

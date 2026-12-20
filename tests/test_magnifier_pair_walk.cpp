@@ -677,6 +677,29 @@ void chart_openings_survive_a_missing_middle_row() {
     }
 }
 
+void lone_recorded_open_keeps_input_chart() {
+    struct Capture : Chart {
+        Capture() : Chart(true, 0, 0, 0) {}
+        void on_source_bar(const Bar& bar) override { chart.push_back(bar); }
+    } host;
+    const Bar input{70, 74, 68, 73, 5, 15 * minute};
+    const double recorded = 72;
+    CHECK(host.set_recorded_series("chart.open", &input.timestamp, &recorded, 1));
+    // Equal intervals give one callback for this one input bar. An unread
+    // series alone supplies no chart, so every field comes from the input.
+    host.run(&input, 1, "15", "15", false);
+    if (host.last_run_status() != 0 || !host.last_error().empty()) {
+        ++failures;
+        std::fprintf(stderr, "FAIL %s: expected input chart, got status %d: %s\n",
+                     __func__, host.last_run_status(), host.last_error().c_str());
+        return;
+    }
+    if (!count("input chart callbacks", host.chart.size(), 1)) return;
+    const auto& got = host.chart.front();
+    CHECK(got.timestamp == input.timestamp && got.open == input.open && got.high == input.high
+          && got.low == input.low && got.close == input.close && got.volume == input.volume);
+}
+
 void passthrough_reads_each_chart_stamp() {
     // Two raw labels in the same calendar interval are two script bars.
     const Bar input[] = {{70, 72, 68, 71, 4, 0}, {71, 74, 70, 73, 5, minute}};
@@ -746,6 +769,7 @@ int main() {
     fill_calculation_reads_the_chart();
     history_order_uses_input_volume();
     chart_openings_survive_a_missing_middle_row();
+    lone_recorded_open_keeps_input_chart();
     passthrough_reads_each_chart_stamp();
     hours_after_an_early_close();
     flat_hour_keeps_its_reply();

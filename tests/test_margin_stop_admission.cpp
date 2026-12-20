@@ -68,7 +68,7 @@ namespace {
 // isolated from the entry-bar nibble.
 class StopProbe : public pineforge::source::PineStrategyHost {
 public:
-    StopProbe(double capital, double ml, double ms) {
+    StopProbe(double capital, double ml, double ms, bool mc) {
         initial_capital_ = capital;
         default_qty_type_ = QtyType::FIXED;
         default_qty_value_ = 1.0;
@@ -76,6 +76,7 @@ public:
         pyramiding_ = 1;
         margin_long_ = ml; margin_short_ = ms;
         qty_step_ = 0.0;
+        set_margin_call_enabled(mc);
     }
     bool is_long = false;     // stop direction
     double level = 100.0;     // stop price
@@ -100,7 +101,7 @@ public:
 //   (<=100, gap-through): fill costed at the rounded open, 9800 -> fill @98.
 void test_marginal_short_stop_declined_then_gap_fill() {
     std::printf("-- A1: marginal short stop intrabar-declined, gap-open admitted --\n");
-    StopProbe eng(10000.0, 100.0, 100.0);
+    StopProbe eng(10000.0, /*ml*/100.0, /*ms*/100.0, /*mc*/false);
     eng.is_long=false; eng.level=100.0; eng.qty=100.0;
     std::vector<Bar> bars = {
         mk(1000, 110,110,110,110),        // bar0: placement 100*110 > 10000 -> REJECTED
@@ -119,7 +120,7 @@ void test_marginal_short_stop_declined_then_gap_fill() {
 // signature; flatten-stop-once / fresh-0919-once pin the drop).
 void test_arm_once_declined_stop_nofill() {
     std::printf("-- A2: arm-once declined stop is cancelled (NOFILL) --\n");
-    StopProbe eng(10000.0, 100.0, 100.0);
+    StopProbe eng(10000.0, 100.0, 100.0, false);
     eng.is_long=false; eng.level=100.0; eng.qty=100.0; eng.arm_once=true;
     std::vector<Bar> bars = {
         mk(1000, 110,110,110,110),        // place once: 100*110 > 10000 -> REJECTED, dropped
@@ -140,7 +141,7 @@ void test_arm_once_declined_stop_nofill() {
 //   long qty 100 @ stop 100. bar0 close 90: placement 9000 -> accepted.
 void test_marginal_long_stop_gap_declined_then_level_fill() {
     std::printf("-- A3: marginal long stop gap-declined, re-touch admitted (symmetric) --\n");
-    StopProbe eng(10000.0, 100.0, 100.0);
+    StopProbe eng(10000.0, 100.0, 100.0, false);
     eng.is_long=true; eng.level=100.0; eng.qty=100.0;
     std::vector<Bar> bars = {
         mk(1000,  90, 90, 90, 90),        // bar0: place (price below buy-stop, pending)
@@ -158,7 +159,7 @@ void test_marginal_long_stop_gap_declined_then_level_fill() {
 // level exactly as baseline (margin-sim-off paths byte-identical).
 void test_margin_zero_fills_at_level() {
     std::printf("-- C1: margin=0 stop fills intrabar at level (control) --\n");
-    StopProbe eng(10000.0, 0.0, 0.0);
+    StopProbe eng(10000.0, /*ml*/0.0, /*ms*/0.0, /*mc*/false);
     eng.is_long=false; eng.level=100.0; eng.qty=100.0;
     std::vector<Bar> bars = {
         mk(1000, 110,110,110,110),
@@ -175,7 +176,7 @@ void test_margin_zero_fills_at_level() {
 //   short qty 1 @ stop 100, margin_short=100: required 1*105 = 105 << 10000.
 void test_well_funded_stop_admitted_at_level() {
     std::printf("-- C2: well-funded stop admitted at level under margin sim --\n");
-    StopProbe eng(10000.0, 100.0, 100.0);
+    StopProbe eng(10000.0, 100.0, 100.0, false);
     eng.is_long=false; eng.level=100.0; eng.qty=1.0;
     std::vector<Bar> bars = {
         mk(1000, 110,110,110,110),

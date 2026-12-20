@@ -44,8 +44,9 @@ Schema:
           "exit_bar_index":  int,     # ABI v2: script-bar index of exit fill
           "open_at_end":     bool,    # ABI v3: range-end close of a position still
                                       # open after the final bar (TV accounting)
-          "entry_incarnation": int    # run-scoped physical-entry provenance;
+          "entry_incarnation": int,   # run-scoped physical-entry provenance;
                                         # 0 when the strategy lacks the accessor
+          "entry_commission": float   # ABI v9: entry share of commission
         },
         ...
       ],
@@ -4572,6 +4573,7 @@ def build_report_dict(report: ReportC, ohlcv_path: Path,
                 if trade_entry_incarnations is not None
                 and i < len(trade_entry_incarnations) else 0
             ),
+            "entry_commission": float(t.entry_commission),
         }
 
     n = int(report.trades_len)
@@ -4586,12 +4588,12 @@ def build_report_dict(report: ReportC, ohlcv_path: Path,
                              "report_result_invalid",
                              {"field": "trades.pnl", "reason": "nonfinite"})
         if not report.trades[i].open_at_end:
+            # Start with the first close and keep its sign on zero ties.
+            best = max(best, p) if closed else p
+            worst = min(worst, p) if closed else p
             closed += 1
             wins += int(p > 0)
             losses += int(p < 0)
-        # max/min keep their first argument on ties, including signed zero.
-        best = max(best, p) if i else p
-        worst = min(worst, p) if i else p
         cum += p
         peak = max(peak, cum)
         drawdown = cum - peak
@@ -8349,13 +8351,15 @@ def _prepare_report_json(document, resources, args, sink):
 
 
 def _sink_trade(record):
-    # The first 16 fields of fixed v1 T are exactly the existing JSON trade.
-    # Close cause and ids remain in the sink; they are not report additions.
-    return dict(zip(record.fields[:16], record.values[:16]))
+    trade = dict(zip(record.fields[:16], record.values[:16]))
+    # ABI 9 appends the entry fee after the sink-only close details.
+    if record.fields[-1] == "entry_commission":
+        trade["entry_commission"] = record.values[-1]
+    return trade
 
 
 def _sink_summary(report, sink, *, records=None):
-    n, open_count, wins, losses = 0, 0, 0, 0
+    n, closed, wins, losses = 0, 0, 0, 0
     cum, peak, max_dd = 0.0, 0.0, 0.0
     best, worst = 0.0, 0.0
     fd_mode = getattr(sink, "fd_mode", False)
@@ -8393,7 +8397,7 @@ def _sink_summary(report, sink, *, records=None):
             raise RunFailure(f"the report result {field} is not finite",
                              "report_result_invalid", {"field": field, "reason": "nonfinite"})
         n, wins, losses = int(summary.count_t), int(summary.wins), int(summary.losses)
-        open_count = int(summary.open_count)
+        closed = n - int(summary.open_count)
         best, worst = float(summary.best_trade), float(summary.worst_trade)
         max_dd = float(summary.max_drawdown)
     for record in () if fd_mode else records:
@@ -8402,13 +8406,11 @@ def _sink_summary(report, sink, *, records=None):
             raise _engine_invariant("the report sink trade rows are out of report order")
         _validate_report_result({"trades": (trade,)}, validate_summary=False)
         pnl = trade["pnl"]
-        # Preserve Python's original left folds, including ties at +/-0.
-        best = max(best, pnl) if n else pnl
-        worst = min(worst, pnl) if n else pnl
         n += 1
-        if trade["open_at_end"]:
-            open_count += 1
-        else:
+        if not trade["open_at_end"]:
+            best = max(best, pnl) if closed else pnl
+            worst = min(worst, pnl) if closed else pnl
+            closed += 1
             wins += int(pnl > 0)
             losses += int(pnl < 0)
         cum += pnl
@@ -8419,7 +8421,6 @@ def _sink_summary(report, sink, *, records=None):
                              "report_result_invalid",
                              {"field": "summary.max_drawdown", "reason": "nonfinite"})
         max_dd = min(max_dd, drawdown)
-    closed = n - open_count
     return {
         "total_trades": closed,
         "wins": wins,

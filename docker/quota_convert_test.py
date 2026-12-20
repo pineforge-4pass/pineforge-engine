@@ -252,8 +252,8 @@ def reference_report(case):
     summary = dict(total_trades=len(closed), wins=wins, losses=sum(pnl < 0 for pnl in closed),
                    win_rate_pct=round(wins / len(closed) * 100.0 if closed else 0.0, 4),
                    net_pnl=total, avg_trade=total / len(closed) if closed else 0.0,
-                   best_trade=max(pnls) if pnls else 0.0,
-                   worst_trade=min(pnls) if pnls else 0.0, max_drawdown=drawdown)
+                   best_trade=max(closed, default=0.0),
+                   worst_trade=min(closed, default=0.0), max_drawdown=drawdown)
     metrics = {}
     for name, selected in (("all", trades),
                            ("longs", [row for row in trades if row["side"] == "long"]),

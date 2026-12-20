@@ -236,7 +236,8 @@ void PercentileWindow::update(double src, bool replace) {
     const bool evict = !again && count == length_;
     const double left = evict ? history_.front() : 0.0;
     const auto matches = [left](double held) {
-        return is_na(left) ? is_na(held) : held == left;
+        // Infinities have distinct ranks. Only NaN needs a match other than equality.
+        return std::isnan(left) ? std::isnan(held) : held == left;
     };
     if (again) history_.replace_back(src);
     else detail::append_window_sample(history_, src, length_);

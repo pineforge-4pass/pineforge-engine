@@ -139,6 +139,8 @@ public:
     // The journal booked a group's cut. The close counts from it from now on.
     void keep_cut(const native_order::LiveRequest& live);
     void sync_cohort(const Live&, std::optional<native_order::Side>);
+    // A position has opened. A close that waited for it takes its side.
+    void take_side(const Live&);
     void start_trail(Ticket incarnation, double print, double best, order_machine::Side side);
     using MarketTickets = order_machine::storage::Index<std::uint64_t>;
     MarketTickets market_tickets() const;
@@ -220,6 +222,8 @@ private:
     void reserve(order_machine::Cover);
     Steps waiting_cut() const;
     bool held_back(const order_machine::Order&) const;
+    Price working_price(const Request&, order_machine::Side) const;
+    std::optional<order_machine::Order> without_side(const order_machine::Order&, Steps before) const;
     void sleep_prices(const order_machine::storage::Index<>&);
     auto receiver(Activations&, const Receive&, std::optional<double> at, const GroupRecipient&);
     void finish_visit(Activations&, const Receive&);
@@ -252,6 +256,7 @@ private:
         using Machine::sleep_prices;
         using Machine::retire_price;
         using Machine::return_price;
+        using Machine::turn_price;
         using Machine::book_revision;
         using Machine::start_trail;
         using Machine::take_current;

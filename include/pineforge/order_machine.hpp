@@ -1852,6 +1852,8 @@ protected:
                       const std::function<bool(const std::string&, const Lot&)>& belongs);
     void retire_price(const std::string& key, const std::function<void(const Lot&, Exit&)>& retain);
     void return_price(const Order& order);
+    // A working price takes another side where it stands in the queue.
+    void turn_price(Ticket place, Side side, Price price);
     // Notifications carry tickets only. The broker resolves all prices,
     // quantities and queue positions before announcing a working leg.
     virtual void attached(Ticket, Ticket) {}

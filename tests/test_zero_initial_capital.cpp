@@ -196,12 +196,12 @@ int main() {
     // (d) "a control: capital 1000 with the same trades; its values do not move by this change."
     // The gain is 5 and the loss is 10. The largest drop is 10 from a peak of 1000.
     const bool funded = check(1000, 0.5, 1, 1);
-    // No cash rise. Six fees leave 70, 40, 10, -20, -50, -80. -30/-20 beats -30/-50;
-    // the drop is 100 - (-80) = 180, or 180% of the peak.
-    const bool below = check_fees(100, 30, 6, 150, 180, 180);
-    // 0, -4, -8: skip the zero divisor, then -4/-4 = 100%. Drop 8, peak 0 gives 0%.
-    const bool from_zero = check_fees(0, 4, 2, 100, 8, 0);
-    // 100, 70, 40: both changes are negative over positive lows; 60/100 = 60% down.
+    // expectation corrected: 150% -> 0%, because each fee sets a new low, never a rise.
+    // Six fees leave 70, 40, 10, -20, -50, -80. The drop is 100 - (-80) = 180, or 180%.
+    const bool below = check_fees(100, 30, 6, 0, 180, 180);
+    // expectation corrected: 100% -> 0%, because 0, -4, -8 has no rise. Drop 8, peak 0 gives 0%.
+    const bool from_zero = check_fees(0, 4, 2, 0, 8, 0);
+    // 100, 70, 40: no rise; 60/100 = 60% down.
     const bool above = check_fees(100, 30, 2, 0, 60, 60);
     // Entry costs 4; the open loss 96 - 100 = -4 takes equity to -8 without a second fill.
     const bool open = check_fees(0, 4, 1, 0, 8, 0);

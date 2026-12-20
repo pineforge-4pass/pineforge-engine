@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <new>
+#include <sys/resource.h>
 #include <sys/types.h>
 #include <sys/uio.h>
 #include <unistd.h>
@@ -91,6 +92,25 @@ static void require(bool condition, const char* message) {
 }
 
 using Values = pineforge::detail::WindowValues<double>;
+
+static void resident_vector_push() {
+    pineforge::Series<std::vector<double>> x(1, {pineforge::WindowCacheCapacity::kKeepResident});
+    struct rlimit saved{};
+    require(::getrlimit(RLIMIT_NOFILE, &saved) == 0, "read descriptor limit");
+    const struct rlimit blocked{0, saved.rlim_max};
+    require(::setrlimit(RLIMIT_NOFILE, &blocked) == 0, "force EMFILE on file creation");
+    try {
+        x.push({5});
+    } catch (const pineforge::detail::AuxiliaryScratchIoError& error) {
+        require(error.code().value() == EMFILE, "unexpected scratch error during resident push");
+        require(false, "resident vector push tried to create scratch (EMFILE)");
+    }
+    require(::setrlimit(RLIMIT_NOFILE, &saved) == 0, "restore descriptor limit");
+    // A resident window needs no file. The first push fills its only slot
+    // without eviction, so the newest value at offset zero is the whole {5}.
+    require(x.size() == 1 && x[0] == std::vector<double>{5} && !x.cache_stats().scratch_backed,
+            "resident vector must occupy slot zero without backing");
+}
 
 static void allocation_bypass() {
     Values values(3 * Values::kChunk, 0.0, {1});
@@ -212,6 +232,7 @@ static void partial_io_failures() {
 }
 
 int main() {
+    resident_vector_push();
     allocation_bypass();
     backing_failures();
     checkpoint_clone_failure();

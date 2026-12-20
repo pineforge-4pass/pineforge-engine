@@ -122,6 +122,15 @@ void* operator new(std::size_t n, const std::nothrow_t&) noexcept {
 }
 void operator delete(void* p, const std::nothrow_t&) noexcept { std::free(p); }
 
+// ScratchArray uses new[]. ASan's array allocator bypasses the scalar counter.
+void* operator new[](std::size_t n) { return ::operator new(n); }
+void* operator new[](std::size_t n, const std::nothrow_t& tag) noexcept {
+    return ::operator new(n, tag);
+}
+void operator delete[](void* p) noexcept { ::operator delete(p); }
+void operator delete[](void* p, std::size_t n) noexcept { ::operator delete(p, n); }
+void operator delete[](void* p, const std::nothrow_t& tag) noexcept { ::operator delete(p, tag); }
+
 namespace pineforge {
 inline namespace engine_script_run_v22 {
 struct NativeExecutionConsumerProbe {

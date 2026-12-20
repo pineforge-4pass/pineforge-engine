@@ -68,7 +68,7 @@ Bar bar(int64_t timestamp, double open, double high, double low,
 
 class DualStopProbe : public pineforge::source::PineStrategyHost {
 public:
-    explicit DualStopProbe(double short_margin = 100.0) {
+    DualStopProbe() {
         initial_capital_ = 10'000.0;
         default_qty_type_ = QtyType::PERCENT_OF_EQUITY;
         default_qty_value_ = 100.0;
@@ -76,8 +76,9 @@ public:
         slippage_ = 0;
         pyramiding_ = 1;
         margin_long_ = 100.0;
-        margin_short_ = short_margin;
+        margin_short_ = 100.0;
         qty_step_ = 0.0;
+        set_margin_call_enabled(false);
     }
 
     double long_stop = 110.0;
@@ -187,15 +188,15 @@ void test_rejected_all_in_short_leaves_later_stop_to_fill() {
 
 // The buy-stop-leading orientation, whole shares, signal close 100: the buy
 // stop 105 sizes 95 = floor(10000 / 105) and places (9,500 <= 10,000); the
-// sell stop 99.5 sizes 100 and places (100 x 100 x 0.995 = 9950).
-// Bar 1 opens 106 through the buy stop: the
+// sell stop 99.5 sizes 100 and places (100 x 100 = 10,000 <= 10,000 — the lot
+// floor absorbs the half tick). Bar 1 opens 106 through the buy stop: the
 // long is DECLINED at the fill (95 x 106 = 10,070 > 10,000, costed at the
 // rounded open) and dropped; the sell stop is touched later on the path
-// (l 99) and fills at its level with its placement quantity.
+// (l 99) and fills at its level with its placement quantity (100 x 99.5 =
+// 9,950 <= 10,000).
 void test_long_gap_decline_then_short_touch_fills() {
     std::printf("long declined at the gap-up open, the later short touch fills at its level\n");
-    // The close at 100 leaves equity of 9950, exactly the short requirement.
-    DualStopProbe probe(99.5);
+    DualStopProbe probe;
     probe.set_lots(1.0);
     probe.long_stop = 105.0;
     probe.short_stop = 99.5;

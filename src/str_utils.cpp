@@ -372,7 +372,13 @@ NumberText script_pattern_text(double value, const ScriptString& pattern) {
 
 template<class Text>
 NumberText number_style_text(double value, const Text& style) {
-    if (is_na(value)) return script_decimal_text(value, 0, 0, false);
+    // Unlike str.tostring, numeric placeholders distinguish infinity from NaN.
+    if (is_na(value)) {
+        NumberText result;
+        if (std::isinf(value)) result.append(value < 0 ? "-∞" : "∞");
+        else result.append("NaN");
+        return result;
+    }
     const auto fmt = trim_blanks(style);
     if (fmt.empty()) return script_decimal_text(value, 0, 3, true);
     const auto code = format_code(fmt);
