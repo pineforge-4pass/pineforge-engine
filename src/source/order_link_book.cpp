@@ -707,8 +707,8 @@ bool OrderLink::Run::book_children() {
     const bool fifo = std::any_of(slices.begin(), slices.end(),
         [](const Slice& slice) { return slice.lot != slice.child; });
 
-    // Only replay needs the original transactions. They are not settlements:
-    // the account's cuts already say which lot each child closed.
+    // Only replay needs the original transactions. The account's cuts
+    // already say which lot each child closed.
     auto* replay = host.report_replay_state();
     TradeLedger whole(std::size_t{0});
     whole.set_scratch_directory(host.report_scratch_directory());
@@ -761,12 +761,10 @@ bool OrderLink::Run::book_children() {
     }
 
     const auto first = host.closed_trade_count();
-    std::uint64_t settlement = 0;
     for (std::size_t i = 0; i < count; ++i) {
         const auto& child = children[i];
         const auto start = host.closed_trade_count();
         auto event = settle(child, child.label);
-        if (replay && i == 0) settlement = replay->trade(first).settlement;
         for (auto j = start; j < host.closed_trade_count(); ++j) rows.pop_front();
 
         // Each fill owns exactly the rows it appended. Its callback records
@@ -774,6 +772,7 @@ bool OrderLink::Run::book_children() {
         event.first_trade_index = start;
         event.closed_trade_count = host.closed_trade_count() - start;
         if (i + 1 == count && replay && reordered) {
+            const auto settlement = replay->recut_tail(first, count);
             // The previous child advanced the journal. No driver point
             // separates these fills. The broker count is a different clock.
             const auto& consumer = NativeExecutionConsumer::bound(host);

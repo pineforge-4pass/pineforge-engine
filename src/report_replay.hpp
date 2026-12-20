@@ -40,6 +40,13 @@ public:
                bool selected, std::int64_t start, std::int64_t end);
     void close(std::size_t global);
     ReplayTrade trade(std::size_t global) const;
+    // close() provisionally counted every appended row. A recut keeps all
+    // those rows, but only its original lots advance the settlement cursor.
+    std::uint64_t recut_tail(std::size_t first, std::size_t originals) {
+        const auto base = trade(first).settlement;
+        settlements_ = base + originals;
+        return base;
+    }
     void replace(std::size_t global, const ReplayTrade& value);
     void resize_trades(std::size_t global_end);
     void retire(std::size_t global_end);
