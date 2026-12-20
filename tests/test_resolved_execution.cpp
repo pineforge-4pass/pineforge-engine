@@ -437,23 +437,26 @@ void missing_payment_does_not_use_the_current_schedule() {
     CHECK(std::isnan(book.paid(lot)));
 }
 
-void native_percent_fee_uses_absolute_resolved_notional() {
+// A percentage fee follows the signed fill price: at a price below zero it
+// is a credit. 1% of 2 x -100 is -2 on each side, so the mark rises by 2,
+// the row's commission is -2 + -2 = -4 and its profit is 0 - (-4) = 4.
+void native_percent_fee_uses_signed_resolved_notional() {
     Book native;
     native.fee(CommissionType::PERCENT, 1.0);
     const auto opened = native.settle(order_action::Transact{2}, -100,
                                       "NEG", 84);
     CHECK(opened.status==execution::Status::Applied);
     CHECK(native.lots().size()==1);
-    if(!native.lots().empty()) near(native.lots()[0].entry_fee(2),2);
-    near(native.marked(-100),9998);
+    if(!native.lots().empty()) near(native.lots()[0].entry_fee(2),-2);
+    near(native.marked(-100),10002);
 
     const auto flat = native.settle(execution::Flatten{}, -100, "NEG-X", 85);
     CHECK(flat.status==execution::Status::Applied);
     CHECK(native.position()==0 && native.lots().empty());
     CHECK(native.rows().size()==1);
     if(!native.rows().empty()) {
-        near(native.rows()[0].commission,4);
-        near(native.rows()[0].pnl,-4);
+        near(native.rows()[0].commission,-4);
+        near(native.rows()[0].pnl,4);
     }
 }
 
@@ -763,7 +766,7 @@ int main() {
     first_opening_uses_the_weighted_mark();
     unsupported_fee_has_no_quote();
     missing_payment_does_not_use_the_current_schedule();
-    native_percent_fee_uses_absolute_resolved_notional();
+    native_percent_fee_uses_signed_resolved_notional();
     quote_split_does_not_reprice_entry_costs();
     quote_split_across_closed_lots();
     equal_units_bear_equal_ticket_shares();
