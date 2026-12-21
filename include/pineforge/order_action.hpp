@@ -278,13 +278,15 @@ inline double rounded_money(double value, double digits = 10) noexcept {
         [=] { return money_detail::round_amount(value, amount, digits); });
 }
 
-// A percentage fee first prices one unit in account currency.
+// A percentage fee first prices one unit in account currency. Every kind
+// is booked once, here: a fixed fee per order with more digits than the
+// booking keeps is booked like the other two.
 inline double fill_commission(CommissionType kind, double value, double price,
                               double point_value, double rate, double units) noexcept {
     switch (kind) {
     case CommissionType::PERCENT:
         return rounded_money(rounded_money(price * point_value * rate * (value / 100.0)) * units);
-    case CommissionType::CASH_PER_ORDER: return value;
+    case CommissionType::CASH_PER_ORDER: return rounded_money(value);
     case CommissionType::CASH_PER_CONTRACT: return rounded_money(units * value);
     }
     // Internal fallback: no visible output.
