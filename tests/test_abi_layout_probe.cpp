@@ -83,8 +83,10 @@ using Scratch = std::remove_reference_t<
 // margin notice (include/pineforge/pineforge.h:2335).
 // expectation corrected: 27 -> 28, because the order machine stores lot balances.
 // expectation corrected: 28 -> 29, because BacktestEngine and NativeExecutionConsumer changed size after layout 28.
-static_assert(PF_STREAM_ENGINE_LAYOUT_VERSION == 29u,
-              "the 2.0.0 engine and consumer sizes require layout stamp 29");
+// expectation corrected: 29 -> 30, because drawing copies changed the DrawingFile, DrawingLabelSource
+// and DrawingSlot layouts (tests/stream_engine_layout_pins.inc).
+static_assert(PF_STREAM_ENGINE_LAYOUT_VERSION == 30u,
+              "the 2.0.0 engine and consumer sizes require layout stamp 30");
 static_assert(!HasRosterRoots<Scratch>::value,
               "RetiredRowScratch::roster_roots must be absent");
 #endif
