@@ -1110,18 +1110,29 @@ int64_t session_period_close_ms(int64_t ms, const std::string& tz,
                                      tz, session);
 }
 
-static int64_t last_traded_close_before(int64_t next_day, const std::string& tz,
-                                         const std::string& session) {
-    int64_t last = next_day - 1;
-    for (int guard = 0; guard < 7; ++guard) {
-        const auto* schedule = schedule_on(session, tz, last);
-        const int64_t td = last + trading_date_shift(session, last);
-        const int wday = static_cast<int>(((td + 4) % 7 + 7) % 7);   // 0=Sun..6=Sat
-        if (schedule && schedule->declared_days() ? (schedule->day_mask() & (1u << (wday + 1))) != 0
-                     : wday != 0 && wday != 6) break;
-        --last;
-    }
-    return session_day_close_real_ms(last, tz, session);
+// Does session-day `day` trade? A dated session's closed span puts a
+// schedule with no trading weekday in force (day_mask 0), so none of its
+// days trade. A schedule without declared days trades Monday to Friday by
+// its trading date.
+static bool traded_session_day(int64_t day, const std::string& tz, const std::string& session) {
+    const auto* schedule = schedule_on(session, tz, day);
+    if (schedule && schedule->day_mask() == 0) return false;
+    const int64_t td = day + trading_date_shift(session, day);
+    const int wday = static_cast<int>(((td + 4) % 7 + 7) % 7);   // 0=Sun..6=Sat
+    return schedule && schedule->declared_days() ? (schedule->day_mask() & (1u << (wday + 1))) != 0
+                                                 : wday != 0 && wday != 6;
+}
+
+// Close of the last traded session-day in [first_day, next_day), or nullopt
+// when no day of that span trades. The walk is bounded by the span, not by
+// a count of days: a dated closure can last a week or more, and a day the
+// walk has not tested is never returned.
+static std::optional<int64_t> last_traded_close_before(int64_t next_day, int64_t first_day,
+                                                       const std::string& tz,
+                                                       const std::string& session) {
+    for (int64_t last = next_day - 1; last >= first_day; --last)
+        if (traded_session_day(last, tz, session)) return session_day_close_real_ms(last, tz, session);
+    return std::nullopt;
 }
 
 /// Exclusive close (real epoch ms) of the LAST TRADED session-day of the
@@ -1131,7 +1142,8 @@ static int64_t last_traded_close_before(int64_t next_day, const std::string& tz,
 /// week ends Friday 16:00 (Saturday holds no session), a month closing on a
 /// weekend ends on its last Friday, and the forex week's Friday-17:00-ET
 /// open (Saturday trading date) never trades, so the week ends Friday
-/// 17:00 ET. Weekend TRADING dates (Sat/Sun) are skipped; exchange
+/// 17:00 ET. Weekend TRADING dates (Sat/Sun) are skipped, and so are the
+/// days of a closed span declared in a dated session, however long; exchange
 /// holidays are not modelled (the period then completes lazily on the next
 /// period's first bar, exactly as before).
 int64_t session_period_last_traded_close_ms(int64_t ms, const std::string& tz,
@@ -1144,7 +1156,12 @@ int64_t session_period_last_traded_close_ms(int64_t ms, const std::string& tz,
     if (!has_trading_session(session)) return session_period_close_ms(ms, tz, session, period);
     const int64_t d = calendar_session_day(ms, tz, session);
     if (period == CalendarPeriod::DAY) return session_day_close_real_ms(d, tz, session);
-    return last_traded_close_before(session_period_next_first_day(d, session, period), tz, session);
+    const int64_t next = session_period_next_first_day(d, session, period);
+    if (const auto close = last_traded_close_before(next, session_period_first_day(d, session, period),
+                                                    tz, session))
+        return *close;
+    // No day of the period trades: it completes on the next period's first day.
+    return session_day_stamp_real_ms(next, tz, session);
 }
 
 /// Exclusive close (real epoch ms) of the session WINDOW that holds `ms`, where an intraday bucket
@@ -2361,7 +2378,12 @@ std::optional<int64_t> TimeframeAggregator::counted_day_close(
     };
     if (!calendar || calendar->every_schedule(continuous))
         return session_day_close_real_ms(next_day - 1, anchor_tz_, anchor_session_);
-    return last_traded_close_before(next_day, anchor_tz_, anchor_session_);
+    // The walk stops at this bar's own session-day, which closes the group
+    // when no later day before the next group trades.
+    const auto day = calendar_session_day(ms, anchor_tz_, anchor_session_);
+    if (const auto close = last_traded_close_before(next_day, day, anchor_tz_, anchor_session_))
+        return *close;
+    return session_day_close_real_ms(day, anchor_tz_, anchor_session_);
 }
 
 bool TimeframeAggregator::native_source_period(int64_t ms, int64_t& stamp) const {
