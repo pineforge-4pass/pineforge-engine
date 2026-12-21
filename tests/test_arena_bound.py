@@ -10,7 +10,9 @@ magnifier/window resolution. Its facts are extracted BEFORE Strategy.run.
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import copy
+import csv
 import ctypes
 import hashlib
 import json
@@ -22,6 +24,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -62,6 +65,66 @@ def command_share_capacity(supplied: int, numerator: int, denominator: int) -> i
 class FormulaTests(unittest.TestCase):
     def setUp(self):
         self.vectors = json.loads(VECTORS.read_text(encoding="utf-8"))["vectors"]
+
+    def test_resource_upper_envelope(self):
+        from fit_corpus_resources import envelope
+
+        # Mean bars = 21/6 = 3.5, between (1,5) and (4,11). Their line
+        # has slope (11-5)/3 = 2, intercept 3 and minimum sum 6*3 + 2*21.
+        points = [(8, 12), (1, 2), (4, 11), (1, 5), (6, 6), (1, 0)]
+        self.assertEqual(envelope(points), (3, 2))
+
+    def test_resource_envelope_never_shrinks(self):
+        from fit_corpus_resources import envelope
+
+        # The edge through (1,10) and (10,2) gives 98/9 - 8/9 * bars.
+        # A nondecreasing budget must stay at least 10 from the first bar.
+        points = [(1, 10), (2, 4), (3, 3), (10, 2)]
+        self.assertEqual(envelope(points), (10, 0))
+
+    def test_resource_half_exceedances(self):
+        from fit_corpus_resources import fit_metric
+
+        # In name order the even maximum is 4: 5 ties 1.25*4, only 7
+        # exceeds it. None of the three even rows exceeds 1.25*7.
+        rows = [{"probe": name, "bars": "10", "run_seconds": str(value)}
+                for name, value in zip("deacb", (7, 4, 1, 3, 5))]
+        summary, _ = fit_metric(rows, "run_seconds", 1.25)
+        self.assertEqual(summary["even_to_odd"],
+                         {"n": 2, "exceed_count": 1, "exceed_rate": 0.5})
+        self.assertEqual(summary["odd_to_even"],
+                         {"n": 3, "exceed_count": 0, "exceed_rate": 0.0})
+
+    def test_resource_failed_child_row(self):
+        row = {"probe": "validation/example", "compile_seconds": 2, "jobs": 3}
+        with tempfile.TemporaryDirectory() as directory, \
+                mock.patch.object(subprocess, "Popen") as launch, \
+                mock.patch.object(os, "wait4", create=True) as wait:
+            launch.return_value.__enter__.return_value.pid = 123
+            wait.return_value = (123, 9, mock.Mock(ru_maxrss=101))
+            run_resource_child(row, ["example"], Path(directory) / "result.json")
+        wait.assert_called_once_with(123, 0)
+        self.assertEqual((row["status"], row["exit_code"]), ("run-failed", -9))
+        self.assertEqual(row["peak_rss_bytes"], 101 * 1024)
+        self.assertNotIn("bars", row)
+        self.assertNotIn("arena_high_water", row)
+
+    def test_resource_margin_flag(self):
+        import fit_corpus_resources as fit
+
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "sample.tsv"
+            source.write_text("probe\tstatus\tbars\tpeak_rss_bytes\tarena_high_water\trun_seconds\n"
+                              "b\tok\t2\t10\t0\t0.5\nbad\tcompile-failed\t\t\t\t\n"
+                              "a\tok\t1\t8\t0\t0.25\n")
+            fit.main([str(source), "--margin", "2"])
+            summary = json.loads(source.with_suffix(".fit.json").read_text())
+            self.assertEqual(summary["peak_rss_bytes"]["n"], 2)
+            self.assertEqual(summary["run_seconds"]["m"], 2)
+            self.assertEqual(summary["run_seconds"]["max_ratio"], 0.5)
+            self.assertIsNone(summary["arena_high_water"]["max_ratio"])
+            self.assertIn("a\t1\tpeak_rss_bytes\t8\t16.0\t0.5",
+                          source.with_suffix(".fit.tsv").read_text().splitlines())
 
     def test_command_share_one_chunk_floor(self):
         for arena_chunks, store_chunks in ((4, 1), (16, 1), (17, 1), (32, 2),
@@ -473,6 +536,12 @@ def write_sidecar(probe: Path, strategy: dict, *, scope=None, stream=None) -> No
         json.dumps(document, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
+class CompileFailure(AssertionError):
+    def __init__(self, returncode: int, log: Path):
+        super().__init__(f"driver compile failed with exit code {returncode}; see {log}")
+        self.returncode = returncode
+
+
 def compile_module(build: Path, generated: Path, destination: Path) -> Path:
     """Use this build's compiler/options; do not rebuild or mutate the archive."""
     archive = build / "lib/libpineforge.a"
@@ -520,12 +589,13 @@ def compile_module(build: Path, generated: Path, destination: Path) -> Path:
         "-Wl,--wrap=open", "-Wl,--wrap=openat",
         "-pthread", "-o", str(destination),
     ]
-    completed = subprocess.run(command, cwd=record["directory"],
-                               text=True, capture_output=True, check=False)
-    (destination.parent / (destination.stem + "-compile.log")).write_text(
-        shlex.join(command) + "\n" + completed.stdout + completed.stderr)
-    check(completed.returncode == 0,
-          f"driver compile failed; see {destination.parent}/{destination.stem}-compile.log")
+    log = destination.parent / (destination.stem + "-compile.log")
+    with log.open("w") as output:
+        print(shlex.join(command), file=output, flush=True)
+        completed = subprocess.run(command, cwd=record["directory"], stdout=output,
+                                   stderr=subprocess.STDOUT, check=False)
+    if completed.returncode:
+        raise CompileFailure(completed.returncode, log)
     return destination
 
 
@@ -589,7 +659,7 @@ class SelectedWindow(ctypes.Structure):
 def measured_class(runner, probe: Path, module: Path, arena_directory: Path,
                    measurements: list, selected_window=None, half=False,
                    command_first=False, observe_commands=False, supplied_bytes=None,
-                   uncertified_default=False):
+                   uncertified_default=False, measure_resources=False):
     base = runner.Strategy
     watch_commands = command_first or observe_commands
 
@@ -660,21 +730,34 @@ def measured_class(runner, probe: Path, module: Path, arena_directory: Path,
                 # The execution receives exactly the immutable array counted
                 # and fingerprinted here; no second CSV read can change it.
                 kwargs["preloaded_bars"] = (bars, count)
-            data = data_before_run(runner, bars_csv, kwargs, selected_window)
-            inputs_file = probe / "inputs.json"
-            if inputs_file.is_file():
-                check((params or {}) == json.loads(inputs_file.read_text()),
-                      "runtime parameters differ from the fingerprinted inputs.json")
-            all_terms, verdict = bound_probe(probe, data)
-            bound = all_terms["terms"]["arena"]
-            if uncertified_default:
-                check(bound["unbounded"] and supplied_bytes is None and not half,
-                      "default-arena witness must really lack a certified arena bound")
+            if measure_resources:
+                # Measure the same default for every input, regardless of proof availability.
+                certified = None
+                row = {"bars": kwargs["preloaded_bars"][1]}
+
+                def observe(report):
+                    row.update(input_bars=report.input_bars_processed,
+                               script_bars=report.script_bars_processed)
+                    for name in RESOURCE_COUNTERS:
+                        row[name] = getattr(report, name, None)
+
+                kwargs["on_report"] = observe
             else:
-                check(verdict == "BOUNDED" and not bound["unbounded"],
-                      f"{probe.name}: {bound.get('reason', verdict)}")
-            certified = bound["arenaBytes"]
-            supplied = (HOST_DEFAULT_ARENA_BYTES_FROM_BRIEF if uncertified_default
+                data = data_before_run(runner, bars_csv, kwargs, selected_window)
+                inputs_file = probe / "inputs.json"
+                if inputs_file.is_file():
+                    check((params or {}) == json.loads(inputs_file.read_text()),
+                          "runtime parameters differ from the fingerprinted inputs.json")
+                all_terms, verdict = bound_probe(probe, data)
+                bound = all_terms["terms"]["arena"]
+                if uncertified_default:
+                    check(bound["unbounded"] and supplied_bytes is None and not half,
+                          "default-arena witness must really lack a certified arena bound")
+                else:
+                    check(verdict == "BOUNDED" and not bound["unbounded"],
+                          f"{probe.name}: {bound.get('reason', verdict)}")
+                certified = bound["arenaBytes"]
+            supplied = (HOST_DEFAULT_ARENA_BYTES_FROM_BRIEF if uncertified_default or measure_resources
                         else supplied_bytes if supplied_bytes is not None
                         else certified // 2 if half else certified)
             # Whole-chunk undersizing avoids an unallocatable fractional tail.
@@ -800,6 +883,11 @@ def measured_class(runner, probe: Path, module: Path, arena_directory: Path,
                 check(0 <= used <= actual <= supplied
                       and (certified is None or actual <= certified),
                       f"{probe.name}: actual={actual}, used={used}, bound={certified}")
+                if measure_resources:
+                    row.update(arena_high_water=actual, arena_bytes_used=used,
+                               equity_points=report.receipt_count_e)
+                    measurements.append(row)
+                    return report
                 stream = all_terms["terms"]["finalizerStream"]
                 if not stream["unbounded"]:
                     stream_actual = Path(report.sink.path).stat().st_size
@@ -1088,7 +1176,7 @@ def fixture_run(build: Path, work: Path, arena_directory: Path) -> list:
     return rows
 
 
-def corpus_census(corpus: Path) -> tuple[list[Path], list[dict]]:
+def corpus_names(corpus: Path) -> list[str]:
     baseline = ROOT / "scripts/corpus_parity_baseline.txt"
     names = [line.split()[1].removesuffix("/engine_trades.csv")
              for line in baseline.read_text().splitlines()
@@ -1099,9 +1187,12 @@ def corpus_census(corpus: Path) -> tuple[list[Path], list[dict]]:
     discovered = {str(path.relative_to(corpus)) for path in (corpus / "validation").glob("*")
                   if path.is_dir() and ((path / "strategy.pine").is_file()
                                         or (path / "generated.cpp").is_file())}
-    names = sorted(set(names) | discovered)
+    return sorted(set(names) | discovered)
+
+
+def corpus_census(corpus: Path) -> tuple[list[Path], list[dict]]:
     entries = []
-    for name in names:
+    for name in corpus_names(corpus):
         probe = corpus / name
         try:
             compiled, verdict = read_compile_facts(probe)
@@ -1144,6 +1235,18 @@ def corpus_census(corpus: Path) -> tuple[list[Path], list[dict]]:
             if row["classification"] == "BOUNDED"], entries
 
 
+def prepare_corpus(corpus: Path) -> None:
+    expected_pin = subprocess.check_output(
+        ["git", "rev-parse", "HEAD:corpus"], cwd=ROOT, text=True).strip()
+    actual_pin = subprocess.check_output(
+        ["git", "-C", str(corpus), "rev-parse", "HEAD"], text=True).strip()
+    check(actual_pin == expected_pin, f"corpus pin mismatch: {actual_pin} != {expected_pin}")
+    # Exactly once, before any consumers. No run_corpus.sh overlaps this test.
+    subprocess.run([sys.executable, "-B", str(ROOT / "scripts/derive_corpus_feeds.py"),
+                    "--corpus-root", str(corpus)],
+                   cwd=ROOT, check=True)
+
+
 def corpus_run(build: Path, corpus: Path, work: Path, arena_directory: Path,
                census_result=None) -> list:
     probes, census = census_result if census_result is not None else corpus_census(corpus)
@@ -1155,14 +1258,7 @@ def corpus_run(build: Path, corpus: Path, work: Path, arena_directory: Path,
     # uses its default attempt-0 arena and escalation when facts are missing.
     # A guessed arena here could not prove actual <= certified bound.
     check(probes, "RETURN TO MAINTAINERS: no corpus probe has a certified FACTS record")
-    expected_pin = subprocess.check_output(
-        ["git", "rev-parse", "HEAD:corpus"], cwd=ROOT, text=True).strip()
-    actual_pin = subprocess.check_output(
-        ["git", "-C", str(corpus), "rev-parse", "HEAD"], text=True).strip()
-    check(actual_pin == expected_pin, f"corpus pin mismatch: {actual_pin} != {expected_pin}")
-    # Exactly once, before any consumers. No run_corpus.sh overlaps this test.
-    subprocess.run([sys.executable, "-B", str(ROOT / "scripts/derive_corpus_feeds.py")],
-                   cwd=ROOT, check=True)
+    prepare_corpus(corpus)
     rows = []
     for probe in probes:
         module = compile_module(build, probe / "generated.cpp",
@@ -1197,22 +1293,133 @@ def corpus_run(build: Path, corpus: Path, work: Path, arena_directory: Path,
     return rows
 
 
+RESOURCE_COUNTERS = (
+    "calculation_calls", "security_feeds_total", "security_eval_complete_total",
+    "security_eval_partial_total", "magnifier_sub_bars_total", "magnifier_sample_ticks_total",
+)
+RESOURCE_COLUMNS = (
+    "probe", "status", "exit_code", "bars", "trades", "arena_high_water", "arena_bytes_used",
+    "peak_rss_bytes", "run_seconds", "compile_seconds", "jobs", "input_bars", "script_bars",
+    "open_trades", "equity_points", *RESOURCE_COUNTERS,
+)
+
+
 def canonical_probe(args) -> int:
     import run_strategy as runner
 
     rows = []
-    cls = measured_class(runner, args.probe, args.module, args.arena_dir, rows)
+    cls = measured_class(runner, args.probe, args.module, args.arena_dir, rows,
+                         measure_resources=args.resource_child)
     # Reuse the actual corpus CLI path. This preserves range-end, special
     # per-probe feeds and declared magnifier behavior without reconstructing it.
     output = args.result.with_suffix(".trades.csv")
     argv = [str(ROOT / "scripts/run_strategy.py"), str(args.probe), "-o", str(output)]
+    if args.resource_child:
+        argv += ["--corpus-root", str(args.corpus)]
     with mock.patch.object(runner, "Strategy", cls), \
             mock.patch.object(runner, "find_strategy_lib", return_value=args.module), \
             mock.patch.object(sys, "argv", argv), \
             mock.patch.dict(os.environ, {runner.REPORT_SINK_ENV: "1"}):
-        result = runner.main()
+        if args.resource_child:
+            # Keep the host's totals file linked while the scratch guard is active.
+            with mock.patch.object(runner, "tempfile", wraps=tempfile) as report_files:
+                report_files.TemporaryFile = tempfile.NamedTemporaryFile
+                result = runner.main()
+        else:
+            result = runner.main()
     args.result.write_text(json.dumps(rows, indent=2) + "\n")
     return result
+
+
+def resource_counts(result: Path) -> dict:
+    from run_strategy import ENGINE_RANGE_END_COLUMN, ENGINE_RANGE_END_OPEN
+
+    # A window retry replaces the report but both attempts used resources.
+    rows = json.loads(result.read_text())
+    if not rows:
+        raise ValueError("runner produced no measurements")
+    final = rows[-1]
+    final["arena_high_water"] = max(row["arena_high_water"] for row in rows)
+    with result.with_suffix(".trades.csv").open(newline="", encoding="utf-8") as stream:
+        trades = csv.DictReader(stream)
+        if not trades.fieldnames:
+            raise ValueError("missing trades header")
+        final["trades"] = 0
+        if ENGINE_RANGE_END_COLUMN in trades.fieldnames:
+            final["open_trades"] = 0
+        for trade in trades:
+            final["trades"] += 1
+            if trade.get(ENGINE_RANGE_END_COLUMN) == ENGINE_RANGE_END_OPEN:
+                final["open_trades"] += 1
+    return final
+
+
+def run_resource_child(row: dict, command: list[str], result: Path) -> None:
+    row["status"] = "run-failed"
+    with (result.parent / "run.log").open("w") as log:
+        start = time.perf_counter()
+        with subprocess.Popen(command, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT) as child:
+            # Reap only this probe. Tell the process handle it has already been waited for.
+            _, status, usage = os.wait4(child.pid, 0)
+            child.returncode = os.waitstatus_to_exitcode(status)
+            row.update(run_seconds=time.perf_counter() - start, exit_code=child.returncode,
+                       peak_rss_bytes=usage.ru_maxrss * 1024)
+    if child.returncode == 0:
+        row.update(resource_counts(result), status="ok")
+
+
+def measure_resources(args, build: Path, work: Path) -> None:
+    corpus = args.corpus.resolve()
+    names = corpus_names(corpus)
+    prepare_corpus(corpus)
+
+    def compile_probe(name):
+        row = {"probe": name, "jobs": args.jobs}
+        start = time.perf_counter()
+        try:
+            compile_module(build, corpus / name / "generated.cpp", work / name / "strategy.so")
+        except CompileFailure as error:
+            row.update(status="compile-failed", exit_code=error.returncode)
+        except OSError as error:
+            row.update(status="compile-failed", error=str(error))
+        row["compile_seconds"] = time.perf_counter() - start
+        return row
+
+    def run_probe(row):
+        if "status" in row:
+            return row
+        name = row["probe"]
+        result = work / name / "result.json"
+        command = [sys.executable, "-B", str(Path(__file__).resolve()), "--resource-child",
+                   "--probe", str(corpus / name), "--module", str(result.parent / "strategy.so"),
+                   "--build-dir", str(build), "--arena-dir", str(args.arena_dir),
+                   "--corpus", str(corpus), "--result", str(result)]
+        try:
+            run_resource_child(row, command, result)
+        except (OSError, ValueError, TypeError, KeyError, csv.Error) as error:
+            row["error"] = str(error)
+        return row
+
+    # Finish all compilation before measuring wall time in the run pool.
+    with ThreadPoolExecutor(max_workers=args.jobs_compile) as pool:
+        compiled = list(pool.map(compile_probe, names))
+    counts = {"ok": 0, "compile-failed": 0, "run-failed": 0}
+    args.measure_resources.parent.mkdir(parents=True, exist_ok=True)
+    with args.measure_resources.open("w", encoding="utf-8", newline="") as output, \
+            ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        writer = csv.DictWriter(output, fieldnames=RESOURCE_COLUMNS, delimiter="\t",
+                                lineterminator="\n")
+        writer.writeheader()
+        for row in pool.map(run_probe, compiled):
+            error = row.pop("error", "")
+            counts[row["status"]] += 1
+            writer.writerow(row)
+            output.flush()
+            print(f"measure_resources: {row['probe']} {row['status']} "
+                  f"exit_code={row.get('exit_code', '')}" + (f" {error!r}" if error else ""),
+                  flush=True)
+    print(f"measure_resources: rows {sum(counts.values())}, ok {counts['ok']}, "
+          f"compile-failed {counts['compile-failed']}, run-failed {counts['run-failed']}")
 
 
 def main() -> int:
@@ -1221,13 +1428,20 @@ def main() -> int:
     mode.add_argument("--formulas-only", action="store_true")
     mode.add_argument("--adversarial-only", action="store_true")
     mode.add_argument("--census-only", action="store_true")
+    mode.add_argument("--measure-resources", type=Path, metavar="OUT.tsv")
     mode.add_argument("--probe", type=Path)
+    parser.add_argument("--resource-child", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--jobs", type=int, default=1, help="Concurrent probe children")
+    parser.add_argument("--jobs-compile", type=int, default=os.cpu_count() or 1,
+                        help="Concurrent compilers")
     parser.add_argument("--build-dir", type=Path, default=ROOT / "build")
     parser.add_argument("--corpus", type=Path, default=ROOT / "corpus")
     parser.add_argument("--arena-dir", type=Path)
     parser.add_argument("--module", type=Path)
     parser.add_argument("--result", type=Path)
     args = parser.parse_args()
+    if args.jobs < 1 or args.jobs_compile < 1:
+        parser.error("--jobs and --jobs-compile must be positive")
     if args.formulas_only:
         suite = unittest.defaultTestLoader.loadTestsFromTestCase(FormulaTests)
         return 0 if unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful() else 1
@@ -1244,6 +1458,9 @@ def main() -> int:
     if args.probe is not None:
         check(args.module is not None and args.result is not None, "--probe needs --module/--result")
         return canonical_probe(args)
+    if args.measure_resources is not None:
+        measure_resources(args, build, work / "resources")
+        return 0
     census_result = None
     if not args.adversarial_only:
         # Always deliver the count/list, even if a later missing scratch port
