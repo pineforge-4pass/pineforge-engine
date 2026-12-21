@@ -432,8 +432,14 @@ if(PINEFORGE_ENABLE_SANITIZERS)
         # allocated in the library and freed (header-inlined) in the consumer hits a
         # cross-TU aligned-free mismatch -> ASan "bad-free" (seen on Linux; masked by
         # macOS's allocator). PUBLIC keeps instrumentation consistent everywhere.
+        # -fno-sanitize-recover: a UBSan error stops the process on its own. With
+        # recoverable checks the stop depends on the runtime applying
+        # UBSAN_OPTIONS halt_on_error=1; when the first report falls where every
+        # descriptor is taken, those options do not apply and the process runs on
+        # (tests/test_sanitizer_halt_probe.cpp).
         target_compile_options(${_pf_library} PUBLIC
-            -fsanitize=address,undefined -fno-omit-frame-pointer)
+            -fsanitize=address,undefined -fno-sanitize-recover=undefined
+            -fno-omit-frame-pointer)
         target_link_options(${_pf_library} PUBLIC -fsanitize=address,undefined)
         # Belt-and-suspenders: disable Eigen's manual over-alignment under the
         # sanitizer build so Eigen uses plain malloc/free (no offset pointers to
