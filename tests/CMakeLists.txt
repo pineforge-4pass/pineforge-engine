@@ -5374,15 +5374,6 @@ foreach(_pf_overlay_row IN LISTS _pf_overlay_lane_rows)
     endif()
 endforeach()
 
-# The twin parity guard is private with its checker, tests and data. Its rows
-# have no source of their own name, so the checker's presence decides.
-foreach(_pf_twin_row IN ITEMS test_twin_parity_check test_twin_parity_fixture_round_trip test_twin_parity_mutations)
-    if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/twin_parity_guard/check_twin_parity.py")
-        add_test(NAME ${_pf_twin_row} COMMAND ${CMAKE_COMMAND} -E echo "SKIP private fixtures not present: tests/twin_parity_guard")
-        set_tests_properties(${_pf_twin_row} PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
-    endif()
-endforeach()
-
 # Private-fixture guarded rows (tests/private_fixture_rows.txt).
 if(NOT test_us_eq_a15_margin_brackets_l4a IN_LIST _pf_kernel_absent_rows AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test_us_eq_a15_margin_brackets_l4a.cpp")
     pineforge_add_unit_test(test_us_eq_a15_margin_brackets_l4a)

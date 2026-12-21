@@ -780,7 +780,7 @@ LIVE_SANITIZERS_MIN_TESTS = 21  # 13 - 1 + 8 probe rows + 1 cover row; see docs/
 # each row tests/CMakeLists.txt or runner/CMakeLists.txt registers as a pinned SKIP
 # placeholder when the private fixtures are absent. A test that leaves the public tree
 # whole leaves this count with its rows.
-PRIVATE_FIXTURE_ROW_COUNT = 385  # includes the fifteen *_private rows that read their fixture at run time.
+PRIVATE_FIXTURE_ROW_COUNT = 382  # includes the fifteen *_private rows that read their fixture at run time.
 PRIVATE_FIXTURE_LABEL = 'private_fixtures'
 PRIVATE_FIXTURE_ROWS_FILE = 'tests/private_fixture_rows.txt'
 # The literal every private-fixtures placeholder prints before CTest marks it
