@@ -832,7 +832,10 @@ public:
         const auto b = grid_count(second, step);
         if (!a || !b) return first + second;
         const auto total = *a + *b;
-        return total > max_exact_steps ? std::numeric_limits<double>::infinity() : step_units(total, step);
+        // Past 2^53 steps a count is no longer exact. Add the quantities as
+        // off the grid, as a book does once its count leaves that range
+        // (BookSteps::add): an infinite total would refuse a finite fill.
+        return total > max_exact_steps ? first + second : step_units(total, step);
     }
 
 private:
