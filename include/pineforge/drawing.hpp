@@ -546,26 +546,66 @@ public:
     }
 };
 
-// One file per drawing history, shared with all its checkpoint roots.
+// A run of consecutive logical offsets. Zero denotes an absent child.
 struct DrawingFile {
     ScratchFile file;
-    std::mutex mutex;
-    std::uint64_t end = 1; // zero denotes an absent child
+    std::uint64_t begin = 1;
+    std::uint64_t end = 1;
+    std::shared_ptr<DrawingFile> prefix;
+
+    DrawingFile() = default;
+    explicit DrawingFile(std::shared_ptr<DrawingFile> saved)
+        : begin(saved->end), end(begin),
+          prefix(saved->begin == begin ? saved->prefix : std::move(saved)) {}
+
     std::uint64_t append(const void* data, std::size_t size) {
         const auto start = end;
         if (size) {
+            ScratchFile::check_extent(end, size);
             file.open("pineforge-drawing");
-            file.write(end, data, size);
+            file.write(end - begin, data, size);
         }
         end += size;
         return start;
     }
+
+    // A record, its text and its index path are each written as whole
+    // spans. None of the corresponding reads straddles a checkpoint.
+    void read(std::uint64_t offset, void* data, std::size_t size) const {
+        auto part = this;
+        while (offset < part->begin) part = part->prefix.get();
+        part->file.read(offset - part->begin, data, size);
+    }
+
+    // When no reader ends at the previous boundary, fold the committed
+    // suffix into that extent. Logical offsets stay fixed. Publish only
+    // after all transfers succeed; I/O errors propagate.
+    void fold_prefix() {
+        std::array<unsigned char, 16384> buffer;
+        for (auto pos = begin; pos < end;) {
+            const auto n = static_cast<std::size_t>(
+                std::min<std::uint64_t>(buffer.size(), end - pos));
+            file.read(pos - begin, buffer.data(), n);
+            prefix->file.write(pos - prefix->begin, buffer.data(), n);
+            pos += n;
+        }
+        file = std::move(prefix->file);
+        begin = prefix->begin;
+        auto previous = std::move(prefix->prefix);
+        prefix = std::move(previous);
+    }
+
+    std::uint64_t storage_bytes() const {
+        std::uint64_t result = 0;
+        for (auto part = this; part; part = part->prefix.get())
+            result += part->file.storage_bytes();
+        return result;
+    }
 };
 
-// An append-only image in the existing scratch backend. A checkpoint holds
-// one root, not an offset per issued ID. Updating a record appends the new
-// record and at most eight radix nodes; publication is a root assignment.
-// Each ID still names its original record after deletion and collection.
+// A checkpoint shares a sealed prefix and one radix root. Fork only on
+// write: restoring a checkpoint releases the discarded suffix with its
+// last owner, even when other branches still need the prefix.
 template<class Rec>
 class DrawingPages {
     static constexpr bool label = std::is_same_v<Rec, LabelRec>;
@@ -580,33 +620,53 @@ class DrawingPages {
     using Fields = std::conditional_t<label, LabelFields, Rec>;
     static_assert(std::is_trivially_copyable_v<Fields>);
     using Node = std::array<std::uint64_t, 16>;
+    std::shared_ptr<std::mutex> mutex_ = std::make_shared<std::mutex>();
     std::shared_ptr<DrawingFile> file_ = std::make_shared<DrawingFile>();
-    std::uint64_t root_ = 0;
-    unsigned levels_ = 0;
+    struct Index {
+        std::uint64_t root = 0;
+        unsigned levels = 0;
+    };
+    Index index_;
 
     static unsigned digit(std::uint32_t id, unsigned level) {
         return (id >> (4 * level)) & 15u;
     }
-    Fields lookup(std::uint32_t id) const {
-        auto offset = root_;
-        for (unsigned level = levels_; level-- > 0;) {
+    void prepare_write() {
+        // Checkpoints can expire out of order. Only an edge with no
+        // other owner can disappear. All roots share the same lock.
+        for (auto part = file_.get(); part; part = part->prefix.get())
+            while (part->prefix && part->prefix.unique()) part->fold_prefix();
+        if (!file_.unique()) file_ = std::make_shared<DrawingFile>(file_);
+    }
+    Fields lookup(Index index, std::uint32_t id) const {
+        auto offset = index.root;
+        for (unsigned level = index.levels; level-- > 0;) {
             const auto pos = offset + digit(id, level) * sizeof(offset);
-            file_->file.read(pos, &offset, sizeof(offset));
+            file_->read(pos, &offset, sizeof(offset));
         }
         Fields fields{};
-        file_->file.read(offset, &fields, sizeof(fields));
+        file_->read(offset, &fields, sizeof(fields));
         return fields;
     }
-    void replace(std::uint32_t id, const Fields& fields) {
+    Index replace(Index index, std::uint32_t id, const Fields& fields) {
         std::array<Node, 8> path{};
-        unsigned depth = levels_;
+        unsigned depth = index.levels;
         if (depth == 0 || (std::uint64_t{id} >> (4 * depth))) {
-            // Only sequential append can grow the tree, by one level.
-            path[depth++][0] = root_;
+            // Slots can be released in any ID order. Wrap the old tree in
+            // zero-prefix nodes when a sparse insertion skips whole levels.
+            auto previous = index.root;
+            while (std::uint64_t{id} >> (4 * (depth + 1))) {
+                if (previous) {
+                    const Node parent{previous};
+                    previous = file_->append(&parent, sizeof(parent));
+                }
+                ++depth;
+            }
+            path[depth++][0] = previous;
         } else {
-            auto offset = root_;
+            auto offset = index.root;
             for (unsigned level = depth; level-- > 0 && offset;) {
-                file_->file.read(offset, &path[level], sizeof(Node));
+                file_->read(offset, &path[level], sizeof(Node));
                 offset = path[level][digit(id, level)];
             }
         }
@@ -617,30 +677,47 @@ class DrawingPages {
             child = start + level * sizeof(Node);
         }
         file_->append(path.data(), depth * sizeof(Node));
-        root_ = child;
-        levels_ = depth;
+        return {child, depth};
+    }
+    Index retired(Index index, std::uint32_t id) {
+        auto fields = lookup(index, id);
+        fields.alive = false;
+        return replace(index, id, fields);
+    }
+    Index store(Index index, std::uint32_t id, const Rec& value) {
+        if constexpr (label) {
+            const auto start = file_->append(value.text.data(), value.text.size());
+            return replace(index, id, {value.x, value.y, value.xloc, value.yloc, start,
+                                       value.text.size(), value.alive});
+        } else {
+            return replace(index, id, value);
+        }
     }
 public:
+    std::uint64_t storage_bytes() const {
+        std::lock_guard<std::mutex> lock(*mutex_);
+        return file_->storage_bytes();
+    }
+
     bool alive(std::uint32_t id) const {
-        std::lock_guard<std::mutex> lock(file_->mutex);
-        return lookup(id).alive;
+        std::lock_guard<std::mutex> lock(*mutex_);
+        return lookup(index_, id).alive;
     }
     void retire(std::uint32_t id) {
-        std::lock_guard<std::mutex> lock(file_->mutex);
-        auto fields = lookup(id);
-        fields.alive = false;
-        replace(id, fields);
+        std::lock_guard<std::mutex> lock(*mutex_);
+        prepare_write();
+        index_ = retired(index_, id);
     }
     Rec read(std::uint32_t id, ScriptCacheCharge& pin,
              const std::shared_ptr<ScriptCacheBudget>& budget) const {
-        std::lock_guard<std::mutex> lock(file_->mutex);
-        const auto fields = lookup(id);
+        std::lock_guard<std::mutex> lock(*mutex_);
+        const auto fields = lookup(index_, id);
         if constexpr (label) {
             pin.pin(budget, sizeof(Rec) + fields.length);
             Rec value{fields.x, fields.y, fields.xloc, fields.yloc, {}, fields.alive};
             value.text.resize(fields.length);
             if (fields.length)
-                file_->file.read(fields.text, value.text.data(), value.text.size());
+                file_->read(fields.text, value.text.data(), value.text.size());
             return value;
         } else {
             pin.pin(budget, sizeof(Rec));
@@ -648,14 +725,19 @@ public:
         }
     }
     void write(std::uint32_t id, const Rec& value) {
-        std::lock_guard<std::mutex> lock(file_->mutex);
-        if constexpr (label) {
-            const auto start = file_->append(value.text.data(), value.text.size());
-            replace(id, {value.x, value.y, value.xloc, value.yloc, start,
-                         value.text.size(), value.alive});
-        } else {
-            replace(id, value);
-        }
+        std::lock_guard<std::mutex> lock(*mutex_);
+        prepare_write();
+        index_ = store(index_, id, value);
+    }
+    // Stage just the index, without creating another owner of the file.
+    // A failed batch leaves the old root visible to the caller.
+    void append(std::uint32_t id, const Rec& value,
+                const std::deque<std::int32_t>& order, std::size_t count) {
+        std::lock_guard<std::mutex> lock(*mutex_);
+        prepare_write();
+        auto next = store(index_, id, value);
+        for (std::size_t i = 0; i < count; ++i) next = retired(next, order[i]);
+        index_ = next;
     }
 };
 
@@ -801,6 +883,7 @@ public:
     }
     std::int32_t size() const noexcept { return count_; }
     std::size_t spilled() const noexcept { return pages_ ? count_ : 0; }
+    std::uint64_t archive_bytes() const { return pages_ ? pages_->storage_bytes() : 0; }
     bool alive(std::uint32_t id) const {
         std::lock_guard<std::mutex> lock(pins_mutex_);
         const auto it = pins_.find(id);
@@ -845,6 +928,13 @@ public:
         else memory_.write(id).alive = false;
         retire_pin(id);
     }
+    // A released slot has no resident record here. Save only its final
+    // fields, keyed by logical ID; the slot arena owns the ID sequence.
+    void archive(std::uint32_t id, Rec value) {
+        value.alive = false;
+        if (!pages_) pages_.emplace();
+        pages_->write(id, value);
+    }
     void append(Rec&& value, const std::deque<std::int32_t>& order,
                 std::size_t retire, int declared) {
         const auto limit = std::is_same_v<Rec, LinefillRec>
@@ -854,17 +944,11 @@ public:
         if (!pages_ && (count_ >= limit || !charge_.acquire(budget_, bytes(value))))
             spill(memory_);
         if (pages_) {
-            // Publish only once all writes, including the entire batch of
-            // tombstones, have succeeded. An abandoned root is unreachable.
-            auto next = *pages_;
-            next.write(count_, value);
-            for (std::size_t i = 0; i < retire; ++i) next.retire(order[i]);
-            pages_ = std::move(next);
+            pages_->append(count_, value, order, retire);
         } else {
             try {
-                // Unshare all blocks before changing a record. The incoming
-                // record may itself belong to the batch at a zero declaration.
-                for (std::size_t i = 0; i < retire && order[i] != count_; ++i)
+                // Unshare all victim blocks before changing a record.
+                for (std::size_t i = 0; i < retire; ++i)
                     (void)memory_.write(order[i]);
                 memory_.push_back(std::move(value));
             } catch (...) {
@@ -909,8 +993,18 @@ inline DrawingBoundConfig drawing_bound_from_linefill_sample(
     return drawing_bound(sampled_bound, pending_creation_slots);
 }
 
-struct DrawingLabelSource : DrawingFile {
+struct DrawingLabelSource {
+    std::mutex mutex;
     std::shared_ptr<ScriptCacheBudget> budget = script_cache_slot();
+
+    // The slot, not the arena's shared budget, owns spilled text. Copies of
+    // that slot share its bytes until the last slot is replaced or released.
+    static std::shared_ptr<ScratchFile> spill(const std::string& text) {
+        auto file = std::make_shared<ScratchFile>();
+        file->open("pineforge-drawing");
+        file->write(0, text.data(), text.size());
+        return file;
+    }
 };
 
 template<class Rec>
@@ -930,7 +1024,7 @@ struct DrawingSlot<LabelRec> {
     mutable std::optional<LabelRec> value;
     std::shared_ptr<DrawingLabelSource> source;
     mutable ScriptCacheCharge charge;
-    mutable std::uint64_t offset = 0;
+    mutable std::shared_ptr<ScratchFile> text_file;
     std::size_t length = 0;
     mutable bool escaped = false;
 
@@ -943,13 +1037,13 @@ struct DrawingSlot<LabelRec> {
         std::lock_guard<std::mutex> lock(source->mutex);
         const auto& r = *other.value;
         value.emplace(LabelRec{r.x, r.y, r.xloc, r.yloc, {}, r.alive});
-        if (other.offset) {
-            offset = other.offset;
+        if (other.text_file) {
+            text_file = other.text_file;
             length = other.length;
         } else if (charge.acquire(source->budget, r.text.size())) {
             value->text = r.text;
         } else {
-            offset = source->append(r.text.data(), r.text.size());
+            text_file = source->spill(r.text);
             length = r.text.size();
         }
     }
@@ -958,31 +1052,31 @@ struct DrawingSlot<LabelRec> {
         auto& text = value->text;
         if (!text.empty() && !charge.acquire(source->budget, text.capacity())) {
             std::lock_guard<std::mutex> lock(source->mutex);
-            offset = source->append(text.data(), text.size());
+            text_file = source->spill(text);
             length = text.size();
             std::string{}.swap(text);
         }
     }
     LabelRec load(ScriptCacheCharge& pin) const {
         std::lock_guard<std::mutex> lock(source->mutex);
-        pin.pin(source->budget, offset ? length : value->text.size());
+        pin.pin(source->budget, text_file ? length : value->text.size());
         auto result = *value;
-        if (offset) {
+        if (text_file) {
             result.text.resize(length);
-            if (length) source->file.read(offset, result.text.data(), length);
+            if (length) text_file->read(0, result.text.data(), length);
         }
         return result;
     }
     const LabelRec& borrow() const {
         std::lock_guard<std::mutex> lock(source->mutex);
-        if (offset) {
+        if (text_file) {
             ScriptCacheCharge pin;
             pin.pin(source->budget, length);
             std::string text(length, '\0');
-            if (length) source->file.read(offset, text.data(), length);
+            if (length) text_file->read(0, text.data(), length);
             value->text.swap(text);
             charge = std::move(pin);
-            offset = 0;
+            text_file.reset();
         }
         escaped = true;
         charge.pin(source->budget, value->text.capacity());
@@ -1081,16 +1175,19 @@ struct BoundDrawingState {
         return static_cast<std::int32_t>(it->slot);
     }
 
-    // Directory and order both follow creation order, regardless of slot
-    // reuse. Removing an ID makes all saved handles to it stale.
-    void trim_oldest(std::size_t count) {
-        for (std::size_t i = 0; i < count; ++i) {
+    // Directory and order have the same creation order. A deletion retires
+    // one entry in place; a batch runs on a staged state and history.
+    void retire(std::size_t first, std::size_t count, LegacyDrawingRecords<Rec>& history) {
+        for (std::size_t i = first; i < first + count; ++i) {
             const auto slot = directory[i].slot;
-            slots.write(slot) = Slot{};
+            auto& target = slots.write(slot);
+            ScriptCacheCharge pin;
+            history.archive(target.logical_id, target.load(pin));
+            target = Slot{};
             free_from = std::min(free_from, slot);
         }
-        directory.erase(directory.begin(), directory.begin() + count);
-        order.erase(order.begin(), order.begin() + count);
+        directory.erase(directory.begin() + first, directory.begin() + first + count);
+        order.erase(order.begin() + first, order.begin() + first + count);
     }
 
     // The lowest slot with no occupant, or slot_count() when there is none.
@@ -1152,6 +1249,15 @@ class DrawingArena {
     DrawingAllocationDiagnostic last_allocation_diagnostic_{};
 
     static constexpr std::int64_t kIdExclusive = detail::kDrawingIdExclusive;
+
+    // Count the incoming drawing toward the peak, but only retire older
+    // drawings. Even a zero declaration must leave the new handle live.
+    static std::size_t retirement_count(std::size_t live, std::size_t peak,
+                                        std::size_t declared) noexcept {
+        const auto required = live + 1;
+        if (required <= peak || required <= declared) return 0;
+        return std::min(live, required - declared);
+    }
 
     // Gives this arena a state of its own when a checkpoint or another arena
     // still shares it.  The copy shares the slots' blocks, so it costs O(1) in the
@@ -1262,22 +1368,18 @@ public:
             diagnostic.status = DrawingAllocationStatus::pine_drawing_id_exhausted;
             return {diagnostic, std::nullopt};
         }
-        const auto live = bound_ ? bound_->directory.size() : 0u;
+        const auto live = occupied_slots();
         std::uint64_t required = live + 1u;
         diagnostic.required_slots = required;
         using State = detail::BoundDrawingState<Rec>;
         std::shared_ptr<State> collected;
-        const auto peak = static_cast<std::uint64_t>(bound_config_->slot_bound);
-        if (bound_config_->line_limit && required > peak) {
-            const auto excess = required - *bound_config_->line_limit;
-            // Kept at the earlier value.
-            // Only older lines can leave. If the prefix would include the
-            // incoming line, its creation still uses ordinary storage.
-            if (excess <= live) {
-                collected = std::make_shared<State>(*bound_);
-                collected->trim_oldest(static_cast<std::size_t>(excess));
-                required -= excess;
-            }
+        std::optional<Records> history;
+        const auto retire = retirement_count(live, bound_config_->slot_bound,
+                                             bound_config_->line_limit.value_or(kIdExclusive));
+        if (retire) {
+            collected = std::make_shared<State>(*bound_);
+            collected->retire(0, retire, history.emplace(recs_));
+            required -= retire;
         }
         const auto available = detail::BoundDrawingState<Rec>::storage_slots(*bound_config_);
         if (required > available) {
@@ -1309,7 +1411,10 @@ public:
         state.directory.push_back({id, static_cast<std::uint32_t>(slot)});
         state.next_id = next_id + 1;
         state.free_from = static_cast<std::uint32_t>(slot) + 1;
-        if (collected) bound_.swap(collected);
+        if (collected) {
+            bound_.swap(collected);
+            recs_ = std::move(*history);
+        }
         stale_sink_.reset();
         last_allocation_diagnostic_ = diagnostic;
         return {diagnostic, id};
@@ -1329,17 +1434,13 @@ public:
                 detail::drawing_id_exhausted_error("generic");
         }
 
-        // Resident IDs are unpinned. Collect a full batch as soon as doing
-        // so would leave the declared count, including the incoming record.
-        constexpr std::size_t batch = detail::kDrawingCollectionBatch;
-        const std::size_t live = order_.size() + 1;
-        const std::size_t retire =
-            live >= batch && static_cast<std::int32_t>(live - batch) >= cap_ ? batch : 0;
+        const auto declared = static_cast<std::size_t>(std::max(0, cap_));
+        const auto retire = retirement_count(occupied_slots(),
+                                             declared + detail::kDrawingObservedSlack, declared);
 
-        // Unshare every affected block before retiring any record. The new
-        // record can itself be in the batch; append it before taking victims.
+        // Unshare every affected block before retiring any record.
         if constexpr (!detail::is_builtin_drawing_record_v<Rec>) {
-            for (std::size_t i = 0; i < std::min(retire, order_.size()); ++i)
+            for (std::size_t i = 0; i < retire; ++i)
                 (void)recs_.write(static_cast<std::uint32_t>(order_[i]));
         }
         const std::int32_t id = recs_.size();
@@ -1362,36 +1463,19 @@ public:
     }
 
     void erase(int32_t id) {
-        if (bound_) {
-            if (id < 0 || static_cast<std::int64_t>(id) >= bound_->next_id) return;
-            const std::int32_t slot = bound_->slot_for(id);
-            if (slot < 0) return; // stale delete is a no-op
-            if (!bound_->slots.read(static_cast<std::uint32_t>(slot)).value->alive) return;
-
-            // The state of its own and the block of the slot first, then only
-            // steps that cannot throw.  A private copy of the
-            // state has the same slots and directory, so `slot` is the same record.
-            ensure_bound_unique();
-            detail::BoundDrawingState<Rec>& state = *bound_;
-            auto& target = state.slots.write(static_cast<std::uint32_t>(slot));
-            const auto dir = std::lower_bound(
-                state.directory.begin(), state.directory.end(), id,
-                [](const auto& entry, std::int32_t value) {
-                    return entry.logical_id < value;
-                });
-            if (dir == state.directory.end() || dir->logical_id != id) std::terminate();
-            const auto it = std::find(state.order.begin(), state.order.end(), id);
-            state.directory.erase(dir);
-            if (it != state.order.end()) state.order.erase(it);
-            target = detail::DrawingSlot<Rec>{};
-            state.free_from = std::min(state.free_from, static_cast<std::uint32_t>(slot));
-            stale_sink_.reset();
-            return;
-        }
-
         if (!alive(id)) return;
-        if constexpr (detail::is_builtin_drawing_record_v<Rec>) recs_.erase(id);
-        else recs_.write(static_cast<std::uint32_t>(id)).alive = false;
+        if constexpr (detail::is_builtin_drawing_record_v<Rec>) {
+            if (bound_) {
+                ensure_bound_unique();
+                const auto& ids = bound_->order;
+                const auto it = std::lower_bound(ids.begin(), ids.end(), id);
+                if (it == ids.end() || *it != id) std::terminate();
+                bound_->retire(static_cast<std::size_t>(it - ids.begin()), 1, recs_);
+                stale_sink_.reset();
+                return;
+            }
+            recs_.erase(id);
+        } else recs_.write(static_cast<std::uint32_t>(id)).alive = false;
         const auto it = std::find(order_.begin(), order_.end(), id);
         if (it != order_.end()) order_.erase(it);
     }
@@ -1412,8 +1496,12 @@ public:
         else return 0;
     }
 
-    // In the unbound path this is the issued record count.  In the bound path
-    // it is the next logical ID, so a reclaimed slot never changes old IDs.
+    // Backing extents reachable from this version, including paged text
+    // and index nodes. A shared prefix is counted once.
+    std::uint64_t archive_bytes() const { return recs_.archive_bytes(); }
+
+    // Exclusive ID bound for handle validation, including retired IDs.
+    // Script counts and both allocation paths use the live order instead.
     int32_t size() const {
         if (bound_) return static_cast<int32_t>(bound_->next_id);
         return recs_.size();
@@ -1439,7 +1527,7 @@ public:
         return bound_config_ ? bound_config_->pending_creation_slots : 0;
     }
     std::size_t occupied_slots() const noexcept {
-        return bound_ ? bound_->directory.size() : order_.size();
+        return order().size();
     }
     DrawingAllocationDiagnostic last_allocation_diagnostic() const noexcept {
         return last_allocation_diagnostic_;
@@ -1475,7 +1563,7 @@ public:
         return recs_.read(static_cast<std::uint32_t>(id));
     }
 
-    const std::deque<int32_t>& order() const {
+    const std::deque<int32_t>& order() const noexcept {
         return bound_ ? bound_->order : order_;
     }
 };
@@ -1531,18 +1619,16 @@ struct DrawingBuiltinAccess {
         if (h.id < 0 || h.id >= a.size())
             drawing_na_error(drawing_object_code<Rec>(), "drawing access on na handle");
         if (missing(a, h)) return drawing_missing_value<Rec>();
-        ScriptCacheCharge pin;
-        if (!a.bound_config_) return a.recs_.load(h.id, pin);
-        const auto slot = a.bound_->slot_for(h.id);
-        return a.bound_->slots.read(slot).load(pin);
+        return copy_source(a, h);
     }
 
-    // An issued ID in a declared-count arena retains its last live fields.
-    // Explicit slots can be reclaimed, so they still need the checked lookup.
+    // An issued ID names its fields even when it no longer occupies a slot.
+    // Only getters substitute a missing value for a dead drawing.
     template <class Rec, class Handle>
     static Rec copy_source(const DrawingArena<Rec>& a, Handle h) {
-        if (a.bound_config_) return value(a, h);
         ScriptCacheCharge pin;
+        const auto slot = a.bound_ ? a.bound_->slot_for(h.id) : -1;
+        if (slot >= 0) return a.bound_->slots.read(slot).load(pin);
         return a.recs_.load(h.id, pin);
     }
 

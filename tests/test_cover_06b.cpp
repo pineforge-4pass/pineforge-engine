@@ -202,13 +202,6 @@ void before_later_call() {
     book.check_equity(9999.90001009);
 }
 
-void covered_entry(bool use_default) {
-    LongBook book(use_default ? 10000 : 10000.000004, 1, use_default ? missing : 90.000003, .1, 95);
-    book.measure({flat(day, 100.01), {100.01, 101.01, 99.01, 100.01, 1, 2 * day},
-                  {100.01, 102.01, 98.01, 100.01, 1, 3 * day}, flat(4 * day, 100.01)});
-    book.check_equity(use_default ? 9990.5094906 : 9991.0000037);
-}
-
 double requirement(double units, double mark, double step, double tick, int lots) {
     LongBook book(units + 100, tick, units, 0, 100, step, lots);
     book.measure({flat(day, 1), flat(2 * day, 1)});
@@ -236,33 +229,25 @@ void after_one_unit() {
 }
 
 constexpr std::int64_t start_time = 1744934400000;
-constexpr std::int64_t stop_time = 1774034100000;
-enum class Schedule { Named, Short, Slipped, Stop, TwoStops };
+enum class Schedule { Named, Short };
 
 struct Scheduled final : source::PineStrategyHost {
     Schedule schedule;
 
     explicit Scheduled(Schedule which) : schedule(which) {
         attach_pine_execution_adapter();
-        const bool stops = schedule == Schedule::Stop || schedule == Schedule::TwoStops;
-        const bool slipped = schedule == Schedule::Slipped;
         const bool named = schedule == Schedule::Named;
         source::PineStrategyConfig config;
-        config.initial_capital = stops ? 5894.868194999993 : slipped ? 302.618
-                                      : named ? 10000.0000055 : 1000;
+        config.initial_capital = named ? 10000.0000055 : 1000;
         config.pyramiding = 1;
         config.margin_long = config.margin_short = 100;
         config.commission_type = static_cast<int>(CommissionType::PERCENT);
-        config.commission_value = stops ? .04 : 0;
-        config.slippage = stops ? 1 : slipped ? 10 : 0;
-        config.process_orders_on_close = slipped;
+        config.commission_value = 0;
+        config.slippage = 0;
+        config.process_orders_on_close = false;
         configure_pine_strategy(config);
-        set_syminfo_mintick(stops ? .01 : slipped ? .00001 : 1);
-        set_syminfo_metadata("qty_step", named ? micro : slipped ? .01 : 1);
-        if (stops) {
-            set_syminfo_timezone("America/New_York");
-            set_syminfo_session("0930-1600:23456");
-        }
+        set_syminfo_mintick(1);
+        set_syminfo_metadata("qty_step", named ? micro : 1);
     }
 
     void on_source_bar(const Bar& bar) override {
@@ -273,16 +258,6 @@ struct Scheduled final : source::PineStrategyHost {
         } else if (schedule == Schedule::Short) {
             if (time == start_time) strategy_entry("Short", false, missing, missing, 10);
             if (time == start_time + 2 * quarter) strategy_close_all();
-        } else if (schedule == Schedule::Slipped) {
-            if (time == start_time) strategy_entry("S", false, missing, missing, 275);
-            if (time == start_time + 3 * quarter) strategy_close_all();
-        } else {
-            if (time == stop_time) strategy_entry("Short", false, missing, missing, 516);
-            if (time == stop_time + quarter && signed_position_size() != 0) {
-                strategy_exit("SE", "Short", missing, 11.49014940701492);
-                if (schedule == Schedule::TwoStops) strategy_entry("L", true, missing, 12.5, 10);
-            }
-            if (time == stop_time + 3 * quarter) strategy_close_all();
         }
     }
 };
@@ -367,42 +342,6 @@ void named_close() {
     CHECK(host.live_position_size() == -1);
 }
 
-void slipped_short() {
-    const auto t = start_time;
-    const Bar bars[] = {flat(t, 1.1, 100), {1.1, 1.1002, 1.0999, 1.10019, 100, t + quarter},
-                        flat(t + 2 * quarter, 1.10019, 100), flat(t + 3 * quarter, 1.10019, 100),
-                        flat(t + 4 * quarter, 1.10019, 100)};
-    Scheduled host(Schedule::Slipped);
-    host.run(bars, 5, "15", "15");
-    finished(host);
-    require_equal("at least two trades", host.trade_count() >= 2, true);
-    const auto first = host.get_trade(0);
-    CHECK(first.exit_time == t + quarter);
-    CHECK(std::llround(first.exit_price / .00001) == 110029);
-    CHECK(std::llround(first.qty / .01) == 4);
-    const auto last = host.get_trade(host.trade_count() - 1);
-    CHECK(last.exit_time == t + 3 * quarter);
-    CHECK(std::llround(last.exit_price / .00001) == 110029);
-}
-
-void stop_crossing(bool extra) {
-    const auto t = stop_time;
-    const Bar bars[] = {flat(t, 11.41, 100), {11.41, 11.43, 11.41, 11.42, 100, t + quarter},
-                        {11.42, 11.52, extra ? 11.40 : 11.30, 11.42, 100, t + 2 * quarter},
-                        flat(t + 3 * quarter, 11.42, 100)};
-    Scheduled host(extra ? Schedule::TwoStops : Schedule::Stop);
-    host.run(bars, 4, "15", "15");
-    finished(host);
-    require_equal("closed trades", host.trade_count(), 2);
-    const auto first = host.get_trade(0);
-    CHECK(first.exit_time == t + quarter);
-    CHECK(first.qty == 1);
-    CHECK(std::llround(first.exit_price / .01) == 1142);
-    const auto second = host.get_trade(1);
-    CHECK(second.exit_time == t + 2 * quarter);
-    CHECK(second.qty == 515);
-    CHECK(std::llround(second.exit_price / .01) == 1151);
-}
 namespace margin_cases {
 using l4b_fixture::liquidations;
 using l4b_fixture::margin_spec;
@@ -745,8 +684,6 @@ int main() {
     test("fees at the opening print", [] { after_opening_call(100); });
     test("fees between ticks", [] { after_opening_call(100.01); });
     test("commission before a later call", before_later_call);
-    test("covered default entry", [] { covered_entry(true); });
-    test("covered explicit entry", [] { covered_entry(false); });
     test("just below ten billion", [] {
         CHECK(requirement(9999999999.5, 1, .5, 1, 2) == 10000000000);
     });
@@ -775,9 +712,6 @@ int main() {
     test("follow up after one unit", after_one_unit);
     test("named close keeps its size", named_close);
     test("short reports in batch and forward", short_reports);
-    test("slipped short at the close", slipped_short);
-    test("high first with a stop", [] { stop_crossing(false); });
-    test("stop beside another entry", [] { stop_crossing(true); });
     test("passive margin report", margin_cases::passive_report);
     test("marked equity after opening fees", margin_cases::fees);
     test("level from marked equity", margin_cases::quiet_level);

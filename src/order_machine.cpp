@@ -1559,7 +1559,10 @@ void Machine::play(const Order& order, Steps change, Ticket owner, const Round* 
     }, [&](auto& spent, Steps, std::size_t i, Steps left) {
         common_ = std::min(common_, i);
         book.set_steps(i, left);
-        if (!spent.lot) return;
+        // Issuing the call already put the exits to sleep. Its own lot's
+        // look remakes earlier closes first; keep their turns when the
+        // account plays its share of that lot into the book.
+        if (!spent.lot || (order.margin && spent.lot == owner)) return;
         if (touched) touched->insert(spent.lot);
         const auto found = std::find_if(state_.lots.begin(), state_.lots.end(),
             [&](const Lot& lot) { return lot.number == spent.lot; });
@@ -2262,7 +2265,9 @@ What Machine::review(Lot& lot, Round& round, double at, Ticket target, const Cov
         if (selected) result = made;
         if (market && units) {
             const Steps change = fresh ? sign(side) * units : units - old;
-            play({x.terms, side, units, {}, {}, x.work.front().place, false}, change, lot.number, &round);
+            Order order{x.terms, side, units, {}, {}, x.work.front().place};
+            order.margin = next && is_account_call(next->terms);
+            play(order, change, lot.number, &round);
             x.asleep = false;
         }
     }

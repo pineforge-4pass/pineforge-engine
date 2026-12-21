@@ -741,7 +741,7 @@ struct Settings {
     std::size_t entries = 1;
     SizeKind size_kind = SizeKind::Units;
     double size = 1;
-    double share_limit = infinity;
+    double share_limit = infinity;  // Declaration only; sizing uses the current margins.
     double factor = 1;
     double digits = none;
     double fee_per_unit = 0;
@@ -765,7 +765,6 @@ struct Settings {
         fee_per_unit = kind == SizeKind::PercentOfEquity && charge == om::Terms::PerUnit ? fee : 0;
         fee_per_order = kind == SizeKind::PercentOfEquity && charge == om::Terms::PerOrder ? fee : 0;
         if (kind != SizeKind::PercentOfEquity) return;
-        if (limit != infinity) size = std::min(limit, value);
         if (charge == om::Terms::Percent && fee > 0) {
             factor = 1 + fee / 100;
             digits = 10;

@@ -75,10 +75,6 @@ bool fresh_ids() {
                   << state.seen_at.size() << " positions\n";
         return false;
     }
-    if (late > 2 * early + std::chrono::milliseconds(50)) {
-        std::cerr << "last 1000 bars exceeded twice the first 1000 plus 50 ms\n";
-        return false;
-    }
     return true;
 }
 

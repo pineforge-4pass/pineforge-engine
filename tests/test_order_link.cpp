@@ -1357,8 +1357,8 @@ void declared_size_overrides(int d) {
         double margin, amount, expected;
     };
     const Example examples[] = {
-        // At 40 plus 10 per unit, 150% of 10000 buys 300 with either margin.
-        {QtyType::CASH, QtyType::PERCENT_OF_EQUITY, 0, 150, 300},
+        // At 40 plus 10 per unit, 150% of 10000 buys 300 with margin 1; with both margins 0 the share limit caps it at the 100% size, 200.
+        {QtyType::CASH, QtyType::PERCENT_OF_EQUITY, 0, 150, 200},
         {QtyType::CASH, QtyType::PERCENT_OF_EQUITY, 1, 150, 300},
         // Cash buys 400 / 40 = 10; retaining the default's fee would give 8.
         {QtyType::PERCENT_OF_EQUITY, QtyType::CASH, 0, 400, 10},
@@ -1397,7 +1397,7 @@ void percent_ceiling_on_default_only(int d) {
     });
     s.play(flat(1, 40), [&](const Piece&, bool) { s.enter("default", d); });
     const double first = s.signed_position_size();
-    check("explicit 150 percent", d * 30, first);
+    check("explicit 150 percent", d * 20, first);
     s.play(flat(2, 40));
     check("default capped at 100 percent", d * 20, s.signed_position_size() - first);
     s.link.end();

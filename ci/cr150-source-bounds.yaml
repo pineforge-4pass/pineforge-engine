@@ -426,7 +426,7 @@ ceilings:
   # ceiling raised: 180 -> 181 for one reviewed group with no declared bound
   # (grows_with unproved-bound): the magnifier constructor's input_tf_ (U2105).
   # It remains OPEN.
-  # expectation corrected: pending-flat-memory 181 -> 121, because 41 entries leave the manifest, 40 with the code this release replaces or removes and auxiliary_appended_, which stays listed under its header entry, and the ceiling stood 19 above the 162 entries it covered.
+  # expectation corrected: pending-flat-memory 181 -> 121, because 41 entries leave the manifest, 38 with the code this release replaces or removes and 3 that stay listed under their header entries (auxiliary_appended_, saved_pos_buffer_ and saved_up_buffer_), and the ceiling stood 19 above the 162 entries it covered.
   pending-flat-memory: 121
   # cited_unchecked pins the number of note citations the gate lists
   # UNCHECKED: a sentence of prose only that cites a line and names nothing the

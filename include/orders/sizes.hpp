@@ -68,10 +68,11 @@ inline double purchase(const Settings& settings, double cash,
 template<class Convert>
 inline double declared_quotient(const Settings& settings, double bare, double equity,
                                 Convert convert) {
+    const double limit = settings.margin_long == 0 && settings.margin_short == 0 ? 100.0 : infinity;
     // Cash is already the base amount. Multiplying it by 100 first
     // could overflow, and dividing a percentage first changes ties.
     const double budget = settings.size_kind == SizeKind::PercentOfEquity
-        ? equity * settings.size / 100 : settings.size;
+        ? equity * std::min(settings.size, limit) / 100 : settings.size;
     const double unit = detail::rounded_money(bare * settings.factor, settings.digits)
                       + settings.fee_per_unit;
     const double money = pineforge::order_action::budget_after_fee(budget, settings.fee_per_order);

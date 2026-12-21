@@ -43,8 +43,7 @@ pine::orders::Settings order_settings(const PineStrategyHost& host, const PineSt
     settings.margin_long = config.margin_long;
     settings.margin_short = config.margin_short;
     settings.declare_size(size_kind(config.default_qty_type), config.default_qty_value,
-                          fee_kind(config.commission_type), config.commission_value,
-                          settings.margin_long == 0 && settings.margin_short == 0 ? 100.0 : infinity);
+                          fee_kind(config.commission_type), config.commission_value);
     settings.slippage = config.slippage;
     settings.close_by_id = config.close_entries_rule_any;
     settings.unit = market.unit;

@@ -1,2 +1,3 @@
 list(APPEND TEST_SOURCES test_order_machine_fresh_ids)
 pineforge_add_unit_test(test_order_machine_fresh_ids)
+set_tests_properties(test_order_machine_fresh_ids PROPERTIES LABELS "serial-slice" RUN_SERIAL TRUE)

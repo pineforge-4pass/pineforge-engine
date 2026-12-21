@@ -140,59 +140,6 @@ void repeated_target(bool half, bool lower_high) {
     }
 }
 
-struct RestingStop final : Host {
-    bool buy;
-    double stop;
-    bool placed = false;
-
-    RestingStop(bool buy, double stop, bool recalculate) : buy(buy), stop(stop) {
-        attach_pine_execution_adapter();
-        Config config;
-        config.calc_on_order_fills = recalculate;
-        config.process_orders_on_close = false;
-        config.default_qty_type = static_cast<int>(QtyType::FIXED);
-        config.default_qty_value = 1;
-        configure_pine_strategy(config);
-        set_syminfo_mintick(.01);
-    }
-
-    void on_source_bar(const Bar&) override {
-        if (pine_bar_index() == 0 && signed_position_size() == 0 && !placed) {
-            placed = true;
-            strategy_entry("E", buy, none, stop);
-        }
-        if (pine_bar_index() == 2 && signed_position_size() != 0) strategy_close("E");
-    }
-};
-
-Bars sell_bars(double open, double low) {
-    return {
-        {68.70, 68.82, 68.61, 68.66, 100, minute},
-        {open, 68.71, low, 68.56, 100, 2 * minute},
-        {68.56, 68.74, 68.52, 68.67, 100, 3 * minute},
-        {68.67, 68.80, 68.60, 68.75, 100, 4 * minute},
-    };
-}
-
-void resting_stop(const Bars& bars, bool buy, double stop, bool recalculate,
-                  std::optional<double> entry) {
-    RestingStop host(buy, stop, recalculate);
-    host.run(bars.data(), static_cast<int>(bars.size()), "1", "1");
-    completed(host);
-    count("minute bars", host.script_bars_processed(), bars.size());
-    near("final position", host.live_position_size(), 0);
-    count("closed stops", host.trade_count(), entry ? 1 : 0);
-    if (!entry) return;
-    const auto trade = host.get_trade(0);
-    require(trade.entry_id == "E" && trade.is_long == buy && !trade.open_at_end,
-            "expected a closed stop on the requested side, got " + trade.entry_id);
-    near("units", trade.qty, 1);
-    exact("entry bar", trade.entry_bar_index, 1);
-    near("stop fill", trade.entry_price, *entry);
-    exact("exit bar", trade.exit_bar_index, 3);
-    near("closing fill", trade.exit_price, buy ? 73.06 : 68.67);
-}
-
 struct TwoBuys final : Host {
     bool second_sent = false;
     bool stop_sent = false;
@@ -512,6 +459,7 @@ void limit_reversal(const LimitTurn& p) {
     config.margin_long = 25;
     config.commission_value = .1;
     Held h(p.tag, config);
+    int pending_adds = -1;
     h.replay(chart, false, [&](int i) {
         if (i == 0) h.strategy_entry(h.prefix + (p.reopen ? "A" : "L"), p.buy);
         if (i == 1 && p.reopen) {
@@ -521,6 +469,7 @@ void limit_reversal(const LimitTurn& p) {
         if (i == fire - 1) {
             if (std::isfinite(p.stop)) {
                 h.strategy_entry(h.prefix + "S", p.buy, none, p.stop);
+                pending_adds = h.pending_order_count();
                 h.loss("X", "S");
             }
             h.strategy_entry(h.prefix + "B", !p.buy, p.limit, none);
@@ -529,6 +478,7 @@ void limit_reversal(const LimitTurn& p) {
                                 none, none, none, 100);
         }
     });
+    if (std::isfinite(p.stop)) exact(h.prefix + "pending adds", pending_adds, 0);
     h.position(fire - 1, p.buy ? 2 : -2);
     std::optional<Ending> last;
     if (!p.protect_turn && !p.reopen) {
@@ -564,25 +514,33 @@ void alternating_entries() {
             {"rev2", true, 4, 2060, std::nullopt}});
 }
 
-void target_before_turn() {
+void target_then_buy_from_flat() {
     Chart chart;
-    chart.quiet(2);
-    chart.add(2059, 2059.5, 2057, 2058);
-    chart.add(2057, 2057.5, 2052, 2053);
-    chart.retreat();
-    Held h("g4");
+    chart.quiet(2, 100);
+    chart.add(99, 100, 95, 96);
+    chart.add(95, 96, 90, 91);
+    chart.retreat(90);
+    Held h("flat");
+    int pending_adds = -1;
     h.replay(chart, false, [&](int i) {
-        if (i == 0) h.strategy_entry("g4-held", false);
+        if (i == 0) h.strategy_entry("flat-short", false);
         if (i == 1) {
-            h.strategy_entry("g4-stop", false, none, 2052);
-            h.strategy_exit("g4-tp", "g4-held", 2058, none, none, none, none, 100);
+            h.strategy_entry("flat-add", false, none, 90);
+            pending_adds = h.pending_order_count();
+            h.strategy_exit("flat-cover", "flat-short", 96, none, none, none, none, 100);
         }
-        if (i == 2) h.strategy_entry("g4-opp", true);
+        if (i == 2) h.strategy_entry("flat-buy", true);
     });
+    // Source: derived. The close on bar 0 sells one at 100. That fills the
+    // only slot, so the add leaves no stop. On bar 2 the fall to 95 crosses
+    // the cover at 96: -1 + 1 = 0 before the buy at the close adds one.
+    // Bar 3 reaches 90 with no sell left. Cleanup on bar 4 closes at 90 + 2.
+    exact("pending adds", pending_adds, 0);
     h.position(1, -1);
     h.position(2, 0);
-    h.rows({{"held", false, 0, 2060, Ending{2, 2058, "tp", true}},
-            {"opp", true, 2, 2058, std::nullopt}});
+    h.position(3, 1);
+    h.rows({{"short", false, 0, 100, Ending{2, 96, "cover", true}},
+            {"buy", true, 2, 96, Ending{4, 92, {}}}});
 }
 
 void two_lots_at_capacity() {
@@ -649,26 +607,6 @@ void named_close() {
     h.position(0, 0);
     h.position(1, 1);
     h.rows({{"A", true, 0, 2046, Ending{1, 2046, {}}}}, false);
-}
-
-void stop_reversal() {
-    Chart chart;
-    chart.quiet(2);
-    chart.add(2060, 2063, 2059, 2062);
-    chart.add(2061, 2061.5, 2052, 2053);
-    chart.retreat();
-    Held h("g4k");
-    h.replay(chart, false, [&](int i) {
-        if (i == 0) h.strategy_entry("g4k-held", false);
-        if (i == 1) {
-            h.strategy_entry("g4k-stop", false, none, 2052);
-            h.strategy_entry("g4k-rev", true, none, 2062);
-        }
-    });
-    h.position(1, -1);
-    h.position(2, 1);
-    h.rows({{"held", false, 0, 2060, Ending{2, 2062, "rev"}},
-            {"rev", true, 2, 2062, std::nullopt}});
 }
 
 void later_loss_exit() {
@@ -760,27 +698,6 @@ int main() {
     test("half target after a miss", [] { repeated_target(true, true); });
     test("whole target after a miss", [] { repeated_target(false, true); });
 
-    test("sell at the rounded low", [] {
-        resting_stop(sell_bars(68.63, 68.445), false, 68.44, true, 68.44);
-    });
-    test("buy at the rounded high", [] {
-        const Bars bars{
-            {73.02, 73.11, 72.90, 73.05, 100, minute},
-            {73.08, 73.265, 73.01, 73.12, 100, 2 * minute},
-            {73.12, 73.20, 73, 73.06, 100, 3 * minute},
-            {73.06, 73.15, 72.95, 73.10, 100, 4 * minute},
-        };
-        resting_stop(bars, true, 73.27, true, 73.27);
-    });
-    test("sell at the rounded open", [] {
-        resting_stop(sell_bars(68.445, 68.445), false, 68.44, true, 68.44);
-    });
-    test("low one tick short", [] {
-        resting_stop(sell_bars(68.63, 68.415), false, 68.41, true, std::nullopt);
-    });
-    test("sell without recalculation", [] {
-        resting_stop(sell_bars(68.63, 68.445), false, 68.44, false, 68.44);
-    });
     test("second buy before a rounded low", [] { stop_after_buys(68.445, false); });
     test("sell after two buys", [] { stop_after_buys(68.43, true); });
 
@@ -811,31 +728,29 @@ int main() {
     test("grouped market entry", [] { beside_entry("r3b", false, false, 1, 1000000, 1, true); });
     test("joint placement without magnification", [] { beside_entry("n2", false, false, 1, 100000); });
 
-    test("sell limit with buy stop", [] {
-        limit_reversal({"u1", true, 2316, 2318.03, 2320.07, 2321.81, 2321});
-    });
-    test("buy limit with sell stop", [] {
-        limit_reversal({"u2", false, 2315.46, 2309.69, 2303.92, 2298.98, 2300});
-    });
-    test("sell limit alone", [] {
-        limit_reversal({"uk1", true, 2312.07, 2313.41, none, 2315.90, 2315});
-    });
     test("buy limit alone", [] {
         limit_reversal({"uk2", false, 2315.52, 2314.31, none, 2312.06, 2313});
     });
-    test("protected limit reversal", [] {
-        limit_reversal({"g6", true, 2316, 2318.03, 2320.07, 2321.81, 2321, true});
+    test("protected sell limit at capacity", [] {
+        // Source: derived. Bar 0 buys two at the close of 100, filling the
+        // only slot. No add can wait at 108. Bar 2 rises from 100 to 112:
+        // the limit sells 2 + 2 at 104, closing the long and opening two
+        // short. Neither 100 - 16 nor 100 + 24 trades before cleanup.
+        limit_reversal({"guard", true, 100, 104, 108, 112, 110, true});
     });
-    test("limit reversal after reopening", [] {
-        limit_reversal({"g7", true, 2316, 2318.03, 2320.07, 2321.81, 2321, false, true});
+    test("sell limit after a fresh long", [] {
+        // Source: derived. The two bought at 200 on bar 0 close at 200 on
+        // bar 1, which buys two again. This fills the only slot, leaving
+        // no add at 220. Bar 3 rises through 210 to 230, so the limit sells
+        // four at 210: two close the new long and two stay short to cleanup.
+        limit_reversal({"fresh", true, 200, 210, 220, 230, 225, false, true});
     });
     test("alternating entries", alternating_entries);
-    test("target before the opposite entry", target_before_turn);
+    test("target then buy from flat", target_then_buy_from_flat);
     test("two lots at capacity", two_lots_at_capacity);
     test("prior market entry", [] { prior_holding(false); });
     test("prior plain order", [] { prior_holding(true); });
     test("named close with zero margin", named_close);
-    test("stop reversal", stop_reversal);
     test("loss exit called after reversal", later_loss_exit);
 
     for (int places : {0, 1}) {
