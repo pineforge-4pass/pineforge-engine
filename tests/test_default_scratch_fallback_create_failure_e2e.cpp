@@ -83,20 +83,21 @@ struct DescriptorLimit {
 };
 
 template<class Error, class Operation>
-void expect_create_failure(Operation operation, const char* prefix,
+void expect_create_failure(Operation operation, int expected_errno, const char* prefix,
                            pineforge::RunFailureCode code) {
     try {
         operation();
     } catch (const Error& error) {
         const auto failure = pineforge::classify_run_failure(error);
         const std::string text = error.what();
-        require(error.code() == std::error_code(EMFILE, std::generic_category())
+        require(error.code() == std::error_code(expected_errno, std::generic_category())
                     && failure.code == code,
-                "real fallback create must fail with EMFILE and its established failure code");
+                "scratch create must retain its errno and established failure code");
         require(code == pineforge::RunFailureCode::report_sink_failed
                     ? (failure.args && *failure.args == "{\"reason\":\"scratch_io\"}")
                     : !failure.args,
-                "real fallback create must retain its failure arguments");
+                "scratch create must retain its failure arguments");
+        if (expected_errno == ENOTDIR) return; // Explicit directory, no fallback note.
         require(text.find(prefix) == 0
                     && text.find("directory '/var/tmp'") != std::string::npos
                     && text.find("TMPDIR '/dev/shm': tmpfs") != std::string::npos
@@ -105,25 +106,37 @@ void expect_create_failure(Operation operation, const char* prefix,
                     + text);
         return;
     }
-    throw std::runtime_error("fallback create unexpectedly succeeded despite RLIMIT_NOFILE");
+    throw std::runtime_error("scratch create unexpectedly succeeded");
+}
+
+void exercise_creates(const char* directory, int expected_errno) {
+    for (const bool bounded : {false, true}) {
+        pineforge::detail::ScratchFile file;
+        if (directory) file.set_directory(directory);
+        if (bounded) file.bound_cache();
+        expect_create_failure<pineforge::detail::ReportScratchIoError>(
+            [&] { file.open("pineforge-fallback-emfile"); }, expected_errno, "scratch create",
+            pineforge::RunFailureCode::report_sink_failed);
+    }
+    expect_create_failure<std::system_error>(
+        [] { (void)pineforge::detail::make_command_scratch_backing(4096); },
+        expected_errno, "command scratch create", pineforge::RunFailureCode::scratch_io_failed);
 }
 
 void row() {
     PlainEnvironment environment;
     require_filesystems();
+    // A first type check can need a descriptor. Run the same paths while
+    // descriptors are available, including unwinding the failed constructor.
+    {
+        constexpr auto non_directory = "/dev/null";
+        Environment command_directory{"PINEFORGE_COMMAND_SCRATCH_DIR", non_directory};
+        exercise_creates(non_directory, ENOTDIR);
+    }
     FilledHoles holes;
     const auto count = holes.dense_count();
     DescriptorLimit limit(count);
-    for (const bool bounded : {false, true}) {
-        pineforge::detail::ScratchFile file;
-        if (bounded) file.bound_cache();
-        expect_create_failure<pineforge::detail::ReportScratchIoError>(
-            [&] { file.open("pineforge-fallback-emfile"); }, "scratch create",
-            pineforge::RunFailureCode::report_sink_failed);
-    }
-    expect_create_failure<std::system_error>(
-        [] { (void)pineforge::detail::make_command_scratch_backing(4096); },
-        "command scratch create", pineforge::RunFailureCode::scratch_io_failed);
+    exercise_creates(nullptr, EMFILE);
     limit.restore();
 }
 } // namespace

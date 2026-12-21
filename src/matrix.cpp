@@ -1324,11 +1324,11 @@ bool NumericMatrix::is_stochastic() const {
     const int last = s.cols() - 1;
     if (last < 0) return s.rows() == 0;
     // Only the row sum is compared, so an entry may be negative. A missing
-    // or infinite entry, or one within the allowance of zero, adds nothing.
+    // or infinite entry adds nothing; every other entry counts, however small.
     // Keep one partial sum per row as the columns arrive.
     detail::MatrixBuffer<double> sums(last ? s.rows() : 0, s.budget->policy.matrix_rows, s.budget);
     return s.all_cells([&](int r, int c, double value) {
-        const double part = std::isfinite(value) && std::abs(value) > EPS ? value : 0.0;
+        const double part = std::isfinite(value) ? value : 0.0;
         const double sum = (c ? sums.get(r) : 0.0) + part;
         if (c == last) return std::abs(sum - 1.0) <= EPS;
         if (c == 0) sums.append(sum);

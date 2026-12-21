@@ -342,8 +342,8 @@ The close rule decides the outcome.
 The id keeps no memory of earlier orders.
 When the script submits a wrapped entry while flat, no close in that calculation joins the entry's fill.
 
-**8. Cancels.** `strategy.cancel(id)` removes the working order and all standing instructions of that id.
-On each lot remove only the first matching exit, even one left by an ended instruction.
+**8. Cancels.** `strategy.cancel(id)` removes the working order and every instruction of that id, also one still waiting for its entry, so no lot opened later gets its exit.
+On each lot remove only the first matching exit in the lot's list (rule 10), even one left by an ended instruction.
 An entry's id does not reach the order that closes it.
 Removing an order in a cancel group takes the other members with it.
 
@@ -388,8 +388,8 @@ On doubling, a split half with one to six registered ids becomes a list in its e
 Rebuild larger halves as trees. An unsplit tree keeps its root.
 Replay look-ups to restore the order. Distinct names alone can miss a doubling.
 
-**10. Units of an exit, and the look at a lot's exits.** A new lot gets one exit per covering call, named calls first.
-Two places may have the same exit id. On an open lot, change the first matching exit or add one at the end.
+**10. Units of an exit, and the look at a lot's exits.** A new lot gets one exit per covering call, named calls first. In each of the two groups a market exit (a close under ANY, or a margin call's exit) comes before the priced exits; otherwise call order.
+Two places may have the same exit id. On an open lot, change the first matching exit or add one at the end; a later market exit goes before the lot's first priced exit.
 At each look remove spent ids before dividing the lot.
 
 A plan asks for the whole lot, a share or a quantity. A quantity applies separately to each lot.
@@ -892,7 +892,6 @@ If results differ, use the rule in the last column. Each row gives the expected 
 |---|---|---|
 | Trails | Find the start from the booked entry price and the full `trail_points × tick` distance. Then round the start level. | 12a |
 | Trails | Fix: with a target, treat an overflowing `trail_points × tick` as an omitted distance. | 12a |
-| Exits | A cancel of an exit id removes every exit of that id on every lot. | 8 |
 | Exits | Fix: take the magnitude of a negative exit quantity before checking the size. | 10 |
 | Exits | Fix: if no matching lot or waiting order exists, drop the call before checking its arguments. The engine currently checks the arguments first, even when the call has no lot or waiting order. | 9 |
 | Exits | For `strategy.close("")`, report `Close position order` as the exit id. | 5 |

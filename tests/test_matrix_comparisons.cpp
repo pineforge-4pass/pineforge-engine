@@ -63,13 +63,14 @@ void boundaries() {
     expect("independent errors", many.is_identity(), true);
     expect("free diagonal", square(0.3, -1, 1, 0).is_antisymmetric(), true);
     expect("negative weight", square(-0.3, 1.3, 0.5, 0.5).is_stochastic(), true);
-    // A weight within 1e-10 of zero is left out, so the other one stands alone.
-    for (const auto [x, expected] : {std::pair{-9e-11, true}, {-1e-10, false}, {-1.1e-10, true}})
+    // Every weight counts, however small, so x and 1 - x always come to one.
+    for (const auto [x, expected] : {std::pair{-9e-11, true}, {-1e-10, true}, {-1.1e-10, true}})
         expect("small weight", square(x, 1.0 - x, 0.5, 0.5).is_stochastic(), expected, x);
 }
 
-// Missing, infinite and tiny weights add nothing. The rest of every row
-// must come to one; a weight below zero counts like any other.
+// Missing and infinite weights add nothing. Every other weight counts, however
+// small, and every row must come to within 1e-10 of one; a weight below zero
+// counts like any other.
 void weights() {
     constexpr double na = std::numeric_limits<double>::quiet_NaN();
     constexpr double inf = std::numeric_limits<double>::infinity();
@@ -85,13 +86,13 @@ void weights() {
         {"infinite alone", false, {{inf}}},
         {"negative infinite", true, {{-inf, 1}}},
         {"both infinite", true, {{inf, -inf, 1}}},
-        {"at the limit", true, {{1e-10, 1}}},
-        {"three below the limit", true, {{9e-11, 9e-11, 9e-11, 1}}},
+        {"at the limit", false, {{1e-10, 1}}},
+        {"three below the limit", false, {{9e-11, 9e-11, 9e-11, 1}}},
         {"three above the limit", false, {{1.1e-10, 1.1e-10, 1.1e-10, 1}}},
-        {"three negative below", true, {{-9e-11, -9e-11, -9e-11, 1}}},
-        {"full sum is one", false, {{-1e-10, 1 + 1e-10}}},
-        {"ten left out", false, {{9e-11, 9e-11, 9e-11, 9e-11, 9e-11, 9e-11, 9e-11, 9e-11, 9e-11, 9e-11,
-                                  1 - 9e-10}}},
+        {"three negative below", false, {{-9e-11, -9e-11, -9e-11, 1}}},
+        {"full sum is one", true, {{-1e-10, 1 + 1e-10}}},
+        {"ten counted", true, {{9e-11, 9e-11, 9e-11, 9e-11, 9e-11, 9e-11, 9e-11, 9e-11, 9e-11, 9e-11,
+                                1 - 9e-10}}},
         {"two parts", true, {{0.3, 0.7}}},
         {"two parts, short", false, {{0.3, 0.6}}},
         {"below zero", true, {{2, -1}}},
@@ -108,6 +109,36 @@ void weights() {
             for (int c = 0; c < columns; ++c) m.set(r, c, row.rows[r][c]);
         expect(row.name, m.is_stochastic(), row.expected);
     }
+}
+
+// Boundary cases of the row sum: each row [[p, q], [1, 0]], one digit of is_stochastic.
+void boundary_rows() {
+    struct Row { const char* name; double p, q; bool expected; };
+    const Row rows[] = {
+        // s: the sum tolerance alone.
+        {"s1", 1 + 7e-11, 0, true},
+        {"s2", 1 + 9.5e-11, 0, true},
+        {"s3", 1 + 1.05e-10, 0, false},
+        {"s4", 1 - 9.5e-11, 0, true},
+        {"s5", 1 - 1.05e-10, 0, false},
+        // z: a small q counts, so each row ends inside 1e-10 of one.
+        {"z1", 1 - 1.05e-10, 1e-11, true},
+        {"z2", 1 - 1.1e-10, 2e-11, true},
+        {"z3", 1 - 1.15e-10, 3e-11, true},
+        {"z4", 1 - 1.2e-10, 4e-11, true},
+        {"z5", 1 - 1.25e-10, 5e-11, true},
+        {"z6", 1 - 1.45e-10, 9e-11, true},
+        // k: a q just above one half, then a row just above one.
+        {"k1", 0.5, 0.5 + 5e-11, true},
+        {"k2", 1 + 6e-11, 6e-11, false},
+        // c: halves, a q past the tolerance, a row above one, a negative q.
+        {"c1", 0.5, 0.5 + 5e-11, true},
+        {"c2", 0.5, 0.5 + 2e-10, false},
+        {"c3", 1 + 6e-11, 6e-11, false},
+        {"c4", 1.5, -0.5, true},
+    };
+    for (const auto& row : rows)
+        expect(row.name, square(row.p, row.q, 1, 0).is_stochastic(), row.expected, row.q);
 }
 
 void distant_pairs() {
@@ -181,6 +212,7 @@ int main() {
         pineforge::ScriptCacheScope scope(policy);
         boundaries();
         weights();
+        boundary_rows();
         distant_pairs();
         nonfinite();
         shapes();

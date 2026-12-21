@@ -94,7 +94,18 @@ static void require(bool condition, const char* message) {
 using Values = pineforge::detail::WindowValues<double>;
 
 static void resident_vector_push() {
-    pineforge::Series<std::vector<double>> x(1, {pineforge::WindowCacheCapacity::kKeepResident});
+    const auto make_resident = [] {
+        return pineforge::Series<std::vector<double>>(1, {pineforge::WindowCacheCapacity::kKeepResident});
+    };
+    const auto check_emfile = [](const pineforge::detail::AuxiliaryScratchIoError& error) {
+        require(error.code().value() == EMFILE, "unexpected scratch error during resident push");
+    };
+    // A first type check can need a descriptor. Exercise the error handler
+    // and the first page allocation while descriptors are still available.
+    check_emfile({EMFILE, "scratch create"});
+    make_resident().push({5});
+
+    auto x = make_resident();
     struct rlimit saved{};
     require(::getrlimit(RLIMIT_NOFILE, &saved) == 0, "read descriptor limit");
     const struct rlimit blocked{0, saved.rlim_max};
@@ -102,7 +113,7 @@ static void resident_vector_push() {
     try {
         x.push({5});
     } catch (const pineforge::detail::AuxiliaryScratchIoError& error) {
-        require(error.code().value() == EMFILE, "unexpected scratch error during resident push");
+        check_emfile(error);
         require(false, "resident vector push tried to create scratch (EMFILE)");
     }
     require(::setrlimit(RLIMIT_NOFILE, &saved) == 0, "restore descriptor limit");

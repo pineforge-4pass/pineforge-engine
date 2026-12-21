@@ -298,7 +298,7 @@ void open_minute(Check& check, Book& book, int index) {
     check.expect("pending after open", strategy_pending_orders_len(&book), 0);
 }
 
-// The displayed name uses the target, not the written place (docs/order-machine.md:90-100,910).
+// The displayed name uses the target, not the written place (docs/order-machine.md:90-100,909).
 constexpr char close_all_name[] = "Close position order";
 std::string close_name(const std::string& target) { return "Close entry(s) order " + target; }
 

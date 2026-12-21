@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_fixed_fee_booked)
+pineforge_add_unit_test(test_fixed_fee_booked)

@@ -278,13 +278,15 @@ inline double rounded_money(double value, double digits = 10) noexcept {
         [=] { return money_detail::round_amount(value, amount, digits); });
 }
 
-// A percentage fee first prices one unit in account currency.
+// A percentage fee first prices one unit in account currency. Every kind
+// is booked once, here: a fixed fee per order with more digits than the
+// booking keeps is booked like the other two.
 inline double fill_commission(CommissionType kind, double value, double price,
                               double point_value, double rate, double units) noexcept {
     switch (kind) {
     case CommissionType::PERCENT:
         return rounded_money(rounded_money(price * point_value * rate * (value / 100.0)) * units);
-    case CommissionType::CASH_PER_ORDER: return value;
+    case CommissionType::CASH_PER_ORDER: return rounded_money(value);
     case CommissionType::CASH_PER_CONTRACT: return rounded_money(units * value);
     }
     // Internal fallback: no visible output.
@@ -830,7 +832,10 @@ public:
         const auto b = grid_count(second, step);
         if (!a || !b) return first + second;
         const auto total = *a + *b;
-        return total > max_exact_steps ? std::numeric_limits<double>::infinity() : step_units(total, step);
+        // Past 2^53 steps a count is no longer exact. Add the quantities as
+        // off the grid, as a book does once its count leaves that range
+        // (BookSteps::add): an infinite total would refuse a finite fill.
+        return total > max_exact_steps ? first + second : step_units(total, step);
     }
 
 private:
