@@ -388,6 +388,7 @@ class VerificationResult:
     pnlpct_deltas: list[float] = field(default_factory=list, repr=False)
     # Applied profile policy; early returns never reach the metric gates.
     grading_policy: dict | None = field(default=None, repr=False)
+    comparison_status: dict[str, str] = field(default_factory=dict)
 
     @property
     def tier(self) -> str:
@@ -450,6 +451,8 @@ class VerificationResult:
             row["qty_ok"] = self.qty_ok
             row["qty_mismatch_count"] = len(self.qty_mismatches)
             row["qty_mismatches"] = deepcopy(self.qty_mismatches)
+        if self.comparison_status:
+            row["comparisonStatus"] = self.comparison_status.copy()
         return row
 
 
@@ -1591,12 +1594,21 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
     tv_path = strategy_dir / str(meta.get("tv_trades_csv", "tv_trades.csv"))
     eng_path = strategy_dir / "engine_trades.csv"
     history = _history_tick_verdict(strategy_dir, meta)
-    if history:
+    if history and history[0] == "FAIL":
         return VerificationResult(strategy_dir=strategy_dir, rel=rel, label=history[0], notes=history[1],
                                   tv_path=tv_path, eng_path=eng_path, tv_exists=tv_path.exists(),
                                   eng_exists=eng_path.exists())
+
+    def with_history(result: VerificationResult) -> VerificationResult:
+        if history:
+            status, reason = history
+            result.comparison_status["history_ticks"] = status
+            note = f"history_ticks {status}: {reason}"
+            result.notes = f"{result.notes}\n{note}" if result.notes else note
+        return result
+
     if not tv_path.exists() or not eng_path.exists():
-        return VerificationResult(
+        return with_history(VerificationResult(
             strategy_dir=strategy_dir,
             rel=rel,
             label="missing",
@@ -1605,7 +1617,7 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
             eng_path=eng_path,
             tv_exists=tv_path.exists(),
             eng_exists=eng_path.exists(),
-        )
+        ))
 
     tv_raw_all = parse_trades(tv_path, tz=tv_tzinfo(meta))
     eng_raw_all = parse_trades(eng_path, tz=timezone.utc)
@@ -1677,7 +1689,7 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
         closed_tv = sum(not t.open_mark for t in tv_gate)
         count_ok = count_abs_delta == 0
         label = _apply_declared_tier_override("minimal", meta)
-        return VerificationResult(
+        return with_history(VerificationResult(
             strategy_dir=strategy_dir,
             rel=rel,
             label=label,
@@ -1704,7 +1716,7 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
             net_count_abs_delta=abs(tv_gate_n - eng_gate_n),
             gross_unmatched_count=count_abs_delta,
             count_ok=count_ok,
-        )
+        ))
 
     # Resolve parity profile (strict vs production) per probe.
     profile = resolve_profile(strategy_dir, meta)
@@ -2011,7 +2023,7 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
                     f"{distinct_entry_mismatches}")
             notes = "; ".join(failures) if failures else "non-excellent"
 
-    return VerificationResult(
+    return with_history(VerificationResult(
         strategy_dir=strategy_dir,
         rel=rel,
         label=label,
@@ -2069,7 +2081,7 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
         qty_mismatches=qty_mismatches,
         pnlpct_deltas=pnlpct_deltas,
         grading_policy=grading_policy,
-    )
+    ))
 
 
 def _print_verification(result: VerificationResult, *, show_diffs: int = 0) -> None:

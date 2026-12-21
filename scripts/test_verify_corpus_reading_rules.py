@@ -144,7 +144,8 @@ class ReadingRulesTests(unittest.TestCase):
                     "inputs.json": json.dumps({"tv_history_tick_reference": [reference]}),
                     "engine_history_tick_coverage.json": json.dumps({"reference": [reference], "bars": [actual]}),
                 }))
-                self.assertEqual(result.label, "NOT COMPARED")
+                self.assertEqual(result.label, "missing")
+                self.assertEqual(result.comparison_status, {"history_ticks": "NOT COMPARED"})
                 for field in (reason, "required_input_clock=10s", f"actual_input_clock={actual_clock}",
                               f"lower_slots={slots}/6", "required_points=24", f"actual_points={points}",
                               kind, "bodies=not run", "missing_interval="):
@@ -163,7 +164,8 @@ class ReadingRulesTests(unittest.TestCase):
                     "inputs.json": json.dumps({"tv_history_tick_reference": [ref]}),
                     "engine_history_tick_coverage.json": json.dumps({"reference": [ref], "bars": [run]}),
                 }))
-                self.assertEqual(result.label, "NOT COMPARED")
+                self.assertEqual(result.label, "missing")
+                self.assertEqual(result.comparison_status, {"history_ticks": "NOT COMPARED"})
                 self.assertIn(f"required_points={count}", result.notes)
                 self.assertIn(f"actual_points={count + 1}", result.notes)
 
@@ -198,7 +200,8 @@ class ReadingRulesTests(unittest.TestCase):
             with self.subTest(required=required, actual=actual):
                 bar = calendar_bar(required, (2025, 1, 1), (2025, 1, 2), actual_input_clock=actual)
                 result = grade_history([bar])
-                self.assertEqual(result.label, "NOT COMPARED")
+                self.assertEqual((result.label, result.matched_count), ("excellent", 1))
+                self.assertEqual(result.comparison_status, {"history_ticks": "NOT COMPARED"})
                 self.assertIn("input coverage differs", result.notes)
 
     def test_history_without_reference_or_coverage_grades_by_base_rules(self):
@@ -208,7 +211,8 @@ class ReadingRulesTests(unittest.TestCase):
 
     def test_history_reference_without_coverage_is_not_compared(self):
         result = grade_history(None, reference=[history_bar(1, "1m", "none", 0, 4)], coverage=False)
-        self.assertEqual(result.label, "NOT COMPARED")
+        self.assertEqual((result.label, result.matched_count), ("excellent", 1))
+        self.assertEqual(result.comparison_status, {"history_ticks": "NOT COMPARED"})
         self.assertIn("missing history coverage or reference", result.notes)
 
     def test_history_without_reference_rejects_unmeasured_grids(self):
@@ -216,12 +220,14 @@ class ReadingRulesTests(unittest.TestCase):
                      (15, "2m", "2m", 7, 29), (15, "1m", "2m", 7, 28)):
             with self.subTest(grid=grid):
                 result = grade_history([history_bar(*grid)])
-                self.assertEqual(result.label, "NOT COMPARED")
+                self.assertEqual((result.label, result.matched_count), ("excellent", 1))
+                self.assertEqual(result.comparison_status, {"history_ticks": "NOT COMPARED"})
                 self.assertIn("unmeasured input shape", result.notes)
 
     def test_history_without_reference_requires_every_body(self):
         result = grade_history([dict(history_bar(1, "1m", "none", 0, 4), bodies=3)])
-        self.assertEqual(result.label, "NOT COMPARED")
+        self.assertEqual((result.label, result.matched_count), ("excellent", 1))
+        self.assertEqual(result.comparison_status, {"history_ticks": "NOT COMPARED"})
         for detail in ("execution count", "required_points=4", "actual_points=4", "bodies=3"):
             self.assertIn(detail, result.notes)
 
@@ -232,7 +238,8 @@ class ReadingRulesTests(unittest.TestCase):
                       bodies=None, path_kind="chart OHLC only", reason="missing lower-timeframe feed",
                       missing_from_ms=second["chart_open_ms"], missing_to_ms=second["chart_end_ms"])
         result = grade_history([first, second])
-        self.assertEqual(result.label, "NOT COMPARED")
+        self.assertEqual((result.label, result.matched_count), ("excellent", 1))
+        self.assertEqual(result.comparison_status, {"history_ticks": "NOT COMPARED"})
         for detail in (f"bar={second['chart_open_ms']} NOT COMPARED: missing lower-timeframe feed",
                        "required_input_clock=10s", "actual_input_clock=1m", "lower_slots=0/6",
                        "required_points=24", "actual_points=4", "bodies=not run",
@@ -248,6 +255,27 @@ class ReadingRulesTests(unittest.TestCase):
         result = grade_history([bar], reference=reference)
         # Kept at the earlier value: no TradingView reading yet.
         self.assertEqual((result.label, result.matched_count), ("excellent", 1))
+
+    def test_history_missing_observations_keeps_trade_match(self):
+        bar = history_bar(1, "1m", "none", 0, 4)
+        reference = dict(bar, quotes=[1, 2, 3, 4])
+        result = grade_history([bar], reference=[reference])
+        self.assertEqual((result.label, result.matched_count, result.coverage),
+                         ("excellent", 1, 1.0))
+        self.assertEqual(result.comparison_status, {"history_ticks": "NOT COMPARED"})
+        row = result.report_row()
+        self.assertEqual(row["comparisonStatus"], result.comparison_status)
+        self.assertIn(f"history_ticks NOT COMPARED: bar={bar['chart_open_ms']} NOT COMPARED: "
+                      "ordered quotes; required=4; actual=unavailable", row["notes"])
+
+    def test_history_measured_quote_mismatch_stops_trade_grading(self):
+        bar = history_bar(1, "1m", "none", 0, 4)
+        reference = dict(bar, quotes=[1, 2, 3, 4])
+        bar["observations"] = [[1, 1], [2, 2], [3, 3], [4, 5]]
+        result = grade_history([bar], reference=[reference])
+        self.assertEqual((result.label, result.matched_count), ("FAIL", 0))
+        self.assertIn("execution=4 FAIL: required_quote=4; actual_quote=5", result.notes)
+        self.assertNotIn("comparisonStatus", result.report_row())
 
     def test_profile_scan_ignores_string_literals_and_comparisons(self):
         cases = (
