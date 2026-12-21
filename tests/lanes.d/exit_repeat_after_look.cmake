@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_exit_repeat_after_look)
+pineforge_add_unit_test(test_exit_repeat_after_look)
