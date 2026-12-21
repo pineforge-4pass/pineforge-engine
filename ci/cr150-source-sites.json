@@ -4037,6 +4037,18 @@
   },
   {
    "file": "include/pineforge/drawing.hpp",
+   "symbol": "mutex_",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace detail #1",
+    "template < class Rec > class DrawingPages #1"
+   ],
+   "cls": "alloc",
+   "spelling": "make_shared",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/drawing.hpp",
    "symbol": "file_",
    "scope": [
     "namespace pineforge #1",
@@ -4049,14 +4061,15 @@
   },
   {
    "file": "include/pineforge/drawing.hpp",
-   "symbol": "root_",
+   "symbol": "file_",
    "scope": [
     "namespace pineforge #1",
     "namespace detail #1",
-    "template < class Rec > class DrawingPages #1"
+    "template < class Rec > class DrawingPages #1",
+    "void prepare_write ( ) #1"
    ],
-   "cls": "assign",
-   "spelling": "root_ = . . .",
+   "cls": "alloc",
+   "spelling": "make_shared",
    "ordinal": 1
   },
   {
@@ -4066,7 +4079,10 @@
     "namespace pineforge #1",
     "namespace detail #1",
     "template < class Rec > class DrawingPages #1",
-    "void replace ( std :: uint32_t id , const Fields & fields ) #1"
+    "Index replace ( Index index , std :: uint32_t id , const Fields & fields ) #1",
+    "> > ( 4 * depth ) ) ) #1",
+    "> > ( 4 * ( depth + 1 ) ) ) #1",
+    "if ( previous ) #1"
    ],
    "cls": "grow",
    "spelling": "file_ . append ( . . . )",
@@ -4079,7 +4095,20 @@
     "namespace pineforge #1",
     "namespace detail #1",
     "template < class Rec > class DrawingPages #1",
-    "void replace ( std :: uint32_t id , const Fields & fields ) #1"
+    "Index replace ( Index index , std :: uint32_t id , const Fields & fields ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "file_ . append ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/drawing.hpp",
+   "symbol": "file_",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace detail #1",
+    "template < class Rec > class DrawingPages #1",
+    "Index replace ( Index index , std :: uint32_t id , const Fields & fields ) #1"
    ],
    "cls": "grow",
    "spelling": "file_ . append ( . . . )",
@@ -4087,15 +4116,16 @@
   },
   {
    "file": "include/pineforge/drawing.hpp",
-   "symbol": "root_",
+   "symbol": "file_",
    "scope": [
     "namespace pineforge #1",
     "namespace detail #1",
     "template < class Rec > class DrawingPages #1",
-    "void replace ( std :: uint32_t id , const Fields & fields ) #1"
+    "Index store ( Index index , std :: uint32_t id , const Rec & value ) #1",
+    "if constexpr ( label ) #1"
    ],
-   "cls": "assign",
-   "spelling": "root_ = . . .",
+   "cls": "grow",
+   "spelling": "file_ . append ( . . . )",
    "ordinal": 1
   },
   {
@@ -4110,20 +4140,6 @@
    ],
    "cls": "grow",
    "spelling": "text . resize ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/drawing.hpp",
-   "symbol": "file_",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace detail #1",
-    "template < class Rec > class DrawingPages #1",
-    "void write ( std :: uint32_t id , const Rec & value ) #1",
-    "if constexpr ( label ) #1"
-   ],
-   "cls": "grow",
-   "spelling": "file_ . append ( . . . )",
    "ordinal": 1
   },
   {
@@ -4265,11 +4281,24 @@
     "namespace pineforge #1",
     "namespace detail #2",
     "template < class Rec > class LegacyDrawingRecords #1",
+    "void archive ( std :: uint32_t id , Rec value ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "pages_ . emplace ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/drawing.hpp",
+   "symbol": "pages_",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace detail #2",
+    "template < class Rec > class LegacyDrawingRecords #1",
     "void append ( Rec && value , const std :: deque < std :: int32_t > & order , std :: size_t retire , int declared ) #1",
     "if ( pages_ ) #1"
    ],
-   "cls": "assign",
-   "spelling": "pages_ = . . .",
+   "cls": "grow",
+   "spelling": "pages_ . append ( . . . )",
    "ordinal": 1
   },
   {
@@ -4285,6 +4314,19 @@
    ],
    "cls": "grow",
    "spelling": "memory_ . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/drawing.hpp",
+   "symbol": "file",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace detail #2",
+    "struct DrawingLabelSource #1",
+    "static std :: shared_ptr < ScratchFile > spill ( const std :: string & text ) #1"
+   ],
+   "cls": "alloc",
+   "spelling": "make_shared",
    "ordinal": 1
   },
   {
@@ -4316,20 +4358,6 @@
   },
   {
    "file": "include/pineforge/drawing.hpp",
-   "symbol": "source",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace detail #2",
-    "template < > struct DrawingSlot < LabelRec > #1",
-    "DrawingSlot ( const DrawingSlot & other ) : logical_id ( other . logical_id ) , source ( other . source ) #1",
-    "else #1"
-   ],
-   "cls": "grow",
-   "spelling": "source . append ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/drawing.hpp",
    "symbol": "text",
    "scope": [
     "namespace pineforge #1",
@@ -4339,20 +4367,6 @@
    ],
    "cls": "assign",
    "spelling": "text = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/drawing.hpp",
-   "symbol": "source",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace detail #2",
-    "template < > struct DrawingSlot < LabelRec > #1",
-    "DrawingSlot ( std :: int32_t id , LabelRec && record , std :: shared_ptr < DrawingLabelSource > owner ) : logical_id ( id ) , value ( std :: move ( record ) ) , source ( std :: move ( owner ) ) #1",
-    "if ( ! text . empty ( ) && ! charge . acquire ( source -> budget , text . capacity ( ) ) ) #1"
-   ],
-   "cls": "grow",
-   "spelling": "source . append ( . . . )",
    "ordinal": 1
   },
   {
@@ -4377,7 +4391,7 @@
     "namespace detail #2",
     "template < > struct DrawingSlot < LabelRec > #1",
     "LabelRec load ( ScriptCacheCharge & pin ) const #1",
-    "if ( offset ) #1"
+    "if ( text_file ) #1"
    ],
    "cls": "grow",
    "spelling": "text . resize ( . . . )",
@@ -4391,7 +4405,7 @@
     "namespace detail #2",
     "template < > struct DrawingSlot < LabelRec > #1",
     "const LabelRec & borrow ( ) const #1",
-    "if ( offset ) #1"
+    "if ( text_file ) #1"
    ],
    "cls": "decl",
    "spelling": "std :: string",
@@ -4566,11 +4580,23 @@
     "namespace pineforge #1",
     "template < class Rec > class DrawingArena #1",
     "[ [ nodiscard ] ] DrawingAllocationResult try_alloc ( Rec r ) #1",
-    "if ( bound_config_ -> line_limit && required > peak ) #1",
-    "if ( excess < = live ) #1"
+    "if ( retire ) #1"
    ],
    "cls": "alloc",
    "spelling": "make_shared",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/drawing.hpp",
+   "symbol": "history",
+   "scope": [
+    "namespace pineforge #1",
+    "template < class Rec > class DrawingArena #1",
+    "[ [ nodiscard ] ] DrawingAllocationResult try_alloc ( Rec r ) #1",
+    "if ( retire ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "history . emplace ( . . . )",
    "ordinal": 1
   },
   {

@@ -33,7 +33,9 @@
 // last stamp (measured again below): BacktestEngine grows from 6576 to 7336 bytes, the members from
 // stream_phase_ on sit 760 bytes later, those before it up to 16 bytes earlier, and the consumer is
 // 200 bytes smaller.
-PF_STREAM_LAYOUT_STAMP(29u)
+// expectation corrected: 29u -> 30u, because drawing copies changed the layouts
+// of DrawingFile, DrawingLabelSource and DrawingSlot.
+PF_STREAM_LAYOUT_STAMP(30u)
 PF_STREAM_LAYOUT_SIZE(BacktestEngine, 7336)
 PF_STREAM_LAYOUT_MEMBER(BacktestEngine, active_equity_report_mode_, 1424, 4)
 PF_STREAM_LAYOUT_MEMBER(BacktestEngine, bar_magnifier_enabled_, 3152, 1)

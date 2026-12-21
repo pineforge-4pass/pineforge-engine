@@ -2221,7 +2221,11 @@ class RealTree(unittest.TestCase):
         # expectation corrected: 1631 -> 1764, because the regenerated manifest
         # lists the containers this release adds and drops those that no longer
         # exist; they remain OPEN.
-        expected_open = 1764
+        # expectation corrected: 1764 -> 1763, because DrawingSlot no longer
+        # appends to the shared source (U2467).
+        # expectation corrected: 1763 -> 1766, because the drawing spill file,
+        # staged history and shared mutex (U2791-U2793) remain OPEN.
+        expected_open = 1766
         self.assertEqual(c['OPEN'], expected_open)
         # Every matched entry is exactly one of PASS(bounded) / OPEN.
         self.assertEqual(c['PASS(bounded)'] + c['OPEN'], c['entries_matched'])
