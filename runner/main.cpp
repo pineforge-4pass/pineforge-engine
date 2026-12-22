@@ -1100,7 +1100,10 @@ void apply(Strategy &s, const Config &c, Cursor &cursor, const Json &frame) {
         if (chart_delivery(c)
             && !pineforge::native_calendar::follows_without_gap(*c.input_calendar, c.input_symbol, *c.input_clock,
                 cursor.bar_timestamp, b.timestamp, c.input_calendar_memo))
-            throw InputGap("input bar cadence must follow the configured input timeframe and session calendar");
+            throw InputGap(pineforge::native_calendar::gap_text(
+                "input bar cadence must follow the configured input timeframe and session calendar",
+                *c.input_calendar, pineforge::native_calendar::missing_bar(*c.input_calendar, c.input_symbol,
+                    *c.input_clock, cursor.bar_timestamp, b.timestamp, c.input_calendar_memo)));
         s.check(s.bar(s.state, &b));
         cursor.bar_timestamp = b.timestamp;
     } else if (type == "time") {

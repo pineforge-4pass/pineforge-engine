@@ -12423,9 +12423,9 @@ bool NativeExecutionConsumer::consume_confirmed_input(NativeStrategyHost& engine
                 || candidate->open_ms <= previous->open_ms
                 || candidate->last_traded_close_ms <= candidate->eligible_open_ms) {
                 processing_input_ = false;
-                present_refusal(engine,
-                    "native confirmed bar timestamp is out of order or off the input grid",
-                    RunFailureCode::stream_input_rejected);
+                present_refusal(engine, native_calendar::gap_text("native confirmed bar timestamp is out of order "
+                    "or off the input grid", calendar_, *calendar_successor < bar.timestamp ? calendar_successor
+                        : std::nullopt).c_str(), RunFailureCode::stream_input_rejected);
                 return false;
             }
         }
@@ -12472,8 +12472,8 @@ bool NativeExecutionConsumer::consume_confirmed_input(NativeStrategyHost& engine
             if (!native_calendar::closed_until(calendar_, engine.syminfo_, missing, previous,
                                                bar.timestamp, calendar_memo_)) {
                 processing_input_ = false;
-                present_refusal(engine, "native stream has an in-session gap",
-                                RunFailureCode::stream_input_rejected);
+                present_refusal(engine, native_calendar::gap_text("native stream has an in-session gap",
+                                    calendar_, missing).c_str(), RunFailureCode::stream_input_rejected);
                 return false;
             }
             if (missing > std::numeric_limits<std::int64_t>::max() - step) {
@@ -12535,10 +12535,9 @@ bool NativeExecutionConsumer::consume_confirmed_input(NativeStrategyHost& engine
                 }
                 const int64_t step = unit_ms * count;
                 expected_label = last_accepted_input_->open_ms + step;
-                // A raw label partition has no calendar successor, so its grid
-                // steps over the slots at which no bar is due: the night after
-                // an RTH 15:45 is skipped to Tue 09:30, while a missing bar
-                // that is due is still the gap refused below.
+                // A raw label partition has no calendar successor, so its grid steps
+                // over the slots at which no bar is due: the night after an RTH 15:45
+                // is skipped to Tue 09:30. A bar that is due is the gap refused below.
                 while (expected_label < bar.timestamp
                        && native_calendar::closed_until(calendar_, engine.syminfo_, expected_label,
                               last_accepted_input_->open_ms, bar.timestamp, calendar_memo_)) {
@@ -12551,9 +12550,8 @@ bool NativeExecutionConsumer::consume_confirmed_input(NativeStrategyHost& engine
                     expected_label += step;
                 }
             }
-            expected_label = native_calendar::next_open_with_bars(
-                calendar_, engine.syminfo_, input_tf_, expected_label,
-                last_accepted_input_->open_ms, bar.timestamp, calendar_memo_);
+            expected_label = native_calendar::next_open_with_bars(calendar_, engine.syminfo_, input_tf_,
+                expected_label, last_accepted_input_->open_ms, bar.timestamp, calendar_memo_);
             // A calendar successor can be spelled at either of its admitted
             // opens. The raw fallback above still requires its exact label.
             const bool clipped_successor = !uses_raw_label_partition()
@@ -12562,8 +12560,10 @@ bool NativeExecutionConsumer::consume_confirmed_input(NativeStrategyHost& engine
                 && interval->eligible_open_ms == expected_label;
             if (bar.timestamp != expected_label && !clipped_successor) {
                 processing_input_ = false;
-                present_refusal(engine, "native stream has an in-session gap",
-                                RunFailureCode::stream_input_rejected);
+                const auto missing = native_calendar::missing_bar(calendar_, engine.syminfo_, input_tf_,
+                    last_accepted_input_->open_ms, bar.timestamp, calendar_memo_);
+                present_refusal(engine, native_calendar::gap_text("native stream has an in-session gap",
+                                    calendar_, missing).c_str(), RunFailureCode::stream_input_rejected);
                 return false;
             }
         }

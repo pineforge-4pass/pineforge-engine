@@ -584,7 +584,11 @@ void test_stream_across_a_closed_session() {
         const int before = gapped.bars;
         // Tue 09:45 never arrived: 10:00 is refused, and nothing ran for it.
         CHECK(!gapped.stream_push_bar(rth_bar(et(1, 10, 0))));
-        CHECK(gapped.last_error() == "native stream has an in-session gap");
+        // expectation corrected: the first clause alone -> the whole text, because a
+        // refusal names the first missing bar and the lists that take a closed day.
+        CHECK(gapped.last_error() == "native stream has an in-session gap: the first missing bar opens at "
+            "2026-04-07 09:45 (America/New_York). If the market was closed, add a day off to the run's "
+            "session_holidays, or a short day with its hours to its session_corrections.");
         CHECK(gapped.bars == before);
         CHECK(push(gapped, et(1, 9, 45)));
         CHECK(gapped.bars == before + 1);

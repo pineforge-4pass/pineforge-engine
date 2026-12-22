@@ -402,6 +402,44 @@ def prove_weekend_bars(root, runner, library):
             assert database.execute("SELECT COUNT(*) FROM inputs").fetchone()[0] == 1, name
 
 
+def prove_listed_days(root, runner, oracle, library):
+    # A run goes on after a short day and a day off that it lists. Without the
+    # lists both refusals, the engine's and the runner's, name the first missing
+    # bar by the clock of the exchange, and the fields that take such days.
+    # 2025-01-13 is a Monday. The 14th ends at 12:00 and the 15th has no bars.
+    missing = (": the first missing bar opens at 2025-01-14 12:00 (America/New_York). If the market was closed, add "
+               "a day off to the run's session_holidays, or a short day with its hours to its session_corrections.")
+    rows = []
+    for first, count in (("2025-01-13T09:30", 26), ("2025-01-14T09:30", 10), ("2025-01-16T09:30", 26)):
+        opening = datetime.fromisoformat(first).replace(tzinfo=ZoneInfo("America/New_York"))
+        rows += [dict(ts_open=int((opening + index * timedelta(minutes=15)).timestamp() * 1000),
+                      o=100, h=102, l=99, c=101, v=1000) for index in range(count)]
+    for name, lists in (("listed", [["session_corrections", "20250114=0930-1200"], ["session_holidays", "20250115"]]),
+                        ("not-listed", [])):
+        target = root / f"days-{name}"
+        target.mkdir(parents=True, exist_ok=True)
+        config = dict(symbol="TEST:EXAMPLE", script_tf="15", timezone="America/New_York", chart_timezone="UTC",
+                      session="0930-1600", syminfo=lists, inputs=[], overrides=[])
+        warmup, feed, ledger = target / "warmup.csv", target / "feed.jsonl", target / "run.sqlite"
+        write_csv(warmup, rows[:26])
+        write_events(feed, [dict(type="bar", bar=bar) for bar in rows[26:]])
+        command = [runner, "run", "--strategy", library, "--warmup", warmup, "--feed", feed,
+                   "--ledger", ledger, "--mode", "bars"] + config_args(config)
+        if lists:
+            summary = checked(command)
+            assert summary["inputs_processed"] == summary["inputs_committed"] == 36, summary
+            continue
+        config_path = target / "config.json"
+        config_path.write_text(json.dumps(config))
+        direct = oracle_command(oracle, library, warmup, config_path, target / "actions.jsonl", "15")
+        result = subprocess.run(list(map(str, direct + ["--stream-feed", feed])), text=True, capture_output=True)
+        assert result.returncode == 1, result.stderr
+        assert "native stream has an in-session gap" + missing in result.stderr, result.stderr
+        result = subprocess.run(list(map(str, command)), text=True, capture_output=True)
+        require_refusal(result, "pineforge-live: input bar cadence must follow the configured input timeframe "
+                                "and session calendar" + missing)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("runner")
@@ -422,6 +460,7 @@ def main():
         prove_confirmed_reporter(root, args.oracle, args.library)
         prove_confirmed_runner(root, args.runner, args.oracle, args.library)
         prove_weekend_bars(root, args.runner, args.library)
+        prove_listed_days(root, args.runner, args.oracle, args.library)
         (root / "matrix.json").write_text(json.dumps(receipts, indent=2))
     print("chart-calendar boundary probe complete" if args.probe else "chart-calendar contract PASS", flush=True)
 

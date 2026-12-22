@@ -413,5 +413,13 @@ bool follows_without_gap(const SessionCalendar& calendar, const SymInfo& symbol,
 std::optional<int64_t> closed_until(const SessionCalendar& calendar, const SymInfo& symbol, int64_t ms,
                                     int64_t previous, int64_t at, SessionDayMemo& memo);
 
+// The first bar that is missing between those at `previous` and `next`, if one is.
+std::optional<int64_t> missing_bar(const SessionCalendar& calendar, const SymInfo& symbol, const Timeframe& tf,
+                                   int64_t previous, int64_t next, SessionDayMemo& memo);
+
+// The refusal of a gap: its `words`, then when the first `missing` bar opens by the
+// clock of the exchange, and the fields of a run that list a day off or a short day.
+std::string gap_text(const char* words, const SessionCalendar& calendar, std::optional<int64_t> missing);
+
 }  // inline namespace native_calendar_v2
 }  // namespace pineforge::native_calendar

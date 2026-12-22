@@ -76,6 +76,9 @@ struct Row {
     Opens opens;
     int refused;  // the first bar the stream refuses, or -1 when it takes them all
     int warm;     // the bars of the warmup when the others are pushed
+    // The first missing bar as the refusal names it. A bar can also be outside
+    // the hours, with none missing before it.
+    const char* missing = "";
 };
 
 NativeRunSpec spec_for(const Row& row, NativeSlotLabelPolicy policy) {
@@ -141,7 +144,12 @@ void check_pushed(const Row& row, NativeSlotLabelPolicy policy) {
     for (int i = row.warm; i < count && refused < 0; ++i)
         if (!host.stream_push_bar(bars[static_cast<std::size_t>(i)])) refused = i;
     const std::string text = refused < 0 ? "" : host.last_error();
-    expect(refused == row.refused && (refused < 0 || text == "native stream has an in-session gap"),
+    // expectation corrected: this clause alone -> the missing bar behind it, because
+    // the refusal names the first one. A sentence about the run's lists follows.
+    const std::string gap = "native stream has an in-session gap";
+    const std::string named = gap + ": the first missing bar opens at " + row.missing + " (UTC). ";
+    const bool right = *row.missing ? text.rfind(named, 0) == 0 : text == gap;
+    expect(refused == row.refused && (refused < 0 || right),
            row, place, "bar " + std::to_string(refused) + " '" + text + "'");
     // A bar taken is a bar the strategy sees.
     if (row.refused < 0 && std::string(row.input_tf) == row.script_tf && host.bars != count)
@@ -156,21 +164,22 @@ int main() {
         {"every day fed", "1700-1600", "60", "60",
          hourly(open, {Thu, Fri, Sat, Sun, NextMon, NextTue}), -1, 23},
         {"Friday to Monday", "1700-1600", "60", "60", hourly(open, {Thu, Fri, NextMon}), -1, 23},
-        {"a missing Tuesday", "1700-1600", "60", "60", hourly(open, {Mon, Wed}), 23, 23},
+        {"a missing Tuesday", "1700-1600", "60", "60", hourly(open, {Mon, Wed}), 23, 23, "2030-01-14 17:00"},
         // Saturday's first slot, then its third.
         {"a slot missing on a Saturday that has begun", "1700-1600", "60", "60",
-         without(hourly(open, {Fri, Sat}), 24), 24, 23},
-        {"a Saturday after a missing Friday", "1700-1600", "60", "60", hourly(open, {Thu, Sat}), 23, 23},
+         without(hourly(open, {Fri, Sat}), 24), 24, 23, "2030-01-18 18:00"},
+        {"a Saturday after a missing Friday", "1700-1600", "60", "60", hourly(open, {Thu, Sat}), 23, 23,
+         "2030-01-17 17:00"},
         // Friday's last bar, two bars of a Sunday, Monday's first bar.
         {"a special Sunday", "0915-1530", "15", "15",
          quarters({{Fri, 25}, {Sun, 2}, {NextMon, 1}}), -1, 24},
         {"a special Sunday without its first slot", "0915-1530", "15", "15",
-         without(quarters({{Fri, 25}, {Sun, 2}}), 25), 25, 24},
+         without(quarters({{Fri, 25}, {Sun, 2}}), 25), 25, 24, "2030-01-20 09:15"},
         {"a Saturday beside the named days", "1700-1600:23456", "60", "60",
          hourly(named, {Fri, Sat}), 23, 23},
         {"24x7, every day fed", "24x7", "60", "60", hourly(always, {Fri, Sat, Sun, NextMon}), -1, 24},
         {"24x7, a slot missing on a Saturday", "24x7", "60", "60",
-         without(hourly(always, {Fri, Sat}), 26), 26, 24},
+         without(hourly(always, {Fri, Sat}), 26), 26, 24, "2030-01-19 02:00"},
         {"daily bars, every day fed", "1700-1600", "1D", "1D",
          daily({Thu, Fri, Sat, Sun, NextMon, NextTue}), -1, 1},
         {"daily chart of hourly bars, every day fed", "1700-1600", "60", "1D",

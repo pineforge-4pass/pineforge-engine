@@ -34,8 +34,10 @@ struct Row {
     std::vector<std::pair<int, const char*>> own;  // dates with hours of their own
     // The first piece is history in every run.
     std::vector<Piece> pieces;
-    // The bar after a missing one: the run refuses it.
+    // The bar after a missing one: the run refuses it, and a live run names the
+    // first missing one.
     Stamp refused = 0;
+    const char* missing = "";
     const char* timeframe = "15";
 };
 
@@ -93,8 +95,9 @@ bool check(const Row& row, const Way& way) {
 
     const bool all = taken == bars.size();
     // A day or a week with the labels of the feed has words of its own.
-    const std::string words = step >= day && way.labels == NativeSlotLabelPolicy::FeedTolerant
+    std::string words = step >= day && way.labels == NativeSlotLabelPolicy::FeedTolerant
         ? "off the input grid" : "in-session gap";
+    if (way.live) words += std::string(": the first missing bar opens at ") + row.missing + " (UTC). ";
     const bool gap = host.last_error().find(words) != std::string::npos;
     // Refused history is refused as a whole: its text names the bar.
     const bool right = !row.refused ? all
@@ -135,9 +138,9 @@ std::vector<Row> closed_days() {
          {whole(9), {at(10, 1000), at(10, 1045)}, {at(10, 1200), at(10, 1245)}, whole(11)}},
         // A period is off when all of its dates are.
         {"a day off on a chart of days", one, {10}, {},
-         {{at(8, 930), at(9, 930)}, {at(11, 930), at(12, 930)}}, 0, "1D"},
+         {{at(8, 930), at(9, 930)}, {at(11, 930), at(12, 930)}}, 0, "", "1D"},
         {"a week off on a chart of weeks", one, {15, 16, 17, 18, 19}, {},
-         {{at(8, 930), at(8, 930)}, {at(22, 930), at(22, 930)}}, 0, "1W"},
+         {{at(8, 930), at(8, 930)}, {at(22, 930), at(22, 930)}}, 0, "", "1W"},
     };
 }
 
@@ -146,17 +149,18 @@ std::vector<Row> gaps() {
     const std::vector<std::pair<int, const char*>> early{{10, "0930-1300"}};
     return {
         {"a bar missing on an ordinary day", one, {10}, {},
-         {whole(8), {at(9, 930), at(9, 1045)}, {at(9, 1115), at(9, 1545)}}, at(9, 1115)},
-        {"an ordinary day missing before a day off", one, {10}, {}, {whole(8), whole(11)}, at(11, 930)},
+         {whole(8), {at(9, 930), at(9, 1045)}, {at(9, 1115), at(9, 1545)}}, at(9, 1115), "2001-01-09 11:00"},
+        {"an ordinary day missing before a day off", one, {10}, {}, {whole(8), whole(11)}, at(11, 930),
+         "2001-01-09 09:30"},
         {"a bar missing inside a short day", one, {}, early,
-         {whole(9), {at(10, 930), at(10, 1015)}, {at(10, 1045), at(10, 1245)}}, at(10, 1045)},
+         {whole(9), {at(10, 930), at(10, 1015)}, {at(10, 1045), at(10, 1245)}}, at(10, 1045), "2001-01-10 10:30"},
         {"the last bar of a short day missing", one, {}, early,
-         {whole(9), {at(10, 930), at(10, 1230)}, whole(11)}, at(11, 930)},
-        {"a day missing, nothing listed", one, {}, {}, {whole(9), whole(11)}, at(11, 930)},
+         {whole(9), {at(10, 930), at(10, 1230)}, whole(11)}, at(11, 930), "2001-01-10 12:45"},
+        {"a day missing, nothing listed", one, {}, {}, {whole(9), whole(11)}, at(11, 930), "2001-01-10 09:30"},
         {"an ordinary day missing on a chart of days", one, {10}, {},
-         {{at(8, 930), at(8, 930)}, {at(11, 930), at(11, 930)}}, at(11, 930), "1D"},
+         {{at(8, 930), at(8, 930)}, {at(11, 930), at(11, 930)}}, at(11, 930), "2001-01-09 09:30", "1D"},
         {"a week with one trading date missing", one, {15, 16, 17, 18}, {},
-         {{at(8, 930), at(8, 930)}, {at(22, 930), at(22, 930)}}, at(22, 930), "1W"},
+         {{at(8, 930), at(8, 930)}, {at(22, 930), at(22, 930)}}, at(22, 930), "2001-01-15 09:30", "1W"},
     };
 }
 
@@ -172,10 +176,11 @@ std::vector<Row> evenings() {
         {"a day off before a weekend", two, {12}, {}, {morning(11), morning(15)}},
         {"a day off after a weekend", two, {15}, {}, {morning(12), evening(12), morning(16)}},
         {"a part of the evening before a day off missing", two, {10}, {},
-         {morning(9), {at(9, 1500), at(9, 2000)}, morning(11)}, at(11, 845)},
+         {morning(9), {at(9, 1500), at(9, 2000)}, morning(11)}, at(11, 845), "2001-01-09 20:15"},
         {"a part of a day off's own evening missing", two, {10}, {},
-         {morning(9), evening(9), {at(10, 2000), at(11, 445)}, morning(11)}, at(10, 2000)},
-        {"an evening missing beside no day off", two, {10}, {}, {morning(8), morning(9)}, at(9, 845)},
+         {morning(9), evening(9), {at(10, 2000), at(11, 445)}, morning(11)}, at(10, 2000), "2001-01-10 15:00"},
+        {"an evening missing beside no day off", two, {10}, {}, {morning(8), morning(9)}, at(9, 845),
+         "2001-01-08 15:00"},
     };
 }
 
@@ -200,7 +205,8 @@ std::vector<Row> named_evenings() {
          {morning(9), evening(9), morning(12)}},
         {"Friday's evening alone, then a day alone", two, {}, {{15, "1500-0500"}, {16, "0845-1345"}},
          {morning(12), evening(12), morning(16)}},
-        {"the evening missing that is named", two, {}, around, {morning(9), morning(11)}, at(11, 845)},
+        {"the evening missing that is named", two, {}, around, {morning(9), morning(11)}, at(11, 845),
+         "2001-01-09 15:00"},
     };
 }
 }  // namespace
