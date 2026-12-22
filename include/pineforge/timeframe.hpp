@@ -24,8 +24,6 @@ inline constexpr int64_t kMsPerDay  = 86400000;
 // TradingView measured 2026-11-28: timeframe.in_seconds("1M") = 2628003, "2M" = 5256006, "12M" = 31536036.
 inline constexpr int kNominalSecondsPerMonth = 2628003;
 
-// ─── AggregatedBar ─────────────────────────────────────────────────────────────
-
 // Which of the bars to come only merge into the bucket in progress: each one
 // whose successor opens before `until`, while the bucket holds fewer than
 // `below` bars with it. No bar when nobody has said so.
@@ -33,6 +31,8 @@ struct MergeRange {
     int64_t until = std::numeric_limits<int64_t>::min();
     int below = std::numeric_limits<int>::max();
 };
+
+// ─── AggregatedBar ─────────────────────────────────────────────────────────────
 
 struct AggregatedBar {
     Bar bar;
