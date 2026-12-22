@@ -1625,6 +1625,7 @@ double BacktestEngine::marked_equity_at(double price, double fx) const {
         || (position_side_ == PositionSide::FLAT) != pyramid_entries_.empty())
         return std::numeric_limits<double>::quiet_NaN();
     double fees = 0.0;
+    order_action::count_work(&order_action::TradeWork::listed, pyramid_entries_.size());
     for (const auto& lot : pyramid_entries_) {
         if (!std::isfinite(lot.qty) || lot.qty == 0.0)
             return std::numeric_limits<double>::quiet_NaN();

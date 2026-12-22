@@ -7068,6 +7068,7 @@ NativePhysicalPosition NativeExecutionConsumer::position(const BacktestEngine& e
         order_action::BookSteps fallback{spec ? spec->quantity_grid.value_or(0.0) : 0.0};
         detail::LotTotals::Balance balance;
         order_machine::EntryValue entries;
+        order_action::count_work(&order_action::TradeWork::listed, engine.pyramid_entries_.size());
         for (const auto& lot : engine.pyramid_entries_) {
             if (!balance.try_add(lot.qty, unit).steps) return std::nullopt;
             entries.add(lot.price, lot.qty);
@@ -9634,8 +9635,11 @@ void NativeExecutionConsumer::publish_settled_execution(
 
     const auto& applied = std::get<native_order::ExecutionAppliedEvent>(
         requests_.history_at(notification.history_index));
+    // Both numbers go over every open lot, and only a kept row holds them.
+    const bool kept = retention() != NativeEventRetention::Window;
     record_execution_account(engine, applied,
-        engine.marked_equity_at(applied.resolved_price, execution_fx), position(engine).signed_units);
+        kept ? engine.marked_equity_at(applied.resolved_price, execution_fx) : 0.0,
+        kept ? position(engine).signed_units : 0.0);
     if (call) {
         notification.margin_call_index = record_margin_call(engine, applied, *call);
         if (failed() || !notification.margin_call_index)
