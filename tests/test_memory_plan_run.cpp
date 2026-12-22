@@ -290,6 +290,18 @@ int main() try {
             ok &= measured(std::to_string(lots) + " lots, " + std::to_string(exits) + " exits", host,
                            static_cast<std::size_t>(lots) + 5, lots, 0).within();
         }
+    {
+        // A host without work files: the order tables are one block in memory.
+        state(kEntry + "," + kExit + "," + kClose);
+        Lots host(1, 1);
+        BacktestEngine& handle = host;
+        pf_scratch_tables_v1 tables{};
+        tables.struct_size = sizeof tables;
+        tables.version = 1;
+        tables.backend = PF_SCRATCH_TABLE_BOUNDED_MEMORY;
+        require(strategy_set_scratch_tables_v1(&handle, &tables) == 0, "NOT COMPARED tables refused");
+        ok &= measured("order tables in memory", host, 6, 1, 0).within();
+    }
 
     const auto label = std::to_string(kIdBytes);
     const auto orders = [](int names, std::uint32_t open) {

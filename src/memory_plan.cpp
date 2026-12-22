@@ -9,7 +9,9 @@
 #include "report_scratch.hpp"
 #include "report_sink_writer.hpp"
 
+#include <pineforge/detail/scratch_defaults.hpp>
 #include <pineforge/detail/scratch_file.hpp>
+#include <pineforge/detail/scratch_slab.hpp>
 #include <pineforge/memory_plan.h>
 
 #include <algorithm>
@@ -143,6 +145,14 @@ detail::MemoryParts NativeExecutionConsumer::memory_parts(
         2 * Text::chunk_bytes + 2 * Text::time_work_bytes + Text::path_bytes,
         // The metric fold, its curve reader, two curve writers and one window.
         5 * report_sink::kScratchBlockBytes);
+    // A host without work files gets its order tables as one block, held for the whole run.
+    auto tables = engine.scratch_table_config_;
+    if (tables.backend == ScratchTableBackend::bounded_memory) {
+        const auto& m = tables.manifest; // no maximum at all selects this run's own
+        if (!(m.K_q | m.B_q | m.K_e | m.B_e | m.K_c | m.B_c | m.U | m.B_U | m.V | m.B_V | m.R))
+            tables.manifest = default_scratch_manifest(run.bars);
+        fixed = plus(fixed, compute_layout(tables.manifest).slab_size, 2 * kScratchPageSize);
+    }
     const auto& sink = engine.report_sink_state_;
     if (sink.enabled)
         fixed = plus(fixed, 2 * report_sink::kWriterBytes, Text::sink_path_bytes,
