@@ -627,9 +627,9 @@ halts keeps its own price in the event, but the hook runs at the next halt,
 where an eligible reply can trade in the second round.
 
 `on_native_bar_open` fires at the modeled opening, before that point's matching
-pass (`native_execution_consumer.cpp:9956`). **Lookahead warning:** the
+pass (`native_execution_consumer.cpp:9992`). **Lookahead warning:** the
 `Bar` it receives is the *complete* script bar — the consumer has already set
-`engine.current_bar_ = open_view` (`native_execution_consumer.cpp:9865-9869`), the
+`engine.current_bar_ = open_view` (`native_execution_consumer.cpp:9901-9905`), the
 complete bar unless the spec asks for `NativeOpenBarView::OpenOnly` — so its
 high, low and close are the finished bar's, not what is known at the open. A
 host that must decide on open-only information reads
@@ -1852,7 +1852,7 @@ default, set while no run is active — because each row is a full
 the live state, not the run's length: the closed rows enter through a running
 digest). With the switch on,
 one row follows each point and includes the position peaks reached so far
-(`record_script_report_point`, `native_execution_consumer.cpp:10860-10907`), so
+(`record_script_report_point`, `native_execution_consumer.cpp:10896-10943`), so
 
 ```text
 broker_state_hash_len == equity_curve_len == script_bars_processed
@@ -2847,7 +2847,7 @@ Only completed buckets are published, so this recipe has no lookahead by
 construction. It is the same class the kernel's own subscription evaluator
 aggregates with, and the one the kernel's `script_bucket_completions` query
 feeds when the Pine scheduler asks how its input span buckets
-(`ScriptBucketCursor::next` `native_execution_consumer.cpp:16536-16553`). What it does
+(`ScriptBucketCursor::next` `native_execution_consumer.cpp:16572-16589`). What it does
 **not** give you is what a
 declared subscription does: an `authoritative_bars` feed, the `gaps` and
 `lookahead` delivery rules, the lazy-seal chronology, a C spelling, and the
@@ -3425,10 +3425,10 @@ A native C++ host can submit or replace a `BindOpenings` close with either an
 inline list or an external reader. The order core freezes the accepted handles
 in canonical order. The continuation hash includes the same count and handles
 in either form, both for the request owner (`hash_owner`,
-`src/native_execution_consumer.cpp:1454-1483`) and for its authority (`hash_authority`,
-`src/native_execution_consumer.cpp:1551-1594`). Two such closes share a sibling claim
+`src/native_execution_consumer.cpp:1465-1494`) and for its authority (`hash_authority`,
+`src/native_execution_consumer.cpp:1562-1605`). Two such closes share a sibling claim
 only when their cycles and canonical lists match (`same_reduction_scope`,
-`src/native_execution_consumer.cpp:1355-1390`). If a required handle cannot be read,
+`src/native_execution_consumer.cpp:1366-1401`). If a required handle cannot be read,
 the hash or sizing call reports the failure without returning a partial result.
 The host builds its opening observations from the supplied handles. C callers
 pass them as an array of opening incarnation numbers in `owner_incarnations`
