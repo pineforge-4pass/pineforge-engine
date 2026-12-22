@@ -47,7 +47,9 @@ if(PINEFORGE_BUILD_BATCH_RUNNER)
                         ${case} $<TARGET_FILE:pineforge-run> $<TARGET_FILE:batch_aux_security_strategy>
                         $<TARGET_FILE:run_json_stdout_strategy>)
             endforeach()
-            if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            # The number is that of the plain program, so not under a checker that adds its own.
+            if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT PINEFORGE_ENABLE_SANITIZERS
+               AND NOT PINEFORGE_ENABLE_COVERAGE AND NOT PINEFORGE_LIVE_TSAN)
                 # It holds the whole engine, as a released module does.
                 add_library(batch_process_memory_strategy MODULE
                     ${PROJECT_SOURCE_DIR}/tests/batch_process_memory_strategy.cpp)
@@ -55,11 +57,17 @@ if(PINEFORGE_BUILD_BATCH_RUNNER)
                 target_link_options(batch_process_memory_strategy PRIVATE
                     "-Wl,--whole-archive" "$<TARGET_FILE:pineforge>" "-Wl,--no-whole-archive")
                 target_compile_options(batch_process_memory_strategy PRIVATE -ffp-contract=off)
-                # A row symbols_N_B has N other symbols with B bars each.
-                foreach(case plan_bars plan_only plan_unknown plan_sums plan_refused
-                             limit_refused limit_usage limit_missing limit_parts limit_minimum limit_at_once
-                             limit_throws limit_noexcept trades symbols_1_100000 symbols_2_100000
-                             symbols_5_100000 symbols_10_100000 symbols_10_200000)
+                # A row symbols_N_B has N other symbols with B bars each, a row files_B_N a chart with B bars and N other symbols.
+                # By hand: trades_100000, jailed_trades_100000, files_100000_10, times, and files_series_100000 with the
+                # library of limit_outputs.
+                foreach(case plan_bars plan_only plan_unknown plan_sums plan_refused counts_grid counts_symbols counts_refused
+                             number_starts number_settings number_targets limit_refused limit_usage limit_missing limit_parts
+                             limit_minimum limit_at_once limit_throws limit_noexcept limit_files record entrypoint
+                             trades_25000 files_20000_2 symbols_0_100000 symbols_1_100000 symbols_2_100000
+                             symbols_5_100000 symbols_10_100000 symbols_10_200000
+                             jailed_grid jailed_area jailed_small_area jailed_report jailed_trades_20000
+                             jailed_symbols_1_100000 jailed_symbols_2_100000 jailed_symbols_5_100000
+                             jailed_symbols_10_100000)
                     add_test(NAME test_batch_process_memory_${case}
                         COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_process_memory.py
                             ${case} $<TARGET_FILE:pineforge-run> $<TARGET_FILE:batch_process_memory_strategy>
@@ -71,6 +79,8 @@ if(PINEFORGE_BUILD_BATCH_RUNNER)
                             limit_outputs $<TARGET_FILE:pineforge-run> $<TARGET_FILE:outputs_series_fixture_strategy>
                             $<TARGET_FILE:run_json_stdout_strategy>)
                 endif()
+            endif()
+            if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
                 # One strategy that records outputs, in a library with and in one without a report sink.
                 foreach(module batch_outputs_strategy batch_outputs_without_sink_strategy)
                     add_library(${module} MODULE ${PROJECT_SOURCE_DIR}/tests/batch_outputs_strategy.cpp)
@@ -81,14 +91,20 @@ if(PINEFORGE_BUILD_BATCH_RUNNER)
                 endforeach()
                 target_link_options(batch_outputs_without_sink_strategy PRIVATE
                     "-Wl,--version-script=${PROJECT_SOURCE_DIR}/tests/batch_outputs_without_sink.exports")
-                foreach(case bytes refusals files open_files limit_without_sink memory number)
+                set(_pf_outputs_cases bytes refusals open_files)
+                if(TARGET batch_process_memory_strategy)
+                    list(APPEND _pf_outputs_cases files limit_without_sink memory number) # these count memory too
+                endif()
+                foreach(case IN LISTS _pf_outputs_cases)
                     add_test(NAME test_batch_outputs_${case}
                         COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_outputs.py
                             ${case} $<TARGET_FILE:pineforge-run> $<TARGET_FILE:batch_outputs_strategy>
                             $<TARGET_FILE:batch_outputs_without_sink_strategy>)
                 endforeach()
-                set_tests_properties(test_batch_outputs_memory test_batch_outputs_number PROPERTIES
-                    LABELS "slow;mem")
+                if(TARGET batch_process_memory_strategy)
+                    set_tests_properties(test_batch_outputs_memory test_batch_outputs_number PROPERTIES
+                        LABELS "slow;mem")
+                endif()
             endif()
             foreach(case magnifier_samples warmup repeats magnifier_not_set magnifier_false)
                 add_test(NAME test_batch_count_${case}

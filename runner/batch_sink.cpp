@@ -35,8 +35,18 @@ Column::Column(const string& dir) {
 }
 void Column::append(string_view row) {
     if (!file_) {
-        if (size++) memory_ += ',';
-        memory_ += row;
+        const auto length = row.size() + 1;
+        if (pieces_.empty() || pieces_.back().capacity() - pieces_.back().size() < length) {
+            // The first pieces are small: a report can have many short lists.
+            const auto next = pieces_.empty() ? std::size_t{1024}
+                                              : std::min(piece_bytes, 2 * pieces_.back().capacity());
+            string piece;
+            piece.reserve(std::max(next, length));
+            pieces_.push_back(std::move(piece));
+        }
+        auto& piece = pieces_.back();
+        if (size++) piece += ',';
+        piece += row;
         return;
     }
     auto f = file_.get();
@@ -58,7 +68,7 @@ Value Column::read() {
 }
 void Column::publish(int fd) {
     if (!file_) {
-        write_all(fd,memory_);
+        for (const auto& piece : pieces_) write_all(fd,piece);
         return;
     }
     // Replace only the inter-record separators, withhold the final LF.

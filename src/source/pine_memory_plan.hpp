@@ -17,6 +17,8 @@ struct PineMemoryPlan {
 private:
     // Bytes of one row in the lists of past callers, which lie on disk.
     static std::uint64_t past_caller_row() noexcept;
+    // The settings of this run let the script calculate once for each bar.
+    static bool one_calculation(const PineStrategyHost& host) noexcept;
     static void positions_and_orders(const PineStrategyHost& host,
                                      const ::pineforge::detail::MemoryRun& run,
                                      std::optional<std::uint64_t> longest_label,

@@ -28,7 +28,7 @@ struct OpenPlace {
     static constexpr std::uint32_t lots = 1u << 4;          // more open lots than position_bytes counts
     static constexpr std::uint32_t labels = 1u << 6;        // an id or comment longer than counted
     static constexpr std::uint32_t orders = 1u << 7;        // more waiting orders than order_bytes counts
-    static constexpr std::uint32_t lists = 1u << 8;         // lists or texts that list_bytes leaves out
+    static constexpr std::uint32_t lists = 1u << 8;         // objects, lists or texts that list_bytes leaves out
 };
 
 struct MemoryParts {

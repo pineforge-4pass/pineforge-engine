@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-#include "batch.hpp"
+#include "batch_memory.hpp"
 #include <regex>
 
 namespace pineforge::batch {
@@ -250,14 +250,16 @@ Value fingerprint(const Options& o, const Inputs& in, const Run& run, const Valu
         auto strategy = seed();
         Value inputs = o.inputs, overrides = o.overrides;
         for (const auto& key : overrides.keys) strategy[key] = overrides.at(key);
+        // The source itself is only read for a library without a settings receipt.
+        const bool receipt = PF_BATCH_OPTION(run.lib, strategy_settings_api_version) != nullptr;
         string cpp;
         Value digest;
         if (!o.cpp.empty()) {
-            cpp = read_file(o.cpp);
-            digest = sha(cpp);
+            if (!receipt) cpp = read_file(o.cpp);
+            digest = receipt ? file_sha(o.cpp) : sha(cpp);
         }
         Value declared, resolution;
-        if (PF_BATCH_OPTION(run.lib, strategy_settings_api_version)) {
+        if (receipt) {
             declared = declarations(o, run.settings, inputs);
             settings(strategy, overrides, run.settings);
         } else {
@@ -285,7 +287,7 @@ Value fingerprint(const Options& o, const Inputs& in, const Run& run, const Valu
         return fp;
     } catch (const std::bad_alloc&) {
         // Under a memory limit a report is complete or it is a failure.
-        if (o.selected || o.process_limit) throw;
+        if (o.selected || o.limited()) throw;
         return {};
     } catch (const std::exception&) {
         if (o.selected) throw;

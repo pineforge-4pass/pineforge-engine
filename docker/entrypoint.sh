@@ -12,7 +12,7 @@
 # Mount points:
 #   /in/strategy.pine  user's PineScript v6 source   (preferred)
 #   /in/strategy.cpp   pre-transpiled TU             (back-compat; used if no .pine)
-#   /in/ohlcv.csv      required (unless transpile-only): timestamp,open,high,low,close,volume
+#   /in/ohlcv.csv      required (unless transpile-only or memory plan): timestamp,open,high,low,close,volume
 #   (provide exactly one of strategy.pine / strategy.cpp)
 #
 # Transpile-only mode:
@@ -119,14 +119,14 @@
 #   4  backtest, compile-guard or build-only request/manifest failure
 #   5  transpile failure (unsupported Pine construct or syntax error)
 #
-# Memory and scratch controls (environment): PINEFORGE_COMMAND_SCRATCH_MAX_BYTES
-# caps the bytes the command-store scratch may extend (one thread, in total);
-# TMPDIR picks the disk-backed scratch directory (PINEFORGE_COMMAND_SCRATCH_DIR: command stores only);
-# PF_SCRATCH_ARENA_FD=5 with PF_SCRATCH_ARENA_BYTES supplies an inherited arena,
-# PF_SCRATCH_ARENA_JAILED=1 requires a sealed memfd, and PF_SCRATCH_WINDOW_BYTES
-# (default 32 MiB) caps what is mapped at once; PINEFORGE_RUN_JSON_PROFILE=jailed
-# selects the bounded-memory profile. Defaults, units and limits:
-# docs/pages/memory-management.md in the engine repository.
+# Memory and scratch controls (environment): PINEFORGE_MEMORY_PLAN=1 prints what the run and its container can need and
+# runs nothing (a chart is optional); PINEFORGE_PROCESS_MEMORY_LIMIT_BYTES (memory) and PINEFORGE_WORK_FILE_LIMIT_BYTES (its
+# work files), each auto or a number, are for the run, not for the compiler; PINEFORGE_MEMORY_RECORD names a file for one line
+# about the run. PINEFORGE_COMMAND_SCRATCH_MAX_BYTES caps the bytes the command-store scratch may extend (one thread, in total);
+# TMPDIR picks the disk-backed scratch directory (PINEFORGE_COMMAND_SCRATCH_DIR: command stores only); PF_SCRATCH_ARENA_FD=5 with
+# PF_SCRATCH_ARENA_BYTES supplies an inherited arena, PF_SCRATCH_ARENA_JAILED=1 requires a sealed memfd, and PF_SCRATCH_WINDOW_BYTES
+# (default 32 MiB) caps what is mapped at once; PINEFORGE_RUN_JSON_PROFILE=jailed selects the bounded-memory profile.
+# Defaults, units and limits: docs/pages/memory-management.md in the engine repository.
 set -euo pipefail
 
 PREFIX="${PINEFORGE_PREFIX:-/opt/pineforge}"
@@ -460,7 +460,7 @@ else
     exit 2
 fi
 
-if [[ ! -f "${OHLCV}" ]]; then
+if [[ ! -f "${OHLCV}" && ! "${PINEFORGE_MEMORY_PLAN:-}" =~ ^(1|true|yes|on)$ ]]; then
     echo "error: missing /in/ohlcv.csv (mount with -v path/to/ohlcv.csv:/in/ohlcv.csv:ro)" >&2
     exit 2
 fi
@@ -941,6 +941,11 @@ ENGINE_ARGV=("${PREFIX}/bin/pineforge-run"
     --generated-cpp     "${SRC}" \
     --transpiled        "${TRANSPILED}" \
     ${extra[@]+"${extra[@]}"})
+# PINEFORGE_MEMORY_PLAN: a plan in place of the run. Without a chart it counts none of its bars.
+if [[ "${PINEFORGE_MEMORY_PLAN:-}" =~ ^(1|true|yes|on)$ ]]; then
+    ENGINE_ARGV+=(--memory-plan)
+    if [[ ! -f "${OHLCV}" ]]; then ENGINE_ARGV+=(--ohlcv ""); fi
+fi
 if [[ "${BUILD_ONLY}" == "true" ]]; then
     run_engine_step manifest "${WORK}" "${SRC}" "${SO}" \
         "${OHLCV}" "${BOUND_INVENTORY}" "${ENGINE_FAILURE_STATUS}" "${ENGINE_ARGV[@]}" \

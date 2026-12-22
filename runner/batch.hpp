@@ -127,11 +127,22 @@ struct Options {
     string metrics;
     bool outputs = false;
     bool jailed = false, capabilities = false, supervised = false;
-    std::optional<std::uint64_t> live_limit, memory_limit, process_limit;
-    bool memory_plan = false;
+    std::optional<std::uint64_t> live_limit, memory_limit, process_limit, work_limit;
+    bool process_limit_auto = false, work_limit_auto = false, memory_plan = false, memory_record = false;
+    bool channel = false; // asked for beside a plan, which counts it and does not open it
+    std::optional<std::uint64_t> chart_bars, aux_bars; // a plan takes them in place of a file
+    std::optional<std::uint64_t> area; // the size of a scratch area that the caller has made
+    bool rows_out = false; // the rows of the report go to a descriptor of the caller
     int sink_fd = -1, output = -1;
     std::shared_ptr<SinkWriter> private_writer;
+    bool limited() const { return process_limit_auto || process_limit; }
+    bool counted() const { return memory_plan || memory_record || limited(); }
+    bool work_limited() const { return work_limit_auto || work_limit; }
+    // A jailed run writes no file, so the text of its report waits in memory.
+    bool keeps_text() const { return jailed && !rows_out; }
 };
+// The engine reads its limit for work files here, always as a plain number.
+constexpr auto work_limit_variable = "PINEFORGE_WORK_FILE_LIMIT_BYTES";
 
 // A script holds tagged absolute readings, never durations or report fields.
 class Clock {
@@ -192,8 +203,10 @@ Value install_feeds(const Library&, pf_strategy_t, const Inputs&);
 // the first report byte is committed, without retaining the curve in a DOM.
 class Column {
     std::unique_ptr<std::FILE, decltype(&std::fclose)> file_{nullptr, &std::fclose};
-    string memory_;
+    // Without a file. A full piece stays where it is, so the text is there once.
+    vector<string> pieces_;
 public:
+    static constexpr std::size_t piece_bytes = 16 * 1024;
     std::size_t size = 0;
     explicit Column(const string& directory);
     void append(string_view row);
@@ -206,6 +219,7 @@ struct Report {
     Column trades, equity;
     // The lists of the recorded outputs come behind the end, each with the text after it.
     vector<std::pair<Column, string>> lists;
+    std::optional<int64_t> closed; // trades, without those still open at the end
     explicit Report(const string& dir) : trades(dir), equity(dir) {}
     string& tail() { return lists.empty() ? end : lists.back().second; }
     void publish(int fd);

@@ -342,6 +342,7 @@ Report assemble(const Options& o, const Inputs& inputs, const Run& run, double e
     }
     Rows rows(result, replay.get(), outputs ? &*outputs : nullptr);
     rows.load(run.capture, o, run.lib, run.state, run.report);
+    result.closed = rows.closed;
     if (run.extent) {
         rows.first.time_ms = run.extent->first;
         rows.last.time_ms = run.extent->second;

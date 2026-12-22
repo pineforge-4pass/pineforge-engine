@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-#include "batch.hpp"
+#include "batch_memory.hpp"
 #include <pineforge/timeframe.hpp>
 #include <cerrno>
 #include <chrono>
@@ -117,13 +117,23 @@ std::optional<int64_t> env_limit(const char* name) {
     if (const auto value = std::getenv(name)) return integer(name, value);
     return std::nullopt;
 }
-std::uint64_t memory_bytes(const string& option, string_view s) {
+// Digits only.
+std::uint64_t whole(const string& option, string_view s, const string& unit, std::uint64_t most) {
     std::uint64_t n{};
     const auto end = s.data() + s.size();
     const auto parsed = std::from_chars(s.data(), end, n);
-    if (parsed.ec != std::errc{} || parsed.ptr != end)
-        invalid_request("error: " + option + " requires a whole number of bytes up to 18446744073709551615", 2);
+    if (parsed.ec != std::errc{} || parsed.ptr != end || n > most)
+        invalid_request("error: " + option + " requires " + unit + " up to " + std::to_string(most), 2);
     return n;
+}
+std::uint64_t memory_bytes(const string& option, string_view s) {
+    return whole(option, s, "a whole number of bytes", UINT64_MAX);
+}
+// A limit in bytes, or the word for the number that the program works out itself.
+void set_limit(const string& option, string_view s, std::optional<std::uint64_t>& bytes, bool& automatic) {
+    bytes.reset();
+    automatic = s == "auto";
+    if (!automatic) bytes = whole(option, s, "auto or a whole number of bytes", UINT64_MAX);
 }
 // Digits only, like the memory limit. A count below the smallest is raised to it.
 int run_count(const string& option, string_view s, int smallest) {
@@ -143,6 +153,21 @@ bool aliases(int left, int right) {
     return left == right || (!::fstat(left,&a) && !::fstat(right,&b) &&
                             a.st_dev == b.st_dev && a.st_ino == b.st_ino);
 }
+constexpr auto memory_record_option = "--memory-record";
+constexpr auto memory_record_variable = "PINEFORGE_MEMORY_RECORD";
+// Looked for before the options are read, so that the record also tells of an
+// option that is refused. The flag wins, the last one if there are several.
+void start_memory_record(int argc, char** argv) {
+    std::optional<string> path;
+    if (const auto value = std::getenv(memory_record_variable)) path = value;
+    const string assigned = string(memory_record_option) + "=";
+    for (int i = 1; i < argc; ++i) {
+        const string token = argv[i];
+        if (token == memory_record_option && i+1 < argc) path = argv[++i];
+        else if (token.compare(0, assigned.size(), assigned) == 0) path = token.substr(assigned.size());
+    }
+    if (path) open_memory_record(*path);
+}
 int private_fd(const char* name) {
     auto s = env(name);
     int result = -1;
@@ -152,25 +177,32 @@ int private_fd(const char* name) {
     return result;
 }
 
-// The public channel belongs to the installed supervisor. Its child is this
-// same executable with private writers, never a second backtest implementation.
-int dispatch_channel(int argc, char** argv) {
-    static const std::set<string_view> controls = {
-        "--report-channel","--terminal-status-fd","--report-max-bytes","--diagnostic-max-bytes",
-        "--channel-wall-ms","--channel-stall-ms","--post-exit-drain-ms","--stop-grace-ms",
-        "--planned-sink-bytes","--attempt-id","--host-attestation-fd","--test-only-host-attestation-fd"};
-    bool requested = false;
+const std::set<string_view> controls = {
+    "--report-channel","--terminal-status-fd","--report-max-bytes","--diagnostic-max-bytes",
+    "--channel-wall-ms","--channel-stall-ms","--post-exit-drain-ms","--stop-grace-ms",
+    "--planned-sink-bytes","--attempt-id","--host-attestation-fd","--test-only-host-attestation-fd"};
+// Whether one of these options is on the command line.
+bool has_option(int argc, char** argv, const std::set<string_view>& options) {
+    for (int i = 1; i < argc; ++i) {
+        string_view arg(argv[i]);
+        if (arg == "--") break;
+        if (options.count(arg.substr(0,arg.find('=')))) return true;
+    }
+    return false;
+}
+bool channel_requested(int argc, char** argv) {
     for (auto name : {"PINEFORGE_REPORT_CHANNEL","PINEFORGE_TERMINAL_STATUS_FD",
                       "PINEFORGE_REPORT_MAX_BYTES","PINEFORGE_DIAGNOSTIC_MAX_BYTES","PINEFORGE_CHANNEL_WALL_MS",
                       "PINEFORGE_CHANNEL_STALL_MS","PINEFORGE_CHANNEL_POST_EXIT_DRAIN_MS","PINEFORGE_CHANNEL_STOP_GRACE_MS",
                       "PINEFORGE_REPORT_PLANNED_SINK_BYTES","PINEFORGE_REPORT_ATTEMPT_ID","PINEFORGE_REPORT_HOST_ATTESTATION_FD"})
-        if (std::getenv(name)) requested = true;
-    for (int i = 1; !requested && i < argc; ++i) {
-        string_view arg(argv[i]);
-        if (arg == "--") break;
-        requested = controls.count(arg.substr(0,arg.find('='))) != 0;
-    }
-    if (!requested) return -1;
+        if (std::getenv(name)) return true;
+    return has_option(argc,argv,controls);
+}
+// The public channel belongs to the installed supervisor. Its child is this
+// same executable with private writers, never a second backtest implementation.
+// A memory plan counts the supervisor and starts none.
+int dispatch_channel(int argc, char** argv) {
+    if (!channel_requested(argc,argv) || has_option(argc,argv,{"--memory-plan"})) return -1;
     namespace fs = std::filesystem;
     std::error_code ec;
     auto self = fs::read_symlink("/proc/self/exe",ec);
@@ -286,9 +318,20 @@ Options options(int argc, char** argv, int output, bool supervised,
         else if (key == "--limit-output-series") o.series_limit = integer(key, arg());
         else if (key == "--limit-map-pairs") o.map_limit = integer(key, arg());
         else if (key == "--limit-ta-lookback") o.lookback = integer(key, arg());
-        else if (key == "--memory-limit" || key == "--process-memory-limit") {
+        else if (key == "--memory-limit" || key == "--process-memory-limit" || key == "--work-file-limit" ||
+                 key == "--chart-bars" || key == "--aux-bars") {
             if (equals == token.npos && i+1 == argc) invalid_request("error: " + key + " requires a value", 2);
-            (key == "--memory-limit" ? o.memory_limit : o.process_limit) = memory_bytes(key, arg());
+            if (key == "--memory-limit") o.memory_limit = memory_bytes(key, arg());
+            else if (key == "--process-memory-limit") set_limit(key, arg(), o.process_limit, o.process_limit_auto);
+            else if (key == "--work-file-limit") set_limit(key, arg(), o.work_limit, o.work_limit_auto);
+            else (key == "--chart-bars" ? o.chart_bars : o.aux_bars) =
+                whole(key, arg(), "a whole number of bars", INT32_MAX);
+        }
+        else if (key == memory_record_option) {
+            // The file is open since the start.
+            if (equals == token.npos && i+1 == argc) invalid_request("error: " + key + " requires a value", 2);
+            arg();
+            o.memory_record = true;
         }
         else if (key == "--memory-plan") o.memory_plan = true;
         else if (key == "--profile") profile = arg();
@@ -329,9 +372,22 @@ Options options(int argc, char** argv, int output, bool supervised,
             if (format != "1" && format != "2") throw Unsupported(key);
             format_two = format == "2";
         }
+        else if (!supervised && controls.count(key)) arg();
         else throw Unsupported(key);
     }
-    if (o.aux_feed.empty() != o.aux_input_tf.empty()) invalid_request(aux_pair, 2);
+    o.rows_out = o.sink_fd >= 0;
+    // Only a plan comes here with a channel. Beside one the sink's descriptor belongs to the supervisor too.
+    o.channel = !supervised && channel_requested(argc,argv);
+    if (o.channel) {
+        if (!o.memory_plan) throw Unsupported("a report channel without its supervisor");
+        o.sink_fd = -1;
+    }
+    if (o.chart_bars || o.aux_bars) {
+        if (!o.memory_plan) invalid_request("error: --chart-bars and --aux-bars require --memory-plan", 2);
+        if ((o.chart_bars && !(chart.empty() && binary.empty())) || (o.aux_bars && !o.aux_feed.empty()))
+            invalid_request("error: a number of bars takes the place of the file, not both", 2);
+    }
+    if (o.aux_feed.empty() != o.aux_input_tf.empty() && !o.aux_bars) invalid_request(aux_pair, 2);
     if (!o.aux_input_tf.empty()) {
         int seconds;
         try {
@@ -377,20 +433,35 @@ Options options(int argc, char** argv, int output, bool supervised,
         !o.inventory.empty() || o.phase_fd >= 0 || !o.window.keys.empty()))
         throw Unsupported("--metrics-only combination");
     constexpr auto process_name = "PINEFORGE_PROCESS_MEMORY_LIMIT_BYTES";
-    if (const auto value = std::getenv(process_name); value && !o.process_limit)
-        o.process_limit = memory_bytes(process_name, value);
+    if (const auto value = std::getenv(process_name); value && !o.limited())
+        set_limit(process_name, value, o.process_limit, o.process_limit_auto);
+    if (const auto value = std::getenv(work_limit_variable); value && !o.work_limited())
+        set_limit(work_limit_variable, value, o.work_limit, o.work_limit_auto);
+    if (std::getenv(memory_record_variable)) o.memory_record = true;
     // These two start no run, so there is nothing to limit.
-    if (o.capabilities || o.validate_only) o.process_limit.reset();
-    if (o.memory_plan || o.process_limit) {
+    if (o.capabilities || o.validate_only) {
+        o.process_limit.reset();
+        o.work_limit.reset();
+        o.process_limit_auto = o.work_limit_auto = o.memory_record = false;
+        ::unsetenv(work_limit_variable);
+    }
+    if (o.jailed && o.work_limited())
+        invalid_request("error: --work-file-limit cannot be combined with --profile jailed: "
+                        "its scratch area has a size of its own", 2);
+    constexpr auto area_name = "PF_SCRATCH_ARENA_BYTES";
+    if (const auto value = std::getenv(area_name); value && *value && o.counted())
+        o.area = memory_bytes(area_name, value);
+    if (o.counted() || o.work_limit_auto) {
         const std::pair<bool, const char*> uncounted[] = {
-            {o.jailed, "--profile jailed: its scratch arena has a size of its own"},
             {o.bench, "--bench: it repeats the run"},
             {o.replay, "--report-replay: the engine keeps rows for it that have no number"},
             {!o.metrics.empty(), "--metrics-only: the engine keeps the report rows, which have no number"},
             {o.capabilities, "--capabilities-json"}, {o.validate_only, "--validate-window-only"},
             {o.memory_plan && o.sink_fd >= 0, "--report-sink-fd: a plan writes no rows"}};
         for (const auto& [set, reason] : uncounted)
-            if (set) invalid_request(string("error: ") + (o.memory_plan ? "--memory-plan" : "the process memory limit")
+            if (set) invalid_request(string("error: ") + (o.memory_plan ? "--memory-plan" :
+                                     o.limited() ? "the process memory limit" :
+                                     o.memory_record ? "the memory record" : "--work-file-limit auto")
                                      + " cannot be combined with " + reason, 2);
     }
     o.feed_limit = feed_limit.value_or(o.compat ? 256 : 0);
@@ -413,7 +484,8 @@ Options options(int argc, char** argv, int output, bool supervised,
     o.chart = o.binary ? binary : chart;
     o.inputs = pairs(inputs, "inputs");
     o.overrides = pairs(overrides, "overrides");
-    if (o.directory.empty() && !o.jailed && !o.capabilities && o.sink_fd < 0) o.directory = scratch();
+    if (o.directory.empty() && !o.jailed && !o.capabilities && !o.memory_plan && o.sink_fd < 0)
+        o.directory = scratch();
     return o;
 }
 } // namespace
@@ -474,7 +546,10 @@ int main(int argc, char** argv) {
     }
     bool publishing = false;
     int status = 1;
+    std::optional<std::int64_t> closed; // trades of a report that is out
+    string code;                        // of a failure
     try {
+        start_memory_record(argc,argv);
         auto o = options(argc,argv,output,supervised,private_writer);
         Clock clock;
         Window window(o);
@@ -486,18 +561,22 @@ int main(int argc, char** argv) {
         result.publish(output);
         phases.advance(4);
         if (phases.enabled) clock.finish();
+        closed = result.closed;
         status = 0;
     } catch (const Unsupported& error) {
         std::fprintf(stderr, "pineforge-run: unsupported mode: %s\n", error.what());
+        code = "run_request_invalid";
         status = 2;
     } catch (const std::exception& error) {
         private_writer.reset();
+        code = "harness_internal_error";
         if (publishing) {
             std::fprintf(stderr, "pineforge-run: report write failed: %s\n", error.what());
         } else {
             try {
                 auto failure = dynamic_cast<const Failure*>(&error);
                 if (failure) status = failure->status;
+                if (failure) code = failure->code.empty() ? "engine_unclassified_error" : failure->code;
                 auto doc = object({{"engine", "pineforge"}, {"error", error.what()}});
                 if (!failure || !failure->code.empty()) {
                     doc["code"] = failure ? failure->code : "harness_internal_error";
@@ -523,6 +602,8 @@ int main(int argc, char** argv) {
             }
         }
     }
+    // Before the report's end is seen, so that a reader finds both.
+    write_memory_record(closed, code.empty() ? nullptr : code.c_str());
     if (::close(output) < 0) return 1;
     return status;
 }

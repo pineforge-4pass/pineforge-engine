@@ -68,6 +68,13 @@ Value receipt(const Run& run) {
     throw Failure(reason, "setting_rejected", args);
 }
 
+// The order tables of a jailed run. The last limit follows the bars of the chart.
+bool set_tables(const Library& lib, pf_strategy_t state, int64_t bars) {
+    const pf_scratch_tables_v1 limits{sizeof limits,1,1,0,0,0,262144,25165824,32768,4227072,
+                                     65536,4194304,27,6912,2ULL*static_cast<std::uint64_t>(bars)};
+    return !PF_BATCH_API(lib,strategy_set_scratch_tables_v1)(state,&limits);
+}
+
 void install(Run& r, const Options& o, const Inputs& inputs, bool checked) {
     const auto& lib = r.lib;
     {
@@ -135,13 +142,10 @@ void install(Run& r, const Options& o, const Inputs& inputs, bool checked) {
         throw Failure("--outputs: the library refused to record","outputs_rejected",object({{"reason","not_declared"}}));
     }
     if (o.jailed) {
-        const pf_scratch_tables_v1 limits{sizeof limits,1,1,0,0,0,262144,25165824,32768,4227072,
-                                         65536,4194304,27,6912,2ULL*inputs.chart.count};
-        auto tables = PF_BATCH_OPTION(lib,strategy_set_scratch_tables_v1);
-        if (!tables)
+        if (!PF_BATCH_OPTION(lib,strategy_set_scratch_tables_v1))
             throw Failure("bounded-memory execution requires strategy_set_scratch_tables_v1",
                           "strategy_library_incompatible",object({{"reason","setter_missing"}}));
-        if (tables(r.state,&limits))
+        if (!set_tables(lib,r.state,inputs.chart.count))
             throw Failure("the fresh strategy refused its scratch-table manifest","engine_invariant");
         if (o.live_limit) {
             auto limit = PF_BATCH_OPTION(lib,strategy_set_scratch_live_order_ids_limit_v1);
@@ -155,7 +159,8 @@ void install(Run& r, const Options& o, const Inputs& inputs, bool checked) {
         if (!admit)
             throw Failure("the jailed profile requires strategy_require_report_scratch_arena_v1",
                           "strategy_library_incompatible",object({{"reason","symbol_missing"}}));
-        if (admit(r.state)) {
+        // A plan is made before its caller makes the area.
+        if (!o.memory_plan && admit(r.state)) {
             r.check_status();
             throw Failure("the jailed profile requires an attached scratch arena","report_sink_failed",
                           object({{"reason","arena_backing"}}));
@@ -167,20 +172,22 @@ void configure(Run& r, const Options& o, const Inputs& inputs, bool checked, boo
     r.capture.configure(o, r.lib, r.state, body);
 }
 
-// Asks the engine on a handle with the settings of the run, which never runs.
-EngineMemory ask_engine(const Library& lib, const Options& o, const Inputs& inputs, bool checked, int64_t bars) {
+// Asks the engine on a handle with the settings of the run, which never runs. No
+// bar is there yet: what the feeds add is counted for each symbol and each feed.
+EngineMemory ask_engine(const Library& lib, const Options& o, bool checked, int64_t bars) {
     auto plan = PF_BATCH_OPTION(lib, strategy_memory_plan_v1);
     const auto set = PF_BATCH_OPTION(lib, strategy_set_report_sink_v1);
-    if (!(plan && set) && o.process_limit)
-        throw Failure(string("the process memory limit requires ") +
+    if (!(plan && set) && (o.limited() || !o.memory_plan))
+        throw Failure(string(o.limited() ? "the process memory limit" : "the memory record") + " requires " +
                       (plan ? "strategy_set_report_sink_v1" : "strategy_memory_plan_v1"),
                       "strategy_library_incompatible", object({{"reason","setter_missing"}}));
     // Without a sink the engine keeps the report rows, and they have no upper number.
     if (!set) plan = nullptr;
     Run asked(lib);
-    install(asked, o, inputs, checked);
+    install(asked, o, Inputs(), checked);
     // The report rows of the run go to a sink. The engine only keeps its name here.
-    if (set) {
+    // A jailed run without one leaves them in its area.
+    if (set && !o.keeps_text()) {
         const pf_report_sink_v1 sink{sizeof sink, 1, "/dev/null", "", "/tmp"};
         check(!set(asked.state, &sink), "the fresh strategy refused its report sink");
     }
@@ -197,23 +204,31 @@ EngineMemory ask_engine(const Library& lib, const Options& o, const Inputs& inpu
         pf_memory_plan_input_v1 input{};
         input.struct_size = sizeof input;
         input.version = 1;
-        input.chart_bars = bars;
-        input.input_tf = o.input_tf.c_str();
-        input.script_tf = o.script_tf.c_str();
+        // Without a timeframe the engine answers for the one that takes most, so
+        // the number is the same for every target timeframe.
+        input.input_tf = input.script_tf = "";
         input.bar_magnifier = *o.magnify;
         input.magnifier_samples = o.samples;
-        auto& answer = memory.plan.emplace();
-        answer.struct_size = sizeof answer;
-        answer.version = 1;
-        if (plan(asked.state, &input, &answer)) {
-            // Before the bars are read the engine need not have an answer.
-            memory.plan.reset();
-            if (!inputs.chart.count) return memory;
-            const Failure refused("the engine could not count its memory", "engine_unclassified_error");
-            check_engine_status(lib, asked.state, &refused);
+        for (const int64_t rows : {int64_t{0}, EngineMemory::far, 2 * EngineMemory::far, bars}) {
+            input.chart_bars = rows;
+            check(!o.jailed || set_tables(lib, asked.state, rows), "the fresh strategy refused its order tables");
+            auto& answer = memory.plans.emplace_back();
+            answer.struct_size = sizeof answer;
+            answer.version = 1;
+            if (plan(asked.state, &input, &answer)) {
+                const Failure refused("the engine could not count its memory", "engine_unclassified_error");
+                check_engine_status(lib, asked.state, &refused);
+            }
         }
     }
     return memory;
+}
+
+// Puts the limit for work files where the engine reads it.
+void hand_over_work_limit(const Options& o, const std::optional<BarFiles>& files, std::uint64_t series) {
+    if (!o.work_limited()) return;
+    const auto bytes = std::to_string(o.work_limit_auto ? files->work_limit(series) : *o.work_limit);
+    check(!::setenv(work_limit_variable, bytes.c_str(), 1), "cannot hand over the limit for work files");
 }
 } // namespace
 
@@ -344,16 +359,19 @@ static std::optional<Report> prepare_inputs(Options& o, Inputs& inputs, Phases& 
 static Report produce(Options& o, Clock& clock, Phases& phases, Window& window,
                       std::optional<ProcessMemory>& memory) {
     // To count the memory of a run the library is loaded first and the bars come later.
-    const bool counted = o.memory_plan || o.process_limit;
+    const bool counted = o.counted();
     if (counted) steady_allocator();
     Inputs inputs;
+    std::optional<BarFiles> files;
     if (!o.capabilities) {
         admit_request(o, inputs, window);
+        if (counted || o.work_limit_auto) files.emplace(o, inputs);
         if (!counted) {
             auto early = prepare_inputs(o,inputs,phases,window);
             if (early) return std::move(*early);
         }
     }
+    hand_over_work_limit(o, files, 0);
     if (const auto expected = std::getenv("PINEFORGE_STRATEGY_SO_SHA256")) {
         o.so = std::filesystem::absolute(o.so).string();
         if ((counted ? file_sha(o.so) : sha(read_file(o.so))) != lowercase(expected))
@@ -437,11 +455,18 @@ static Report produce(Options& o, Clock& clock, Phases& phases, Window& window,
     o.weighted = o.weighted && *o.magnify;
     if (counted) {
         if (o.selected) Window::available(); // loads its planner, so that it is counted
-        memory.emplace(o, inputs);
-        memory->add(ask_engine(lib, o, Inputs(), checked, memory->chart_rows()));
-        if (!o.memory_plan) {
+        memory.emplace(o, inputs, *files, checked);
+        memory->add(ask_engine(lib, o, checked, memory->chart_rows()));
+        memory->note();
+        if (o.memory_plan) {
+            Report result("");
+            result.start = memory->document().dump() + '\n';
+            return result;
+        }
+        if (o.limited()) {
             memory->admit();
             memory->hold(o.output);
+            o.memory_limit = memory->stores();
         }
         auto early = prepare_inputs(o,inputs,phases,window);
         if (early) return std::move(*early);
@@ -454,20 +479,6 @@ static Report produce(Options& o, Clock& clock, Phases& phases, Window& window,
         std::optional<int64_t> before_ms;
         if (o.selected) before_ms = window.end;
         inputs.aux_security = load_aux_security_bars(o.aux_feed, before_ms);
-    }
-    if (counted) {
-        // Every feed is installed for the second answer. This handle takes the smallest stores.
-        auto settings = o;
-        if (const auto stores = memory->smallest_stores()) settings.memory_limit = stores;
-        memory->add(ask_engine(lib, settings, inputs, checked, inputs.chart.count));
-        if (o.memory_plan) {
-            Report result("");
-            result.start = memory->document().dump() + '\n';
-            return result;
-        }
-        memory->admit();
-        memory->hold(o.output);
-        o.memory_limit = memory->stores();
     }
     const auto batch = PF_BATCH_API(lib, run_backtest_full);
     auto invoke = [&](Run& r) {
@@ -488,6 +499,9 @@ static Report produce(Options& o, Clock& clock, Phases& phases, Window& window,
     }
     Run run(lib);
     configure(run, o, inputs, checked, true);
+    // Only the loaded library knows how many series it records.
+    if (o.outputs)
+        hand_over_work_limit(o, files, std::max(0, PF_BATCH_API(lib, strategy_outputs_series_count)(run.state)));
     const bool streaming = !o.metrics.empty() && prefer_streaming(lib,run.state,o.metrics == "auto");
     const double started = clock.wall();
     run.settings = receipt(run);
@@ -572,6 +586,8 @@ Report execute(Options& o, Clock& clock, Phases& phases, Window& window) {
     } catch (const std::bad_alloc&) {
         if (!memory || !memory->held()) throw;
     } catch (const Failure& error) {
+        if (memory && o.jailed && error.args.get("reason").value == "arena_exhausted")
+            throw Failure(error.what() + memory->area_advice(), error.code, error.args, error.status);
         if (!memory || !memory->held() || error.code != "out_of_memory") throw;
     }
     // The run met the limit. All it held is free again.

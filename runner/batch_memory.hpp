@@ -4,35 +4,79 @@
 #include <pineforge/memory_plan.h>
 
 namespace pineforge::batch {
+// The bar files of one run: the bars of each kind and the size of the files. A
+// plan takes a number of bars in place of a file.
+struct BarFiles {
+    // area_bytes: the size of the scratch area, 0 for a run without one.
+    enum Count { chart_bars, feed_bars, own_feed_bars, aux_bars, symbols, feeds, area_bytes, count_kinds };
+    std::array<std::uint64_t, count_kinds> counts{};
+    vector<std::uint64_t> symbol_bars; // for each other symbol, all its feeds together
+    std::uint64_t file_bytes = 0;
+    BarFiles(const Options& o, const Inputs& in);
+    // The most that the work files of the run take, with so many recorded series.
+    std::uint64_t work_bytes(std::uint64_t series) const;
+    // The same with the small files: the program's own limit for work files.
+    std::uint64_t work_limit(std::uint64_t series) const;
+    // The scratch area that a jailed run of these files needs.
+    std::uint64_t area(std::uint64_t series) const;
+};
+
 // Read from a handle that has the settings of the run and never runs.
 struct EngineMemory {
-    std::optional<pf_memory_plan_v1> plan; // none: this library cannot count it
-    std::uint64_t series = 0;              // recorded output columns
-    std::uint64_t text = 0;                // bytes of its settings and output lists
+    // This far out the engine's answer is a straight line in the chart's bars.
+    static constexpr std::int64_t far = std::int64_t{1} << 30;
+    // For 0, far and 2 * far chart bars, then for those of this run. Empty:
+    // this library cannot count its memory.
+    vector<pf_memory_plan_v1> plans;
+    std::uint64_t series = 0; // recorded output columns
+    std::uint64_t text = 0;   // bytes of its settings and output lists
 };
 
 // The memory one process needs for one run, part by part. Every part is an
-// upper number in bytes. The bar files are counted without keeping a bar.
-class ProcessMemory {
-    std::uint64_t program_ = 0, bars_ = 0, reading_ = 0, engine_ = 0, outputs_ = 0, report_ = 0;
-    std::uint64_t stores_ = 0, smallest_stores_ = 0, chart_rows_ = 0, text_ = 0, stack_ = 0;
-    std::optional<std::uint64_t> limit_, store_limit_;
+// upper number in bytes: a fixed one, and so many for each thing that is
+// counted. Of a bar file only the number of its rows is used, and its size for a
+// container whose files lie in memory. The work files of a jailed run lie in its
+// scratch area, which is memory too and counts whole.
+class ProcessMemory : BarFiles {
+    enum Name { program, bars, reading, engine, arena, outputs, report, part_names };
+    struct Part {
+        std::uint64_t fixed = 0;
+        std::array<std::uint64_t, count_kinds> each{};
+    };
+    std::array<Part, part_names> parts_;
+    std::uint64_t smallest_stores_ = 0, series_ = 0;
+    std::uint64_t former_data_limit_ = 0; // of the system, before hold()
+    std::optional<std::uint64_t> limit_, store_limit_, made_area_;
     std::optional<pf_memory_plan_v1> plan_;
-    bool recorded_, held_ = false;
-    std::uint64_t counted() const; // the six parts from program to report
+    std::uint32_t open_ = 0;
+    bool limited_, recorded_, channel_, jailed_, keeps_text_, held_ = false;
+
+    std::uint64_t counted(const Part& part) const;
+    std::uint64_t counted() const;     // what grows with the counts, in all parts
+    std::uint64_t fixed() const;       // what does not, with its spare
+    std::uint64_t others() const;      // every part but the engine's stores
     std::uint64_t spare() const;
-    std::uint64_t others() const;  // every part but the engine's stores
+    std::uint64_t store_share() const;
+    std::uint64_t container_share() const;
+    std::uint64_t files() const;       // the bar files, and the work files and the report outside the process
+    // The number for a container that starts this run, with the files that lie in its memory.
+    std::uint64_t container(std::uint64_t in_memory) const;
     std::uint64_t minimum() const;
+    std::uint64_t limit() const { return limit_.value_or(number()); }
     string parts(std::uint64_t stores) const;
+    string open_places() const;
+    string advice() const;
     string exhausted() const;
 public:
     // Make it with the library loaded and before the first bar is read.
-    ProcessMemory(const Options& o, const Inputs& in);
-    int64_t chart_rows() const { return static_cast<int64_t>(chart_rows_); }
-    // Asked twice, the larger number stays.
-    void add(const EngineMemory& engine);
-    std::optional<std::uint64_t> smallest_stores() const;
+    ProcessMemory(const Options& o, const Inputs& in, const BarFiles& bar_files, bool checked);
+    std::int64_t chart_rows() const { return static_cast<std::int64_t>(counts[chart_bars]); }
+    void add(const EngineMemory& asked);
+    // The one number for this run: the same for the same files, settings and script.
+    std::uint64_t number() const;
     Value document() const;
+    // Puts the numbers of this run into the line of the memory record.
+    void note() const;
 
     // Refuses a limit below the smallest one for this run.
     void admit() const;
@@ -43,7 +87,14 @@ public:
     bool held() const { return held_; }
     // Gives back the reserve that hold() kept, and tells what happened.
     Failure failure() const;
+    // For a run whose scratch area was too small.
+    string area_advice() const;
 };
+
+// The memory record is one line about this process, written when all else is
+// done. An empty file means that the process ended without a word.
+void open_memory_record(const string& path);
+void write_memory_record(std::optional<std::int64_t> trades, const char* code) noexcept;
 
 // Freed blocks go back to the system instead of staying in the process.
 void steady_allocator();

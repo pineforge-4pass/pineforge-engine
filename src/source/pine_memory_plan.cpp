@@ -165,11 +165,13 @@ std::optional<std::uint64_t> longest_id(const BacktestEngine& host) {
 struct MemorySites {
     std::optional<std::uint64_t> longest_label, longest_pattern;
     bool session_texts_made = true;
-    bool lists_left_out = true; // lists in objects, the texts in a list, or no document
+    bool lists_left_out = true; // the script's own objects, the texts in a list, or no document
     std::uint64_t list_bytes = 0;
 };
 
-MemorySites memory_sites(const BacktestEngine& host) {
+// `again`: the settings of this run let the script calculate a bar again. The
+// module only knows what the script itself declares.
+MemorySites memory_sites(const BacktestEngine& host, bool again) {
     const auto document = stated(host, "strategy_memory_sites",
         detail::strategy_memory_sites_api_version, detail::strategy_memory_sites_receipt);
     MemorySites sites;
@@ -179,7 +181,7 @@ MemorySites memory_sites(const BacktestEngine& host) {
     sites.session_texts_made = word(*document, "session_texts_made") != "false";
     const auto* lists = child(&*document, "lists");
     if (!lists || lists->kind != Json::Kind::Array) return sites;
-    const bool recalculates = word(*document, "recalculates") != "false";
+    const bool recalculates = again || word(*document, "recalculates") != "false";
     bool left_out = word(*document, "lists_in_objects") != "false";
     std::uint64_t bytes = 0, largest = 0;
     for (const auto& list : lists->items) {
@@ -218,7 +220,7 @@ std::uint64_t request_places(const BacktestEngine& host) {
 
 void PineMemoryPlan::count(const void* owner, const MemoryRun& run, MemoryParts& parts) {
     const auto& host = *static_cast<const PineStrategyHost*>(owner);
-    const auto sites = memory_sites(host);
+    const auto sites = memory_sites(host, !one_calculation(host));
     // Three lists of past callers keep up to 256 rows each in memory, and the one that
     // grows as many again. A read can bring 64 KiB before and after them along.
     parts.fixed = plus(parts.fixed, sizeof(PineStrategyHost), sizeof(OrderLink::Run),
@@ -233,6 +235,12 @@ void PineMemoryPlan::count(const void* owner, const MemoryRun& run, MemoryParts&
     feeds(host, parts);
     requests(host, run, parts);
     parts.fixed = plus(parts.fixed, PineStrategyHost::RequestCallerIds::bytes_beside_window(request_places(host)));
+}
+
+bool PineMemoryPlan::one_calculation(const PineStrategyHost& host) noexcept {
+    const auto fills = host.override_.calc_on_order_fills;
+    return !host.config_.calc_on_every_history_tick
+        && !(fills >= 0 ? fills != 0 : host.config_.calc_on_order_fills);
 }
 
 void PineMemoryPlan::positions_and_orders(const PineStrategyHost& host, const MemoryRun& run,
@@ -264,9 +272,8 @@ void PineMemoryPlan::positions_and_orders(const PineStrategyHost& host, const Me
     // call adds one lot a calculation, and any number where it is in a loop.
     const auto entries = static_cast<std::uint64_t>(
         std::max(1, set.pyramiding >= 0 ? set.pyramiding : declared.pyramiding));
-    const bool one_calculation = !declared.calc_on_every_history_tick
-        && !(set.calc_on_order_fills >= 0 ? set.calc_on_order_fills != 0 : declared.calc_on_order_fills);
-    const bool any_number = !sites.stated || (sites.orders && !(sites.straight && one_calculation));
+    const bool any_number = !sites.stated
+        || (sites.orders && !(sites.straight && one_calculation(host)));
     const auto placed = times(sites.orders, plus(run.bars, 1));
     if (any_number || placed > kMostMade) parts.open |= OpenPlace::lots;
     parts.lots = plus(entries, std::max<std::uint64_t>(1, literal_openings ? sites.entries : made),
