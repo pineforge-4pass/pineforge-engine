@@ -227,7 +227,7 @@ EngineMemory ask_engine(const Library& lib, const Options& o, bool checked, int6
 // Puts the limit for work files where the engine reads it.
 void hand_over_work_limit(const Options& o, const std::optional<BarFiles>& files, std::uint64_t series) {
     if (!o.work_limited()) return;
-    const auto bytes = std::to_string(o.work_limit_auto ? files->work_limit(series) : *o.work_limit);
+    const auto bytes = std::to_string(o.work_limit_auto ? files->file_limit(series) : *o.work_limit);
     check(!::setenv(work_limit_variable, bytes.c_str(), 1), "cannot hand over the limit for work files");
 }
 } // namespace

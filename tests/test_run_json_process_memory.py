@@ -322,7 +322,7 @@ def aux_count(aux, chart):
 
 
 def work_room(small, chart, others=(), aux=0):
-    """What a run's work files may hold with --work-file-limit auto, from the small file alone."""
+    """What the plan counts for a run's work files, from the small file alone."""
     formula = small["formula"]
     return (formula["work_file_fixed_bytes"] + formula["chart_bar_work_bytes"] * chart
             + formula["feed_bar_room_bytes"] * sum(others)
@@ -480,7 +480,9 @@ def test_the_files_of_a_run_stay_in_the_room_that_is_counted_for_them(files, bar
 def test_the_library_is_loaded_with_the_limit_of_its_work_files(files):
     others = [1_000, 2_000]
     options = files.run(others, stop=1)
-    room = work_room(plan_of(files, options), 1_666, others)
+    plan = plan_of(files, options)
+    # The report is not there yet, so its room counts too.
+    room = work_room(plan, 1_666, others) + plan["formula"]["chart_bar_report_bytes"] * 1_666
     run = start(files, [*options, "--work-file-limit", "auto"])
     assert f"its work files may hold {room} bytes" in json.loads(run.text)["error"]
 

@@ -340,7 +340,8 @@ def every_target(script, work):
 def limit_parts(command):
     usual = plan(command)
     smallest = usual["minimum_bytes"]
-    assert usual["total_bytes"] == smallest + 32 * MIB, usual
+    # 48 MiB more for the stores and 16 that stay free for the script.
+    assert usual["total_bytes"] == smallest + 64 * MIB, usual
     assert "process_memory_limit" not in usual, usual
     # Half of what lies above the minimum goes to the engine's stores. The
     # variable is not read beside the flag.
@@ -620,7 +621,9 @@ def limit_for_files(command, work):
     document = plan(command)
     assert plan([*command, WORK_LIMIT, "auto"]) == document
     formula = document["formula"]
-    own = str(formula["work_file_fixed_bytes"] + formula["chart_bar_work_bytes"] * 6
+    # The report is not there yet, so its room counts too.
+    own = str(formula["work_file_fixed_bytes"]
+              + (formula["chart_bar_work_bytes"] + formula["chart_bar_report_bytes"]) * 6
               + formula["feed_bar_room_bytes"] * 40)
     for options, variable, wanted in (
             ([], None, ""), ([WORK_LIMIT, "auto"], None, own), ([], "auto", own), ([], str(GIB), str(GIB)),

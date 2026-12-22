@@ -259,17 +259,18 @@ def divided(base, work):
     assert next(iter(usual.items())) == ("program_name", "pineforge-live"), usual
     smallest = usual["engine_parts"]["smallest_stores"]
     least = sum(usual[name] for name in PARTS) + smallest
-    assert (usual["minimum_bytes"], usual["total_bytes"]) == (least, least + 32 * MIB), usual
+    # 48 MiB more for the stores and 16 that stay free for the script, as for a backtest.
+    assert (usual["minimum_bytes"], usual["total_bytes"]) == (least, least + 64 * MIB), usual
     # As for a backtest, 8 MiB for the shell and the system's pages and 4 MiB for small files
     # (container_share in runner/batch_memory.cpp). Its files grow with the inputs, so there is
     # no number for a machine that keeps them in memory.
-    assert usual["container_disk_bytes"] == -(-(least + 44 * MIB) // MIB) * MIB, usual
+    assert usual["container_disk_bytes"] == -(-(least + 76 * MIB) // MIB) * MIB, usual
     assert usual["files_bytes"] is None and usual["container_bytes"] is None, usual
     assert "process_memory_limit" not in usual, usual
     # The stores never pass their usual sizes. Without a limit they are what auto leaves them.
     most = plan([*line, LIMIT, str(1 << 39)])["stores"]
-    assert usual["stores"] == min(smallest + 16 * MIB, most), usual
-    for value, limit, stores in (("auto", least + 32 * MIB, smallest + 16 * MIB),
+    assert usual["stores"] == min(smallest + 48 * MIB, most), usual
+    for value, limit, stores in (("auto", least + 64 * MIB, smallest + 48 * MIB),
                                  (least, least, smallest),
                                  (least + 10 * MIB, least + 10 * MIB, smallest + 5 * MIB),
                                  (least + 100 * MIB, least + 100 * MIB, smallest + 84 * MIB),

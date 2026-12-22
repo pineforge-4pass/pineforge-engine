@@ -27,9 +27,10 @@ constexpr std::uint64_t kib = 1024, mib = 1024 * kib;
 constexpr std::uint64_t start_bytes = 4 * mib;
 // The usual stack of a main thread. A script can recurse as deep as before.
 constexpr std::uint64_t stack_bytes = 8 * mib;
-// What the number of a run has above its minimum. Half of it goes to the
-// engine's stores, the other half is free for what the script makes up.
-constexpr std::uint64_t room = 32 * mib;
+// What the number of a run has above its minimum: free room for what the script
+// makes up, and more for the engine's stores. With the smallest stores a run
+// gives the same report, but it can take many times as long.
+constexpr std::uint64_t script_room = 16 * mib, store_room = 48 * mib;
 // What a container holds beside the program: the shell that waits for it and the
 // system's own pages. A report channel adds the program that watches the run.
 constexpr std::uint64_t container_bytes = 8 * mib, channel_bytes = 32 * mib;
@@ -353,6 +354,9 @@ std::uint64_t BarFiles::work_bytes(std::uint64_t series) const {
 std::uint64_t BarFiles::work_limit(std::uint64_t series) const {
     return sum({small_files_bytes, work_bytes(series)});
 }
+std::uint64_t BarFiles::file_limit(std::uint64_t series) const {
+    return sum({work_limit(series), product(chart_report(series), counts[chart_bars])});
+}
 std::uint64_t BarFiles::area(std::uint64_t series) const {
     return std::max(least_area_bytes, sum({work_limit(series), mib - 1}) / mib * mib);
 }
@@ -458,7 +462,7 @@ std::uint64_t ProcessMemory::spare() const {
 std::uint64_t ProcessMemory::minimum() const { return sum({others(), smallest_stores_}); }
 // What the number has above all the other parts.
 std::uint64_t ProcessMemory::store_share() const {
-    return store_limit_ ? sum({*store_limit_, room / 2}) : smallest_stores_ + room;
+    return sum({store_limit_.value_or(smallest_stores_ + store_room), script_room});
 }
 std::uint64_t ProcessMemory::number() const { return sum({others(), store_share()}); }
 std::uint64_t ProcessMemory::container_share() const {
@@ -475,8 +479,8 @@ std::uint64_t ProcessMemory::container(std::uint64_t in_memory) const {
 std::uint64_t ProcessMemory::stores() const {
     if (!plan_) return 0;
     const auto above = limit() > minimum() ? limit() - minimum() : 0;
-    // The script keeps half of it, and no more than half of the room.
-    const auto kept = std::min(above - above / 2, room / 2);
+    // The script keeps half of it, and no more than its room.
+    const auto kept = std::min(above - above / 2, script_room);
     // The engine names the total that is set, or the sum of its usual sizes.
     return std::min(smallest_stores_ + above - kept, plan_->store_bytes);
 }

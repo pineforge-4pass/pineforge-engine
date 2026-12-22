@@ -33,9 +33,10 @@ constexpr std::uint64_t start_step = 8 * mib;
 constexpr std::uint64_t stack_bytes = 8 * mib;
 // Kept back from the run, so that a failure can still be written.
 constexpr std::uint64_t reserve = 512 * kib;
-// What stays free beside the stores at most, for what a script makes up while
-// it runs. The number of a run has it twice above the smallest limit.
-constexpr std::uint64_t free_room = 16 * mib;
+// What the number of a run has above its smallest limit: free room for what the
+// script makes up, and more for the engine's stores. With the smallest stores a
+// run gives the same lines, but it can take many times as long.
+constexpr std::uint64_t script_room = 16 * mib, store_room = 48 * mib;
 // What a container holds besides this process: the shell that waits for it and
 // the system's own pages, then small files and the last block of every file.
 constexpr std::uint64_t container_room = 8 * mib + 4 * mib;
@@ -170,17 +171,17 @@ std::uint64_t ProcessMemory::others() const { return sum({counted(), spare()}); 
 std::uint64_t ProcessMemory::minimum() const { return sum({others(), smallest_stores_}); }
 
 std::uint64_t ProcessMemory::number() const {
-    return store_limit_ ? sum({others(), *store_limit_, free_room}) : sum({minimum(), 2 * free_room});
+    return sum({others(), store_limit_.value_or(smallest_stores_ + store_room), script_room});
 }
 std::uint64_t ProcessMemory::container() const {
     return sum({number(), container_room, mib - 1}) / mib * mib;
 }
 
 // Of what the limit leaves above the smallest one the stores get half, or all
-// but the free room if that is more.
+// but the script's room if that is more.
 std::uint64_t ProcessMemory::stores() const {
     const auto left = limit() > minimum() ? limit() - minimum() : 0;
-    const auto more = std::max(left / 2, left - std::min(left, free_room));
+    const auto more = std::max(left / 2, left - std::min(left, script_room));
     return std::min(stores_, sum({smallest_stores_, more}));
 }
 

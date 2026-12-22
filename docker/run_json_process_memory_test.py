@@ -41,11 +41,13 @@ START = run_json._PROGRAM_START_BYTES  # one fixed size for what it holds beside
 # command has to name the same number at every start.
 PROGRAM = FILES + STACK + START
 FREE = run_json._FREE_BYTES  # the number is the minimum and this
+SCRIPT = run_json._SCRIPT_BYTES  # the part of it that stays free for the script
 SMALLEST = 437_888  # the number docs/pages/memory-management.md gives for the stores
 CHART = 5  # rows of the chart that sinks.invoke and jailed.invoke write
 ENGINE = {"store_minimum_bytes": SMALLEST, "store_bytes": 50_000_000, "fixed_bytes": 1_000_000,
           "feed_bytes": 0, "request_bytes": 20_000, "position_bytes": 3_000, "order_bytes": 400,
           "script_bytes": 5, "list_bytes": 600_000, "open_places": 0}
+STORES = min(ENGINE["store_bytes"], SMALLEST + FREE - SCRIPT)  # what the number gives them
 # expectation corrected: 1,623,405 -> 256 KiB more, because every plan counts the engine's windows on
 # an auxiliary feed, so that one line holds with and without such a feed.
 ENGINE_PART = 1_623_405 + 256 * 1024
@@ -183,11 +185,11 @@ def test_the_plan_names_every_part_and_runs_nothing(tmp_path, monkeypatch):
     least = 2 * MIB + fixed // 50 + CHART * 48 // 50
     assert least <= plan["spare"] < least + MIB
     assert plan["formula"]["fixed_bytes"] % MIB == 0
-    # expectation corrected: the stores' default sizes -> the smallest stores and half of 32 MiB,
-    # because the number is now the minimum and 32 MiB, and half of these stay free for the script.
+    # expectation corrected: the stores' default sizes -> what the number has above its minimum
+    # without the 16 MiB that stay free for the script, and never more than the default sizes.
     assert plan["minimum_bytes"] == sum(plan[name] for name in PARTS) + SMALLEST
     assert plan["total_bytes"] == plan["minimum_bytes"] + FREE
-    assert plan["stores"] == SMALLEST + FREE // 2
+    assert plan["stores"] == STORES
     assert library.rows == [] and library.installed == []
     # expectation corrected: 2 -> 1, because one strategy answers for any number of bars.
     assert library.calls.count("strategy_create") == library.calls.count("strategy_free") == 1
@@ -198,7 +200,7 @@ def test_the_number_gives_the_stores_all_of_their_own_limit(tmp_path, monkeypatc
     # The rule: everything but the stores, their own limit and 16 MiB that stay free for the script.
     plan, _ = plan_of(tmp_path, monkeypatch, "--memory-limit", str(own))
     others = sum(plan[name] for name in PARTS)
-    assert (plan["stores"], plan["total_bytes"]) == (own, others + own + FREE // 2)
+    assert (plan["stores"], plan["total_bytes"]) == (own, others + own + SCRIPT)
     # expectation corrected: the minimum without this limit -> up to 1 MiB beside it, because the
     # fixed bytes of the formula are whole MiB with this limit among them.
     assert plan["minimum_bytes"] == others + SMALLEST
@@ -587,7 +589,7 @@ def test_auto_is_the_number_of_the_plan_and_of_the_record(tmp_path, monkeypatch,
     assert limited[0] == 0 and limited[:3] == plain[:3]
     line = json.loads(record.read_text())
     assert line["number_bytes"] == line["limit_bytes"] == number
-    assert limited[3].stores == [SMALLEST + FREE // 2]
+    assert limited[3].stores == [STORES]
     assert host.changes[0] == (resource.RLIMIT_DATA, (private(number), NO_LIMIT))
 
 
@@ -694,7 +696,9 @@ def test_a_limit_that_is_no_number_is_refused_by_name(tmp_path, monkeypatch, opt
 # --- the room for files ------------------------------------------------------------
 
 SMALL_FILES = 4 * MIB
-WORK_ROOM = SMALL_FILES + 1_856 * 5 + 8 * 4  # five bars of the chart, four of another symbol
+# expectation corrected: the work files alone -> with the room of the report, which is written when
+# the engine's files are gone. Five bars of the chart, four of another symbol.
+WORK_ROOM = SMALL_FILES + (1_856 + 704) * 5 + 8 * 4
 
 
 @pytest.mark.parametrize("flag,variable,most", [
@@ -733,7 +737,8 @@ def test_a_run_finds_room_for_its_recorded_series_too(tmp_path, monkeypatch):
     status, text, _, _ = run_of(
         tmp_path, monkeypatch, "--outputs", "--work-file-limit", "auto", library=library)
     assert status == 0, text
-    assert library.found == str(SMALL_FILES + (1_856 + 2 * 72) * CHART)
+    # expectation corrected: the work files alone -> with the room of the report, as above.
+    assert library.found == str(SMALL_FILES + (1_856 + 704 + 2 * (72 + 24)) * CHART)
 
 
 @pytest.mark.parametrize("by_flag", [True, False], ids=["flag", "environment"])

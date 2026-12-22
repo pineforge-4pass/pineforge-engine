@@ -10353,7 +10353,10 @@ _STACK_BYTES = 8 * _MEBIBYTE  # the usual soft limit, counted whole
 # What the program holds at its start beside its files and its stack. Two starts differ by
 # some MiB, so this is one size with room; a start that holds more is refused.
 _PROGRAM_START_BYTES = 64 * _MEBIBYTE
-_FREE_BYTES = 32 * _MEBIBYTE  # what the number adds to the minimum: half for the stores, half free
+_SCRIPT_BYTES = 16 * _MEBIBYTE  # free in the number, for what the script makes up
+# What the number adds to the minimum: that, and more for the engine's stores. With the smallest
+# stores a run gives the same report, but it can take many times as long.
+_FREE_BYTES = _SCRIPT_BYTES + 48 * _MEBIBYTE
 _READING_BYTES = _MEBIBYTE  # the text and the batch of rows while one bar file is read
 _FAILURE_RESERVE_BYTES = 2 * _MEBIBYTE  # given back first, so that a failure can still be written
 # The engine's writers on a report file or descriptor and that file's path, as the engine counts
@@ -10660,16 +10663,21 @@ class _ProcessMemory:
 
     def total(self):
         """What the run may use at most: the minimum and what it leaves free, or the stores' own
-        limit and the script's half."""
+        limit and what stays free for the script."""
         if self.store_limit is None:
             return self.minimum() + _FREE_BYTES
-        return self.minimum() - self.store_minimum + self.store_limit + _FREE_BYTES // 2
+        return self.minimum() - self.store_minimum + self.store_limit + _SCRIPT_BYTES
 
     def work_files(self):
         """What the run's own files may hold while it goes on."""
         return (_FEED_BAR_ROOM_BYTES * (sum(self.symbol_rows) + self.own_rows)
                 + _AUX_BAR_ROOM_BYTES * self.aux_rows
                 + (_CHART_BAR_WORK_BYTES + _SERIES_WORK_BYTES * self.series) * self.chart_rows)
+
+    def file_limit(self):
+        """All room for the run's own files. The report is written when the engine's files are
+        gone, so until then they can have its room too."""
+        return _SMALL_FILES_BYTES + self.work_files() + self.report_bar() * self.chart_rows
 
     def scratch_area(self):
         """The size that the closed profile's scratch area should have, for these files."""
@@ -10710,7 +10718,7 @@ class _ProcessMemory:
         most = self.store_most if self.store_limit is None else self.store_limit
         others = minimum - self.store_minimum
         self.store_bytes = min(most, max(self.store_minimum + max(0, limit - minimum) // 2,
-                                         limit - others - _FREE_BYTES // 2))
+                                         limit - others - _SCRIPT_BYTES))
         if self.limit is not None:
             args.memory_limit = self.store_bytes
 
@@ -10944,7 +10952,7 @@ def _plan_memory(args, inputs, overrides, bar_magnifier, magnifier_samples):
     _load_late_parts(args, limited)
     groups = memory.count_files(args)
     if work_files == "auto":
-        memory.limit_work_files(_SMALL_FILES_BYTES + memory.work_files())
+        memory.limit_work_files(memory.file_limit())
     lib = load_strategy(args.so)
     # The number is asked for the run as it will be: the declaration counts here too.
     bar_magnifier, weighted = _magnifier_settings(lib, bar_magnifier, args.magnifier_volume_weighted)
@@ -10958,7 +10966,7 @@ def _plan_memory(args, inputs, overrides, bar_magnifier, magnifier_samples):
     finally:
         lib.strategy_free(state)
     if work_files == "auto":  # once more: only the library names its recorded series
-        memory.limit_work_files(_SMALL_FILES_BYTES + memory.work_files())
+        memory.limit_work_files(memory.file_limit())
     memory.measure_program(limited)
     memory.number = memory.total()
     if limit == "auto":
@@ -11054,7 +11062,8 @@ def _parse_process_memory(parser, argv):
         "--process-memory-limit", type=_process_memory_limit, metavar="BYTES",
         default=os.environ.get("PINEFORGE_PROCESS_MEMORY_LIMIT_BYTES"),
         help="Most bytes the whole program may use, or auto for the total_bytes of "
-             "--memory-plan; overrides PINEFORGE_PROCESS_MEMORY_LIMIT_BYTES.")
+             "--memory-plan. Its minimum_bytes are possible, but slow. Overrides "
+             "PINEFORGE_PROCESS_MEMORY_LIMIT_BYTES.")
     parser.add_argument(
         "--memory-record", metavar="FILE",
         default=os.environ.get("PINEFORGE_MEMORY_RECORD") or None,
@@ -11071,8 +11080,8 @@ def _parse_process_memory(parser, argv):
         "--work-file-limit", type=_process_memory_limit, metavar="BYTES",
         default=os.environ.pop(_WORK_FILE_VARIABLE, None),  # the engine finds a number there, or nothing
         help="Most bytes that the run's work files may hold, or auto for the size that "
-             "--memory-plan counts for them; not for --profile jailed; overrides "
-             "PINEFORGE_WORK_FILE_LIMIT_BYTES.")
+             "--memory-plan counts for them and for the report; not for --profile jailed; "
+             "overrides PINEFORGE_WORK_FILE_LIMIT_BYTES.")
     argv = _legacy_abbreviations(argv, previous, previous + _MEMORY_OPTIONS)
     if _PROCESS_MEMORY is not None and _PROCESS_MEMORY.channel:
         argv = _without_options(argv, _PROCESS_MEMORY.channel)

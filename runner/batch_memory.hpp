@@ -15,8 +15,11 @@ struct BarFiles {
     BarFiles(const Options& o, const Inputs& in);
     // The most that the work files of the run take, with so many recorded series.
     std::uint64_t work_bytes(std::uint64_t series) const;
-    // The same with the small files: the program's own limit for work files.
+    // The same with the small files.
     std::uint64_t work_limit(std::uint64_t series) const;
+    // All room for the run's own files. The report is written when the engine's files are
+    // gone, so until then they can have its room too: the program's own limit for work files.
+    std::uint64_t file_limit(std::uint64_t series) const;
     // The scratch area that a jailed run of these files needs.
     std::uint64_t area(std::uint64_t series) const;
 };
