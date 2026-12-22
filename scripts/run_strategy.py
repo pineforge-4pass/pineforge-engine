@@ -4710,25 +4710,28 @@ class _PercentBases(NamedTuple):
     fx: float
     fx_series: tuple | None
 
-    def entry_value(self, trade):
-        price, qty = trade["entry_price"], trade["qty"]
-        if not price or not qty:
-            return math.nan
-        if trade["pnl_pct"]:
-            # closed_trade_return_percent divides by the converted entry
-            # value plus the entry fee. Only the former bought the position.
-            value = trade["pnl"] / trade["pnl_pct"] * 100 - trade.get("entry_commission", 0.0)
-        elif trade["pnl"] == 0:
-            # At break-even the return tells us nothing about the rate.
-            rate = self.fx
-            if self.fx_series is not None:
-                times, rates = self.fx_series
-                i = bisect_right(times, trade["entry_time"])
-                rate = rates[i - 1] if i else 1.0
-            value = price * qty * self.pointvalue * rate
-        else:
-            return math.nan
-        return abs(value) if value and math.isfinite(value) else math.nan
+    def entry_values(self, trades):
+        """The converted entry value of each trade of a block, nan where nothing tells it."""
+        # closed_trade_return_percent divides by the converted entry value
+        # plus the entry fee. Only the former bought the position.
+        values = [
+            math.nan if not trade["entry_price"] or not trade["qty"]
+            else trade["pnl"] / trade["pnl_pct"] * 100
+            - (trade["entry_commission"] if "entry_commission" in trade else 0.0)
+            if trade["pnl_pct"]
+            else self.flat_entry_value(trade) if trade["pnl"] == 0 else math.nan
+            for trade in trades]
+        return [value if 0 < value < math.inf else -value if -math.inf < value < 0 else math.nan
+                for value in values]
+
+    def flat_entry_value(self, trade):
+        # At break-even the return tells us nothing about the rate.
+        rate = self.fx
+        if self.fx_series is not None:
+            times, rates = self.fx_series
+            i = bisect_right(times, trade["entry_time"])
+            rate = rates[i - 1] if i else 1.0
+        return trade["entry_price"] * trade["qty"] * self.pointvalue * rate
 
 
 def _engine_trade_texts(numbered, bases):
@@ -4763,13 +4766,13 @@ def _engine_trade_texts(numbered, bases):
         for first, exit_price, cells, middle, entry_price, last in zip(
             before, exit_prices, map(",".join, zip(*others)), between, entry_prices, behind)])
         for exit_prices, entry_prices, *others in versions]
-    entries = [bases.entry_value(trade) for trade in trades]
+    entries = bases.entry_values(trades)
     favorable = _tv_numbers([t["max_runup"] / v * 100 for t, v in zip(trades, entries)], 32)
     adverse = _tv_numbers([-t["max_drawdown"] / v * 100 for t, v in zip(trades, entries)], 32)
     cumulative = (_tv_numbers([total / bases.initial_capital * 100 for total in totals], 32)
                   if math.isfinite(bases.initial_capital) else [""] * len(trades))
-    texts.append("".join(f"{n},{up},{down},{net}\r\n"
-                         for n, up, down, net in zip(numbers, favorable, adverse, cumulative)))
+    texts.append("".join([f"{n},{up},{down},{net}\r\n"
+                          for n, up, down, net in zip(numbers, favorable, adverse, cumulative)]))
     return texts
 
 
