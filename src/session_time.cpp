@@ -2274,28 +2274,44 @@ int64_t timeframe_time_close(int64_t bar_ms,
         }
         if (const int weeks = joined_weeks(tf, cp); weeks > 1)
             return weeks_close_ms(bar_ms, sym_tz, sym_session, weeks, tf_is_daily_or_higher(chart_tf));
-        // A changed final session supplies the actual traded end, including
-        // when the ordinary label would have been the next period's open.
-        if (!word && cp >= CalendarPeriod::WEEK && tf_multiplier(tf) == 1) {
-            if (const auto end = internal::TradingPeriod::dated_close(bar_ms, sym_tz, sym_session, cp))
-                return *end;
-        }
         // The exact boundary, as TradingView reads it (w12-tclose-*,
         // tests/fixtures/time_close_function): on an intraday chart the
         // session day's close, and a week or month closes where the next one
         // opens (OANDA:XAUUSD's week at the next Sunday 17:00 ET); on a
         // daily-or-higher chart the period's last traded close, the chart
         // bar's own reading (XAUUSD's week on Friday 17:00 ET).
-        if (tf_is_daily_or_higher(chart_tf))
+        // A short last trading day, or a holiday in its place, changes only
+        // what a daily-or-higher chart reads: there that day's actual end.
+        if (tf_is_daily_or_higher(chart_tf)) {
+            if (cp >= CalendarPeriod::WEEK && tf_multiplier(tf) == 1) {
+                if (const auto end = internal::TradingPeriod::dated_close(bar_ms, sym_tz, sym_session, cp))
+                    return *end;
+            }
             return chart_period_close_ms(bar_ms, sym_tz, sym_session, cp);
+        }
         int64_t day_open = 0;
         int64_t day_close = 0;
         if (cp == CalendarPeriod::DAY
             && wall_clock_day_bar(bar_ms, sym_tz, sym_session, day_open, day_close)) {
             return day_close;
         }
+        std::optional<int64_t> scheduled_end;
         if (cp >= CalendarPeriod::WEEK) {
             const auto period = internal::TradingPeriod::at(bar_ms, sym_tz, sym_session, cp, tf_multiplier(tf));
+            // A calendar that holds the next one's first day knows its opening.
+            // Without it a list tells whether the scheduled day takes place, and
+            // the bars whether trading on a holiday opened it before.
+            const bool held = period && period->next_open
+                && internal::TradingPeriod::has_dates(sym_tz, sym_session);
+            if (!word && !held && tf_multiplier(tf) == 1
+                && internal::TradingCalendarScope::lists_days(sym_tz, sym_session)) {
+                const int64_t next = session_period_close_ms(bar_ms, sym_tz, sym_session, cp);
+                const auto day = internal::TradingCalendarScope::corrected_day(next, sym_tz, sym_session);
+                if (day)
+                    return session_period_open_ms(day->bounds.open, sym_tz, sym_session, CalendarPeriod::DAY);
+                if (const auto early = internal::TradingCalendarScope::early_open(next, sym_tz, sym_session, day))
+                    return *early;
+            }
             if (period) {
                 if (period->next_open) return *period->next_open;
                 // The listed days end inside this period. Its trading date
@@ -2312,9 +2328,16 @@ int64_t timeframe_time_close(int64_t bar_ms,
                     bar_ms = wall_minute_ms((date - internal::session_trading_date_shift_days(sym_session)) * 1440
                                             + start, sym_tz);
                 }
+                // A holiday on that date counts for a later one, which can lie
+                // in the next period. The recurring hours keep it in this one.
+                if (internal::TradingCalendarScope::corrected_day(bar_ms, sym_tz, sym_session)) {
+                    const internal::TradingCalendarScope recurring(nullptr, nullptr, nullptr);
+                    scheduled_end = session_period_close_ms(bar_ms, sym_tz, sym_session, cp);
+                }
             }
         }
-        int64_t close = session_period_close_ms(bar_ms, sym_tz, sym_session, cp);
+        int64_t close = scheduled_end ? *scheduled_end
+            : session_period_close_ms(bar_ms, sym_tz, sym_session, cp);
         if (cp == CalendarPeriod::MONTH) close = first_traded_day_stamp_ms(close, sym_tz, sym_session);
         // Trading on a holiday before it can have opened the next one's first day.
         return !word ? close
