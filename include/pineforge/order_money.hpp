@@ -237,6 +237,10 @@ public:
         // The largest return and loss need not occur at the cash extremes.
         double run_up_percent = 0, drawdown_percent = 0;
         bool below = false; // as on the machine's lot
+        // The lowest and the highest price of its looks at the present rate.
+        // Neither exists before the first one.
+        double lowest = std::numeric_limits<double>::infinity();
+        double highest = -std::numeric_limits<double>::infinity();
 
         Side side() const { return lot_side(steps, below); }
         Steps units() const { return along(side(), steps); }
@@ -271,6 +275,7 @@ public:
     }
     void restore(State state) {
         state_ = std::move(state);
+        counted_rate_ = std::numeric_limits<double>::quiet_NaN();
         rebuild_basis();
     }
 
@@ -297,6 +302,9 @@ private:
     Terms terms_;
     double rate_ = 1;
     State state_;
+    // The rate at which the lots saw their lowest and highest price. A look at
+    // another rate, or the first one behind a restore, starts both anew.
+    double counted_rate_ = std::numeric_limits<double>::quiet_NaN();
     // A price belongs to one revision of the book. Discard it on a write,
     // including a fee or profit posted after a lot observer has run.
     struct Mark {

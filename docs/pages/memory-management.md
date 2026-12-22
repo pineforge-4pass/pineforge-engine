@@ -2050,9 +2050,9 @@ profile it is the inherited arena, which counts as memory.
 | Closed trades | Trades: 216 bytes for a trade, and its text | Scratch. Memory holds 64 rows and a [read cache](#memory_defaults) with a fixed size. With a report sink and a script that never reads its closed trades, published rows are [given back](#memory_places) |
 | Closed trades of a FULL report | Trades: 112 bytes for a trade | Above 3.9 MB, or the [size that you set](#memory_trade_windows), a scratch file mapped into memory. A report sink avoids this array |
 | Command journal | Orders and fills | Scratch. Memory holds at most 2,048 events |
-| Waiting orders | Open orders: 240 bytes for an order, and its text | They stay in memory. `max_unfilled_orders` limits them |
+| Waiting orders | Open orders: 248 bytes for an order, and its text | They stay in memory. `max_unfilled_orders` limits them |
 | Standing exits | Open orders: 248 bytes for an exit, 400 for each open lot that it covers, and their text | They stay in memory. `max_unfilled_orders` counts them too |
-| Open lots | Open lots: 368 bytes for a lot in all three books, and its text | They stay in memory. `pyramiding` limits the lots of `strategy.entry` |
+| Open lots | Open lots: 400 bytes for a lot in all three books, and its text | They stay in memory. `pyramiding` limits the lots of `strategy.entry` |
 | Order names and their pairs | Different names, by [the formula](#memory_formula) | Scratch, or the slab. The admitted maxima bound them |
 | History of series and indicators | The bars back that the script asks for | Scratch. All of them share one cache |
 | Maps, matrices and drawings of the script | What the script stores | Scratch, above their [windows](#memory_script_windows) |
@@ -2064,9 +2064,9 @@ profile it is the inherited arena, which counts as memory.
 **Orders and lots.** A row allowance cannot move live orders and open lots out of
 memory. On 64-bit
 libstdc++ with 32-byte strings, the structure sizes, **text apart**, are
-240 B per waiting `Order`, 128 B per order-machine `Lot`, 72 B per
+248 B per waiting `Order`, 136 B per order-machine `Lot`, 96 B per
 `Account::Lot` and 168 B per `PyramidEntry`. An open lot represented in
-all three books therefore uses 368 B. Add 248 B per standing `Cover`
+all three books therefore uses 400 B. Add 248 B per standing `Cover`
 and 400 B per lot `Exit` where applicable. `max_unfilled_orders` counts
 every standing exit instruction beside the waiting orders, so at its
 default of 100,000 the `Cover` entries take at most 25 MB; each open lot

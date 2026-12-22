@@ -10,6 +10,7 @@ version number follows semantic versioning over the surfaces the
 - Runs also write engine_trades_full.csv: the trade list with prices, quantities and money values at full precision.
 - Changed: the work a run does for each new trade no longer grows with the number of trades before it. Results are unchanged.
 - Changed: cancelling an order no longer reads every waiting order again. A run that keeps hundreds of orders waiting and changes some of them on every bar takes less time. Results are unchanged.
+- Changed: with many open lots, a price reaches only the lots for which it is a new high or low. Results are unchanged.
 - Added: A run can supply the chart instrument's own higher-timeframe bars as `own_feeds` in the `--symbol-feeds` index. Requests on the chart's instrument at those timeframes then take the supplied bars instead of the aggregate of the chart's bars, and the report's fingerprint records them.
 - Changed: A native run with risk limits now checks them at every price the account looks at along the bar, and a breach takes effect at the account's next turn. The drawdown and the daily loss are also tested at the price of a fill that closes units.
 - Changed: in a native run, `max_consecutive_loss_days` now counts a day that closes with less equity than the day before, open lots and fees included. 1.16.0 counted the day's closed trades alone, so a day without a closed trade ended the streak.

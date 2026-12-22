@@ -344,6 +344,7 @@ void Account::count_percent(Lot& lot, double value) const {
 }
 
 void Account::count(Lot& lot, double price) {
+    if (auto* work = order_action::TradeWork::active) ++work->lot_looks;
     const double move = along(lot.side(), price - lot.price);
     const double value = move * terms_.point_value * rate_;
     lot.best = std::max(lot.best, value);
@@ -356,9 +357,27 @@ void Account::observe_lot(Ticket owner, double price) {
         if (lot.number == owner) return count(lot, mark(price, market_));
 }
 
+// A look goes to every lot held, so an older lot has seen each price that a
+// younger one has seen. The lots that a price can still move are the youngest.
+// Every step from the price to the percentage keeps the order of two prices, or
+// turns it for all of them alike. So nothing between two prices that a lot has
+// been counted at can pass what it has kept from those two.
 void Account::count(double price) {
     forget_equity();
-    for (auto& lot : state_.lots) count(lot, price);
+    auto& lots = state_.lots;
+    if (rate_ != counted_rate_) {
+        for (auto& lot : lots) {
+            lot.lowest = std::numeric_limits<double>::infinity();
+            lot.highest = -lot.lowest;
+        }
+        counted_rate_ = rate_;
+    }
+    for (auto lot = lots.rbegin(); lot != lots.rend(); ++lot) {
+        if (lot->lowest <= price && price <= lot->highest) break;
+        lot->lowest = std::min(lot->lowest, price);
+        lot->highest = std::max(lot->highest, price);
+        count(*lot, price);
+    }
     state_.last = price;
 }
 
