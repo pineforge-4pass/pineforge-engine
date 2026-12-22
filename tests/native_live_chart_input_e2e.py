@@ -315,6 +315,10 @@ def minute_refusals(root, runner, library):
         assert recorded != text, text
         database.execute("UPDATE inputs SET canonical_json=? WHERE input_index=1", (recorded,))
     ledger, result = run("recorded", True, minutes[:19], [minutes[19], closed])
+    # The digest of the stored report still covers Monday's bar, so this ledger first notes that it gets no
+    # checkpoint. A ledger of 1.16.0 has the digest of the bar that it took, and no such note.
+    result.stderr = "\n".join(line for line in result.stderr.splitlines()
+                              if not line.startswith('pineforge-live: {"checkpoint_diagnostic":'))
     require_refusal(result, f"pineforge-live: {cadence}the market is closed at timestamp {closing} "
                             "(the ledger holds this bar and cannot go on: begin a new one)")
     print("one-minute chart: closed minutes and gaps refused in warmup, feed and ledger PASS", flush=True)
