@@ -154,12 +154,12 @@ public:
     static const PineRuntimeSecurityCursor* current(const PineStrategyHost&) noexcept;
     static PineStrategyHost* current_owner() noexcept;
 private:
-    static thread_local const PineStrategyHost* owner_;
-    static thread_local PineStrategyHost* mutable_owner_;
-    static thread_local PineRuntimeSecurityCursor* cursor_;
-    const PineStrategyHost* previous_owner_;
-    PineStrategyHost* previous_mutable_owner_;
-    PineRuntimeSecurityCursor* previous_cursor_;
+    // One record, so that a call asks the thread for it only once.
+    struct Running {
+        const PineStrategyHost* owner; PineStrategyHost* mutable_owner; PineRuntimeSecurityCursor* cursor;
+    };
+    static thread_local Running running_;
+    const Running previous_;
 };
 
 // Hash domain of the per-site request.security semantics below. Folded into

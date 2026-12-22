@@ -2051,29 +2051,29 @@ void source::PineStrategyHost::scheduler_prepare_script_run(
     source_last_bar_index_ = last_bar_index_;
 }
 
-thread_local const source::PineStrategyHost* source::PineRuntimeSecurityScope::owner_ = nullptr;
-thread_local source::PineStrategyHost* source::PineRuntimeSecurityScope::mutable_owner_ = nullptr;
-thread_local source::PineRuntimeSecurityCursor* source::PineRuntimeSecurityScope::cursor_ = nullptr;
+// The request that runs on this thread, in one record: in a library that is
+// loaded at run time, every variable of the thread that a function reads costs
+// a call of its own.
+thread_local source::PineRuntimeSecurityScope::Running source::PineRuntimeSecurityScope::running_{};
 
 source::PineRuntimeSecurityScope::PineRuntimeSecurityScope(
         const PineStrategyHost& owner, PineRuntimeSecurityCursor& cursor) noexcept
-    : previous_owner_(owner_), previous_mutable_owner_(mutable_owner_),
-      previous_cursor_(cursor_) {
-    owner_ = &owner;
-    mutable_owner_ = const_cast<PineStrategyHost*>(&owner);
-    cursor_ = &cursor;
+    : previous_(running_) {
+    running_ = {&owner, const_cast<PineStrategyHost*>(&owner), &cursor};
 }
+
 source::PineRuntimeSecurityScope::~PineRuntimeSecurityScope() {
-    owner_ = previous_owner_;
-    mutable_owner_ = previous_mutable_owner_;
-    cursor_ = previous_cursor_;
+    running_ = previous_;
 }
+
 const source::PineRuntimeSecurityCursor* source::PineRuntimeSecurityScope::current(
         const PineStrategyHost& owner) noexcept {
-    return owner_ == &owner ? cursor_ : nullptr;
+    const Running& running = running_;
+    return running.owner == &owner ? running.cursor : nullptr;
 }
+
 source::PineStrategyHost* source::PineRuntimeSecurityScope::current_owner() noexcept {
-    return mutable_owner_;
+    return running_.mutable_owner;
 }
 
 source::PineRequestCallerScope::PineRequestCallerScope(

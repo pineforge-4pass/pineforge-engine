@@ -860,8 +860,9 @@ struct ArgCache {
     uint64_t used_at = 0;
 };
 
-ArgCache& arg_cache(const std::string& text, const std::string& tz, int64_t ms) {
-    const auto* calendar = session_at(text, tz, ms);
+// The entry of a text whose hours at the instant (session_at) are known.
+ArgCache& arg_cache_of(const std::string& text, const std::string& tz,
+                       const native_calendar::SessionCalendar* calendar) {
     // Share a selected schedule by its literal. With no matching weekday,
     // keep the full argument as the key: the empty literal means all day.
     const auto& session = calendar && calendar->day_mask() ? calendar->literal() : text;
@@ -890,6 +891,10 @@ ArgCache& arg_cache(const std::string& text, const std::string& tz, int64_t ms) 
     entry.ok = read_arg_session(session, calendar, entry.parsed);
     entry.used_at = ++clock;
     return entry;
+}
+
+ArgCache& arg_cache(const std::string& text, const std::string& tz, int64_t ms) {
+    return arg_cache_of(text, tz, session_at(text, tz, ms));
 }
 
 ArgCache::Day& arg_cache_day(ArgCache& cache, int64_t day) {
@@ -1192,11 +1197,39 @@ bool arg_cache_utc(ArgCache& cache) {
     return cache.utc;
 }
 
+// The stretch of time around an instant in which a reading finds the same
+// window, or none. On one local date with one offset, only the opening or the
+// close of a window that the reading looked at can end it.
+struct Steady {
+    int64_t from = 0;
+    int64_t until = 0;
+    // The bars in it: `step` each from `opens` on, the last one up to `closes`.
+    // Without a step they are one bar.
+    int64_t opens = 0;
+    int64_t closes = 0;
+    int64_t step = 0;
+
+    static Steady everywhere() {
+        Steady all;
+        all.from = std::numeric_limits<int64_t>::min();
+        all.until = std::numeric_limits<int64_t>::max();
+        return all;
+    }
+    void look_at(int64_t ms, int64_t open, int64_t close) {
+        for (const int64_t edge : {open, close}) {
+            if (edge <= ms) from = std::max(from, edge);
+            else until = std::min(until, edge);
+        }
+    }
+    // More than such windows decides, so the reading holds for its instant only.
+    void none() { from = until = 0; }
+};
+
 // session_argument_intraday_bar on the session clock (the rule above): the
 // latest occurrence that holds `bar_ms` -- by session day, then by open, as
 // the plain reading picks -- cut into tf bars from its first instant.
 bool clock_intraday_bar(int64_t bar_ms, ArgCache& cache, int64_t tf_ms, int64_t& open_ms,
-                        int64_t& close_ms) {
+                        int64_t& close_ms, Steady& steady) {
     struct tm local {};
     decompose_ms_local(bar_ms, cache.tz, local);
     const int64_t today = days_from_civil(local.tm_year + 1900, local.tm_mon + 1, local.tm_mday);
@@ -1230,6 +1263,7 @@ bool clock_intraday_bar(int64_t bar_ms, ArgCache& cache, int64_t tf_ms, int64_t&
             // Its date can lie beyond the days the other scans hold.
             for (int64_t d = today + cache.parsed.days_back; d >= today - 5 && !held; --d) {
                 const WallOccurrence& o = arg_day_occurrences(cache, d)[k];
+                if (o.traded) steady.look_at(bar_ms, o.open_ms, o.end_ms);
                 if (o.traded && o.end_ms > o.open_ms && o.open_ms <= bar_ms && bar_ms < o.end_ms) {
                     held = true;
                     day = d;
@@ -1267,6 +1301,7 @@ bool clock_intraday_bar(int64_t bar_ms, ArgCache& cache, int64_t tf_ms, int64_t&
                 const WallOccurrence& o = occurrences(d)[k];
                 if (!o.traded || o.deviates)
                     continue;
+                steady.look_at(bar_ms, o.open_ms, o.end_ms);
                 const bool in = o.overnight
                     ? o.start_wall <= wall && wall < o.end_wall && bar_ms < o.end_ms
                     : o.open_ms <= bar_ms && bar_ms < o.end_ms;
@@ -1289,6 +1324,9 @@ bool clock_intraday_bar(int64_t bar_ms, ArgCache& cache, int64_t tf_ms, int64_t&
         return false;
     open_ms = best_start + (bar_ms - best_start) / tf_ms * tf_ms;
     close_ms = std::min(open_ms + tf_ms, best_end);
+    steady.opens = best_start;
+    steady.closes = best_end;
+    steady.step = tf_ms;
     return true;
 }
 
@@ -1299,20 +1337,22 @@ bool clock_intraday_bar(int64_t bar_ms, ArgCache& cache, int64_t tf_ms, int64_t&
 // own session keeps the plain wall-clock windows.
 bool session_argument_intraday_bar(int64_t bar_ms, const std::string& session,
                                    const std::string& tz, int64_t tf_ms, int64_t& open_ms,
-                                   int64_t& close_ms, IntradaySession use) {
-    ArgCache& cache = arg_cache(session, tz, bar_ms);
-    if (tf_ms <= 0 || !cache.ok)
-        return false;
+                                   int64_t& close_ms, IntradaySession use, Steady& steady) {
     const auto* calendar = native_calendar::kept_calendar(session, tz);
+    if (calendar && calendar->dated()) steady.none();
     const auto entry = entry_day(calendar, bar_ms);
     if (entry) calendar = entry->hours;
+    ArgCache& cache = arg_cache_of(session, tz, calendar);
+    if (tf_ms <= 0 || !cache.ok)
+        return false;
     if (!entry && use == IntradaySession::Argument && !arg_cache_utc(cache)
         && (!calendar || !calendar->has_grid_marks()))
-        return clock_intraday_bar(bar_ms, cache, tf_ms, open_ms, close_ms);
+        return clock_intraday_bar(bar_ms, cache, tf_ms, open_ms, close_ms, steady);
     bool found = false;
     int64_t start = 0;
     int64_t end = 0;
     const auto hold = [&](int64_t first, int64_t second) {
+        steady.look_at(bar_ms, first, second);
         if (first <= bar_ms && bar_ms < second && (!found || first > start)) {
             found = true;
             start = first;
@@ -1344,9 +1384,13 @@ bool session_argument_intraday_bar(int64_t bar_ms, const std::string& session,
     if (calendar && calendar->has_grid_marks()) {
         open_ms = session_intraday_bucket_open_ms(bar_ms, tf_ms / 1000, tz, cache.session);
         close_ms = session_intraday_bucket_end_ms(bar_ms, tf_ms / 1000, tz, cache.session);
+        steady.none();  // the feed's late opens count here too
     } else {
         open_ms = start + (bar_ms - start) / tf_ms * tf_ms;
         close_ms = std::min(open_ms + tf_ms, end);
+        steady.opens = start;
+        steady.closes = end;
+        steady.step = tf_ms;
     }
     return true;
 }
@@ -1374,14 +1418,18 @@ ListedDate listed_date(const SymInfo& symbol, int64_t day) {
 // (na) when no bar holds it. `weeks` joins several weeks into one bar. With
 // `symbol` the text is that symbol's own hours, read on its calendar: Monday
 // to Friday unless the text names its days, and no session on a listed holiday.
+// `steady` gets the stretch in which the same bar answers.
 bool session_argument_bar(int64_t bar_ms, const std::string& session, const std::string& tz,
                           CalendarPeriod period, bool daily_chart, int64_t& open_ms,
-                          int64_t& close_ms, int weeks = 1, const SymInfo* symbol = nullptr) {
-    const ArgCache& hours = arg_cache(session, tz, bar_ms);
+                          int64_t& close_ms, int weeks = 1, const SymInfo* symbol = nullptr,
+                          Steady* steady = nullptr) {
+    const auto* calendar = native_calendar::kept_calendar(session, tz);
+    const bool dated = calendar && calendar->dated();
+    if (steady && dated) steady->none();
+    ArgCache& hours = dated ? arg_cache(session, tz, bar_ms) : arg_cache_of(session, tz, calendar);
     if (!hours.ok)
         return false;
     const int days_back = hours.parsed.days_back;
-    const auto* calendar = native_calendar::kept_calendar(session, tz);
     const auto entry = entry_day(calendar, bar_ms, symbol != nullptr);
     // The bar of session day `d`, whether or not the symbol lists a holiday.
     const auto day_bar = [&](int64_t d) {
@@ -1393,8 +1441,9 @@ bool session_argument_bar(int64_t bar_ms, const std::string& session, const std:
                 return ArgDayBar{true, wall_minute_ms(listed->opens, tz), wall_minute_ms(listed->closes, tz)};
             if (!calendar->on_day(d).valid()) return ArgDayBar{};  // no entry holds this date
         }
-        const auto& text = calendar ? calendar->on_day(d).literal() : session;
-        ArgDayBar bar = arg_day_bar(arg_cache(text, tz, bar_ms), d, daily_chart);
+        // Without dates every day has the hours found above.
+        ArgDayBar bar = arg_day_bar(
+            dated ? arg_cache(calendar->on_day(d).literal(), tz, bar_ms) : hours, d, daily_chart);
         if (symbol && calendar && listed_date(*symbol, d) != ListedDate::Session) {
             const auto weekday = ((d + 4) % 7 + 7) % 7 + 1;  // 1970-01-01: Thursday
             if (!(calendar->on_day(d).trading_days() & (1u << weekday)))
@@ -1423,6 +1472,7 @@ bool session_argument_bar(int64_t bar_ms, const std::string& session, const std:
     const int64_t newest = entry && !symbol ? entry->date : std::max(oldest, today + days_back);
     for (int64_t d = newest; d >= oldest && !found; --d) {
         const ArgDayBar bar = day_bar(d);
+        if (steady && bar.traded) steady->look_at(bar_ms, bar.open_ms, bar.close_ms);
         if (bar.traded && bar.open_ms <= bar_ms) {
             day = d;
             held = bar;
@@ -1479,6 +1529,146 @@ bool session_argument_bar(int64_t bar_ms, const std::string& session, const std:
     return true;
 }
 
+// The local date that holds `ms`, from its midnight to the next one. Empty
+// when a clock changes within two days of it: the changes of one zone lie at
+// least six days apart (tl_zones), so one offset at both ends rules them out.
+struct LocalDate {
+    int64_t from = 0;
+    int64_t until = 0;
+};
+
+LocalDate quiet_date(int64_t ms, const std::string& tz) {
+    if (!in_civil_span(floor_div(ms, 1000)))
+        return {};
+    const auto offset = [&](int64_t at) {
+        return static_cast<int64_t>(detail_clock::offset_at(at, tz)) * 1000;
+    };
+    const int64_t own = offset(ms);
+    const int64_t midnight = floor_div(ms + own, kMsPerDay) * kMsPerDay - own;
+    if (offset(midnight - 2 * kMsPerDay) != own || offset(midnight + 3 * kMsPerDay) != own)
+        return {};
+    return {midnight, midnight + kMsPerDay};
+}
+
+// A script's question to its hours, time() or time_close(): all that decides
+// the answer besides the instant.
+struct SessionQuestion {
+    // The bits of `kind`. The session or the zone in the call's own words has
+    // to pass the checks of an argument; the same text from the symbol has not.
+    static constexpr std::uint8_t kSymbolHours = 1;  // `symbol` is set
+    static constexpr std::uint8_t kOwnSession = 2;
+    static constexpr std::uint8_t kOwnZone = 4;
+    static constexpr std::uint8_t kSymbolReading = 8;  // IntradaySession::Symbol
+
+    static constexpr std::size_t kTexts = 4;
+    const std::string* texts[kTexts];  // session, its zone, timeframe, chart's timeframe
+    const SymInfo* symbol;
+    std::uint8_t kind;
+
+    const std::string& session() const { return *texts[0]; }
+    const std::string& zone() const { return *texts[1]; }
+    const std::string& timeframe() const { return *texts[2]; }
+    const std::string& chart_timeframe() const { return *texts[3]; }
+    IntradaySession use() const {
+        return kind & kSymbolReading ? IntradaySession::Symbol : IntradaySession::Argument;
+    }
+};
+
+// A question asked before in this engine call, with the stretch of time in
+// which its last answer holds. The zone database and the lists of a symbol do
+// not change during a call, so a list is known by its place and length.
+struct KeptQuestion {
+    uint64_t generation = 0;  // ZoneRestoreScope::calendar_generation, 0 for a free place
+    uint64_t used_at = 0;
+    Steady stretch;
+    const void* lists[2] = {};  // the symbol's corrections and holidays
+    std::size_t listed[2] = {};
+    std::uint8_t lengths[SessionQuestion::kTexts] = {};
+    std::uint8_t kind = 0;
+    bool held = false;  // a bar holds the stretch
+    char texts[106] = {};
+
+    bool asks(const SessionQuestion& asked) const {
+        if (kind != asked.kind)
+            return false;
+        const char* own = texts;
+        for (std::size_t i = 0; i < SessionQuestion::kTexts; ++i) {
+            const std::string& text = *asked.texts[i];
+            if (lengths[i] != text.size() || std::memcmp(own, text.data(), text.size()) != 0)
+                return false;
+            own += text.size();
+        }
+        return !asked.symbol
+            || (lists[0] == asked.symbol->session_corrections.data()
+                && listed[0] == asked.symbol->session_corrections.size()
+                && lists[1] == asked.symbol->session_holidays.data()
+                && listed[1] == asked.symbol->session_holidays.size());
+    }
+    bool covers(int64_t ms) const { return stretch.from <= ms && ms < stretch.until; }
+    int64_t answer(int64_t ms, bool close) const {
+        if (!held)
+            return na<int64_t>();
+        if (stretch.step == 0)
+            return close ? stretch.closes : stretch.opens;
+        const int64_t open = stretch.opens + (ms - stretch.opens) / stretch.step * stretch.step;
+        return close ? std::min(open + stretch.step, stretch.closes) : open;
+    }
+
+    // Keeps the texts of a question that was answered, where they have room.
+    // How long the answer holds is worked out when the question comes again: a
+    // text that a script makes up for one bar does not.
+    void note(const SessionQuestion& asked, uint64_t of_call, uint64_t now) {
+        std::size_t length = 0;
+        for (const std::string* text : asked.texts)
+            length += text->size();
+        if (length > sizeof(texts))
+            return;
+        *this = KeptQuestion{};
+        generation = of_call;
+        used_at = now;
+        kind = asked.kind;
+        if (asked.symbol) {
+            lists[0] = asked.symbol->session_corrections.data();
+            listed[0] = asked.symbol->session_corrections.size();
+            lists[1] = asked.symbol->session_holidays.data();
+            listed[1] = asked.symbol->session_holidays.size();
+        }
+        char* own = texts;
+        for (std::size_t i = 0; i < SessionQuestion::kTexts; ++i) {
+            const std::string& text = *asked.texts[i];
+            lengths[i] = static_cast<std::uint8_t>(text.size());
+            std::memcpy(own, text.data(), text.size());
+            own += text.size();
+        }
+    }
+};
+
+struct KeptQuestions {
+    KeptQuestion questions[16];
+    uint64_t clock = 0;
+
+    // The place that keeps the question. Else null, and `spare` is the place
+    // that was not used for the longest time.
+    KeptQuestion* find(const SessionQuestion& asked, uint64_t generation, KeptQuestion*& spare) {
+        spare = questions;
+        for (KeptQuestion& question : questions) {
+            if (question.generation == generation && question.asks(asked)) {
+                question.used_at = ++clock;
+                return &question;
+            }
+            if (question.used_at < spare->used_at)
+                spare = &question;
+        }
+        return nullptr;
+    }
+};
+
+// One record for a thread. A call asks for it once and hands it on.
+KeptQuestions& kept_questions() noexcept {
+    thread_local KeptQuestions kept;
+    return kept;
+}
+
 }  // anonymous namespace
 
 // ---------------------------------------------------------------------------
@@ -1513,7 +1703,7 @@ bool passes_session_filter(const std::string& session,
     if (cal && (cal->dated() || native_calendar::masks_window_opens(*cal)))
         return native_calendar::in_session(*cal, bar_ms, native_calendar::window_calendar_memo(*cal))
             || native_calendar::day_at_hand(*cal, bar_ms);
-    const auto& hours = arg_cache(session, tz, bar_ms).parsed;
+    const auto& hours = arg_cache_of(session, tz, cal).parsed;
     struct tm local_tm {};
     decompose_ms_local(bar_ms, tz, local_tm);  // gmtime_r for UTC (no TZ flip)
     return local_time_in_session_days(hours, local_tm, hours.days);
@@ -1547,7 +1737,7 @@ bool session_in_market(const std::string& session,
 // the first open the day before is still in force.
 static const ArgSession& hours_on_date(const std::string& session, const std::string& tz, int64_t ms) {
     const auto* calendar = native_calendar::kept_calendar(session, tz);
-    if (!calendar || !calendar->dated()) return arg_cache(session, tz, ms).parsed;
+    if (!calendar || !calendar->dated()) return arg_cache_of(session, tz, calendar).parsed;
     struct tm local {};
     decompose_ms_local(ms, tz, local);
     const auto& hours = calendar->on_day(
@@ -1822,35 +2012,83 @@ static int joined_weeks(const std::string& tf, CalendarPeriod cp) {
 // bar's own time, as before.
 // ---------------------------------------------------------------------------
 // time() / time_close() of a valid session argument: the session's own bar of
-// `tf` (session_argument_bar for D / W / M, session_argument_intraday_bar for
-// an intraday tf), na when no bar holds `bar_ms`. False when `tf` is neither.
-// The hours of a word (`symbol` set) have no intraday bar on a day without a
-// session, such as a holiday.
-static bool session_argument_time(int64_t bar_ms, const std::string& tf,
-                                  const std::string& session, const std::string& session_tz,
-                                  const std::string& chart_tf, bool close, int64_t& out,
-                                  IntradaySession use = IntradaySession::Argument,
-                                  const SymInfo* symbol = nullptr) {
+// the timeframe (session_argument_bar for D / W / M,
+// session_argument_intraday_bar for an intraday one), na when no bar holds
+// `bar_ms`. False when the timeframe is neither. The hours of a word (`symbol`
+// set) have no intraday bar on a day without a session, such as a holiday.
+// `steady` gets the stretch around `bar_ms` in which the answer holds as long
+// as the local date does, and `held` whether a bar holds it.
+static bool session_argument_time(int64_t bar_ms, const SessionQuestion& asked, bool close,
+                                  int64_t& out, Steady& steady, bool& held) {
+    const std::string& tf = asked.timeframe();
+    const bool daily_chart = tf_is_daily_or_higher(asked.chart_timeframe());
     int64_t open_ms = 0;
     int64_t close_ms = 0;
-    bool held = false;
+    held = false;
+    steady = Steady::everywhere();
     const CalendarPeriod cp = calendar_period_for(tf);
     if (cp != CalendarPeriod::NONE) {
-        held = session_argument_bar(bar_ms, session, session_tz, cp,
-                                    tf_is_daily_or_higher(chart_tf), open_ms, close_ms,
-                                    joined_weeks(tf, cp), symbol);
-    } else if (!symbol
-               || session_argument_bar(bar_ms, session, session_tz, CalendarPeriod::DAY,
-                                       tf_is_daily_or_higher(chart_tf), open_ms, close_ms, 1,
-                                       symbol)) {
+        held = session_argument_bar(bar_ms, asked.session(), asked.zone(), cp, daily_chart,
+                                    open_ms, close_ms, joined_weeks(tf, cp), asked.symbol, &steady);
+        steady.opens = open_ms;
+        steady.closes = close_ms;
+    } else if (!asked.symbol
+               || session_argument_bar(bar_ms, asked.session(), asked.zone(), CalendarPeriod::DAY,
+                                       daily_chart, open_ms, close_ms, 1, asked.symbol, &steady)) {
         const int sec = internal::tf_to_clock_seconds(tf);
         if (sec <= 0 || sec >= kSecPerDay)
             return false;
-        held = session_argument_intraday_bar(bar_ms, session, session_tz,
+        held = session_argument_intraday_bar(bar_ms, asked.session(), asked.zone(),
                                              static_cast<int64_t>(sec) * 1000, open_ms, close_ms,
-                                             use);
+                                             asked.use(), steady);
     }
     out = !held ? na<int64_t>() : close ? close_ms : open_ms;
+    return true;
+}
+
+// The same for a call whose session and zone are `resolved`: from the kept
+// answer where that holds. False without a valid session. An argument call
+// surfaces a malformed text or zone here, which a kept question has not.
+static bool session_question_time(int64_t bar_ms, const std::string& tf, const std::string& session,
+                                  const std::string& tz_in, const SessionTzTriple& resolved,
+                                  const std::string& chart_tf, bool close, int64_t& out,
+                                  IntradaySession use = IntradaySession::Argument) {
+    int kind = 0;
+    if (resolved.symbol) kind |= SessionQuestion::kSymbolHours;
+    if (&resolved.session == &session) kind |= SessionQuestion::kOwnSession;
+    if (!tz_in.empty()) kind |= SessionQuestion::kOwnZone;
+    if (use == IntradaySession::Symbol) kind |= SessionQuestion::kSymbolReading;
+    const SessionQuestion asked{{&resolved.session, &resolved.session_tz, &tf, &chart_tf},
+                                resolved.symbol, static_cast<std::uint8_t>(kind)};
+    const bool valid = !resolved.session.empty();
+    // Outside an engine call nothing is kept.
+    const auto generation = valid ? tz_util::ZoneRestoreScope::calendar_generation() : 0;
+    KeptQuestions* const all = generation != 0 ? &kept_questions() : nullptr;
+    KeptQuestion* spare = nullptr;
+    KeptQuestion* const kept = all ? all->find(asked, generation, spare) : nullptr;
+    if (kept && kept->covers(bar_ms)) {
+        out = kept->answer(bar_ms, close);
+        return true;
+    }
+    if (!kept) {
+        if (use == IntradaySession::Argument) check_session_argument(session, tz_in);
+        tz_util::resolve_script_timezone(tz_in, close ? "time_close" : "time");
+    }
+    Steady steady;
+    bool held = false;
+    if (!valid || !session_argument_time(bar_ms, asked, close, out, steady, held))
+        return false;
+    if (kept) {
+        if (steady.from < steady.until) {
+            const LocalDate date = quiet_date(bar_ms, asked.zone());
+            steady.from = std::max(steady.from, date.from);
+            steady.until = std::min(steady.until, date.until);
+        }
+        kept->stretch = steady;
+        kept->held = held;
+    } else if (all) {
+        spare->note(asked, generation, ++all->clock);
+    }
     return true;
 }
 
@@ -1870,17 +2108,15 @@ int64_t timeframe_time(int64_t bar_ms,
                   const std::string& tz_in,
                   const std::string& chart_tf,
                   const std::string& syminfo_tz) {
-    check_session_argument(session, tz_in);
     const std::string& tf = call_timeframe(tf_in, chart_tf);
 
-    const SessionTzTriple resolved = resolve_session_tz(
-        session, tz_util::resolve_script_timezone(tz_in, "time"), syminfo_tz);
+    const SessionTzTriple resolved = resolve_session_tz(session, tz_in, syminfo_tz);
     const std::string& sess = resolved.session;
     const std::string& session_tz = resolved.session_tz;
     const std::string& tf_tz = resolved.tf_tz;
 
     int64_t value = 0;
-    if (!sess.empty() && session_argument_time(bar_ms, tf, sess, session_tz, chart_tf, false, value))
+    if (session_question_time(bar_ms, tf, session, tz_in, resolved, chart_tf, false, value))
         return value;
     if (!sess.empty() && !passes_session_filter(sess, session_tz, bar_ms))
         return na<int64_t>();
@@ -1899,15 +2135,13 @@ static int64_t session_time_close_reading(int64_t bar_ms,
                                          IntradaySession use) {
     const std::string& tf = call_timeframe(tf_in, chart_tf);
 
-    const SessionTzTriple resolved = resolve_session_tz(
-        session, tz_util::resolve_script_timezone(tz_in, "time_close"), syminfo_tz);
+    const SessionTzTriple resolved = resolve_session_tz(session, tz_in, syminfo_tz);
     const std::string& sess = resolved.session;
     const std::string& session_tz = resolved.session_tz;
     const std::string& tf_tz = resolved.tf_tz;
 
     int64_t value = 0;
-    if (!sess.empty() && session_argument_time(bar_ms, tf, sess, session_tz, chart_tf, true, value,
-                                               use))
+    if (session_question_time(bar_ms, tf, session, tz_in, resolved, chart_tf, true, value, use))
         return value;
     if (!sess.empty() && !passes_session_filter(sess, session_tz, bar_ms))
         return na<int64_t>();
@@ -1923,7 +2157,6 @@ int64_t timeframe_time_close(int64_t bar_ms,
                         const std::string& tz_in,
                         const std::string& chart_tf,
                         const std::string& syminfo_tz) {
-    check_session_argument(session, tz_in);
     return session_time_close_reading(bar_ms, tf_in, session, tz_in, chart_tf, syminfo_tz,
                                      IntradaySession::Argument);
 }
@@ -2197,22 +2430,19 @@ int64_t timeframe_time(int64_t bar_ms,
                   const std::string& chart_tf,
                   const std::string& sym_tz,
                   const std::string& sym_session) {
-    check_session_argument(session, tz_in);
     const std::string& tf = call_timeframe(tf_in, chart_tf);
 
     // Composition with the syminfo session-tz default: the session window
     // is read in the explicit tz, else syminfo.timezone (sym_tz), else UTC;
     // a VALID session under a D/W/M tf is the session's own bar in that
     // zone, while no valid session takes the symbol's own D/W/M bar.
-    const SessionTzTriple resolved = resolve_session_tz(
-        session, tz_util::resolve_script_timezone(tz_in, "time"), sym_tz, &sym_session);
+    const SessionTzTriple resolved = resolve_session_tz(session, tz_in, sym_tz, &sym_session);
     const std::string& sess = resolved.session;
     const std::string& session_tz = resolved.session_tz;
     const std::string& tf_tz = resolved.tf_tz;
 
     int64_t value = 0;
-    if (!sess.empty() && session_argument_time(bar_ms, tf, sess, session_tz, chart_tf, false, value,
-                                               IntradaySession::Argument, resolved.symbol))
+    if (session_question_time(bar_ms, tf, session, tz_in, resolved, chart_tf, false, value))
         return value;
     if (!sess.empty() && !passes_session_filter(sess, session_tz, bar_ms))
         return na<int64_t>();
@@ -2258,18 +2488,15 @@ int64_t timeframe_time_close(int64_t bar_ms,
                         const std::string& chart_tf,
                         const std::string& sym_tz,
                         const std::string& sym_session) {
-    check_session_argument(session, tz_in);
     const std::string& tf = call_timeframe(tf_in, chart_tf);
 
-    const SessionTzTriple resolved = resolve_session_tz(
-        session, tz_util::resolve_script_timezone(tz_in, "time_close"), sym_tz, &sym_session);
+    const SessionTzTriple resolved = resolve_session_tz(session, tz_in, sym_tz, &sym_session);
     const std::string& sess = resolved.session;
     const std::string& session_tz = resolved.session_tz;
     const std::string& tf_tz = resolved.tf_tz;
 
     int64_t value = 0;
-    if (!sess.empty() && session_argument_time(bar_ms, tf, sess, session_tz, chart_tf, true, value,
-                                               IntradaySession::Argument, resolved.symbol))
+    if (session_question_time(bar_ms, tf, session, tz_in, resolved, chart_tf, true, value))
         return value;
     if (!sess.empty() && !passes_session_filter(sess, session_tz, bar_ms))
         return na<int64_t>();
@@ -3320,7 +3547,7 @@ std::uint64_t detail::session_argument_bytes() noexcept {
     // The rows of the lists lie in a store; the list objects do not.
     constexpr auto days = ArgCache::kDays * (2 * sizeof(DayWindows) + sizeof(Occurrences));
     return growing_slots(ArgCache::kEntries) * sizeof(std::unique_ptr<ArgCache>)
-        + ArgCache::kEntries * (sizeof(ArgCache) + days);
+        + ArgCache::kEntries * (sizeof(ArgCache) + days) + sizeof(KeptQuestions);
 }
 
 } // namespace pineforge

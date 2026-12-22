@@ -1858,6 +1858,9 @@ The following fixed settings are in `CacheDefaults`:
   per thread). One quarter holds argument ranges. Each of 64 days gets
   256 bytes each for two interval lists and one occurrence list. Older
   records spill; the entry's session and zone strings are separate.
+  Beside these entries a thread keeps its last 16 questions of `time()`
+  and `time_close()` about session hours, in 3,208 bytes: the texts of
+  each, up to 106 characters, and the time in which its answer holds.
 
 Allowances include the ledger's private entries and page directory or other
 caches' optional line payload, tags and replacement/pin metadata;
