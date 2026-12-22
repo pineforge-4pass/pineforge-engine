@@ -6,36 +6,46 @@ can be too high but never too low.
 
 PINEFORGE_PROCESS_MEMORY_SO is run_json_process_memory_strategy.cpp as a library. The cases
 of one container also need docker and PINEFORGE_PROCESS_MEMORY_IMAGE, an image with Python 3
-in which that library loads. These and the cases named grid are started by hand.
+in which that library loads. Those whose files lie in memory mount them themselves, for which
+they take a privileged container and Linux 6.6 or later. These and the cases named grid are
+started by hand.
 """
 from __future__ import annotations
 
+import contextlib
 import ctypes
+from dataclasses import dataclass
 import fcntl
 import json
 import os
 from pathlib import Path
 import re
+import resource
 import subprocess
 import sys
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNNER = ROOT / "docker" / "run_json.py"
 MIB = 1024 * 1024
-AREA_BYTES = 128 * MIB
 
 
 def become_the_closed_runner():
-    """Open the closed profile's scratch area as descriptor 5 and start the runner in place."""
-    libc = ctypes.CDLL(None, use_errno=True)
-    area = libc.memfd_create(b"process-memory-test", 2)  # MFD_ALLOW_SEALING
-    if area < 0:
-        raise OSError(ctypes.get_errno(), "memfd_create")
-    os.ftruncate(area, AREA_BYTES)
-    fcntl.fcntl(area, 1033, 7)  # F_ADD_SEALS: its size stays as it is
-    if area != 5:
-        os.dup2(area, 5)
-        os.close(area)
+    """Start the runner in place as a host starts its closed profile: with a scratch area of the
+    given size as descriptor 5, and when asked in a process that may not write a file."""
+    size = int(os.environ.get("PF_SCRATCH_ARENA_BYTES", 0))
+    if size:
+        libc = ctypes.CDLL(None, use_errno=True)
+        area = libc.memfd_create(b"process-memory-test", 2)  # MFD_ALLOW_SEALING
+        if area < 0:
+            raise OSError(ctypes.get_errno(), "memfd_create")
+        os.ftruncate(area, size)
+        fcntl.fcntl(area, 1033, 7)  # F_ADD_SEALS: its size stays as it is
+        if area != 5:
+            os.dup2(area, 5)
+            os.close(area)
+    if os.environ.pop("NO_FILES", None):
+        resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
     os.execv(sys.executable, [sys.executable, "-B", str(RUNNER), *sys.argv[1:]])
 
 
@@ -49,12 +59,16 @@ from kept_pages import compares_memory
 
 sys.path.insert(0, str(ROOT / "docker"))
 import pf_bars
+import run_json
 
 MODULE = Path(os.environ["PINEFORGE_PROCESS_MEMORY_SO"]).resolve()
 FIRST_MS = 1_735_689_600_000  # 2025-01-01 00:00 UTC
+PLAN = "--memory-plan"
 LIMIT = "--process-memory-limit"
+SUMS = ("total_bytes", "files_bytes", "container_bytes", "container_disk_bytes", "scratch_area_bytes")
 
-# Python imports this module by itself when it starts.
+# Python imports this module by itself when it starts. What a plan held is nearly what the
+# program held at its start, the size that the plan counts as one constant.
 TELL_THE_PEAK = '''
 import atexit, json, os, sys
 
@@ -65,9 +79,30 @@ def tell():
     if os.path.exists("/sys/fs/cgroup/memory.peak"):
         with open("/sys/fs/cgroup/memory.peak") as source:
             used["container"] = int(source.read())
+    program = sys.modules["__main__"]
+    if hasattr(program, "_program_bytes"):
+        held, files, _, highest = program._program_bytes()
+        used["held"] = max(held, highest - files - program._STACK_BYTES)
+        used["counted"] = program._PROGRAM_START_BYTES
     print(json.dumps(used), file=sys.stderr)
 
 atexit.register(tell)
+'''
+
+# A machine without a disk keeps the files of a container in memory, yet its folders don't say
+# so. An overlay above a tmpfs is the same: the program refuses only a plain tmpfs. The closed
+# profile writes no file, so its report goes straight to the host.
+FILES_IN_MEMORY = '''
+set -e
+mkdir -p /memory/lower /memory/upper /memory/work "$FILES"
+cp -r /given/. /memory/upper
+mount -t overlay overlay \\
+    -o lowerdir=/memory/lower,upperdir=/memory/upper,workdir=/memory/work "$FILES"
+[ -z "$PF_SCRATCH_ARENA_BYTES" ] || exec "$@"
+status=0
+"$@" > "$FILES/report.json" || status=$?
+cat "$FILES/report.json"
+exit "$status"
 '''
 
 
@@ -91,22 +126,43 @@ class Files:
         if kind == "csv":
             return path
         binary = path.with_suffix(".bin")
-        if not binary.exists():
+        if not count:
+            binary.touch()  # the converter takes no file without bars
+        elif not binary.exists():
             pf_bars.convert_csv(path, binary, symbol=name, tf=str(minutes), feed=number is not None)
         return binary
 
-    def run(self, *, symbols=0, rows=100_000, minutes=60, kind="csv", **inputs):
-        """The options of a run whose chart spans the one-minute rows of the other symbols."""
-        settings = {"symbols": symbols, **inputs}
-        options = ["--so", str(MODULE), "--ohlcv" if kind == "csv" else "--ohlcv-bin",
-                   str(self.bars(None, minutes, rows // minutes, kind)),
-                   "--input-tf", str(minutes), "--script-tf", str(minutes),
-                   "--inputs", json.dumps({name: str(value) for name, value in settings.items()})]
-        if symbols:
-            index = self.folder / f"{symbols}x{rows}-{kind}.json"
+    def strategy(self, symbols=0, **inputs):
+        """The strategy with its inputs. A plan of this alone is the small file."""
+        inputs = {"symbols": symbols, **inputs}
+        return ["--so", str(MODULE), "--inputs",
+                json.dumps({name: str(value) for name, value in inputs.items()})]
+
+    def run(self, others=(), *, chart=1_666, minutes=60, target=None, kind="csv", shared=False,
+            aux=0, **inputs):
+        """The options of a run on a chart and so many one-minute bars of each other symbol,
+        all in one file when they are shared, and of an auxiliary feed for the chart's own
+        requests. The kind "count" names the numbers of bars in place of all files."""
+        options = [*self.strategy(len(others), **inputs),
+                   "--input-tf", str(minutes), "--script-tf", target or str(minutes)]
+        if kind == "count":
+            options += ["--chart-bars", str(chart)]
+        else:
+            options += ["--ohlcv" if kind == "csv" else "--ohlcv-bin",
+                        str(self.bars(None, minutes, chart, kind))]
+        if aux and kind == "count":
+            options += ["--aux-bars", str(aux)]
+        elif aux:
+            options += ["--aux-security-feed", str(self.bars(None, 1, aux, "csv")),
+                        "--aux-security-input-tf", "1"]
+        if others:
+            feeds = [rows if kind == "count" else
+                     self.bars(0 if shared else number, 1, rows, kind).name
+                     for number, rows in enumerate(others)]
+            name = "-".join([kind, *(["shared"] if shared else []), *map(str, others)])
+            index = self.folder / f"{name}.json"
             index.write_text(json.dumps({"symbols": {
-                f"TEST:S{number}": {"feeds": {"1": self.bars(number, 1, rows, kind).name}}
-                for number in range(symbols)}}))
+                f"TEST:S{number}": {"feeds": {"1": feed}} for number, feed in enumerate(feeds)}}))
             options += ["--symbol-feeds", str(index)]
         return options
 
@@ -116,55 +172,191 @@ def files(tmp_path_factory):
     return Files(tmp_path_factory.mktemp("files"))
 
 
+@dataclass
+class Ended:
+    """One start of the program, from outside."""
+    status: int
+    text: str  # its one document
+    peak: int  # the highest memory use, the closed profile's area on top
+    seconds: float
+    used: dict  # as its own process told it
+    record: dict | None  # the memory record of a run with a limit
+
+
 def number_in(text, name, missing=0):
     found = re.search(rf'"{name}":(\d+)', text)
     return int(found[1]) if found else missing
 
 
-def start(files, options, *, closed=False, image=None, hard_size=None):
-    """(exit status, the one document, highest memory use) of one start of the program."""
+def with_settings(settings):
+    """This process's variables, with these in place of all that steer the program."""
+    return {**{name: value for name, value in os.environ.items()
+               if not name.startswith(("PINEFORGE_", "PF_SCRATCH_"))}, **settings}
+
+
+def start(files, options, *, limit=None, area=None, no_files=False, image=None, hard_size=None,
+          files_in_memory=False, padding=0):
+    """One run or plan. An area is the size of the scratch area of the closed profile, 0 when
+    nobody has made one yet; without one the profile is the ordinary one."""
     settings = {"PYTHONPATH": str(files.folder)}
-    program = RUNNER
-    if closed:
-        settings |= {"PF_SCRATCH_ARENA_FD": "5", "PF_SCRATCH_ARENA_BYTES": str(AREA_BYTES)}
+    program, record = RUNNER, files.folder / "record.json"
+    recorded = limit is not None and image is None and not no_files  # a container only reads the folder
+    if limit is not None:
+        options = [*options, LIMIT, str(limit)]
+    if recorded:
+        options += ["--memory-record", str(record)]
+    if padding:
+        settings["PADDING"] = "x" * padding
+    if area is not None:
         program, options = Path(__file__).resolve(), [*options, "--profile", "jailed"]
-    if image is None:
-        python, environment = [sys.executable], {
-            name: value for name, value in os.environ.items()
-            if not name.startswith(("PINEFORGE_", "PF_SCRATCH_"))}
-        environment |= settings
-    else:
+    if area:
+        settings |= {"PF_SCRATCH_ARENA_FD": "5", "PF_SCRATCH_ARENA_BYTES": str(area)}
+    if no_files:
+        settings["NO_FILES"] = "1"
+    command = [sys.executable if image is None else "python3", "-B", str(program), *options]
+    environment = with_settings(settings)
+    if image is not None:
         size = [] if hard_size is None else [f"--memory={hard_size}", f"--memory-swap={hard_size}"]
-        python, environment = [
-            "docker", "run", "--rm", "--network=none", *size,
-            *(f"--volume={path}:{path}:ro" for path in (ROOT, MODULE.parent, files.folder)),
-            *(f"--env={name}={value}" for name, value in settings.items()), image, "python3"], None
-    result = subprocess.run([*python, "-B", str(program), *options], env=environment,
-                            stdin=subprocess.DEVNULL, capture_output=True, text=True)
-    said = result.stderr.splitlines()
-    assert len(said) == 1, (result.returncode, result.stderr[-4000:])
+        given = f"--volume={files.folder}:{files.folder}:ro"
+        if files_in_memory:
+            settings |= {"FILES": str(files.folder), "TMPDIR": str(files.folder)}
+            given = f"--volume={files.folder}:/given:ro"
+            size += ["--privileged", "--tmpfs=/memory"]
+            command = ["sh", "-c", FILES_IN_MEMORY, "sh", *command]
+        command = ["docker", "run", "--rm", "--network=none", *size, given,
+                   *(f"--volume={path}:{path}:ro" for path in (ROOT, MODULE.parent)),
+                   *(f"--env={name}={value}" for name, value in settings.items()), image, *command]
+        environment = None
+    began = time.monotonic()
+    result = subprocess.run(command, env=environment, stdin=subprocess.DEVNULL,
+                            capture_output=True, text=True)
+    seconds = time.monotonic() - began
+    said = result.stderr.splitlines()  # a run that fails may say why in front of the numbers
+    assert said and (len(said) == 1 or result.returncode), (result.returncode, result.stderr[-4000:])
     assert result.stdout.endswith("\n") and result.stdout.count("\n") == 1, result.stdout[-4000:]
-    used = json.loads(said[0])
-    area = number_in(result.stdout, "scratch_arena_high_water_bytes", AREA_BYTES if closed else 0)
-    return (result.returncode, result.stdout,
-            used["own"] + area if image is None else used["container"])
+    used = json.loads(said[-1])
+    level = number_in(result.stdout, "scratch_arena_high_water_bytes", area or 0)
+    return Ended(result.returncode, result.stdout,
+                 used["own"] + level if image is None else used["container"], seconds, used,
+                 json.loads(record.read_text()) if recorded else None)
 
 
 def plan_of(files, options, **where):
-    status, text, _ = start(files, [*options, "--memory-plan"], **where)
-    assert status == 0, text
-    return json.loads(text)
+    ended = start(files, [*options, PLAN], **where)
+    assert ended.status == 0, ended.text
+    return json.loads(ended.text)
 
 
-def same_report(first, second):
-    """Apart from the duration, and from the area's level, which follows the stores' size."""
-    left, right = (re.sub(r'"(elapsed_seconds|scratch_arena_high_water_bytes)":[^,}]*', "", text)
-                   for text in (first, second))
+def same_report(first, second, *more):
+    """Apart from the duration, from the area's level, which follows the stores' size, and from
+    these fields."""
+    names = "|".join(("elapsed_seconds", "scratch_arena_high_water_bytes", *more))
+    left, right = (re.sub(rf'"({names})":[^,}}]*', "", text) for text in (first, second))
     return left == right
 
 
-def show(name, limit, peak):
-    print(f"{name}: peak {peak}, limit {limit}, left {limit - peak}", flush=True)
+def show(name, number, limit, run):
+    print(f"{name}: number {number}, limit {limit}, peak {run.peak}, "
+          f"peak / number {run.peak / number:.3f}, {run.seconds:.2f} s", flush=True)
+
+
+def limited(files, name, options, *above_minimum, closed=False):
+    """The plan, and the run with auto. That run, and one for each size above the minimum, keeps
+    its limit and gives the report of the run without one, and its record names the plan's
+    number. The closed profile gets the scratch area that its plan asks for. All rows are
+    printed before one of them is judged."""
+    plan = plan_of(files, options, area=0 if closed else None)
+    number, area, runs = plan["total_bytes"], plan.get("scratch_area_bytes"), []
+    plain = start(files, options, area=area)
+    assert plain.status == 0, plain.text[-4000:]
+    name = f"{name}, {'closed' if closed else 'ordinary'} profile"
+    print(f"{name}: without a limit peak {plain.peak}, {plain.seconds:.2f} s", flush=True)
+    for limit in ("auto", *(plan["minimum_bytes"] + more for more in above_minimum)):
+        run = start(files, options, limit=limit, area=area)
+        runs.append((number if limit == "auto" else limit, run))
+        show(name, number, *runs[-1])
+    for limit, run in runs:
+        assert run.status == 0, run.text[-4000:]
+        assert same_report(run.text, plain.text), f"another report with a limit of {limit}"
+        assert (run.record["number_bytes"], run.record["limit_bytes"]) == (number, limit)
+        assert run.record["peak_bytes"] <= run.peak
+        if compares_memory(f"peak {run.peak}, limit {limit}"):
+            assert run.peak <= limit
+        assert run.record["trades"] == number_in(run.text, "total_trades")
+        assert run.record["code"] is None
+    return plan, runs[0][1]
+
+
+def size_of_work_files(process, folder):
+    """The files of the work folder that the program has open, removed ones too, and those that
+    stand there by name, each of them once."""
+    sizes = {}
+    for place in (f"/proc/{process}/fd", folder):
+        with contextlib.suppress(OSError):  # the program has ended
+            for name in os.listdir(place):
+                path = os.path.join(place, name)
+                with contextlib.suppress(OSError):  # closed or removed in the meantime
+                    if place == folder or os.readlink(path).startswith(f"{folder}/"):
+                        info = os.stat(path)
+                        sizes[info.st_dev, info.st_ino] = info.st_blocks * 512
+    return sum(sizes.values())
+
+
+def left_in_files(files, options):
+    """The highest size of a run's work files at one time, and the size of its report."""
+    folder, report, highest = files.folder / "work", files.folder / "report.json", 0
+    folder.mkdir(exist_ok=True)
+    settings = {"PYTHONPATH": str(files.folder), "TMPDIR": str(folder)}
+    with report.open("wb") as out, subprocess.Popen(
+            [sys.executable, "-B", str(RUNNER), *options], env=with_settings(settings),
+            stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.DEVNULL) as run:
+        while run.poll() is None:
+            highest = max(highest, size_of_work_files(run.pid, str(folder)))
+    assert run.returncode == 0, report.read_text()[-4000:]
+    return highest, report.stat().st_size
+
+
+def aux_count(aux, chart):
+    """The engine copies the chart beside an auxiliary feed, so that counts at least as much."""
+    return max(aux, chart) if aux else 0
+
+
+def work_room(small, chart, others=(), aux=0):
+    """What a run's work files may hold with --work-file-limit auto, from the small file alone."""
+    formula = small["formula"]
+    return (formula["work_file_fixed_bytes"] + formula["chart_bar_work_bytes"] * chart
+            + formula["feed_bar_room_bytes"] * sum(others)
+            + formula["aux_bar_room_bytes"] * aux_count(aux, chart))
+
+
+def plain_sums(small, chart, others=(), aux=0, sizes=None):
+    """The numbers for a chart, one feed of each other symbol and an auxiliary feed, from the
+    small file alone. The bar files have these sizes; without them every bar is a binary one."""
+    formula, aux_bars = small["formula"], aux_count(aux, chart)
+    counted = formula["chart_bar_bytes"] * chart + formula["aux_bar_bytes"] * aux_bars
+    for bars in others:
+        counted += formula["symbol_bytes"] + formula["feed_bytes"] + formula["feed_bar_bytes"] * bars
+    if sizes is None:
+        sizes = [formula["bar_file_bytes"] * (chart + sum(others) + aux_bars)]
+    bar_files, room, least = sum(sizes), work_room(small, chart, others, aux), "scratch_area_least_bytes"
+    if least in formula:  # the closed profile: its work files lie in the scratch area
+        area = max(formula[least], -(-room // MIB) * MIB)
+        written, counted = 0, counted + area
+    else:
+        written = (room - formula["work_file_fixed_bytes"]
+                   + formula["chart_bar_report_bytes"] * chart)
+    counted += counted // formula["spare_divisor"]
+    disk = formula["container_fixed_bytes"] + counted
+    memory = -(-(disk + bar_files + written) // MIB) * MIB
+    answer = {"total_bytes": formula["fixed_bytes"] + counted, "files_bytes": bar_files + written,
+              "container_bytes": memory}
+    if least in formula:
+        return {**answer, "container_disk_bytes": memory, "scratch_area_bytes": area}
+    return {**answer, "container_disk_bytes": -(-disk // MIB) * MIB}
+
+
+def sums(plan):
+    return {name: plan[name] for name in SUMS if name in plan}
 
 
 profiles = pytest.mark.parametrize("closed", [False, True], ids=["ordinary", "closed"])
@@ -175,95 +367,296 @@ profiles = pytest.mark.parametrize("closed", [False, True], ids=["ordinary", "cl
 @pytest.mark.parametrize("symbols,rows", [
     pytest.param(2, 100_000, id="2x100000"),
     *(pytest.param(symbols, rows, id=f"grid-{symbols}x{rows}") for symbols, rows in (
-        (1, 100_000), (5, 100_000), (10, 100_000), (10, 200_000)))])
-def test_the_minimum_is_enough_and_no_run_passes_its_limit(files, symbols, rows, kind, closed):
-    options = files.run(symbols=symbols, rows=rows, kind=kind, trades=100)
-    status, plain, _ = start(files, options, closed=closed)
-    assert status == 0, plain
-    assert number_in(plain, "total_trades") == 100
+        (0, 100_000), (1, 100_000), (5, 100_000), (10, 100_000), (10, 200_000)))])
+def test_the_number_and_the_minimum_are_enough_for_the_same_report(files, symbols, rows, kind, closed):
+    options = files.run([rows] * symbols, chart=rows // 60, kind=kind, trades=100)
+    _, run = limited(files, f"{symbols}x{rows} {kind}", options, 0, 64 * MIB, closed=closed)
+    assert run.record["trades"] == 100
+    assert (run.record["chart_bars"], run.record["feed_bars"]) == (rows // 60, [rows] * symbols)
     # The quantities hold the requested closes, and each of them is 100 or more.
-    assert json.loads(plain)["trades"][-1]["qty"] > 100 * symbols
-    minimum = plan_of(files, options, closed=closed)["minimum_bytes"]
-    answers = []
-    for more in (0, 16 * MIB, 64 * MIB):
-        limit = minimum + more
-        answers.append((limit, *start(files, [*options, LIMIT, str(limit)], closed=closed)))
-        show(f"{symbols}x{rows} {kind} {'closed' if closed else 'ordinary'}", limit, answers[-1][-1])
-    for limit, status, text, peak in answers:
-        assert status == 0, text
-        assert same_report(text, plain), f"another report with a limit of {limit}"
-        if compares_memory(f"peak {peak}, limit {limit}"):
-            assert peak <= limit
+    assert json.loads(run.text)["trades"][-1]["qty"] > 100 * symbols
 
 
-def test_the_number_of_trades_moves_no_part_and_all_stay_below_one_limit(files):
-    limit, parts = None, []
-    for trades in (100, 10_000, 200_000):
-        options = files.run(rows=200_010, minutes=1, kind="binary", trades=trades)
-        plan = plan_of(files, options)
-        limit = limit or plan["minimum_bytes"]
-        # The program is measured at every start, and these sums hold it.
-        parts.append({name: size for name, size in plan.items() if name not in (
-            "program", "spare", "minimum_bytes", "total_bytes")})
-        status, text, peak = start(files, [*options, LIMIT, str(limit)])
-        show(f"{trades} trades", limit, peak)
-        assert status == 0, text
-        assert number_in(text, "total_trades") == trades
-        if compares_memory(f"peak {peak}, limit {limit}"):
-            assert peak <= limit
-    assert parts[0] == parts[1] == parts[2]
-    assert same_report(text, start(files, options)[1]), "another report with the limit"
+@profiles
+def test_the_number_of_trades_never_moves_the_number(files, closed):
+    numbers, levels, chart = set(), [], 100_010
+    for trades in (2, 10_000, 100_000):
+        options = files.run(chart=chart, minutes=1, kind="binary", trades=trades)
+        plan, run = limited(files, f"{trades} trades", options, closed=closed)
+        assert run.record["trades"] == trades
+        numbers.add(plan["total_bytes"])
+        if closed:
+            levels.append(number_in(run.text, "scratch_arena_high_water_bytes"))
+            print(f"{trades} trades: the highest use of the scratch area was {levels[-1]} of "
+                  f"{plan['scratch_area_bytes']} bytes, {levels[-1] / chart:.0f} for a bar, "
+                  f"{(levels[-1] - levels[0]) / max(1, trades - 2):.0f} more for a closed trade",
+                  flush=True)
+    assert len(numbers) == 1
+
+
+def test_the_target_timeframe_never_moves_the_number(files):
+    others, inputs = [100_000] * 2, {"daily": 1, "trades": 20}
+    expected = plain_sums(plan_of(files, files.strategy(2, **inputs)), 100_000, others)
+    for target in ("1", "5", "60", "1D"):
+        options = files.run(others, chart=100_000, minutes=1, target=target, kind="binary", **inputs)
+        plan, _ = limited(files, f"target {target}", options)
+        assert sums(plan) == expected, target
+
+
+@profiles
+def test_the_small_file_the_counts_and_the_files_name_the_number_of_a_run(files, closed):
+    """Three symbols with different ranges: the chart with a daily request, and two others."""
+    chart, others, inputs = 100_000, [40_000, 7_000], {"daily": 1, "trades": 100}
+    area = 0 if closed else None
+    small = plan_of(files, files.strategy(2, **inputs), area=area)
+    counts = plan_of(files, files.run(others, chart=chart, minutes=1, kind="count", **inputs), area=area)
+    options = files.run(others, chart=chart, minutes=1, **inputs)
+    plan, run = limited(files, "three symbols", options, closed=closed)
+    sizes = [files.bars(number, 1, rows, "csv").stat().st_size
+             for number, rows in ((None, chart), *enumerate(others))]
+    assert sums(counts) == plain_sums(small, chart, others)
+    assert sums(plan) == plain_sums(small, chart, others, sizes=sizes)
+    assert (run.record["chart_bars"], run.record["feed_bars"]) == (chart, others)
+    if closed:  # the caller asks again when the area is there
+        assert plan_of(files, options, area=plan["scratch_area_bytes"]) == plan
+
+
+def test_an_auxiliary_feed_has_its_room_in_memory_and_in_files(files):
+    """One-minute bars for the daily request of an hourly chart, and fewer bars than the chart."""
+    small = plan_of(files, files.strategy(daily=1, trades=100))
+    for aux in (1_666 * 60, 1_000):
+        options = files.run(aux=aux, daily=1, trades=100)
+        plan, _ = limited(files, f"auxiliary feed of {aux} bars", options)
+        sizes = [files.bars(None, minutes, rows, "csv").stat().st_size
+                 for minutes, rows in ((60, 1_666), (1, aux))]
+        assert sums(plan) == plain_sums(small, 1_666, aux=aux, sizes=sizes)
+        (work, _), room = left_in_files(files, options), work_room(small, 1_666, aux=aux)
+        print(f"auxiliary feed of {aux} bars: work files {work}, room {room}", flush=True)
+        assert work <= room
+
+
+FEW = {(0, 0), (1, 1), (999, 5), (1_000, 10)}
+
+
+@pytest.mark.parametrize("kind", ["csv", "binary"])
+@pytest.mark.parametrize("bars,symbols", [
+    pytest.param(bars, symbols, id=f"{'' if (bars, symbols) in FEW else 'grid-'}{symbols}x{bars}")
+    for bars in (0, 1, 999, 1_000, 1_000_000) for symbols in (0, 1, 5, 10)])
+def test_files_and_their_counts_have_one_plan_on_the_line_from_no_bar_up(files, bars, symbols, kind):
+    others = [bars] * symbols
+    small = plan_of(files, files.strategy(symbols))
+    counts = plan_of(files, files.run(others, chart=bars, minutes=1, kind="count"))
+    plan = plan_of(files, files.run(others, chart=bars, minutes=1, kind=kind, shared=True))
+    # Only the size of the files themselves is another one for CSV.
+    sizes = [files.bars(number, 1, bars, kind).stat().st_size for number in (None, *[0] * symbols)]
+    assert sums(plan) == plain_sums(small, bars, others, sizes=sizes)
+    assert sums(counts) == plain_sums(small, bars, others)
+    assert kind == "csv" or plan == counts
+
+
+@pytest.mark.parametrize("bars", [10_000, pytest.param(100_000, id="grid-100000")])
+def test_the_files_of_a_run_stay_in_the_room_that_is_counted_for_them(files, bars):
+    """With two trades a bar shows what it leaves, with more a closed trade what it adds. All
+    rows are printed before one of them is judged. The finished report is one of the work files
+    here, so their highest size has it in it."""
+    chart, rows = bars + 10, []
+    for trades, others in ((2, []), (bars // 10, []), (bars, []), (bars, [bars] * 10)):
+        options = files.run(others, chart=chart, minutes=1, kind="binary", trades=trades)
+        plan, (work, report) = plan_of(files, options), left_in_files(files, options)
+        rows.append((plan, others, work, report))
+        few_work, few_report = rows[0][2:]
+        more = max(1, trades - 2)
+        print(f"{chart} bars, {trades} closed trades, {len(others)} other symbols: work files {work}, "
+              f"{work / chart:.0f} for a bar, {(work - few_work) / more:.0f} more for a closed trade; "
+              f"report {report}, {report / chart:.0f} for a bar, "
+              f"{(report - few_report) / more:.0f} more for a closed trade", flush=True)
+    for plan, others, work, report in rows:
+        formula = plan["formula"]
+        assert work <= work_room(plan, chart, others)
+        bar_files = formula["bar_file_bytes"] * (chart + sum(others))
+        assert bar_files + work + report <= plan["files_bytes"] + formula["work_file_fixed_bytes"]
+
+
+def test_the_library_is_loaded_with_the_limit_of_its_work_files(files):
+    others = [1_000, 2_000]
+    options = files.run(others, stop=1)
+    room = work_room(plan_of(files, options), 1_666, others)
+    run = start(files, [*options, "--work-file-limit", "auto"])
+    assert f"its work files may hold {room} bytes" in json.loads(run.text)["error"]
+
+
+def test_twenty_starts_print_one_plan(files):
+    options = [*files.run([1_000] * 2, chart=1_000, minutes=1), PLAN]
+    deep = files.folder / ("long" * 50)
+    deep.symlink_to(files.folder)
+    far = [option.replace(str(files.folder), str(deep.joinpath(*[deep.name] * 9)))
+           for option in options]
+    starts = [start(files, paths, padding=padding)
+              for _ in range(5) for paths in (options, far) for padding in (0, 100_000)]
+    print(f"20 plans held at most {max(one.used['held'] for one in starts)} of the "
+          f"{starts[0].used['counted']} bytes counted for the program's start and took "
+          f"{min(one.seconds for one in starts):.2f} to {max(one.seconds for one in starts):.2f} s",
+          flush=True)
+    assert starts[0].status == 0, starts[0].text
+    assert len({one.text for one in starts}) == 1
+
+
+@pytest.mark.parametrize("changed,closed", [
+    (["--overrides", '{"pyramiding": 10000}'], False), (["--memory-limit", str(8 * MIB)], False),
+    (["--generated-cpp", str(RUNNER)], False), ([], True)],
+    ids=["pyramiding", "stores", "generated source", "closed profile"])
+def test_the_small_file_does_not_fit_another_setting(files, changed, closed):
+    # The fixed bytes are whole MiB, so a change of some KiB can leave them as they are.
+    small = plan_of(files, files.strategy(2))
+    options = files.run([1_000] * 2, chart=1_000, minutes=1, kind="count")
+    plan = plan_of(files, [*options, *changed], area=0 if closed else None)
+    assert plan["total_bytes"] != plain_sums(small, 1_000, [1_000] * 2)["total_bytes"]
+
+
+@profiles
+def test_grid_the_time_that_smaller_stores_cost(files, closed):
+    options = files.run([100_000] * 10, chart=100_000, minutes=1, kind="binary", daily=1, trades=10_000)
+    area = plan_of(files, options, area=0 if closed else None).get("scratch_area_bytes")
+
+    def seconds(limit, *more):
+        runs = [start(files, [*options, *more], limit=limit, area=area) for _ in range(3)]
+        assert all(run.status == 0 for run in runs), runs[0].text[-4000:]
+        return min(run.seconds for run in runs)
+
+    name = f"10x100000, {'closed' if closed else 'ordinary'} profile"
+    print(f"{name}: {seconds(None):.2f} s without a limit", flush=True)
+    for size in (None, 8, 16, 32, 64):
+        more = [] if size is None else ["--memory-limit", str(size * MIB)]
+        plan = plan_of(files, [*options, *more], area=area)
+        print(f"{name}: {seconds('auto', *more):.2f} s with auto and "
+              f"{f'--memory-limit {size} MiB' if size else 'no --memory-limit'}, "
+              f"number {plan['total_bytes']}, stores {plan['stores']}", flush=True)
+        assert size is None or plan["stores"] == size * MIB
 
 
 def test_one_byte_below_the_minimum_is_refused_before_a_bar_is_read(files):
-    options = files.run(symbols=2)
-    planned = plan_of(files, options)["minimum_bytes"]
+    options = files.run([100_000] * 2)
+    minimum = plan_of(files, options)["minimum_bytes"]
     # As many bytes and rows as before, but the last row is no bar: reading it is an error.
     chart = options.index("--ohlcv") + 1
     text = Path(options[chart]).read_text()
     last = text.rindex("\n", 0, -1) + 1
     options[chart] = str(files.folder / "broken.csv")
     Path(options[chart]).write_text(text[:last] + "x" + text[last + 1:])
-
-    def refusal(limit):
-        status, line, _ = start(files, [*options, LIMIT, str(limit)])
-        assert status == 1, line
-        return json.loads(line)
-
-    # Every start measures the program anew, so 20 of them name their minimum.
-    named = []
-    for _ in range(20):
-        line = refusal(1)
-        assert line["code"] == "setting_rejected", line
-        named.append(int(line["args"].pop("minimum_bytes")))
-        assert line["args"] == {"input": "process_memory_limit", "reason": "value_below_minimum"}
-    print(f"minimum of 20 starts: {sorted(set(named))}, of the plan: {planned}", flush=True)
-    assert max(named) <= planned
-    assert refusal(min(named) - 1)["code"] == "setting_rejected"
-    assert refusal(planned)["code"] == "chart_bars_unreadable"
+    refused = json.loads(start(files, options, limit=minimum - 1).text)
+    assert (refused["code"], refused["args"]) == ("setting_rejected", {
+        "input": "process_memory_limit", "reason": "value_below_minimum",
+        "minimum_bytes": str(minimum)})
+    assert json.loads(start(files, options, limit=minimum).text)["code"] == "chart_bars_unreadable"
 
 
 @profiles
 def test_a_script_that_takes_all_memory_ends_with_one_failure(files, closed):
     options = files.run(list=MIB // 8)  # 1 MiB on each of 1,666 bars
-    limit = plan_of(files, options, closed=closed)["minimum_bytes"] + 16 * MIB
-    status, text, peak = start(files, [*options, LIMIT, str(limit)], closed=closed)
-    show("lists without end", limit, peak)
-    line = json.loads(text)
-    assert (status, line["code"], line["args"]) == (1, "out_of_memory", {}), line
-    assert f"limit of {limit} bytes" in line["error"]
-    if compares_memory(f"peak {peak}, limit {limit}"):
-        assert peak <= limit
+    plan = plan_of(files, options, area=0 if closed else None)
+    number = plan["total_bytes"]
+    run = start(files, options, limit="auto", area=plan.get("scratch_area_bytes"))
+    show("lists without end", number, number, run)
+    line = json.loads(run.text)
+    assert (run.status, line["code"], line["args"]) == (1, "out_of_memory", {}), line
+    assert f"limit of {number} bytes" in line["error"]
+    assert (run.record["code"], run.record["limit_bytes"]) == ("out_of_memory", number)
+    if compares_memory(f"peak {run.peak}, limit {number}"):
+        assert run.peak <= number
 
+
+@pytest.mark.parametrize("code,limit,stop,chart", [
+    ("setting_rejected", 1, 0, None),
+    ("strategy_runtime_error", "auto", 50, None),
+    ("chart_bars_unreadable", "auto", 0, "missing.csv")])
+def test_the_record_has_the_code_of_a_failed_run(files, code, limit, stop, chart):
+    options = files.run(stop=stop)
+    if chart is not None:
+        options[options.index("--ohlcv") + 1] = str(files.folder / chart)
+    run = start(files, options, limit=limit)
+    assert run.status == 1, run.text[-4000:]
+    assert run.record["code"] == json.loads(run.text)["code"] == code
+    assert run.record["trades"] is None
+
+
+# --- the closed profile's own rows ---------------------------------------------------
+
+def test_a_host_that_forbids_every_file_gets_the_ordinary_report(files):
+    """The plan first, then the run with the area that it asks for. Neither may write a file, and
+    the report goes into a pipe."""
+    options = files.run([1_000] * 2, trades=1_000)
+    plan = plan_of(files, options, area=0, no_files=True)
+    run = start(files, options, limit="auto", area=plan["scratch_area_bytes"], no_files=True)
+    plain = start(files, options)
+    assert (run.status, plain.status) == (0, 0), run.text[-4000:]
+    assert same_report(run.text, plain.text, "run_profile", "scratch_arena_jailed",
+                       "scratch_arena_bytes"), "another report than the ordinary profile's"
+
+
+def test_an_area_that_is_too_small_is_named_with_the_size_it_should_have(files):
+    # The closed trades alone are rows of 2 MB, and at its minimum a run keeps few of them.
+    options = files.run(chart=10_010, minutes=1, trades=10_000)
+    plan = plan_of(files, options, area=MIB)
+    run = start(files, options, limit=plan["minimum_bytes"], area=MIB)
+    line = json.loads(run.text)
+    assert (run.status, line["code"]) == (1, "report_sink_failed"), line
+    assert line["args"]["reason"] == "arena_exhausted"
+    assert f"the scratch area has {MIB} bytes" in line["error"]
+    assert f"{plan['scratch_area_bytes']} (scratch_area_bytes)" in line["error"]
+
+
+def test_the_plan_holds_the_engine_s_own_count_of_the_order_tables(files):
+    """The closed profile's tables grow with the bars. The plan asks for them once, and each bar
+    adds its place in them."""
+    ordinary, closed = (plan_of(files, files.strategy(), area=area) for area in (None, 0))
+    each = closed["formula"]["chart_bar_bytes"] - ordinary["formula"]["chart_bar_bytes"]
+    library = run_json.load_strategy(MODULE)
+    state = run_json.create_strategy(library, run_json.uses_checked_settings(library))
+
+    def counted():
+        question = run_json.MemoryPlanInputC(ctypes.sizeof(run_json.MemoryPlanInputC), 1)
+        return run_json._engine_memory_plan(library, state, question).fixed_bytes
+
+    without = counted()
+    for bars in (0, 1, 1_000, 100_010):
+        run_json.apply_scratch_tables(library, state, run_json.default_scratch_manifest(bars))
+        assert counted() - without <= closed["engine"] - ordinary["engine"] + each * bars, bars
+    library.strategy_free(state)
+
+
+# --- a container around the program ----------------------------------------------------
 
 @profiles
 def test_a_container_of_exactly_the_limit_holds_the_run(files, closed):
-    where = {"closed": closed, "image": os.environ["PINEFORGE_PROCESS_MEMORY_IMAGE"]}
-    options = files.run(symbols=10, trades=100)
-    status, plain, _ = start(files, options, **where)
-    assert status == 0, plain
-    limit = plan_of(files, options, **where)["minimum_bytes"]
-    status, text, peak = start(files, [*options, LIMIT, str(limit)], hard_size=limit, **where)
-    show("whole container", limit, peak)
-    assert status == 0, text
-    assert same_report(text, plain), "another report in the container of that size"
+    where = {"image": os.environ["PINEFORGE_PROCESS_MEMORY_IMAGE"]}
+    options = files.run([100_000] * 10, trades=100)
+    plan = plan_of(files, options, area=0 if closed else None, **where)
+    limit, where["area"] = plan["minimum_bytes"], plan.get("scratch_area_bytes")
+    plain = start(files, options, **where)
+    assert plain.status == 0, plain.text[-4000:]
+    run = start(files, options, limit=limit, hard_size=limit, **where)
+    show("whole container", limit, limit, run)
+    assert run.status == 0, run.text[-4000:]
+    assert same_report(run.text, plain.text), "another report in the container of that size"
+
+
+@pytest.mark.parametrize("closed,in_memory", [(False, True), (False, False), (True, True)],
+                         ids=["files in memory", "files on a disk", "closed profile"])
+@pytest.mark.parametrize("symbols", [1, 2, 5, 10])
+def test_a_container_of_its_own_number_holds_the_run(tmp_path, symbols, closed, in_memory):
+    """All other files stay out of the folder: in memory, they would count against the run. A
+    trade closes on nearly every bar."""
+    files, where = Files(tmp_path), {"image": os.environ["PINEFORGE_PROCESS_MEMORY_IMAGE"]}
+    options = files.run([100_000] * symbols, chart=100_000, minutes=1, trades=99_990)
+    plan = plan_of(files, options, area=0 if closed else None, **where)
+    where["area"] = plan.get("scratch_area_bytes")
+    plain = start(files, options, **where)
+    assert plain.status == 0, plain.text[-4000:]
+    size = plan["container_bytes" if in_memory else "container_disk_bytes"]
+    run = start(files, options, limit="auto", hard_size=size, files_in_memory=in_memory, **where)
+    show(f"container of {size}, {symbols} symbols, files {'in memory' if in_memory else 'on a disk'}"
+         f"{', closed profile' if closed else ''}", size, plan["total_bytes"], run)
+    assert run.status == 0, run.text[-4000:]
+    assert same_report(run.text, plain.text), "another report in the container of that size"
+    if compares_memory(f"own peak {run.used['own']}, limit {plan['total_bytes']}"):
+        assert run.used["own"] <= plan["total_bytes"]
