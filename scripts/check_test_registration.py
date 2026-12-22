@@ -1,0 +1,290 @@
+#!/usr/bin/env python3
+"""Name every test source that no test of a build profile in CI runs.
+
+A C or C++ source (tests/**/test_*.c, test_*.cpp) counts as run when CMake
+compiles it or when a compiled source includes it. A Python or shell test counts
+as run when a CMake command, the preflight stages, the verifier or a workflow
+names it, or when a discovery run covers its directory. A CMake block that needs
+PINEFORGE_BUILD_CORPUS_STRATEGIES does not count: no build profile sets it.
+Private fixtures that are not in the public tree are not asked for.
+
+scripts/unregistered_tests.txt lists the known exceptions. A line starting with
+"reason:" holds for the paths below it. A listed path that is run after all, or
+that is gone, is printed as a note.
+
+Exit 0 when every other test source is run, 1 when one is not, 2 when an input
+cannot be read.
+"""
+from __future__ import annotations
+
+import argparse
+from collections.abc import Iterator
+from pathlib import Path
+import posixpath
+import re
+import sys
+
+from check_abi_pin_guard import NotCompared
+from check_retired_test_sources import _expand_args, parse_cmake_commands
+
+ROOT = Path(__file__).resolve().parent.parent
+PREFIX = 'test registration: '
+LIST_PATH = 'scripts/unregistered_tests.txt'
+PRIVATE_PATHS = 'tests/private_fixture_paths.txt'
+MAIN_CMAKE = 'tests/CMakeLists.txt'
+# Each file that registers tests, with the directory its relative paths start in.
+OTHER_CMAKE = (('runner/CMakeLists.txt', 'runner'),
+               ('examples/native/CMakeLists.txt', 'examples/native'))
+LANE_GLOB = 'tests/lanes.d/*.cmake'
+PREFLIGHT = 'scripts/ci_preflight.py'
+RUNNERS = (PREFLIGHT, 'scripts/ci_verify.py')
+WORKFLOW_GLOBS = ('.github/workflows/*.yml', '.github/workflows/*.yaml')
+# Preflight collects these by pattern, so it names none of them.
+HARNESS_PATTERN = 'run_json_*_test.py'
+TEST_GLOBS = (
+    'tests/**/test_*.c', 'tests/**/test_*.cpp', 'tests/**/test_*.py', 'tests/**/test_*.sh',
+    'scripts/**/test_*.py', 'docker/*_test.py', 'benchmarks/tests/test_*.py',
+)
+INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]+"([^"]+)"', re.MULTILINE)
+WORD = re.compile(r'[A-Za-z0-9_]+')
+
+
+def _read(root: Path, path: str) -> str:
+    return (root / path).read_text(encoding='utf-8', errors='replace')
+
+
+def _relative(root: Path, found: Path) -> str:
+    return found.relative_to(root).as_posix()
+
+
+def _mode(args: list[str]) -> str:
+    """'on': a profile takes the block; 'other': only the kernel-only profile,
+    so its list edits are not applied; 'off': no profile takes it."""
+    upper = [item.upper() for item in args]
+    if len(upper) == 1 and upper[0] in ('FALSE', 'OFF', '0'):
+        return 'off'
+    for index, word in enumerate(upper):
+        if word == 'PINEFORGE_BUILD_CORPUS_STRATEGIES' and upper[index - 1:index] != ['NOT']:
+            return 'off'
+    if upper == ['NOT', 'PINEFORGE_BUILD_SOURCE_LAYER']:
+        return 'other'
+    return 'on'
+
+
+def _active_commands(text: str, path: str) -> Iterator[tuple[str, list[str], bool]]:
+    """(command, arguments, apply list edits) for what some profile runs."""
+    bodies = 0
+    stack: list[tuple[str, bool]] = []
+    for command, args in parse_cmake_commands(text, path):
+        if command in ('function', 'macro'):
+            bodies += 1
+        elif command in ('endfunction', 'endmacro'):
+            bodies -= 1
+        elif command == 'if':
+            mode = _mode(args)
+            stack.append((mode, mode == 'on'))
+        elif command in ('elseif', 'else') and stack:
+            _, taken = stack.pop()
+            if taken:
+                mode = 'other'
+            else:
+                mode = _mode(args) if command == 'elseif' else 'on'
+            stack.append((mode, taken or mode == 'on'))
+        elif command == 'endif' and stack:
+            stack.pop()
+        elif all(mode != 'off' for mode, _ in stack):
+            # A function body names tests too; its list edits are the caller's.
+            yield command, args, not bodies and all(mode == 'on' for mode, _ in stack)
+
+
+def _resolve(item: str, base: str) -> str:
+    for prefix, directory in (('${CMAKE_CURRENT_SOURCE_DIR}/', base),
+                              ('${PROJECT_SOURCE_DIR}/', ''),
+                              ('${CMAKE_SOURCE_DIR}/', '')):
+        if item.startswith(prefix):
+            item, base = item[len(prefix):], directory
+            break
+    return posixpath.normpath(posixpath.join(base, item))
+
+
+def _loop(args: list[str], variables: dict[str, list[str]]) -> tuple[str, list[str]]:
+    """The variable of a foreach and the values it takes."""
+    values = args[1:]
+    if values[:2] == ['IN', 'LISTS']:
+        values = ['${' + name + '}' for name in values[2:]]
+    elif values[:2] == ['IN', 'ITEMS']:
+        values = values[2:]
+    return '${' + args[0] + '}', _expand_args(values, variables)
+
+
+def _in_loops(item: str, loops: list[tuple[str, list[str]]]) -> list[str]:
+    """The item once for each value of the loop variables it names."""
+    found = [item]
+    for name, values in loops:
+        if name in item:
+            found = [text.replace(name, value) for text in found for value in values]
+    return found
+
+
+def read_cmake(root: Path) -> tuple[set[str], set[str], list[str]]:
+    """(compiled sources, words in CMake commands, discovered directories)."""
+    files = [(MAIN_CMAKE, 'tests')]
+    files += [(_relative(root, lane), 'tests') for lane in sorted(root.glob(LANE_GLOB))]
+    files += [(path, base) for path, base in OTHER_CMAKE if (root / path).is_file()]
+    variables: dict[str, list[str]] = {}
+    compiled: set[str] = set()
+    words: set[str] = set()
+    discovered: list[str] = []
+    for path, base in files:
+        loops: list[tuple[str, list[str]]] = []
+        for command, args, edits in _active_commands(_read(root, path), path):
+            words.update(WORD.findall(' '.join(args)))
+            if command == 'foreach' and args:
+                loops.append(_loop(args, variables))
+            elif command == 'endforeach' and loops:
+                loops.pop()
+            elif command == 'set' and args and edits:
+                values = args[1:]
+                if 'CACHE' in values:
+                    values = values[:values.index('CACHE')]
+                variables[args[0]] = _expand_args(values, variables)
+            elif command == 'list' and len(args) >= 2 and edits:
+                action, name = args[0].upper(), args[1]
+                values = _expand_args(args[2:], variables)
+                if action == 'APPEND':
+                    variables.setdefault(name, []).extend(values)
+                elif action == 'REMOVE_ITEM':
+                    variables[name] = [item for item in variables.get(name, ())
+                                       if item not in set(values)]
+            elif command == 'pineforge_add_unit_test' and args:
+                compiled.update(f'tests/{name}.cpp'
+                                for name in _expand_args(args[:1], variables))
+            elif command in ('add_executable', 'add_library', 'target_sources'):
+                compiled.update(_resolve(source, base)
+                                for item in _expand_args(args[1:], variables)
+                                if item.endswith(('.c', '.cpp'))
+                                for source in _in_loops(item, loops))
+            elif command == 'add_test' and 'discover' in args and '-s' in args[:-1]:
+                discovered.append(_resolve(args[args.index('-s') + 1], ''))
+    if 'TEST_SOURCES' not in variables:
+        raise NotCompared(f'{MAIN_CMAKE}: no set(TEST_SOURCES ...) found')
+    registered = variables['TEST_SOURCES'] + variables.get('_pf_private_fixture_rows', [])
+    compiled.update(f'tests/{name}.cpp' for name in registered)
+    return compiled, words, discovered
+
+
+def with_includes(root: Path, compiled: set[str]) -> set[str]:
+    """The compiled sources and every file of the tree they include."""
+    seen = set(compiled)
+    queue = list(compiled)
+    while queue:
+        current = queue.pop()
+        if not (root / current).is_file():
+            continue
+        for name in INCLUDE.findall(_read(root, current)):
+            for base in (posixpath.dirname(current), 'tests'):
+                path = posixpath.normpath(posixpath.join(base, name))
+                if (root / path).is_file():
+                    if path not in seen:
+                        seen.add(path)
+                        queue.append(path)
+                    break
+    return seen
+
+
+def private_paths(root: Path) -> tuple[set[str], tuple[str, ...]]:
+    files: set[str] = set()
+    directories: list[str] = []
+    if (root / PRIVATE_PATHS).is_file():
+        for line in _read(root, PRIVATE_PATHS).splitlines():
+            kind, _, value = line.partition(' ')
+            if kind == 'F':
+                files.add(value.strip())
+            elif kind == 'D':
+                directories.append(value.strip().rstrip('/') + '/')
+    return files, tuple(directories)
+
+
+def source_files(root: Path) -> list[str]:
+    files, directories = private_paths(root)
+    found = {_relative(root, path) for pattern in TEST_GLOBS for path in root.glob(pattern)
+             if path.is_file()}
+    return sorted(path for path in found
+                  if path not in files and not path.startswith(directories))
+
+
+def run_sources(root: Path, sources: list[str]) -> set[str]:
+    compiled, words, discovered = read_cmake(root)
+    compiled = with_includes(root, compiled)
+    harness = False
+    texts = [root / path for path in RUNNERS]
+    texts += [path for pattern in WORKFLOW_GLOBS for path in root.glob(pattern)]
+    for text_path in texts:
+        if not text_path.is_file():
+            continue
+        preflight = _relative(root, text_path) == PREFLIGHT
+        for line in text_path.read_text(encoding='utf-8', errors='replace').splitlines():
+            if line.lstrip().startswith('#'):
+                continue
+            words.update(WORD.findall(line))
+            harness = harness or (preflight and HARNESS_PATTERN in line)
+    run: set[str] = set()
+    for path in sources:
+        directory, name = posixpath.split(path)
+        if name.endswith(('.c', '.cpp')):
+            if path in compiled:
+                run.add(path)
+        elif (posixpath.splitext(name)[0] in words or directory in discovered
+              or (harness and directory == 'docker' and name.startswith('run_json_'))):
+            run.add(path)
+    return run
+
+
+def read_exceptions(root: Path) -> dict[str, str]:
+    entries: dict[str, str] = {}
+    reason = ''
+    for number, line in enumerate(_read(root, LIST_PATH).splitlines(), 1):
+        line = line.strip()
+        if not line or line.startswith('#'):
+            continue
+        if line.startswith('reason:'):
+            reason = line[len('reason:'):].strip()
+            continue
+        if not reason:
+            raise NotCompared(f'{LIST_PATH}:{number}: {line} has no reason above it')
+        if line in entries:
+            raise NotCompared(f'{LIST_PATH}:{number}: {line} is listed twice')
+        entries[line] = reason
+    return entries
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument('--root', type=Path, default=ROOT)
+    args = parser.parse_args(argv)
+    try:
+        root = args.root.resolve()
+        sources = source_files(root)
+        if not sources:
+            raise NotCompared('no test source found')
+        run = run_sources(root, sources)
+        listed = read_exceptions(root)
+    except (NotCompared, OSError) as error:
+        print(f'{PREFIX}NOT COMPARED: {error}', file=sys.stderr)
+        return 2
+    missing = [path for path in sources if path not in run and path not in listed]
+    for path in sorted(listed):
+        if path not in sources:
+            print(f'{PREFIX}note {path}: listed, but the tree has no such test source')
+        elif path in run:
+            print(f'{PREFIX}note {path}: listed, but it is run')
+    for path in missing:
+        print(f'{PREFIX}FAIL {path}: no build profile in CI runs it and {LIST_PATH} '
+              f'does not list it')
+    print(f'{PREFIX}sources={len(sources)} run={len(run)} listed={len(listed)} '
+          f'missing={len(missing)}')
+    return 1 if missing else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
