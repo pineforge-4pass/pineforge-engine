@@ -611,7 +611,7 @@ Include adverse slippage in both. For a limit use the better of here and its lev
 Form the price first: `(tick count × tick) × point value` gives the unit cost before fees.
 Include signed slippage in the tick count where due.
 
-Use the specified cash, including its fraction, or the percentage of equity at the call.
+Use the specified cash as it is written, with all of its digits, or the percentage of equity at the call.
 Cap the default percentage at 100% before fees only when both margins are zero.
 This does not cap an explicit size, the resulting holding on an addition or the whole transaction on a turn.
 With both margins positive, use the requested percentage. Do not cap it at the reciprocal of the margin fraction. Rules 19 and 20 decide whether it fits.
@@ -621,11 +621,11 @@ Rule 19a explains when an entry opens nothing or a turn only closes the old posi
 No additional refusal at the fill is needed.
 
 Only a size based on a percentage of equity keeps back commission, according to the declared fee type (rule 18b).
-The money is `r(equity × percent / 100)`. A fee per order is then taken off it, and nothing is rounded again. Add a fee per contract to the price.
+The money is `r(equity × (percent / 100))`, the percentage divided by 100 first. A fee per order is then taken off it, and nothing is rounded again. Add a fee per contract to the price.
 For a positive percentage fee use `price × (1 + fee)` to ten significant digits.
 For a zero fee keep the unrounded tick product. Omitting commission gives the zero-fee quote.
 
-For a default size, round the budget once by rule 17. Divide by unit cost in double arithmetic.
+A percentage's money is rounded once, by rule 17; cash isn't rounded. Divide by unit cost in double arithmetic.
 Cut the quotient down by its decimal digits. A size exactly on a step stays there. A quotient below zero, from a percentage of negative equity with both margins zero, is cut by its magnitude: below one step the call has no units, and from one step on Pine stops the script with `RE10141`.
 For a size given in the call, skip budget rounding. Cut the supplied decimal down to whole steps, never to the nearest.
 The step is the case's own `syminfo.mincontract`. A quantity in one call replaces only that order's default.

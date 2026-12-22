@@ -69,13 +69,14 @@ template<class Convert>
 inline double declared_quotient(const Settings& settings, double bare, double equity,
                                 Convert convert) {
     const double limit = settings.margin_long == 0 && settings.margin_short == 0 ? 100.0 : infinity;
-    // Cash is already the base amount. Multiplying it by 100 first
-    // could overflow, and dividing a percentage first changes ties.
-    const double budget = settings.size_kind == SizeKind::PercentOfEquity
-        ? equity * std::min(settings.size, limit) / 100 : settings.size;
     const double unit = detail::rounded_money(bare * settings.factor, settings.digits)
                       + settings.fee_per_unit;
-    const double money = pineforge::order_action::budget_after_fee(budget, settings.fee_per_order);
+    // The percentage is divided by 100 before it meets the equity, and that product is
+    // rounded. An amount of cash counts as it is written, with all of its digits.
+    const double money = settings.size_kind == SizeKind::PercentOfEquity
+        ? pineforge::order_action::budget_after_fee(
+              equity * (std::min(settings.size, limit) / 100), settings.fee_per_order)
+        : settings.size;
     return convert(money, pineforge::order_action::UnitCost{bare, unit});
 }
 

@@ -322,8 +322,21 @@ void check_percentage_budget_rounding() {
     const auto feed = bars();
     host.run(feed.data(), 1);
     assert(host.last_error().empty() && host.calculations == 1);
-    // Derived from rule 18 (machine play); no TradingView reading
-    assert(host.answer == 500000001.0);
+    // expectation corrected: 500000001 -> 500000000, because an amount of cash counts as it
+    // is written, not rounded to ten digits (recorded on TradingView on 22 December 2026).
+    assert(host.answer == 500000000.0);
+    // Recorded there with this amount: at a price of 1 the quote is the amount itself.
+    TickRoundingQueryHost written(QtyType::CASH, 100000000000.0, 12345678902.5, 1);
+    written.run(feed.data(), 1);
+    assert(written.last_error().empty() && written.calculations == 1);
+    assert(std::abs(written.answer - 12345678902.5) < 0.0001);
+
+    // The percentage is divided by 100 first: 100 percent of this equity is the equity. The
+    // equity times 100, divided by 100, is 32 less and buys one step less at a price of 1000000.
+    TickRoundingQueryHost whole(QtyType::PERCENT_OF_EQUITY, 197654321987654304.0, 100, 1000000);
+    whole.run(feed.data(), 1);
+    assert(whole.last_error().empty() && whole.calculations == 1);
+    assert(std::abs(whole.answer - 197654321987.6543) < 0.00005);
 
     // Half the equity is 1000000001.625. Round it before the fee comes off.
     const auto quantity = [&](CommissionType kind, double fee, double step) {
@@ -391,14 +404,29 @@ void check_chart_open_cost() {
 
 void check_tick_rounding_queries() {
     // derived from recorded rule 18 (machine play)
-    // The last digits round up to a budget of 10000 before division.
+    // The last digits of a share of the equity, 9999.9999996, round up to a budget of 10000
+    // before division. An amount of cash keeps them.
+    // expectation corrected: 100 and 100 -> 99.9999 and 99.75 for cash, because it counts as
+    // it is written (recorded on TradingView on 22 December 2026).
     const auto feed = bars();
-    for (double step : {0.0, 0.25}) {
-        TickRoundingQueryHost host(QtyType::CASH, 40000, 9999.9999996, 100,
-                                   CommissionType::PERCENT, 0.0, step);
+    struct Tail {
+        QtyType type;
+        double value;
+        double step;
+        double expected;
+    };
+    const Tail tails[] = {
+        {QtyType::PERCENT_OF_EQUITY, 24.999999999, 0.0, 100.0},
+        {QtyType::PERCENT_OF_EQUITY, 24.999999999, 0.25, 100.0},
+        {QtyType::CASH, 9999.9999996, 0.0, 99.9999},
+        {QtyType::CASH, 9999.9999996, 0.25, 99.75},
+    };
+    for (const auto& tail : tails) {
+        TickRoundingQueryHost host(tail.type, 40000, tail.value, 100,
+                                   CommissionType::PERCENT, 0.0, tail.step);
         host.run(feed.data(), 1);
         assert(host.last_error().empty() && host.calculations == 1);
-        assert(host.answer == 100.0);
+        assert(host.answer == tail.expected);
     }
 
     // Tick 0.01 and quantity step 0.0001 with budget 10000:
