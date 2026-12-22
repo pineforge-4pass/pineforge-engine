@@ -19,7 +19,7 @@ The paired native file has the corresponding `MAX_INTRADAY_LOSS-POS_INF` rows.
 
 The selected window starts at bar 3. The risk statement runs at bar 0, an
 EARLIER pre-roll evaluation that is discarded before the final retained
-evaluation at bar 2. It acts live there (D2) and sets no limit. `run.json` pins F/T/E/N
+evaluation at bar 2. It acts live there and sets no limit. `run.json` pins F/T/E/N
 and the selected-window options. P0's current ordinary-path driver rejects
 `--report-policy` in `options`; selected-window driver integration is required
 before this row can run. That rejection is not the pinned engine outcome and
