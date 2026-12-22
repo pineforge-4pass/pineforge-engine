@@ -19,7 +19,7 @@ public:
     std::string hex_digest() const;
 
 private:
-    void compress(const std::uint8_t* block) noexcept;
+    void compress(const std::uint8_t* data, std::size_t blocks) noexcept;
 
     std::array<std::uint32_t, 8> words_;
     std::array<std::uint8_t, 64> block_{};
