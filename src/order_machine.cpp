@@ -276,11 +276,7 @@ std::size_t Machine::resolve(const Lot& lot, const storage::Slice<Leg>& legs, co
             }
             const double value = leg.from_opening ? lot.opened_at + d * leg.level : leg.level;
             if (kind == Price::Stop) fixed = d > 0 ? std::fmin(fixed, value) : std::fmax(fixed, value);
-            // Count a start toward zero, one tick farther out for a rising price.
-            // Reflect only a negative fraction so whole counts keep their signed range.
-            const double ticks = kind == Price::Trail && tick > 0 ? value / tick : 0;
-            const double candidate = ticks < std::trunc(ticks)
-                ? 0.0 - project_level(-value) : project_level(value);
+            const double candidate = project_level(value);
             // Compare working levels: a wrapped product can reverse their order.
             if (!p.level || d * (candidate - *p.level) < 0)
                 p = {kind, candidate, i};

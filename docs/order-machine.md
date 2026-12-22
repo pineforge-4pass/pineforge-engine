@@ -151,7 +151,7 @@ On each look take the nearest waiting stop and the nearest waiting limit, and go
 If the nearest level of a kind is exactly 0, no order of that kind is seen on that step.
 At the next point reached, every stop that has been reached fills at that point's price, and every limit that has been reached fills at its own level.
 An order whose level the bar opens beyond fills at that open, also at 0.
-Stops at 0 were measured this way. For limits, stop-limits and trails at 0 it is derived.
+Measured for stops, limits, stop-limits and trails.
 
 With the magnifier, skip empty intervals in which nothing traded.
 Jump from the preceding smaller close to the next actual smaller open.
@@ -162,14 +162,13 @@ So does a reached stop sent at the preceding smaller close.
 Neither the first opening band nor a change of band replaces it.
 For a fill at a bar print, count ticks by `floor(raw / tick + 0.5)`. Divide first.
 Pine reads `count × tick` in double arithmetic. Keep the last bit when comparing a trail's best price (rule 12d).
-For a finite stop or limit, put the level on its tick by rule 12a. Count the bar's extreme in whole ticks too, using `floor(price / tick + 0.5)`.
+Put every finite level, a stop, a limit or a trail's start, on its tick by rule 12a. Count the bar's extreme in whole ticks too, using `floor(price / tick + 0.5)`.
 Compare those tick counts to decide whether the order was reached. This applies whether the product rounds above or below the written decimal. One tick short does not count.
 Buy stops and sell limits fill when the high reaches their tick; sell stops and buy limits fill when the low reaches theirs.
 A raw price comparison can miss fills in either rounding direction.
 Rule 13 covers a level that overflows.
 Mark the account at `count × tick` (rules 1 and 17). Use the raw chart prices to choose the first extreme and update a trail's best price at a print (rule 12b).
 
-Put a finite limit or stop on the tick farther from the market. Count a trail's start by rule 12a.
 Keep fractional distances until the level is found, except for the trail offset (rule 12).
 For `profit` or `loss`, first form both products in double arithmetic: the entry price is the lot's entry tick count × tick, and the distance is the requested number of ticks × tick.
 Add the distance to the entry price or subtract it, then count the result like any other exit price.
@@ -187,6 +186,8 @@ Count the level in scale units: `y = price / (1 / pricescale)`.
 Let k be the last tick passed, a multiple of `minmove`.
 Going up, if `y − k ≤ 0.01 / pricescale`, keep k. Going down, use `k − y`.
 Compare the difference in doubles, including equality. Subtracting the allowance first can lose the deciding bit.
+Below zero, count the size of the level in the same way, for the same direction of the price, and turn the sign.
+Between two ticks it then stands on the lower one if a rising price reaches it, and on the upper one if a falling price does.
 
 **Rules 12a and 12d.** The machine holds a level as its count of ticks.
 For stops and limits on decimal grids with `minmove` equal to one, the trade export books `count / pricescale` and Pine reads entry prices as `count × tick`.
@@ -446,8 +447,8 @@ If the claim covers the lot, the second exit also takes nothing and the lot stay
 
 **12. Trails.**
 
-- a. `profit`, `loss` and `trail_points` count from the price at which the exit's own lot was booked. When a call gives a price and a distance for the same thing, the one the price reaches first counts. If `trail_points × tick` overflows with a target, the distance counts as not given. For a start add `trail_points × tick` to the entry for a long, or subtract it for a short. Divide the start price by the tick and cut toward zero. For a start reached by a rising price, go one tick farther from zero if the price is off the tick after the allowance in rule 1. For a finite stop or limit use the harder tick and compare whole ticks to test reach. Keep the level as a count, even when the trade export and Pine give different last bits for its price.
-- b. A trail whose chosen start counts to zero ticks runs from the call with zero as its best price so far. It takes the current tick if that is better. For a short, starts of 0, 0.4, 0.6 and −0.4 tick all count to zero. A huge start whose product with the price steps wraps to zero does not. A nearer start from `trail_points` takes precedence over an unused zero price. Otherwise a trail starts when it looks at a price at its start or beyond; before that it has no stop. Keep the best price seen. Cut `trail_offset` down to whole ticks first. For a long, subtract `offset × tick` from the raw best price. For a short, add it. Use double arithmetic, then round the result outward to the harder tick. The nearer of the fixed stop and the trail's stop counts, the two compared as the bare numbers they are, before they are brought to a tick. When they are equal, the fixed one counts. At one tick this decides only the comment of the trade. At a start pause all trails see the tick, also when the pause is at the open, an extreme or the close. The next look there, after the second round, sees the raw chart price. At ordinary prints use the raw chart price. Compare it with the start tick times the tick size, including the last bit. A trail already at or beyond its start when called starts from the current tick.
+- a. `profit`, `loss` and `trail_points` count from the price at which the exit's own lot was booked. When a call gives a price and a distance for the same thing, the one the price reaches first counts. If `trail_points × tick` overflows with a target, the distance counts as not given. For a start add `trail_points × tick` to the entry for a long, or subtract it for a short. A stop, a limit and a trail's start are counted alike: divide the price by the tick and cut toward zero, then go one tick farther from zero if a rising price reaches the level. A level within the allowance of a tick (rule 1) stands on that tick. Compare whole ticks to test reach. Keep the level as a count, even when the trade export and Pine give different last bits for its price.
+- b. A trail whose chosen start counts to zero ticks runs from the call with zero as its best price so far. It takes the current tick if that is better. For a short, starts of 0, 0.4, 0.6 and −0.4 tick all count to zero. A huge start whose product with the price steps wraps to zero does not. A nearer start from `trail_points` takes precedence over an unused zero price. Otherwise a trail starts when it looks at a price at its start or beyond; before that it has no stop. Keep the best price seen. Cut `trail_offset` down to whole ticks first. For a long, subtract `offset × tick` from the raw best price. For a short, add it. Use double arithmetic, then count the result like any stop (12a). The nearer of the fixed stop and the trail's stop counts, the two compared as the bare numbers they are, before they are brought to a tick. When they are equal, the fixed one counts. At one tick this decides only the comment of the trade. At a start pause all trails see the tick, also when the pause is at the open, an extreme or the close. The next look there, after the second round, sees the raw chart price. At ordinary prints use the raw chart price. Compare it with the start tick times the tick size, including the last bit. A trail already at or beyond its start when called starts from the current tick.
 - c. In a calculation every exit made anew looks at once. During a fill round a remade exit waits for the next joint look. At the open, either extreme or the close, a trail remade during the joint look may still look in that pass (rule 2c). At a start pause between those prices, skip a trail if it had already started and was remade in that pass (rule 2b). A trail that gets its claim back looks at once at the restoring fill's booked price, or here without a fill. A trail born with its lot starts from the booked tick including slippage. It does not look again in that round.
 - d. An extreme is a print even at the opening price. Skip the trails' look just after a start pause if the raw extreme goes no farther than that start, measured the way the price moves. The account still looks. An improvement of even the last bit over a best kept as ticks times tick size counts at a print, not at the exit's own call. An unchanged stop keeps its place. The exported price does not decide whether the best price improved.
 - e. Look in the order the trails began. A change of start or a restored claim puts a trail last. A better price brings a look at the lot's exits.
@@ -805,7 +806,7 @@ The four account limits close the position in these ways. A limit's close is mad
 - **Daily filled orders.** Count each filled order once. Send the close at the threshold fill. It trades where a margin call found at that fill would trade, for everything held then. Other market orders at the open trade before its second round.
   If an earlier order in the same round reaches the daily filled-order limit, a margin call already in that round still trades its full size and counts as a filled order. The limit's close takes whatever is held after the call.
 - **Daily loss.** Set the day's base to the equity at its first look, after the session's opening fills, including any carried close; do not test those fills. That first look already asks for the daily loss, held or not.
-  The daily loss is looked at when the price changes, and after a fill. The booked price of a fill, slippage included, is such a price, so a halt at that same price brings no new one. The look after a fill doesn't see the result and fee of its last lot yet. The margin call looks at every halt and after every lot.
+  The account has one price: that of its last look, or the booked price of a fill since then. The daily loss is asked each time this price changes while units are held, at the day's first look, and after every single lot of a fill. The look after a fill doesn't see the result and fee of its last lot yet. The margin call looks at every halt and after every lot.
   At a later halt the daily loss is looked at after that halt's fills, and only while something is held.
   A fill brings a look after every lot it closes, cuts or opens, even the last lot out.
   A limit in cash is reached when the base less the equity is at least the amount, on a day whose base is above zero. On any other day it is not reached, however far the equity falls. A limit in percent is a level of the equity, reached when the equity is not above `base × (1 − percent / 100)`: a base at or below zero reaches it at the day's first look, and an equity that is not a number reaches it at any look. Then close everything after the halt's fills in place of a margin call (rules 21c and 21d).
@@ -921,14 +922,3 @@ If results differ, use the rule in the last column. Each row gives the expected 
 | Risk limits | During a trading stop keep the terms of closes and exits without making new orders. | 22 |
 
 An opening print is booked on the tick grid before slippage. Apply the same booking rule at an interpolated opening print.
-
-## Special places
-
-- **Price scale:** the declared move and scale give one tick for the run; when the scale cannot be recovered, the host still estimates it from the tick.
-- **Quantity:** a symbol step belongs to its call, and only the case declares `mincontract`.
-- **Sizing:** a percentage of equity reserves the applicable percentage, order or unit fee.
-- **Ticket shares:** a lot keeps its rounded opening share and original size as the basis for every cut.
-- **Exit ids:** a spent id belongs to a lot, so another lot can still use it.
-- **Exit sizes:** the adapter takes the magnitude before cutting the request to whole steps.
-- **Close names:** the written position identifies the call, while the target supplies the displayed name.
-- **Margin:** an exact half in the requirement can still leave a one-unit difference.

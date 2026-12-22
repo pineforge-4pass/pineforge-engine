@@ -79,6 +79,16 @@ struct Strategy final : source::PineStrategyHost {
         link_.end();
     }
 
+    // Hold a lot from one price and call there. The next bar goes to the other.
+    void run_through(int d, const OrderLink::Exit& call, double from, double to) {
+        play(0, from, from, [&](const auto&, bool) {
+            strategy_entry("lot", d > 0, none, none, 1);
+        });
+        play(1, from, from, [&](const auto&, bool) { link_.exit(call); });
+        play(2, from, to, [](const auto&, bool) {});
+        link_.end();
+    }
+
     int pending() const { return link_.standing_orders({}); }
 };
 
@@ -339,6 +349,24 @@ void host_levels(int d, double tick) {
     });
 }
 
+// Below zero a level between two ticks stands on the lower one if a rising
+// price reaches it, and on the upper one if a falling price does. The rule is
+// recorded on TradingView; the prices here are our own.
+void levels_below_zero(int d) {
+    for (const double level : {-18.4, -18.6}) {
+        auto limit = whole_exit(), stop = whole_exit(), trail = whole_exit();
+        limit.limit = stop.stop = trail.trail_price = level;
+        trail.trail_offset = 0;
+        const struct { const OrderLink::Exit& call; bool rising; const char* leg; } rows[] = {
+            {limit, d > 0, "limit"}, {stop, d < 0, "stop"}, {trail, d > 0, "trail"}};
+        for (const auto& row : rows) {
+            Strategy s(1);
+            s.run_through(d, row.call, row.rising ? -30 : -8, row.rising ? -8 : -30);
+            expect_trade("level below zero", d, 1, s, row.rising ? -19 : -18, row.leg);
+        }
+    }
+}
+
 // More price steps than a signed 64-bit count holds. The rule is recorded on
 // TradingView; the prices here are our own. A tick of 0.01 is one step, a tick
 // of 10 is ten. The count is held at -2^63 or at 2^63 - 1, and a level that a
@@ -443,6 +471,7 @@ int main() {
             host_levels(d, tick);
         }
     }
+    for (int d : {1, -1}) levels_below_zero(d);
     for (double tick : {0.01, 10.0}) {
         for (int d : {1, -1}) {
             far_levels(d, tick);

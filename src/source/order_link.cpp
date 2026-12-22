@@ -622,11 +622,11 @@ order_machine::Due OrderLink::Run::look(double price, order_machine::Steps waiti
     const bool has_position = !account.state().lots.empty();
     if (has_position)
         host.observe_equity(balance.settled, balance.outstanding, balance.open);
-    // The daily loss is looked at when the price changes, and after a fill. The
-    // booked price of a fill, slippage included, is such a price, so a halt at
-    // that same price brings no new one. The look after a fill doesn't see the
-    // result and fee of its last lot yet. The margin call looks at every halt
-    // and after every lot.
+    // The account has one price: that of its last look, or the booked price of
+    // a fill since then. The daily loss is asked each time this price changes
+    // while units are held, at the day's first look, and after every single lot
+    // of a fill. The look after a fill doesn't see the result and fee of its
+    // last lot yet. The margin call looks at every halt and after every lot.
     if (new_price && has_position)
         risk.look_loss(equity);
     risk.mark_day(equity);

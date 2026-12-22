@@ -162,6 +162,45 @@ void quarter_ticks(Side side) {
     orders(side, {100, 25}, 200, std::nextafter(5000 + 0.01 / 100, 5000.0));
 }
 
+// Below zero a level counts toward zero, and one tick farther from zero if a
+// rising price reaches it. The rule and the allowance are recorded on
+// TradingView; the ticks here are our own.
+void below_zero(Side side) {
+    const struct { double ticks, rising, falling; } rows[] = {
+        {-0.4, -1, 0},          {-18.00005, -18, -18}, {-18.00015, -19, -18},
+        {-18.4, -19, -18},      {-18.6, -19, -18},     {-18.99985, -19, -18},
+        {-18.99995, -19, -19},  {-19, -19, -19},
+    };
+    const auto market = Grid{100, 1}.market();
+    // Neither the trail nor the exit's limit has been reached at the call.
+    const double call = side == Side::Buy ? -0.25 : 0.05;
+    for (const auto& row : rows) {
+        const double price = row.ticks * market.tick;
+        const double up = row.rising * market.tick, down = row.falling * market.tick;
+        const double ahead = side == Side::Buy ? up : down;
+        const double behind = side == Side::Buy ? down : up;
+        const auto name = " at " + std::to_string(row.ticks) + " ticks";
+        Machine m(market, rank_lot);
+        m.start();
+        m.order({"H", "H", 2}, side, 1);
+        m.jump(call);
+        m.start();
+        m.order({"S", "S", 2}, side, 1, {Price::Stop, price});
+        m.order({"L", "L", 2}, side, 1, {Price::Limit, price});
+        m.order({"B", "B", 2}, side, 1, {Price::StopLimit, price, price});
+        m.exit({"X", "X", 4}, {}, QuantityIntent::all(),
+               {{Price::Limit, price}, {Price::Stop, price}, {Price::Trail, price}});
+        expect(m.orders().at(0).price.level == ahead, "order stop on wrong tick" + name);
+        expect(m.orders().at(1).price.level == behind, "order limit on wrong tick" + name);
+        expect(m.orders().at(2).price.level == ahead && m.orders().at(2).price.limit == behind,
+               "stop-limit on wrong ticks" + name);
+        const auto& exit = m.lots().at(0).exits.at(0);
+        expect(exit.work.at(0).level == ahead, "exit limit on wrong tick" + name);
+        expect(exit.work.at(1).level == behind, "exit stop on wrong tick" + name);
+        expect(exit.trail.start == ahead, "trail start on wrong tick" + name);
+    }
+}
+
 // derived from rule 12a: compare the distance from the last tick passed,
 // in price steps, before converting the result to a tick index.
 double rule_index(double price, double scale, double move, bool rising) {
@@ -311,6 +350,7 @@ int main() {
         {"tick 100", tick_only<1, 100>},
         {"whole ticks", whole_ticks}, {"stop-limit", stop_limit},
         {"five steps", five_steps}, {"quarter ticks", quarter_ticks},
+        {"below zero", below_zero},
         {"single count", single_count}, {"exit product", exit_product},
         {"counted levels", counted_levels}, {"end of the count", end_of_count},
         {"far trail stop", far_trail_stop}, {"tick-only product", tick_only_product}};

@@ -383,8 +383,9 @@ one binary64 step from the decimal literal. A host can override the price
 through `resolve_execution_terms`.
 
 Order levels round toward the region that triggers them: up for a buy
-stop or sell limit, down for a sell stop or buy limit. A trail starts like
-a limit and tracks the best raw print. The run-spec digest includes
+stop or sell limit, down for a sell stop or buy limit. Below zero they round
+the other way: with a tick of 1, a sell limit at -18.4 stands on -19 and a buy
+limit there on -18. A trail starts like a limit and tracks the best raw print. The run-spec digest includes
 `price_tick`; the two grid words do not select different price arithmetic.
 
 - The grid shapes the kernel's default resolved price. A host that overrides
@@ -392,7 +393,9 @@ a limit and tracks the best raw print. The run-spec digest includes
 - **Exactness.** To place a level, divide the price by `1 / pricescale` in
   double arithmetic. Count from the last tick passed in the direction of
   travel. Keep that tick if the difference in price steps is at most
-  `0.01 / pricescale`; otherwise take the next tick in that direction.
+  `0.01 / pricescale`; otherwise take the next tick in that direction. Count
+  the size of a price below zero in the same way, for the same direction, and
+  turn the sign.
   Even a price written on a tick can move. With a tick of `1e-8`, dividing
   `0.23955506` by `1e-8` gives `23955505.999999996`. That is more than
   `1e-10` below tick `23955506`, so a falling level stands on `23955505`
@@ -3338,7 +3341,8 @@ than that book is `InvalidTerms`.
 At the call, the sizing price is what the order would take if the market
 went straight from the decision point to the order (rule 18a). Use the
 nearest declared tick for the current price. As in matching, round buy
-stops and sell limits up, sell stops and buy limits down.
+stops and sell limits up, sell stops and buy limits down, and each the other
+way below zero.
 
 - A market order uses the current price plus slippage for a buy or minus
   slippage for a sale.

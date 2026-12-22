@@ -123,8 +123,8 @@ enum class NativePriceGrid : std::uint32_t {
 };
 
 /// Both words round chart prices to the nearest declared tick, ties up.
-/// Order levels round toward the price region the resting order needs:
-/// a buy limit rounds down and a sell limit up, a stop the other way.
+/// Order levels round toward the region the resting order needs: a buy limit
+/// down, a sell limit up, a stop the opposite way. Below zero all are reversed.
 enum class NativeGridRounding : std::uint32_t {
     HalfUp = 0,
     Directional = 1,
