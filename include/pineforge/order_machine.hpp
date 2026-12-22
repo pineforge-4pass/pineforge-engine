@@ -1011,6 +1011,7 @@ struct Trigger : Price { double offset = 0; };
 
 struct TrailState {
     std::optional<double> price, distance; // absolute and relative activation
+    // An order puts the start on a tick. In an exit kept without one it stays as it was called.
     double start = 0, offset = 0;
     std::optional<double> best;
     Ticket place = 0; // no place without a claim
@@ -2135,11 +2136,6 @@ private:
         const Steps available = call_steps();
         return std::clamp(projected(), -available, available);
     }
-    // While a risk limit stops the calls, an exit has no order, and the start
-    // of its trail is no halt of the path: the trail sees only the prints, at
-    // its call too. At any other time the start is a halt, also that of an exit
-    // asleep behind a close.
-    bool start_halts() const { return call_steps() != 0; }
     void remember(const std::string& id);
     Price trigger(Price price, Side side, const Instruction& terms) const;
     void reset_book();
@@ -2174,7 +2170,7 @@ private:
                        Ticket target, const Cover* terms);
     std::optional<double> initial_best(const TrailState& trail) const;
     // A start is compared with the very price the trail is given, to the last bit.
-    // Only at the exit's own call or birth, whose price comes along, does the tick count.
+    // Only at the call or birth of an exit with an order, whose price comes along, does the tick count.
     std::optional<double> next_best(const Lot& lot, const TrailState& trail, double print,
                                     std::optional<double> call = std::nullopt) const;
     std::size_t resolve(const Lot& lot, const storage::Slice<Leg>& legs, const Market& market,

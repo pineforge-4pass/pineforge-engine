@@ -16,7 +16,7 @@ Each one is here because a machine without it gets a case wrong. Nothing else is
 | Stop-limit armed | After the price leaves the stop, a return to the limit can fill without touching the stop again: a reached stop-limit stays a limit. | 5, 13 |
 | Exit working | Each lot can have a different claim, and a stop and limit with independent places and reductions. | 10, 11 |
 | Exit asleep | A close silences the exits of its lots, also when it then does nothing, without losing the plan that can trade after a cut. An exit that wakes gets a new order at the back of the queue. | 7, 10, 11 |
-| Instruction covering lots | An exit covers the open lots of its entry and every lot of that id that opens later, until the position is flat or turns. | 9 |
+| Instruction covering lots | An exit covers the open lots of its entry and every lot of that id that opens later, until no lot is left. | 9 |
 | Instruction waiting | An exit sent while no lot of its entry is open waits for that entry, and can fill as the lot opens, though the position was flat at the call. | 9 |
 
 ## Marks
@@ -369,7 +369,7 @@ Named and unnamed instructions of the same exit id can stand together.
 
 Closing a whole lot ends instructions naming its entry. Exits on other lots stay.
 A price of an exit belongs to the call that first made it (rule 11). A later call of the same exit id with the same kind of price (a limit, or a stop and trail) only moves it. When a price that a call with `from_entry` has made has filled and no lot of that name is left, the call of the same id without `from_entry` ends too: it covers no later lot; its exits on other lots stay.
-It doesn't matter which order closed the last lot of the name. Without a fill of that price the unnamed call goes on while the position stays open.
+It doesn't matter which order closed the last lot of the name. Without a fill of that price the unnamed call goes on while a lot is open.
 
 An exit id that takes units is spent on that lot. It gets no new claim, even after a cancel.
 An order already standing can still trade before the next look.
@@ -549,7 +549,7 @@ Under ANY a close takes the lot it belongs to first (rules 7 and 15). The displa
 A FIFO close takes lots of its id first. Then take the oldest lots.
 Remove emptied lots and their exits before reviewing the exits of a partly cut lot.
 Closing a whole lot ends the instructions naming its entry (rule 9).
-When the position is flat or turns, instructions covering lots end. Waiting ones stay.
+When no lot is left, also on the way through a turn, instructions covering lots end. While lots remain they stay, even if the units add up to zero. Waiting ones stay.
 FIFO reports the oldest lots closed first. ANY lists the lots actually closed, in fill order.
 
 For `strategy.exit`, take the first nonempty text from the filled leg's comment, the common comment and the exit id.
@@ -726,7 +726,7 @@ Under ANY it is a close of its size on every lot, sent by the account, and works
 - The exits wait for the call's turn. A market order that takes a lot's units in the book puts the exit there to sleep, so it misses that turn.
 - A later call on the lot, or a cancel by id, makes the exit anew. It goes behind the orders already queued but keeps its claim ahead of a younger close.
 - Once the turn has come, an exit that is awake trades in the next round, like an immediate close. It keeps the name of its call.
-- The instruction stays on the cover list, so a new lot gets its own exit (rule 16). It ends when the position goes flat or turns.
+- The instruction stays on the cover list, so a new lot gets its own exit (rule 16). It ends when no lot is left.
 
 Trade in queue order in the next second round. At the chart close use rule 3a.
 If there was no second round, the call joins the first round at the next open.
@@ -796,7 +796,7 @@ A daily block ends with the next day's first bar. Drawdown and consecutive losin
 Drop new entries and plain orders during the block.
 A dropped call also removes an older order of its id, unless both are plain orders of the same kind of price, group and group name (rule 5a).
 Keep close and exit instructions without an order while the limit holds, even for a lot opened by a waiting entry. After that, a kept exit gets its order at the next look at its lot (rule 10).
-A repeated waiting exit sets the terms for a new lot on the next day. A trail still starts and improves, but during the block its start gives no pause (rule 2). It sees only the bar's own prices and starts when one of them, not rounded to the tick, is at its start or beyond.
+A repeated waiting exit sets the terms for a new lot on the next day. The trail of an exit kept without an order still starts and improves, with the chart's own prices, not rounded to the tick, and in a calculation too. Its start stays as it was called and is put on a tick only when the exit gets its order. The path pauses at ticks only (rule 2), so such a start gives a pause exactly if it is a tick, during the block and after it. An exit that has its order when the limit is reached keeps its pause.
 
 The position cap limits new entries (rule 4). Lowering it alone sells nothing. The next entry call on that side opens a lot below zero for what stands above it, unless the side is barred or the `pyramiding` limit is reached.
 The four account limits close the position in these ways. A limit's close is made once, at the look after the round that reaches the limit, for everything held then, and it is never resized. What that round has already collected still trades first, a margin call too. A margin call that only waits for the next round goes. When several limits are reached before the look, they share this one close, and the limit reached last signs it. By one fill they are noted in the order daily loss, drawdown, daily filled orders.

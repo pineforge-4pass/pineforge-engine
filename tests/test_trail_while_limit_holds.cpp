@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
-// While a risk limit holds, strategy.exit is kept but makes no order, and the
-// price path has no halt at the start of its trail. The trail sees only the
-// prices of the bar, as they are. The rule is recorded on TradingView: called
-// again after the limit, the exit sells if a price was at the start or beyond,
-// and does not if the highest price stayed half a tick or a whole tick short.
-// Without a limit the start is a halt and is reached by the tick, also when the
-// exit is asleep because a market order took the units of its lot.
+// While a risk limit holds, strategy.exit is kept but makes no order. The start of
+// its trail stays as it was called, and beside a tick it is compared with the prices
+// of the bar as they are. The rule is recorded on TradingView with a start a quarter
+// of a tick below a tick: called again after the limit, the exit sells if a price was
+// at that tick or beyond, and does not if the highest price stayed half a tick or a
+// whole tick short of it. A start that is a tick is a halt of the path and is reached
+// by the tick. An order puts every start on a tick, also that of an exit asleep
+// because a market order took the units of its lot.
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include <cstdint>
@@ -20,14 +21,14 @@ constexpr double none = std::numeric_limits<double>::quiet_NaN();
 constexpr std::int64_t four_hours = 4 * 60 * 60'000LL;
 constexpr std::int64_t first_bar = 20'000LL * 6 * four_hours; // six bars make a day
 
-// In ticks: where the trail starts, and how far its stop follows the best price.
-constexpr double trail_start = 112, trail_distance = 5;
+constexpr double trail_distance = 5; // how far the stop follows the best price, in ticks
 
 enum class ExitState { Kept, Working, Asleep };
 
 struct Row {
     const char* name;
     ExitState exit;
+    double start;            // of the trail, in ticks
     double high;             // the highest price after the exit is called, in ticks
     int sold;                // the bar of the sale, 0 if the lot is held to the end
     double price;            // of the sale, in ticks
@@ -37,18 +38,20 @@ struct Row {
 constexpr Row rows[] = {
     // The limit holds on bars 1 to 5. Called again on bar 6, the first of the next day, a
     // trail that has started has its stop at 107, above the market, and sells at the next open.
-    {"limit, high at the start", ExitState::Kept, 112, 7, 100},
-    {"limit, high half a tick short", ExitState::Kept, 111.5, 0, none},
-    {"limit, high a tick short", ExitState::Kept, 111, 0, none},
-    // 112 * 0.1 is one bit above 11.2, so a high of 11.2 is short of the start by that bit.
-    {"limit, high a bit short of the start, tick 0.1", ExitState::Kept, 112, 0, none, 10},
+    {"limit, high at the tick above the start", ExitState::Kept, 111.75, 112, 7, 100},
+    {"limit, high half a tick below that tick", ExitState::Kept, 111.75, 111.5, 0, none},
+    {"limit, high a tick below that tick", ExitState::Kept, 111.75, 111, 0, none},
+    // Derived: a start on a tick. 112 * 0.1 is one bit above the start and the high of 11.2.
+    {"limit, start on a tick, high at it", ExitState::Kept, 112, 112, 7, 100},
+    {"limit, start on a tick, high a tick short", ExitState::Kept, 112, 111, 0, none},
+    {"limit, start on a tick of 0.1, high at it", ExitState::Kept, 112, 112, 7, 100, 10},
     // The same prices without a limit. By the tick, 111.5 is at the start. The stop at 107
     // trades on the way down.
-    {"no limit, high at the start", ExitState::Working, 112, 3, 107},
-    {"no limit, high half a tick short", ExitState::Working, 111.5, 3, 107},
-    {"no limit, high a tick short", ExitState::Working, 111, 0, none},
+    {"no limit, high at the start", ExitState::Working, 112, 112, 3, 107},
+    {"no limit, high half a tick short", ExitState::Working, 112, 111.5, 3, 107},
+    {"no limit, high a tick short", ExitState::Working, 112, 111, 0, none},
     // Asleep, the exit has no order on bar 3, but its trail starts there by the tick.
-    {"no limit, asleep, high half a tick short", ExitState::Asleep, 111.5, 7, 100},
+    {"no limit, asleep, high half a tick short", ExitState::Asleep, 112, 111.5, 7, 100},
 };
 
 class Book final : public source::PineStrategyHost {
@@ -75,7 +78,7 @@ public:
         // With the limit, its own order has sold this lot already.
         if (bar == 1) strategy_close("first");
         if (bar == 2 || bar == 6)
-            strategy_exit("trail", "late", none, none, none, trail_distance, price(trail_start));
+            strategy_exit("trail", "late", none, none, none, trail_distance, price(row_.start));
         // The market sale takes the lot's units, so the exit goes to sleep. The far
         // price replaces the sale, but it doesn't wake the exit.
         if (bar == 2 && row_.exit == ExitState::Asleep) {
