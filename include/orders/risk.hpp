@@ -80,17 +80,23 @@ public:
         return streak_.end_day(equity, limits.losing_days);
     }
 
-    // One filled order, even if it closes several lots or reverses. The
-    // drawdown is noted first, but only if the order took units: equity is the
-    // whole book at this fill's price, with every result and fee booked up to
-    // it and none of a later fill. Then the day's count: the next look takes it
-    // as reached, so a margin call already in this round still trades.
-    void count_fill(std::size_t cuts, double equity) {
-        const bool counting = !at_cap();
-        ++fills_;
+    // Asked when all lots of an order are booked, but only if it took units:
+    // equity is the whole book at this fill's price, with every result and fee
+    // booked up to it and none of a later fill.
+    void look_drawdown(std::size_t cuts, double equity) {
         const auto loss = om::mark_drawdown(cuts, peak_, equity);
         if (loss && limits.drawdown.active() && *loss >= limits.drawdown.threshold(peak_))
             reach(Reason::Drawdown, drawdown_reached_);
+    }
+
+    // One filled order, even if it closes several lots or reverses. The
+    // drawdown is noted first; cuts is 0 if a new lot has asked for it already.
+    // Then the day's count: the next look takes it as reached, so a margin call
+    // already in this round still trades.
+    void count_fill(std::size_t cuts, double equity) {
+        const bool counting = !at_cap();
+        ++fills_;
+        look_drawdown(cuts, equity);
         if (counting && at_cap()) pending_ = Reason::FillsPerDay;
     }
 

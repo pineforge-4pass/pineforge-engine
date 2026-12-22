@@ -586,11 +586,16 @@ order_machine::Due OrderLink::Run::booked(const order_machine::Booked& lot,
             margin_decision = {equity, required};
     };
     // The host receives the whole round later, in settlement order.
-    return account.booked(lot, waiting, before_lot,
+    auto due = account.booked(lot, waiting, before_lot,
         [this](order_machine::Account::Balance balance) {
             host.observe_lot(balance.settled, balance.outstanding, balance.open);
         },
         [this](const order_machine::Account::Closed& cut) { rows.push_back(cut); });
+    // A new lot is the last one its fill books, and its exits are made next. If
+    // the fill has ended units, a drawdown it has reached gives them no order.
+    if (lot.opened)
+        risk.look_drawdown(std::abs(lot.steps) < lot.whole, account.equity(account.state().last));
+    return due;
 }
 
 void OrderLink::Run::traded(const order_machine::Fill& fill) {
@@ -603,7 +608,8 @@ void OrderLink::Run::traded(const order_machine::Fill& fill) {
                 arm.cover, arm.index, arm.leg, arm.level, arm.place));
         }
     }
-    risk.count_fill(fill.taken.size(), account.equity(account.state().last));
+    // The new lot of a turn has asked for the drawdown already. The count comes behind its exits.
+    risk.count_fill(fill.opened ? 0 : fill.taken.size(), account.equity(account.state().last));
 }
 
 order_machine::Due OrderLink::Run::look(double price, order_machine::Steps waiting) {
