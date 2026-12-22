@@ -60,6 +60,8 @@ COMMAND_CENSUS_EXEMPTIONS = (
     ('scripts/test_check_lanes_cmake_d.py', 'unnamed before this change'),
     ('scripts/test_check_kernel_profile_rows.py', 'unnamed before this change'),
     ('scripts/test_check_replay_off_golden.py', 'unnamed before this change'),
+    ('scripts/test_check_test_registration.py',
+     'runs as the CTest row test_registration_coverage_controls'),
     ('scripts/test_ci_preflight_split.py', 'unnamed before this change'),
     ('scripts/test_ci_verify_fetch_lock.py', 'unnamed before this change'),
     ('scripts/test_ci_verify_split.py', 'unnamed before this change'),
