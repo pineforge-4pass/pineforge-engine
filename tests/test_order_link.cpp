@@ -2158,7 +2158,9 @@ void loss_on_last_exit(int) {
     if (!check("NOT COMPARED: exit loss", -1, s.closed_trade(0).pnl)) return;
     if (!check("NOT COMPARED: flat after exit", 0, s.signed_position_size())) return;
     const auto& risk = source::OrderLinkTest::risk(s.link);
-    check("daily loss reason", true, risk.pending_balance() == pine::orders::Risk::Reason::LossPerDay);
+    // expectation corrected: a reason kept for the next open -> none, because nothing is held at
+    // the look after the exit. The day stays stopped.
+    check("no close due while flat", true, risk.pending_balance() == pine::orders::Risk::Reason::None);
 
     s.play(flat(2, 101, 1), [&](const Piece&, bool) { s.enter("again", 1, 1); });
     s.link.end();
@@ -2331,7 +2333,7 @@ void loss_across_sessions(int d) {
     });
     check("both units carried", 2 * d, s.signed_position_size());
     const auto& risk = source::OrderLinkTest::risk(s.link);
-    check("close sent", true, risk.pending_balance() == pine::orders::Risk::Reason::LossPerDay);
+    check("close sent", true, source::OrderLinkTest::machine(s.link).has_waiting_call());
     const double open = 100 + 2 * d;
     s.play(flat(2, open, 1), [&](const Piece&, bool) {
         check("flat after opening round", 0, s.signed_position_size());
@@ -2993,24 +2995,26 @@ void limit_after_cut(int d, Reason limit, bool all, CutAt when) {
         || !check("NOT COMPARED: cut price", 100 - adverse * d, s.closed_trade(0).exit_price)
         || !check("NOT COMPARED: cut size", 1, s.closed_trade(0).qty)) return;
     check("only the cancelled number spent", cancel ? 1u : 0u, source::OrderLinkTest::margin_calls(s.link));
-    check("carried position", all ? 0 : d * 9, s.signed_position_size());
-    // A fill cap already has its balance order. The other two carry
-    // only the reason. No shortage may survive until the opening round.
-    const bool cap = limit == Reason::FillsPerDay;
-    check("waiting order", cap && !all, machine.has_waiting_call());
-    check("carried reason", true, risk.pending_balance() == (cap ? Reason::None : limit));
+    // The look after the cut makes the limit's close for the rest. It trades in the closing round
+    // that follows, if there is one, else at the next open. No shortage may survive until then.
+    // expectation corrected: next open -> this close, for the daily loss and the drawdown as for the
+    // count of filled orders, where TradingView's list shows it at the close.
+    const bool at_close = all || when == CutAt::BeforeSecond;
+    check("carried position", at_close ? 0 : d * 9, s.signed_position_size());
+    check("waiting order", !at_close, machine.has_waiting_call());
+    check("no reason left", true, risk.pending_balance() == Reason::None);
     s.play(flat(2, 102));
     s.link.end();
     check("flat", 0, s.signed_position_size());
     check("one entry and two reductions", 3u, risk.fills());
     if (!check("NOT COMPARED: trades", 2u, s.closed_trade_count())) return;
     const auto last = s.closed_trade(1);
-    check("last bar", all ? 1 : 2, last.exit_bar_index);
+    check("last bar", at_close ? 1 : 2, last.exit_bar_index);
     if (all) {
         check("script finished", "rest", last.exit_comment);
         check("last cut", 9, last.qty);
     } else {
-        check_limit(last, limit, 102 - 20 * d, 9);
+        check_limit(last, limit, (at_close ? 100 : 102) - 20 * d, 9);
     }
 }
 
@@ -3258,9 +3262,8 @@ int main() {
                 run((row + " after cancel and cut").c_str(),
                     [=](int side) { limit_after_cut(side, limit, all, CutAt::AfterCancel); }, d);
             }
-            if (limit != Reason::FillsPerDay)
-                run((name + " before second closing round").c_str(),
-                    [=](int side) { limit_after_cut(side, limit, false, CutAt::BeforeSecond); }, d);
+            run((name + " before second closing round").c_str(),
+                [=](int side) { limit_after_cut(side, limit, false, CutAt::BeforeSecond); }, d);
         }
     }
     for (bool by_id : {false, true}) {

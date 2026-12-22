@@ -56,15 +56,12 @@ public:
 
     enum class Reason { None, FillsPerDay, LossPerDay, Drawdown, LosingDays };
 
-    // A close left by the closing fills joins the next opening round.
-    // Only a new session resets the count and defers the base.
-    Reason opening(bool new_day) {
-        if (new_day) {
-            fills_ = 0;
-            fills_reached_ = false;
-            day_equity_.reset();
-        }
-        return std::exchange(pending_, Reason::None);
+    // Only a new session resets the count and defers the base. A limit's
+    // close that waits stays in the book and joins the opening round.
+    void new_day() {
+        fills_ = 0;
+        fills_reached_ = false;
+        day_equity_.reset();
     }
 
     // The first account look after the opening round lifts yesterday's
@@ -142,21 +139,21 @@ public:
         return {key, key, Function::Close, ref};
     }
 
-    Reason passed(double equity, bool after_close, bool held, om::Due& margin, om::Machine& machine) {
+    // The close of a limit is made at the next look, a closing one too, for all
+    // that is held there. With nothing held none is made, also not for a lot
+    // that opens later in the same round.
+    Reason passed(double equity, bool held, om::Due& margin, om::Machine& machine) {
         // A mark can overflow the threshold even with no trade. Only closing
         // fills change the peak used to decide whether to close a position.
         if (limits.drawdown.active() && !drawdown_reached_)
             limits.drawdown.threshold(std::max(peak_, equity));
 
-        // After closing fills only the fill cap can send at once. A close
-        // sent now also satisfies any loss or drawdown waiting for the open.
-        Reason due = after_close ? Reason::None : pending_;
+        Reason due = std::exchange(pending_, Reason::None);
         if (count_due()) {
             fills_reached_ = true;
             // A cap lowered by a call is reached without a fill.
-            due = pending_ == Reason::None ? Reason::FillsPerDay : pending_;
+            if (due == Reason::None) due = Reason::FillsPerDay;
         }
-        if (due != Reason::None) pending_ = Reason::None;
         // While the limit holds, even a lot opened later by a waiting
         // order cannot trigger a margin call that is one order, with a price
         // cap. A call that is an exit on each lot stays: it takes its units

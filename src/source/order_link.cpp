@@ -327,8 +327,8 @@ void OrderLink::start(double open, Stamp stamp) {
             auto call = run.close_for(pine::orders::Risk::Reason::LosingDays);
             run.machine.offset_holding(*call);
         }
+        run.risk.new_day();
     }
-    run.send_account_close(run.risk.opening(new_day));
     run.bar = stamp;
     run.source_time_ms = stamp.time_ms;
     run.source_index = 0;
@@ -635,13 +635,9 @@ order_machine::Due OrderLink::Run::look(double price, order_machine::Steps waiti
     // A fill that took units has tested the drawdown itself, without the fees of
     // later fills. A limit reached since the last look sends its one order here,
     // for all that is held now. A later fill doesn't change its size.
-    if (auto call = close_for(risk.passed(equity, closing, has_position, due, machine)))
+    if (auto call = close_for(risk.passed(equity, has_position, due, machine)))
         due.close = machine.balance_close(*call);
     return std::move(due);
-}
-
-void OrderLink::Run::send_account_close(pine::orders::Risk::Reason reason) {
-    if (auto call = close_for(reason)) machine.account_close(std::move(*call));
 }
 
 bool OrderLink::Run::passed(double price) {
