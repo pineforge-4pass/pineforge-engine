@@ -1078,6 +1078,10 @@ public:
     static std::optional<int64_t> early_open(int64_t ms, const std::string& tz,
                                              const std::string& session,
                                              const std::optional<CorrectedDay>& filed);
+    // The trading date of a bar that corrected_day answers for, and of every
+    // other bar in a trading day that began on a listed holiday.
+    static std::optional<int64_t> filed_date(int64_t ms, const std::string& tz,
+                                             const std::string& session);
     // A week or month opens with its first trading day: at `open`, or before
     // it when that day began on a holiday.
     static int64_t early_period_open(int64_t ms, int64_t first_date, int64_t open,

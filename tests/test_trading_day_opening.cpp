@@ -225,7 +225,7 @@ bool check_all(std::initializer_list<Row> rows, Compare what = WithRequest) {
 }
 
 constexpr std::int32_t friday12 = 20010112, monday15 = 20010115, tuesday16 = 20010116;
-constexpr std::int32_t wednesday17 = 20010117, thursday18 = 20010118;
+constexpr std::int32_t wednesday17 = 20010117, thursday18 = 20010118, friday19 = 20010119;
 constexpr char apart[] = "1900-0745,0830-1320", joined[] = "1900-0745U0830-1320";
 
 // One window through the night, in hourly bars.
@@ -283,6 +283,12 @@ bool night_and_day() {
         {at(Tue16, 1015), at(Tue16, 1415), at(Fri12, 1830), at(Tue16, 1430), Tue16, Nothing, Last},
         {at(Tue16, 1830), at(Wed17, 300), at(Tue16, 1830), at(Wed17, 1430), Wed17, Day, Inside}};
     bool ok = check_all({
+        {"the night before a holiday Friday", in_one_entry, 15, {{friday19}},
+         {{at(Wed17, 1830), at(Thu18, 300), at(Wed17, 1830), at(Thu18, 1430), Thu18, Day, Inside},
+          {at(Thu18, 1015), at(Thu18, 1415), at(Wed17, 1830), at(Thu18, 1430), Thu18, Nothing, Last},
+          {at(Thu18, 1830), at(Fri19, 300), at(Thu18, 1830), at(Mon22, 1430), Mon22, Day, Inside},
+          {at(Mon22, 1015), at(Mon22, 1415), at(Thu18, 1830), at(Mon22, 1430), Mon22, Nothing, Last},
+          {at(Mon22, 1830), at(Tue23, 300), at(Mon22, 1830), at(Tue23, 1430), Tue23, Day, Inside}}},
         // The night after the holiday's day window belongs to the same day, so
         // that window does not end the session, and the night begins none. Both
         // flags are recorded on TradingView.

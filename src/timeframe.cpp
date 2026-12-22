@@ -853,8 +853,10 @@ static int64_t partition_day_index(int64_t ms, const std::string& tz,
 
 int64_t session_day_index(int64_t ms, const std::string& tz,
                           const std::string& session) {
-    if (const auto day = internal::TradingCalendarScope::corrected_day(ms, tz, session))
-        return day->date - trading_date_shift(session);
+    // A day that began on a listed holiday has the number of its trading date on
+    // every bar. Its own hours can count from the evening before a weekend.
+    if (const auto date = internal::TradingCalendarScope::filed_date(ms, tz, session))
+        return *date - trading_date_shift(session);
     return partition_day_index(ms, tz, session, true);
 }
 

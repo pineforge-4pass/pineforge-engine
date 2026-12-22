@@ -2625,6 +2625,14 @@ std::optional<int64_t> internal::TradingCalendarScope::early_open(
     return own ? std::min(*own, traded) : traded;
 }
 
+std::optional<int64_t> internal::TradingCalendarScope::filed_date(
+        int64_t ms, const std::string& tz, const std::string& session) {
+    const auto filed = corrected_day(ms, tz, session);
+    if (filed) return filed->date;
+    if (!early_open(ms, tz, session, filed)) return std::nullopt;
+    return recurring_date(ms, tz, session);
+}
+
 int64_t internal::TradingCalendarScope::early_period_open(
         int64_t ms, int64_t first_date, int64_t open, const std::string& tz, const std::string& session) {
     if (!lists_days(tz, session)) return open;
