@@ -5924,7 +5924,9 @@ class PrivateFixtureFloors(unittest.TestCase):
         # expectation corrected: 169 -> 168, the retained sequence sweep is gone; 168 -> 171, two long-run memory rows and the map prefix are pinned.
         # expectation corrected: 171 -> 179, because the two memory cases of the batch outputs and the six rows of the tick list are pinned.
         # expectation corrected: 179 -> 180, because the batch of a thousand orders is a slow row.
-        self.assertEqual(len(ci_verify.PINNED_SLOW_TEST_ROWS), 180)
+        # expectation corrected: 180 -> 199, because runner/CMakeLists.txt labels
+        # 20 more live rows and arena-bound-formulas-and-runtime.cmake dropped the corpus row.
+        self.assertEqual(len(ci_verify.PINNED_SLOW_TEST_ROWS), 199)
         self.assertEqual(LIVE_SANITIZERS_MIN_TESTS, 21)
         for name, (full, pinned) in ci_verify.PRIVATE_FIXTURE_PROFILE_FLOORS.items():
             with self.subTest(profile=name):

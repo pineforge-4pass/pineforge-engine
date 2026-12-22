@@ -4412,8 +4412,7 @@ class ActionPins(unittest.TestCase):
             # Copy data inputs only; the real, already imported checker runs.
             shutil.copytree(ROOT / '.github/workflows', tree / '.github/workflows')
             shutil.copytree(ROOT / '.github/actions', tree / '.github/actions')
-            (tree / 'tests').mkdir()
-            shutil.copyfile(ROOT / 'tests/CMakeLists.txt', tree / 'tests/CMakeLists.txt')
+            copy_registration_files(tree)
             paths = ('.github/actions/nested/alpha/action.yml',
                      '.github/actions/nested/beta/action.yaml')
             reference = 'actions/cache/save@main'
@@ -4456,6 +4455,14 @@ class ActionPins(unittest.TestCase):
         self.assertEqual(code, 0, output)
 
 
+def copy_registration_files(tree):
+    (tree / 'tests').mkdir()
+    (tree / 'runner').mkdir()
+    for path in ('tests/CMakeLists.txt', 'runner/CMakeLists.txt'):
+        shutil.copyfile(ROOT / path, tree / path)
+    shutil.copytree(ROOT / 'tests/lanes.d', tree / 'tests/lanes.d')
+
+
 class CiFileLoading(unittest.TestCase):
     """The stages read tracked CI files as stored: bytes, strict UTF-8, no newline translation.
 
@@ -4492,8 +4499,7 @@ class CiFileLoading(unittest.TestCase):
         shutil.copytree(ROOT / '.github/actions', tree / '.github/actions')
         shutil.copyfile(ROOT / self.CONFIG, tree / self.CONFIG)
         shutil.copyfile(ROOT / CiFileLoading.IMAGE_PIN, tree / CiFileLoading.IMAGE_PIN)
-        (tree / 'tests').mkdir()
-        shutil.copyfile(ROOT / self.CMAKE, tree / self.CMAKE)
+        copy_registration_files(tree)
         (tree / 'scripts').mkdir(exist_ok=True)
         shutil.copyfile(ROOT / CiFileLoading.CONSUMER, tree / CiFileLoading.CONSUMER)
         if include_helper:
@@ -4508,6 +4514,19 @@ class CiFileLoading(unittest.TestCase):
             self.assertNotIn(b'\r', original, name)
             (tree / name).write_bytes(original.replace(b'\n', b'\r\n'))
         return tree
+
+    def test_workflow_stage_requires_new_slow_rows_to_be_pinned(self):
+        tree = self.make_tree()
+        path = 'tests/lanes.d/extra.cmake'
+        (tree / path).write_text(
+            'if(UNIX)\n'
+            '  add_test(NAME test_extra COMMAND extra)\n'
+            '  set_tests_properties(test_extra PROPERTIES LABELS slow)\n'
+            'endif()\n')
+        code, output = self.run_stage(tree, '--check-ci-workflow')
+        self.assertEqual(code, 1, output)
+        self.assertEqual(output.splitlines(), [
+            f'slow row not pinned: test_extra ({path}:3): add it to PINNED_SLOW_TEST_ROWS'])
 
     @staticmethod
     def run_stage(tree, flag):
@@ -5905,6 +5924,56 @@ class PreflightFailures(unittest.TestCase):
         ]
         self.assertEqual(actual, [[], [PR_SLOW_ROWS_FINDING]])
 
+    def test_slow_pins_match_the_registered_rows(self):
+        self.assertEqual(ci_preflight.pinned_slow_row_findings(
+            ROOT, (ROOT / 'tests/CMakeLists.txt').read_text()), [])
+
+    def test_slow_labels_in_registration_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = 'tests/lanes.d/rows.cmake'
+            (root / path).parent.mkdir(parents=True)
+            (root / 'runner').mkdir()
+            (root / 'runner/CMakeLists.txt').write_text('# No runner tests here.\n')
+
+            def findings(source, *pins):
+                (root / path).write_text(source)
+                return ci_preflight.pinned_slow_row_findings(
+                    root, 'set(rows test_a test_b)\n', frozenset(pins))
+
+            def missing(name, line):
+                return (f'slow row not pinned: {name} ({path}:{line}): '
+                        'add it to PINNED_SLOW_TEST_ROWS')
+
+            self.assertEqual(findings(
+                '# set_tests_properties(ignored PROPERTIES LABELS slow)\n'
+                'set_tests_properties(test_a test_b\n'
+                '  PROPERTIES TIMEOUT 0 LABELS "slow;mem")\n'),
+                [missing('test_a', 2), missing('test_b', 2)])
+            self.assertEqual(findings(
+                'add_test(NAME test_x_slice_1 COMMAND test_x --slice 1/2)\n'
+                'set_tests_properties(test_x_slice_1 PROPERTIES LABELS "mem;slow")\n'),
+                [missing('test_x_slice_1', 2)])
+            self.assertEqual(findings(
+                'set_tests_properties(test_a PROPERTIES LABELS "mem;slower")\n', 'test_a'),
+                ["pinned slow row that CMake doesn't label: test_a"])
+            self.assertEqual(findings(
+                'foreach(row IN LISTS rows)\n'
+                '  set_property(TEST ${row} APPEND PROPERTY LABELS slow)\n'
+                'endforeach()\n', 'test_b'), [missing('test_a', 2)])
+            self.assertEqual(findings(
+                'foreach(i RANGE 1 2)\n'
+                '  set_tests_properties(test_slice_${i} PROPERTIES LABELS slow)\n'
+                'endforeach()\n', 'test_slice_1'), [missing('test_slice_2', 2)])
+            for name in ('${unknown}', 'test_${unknown}'):
+                with self.subTest(name=name):
+                    result = findings('set_tests_properties(test_a ' + name +
+                                      ' PROPERTIES LABELS slow)\n', 'test_a')
+                    self.assertEqual(len(result), 1)
+                    self.assertIn('NOT COMPARED', result[0])
+                    self.assertIn(f'{path}:1', result[0])
+                    self.assertIn('unknown', result[0])
+
     def test_measured_slow_rows_accept_exact_literal_population(self):
         # expectation corrected: 83 -> 105, because Release owns 22 more script rows.
         self.assertEqual(len(EXPECTED_PR_SLOW_ROWS), 105)
@@ -6003,9 +6072,10 @@ class PreflightFailures(unittest.TestCase):
         # expectation corrected: 169/64 -> 168/63, the retained sequence sweep is gone; 168/63 -> 171/66, two long-run memory rows and the map prefix.
         # expectation corrected: 171/66 -> 179/74, two memory cases of the batch outputs and six rows of the tick list.
         # expectation corrected: 179/74 -> 180/75, the batch of a thousand orders.
-        self.assertEqual(inventory, [('180', '105', '75')])
-        self.assertIn('The timing list contains 105 names, and 75 additional names', text)
-        self.assertIn('making 180 distinct pinned slow names.', text)
+        # expectation corrected: 180/75 -> 199/94, twenty live rows of the runner join and a row that is gone leaves.
+        self.assertEqual(inventory, [('199', '105', '94')])
+        self.assertIn('The timing list contains 105 names, and 94 additional names', text)
+        self.assertIn('making 199 distinct pinned slow names.', text)
         self.assertIn('`PINNED_SLOW_TEST_ROWS` includes `test_cr559_map_capacity_cli`', text)
 
     def test_documented_slow_rows_refuse_same_size_wrong_slice(self):
@@ -9570,8 +9640,7 @@ finally:
         shutil.copytree(ROOT / '.github/workflows', tree / '.github/workflows')
         shutil.copytree(ROOT / '.github/actions', tree / '.github/actions')
         shutil.copyfile(ROOT / CiFileLoading.IMAGE_PIN, tree / CiFileLoading.IMAGE_PIN)
-        (tree / 'tests').mkdir()
-        shutil.copyfile(ROOT / 'tests/CMakeLists.txt', tree / 'tests/CMakeLists.txt')
+        copy_registration_files(tree)
         if mutation:
             ci = tree / '.github/workflows' / workflow_name
             ci.write_text(in_job(ci.read_text(), *mutation))

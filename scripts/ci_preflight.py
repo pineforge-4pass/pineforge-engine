@@ -35,8 +35,10 @@ import threading
 import time
 import unicodedata
 
-from ci_verify import (ROOT, PRIVATE_FIXTURE_SKIP_LITERAL, private_fixtures_overlay,
-                       source_guard_commands)
+from check_abi_pin_guard import NotCompared
+from check_retired_test_sources import _expand_args, parse_cmake_commands
+from ci_verify import (ROOT, PINNED_SLOW_TEST_ROWS, PRIVATE_FIXTURE_SKIP_LITERAL,
+                       private_fixtures_overlay, source_guard_commands)
 from ci_verifier_classes import verifier_class_tier
 from ci_run_unittest_shards import default_shard_count
 from git_main_base import MAIN_TIP_NOTICE
@@ -5924,6 +5926,181 @@ def slow_row_findings(cmake: str) -> list[str]:
     return []
 
 
+def _cmake_values(args: list[str], variables: dict[str, list[str]]) -> list[str]:
+    """Keep unknown references visible until we know whether a label needs them."""
+    def replace(match: re.Match) -> str:
+        return ';'.join(variables.get(match[1], [match[0]]))
+
+    values = []
+    for arg in args:
+        value = re.sub(r'\$\{(\w+)\}', replace, arg)
+        if '$' in value:
+            values.append(value)
+        elif value:
+            values.extend(_expand_args([value], variables))
+    return values
+
+
+def _foreach_values(args: list[str], variables: dict[str, list[str]]) -> list[str]:
+    if args[:1] == ['RANGE']:
+        bounds = _cmake_values(args[1:], variables)
+        if not 1 <= len(bounds) <= 3 or not all(n.isdecimal() for n in bounds):
+            return ['${RANGE ' + ' '.join(bounds) + '}']
+        if len(bounds) == 1:
+            bounds.insert(0, '0')
+        start, stop = map(int, bounds[:2])
+        step = int(bounds[2]) if len(bounds) == 3 else 1
+        return [str(n) for n in range(start, stop + 1, step)]
+    if args[:1] == ['IN']:
+        args = args[1:]
+        if args[:1] == ['LISTS']:
+            end = args.index('ITEMS') if 'ITEMS' in args else len(args)
+            return _cmake_values(['${' + name + '}' for name in args[1:end]]
+                                 + args[end + 1:], variables)
+        if args[:1] == ['ITEMS']:
+            args = args[1:]
+    return _cmake_values(args, variables)
+
+
+def _slow_label_names(command: str, args: list[str], variables: dict[str, list[str]],
+                      location: str) -> list[str]:
+    if command == 'set_tests_properties' and 'PROPERTIES' in args:
+        split = args.index('PROPERTIES')
+        names = args[:split]
+        labels = [args[i + 1] for i in range(split + 1, len(args) - 1, 2)
+                  if args[i] == 'LABELS']
+    elif command == 'set_property' and args[:1] == ['TEST'] and 'PROPERTY' in args:
+        split = args.index('PROPERTY')
+        if args[split + 1:split + 2] != ['LABELS']:
+            return []
+        names = args[1:split]
+        if names and names[-1] in ('APPEND', 'APPEND_STRING'):
+            names.pop()
+        labels = args[split + 2:]
+    else:
+        return []
+
+    values = _cmake_values(labels, variables)
+    if any('$' in value for value in values):
+        raise NotCompared(f'{location}: cannot resolve LABELS {values}')
+    if 'slow' not in values:
+        return []
+    rows = _cmake_values(names, variables)
+    if not rows or any('$' in row for row in rows):
+        raise NotCompared(f'{location}: cannot resolve slow row names {names} to {rows}')
+    return rows
+
+
+def _loop_condition(args: list[str], loops: dict[str, str]) -> bool | None:
+    """Resolve conditions on loop values; a build option can go either way."""
+    if len(args) == 3 and args[0] in loops:
+        value = loops[args[0]]
+        if '$' not in value and '$' not in args[2]:
+            if args[1] == 'STREQUAL':
+                return value == args[2]
+            if args[1] == 'MATCHES':
+                return re.search(args[2], value) is not None
+    if len(args) == 1 and args[0].upper() in ('FALSE', 'OFF', '0'):
+        return False
+    return None
+
+
+def _collect_slow_rows(text: str, path: str, variables: dict[str, list[str]],
+                       rows: dict[str, str]) -> None:
+    lines: list[int] = []
+    commands = parse_cmake_commands(text, path, lines=lines)
+    # Index the ends of loop bodies and conditional arms once, even for nested loops.
+    stack = []
+    ends = {}
+    for i, (cmd, _) in enumerate(commands):
+        if cmd in ('elseif', 'else', 'endif', 'endforeach'):
+            if not stack or (commands[stack[-1]][0] == 'foreach') != (cmd == 'endforeach'):
+                raise NotCompared(f'{path}:{lines[i]}: unexpected {cmd}')
+            ends[stack.pop()] = i
+        if cmd in ('if', 'elseif', 'else', 'foreach'):
+            stack.append(i)
+    if stack:
+        raise NotCompared(f'{path}:{lines[stack[-1]]}: unclosed CMake block')
+
+    def visit(i: int, stop: int, values: dict[str, list[str]], loops: dict[str, str]) -> None:
+        while i < stop:
+            cmd, args = commands[i]
+            location = f'{path}:{lines[i]}'
+            if cmd == 'foreach':
+                name = args[0]
+                saved = values.get(name)
+                for item in _foreach_values(args[1:], values):
+                    values[name] = [item]
+                    visit(i + 1, ends[i], values, {**loops, name: item})
+                if saved is None:
+                    values.pop(name, None)
+                else:
+                    values[name] = saved
+                i = ends[i]
+            elif cmd == 'if':
+                branches = []
+                taken = False
+                while commands[i][0] != 'endif':
+                    arm, condition = commands[i]
+                    active = True if arm == 'else' else _loop_condition(condition, loops)
+                    if not taken and active is not False:
+                        branch = values.copy()
+                        visit(i + 1, ends[i], branch, loops)
+                        branches.append(branch)
+                        taken = active is True
+                    i = ends[i]
+                # A conditional removal must not erase rows from other profiles.
+                if not taken:
+                    branches.append(values)
+                changed = {key for branch in branches for key, value in branch.items()
+                           if value is not values.get(key)}
+                for key in changed:
+                    values[key] = list(dict.fromkeys(
+                        item for branch in branches for item in branch.get(key, [])))
+            elif cmd == 'set' and args:
+                values[args[0]] = _cmake_values(args[1:], values)
+            elif cmd == 'list' and len(args) >= 2:
+                action, name = args[:2]
+                old = values.get(name, [])
+                items = _cmake_values(args[2:], values)
+                if action in ('APPEND', 'PREPEND'):
+                    values[name] = old + items if action == 'APPEND' else items + old
+                elif action == 'REMOVE_ITEM':
+                    values[name] = [v for v in old if v not in items]
+            elif 'LABELS' in args:
+                for row in _slow_label_names(cmd, args, values, location):
+                    rows.setdefault(row, location)
+            i += 1
+
+    visit(0, len(commands), variables, {})
+
+
+def pinned_slow_row_findings(root: Path, cmake: str,
+                             pinned: frozenset[str] = PINNED_SLOW_TEST_ROWS) -> list[str]:
+    """Compare the union of slow labels across builds with the verifier's explicit pins."""
+    rows: dict[str, str] = {}
+    variables: dict[str, list[str]] = {}
+    try:
+        _collect_slow_rows(_universal_newlines(cmake), 'tests/CMakeLists.txt', variables, rows)
+        lanes = sorted(root.glob('tests/lanes.d/*.cmake'))
+        if not lanes:
+            raise NotCompared('tests/lanes.d: expected registration files, found none')
+        for path in lanes:
+            _collect_slow_rows(path.read_text(encoding='utf-8'), path.relative_to(root).as_posix(),
+                               variables, rows)
+        runner = 'runner/CMakeLists.txt'
+        _collect_slow_rows((root / runner).read_text(encoding='utf-8'), runner, {}, rows)
+    except (NotCompared, OSError, ValueError, re.error) as error:
+        return [f'slow rows NOT COMPARED: {error}']
+    return [
+        f'slow row not pinned: {name} ({rows[name]}): add it to PINNED_SLOW_TEST_ROWS'
+        for name in sorted(rows.keys() - pinned)
+    ] + [
+        f"pinned slow row that CMake doesn't label: {name}"
+        for name in sorted(pinned - rows.keys())
+    ]
+
+
 def ci_workflow_findings(ci: str, native: str, promote: str, cmake: str,
                          parity: str, docs: str, post: str, docs_post: str,
                          others: dict[str, str] | None = None,
@@ -6816,11 +6993,12 @@ def main() -> int:
         actions = {path.relative_to(ROOT).as_posix(): read_ci_text(path, findings)
                    for path in sorted((ROOT / '.github/actions').rglob('*'))
                    if path.name in ('action.yml', 'action.yaml') and path.is_file()}
+        cmake = read_ci_text(ROOT / 'tests/CMakeLists.txt', findings)
         checked = ci_workflow_findings(
             read_ci_text(workflows / 'ci.yml', findings),
             read_ci_text(workflows / 'native-live.yml', findings),
             read_ci_text(workflows / 'promote-baseline.yml', findings),
-            read_ci_text(ROOT / 'tests/CMakeLists.txt', findings),
+            cmake,
             read_ci_text(workflows / 'corpus-parity.yml', findings),
             read_ci_text(workflows / 'docs.yml', findings),
             read_ci_text(workflows / 'ci-post.yml', findings),
@@ -6829,6 +7007,7 @@ def main() -> int:
              if path.suffix in ('.yml', '.yaml') and path.name not in named},
             curl_action=read_ci_text(ROOT / '.github/actions/setup-live-curl/action.yml', findings),
             actions=actions)
+        checked += pinned_slow_row_findings(ROOT, cmake)
         image_path = ROOT / '.github/engine-toolchain-image.txt'
         if (image_path.parent.is_symlink() or image_path.is_symlink() or not image_path.is_file()):
             findings.append('release prebuilt toolchain pin must be a regular source file')

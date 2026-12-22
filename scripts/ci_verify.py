@@ -661,7 +661,7 @@ EXCLUDED_REGISTERED_MIN = {
     # because five table tests and the cursor row leave source builds.
     'debug': 851, 'sanitizers': 842, 'native': 947,
     # D1, run 39221717231 of the PR TSV, historical REGISTERED counts
-    # (selected + 29 then; the current slow pin covers 180): Debug 938 - 876 = 62 and
+    # (selected + 29 then; see PINNED_SLOW_TEST_ROWS today): Debug 938 - 876 = 62 and
     # sanitizers 929 - 867 = 62 below their registry; Release and kernel-only
     # ran full there: 957 and 371. Release: 957 - 62 = 895. Kernel: the offset
     # gives 309, 17 below its registry at that vintage (326), so the original bound
@@ -955,8 +955,8 @@ PINNED_CI_SCRIPT_TEST_ROWS = frozenset((
     *(f'test_ci_preflight_slice_{index}' for index in range(1, 9)),
 ))
 
-# Static slow-label policy: 105 loop + 75 distinct direct LABELS names = 180.
-# The direct names span 50 assignment sites. Never derive pins from the run's registry.
+# Static slow-label policy: 105 timing rows + 94 other names = 199.
+# Never derive pins from the run's registry.
 # Conditional registration may omit pins; every discovered slow name must
 # belong to this set. A new slow row requires an explicit policy change.
 # The 105 include both CI suites and eight command-after slices.
@@ -1041,9 +1041,8 @@ PINNED_SLOW_TEST_ROWS = frozenset((
     # tests/lanes.d/position-tail-spill-and-scale-out.cmake:6,9.
     'test_position_tail_scale_out',
     'test_position_tail_scale_out_100k',
-    # tests/lanes.d/arena-bound-formulas-and-runtime.cmake:5,8.
+    # tests/lanes.d/arena-bound-formulas-and-runtime.cmake:5.
     'test_arena_bound_runtime',
-    'test_arena_bound_corpus',
     # Public report population slices and the related report rows.
     'test_open_report_rows_flat_slice_1',
     'test_open_report_rows_flat_slice_2',
@@ -1063,6 +1062,17 @@ PINNED_SLOW_TEST_ROWS = frozenset((
     # runner/CMakeLists.txt: the outputs' two memory cases, and a batch of a thousand orders.
     'test_batch_outputs_memory', 'test_batch_outputs_number',
     'test_batch_process_memory_orders_1000',
+    # expectation corrected: 180 -> 199, because the arena corpus row is gone
+    # and runner/CMakeLists.txt labels these 20 live rows across build options.
+    'test_native_live_checkpoint_measurement',
+    'delivery_pending_tail_work', 'ledger_observability_status',
+    'report_default_delta_work', 'restart_ratio_work',
+    'ledger_observability_status_concurrent_write', 'native_live_ledger_behavior_e2e',
+    *(f'native_live_memory_{case}_{host}' for host in ('native', 'pine')
+      for case in ('first_report', 'limit')),
+    *(f'native_live_limit_{case}_{host}' for host in ('native', 'pine')
+      for case in ('numbers_large', 'bars', 'ticks', 'budget')),
+    'native_live_limit_order_events_pine',
     # tests/lanes.d/tick-list-number.cmake:23.
     'test_tick_list_number_limit_runner', 'test_tick_list_number_limit_harness',
     'test_tick_list_number_closed_runner', 'test_tick_list_number_closed_harness',
