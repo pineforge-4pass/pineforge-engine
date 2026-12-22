@@ -433,7 +433,7 @@ byte-identical** to the spec. Conflicting values are a preflight refusal:
 spec fields.
 
 The rich `run(bars, n, input_tf, script_tf, inputs, syminfo, overrides, …)`
-overload (`engine.hpp:2751-2763`) is **not** refused as a source mutation: it
+overload (`engine.hpp:2756-2768`) is **not** refused as a source mutation: it
 reaches `NativeExecutionConsumer::run_rich`
 (`src/native_execution_consumer.hpp:288`), which admits the begin, checks the
 timeframe arguments against the spec, preflights and pumps the batch exactly
@@ -1534,7 +1534,7 @@ Native requests use `src/native_matching.hpp` through
 `NativeExecutionConsumer`. The old Pine path resolver was removed, along with
 the walk in `resolve_exit_path_fill`. The implementation of `entry_stop_first_touch`
 is gone; its declaration remains (`entry_stop_first_touch` `src/engine_internal.hpp:135`). The order machine
-now finds the next crossing in `next` (`src/order_machine.cpp:2794-2799`).
+now finds the next crossing in `next` (`src/order_machine.cpp:2809-2814`).
 
 Those rows are now a matcher-side projection. `tests/trail_exit_product_probe.hpp`
 builds each resolver scenario — a position at an entry price with a carried
@@ -1855,7 +1855,7 @@ leaves both account extremes intact.
 The per-bar **broker-state hash** is a row of that same report, so
 `KernelRecorded` records it too. It stays behind the recording switch it
 always had — `set_broker_state_hash_recording(true)`
-(`engine.hpp:3232-3234`; C: `strategy_set_broker_state_hash_recording`), off by
+(`engine.hpp:3237-3239`; C: `strategy_set_broker_state_hash_recording`), off by
 default, set while no run is active — because each row is a full
 `broker_state_hash()` over the lots and the closed rows (since v19 a row costs
 the live state, not the run's length: the closed rows enter through a running
@@ -1980,14 +1980,14 @@ bare host's own rows get theirs: the margin model's liquidation books
 under the ticket the model or the run named. A host running its own forced
 close states the cause on the row it produced.
 
-`closed_trade_close_cause(i)` (`engine.hpp:2814`) is the C++ read and
-`strategy_closed_trade_close_cause` (`pineforge.h:1654`) the C one, with the
+`closed_trade_close_cause(i)` (`engine.hpp:2819`) is the C++ read and
+`strategy_closed_trade_close_cause` (`pineforge.h:1655`) the C one, with the
 same numbering: `-1` for a bad index or a NULL handle, `0` UNKNOWN, `1`
 SCRIPT, `2` BRACKET, `3` MARGIN_CALL, `4` INTRADAY_LOSS_CAP, `5`
 INTRADAY_FILL_CAP, `6` RANGE_END. A row closed at the end of the run
 (`open_at_end`) always answers `6`, ahead of every other cause. The ticket a
 row was booked under is `strategy_closed_trade_entry_id` /
-`_exit_id` / `_exit_comment` (`pineforge.h:1573-1587`), which index exactly the
+`_exit_id` / `_exit_comment` (`pineforge.h:1574-1588`), which index exactly the
 rows of `fill_report`'s trade array and take any handle this engine produces
 — including a `pf_strategy_t` from `strategy_native_host_create_v1`, which is
 how a C host reads back the machine's numbered margin call.
@@ -2856,14 +2856,14 @@ Only completed buckets are published, so this recipe has no lookahead by
 construction. It is the same class the kernel's own subscription evaluator
 aggregates with, and the one the kernel's `script_bucket_completions` query
 feeds when the Pine scheduler asks how its input span buckets
-(`ScriptBucketCursor::next` `native_execution_consumer.cpp:16583-16600`). What it does
+(`ScriptBucketCursor::next` `native_execution_consumer.cpp:16583-16601`). What it does
 **not** give you is what a
 declared subscription does: an `authoritative_bars` feed, the `gaps` and
 `lookahead` delivery rules, the lazy-seal chronology, a C spelling, and the
 series' place in the run's continuous identity. Prefer `subscriptions` unless
 you want none of those.
 
-`set_native_security_feed` (`engine.hpp:2655`) is the host ingress for
+`set_native_security_feed` (`engine.hpp:2660`) is the host ingress for
 `authoritative_bars` installed before a run — see *Authoritative bars* above —
 and not a way to register a series: registration is
 `NativeRunSpec::subscriptions` or `declare_timeframe_subscriptions`. In-run the
