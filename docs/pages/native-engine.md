@@ -1531,7 +1531,7 @@ Native requests use `src/native_matching.hpp` through
 `NativeExecutionConsumer`. The old Pine path resolver was removed, along with
 the walk in `resolve_exit_path_fill`. The implementation of `entry_stop_first_touch`
 is gone; its declaration remains (`entry_stop_first_touch` `src/engine_internal.hpp:135`). The order machine
-now finds the next crossing in `next` (`src/order_machine.cpp:2781-2786`).
+now finds the next crossing in `next` (`src/order_machine.cpp:2787-2792`).
 
 Those rows are now a matcher-side projection. `tests/trail_exit_product_probe.hpp`
 builds each resolver scenario — a position at an entry price with a carried
@@ -2824,7 +2824,7 @@ each feed's key, sha256 and bar count in the run provenance.
 
 A host that wants only the running aggregate — no series instance, no
 `gaps`/`lookahead` rule, nothing folded into the continuation identity —
-aggregates the input itself. `TimeframeAggregator` (`timeframe.hpp:588`) is
+aggregates the input itself. `TimeframeAggregator` (`timeframe.hpp:592`) is
 public and engine-free; feed it from `on_native_input`, which runs once per
 accepted confirmed input bar before that bar is aggregated or matched
 (`on_native_input` `native_host.hpp:827`). Include
