@@ -2076,6 +2076,11 @@ private:
         const Steps available = call_steps();
         return std::clamp(projected(), -available, available);
     }
+    // While a risk limit stops the calls, an exit has no order, and the start
+    // of its trail is no halt of the path: the trail sees only the prints, at
+    // its call too. At any other time the start is a halt, also that of an exit
+    // asleep behind a close.
+    bool start_halts() const { return call_steps() != 0; }
     void remember(const std::string& id);
     Price trigger(Price price, Side side, const Instruction& terms) const;
     void reset_book();

@@ -210,7 +210,8 @@ std::optional<double> Machine::next_best(const Lot& lot, const TrailState& trail
     const auto side = exit_side(lot);
     if (!trail.best) {
         if (trail.waiting_for_print()) return print;
-        if (!Price{Price::Trail, trail.start}.reached(side, call ? mark(*call) : print, 0)
+        const double seen = call && start_halts() ? mark(*call) : print;
+        if (!Price{Price::Trail, trail.start}.reached(side, seen, 0)
             && !initial_best(trail)) return {};
         return side == Side::Buy ? std::min(trail.start, print) : std::max(trail.start, print);
     } else if (sign(side) * (print - *trail.best) >= 0) return {};
@@ -299,7 +300,7 @@ std::size_t Machine::resolve(const Lot& lot, const storage::Slice<Leg>& legs, co
             if (!start.level) next.start = trail.start;
         } else if (wanted) next.place = ++tail;
         if (now && start.level) {
-            const double seen = next.best ? chart : *now;
+            const double seen = next.best || !start_halts() ? chart : *now;
             if (const auto best = next_best(lot, next, seen, now)) {
                 reached = *best;
                 next.best = trail_best(money, terms, next, side, reached);
@@ -2812,7 +2813,7 @@ std::optional<double> Machine::next_to_tick(double from, double to, double end) 
         const auto side = exit_side(lot);
         for (const auto& x : lot.exits) {
             const auto& trail = x.trail;
-            if (trail.pending())
+            if (trail.pending() && start_halts())
                 consider({Price::Trail, trail.start}, end > from ? Side::Sell : Side::Buy, x.terms);
             if (x.asleep) continue;
             for (const auto& p : x.work)
@@ -2974,7 +2975,7 @@ bool Machine::trails(Round& round, std::size_t first, std::optional<double> tick
 }
 
 bool Machine::start_at(double tick) const {
-    if (!exits_) return false;
+    if (!exits_ || !start_halts()) return false;
     for (const auto& lot : lots())
         for (const auto& x : lot.exits)
             if (x.trail.pending() && x.trail.start == tick) return true;
@@ -2982,7 +2983,7 @@ bool Machine::start_at(double tick) const {
 }
 
 std::optional<double> Machine::stands(double tick, std::size_t first) {
-    if (!exits_) return {};
+    if (!exits_ || !start_halts()) return {};
     std::optional<double> start;
     for (std::size_t i = first; i < lots().size(); ++i) {
         for (auto& x : state_.lots[i].exits) {

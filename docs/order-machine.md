@@ -800,7 +800,7 @@ A daily block ends with the next day's first bar. Drawdown and consecutive losin
 Drop new entries and plain orders during the block.
 A dropped entry also removes an older order of its id. A dropped plain order leaves it working.
 Keep close and exit instructions, but make no order, even for a lot opened by a waiting entry.
-A repeated waiting exit sets the terms for a new lot on the next day. A trail still starts and improves.
+A repeated waiting exit sets the terms for a new lot on the next day. A trail still starts and improves, but during the block its start gives no pause (rule 2). It sees only the bar's own prices and starts when one of them, not rounded to the tick, is at its start or beyond.
 When trading resumes, do not recreate missed orders. Wait for a new call, a new covered lot or a trail starting or moving its stop.
 
 The position cap limits new entries (rule 4). Lowering it alone sells nothing. The next entry call on that side sells what stands above it, unless the side is barred or the `pyramiding` limit is reached.
