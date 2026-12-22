@@ -314,7 +314,7 @@ At exactly one step, use the given quantity.
 
 - **FIFO:** make one order. Take the least of the request, the scope's holdings and what P still shows on that side. A share uses the combined holdings left, with at least one step. With no units, or fewer lots in the book than in scope, do nothing and keep any older close. The close takes priority over earlier exits.
 - **ANY:** use a market exit per lot. It does not wait for a matching lot. Put it after earlier closes but before priced exits. A quantity applies to each lot. A share uses that lot's opening size. Play it into the book when called, woken or born. Play only the difference on a change of size. It does not put itself to sleep or put the other exits to sleep at the lot's birth.
-- **Immediate close:** at the bar close it trades by rule 3a. Without units then it waits for a calculation that supplies them. In a calculation after fills it is a market order like any other.
+- **Immediate close:** at the bar close it trades by rule 3a. Without units then, it waits for the first calculation that gives it some. In a calculation after fills it is a market order like any other. Without units there it stays immediate: if the calculation at the bar close gives it some, it trades at that close.
 
 Under FIFO a large request can be cut to a smaller holding before the size check.
 For an exit, including a close under ANY, an oversized quantity stops the script when an order is made for a held lot.

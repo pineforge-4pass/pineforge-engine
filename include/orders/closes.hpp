@@ -35,20 +35,20 @@ inline pineforge::QuantityIntent wish(double qty, double percent, const pineforg
 }
 
 // The target selects lots. The call number identifies the order.
-inline Call close_event(const CloseCall& call, bool bar_closing) {
+inline Call close_event(const CloseCall& call, bool) {
     Call event;
     event.key = close_id(call.number);
     event.lot_id = event.key;
     event.function = Function::Close;
     event.ref = call.ref;
     event.text = call.text;
-    event.from = close_start(call.immediately, bar_closing);
+    event.from = call.immediately ? om::From::ThisPoint : om::From::NextPoint; // asked at the bar's close
     return event;
 }
 
-inline Call close_all_event(const CloseCall& call, bool bar_closing) {
+inline Call close_all_event(const CloseCall& call, bool) {
     return {close_all_id, close_all_id, Function::Close, call.ref,
-            close_start(call.immediately, bar_closing), {}, call.text};
+            call.immediately ? om::From::ThisPoint : om::From::NextPoint, {}, call.text};
 }
 
 inline void send_close(Desk& machine, const Settings& settings,
