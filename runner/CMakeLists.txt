@@ -1390,6 +1390,17 @@ if(PINEFORGE_BUILD_TESTS AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT PINEFORG
         endforeach()
     endforeach()
 endif()
+# The messages of a run that comes above its position limit.
+if(PINEFORGE_BUILD_TESTS AND PINEFORGE_BUILD_SOURCE_LAYER)
+    add_library(native_live_units_below_zero MODULE
+        ${PROJECT_SOURCE_DIR}/tests/native_live_units_below_zero_strategy.cpp)
+    target_link_libraries(native_live_units_below_zero PRIVATE PineForge::pineforge)
+    target_compile_options(native_live_units_below_zero PRIVATE -fvisibility=hidden -ffp-contract=off -UNDEBUG)
+    set_target_properties(native_live_units_below_zero PROPERTIES PREFIX "")
+    add_test(NAME native_live_units_below_zero_e2e COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/test_native_live_units_below_zero.py
+        $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_units_below_zero>)
+endif()
 endif()
 
 # A window that starts inside a chart bar: both batch runners with the built planner, and one plan that counts too much.
