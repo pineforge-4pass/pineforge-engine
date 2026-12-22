@@ -73,7 +73,7 @@ public:
         if (day_equity_) return;
         day_equity_ = equity;
         loss_reached_ = false;
-        loss_limit(); // Check for overflow when converting a percent to cash.
+        look_loss(equity); // The day's first look already asks, held or not.
     }
 
     bool end_day(double equity) {
@@ -98,20 +98,27 @@ public:
         return day_equity_ && !loss_reached_ && limits.loss_per_day.active();
     }
 
+    // In cash the limit is a drop from the day's base, on a day whose base is above
+    // zero. In percent it is a level, reached when the equity is not above it. So a
+    // base at or below zero reaches it at once, and an equity that is not a number
+    // is above no level.
     bool loss_at(double equity) const {
-        return watching_loss() && equity < *day_equity_ && *day_equity_ - equity >= loss_limit();
+        if (!watching_loss()) return false;
+        const double base = *day_equity_;
+        const auto [cash, percent] = limits.loss_per_day.amounts;
+        return (LossLimit::bounded(cash) && base > 0 && base - equity >= cash)
+            || (LossLimit::bounded(percent) && !(equity > base * (1 - percent / 100)));
     }
 
     void look_loss(double equity) {
         if (loss_at(equity)) reach(Reason::LossPerDay, loss_reached_);
     }
 
-    // Check the same changes of price as at the halts, from the account's
-    // last one. Leave threshold errors to the look that would report them.
+    // Check the same changes of price as at the halts, from the account's last
+    // one. Leave the drawdown's threshold errors to the look that would report them.
     bool quiet(const om::Account::Values& values, bool held, double last) const {
         if (!day_equity_ || pending_ != Reason::None || count_due()) return false;
         const bool loss = watching_loss();
-        if (loss && limits.loss_per_day.overflows(*day_equity_)) return false;
         const bool draw = !drawdown_reached_ && limits.drawdown.active();
         if (!draw && !(held && loss)) return true;
         for (const auto& value : values) {
@@ -134,7 +141,6 @@ public:
         // fills change the peak used to decide whether to close a position.
         if (limits.drawdown.active() && !drawdown_reached_)
             limits.drawdown.threshold(std::max(peak_, equity));
-        if (watching_loss()) loss_limit();
 
         // After closing fills only the fill cap can send at once. A close
         // sent now also satisfies any loss or drawdown waiting for the open.
@@ -175,10 +181,6 @@ public:
 
 private:
     bool daily_blocked() const { return fills_reached_ || (day_equity_ && loss_reached_); }
-
-    double loss_limit() const {
-        return limits.loss_per_day.threshold(*day_equity_);
-    }
 
     // In Reason order, excluding None. Script closes use different keys.
     static constexpr const char* keys_[] = {

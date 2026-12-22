@@ -809,17 +809,17 @@ The four account limits close the position in these ways. A limit's close is mad
 - **Consecutive losing days.** Compare end equity, including open profit, with the previous day's end. A finite non-losing day resets the count. Allow entries while the count is below the limit. Make a market order at the end of the last losing day for the units then held. It trades in the next opening round by its ordinary place. Keep its size even if earlier orders intervened.
 - **Daily filled orders.** Count each filled order once. Send the close at the threshold fill. It trades where a margin call found at that fill would trade, for everything held then. Other market orders at the open trade before its second round.
   If an earlier order in the same round reaches the daily filled-order limit, a margin call already in that round still trades its full size and counts as a filled order. The limit's close takes whatever is held after the call.
-- **Daily loss.** Set the day's base to equity after the session's opening fills, including any carried close; do not test those fills.
+- **Daily loss.** Set the day's base to the equity at its first look, after the session's opening fills, including any carried close; do not test those fills. That first look already asks for the daily loss, held or not.
   The daily loss is looked at when the price changes, and after a fill. The booked price of a fill, slippage included, is such a price, so a halt at that same price brings no new one. The look after a fill doesn't see the result and fee of its last lot yet. The margin call looks at every halt and after every lot.
-  At a halt the daily loss is looked at after that halt's fills, and only while something is held.
+  At a later halt the daily loss is looked at after that halt's fills, and only while something is held.
   A fill brings a look after every lot it closes, cuts or opens, even the last lot out.
-  When the loss from the base reaches or exceeds the limit, close everything after the halt's fills in place of a margin call (rules 21c and 21d).
+  A limit in cash is reached when the base less the equity is at least the amount, on a day whose base is above zero. On any other day it is not reached, however far the equity falls. A limit in percent is a level of the equity, reached when the equity is not above `base × (1 − percent / 100)`: a base at or below zero reaches it at the day's first look, and an equity that is not a number reaches it at any look. Then close everything after the halt's fills in place of a margin call (rules 21c and 21d).
   A close sent on the way trades at the next halt; one sent after the closing calculation trades at the next open before limits, even in a new session.
   New calls stay blocked for the day, but waiting orders can fill and this limit will not close what they open.
   Live, a close sent at one print trades with the next (rule 21f).
 
 A loss to negative infinity counts as a losing day.
-A later undefined change does not add a loss or trigger the daily cash limit.
+A later undefined change does not add a loss or trigger the daily cash limit. It does trigger a daily limit in percent.
 
 For the position cap, drawdown, daily loss, daily filled orders and consecutive losing days, each script call stays in force for that run, even across bars and days.
 The tighter value stands in either order, including when the host set the first limit. Cash and percent stand separately. The first limit reached acts.
