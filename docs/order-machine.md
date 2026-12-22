@@ -799,9 +799,8 @@ A daily block ends with the next day's first bar. Drawdown and consecutive losin
 
 Drop new entries and plain orders during the block.
 A dropped call also removes an older order of its id, unless both are plain orders of the same kind of price, group and group name (rule 5a).
-Keep close and exit instructions, but make no order, even for a lot opened by a waiting entry.
+Keep close and exit instructions without an order while the limit holds, even for a lot opened by a waiting entry. After that, a kept exit gets its order at the next look at its lot (rule 10).
 A repeated waiting exit sets the terms for a new lot on the next day. A trail still starts and improves, but during the block its start gives no pause (rule 2). It sees only the bar's own prices and starts when one of them, not rounded to the tick, is at its start or beyond.
-When trading resumes, do not recreate missed orders. Wait for a new call, a new covered lot or a trail starting or moving its stop.
 
 The position cap limits new entries (rule 4). Lowering it alone sells nothing. The next entry call on that side sells what stands above it, unless the side is barred or the `pyramiding` limit is reached.
 The four account limits close the position in these ways. A limit's close is made once, at the look after the round that reaches the limit, for everything held then, and it is never resized. What that round has already collected still trades first, a margin call too. A margin call that only waits for the next round goes. When several limits are reached before the look, they share this one close, and the limit reached last signs it. By one fill they are noted in the order daily loss, drawdown, daily filled orders.

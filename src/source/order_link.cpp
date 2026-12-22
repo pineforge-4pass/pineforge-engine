@@ -254,8 +254,8 @@ OrderLink::Run::Run(PineStrategyHost& owner, const PineStrategyConfig& config, P
                                  !settings.close_by_id}
                 .declare_margins(settings.margin_long, settings.margin_short, 100)),
       account(market, terms),
-      // A stopped call keeps its claim.
-      // Ask again when a new lot or a moving trail makes an order.
+      // A stopped call keeps its claim without an order.
+      // Every look at its lot asks again.
       machine(order_pool, market, rank_id, this, [this] { return risk.call_steps(); }, pricing.declared),
       walk(machine, {config.calc_on_order_fills, config.calc_on_every_history_tick,
                      config.process_orders_on_close}, *this),
