@@ -385,11 +385,17 @@ void pattern_rows() {
     row("percent_in_front", str_tostring(0.5, "%#.##"), "%50");
     row("percent_rounded_zero", str_tostring(-0.00004, "0.00%"), "-0.00%");
     row("percent_zero", str_tostring(-0.0, "0.00%"), "0.00%");
-    row("per_mille", str_tostring(0.5, "#.##‰"), "500‰");
     // The same without any place.
     row("word_half", str_tostring(1234.5, "x"), "x1235");
     row("word_price", str_tostring(50.5, "price"), "price51");
     row("word_price_rounded_zero", str_tostring(-0.004, "price"), "-price0");
+    row("word_per_mille", str_tostring(0.12345, "‰"), "‰123");
+    // With a per mille sign the number is rounded to the places of the pattern first, then
+    // multiplied by 1000.
+    row("per_mille", str_tostring(0.5, "#.##‰"), "500‰");
+    row("per_mille_rounded_first", str_tostring(0.12345, "#.##‰"), "120‰");
+    row("per_mille_rounded_half", str_tostring(0.0005, "#.##‰"), "0‰");
+    row("per_mille_rounded_zero", str_tostring(-0.00001, "#.##‰"), "0‰");
 
     // In str.format a half goes to the even digit, and a number below zero keeps its sign when
     // it is written as zero, under every pattern.
@@ -398,6 +404,7 @@ void pattern_rows() {
     row("message_dollar", fmt1("{0,number,$#,##0.00}", big), "$1,234,567.89");
     row("message_currency_sign", fmt1("{0,number,¤#.##}", 0.5), "$0.5");
     row("message_halves", fmt1("{0,number,#.##;(#.##)}", -0.5), "(0.5)");
+    row("message_per_mille", fmt1("{0,number,#.##‰}", 0.12345), "123.45‰");
     // This text is an older recording.
     row("message_blank", fmt1("{0, number, #.#}", 1.25), " 1.2");
     row("message_negative_zero", fmt1("{0}", -0.0004), "-0");
@@ -660,7 +667,18 @@ void mintick_rows() {
     row("mintick_whole", str_tostring(1837.6, "mintick", 1.0), "1838");
     row("mintick_fine", str_tostring(0.000123456, "mintick", 0.00001), "0.00012");
     row("mintick_large", str_tostring(123456789.126, "mintick", 0.01), "123456789.13");
+    // A text has no more than 2^63 ticks. Recorded on TradingView (2026-12-23), from numbers
+    // of a running script.
+    row("mintick_large_whole", str_tostring(1e15, "mintick", 0.01), "1000000000000000.00");
+    row("mintick_most_ticks", str_tostring(1e17, "mintick", 0.01), "92233720368547760.00");
+    row("mintick_most_ticks_negative", str_tostring(-1e20, "mintick", 0.01),
+        "-92233720368547760.00");
+    // The number behind this price is 1234567890123456.75: its text has the price's digits.
+    row("mintick_own_digits", str_tostring(1234567890123456.7, "mintick", 0.01),
+        "1234567890123456.80");
     row("mintick_nan", str_tostring(na<double>(), "mintick", 0.01), "NaN");
+    // A scale coarser than the tick is no scale of this tick: the tick gives the places.
+    row("mintick_coarser_scale", str_tostring(1.2344, "mintick", 0.001, 100), "1.234");
     row("mintick_infinite", str_tostring(std::numeric_limits<double>::infinity(),
                                          "mintick", 0.01), "NaN");
 }

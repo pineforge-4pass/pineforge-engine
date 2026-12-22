@@ -8,13 +8,11 @@
 #include <charconv>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <ctime>
 #include <new>
-#include <sstream>
 #include <stdexcept>
 #include <string>
-#include <iomanip>
-#include <locale>
 #include <algorithm>
 #include <array>
 #include <cstring>
@@ -195,6 +193,18 @@ void cut_digits(NumberDigits& digits, std::int64_t keep, double size, bool exact
     if (digits.count == 0) digits.point = 0;
 }
 
+// The number nearest to the digits of a number's text up to `places` behind the point.
+double round_digits(double value, std::int64_t places) {
+    NumberDigits digits = number_digits(std::fabs(value));
+    if (digits.point + places >= digits.count) return value;
+    cut_digits(digits, digits.point + places, value, false, false);
+    char text[64] = "0";
+    char* const end = std::copy_n(digits.data.begin(), digits.count, text + 1);
+    *end = 'e';
+    std::to_chars(end + 1, text + sizeof text - 1, digits.point - digits.count);
+    return std::copysign(std::strtod(text, nullptr), value);
+}
+
 template <class Text>
 bool stands_at(const Text& text, typename Text::size_type at, std::string_view sign) {
     for (const char c : sign) {
@@ -360,22 +370,23 @@ void write_number(double value, const Text& pattern, bool message, Output& out) 
         return;
     }
     const NumberPattern<Text> form(pattern);
-    // str.tostring rounds a number to the places of its pattern before it writes it: a 5
-    // goes up by the written digits, and a zero has no sign. With a percent sign or without
-    // a place it leaves that out.
-    const bool written = !message && form.whole + form.places > 0
-        && pattern.find('%') == Text::npos;
-    if (!message) value += 0.0; // A zero given to str.tostring has no sign either.
+    if (!message) {
+        // str.tostring rounds a number to the places of its pattern before it writes it: a 5
+        // goes up by the written digits. With a percent sign or without a place it leaves
+        // that out. A zero has no sign.
+        if (form.whole + form.places > 0 && pattern.find('%') == Text::npos)
+            value = round_digits(value, form.places);
+        value += 0.0;
+    }
     value *= form.factor;
     const double size = std::fabs(value);
     NumberDigits digits;
     if (!std::isinf(size)) {
         digits = number_digits(size);
-        if (written || form.power == 0)
-            cut_digits(digits, digits.point + form.places, size, !written, message);
-        if (form.power > 0) cut_digits(digits, form.whole + form.places, size, true, message);
+        const std::int64_t before = form.power > 0 ? form.whole : digits.point;
+        cut_digits(digits, before + form.places, size, true, message);
     }
-    const bool below = std::signbit(value) && !(written && digits.count == 0);
+    const bool below = std::signbit(value);
     const bool own = below && form.own_below;
     if (below && !own) out += '-';
     form.write_text(own ? form.below_front() : form.front(), message, out);
@@ -547,55 +558,61 @@ ScriptString script_str_format(const ScriptString& fmt, const std::vector<Script
     return result;
 }
 
-static std::string tick_text(double value, double mintick, double pricescale) {
-    const auto grid = pricescale > 0 && std::isfinite(pricescale)
-        ? internal::PriceGrid::Counts{pricescale, std::round(mintick * pricescale)}
+// A price: the nearest unit of the scale, halves away from zero, then the nearest tick,
+// halves up, with as many places as the scale has.
+template <class Output>
+static void write_tick(double value, double mintick, double pricescale, Output& out) {
+    // A scale coarser than the tick says nothing about its places.
+    const double move = std::round(mintick * pricescale);
+    const auto grid = move >= 1 && std::isfinite(move)
+        ? internal::PriceGrid::Counts{pricescale, move}
         : internal::PriceGrid{mintick}.counts();
     // At scale one, write whole numbers as they are, even between ticks.
     double amount = value;
     if (grid.scale != 1 || value != std::trunc(value)) {
         // Dividing by the unit can land on a different side of a half
         // than multiplying by the scale. Unit ties go away from zero;
-        // tick ties go to the higher tick.
+        // tick ties go to the higher tick. The count stops at 2^63.
         const double unit = 1.0 / grid.scale;
-        const double units = std::round(value / unit);
+        const double units = std::clamp(std::round(value / unit), -0x1p63, 0x1p63);
         const double ticks = std::floor(units / grid.move + 0.5);
         amount = ticks * grid.move;
     }
-    std::ostringstream oss;
-    oss.exceptions(std::ios_base::badbit); // else a failed allocation cuts the text short
-    oss.imbue(std::locale::classic()); // Plain digits and a decimal point in every locale.
-    // Leave room for another digit of the remainder. Keep larger values
-    // in floating point rather than narrowing the price or the scale.
-    if (!(std::abs(amount) < 0x1p64 && grid.scale >= 1 && grid.scale < 0x1p60)) {
-        const int places = static_cast<int>(number_digits(grid.scale).point) - 1;
-        oss << std::fixed << std::setprecision(places) << (amount == 0 ? 0.0 : amount / grid.scale);
-        return oss.str();
+    const double price = std::fabs(amount / grid.scale);
+    if (!std::isfinite(price)) {
+        out += "NaN";
+        return;
     }
-
-    // Divide the whole count one decimal place at a time. The written
-    // count never exceeds the original, since the power of ten is at
-    // most the scale. The remainder decides an exact half without first
-    // turning a fraction such as 3/20 into a double.
-    const auto scale = static_cast<std::uint64_t>(grid.scale);
-    const auto count = static_cast<std::uint64_t>(std::abs(amount));
-    auto digits = count / scale;
-    auto remainder = count % scale;
-    std::uint64_t power = 1;
-    int places = 0;
-    for (auto n = scale; n >= 10; n /= 10) {
-        remainder *= 10;
-        digits = digits * 10 + remainder / scale;
-        remainder %= scale;
-        power *= 10;
-        ++places;
+    const std::int64_t places = std::max<std::int64_t>(number_digits(grid.scale).point - 1, 0);
+    NumberDigits digits;
+    if (std::fabs(amount) < 0x1p53 && grid.scale >= 1 && grid.scale < 0x1p60) {
+        // Divide the whole count one decimal place at a time. The written
+        // count never exceeds the original, since the power of ten is at
+        // most the scale. The remainder decides an exact half without first
+        // turning a fraction such as 3/20 into a double.
+        const auto scale = static_cast<std::uint64_t>(grid.scale);
+        const auto count = static_cast<std::uint64_t>(std::fabs(amount));
+        auto written = count / scale;
+        auto remainder = count % scale;
+        for (std::int64_t place = 0; place < places; ++place) {
+            remainder *= 10;
+            written = written * 10 + remainder / scale;
+            remainder %= scale;
+        }
+        if (2 * remainder > scale || (2 * remainder == scale && written % 2)) ++written;
+        digits = number_digits(static_cast<double>(written));
+        if (written > 0) digits.point -= places;
+    } else {
+        // A larger count can be wider than a number is exact: the price's own digits.
+        digits = number_digits(price);
+        cut_digits(digits, digits.point + places, price, true, true);
     }
-    if (2 * remainder > scale || (2 * remainder == scale && digits % 2)) ++digits;
     // A negative tick keeps its sign even when its displayed digits are zero.
-    if (amount < 0) oss << '-';
-    oss << digits / power;
-    if (places) oss << '.' << std::setfill('0') << std::setw(places) << digits % power;
-    return oss.str();
+    if (amount < 0) out += '-';
+    const std::string_view whole = "0";
+    NumberPattern<std::string_view> form(whole);
+    form.places = form.required = places;
+    form.write_digits(digits, out);
 }
 
 // str.tostring into an empty `output`.
@@ -610,7 +627,7 @@ static Output number_text(double value, const Text& mode, double mintick, double
     } else if (is_na(value)) {
         out += "NaN";
     } else if (code == DiagnosticCode::price_grid && mintick > 0) {
-        out += tick_text(value, mintick, pricescale);
+        write_tick(value, mintick, pricescale, out);
     } else if (code == DiagnosticCode::scaled) {
         const double magnitude = std::fabs(value);
         double scale = 1;

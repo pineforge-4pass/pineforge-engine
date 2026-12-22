@@ -582,7 +582,7 @@ version number follows semantic versioning over the surfaces the
 - Fixed: `str.match()` gives the whole piece of text that fits the pattern, also when the pattern has round brackets. 1.16.0 gave only the part inside the first pair, and an empty text when that pair took part in nothing (#1786).
 - Changed: `str.split` with an empty separator gives one part for each character; it gave the whole text as one part (#1723).
 - Changed: `str.tostring(x, format.mintick)` rounds to the smallest unit of the price scale, then to the tick, and has as many places as the scale. On a tick of 0.25 and a scale of 100, 1.5 is `1.50`; 1.16.0 printed `1.5`. On a tick of 1/64, 0.25 is `0.2`. On a tick of 5 or 10 a whole number stays as it is. In C++, `str_tostring` and `pine_str_tostring` take the scale as a last argument; without it the scale follows from the tick.
-- Changed: `format.mintick` writes a negative number that rounds to zero as `0.00`; 1.16.0 wrote `-0.00` (#1772).
+- Changed: `format.mintick` writes a negative number that rounds to zero as `0.00`; 1.16.0 wrote `-0.00`. A very large price has its own digits, `1234567890123456.80` and not `1234567890123456.75`, and no price has more than 2^63 price units (#1772).
 - Changed: a number's text has every digit the number needs, up to 17, however many places its pattern has; 1.16.0 stopped after 16 (#1767).
 - Changed: `str.tostring(x)` without a pattern rounds its tenth place by the number's exact value, and an exact half goes to the even digit; 1.16.0 rounded the written digits, a half up (#1767).
 - Changed: `str.tostring(x)` without a pattern writes a number from 10^21 on with an exponent, `1E21`. Whole numbers from 2^58 on end in one or more zeros (#1767).
@@ -590,6 +590,7 @@ version number follows semantic versioning over the surfaces the
 - Changed: `format.volume` writes up to three places from a thousand on: `1.005K`; 1.16.0 wrote `1.01K` (#1772).
 - Changed: a number pattern is read whole: text and quotes around the digits, zeros in front of the point, the size of a group, a second half for numbers below zero, `%` and `‰` anywhere, an exponent. 1.16.0 read `#`, `0`, `,`, the point and one `%`, and dropped the rest (#1772).
 - Changed: with a `%` in its pattern `str.tostring` rounds the number's exact value, and `str.format` does so always, an exact half to the even digit: `{0,number,percent}` of 0.125 is `12%`; 1.16.0 wrote `13%` (#1772).
+- Added: `<pineforge/source/pine_math.hpp>` with `pine_asin`, `pine_acos`, `pine_atan` and `pine_log10`, which end in the same digit on every machine. The C++ made of a Pine script calls them (#1767).
 - Changed: `str.format` prints an infinite value as the infinity sign (U+221E), with a minus sign in front when it is negative; 1.16.0 printed `Infinity` or `-Infinity`.
 - Changed: in C++, `str_format` and `str_format_values` read an argument number of ten or more digits by its value, so `{0000000000}` is `{0}`; 1.16.0 printed such a placeholder as written.
 

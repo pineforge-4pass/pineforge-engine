@@ -125,11 +125,12 @@ void visit_str_split(std::string_view source, std::string_view separator,
 //   "volume"   up to three fraction digits of the value in thousands,
 //              millions, billions or trillions with a "K", "M", "B" or "T",
 //              none below a thousand (1005 -> "1.005K", 12.34 -> "12")
-//   "mintick"  Round to price units (halves away from zero), then to ticks
-//              (halves up), keeping whole numbers as they are at scale 1.
-//              The scale sets the number of decimal places (64 gives one,
-//              100 gives two), with ties to even; omit it or pass zero to
-//              infer it from the tick. A non-positive tick uses the default.
+//   "mintick"  Round to price units (halves away from zero, no more than 2^63
+//              of them), then to ticks (halves up), keeping whole numbers as
+//              they are at scale 1. The scale sets the number of decimal places
+//              (64 gives one, 100 gives two), with ties to even; omit it or
+//              pass zero to infer it from the tick, as for a scale coarser than
+//              the tick. A non-positive tick uses the default.
 //   otherwise  a pattern as Java's DecimalFormat reads it: a text, the places
 //              for the digits and a text again (0.5 at "0.00 USD" -> "0.50
 //              USD"), and behind a ';' the two texts of a number below zero
@@ -138,7 +139,9 @@ void visit_str_split(std::string_view source, std::string_view separator,
 //              the last ',' are a group, "E0" writes an exponent, and quotes
 //              hide a sign. '%' multiplies by 100 (0.1234 at "#.##%" ->
 //              "12.34%"): then the exact value is rounded, a half up, and a
-//              negative number that rounds to zero keeps its sign ("-0.00%")
+//              negative number that rounds to zero keeps its sign ("-0.00%").
+//              A per mille sign multiplies the rounded number by 1000 (0.1234
+//              at two places -> 120)
 std::string str_tostring(double value,
                          const std::string& format_mode = "",
                          double mintick = 0.0, double pricescale = 0.0);
