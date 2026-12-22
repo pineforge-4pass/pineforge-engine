@@ -38,8 +38,10 @@ int main() {
         rise.compute(x, 1);
         fall.compute(-x, 1);
     }
-    check("rising", rise.compute(gap, 2), 0);
-    check("falling", fall.compute(gap, 2), 0);
+    // expectation corrected: 0 -> 1, because an na keeps the two moves counted
+    // before it. Recorded on TradingView.
+    check("rising", rise.compute(gap, 2), 1);
+    check("falling", fall.compute(gap, 2), 1);
     constexpr long long length = -2000000000000000LL;
     std::string message;
     try {

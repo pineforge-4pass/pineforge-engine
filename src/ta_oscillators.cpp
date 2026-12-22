@@ -300,29 +300,12 @@ double ROC::compute(double src) {
     return (src - prev) / prev * 100.0;
 }
 
-namespace {
-// A run of length n consists of n strict adjacent moves. Count the
-// moves in the retained samples, including while the window fills.
-template<class Before>
-double directional_run(const detail::TaSamples& values, int length, Before before) {
-    long long moves = 0;
-    for (std::size_t i = 1; i < values.size(); ++i) {
-        // A tie or a move in the opposite direction breaks the run.
-        if (!before(values[i - 1], values[i])) return 0.0;
-        ++moves;
-    }
-    return moves >= length;
-}
-}  // namespace
-
 // --- Rising ---
 
 Rising::Rising(int length) : length_(length) {}
 
 double Rising::compute(double src) {
-    const long long keep = static_cast<long long>(length_) + 1;
-    if (!bar_.push(buffer_, src, keep)) return 0.0;
-    return directional_run(buffer_, length_, [](double a, double b) { return a < b; });
+    return run_.compute(src) >= length_;
 }
 
 // --- Falling ---
@@ -330,9 +313,7 @@ double Rising::compute(double src) {
 Falling::Falling(int length) : length_(length) {}
 
 double Falling::compute(double src) {
-    const long long keep = static_cast<long long>(length_) + 1;
-    if (!bar_.push(buffer_, src, keep)) return 0.0;
-    return directional_run(buffer_, length_, [](double a, double b) { return a > b; });
+    return run_.compute(-src) >= length_;
 }
 
 // --- CCI (Commodity Channel Index) ---
@@ -695,14 +676,12 @@ double ROC::recompute(double src) {
 
 // --- Rising ---
 double Rising::recompute(double src) {
-    bar_.undo(buffer_);
-    return compute(src);
+    return run_.recompute(src) >= length_;
 }
 
 // --- Falling ---
 double Falling::recompute(double src) {
-    bar_.undo(buffer_);
-    return compute(src);
+    return run_.recompute(-src) >= length_;
 }
 
 // --- CCI ---

@@ -1631,7 +1631,7 @@ divide it between their arrays in declaration order, with earlier arrays
 taking any remainder. For correlation the first coordinate comes first;
 for percentiles the call history comes before the ordered ranks. Pivots,
 moving sums, simple-average EMA seeds, WMA, sample standard deviation,
-variance, mean deviation, change, momentum, rate of change, rising, falling,
+variance, mean deviation, change, momentum, rate of change,
 CCI, the flow rings, center of gravity, linear regression, percent rank and
 positional lags use the same policy. Count each replay history separately
 from the fixed window rebuilt when the requested length changes.

@@ -671,9 +671,7 @@ void exercise(const char* row, Make make, Observe observe) {
     auto small = make_window(1, make);
     auto large = make_window(16, make);
     for (int i = 0; i < length + 3; ++i) {
-        double x = i % 5 == 0 ? -0.0 : static_cast<double>(i % 2); // tied zeros span the median
-        if constexpr (std::is_same_v<decltype(small), ta::Rising>) x = i;
-        if constexpr (std::is_same_v<decltype(small), ta::Falling>) x = -i;
+        const double x = i % 5 == 0 ? -0.0 : static_cast<double>(i % 2); // tied zeros span the median
         same(step(small, x, false), step(large, x, false), row);
         if (i == length - 1) {
             observe(small);
@@ -793,8 +791,10 @@ int main() {
     samples("582 lag", [] { return ta::Change(1); });
     samples("583 momentum", [] { return ta::Mom(length); });
     samples("584 rate", [] { return ta::ROC(length); });
-    samples("585 rising", [] { return ta::Rising(length); });
-    samples("586 falling", [] { return ta::Falling(length); });
+    // expectation corrected: rows 585/586 spill -> own no storage, because rising and
+    // falling keep a count and the value before it, whatever the length.
+    static_assert(std::is_trivially_copyable_v<ta::Rising> &&
+                  std::is_trivially_copyable_v<ta::Falling>);
     samples("587 CCI", [] { return ta::CCI(length); });
     ranking();
     positive_flow();
