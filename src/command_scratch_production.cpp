@@ -258,6 +258,8 @@ public:
         path += "pineforge-command-XXXXXX";
         if (mode() == QuotaMode::managed)
             quota_ = std::make_unique<ScratchFileQuota>(QuotaArtifact::table);
+        else if (auto files = WorkFiles::next())
+            counted_ = std::make_unique<WorkFiles::File>(std::move(files));
         const int opened = ::mkstemp(path.data());
         if (opened < 0) {
             const int error = errno;
@@ -300,10 +302,12 @@ public:
                 std::system_error(error, std::generic_category(), "command scratch cloexec"));
         }
         fd_ = opened;
+        if (counted_) counted_->opened(fd_);
     }
 
     ~CommandScratchFile() noexcept override {
         if (run_file_) return;
+        counted_.reset();
         // Retrying close after EINTR could close a descriptor reused by another
         // thread on hosts where the first close already released it.
         const int result = ::close(fd_);
@@ -354,6 +358,11 @@ protected:
                 run_file_->write(offset, source.data, source.size);
                 return ScratchStatus::ok;
             } catch (...) { return ScratchStatus::io_error; }
+        }
+        if (counted_) {
+            // The run keeps the reason, as the quota endpoint does below.
+            try { counted_->admit(static_cast<std::uint64_t>(offset), source.size); }
+            catch (...) { return ScratchStatus::io_error; }
         }
         if (!quota_) return write_disk_page(id, source, offset, end, nullptr);
         try {
@@ -432,6 +441,7 @@ private:
     std::optional<ScratchFile> run_file_;
     std::uint64_t extent_ = 0;
     std::unique_ptr<ScratchFileQuota> quota_;
+    std::unique_ptr<WorkFiles::File> counted_;
 };
 
 } // namespace

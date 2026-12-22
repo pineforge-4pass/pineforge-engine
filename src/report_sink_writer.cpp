@@ -3,7 +3,7 @@
 #include "sha256.hpp"
 
 #include <pineforge/version.h>
-#include <pineforge/cache_policy.hpp>
+#include <pineforge/detail/scratch_file.hpp>
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -354,8 +354,8 @@ struct LineWriter::State {
     enum class Phase { configured, writing, complete, failed };
     std::string path;
     int descriptor = -1;
-    bool borrowed = false;
-    bool socket = false;
+    std::unique_ptr<detail::WorkFiles::File> counted; // our own file, where the run has a limit
+    bool borrowed = false, socket = false;
     Phase phase = Phase::configured;
     RecordSet records{};
     Trailer trailer{};
@@ -368,8 +368,7 @@ struct LineWriter::State {
     char* buffer;
     std::size_t used = 0;
     off_t offset = 0;
-    bool unsynced = false;
-    bool has_equity_time = false;
+    bool unsynced = false, has_equity_time = false;
     std::int64_t equity_time = 0;
 
     // Stage the copied name directly in the already allocated header line.
@@ -417,7 +416,7 @@ struct LineWriter::State {
     ~State() {
         // Resource release only: abandoned buffered bytes never cause a
         // successful trailer or an unchecked destructor-time write.
-        if (!borrowed && descriptor >= 0) ::close(descriptor);
+        if (!borrowed && descriptor >= 0) { counted.reset(); ::close(descriptor); }
     }
     void require_writing() const {
         if (phase != Phase::writing)
@@ -426,6 +425,7 @@ struct LineWriter::State {
     void fail() noexcept {
         if (phase != Phase::complete) { phase = Phase::failed; used = 0; }
     }
+    std::size_t admit(std::size_t bytes);
     template<class Fields>
     void trade_row(std::int64_t n, const pf_trade_t& trade, std::uint64_t entry_incarnation,
                    std::int64_t close_cause, Fields fields);
@@ -485,7 +485,7 @@ struct LineWriter::State {
         const auto aligned = (used + io_alignment - 1) & ~(io_alignment - 1);
         std::memset(buffer + used, 0, aligned - used);
         std::size_t written = 0;
-        const auto extent = borrowed ? used : aligned;
+        const auto extent = borrowed ? used : admit(aligned);
         while (written < extent) {
             const auto count = borrowed
                 ? (socket
@@ -727,8 +727,8 @@ void LineWriter::release() noexcept {
     auto& state = *state_;
     state.fail();
     if (!state.borrowed && state.descriptor >= 0) {
-        ::close(state.descriptor);
-        state.descriptor = -1;
+        state.counted.reset();
+        ::close(std::exchange(state.descriptor, -1));
     }
 }
 
@@ -859,6 +859,25 @@ void LineWriter::write_h(std::uint64_t hash) {
     state.record('H', state.trailer.count_h, [&](Line& line) {
         line.append("[\"H\","); hash64(line, hash); line.append(']');
     });
+}
+
+// The file counts with the other work files of the run. A stream never comes here.
+// One window is always smaller than what may go in one piece.
+std::size_t LineWriter::State::admit(std::size_t bytes) {
+    if (!counted) {
+        auto files = detail::ScratchFile::work_files();
+        if (!files) return bytes;
+        counted = std::make_unique<detail::WorkFiles::File>(std::move(files));
+        counted->opened(descriptor);
+    }
+    try {
+        return counted->admit(static_cast<std::uint64_t>(offset), bytes, detail::QuotaArtifact::sink);
+    } catch (const coded<std::runtime_error>& error) {
+        // Every caller handles the writer's own error type. Keep the code and its values.
+        WriterError refused(WriterFailure::io, error.what());
+        static_cast<RunFailureInfo&>(refused) = error;
+        throw refused;
+    }
 }
 
 } // namespace report_sink

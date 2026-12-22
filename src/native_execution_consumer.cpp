@@ -2086,7 +2086,7 @@ void NativeExecutionConsumer::store_rendered(NativeStrategyHost& engine, const c
                                              RunFailureValue value) const {
     cabi_run_results_release_refused_ = false;
     if (setup_failure_pending_) return;
-    engine.last_error_ = text ? text : "";
+    engine.last_error_ = detail::work_file_reason(text ? text : "", value, scratch_run());
     run_failure_.code = value.code;
     run_failure_.args = std::move(value.args);
     run_failure_.remember(engine.last_error_);
@@ -2122,7 +2122,7 @@ void NativeExecutionConsumer::note_failure_record(BacktestEngine& engine, std::s
     NativeExecutionConsumer& consumer = bound(engine);
     consumer.cabi_run_results_release_refused_ = false;
     if (consumer.setup_failure_pending_) return;
-    engine.last_error_ = std::move(text);
+    engine.last_error_ = detail::work_file_reason(std::move(text), value, consumer.scratch_run());
     consumer.run_failure_.code = value.code;
     consumer.run_failure_.args = std::move(value.args);
     consumer.run_failure_.remember(engine.last_error_);
