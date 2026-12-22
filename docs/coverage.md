@@ -564,8 +564,11 @@ The runtime exposes only two pieces under math:
 
 Order-fill rounding to mintick lives on `BacktestEngine::round_to_mintick(price)`.
 Every other Pine math function is the consumer compiler's responsibility
-— the runtime intentionally provides no `abs`, `sqrt`, trig, `min` /
+— the runtime intentionally provides no `abs`, `sqrt`, `sin`, `min` /
 `max`, etc. PineForge's transpiler emits those inline against `<cmath>`.
+Four come from the Pine adapter, because a C library ends in another digit than
+TradingView now and then: `math.asin`, `math.acos`, `math.atan` and `math.log10`
+(`<pineforge/source/pine_math.hpp>`).
 
 ### The numbers of `math.random`
 

@@ -604,16 +604,16 @@ safe; ✅ here is not a claim that those rejected boundaries are supported.
 | Identifier | Kind | Status | Backing | Notes |
 |---|---|---|---|---|
 | `math.abs()` | fn | 🔧 Transpiler | `std::abs()` / `std::fabs()` | |
-| `math.acos()` | fn | 🔧 Transpiler | `std::acos()` | |
-| `math.asin()` | fn | 🔧 Transpiler | `std::asin()` | |
-| `math.atan()` | fn | 🔧 Transpiler | `std::atan()` | |
+| `math.acos()` | fn | 🔧 Transpiler | `pine_acos()` in `source/pine_math.hpp` | To the last digit as on TradingView |
+| `math.asin()` | fn | 🔧 Transpiler | `pine_asin()` in `source/pine_math.hpp` | To the last digit as on TradingView |
+| `math.atan()` | fn | 🔧 Transpiler | `pine_atan()` in `source/pine_math.hpp` | To the last digit as on TradingView |
 | `math.avg()` | fn | 🔧 Transpiler | Inline mean of variadic args | |
 | `math.ceil()` | fn | 🔧 Transpiler | `std::ceil()` | |
 | `math.cos()` | fn | 🔧 Transpiler | `std::cos()` | |
 | `math.exp()` | fn | 🔧 Transpiler | `std::exp()` | |
 | `math.floor()` | fn | 🔧 Transpiler | `std::floor()` | |
 | `math.log()` | fn | 🔧 Transpiler | `std::log()` | |
-| `math.log10()` | fn | 🔧 Transpiler | `std::log10()` | |
+| `math.log10()` | fn | 🔧 Transpiler | `pine_log10()` in `source/pine_math.hpp` | To the last digit as on TradingView |
 | `math.max()` | fn | 🔧 Transpiler | Variadic max inline | |
 | `math.min()` | fn | 🔧 Transpiler | Variadic min inline | |
 | `math.pow()` | fn | 🔧 Transpiler | `std::pow()` | |
