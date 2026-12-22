@@ -6701,12 +6701,13 @@ class LiveProfilesWithFixturesAbsent(unittest.TestCase):
             'native_live_ledger_behavior_e2e',
             'native_live_ratio_interval_e2e',
             'native_live_report_e2e',
+            # expectation corrected: 31 -> 32, because the newly declared
+            # native_live_requested_periods_e2e row joins the literal executable set.
+            'native_live_requested_periods_e2e',
             'native_live_routing_e2e',
             'native_live_service_e2e',
             'native_live_startup_e2e',
             'native_live_stdin_idle_e2e',
-            # expectation corrected: 30 -> 31, because the newly declared
-            # native_live_trade_text_e2e row joins the literal executable set.
             'native_live_trade_text_e2e',
             'native_live_websocket_e2e',
             'test_live_json',
@@ -6719,25 +6720,25 @@ class LiveProfilesWithFixturesAbsent(unittest.TestCase):
             'test_native_live_websocket',
         }
         pinned = self.pinned_probe(65)
-        # expectation corrected: 30 -> 31, because the newly declared
-        # native_live_trade_text_e2e row adds one executable.
-        self.assertEqual(len(expected_executed), 31)
-        # expectation corrected: 95 -> 96, because the newly declared
-        # native_live_trade_text_e2e row adds one registered/input row.
+        # expectation corrected: 31 -> 32, because the newly declared
+        # native_live_requested_periods_e2e row adds one executable.
+        self.assertEqual(len(expected_executed), 32)
+        # expectation corrected: 96 -> 97, because the newly declared
+        # native_live_requested_periods_e2e row adds one registered/input row.
         code, summary, scripted, build_dir = self.run_profile(
-            'live-sanitizers', ctest_registered=96, ctest_rows=96,
+            'live-sanitizers', ctest_registered=97, ctest_rows=97,
             ctest_skipped=pinned)
         registry, _ = self.assert_live_population(summary, scripted)
         self.assertEqual(registry - set(pinned), expected_executed)
         expected_count = len(registry - set(pinned))
         self.assertEqual(code, 0, summary['failures'])
         self.assertEqual(failure_stages(summary), [])
-        # expectation corrected: 95 -> 96, because the newly declared
-        # native_live_trade_text_e2e row is registered.
-        self.assertEqual(summary['ctestRegistered'], 96)
-        # expectation corrected: 95 -> 96, because the newly declared
-        # native_live_trade_text_e2e row contributes to CTest's total.
-        self.assertEqual(summary['ctestTotal'], 96)
+        # expectation corrected: 96 -> 97, because the newly declared
+        # native_live_requested_periods_e2e row is registered.
+        self.assertEqual(summary['ctestRegistered'], 97)
+        # expectation corrected: 96 -> 97, because the newly declared
+        # native_live_requested_periods_e2e row contributes to CTest's total.
+        self.assertEqual(summary['ctestTotal'], 97)
         self.assertEqual(summary['ctestRows'], expected_count)
         self.assertEqual(LIVE_SANITIZERS_MIN_TESTS, 21)
         self.assertEqual(summary['minTests'], 21)
@@ -6753,7 +6754,7 @@ class LiveProfilesWithFixturesAbsent(unittest.TestCase):
         self.assertIn('65 pinned private-fixture rows skipping', log)
 
         # The native four-row override control is a different population.
-        # Pin both sides of the boundary on this same 96-name registry,
+        # Pin both sides of the boundary on this same 97-name registry,
         # retaining every executable name and all 65 pinned skips.
         for minimum, expected_code, stages in (
                 (expected_count, 0, []),
@@ -6782,11 +6783,11 @@ class LiveProfilesWithFixturesAbsent(unittest.TestCase):
         # Control (b): one skipped row outside the pin is a failure, even
         # though the arithmetic alone would tolerate it.
         pinned = self.pinned_probe(65)
-        # expectation corrected: 96 -> 97, because the newly declared
-        # native_live_trade_text_e2e row adds one executable beside the
+        # expectation corrected: 97 -> 98, because the newly declared
+        # native_live_requested_periods_e2e row adds one executable beside the
         # 65 pinned skips and one unpinned skip.
         code, summary, scripted, _ = self.run_profile(
-            'live-sanitizers', ctest_registered=97, ctest_rows=97,
+            'live-sanitizers', ctest_registered=98, ctest_rows=98,
             ctest_skipped=pinned + ['test_unpinned_runner_row'])
         self.assert_live_population(summary, scripted)
         self.assertEqual(code, 1)
@@ -6800,11 +6801,11 @@ class LiveProfilesWithFixturesAbsent(unittest.TestCase):
         # Control (c): a row CTest could not start is refused beside the
         # pinned skips -- the acceptance covers skips, nothing else.
         pinned = self.pinned_probe(65)
-        # expectation corrected: 96 -> 97, because the newly declared
-        # native_live_trade_text_e2e row adds one executable beside the
+        # expectation corrected: 97 -> 98, because the newly declared
+        # native_live_requested_periods_e2e row adds one executable beside the
         # extra not-run row and 65 pinned skips.
         code, summary, scripted, _ = self.run_profile(
-            'live-sanitizers', ctest_registered=97, ctest_rows=97,
+            'live-sanitizers', ctest_registered=98, ctest_rows=98,
             ctest_skipped=pinned, ctest_not_run=['test_live_not_run_row'])
         self.assert_live_population(summary, scripted)
         self.assertEqual(code, 1)
@@ -6823,11 +6824,11 @@ class LiveProfilesWithFixturesAbsent(unittest.TestCase):
         # own count. Named build accounting and the live skip rule both
         # deliberately refuse the disabled result, with no population mismatch.
         pinned = self.pinned_probe(65)
-        # expectation corrected: 96 -> 97, because the newly declared
-        # native_live_trade_text_e2e row joins the registry beside the disabled
+        # expectation corrected: 97 -> 98, because the newly declared
+        # native_live_requested_periods_e2e row joins the registry beside the disabled
         # name; CTest's total remains registered minus disabled.
         code, summary, scripted, _ = self.run_profile(
-            'live-sanitizers', ctest_registered=97, ctest_rows=97,
+            'live-sanitizers', ctest_registered=98, ctest_rows=98,
             ctest_skipped=pinned, ctest_disabled=['test_live_disabled_row'])
         self.assert_live_population(summary, scripted)
         self.assertEqual(code, 1)
@@ -6843,12 +6844,12 @@ class LiveProfilesWithFixturesAbsent(unittest.TestCase):
         # runner row must run -- so a pinned row that skips fails on the
         # private-fixtures rule and on this one.
         pinned = self.pinned_probe(1)
-        # expectation corrected: 31 -> 32, because the newly declared
-        # native_live_trade_text_e2e row adds one executable beside the
+        # expectation corrected: 32 -> 33, because the newly declared
+        # native_live_requested_periods_e2e row adds one executable beside the
         # one pinned skip in this control.
         with mock.patch.dict(os.environ, {'PINEFORGE_PRIVATE_FIXTURES': '1'}):
             code, summary, scripted, _ = self.run_profile(
-                'live-sanitizers', ctest_registered=32, ctest_rows=32,
+                'live-sanitizers', ctest_registered=33, ctest_rows=33,
                 ctest_skipped=pinned)
         self.assert_live_population(summary, scripted)
         self.assertEqual(code, 1)
@@ -6863,10 +6864,10 @@ class LiveProfilesWithFixturesAbsent(unittest.TestCase):
         # The rule keys on the profile SET: live-tsan accepts the pinned
         # placeholders the same way.
         pinned = self.pinned_probe(65)
-        # expectation corrected: 86 -> 96, because the 65 skips now sit
-        # beside all 31 named runner rows instead of a floor-sized stub.
+        # expectation corrected: 96 -> 97, because the 65 skips sit beside
+        # all 32 named runner rows, native_live_requested_periods_e2e among them.
         code, summary, scripted, _ = self.run_profile(
-            'live-tsan', ctest_registered=96, ctest_rows=96, ctest_skipped=pinned)
+            'live-tsan', ctest_registered=97, ctest_rows=97, ctest_skipped=pinned)
         self.assertEqual(code, 0, summary['failures'])
         self.assertEqual(failure_stages(summary), [])
         self.assert_live_population(summary, scripted)
@@ -6880,12 +6881,11 @@ class LiveProfilesWithFixturesAbsent(unittest.TestCase):
             for probe in probes:
                 name = 'native_live_equivalence_e2e_' + probe
                 with self.subTest(profile=profile, probe=probe):
-                    # expectation corrected: 30 -> 31, because the newly declared
-                    # native_live_trade_text_e2e row joins live-sanitizers' registry.
-                    # expectation corrected: 22 -> 31, because live-tsan now
-                    # uses the same named registry, including the skipped row.
+                    # expectation corrected: 31 -> 32, because the newly declared
+                    # native_live_requested_periods_e2e row joins the registry that
+                    # both profiles use, including the skipped row.
                     code, summary, scripted, _ = self.run_profile(
-                        profile, ctest_registered=31, ctest_rows=31,
+                        profile, ctest_registered=32, ctest_rows=32,
                         ctest_skipped=[name])
                     self.assert_live_population(summary, scripted)
                     self.assertEqual(code, 1)
