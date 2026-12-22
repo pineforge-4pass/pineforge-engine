@@ -1531,7 +1531,7 @@ Native requests use `src/native_matching.hpp` through
 `NativeExecutionConsumer`. The old Pine path resolver was removed, along with
 the walk in `resolve_exit_path_fill`. The implementation of `entry_stop_first_touch`
 is gone; its declaration remains (`entry_stop_first_touch` `src/engine_internal.hpp:135`). The order machine
-now finds the next crossing in `next` (`src/order_machine.cpp:2760-2765`).
+now finds the next crossing in `next` (`src/order_machine.cpp:2752-2757`).
 
 Those rows are now a matcher-side projection. `tests/trail_exit_product_probe.hpp`
 builds each resolver scenario — a position at an entry price with a carried
@@ -2860,7 +2860,7 @@ and not a way to register a series: registration is
 `NativeRunSpec::subscriptions` or `declare_timeframe_subscriptions`. In-run the
 setter is a source mutation and **throws**, latching `Failed`
 (`UnsupportedSource`) through `guard_native_mutation`
-(`engine_aux_security.cpp:97`, `guard_native_mutation` `engine_consumer.cpp:188`).
+(`engine_aux_security.cpp:97`, `guard_native_mutation` `engine_consumer.cpp:209`).
 
 ## Batch OHLCV vs ticks vs quiet
 
