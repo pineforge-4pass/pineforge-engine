@@ -2155,7 +2155,7 @@ prices). **Stream warmup** requires at least one input and every **provided**
 input slot to be a complete confirmed interval. Under `Canonical`, missing
 in-session bars are refused; under `FeedTolerant`, warmup may omit them,
 including an entire trading day. Realtime `stream_push_bar` still refuses an
-in-session gap under either policy. Hours that name no days mean Monday to Friday. A market that trades at the weekend names its days, for example `1700-1600:1234567`, or uses `24x7`. Where a comma splits a night from a day and no days are named, as in `1900-0745,0830-1320`, Friday's evening and Sunday's are both open, and the one without a bar is no gap.
+in-session gap under either policy. Hours that name no days mean Monday to Friday. A market that trades at the weekend names its days, for example `1700-1600:1234567`, or uses `24x7`. Where a comma splits a night from a day and no days are named, as in `1900-0745,0830-1320`, Friday's evening and Sunday's are both open, and the one without a bar is no gap. The dates that a run lists count as well: a day off in `session_holidays`, the hours that a short day in `session_corrections` leaves out, and a whole evening without a bar beside a day off are no gap. The refusal names the first missing bar.
 Hours without named days cannot tell a lost weekend from a rest; a market that trades every day names all seven days, `1700-1600:1234567`. An unfinished coarser **script**
 bucket is retained through
 Warmup → Realtime. The handoff does not invent a script callback, a future

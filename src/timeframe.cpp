@@ -1397,9 +1397,8 @@ int64_t session_period_last_traded_close_ms(int64_t ms, const std::string& tz,
 
 /// Exclusive close (real epoch ms) of the session WINDOW that holds `ms`, where an intraday bucket
 /// that ends at `bucket_end_ms` is clipped. A break can end trading without ending the grid.
-static int64_t session_window_close_ms(int64_t ms, const std::string& tz,
-                                       const std::string& session, int64_t bucket_ms, int64_t bucket_end_ms,
-                                       std::optional<int64_t> next_input_ms) {
+static int64_t session_window_close_ms(int64_t ms, const std::string& tz, const std::string& session,
+        int64_t bucket_ms, int64_t bucket_end_ms, std::optional<int64_t> next_input_ms) {
     const auto local = calendar_clock_ms(ms, tz, true);
     const auto* calendar = native_calendar::kept_calendar(session, tz);
     const auto* cal = calendar ? &native_calendar::schedule_at(*calendar, ms) : nullptr;
@@ -1409,6 +1408,10 @@ static int64_t session_window_close_ms(int64_t ms, const std::string& tz,
         const auto minute = static_cast<int>((local - stamp * 60000) / 60000);
         const auto group = session_grid_policy::grid_at(*cal, minute, bucket_ms);
         const auto plain = session_wall_minute_ms(stamp + group.close, tz);
+        // The run's list can end the last window of a day earlier.
+        if (const auto listed = internal::TradingCalendarScope::corrected_day(ms, tz, session);
+            listed && !listed->carried && ms < listed->bounds.close && listed->bounds.close < plain)
+            return listed->bounds.close;
         if (group.extended != group.close && bucket_end_ms >= plain) {
             const auto end = session_wall_minute_ms(stamp + group.extended, tz);
             return next_input_ms && *next_input_ms >= plain && *next_input_ms < end ? plain : end;
@@ -1418,13 +1421,11 @@ static int64_t session_window_close_ms(int64_t ms, const std::string& tz,
     return session_period_last_traded_close_ms(ms, tz, session, CalendarPeriod::DAY);
 }
 
-/// Period key for D/W/M attribution by SESSION-DAY: every bar belongs to the
-/// session that contains it, and that session belongs to the calendar period
-/// of its TRADING date (see session_trading_date_shift_days). Forex weeks
-/// therefore start at the weekend-open session (TV's Sun-17:00-ET week) and
-/// forex months at the session closing on the 1st, while equity/24x7 feeds —
-/// whose sessions open and close on one local date — resolve exactly as
-/// before (weeks stay Monday-partitioned over traded days; months unchanged).
+/// Period key for D/W/M attribution by SESSION-DAY: every bar belongs to the session that contains
+/// it, and that session belongs to the calendar period of its TRADING date (see
+/// session_trading_date_shift_days). Forex weeks therefore start at the weekend-open session (TV's
+/// Sun-17:00-ET week) and forex months at the session closing on the 1st, while equity/24x7 sessions
+/// open and close on one local date (weeks stay Monday-partitioned over traded days).
 int64_t internal::session_period_key(int64_t ms, const std::string& tz, const std::string& session,
                                      CalendarPeriod period) {
     if (const auto group = internal::TradingPeriod::at(ms, tz, session, period)) return group->first_date;
@@ -1433,10 +1434,9 @@ int64_t internal::session_period_key(int64_t ms, const std::string& tz, const st
 }
 static int64_t calendar_key_clock_ms(int64_t ms, const std::string& tz, const std::string& session);
 
-// The PF_SEC_TRACE diagnostic switch (stderr traces of the calendar
-// aggregator's boundary and completion decisions), read from the environment
-// once per process, on first use. Both readers run on the per-bar path of
-// every calendar bucket, and the switch is a process-start setting, so no
+// The PF_SEC_TRACE diagnostic switch (stderr traces of the calendar aggregator's boundary and
+// completion decisions), read from the environment once per process, on first use. Both readers run
+// on the per-bar path of every calendar bucket, and the switch is a process-start setting, so no
 // call re-reads the environment.
 static bool security_trace_enabled() {
     static const bool enabled = tz_util::environment_value("PF_SEC_TRACE") != nullptr;

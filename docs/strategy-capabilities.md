@@ -162,8 +162,8 @@ the corresponding session-aware chart-bar delivery. Confirmed count-1 daily and
 weekly bars are supported on daylight-saving calendars; openings follow the
 session calendar. Other counts and tick/clock delivery on those calendars are
 refused with "daily/weekly chart delivery on a daylight-saving calendar is not supported yet;
-only confirmed count-1 daily/weekly bars are supported." Exchange holidays and
-early closes are not covered by this change. Standard-offset changes can also
+only confirmed count-1 daily/weekly bars are supported." A day off that the run
+lists has no daily bar, a short day has one. Standard-offset changes can also
 make a chart unsupported. UTC charts are
 supported. Keep the configured session/timezone and choose a supported clock.
 See [Upgrading from 1-minute input](../runner/README.md#upgrading-from-1-minute-input)

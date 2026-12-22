@@ -88,7 +88,7 @@ module inventory; the grouped table below is a guide, not the count:
 | `strategy_stream_push_tick`              | Push one normalized ordered trade                                |
 | `strategy_stream_push_calculation`       | Calculate on the running bar at a given price and time           |
 | `strategy_stream_push_ticks`             | Push one contiguous ordered-trade array                           |
-| `strategy_stream_advance_time`            | Confirm elapsed bars and materialize quiet intervals              |
+| `strategy_stream_advance_time`            | Confirm elapsed bars; quiet intervals make none                   |
 | `strategy_stream_end`                    | End the realtime lifecycle                                       |
 | `strategy_stream_fill_report`            | Snapshot cumulative warmup + realtime state                       |
 | `strategy_set_chart_timezone`            | Chart display TZ (intraday-day rollover gates)                    |
