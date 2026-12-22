@@ -427,8 +427,10 @@ def _codegen_version() -> str:
         return "unknown"
     try:
         return _ilmd.version("pineforge-codegen")
-    except Exception as error:
-        return _unless_memory(error, "unknown")
+    except MemoryError:
+        raise
+    except Exception:
+        return "unknown"
 
 
 def build_provenance(engine: dict, cpp_path, transpiled: bool,

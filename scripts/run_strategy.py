@@ -483,6 +483,8 @@ def _codegen_version() -> str:
         return "unknown"
     try:
         return _ilmd.version("pineforge-codegen")
+    except MemoryError:
+        raise
     except Exception:
         return "unknown"
 
